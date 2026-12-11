@@ -24,7 +24,7 @@ function makeFakePorts(): NovelHostPorts {
       setState: vi.fn(),
     },
     bookAnalysisStore: {
-      getState: () => ({ tasks: [] }),
+      getState: () => ({ tasks: [], reset: () => {} }),
       subscribe: () => () => {},
     },
     outlineChatStore: {
@@ -73,12 +73,16 @@ function makeFakePorts(): NovelHostPorts {
     reviewStore: {
       getState: () => ({
         items: [],
+        novelReviewEntries: [],
         addItem: () => {},
         addItems: () => {},
         setItems: () => {},
         resolveItem: () => {},
         dismissItem: () => {},
         clearResolved: () => {},
+        addNovelReviewEntry: () => {},
+        dismissNovelReviewEntry: () => {},
+        clearNovelReviewEntries: () => {},
       }),
       setState: () => {},
       subscribe: () => () => {},

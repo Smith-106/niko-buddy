@@ -145,44 +145,53 @@ vi.mock("@/lib/wiki-graph", () => ({
   buildWikiGraph: vi.fn(async () => ({ nodes: mocks.graphNodes, edges: mocks.graphEdges, communities: [] })),
 }))
 
-vi.mock("@/lib/novel", () => ({
-  loadCharacterStates: vi.fn(async () => ({ characters: mocks.characters, lastUpdated: "" })),
-  loadForeshadowingTracker: vi.fn(async () => ({ items: mocks.foreshadowingItems, lastUpdated: "" })),
-  getForeshadowingWatermark: vi.fn((items: Array<{ plantedChapter: number }>) => {
-    let max = 1
-    for (const f of items) max = Math.max(max, f.plantedChapter)
-    return max
-  }),
-  analyzeForeshadowingDebt: vi.fn((store: { items: Array<{ status: string }> }) => {
-    const unresolved = store.items.filter((i) => i.status === "planted" || i.status === "advanced")
-    return {
-      items: [],
-      totalUnresolved: unresolved.length,
-      criticalCount: 0,
-      warningCount: 0,
-      debtScore: 100,
-      thresholds: { plantedStale: 5, advancedStale: 10, densityLimit: 5 },
-    }
-  }),
-  NOVEL_RELATION_LABELS: { APPEARS_IN: "出场于", KNOWS: "知道", CAUSES: "导致" },
-  buildCanonEdgeFilter: vi.fn((opts: Record<string, unknown>) => ({
-    known_by: opts["knownBy"] ?? null,
-    valid_at_chapter: opts["validAtChapter"] ?? null,
-    include_invalidated: null,
-    edge_kinds: opts["edgeKinds"] ?? null,
-    predicates: null,
-    entity_ids: null,
-    archived: null,
-    digest: null,
-    limit: opts["limit"] ?? null,
-    offset: opts["offset"] ?? null,
-  })),
-  queryCanonEdges: vi.fn(async (_projectId: string, filter: { limit?: number; offset?: number }) => {
-    mocks.queryCalls.push({ ...(filter as Record<string, unknown>) })
-    const offset = filter.offset ?? 0
-    return mocks.canonFacts.slice(offset, offset + (filter.limit ?? 100))
-  }),
-}))
+vi.mock("@/lib/novel/character", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character")>()
+  return {
+    ...actual,
+    loadCharacterStates: vi.fn(async () => ({ characters: mocks.characters, lastUpdated: "" })),
+  }
+})
+
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: vi.fn(async () => ({ items: mocks.foreshadowingItems, lastUpdated: "" })),
+  }
+})
+
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
+  return {
+    ...actual,
+    NOVEL_RELATION_LABELS: { APPEARS_IN: "出场于", KNOWS: "知道", CAUSES: "导致" },
+  }
+})
+
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    buildCanonEdgeFilter: vi.fn((opts: Record<string, unknown>) => ({
+      known_by: opts["knownBy"] ?? null,
+      valid_at_chapter: opts["validAtChapter"] ?? null,
+      include_invalidated: null,
+      edge_kinds: opts["edgeKinds"] ?? null,
+      predicates: null,
+      entity_ids: null,
+      archived: null,
+      digest: null,
+      limit: opts["limit"] ?? null,
+      offset: opts["offset"] ?? null,
+    })),
+    queryCanonEdges: vi.fn(async (_projectId: string, filter: { limit?: number; offset?: number }) => {
+      mocks.queryCalls.push({ ...(filter as Record<string, unknown>) })
+      const offset = filter.offset ?? 0
+      return mocks.canonFacts.slice(offset, offset + (filter.limit ?? 100))
+    }),
+  }
+})
 
 vi.mock("@/lib/platform", () => ({
   isTauri: () => mocks.tauri,
@@ -309,7 +318,7 @@ describe("StatusDashboardView", () => {
     expect(screen.getByTestId("dashboard-time-anchor")).toHaveTextContent("第 3 章")
     expect(screen.getByTestId("dashboard-card-foreshadowing")).toHaveTextContent("已埋设：1")
     expect(screen.getByTestId("dashboard-card-canon")).toHaveTextContent("正史事实：2")
-    const { queryCanonEdges } = await import("@/lib/novel")
+    const { queryCanonEdges } = await import("@/lib/novel/canon")
     expect(vi.mocked(queryCanonEdges)).toHaveBeenCalledWith("C:/proj", expect.any(Object))
     expect(vi.mocked(queryCanonEdges)).not.toHaveBeenCalledWith("p1", expect.anything())
   })
@@ -571,5 +580,20 @@ describe("StatusDashboardView 分支覆盖补齐", () => {
   it("(2d) 隐藏类型存储损坏 → 读成空集合", () => {
     localStorage.setItem(DASHBOARD_FILTER_KEY, "{not json")
     expect([...loadDashboardHiddenTypes()]).toEqual([])
+  })
+
+  it("REV2-005 & REV2-006: 水位统一取 max(anchor, 伏笔最大章) 且伏笔卡无重复 sr-only 计数", async () => {
+    // 图谱章节锚仅为第 3 章，但伏笔已埋设到第 12 章；统一水位应为 12，使第 1 章伏笔判为 critical（健康分 85）
+    mocks.foreshadowingItems = [
+      { id: "f1", name: "久悬旧案", description: "d", status: "planted", plantedChapter: 1, advancedChapters: [] },
+      { id: "f2", name: "新埋线索", description: "d", status: "planted", plantedChapter: 12, advancedChapters: [] },
+    ]
+    render(<StatusDashboardView />)
+    await waitFor(() => expect(screen.getByTestId("dashboard-card-foreshadowing")).toBeTruthy())
+    const card = screen.getByTestId("dashboard-card-foreshadowing")
+    expect(card).toHaveTextContent("健康分：85/100")
+    expect(card).toHaveTextContent("严重悬置 1")
+    expect(card.querySelectorAll(".sr-only")).toHaveLength(0)
+    expect((card.textContent ?? "").match(/已埋设：2/g)?.length).toBe(1)
   })
 })

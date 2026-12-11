@@ -286,6 +286,7 @@ describe("BookOptimizationPanel", () => {
         chapterNumbers: undefined,
         allowManualReview: false,
         ingestAfterAccept: true,
+        signal: expect.any(AbortSignal),
       })
     })
   })
@@ -353,6 +354,7 @@ describe("BookOptimizationPanel", () => {
         chapterNumbers: [1],
         allowManualReview: true,
         ingestAfterAccept: true,
+        signal: expect.any(AbortSignal),
       })
     })
   })

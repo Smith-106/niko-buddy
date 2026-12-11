@@ -486,4 +486,47 @@ describe("book analysis store 角色识别 actions (feature/character-recognitio
       await i18n.changeLanguage("zh")
     }
   })
+
+  it("REV2-003: reset() 中止全部活跃任务并重置全部项目相关状态", () => {
+    const controllerA = new AbortController()
+    const controllerB = new AbortController()
+    const store = useBookAnalysisStore.getState()
+    const taskIdA = store.startTask(
+      "E:/Novel-A",
+      { sourceType: "file", sourcePath: "E:/Books/a.txt", selectedChapters: [] },
+      controllerA,
+    )
+    store.startTask(
+      "E:/Novel-B",
+      { sourceType: "file", sourcePath: "E:/Books/b.txt", selectedChapters: [] },
+      controllerB,
+    )
+    store.setSelectedResult("E:/Novel-A")
+    store.setCurrentResult({ bookId: "book-a", title: "测试书", chapters: [] } as never)
+    store.setShowResultViewer(true)
+    store.setSelectedLibraryBookId("book-a")
+    store.triggerSidebarRefresh()
+    store.requestReopenChapterSelection(taskIdA)
+    store.setRecognizedCharacters(sampleCharacters)
+    store.setSelectedCharacterIds(["1"])
+    store.setRecognitionError("prev error")
+
+    useBookAnalysisStore.getState().reset()
+
+    expect(controllerA.signal.aborted).toBe(true)
+    expect(controllerB.signal.aborted).toBe(true)
+    const after = useBookAnalysisStore.getState()
+    expect(after.tasks).toEqual([])
+    expect(after.currentTaskId).toBeNull()
+    expect(after.selectedResultPath).toBeNull()
+    expect(after.currentResult).toBeNull()
+    expect(after.showResultViewer).toBe(false)
+    expect(after.selectedLibraryBookId).toBeNull()
+    expect(after.sidebarRefreshCounter).toBe(0)
+    expect(after.recognitionStatus).toBe("idle")
+    expect(after.recognizedCharacters).toEqual([])
+    expect(after.selectedCharacterIds).toEqual([])
+    expect(after.recognitionError).toBeUndefined()
+    expect(after.pendingRecognitionTaskId).toBeNull()
+  })
 })

@@ -35,7 +35,7 @@
  * 宿主通过 onBasicDraftChange 处理。未修改任何共享布局文件。
  */
 
-import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from "react"
+import { Suspense, lazy, memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, Globe2, Network, ShieldCheck, User } from "lucide-react"
 import { EditorialRailCard, EditorialStudioShell } from "@/components/ui/editorial-studio-shell"
@@ -211,6 +211,56 @@ function CharacterWorkstationStudioModeTabs({
   )
 }
 
+const MemoizedWorkstationRelationPane = memo(function MemoizedWorkstationRelationPane({
+  characters,
+  castRows,
+  relationEdges,
+  structuredEntries,
+  activeCharacterId,
+  onSelectCharacter,
+  tall,
+}: {
+  characters: CharacterWorkstationItem[]
+  castRows?: readonly CastRow[]
+  relationEdges?: readonly RelationshipEdge[]
+  structuredEntries?: readonly StructuredWorkstationRelation[]
+  activeCharacterId: string | null
+  onSelectCharacter: (id: string) => void
+  tall: boolean
+}) {
+  const { t } = useTranslation()
+  const mappedCharacters = useMemo(
+    () =>
+      characters.map((ch) => ({
+        id: ch.id,
+        name: ch.name,
+        category: ch.category,
+        location: ch.description,
+        relationCount: ch.appearances,
+      })),
+    [characters],
+  )
+  return (
+    <Suspense
+      fallback={
+        <div className="editorial-paper-sheet flex h-40 items-center justify-center text-xs text-muted-foreground">
+          {t("common.loading", { defaultValue: "加载中…" })}
+        </div>
+      }
+    >
+      <CharacterRelationSection
+        characters={mappedCharacters}
+        castRows={castRows}
+        relationEdges={relationEdges}
+        structuredEntries={structuredEntries}
+        activeCharacterId={activeCharacterId}
+        onSelectCharacter={onSelectCharacter}
+        tall={tall}
+      />
+    </Suspense>
+  )
+})
+
 function CharacterWorkstationStudioMain({
   studioMode,
   stationMain,
@@ -230,70 +280,37 @@ function CharacterWorkstationStudioMain({
   effectiveActiveId: string
   onSelect: (id: string) => void
 }) {
-  const { t } = useTranslation()
-  const mappedCharacters = useMemo(
-    () =>
-      characters.map((ch) => ({
-        id: ch.id,
-        name: ch.name,
-        category: ch.category,
-        location: ch.description,
-        relationCount: ch.appearances,
-      })),
-    [characters],
-  )
+  if (studioMode === "station") return <>{stationMain}</>
+
   const relationNode = (
-    <Suspense
-      fallback={
-        <div className="editorial-paper-sheet flex h-40 items-center justify-center text-xs text-muted-foreground">
-          {t("common.loading", { defaultValue: "加载中…" })}
-        </div>
-      }
-    >
-      <CharacterRelationSection
-        characters={mappedCharacters}
-        castRows={castRows}
-        relationEdges={relationEdges}
-        structuredEntries={structuredEntries}
-        activeCharacterId={effectiveActiveId || null}
-        onSelectCharacter={onSelect}
-        tall={studioMode === "graph"}
-      />
-    </Suspense>
+    <MemoizedWorkstationRelationPane
+      characters={characters}
+      castRows={castRows}
+      relationEdges={relationEdges}
+      structuredEntries={structuredEntries}
+      activeCharacterId={effectiveActiveId || null}
+      onSelectCharacter={onSelect}
+      tall={studioMode === "graph"}
+    />
   )
 
   if (studioMode === "graph") return relationNode
-  if (studioMode === "split") {
-    return (
-      <div className="flex flex-col gap-4">
-        {relationNode}
-        {stationMain}
-      </div>
-    )
-  }
-  return <>{stationMain}</>
+  return (
+    <div className="flex flex-col gap-4">
+      {relationNode}
+      {stationMain}
+    </div>
+  )
 }
 
 export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
   const { t } = useTranslation()
   const {
-    characters,
-    activeCharacterId,
-    onActiveCharacterChange,
-    onBasicDraftChange,
-    initialDrafts = {},
-    drafts: controlledDrafts,
-    onCommitToCharacter,
-    committingId = null,
-    commitNotice = null,
-    commitError = null,
-    layout = "embedded",
-    onOpenInStudio,
-    onJumpToWorldLibrary,
-    onJumpToReview,
-    castRows,
-    relationEdges,
-    structuredEntries,
+    characters, activeCharacterId, onActiveCharacterChange, onBasicDraftChange,
+    initialDrafts = {}, drafts: controlledDrafts, onCommitToCharacter,
+    committingId = null, commitNotice = null, commitError = null,
+    layout = "embedded", onOpenInStudio, onJumpToWorldLibrary, onJumpToReview,
+    castRows, relationEdges, structuredEntries,
   } = props
 
   const hasGraphData = Boolean(
@@ -311,11 +328,15 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
     activeId && characters.some((c) => c.id === activeId) ? activeId : firstId
   const activeCharacter = characters.find((c) => c.id === effectiveActiveId) ?? null
 
-  function handleSelect(nextId: string) {
-    if (effectiveActiveId === nextId) return
-    if (!isControlled) setInternalActiveId(nextId)
-    onActiveCharacterChange?.(nextId)
-  }
+  const selectStateRef = useRef({ effectiveActiveId, isControlled, onActiveCharacterChange })
+  selectStateRef.current = { effectiveActiveId, isControlled, onActiveCharacterChange }
+
+  const handleSelect = useCallback((nextId: string) => {
+    const state = selectStateRef.current
+    if (state.effectiveActiveId === nextId) return
+    if (!state.isControlled) setInternalActiveId(nextId)
+    state.onActiveCharacterChange?.(nextId)
+  }, [])
 
   function handleDraft(nextDraft: string) {
     /* v8 ignore next -- handleDraft is only passed to CharacterStation when activeCharacter is non-null */
@@ -327,9 +348,7 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
   }
 
   const activeDraft = activeCharacter
-    ? controlledDrafts
-      ? controlledDrafts[activeCharacter.id]
-      : drafts[activeCharacter.id]
+    ? (controlledDrafts ?? drafts)[activeCharacter.id]
     : undefined
 
   const stationMain = activeCharacter ? (

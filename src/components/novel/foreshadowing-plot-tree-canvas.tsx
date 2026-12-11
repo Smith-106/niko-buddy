@@ -1,0 +1,293 @@
+// Copyright © Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * ForeshadowingPlotTreeCanvas — `@xyflow/react` 懒加载节点画布子模块。
+ *
+ * 独立拆出以隔离 `xyflow-vendor` 与 `@xyflow/react/dist/style.css`，
+ * 仅在用户处于画布形态且宿主支持 `ResizeObserver` 时按需加载，
+ * 同时延迟 `useVisualThemePalette` 与 `buildForeshadowingFlowGraph` 计算。
+ */
+
+import { memo, useMemo } from "react"
+import { useTranslation } from "react-i18next"
+import {
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  MiniMap,
+  Position,
+  ReactFlow,
+  type NodeProps,
+  type NodeTypes,
+} from "@xyflow/react"
+import "@xyflow/react/dist/style.css"
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  GitBranch,
+  Sparkles,
+  X,
+} from "lucide-react"
+import { useVisualThemePalette } from "@/lib/visual-theme-palette"
+import {
+  buildForeshadowingFlowGraph,
+  type BranchTreeNodeData,
+  type ForeshadowingDebtLevel,
+  type ForeshadowingTreeModel,
+  type LeafTreeNodeData,
+  type MilestoneTreeNodeData,
+  type RootTreeNodeData,
+} from "./foreshadowing-visual-model"
+
+export interface ForeshadowingPlotTreeCanvasProps {
+  readonly tree: ForeshadowingTreeModel
+  readonly expandedBranchIds: ReadonlySet<string>
+  readonly selectedItemId: string | null
+  readonly totalOpen: number
+  readonly totalResolved: number
+  readonly totalCritical: number
+  readonly tall: boolean
+  readonly onToggleBranch: (branchId: string) => void
+  readonly onSelectItem: (itemId: string) => void
+  readonly onJumpToChapter?: (chapter: number) => void
+}
+
+function debtBadgeTone(level: ForeshadowingDebtLevel): string {
+  switch (level) {
+    case "critical": return "border-destructive/50 bg-destructive/10 text-destructive"
+    case "warning": return "border-warning/50 bg-warning/15 text-warning-foreground"
+    case "resolved": return "border-success/50 bg-success/15 text-success-foreground"
+    case "abandoned": return "border-border bg-muted text-muted-foreground"
+    default: return "border-primary/40 bg-primary/10 text-primary"
+  }
+}
+
+function debtDotClass(level: ForeshadowingDebtLevel): string {
+  switch (level) {
+    case "critical": return "bg-destructive"
+    case "warning": return "bg-warning"
+    case "resolved": return "bg-success"
+    case "abandoned": return "bg-muted-foreground/50"
+    default: return "bg-primary"
+  }
+}
+
+const RootTreeNode = memo(function RootTreeNode({ data }: NodeProps) {
+  const { t } = useTranslation()
+  const d = data as RootTreeNodeData
+  return (
+    <div className="editorial-paper-sheet w-52 border-primary/50 px-3 py-2.5 shadow-sm">
+      <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        <GitBranch className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+        <span className="truncate">{d.title}</span>
+      </div>
+      <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px] tabular-nums text-muted-foreground">
+        <span>{t("visualStudio.foreshadowingStudio.rootTotal", { count: d.total })}</span>
+        <span>{t("visualStudio.foreshadowingStudio.rootOpen", { count: d.open })}</span>
+        <span>{t("visualStudio.foreshadowingStudio.rootResolved", { count: d.resolved })}</span>
+      </div>
+      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !bg-primary" />
+    </div>
+  )
+})
+
+const BranchTreeNode = memo(function BranchTreeNode({ data }: NodeProps) {
+  const { t } = useTranslation()
+  const d = data as BranchTreeNodeData
+  return (
+    <div
+      className={`editorial-paper-sheet w-56 cursor-pointer px-3 py-2 transition-colors ${
+        d.criticalCount > 0 ? "border-destructive/45" : "border-border/80"
+      }`}
+    >
+      <Handle type="target" position={Position.Left} className="!h-2 !w-2 !bg-primary/80" />
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {d.expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
+          <span className="truncate text-xs font-semibold text-foreground" title={d.label}>
+            {d.label}
+          </span>
+        </div>
+        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-foreground">
+          {d.count}
+        </span>
+      </div>
+      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground tabular-nums">
+        <span>{d.chapterRange}</span>
+        <span className={d.criticalCount > 0 ? "font-medium text-destructive" : ""}>
+          {d.criticalCount > 0
+            ? t("visualStudio.foreshadowingStudio.branchCriticalShort", { count: d.criticalCount })
+            : t("visualStudio.foreshadowingStudio.branchOpenShort", { count: d.openCount })}
+        </span>
+      </div>
+      <Handle type="source" position={Position.Right} className="!h-2 !w-2 !bg-primary/70" />
+    </div>
+  )
+})
+
+const LeafTreeNode = memo(function LeafTreeNode({ data }: NodeProps) {
+  const { t } = useTranslation()
+  const d = data as LeafTreeNodeData
+  return (
+    <div
+      className={`w-64 cursor-pointer rounded-lg border px-2.5 py-2 shadow-xs transition-colors ${
+        d.selected
+          ? "border-primary bg-primary/10"
+          : "border-border/80 bg-card hover:border-primary/45"
+      }`}
+    >
+      <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !bg-muted-foreground" />
+      <div className="flex items-center gap-1.5">
+        <span className={`h-2 w-2 shrink-0 rounded-full ${debtDotClass(d.debtLevel)}`} aria-hidden="true" />
+        <span className="truncate text-xs font-medium text-foreground" title={d.name}>
+          {d.name}
+        </span>
+      </div>
+      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground tabular-nums">
+        <span>
+          {d.status === "resolved"
+            ? t("visualStudio.foreshadowingStudio.spanResolved", { start: d.plantedChapter, end: d.endChapter })
+            : t("visualStudio.foreshadowingStudio.spanActive", { start: d.plantedChapter, advances: d.advanceCount })}
+        </span>
+        <span className={`rounded-full border px-1.5 py-0.2 text-[9px] font-medium ${debtBadgeTone(d.debtLevel)}`}>
+          {t(`visualStudio.foreshadowingStudio.level.${d.debtLevel}`)}
+        </span>
+      </div>
+      <Handle type="source" position={Position.Right} className="!h-1.5 !w-1.5 !bg-primary/70" />
+    </div>
+  )
+})
+
+const MilestoneTreeNode = memo(function MilestoneTreeNode({ data }: NodeProps) {
+  const { t } = useTranslation()
+  const d = data as MilestoneTreeNodeData
+  const toneClass =
+    d.kind === "resolved"
+      ? "border-success/60 bg-success/15 text-success-foreground"
+      : d.kind === "overdue"
+        ? "border-destructive/60 bg-destructive/12 text-destructive"
+        : d.kind === "abandoned"
+          ? "border-border bg-muted text-muted-foreground"
+          : "border-primary/50 bg-card text-foreground"
+  const icon =
+    d.kind === "resolved" ? (
+      <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+    ) : d.kind === "overdue" ? (
+      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+    ) : d.kind === "abandoned" ? (
+      <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+    ) : (
+      <Sparkles className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
+    )
+  const label =
+    d.kind === "overdue"
+      ? t("visualStudio.foreshadowingStudio.milestoneOverdueShort", { stale: d.staleSpan ?? 0 })
+      : t(`visualStudio.foreshadowingStudio.milestoneKind.${d.kind}`, { chapter: d.chapter })
+
+  return (
+    <div className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-xs ${toneClass}`}>
+      <Handle type="target" position={Position.Left} className="!h-1.5 !w-1.5 !bg-primary/70" />
+      {icon}
+      <span className="whitespace-nowrap">{label}</span>
+      <Handle type="source" position={Position.Right} className="!h-1.5 !w-1.5 !bg-primary/70" />
+    </div>
+  )
+})
+
+const TREE_NODE_TYPES: NodeTypes = {
+  rootNode: RootTreeNode,
+  branchNode: BranchTreeNode,
+  leafNode: LeafTreeNode,
+  milestoneNode: MilestoneTreeNode,
+}
+
+export function ForeshadowingPlotTreeCanvas({
+  tree,
+  expandedBranchIds,
+  selectedItemId,
+  totalOpen,
+  totalResolved,
+  totalCritical,
+  tall,
+  onToggleBranch,
+  onSelectItem,
+  onJumpToChapter,
+}: ForeshadowingPlotTreeCanvasProps) {
+  const { t } = useTranslation()
+  const palette = useVisualThemePalette()
+
+  const flowGraph = useMemo(
+    () =>
+      buildForeshadowingFlowGraph({
+        tree,
+        expandedBranchIds,
+        selectedItemId,
+        rootTitle: t("visualStudio.foreshadowingStudio.treeRootTitle"),
+        totalOpen,
+        totalResolved,
+        totalCritical,
+      }),
+    [expandedBranchIds, selectedItemId, t, totalCritical, totalOpen, totalResolved, tree],
+  )
+
+  const styledEdges = useMemo(
+    () =>
+      flowGraph.edges.map((edge) => ({
+        ...edge,
+        markerEnd: { type: MarkerType.ArrowClosed, width: 11, height: 11, color: palette.primary },
+        style: { stroke: palette.border, strokeWidth: 1.5 },
+      })),
+    [flowGraph.edges, palette.border, palette.primary],
+  )
+
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11px] text-muted-foreground">{t("visualStudio.foreshadowingStudio.canvasHint")}</p>
+      <div
+        data-testid="foreshadowing-tree-canvas"
+        className={`w-full overflow-hidden rounded-xl border border-border/75 bg-background/80 ${tall ? "h-[540px]" : "h-[380px]"}`}
+      >
+        <ReactFlow
+          nodes={flowGraph.nodes}
+          edges={styledEdges}
+          nodeTypes={TREE_NODE_TYPES}
+          fitView
+          fitViewOptions={{ padding: 0.18 }}
+          minZoom={0.28}
+          maxZoom={1.6}
+          proOptions={{ hideAttribution: true }}
+          className={palette.isDark ? "dark" : "light"}
+          onNodeClick={(_evt, node) => {
+            if (node.type === "branchNode") {
+              onToggleBranch((node.data as BranchTreeNodeData).branchId)
+            } else if (node.type === "leafNode") {
+              onSelectItem((node.data as LeafTreeNodeData).itemId)
+            } else if (node.type === "milestoneNode") {
+              const d = node.data as MilestoneTreeNodeData
+              if (d.kind !== "overdue") onJumpToChapter?.(d.chapter)
+            }
+          }}
+        >
+          <Background color={palette.border} gap={20} size={1} />
+          <Controls showInteractive={false} />
+          <MiniMap
+            pannable
+            zoomable
+            nodeColor={palette.primary}
+            maskColor={palette.isDark ? "rgba(15,23,42,0.45)" : "rgba(248,245,236,0.55)"}
+          />
+        </ReactFlow>
+      </div>
+    </div>
+  )
+}
+
+export default ForeshadowingPlotTreeCanvas

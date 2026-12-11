@@ -3,6 +3,7 @@
  * W4B2 coverage campaign — AppLayout 全口径 100%。
  * 所有 store / 外部依赖均 vi.mock，参考 src/App.spec.tsx 的 vi.hoisted 可写 state 模式。
  */
+import { StrictMode } from "react"
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { cleanup as rtlCleanup } from "@testing-library/react"
 import { render, screen, fireEvent, act, setupDomGlobals } from "@/test-helpers/component-test-utils"
@@ -23,6 +24,8 @@ const mocks = vi.hoisted(() => {
       // 命令面板/专注模式热键（Ctrl/⌘+\）读写的 store 字段
       focusMode: false as boolean,
       setFocusMode: vi.fn(),
+      novelMode: true as boolean,
+      selectedReviewDimension: null as string | null,
     },
     // ---- outline generation store ----
     outlineState: {
@@ -182,6 +185,8 @@ beforeEach(() => {
   useAntigravityAcpStore.setState({ hasRecentDraftWrite: false })
   mocks.wikiState.project = { id: "p1", name: "Novel", path: "/proj" }
   mocks.wikiState.activeView = "wiki"
+  mocks.wikiState.novelMode = true
+  mocks.wikiState.selectedReviewDimension = null
   mocks.outlineState.tasks = []
   mocks.bookState.tasks = []
   mocks.listDirectory.mockResolvedValue([{ name: "x", path: "/proj/x", is_dir: true, children: [] }])
@@ -489,6 +494,82 @@ describe("AppLayout", () => {
     const view = render(<AppLayout onSwitchProject={() => {}} />)
     expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
     view.unmount()
+  })
+
+  it("REV2-015：StrictMode 挂载时不得用初始 false 覆盖已持久化的 lk-sidebar-collapsed=1", () => {
+    localStorage.setItem("lk-sidebar-collapsed", "1")
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem")
+    const view = render(
+      <StrictMode>
+        <AppLayout onSwitchProject={() => {}} />
+      </StrictMode>,
+    )
+    expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+    expect(localStorage.getItem("lk-sidebar-collapsed")).toBe("1")
+    const sidebarWrites = setItemSpy.mock.calls.filter(([key]) => key === "lk-sidebar-collapsed")
+    expect(sidebarWrites).toHaveLength(0)
+
+    // 手动展开后才写入 "0"
+    fireEvent.click(screen.getByTestId("icon-toggle"))
+    expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
+    expect(localStorage.getItem("lk-sidebar-collapsed")).toBe("0")
+    view.unmount()
+  })
+
+  it("REV2-015：localStorage 读写抛出异常时降级不崩溃", () => {
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation((key: string) => {
+      if (key === "lk-sidebar-collapsed") throw new Error("storage-denied")
+      return null
+    })
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation((key: string) => {
+      if (key === "lk-sidebar-collapsed") throw new Error("quota-exceeded")
+    })
+    const view = render(<AppLayout onSwitchProject={() => {}} />)
+    expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
+    expect(() => fireEvent.click(screen.getByTestId("icon-toggle"))).not.toThrow()
+    expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+    getItemSpy.mockRestore()
+    setItemSpy.mockRestore()
+    view.unmount()
+  })
+
+  it("REV2-016：侧边栏已折叠时进入窄屏整书优化模式，toggle/open 均可正常展开且再次 toggle 可收起", () => {
+    const prevInnerWidth = window.innerWidth
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true })
+    try {
+      localStorage.setItem("lk-sidebar-collapsed", "1")
+      mocks.wikiState.activeView = "reviewCenter"
+      mocks.wikiState.selectedReviewDimension = "book-optimization"
+      const view = render(<AppLayout onSwitchProject={() => {}} />)
+
+      // 初始折叠
+      expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+
+      // 点击 toggle 展开：同时复位 sidebarCollapsed=false 与 bookOptExpandedOverride=true
+      fireEvent.click(screen.getByTestId("icon-toggle"))
+      expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
+      expect(localStorage.getItem("lk-sidebar-collapsed")).toBe("0")
+
+      // 再次点击 toggle 收起：仅关闭 bookOptExpandedOverride
+      fireEvent.click(screen.getByTestId("icon-toggle"))
+      expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+
+      // 再次点击 toggle 重新展开
+      fireEvent.click(screen.getByTestId("icon-toggle"))
+      expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
+      view.unmount()
+
+      // 验证 handleOpenSidebar 路径：已折叠状态进入窄屏整书优化 → 点 open 立即展开
+      localStorage.setItem("lk-sidebar-collapsed", "1")
+      const view2 = render(<AppLayout onSwitchProject={() => {}} />)
+      expect(screen.queryByTestId("sidebar-panel")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("icon-open"))
+      expect(screen.getByTestId("sidebar-panel")).toBeInTheDocument()
+      expect(localStorage.getItem("lk-sidebar-collapsed")).toBe("0")
+      view2.unmount()
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true })
+    }
   })
 
   it("拆书通知：多任务按 updatedAt 排序取最新（sort 比较器执行）", () => {

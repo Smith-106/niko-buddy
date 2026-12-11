@@ -978,16 +978,129 @@ describe("OutlineChatPanel — 停止 / 重新生成", () => {
     await waitFor(() => expect(mocks.replaceLastAssistant).toHaveBeenCalledWith("conv-1", "生成失败：字符串错误"))
   })
 
-  it("重新生成失败（非 aborted）→ 生成失败文案；aborted → 无操作", async () => {
+  it("重新生成失败（非 aborted）→ 生成失败文案；aborted → removeLastMessage 清理占位消息", async () => {
     renderWithAssistant()
     mocks.runDeepOutlineGeneration.mockRejectedValueOnce(new Error("生成超时"))
     fireEvent.click(screen.getAllByText("重新生成")[0])
     await waitFor(() => expect(mocks.replaceLastAssistant).toHaveBeenCalledWith("conv-1", "生成失败：生成超时"))
 
+    mocks.removeLastMessage.mockClear()
     mocks.runDeepOutlineGeneration.mockRejectedValueOnce(new Error("aborted"))
     fireEvent.click(screen.getAllByText("重新生成")[0])
     await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(mocks.removeLastMessage).toHaveBeenCalledWith("conv-1"))
     expect(mocks.replaceLastAssistant).not.toHaveBeenCalledWith("conv-1", "生成失败：aborted")
+  })
+
+  it("REV2-018：点击停止触发 abort 拒绝（AbortError 或非 aborted 文案错误）时，保留部分内容且不被删除或覆盖", async () => {
+    // 场景 A：abort 触发标准 AbortError reject，不能调用 removeLastMessage 删除刚保存的半截回复
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, callbacks, _deps, signal) =>
+      new Promise((_resolve, reject) => {
+        callbacks?.onThinking?.("已生成的半截大纲")
+        signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"))
+        })
+      }),
+    )
+    mocks.outlineState.activeConversationId = "conv-1"
+    const view1 = renderPanel()
+    await sendText("请生成大纲")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId("chat-stop"))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.replaceLastAssistant).toHaveBeenCalledTimes(1)
+    expect(mocks.replaceLastAssistant).toHaveBeenCalledWith("conv-1", "已生成的半截大纲")
+    expect(mocks.removeLastMessage).not.toHaveBeenCalled()
+    view1.unmount()
+
+    // 场景 B：abort 触发不含 "aborted" 字样的底层断流错误，不能覆盖为「生成失败：...」
+    vi.clearAllMocks()
+    resetStore()
+    defaultFs()
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, callbacks, _deps, signal) =>
+      new Promise((_resolve, reject) => {
+        callbacks?.onFinalContent?.("半截正文内容")
+        signal?.addEventListener("abort", () => {
+          reject(new Error("Stream closed by peer"))
+        })
+      }),
+    )
+    mocks.outlineState.activeConversationId = "conv-1"
+    const view2 = renderPanel()
+    await sendText("请生成大纲")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+    // 切换当前激活会话为 conv-2 后点击停止：必须写回绑定流会话 conv-1 而非 conv-2
+    mocks.outlineState.activeConversationId = "conv-2"
+    view2.rerender(<OutlineChatPanel onClose={() => {}} />)
+    fireEvent.click(screen.getByTestId("chat-stop"))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.replaceLastAssistant).toHaveBeenCalledTimes(1)
+    expect(mocks.replaceLastAssistant).toHaveBeenCalledWith("conv-1", "半截正文内容")
+    expect(mocks.removeLastMessage).not.toHaveBeenCalled()
+    view2.unmount()
+  })
+
+  it("REV2-018：尚未产生部分内容时点击停止，仅移除一次空占位消息（不误删用户消息）", async () => {
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, _callbacks, _deps, signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(new Error("request aborted"))
+        })
+      }),
+    )
+    mocks.outlineState.activeConversationId = "conv-1"
+    renderPanel()
+    await sendText("请生成大纲")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId("chat-stop"))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    expect(mocks.removeLastMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.removeLastMessage).toHaveBeenCalledWith("conv-1")
+    expect(mocks.replaceLastAssistant).not.toHaveBeenCalled()
+  })
+
+  it("REV2-018：卸载组件时中止在途流，重置流状态并阻止卸载后孤儿流继续写回 store", async () => {
+    let capturedSignal: AbortSignal | undefined
+    let capturedCallbacks: { onThinking?: (c: string) => void; onFinalContent?: (c: string) => void } | undefined
+    let rejectStream: ((reason?: unknown) => void) | undefined
+    mocks.runDeepOutlineGeneration.mockImplementationOnce((_i, callbacks, _deps, signal) => {
+      capturedSignal = signal
+      capturedCallbacks = callbacks
+      callbacks?.onThinking?.("卸载前片段")
+      return new Promise((_resolve, reject) => {
+        rejectStream = reject
+      })
+    })
+    mocks.outlineState.activeConversationId = "conv-1"
+    const view = renderPanel()
+    await sendText("请生成大纲")
+    await waitFor(() => expect(mocks.runDeepOutlineGeneration).toHaveBeenCalledTimes(1))
+
+    view.unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(mocks.setStreamingContent).toHaveBeenLastCalledWith("")
+    expect(mocks.setIsStreaming).toHaveBeenLastCalledWith(false)
+
+    // 卸载后清除调用记录，模拟孤儿流迟到 token 与 reject，验证不再写回 store
+    mocks.addMessage.mockClear()
+    mocks.replaceLastAssistant.mockClear()
+    mocks.removeLastMessage.mockClear()
+    mocks.setStreamingContent.mockClear()
+    mocks.setIsStreaming.mockClear()
+
+    capturedCallbacks?.onFinalContent?.("卸载后迟到正文")
+    rejectStream?.(new Error("late failure after unmount"))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+
+    expect(mocks.addMessage).not.toHaveBeenCalled()
+    expect(mocks.replaceLastAssistant).not.toHaveBeenCalled()
+    expect(mocks.removeLastMessage).not.toHaveBeenCalled()
+    expect(mocks.setStreamingContent).not.toHaveBeenCalled()
+    expect(mocks.setIsStreaming).not.toHaveBeenCalled()
   })
 
   it("重新生成失败但有部分内容 → 保留部分内容", async () => {

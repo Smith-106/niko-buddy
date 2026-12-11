@@ -104,6 +104,7 @@ export interface NovelWikiStorePort {
 
 export interface NovelBookAnalysisStatePort {
   tasks: BookAnalysisTask[]
+  reset: () => void
 }
 
 export interface NovelBookAnalysisStorePort {
@@ -254,14 +255,26 @@ export interface NovelReviewItemPort {
   createdAt: number
 }
 
+export interface NovelReviewEntryPort {
+  id: string
+  chapterNumber: number
+  results: NovelReviewResult[]
+  createdAt: string
+  resolved: boolean
+}
+
 export interface NovelReviewStatePort {
   items: NovelReviewItemPort[]
+  novelReviewEntries: NovelReviewEntryPort[]
   addItem: (item: Omit<NovelReviewItemPort, "id" | "resolved" | "createdAt">) => void
   addItems: (items: Omit<NovelReviewItemPort, "id" | "resolved" | "createdAt">[]) => void
   setItems: (items: NovelReviewItemPort[]) => void
   resolveItem: (id: string, action: string) => void
   dismissItem: (id: string) => void
   clearResolved: () => void
+  addNovelReviewEntry: (entry: NovelReviewEntryPort) => void
+  dismissNovelReviewEntry: (id: string) => void
+  clearNovelReviewEntries: () => void
 }
 
 export interface NovelReviewStorePort {

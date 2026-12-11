@@ -38,7 +38,7 @@ export type BookOptimizationConfirmKind =
   | { kind: "accept_single"; chapterNumber: number; allowManualReview: boolean }
   | { kind: "reject_single"; chapterNumber: number }
   | null
-export type BookOptimizationBusyAction = "preflight" | "run" | "accept" | "discard" | null
+export type BookOptimizationBusyAction = "preflight" | "run" | "accept" | "reject" | "discard" | null
 
 export interface UseBookOptimizationResult {
   projectPath: string
@@ -74,13 +74,15 @@ export interface UseBookOptimizationResult {
 interface ActionDeps {
   projectPath: string
   projectPathRef: MutableRefObject<string>
+  mountedRef: MutableRefObject<boolean>
   actionSeqRef: MutableRefObject<number>
   policy: BookOptimizationPolicy
   preflight: BookOptimizationPreflightReport | null
   llmConfig: LlmConfig
   novelConfig: NovelConfig
-  busyAction: BookOptimizationBusyAction
+  busyActionRef: MutableRefObject<BookOptimizationBusyAction>
   abortRef: MutableRefObject<AbortController | null>
+  acceptAbortRef: MutableRefObject<AbortController | null>
   setPreflight: Dispatch<SetStateAction<BookOptimizationPreflightReport | null>>
   setProgress: Dispatch<SetStateAction<BookOptimizationProgress | null>>
   setSummary: Dispatch<SetStateAction<BookOptimizationSummary | null>>
@@ -94,7 +96,126 @@ interface ActionDeps {
 }
 
 function isStaleAction(deps: ActionDeps, startedPath: string, seq: number): boolean {
-  return deps.projectPathRef.current !== startedPath || deps.actionSeqRef.current !== seq
+  return (
+    !deps.mountedRef.current ||
+    deps.projectPathRef.current !== startedPath ||
+    deps.actionSeqRef.current !== seq
+  )
+}
+
+function tryBeginBusyAction(
+  d: ActionDeps,
+  action: Exclude<BookOptimizationBusyAction, null>,
+): { startedPath: string; seq: number } | null {
+  if (!d.projectPath || !d.mountedRef.current || d.busyActionRef.current !== null) return null
+  const startedPath = d.projectPath
+  const seq = ++d.actionSeqRef.current
+  d.busyActionRef.current = action
+  d.setBusyAction(action)
+  return { startedPath, seq }
+}
+
+function finishBusyAction(deps: ActionDeps, startedPath: string, seq: number): void {
+  if (isStaleAction(deps, startedPath, seq)) return
+  deps.busyActionRef.current = null
+  deps.setBusyAction(null)
+}
+
+function formatAcceptErrors(
+  errors: ReadonlyArray<{ chapterNumber: number; reason: string; error: string }>,
+  separator: string,
+): string {
+  return errors
+    .map((item) => {
+      const detail = item.error.trim() || item.reason
+      return `#${item.chapterNumber} (${item.reason}): ${detail}`
+    })
+    .join(separator)
+}
+
+async function safeRefreshAfterActionError(
+  depsRef: MutableRefObject<ActionDeps>,
+  startedPath: string,
+  seq: number,
+  action: "accept" | "reject" | "discard",
+): Promise<void> {
+  if (isStaleAction(depsRef.current, startedPath, seq)) return
+  try {
+    await depsRef.current.refreshPersisted()
+  } catch (refreshErr) {
+    logger.warn("use-book-optimization", `refreshPersisted failed after ${action} error`, {
+      projectPath: startedPath,
+      error: toErrorMessage(refreshErr),
+    })
+  }
+}
+
+async function loadPersistedBookOptimization(
+  targetPath: string,
+  isStale: () => boolean,
+): Promise<{ state: BookOptimizationState | null; drafts: BookOptimizationDraftArtifact[] } | null> {
+  const loadedState = await loadBookOptimizationState(targetPath).catch((err) => {
+    logger.warn("use-book-optimization", "loadBookOptimizationState failed", {
+      projectPath: targetPath,
+      error: toErrorMessage(err),
+    })
+    return null
+  })
+  if (isStale()) return null
+  if (!loadedState || loadedState.phase === "idle" || !loadedState.batchId) {
+    return { state: loadedState, drafts: [] }
+  }
+  const rawDrafts = await listBookOptimizationDrafts(targetPath, loadedState.batchId).catch((err) => {
+    logger.warn("use-book-optimization", "listBookOptimizationDrafts failed", {
+      projectPath: targetPath,
+      batchId: loadedState.batchId,
+      error: toErrorMessage(err),
+    })
+    return []
+  })
+  if (isStale()) return null
+  return {
+    state: loadedState,
+    drafts: rawDrafts.filter((draft) => draft.batchId === loadedState.batchId),
+  }
+}
+
+function deriveOptimizationCounts(state: BookOptimizationState | null) {
+  const remainingCount = state ? deriveRemainingOptimizationQueue(state).length : 0
+  const hasResumableBatch = Boolean(state && state.phase !== "idle" && remainingCount > 0)
+  const perChapterValues = state ? Object.values(state.perChapter) : []
+  const readyCount = perChapterValues.filter((ch) => ch.status === "ready").length
+  const manualReviewCount = perChapterValues.filter((ch) => ch.status === "manual_review").length
+  return { remainingCount, hasResumableBatch, readyCount, manualReviewCount }
+}
+
+function mergeBookOptimizationPolicyPatch(
+  prev: BookOptimizationPolicy,
+  patch: Partial<BookOptimizationPolicy>,
+): BookOptimizationPolicy {
+  return normalizeBookOptimizationPolicy({
+    ...prev,
+    ...patch,
+    p0: patch.p0 ? { ...prev.p0, ...patch.p0 } : prev.p0,
+    p1: patch.p1 ? { ...prev.p1, ...patch.p1 } : prev.p1,
+    p2: patch.p2 ? { ...prev.p2, ...patch.p2 } : prev.p2,
+  })
+}
+
+function invalidateInFlightOptimizationWork(refs: {
+  actionSeqRef: MutableRefObject<number>
+  refreshSeqRef: MutableRefObject<number>
+  busyActionRef: MutableRefObject<BookOptimizationBusyAction>
+  abortRef: MutableRefObject<AbortController | null>
+  acceptAbortRef: MutableRefObject<AbortController | null>
+}): void {
+  refs.actionSeqRef.current += 1
+  refs.refreshSeqRef.current += 1
+  refs.busyActionRef.current = null
+  refs.abortRef.current?.abort()
+  refs.abortRef.current = null
+  refs.acceptAbortRef.current?.abort()
+  refs.acceptAbortRef.current = null
 }
 
 function useBookOptimizationRunActions(
@@ -103,10 +224,9 @@ function useBookOptimizationRunActions(
 ) {
   const handlePreflight = useCallback(async () => {
     const d = depsRef.current
-    if (!d.projectPath || d.busyAction) return
-    const startedPath = d.projectPath
-    const seq = ++d.actionSeqRef.current
-    d.setBusyAction("preflight")
+    const ctx = tryBeginBusyAction(d, "preflight")
+    if (!ctx) return
+    const { startedPath, seq } = ctx
     d.setErrorMessage("")
     d.setStatusMessage(tRef.current("reviewCenter.bookOptimization.preflightRunning"))
     try {
@@ -125,18 +245,17 @@ function useBookOptimizationRunActions(
       depsRef.current.setErrorMessage(toErrorMessage(err))
       depsRef.current.setStatusMessage("")
     } finally {
-      if (!isStaleAction(depsRef.current, startedPath, seq)) depsRef.current.setBusyAction(null)
+      finishBusyAction(depsRef.current, startedPath, seq)
     }
   }, [depsRef, tRef])
 
   const handleStartBatch = useCallback(async (forceFresh: boolean) => {
     const d = depsRef.current
-    if (!d.projectPath || d.busyAction) return
-    const startedPath = d.projectPath
-    const seq = ++d.actionSeqRef.current
+    const ctx = tryBeginBusyAction(d, "run")
+    if (!ctx) return
+    const { startedPath, seq } = ctx
     const controller = new AbortController()
     d.abortRef.current = controller
-    d.setBusyAction("run")
     d.setErrorMessage("")
     d.setPendingConfirm(null)
     d.setStatusMessage(tRef.current("reviewCenter.bookOptimization.batchRunning"))
@@ -170,7 +289,7 @@ function useBookOptimizationRunActions(
       depsRef.current.setStatusMessage("")
     } finally {
       if (depsRef.current.abortRef.current === controller) depsRef.current.abortRef.current = null
-      if (!isStaleAction(depsRef.current, startedPath, seq)) depsRef.current.setBusyAction(null)
+      finishBusyAction(depsRef.current, startedPath, seq)
     }
   }, [depsRef, tRef])
 
@@ -188,10 +307,12 @@ function useBookOptimizationReviewActions(
 ) {
   const handleAcceptChapters = useCallback(async (chapterNumbers?: number[], allowManualReview = false) => {
     const d = depsRef.current
-    if (!d.projectPath || d.busyAction) return
-    const startedPath = d.projectPath
-    const seq = ++d.actionSeqRef.current
-    d.setBusyAction("accept")
+    const ctx = tryBeginBusyAction(d, "accept")
+    if (!ctx) return
+    const { startedPath, seq } = ctx
+    const controller = new AbortController()
+    d.acceptAbortRef.current?.abort()
+    d.acceptAbortRef.current = controller
     d.setErrorMessage("")
     d.setPendingConfirm(null)
     d.setStatusMessage(tRef.current("reviewCenter.bookOptimization.acceptWorking"))
@@ -200,6 +321,7 @@ function useBookOptimizationReviewActions(
         chapterNumbers,
         allowManualReview,
         ingestAfterAccept: d.policy.ingestAfterAccept,
+        signal: controller.signal,
       })
       if (isStaleAction(depsRef.current, startedPath, seq)) return
       depsRef.current.setLastAcceptResult(result)
@@ -213,21 +335,33 @@ function useBookOptimizationReviewActions(
           ingested: result.ingestResults.filter((r) => r.status === "ok").length,
         }),
       )
+      const acceptErrors = result.errors ?? []
+      if (acceptErrors.length > 0) {
+        const rawSeparator = tRef.current("reviewCenter.bookOptimization.listSeparator")
+        const separator =
+          rawSeparator && rawSeparator !== "reviewCenter.bookOptimization.listSeparator" ? rawSeparator : "; "
+        depsRef.current.setErrorMessage(formatAcceptErrors(acceptErrors, separator))
+      }
     } catch (err) {
       if (isStaleAction(depsRef.current, startedPath, seq)) return
       depsRef.current.setErrorMessage(toErrorMessage(err))
       depsRef.current.setStatusMessage("")
+      await safeRefreshAfterActionError(depsRef, startedPath, seq, "accept")
     } finally {
-      if (!isStaleAction(depsRef.current, startedPath, seq)) depsRef.current.setBusyAction(null)
+      if (depsRef.current.acceptAbortRef.current === controller) {
+        depsRef.current.acceptAbortRef.current = null
+      }
+      finishBusyAction(depsRef.current, startedPath, seq)
     }
   }, [depsRef, tRef])
 
   const handleRejectChapter = useCallback(async (chapterNumber: number) => {
     const d = depsRef.current
-    if (!d.projectPath || d.busyAction) return
-    const startedPath = d.projectPath
-    const seq = ++d.actionSeqRef.current
+    const ctx = tryBeginBusyAction(d, "reject")
+    if (!ctx) return
+    const { startedPath, seq } = ctx
     d.setErrorMessage("")
+    d.setPendingConfirm(null)
     try {
       await rejectBookOptimizationDraft(startedPath, chapterNumber)
       if (isStaleAction(depsRef.current, startedPath, seq)) return
@@ -238,15 +372,18 @@ function useBookOptimizationReviewActions(
     } catch (err) {
       if (isStaleAction(depsRef.current, startedPath, seq)) return
       depsRef.current.setErrorMessage(toErrorMessage(err))
+      depsRef.current.setStatusMessage("")
+      await safeRefreshAfterActionError(depsRef, startedPath, seq, "reject")
+    } finally {
+      finishBusyAction(depsRef.current, startedPath, seq)
     }
   }, [depsRef, tRef])
 
   const handleDiscardBatch = useCallback(async () => {
     const d = depsRef.current
-    if (!d.projectPath || d.busyAction) return
-    const startedPath = d.projectPath
-    const seq = ++d.actionSeqRef.current
-    d.setBusyAction("discard")
+    const ctx = tryBeginBusyAction(d, "discard")
+    if (!ctx) return
+    const { startedPath, seq } = ctx
     d.setErrorMessage("")
     d.setPendingConfirm(null)
     try {
@@ -262,8 +399,9 @@ function useBookOptimizationReviewActions(
     } catch (err) {
       if (isStaleAction(depsRef.current, startedPath, seq)) return
       depsRef.current.setErrorMessage(toErrorMessage(err))
+      await safeRefreshAfterActionError(depsRef, startedPath, seq, "discard")
     } finally {
-      if (!isStaleAction(depsRef.current, startedPath, seq)) depsRef.current.setBusyAction(null)
+      finishBusyAction(depsRef.current, startedPath, seq)
     }
   }, [depsRef, tRef])
 
@@ -306,7 +444,10 @@ export function useBookOptimization(): UseBookOptimizationResult {
   const [previewDraft, setPreviewDraft] = useState<BookOptimizationDraftArtifact | null>(null)
   const [pendingConfirm, setPendingConfirm] = useState<BookOptimizationConfirmKind>(null)
 
+  const mountedRef = useRef(true)
+  const busyActionRef = useRef<BookOptimizationBusyAction>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const acceptAbortRef = useRef<AbortController | null>(null)
   const refreshSeqRef = useRef(0)
   const actionSeqRef = useRef(0)
   const projectPathRef = useRef(projectPath)
@@ -322,42 +463,40 @@ export function useBookOptimization(): UseBookOptimizationResult {
   const refreshPersisted = useCallback(async () => {
     const seq = ++refreshSeqRef.current
     const targetPath = projectPath
+    const isStale = () =>
+      !mountedRef.current || seq !== refreshSeqRef.current || projectPathRef.current !== targetPath
     if (!targetPath) {
-      setState(null)
-      setDrafts([])
+      if (!isStale()) {
+        setState(null)
+        setDrafts([])
+      }
       return
     }
-    const [loadedState, loadedDrafts] = await Promise.all([
-      loadBookOptimizationState(targetPath).catch((err) => {
-        logger.warn("use-book-optimization", "loadBookOptimizationState failed", {
-          projectPath: targetPath,
-          error: toErrorMessage(err),
-        })
-        return null
-      }),
-      listBookOptimizationDrafts(targetPath).catch((err) => {
-        logger.warn("use-book-optimization", "listBookOptimizationDrafts failed", {
-          projectPath: targetPath,
-          error: toErrorMessage(err),
-        })
-        return []
-      }),
-    ])
-    if (seq !== refreshSeqRef.current || projectPathRef.current !== targetPath) return
-    setState(loadedState)
-    setDrafts(loadedDrafts)
-    if (loadedState?.policy && !suppressPolicyRestoreRef.current) {
-      setPolicy(normalizeBookOptimizationPolicy(loadedState.policy))
+    const loaded = await loadPersistedBookOptimization(targetPath, isStale)
+    if (!loaded || isStale()) return
+    setState(loaded.state)
+    setDrafts(loaded.drafts)
+    if (loaded.state?.policy && !suppressPolicyRestoreRef.current) {
+      setPolicy(normalizeBookOptimizationPolicy(loaded.state.policy))
     }
   }, [projectPath])
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      invalidateInFlightOptimizationWork({ actionSeqRef, refreshSeqRef, busyActionRef, abortRef, acceptAbortRef })
+    }
+  }, [])
+
+  useEffect(() => {
     if (prevProjectPathRef.current !== projectPath) {
       prevProjectPathRef.current = projectPath
-      abortRef.current?.abort()
-      abortRef.current = null
-      actionSeqRef.current += 1
+      invalidateInFlightOptimizationWork({ actionSeqRef, refreshSeqRef, busyActionRef, abortRef, acceptAbortRef })
       suppressPolicyRestoreRef.current = Boolean(pendingPresetRef.current)
+      if (!pendingPresetRef.current) {
+        setPolicy(createBookOptimizationPresetPolicy("serial_threshold_repair"))
+      }
       setBusyAction(null)
       setPreflight(null)
       setProgress(null)
@@ -387,12 +526,6 @@ export function useBookOptimization(): UseBookOptimizationResult {
     consumePendingPreset()
   }, [pendingPreset, consumePendingPreset])
 
-  useEffect(() => () => {
-    abortRef.current?.abort()
-    abortRef.current = null
-    actionSeqRef.current += 1
-  }, [])
-
   const applyPreset = useCallback((preset: "legacy_polish" | "serial_threshold_repair") => {
     suppressPolicyRestoreRef.current = true
     setPolicy(createBookOptimizationPresetPolicy(preset))
@@ -400,30 +533,18 @@ export function useBookOptimization(): UseBookOptimizationResult {
   }, [])
 
   const updatePolicy = useCallback((patch: Partial<BookOptimizationPolicy>) => {
-    setPolicy((prev) =>
-      normalizeBookOptimizationPolicy({
-        ...prev,
-        ...patch,
-        p0: patch.p0 ? { ...prev.p0, ...patch.p0 } : prev.p0,
-        p1: patch.p1 ? { ...prev.p1, ...patch.p1 } : prev.p1,
-        p2: patch.p2 ? { ...prev.p2, ...patch.p2 } : prev.p2,
-      }),
-    )
+    suppressPolicyRestoreRef.current = true
+    setPolicy((prev) => mergeBookOptimizationPolicyPatch(prev, patch))
   }, [])
 
   const actions = useBookOptimizationActions({
-    projectPath, projectPathRef, actionSeqRef, policy, preflight, llmConfig, novelConfig, busyAction, abortRef,
+    projectPath, projectPathRef, mountedRef, actionSeqRef, policy, preflight, llmConfig, novelConfig,
+    busyActionRef, abortRef, acceptAbortRef,
     setPreflight, setProgress, setSummary, setLastAcceptResult, setBusyAction,
     setStatusMessage, setErrorMessage, setPreviewDraft, setPendingConfirm, refreshPersisted,
   })
 
-  const remainingCount = state ? deriveRemainingOptimizationQueue(state).length : 0
-  const hasResumableBatch = Boolean(
-    state && state.phase !== "idle" && remainingCount > 0,
-  )
-  const perChapterValues = state ? Object.values(state.perChapter) : []
-  const readyCount = perChapterValues.filter((ch) => ch.status === "ready").length
-  const manualReviewCount = perChapterValues.filter((ch) => ch.status === "manual_review").length
+  const { remainingCount, hasResumableBatch, readyCount, manualReviewCount } = deriveOptimizationCounts(state)
 
   return {
     projectPath, policy, preflight, state, drafts, progress, summary, lastAcceptResult,

@@ -56,6 +56,7 @@ import {
 import {
   BOOK_OPTIMIZATION_SCHEMA,
   normalizeBookOptimizationPolicy,
+  normalizeBookOptimizationQueue,
   type BookOptimizationChapterState,
   type BookOptimizationChapterStatus,
   type BookOptimizationDraftArtifact,
@@ -577,6 +578,14 @@ async function detectUnacceptedDraftChapters(
   return [...new Set(diskDrafts.map((draft) => draft.chapterNumber))].sort((a, b) => a - b)
 }
 
+function sanitizeBookOptimizationBatchState(state: BookOptimizationState): BookOptimizationState {
+  return {
+    ...state,
+    policy: normalizeBookOptimizationPolicy(state.policy),
+    queue: normalizeBookOptimizationQueue(state.queue),
+  }
+}
+
 async function resolveInitialBatchState(input: {
   projectPath: string
   policy: BookOptimizationPolicy
@@ -839,9 +848,9 @@ export async function runBookOptimization(
     forceFresh,
     now,
   })
-  let state = resolved.state
+  let state = sanitizeBookOptimizationBatchState(resolved.state)
   const { canResume } = resolved
-  const activePolicy = state.policy
+  const initialPolicy = state.policy
 
   const remaining = deriveRemainingOptimizationQueue(state)
   if (remaining.length === 0) {
@@ -853,7 +862,7 @@ export async function runBookOptimization(
   const loadRules = deps.loadBookRulesReadOnly ?? loadBookRulesReadOnly
   const [bookRules, customDeAiSkill, priorRepairSummaries] = await Promise.all([
     loadBookOptimizationRulesFailClosed(projectPath, loadRules, deps.readFile ?? readFile),
-    activePolicy.p1.useDeAiSkill
+    initialPolicy.p1.useDeAiSkill
       ? loadUnifiedDeAiSkillPrompt(projectPath, "整书优化去AI味", undefined).catch((err) => {
           logger.warn("book-optimization", "loadUnifiedDeAiSkillPrompt failed, degrading to null", {
             projectPath,
@@ -862,12 +871,15 @@ export async function runBookOptimization(
           return null
         })
       : Promise.resolve(null),
-    canResume && activePolicy.p0.factLockMode === "consistency_repair"
+    canResume && initialPolicy.p0.factLockMode === "consistency_repair"
       ? restorePriorRepairSummaries(projectPath, state.batchId)
       : Promise.resolve([]),
   ])
 
-  state = await persistInitialBatchState(projectPath, state, canResume, forceFresh, now)
+  state = sanitizeBookOptimizationBatchState(
+    await persistInitialBatchState(projectPath, state, canResume, forceFresh, now),
+  )
+  const activePolicy = state.policy
   const effectiveRemaining = deriveRemainingOptimizationQueue(state)
   const persister = createChapterStatePersister(projectPath, state.batchId, now)
 
@@ -930,7 +942,10 @@ export async function runBookOptimization(
     },
   }
 
-  const concurrency = activePolicy.executionOrder === "serial" ? 1 : activePolicy.concurrency
+  const concurrency =
+    activePolicy.p0.factLockMode === "consistency_repair" || activePolicy.executionOrder === "serial"
+      ? 1
+      : activePolicy.concurrency
   await runBatch(
     effectiveRemaining,
     (chapterNumber) => optimizeSingleChapter(rt, chapterNumber),

@@ -124,4 +124,70 @@ describe("computeMyersDiff (T21 章节级行 diff)", () => {
     expect(reconstructOriginalLines(changes)).toBe(original)
     expect(reconstructReplacementLines(changes)).toBe(replacement)
   })
+
+  it("REV2-022 回归：1200+ token 段落少量修改在 < 50ms 内返回精确最短编辑脚本", () => {
+    const baseTokens = Array.from({ length: 1200 }, (_, i) => `词${i}`)
+    const editedTokens = [...baseTokens]
+    // 在前、中、后散布 5 处局部改写/插入/删除
+    editedTokens[15] = "改词15"
+    editedTokens[420] = "改词420"
+    editedTokens.splice(700, 1) // 删除 1 个 token
+    editedTokens.splice(950, 0, "新增词A", "新增词B") // 插入 2 个 token
+    editedTokens[editedTokens.length - 12] = "改尾词"
+
+    const original = baseTokens.join("\n")
+    const replacement = editedTokens.join("\n")
+
+    const t0 = performance.now()
+    const changes = computeMyersDiff(original, replacement)
+    const elapsed = performance.now() - t0
+
+    expect(elapsed).toBeLessThan(50)
+    expect(reconstructOriginalLines(changes)).toBe(original)
+    expect(reconstructReplacementLines(changes)).toBe(replacement)
+
+    // 精确最短编辑脚本：仅删 4 个、插 5 个，绝不退化为整段删除+整段插入
+    const deletedLines = changes
+      .filter((c) => c.type === "delete")
+      .flatMap((c) => c.text.split("\n"))
+    const insertedLines = changes
+      .filter((c) => c.type === "insert")
+      .flatMap((c) => c.text.split("\n"))
+    expect(deletedLines).toHaveLength(4)
+    expect(insertedLines).toHaveLength(5)
+  })
+
+  it("REV2-022 回归：相同大文本（5000 行）走 O(N) 快速路径", () => {
+    const big = Array.from({ length: 5000 }, (_, i) => `长章段落 ${i}`).join("\n")
+    const t0 = performance.now()
+    const changes = computeMyersDiff(big, big)
+    const elapsed = performance.now() - t0
+
+    expect(elapsed).toBeLessThan(20)
+    expect(changes).toEqual([{ type: "equal", text: big }])
+  })
+
+  it("REV2-022 回归：极端完全无关超长文本触发编辑距离上限保护且保留前后缀与重建不变式", () => {
+    const prefix = ["公共开头一", "公共开头二"]
+    const suffix = ["公共结尾一", "公共结尾二"]
+    const bodyA = Array.from({ length: 1500 }, (_, i) => `甲文独有行-${i}`)
+    const bodyB = Array.from({ length: 1500 }, (_, i) => `乙文独有行-${i}`)
+    const original = [...prefix, ...bodyA, ...suffix].join("\n")
+    const replacement = [...prefix, ...bodyB, ...suffix].join("\n")
+
+    const changes = computeMyersDiff(original, replacement)
+    expect(reconstructOriginalLines(changes)).toBe(original)
+    expect(reconstructReplacementLines(changes)).toBe(replacement)
+    expect(changes[0]).toEqual({ type: "equal", text: prefix.join("\n") })
+    expect(changes[changes.length - 1]).toEqual({ type: "equal", text: suffix.join("\n") })
+  })
+
+  it("边界：空行保留、双空串与交错多处改动重建严格一致", () => {
+    expect(computeMyersDiff("", "")).toEqual([])
+    const orig = "甲\n\n乙\n丙\n丁\n戊"
+    const next = "甲\n乙\n新丙\n丁\n新段\n戊"
+    const changes = computeMyersDiff(orig, next)
+    expect(reconstructOriginalLines(changes)).toBe(orig)
+    expect(reconstructReplacementLines(changes)).toBe(next)
+  })
 })

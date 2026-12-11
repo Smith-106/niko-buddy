@@ -30,6 +30,8 @@ export const BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP = 3
 export const BOOK_OPTIMIZATION_CONCURRENCY_MIN = 1
 export const BOOK_OPTIMIZATION_CONCURRENCY_MAX = 3
 
+export const BOOK_OPTIMIZATION_MIN_GAIN_MIN = 0
+export const BOOK_OPTIMIZATION_MIN_GAIN_MAX = 2
 export const BOOK_OPTIMIZATION_MIN_GAIN_DEFAULT = 0.1
 export const BOOK_OPTIMIZATION_TARGET_MEDIAN_MIN = 6.0
 export const BOOK_OPTIMIZATION_TARGET_MEDIAN_MAX = 9.5
@@ -37,7 +39,10 @@ export const BOOK_OPTIMIZATION_TARGET_MEDIAN_DEFAULT = 8.5
 export const BOOK_OPTIMIZATION_MIN_DIM_MIN = 5.0
 export const BOOK_OPTIMIZATION_MIN_DIM_MAX = 9.5
 export const BOOK_OPTIMIZATION_MIN_DIM_DEFAULT = 7.5
+export const BOOK_OPTIMIZATION_SLOP_PENALTY_MIN = 0
+export const BOOK_OPTIMIZATION_SLOP_PENALTY_MAX = 10
 export const BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT = 5.0
+export const BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH = 1200
 
 export type BookOptimizationPreset = "legacy_polish" | "serial_threshold_repair" | "custom"
 export type BookOptimizationFactLockMode = "strict" | "consistency_repair"
@@ -361,7 +366,14 @@ export function normalizeBookOptimizationPolicy(
       ? raw.p1.mode
       : base.p1.mode
   const maxSlopPenalty = raw?.p1?.maxSlopPenalty !== undefined
-    ? Math.round(clampNumber(raw.p1.maxSlopPenalty, 0, 10, BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT) * 10) / 10
+    ? Math.round(
+        clampNumber(
+          raw.p1.maxSlopPenalty,
+          BOOK_OPTIMIZATION_SLOP_PENALTY_MIN,
+          BOOK_OPTIMIZATION_SLOP_PENALTY_MAX,
+          BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT,
+        ) * 10,
+      ) / 10
     : base.p1.maxSlopPenalty
   const p2Enabled = typeof raw?.p2?.enabled === "boolean" ? raw.p2.enabled : base.p2.enabled
   const targetMedianScore = Math.round(
@@ -413,7 +425,7 @@ export function normalizeBookOptimizationPolicy(
     : undefined
   const extraInstruction =
     typeof raw?.extraInstruction === "string" && raw.extraInstruction.trim()
-      ? raw.extraInstruction.trim().slice(0, 1200)
+      ? raw.extraInstruction.trim().slice(0, BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH)
       : undefined
   return {
     preset,
@@ -444,7 +456,15 @@ export function normalizeBookOptimizationPolicy(
       BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP,
       base.maxRetriesPerChapter,
     ),
-    minGain: Math.round(clampNumber(raw?.minGain, 0, 2, base.minGain) * 100) / 100,
+    minGain:
+      Math.round(
+        clampNumber(
+          raw?.minGain,
+          BOOK_OPTIMIZATION_MIN_GAIN_MIN,
+          BOOK_OPTIMIZATION_MIN_GAIN_MAX,
+          base.minGain,
+        ) * 100,
+      ) / 100,
     maxChaptersPerRun: clampInteger(
       raw?.maxChaptersPerRun,
       1,
@@ -460,4 +480,32 @@ export function normalizeBookOptimizationPolicy(
     ingestAfterAccept: typeof raw?.ingestAfterAccept === "boolean" ? raw.ingestAfterAccept : base.ingestAfterAccept,
     ...(extraInstruction ? { extraInstruction } : {}),
   }
+}
+
+/**
+ * 归一化批次章节队列：过滤非正整数、按首次出现顺序去重，并受硬顶上限截断。
+ */
+export function normalizeBookOptimizationQueue(
+  queue: readonly number[] | undefined,
+  maxChapters: number = BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+): number[] {
+  if (!Array.isArray(queue) || queue.length === 0) return []
+  const cap = clampInteger(
+    maxChapters,
+    1,
+    BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+    BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+  )
+  const seen = new Set<number>()
+  const normalized: number[] = []
+  for (const chapterNumber of queue) {
+    if (typeof chapterNumber !== "number" || !Number.isInteger(chapterNumber) || chapterNumber < 1) {
+      continue
+    }
+    if (seen.has(chapterNumber)) continue
+    seen.add(chapterNumber)
+    normalized.push(chapterNumber)
+    if (normalized.length >= cap) break
+  }
+  return normalized
 }

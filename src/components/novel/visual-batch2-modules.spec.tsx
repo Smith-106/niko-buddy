@@ -368,4 +368,99 @@ describe("Visual Batch 2 Modules", () => {
     ])
     expect(screen.getByTestId("gate-pipeline-node-quality").className).not.toContain("border-success")
   })
+
+  it("REV2-005: deriveStatusDashboardVisualSeries delegates overdue & watermark to analyzeForeshadowingDebt SSOT", () => {
+    const items: Foreshadowing[] = [
+      {
+        id: "adv-fresh",
+        name: "近期已推进",
+        description: "",
+        status: "advanced",
+        plantedChapter: 1,
+        advancedChapters: [18],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "adv-stale",
+        name: "十章未推进",
+        description: "",
+        status: "advanced",
+        plantedChapter: 1,
+        advancedChapters: [5],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "adv-empty",
+        name: "空推进列表",
+        description: "",
+        status: "advanced",
+        plantedChapter: 1,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "planted-by-adv-watermark",
+        name: "随推进水位过期",
+        description: "",
+        status: "planted",
+        plantedChapter: 1,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+    ]
+
+    // anchor 为 20：adv-fresh 距最近推进仅 2 章不应 overdue；adv-stale 距最近推进 15 章应 overdue；adv-empty 保持 normal
+    const series = deriveStatusDashboardVisualSeries({
+      fullCounts: {},
+      edgeGroups: {},
+      foreshadowingItems: items,
+      anchor: 20,
+    })
+    const byId = new Map(series.swimlaneItems.map((i) => [i.id, i]))
+    expect(byId.get("adv-fresh")?.overdue).toBe(false)
+    expect(byId.get("adv-stale")?.overdue).toBe(true)
+    expect(byId.get("adv-empty")?.overdue).toBe(false)
+    expect(byId.get("planted-by-adv-watermark")?.overdue).toBe(true)
+
+    // anchor 低于 advancedChapters 时，水位仍需计入 advancedChapters
+    const lowAnchorSeries = deriveStatusDashboardVisualSeries({
+      fullCounts: {},
+      edgeGroups: {},
+      foreshadowingItems: [
+        {
+          id: "adv-high",
+          name: "高章推进",
+          description: "",
+          status: "advanced",
+          plantedChapter: 2,
+          advancedChapters: [14],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+        {
+          id: "planted-early",
+          name: "早埋未推进",
+          description: "",
+          status: "planted",
+          plantedChapter: 1,
+          advancedChapters: [],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+      ],
+      anchor: 5,
+    })
+    expect(lowAnchorSeries.maxChapter).toBe(14)
+    expect(lowAnchorSeries.swimlaneItems.find((i) => i.id === "planted-early")?.overdue).toBe(true)
+  })
 })

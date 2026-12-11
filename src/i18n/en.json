@@ -7628,5 +7628,111 @@
       "ledgerEmptyPrefix": "No writing or review activity recorded yet (",
       "ledgerEmptySuffix": " is empty). Generate chapters, run checks, or optimize your book to see real pipeline and token stats here."
     }
+  },
+  "followupCenter": {
+    "title": "Follow-up Center",
+    "description": "Review pending revision suggestions and failed manuscript checks in one place, then resolve them before continuing to write.",
+    "loading": "Loading follow-up data…",
+    "ledgerLoadFailed": "Unable to read manuscript check records right now; showing local pending revision tasks only.",
+    "blockedBanner": "Blocked at the \"{{gate}}\" check: resolve this gate before continuing further revisions.",
+    "empty": "No follow-up tasks: there are no pending revision suggestions or failed manuscript checks. Issues found during review will be collected here automatically.",
+    "reviewTypes": {
+      "contradiction": "Contradiction",
+      "duplicate": "Duplicate",
+      "missingPage": "Missing Page",
+      "confirm": "Confirm",
+      "suggestion": "Suggestion"
+    },
+    "gates": {
+      "consistency": {
+        "shortLabel": "Consistency",
+        "title": "Canon Consistency",
+        "stepLabel": "Step 1",
+        "hint": "Characters, timelines, or worldbuilding details may contradict each other. Verify and fix these conflicts before continuing.",
+        "actionLabel": "Fix in Review Center"
+      },
+      "antiAi": {
+        "shortLabel": "Anti-AI",
+        "title": "De-AI Style Check",
+        "stepLabel": "Step 2",
+        "hint": "Some phrasing feels mechanical or overly formulaic. Polish the prose or adjust your Anti-AI rules.",
+        "actionLabel": "Fix in Anti-AI Rules"
+      },
+      "quality": {
+        "shortLabel": "Quality",
+        "title": "Prose & Quality",
+        "stepLabel": "Step 3",
+        "hint": "The chapter score is below your configured threshold. Review the critique notes and polish the draft.",
+        "actionLabel": "Inspect in Review Center"
+      },
+      "fallback": {
+        "shortLabel": "Manuscript Check",
+        "title": "Manuscript Check",
+        "stepLabel": "Check",
+        "hint": "This manuscript check did not pass. Open Review Center to inspect the details.",
+        "actionLabel": "Open Review Center"
+      }
+    },
+    "gateStatus": {
+      "pass": "Passed",
+      "fail": "Failed",
+      "skipped": "Skipped"
+    },
+    "nextStep": {
+      "sectionTitle": "Recommended Next Step",
+      "blockedPrompt": "Resolve the failed \"{{gate}}\" check before writing the next chapter.",
+      "emptyPrompt": "No follow-up items remain. You can continue writing the next chapter.",
+      "pendingPrompt": "{{count}} pending revision items remain. Confirm each item or jump back to the chapter to edit.",
+      "goCanonCorrection": "Open Canon Editor",
+      "continueWriting": "Continue in Chapters"
+    },
+    "blocking": {
+      "heading": "Failed Checks Requiring Attention ({{count}})",
+      "itemFailed": "{{title}} failed",
+      "primaryBlocker": "Primary Blocker · Fix First",
+      "blockedByGate": "Resolve \"{{gate}}\" first",
+      "evidenceCount": "{{count}} check records found"
+    },
+    "items": {
+      "heading": "Revision Tasks ({{pending}} pending / {{resolved}} resolved)",
+      "resolveAll": "Resolve All Pending",
+      "clearResolved": "Clear Resolved",
+      "pendingHeading": "Pending ({{count}})",
+      "resolve": "Done",
+      "dismiss": "Dismiss",
+      "chapterEntriesHeading": "Chapter Review Records ({{count}})",
+      "chapterEntryTitle": "Chapter {{chapter}} Review",
+      "chapterEntryFindings": "{{count}} notes",
+      "entryStatusResolved": "Completed",
+      "entryStatusPending": "Pending",
+      "openInChapter": "Jump to Chapter",
+      "markResolved": "Mark Done",
+      "resolvedHeading": "Resolved ({{count}})",
+      "resolvedBadge": "Resolved",
+      "resolvedWithAction": "Resolved ({{action}})",
+      "remove": "Remove"
+    },
+    "openNote": {
+      "noProject": "No active project; cannot jump to chapter.",
+      "chapterNotFound": "Chapter file not found; cannot jump to the passage.",
+      "chapterReadFailed": "Failed to open the chapter file; cannot jump to the passage.",
+      "noMatchingAnchor": "No matching passage found; opened the chapter only."
+    },
+    "telemetry": {
+      "summary": "View Review Engine Details & Retry History (Troubleshooting Only)",
+      "description": "Automatically recorded gate check and retry metrics for diagnosing model and rule performance; for daily writing, focus on the revision tasks above.",
+      "loopHeading": "Revision Repair History (Repair Rate {{closureRate}} · False Positive {{fpRate}})",
+      "loopTotals": "Failed {{failRuns}} · Repaired {{corrections}} · False Positives {{falsePositives}} · Open {{openFailRuns}}",
+      "gateRates": "Repair Rate {{closureRate}} · False Positive {{fpRate}}",
+      "gateCounts": "Failed {{failRuns}} / Repaired {{corrections}} / FP {{falsePositives}} / Open {{openFailRuns}}",
+      "retryHeading": "Latest Re-check Comparison ({{count}})",
+      "verdictChanged": "{{before}} → {{after}} (Changed)",
+      "verdictUnchanged": "{{before}} → {{after}} (Unchanged)",
+      "scoreDelta": "Score {{before}} → {{after}} ({{delta}})",
+      "evidenceDelta": "Records {{before}} → {{after}} ({{delta}})",
+      "modelSwapped": "Model Switched {{before}} → {{after}}",
+      "modelSame": "Model {{model}}",
+      "replayChain": "Replay {{before}} → {{after}}"
+    }
   }
 }

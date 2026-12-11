@@ -17,7 +17,6 @@ import {
   isNovelHostPortsRegistered,
   type NovelChatStatePort,
 } from "@/lib/novel/host-port"
-import type { BookAnalysisState } from "@/stores/book-analysis-store"
 import {
   clearProjectSessionActive,
   consumeColdStartResetSkip,
@@ -33,45 +32,15 @@ type ChatStoreResetPatch = Partial<NovelChatStatePort> & {
   inputDraftsById: Record<string, string>
 }
 
-interface ResettableBookAnalysisStorePort {
-  getState?: () => Partial<BookAnalysisState>
-  setState?: (partial: Partial<BookAnalysisState>) => void
-}
-
 function resetBookAnalysisStore(): void {
   if (!isNovelHostPortsRegistered()) return
-  const bookAnalysisStore = getNovelHostPorts().bookAnalysisStore as
-    | ResettableBookAnalysisStorePort
-    | undefined
-  if (!bookAnalysisStore) return
+  const bookAnalysisStore = getNovelHostPorts().bookAnalysisStore
+  if (!bookAnalysisStore || typeof bookAnalysisStore.getState !== "function") return
 
-  const currentState =
-    typeof bookAnalysisStore.getState === "function" ? bookAnalysisStore.getState() : undefined
-  if (Array.isArray(currentState?.tasks)) {
-    for (const task of currentState.tasks) {
-      task.abortController?.abort()
-    }
+  const currentState = bookAnalysisStore.getState()
+  if (typeof currentState?.reset === "function") {
+    currentState.reset()
   }
-
-  if (typeof bookAnalysisStore.setState === "function") {
-    bookAnalysisStore.setState({
-      tasks: [],
-      currentTaskId: null,
-      selectedResultPath: null,
-      currentResult: null,
-      showResultViewer: false,
-      selectedLibraryBookId: null,
-      recognitionStatus: "idle",
-      recognizedCharacters: [],
-      selectedCharacterIds: [],
-      recognitionError: undefined,
-      pendingRecognitionTaskId: null,
-    })
-    return
-  }
-
-  currentState?.hydrateTasks?.([])
-  currentState?.clearRecognition?.()
 }
 
 export function resetProjectStores(): void {
@@ -90,6 +59,7 @@ export function resetProjectStores(): void {
 
     getReviewStorePort().setState({
       items: [],
+      novelReviewEntries: [],
     })
 
     getActivityStorePort().setState({

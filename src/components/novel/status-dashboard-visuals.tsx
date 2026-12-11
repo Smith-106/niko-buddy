@@ -10,7 +10,7 @@
 import { useMemo, useState } from "react"
 import type { TFunction } from "i18next"
 import { ArrowUpRight, BookOpenCheck, Compass, GitBranch, GitFork, LayoutList, Lightbulb, Route, Users } from "lucide-react"
-import { NOVEL_RELATION_LABELS } from "@/lib/novel"
+import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
 import type { CanonFact } from "@/lib/novel/canon"
 import type { CharacterState } from "@/lib/novel/character"
 import type { Foreshadowing } from "@/lib/novel/memory"
@@ -302,7 +302,11 @@ function StatusDashboardForeshadowingCard({
   )
 
   return (
-    <section aria-labelledby="dashboard-foreshadowing" className="editorial-paper-sheet p-4">
+    <section
+      aria-labelledby="dashboard-foreshadowing"
+      data-testid="dashboard-card-foreshadowing"
+      className="editorial-paper-sheet p-4"
+    >
       <DashboardForeshadowingHeader
         foreshadowingView={foreshadowingView}
         mode={mode}
@@ -312,14 +316,7 @@ function StatusDashboardForeshadowingCard({
       />
 
       {foreshadowingView && foreshadowingView.total > 0 ? (
-        <div data-testid="dashboard-card-foreshadowing" className="space-y-3 text-sm">
-          <span className="sr-only">
-            {t("visualStudio.statusDashboard.foreshadowingCounts", {
-              planted: foreshadowingView.statusCounts["planted"] ?? 0,
-              advanced: foreshadowingView.statusCounts["advanced"] ?? 0,
-              resolved: foreshadowingView.statusCounts["resolved"] ?? 0,
-            })}
-          </span>
+        <div className="space-y-3 text-sm">
           {mode === "tree" ? (
             <ForeshadowingPlotTree
               rows={chainModel.rows}
@@ -378,7 +375,7 @@ function StatusDashboardForeshadowingCard({
           )}
         </div>
       ) : (
-        <p data-testid="dashboard-card-foreshadowing" className="text-sm text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           {emptyText}
         </p>
       )}

@@ -51,7 +51,13 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 import * as fsCommands from "@/commands/fs"
 import { listBookOptimizationDrafts, loadBookOptimizationDraft, loadBookOptimizationDraftDetailed, saveBookOptimizationDraft } from "./drafts"
-import { createBookOptimizationState, loadBookOptimizationState, saveBookOptimizationState } from "./resume"
+import {
+  createBookOptimizationState,
+  deriveRemainingOptimizationQueue,
+  loadBookOptimizationState,
+  resumeBookOptimizationState,
+  saveBookOptimizationState,
+} from "./resume"
 import {
   acceptBookOptimizationDrafts,
   BookOptimizationUnacceptedDraftsError,
@@ -64,9 +70,15 @@ import {
 } from "./scheduler"
 import { isAllowedBookOptimizationChapterPath } from "./scheduler-accept"
 import {
+  BOOK_OPTIMIZATION_CONCURRENCY_MAX,
+  BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH,
+  BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+  BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP,
   createBookOptimizationPresetPolicy,
+  normalizeBookOptimizationQueue,
   type BookOptimizationGateSnapshot,
   type BookOptimizationPreflightReport,
+  type BookOptimizationState,
 } from "./types"
 
 const PROJECT = "/test-novel"
@@ -1453,5 +1465,123 @@ describe("book-optimization scheduler & draft-first accept", () => {
     expect(nextSummary.passed).toBe(1)
     expect(nextSummary.batchId).not.toBe("orphan-batch")
     expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(false)
+  })
+
+  it("REV2-004: resumeBookOptimizationState 与 normalizeBookOptimizationQueue 强制归一化篡改策略并去重截断队列至硬顶 60", () => {
+    const oversizedRawQueue = [1, 1, 2, 0, -5, 2, ...Array.from({ length: 80 }, (_, i) => i + 3)]
+    expect(normalizeBookOptimizationQueue(oversizedRawQueue)).toHaveLength(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP)
+    expect(normalizeBookOptimizationQueue(oversizedRawQueue).slice(0, 4)).toEqual([1, 2, 3, 4])
+
+    const tamperedState: BookOptimizationState = {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "tampered-resume-batch",
+      phase: "paused",
+      policy: {
+        ...createBookOptimizationPresetPolicy("legacy_polish"),
+        p0: { requireZeroErrors: true, factLockMode: "consistency_repair" },
+        p1: { mode: "block", maxSlopPenalty: 99, useDeAiSkill: true },
+        p2: { enabled: true, targetMedianScore: 15, minDimensionScore: 9.8 },
+        maxRetriesPerChapter: 99,
+        minGain: 9,
+        maxChaptersPerRun: 500,
+        executionOrder: "concurrent",
+        concurrency: 99,
+        extraInstruction: "超长指令".repeat(500),
+      },
+      startedAt: "2026-12-10T05:00:00.000Z",
+      updatedAt: "2026-12-10T05:01:00.000Z",
+      queue: oversizedRawQueue,
+      perChapter: {
+        1: { status: "running", attempts: 1, retriesUsed: 0 },
+        2: { status: "passed", attempts: 1, retriesUsed: 0 },
+      },
+    }
+
+    const resumed = resumeBookOptimizationState(tamperedState, () => "2026-12-10T05:02:00.000Z")
+    expect(resumed.phase).toBe("running")
+    expect(resumed.policy.p0.factLockMode).toBe("consistency_repair")
+    expect(resumed.policy.executionOrder).toBe("serial")
+    expect(resumed.policy.concurrency).toBe(1)
+    expect(resumed.policy.maxRetriesPerChapter).toBe(BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP)
+    expect(resumed.policy.maxChaptersPerRun).toBe(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP)
+    expect(resumed.policy.p1.maxSlopPenalty).toBe(10)
+    expect(resumed.policy.p2.targetMedianScore).toBe(9.5)
+    expect(resumed.policy.p2.minDimensionScore).toBe(9.5)
+    expect(resumed.policy.minGain).toBe(2)
+    expect(resumed.policy.extraInstruction?.length).toBe(BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH)
+    expect(resumed.queue).toHaveLength(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP)
+    expect(new Set(resumed.queue).size).toBe(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP)
+    expect(resumed.perChapter[1]?.status).toBe("pending")
+    expect(deriveRemainingOptimizationQueue(resumed)).not.toContain(2)
+    expect(deriveRemainingOptimizationQueue(resumed)).toHaveLength(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP - 1)
+  })
+
+  it("REV2-004: runBookOptimization 续跑分支对磁盘重复队列去重、串行守卫 consistency_repair，并对越界持久化状态 fail-closed", async () => {
+    const ch1Path = seedChapter(1, "续跑第一章原文。")
+    const ch2Path = seedChapter(2, "续跑第二章原文。")
+    const ch3Path = seedChapter(3, "续跑第三章原文。")
+
+    // 1. 磁盘持久化含重复章节号的 paused 状态（数量 <= 60 合法），续跑时必须去重且严格串行执行
+    const repairPolicy = createBookOptimizationPresetPolicy("legacy_polish")
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "resume-dedup-serial-batch",
+      phase: "paused",
+      policy: repairPolicy,
+      startedAt: "2026-12-10T06:00:00.000Z",
+      updatedAt: "2026-12-10T06:01:00.000Z",
+      queue: [1, 1, 2, 2, 3, 2],
+      perChapter: {
+        1: { status: "passed", attempts: 1, retriesUsed: 0 },
+      },
+    })
+
+    // 注意：直接覆盖写入 memFs 以模拟绕过 saveBookOptimizationState 的磁盘重复 queue
+    const statusPath = `${PROJECT}/.novel/status.json`
+    const rawStatus = JSON.parse(memFs.get(statusPath)!) as { book_optimization: BookOptimizationState }
+    rawStatus.book_optimization.queue = [1, 1, 2, 2, 3, 2]
+    memFs.set(statusPath, JSON.stringify(rawStatus))
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const evaluatedChapters: number[] = []
+    const summary = await runBookOptimization(PROJECT, {
+      policy: {
+        ...createBookOptimizationPresetPolicy("serial_threshold_repair"),
+        executionOrder: "concurrent",
+        concurrency: BOOK_OPTIMIZATION_CONCURRENCY_MAX,
+      },
+      llmConfig: LLM,
+      preflight: makePreflight([1, 2, 3]),
+      deps: {
+        findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : n === 2 ? ch2Path : ch3Path),
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+        evaluateChapter: async (ctx) => {
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          evaluatedChapters.push(ctx.chapterNumber)
+          await new Promise((r) => setTimeout(r, 15))
+          inFlight -= 1
+          return { snapshot: makeSnapshot({ overallPassed: true }) }
+        },
+      },
+    })
+
+    expect(summary.batchId).toBe("resume-dedup-serial-batch")
+    expect(summary.total).toBe(3)
+    expect(maxInFlight).toBe(1)
+    expect(evaluatedChapters).toEqual([2, 3])
+    const finalPersisted = await loadBookOptimizationState(PROJECT)
+    expect(finalPersisted?.queue).toEqual([1, 2, 3])
+
+    // 2. 磁盘被篡改为越界 policy/queue（如 consistency_repair + concurrent 或 queue > 60）时，loadBookOptimizationState 必须 fail-closed 返回 null
+    const tamperedDisk = JSON.parse(memFs.get(statusPath)!) as { book_optimization: Record<string, unknown> }
+    tamperedDisk.book_optimization.policy = {
+      ...repairPolicy,
+      executionOrder: "concurrent",
+      concurrency: 3,
+    }
+    memFs.set(statusPath, JSON.stringify(tamperedDisk))
+    expect(await loadBookOptimizationState(PROJECT)).toBeNull()
   })
 })

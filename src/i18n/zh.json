@@ -7628,5 +7628,111 @@
       "ledgerEmptyPrefix": "当前项目还没有写作或审稿运行记录（",
       "ledgerEmptySuffix": " 为空）。完成章节生成、审稿检查或整书优化后，这里会自动展示真实的流程统计与 Token 耗时。"
     }
+  },
+  "followupCenter": {
+    "title": "跟进中心",
+    "description": "集中查看待处理的修改建议与未通过的稿件检查，逐项处理后即可安心继续写作。",
+    "loading": "跟进数据装载中…",
+    "ledgerLoadFailed": "暂时无法读取审稿检查记录，当前仅显示本地待处理修改建议。",
+    "blockedBanner": "当前卡在「{{gate}}」检查：请先处理这一项，通过后再继续后续修改。",
+    "empty": "暂无跟进任务：目前没有待处理的修改建议或未通过的稿件检查。审稿发现问题后会自动汇总在这里。",
+    "reviewTypes": {
+      "contradiction": "矛盾",
+      "duplicate": "重复",
+      "missingPage": "缺页",
+      "confirm": "待确认",
+      "suggestion": "建议"
+    },
+    "gates": {
+      "consistency": {
+        "shortLabel": "一致性",
+        "title": "设定一致性",
+        "stepLabel": "第 1 关",
+        "hint": "正文中可能存在人物、时间线或世界观设定前后矛盾，建议先核对并修正后再继续写作。",
+        "actionLabel": "去审查中心修复"
+      },
+      "antiAi": {
+        "shortLabel": "反 AI",
+        "title": "去 AI 味检查",
+        "stepLabel": "第 2 关",
+        "hint": "部分句式或措辞机械感偏重，建议润色表达或调整反 AI 规则。",
+        "actionLabel": "去反 AI 规则修复"
+      },
+      "quality": {
+        "shortLabel": "质量",
+        "title": "文笔与质量",
+        "stepLabel": "第 3 关",
+        "hint": "当前章节评分未达到设定门槛，建议先查看审稿意见并润色修改。",
+        "actionLabel": "去审查中心查看"
+      },
+      "fallback": {
+        "shortLabel": "稿件检查",
+        "title": "稿件检查",
+        "stepLabel": "检查项",
+        "hint": "该项稿件检查未通过，建议前往审查中心查看详情。",
+        "actionLabel": "去审查中心"
+      }
+    },
+    "gateStatus": {
+      "pass": "通过",
+      "fail": "未通过",
+      "skipped": "已跳过"
+    },
+    "nextStep": {
+      "sectionTitle": "下一步建议",
+      "blockedPrompt": "先处理未通过的「{{gate}}」检查，再继续写下一章。",
+      "emptyPrompt": "现在没有需要跟进的修改项，可以直接继续写下一章。",
+      "pendingPrompt": "当前有 {{count}} 项待处理修改建议，逐条确认或回到正文修改即可。",
+      "goCanonCorrection": "去设定校正",
+      "continueWriting": "去章节库继续写"
+    },
+    "blocking": {
+      "heading": "需要优先处理的未通过检查（{{count}}）",
+      "itemFailed": "{{title}}未通过",
+      "primaryBlocker": "首要阻塞 · 请优先处理",
+      "blockedByGate": "需先解决「{{gate}}」",
+      "evidenceCount": "发现 {{count}} 条检查记录"
+    },
+    "items": {
+      "heading": "返修任务（待处理 {{pending}} / 已解决 {{resolved}}）",
+      "resolveAll": "一键完成全部待处理",
+      "clearResolved": "清空已解决",
+      "pendingHeading": "待处理（{{count}}）",
+      "resolve": "完成",
+      "dismiss": "忽略",
+      "chapterEntriesHeading": "章节审查记录（{{count}}）",
+      "chapterEntryTitle": "第 {{chapter}} 章审查",
+      "chapterEntryFindings": "{{count}} 条意见",
+      "entryStatusResolved": "已完成",
+      "entryStatusPending": "待处理",
+      "openInChapter": "回到正文",
+      "markResolved": "标记完成",
+      "resolvedHeading": "已解决（{{count}}）",
+      "resolvedBadge": "已解决",
+      "resolvedWithAction": "已解决（{{action}}）",
+      "remove": "移除"
+    },
+    "openNote": {
+      "noProject": "没有项目，不能回到正文。",
+      "chapterNotFound": "找不到这一章，没有可以跳的句子。",
+      "chapterReadFailed": "章节打不开，没有跳到句子。",
+      "noMatchingAnchor": "没有对得上的原句，只打开了这一章。"
+    },
+    "telemetry": {
+      "summary": "查看审稿引擎明细与重试记录（仅排错参考）",
+      "description": "以下为系统自动记录的历次审稿检查与重试统计，便于排查模型和规则效果；日常写作只需处理上方的待修任务即可。",
+      "loopHeading": "历史修复统计（修复率 {{closureRate}} · 误报率 {{fpRate}}）",
+      "loopTotals": "累计未通过 {{failRuns}} 次 · 已修复 {{corrections}} 次 · 误报 {{falsePositives}} 次 · 待处理 {{openFailRuns}} 次",
+      "gateRates": "修复率 {{closureRate}} · 误报率 {{fpRate}}",
+      "gateCounts": "未通过 {{failRuns}} / 已修 {{corrections}} / 误报 {{falsePositives}} / 待处理 {{openFailRuns}}",
+      "retryHeading": "最近复检变化对比（{{count}}）",
+      "verdictChanged": "{{before}} → {{after}}（结果已变）",
+      "verdictUnchanged": "{{before}} → {{after}}（结果未变）",
+      "scoreDelta": "分数 {{before}} → {{after}}（{{delta}}）",
+      "evidenceDelta": "记录 {{before}} → {{after}}（{{delta}}）",
+      "modelSwapped": "换模型 {{before}} → {{after}}",
+      "modelSame": "模型 {{model}}",
+      "replayChain": "回放 {{before}} → {{after}}"
+    }
   }
 }

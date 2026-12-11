@@ -6,8 +6,9 @@
  * mounted under SoulView when `selectedSoulTab === "workstation"`.
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { useKeyedDebouncedPersist } from "@/hooks/use-debounced-persist"
 import { useWikiStore } from "@/stores/wiki-store"
 import {
   listBindableNovelCharacters,
@@ -91,15 +92,21 @@ async function loadStudioBundle(projectPath: string): Promise<LoadedStudioBundle
   }
 }
 
-export function SoulCharacterWorkstation() {
-  const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
-  const setSelectedReviewDimension = useWikiStore((s) => s.setSelectedReviewDimension)
+const DRAFT_SAVE_DEBOUNCE_MS = 400
 
-  const projectPath = project ? normalizePath(project.path) : ""
+async function loadWorkstationDraftStore(projectPath: string) {
+  const loaded = await loadCharacterWorkstationStore(projectPath)
+  return Object.keys(loaded.entries).length === 0
+    ? migrateLegacyWorkstationDrafts(projectPath)
+    : loaded
+}
+
+function useSoulWorkstationController(
+  projectPath: string,
+  dataVersion: number,
+  bumpDataVersion?: () => void,
+) {
+  const { t } = useTranslation()
   const [characters, setCharacters] = useState<CharacterWorkstationItem[]>([])
   const [projection, setProjection] = useState<SettingProjection | null>(null)
   const [structuredEntries, setStructuredEntries] = useState<StructuredWorkstationRelation[]>([])
@@ -109,6 +116,33 @@ export function SoulCharacterWorkstation() {
   const [commitNotice, setCommitNotice] = useState<string | null>(null)
   const [commitError, setCommitError] = useState<string | null>(null)
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
+  const committingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const { schedule: scheduleDraftPersist, flushAll: flushDraftPersist } = useKeyedDebouncedPersist<{
+    projectPath: string
+    draft: string
+  }>((id, payload) => {
+    persistQueueRef.current = persistQueueRef.current
+      .then(async () => {
+        await saveCharacterWorkstationDraft(payload.projectPath, id, payload.draft)
+      })
+      .catch((err: unknown) => {
+        logger.warn("[soul-workstation] save draft failed", toErrorMessage(err))
+        if (mountedRef.current && projectPathRef.current === payload.projectPath) {
+          setCommitError(toErrorMessage(err))
+        }
+      })
+  }, DRAFT_SAVE_DEBOUNCE_MS)
 
   useEffect(() => {
     if (!projectPath) {
@@ -123,14 +157,7 @@ export function SoulCharacterWorkstation() {
     setLoading(true)
     setCommitNotice(null)
     setCommitError(null)
-    void Promise.all([
-      loadStudioBundle(projectPath),
-      loadCharacterWorkstationStore(projectPath).then((loaded) =>
-        Object.keys(loaded.entries).length === 0
-          ? migrateLegacyWorkstationDrafts(projectPath)
-          : loaded,
-      ),
-    ])
+    void Promise.all([loadStudioBundle(projectPath), loadWorkstationDraftStore(projectPath)])
       .then(([loadedBundle, loadedStore]) => {
         if (cancelled) return
         setCharacters(loadedBundle.characters)
@@ -147,39 +174,103 @@ export function SoulCharacterWorkstation() {
       })
     return () => {
       cancelled = true
+      flushDraftPersist()
     }
-  }, [projectPath, dataVersion])
+  }, [projectPath, dataVersion, flushDraftPersist])
 
-  const handleDraftChange = (id: string, draft: string) => {
-    setDrafts((prev) => ({ ...prev, [id]: draft }))
+  const handleDraftChange = useCallback(
+    (id: string, draft: string) => {
+      setDrafts((prev) => ({ ...prev, [id]: draft }))
+      setCommitNotice(null)
+      setCommitError(null)
+      const currentProjectPath = projectPathRef.current
+      if (!currentProjectPath) return
+      scheduleDraftPersist(id, { projectPath: currentProjectPath, draft })
+    },
+    [scheduleDraftPersist],
+  )
+
+  const handleActiveCharacterChange = useCallback(() => {
+    flushDraftPersist()
     setCommitNotice(null)
     setCommitError(null)
-    if (!projectPath) return
-    persistQueueRef.current = persistQueueRef.current
-      .then(async () => {
-        await saveCharacterWorkstationDraft(projectPath, id, draft)
-      })
-      .catch((err: unknown) => {
-        logger.warn("[soul-workstation] save draft failed", toErrorMessage(err))
-        setCommitError(toErrorMessage(err))
-      })
-  }
+  }, [flushDraftPersist])
 
-  const handleCommit = async (character: CharacterWorkstationItem, draftText: string) => {
-    if (!projectPath || committingId) return
-    setCommittingId(character.id)
-    setCommitNotice(null)
-    setCommitError(null)
-    try {
-      const result = await syncWorkstationDraftToCanonicalEntity(projectPath, character, draftText)
-      setCommitNotice(t("novel.workstation.commitSuccess", { name: character.name, path: result.entityPath }))
-      bumpDataVersion?.()
-    } catch (err: unknown) {
-      setCommitError(toErrorMessage(err))
-    } finally {
-      setCommittingId(null)
-    }
+  const handleCommit = useCallback(
+    async (character: CharacterWorkstationItem, draftText: string) => {
+      const currentProjectPath = projectPathRef.current
+      if (!currentProjectPath || committingRef.current) return
+      committingRef.current = true
+      setCommittingId(character.id)
+      setCommitNotice(null)
+      setCommitError(null)
+      try {
+        // 先冲刷全部待落盘草稿并等待串行写队列清空，避免提交与防抖写盘竞争
+        flushDraftPersist()
+        await persistQueueRef.current
+        const result = await syncWorkstationDraftToCanonicalEntity(
+          currentProjectPath,
+          character,
+          draftText,
+        )
+        if (!mountedRef.current || projectPathRef.current !== currentProjectPath) return
+        setCommitNotice(t("novel.workstation.commitSuccess", { name: character.name, path: result.entityPath }))
+        bumpDataVersion?.()
+      } catch (err: unknown) {
+        if (mountedRef.current && projectPathRef.current === currentProjectPath) {
+          setCommitError(toErrorMessage(err))
+        }
+      } finally {
+        committingRef.current = false
+        if (mountedRef.current) {
+          setCommittingId(null)
+        }
+      }
+    },
+    [bumpDataVersion, flushDraftPersist, t],
+  )
+
+  return {
+    characters, projection, structuredEntries, drafts, loading,
+    committingId, commitNotice, commitError, flushDraftPersist,
+    handleDraftChange, handleActiveCharacterChange, handleCommit,
   }
+}
+
+export function SoulCharacterWorkstation() {
+  const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
+  const dataVersion = useWikiStore((s) => s.dataVersion)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const navigateWithReturn = useWikiStore((s) => s.navigateWithReturn)
+  const setSelectedReviewDimension = useWikiStore((s) => s.setSelectedReviewDimension)
+
+  const projectPath = project ? normalizePath(project.path) : ""
+  const {
+    characters,
+    projection,
+    structuredEntries,
+    drafts,
+    loading,
+    committingId,
+    commitNotice,
+    commitError,
+    flushDraftPersist,
+    handleDraftChange,
+    handleActiveCharacterChange,
+    handleCommit,
+  } = useSoulWorkstationController(projectPath, dataVersion, bumpDataVersion)
+
+  const handleJumpToWorldLibrary = useCallback(() => {
+    flushDraftPersist()
+    navigateWithReturn?.("worldLibrary", { worldLibraryTarget: { sectionId: "people-relations" } })
+  }, [flushDraftPersist, navigateWithReturn])
+
+  const handleJumpToReview = useCallback(() => {
+    flushDraftPersist()
+    setSelectedReviewDimension?.("character-report")
+    navigateWithReturn?.("reviewCenter")
+  }, [flushDraftPersist, navigateWithReturn, setSelectedReviewDimension])
 
   if (!projectPath) {
     return (
@@ -210,21 +301,13 @@ export function SoulCharacterWorkstation() {
       structuredEntries={structuredEntries}
       drafts={drafts}
       onBasicDraftChange={handleDraftChange}
-      onActiveCharacterChange={() => {
-        setCommitNotice(null)
-        setCommitError(null)
-      }}
+      onActiveCharacterChange={handleActiveCharacterChange}
       onCommitToCharacter={handleCommit}
       committingId={committingId}
       commitNotice={commitNotice}
       commitError={commitError}
-      onJumpToWorldLibrary={() =>
-        navigateWithReturn?.("worldLibrary", { worldLibraryTarget: { sectionId: "people-relations" } })
-      }
-      onJumpToReview={() => {
-        setSelectedReviewDimension?.("character-report")
-        navigateWithReturn?.("reviewCenter")
-      }}
+      onJumpToWorldLibrary={handleJumpToWorldLibrary}
+      onJumpToReview={handleJumpToReview}
     />
   )
 }

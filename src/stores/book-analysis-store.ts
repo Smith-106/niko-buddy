@@ -74,6 +74,8 @@ export interface BookAnalysisState {
   getTaskByProject: (projectPath: string) => BookAnalysisTask | null
   getCurrentTask: () => BookAnalysisTask | null
   hydrateTasks: (tasks: BookAnalysisTask[]) => void
+  /** 中止全部活跃分析任务并重置全部项目相关状态，供跨项目切换时通过宿主端口调用。 */
+  reset: () => void
 }
 
 /** Counter for unique task identifiers. */
@@ -304,6 +306,26 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
     // Replace any persisted task summaries (typically restored on startup).
     // Running/paused tasks are already remapped to an interrupted "error" status by the caller.
     set({ tasks })
+  },
+
+  reset: () => {
+    for (const task of get().tasks) {
+      task.abortController?.abort()
+    }
+    set({
+      tasks: [],
+      currentTaskId: null,
+      selectedResultPath: null,
+      currentResult: null,
+      showResultViewer: false,
+      selectedLibraryBookId: null,
+      sidebarRefreshCounter: 0,
+      recognitionStatus: "idle",
+      recognizedCharacters: [],
+      selectedCharacterIds: [],
+      recognitionError: undefined,
+      pendingRecognitionTaskId: null,
+    })
   },
 }))
 

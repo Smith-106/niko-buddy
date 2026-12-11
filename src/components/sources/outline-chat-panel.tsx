@@ -355,6 +355,12 @@ async function streamOutlineEditChat(
   )
 }
 
+function isAbortLikeError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") return true
+  const msg = toErrorMessage(err)
+  return !msg || msg.toLowerCase().includes("aborted")
+}
+
 function handleOutlineStreamError(
   convId: string,
   err: unknown,
@@ -368,7 +374,7 @@ function handleOutlineStreamError(
     replaceLastAssistant(convId, partial)
   } else {
     const errorMsg = toErrorMessage(err)
-    if (errorMsg && !errorMsg.includes("aborted")) {
+    if (errorMsg && !isAbortLikeError(err)) {
       replaceLastAssistant(convId, `生成失败：${errorMsg}`)
     } else if (removeLastMessage) {
       removeLastMessage(convId)
@@ -452,11 +458,19 @@ function OutlineStreamAutoScroller({
   return null
 }
 
+interface ActiveOutlineStream {
+  convId: string
+  controller: AbortController
+  assistantAdded: boolean
+  finalized: boolean
+  abortedBy: "user" | "unmount" | null
+}
+
 interface OutlineStreamDeps {
   projectPath: string
   llmConfig: ReturnType<typeof useWikiStore.getState>["llmConfig"]
   novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]
-  abortRef: React.MutableRefObject<AbortController | null>
+  activeStreamRef: React.MutableRefObject<ActiveOutlineStream | null>
   userScrolledUpRef: React.MutableRefObject<boolean>
   addMessage: (id: string, msg: OutlineChatMessage) => void
   replaceLastAssistant: (id: string, content: string, sources?: string[]) => void
@@ -465,28 +479,68 @@ interface OutlineStreamDeps {
   setIsStreaming: (v: boolean) => void
 }
 
+function settleStoppedStream(
+  stream: ActiveOutlineStream,
+  deps: Pick<
+    OutlineStreamDeps,
+    "activeStreamRef" | "replaceLastAssistant" | "removeLastMessage" | "setStreamingContent" | "setIsStreaming"
+  >,
+): void {
+  if (stream.finalized) return
+  stream.finalized = true
+  if (deps.activeStreamRef.current === stream) {
+    deps.activeStreamRef.current = null
+  }
+  flushStreamingContent()
+  const partial = useOutlineChatStore.getState().streamingContent
+  if (partial) {
+    deps.replaceLastAssistant(stream.convId, partial)
+  } else if (stream.assistantAdded) {
+    deps.removeLastMessage(stream.convId)
+  }
+  deps.setStreamingContent("")
+  deps.setIsStreaming(false)
+}
+
 async function runOutlineSendFlow(convId: string, prompt: string, deps: OutlineStreamDeps) {
   const effectiveLlmConfig = resolveNovelModel(deps.llmConfig, deps.novelConfig, "writing")
   deps.addMessage(convId, { id: crypto.randomUUID(), role: "user", content: prompt })
+  const stream: ActiveOutlineStream = {
+    convId,
+    controller: new AbortController(),
+    assistantAdded: false,
+    finalized: false,
+    abortedBy: null,
+  }
+  deps.activeStreamRef.current = stream
   deps.setIsStreaming(true)
   deps.setStreamingContent("")
   deps.userScrolledUpRef.current = false
   try {
     const { outlineContext, outlineSources } = await assembleOutlineContextWithWeb(deps.projectPath, prompt)
+    if (stream.finalized || stream.controller.signal.aborted) return
     const allMsgs = [...(useOutlineChatStore.getState().conversations.find(c => c.id === convId)?.messages ?? [])]
     const { hasEditIntent, agentSuffix, fileListStr } = await resolveOutlineEditIntentPayload(prompt, deps.projectPath)
+    if (stream.finalized || stream.controller.signal.aborted) return
     const historyMessages: ChatMessage[] = allMsgs.map(m => ({ role: m.role as "user" | "assistant", content: m.content }))
     let result = ""
-    const appendToResult = (token: string) => { result += token; deps.setStreamingContent(result) }
+    const appendToResult = (token: string) => {
+      if (stream.finalized || stream.controller.signal.aborted) return
+      result += token
+      deps.setStreamingContent(result)
+    }
     const deepStream = createDeepThinkingStreamRenderer()
-    const updateDeepResult = (content: string) => { result = content; deps.setStreamingContent(result) }
-    const controller = new AbortController()
-    deps.abortRef.current = controller
+    const updateDeepResult = (content: string) => {
+      if (stream.finalized || stream.controller.signal.aborted) return
+      result = content
+      deps.setStreamingContent(result)
+    }
     deps.addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: "", sources: outlineSources })
+    stream.assistantAdded = true
 
     if (hasEditIntent) {
       const systemPrompt = `你是一个专业的小说大纲编辑助手。以下是当前小说的大纲、章节内容和用户明确要求检索的网页资料，请根据用户的问题进行大纲相关的讨论和创作。\n\n${outlineContext}${agentSuffix}${fileListStr}`
-      await streamOutlineEditChat(effectiveLlmConfig, systemPrompt, historyMessages, controller.signal, appendToResult)
+      await streamOutlineEditChat(effectiveLlmConfig, systemPrompt, historyMessages, stream.controller.signal, appendToResult)
     } else {
       await runDeepOutlineGeneration(
         {
@@ -498,23 +552,36 @@ async function runOutlineSendFlow(convId: string, prompt: string, deps: OutlineS
           onFinalContent: (c) => updateDeepResult(deepStream.appendFinal(c)),
         },
         undefined,
-        controller.signal,
+        stream.controller.signal,
       )
     }
+    if (stream.finalized || stream.controller.signal.aborted) return
     // Markdown 质量流水线：对完成的大纲内容做结构化修复（AI 修复失败时保留原内容）
     result = await finalizeStructuredMarkdownMessage(result, {
       enabled: true,
       repairWithAi: ({ content, maxTokens }) =>
-        repairMarkdownFormatWithAi({ content, llmConfig: effectiveLlmConfig, signal: controller.signal, maxTokens }),
+        repairMarkdownFormatWithAi({ content, llmConfig: effectiveLlmConfig, signal: stream.controller.signal, maxTokens }),
       onFailure: () => { toast.info("Markdown 格式自动修复未完全通过，已保留内容最完整的版本。") },
     })
+    if (stream.finalized || stream.controller.signal.aborted) return
+    stream.finalized = true
     deps.replaceLastAssistant(convId, result, outlineSources)
     deps.setStreamingContent("")
   } catch (err) {
-    handleOutlineStreamError(convId, err, deps.replaceLastAssistant, deps.setStreamingContent, deps.removeLastMessage)
+    if (stream.finalized) return
+    stream.finalized = true
+    handleOutlineStreamError(
+      convId,
+      err,
+      deps.replaceLastAssistant,
+      deps.setStreamingContent,
+      stream.assistantAdded ? deps.removeLastMessage : undefined,
+    )
   } finally {
-    deps.setIsStreaming(false)
-    deps.abortRef.current = null
+    if (deps.activeStreamRef.current === stream) {
+      deps.activeStreamRef.current = null
+      deps.setIsStreaming(false)
+    }
   }
 }
 
@@ -526,19 +593,31 @@ async function runOutlineRegenerateFlow(convId: string, msgIndex: number, deps: 
   useOutlineChatStore.setState((s) => ({
     conversations: s.conversations.map(c => (c.id === convId ? { ...c, messages: targetMessages } : c)),
   }))
+  const stream: ActiveOutlineStream = {
+    convId,
+    controller: new AbortController(),
+    assistantAdded: false,
+    finalized: false,
+    abortedBy: null,
+  }
+  deps.activeStreamRef.current = stream
   deps.setIsStreaming(true)
   deps.setStreamingContent("")
   deps.userScrolledUpRef.current = false
   try {
     const { context, sources } = await loadOutlineContext(deps.projectPath)
+    if (stream.finalized || stream.controller.signal.aborted) return
     const chatMessages: ChatMessage[] = targetMessages.map(m => ({ role: m.role as "user" | "assistant", content: m.content }))
     const lastUserRequest = [...targetMessages].reverse().find((m) => m.role === "user")?.content ?? "请基于已有大纲重新生成。"
     let result = ""
     const deepStream = createDeepThinkingStreamRenderer()
-    const updateDeepResult = (content: string) => { result = content; deps.setStreamingContent(result) }
-    const controller = new AbortController()
-    deps.abortRef.current = controller
+    const updateDeepResult = (content: string) => {
+      if (stream.finalized || stream.controller.signal.aborted) return
+      result = content
+      deps.setStreamingContent(result)
+    }
     deps.addMessage(convId, { id: crypto.randomUUID(), role: "assistant", content: "", sources })
+    stream.assistantAdded = true
     await runDeepOutlineGeneration(
       {
         llmConfig: effectiveLlmConfig, userRequest: lastUserRequest, context,
@@ -549,15 +628,27 @@ async function runOutlineRegenerateFlow(convId: string, msgIndex: number, deps: 
         onFinalContent: (c) => updateDeepResult(deepStream.appendFinal(c)),
       },
       undefined,
-      controller.signal,
+      stream.controller.signal,
     )
+    if (stream.finalized || stream.controller.signal.aborted) return
+    stream.finalized = true
     deps.replaceLastAssistant(convId, result, sources)
     deps.setStreamingContent("")
   } catch (err) {
-    handleOutlineStreamError(convId, err, deps.replaceLastAssistant, deps.setStreamingContent)
+    if (stream.finalized) return
+    stream.finalized = true
+    handleOutlineStreamError(
+      convId,
+      err,
+      deps.replaceLastAssistant,
+      deps.setStreamingContent,
+      stream.assistantAdded ? deps.removeLastMessage : undefined,
+    )
   } finally {
-    deps.setIsStreaming(false)
-    deps.abortRef.current = null
+    if (deps.activeStreamRef.current === stream) {
+      deps.activeStreamRef.current = null
+      deps.setIsStreaming(false)
+    }
   }
 }
 
@@ -754,6 +845,49 @@ const OutlineChatComposer = React.memo(function OutlineChatComposer({
   )
 })
 
+function useOutlineChatStreamLifecycle(params: {
+  replaceLastAssistant: (id: string, content: string, sources?: string[]) => void
+  removeLastMessage: (id: string) => void
+  setStreamingContent: (content: string) => void
+  setIsStreaming: (v: boolean) => void
+}) {
+  const { replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming } = params
+  const activeStreamRef = useRef<ActiveOutlineStream | null>(null)
+  const setStreamingContentRef = useRef(setStreamingContent)
+  setStreamingContentRef.current = setStreamingContent
+  const setIsStreamingRef = useRef(setIsStreaming)
+  setIsStreamingRef.current = setIsStreaming
+
+  useEffect(() => {
+    return () => {
+      const stream = activeStreamRef.current
+      if (!stream) return
+      stream.abortedBy = "unmount"
+      stream.finalized = true
+      activeStreamRef.current = null
+      setStreamingContentRef.current("")
+      setIsStreamingRef.current(false)
+      stream.controller.abort()
+    }
+  }, [])
+
+  const handleStop = useCallback(() => {
+    const stream = activeStreamRef.current
+    if (!stream) return
+    stream.abortedBy = "user"
+    settleStoppedStream(stream, {
+      activeStreamRef,
+      replaceLastAssistant,
+      removeLastMessage,
+      setStreamingContent,
+      setIsStreaming,
+    })
+    stream.controller.abort()
+  }, [replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming])
+
+  return { activeStreamRef, handleStop }
+}
+
 export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -776,7 +910,12 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   const [saveStatus, setSaveStatus] = useState("")
   const [copied, setCopied] = useState<string | null>(null)
   const [unpackOutlineContent, setUnpackOutlineContent] = useState<string | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
+  const { activeStreamRef, handleStop } = useOutlineChatStreamLifecycle({
+    replaceLastAssistant,
+    removeLastMessage,
+    setStreamingContent,
+    setIsStreaming,
+  })
 
   useEffect(() => {
     if (!loaded) void loadFromDisk()
@@ -797,10 +936,10 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
     }
     const convId = activeConversationId ?? createConversation()
     await runOutlineSendFlow(convId, prompt, {
-      projectPath: project.path, llmConfig, novelConfig, abortRef, userScrolledUpRef,
+      projectPath: project.path, llmConfig, novelConfig, activeStreamRef, userScrolledUpRef,
       addMessage, replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming,
     })
-  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, createConversation, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
+  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, createConversation, activeStreamRef, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
 
   const handleGenerateSection = useCallback((title: string, requestHint: string) => {
     void handleSend(`请继续生成「${title}」。${requestHint} 请基于已有大纲、章节内容和项目记忆直接输出该分项内容，结构清晰，可保存为大纲。`)
@@ -814,16 +953,6 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
     createConversation()
   }, [createConversation])
 
-  const handleStop = useCallback(() => {
-    abortRef.current?.abort()
-    flushStreamingContent()
-    const partial = useOutlineChatStore.getState().streamingContent
-    if (partial && activeConversationId) replaceLastAssistant(activeConversationId, partial)
-    setStreamingContent("")
-    setIsStreaming(false)
-    abortRef.current = null
-  }, [activeConversationId, replaceLastAssistant, setStreamingContent, setIsStreaming])
-
   const handleRegenerate = useCallback(async (msgIndex: number) => {
     if (!project || isStreaming || !activeConversationId) return
     const effectiveLlmConfig = resolveNovelModel(llmConfig, novelConfig, "writing")
@@ -832,10 +961,10 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
       return
     }
     await runOutlineRegenerateFlow(activeConversationId, msgIndex, {
-      projectPath: project.path, llmConfig, novelConfig, abortRef, userScrolledUpRef,
+      projectPath: project.path, llmConfig, novelConfig, activeStreamRef, userScrolledUpRef,
       addMessage, replaceLastAssistant, removeLastMessage, setStreamingContent, setIsStreaming,
     })
-  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
+  }, [project, isStreaming, llmConfig, novelConfig, activeConversationId, activeStreamRef, addMessage, replaceLastAssistant, removeLastMessage, setIsStreaming, setStreamingContent, userScrolledUpRef])
 
   const handleCopy = useCallback((content: string, id: string) => {
     navigator.clipboard.writeText(content).then(() => {

@@ -9,8 +9,22 @@
 export { deleteNovelSourceMemory } from "../delete-source-memory"
 export { runFactCheck } from "../fact-snapshot"
 export type { FactCheckReport, FactCheckResult } from "../fact-snapshot"
-export { analyzeForeshadowingDebt } from "../foreshadowing-debt"
-export type { ForeshadowingDebtReport, ForeshadowingDebtItem, ForeshadowingDebtOptions } from "../foreshadowing-debt"
+export {
+  DEFAULT_ADVANCED_STALE,
+  DEFAULT_DENSITY_LIMIT,
+  DEFAULT_PLANTED_STALE,
+  analyzeForeshadowingDebt,
+  classifyForeshadowingDebtItem,
+  resolveForeshadowingWatermark,
+} from "../foreshadowing-debt"
+export type {
+  ForeshadowingActiveDebtLevel,
+  ForeshadowingDebtItem,
+  ForeshadowingDebtLevel,
+  ForeshadowingDebtOptions,
+  ForeshadowingDebtReport,
+  ForeshadowingItemDebtClassification,
+} from "../foreshadowing-debt"
 export { applyBulkDeleteAndAbandon, applyCleanupIssue, cleanupIssueKey, ruleBasedCleanupIssues, toForeshadowingSummary } from "../foreshadowing-cleanup"
 export type { CleanupApplyAction, CleanupIssue, ForeshadowingSummary } from "../foreshadowing-cleanup"
 export { ABANDONABLE_STATUSES, createEmptyForeshadowingStore, getActiveForeshadowings, getForeshadowingWatermark, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker } from "../foreshadowing-tracker"

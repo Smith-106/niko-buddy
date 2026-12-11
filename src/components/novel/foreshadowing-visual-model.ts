@@ -10,9 +10,18 @@
  */
 
 import type { Edge, Node } from "@xyflow/react"
-import type { Foreshadowing, ForeshadowingStatus } from "@/lib/novel/memory"
+import {
+  analyzeForeshadowingDebt,
+  resolveForeshadowingWatermark,
+  type Foreshadowing,
+  type ForeshadowingDebtItem,
+  type ForeshadowingDebtLevel,
+  type ForeshadowingDebtReport,
+  type ForeshadowingStatus,
+} from "@/lib/novel/memory"
 
-export type ForeshadowingDebtLevel = "critical" | "warning" | "normal" | "resolved" | "abandoned"
+export { resolveForeshadowingWatermark }
+export type { ForeshadowingDebtLevel }
 export type ForeshadowingVisualStatusFilter = "all" | "open" | "critical" | "warning" | "resolved" | "abandoned"
 export type ForeshadowingChainSort = "urgency" | "planted" | "recent"
 export type ForeshadowingTreeGroupBy = "character" | "volume" | "theme"
@@ -54,6 +63,7 @@ export interface ForeshadowingChainModel {
   readonly viewStartChapter: number
   readonly viewEndChapter: number
   readonly watermark: number
+  readonly debtReport: ForeshadowingDebtReport
   readonly presets: readonly ChapterWindowPreset[]
   readonly availableCharacters: readonly string[]
   readonly counts: {
@@ -137,9 +147,6 @@ export interface ForeshadowingFlowGraph {
   readonly edges: Edge[]
 }
 
-const PLANTED_STALE_THRESHOLD = 5
-const ADVANCED_STALE_THRESHOLD = 10
-
 const DEFAULT_THEME_STOP_WORDS = new Set([
   "unknown", "secret", "clue", "issue", "plan", "system", "center", "record", "status", "chapter",
 ])
@@ -171,47 +178,6 @@ function dedupeSortedChapters(chapters: readonly number[]): number[] {
     }
   }
   return Array.from(set).sort((a, b) => a - b)
-}
-
-/** 结合伏笔记录与参考锚点计算当前书籍章节水位。 */
-export function resolveForeshadowingWatermark(
-  items: readonly Foreshadowing[],
-  anchor?: number | null,
-): number {
-  let maxCh = typeof anchor === "number" && Number.isFinite(anchor) && anchor >= 1 ? Math.floor(anchor) : 1
-  for (const item of items) {
-    maxCh = Math.max(maxCh, normalizePositiveChapter(item.plantedChapter, 1))
-    for (const ch of safeList(item.advancedChapters)) {
-      maxCh = Math.max(maxCh, normalizePositiveChapter(ch, 1))
-    }
-    if (item.resolvedChapter !== undefined) {
-      maxCh = Math.max(maxCh, normalizePositiveChapter(item.resolvedChapter, 1))
-    }
-  }
-  return maxCh
-}
-
-function classifyDebtLevel(
-  status: ForeshadowingStatus,
-  plantedChapter: number,
-  lastAdvancedChapter: number | undefined,
-  watermark: number,
-): { debtLevel: ForeshadowingDebtLevel; staleChapters: number } {
-  if (status === "resolved") return { debtLevel: "resolved", staleChapters: 0 }
-  if (status === "abandoned") return { debtLevel: "abandoned", staleChapters: 0 }
-  const chaptersSincePlanted = Math.max(0, watermark - plantedChapter)
-  const chaptersSinceAdvanced =
-    lastAdvancedChapter !== undefined ? Math.max(0, watermark - lastAdvancedChapter) : chaptersSincePlanted
-  if (status === "planted" && chaptersSincePlanted >= PLANTED_STALE_THRESHOLD) {
-    return { debtLevel: "critical", staleChapters: chaptersSincePlanted }
-  }
-  if (status === "advanced" && lastAdvancedChapter !== undefined && chaptersSinceAdvanced >= ADVANCED_STALE_THRESHOLD) {
-    return { debtLevel: "warning", staleChapters: chaptersSinceAdvanced }
-  }
-  if (status === "advanced" && lastAdvancedChapter === undefined && chaptersSincePlanted >= ADVANCED_STALE_THRESHOLD) {
-    return { debtLevel: "warning", staleChapters: chaptersSincePlanted }
-  }
-  return { debtLevel: "normal", staleChapters: chaptersSinceAdvanced }
 }
 
 function inferEntityMatches(item: Foreshadowing, sortedKnownEntities: readonly string[]): string[] {
@@ -303,18 +269,34 @@ function buildThemeAssignment(
 function buildSingleChainRow(
   item: Foreshadowing,
   watermark: number,
+  debtItem: ForeshadowingDebtItem | undefined,
   sortedEntities: readonly string[],
   themes: readonly string[],
 ): ForeshadowingChainRow {
   const planted = normalizePositiveChapter(item.plantedChapter, 1)
-  const rawAdvanced = dedupeSortedChapters(safeList(item.advancedChapters)).filter((ch) => ch > planted)
+  const rawAdvanced = dedupeSortedChapters(safeList(item.advancedChapters)).filter((ch) => ch >= planted)
   const resolved =
     item.status === "resolved"
       ? normalizePositiveChapter(item.resolvedChapter ?? rawAdvanced[rawAdvanced.length - 1] ?? planted, planted)
       : undefined
   const filteredAdvanced = resolved !== undefined ? rawAdvanced.filter((ch) => ch < resolved) : rawAdvanced
   const lastAdvanced = filteredAdvanced.length > 0 ? filteredAdvanced[filteredAdvanced.length - 1] : undefined
-  const { debtLevel, staleChapters } = classifyDebtLevel(item.status, planted, lastAdvanced, watermark)
+  const debtLevel: ForeshadowingDebtLevel =
+    item.status === "resolved"
+      ? "resolved"
+      : item.status === "abandoned"
+        ? "abandoned"
+        : debtItem?.debtLevel ?? "normal"
+  const staleChapters =
+    item.status === "resolved" || item.status === "abandoned"
+      ? 0
+      : item.status === "planted"
+        ? Math.max(0, debtItem?.chaptersSincePlanted ?? watermark - planted)
+        : Math.max(
+            0,
+            debtItem?.chaptersSinceAdvanced ??
+              (lastAdvanced !== undefined ? watermark - lastAdvanced : watermark - planted),
+          )
 
   const milestones: ForeshadowingMilestone[] = [{ kind: "planted", chapter: planted }]
   for (const ch of filteredAdvanced) {
@@ -453,15 +435,26 @@ export function buildForeshadowingChainModel(params: {
   } = params
 
   const watermark = resolveForeshadowingWatermark(items, anchor)
+  const debtReport = analyzeForeshadowingDebt({ items: [...items], lastUpdated: "" }, watermark)
   const sortedEntities = Array.from(
     new Set(knownEntities.map((e) => e.trim()).filter((e) => e.length >= 2)),
   ).sort((a, b) => b.length - a.length)
   const stopWords = buildStopWordSet(themeStopWords)
   const themeMap = buildThemeAssignment(items, stopWords)
 
-  const allRows = items.map((item) =>
-    buildSingleChainRow(item, watermark, sortedEntities, themeMap.get(item.id) ?? []),
-  )
+  const debtById = new Map(debtReport.items.map((item) => [item.id, item]))
+  let debtCursor = 0
+  const allRows = items.map((item) => {
+    const isActive = item.status === "planted" || item.status === "advanced"
+    const indexedDebt = isActive ? debtReport.items[debtCursor++] : undefined
+    const debtItem =
+      indexedDebt && indexedDebt.id === item.id
+        ? indexedDebt
+        : isActive
+          ? debtById.get(item.id)
+          : undefined
+    return buildSingleChainRow(item, watermark, debtItem, sortedEntities, themeMap.get(item.id) ?? [])
+  })
 
   const minChapter = allRows.length > 0 ? Math.min(...allRows.map((r) => r.startChapter)) : 1
   const maxChapter = Math.max(watermark, ...allRows.map((r) => r.endChapter), 1)
@@ -507,6 +500,7 @@ export function buildForeshadowingChainModel(params: {
     viewStartChapter: activePreset?.start ?? minChapter,
     viewEndChapter: activePreset?.end ?? maxChapter,
     watermark,
+    debtReport,
     presets,
     availableCharacters,
     counts: { total: allRows.length, open, critical, warning, resolved, abandoned },

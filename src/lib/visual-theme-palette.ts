@@ -6,7 +6,7 @@
  * 并监听根节点 `class` / `data-theme` 变更，确保 6 套主题（含宣纸水墨与暗色）对比度清晰自然。
  */
 
-import { useEffect, useState } from "react"
+import { useSyncExternalStore } from "react"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface VisualThemePalette {
@@ -54,30 +54,73 @@ const DARK_FALLBACK: VisualThemePalette = {
   destructive: "#e05c53",
 }
 
-function colorToCanvasString(raw: string, fallback: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return fallback
-  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed)) return trimmed
-  if (typeof document === "undefined") return fallback
+const MAX_COLOR_CACHE_ENTRIES = 256
+const MAX_PALETTE_CACHE_ENTRIES = 16
+
+const resolvedColorCache = new Map<string, string | null>()
+const paletteBySignature = new Map<string, VisualThemePalette>()
+const paletteListeners = new Set<() => void>()
+
+let sharedColorCtx: CanvasRenderingContext2D | null | undefined = undefined
+let currentPaletteSnapshot: VisualThemePalette | null = null
+let sharedThemeObserver: MutationObserver | null = null
+let sharedColorSchemeQuery: MediaQueryList | null = null
+let sharedColorSchemeHandler: (() => void) | null = null
+
+function getSharedColorContext(): CanvasRenderingContext2D | null {
+  if (typeof document === "undefined") return null
+  if (sharedColorCtx !== undefined) return sharedColorCtx
   try {
     const canvas = document.createElement("canvas")
     canvas.width = 1
     canvas.height = 1
-    const ctx = canvas.getContext("2d")
-    if (!ctx || typeof ctx.getImageData !== "function") return fallback
+    const ctx = canvas.getContext?.("2d", { willReadFrequently: true }) ?? null
+    sharedColorCtx = ctx && typeof ctx.getImageData === "function" ? ctx : null
+  } catch (err) {
+    logger.warn("visual-theme-palette", "canvas 2d context init failed", {
+      error: toErrorMessage(err),
+    })
+    sharedColorCtx = null
+  }
+  return sharedColorCtx
+}
+
+function setBoundedCacheEntry<T>(cache: Map<string, T>, maxEntries: number, key: string, value: T): void {
+  if (cache.size >= maxEntries && !cache.has(key)) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) cache.delete(oldestKey)
+  }
+  cache.set(key, value)
+}
+
+function colorToCanvasString(raw: string, fallback: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return fallback
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(trimmed)) return trimmed
+  if (resolvedColorCache.has(trimmed)) {
+    return resolvedColorCache.get(trimmed) ?? fallback
+  }
+  const ctx = getSharedColorContext()
+  if (!ctx) return fallback
+  try {
     ctx.clearRect(0, 0, 1, 1)
     // 先置为全透明，防止无效 CSS 色值被静默忽略后沿用默认的纯黑 #000000
     ctx.fillStyle = "rgba(0, 0, 0, 0)"
     ctx.fillStyle = trimmed
     ctx.fillRect(0, 0, 1, 1)
     const data = ctx.getImageData(0, 0, 1, 1).data
-    if (data[3] === 0) return fallback
-    if (data[3] < 255) {
+    let resolved: string | null = null
+    if (data[3] === 0) {
+      resolved = null
+    } else if (data[3] < 255) {
       const alpha = Number((data[3] / 255).toFixed(3))
-      return `rgba(${data[0]}, ${data[1]}, ${data[2]}, ${alpha})`
+      resolved = `rgba(${data[0]}, ${data[1]}, ${data[2]}, ${alpha})`
+    } else {
+      const hex = (n: number) => n.toString(16).padStart(2, "0")
+      resolved = `#${hex(data[0])}${hex(data[1])}${hex(data[2])}`
     }
-    const hex = (n: number) => n.toString(16).padStart(2, "0")
-    return `#${hex(data[0])}${hex(data[1])}${hex(data[2])}`
+    setBoundedCacheEntry(resolvedColorCache, MAX_COLOR_CACHE_ENTRIES, trimmed, resolved)
+    return resolved ?? fallback
   } catch (err) {
     logger.warn("visual-theme-palette", "canvas color resolve fallback", {
       raw: trimmed,
@@ -114,17 +157,24 @@ function isSamePalette(a: VisualThemePalette, b: VisualThemePalette): boolean {
   )
 }
 
-export function readVisualThemePalette(): VisualThemePalette {
-  if (typeof window === "undefined" || typeof document === "undefined") {
-    return LIGHT_FALLBACK
-  }
-  const root = document.documentElement
+function getActiveThemeSignature(root: HTMLElement): string {
+  const dataTheme = root.getAttribute("data-theme") ?? ""
+  const className = root.className.trim()
+  const prefersDark =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? Boolean(window.matchMedia("(prefers-color-scheme: dark)")?.matches)
+      : false
+  return `${dataTheme}|${className}|${prefersDark ? "1" : "0"}`
+}
+
+function computeVisualThemePalette(root: HTMLElement): VisualThemePalette {
+  const dataTheme = root.getAttribute("data-theme")
   const isDark =
     root.classList.contains("dark") ||
     root.classList.contains("deep-blue") ||
-    root.getAttribute("data-theme") === "dark" ||
-    root.getAttribute("data-theme") === "midnight" ||
-    root.getAttribute("data-theme") === "deep-blue"
+    dataTheme === "dark" ||
+    dataTheme === "midnight" ||
+    dataTheme === "deep-blue"
   const fb = isDark ? DARK_FALLBACK : LIGHT_FALLBACK
   const styles = window.getComputedStyle(root)
 
@@ -142,6 +192,27 @@ export function readVisualThemePalette(): VisualThemePalette {
     warning: readTokenColor(styles, "--warning-foreground", fb.warning),
     destructive: readTokenColor(styles, "--destructive", fb.destructive),
   }
+}
+
+export function readVisualThemePalette(): VisualThemePalette {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return LIGHT_FALLBACK
+  }
+  const root = document.documentElement
+  const signature = getActiveThemeSignature(root)
+  const cached = paletteBySignature.get(signature)
+  if (cached) {
+    currentPaletteSnapshot = cached
+    return cached
+  }
+  const computed = computeVisualThemePalette(root)
+  const stable =
+    currentPaletteSnapshot && isSamePalette(currentPaletteSnapshot, computed)
+      ? currentPaletteSnapshot
+      : computed
+  setBoundedCacheEntry(paletteBySignature, MAX_PALETTE_CACHE_ENTRIES, signature, stable)
+  currentPaletteSnapshot = stable
+  return stable
 }
 
 const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
@@ -232,23 +303,98 @@ export function canRenderCanvasCharts(): boolean {
   return cachedCanvasChartSupport
 }
 
-export function useVisualThemePalette(): VisualThemePalette {
-  const [palette, setPalette] = useState<VisualThemePalette>(() => readVisualThemePalette())
-
-  useEffect(() => {
-    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return
-    const sync = () => {
-      const next = readVisualThemePalette()
-      setPalette((prev) => (isSamePalette(prev, next) ? prev : next))
+function notifyPaletteListenersIfChanged(): void {
+  const prev = currentPaletteSnapshot
+  const next = readVisualThemePalette()
+  if (!prev || !isSamePalette(prev, next)) {
+    for (const listener of paletteListeners) {
+      listener()
     }
-    sync()
-    const observer = new MutationObserver(sync)
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "data-theme", "style"],
-    })
-    return () => observer.disconnect()
-  }, [])
+  }
+}
 
-  return palette
+function ensureSharedThemeObservers(): void {
+  if (
+    typeof document !== "undefined" &&
+    typeof MutationObserver !== "undefined" &&
+    !sharedThemeObserver
+  ) {
+    sharedThemeObserver = new MutationObserver(notifyPaletteListenersIfChanged)
+    sharedThemeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    })
+  }
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    !sharedColorSchemeQuery
+  ) {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)")
+    if (mq) {
+      const handler = () => notifyPaletteListenersIfChanged()
+      if (typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", handler)
+        sharedColorSchemeQuery = mq
+        sharedColorSchemeHandler = handler
+      } else if (typeof mq.addListener === "function") {
+        mq.addListener(handler)
+        sharedColorSchemeQuery = mq
+        sharedColorSchemeHandler = handler
+      }
+    }
+  }
+}
+
+function teardownSharedThemeObservers(): void {
+  if (sharedThemeObserver) {
+    sharedThemeObserver.disconnect()
+    sharedThemeObserver = null
+  }
+  if (sharedColorSchemeQuery && sharedColorSchemeHandler) {
+    if (typeof sharedColorSchemeQuery.removeEventListener === "function") {
+      sharedColorSchemeQuery.removeEventListener("change", sharedColorSchemeHandler)
+    } else if (typeof sharedColorSchemeQuery.removeListener === "function") {
+      sharedColorSchemeQuery.removeListener(sharedColorSchemeHandler)
+    }
+    sharedColorSchemeQuery = null
+    sharedColorSchemeHandler = null
+  }
+}
+
+function subscribeToVisualThemePalette(listener: () => void): () => void {
+  paletteListeners.add(listener)
+  if (paletteListeners.size === 1) {
+    ensureSharedThemeObservers()
+  }
+  return () => {
+    paletteListeners.delete(listener)
+    if (paletteListeners.size === 0) {
+      teardownSharedThemeObservers()
+    }
+  }
+}
+
+function getServerVisualThemePalette(): VisualThemePalette {
+  return LIGHT_FALLBACK
+}
+
+/** 测试辅助函数：清空色值/调色板缓存与共享 Canvas 上下文，必要时回收无订阅观测器。 */
+export function resetVisualThemePaletteCache(): void {
+  resolvedColorCache.clear()
+  paletteBySignature.clear()
+  sharedColorCtx = undefined
+  currentPaletteSnapshot = null
+  cachedCanvasChartSupport = null
+  if (paletteListeners.size === 0) {
+    teardownSharedThemeObservers()
+  }
+}
+
+export function useVisualThemePalette(): VisualThemePalette {
+  return useSyncExternalStore(
+    subscribeToVisualThemePalette,
+    readVisualThemePalette,
+    getServerVisualThemePalette,
+  )
 }

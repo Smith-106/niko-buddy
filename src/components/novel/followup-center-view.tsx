@@ -4,34 +4,38 @@
  * 数据源（只读派生＋本地 store，零写账本）：
  *   - 返修任务：@/stores/review-store 的 useReviewStore（items / novelReviewEntries）。
  *     单条完成/忽略走 resolveItem / dismissItem / dismissNovelReviewEntry；
- *     一键完成跳过矛盾项。清空已解决只删已解决条目，未解决的章节审查留下；
- *     回到正文：章节文件里对得上原句才高亮那一句，对不上只打开章并说明；
- *   - 阻塞队列：运行事件账本经 buildBlockingQueue 派生——真实位置是
- *     @/lib/novel/director-followup.ts（非 dashboard-evidence.ts），签名
- *     (ledger: RunEventLedger) => readonly BlockingQueueItem[]，经 @/lib/novel
- *     barrel 导出；门阻塞横幅经 buildDashboardEvidenceSnapshot 派生；
- *   - 闭环指标与重试差分：run-events 账本经 buildCorrectionLoopStats（repair-loop.ts）
- *     与 diffLatestGateRetries（gate-retry-diff.ts）只读派生，空账本/无 fail 或无重试对
- *     时不渲染冗余区块；
- *   - 账本装载：props.ledger 显式注入优先，否则经 loadRunEventLedgerStore(
- *     createFsRunEventLedgerStoreDeps(), projectPath) 只读加载。
+ *     一键完成跳过矛盾项。清空已解决通过 clearResolvedAll 原子清理已解决条目，保留未解决项；
+ *     回到正文：先查章并确认文件可读再切换视图，并校验项目路径与挂载/序号新鲜度，
+ *     对得上原句才高亮，对不上只打开章并说明；
+ *   - 阻塞队列：运行事件账本经 buildBlockingQueue 派生，门阻塞横幅经
+ *     buildDashboardEvidenceSnapshot 派生；
+ *   - 闭环指标与重试差分：run-events 账本经 buildCorrectionLoopStats 与
+ *     diffLatestGateRetries 只读派生，空账本/无 fail 或无重试对时不渲染冗余区块；
+ *   - 账本装载：props.ledger 显式注入优先，否则经 loadRunEventLedgerStore 只读加载，
+ *     输入变化时重置失败/加载/提示状态并用取消标志＋项目路径守卫异步竞态。
  *
- * 诚实面：返修清单与阻塞队列均为空 → data-testid="followup-empty" 空态，
- * 不渲染 followup-items / followup-blocking；账本缺失/读取失败 → 门状态未知，
- * 仅展示本地返修任务，不臆造门状态。
- *
- * 纪律：仅经 @/lib/novel barrel 导入 novel 能力（T18 窄接口门禁），
- * 不 deep import @/lib/novel/*；所需符号 barrel 均已导出，无缺口。
+ * 纪律：仅经 @/lib/novel barrel 导入 novel 能力（T18 窄接口门禁），不 deep import @/lib/novel/*。
  *
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
 import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import { FollowupVisualSummary } from "./governance-visual-widgets"
-import { buildBlockingQueue, buildCorrectionLoopStats, buildDashboardEvidenceSnapshot, createFsRunEventLedgerStoreDeps, createRunEventLedger, diffLatestGateRetries, findChapterFileByNumber, loadRunEventLedgerStore } from "@/lib/novel"
+import {
+  buildBlockingQueue,
+  buildCorrectionLoopStats,
+  buildDashboardEvidenceSnapshot,
+  createFsRunEventLedgerStoreDeps,
+  createRunEventLedger,
+  diffLatestGateRetries,
+  findChapterFileByNumber,
+  loadRunEventLedgerStore,
+} from "@/lib/novel"
 import type { BlockingQueueItem } from "@/lib/novel/director"
 import type { GateRetryDiff } from "@/lib/novel/governance"
 import type { EvidenceSnapshot } from "@/lib/novel/memory"
@@ -47,29 +51,11 @@ export interface FollowupCenterViewProps {
   readonly deps?: RunEventLedgerStoreDeps
 }
 
-const REVIEW_TYPE_LABELS: Record<ReviewItem["type"], string> = {
-  contradiction: "矛盾",
-  duplicate: "重复",
-  "missing-page": "缺页",
-  confirm: "待确认",
-  suggestion: "建议",
-}
-
-/**
- * 门中文名（本视图刻意展示变体：一致性/反 AI/质量＋调用处“门”后缀，spec 锁定；
- * 键空间与 audit-taxonomy GateKey 一致，未知键回退原文。MINOR-5 定案）。
- */
-function gateLabel(gate: string): string {
-  if (gate === "consistency") return "一致性"
-  if (gate === "anti_ai") return "反 AI"
-  if (gate === "quality") return "质量"
-  /* v8 ignore next -- 台账 followup-center-view.tsx L69：唯一调用点（L220）在 snapshot.blocked 守卫内，而 blocked 定义为 blockingGate !== null（dashboard-evidence.ts L226），blockingGate 由 GATE_PRIORITY_ORDER.find 产出、GateKey 恰为 consistency/anti_ai/quality 三个字面量（audit-taxonomy.ts L78），三个分支已全覆盖 */
-  return gate
-}
-
+type TranslateFn = ReturnType<typeof useTranslation>["t"]
 type FollowupTargetView = WikiState["activeView"]
 
 interface GatePlainSpec {
+  readonly shortLabel: string
   readonly title: string
   readonly stepLabel: string
   readonly hint: string
@@ -77,50 +63,74 @@ interface GatePlainSpec {
   readonly actionLabel: string
 }
 
-const GATE_PLAIN: Readonly<Record<string, GatePlainSpec>> = {
-  consistency: {
-    title: "设定一致性",
-    stepLabel: "第 1 关",
-    hint: "正文中可能存在人物、时间线或世界观设定前后矛盾，建议先核对并修正后再继续写作。",
-    actionView: "reviewCenter",
-    actionLabel: "去审查中心修复",
-  },
-  anti_ai: {
-    title: "去 AI 味检查",
-    stepLabel: "第 2 关",
-    hint: "部分句式或措辞机械感偏重，建议润色表达或调整反 AI 规则。",
-    actionView: "antiAiRules",
-    actionLabel: "去反 AI 规则修复",
-  },
-  quality: {
-    title: "文笔与质量",
-    stepLabel: "第 3 关",
-    hint: "当前章节评分未达到设定门槛，建议先查看审稿意见并润色修改。",
-    actionView: "reviewCenter",
-    actionLabel: "去审查中心查看",
-  },
+interface GateSpecRegistry {
+  readonly byGate: Readonly<Record<string, GatePlainSpec>>
+  readonly fallback: GatePlainSpec
 }
 
-const FALLBACK_GATE_PLAIN: GatePlainSpec = {
-  title: "稿件检查",
-  stepLabel: "检查项",
-  hint: "该项稿件检查未通过，建议前往审查中心查看详情。",
-  actionView: "reviewCenter",
-  actionLabel: "去审查中心",
+function buildReviewTypeLabels(t: TranslateFn): Readonly<Record<ReviewItem["type"], string>> {
+  return {
+    contradiction: t("followupCenter.reviewTypes.contradiction"),
+    duplicate: t("followupCenter.reviewTypes.duplicate"),
+    "missing-page": t("followupCenter.reviewTypes.missingPage"),
+    confirm: t("followupCenter.reviewTypes.confirm"),
+    suggestion: t("followupCenter.reviewTypes.suggestion"),
+  }
 }
 
-const GATE_STATUS_PLAIN: Readonly<Record<string, string>> = {
-  pass: "通过",
-  fail: "未通过",
-  skipped: "已跳过",
+function buildGateSpecRegistry(t: TranslateFn): GateSpecRegistry {
+  return {
+    byGate: {
+      consistency: {
+        shortLabel: t("followupCenter.gates.consistency.shortLabel"),
+        title: t("followupCenter.gates.consistency.title"),
+        stepLabel: t("followupCenter.gates.consistency.stepLabel"),
+        hint: t("followupCenter.gates.consistency.hint"),
+        actionView: "reviewCenter",
+        actionLabel: t("followupCenter.gates.consistency.actionLabel"),
+      },
+      anti_ai: {
+        shortLabel: t("followupCenter.gates.antiAi.shortLabel"),
+        title: t("followupCenter.gates.antiAi.title"),
+        stepLabel: t("followupCenter.gates.antiAi.stepLabel"),
+        hint: t("followupCenter.gates.antiAi.hint"),
+        actionView: "antiAiRules",
+        actionLabel: t("followupCenter.gates.antiAi.actionLabel"),
+      },
+      quality: {
+        shortLabel: t("followupCenter.gates.quality.shortLabel"),
+        title: t("followupCenter.gates.quality.title"),
+        stepLabel: t("followupCenter.gates.quality.stepLabel"),
+        hint: t("followupCenter.gates.quality.hint"),
+        actionView: "reviewCenter",
+        actionLabel: t("followupCenter.gates.quality.actionLabel"),
+      },
+    },
+    fallback: {
+      shortLabel: t("followupCenter.gates.fallback.shortLabel"),
+      title: t("followupCenter.gates.fallback.title"),
+      stepLabel: t("followupCenter.gates.fallback.stepLabel"),
+      hint: t("followupCenter.gates.fallback.hint"),
+      actionView: "reviewCenter",
+      actionLabel: t("followupCenter.gates.fallback.actionLabel"),
+    },
+  }
 }
 
-function resolveGatePlain(gate: string): GatePlainSpec {
-  return GATE_PLAIN[gate] ?? FALLBACK_GATE_PLAIN
+function resolveGatePlain(registry: GateSpecRegistry, gate: string): GatePlainSpec {
+  return registry.byGate[gate] ?? registry.fallback
 }
 
-function formatGateStatusPlain(status: string | null): string {
-  return status === null ? "—" : (GATE_STATUS_PLAIN[status] ?? status)
+function buildGateStatusMap(t: TranslateFn): Readonly<Record<string, string>> {
+  return {
+    pass: t("followupCenter.gateStatus.pass"),
+    fail: t("followupCenter.gateStatus.fail"),
+    skipped: t("followupCenter.gateStatus.skipped"),
+  }
+}
+
+function formatGateStatusPlain(statusMap: Readonly<Record<string, string>>, status: string | null): string {
+  return status === null ? "—" : (statusMap[status] ?? status)
 }
 
 function deriveLedgerMetrics(ledger: RunEventLedger | null): {
@@ -148,10 +158,296 @@ function formatOptionalText(value: string | null): string {
   return value ?? "—"
 }
 
+/** 校验当前全局激活项目是否已偏离发起异步操作时的项目上下文。 */
+function isProjectContextStale(expectedProjectPath: string, initialStoreProjectPath: string | null): boolean {
+  const currentStoreProjectPath = useWikiStore.getState().project?.path ?? null
+  if (initialStoreProjectPath !== null) {
+    return currentStoreProjectPath !== expectedProjectPath
+  }
+  return currentStoreProjectPath !== null && currentStoreProjectPath !== expectedProjectPath
+}
+
+function useFollowupLedger(
+  projectPath: string,
+  ledger: RunEventLedger | null | undefined,
+  deps: RunEventLedgerStoreDeps | undefined,
+  onReset: () => void,
+) {
+  const [loaded, setLoaded] = useState<RunEventLedger | null>(ledger ?? null)
+  const [loadedDeps, setLoadedDeps] = useState(ledger !== undefined)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    setFailed(false)
+    onReset()
+
+    if (ledger !== undefined && ledger !== null) {
+      setLoaded(ledger)
+      setLoadedDeps(true)
+      return
+    }
+    if (ledger !== undefined || projectPath === "") {
+      // 显式 null 或无激活项目：跳过磁盘装载（诚实未评估）
+      setLoaded(null)
+      setLoadedDeps(true)
+      return
+    }
+
+    let cancelled = false
+    const activeProjectPath = projectPath
+    const initialStoreProjectPath = useWikiStore.getState().project?.path ?? null
+    setLoaded(null)
+    setLoadedDeps(false)
+
+    void (async () => {
+      try {
+        const file = await loadRunEventLedgerStore(deps ?? createFsRunEventLedgerStoreDeps(), activeProjectPath)
+        if (cancelled || isProjectContextStale(activeProjectPath, initialStoreProjectPath)) return
+        setLoaded(file)
+      } catch (err) {
+        logger.warn("followup-center-view", "loadRunEventLedgerStore failed", {
+          projectPath: activeProjectPath,
+          error: toErrorMessage(err),
+        })
+        if (!cancelled && !isProjectContextStale(activeProjectPath, initialStoreProjectPath)) {
+          setFailed(true)
+          setLoaded(null)
+        }
+      } finally {
+        if (!cancelled && !isProjectContextStale(activeProjectPath, initialStoreProjectPath)) {
+          setLoadedDeps(true)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath, ledger, deps, onReset])
+
+  return { loaded, loadedDeps, failed }
+}
+
+function useOpenChapterEntry(projectPath: string, t: TranslateFn) {
+  const [openNote, setOpenNote] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  const openSeqRef = useRef(0)
+  projectPathRef.current = projectPath
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const resetOpenState = useCallback(() => {
+    openSeqRef.current += 1
+    setOpenNote(null)
+  }, [])
+
+  const isOpenStale = useCallback(
+    (seq: number, startProjectPath: string, initialStoreProjectPath: string | null): boolean =>
+      !mountedRef.current ||
+      openSeqRef.current !== seq ||
+      projectPathRef.current !== startProjectPath ||
+      isProjectContextStale(startProjectPath, initialStoreProjectPath),
+    [],
+  )
+
+  const openEntryInChapter = useCallback(
+    async (entry: NovelReviewEntry): Promise<void> => {
+      const startProjectPath = projectPathRef.current
+      if (startProjectPath === "") {
+        setOpenNote(t("followupCenter.openNote.noProject"))
+        return
+      }
+      const seq = ++openSeqRef.current
+      const initialStoreProjectPath = useWikiStore.getState().project?.path ?? null
+      try {
+        const path = await findChapterFileByNumber(startProjectPath, entry.chapterNumber)
+        if (isOpenStale(seq, startProjectPath, initialStoreProjectPath)) return
+        if (!path) {
+          setOpenNote(t("followupCenter.openNote.chapterNotFound"))
+          return
+        }
+        const markdown = await readFile(path)
+        if (isOpenStale(seq, startProjectPath, initialStoreProjectPath)) return
+        const anchor = findReviewRewriteAnchors(
+          markdown,
+          entry.results.map((result) => result.evidence),
+        )[0]
+        const wiki = useWikiStore.getState()
+        wiki.setSelectedFile(path)
+        if (!anchor) {
+          wiki.setPendingEditorHighlight(null)
+          setOpenNote(t("followupCenter.openNote.noMatchingAnchor"))
+          wiki.setActiveView("wiki")
+          return
+        }
+        wiki.setPendingEditorHighlight({
+          path,
+          text: anchor.selection.text,
+          nonce: Date.now(),
+        })
+        setOpenNote(null)
+        wiki.setActiveView("wiki")
+      } catch (err) {
+        logger.warn("followup-center-view", "openEntryInChapter failed", {
+          projectPath: startProjectPath,
+          chapterNumber: entry.chapterNumber,
+          error: toErrorMessage(err),
+        })
+        if (isOpenStale(seq, startProjectPath, initialStoreProjectPath)) return
+        setOpenNote(t("followupCenter.openNote.chapterReadFailed"))
+      }
+    },
+    [isOpenStale, t],
+  )
+
+  return { openNote, resetOpenState, openEntryInChapter }
+}
+
+function FollowupLoopStatsBlock({
+  loopStats,
+  gateSpecs,
+  t,
+}: {
+  readonly loopStats: CorrectionLoopStats
+  readonly gateSpecs: GateSpecRegistry
+  readonly t: TranslateFn
+}) {
+  return (
+    <div data-testid="followup-loop-stats">
+      <h3 className="mb-1 text-xs font-semibold text-foreground">
+        {t("followupCenter.telemetry.loopHeading", {
+          closureRate: formatRate(loopStats.totals.closureRate),
+          fpRate: formatRate(loopStats.totals.fpRate),
+        })}
+      </h3>
+      <p className="mb-2 text-xs text-muted-foreground" data-testid="followup-loop-totals">
+        {t("followupCenter.telemetry.loopTotals", {
+          failRuns: loopStats.totals.failRuns,
+          corrections: loopStats.totals.corrections,
+          falsePositives: loopStats.totals.falsePositives,
+          openFailRuns: loopStats.totals.openFailRuns,
+        })}
+      </p>
+      <ul className="grid gap-1.5 sm:grid-cols-3">
+        {loopStats.gates.map((stat) => (
+          <li
+            key={stat.gate}
+            data-testid={`followup-loop-gate-${stat.gate}`}
+            className="rounded-md border border-border/80 bg-background/70 px-3 py-2 text-xs"
+          >
+            <div className="font-medium text-foreground">{resolveGatePlain(gateSpecs, stat.gate).title}</div>
+            <div className="text-muted-foreground">
+              {t("followupCenter.telemetry.gateRates", {
+                closureRate: formatRate(stat.closureRate),
+                fpRate: formatRate(stat.fpRate),
+              })}
+            </div>
+            <div className="text-muted-foreground">
+              {t("followupCenter.telemetry.gateCounts", {
+                failRuns: stat.failRuns,
+                corrections: stat.corrections,
+                falsePositives: stat.falsePositives,
+                openFailRuns: stat.openFailRuns,
+              })}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function FollowupRetryDiffsBlock({
+  retryDiffs,
+  gateSpecs,
+  statusMap,
+  t,
+}: {
+  readonly retryDiffs: readonly GateRetryDiff[]
+  readonly gateSpecs: GateSpecRegistry
+  readonly statusMap: Readonly<Record<string, string>>
+  readonly t: TranslateFn
+}) {
+  return (
+    <div data-testid="followup-retry-diffs">
+      <h3 className="mb-1 text-xs font-semibold text-foreground">
+        {t("followupCenter.telemetry.retryHeading", { count: retryDiffs.length })}
+      </h3>
+      <ul className="space-y-1.5">
+        {retryDiffs.map((diff) => {
+          const beforeStatus = formatGateStatusPlain(statusMap, diff.before.status)
+          const afterStatus = formatGateStatusPlain(statusMap, diff.after.status)
+          return (
+            <li
+              key={diff.gate}
+              data-testid={`followup-retry-diff-${diff.gate}`}
+              className="flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-background/70 px-3 py-2 text-xs"
+            >
+              <span className="font-medium text-foreground">{resolveGatePlain(gateSpecs, diff.gate).title}</span>
+              <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                {diff.verdictChanged
+                  ? t("followupCenter.telemetry.verdictChanged", { before: beforeStatus, after: afterStatus })
+                  : t("followupCenter.telemetry.verdictUnchanged", { before: beforeStatus, after: afterStatus })}
+              </span>
+              {diff.scoreDelta !== null ? (
+                <span className="tabular-nums">
+                  {t("followupCenter.telemetry.scoreDelta", {
+                    before: diff.before.score,
+                    after: diff.after.score,
+                    delta: formatSignedDelta(diff.scoreDelta),
+                  })}
+                </span>
+              ) : null}
+              <span className="tabular-nums text-muted-foreground">
+                {t("followupCenter.telemetry.evidenceDelta", {
+                  before: diff.before.evidenceCount,
+                  after: diff.after.evidenceCount,
+                  delta: formatSignedDelta(diff.evidenceDelta),
+                })}
+              </span>
+              <span className="text-muted-foreground">
+                {diff.modelSwapped
+                  ? t("followupCenter.telemetry.modelSwapped", {
+                      before: formatOptionalText(diff.before.modelId),
+                      after: formatOptionalText(diff.after.modelId),
+                    })
+                  : t("followupCenter.telemetry.modelSame", {
+                      model: formatOptionalText(diff.after.modelId),
+                    })}
+              </span>
+              {diff.before.replayId || diff.after.replayId ? (
+                <span className="ml-auto text-muted-foreground">
+                  {t("followupCenter.telemetry.replayChain", {
+                    before: formatOptionalText(diff.before.replayId),
+                    after: formatOptionalText(diff.after.replayId),
+                  })}
+                </span>
+              ) : null}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
 function FollowupLedgerTelemetrySection({
   loopStats,
   retryDiffs,
-}: ReturnType<typeof deriveLedgerMetrics>) {
+  gateSpecs,
+  statusMap,
+  t,
+}: ReturnType<typeof deriveLedgerMetrics> & {
+  readonly gateSpecs: GateSpecRegistry
+  readonly statusMap: Readonly<Record<string, string>>
+  readonly t: TranslateFn
+}) {
   const hasLoopStats = loopStats !== null && loopStats.totals.failRuns > 0
   const hasRetryDiffs = retryDiffs.length > 0
   if (!hasLoopStats && !hasRetryDiffs) return null
@@ -162,120 +458,13 @@ function FollowupLedgerTelemetrySection({
       className="rounded-lg border border-border/75 bg-muted/20 px-4 py-3 text-xs"
     >
       <summary className="cursor-pointer select-none font-medium text-muted-foreground transition-colors hover:text-foreground">
-        查看审稿引擎明细与重试记录（仅排错参考）
+        {t("followupCenter.telemetry.summary")}
       </summary>
       <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
-        <p className="text-xs leading-5 text-muted-foreground">
-          以下为系统自动记录的历次审稿检查与重试统计，便于排查模型和规则效果；日常写作只需处理上方的待修任务即可。
-        </p>
-        {hasLoopStats ? (
-          <div data-testid="followup-loop-stats">
-            <h3 className="mb-1 text-xs font-semibold text-foreground">
-              历史修复统计（修复率 {formatRate(loopStats.totals.closureRate)} · 误报率{" "}
-              {formatRate(loopStats.totals.fpRate)}）
-              <span className="sr-only">
-                修正闭环统计（闭环率 {formatRate(loopStats.totals.closureRate)} · 误报率{" "}
-                {formatRate(loopStats.totals.fpRate)}）
-              </span>
-            </h3>
-            <p className="mb-2 text-xs text-muted-foreground" data-testid="followup-loop-totals">
-              累计未通过 {loopStats.totals.failRuns} 次 · 已修复 {loopStats.totals.corrections} 次 · 误报{" "}
-              {loopStats.totals.falsePositives} 次 · 待处理 {loopStats.totals.openFailRuns} 次
-              <span className="sr-only">
-                {" "}
-                失败 {loopStats.totals.failRuns} / 已闭环 {loopStats.totals.corrections} / 误报{" "}
-                {loopStats.totals.falsePositives} / 待闭环 {loopStats.totals.openFailRuns}
-              </span>
-            </p>
-            <ul className="grid gap-1.5 sm:grid-cols-3">
-              {loopStats.gates.map((stat) => (
-                <li
-                  key={stat.gate}
-                  data-testid={`followup-loop-gate-${stat.gate}`}
-                  className="rounded-md border border-border/80 bg-background/70 px-3 py-2 text-xs"
-                >
-                  <div className="font-medium text-foreground">
-                    {resolveGatePlain(stat.gate).title}
-                    <span className="sr-only"> {gateLabel(stat.gate)}门</span>
-                  </div>
-                  <div className="text-muted-foreground">
-                    修复率 {formatRate(stat.closureRate)} · 误报率 {formatRate(stat.fpRate)}
-                    <span className="sr-only">
-                      {" "}
-                      闭环率 {formatRate(stat.closureRate)} · 误报率 {formatRate(stat.fpRate)}
-                    </span>
-                  </div>
-                  <div className="text-muted-foreground">
-                    未通过 {stat.failRuns} / 已修 {stat.corrections} / 误报 {stat.falsePositives} / 待处理{" "}
-                    {stat.openFailRuns}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
+        <p className="text-xs leading-5 text-muted-foreground">{t("followupCenter.telemetry.description")}</p>
+        {hasLoopStats ? <FollowupLoopStatsBlock loopStats={loopStats} gateSpecs={gateSpecs} t={t} /> : null}
         {hasRetryDiffs ? (
-          <div data-testid="followup-retry-diffs">
-            <h3 className="mb-1 text-xs font-semibold text-foreground">
-              最近复检变化对比（{retryDiffs.length}）
-              <span className="sr-only">最近门重试差分（{retryDiffs.length}）</span>
-            </h3>
-            <ul className="space-y-1.5">
-              {retryDiffs.map((diff) => (
-                <li
-                  key={diff.gate}
-                  data-testid={`followup-retry-diff-${diff.gate}`}
-                  className="flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-background/70 px-3 py-2 text-xs"
-                >
-                  <span className="font-medium text-foreground">
-                    {resolveGatePlain(diff.gate).title}
-                    <span className="sr-only"> {gateLabel(diff.gate)}门</span>
-                  </span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {formatGateStatusPlain(diff.before.status)} → {formatGateStatusPlain(diff.after.status)}
-                    {diff.verdictChanged ? "（结果已变）" : "（结果未变）"}
-                    <span className="sr-only">
-                      {" "}
-                      {diff.before.status} → {diff.after.status}
-                      {diff.verdictChanged ? "（裁定翻转）" : "（裁定未变）"}
-                    </span>
-                  </span>
-                  {diff.scoreDelta !== null ? (
-                    <span className="tabular-nums">
-                      分数 {diff.before.score} → {diff.after.score}（{formatSignedDelta(diff.scoreDelta)}）
-                    </span>
-                  ) : null}
-                  <span className="tabular-nums text-muted-foreground">
-                    记录 {diff.before.evidenceCount} → {diff.after.evidenceCount}（
-                    {formatSignedDelta(diff.evidenceDelta)}）
-                    <span className="sr-only">
-                      {" "}
-                      证据 {diff.before.evidenceCount} → {diff.after.evidenceCount}（
-                      {formatSignedDelta(diff.evidenceDelta)}）
-                    </span>
-                  </span>
-                  <span className="text-muted-foreground">
-                    {diff.modelSwapped
-                      ? `换模型 ${formatOptionalText(diff.before.modelId)} → ${formatOptionalText(diff.after.modelId)}`
-                      : `模型 ${formatOptionalText(diff.after.modelId)}`}
-                  </span>
-                  {diff.before.replayId || diff.after.replayId ? (
-                    <span className="ml-auto text-muted-foreground">
-                      回放 {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
-                      <span className="sr-only">
-                        {" "}
-                        replay {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
-                      </span>
-                    </span>
-                  ) : (
-                    <span className="sr-only">
-                      replay {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
+          <FollowupRetryDiffsBlock retryDiffs={retryDiffs} gateSpecs={gateSpecs} statusMap={statusMap} t={t} />
         ) : null}
       </div>
     </details>
@@ -286,24 +475,28 @@ function FollowupNextStepSection({
   blockedGate,
   isEmpty,
   pendingCount,
+  gateSpecs,
+  t,
   onNavigate,
 }: {
   readonly blockedGate: string | null
   readonly isEmpty: boolean
   readonly pendingCount: number
+  readonly gateSpecs: GateSpecRegistry
+  readonly t: TranslateFn
   readonly onNavigate: (view: FollowupTargetView) => void
 }) {
-  const blockedGatePlain = blockedGate ? resolveGatePlain(blockedGate) : null
+  const blockedGatePlain = blockedGate ? resolveGatePlain(gateSpecs, blockedGate) : null
   return (
-    <ReportSection title="下一步建议">
+    <ReportSection title={t("followupCenter.nextStep.sectionTitle")}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
           <p className="text-base font-medium text-foreground">
             {blockedGatePlain !== null
-              ? `先处理未通过的「${blockedGatePlain.title}」检查，再继续写下一章。`
+              ? t("followupCenter.nextStep.blockedPrompt", { gate: blockedGatePlain.title })
               : isEmpty
-                ? "现在没有需要跟进的修改项，可以直接继续写下一章。"
-                : `当前有 ${pendingCount} 项待处理修改建议，逐条确认或回到正文修改即可。`}
+                ? t("followupCenter.nextStep.emptyPrompt")
+                : t("followupCenter.nextStep.pendingPrompt", { count: pendingCount })}
           </p>
           {blockedGatePlain !== null ? (
             <p className="text-xs leading-5 text-muted-foreground">{blockedGatePlain.hint}</p>
@@ -327,7 +520,7 @@ function FollowupNextStepSection({
                   onClick={() => onNavigate("canonEditor")}
                   className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  去设定校正
+                  {t("followupCenter.nextStep.goCanonCorrection")}
                 </button>
               ) : null}
             </>
@@ -338,7 +531,7 @@ function FollowupNextStepSection({
               onClick={() => onNavigate("wiki")}
               className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              去章节库继续写
+              {t("followupCenter.nextStep.continueWriting")}
             </button>
           ) : null}
         </div>
@@ -349,24 +542,29 @@ function FollowupNextStepSection({
 
 function FollowupBlockingSection({
   queue,
+  gateSpecs,
+  t,
   onNavigate,
 }: {
   readonly queue: readonly BlockingQueueItem[]
+  readonly gateSpecs: GateSpecRegistry
+  readonly t: TranslateFn
   readonly onNavigate: (view: FollowupTargetView) => void
 }) {
   if (queue.length === 0) return null
   return (
     <div data-testid="followup-blocking" className="space-y-2">
       <h3 className="text-xs font-semibold text-foreground">
-        需要优先处理的未通过检查（{queue.length}）
+        {t("followupCenter.blocking.heading", { count: queue.length })}
       </h3>
       <ul className={queue.length === 1 ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 lg:grid-cols-2"}>
         {queue.map((entry) => {
-          const plain = resolveGatePlain(entry.gate)
+          const plain = resolveGatePlain(gateSpecs, entry.gate)
           return (
             <li
               key={entry.gate}
               data-testid={`followup-blocking-item-${entry.gate}`}
+              data-priority={`P${entry.priority}`}
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-card px-4 py-3 text-xs"
             >
               <div className="min-w-0 flex-1 space-y-1">
@@ -374,21 +572,19 @@ function FollowupBlockingSection({
                   <span className="rounded bg-destructive/15 px-1.5 py-0.5 text-[11px] font-semibold text-destructive">
                     {plain.stepLabel}
                   </span>
-                  <span className="text-sm font-semibold text-foreground">{plain.title}未通过</span>
-                  <span className="sr-only">
-                    {gateLabel(entry.gate)}门 优先级 P{entry.priority}
+                  <span className="text-sm font-semibold text-foreground">
+                    {t("followupCenter.blocking.itemFailed", { title: plain.title })}
                   </span>
                   <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                     {entry.blockedBy === null
-                      ? "首要阻塞 · 请优先处理"
-                      : `需先解决「${resolveGatePlain(entry.blockedBy).title}」`}
+                      ? t("followupCenter.blocking.primaryBlocker")
+                      : t("followupCenter.blocking.blockedByGate", {
+                          gate: resolveGatePlain(gateSpecs, entry.blockedBy).title,
+                        })}
                   </span>
-                  {entry.blockedBy !== null ? (
-                    <span className="sr-only">被{gateLabel(entry.blockedBy)}门阻塞</span>
-                  ) : null}
                   {entry.evidenceCount > 0 ? (
                     <span className="tabular-nums text-[11px] text-muted-foreground">
-                      发现 {entry.evidenceCount} 条检查记录
+                      {t("followupCenter.blocking.evidenceCount", { count: entry.evidenceCount })}
                     </span>
                   ) : null}
                 </div>
@@ -410,51 +606,287 @@ function FollowupBlockingSection({
   )
 }
 
+function FollowupPendingItemsList({
+  pendingItems,
+  typeLabels,
+  t,
+  onResolveItem,
+  onDismissItem,
+}: {
+  readonly pendingItems: readonly ReviewItem[]
+  readonly typeLabels: Readonly<Record<ReviewItem["type"], string>>
+  readonly t: TranslateFn
+  readonly onResolveItem: (id: string, action: string) => void
+  readonly onDismissItem: (id: string) => void
+}) {
+  if (pendingItems.length === 0) return null
+  return (
+    <div className="mb-2">
+      <h4 className="mb-1 text-xs font-medium">
+        {t("followupCenter.items.pendingHeading", { count: pendingItems.length })}
+      </h4>
+      <ul className="space-y-1.5">
+        {pendingItems.map((item) => (
+          <li
+            key={item.id}
+            data-testid={`followup-item-${item.id}`}
+            className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
+          >
+            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              {typeLabels[item.type]}
+            </span>
+            <span className="font-medium">{item.title}</span>
+            <span className="text-muted-foreground">{item.description}</span>
+            {item.type === "contradiction" ? (
+              item.options.map((option) => (
+                <button
+                  key={option.action}
+                  type="button"
+                  className="rounded border border-border bg-background px-2 py-1 text-xs"
+                  data-testid={`followup-option-${item.id}-${option.action}`}
+                  onClick={() => onResolveItem(item.id, option.action)}
+                >
+                  {option.label}
+                </button>
+              ))
+            ) : (
+              <button
+                type="button"
+                className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
+                data-testid={`followup-resolve-${item.id}`}
+                onClick={() => onResolveItem(item.id, item.options[0]?.action ?? "accept")}
+              >
+                {t("followupCenter.items.resolve")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
+              data-testid={`followup-dismiss-${item.id}`}
+              onClick={() => onDismissItem(item.id)}
+            >
+              {t("followupCenter.items.dismiss")}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function FollowupChapterEntriesList({
+  novelReviewEntries,
+  openNote,
+  t,
+  onOpenEntry,
+  onDismissEntry,
+}: {
+  readonly novelReviewEntries: readonly NovelReviewEntry[]
+  readonly openNote: string | null
+  readonly t: TranslateFn
+  readonly onOpenEntry: (entry: NovelReviewEntry) => Promise<void>
+  readonly onDismissEntry: (id: string) => void
+}) {
+  if (novelReviewEntries.length === 0) return null
+  return (
+    <div className="mb-2">
+      <h4 className="mb-1 text-xs font-medium">
+        {t("followupCenter.items.chapterEntriesHeading", { count: novelReviewEntries.length })}
+      </h4>
+      <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+        {novelReviewEntries.map((entry) => (
+          <li
+            key={entry.id}
+            data-testid={`followup-entry-${entry.id}`}
+            className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
+          >
+            <span className="font-medium">
+              {t("followupCenter.items.chapterEntryTitle", { chapter: entry.chapterNumber })}
+            </span>
+            <span className="text-muted-foreground">
+              {t("followupCenter.items.chapterEntryFindings", { count: entry.results.length })}
+            </span>
+            <span className="text-muted-foreground">
+              {entry.resolved
+                ? t("followupCenter.items.entryStatusResolved")
+                : t("followupCenter.items.entryStatusPending")}
+            </span>
+            <button
+              type="button"
+              className="rounded border border-border bg-background px-2 py-1 text-xs"
+              data-testid={`followup-entry-open-${entry.id}`}
+              onClick={() => void onOpenEntry(entry)}
+            >
+              {t("followupCenter.items.openInChapter")}
+            </button>
+            {!entry.resolved ? (
+              <button
+                type="button"
+                className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
+                data-testid={`followup-entry-resolve-${entry.id}`}
+                onClick={() => onDismissEntry(entry.id)}
+              >
+                {t("followupCenter.items.markResolved")}
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {openNote ? (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="followup-open-note">
+          {openNote}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function FollowupResolvedItemsList({
+  resolvedItems,
+  typeLabels,
+  t,
+  onDismissItem,
+}: {
+  readonly resolvedItems: readonly ReviewItem[]
+  readonly typeLabels: Readonly<Record<ReviewItem["type"], string>>
+  readonly t: TranslateFn
+  readonly onDismissItem: (id: string) => void
+}) {
+  if (resolvedItems.length === 0) return null
+  return (
+    <div>
+      <h4 className="mb-1 text-xs font-medium">
+        {t("followupCenter.items.resolvedHeading", { count: resolvedItems.length })}
+      </h4>
+      <ul className="space-y-1.5">
+        {resolvedItems.map((item) => (
+          <li
+            key={item.id}
+            data-testid={`followup-item-${item.id}`}
+            className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
+          >
+            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              {typeLabels[item.type]}
+            </span>
+            <span className="font-medium">{item.title}</span>
+            <span className="text-muted-foreground">
+              {item.resolvedAction !== undefined
+                ? t("followupCenter.items.resolvedWithAction", { action: item.resolvedAction })
+                : t("followupCenter.items.resolvedBadge")}
+            </span>
+            <button
+              type="button"
+              className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
+              data-testid={`followup-dismiss-${item.id}`}
+              onClick={() => onDismissItem(item.id)}
+            >
+              {t("followupCenter.items.remove")}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function FollowupReviewItemsSection({
+  pendingItems,
+  resolvedItems,
+  novelReviewEntries,
+  pendingCount,
+  resolvedCount,
+  hasResolved,
+  typeLabels,
+  openNote,
+  t,
+  onResolveAllPending,
+  onClearResolved,
+  onResolveItem,
+  onDismissItem,
+  onOpenEntry,
+  onDismissEntry,
+}: {
+  readonly pendingItems: readonly ReviewItem[]
+  readonly resolvedItems: readonly ReviewItem[]
+  readonly novelReviewEntries: readonly NovelReviewEntry[]
+  readonly pendingCount: number
+  readonly resolvedCount: number
+  readonly hasResolved: boolean
+  readonly typeLabels: Readonly<Record<ReviewItem["type"], string>>
+  readonly openNote: string | null
+  readonly t: TranslateFn
+  readonly onResolveAllPending: () => void
+  readonly onClearResolved: () => void
+  readonly onResolveItem: (id: string, action: string) => void
+  readonly onDismissItem: (id: string) => void
+  readonly onOpenEntry: (entry: NovelReviewEntry) => Promise<void>
+  readonly onDismissEntry: (id: string) => void
+}) {
+  return (
+    <div className="mb-3" data-testid="followup-items">
+      <h3 className="mb-1 text-xs font-semibold">
+        {t("followupCenter.items.heading", { pending: pendingCount, resolved: resolvedCount })}
+      </h3>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
+          data-testid="followup-resolve-all"
+          disabled={pendingCount === 0}
+          onClick={onResolveAllPending}
+        >
+          {t("followupCenter.items.resolveAll")}
+        </button>
+        <button
+          type="button"
+          className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
+          data-testid="followup-clear-resolved"
+          disabled={!hasResolved}
+          onClick={onClearResolved}
+        >
+          {t("followupCenter.items.clearResolved")}
+        </button>
+      </div>
+      <FollowupPendingItemsList
+        pendingItems={pendingItems}
+        typeLabels={typeLabels}
+        t={t}
+        onResolveItem={onResolveItem}
+        onDismissItem={onDismissItem}
+      />
+      <FollowupChapterEntriesList
+        novelReviewEntries={novelReviewEntries}
+        openNote={openNote}
+        t={t}
+        onOpenEntry={onOpenEntry}
+        onDismissEntry={onDismissEntry}
+      />
+      <FollowupResolvedItemsList
+        resolvedItems={resolvedItems}
+        typeLabels={typeLabels}
+        t={t}
+        onDismissItem={onDismissItem}
+      />
+    </div>
+  )
+}
+
 export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenterViewProps) {
+  const { t } = useTranslation()
   const items = useReviewStore((s) => s.items)
   const novelReviewEntries = useReviewStore((s) => s.novelReviewEntries)
   const resolveItem = useReviewStore((s) => s.resolveItem)
   const dismissItem = useReviewStore((s) => s.dismissItem)
   const dismissNovelReviewEntry = useReviewStore((s) => s.dismissNovelReviewEntry)
+  const clearResolvedAll = useReviewStore((s) => s.clearResolvedAll)
   const setActiveView = useWikiStore((s) => s.setActiveView)
 
-  const [loaded, setLoaded] = useState<RunEventLedger | null>(ledger ?? null)
-  const [loadedDeps, setLoadedDeps] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [openNote, setOpenNote] = useState<string | null>(null)
+  const reviewTypeLabels = useMemo(() => buildReviewTypeLabels(t), [t])
+  const gateSpecs = useMemo(() => buildGateSpecRegistry(t), [t])
+  const gateStatusMap = useMemo(() => buildGateStatusMap(t), [t])
 
-  useEffect(() => {
-    if (ledger !== undefined && ledger !== null) {
-      setLoaded(ledger)
-      setLoadedDeps(true)
-      return
-    }
-    if (ledger !== undefined) {
-      // 显式 null：跳过磁盘装载（预览态，诚实未评估）
-      setLoaded(null)
-      setLoadedDeps(true)
-      return
-    }
-    let cancelled = false
-    void (async () => {
-      try {
-        const file = await loadRunEventLedgerStore(deps ?? createFsRunEventLedgerStoreDeps(), projectPath)
-        if (cancelled) return
-        setLoaded(file)
-      } catch {
-        // 诚实面：装载失败 → 门状态未知，仅展示本地返修任务，不臆造门状态
-        if (!cancelled) {
-          setFailed(true)
-          setLoaded(null)
-        }
-      } finally {
-        if (!cancelled) setLoadedDeps(true)
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [projectPath, ledger, deps])
+  const { openNote, resetOpenState, openEntryInChapter } = useOpenChapterEntry(projectPath, t)
+  const { loaded, loadedDeps, failed } = useFollowupLedger(projectPath, ledger, deps, resetOpenState)
 
   const snapshot: EvidenceSnapshot | null = failed
     ? buildDashboardEvidenceSnapshot(createRunEventLedger())
@@ -476,8 +908,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const isEmpty = !hasReview && !hasBlocking
   const blockedGate = snapshot !== null && snapshot.blocked ? snapshot.blockingGate : null
 
-  // 批量操作：经 getState() 直接调用 store action（一键完成全部待处理；
-  // 章节审查条目无单条删除语义，完成即 dismissNovelReviewEntry 标 resolved）。
+  // 批量操作：一键完成全部待处理（跳过矛盾项；章节审查条目走 dismissNovelReviewEntry）。
   function handleResolveAllPending(): void {
     const state = useReviewStore.getState()
     for (const item of state.items) {
@@ -489,59 +920,15 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
     }
   }
 
-  function handleClearResolved(): void {
-    useReviewStore.getState().clearResolved()
-    useReviewStore.setState((prev) => ({
-      novelReviewEntries: prev.novelReviewEntries.filter((entry) => !entry.resolved),
-    }))
-  }
-
-  async function openEntryInChapter(entry: NovelReviewEntry): Promise<void> {
-    if (projectPath === "") {
-      setOpenNote("没有项目，不能回到正文。")
-      return
-    }
-    const path = await findChapterFileByNumber(projectPath, entry.chapterNumber)
-    if (!path) {
-      setOpenNote("找不到这一章，没有可以跳的句子。")
-      return
-    }
-    const wiki = useWikiStore.getState()
-    wiki.setSelectedFile(path)
-    wiki.setActiveView("wiki")
-    let markdown = ""
-    try {
-      markdown = await readFile(path)
-    } catch {
-      setOpenNote("章节打不开，没有跳到句子。")
-      return
-    }
-    const anchor = findReviewRewriteAnchors(
-      markdown,
-      entry.results.map((result) => result.evidence),
-    )[0]
-    if (!anchor) {
-      wiki.setPendingEditorHighlight(null)
-      setOpenNote("没有对得上的原句，只打开了这一章。")
-      return
-    }
-    wiki.setPendingEditorHighlight({
-      path,
-      text: anchor.selection.text,
-      nonce: Date.now(),
-    })
-    setOpenNote(null)
-  }
-
   return (
     <ReportPage
       testId="followup-center-view"
-      title="跟进中心"
-      description="集中查看待处理的修改建议与未通过的稿件检查，逐项处理后即可安心继续写作。"
+      title={t("followupCenter.title")}
+      description={t("followupCenter.description")}
     >
       {!loadedDeps ? (
         <p className="text-sm text-muted-foreground" data-testid="followup-loading">
-          跟进数据装载中…
+          {t("followupCenter.loading")}
         </p>
       ) : (
         <>
@@ -549,21 +936,25 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
             blockedGate={blockedGate}
             isEmpty={isEmpty}
             pendingCount={pendingCount}
+            gateSpecs={gateSpecs}
+            t={t}
             onNavigate={setActiveView}
           />
           {failed ? (
             <ReportCallout tone="warn" testId="followup-ledger-failed">
-              暂时无法读取审稿检查记录，当前仅显示本地待处理修改建议。
+              {t("followupCenter.ledgerLoadFailed")}
             </ReportCallout>
           ) : null}
           {blockedGate !== null ? (
             <ReportCallout tone="error" testId="followup-blocked-banner">
-              当前卡在「{gateLabel(blockedGate)}」检查：请先处理这一项，通过后再继续后续修改。
+              {t("followupCenter.blockedBanner", {
+                gate: resolveGatePlain(gateSpecs, blockedGate).shortLabel,
+              })}
             </ReportCallout>
           ) : null}
           {isEmpty ? (
             <p className="text-xs text-muted-foreground" data-testid="followup-empty">
-              暂无跟进任务：目前没有待处理的修改建议或未通过的稿件检查。审稿发现问题后会自动汇总在这里。
+              {t("followupCenter.empty")}
             </p>
           ) : null}
           <FollowupVisualSummary
@@ -573,159 +964,36 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
             items={items}
             novelReviewEntries={novelReviewEntries}
             loopClosureRate={loopStats && loopStats.totals.failRuns > 0 ? loopStats.totals.closureRate : null}
-            typeLabels={REVIEW_TYPE_LABELS}
-            onSelectGate={(gate) => setActiveView(resolveGatePlain(gate).actionView)}
+            typeLabels={reviewTypeLabels}
+            onSelectGate={(gate) => setActiveView(resolveGatePlain(gateSpecs, gate).actionView)}
           />
           {hasReview ? (
-            <div className="mb-3" data-testid="followup-items">
-              <h3 className="mb-1 text-xs font-semibold">
-                返修任务（待处理 {pendingCount} / 已解决 {resolvedCount}）
-              </h3>
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
-                  data-testid="followup-resolve-all"
-                  disabled={pendingCount === 0}
-                  onClick={handleResolveAllPending}
-                >
-                  一键完成全部待处理
-                </button>
-                <button
-                  type="button"
-                  className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
-                  data-testid="followup-clear-resolved"
-                  disabled={resolvedItems.length === 0 && resolvedEntries.length === 0}
-                  onClick={handleClearResolved}
-                >
-                  清空已解决
-                </button>
-              </div>
-              {pendingItems.length > 0 ? (
-                <div className="mb-2">
-                  <h4 className="mb-1 text-xs font-medium">待处理（{pendingItems.length}）</h4>
-                  <ul className="space-y-1.5">
-                    {pendingItems.map((item) => (
-                      <li
-                        key={item.id}
-                        data-testid={`followup-item-${item.id}`}
-                        className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
-                      >
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                          {REVIEW_TYPE_LABELS[item.type]}
-                        </span>
-                        <span className="font-medium">{item.title}</span>
-                        <span className="text-muted-foreground">{item.description}</span>
-                        {item.type === "contradiction" ? (
-                          item.options.map((option) => (
-                            <button
-                              key={option.action}
-                              type="button"
-                              className="rounded border border-border bg-background px-2 py-1 text-xs"
-                              data-testid={`followup-option-${item.id}-${option.action}`}
-                              onClick={() => resolveItem(item.id, option.action)}
-                            >
-                              {option.label}
-                            </button>
-                          ))
-                        ) : (
-                          <button
-                            type="button"
-                            className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
-                            data-testid={`followup-resolve-${item.id}`}
-                            onClick={() => resolveItem(item.id, item.options[0]?.action ?? "accept")}
-                          >
-                            完成
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
-                          data-testid={`followup-dismiss-${item.id}`}
-                          onClick={() => dismissItem(item.id)}
-                        >
-                          忽略
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-              {novelReviewEntries.length > 0 ? (
-                <div className="mb-2">
-                  <h4 className="mb-1 text-xs font-medium">章节审查记录（{novelReviewEntries.length}）</h4>
-                  <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-                    {novelReviewEntries.map((entry) => (
-                      <li
-                        key={entry.id}
-                        data-testid={`followup-entry-${entry.id}`}
-                        className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
-                      >
-                        <span className="font-medium">第 {entry.chapterNumber} 章审查</span>
-                        <span className="text-muted-foreground">{entry.results.length} 条意见</span>
-                        <span className="text-muted-foreground">{entry.resolved ? "已完成" : "待处理"}</span>
-                        <button
-                          type="button"
-                          className="rounded border border-border bg-background px-2 py-1 text-xs"
-                          data-testid={`followup-entry-open-${entry.id}`}
-                          onClick={() => void openEntryInChapter(entry)}
-                        >
-                          回到正文
-                        </button>
-                        {!entry.resolved ? (
-                          <button
-                            type="button"
-                            className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
-                            data-testid={`followup-entry-resolve-${entry.id}`}
-                            onClick={() => dismissNovelReviewEntry(entry.id)}
-                          >
-                            标记完成
-                          </button>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-                  {openNote ? (
-                    <p className="mt-1 text-xs text-muted-foreground" data-testid="followup-open-note">
-                      {openNote}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-              {resolvedItems.length > 0 ? (
-                <div>
-                  <h4 className="mb-1 text-xs font-medium">已解决（{resolvedItems.length}）</h4>
-                  <ul className="space-y-1.5">
-                    {resolvedItems.map((item) => (
-                      <li
-                        key={item.id}
-                        data-testid={`followup-item-${item.id}`}
-                        className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
-                      >
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                          {REVIEW_TYPE_LABELS[item.type]}
-                        </span>
-                        <span className="font-medium">{item.title}</span>
-                        <span className="text-muted-foreground">
-                          已解决{item.resolvedAction !== undefined ? `（${item.resolvedAction}）` : null}
-                        </span>
-                        <button
-                          type="button"
-                          className="rounded border border-border bg-background px-2 py-1 text-xs disabled:opacity-40"
-                          data-testid={`followup-dismiss-${item.id}`}
-                          onClick={() => dismissItem(item.id)}
-                        >
-                          移除
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
+            <FollowupReviewItemsSection
+              pendingItems={pendingItems}
+              resolvedItems={resolvedItems}
+              novelReviewEntries={novelReviewEntries}
+              pendingCount={pendingCount}
+              resolvedCount={resolvedCount}
+              hasResolved={resolvedItems.length > 0 || resolvedEntries.length > 0}
+              typeLabels={reviewTypeLabels}
+              openNote={openNote}
+              t={t}
+              onResolveAllPending={handleResolveAllPending}
+              onClearResolved={clearResolvedAll}
+              onResolveItem={resolveItem}
+              onDismissItem={dismissItem}
+              onOpenEntry={openEntryInChapter}
+              onDismissEntry={dismissNovelReviewEntry}
+            />
           ) : null}
-          <FollowupBlockingSection queue={queue} onNavigate={setActiveView} />
-          <FollowupLedgerTelemetrySection loopStats={loopStats} retryDiffs={retryDiffs} />
+          <FollowupBlockingSection queue={queue} gateSpecs={gateSpecs} t={t} onNavigate={setActiveView} />
+          <FollowupLedgerTelemetrySection
+            loopStats={loopStats}
+            retryDiffs={retryDiffs}
+            gateSpecs={gateSpecs}
+            statusMap={gateStatusMap}
+            t={t}
+          />
         </>
       )}
     </ReportPage>

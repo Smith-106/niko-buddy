@@ -21,6 +21,8 @@ import {
 } from "../novel-session-status"
 import {
   BOOK_OPTIMIZATION_SCHEMA,
+  normalizeBookOptimizationPolicy,
+  normalizeBookOptimizationQueue,
   type BookOptimizationPolicy,
   type BookOptimizationState,
 } from "./types"
@@ -108,10 +110,10 @@ export function createBookOptimizationState(input: {
     schemaVersion: BOOK_OPTIMIZATION_SCHEMA,
     batchId: input.batchId,
     phase: "running",
-    policy: input.policy,
+    policy: normalizeBookOptimizationPolicy(input.policy),
     startedAt: timestamp,
     updatedAt: timestamp,
-    queue: [...input.queue],
+    queue: normalizeBookOptimizationQueue(input.queue),
     perChapter: {},
   }
 }
@@ -121,14 +123,14 @@ export function createBookOptimizationState(input: {
  * `passed` / `ready` / `manual_review` / `accepted` / `rejected` / `skipped` 均跳过。
  */
 export function deriveRemainingOptimizationQueue(state: BookOptimizationState): number[] {
-  return state.queue.filter((chapterNumber) => {
+  return normalizeBookOptimizationQueue(state.queue).filter((chapterNumber) => {
     const chapter = state.perChapter[chapterNumber]
     if (!chapter) return true
     return chapter.status === "pending" || chapter.status === "failed" || chapter.status === "running"
   })
 }
 
-/** 将中断残留的 `running` 章节复位为 `pending` 并重启批次为 `running`。 */
+/** 将中断残留的 `running` 章节复位为 `pending`，重新归一化策略与队列边界并重启批次为 `running`。 */
 export function resumeBookOptimizationState(
   state: BookOptimizationState,
   now: () => string = () => new Date().toISOString(),
@@ -141,6 +143,8 @@ export function resumeBookOptimizationState(
   return {
     ...state,
     phase: "running",
+    policy: normalizeBookOptimizationPolicy(state.policy),
+    queue: normalizeBookOptimizationQueue(state.queue),
     perChapter,
     updatedAt: now(),
   }

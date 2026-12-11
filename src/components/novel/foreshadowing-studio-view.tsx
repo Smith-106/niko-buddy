@@ -34,16 +34,21 @@ import {
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { buildWikiGraph } from "@/lib/wiki-graph"
+import { readFile } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { loadCharacterStates } from "@/lib/novel/character"
+import { listEntityFiles } from "@/lib/novel/kernel"
 import {
   ABANDONABLE_STATUSES,
-  analyzeForeshadowingDebt,
-  findChapterFileByNumber,
-  getForeshadowingWatermark,
   loadForeshadowingTracker,
+  resolveForeshadowingWatermark,
   saveForeshadowingTracker,
-} from "@/lib/novel"
-import type { CleanupIssue, Foreshadowing, ForeshadowingStore } from "@/lib/novel/memory"
+  type CleanupIssue,
+  type Foreshadowing,
+  type ForeshadowingStore,
+} from "@/lib/novel/memory"
+import type { FileNode } from "@/types/wiki"
 import {
   createEmptyFormDraft,
   foreshadowingToFormDraft,
@@ -611,26 +616,181 @@ function StudioInspectorDrawer({
   )
 }
 
+const ENTITY_INDEX_NAMES = new Set(["index", "_index", "overview", "schema", "log"])
+const MAX_FLAT_ENTITY_READS = 64
+const FLAT_ENTITY_CONCURRENCY = 8
+
+function normalizeEntityStem(rawName: string): string | null {
+  const trimmed = rawName.replace(/\.md$/i, "").trim()
+  if (trimmed.length < 2) return null
+  if (ENTITY_INDEX_NAMES.has(trimmed.toLowerCase())) return null
+  return trimmed
+}
+
+function classifyEntityMarkdownPath(rawPath: string): { kind: "direct"; name: string } | { kind: "flat"; path: string } | null {
+  const norm = normalizePath(rawPath)
+  const subdirMatch = norm.match(/(?:^|\/)(?:wiki|qm)\/(?:entities\/)?(characters|organizations)\/([^/]+)\.md$/i)
+  if (subdirMatch) {
+    const name = normalizeEntityStem(subdirMatch[2] ?? "")
+    return name ? { kind: "direct", name } : null
+  }
+  const flatMatch = norm.match(/(?:^|\/)(?:wiki|qm)\/entities\/([^/]+)\.md$/i)
+  if (flatMatch) {
+    const name = normalizeEntityStem(flatMatch[1] ?? "")
+    return name ? { kind: "flat", path: rawPath } : null
+  }
+  return null
+}
+
+function collectEntityKeysFromTree(fileTree: readonly FileNode[] | undefined): {
+  readonly directKey: string
+  readonly flatKey: string
+} {
+  if (!Array.isArray(fileTree) || fileTree.length === 0) {
+    return { directKey: "", flatKey: "" }
+  }
+  const directNames = new Set<string>()
+  const flatPaths = new Set<string>()
+  const walk = (nodes: readonly FileNode[]) => {
+    for (const node of nodes) {
+      if (node.is_dir) {
+        if (Array.isArray(node.children)) walk(node.children)
+        continue
+      }
+      if (!/\.md$/i.test(node.path)) continue
+      const classified = classifyEntityMarkdownPath(node.path)
+      if (!classified) continue
+      if (classified.kind === "direct") directNames.add(classified.name)
+      else flatPaths.add(classified.path)
+    }
+  }
+  walk(fileTree)
+  return {
+    directKey: Array.from(directNames).sort().join("\0"),
+    flatKey: Array.from(flatPaths).sort().join("\0"),
+  }
+}
+
+function isCharacterOrOrgFrontmatter(frontmatter: Record<string, string | string[]> | null): boolean {
+  if (!frontmatter) return false
+  const matchesType = (val: string | string[] | undefined): boolean => {
+    if (typeof val === "string") {
+      const lower = val.trim().toLowerCase()
+      return lower === "character" || lower === "organization"
+    }
+    if (Array.isArray(val)) {
+      return val.some((item) => {
+        const lower = item.trim().toLowerCase()
+        return lower === "character" || lower === "organization"
+      })
+    }
+    return false
+  }
+  return matchesType(frontmatter["type"]) || matchesType(frontmatter["entity_subtype"]) || matchesType(frontmatter["tags"])
+}
+
+async function readFlatEntityName(path: string, projectPath: string): Promise<string | null> {
+  try {
+    const content = await readFile(path)
+    const { frontmatter } = parseFrontmatter(content)
+    if (!isCharacterOrOrgFrontmatter(frontmatter)) return null
+    const rawTitle = frontmatter?.["title"]
+    if (typeof rawTitle === "string" && rawTitle.trim().length >= 2) {
+      return rawTitle.trim()
+    }
+    const stem = normalizePath(path).split("/").pop() ?? ""
+    return normalizeEntityStem(stem)
+  } catch (err: unknown) {
+    logger.warn("ForeshadowingStudio", "Failed to read flat entity frontmatter", {
+      projectPath,
+      path,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+async function loadLightweightBookEntities(
+  projectPath: string,
+  directNames: readonly string[],
+  initialFlatPaths: readonly string[],
+): Promise<string[]> {
+  const names = new Set<string>(directNames)
+  const flatPaths = [...initialFlatPaths]
+
+  try {
+    const stateStore = await loadCharacterStates(projectPath)
+    for (const c of stateStore.characters) {
+      const trimmed = c.characterName.trim()
+      if (trimmed.length >= 2) names.add(trimmed)
+    }
+  } catch (err: unknown) {
+    logger.warn("ForeshadowingStudio", "Failed to load character states for book entities", {
+      projectPath,
+      error: toErrorMessage(err),
+    })
+  }
+
+  if (directNames.length === 0 && flatPaths.length === 0) {
+    try {
+      const listed = await listEntityFiles(projectPath)
+      for (const entry of listed) {
+        const classified = classifyEntityMarkdownPath(entry.path)
+        if (!classified) continue
+        if (classified.kind === "direct") names.add(classified.name)
+        else flatPaths.push(classified.path)
+      }
+    } catch (err: unknown) {
+      logger.warn("ForeshadowingStudio", "Failed to list wiki entity files", {
+        projectPath,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+
+  const boundedFlat = flatPaths.slice(0, MAX_FLAT_ENTITY_READS)
+  for (let i = 0; i < boundedFlat.length; i += FLAT_ENTITY_CONCURRENCY) {
+    const batch = boundedFlat.slice(i, i + FLAT_ENTITY_CONCURRENCY)
+    const resolved = await Promise.all(batch.map((p) => readFlatEntityName(p, projectPath)))
+    for (const name of resolved) {
+      if (name) names.add(name)
+    }
+  }
+  return Array.from(names)
+}
+
 function useKnownBookEntities(
   projectPath: string | null,
-  dataVersion: number,
-  graphLoader: (projectPath: string) => Promise<{ nodes: ReadonlyArray<{ label: string; type: string }> }>,
+  fileTree: readonly FileNode[] | undefined,
+  graphLoader?: (projectPath: string) => Promise<{ nodes: ReadonlyArray<{ label: string; type: string }> }>,
 ): string[] {
   const [knownEntities, setKnownEntities] = useState<string[]>([])
+  const { directKey, flatKey } = useMemo(() => collectEntityKeysFromTree(fileTree), [fileTree])
+
   useEffect(() => {
     if (!projectPath) {
       setKnownEntities([])
       return
     }
     let cancelled = false
-    void graphLoader(projectPath)
-      .then((g) => {
-        if (cancelled) return
-        const names = g.nodes
-          .filter((n) => n.type === "character" || n.type === "organization")
-          .map((n) => n.label.trim())
-          .filter((n) => n.length >= 2)
-        setKnownEntities(Array.from(new Set(names)))
+    const directNames = directKey ? directKey.split("\0") : []
+    const flatPaths = flatKey ? flatKey.split("\0") : []
+    const loadNames = graphLoader
+      ? graphLoader(projectPath).then((g) =>
+          Array.from(
+            new Set(
+              g.nodes
+                .filter((n) => n.type === "character" || n.type === "organization")
+                .map((n) => n.label.trim())
+                .filter((n) => n.length >= 2),
+            ),
+          ),
+        )
+      : loadLightweightBookEntities(projectPath, directNames, flatPaths)
+
+    void loadNames
+      .then((names) => {
+        if (!cancelled) setKnownEntities(names)
       })
       .catch((err: unknown) => {
         logger.warn("ForeshadowingStudio", "Failed to load book entities", {
@@ -642,7 +802,7 @@ function useKnownBookEntities(
     return () => {
       cancelled = true
     }
-  }, [graphLoader, projectPath, dataVersion])
+  }, [graphLoader, projectPath, directKey, flatKey])
   return knownEntities
 }
 
@@ -741,7 +901,7 @@ function StudioWorkspaceMain({
             initialDraft={formInitialDraft}
             resetKey={formMode.kind === "edit" ? `edit:${formMode.itemId}` : "create"}
             existingItems={allItems}
-            editingId={editingItem?.id}
+            editingId={formMode.kind === "edit" ? formMode.itemId : undefined}
             currentStatus={editingItem?.status}
             saving={saving}
             onSubmit={onSubmitForm}
@@ -779,13 +939,12 @@ function useForeshadowingStudioModel(params: {
   readonly t: TFunction
 }) {
   const { items, knownEntities, statusFilter, windowId, characterFilter, searchQuery, sortBy, selectedItemId, t } = params
-  const watermark = useMemo(() => getForeshadowingWatermark(items), [items])
+  const watermark = useMemo(() => resolveForeshadowingWatermark(items), [items])
   const stopWordsRaw = t("visualStudio.foreshadowingStudio.themeStopWords")
   const themeStopWords = useMemo(
     () => stopWordsRaw.split(/[,\s]+/).map((s) => s.trim()).filter((s) => s.length > 0),
     [stopWordsRaw],
   )
-  const debtReport = useMemo(() => analyzeForeshadowingDebt({ items: [...items], lastUpdated: "" }, watermark), [items, watermark])
   const chainModel = useMemo(
     () =>
       buildForeshadowingChainModel({
@@ -793,6 +952,7 @@ function useForeshadowingStudioModel(params: {
       }),
     [characterFilter, items, knownEntities, searchQuery, sortBy, statusFilter, themeStopWords, watermark, windowId],
   )
+  const debtReport = chainModel.debtReport
   const selectedRow = useMemo(
     () => chainModel.allRows.find((r) => r.item.id === selectedItemId) ?? null,
     [chainModel.allRows, selectedItemId],
@@ -801,13 +961,38 @@ function useForeshadowingStudioModel(params: {
   return { watermark, debtReport, chainModel, selectedRow, cleanupItemNames }
 }
 
+async function submitStudioForm(params: {
+  readonly formMode: ForeshadowingFormMode
+  readonly editingItem: Foreshadowing | null
+  readonly draft: ForeshadowingFormDraft
+  readonly crud: ReturnType<typeof createForeshadowingCrudActions>
+  readonly setSaveError: (err: string | null) => void
+  readonly setFormMode: (mode: ForeshadowingFormMode) => void
+  readonly t: TFunction
+}): Promise<boolean> {
+  const { formMode, editingItem, draft, crud, setSaveError, setFormMode, t } = params
+  if (formMode?.kind === "edit") {
+    if (!editingItem) {
+      setSaveError(t("novel.foreshadowing.validation.notFound"))
+      setFormMode(null)
+      return false
+    }
+    return crud.handleEditSubmit(formMode.itemId, draft)
+  }
+  if (formMode?.kind === "create") {
+    return crud.handleCreateSubmit(draft)
+  }
+  return false
+}
+
 export function ForeshadowingStudioView({
   loader = loadForeshadowingTracker,
   saver = saveForeshadowingTracker,
-  graphLoader = buildWikiGraph,
+  graphLoader,
 }: ForeshadowingStudioViewProps = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
+  const fileTree = useWikiStore((s) => s.fileTree)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -835,7 +1020,7 @@ export function ForeshadowingStudioView({
   const sync = useForeshadowingStoreSync({
     projectPath, dataVersion, loader, saver, bumpDataVersion, onResetUi: resetUi,
   })
-  const knownEntities = useKnownBookEntities(projectPath, dataVersion, graphLoader)
+  const knownEntities = useKnownBookEntities(projectPath, fileTree, graphLoader)
   const allItems = useMemo(() => [...safeArray(sync.store?.items)], [sync.store?.items])
   const { watermark, debtReport, chainModel, selectedRow, cleanupItemNames } = useForeshadowingStudioModel({
     items: allItems, knownEntities, statusFilter, windowId, characterFilter, searchQuery, sortBy, selectedItemId, t,
@@ -936,9 +1121,9 @@ export function ForeshadowingStudioView({
             onStartEdit={(item) => setFormMode({ kind: "edit", itemId: item.id })}
             onDelete={(id) => { void crud.handleDeleteItem(id); setSelectedItemId(null) }}
             onSubmitForm={(draft) =>
-              formMode?.kind === "edit" && editingItem
-                ? crud.handleEditSubmit(editingItem.id, draft)
-                : crud.handleCreateSubmit(draft)
+              submitStudioForm({
+                formMode, editingItem, draft, crud, setSaveError: sync.setSaveError, setFormMode, t,
+              })
             }
             onCancelForm={crud.handleCancelForm} t={t}
           />

@@ -12,7 +12,13 @@ import {
   validateAndBackfillNovelSessionStatus,
   validateLoadedStatusStructure,
 } from "./novel-session-status-validation"
-import { createBookOptimizationPresetPolicy } from "./book-optimization/types"
+import {
+  BOOK_OPTIMIZATION_CONCURRENCY_MAX,
+  BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH,
+  BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+  BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP,
+  createBookOptimizationPresetPolicy,
+} from "./book-optimization/types"
 
 function makePassingGates(): DeepChapterDecisionGates {
   return {
@@ -338,6 +344,165 @@ describe("novel-session-status-validation", () => {
       expect(validated?.current_task.status).toBe("idle")
       expect(validated?.draft.draft_status).toBe("superseded")
       expect(validated?.draft.draft_status).not.toBe("accepted")
+    })
+
+    it("REV2-004: enforces hard upper/lower bounds and cross-field invariants on persisted book_optimization policy and queue", () => {
+      const basePolicy = createBookOptimizationPresetPolicy("serial_threshold_repair")
+
+      // 合法边界值必须全部通过
+      const validAtBounds = {
+        ...makeValidBookOptimization(),
+        policy: {
+          ...basePolicy,
+          p0: { requireZeroErrors: true as const, factLockMode: "strict" as const },
+          p1: { mode: "block" as const, maxSlopPenalty: 10, useDeAiSkill: true },
+          p2: {
+            enabled: true,
+            targetMedianScore: 9.5,
+            minDimensionScore: 5.0,
+            dimensionFloors: { plot: 9.5, pacing: 5.0 },
+          },
+          maxRetriesPerChapter: BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP,
+          minGain: 2,
+          maxChaptersPerRun: BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP,
+          executionOrder: "concurrent" as const,
+          concurrency: BOOK_OPTIMIZATION_CONCURRENCY_MAX,
+          extraInstruction: "a".repeat(BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH),
+        },
+        queue: Array.from({ length: BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP }, (_, i) => i + 1),
+      }
+      const parsedValid = validateAndBackfillNovelSessionStatus(makeBaseStatus(validAtBounds))
+      expect(parsedValid).not.toBeNull()
+      expect(parsedValid?.book_optimization?.queue).toHaveLength(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP)
+      expect(parsedValid?.book_optimization?.policy.concurrency).toBe(BOOK_OPTIMIZATION_CONCURRENCY_MAX)
+
+      // 越界或违背跨字段不变式的持久化状态必须 fail-closed 拒绝
+      const outOfBoundsCases: Array<{ label: string; value: Record<string, unknown> }> = [
+        {
+          label: "maxRetriesPerChapter=0",
+          value: { ...makeValidBookOptimization(), policy: { ...basePolicy, maxRetriesPerChapter: 0 } },
+        },
+        {
+          label: "maxRetriesPerChapter>3",
+          value: { ...makeValidBookOptimization(), policy: { ...basePolicy, maxRetriesPerChapter: 4 } },
+        },
+        {
+          label: "maxChaptersPerRun>60",
+          value: { ...makeValidBookOptimization(), policy: { ...basePolicy, maxChaptersPerRun: 61 } },
+        },
+        {
+          label: "concurrency>3",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, executionOrder: "concurrent", concurrency: 4 },
+          },
+        },
+        {
+          label: "serial with concurrency>1",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, executionOrder: "serial", concurrency: 2 },
+          },
+        },
+        {
+          label: "consistency_repair with concurrent",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: {
+              ...basePolicy,
+              p0: { requireZeroErrors: true, factLockMode: "consistency_repair" },
+              executionOrder: "concurrent",
+              concurrency: 2,
+            },
+          },
+        },
+        {
+          label: "consistency_repair with concurrency>1",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: {
+              ...basePolicy,
+              p0: { requireZeroErrors: true, factLockMode: "consistency_repair" },
+              executionOrder: "serial",
+              concurrency: 2,
+            },
+          },
+        },
+        {
+          label: "p1.maxSlopPenalty>10",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p1: { ...basePolicy.p1, maxSlopPenalty: 10.1 } },
+          },
+        },
+        {
+          label: "p1.maxSlopPenalty<0",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p1: { ...basePolicy.p1, maxSlopPenalty: -0.1 } },
+          },
+        },
+        {
+          label: "p2.targetMedianScore<6.0",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p2: { ...basePolicy.p2, targetMedianScore: 5.9, minDimensionScore: 5.5 } },
+          },
+        },
+        {
+          label: "p2.targetMedianScore>9.5",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p2: { ...basePolicy.p2, targetMedianScore: 9.6 } },
+          },
+        },
+        {
+          label: "p2.minDimensionScore<5.0",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p2: { ...basePolicy.p2, minDimensionScore: 4.9 } },
+          },
+        },
+        {
+          label: "p2.minDimensionScore>targetMedianScore",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p2: { ...basePolicy.p2, targetMedianScore: 7.5, minDimensionScore: 8.0 } },
+          },
+        },
+        {
+          label: "p2.dimensionFloors out of range",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, p2: { ...basePolicy.p2, dimensionFloors: { plot: 10 } } },
+          },
+        },
+        {
+          label: "minGain>2",
+          value: { ...makeValidBookOptimization(), policy: { ...basePolicy, minGain: 2.1 } },
+        },
+        {
+          label: "extraInstruction>1200",
+          value: {
+            ...makeValidBookOptimization(),
+            policy: { ...basePolicy, extraInstruction: "x".repeat(BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH + 1) },
+          },
+        },
+        {
+          label: "queue length > 60",
+          value: {
+            ...makeValidBookOptimization(),
+            queue: Array.from({ length: BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP + 1 }, (_, i) => i + 1),
+          },
+        },
+      ]
+
+      for (const testCase of outOfBoundsCases) {
+        expect(
+          validateAndBackfillNovelSessionStatus(makeBaseStatus(testCase.value)),
+          `expected rejection for ${testCase.label}`,
+        ).toBeNull()
+      }
     })
   })
 })

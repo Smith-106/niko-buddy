@@ -10,11 +10,18 @@
  * - `ForeshadowingStudioView`：加载、搜索筛选、右侧详情检查器、一键推进/回收/废弃/跳章与新建表单
  */
 
+import fs from "node:fs"
+import path from "node:path"
 import zhLocale from "@/i18n/zh.json"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, configure } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
-import type { Foreshadowing, ForeshadowingStore } from "@/lib/novel/memory"
+import {
+  analyzeForeshadowingDebt,
+  type Foreshadowing,
+  type ForeshadowingStore,
+} from "@/lib/novel/memory"
+import type { FileNode } from "@/types/wiki"
 import {
   buildChapterWindowPresets,
   buildForeshadowingChainModel,
@@ -31,11 +38,15 @@ vi.setConfig({ testTimeout: 30_000 })
 
 const mocks = vi.hoisted(() => ({
   project: { id: "p1", name: "测试小说", path: "C:/proj" } as { id: string; name: string; path: string } | null,
+  fileTree: [] as FileNode[],
   dataVersion: 0,
   setSelectedFile: vi.fn(),
   setActiveView: vi.fn(),
   bumpDataVersion: vi.fn(),
   findChapterFileByNumber: vi.fn(async (_path: string, ch: number) => `C:/proj/wiki/chapters/${String(ch).padStart(3, "0")}.md`),
+  loadCharacterStates: vi.fn(async () => ({ characters: [] as Array<{ characterName: string }>, lastUpdated: "" })),
+  listEntityFiles: vi.fn(async () => [] as Array<{ name: string; path: string }>),
+  readFile: vi.fn(async (_filePath: string) => ""),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -49,6 +60,9 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
 const fakeStore = {
   get project() {
     return mocks.project
+  },
+  get fileTree() {
+    return mocks.fileTree
   },
   get dataVersion() {
     return mocks.dataVersion
@@ -82,11 +96,35 @@ vi.mock("react-i18next", () => ({
   }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: mocks.findChapterFileByNumber,
+  }
+})
+
+vi.mock("@/lib/novel/character", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character")>()
+  return {
+    ...actual,
+    loadCharacterStates: mocks.loadCharacterStates,
+  }
+})
+
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
+  return {
+    ...actual,
+    listEntityFiles: mocks.listEntityFiles,
+  }
+})
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    readFile: mocks.readFile,
   }
 })
 
@@ -341,6 +379,11 @@ describe("ForeshadowingStudioView 全屏工作台", () => {
     setupDomGlobals()
     vi.clearAllMocks()
     mocks.project = { id: "p1", name: "测试小说", path: "C:/proj" }
+    mocks.fileTree = []
+    mocks.dataVersion = 0
+    mocks.loadCharacterStates.mockResolvedValue({ characters: [], lastUpdated: "" })
+    mocks.listEntityFiles.mockResolvedValue([])
+    mocks.readFile.mockResolvedValue("")
   })
   afterEach(cleanup)
 
@@ -460,5 +503,258 @@ describe("ForeshadowingStudioView 全屏工作台", () => {
     // 一键跳转伏笔脉络工作台
     fireEvent.click(screen.getByTestId("dashboard-open-foreshadowing-studio"))
     expect(onOpenStudio).toHaveBeenCalledTimes(1)
+
+    // REV2-006: dashboard-card-foreshadowing 内无重复 sr-only 计数播报
+    const foreshadowCard = screen.getByTestId("dashboard-card-foreshadowing")
+    expect(foreshadowCard.querySelectorAll(".sr-only")).toHaveLength(0)
+  })
+
+  it("REV2-005: 债务分级与里程碑单一真源一致（含空 advancedChapters 与同章推进），工作台 KPI 与筛选栏零矛盾", async () => {
+    const edgeItems: Foreshadowing[] = [
+      {
+        id: "adv-empty",
+        name: "无推进记录的推进态伏笔",
+        description: "测试边界",
+        status: "advanced",
+        plantedChapter: 1,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "adv-same-ch",
+        name: "同章埋设并推进伏笔",
+        description: "测试同章保留",
+        status: "advanced",
+        plantedChapter: 2,
+        advancedChapters: [2],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "planted-crit",
+        name: "久未推进埋设伏笔",
+        description: "应判定严重",
+        status: "planted",
+        plantedChapter: 3,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+      {
+        id: "anchor-item",
+        name: "最新章伏笔",
+        description: "拉高水位到第 20 章",
+        status: "planted",
+        plantedChapter: 20,
+        advancedChapters: [],
+        relatedCharacters: [],
+        relatedEvents: [],
+        notes: "",
+      },
+    ]
+
+    const domainDebt = analyzeForeshadowingDebt({ items: edgeItems, lastUpdated: "" }, 20)
+    const chainModel = buildForeshadowingChainModel({ items: edgeItems, anchor: 20 })
+    expect(chainModel.counts.critical).toBe(domainDebt.criticalCount)
+    expect(chainModel.counts.warning).toBe(domainDebt.warningCount)
+    expect(chainModel.allRows.find((r) => r.item.id === "adv-empty")?.debtLevel).toBe("normal")
+
+    const sameChRow = chainModel.allRows.find((r) => r.item.id === "adv-same-ch")
+    expect(sameChRow?.debtLevel).toBe("warning")
+    expect(sameChRow?.milestones.map((m) => `${m.kind}:${m.chapter}`)).toEqual([
+      "planted:2",
+      "advanced:2",
+      "overdue:20",
+    ])
+
+    const loader = vi.fn(async (): Promise<ForeshadowingStore> => ({ items: edgeItems, lastUpdated: "" }))
+    const saver = vi.fn(async () => undefined)
+    const graphLoader = vi.fn(async () => ({ nodes: [] }))
+    render(<ForeshadowingStudioView loader={loader} saver={saver} graphLoader={graphLoader} />)
+
+    await waitFor(() => expect(screen.getByTestId("foreshadowing-studio-kpis")).toBeTruthy())
+    expect(screen.getByTestId("studio-status-critical").textContent).toContain(`(${domainDebt.criticalCount})`)
+    expect(screen.getByTestId("studio-status-warning").textContent).toContain(`(${domainDebt.warningCount})`)
+    const kpiNumbers = Array.from(screen.getByTestId("foreshadowing-studio-kpis").querySelectorAll("p")).map(
+      (el) => el.textContent,
+    )
+    expect(kpiNumbers[2]).toBe(String(domainDebt.criticalCount))
+    expect(kpiNumbers[3]).toBe(String(domainDebt.warningCount))
+  })
+
+  it("REV2-009: 编辑中的伏笔被并发删除后提交不会回退成新建重复条目", async () => {
+    let remoteItems: Foreshadowing[] = SAMPLE_ITEMS.slice(0, 2).map((item) => ({
+      ...item,
+      advancedChapters: [...item.advancedChapters],
+    }))
+    const loader = vi.fn(async (): Promise<ForeshadowingStore> => ({
+      items: remoteItems,
+      lastUpdated: "2026-12-11T00:00:00Z",
+    }))
+    const saver = vi.fn(async () => undefined)
+    const graphLoader = vi.fn(async () => ({ nodes: [] }))
+
+    const { rerender } = render(
+      <ForeshadowingStudioView loader={loader} saver={saver} graphLoader={graphLoader} />,
+    )
+
+    await waitFor(() => expect(screen.getByText("道契司仲裁条款")).toBeTruthy())
+    fireEvent.click(screen.getByText("道契司仲裁条款"))
+    await waitFor(() => expect(screen.getByTestId("inspector-edit-btn")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("inspector-edit-btn"))
+    await waitFor(() => expect(screen.getByTestId("foreshadowing-editor-form")).toBeTruthy())
+
+    // 模拟并发删除 f1 并通过 dataVersion 触发重载
+    remoteItems = [remoteItems[1]]
+    mocks.dataVersion = 1
+    rerender(<ForeshadowingStudioView loader={loader} saver={saver} graphLoader={graphLoader} />)
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2))
+
+    // 提交已失效的编辑表单：应报错并关闭表单，绝不能调 saver 新建重复条目
+    fireEvent.submit(screen.getByTestId("foreshadowing-editor-form"))
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(zhLocale.novel.foreshadowing.validation.notFound),
+    )
+    expect(saver).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("foreshadowing-editor-form")).toBeNull()
+  })
+
+  it("REV2-019: ForeshadowingPlotTree 大纲模式零静态 @xyflow/react 依赖且按需懒加载画布", async () => {
+    const plotTreeSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/novel/foreshadowing-plot-tree.tsx"),
+      "utf-8",
+    )
+    expect(plotTreeSource).not.toMatch(/from\s+["']@xyflow\/react/)
+    expect(plotTreeSource).not.toMatch(/import\s+["']@xyflow\/react/)
+    expect(plotTreeSource).not.toContain("useVisualThemePalette")
+    expect(plotTreeSource).not.toContain("buildForeshadowingFlowGraph")
+    expect(plotTreeSource).toContain("lazy(() => import(\"./foreshadowing-plot-tree-canvas\"))")
+
+    const canvasSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/novel/foreshadowing-plot-tree-canvas.tsx"),
+      "utf-8",
+    )
+    expect(canvasSource).toMatch(/from\s+["']@xyflow\/react["']/)
+    expect(canvasSource).toContain("useVisualThemePalette")
+    expect(canvasSource).toContain("buildForeshadowingFlowGraph")
+
+    const model = buildForeshadowingChainModel({ items: SAMPLE_ITEMS, anchor: 172 })
+    const savedRO = globalThis.ResizeObserver
+    try {
+      class StubResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+      vi.stubGlobal("ResizeObserver", StubResizeObserver)
+      render(
+        <ForeshadowingPlotTree
+          rows={model.rows}
+          maxChapter={172}
+          totalOpen={model.counts.open}
+          totalResolved={model.counts.resolved}
+          totalCritical={model.counts.critical}
+          defaultDisplayMode="outline"
+        />,
+      )
+      expect(screen.getByTestId("foreshadowing-tree-outline")).toBeTruthy()
+      expect(screen.queryByTestId("foreshadowing-tree-canvas")).toBeNull()
+
+      // 切换至画布模式后按需挂载懒加载的 ReactFlow 画布
+      fireEvent.click(screen.getByTestId("plot-tree-mode-canvas"))
+      await waitFor(() => expect(screen.getByTestId("foreshadowing-tree-canvas")).toBeTruthy())
+    } finally {
+      if (savedRO === undefined) vi.unstubAllGlobals()
+      else vi.stubGlobal("ResizeObserver", savedRO)
+    }
+  })
+
+  it("REV2-021: 不静态依赖 buildWikiGraph，默认轻量读取实体且不随伏笔 CRUD dataVersion 重复扫描", async () => {
+    const studioSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/novel/foreshadowing-studio-view.tsx"),
+      "utf-8",
+    )
+    expect(studioSource).not.toContain("buildWikiGraph")
+    expect(studioSource).not.toContain("@/lib/wiki-graph")
+
+    mocks.fileTree = [
+      {
+        name: "wiki",
+        path: "C:/proj/wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "C:/proj/wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "001.md", path: "C:/proj/wiki/chapters/001.md", is_dir: false },
+            ],
+          },
+          {
+            name: "entities",
+            path: "C:/proj/wiki/entities",
+            is_dir: true,
+            children: [
+              {
+                name: "characters",
+                path: "C:/proj/wiki/entities/characters",
+                is_dir: true,
+                children: [
+                  { name: "白瞳.md", path: "C:/proj/wiki/entities/characters/白瞳.md", is_dir: false },
+                ],
+              },
+              {
+                name: "organizations",
+                path: "C:/proj/wiki/entities/organizations",
+                is_dir: true,
+                children: [
+                  { name: "天枢风控.md", path: "C:/proj/wiki/entities/organizations/天枢风控.md", is_dir: false },
+                ],
+              },
+              { name: "周恒.md", path: "C:/proj/wiki/entities/周恒.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("周恒.md")) {
+        return "---\ntype: character\ntitle: 周恒\n---\n人物说明"
+      }
+      return ""
+    })
+    mocks.loadCharacterStates.mockResolvedValue({
+      characters: [{ characterName: "沈听寒" }],
+      lastUpdated: "",
+    })
+
+    const loader = vi.fn(async (): Promise<ForeshadowingStore> => ({
+      items: SAMPLE_ITEMS.map((item) => ({ ...item, advancedChapters: [...item.advancedChapters] })),
+      lastUpdated: "",
+    }))
+    const saver = vi.fn(async () => undefined)
+
+    const { rerender } = render(<ForeshadowingStudioView loader={loader} saver={saver} />)
+    await waitFor(() => expect(screen.getByTestId("studio-character-select")).toBeTruthy())
+
+    // 应仅读取扁平实体页，绝不读 chapters/*.md 或已归类 characters/*.md
+    expect(mocks.readFile).toHaveBeenCalledTimes(1)
+    expect(mocks.readFile).toHaveBeenCalledWith("C:/proj/wiki/entities/周恒.md")
+    expect(mocks.loadCharacterStates).toHaveBeenCalledTimes(1)
+    const selectText = screen.getByTestId("studio-character-select").textContent ?? ""
+    expect(selectText).toContain("白瞳")
+    expect(selectText).toContain("周恒")
+
+    // 伏笔 CRUD 导致 dataVersion 递增时，不应重复扫描实体文件
+    mocks.dataVersion = 1
+    rerender(<ForeshadowingStudioView loader={loader} saver={saver} />)
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2))
+    expect(mocks.readFile).toHaveBeenCalledTimes(1)
+    expect(mocks.loadCharacterStates).toHaveBeenCalledTimes(1)
   })
 })

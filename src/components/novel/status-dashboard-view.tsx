@@ -38,17 +38,14 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { applyGraphFilters, DEFAULT_GRAPH_FILTERS } from "@/lib/graph-filters"
 import type { GraphEdge, GraphNode } from "@/lib/wiki-graph"
 import { buildWikiGraph } from "@/lib/wiki-graph"
+import { buildCanonEdgeFilter, queryCanonEdges, type CanonFact } from "@/lib/novel/canon"
+import { loadCharacterStates, type CharacterState } from "@/lib/novel/character"
 import {
   analyzeForeshadowingDebt,
-  buildCanonEdgeFilter,
-  getForeshadowingWatermark,
-  loadCharacterStates,
   loadForeshadowingTracker,
-  queryCanonEdges,
-} from "@/lib/novel"
-import type { CanonFact } from "@/lib/novel/canon"
-import type { CharacterState } from "@/lib/novel/character"
-import type { ForeshadowingStore } from "@/lib/novel/memory"
+  resolveForeshadowingWatermark,
+  type ForeshadowingStore,
+} from "@/lib/novel/memory"
 import { isTauri } from "@/lib/platform"
 import { StatusDashboardVisualCharts } from "./status-dashboard-charts"
 import { StatusDashboardDetailCards, StatusDashboardKpiStrip } from "./status-dashboard-visuals"
@@ -216,7 +213,7 @@ function buildDashboardDerivedMetrics(data: DashboardData | null, anchor: number
   const items = data.foreshadowing.items
   const statusCounts: Record<string, number> = {}
   for (const item of items) statusCounts[item.status] = (statusCounts[item.status] ?? 0) + 1
-  const watermark = anchor ?? getForeshadowingWatermark(items)
+  const watermark = resolveForeshadowingWatermark(items, anchor)
   const debt = analyzeForeshadowingDebt(data.foreshadowing, watermark)
   const sorted = [...items].sort((a, b) => a.plantedChapter - b.plantedChapter)
   const foreshadowingView = { statusCounts, debt, ...truncateRows(sorted, FORESHADOWING_LIST_LIMIT), total: items.length }
@@ -235,37 +232,24 @@ function buildDashboardDerivedMetrics(data: DashboardData | null, anchor: number
   }
 }
 
-export function StatusDashboardView(props: StatusDashboardViewProps) {
-  const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-
+function useStatusDashboardData(params: {
+  readonly projectPath: string | null
+  readonly projectId: string | undefined
+  readonly dataVersion: number
+  readonly tauriHost: boolean
+  readonly customLoaders: Partial<StatusDashboardLoaders> | undefined
+}) {
+  const { projectPath, projectId, dataVersion, tauriHost, customLoaders } = params
   const loaders = useMemo<StatusDashboardLoaders>(
-    () => ({ ...defaultLoaders, ...(props.loaders ?? {}) }),
-    [props.loaders],
+    () => ({ ...defaultLoaders, ...(customLoaders ?? {}) }),
+    [customLoaders],
   )
   const loadersRef = useRef(loaders)
   useEffect(() => { loadersRef.current = loaders }, [loaders])
-  const tauriHost = props.hostIsTauri ?? isTauri()
 
-  const [dimHidden, setDimHidden] = useState<Set<string>>(() => loadDashboardHiddenTypes())
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const onChange = () => setDimHidden(loadDashboardHiddenTypes())
-    window.addEventListener(DASHBOARD_FILTERS_EVENT, onChange)
-    window.addEventListener("storage", onChange)
-    return () => {
-      window.removeEventListener(DASHBOARD_FILTERS_EVENT, onChange)
-      window.removeEventListener("storage", onChange)
-    }
-  }, [])
-
-  const projectPath = project?.path ?? null
-  const projectId = project?.id
 
   useEffect(() => {
     void projectId
@@ -309,6 +293,39 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
       cancelled = true
     }
   }, [projectPath, projectId, dataVersion, tauriHost])
+
+  return { data, loading, loadError }
+}
+
+function useDashboardHiddenTypes(): Set<string> {
+  const [dimHidden, setDimHidden] = useState<Set<string>>(() => loadDashboardHiddenTypes())
+  useEffect(() => {
+    const onChange = () => setDimHidden(loadDashboardHiddenTypes())
+    window.addEventListener(DASHBOARD_FILTERS_EVENT, onChange)
+    window.addEventListener("storage", onChange)
+    return () => {
+      window.removeEventListener(DASHBOARD_FILTERS_EVENT, onChange)
+      window.removeEventListener("storage", onChange)
+    }
+  }, [])
+  return dimHidden
+}
+
+export function StatusDashboardView(props: StatusDashboardViewProps) {
+  const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
+  const dataVersion = useWikiStore((s) => s.dataVersion)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const tauriHost = props.hostIsTauri ?? isTauri()
+  const dimHidden = useDashboardHiddenTypes()
+
+  const { data, loading, loadError } = useStatusDashboardData({
+    projectPath: project?.path ?? null,
+    projectId: project?.id,
+    dataVersion,
+    tauriHost,
+    customLoaders: props.loaders,
+  })
 
   const fullCounts = useMemo(() => (data ? countNodesByType(data.nodes) : {}), [data])
   const edgeGroups = useMemo(() => (data ? groupEdgesByRelation(data.edges) : {}), [data])

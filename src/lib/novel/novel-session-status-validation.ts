@@ -8,6 +8,7 @@
 import { toErrorMessage, logger } from "@/lib/utils"
 import { z } from "zod"
 import { DRAFT_AUTO_ARM_SCHEMA } from "./auto-arm-status"
+// 仅做 type-only 导入，避免与 book-optimization/types -> dimension-review-adapter -> context-engine -> novel-session-status 形成运行时循环依赖
 import type { BOOK_OPTIMIZATION_SCHEMA } from "./book-optimization/types"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { decideDraftAdoptionGate } from "./deep-chapter-decision-gates"
@@ -408,6 +409,21 @@ export function assertManagedDeepChapterDraft(
 }
 
 const BOOK_OPTIMIZATION_SCHEMA_LITERAL: typeof BOOK_OPTIMIZATION_SCHEMA = "book-optimization/1.0"
+// 与 src/lib/novel/book-optimization/types.ts 保持一致（避免循环依赖，由单测锁定边界一致性）
+const BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP = 60
+const BOOK_OPTIMIZATION_MAX_RETRIES_MIN = 1
+const BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP = 3
+const BOOK_OPTIMIZATION_CONCURRENCY_MIN = 1
+const BOOK_OPTIMIZATION_CONCURRENCY_MAX = 3
+const BOOK_OPTIMIZATION_MIN_GAIN_MIN = 0
+const BOOK_OPTIMIZATION_MIN_GAIN_MAX = 2
+const BOOK_OPTIMIZATION_TARGET_MEDIAN_MIN = 6.0
+const BOOK_OPTIMIZATION_TARGET_MEDIAN_MAX = 9.5
+const BOOK_OPTIMIZATION_MIN_DIM_MIN = 5.0
+const BOOK_OPTIMIZATION_MIN_DIM_MAX = 9.5
+const BOOK_OPTIMIZATION_SLOP_PENALTY_MIN = 0
+const BOOK_OPTIMIZATION_SLOP_PENALTY_MAX = 10
+const BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH = 1200
 const BOOK_OPTIMIZATION_PHASES = ["idle", "running", "paused", "completed", "failed"] as const
 const BOOK_OPTIMIZATION_CHAPTER_STATUSES = [
   "pending",
@@ -458,28 +474,89 @@ const bookOptimizationPolicyLoadSchema = z
     p1: z
       .object({
         mode: z.enum(["off", "warn", "block"]),
-        maxSlopPenalty: z.number().finite().nonnegative().optional(),
+        maxSlopPenalty: z
+          .number()
+          .finite()
+          .min(BOOK_OPTIMIZATION_SLOP_PENALTY_MIN)
+          .max(BOOK_OPTIMIZATION_SLOP_PENALTY_MAX)
+          .optional(),
         useDeAiSkill: z.boolean(),
       })
       .passthrough(),
     p2: z
       .object({
         enabled: z.boolean(),
-        targetMedianScore: z.number().finite(),
-        minDimensionScore: z.number().finite(),
-        dimensionFloors: z.record(z.string(), z.number().finite().optional()).optional(),
+        targetMedianScore: z
+          .number()
+          .finite()
+          .min(BOOK_OPTIMIZATION_TARGET_MEDIAN_MIN)
+          .max(BOOK_OPTIMIZATION_TARGET_MEDIAN_MAX),
+        minDimensionScore: z
+          .number()
+          .finite()
+          .min(BOOK_OPTIMIZATION_MIN_DIM_MIN)
+          .max(BOOK_OPTIMIZATION_MIN_DIM_MAX),
+        dimensionFloors: z
+          .record(
+            z.string(),
+            z
+              .number()
+              .finite()
+              .min(BOOK_OPTIMIZATION_MIN_DIM_MIN)
+              .max(BOOK_OPTIMIZATION_MIN_DIM_MAX)
+              .optional(),
+          )
+          .optional(),
       })
       .passthrough(),
-    maxRetriesPerChapter: z.number().int().nonnegative(),
-    minGain: z.number().finite().nonnegative(),
-    maxChaptersPerRun: z.number().int().positive(),
+    maxRetriesPerChapter: z
+      .number()
+      .int()
+      .min(BOOK_OPTIMIZATION_MAX_RETRIES_MIN)
+      .max(BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP),
+    minGain: z
+      .number()
+      .finite()
+      .min(BOOK_OPTIMIZATION_MIN_GAIN_MIN)
+      .max(BOOK_OPTIMIZATION_MIN_GAIN_MAX),
+    maxChaptersPerRun: z.number().int().min(1).max(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP),
     executionOrder: z.enum(["serial", "concurrent"]),
-    concurrency: z.number().int().positive(),
+    concurrency: z
+      .number()
+      .int()
+      .min(BOOK_OPTIMIZATION_CONCURRENCY_MIN)
+      .max(BOOK_OPTIMIZATION_CONCURRENCY_MAX),
     onGateFailure: z.enum(["mark_manual_review", "pause_batch"]),
     ingestAfterAccept: z.boolean(),
-    extraInstruction: z.string().optional(),
+    extraInstruction: z.string().max(BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH).optional(),
   })
   .passthrough()
+  .superRefine((policy, ctx) => {
+    if (policy.p0.factLockMode === "consistency_repair" && policy.executionOrder !== "serial") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["executionOrder"],
+        message: "consistency_repair requires serial executionOrder",
+      })
+    }
+    if (
+      (policy.p0.factLockMode === "consistency_repair" || policy.executionOrder === "serial") &&
+      policy.concurrency !== 1
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["concurrency"],
+        message: "serial or consistency_repair mode requires concurrency === 1",
+      })
+    }
+    if (policy.p2.minDimensionScore > policy.p2.targetMedianScore) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["p2", "minDimensionScore"],
+        message: "minDimensionScore cannot exceed targetMedianScore",
+      })
+    }
+  })
 
 const bookOptimizationChapterStateLoadSchema = z
   .object({
@@ -506,7 +583,7 @@ const bookOptimizationStateLoadSchema = z
     policy: bookOptimizationPolicyLoadSchema,
     startedAt: z.string().optional(),
     updatedAt: z.string(),
-    queue: z.array(z.number().int().positive()),
+    queue: z.array(z.number().int().positive()).max(BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP),
     perChapter: z.record(z.string().regex(/^[1-9]\d*$/), bookOptimizationChapterStateLoadSchema),
   })
   .passthrough()

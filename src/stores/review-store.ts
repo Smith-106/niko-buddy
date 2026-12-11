@@ -51,6 +51,8 @@ interface ReviewState {
   resolveItem: (id: string, action: string) => void
   dismissItem: (id: string) => void
   clearResolved: () => void
+  clearResolvedNovelReviewEntries: () => void
+  clearResolvedAll: () => void
   novelReviewEntries: NovelReviewEntry[]
   addNovelReviewEntry: (entry: NovelReviewEntry) => void
   dismissNovelReviewEntry: (id: string) => void
@@ -170,5 +172,16 @@ export const useReviewStore = create<ReviewState>((set) => ({
   clearResolved: () =>
     set((prev) => ({
       items: prev.items.filter((item) => !item.resolved),
+    })),
+
+  clearResolvedNovelReviewEntries: () =>
+    set((prev) => ({
+      novelReviewEntries: prev.novelReviewEntries.filter((entry) => !entry.resolved),
+    })),
+
+  clearResolvedAll: () =>
+    set((prev) => ({
+      items: prev.items.filter((item) => !item.resolved),
+      novelReviewEntries: prev.novelReviewEntries.filter((entry) => !entry.resolved),
     })),
 }))

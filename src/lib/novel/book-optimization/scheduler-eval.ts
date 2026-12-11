@@ -10,6 +10,7 @@ import type { readFile, writeFileAtomic } from "@/commands/fs"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { streamChatManaged } from "@/lib/llm-stream"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import type { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import {
@@ -22,6 +23,7 @@ import type { ingestChapter } from "../chapter-ingest"
 import { stripCodeFence } from "../chapter-typography"
 import type { findChapterFileByNumber, invalidateChapterCache } from "../chapter-utils"
 import { buildContextPack, type ContextPack } from "../context-engine"
+import { getOptionalWikiState } from "../host-port"
 import { evaluateChapterAgainstPolicy } from "./policy-evaluator"
 import type { runBookOptimizationPreflight } from "./preflight"
 import {
@@ -141,28 +143,28 @@ export async function defaultEvaluateChapter(
     bookRulesErrors = validation.findings.filter((item) => item.severity === "error").length
   }
 
+  // 即使调用方未显式传入 novelConfig，也要构造有效配置并强制启用深度章审与策略指定的 P1 模式。
+  const effectiveNovelConfig: NovelConfig = {
+    ...DEFAULT_NOVEL_CONFIG,
+    ...(novelConfig ?? getOptionalWikiState()?.novelConfig),
+    deepChapterReview: true,
+    antiAiMode: policy.p1.mode,
+  }
+
   let contextPack = ctx.contextPack
   if (!contextPack) {
     contextPack = await buildContextPack(projectPath, content.slice(0, 120), chapterNumber, {
-      novelConfig,
+      novelConfig: effectiveNovelConfig,
       llmConfig,
       novelMode: true,
     })
   }
 
-  const effectiveNovelConfig: NovelConfig | undefined = novelConfig
-    ? {
-        ...novelConfig,
-        deepChapterReview: true,
-        antiAiMode: policy.p1.mode,
-      }
-    : undefined
-
   const gateResult: EvaluateChapterGatesResult = await evaluateChapterGates({
     projectPath,
     chapterContent: content,
     chapterNumber,
-    genre: novelConfig?.genre,
+    genre: effectiveNovelConfig.genre,
     llmConfig,
     novelConfig: effectiveNovelConfig,
     contextPack,

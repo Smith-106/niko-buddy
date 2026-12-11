@@ -5,7 +5,10 @@ const mocks = vi.hoisted(() => ({
   reviewSetState: vi.fn(),
   activitySetState: vi.fn(),
   bookAnalysisSetState: vi.fn(),
-  bookAnalysisGetState: vi.fn<() => { tasks: Array<{ abortController?: AbortController }> }>(() => ({ tasks: [] })),
+  bookAnalysisReset: vi.fn(),
+  bookAnalysisGetState: vi.fn<
+    () => { tasks: Array<{ abortController?: AbortController }>; reset: () => void }
+  >(() => ({ tasks: [], reset: () => {} })),
   pauseIngestQueue: vi.fn(),
   dedupPauseQueue: vi.fn(),
   clearGraphCache: vi.fn(),
@@ -66,7 +69,7 @@ beforeEach(async () => {
     vi.doUnmock(mod)
   }
   vi.resetModules()
-  mocks.bookAnalysisGetState.mockReturnValue({ tasks: [] })
+  mocks.bookAnalysisGetState.mockReturnValue({ tasks: [], reset: mocks.bookAnalysisReset })
   mocks.pauseIngestQueue.mockResolvedValue(undefined)
   mocks.dedupPauseQueue.mockResolvedValue(undefined)
   mocks.stopProjectFileSync.mockResolvedValue(undefined)
@@ -103,11 +106,15 @@ function registerWorkingModules() {
 }
 
 describe("resetProjectStores", () => {
-  it("clears chat, review, activity and book-analysis stores and aborts active tasks", async () => {
+  it("clears chat, review (including novelReviewEntries), activity and resets book-analysis via host port", async () => {
     registerWorkingModules()
     const abortController = new AbortController()
+    mocks.bookAnalysisReset.mockImplementation(() => {
+      abortController.abort()
+    })
     mocks.bookAnalysisGetState.mockReturnValue({
       tasks: [{ abortController }],
+      reset: mocks.bookAnalysisReset,
     })
     const { resetProjectStores } = await import("./reset-project-state")
     resetProjectStores()
@@ -122,23 +129,64 @@ describe("resetProjectStores", () => {
       streamingContents: {},
       lastContextPack: null,
     })
-    expect(mocks.reviewSetState).toHaveBeenCalledWith({ items: [] })
+    expect(mocks.reviewSetState).toHaveBeenCalledWith({ items: [], novelReviewEntries: [] })
     expect(mocks.activitySetState).toHaveBeenCalledWith({ items: [] })
+    expect(mocks.bookAnalysisReset).toHaveBeenCalledTimes(1)
+    expect(mocks.bookAnalysisSetState).not.toHaveBeenCalled()
     expect(abortController.signal.aborted).toBe(true)
-    expect(mocks.bookAnalysisSetState).toHaveBeenCalledWith({
-      tasks: [],
-      currentTaskId: null,
-      selectedResultPath: null,
-      currentResult: null,
-      showResultViewer: false,
-      selectedLibraryBookId: null,
-      recognitionStatus: "idle",
-      recognizedCharacters: [],
-      selectedCharacterIds: [],
-      recognitionError: undefined,
-      pendingRecognitionTaskId: null,
-    })
   }, 30000) // context-engine import 链长（frontmatter 收敛后加深），默认 15s 不够
+
+  it("REV2-003: real reviewStore and bookAnalysisStore wipe novelReviewEntries and abort tasks on project switch", async () => {
+    registerWorkingModules()
+    const [{ useReviewStore }, { useBookAnalysisStore }, hostPort, { resetProjectStores }] =
+      await Promise.all([
+        vi.importActual<typeof import("@/stores/review-store")>("@/stores/review-store"),
+        vi.importActual<typeof import("@/stores/book-analysis-store")>("@/stores/book-analysis-store"),
+        import("@/lib/novel/host-port"),
+        import("./reset-project-state"),
+      ])
+
+    const currentPorts = hostPort.getNovelHostPorts()
+    hostPort.registerNovelHostPorts({
+      ...currentPorts,
+      reviewStore: useReviewStore,
+      bookAnalysisStore: useBookAnalysisStore,
+    })
+
+    // 模拟项目 A 残留审查条目、章节审查证据与活跃拆书任务
+    useReviewStore.getState().addItem({
+      type: "contradiction",
+      title: "项目 A 冲突",
+      description: "不应泄漏到项目 B",
+      options: [],
+    })
+    useReviewStore.getState().addNovelReviewEntry({
+      id: "rev-proj-a-1",
+      chapterNumber: 3,
+      results: [],
+      createdAt: "2026-12-11T00:00:00.000Z",
+      resolved: false,
+    })
+    const abortController = new AbortController()
+    useBookAnalysisStore.getState().startTask(
+      "E:/ProjectA",
+      { sourceType: "file", sourcePath: "E:/ProjectA/book.txt", selectedChapters: [] },
+      abortController,
+    )
+    useBookAnalysisStore.getState().setSelectedLibraryBookId("book-proj-a")
+
+    expect(useReviewStore.getState().items).toHaveLength(1)
+    expect(useReviewStore.getState().novelReviewEntries).toHaveLength(1)
+    expect(useBookAnalysisStore.getState().tasks).toHaveLength(1)
+
+    resetProjectStores()
+
+    expect(useReviewStore.getState().items).toEqual([])
+    expect(useReviewStore.getState().novelReviewEntries).toEqual([])
+    expect(abortController.signal.aborted).toBe(true)
+    expect(useBookAnalysisStore.getState().tasks).toEqual([])
+    expect(useBookAnalysisStore.getState().selectedLibraryBookId).toBeNull()
+  }, 30000)
 })
 
 describe("resetProjectState", () => {
@@ -150,7 +198,7 @@ describe("resetProjectState", () => {
     await resetProjectState()
 
     expect(mocks.chatSetState).toHaveBeenCalled()
-    expect(mocks.bookAnalysisSetState).toHaveBeenCalled()
+    expect(mocks.bookAnalysisReset).toHaveBeenCalledTimes(1)
     expect(mocks.stopScheduledImport).toHaveBeenCalledTimes(1)
     expect(mocks.pauseIngestQueue).toHaveBeenCalledTimes(1)
     expect(mocks.dedupPauseQueue).toHaveBeenCalledTimes(1)

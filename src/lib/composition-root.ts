@@ -507,8 +507,11 @@ async function hydrateProjectReviews(proj: WikiProject, token: HydrateToken): Pr
   try {
     const savedReview = await loadReviewItems(proj.path)
     if (!isHydrateTokenCurrent(token)) return
+    const reviewStore = useReviewStore.getState()
+    // 清理跨项目残留的章节审查记录，避免旧项目的审查条目渗入新项目视图
+    reviewStore.clearNovelReviewEntries()
     if (savedReview.length > 0) {
-      useReviewStore.getState().setItems(savedReview)
+      reviewStore.setItems(savedReview)
     }
   } catch (err) {
     console.error("加载审查项失败:", err)

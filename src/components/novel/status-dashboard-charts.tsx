@@ -12,7 +12,12 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, BarChart3, GitCommitHorizontal } from "lucide-react"
 import { NOVEL_RELATION_LABELS } from "@/lib/novel/kernel"
-import type { Foreshadowing, ForeshadowingStatus } from "@/lib/novel/memory"
+import {
+  analyzeForeshadowingDebt,
+  resolveForeshadowingWatermark,
+  type Foreshadowing,
+  type ForeshadowingStatus,
+} from "@/lib/novel/memory"
 import { canRenderCanvasCharts, useVisualThemePalette, type VisualThemePalette } from "@/lib/visual-theme-palette"
 import { buildForeshadowingChainModel } from "./foreshadowing-visual-model"
 import { ForeshadowingTimelineChain } from "./foreshadowing-timeline-chain"
@@ -95,20 +100,27 @@ export function deriveStatusDashboardVisualSeries(params: {
       tone: idx === 0 ? "primary" : idx === 1 ? "success" : idx === 2 ? "warning" : "muted",
     }))
 
-  const watermark = Math.max(
-    anchor ?? 1,
-    ...foreshadowingItems.map((item) => Math.max(item.plantedChapter, item.resolvedChapter ?? 0)),
-  )
+  const watermark = resolveForeshadowingWatermark(foreshadowingItems, anchor)
+  const debtReport = analyzeForeshadowingDebt({ items: [...foreshadowingItems], lastUpdated: "" }, watermark)
+  const debtById = new Map(debtReport.items.map((item) => [item.id, item]))
 
+  let debtCursor = 0
   const mapped: ForeshadowingSwimlaneItem[] = foreshadowingItems.map((item) => {
+    const isActive = item.status === "planted" || item.status === "advanced"
+    const indexedDebt = isActive ? debtReport.items[debtCursor++] : undefined
+    const debtItem =
+      indexedDebt && indexedDebt.id === item.id
+        ? indexedDebt
+        : isActive
+          ? debtById.get(item.id)
+          : undefined
     const resolved = item.status === "resolved"
     const rawEnd = resolved
       ? (item.resolvedChapter ?? item.plantedChapter)
       : Math.max(watermark, item.plantedChapter)
     const endChapter = Math.max(item.plantedChapter, rawEnd)
     const span = Math.max(0, endChapter - item.plantedChapter)
-    const overdue =
-      (item.status === "planted" && span >= 5) || (item.status === "advanced" && span >= 10)
+    const overdue = debtItem?.debtLevel === "critical" || debtItem?.debtLevel === "warning"
     return {
       id: item.id,
       name: item.name,

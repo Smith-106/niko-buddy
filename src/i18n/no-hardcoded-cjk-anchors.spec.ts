@@ -100,6 +100,7 @@ const ANCHOR_FILES = [
   "src/components/novel/book-analysis-style-card.tsx",
   "src/components/gate/ConfirmGateDialog.tsx",
   "src/components/review/review-center-view.tsx",
+  "src/components/novel/followup-center-view.tsx",
 ] as const
 
 const MAX_CJK_COMPONENT_FILES = 144

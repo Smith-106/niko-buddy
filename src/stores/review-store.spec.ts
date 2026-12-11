@@ -199,4 +199,35 @@ describe("review store — NovelReviewEntry", () => {
     useReviewStore.getState().clearNovelReviewEntries()
     expect(useReviewStore.getState().novelReviewEntries).toEqual([])
   })
+
+  it("clearResolvedNovelReviewEntries 仅移除已解决章节审查条目并保留未解决条目", () => {
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "open-1", resolved: false }))
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "done-1", resolved: true }))
+    useReviewStore.getState().clearResolvedNovelReviewEntries()
+    expect(useReviewStore.getState().novelReviewEntries.map((entry) => entry.id)).toEqual(["open-1"])
+  })
+
+  it("clearResolvedAll 单次原子更新同时清理已解决 items 与已解决 novelReviewEntries", () => {
+    useReviewStore.getState().addItem(makePartial({ title: "待处理项" }))
+    useReviewStore.getState().addItem(makePartial({ title: "已解决项" }))
+    const doneItem = useReviewStore.getState().items.find((i) => i.title === "已解决项")!
+    useReviewStore.getState().resolveItem(doneItem.id, "accept")
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "open-entry", resolved: false }))
+    useReviewStore.getState().addNovelReviewEntry(makeEntry({ id: "done-entry", resolved: true }))
+
+    let notifications = 0
+    const unsub = useReviewStore.subscribe(() => {
+      notifications += 1
+    })
+    try {
+      useReviewStore.getState().clearResolvedAll()
+    } finally {
+      unsub()
+    }
+
+    const state = useReviewStore.getState()
+    expect(notifications).toBe(1)
+    expect(state.items.map((item) => item.title)).toEqual(["待处理项"])
+    expect(state.novelReviewEntries.map((entry) => entry.id)).toEqual(["open-entry"])
+  })
 })

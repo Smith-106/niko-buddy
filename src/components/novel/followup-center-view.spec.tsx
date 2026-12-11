@@ -39,7 +39,12 @@ afterEach(() => cleanup())
 
 beforeEach(() => {
   useReviewStore.setState({ items: [], novelReviewEntries: [] })
-  useWikiStore.setState({ pendingEditorHighlight: null, selectedFile: null })
+  useWikiStore.setState({
+    project: null,
+    activeView: "followUpCenter",
+    pendingEditorHighlight: null,
+    selectedFile: null,
+  })
   vi.mocked(findChapterFileByNumber).mockReset()
   vi.mocked(findChapterFileByNumber).mockResolvedValue(null)
   vi.mocked(readFile).mockReset()
@@ -138,17 +143,25 @@ describe("FollowupCenterView（跟进中心）", () => {
       gateRun(1, "anti_ai", "fail"),
       gateRun(2, "quality", "pass"),
     ])
-    render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
+    const { container } = render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
     expect(screen.getByTestId("followup-blocking")).toBeTruthy()
     expect(screen.getByTestId("followup-blocked-banner").textContent).toContain("一致性")
     expect(screen.queryByTestId("followup-empty")).toBeNull()
+    expect(container.querySelectorAll(".sr-only")).toHaveLength(0)
 
-    const p0 = screen.getByTestId("followup-blocking-item-consistency").textContent ?? ""
-    expect(p0).toContain("P0")
+    const p0El = screen.getByTestId("followup-blocking-item-consistency")
+    const p0 = p0El.textContent ?? ""
+    expect(p0El.getAttribute("data-priority")).toBe("P0")
+    expect(p0).toContain("第 1 关")
+    expect(p0).toContain("设定一致性未通过")
     expect(p0).toContain("首要阻塞")
-    const p1 = screen.getByTestId("followup-blocking-item-anti_ai").textContent ?? ""
-    expect(p1).toContain("P1")
-    expect(p1).toContain("被一致性门阻塞")
+
+    const p1El = screen.getByTestId("followup-blocking-item-anti_ai")
+    const p1 = p1El.textContent ?? ""
+    expect(p1El.getAttribute("data-priority")).toBe("P1")
+    expect(p1).toContain("第 2 关")
+    expect(p1).toContain("去 AI 味检查未通过")
+    expect(p1).toContain("需先解决「设定一致性」")
     expect(screen.queryByTestId("followup-blocking-item-quality")).toBeNull()
   })
 
@@ -169,6 +182,25 @@ describe("FollowupCenterView（跟进中心）", () => {
     expect(cleared.items).toHaveLength(0)
     expect(cleared.novelReviewEntries).toHaveLength(0)
     expect(screen.getByTestId("followup-empty")).toBeTruthy()
+  })
+
+  it("空 options 返修项单条完成与一键完成均兜底 accept，并跳过已解决章节审查", () => {
+    useReviewStore.setState({
+      items: [
+        { ...makeItem("item-no-opt", "无预设选项", false), options: [] },
+        { ...makeItem("item-no-opt-all", "无选项一键完成", false), options: [] },
+        makeItem("item-already-done", "已处理", true),
+      ],
+      novelReviewEntries: [makeEntry("entry-done-before", 6, true), makeEntry("entry-open-now", 7, false)],
+    })
+    render(<FollowupCenterView projectPath="test-proj" ledger={createRunEventLedger()} />)
+
+    fireEvent.click(screen.getByTestId("followup-resolve-item-no-opt"))
+    expect(useReviewStore.getState().items.find((item) => item.id === "item-no-opt")?.resolvedAction).toBe("accept")
+
+    fireEvent.click(screen.getByTestId("followup-resolve-all"))
+    expect(useReviewStore.getState().items.find((item) => item.id === "item-no-opt-all")?.resolvedAction).toBe("accept")
+    expect(useReviewStore.getState().novelReviewEntries.every((entry) => entry.resolved)).toBe(true)
   })
 
   it("一键完成跳过矛盾项，矛盾项只能逐条选动作", () => {
@@ -192,14 +224,23 @@ describe("FollowupCenterView（跟进中心）", () => {
     expect(useReviewStore.getState().items.find((item) => item.id === "item-bad")?.resolvedAction).toBe("accept")
   })
 
-  it("清空已解决保留未解决的章节审查", () => {
+  it("清空已解决保留未解决的章节审查（走 store 原子 action 单次更新）", () => {
     useReviewStore.setState({
       items: [makeItem("item-done", "已改错字", true)],
       novelReviewEntries: [makeEntry("entry-open", 2, false), makeEntry("entry-done", 4, true)],
     })
     render(<FollowupCenterView projectPath="test-proj" ledger={createRunEventLedger()} />)
-    fireEvent.click(screen.getByTestId("followup-clear-resolved"))
+    let storeNotifications = 0
+    const unsub = useReviewStore.subscribe(() => {
+      storeNotifications += 1
+    })
+    try {
+      fireEvent.click(screen.getByTestId("followup-clear-resolved"))
+    } finally {
+      unsub()
+    }
     const state = useReviewStore.getState()
+    expect(storeNotifications).toBe(1)
     expect(state.items).toHaveLength(0)
     expect(state.novelReviewEntries.map((entry) => entry.id)).toEqual(["entry-open"])
   })
@@ -288,15 +329,17 @@ describe("FollowupCenterView（跟进中心）", () => {
 })
 
 describe("FollowupCenterView 覆盖补齐：quality 门/装载分支/回到正文兜底/忽略", () => {
-  it("quality 门失败 → 质量门中文 + 阻塞横幅（通过门不进队列）", () => {
+  it("quality 门失败 → 文笔与质量中文 + 阻塞横幅（通过门不进队列）", () => {
     const ledger = appendRunEvents(createRunEventLedger(), [
       gateRun(0, "consistency", "pass"),
       gateRun(1, "anti_ai", "pass"),
       gateRun(2, "quality", "fail"),
     ])
     render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
-    expect(screen.getByTestId("followup-blocking-item-quality").textContent).toContain("质量门")
-    expect(screen.getByTestId("followup-blocking-item-quality").textContent).toContain("P2")
+    const qualityItem = screen.getByTestId("followup-blocking-item-quality")
+    expect(qualityItem.textContent).toContain("文笔与质量未通过")
+    expect(qualityItem.textContent).toContain("第 3 关")
+    expect(qualityItem.getAttribute("data-priority")).toBe("P2")
     expect(screen.getByTestId("followup-blocked-banner").textContent).toContain("质量")
     expect(screen.queryByTestId("followup-blocking-item-consistency")).toBeNull()
   })
@@ -336,7 +379,7 @@ describe("FollowupCenterView 覆盖补齐：quality 门/装载分支/回到正�
     expect(findChapterFileByNumber).not.toHaveBeenCalled()
   })
 
-  it("章节文件读失败 → 章节打不开提示", async () => {
+  it("章节文件读失败 → 原地展示章节打不开提示，且不切走 wiki 视图、不污染 selectedFile", async () => {
     vi.mocked(findChapterFileByNumber).mockResolvedValue("C:/book/第3章.md")
     vi.mocked(readFile).mockRejectedValue(new Error("read gone"))
     useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-badread", 3, false)] })
@@ -345,6 +388,9 @@ describe("FollowupCenterView 覆盖补齐：quality 门/装载分支/回到正�
     await waitFor(() => {
       expect(screen.getByTestId("followup-open-note").textContent).toContain("章节打不开，没有跳到句子。")
     })
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+    expect(useWikiStore.getState().pendingEditorHighlight).toBeNull()
   })
 
   it("待处理忽略 → 该条从 store 移除", () => {
@@ -397,26 +443,30 @@ describe("FollowupCenterView 修正闭环统计与门重试差分", () => {
         payload: { gate: "anti_ai", status: "pass", score: 8.0, findingsCount: 0 },
       }),
     ])
-    render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
+    const { container } = render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
 
+    expect(container.querySelectorAll(".sr-only")).toHaveLength(0)
     expect(screen.getByTestId("followup-empty")).toBeTruthy()
     const statsBlock = screen.getByTestId("followup-loop-stats")
-    expect(statsBlock.textContent).toContain("闭环率 100%")
+    expect(statsBlock.textContent).toContain("修复率 100%")
     expect(statsBlock.textContent).toContain("误报率 0%")
-    expect(screen.getByTestId("followup-loop-totals").textContent).toContain("失败 1 / 已闭环 1 / 误报 0 / 待闭环 0")
-    expect(screen.getByTestId("followup-loop-gate-anti_ai").textContent).toContain("闭环率 100%")
-    expect(screen.getByTestId("followup-loop-gate-consistency").textContent).toContain("闭环率 —")
-    expect(screen.getByTestId("followup-loop-gate-quality").textContent).toContain("闭环率 —")
+    expect(screen.getByTestId("followup-loop-totals").textContent).toContain(
+      "累计未通过 1 次 · 已修复 1 次 · 误报 0 次 · 待处理 0 次",
+    )
+    expect(screen.getByTestId("followup-loop-gate-anti_ai").textContent).toContain("去 AI 味检查")
+    expect(screen.getByTestId("followup-loop-gate-anti_ai").textContent).toContain("修复率 100%")
+    expect(screen.getByTestId("followup-loop-gate-consistency").textContent).toContain("修复率 —")
+    expect(screen.getByTestId("followup-loop-gate-quality").textContent).toContain("修复率 —")
 
     const diffsBlock = screen.getByTestId("followup-retry-diffs")
-    expect(diffsBlock.textContent).toContain("最近门重试差分（1）")
+    expect(diffsBlock.textContent).toContain("最近复检变化对比（1）")
     const antiDiff = screen.getByTestId("followup-retry-diff-anti_ai").textContent ?? ""
-    expect(antiDiff).toContain("反 AI门")
-    expect(antiDiff).toContain("fail → pass（裁定翻转）")
+    expect(antiDiff).toContain("去 AI 味检查")
+    expect(antiDiff).toContain("未通过 → 通过（结果已变）")
     expect(antiDiff).toContain("分数 6.5 → 8（+1.5）")
-    expect(antiDiff).toContain("证据 1 → 3（+2）")
+    expect(antiDiff).toContain("记录 1 → 3（+2）")
     expect(antiDiff).toContain("换模型 model-a → model-b")
-    expect(antiDiff).toContain("replay replay-0 → replay-2")
+    expect(antiDiff).toContain("回放 replay-0 → replay-2")
   })
 
   it("误报 FP + 同模型降分未翻转 + 无分/无模型/无 replayId 兜底", () => {
@@ -437,24 +487,27 @@ describe("FollowupCenterView 修正闭环统计与门重试差分", () => {
     render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
 
     const statsText = screen.getByTestId("followup-loop-stats").textContent ?? ""
-    expect(statsText).toContain("闭环率 0%")
+    expect(statsText).toContain("修复率 0%")
     expect(statsText).toContain("误报率 33%")
-    expect(screen.getByTestId("followup-loop-totals").textContent).toContain("失败 3 / 已闭环 0 / 误报 1 / 待闭环 1")
+    expect(screen.getByTestId("followup-loop-totals").textContent).toContain(
+      "累计未通过 3 次 · 已修复 0 次 · 误报 1 次 · 待处理 1 次",
+    )
     expect(screen.getByTestId("followup-loop-gate-consistency").textContent).toContain("误报率 100%")
 
     const consistencyDiff = screen.getByTestId("followup-retry-diff-consistency").textContent ?? ""
-    expect(consistencyDiff).toContain("fail → pass（裁定翻转）")
+    expect(consistencyDiff).toContain("设定一致性")
+    expect(consistencyDiff).toContain("未通过 → 通过（结果已变）")
     expect(consistencyDiff).not.toContain("分数")
-    expect(consistencyDiff).toContain("证据 0 → 0（0）")
+    expect(consistencyDiff).toContain("记录 0 → 0（0）")
     expect(consistencyDiff).toContain("模型 —")
-    expect(consistencyDiff).toContain("replay — → —")
+    expect(consistencyDiff).not.toContain("回放")
 
     const qualityDiff = screen.getByTestId("followup-retry-diff-quality").textContent ?? ""
-    expect(qualityDiff).toContain("质量门")
-    expect(qualityDiff).toContain("fail → fail（裁定未变）")
+    expect(qualityDiff).toContain("文笔与质量")
+    expect(qualityDiff).toContain("未通过 → 未通过（结果未变）")
     expect(qualityDiff).toContain("分数 7.5 → 6（-1.5）")
     expect(qualityDiff).toContain("模型 model-q")
-    expect(qualityDiff).toContain("replay replay-q1 → replay-q2")
+    expect(qualityDiff).toContain("回放 replay-q1 → replay-q2")
   })
 
   it("仅单次 pass（无 fail 且无重试对）→ 不渲染统计与差分区块，保留空态", () => {
@@ -476,7 +529,9 @@ describe("FollowupCenterView 修正闭环统计与门重试差分", () => {
       gateRun(2, "anti_ai", "pass", { evidenceRefs: ["intent:main-control-rerun"] }),
     ])
     render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
-    expect(screen.getByTestId("followup-loop-totals").textContent).toContain("失败 1 / 已闭环 0 / 误报 0 / 待闭环 1")
+    expect(screen.getByTestId("followup-loop-totals").textContent).toContain(
+      "累计未通过 1 次 · 已修复 0 次 · 误报 0 次 · 待处理 1 次",
+    )
     expect(screen.queryByTestId("followup-retry-diffs")).toBeNull()
   })
 
@@ -508,5 +563,323 @@ describe("FollowupCenterView 修正闭环统计与门重试差分", () => {
     expect(screen.queryByTestId("followup-advanced-telemetry")).toBeNull()
     fireEvent.click(screen.getByTestId("followup-continue-writing"))
     expect(useWikiStore.getState().activeView).toBe("wiki")
+  })
+})
+
+describe("REV2-007 切换项目时重置失败/加载/提示态", () => {
+  it("项目 A 装载失败并存在 openNote 后切到健康项目 B → 重置 failed/openNote 并正常展示项目 B 账本", async () => {
+    const projBLines = [gateRun(0, "consistency", "fail")].map((e) => JSON.stringify(e)).join("\n")
+    const deps: RunEventLedgerStoreDeps = {
+      readText: async (path) => {
+        if (path.startsWith("C:/proj/broken")) throw new Error("proj A unreadable")
+        if (path === "C:/proj/healthy/.novel/run-events.jsonl") return `${projBLines}\n`
+        return null
+      },
+      appendText: async () => {},
+    }
+    useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-stale-note", 4, false)] })
+    vi.mocked(findChapterFileByNumber).mockResolvedValue(null)
+
+    const { rerender } = render(<FollowupCenterView projectPath="C:/proj/broken" deps={deps} />)
+    expect(await screen.findByTestId("followup-ledger-failed")).toBeTruthy()
+
+    // 在项目 A 触发一条 openNote
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-stale-note"))
+    expect(await screen.findByTestId("followup-open-note")).toBeTruthy()
+
+    // 切换到健康项目 B
+    rerender(<FollowupCenterView projectPath="C:/proj/healthy" deps={deps} />)
+    expect(await screen.findByTestId("followup-blocking")).toBeTruthy()
+    expect(screen.getByTestId("followup-blocking-item-consistency")).toBeTruthy()
+    expect(screen.queryByTestId("followup-ledger-failed")).toBeNull()
+    expect(screen.queryByTestId("followup-open-note")).toBeNull()
+  })
+
+  it("项目 A 装载失败后切到空 projectPath → 清除 failed 并跳过磁盘装载", async () => {
+    const readText = vi.fn(async () => {
+      throw new Error("disk failure")
+    })
+    const deps: RunEventLedgerStoreDeps = { readText, appendText: async () => {} }
+    const { rerender } = render(<FollowupCenterView projectPath="C:/proj/broken" deps={deps} />)
+    expect(await screen.findByTestId("followup-ledger-failed")).toBeTruthy()
+    expect(readText).toHaveBeenCalledTimes(1)
+
+    rerender(<FollowupCenterView projectPath="" deps={deps} />)
+    await waitFor(() => {
+      expect(screen.queryByTestId("followup-ledger-failed")).toBeNull()
+    })
+    expect(screen.getByTestId("followup-empty")).toBeTruthy()
+    expect(readText).toHaveBeenCalledTimes(1)
+  })
+
+  it("慢项目 A 异步抛错晚于快项目 B 完成 → 取消守卫丢弃过期错误，保留项目 B 状态", async () => {
+    let rejectProjA: ((err: Error) => void) | undefined
+    const projBLedger = appendRunEvents(createRunEventLedger(), [gateRun(0, "anti_ai", "fail")])
+    vi.mocked(loadRunEventLedgerStore)
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, rej) => {
+            rejectProjA = rej
+          }) as never,
+      )
+      .mockResolvedValueOnce(projBLedger)
+
+    const { rerender } = render(<FollowupCenterView projectPath="C:/proj/slow-a" />)
+    expect(screen.getByTestId("followup-loading")).toBeTruthy()
+
+    rerender(<FollowupCenterView projectPath="C:/proj/fast-b" />)
+    expect(await screen.findByTestId("followup-blocking-item-anti_ai")).toBeTruthy()
+
+    rejectProjA?.(new Error("late failure from A"))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(screen.queryByTestId("followup-ledger-failed")).toBeNull()
+    expect(screen.getByTestId("followup-blocking-item-anti_ai")).toBeTruthy()
+  })
+
+  it("账本装载返回前全局激活项目已切换 → 项目新鲜度守卫拦住过期写回", async () => {
+    let resolveLedger: ((value: ReturnType<typeof createRunEventLedger>) => void) | undefined
+    vi.mocked(loadRunEventLedgerStore).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveLedger = res
+        }) as never,
+    )
+    useWikiStore.setState({
+      project: { path: "C:/proj/a", name: "A" } as never,
+    })
+
+    render(<FollowupCenterView projectPath="C:/proj/a" />)
+    expect(screen.getByTestId("followup-loading")).toBeTruthy()
+
+    // 模拟全局项目已切到 B，但旧请求刚返回
+    useWikiStore.setState({
+      project: { path: "C:/proj/b", name: "B" } as never,
+    })
+    resolveLedger?.(appendRunEvents(createRunEventLedger(), [gateRun(0, "consistency", "fail")]))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(screen.queryByTestId("followup-blocking")).toBeNull()
+    expect(screen.getByTestId("followup-loading")).toBeTruthy()
+  })
+})
+
+describe("REV2-008 回到正文异常捕控、先查后切视图与过期请求守卫", () => {
+  it("findChapterFileByNumber 抛错 → 原地显示错误提示，不切走视图、不改 selectedFile", async () => {
+    vi.mocked(findChapterFileByNumber).mockRejectedValue(new Error("fs error"))
+    useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-find-err", 5, false)] })
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-find-err"))
+    await waitFor(() => {
+      expect(screen.getByTestId("followup-open-note").textContent).toContain("章节打不开，没有跳到句子。")
+    })
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+    expect(useWikiStore.getState().pendingEditorHighlight).toBeNull()
+  })
+
+  it("readFile 挂起期间全局项目切换 → post-await 守卫拦截，不切视图、不写 selectedFile 或 highlight", async () => {
+    let resolveRead: ((content: string) => void) | undefined
+    vi.mocked(findChapterFileByNumber).mockResolvedValue("C:/book-a/第3章.md")
+    vi.mocked(readFile).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRead = res
+        }),
+    )
+    useWikiStore.setState({
+      project: { path: "C:/book-a", name: "Book A" } as never,
+      activeView: "followUpCenter",
+      selectedFile: null,
+      pendingEditorHighlight: null,
+    })
+    useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-proj-switch", 3, false)] })
+
+    render(<FollowupCenterView projectPath="C:/book-a" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-proj-switch"))
+    await waitFor(() => {
+      expect(resolveRead).toBeDefined()
+    })
+
+    // 在 readFile 尚未返回前切走项目
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+    useWikiStore.setState({ project: { path: "C:/book-b", name: "Book B" } as never })
+
+    resolveRead?.("# 第三章\n\n第三章开头下雨。")
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+    expect(useWikiStore.getState().pendingEditorHighlight).toBeNull()
+  })
+
+  it("findChapterFileByNumber 挂起期间卸载 → 晚归结果不污染 store", async () => {
+    let resolveFind: ((path: string | null) => void) | undefined
+    vi.mocked(findChapterFileByNumber).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveFind = res
+        }),
+    )
+    useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-unmount", 3, false)] })
+
+    const { unmount } = render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-unmount"))
+    await waitFor(() => {
+      expect(resolveFind).toBeDefined()
+    })
+
+    unmount()
+    resolveFind?.("C:/book/第3章.md")
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(readFile).not.toHaveBeenCalled()
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+  })
+
+  it("连续点击两条章节审查条目 → 序号守卫保证后发起的请求胜出，早先慢请求不覆盖 highlight", async () => {
+    let resolveFirstRead: ((content: string) => void) | undefined
+    vi.mocked(findChapterFileByNumber)
+      .mockResolvedValueOnce("C:/book/第1章.md")
+      .mockResolvedValueOnce("C:/book/第2章.md")
+    vi.mocked(readFile)
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFirstRead = res
+          }),
+      )
+      .mockResolvedValueOnce("# 第二章\n\n第二章关键句。")
+
+    useReviewStore.setState({
+      novelReviewEntries: [
+        {
+          ...makeEntry("entry-1", 1, false),
+          results: [
+            {
+              severity: "error",
+              type: "continuity",
+              message: "一章问题",
+              evidence: "第一章旧句",
+              relatedMemory: "",
+              suggestion: "",
+            },
+          ],
+        },
+        {
+          ...makeEntry("entry-2", 2, false),
+          results: [
+            {
+              severity: "error",
+              type: "continuity",
+              message: "二章问题",
+              evidence: "第二章关键句",
+              relatedMemory: "",
+              suggestion: "",
+            },
+          ],
+        },
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-1"))
+    await waitFor(() => {
+      expect(resolveFirstRead).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-2"))
+    await waitFor(() => {
+      expect(useWikiStore.getState().selectedFile).toBe("C:/book/第2章.md")
+      expect(useWikiStore.getState().pendingEditorHighlight?.text).toBe("第二章关键句")
+      expect(useWikiStore.getState().activeView).toBe("wiki")
+    })
+
+    // 第一条慢请求此时才返回：必须被 seq 守卫丢弃
+    resolveFirstRead?.("# 第一章\n\n第一章旧句。")
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useWikiStore.getState().selectedFile).toBe("C:/book/第2章.md")
+    expect(useWikiStore.getState().pendingEditorHighlight?.text).toBe("第二章关键句")
+  })
+
+  it("readFile 挂起期间组件卸载后再抛错 → catch 分支守卫跳过 setOpenNote 不报错", async () => {
+    let rejectRead: ((err: Error) => void) | undefined
+    vi.mocked(findChapterFileByNumber).mockResolvedValue("C:/book/第3章.md")
+    vi.mocked(readFile).mockImplementationOnce(
+      () =>
+        new Promise((_, rej) => {
+          rejectRead = rej
+        }),
+    )
+    useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-late-rej", 3, false)] })
+
+    const { unmount } = render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-late-rej"))
+    await waitFor(() => {
+      expect(rejectRead).toBeDefined()
+    })
+
+    unmount()
+    rejectRead?.(new Error("late read error"))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+  })
+
+  it("初始无 store project 但 readFile 期间打开了另一项目 → 守卫拦截不写回", async () => {
+    let resolveRead: ((content: string) => void) | undefined
+    vi.mocked(findChapterFileByNumber).mockResolvedValue("C:/book-a/第3章.md")
+    vi.mocked(readFile).mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveRead = res
+        }),
+    )
+    useReviewStore.setState({ novelReviewEntries: [makeEntry("entry-store-opened", 3, false)] })
+    render(<FollowupCenterView projectPath="C:/book-a" ledger={createRunEventLedger()} />)
+
+    fireEvent.click(screen.getByTestId("followup-entry-open-entry-store-opened"))
+    await waitFor(() => {
+      expect(resolveRead).toBeDefined()
+    })
+
+    useWikiStore.setState({ project: { path: "C:/book-z", name: "Book Z" } as never })
+    resolveRead?.("# 第三章\n\n第三章开头下雨。")
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useWikiStore.getState().activeView).toBe("followUpCenter")
+    expect(useWikiStore.getState().selectedFile).toBeNull()
+    expect(useWikiStore.getState().pendingEditorHighlight).toBeNull()
+  })
+
+  it("账本装载抛错前全局项目已切换 → 过期异常不触发 followup-ledger-failed", async () => {
+    let rejectLedger: ((err: Error) => void) | undefined
+    vi.mocked(loadRunEventLedgerStore).mockImplementationOnce(
+      () =>
+        new Promise((_, rej) => {
+          rejectLedger = rej
+        }) as never,
+    )
+    useWikiStore.setState({ project: { path: "C:/proj/a", name: "A" } as never })
+    render(<FollowupCenterView projectPath="C:/proj/a" />)
+
+    useWikiStore.setState({ project: { path: "C:/proj/b", name: "B" } as never })
+    rejectLedger?.(new Error("stale fail"))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(screen.queryByTestId("followup-ledger-failed")).toBeNull()
   })
 })

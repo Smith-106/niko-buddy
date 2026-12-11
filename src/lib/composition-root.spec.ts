@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => {
   }
   const reviewState = {
     setItems: vi.fn(),
+    clearNovelReviewEntries: vi.fn(),
   }
   const bookAnalysisState = {
     hydrateTasks: vi.fn(),
@@ -1153,7 +1154,50 @@ describe("hydrateProjectOnOpen", () => {
 
     await hydrateProjectOnOpen(proj)
 
+    expect(mocks.reviewState.clearNovelReviewEntries).toHaveBeenCalledTimes(1)
     expect(mocks.reviewState.setItems).not.toHaveBeenCalled()
+  })
+
+  it("REV2-003: clears novelReviewEntries during review hydration and guards stale project-switch tokens", async () => {
+    let resolveFirst!: (items: unknown[]) => void
+    let markFirstReviewStarted!: () => void
+    const firstReviewStarted = new Promise<void>((resolve) => {
+      markFirstReviewStarted = resolve
+    })
+    const firstItemsPromise = new Promise<unknown[]>((resolve) => {
+      resolveFirst = resolve
+    })
+    mocks.resetProjectState.mockResolvedValue(undefined)
+    mocks.loadNovelConfig.mockResolvedValue(null)
+    mocks.loadRevisionFeedbackWindowConfig.mockResolvedValue(null)
+    mocks.saveLastProject.mockResolvedValue(undefined)
+    mocks.loadScheduledImportConfig.mockResolvedValue(null)
+    mocks.listDirectory.mockResolvedValue([])
+    mocks.loadChatHistory.mockResolvedValue({ conversations: [], messages: [] })
+    mocks.loadNovelSessionStatus.mockResolvedValue(null)
+    mocks.hydrateChat.mockReturnValue({ conversations: [], messages: [], focusConversationId: null })
+    mocks.loadReviewItems
+      .mockImplementationOnce(() => {
+        markFirstReviewStarted()
+        return firstItemsPromise
+      })
+      .mockResolvedValueOnce([{ id: "rev-b", title: "B", resolved: false }])
+
+    const p1 = hydrateProjectOnOpen(proj)
+    await firstReviewStarted
+    const projB: WikiProject = { ...proj, name: "ProjB", path: "/proj-b" }
+    const p2 = hydrateProjectOnOpen(projB)
+    await p2
+
+    expect(mocks.reviewState.clearNovelReviewEntries).toHaveBeenCalledTimes(1)
+    expect(mocks.reviewState.setItems).toHaveBeenCalledTimes(1)
+    expect(mocks.reviewState.setItems).toHaveBeenCalledWith([{ id: "rev-b", title: "B", resolved: false }])
+
+    // 旧项目 A 迟到返回时，token 已过期，不得重复清空或覆盖项目 B 的审查项
+    resolveFirst([{ id: "rev-a", title: "A", resolved: false }])
+    await p1
+    expect(mocks.reviewState.clearNovelReviewEntries).toHaveBeenCalledTimes(1)
+    expect(mocks.reviewState.setItems).toHaveBeenCalledTimes(1)
   })
 
   it("propagates a resetProjectState failure to the caller", async () => {

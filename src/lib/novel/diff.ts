@@ -46,124 +46,172 @@ export interface DiffChange {
  * @param replacement - 替换后文本
  * @returns 行级差异变化序列
  */
-export function computeMyersDiff(original: string, replacement: string): DiffChange[] {
-  const oldLines = original === "" ? [] : original.split("\n")
-  const newLines = replacement === "" ? [] : replacement.split("\n")
+const MYERS_MAX_EDIT_DISTANCE = 2048
+
+interface MyersTraceResult {
+  finalD: number
+  trace: Int32Array[]
+}
+
+function appendLineChange(changes: DiffChange[], type: DiffChangeType, text: string): void {
+  const last = changes[changes.length - 1]
+  if (last && last.type === type) {
+    last.text += "\n" + text
+  } else {
+    changes.push({ type, text })
+  }
+}
+
+function runMyersTrace(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  maxEditDistance: number,
+): MyersTraceResult | null {
   const n = oldLines.length
   const m = newLines.length
-
-  // Myers 最短编辑脚本 (SES) 搜索
-  // 使用 V 数组: V[k] = 在 k 对角线上能到达的最远 x 坐标
-  // k 范围: -maxD .. maxD, 偏移 maxD 后索引
-  const maxD = n + m
-  const size = 2 * maxD + 1
-  const V = new Int32Array(size)
+  const maxD = Math.min(n + m, maxEditDistance)
   const offset = maxD
+  const v = new Int32Array(2 * maxD + 1)
+  const trace: Int32Array[] = []
 
-  // 搜索最优路径
-  let bestD = -1
-
-  for (let d = 0; d <= maxD; d++) {
-    // 终点搜索: 从 V[d-1] 的 k 到 V[d] 的 k
-    const prevV = new Int32Array(V)
-
-    for (let k = -d; k <= d; k += 2) {
-      const idx = k + offset
+  for (let d = 0; d <= maxD; d += 1) {
+    // 仅保存当前步长 d 的有效对角线（共 d + 1 个），避免按完整 2*(n+m)+1 尺寸复制
+    const snap = new Int32Array(d + 1)
+    for (let k = -d, idx = 0; k <= d; k += 2, idx += 1) {
       let x: number
-
-      if (k === -d || (k !== d && prevV[k - 1 + offset] < prevV[k + 1 + offset])) {
-        // 从 k+1 向下移动 (delete)
-        x = prevV[k + 1 + offset]
+      if (k === -d || (k !== d && v[k - 1 + offset] < v[k + 1 + offset])) {
+        // 从 k+1 向下移动（insert：y + 1）
+        x = v[k + 1 + offset]
       } else {
-        // 从 k-1 向右移动 (insert)
-        x = prevV[k - 1 + offset] + 1
+        // 从 k-1 向右移动（delete：x + 1）
+        x = v[k - 1 + offset] + 1
       }
 
       let y = x - k
-
-      // 沿对角线延伸 (equal)
       while (x < n && y < m && oldLines[x] === newLines[y]) {
-        x++
-        y++
+        x += 1
+        y += 1
       }
 
-      V[idx] = x
+      v[k + offset] = x
+      snap[idx] = x
 
-      // 检查是否到达终点
-      if (x >= n && y >= m) {
-        bestD = d
-        // 回溯重建路径
-        // 简化: 从终点反向遍历构造 diff
-        break
+      if (x === n && y === m) {
+        return { finalD: d, trace }
       }
     }
-
-    if (bestD >= 0) break
+    trace.push(snap)
   }
 
-  // 如果 Myers 搜索失败（退化情况），回退到 LCS
-  /* v8 ignore start -- 台账 diff.ts L105-106：bestD 初值 -1 后由 d=maxD=n+m 的内层循环必达终点（x>=n && y>=m）赋非负值，外层 `if (bestD >= 0) break` 后不可能仍为负 */
-  if (bestD < 0) {
-    return computeLcsDiff(original, replacement)
-  }
-  /* v8 ignore stop */
-
-  // 使用简化的双指针回溯构造 diff
-  // 直接从原文和目标文构造行级 diff（更健壮，避免复杂回溯逻辑）
-  return buildLineDiff(oldLines, newLines)
+  return null
 }
 
-/**
- * 行级双指针 diff 构造（用于 Myers 搜索后的差异序列生成）。
- * 从最长公共子序列的简化视角做行级对比。
- */
-function buildLineDiff(oldLines: string[], newLines: string[]): DiffChange[] {
-  // 使用 LCS 表进行行级匹配
-  const n = oldLines.length
-  const m = newLines.length
+function backtrackMyersDiff(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  finalD: number,
+  trace: readonly Int32Array[],
+): Array<{ type: DiffChangeType; text: string }> {
+  let x = oldLines.length
+  let y = newLines.length
+  const reversed: Array<{ type: DiffChangeType; text: string }> = []
 
-  // 构建 LCS 表（行级，非字符级，所以 O(NM) 对章节行数来说可接受）
-  // 使用常规 number[] 而非 Int32Array 以避免 TS 类型不兼容
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0))
-  for (let i = 1; i <= n; i++) {
-    for (let j = 1; j <= m; j++) {
-      if (oldLines[i - 1] === newLines[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1] + 1
-      } else {
-        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1])
+  for (let d = finalD; d > 0; d -= 1) {
+    const prevSnap = trace[d - 1]
+    const prevOffset = d - 1
+    const k = x - y
+    const leftV = k > -d ? prevSnap[(k - 1 + prevOffset) >> 1] : -1
+    const upV = k < d ? prevSnap[(k + 1 + prevOffset) >> 1] : -1
+    const prevK = k === -d || (k !== d && leftV < upV) ? k + 1 : k - 1
+    const prevX = prevSnap[(prevK + prevOffset) >> 1]
+    const prevY = prevX - prevK
+
+    while (x > prevX && y > prevY) {
+      reversed.push({ type: "equal", text: oldLines[x - 1] })
+      x -= 1
+      y -= 1
+    }
+
+    if (x === prevX) {
+      reversed.push({ type: "insert", text: newLines[prevY] })
+    } else {
+      reversed.push({ type: "delete", text: oldLines[prevX] })
+    }
+
+    x = prevX
+    y = prevY
+  }
+
+  while (x > 0 && y > 0) {
+    reversed.push({ type: "equal", text: oldLines[x - 1] })
+    x -= 1
+    y -= 1
+  }
+
+  return reversed
+}
+
+export function computeMyersDiff(original: string, replacement: string): DiffChange[] {
+  if (original === replacement) {
+    return original === "" ? [] : [{ type: "equal", text: original }]
+  }
+
+  const oldLines = original === "" ? [] : original.split("\n")
+  const newLines = replacement === "" ? [] : replacement.split("\n")
+  if (oldLines.length === 0) {
+    return [{ type: "insert", text: replacement }]
+  }
+  if (newLines.length === 0) {
+    return [{ type: "delete", text: original }]
+  }
+
+  // 先做 O(N) 公共前后缀裁剪，完全未改动区间零 DP / 零轨迹分配
+  const minLen = Math.min(oldLines.length, newLines.length)
+  let prefixLen = 0
+  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) {
+    prefixLen += 1
+  }
+
+  const maxSuffix = minLen - prefixLen
+  let suffixLen = 0
+  while (
+    suffixLen < maxSuffix &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1
+  }
+
+  const midOld = oldLines.slice(prefixLen, oldLines.length - suffixLen)
+  const midNew = newLines.slice(prefixLen, newLines.length - suffixLen)
+  const changes: DiffChange[] = []
+
+  if (prefixLen > 0) {
+    appendLineChange(changes, "equal", oldLines.slice(0, prefixLen).join("\n"))
+  }
+
+  if (midOld.length === 0) {
+    if (midNew.length > 0) {
+      appendLineChange(changes, "insert", midNew.join("\n"))
+    }
+  } else if (midNew.length === 0) {
+    appendLineChange(changes, "delete", midOld.join("\n"))
+  } else {
+    const traceResult = runMyersTrace(midOld, midNew, MYERS_MAX_EDIT_DISTANCE)
+    if (traceResult === null) {
+      // 超大无关输入保护：当编辑距离超过上限时做线性整块删除+插入，杜绝 O(NM) 内存爆涨
+      appendLineChange(changes, "delete", midOld.join("\n"))
+      appendLineChange(changes, "insert", midNew.join("\n"))
+    } else {
+      const reversed = backtrackMyersDiff(midOld, midNew, traceResult.finalD, traceResult.trace)
+      for (let i = reversed.length - 1; i >= 0; i -= 1) {
+        const op = reversed[i]
+        appendLineChange(changes, op.type, op.text)
       }
     }
   }
 
-  // 回溯
-  let i = n
-  let j = m
-  const stack: Array<{ type: DiffChangeType; text: string }> = []
-
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      stack.push({ type: "equal", text: oldLines[i - 1] })
-      i--
-      j--
-    } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      stack.push({ type: "insert", text: newLines[j - 1] })
-      j--
-    } else {
-      stack.push({ type: "delete", text: oldLines[i - 1] })
-      i--
-    }
-  }
-
-  // 弹出栈到 changes（堆栈反转，所以合并相邻同类块）
-  const changes: DiffChange[] = []
-  while (stack.length > 0) {
-    const item = stack.pop()!
-    const last = changes[changes.length - 1]
-    if (last && last.type === item.type) {
-      last.text += "\n" + item.text
-    } else {
-      changes.push({ type: item.type, text: item.text })
-    }
+  if (suffixLen > 0) {
+    appendLineChange(changes, "equal", oldLines.slice(oldLines.length - suffixLen).join("\n"))
   }
 
   return changes

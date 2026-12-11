@@ -26,6 +26,7 @@ import {
 } from "./view-chrome-policy"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, HelpCircle, X } from "lucide-react"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
 import {
@@ -35,6 +36,30 @@ import {
 } from "./use-unsaved-close-guard"
 
 const USAGE_GUIDE_PROMPT_DISMISSED_KEY = "niko-buddy-usage-guide-prompt-dismissed"
+const SIDEBAR_COLLAPSED_STORAGE_KEY = "lk-sidebar-collapsed"
+
+function readPersistedSidebarCollapsed(): boolean {
+  if (typeof localStorage === "undefined") return false
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "1"
+  } catch (err) {
+    logger.warn("AppLayout", "failed to read sidebar collapsed preference", {
+      error: toErrorMessage(err),
+    })
+    return false
+  }
+}
+
+function persistSidebarCollapsed(collapsed: boolean): void {
+  if (typeof localStorage === "undefined") return
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? "1" : "0")
+  } catch (err) {
+    logger.warn("AppLayout", "failed to persist sidebar collapsed preference", {
+      error: toErrorMessage(err),
+    })
+  }
+}
 
 /**
  * 检测是否存在阻塞型模态浮层（应用锁、确认门、通用 Dialog/AlertDialog）。
@@ -345,7 +370,8 @@ function useResponsiveShellDrawers(
   const isSettings = activeView === "settings"
   const chromePolicy = getViewChromePolicy(activeView, novelMode)
   const isPolicyCollapsed = chromePolicy.sidebarMode === "collapsed"
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readPersistedSidebarCollapsed)
+  const lastPersistedCollapsedRef = useRef<boolean>(sidebarCollapsed)
   const [bookOptExpandedOverride, setBookOptExpandedOverride] = useState(false)
   // 仅追踪是否跨过整书优化自动收起断点（1360px），避免窗口 resize 每像素重渲染整个壳层。
   const [isBelowBookOptBreakpoint, setIsBelowBookOptBreakpoint] = useState(() =>
@@ -355,10 +381,9 @@ function useResponsiveShellDrawers(
   const [compactSidebarOpen, setCompactSidebarOpen] = useState(false)
 
   useEffect(() => {
-    if (localStorage.getItem("lk-sidebar-collapsed") === "1") setSidebarCollapsed(true)
-  }, [])
-  useEffect(() => {
-    localStorage.setItem("lk-sidebar-collapsed", sidebarCollapsed ? "1" : "0")
+    if (lastPersistedCollapsedRef.current === sidebarCollapsed) return
+    lastPersistedCollapsedRef.current = sidebarCollapsed
+    persistSidebarCollapsed(sidebarCollapsed)
   }, [sidebarCollapsed])
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -398,9 +423,12 @@ function useResponsiveShellDrawers(
   const effectiveViewportWidth = isBelowBookOptBreakpoint
     ? BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT - 1
     : BOOK_OPTIMIZATION_SIDEBAR_BREAKPOINT
-  const autoCollapsedBookOpt =
-    shouldAutoCollapseForBookOptimization(activeView, selectedReviewDimension, effectiveViewportWidth) &&
-    !bookOptExpandedOverride
+  const isBookOptAutoCollapseViewport = shouldAutoCollapseForBookOptimization(
+    activeView,
+    selectedReviewDimension,
+    effectiveViewportWidth,
+  )
+  const autoCollapsedBookOpt = isBookOptAutoCollapseViewport && !bookOptExpandedOverride
 
   const closeOverlays = useCallback(() => {
     setMobileNavOpen(false)
@@ -412,24 +440,31 @@ function useResponsiveShellDrawers(
       setCompactSidebarOpen((v) => !v)
       return
     }
-    if (shouldAutoCollapseForBookOptimization(activeView, selectedReviewDimension, effectiveViewportWidth)) {
-      setBookOptExpandedOverride((v) => !v)
+    if (isBookOptAutoCollapseViewport) {
+      const isExpandedInBookOpt = !sidebarCollapsed && bookOptExpandedOverride
+      if (isExpandedInBookOpt) {
+        setBookOptExpandedOverride(false)
+      } else {
+        setSidebarCollapsed(false)
+        setBookOptExpandedOverride(true)
+      }
       return
     }
     setSidebarCollapsed((v) => !v)
-  }, [activeView, isCompactViewport, selectedReviewDimension, effectiveViewportWidth])
+  }, [isCompactViewport, isBookOptAutoCollapseViewport, sidebarCollapsed, bookOptExpandedOverride])
   const handleOpenSidebar = useCallback(() => {
     if (isCompactViewport) {
       setMobileNavOpen(false)
       setCompactSidebarOpen(true)
       return
     }
-    if (shouldAutoCollapseForBookOptimization(activeView, selectedReviewDimension, effectiveViewportWidth)) {
+    if (isBookOptAutoCollapseViewport) {
+      setSidebarCollapsed(false)
       setBookOptExpandedOverride(true)
       return
     }
     setSidebarCollapsed(false)
-  }, [activeView, isCompactViewport, selectedReviewDimension, effectiveViewportWidth])
+  }, [isCompactViewport, isBookOptAutoCollapseViewport])
   const handleToggleMobileNav = useCallback(() => {
     setCompactSidebarOpen(false)
     setMobileNavOpen((v) => !v)

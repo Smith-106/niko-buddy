@@ -130,6 +130,7 @@ async function prepareAcceptCandidates(
   targets: readonly number[],
   eligibleStatuses: ReadonlySet<BookOptimizationChapterStatus>,
   findChapter: typeof findChapterFileByNumber,
+  signal?: AbortSignal,
 ): Promise<{
   prepared: PreparedAcceptChapter[]
   skipped: number
@@ -142,6 +143,10 @@ async function prepareAcceptCandidates(
   const errors: BookOptimizationAcceptError[] = []
 
   for (let i = 0; i < targets.length; i++) {
+    if (signal?.aborted) {
+      skipped += targets.length - i
+      break
+    }
     const chapterNumber = targets[i]
     const chapter = state.perChapter[chapterNumber]
     if (!chapter || !eligibleStatuses.has(chapter.status)) {
@@ -190,6 +195,10 @@ async function prepareAcceptCandidates(
       })
       continue
     }
+    if (signal?.aborted) {
+      skipped += targets.length - i
+      break
+    }
     prepared.push({ chapterNumber, filePath: safePath, artifact, targetIndex: i })
   }
 
@@ -203,6 +212,7 @@ async function commitPreparedChapterWrites(input: {
   readText: typeof readFile
   writeAtomic: typeof writeFileAtomic
   now: () => string
+  signal?: AbortSignal
   onProgress?: AcceptBookOptimizationOptions["onProgress"]
   conflicts: BookOptimizationAcceptResult["conflicts"]
   errors: BookOptimizationAcceptError[]
@@ -210,7 +220,12 @@ async function commitPreparedChapterWrites(input: {
 }): Promise<{ skipped: number }> {
   let skipped = 0
   await withProjectLock(input.projectPath, async () => {
-    for (const item of input.prepared) {
+    for (let i = 0; i < input.prepared.length; i++) {
+      if (input.signal?.aborted) {
+        skipped += input.prepared.length - i
+        break
+      }
+      const item = input.prepared[i]!
       let currentContent: string
       try {
         currentContent = await input.readText(item.filePath)
@@ -223,6 +238,10 @@ async function commitPreparedChapterWrites(input: {
         })
         input.errors.push({ chapterNumber: item.chapterNumber, reason: "chapter_read_error", error })
         continue
+      }
+      if (input.signal?.aborted) {
+        skipped += input.prepared.length - i
+        break
       }
       const merged = replaceWholeChapterBodyIfUnchanged(
         currentContent,
@@ -364,6 +383,10 @@ async function runSequentialPostAcceptIngest(
       appliedUpdates.push({ chapterNumber, status, message, updatedAt: now() })
       ingestResults.push({ chapterNumber, status, message })
     } catch (err) {
+      if (options.signal?.aborted) {
+        ingestResults.push({ chapterNumber, status: "skipped", message: "已中止后续记忆同步" })
+        continue
+      }
       const message = toErrorMessage(err)
       appliedUpdates.push({ chapterNumber, status: "failed", message, updatedAt: now() })
       ingestResults.push({ chapterNumber, status: "failed", message })
@@ -391,8 +414,12 @@ export async function acceptBookOptimizationDrafts(
   const invalidateCache = deps.invalidateChapterCache ?? invalidateChapterCache
   const syncFts = deps.syncWikiFtsAfterWrite ?? syncWikiFtsAfterWrite
 
+  if (options.signal?.aborted) {
+    return { accepted: 0, skipped: 0, conflicts: [], ingestResults: [], errors: [] }
+  }
+
   const state = await loadBookOptimizationState(projectPath)
-  if (!state) {
+  if (!state || options.signal?.aborted) {
     return { accepted: 0, skipped: 0, conflicts: [], ingestResults: [], errors: [] }
   }
 
@@ -402,7 +429,7 @@ export async function acceptBookOptimizationDrafts(
     options.allowManualReview ? ["ready", "manual_review"] : ["ready"],
   )
 
-  const phase1 = await prepareAcceptCandidates(projectPath, state, targets, eligibleStatuses, findChapter)
+  const phase1 = await prepareAcceptCandidates(projectPath, state, targets, eligibleStatuses, findChapter, options.signal)
   let skipped = phase1.skipped
   const conflicts = phase1.conflicts
   const errors = phase1.errors
@@ -418,6 +445,7 @@ export async function acceptBookOptimizationDrafts(
         readText,
         writeAtomic,
         now,
+        signal: options.signal,
         onProgress: options.onProgress,
         conflicts,
         errors,
