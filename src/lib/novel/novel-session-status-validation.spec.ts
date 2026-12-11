@@ -19,6 +19,13 @@ import {
   BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP,
   createBookOptimizationPresetPolicy,
 } from "./book-optimization/types"
+import {
+  DE_AI_BATCH_MAX_CHAPTER_NUMBER,
+  DE_AI_BATCH_MAX_CONCURRENCY,
+  DE_AI_BATCH_MAX_QUEUE_LENGTH,
+  DE_AI_BATCH_MIN_CONCURRENCY,
+  DE_AI_BATCH_SCHEMA,
+} from "./de-ai-batch/types"
 
 function makePassingGates(): DeepChapterDecisionGates {
   return {
@@ -546,6 +553,141 @@ describe("novel-session-status-validation", () => {
         },
       }
       expect(validateAndBackfillNovelSessionStatus(makeBaseStatus(invalidWithBadSnap))).toBeNull()
+    })
+  })
+
+  describe("DISC-006: de_ai_batch Zod schema guard in novelSessionStatusLoadSchema", () => {
+    function makeBaseStatusWithDeAi(deAiBatch?: unknown): Record<string, unknown> {
+      return {
+        schema_version: "1",
+        session_id: "sess-deai",
+        source: "deep_chapter_generation",
+        created_at: "2026-12-11T00:00:00.000Z",
+        updated_at: "2026-12-11T00:00:00.000Z",
+        status: "completed",
+        active_step_index: null,
+        current_task: {
+          task_id: "t1",
+          conversation_id: "c1",
+          user_request: "de-ai",
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        draft: {
+          draft_id: "d1",
+          file_path: "",
+          draft_status: "accepted",
+          updated_at: "2026-12-11T00:00:00.000Z",
+        },
+        decision_gates: makePassingGates(),
+        evidence_refs: [],
+        ...(deAiBatch !== undefined ? { de_ai_batch: deAiBatch } : {}),
+      }
+    }
+
+    function makeValidDeAiBatch(): Record<string, unknown> {
+      return {
+        schemaVersion: DE_AI_BATCH_SCHEMA,
+        batchId: "de-ai-batch-1",
+        phase: "paused",
+        concurrency: 3,
+        genre: "玄幻",
+        startedAt: "2026-12-11T00:00:00.000Z",
+        updatedAt: "2026-12-11T00:01:00.000Z",
+        queue: [1, 2, DE_AI_BATCH_MAX_CHAPTER_NUMBER],
+        perChapter: {
+          "1": {
+            status: "ready",
+            attempts: 1,
+            dualPassScore: 18.5,
+            draftPath: "/p/.novel/de-ai-batch-drafts/1.json",
+            selfCheckSummary: "ok",
+            preserveMissing: [],
+            updatedAt: "2026-12-11T00:01:00.000Z",
+          },
+          [String(DE_AI_BATCH_MAX_CHAPTER_NUMBER)]: {
+            status: "failed",
+            attempts: 3,
+            lastError: "timeout",
+          },
+        },
+        echoSignatures: {
+          "1": {
+            paragraphBuckets: [1, 2, 0, 0],
+            sentenceLengthHash: 12345,
+            transitionDensityBucket: 1,
+            length: 420,
+            ngramHashes: [11, 22],
+          },
+        },
+      }
+    }
+
+    it("accepts valid DeAiBatchState at bounds and rejects malformed or out-of-bounds shapes", () => {
+      const valid = validateAndBackfillNovelSessionStatus(makeBaseStatusWithDeAi(makeValidDeAiBatch()))
+      expect(valid).not.toBeNull()
+      expect(valid?.de_ai_batch?.batchId).toBe("de-ai-batch-1")
+      expect(valid?.de_ai_batch?.concurrency).toBe(3)
+      expect(valid?.de_ai_batch?.perChapter[1]?.status).toBe("ready")
+
+      const validAtConcurrencyBounds = [DE_AI_BATCH_MIN_CONCURRENCY, DE_AI_BATCH_MAX_CONCURRENCY]
+      for (const concurrency of validAtConcurrencyBounds) {
+        expect(
+          validateAndBackfillNovelSessionStatus(
+            makeBaseStatusWithDeAi({ ...makeValidDeAiBatch(), concurrency }),
+          ),
+        ).not.toBeNull()
+      }
+
+      const malformedCases: Array<{ label: string; value: unknown }> = [
+        { label: "null", value: null },
+        { label: "string", value: "corrupt" },
+        { label: "wrong schemaVersion", value: { ...makeValidDeAiBatch(), schemaVersion: "de-ai-batch/9.9" } },
+        { label: "empty batchId", value: { ...makeValidDeAiBatch(), batchId: "" } },
+        { label: "unknown phase", value: { ...makeValidDeAiBatch(), phase: "bogus" } },
+        { label: "concurrency < min", value: { ...makeValidDeAiBatch(), concurrency: 0 } },
+        { label: "concurrency > max", value: { ...makeValidDeAiBatch(), concurrency: DE_AI_BATCH_MAX_CONCURRENCY + 1 } },
+        { label: "non-integer concurrency", value: { ...makeValidDeAiBatch(), concurrency: 2.5 } },
+        { label: "queue not array", value: { ...makeValidDeAiBatch(), queue: "1,2" } },
+        { label: "queue has 0", value: { ...makeValidDeAiBatch(), queue: [0] } },
+        { label: "queue has negative", value: { ...makeValidDeAiBatch(), queue: [-1] } },
+        { label: "queue has float", value: { ...makeValidDeAiBatch(), queue: [1.5] } },
+        { label: "queue exceeds max chapter", value: { ...makeValidDeAiBatch(), queue: [DE_AI_BATCH_MAX_CHAPTER_NUMBER + 1] } },
+        {
+          label: "queue exceeds hard cap length",
+          value: {
+            ...makeValidDeAiBatch(),
+            queue: Array.from({ length: DE_AI_BATCH_MAX_QUEUE_LENGTH + 1 }, (_, i) => i + 1),
+          },
+        },
+        { label: "perChapter null", value: { ...makeValidDeAiBatch(), perChapter: null } },
+        { label: "perChapter NaN key", value: { ...makeValidDeAiBatch(), perChapter: { NaN: { status: "ready", attempts: 1 } } } },
+        { label: "perChapter traversal key", value: { ...makeValidDeAiBatch(), perChapter: { "../status": { status: "ready", attempts: 1 } } } },
+        { label: "perChapter 0 key", value: { ...makeValidDeAiBatch(), perChapter: { "0": { status: "ready", attempts: 1 } } } },
+        { label: "perChapter leading zero key", value: { ...makeValidDeAiBatch(), perChapter: { "01": { status: "ready", attempts: 1 } } } },
+        {
+          label: "perChapter > max chapter key",
+          value: { ...makeValidDeAiBatch(), perChapter: { [String(DE_AI_BATCH_MAX_CHAPTER_NUMBER + 1)]: { status: "ready", attempts: 1 } } },
+        },
+        { label: "perChapter bogus status", value: { ...makeValidDeAiBatch(), perChapter: { "1": { status: "bogus", attempts: 1 } } } },
+        { label: "perChapter negative attempts", value: { ...makeValidDeAiBatch(), perChapter: { "1": { status: "ready", attempts: -1 } } } },
+        {
+          label: "echoSignatures invalid key",
+          value: {
+            ...makeValidDeAiBatch(),
+            echoSignatures: {
+              NaN: { paragraphBuckets: [], sentenceLengthHash: 0, transitionDensityBucket: 0, length: 0, ngramHashes: [] },
+            },
+          },
+        },
+      ]
+
+      for (const testCase of malformedCases) {
+        expect(
+          validateAndBackfillNovelSessionStatus(makeBaseStatusWithDeAi(testCase.value)),
+          `expected fail-closed rejection for ${testCase.label}`,
+        ).toBeNull()
+      }
     })
   })
 })

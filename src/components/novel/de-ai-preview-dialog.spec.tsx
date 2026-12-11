@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
+import { useState, type ReactNode } from "react"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderToStaticMarkup } from "react-dom/server"
 import { cleanup } from "@testing-library/react"
-import { render, screen, fireEvent, setupDomGlobals } from "@/test-helpers/component-test-utils"
-
-import type { ReactNode } from "react"
+import { render, screen, fireEvent, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
+import type { DeAiMode } from "@/lib/novel/de-ai-adapter"
 
 // mock UI 基础设施，避免 jsdom 下 Radix portal / 事件问题
 const mockDialog = vi.fn((_props: { onOpenChange?: (next: boolean) => void }) => null)
@@ -51,8 +51,8 @@ describe("DeAiPreviewDialog (RPC-2 / TASK-005)", () => {
     cleanup()
   })
 
-  it("将 source/candidate 透传给 MonacoDiffEditor（original=source, modified=candidate）", () => {
-    renderToStaticMarkup(
+  it("将 source/candidate 透传给懒加载的 MonacoDiffEditor（original=source, modified=candidate）", async () => {
+    render(
       <DeAiPreviewDialog
         open
         sourceContent="原始正文"
@@ -62,7 +62,7 @@ describe("DeAiPreviewDialog (RPC-2 / TASK-005)", () => {
         onClose={() => {}}
       />,
     )
-    expect(mockDiff).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mockDiff).toHaveBeenCalledTimes(1))
     const callProps = mockDiff.mock.calls[0][0] as Record<string, unknown>
     expect(callProps.original).toBe("原始正文")
     expect(callProps.modified).toBe("去AI味稿")
@@ -196,7 +196,7 @@ describe("DeAiPreviewDialog (RPC-2 / TASK-005)", () => {
     expect(mockDiff).not.toHaveBeenCalled()
   })
 
-  it("edit 模式：锚点校验失败（ok: false）时禁用替换正文与另存草稿，仍允许取消", () => {
+  it("edit 模式：锚点校验失败（ok: false）时禁用替换正文与另存草稿，仍允许取消", async () => {
     const onClose = vi.fn()
     const onApply = vi.fn()
     const onSaveDraft = vi.fn()
@@ -253,7 +253,7 @@ describe("DeAiPreviewDialog (RPC-2 / TASK-005)", () => {
     expect(statusBanner).toHaveTextContent("2")
 
     // 依然渲染 Diff 供审阅
-    expect(mockDiff).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mockDiff).toHaveBeenCalledTimes(1))
   })
 
   it("edit 模式：锚点校验成功（ok: true）时允许替换正文与另存草稿", () => {
@@ -542,5 +542,124 @@ describe("DeAiPreviewDialog 模式切换：从 detect 点回 rewrite", () => {
     expect(screen.getByTestId("de-ai-repeated-openings")).toHaveTextContent("「陈砚站在」×3（第 1、2、4 段）")
     expect(screen.getByTestId("de-ai-distance-repetitions")).toHaveTextContent("跨段远距句式重复")
     expect(screen.getByTestId("de-ai-distance-repetitions")).toHaveTextContent("「窗外的铜铃轻响不停」×2（跨 3 段）")
+  })
+})
+
+describe("DeAiPreviewDialog — DISC-011 & DISC-015", () => {
+  beforeEach(() => {
+    cleanup()
+    mockDiff.mockClear()
+    mockDialog.mockClear()
+    setupDomGlobals()
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it("DISC-015: WAI-ARIA tablist/tabpanel 关联、roving tabIndex 与 ArrowLeft/ArrowRight/Home/End 键盘导航", async () => {
+    function Harness({ processing = false }: { processing?: boolean }) {
+      const [mode, setMode] = useState<DeAiMode>("detect")
+      return (
+        <DeAiPreviewDialog
+          open
+          sourceContent="原文内容"
+          candidateContent="改写内容"
+          mode={mode}
+          processing={processing}
+          onModeChange={setMode}
+          onApply={() => {}}
+          onSaveDraft={() => {}}
+          onClose={() => {}}
+        />
+      )
+    }
+
+    render(<Harness />)
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist).toHaveAttribute("aria-orientation", "horizontal")
+
+    const detectTab = screen.getByTestId("de-ai-mode-detect")
+    const rewriteTab = screen.getByTestId("de-ai-mode-rewrite")
+    const editTab = screen.getByTestId("de-ai-mode-edit")
+    const initialPanel = screen.getByRole("tabpanel")
+
+    expect(detectTab).toHaveAttribute("aria-selected", "true")
+    expect(detectTab).toHaveAttribute("tabindex", "0")
+    expect(detectTab.id).toBeTruthy()
+    expect(detectTab).toHaveAttribute("aria-controls", initialPanel.id)
+    expect(initialPanel).toHaveAttribute("aria-labelledby", detectTab.id)
+    expect(rewriteTab).toHaveAttribute("tabindex", "-1")
+    expect(rewriteTab).not.toHaveAttribute("aria-controls")
+    expect(editTab).toHaveAttribute("tabindex", "-1")
+    expect(editTab).not.toHaveAttribute("aria-controls")
+
+    // ArrowRight: detect -> rewrite
+    detectTab.focus()
+    fireEvent.keyDown(detectTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(rewriteTab)
+    expect(rewriteTab).toHaveAttribute("aria-selected", "true")
+    expect(rewriteTab).toHaveAttribute("tabindex", "0")
+    expect(detectTab).toHaveAttribute("tabindex", "-1")
+    const rewritePanel = screen.getByRole("tabpanel")
+    expect(rewriteTab).toHaveAttribute("aria-controls", rewritePanel.id)
+    expect(rewritePanel).toHaveAttribute("aria-labelledby", rewriteTab.id)
+    await waitFor(() => expect(mockDiff).toHaveBeenCalled())
+
+    // End -> edit
+    fireEvent.keyDown(rewriteTab, { key: "End" })
+    expect(document.activeElement).toBe(editTab)
+    expect(editTab).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", editTab.id)
+
+    // ArrowRight wrap -> detect
+    fireEvent.keyDown(editTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(detectTab)
+    expect(detectTab).toHaveAttribute("aria-selected", "true")
+
+    // ArrowLeft wrap -> edit
+    fireEvent.keyDown(detectTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(editTab)
+    expect(editTab).toHaveAttribute("aria-selected", "true")
+
+    // Home -> detect
+    fireEvent.keyDown(editTab, { key: "Home" })
+    expect(document.activeElement).toBe(detectTab)
+    expect(detectTab).toHaveAttribute("aria-selected", "true")
+  })
+
+  it("DISC-011/015: open=false 不挂载 MonacoDiffEditor；processing=true 时键盘不切换模式", () => {
+    const onModeChange = vi.fn()
+    const { rerender } = render(
+      <DeAiPreviewDialog
+        open={false}
+        sourceContent="原文"
+        candidateContent="改文"
+        mode="rewrite"
+        onModeChange={onModeChange}
+        onApply={() => {}}
+        onSaveDraft={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    expect(mockDiff).not.toHaveBeenCalled()
+    expect(screen.getByTestId("de-ai-mode-rewrite")).not.toHaveAttribute("aria-controls")
+
+    rerender(
+      <DeAiPreviewDialog
+        open
+        sourceContent="原文"
+        candidateContent="改文"
+        mode="rewrite"
+        processing
+        onModeChange={onModeChange}
+        onApply={() => {}}
+        onSaveDraft={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    fireEvent.keyDown(screen.getByTestId("de-ai-mode-rewrite"), { key: "ArrowRight" })
+    expect(onModeChange).not.toHaveBeenCalled()
   })
 })

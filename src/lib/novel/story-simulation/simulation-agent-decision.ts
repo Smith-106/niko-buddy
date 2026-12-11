@@ -38,6 +38,14 @@ import { calcMaxRoundsPerNode, getModeConfig } from "@/lib/novel/story-simulatio
 
 const MAX_ROUNDS_PER_NODE_FALLBACK = 3
 
+/** 单节点仿真最大轮数硬上限（DISC-007 / CWE-770）。 */
+export const MAX_SIMULATION_ROUNDS_PER_NODE = 20
+
+function clampSimulationRounds(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback
+  return Math.min(MAX_SIMULATION_ROUNDS_PER_NODE, Math.max(1, Math.round(value)))
+}
+
 export interface AgentDecisionOutcome {
   parsed: ParsedAction
   tlEvent: TimelineEvent
@@ -71,13 +79,24 @@ export function resolveSimulationInitContext(input: SimulationInput): ResolvedSi
   const mode = input.mode || framework.simulationMode || "hybrid"
   const modeConfig: ModeConfig = getModeConfig(mode)
   const totalNodes = framework.nodes.length
-  // 使用用户指定的轮数，若未指定则自动计算并乘以模式系数
-  const calculatedRounds = calcMaxRoundsPerNode(wordBudget) || MAX_ROUNDS_PER_NODE_FALLBACK
-  const baseRounds = Math.max(1, maxRoundsPerNode ?? calculatedRounds)
-  const maxRounds = Math.max(1, Math.round(baseRounds * modeConfig.roundsMultiplier))
+  // 使用用户指定的轮数，若未指定则自动计算并乘以模式系数；统一钳制在 [1, MAX_SIMULATION_ROUNDS_PER_NODE]
+  const rawCalculatedRounds = calcMaxRoundsPerNode(wordBudget)
+  const calculatedRounds = clampSimulationRounds(rawCalculatedRounds, MAX_ROUNDS_PER_NODE_FALLBACK)
+  const baseRounds =
+    maxRoundsPerNode !== undefined
+      ? clampSimulationRounds(maxRoundsPerNode, calculatedRounds)
+      : calculatedRounds
+  const maxRounds = clampSimulationRounds(baseRounds * modeConfig.roundsMultiplier, baseRounds)
   const resumeTimelineEvents = resume?.timelineEvents ?? []
-  const normalizedResumeNodeIndex = Math.max(0, Math.min(totalNodes - 1, resume?.nextNodeIndex ?? 0))
-  const normalizedResumeRound = Math.max(0, resume?.nextRound ?? 0)
+  const resumeNodeIndexRaw = resume?.nextNodeIndex ?? 0
+  const normalizedResumeNodeIndex =
+    totalNodes > 0 && Number.isFinite(resumeNodeIndexRaw)
+      ? Math.max(0, Math.min(totalNodes - 1, Math.trunc(resumeNodeIndexRaw)))
+      : 0
+  const resumeRoundRaw = resume?.nextRound ?? 0
+  const normalizedResumeRound = Number.isFinite(resumeRoundRaw)
+    ? Math.max(0, Math.trunc(resumeRoundRaw))
+    : 0
 
   const isStagedPool =
     dynamicEventPool &&

@@ -18,6 +18,7 @@ import { create } from "zustand"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { normalizePath } from "@/lib/path-utils"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
 function normalizeProjectKey(projectPath: string): string {
   return projectPath ? normalizePath(projectPath).replace(/\/+$/, "") : ""
@@ -222,10 +223,15 @@ export const useMainControlRuntimeStore = create<MainControlRuntimeState>((set, 
   },
 
   reset: () => {
-    get().deepAbortController?.abort()
+    const controller = get().deepAbortController
     set({
       projectPath: "",
       ...INITIAL_DEEP_STATE,
     })
+    controller?.abort()
   },
 }))
+
+registerProjectResetCallback("stores:main-control-runtime", () => {
+  useMainControlRuntimeStore.getState().reset()
+})

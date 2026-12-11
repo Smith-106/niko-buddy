@@ -316,4 +316,72 @@ describe("StateLedgerView — 状态 · 物品 · 修炼进度台账", () => {
     expect(transferred?.currentBalance).toBe(50)
     expect(transferred?.transferHistory[1]?.delta).toBeUndefined()
   })
+
+  it("DISC-015: WAI-ARIA tablist/tabpanel 关联、roving tabIndex 与 ArrowLeft/ArrowRight/Home/End 键盘导航", async () => {
+    mocks.novelGenre = "xianxia"
+    const store = makeCharStore()
+    store.characters[0].cultivation = { system: "青云剑道", realm: "筑基", stage: "初期", milestones: [] }
+
+    render(
+      <StateLedgerView
+        characterLoader={vi.fn().mockResolvedValue(store)}
+        characterSaver={vi.fn().mockResolvedValue(undefined)}
+        resourceLoader={vi.fn().mockResolvedValue(makeResourceStore())}
+        resourceSaver={vi.fn().mockResolvedValue(undefined)}
+        genreLockLoader={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("character-card-林渊")).toBeTruthy())
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist.getAttribute("aria-orientation")).toBe("horizontal")
+
+    const charTab = screen.getByTestId("state-ledger-tab-characters")
+    const resTab = screen.getByTestId("state-ledger-tab-resources")
+    const cultTab = screen.getByTestId("state-ledger-tab-cultivation")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(charTab.getAttribute("aria-selected")).toBe("true")
+    expect(charTab.getAttribute("tabindex")).toBe("0")
+    expect(charTab.id).toBeTruthy()
+    expect(charTab.getAttribute("aria-controls")).toBe(panel.id)
+    expect(panel.getAttribute("aria-labelledby")).toBe(charTab.id)
+    expect(resTab.getAttribute("tabindex")).toBe("-1")
+    expect(resTab.getAttribute("aria-controls")).toBeNull()
+    expect(cultTab.getAttribute("tabindex")).toBe("-1")
+    expect(cultTab.getAttribute("aria-controls")).toBeNull()
+
+    // ArrowRight -> resources
+    charTab.focus()
+    fireEvent.keyDown(charTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(resTab)
+    expect(resTab.getAttribute("aria-selected")).toBe("true")
+    expect(resTab.getAttribute("tabindex")).toBe("0")
+    expect(charTab.getAttribute("tabindex")).toBe("-1")
+    const resPanel = screen.getByRole("tabpanel")
+    expect(resTab.getAttribute("aria-controls")).toBe(resPanel.id)
+    expect(resPanel.getAttribute("aria-labelledby")).toBe(resTab.id)
+
+    // End -> cultivation
+    fireEvent.keyDown(resTab, { key: "End" })
+    expect(document.activeElement).toBe(cultTab)
+    expect(cultTab.getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(cultTab.id)
+
+    // ArrowRight wrap -> characters
+    fireEvent.keyDown(cultTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(charTab)
+    expect(charTab.getAttribute("aria-selected")).toBe("true")
+
+    // ArrowLeft wrap -> cultivation
+    fireEvent.keyDown(charTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(cultTab)
+    expect(cultTab.getAttribute("aria-selected")).toBe("true")
+
+    // Home -> characters
+    fireEvent.keyDown(cultTab, { key: "Home" })
+    expect(document.activeElement).toBe(charTab)
+    expect(charTab.getAttribute("aria-selected")).toBe("true")
+  })
 })

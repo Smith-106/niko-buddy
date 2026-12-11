@@ -39,7 +39,9 @@ export function useChatAutoScroll(deps: {
     const container = scrollContainerRef.current
     if (!container) return
     lastScrollTopRef.current = container.scrollTop
-    const handleScroll = () => {
+    let rafId: number | null = null
+    const flushScrollState = () => {
+      rafId = null
       const threshold = 50
       const currentScrollTop = container.scrollTop
       const atBottom = container.scrollHeight - currentScrollTop - container.clientHeight < threshold
@@ -53,8 +55,18 @@ export function useChatAutoScroll(deps: {
       // 仅布尔值真正变化时才更新 state：相同值直接返回 prev，React 直接 bail out，无重渲染。
       setShowScrollToBottom((prev) => (prev === nextShow ? prev : nextShow))
     }
-    container.addEventListener("scroll", handleScroll)
-    return () => container.removeEventListener("scroll", handleScroll)
+    const handleScroll = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(flushScrollState)
+    }
+    container.addEventListener("scroll", handleScroll, { passive: true })
+    return () => {
+      container.removeEventListener("scroll", handleScroll)
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+    }
   }, [deps.activeConversationId])
 
   // Reset scroll lock when streaming ends or conversation changes.

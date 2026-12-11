@@ -56,18 +56,22 @@ import {
 import { isTransientLlmError, runBatch, runWithBackoff } from "./concurrency"
 import { deleteDeAiBatchDraft, loadDeAiBatchDraftDetailed, saveDeAiBatchDraft } from "./drafts"
 import {
+  DeAiBatchUnacceptedDraftsError,
   createDeAiBatchState,
+  createDeAiChapterStatePersister,
   deriveRemainingQueue,
   loadDeAiBatchState,
+  persistInitialDeAiBatchState,
   resumeDeAiBatchState,
-  saveDeAiBatchState,
+  sanitizeDeAiBatchState,
   updateDeAiBatchState,
 } from "./resume"
+export { DeAiBatchUnacceptedDraftsError, createDeAiChapterStatePersister }
 import {
-  DE_AI_BATCH_DEFAULT_CONCURRENCY,
-  DE_AI_BATCH_MAX_CONCURRENCY,
-  DE_AI_BATCH_MIN_CONCURRENCY,
   DE_AI_BATCH_SCHEMA,
+  clampDeAiBatchConcurrency,
+  isValidDeAiBatchChapterNumber,
+  normalizeDeAiBatchQueue,
   type ChapterFailure,
   type DeAiBatchDraftArtifact,
   type DeAiBatchOptions,
@@ -82,9 +86,9 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function clampConcurrency(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return DE_AI_BATCH_DEFAULT_CONCURRENCY
-  return Math.min(DE_AI_BATCH_MAX_CONCURRENCY, Math.max(DE_AI_BATCH_MIN_CONCURRENCY, Math.floor(value)))
+function generateDeAiBatchId(): string {
+  const rand = Math.random().toString(36).slice(2, 8)
+  return `de-ai-${Date.now().toString(36)}-${rand}`
 }
 
 function isAbortError(error: unknown): boolean {
@@ -182,7 +186,10 @@ interface DeAiBatchRunSetup {
   tieredTable: NonNullable<Awaited<ReturnType<typeof resolveUnifiedDeAiRuntime>>>["tieredTable"] | undefined
   chapterNumbers: number[]
   state: DeAiBatchState
-  remaining: number[]
+  canResume: boolean
+  initialPhase: DeAiBatchState["phase"] | null
+  initialBatchId: string | null
+  forceFresh: boolean
 }
 
 interface DeAiBatchWorkerContext {
@@ -193,9 +200,10 @@ interface DeAiBatchWorkerContext {
   avoidWords: readonly string[] | undefined
   customSkill: string | undefined
   tieredTable: DeAiBatchRunSetup["tieredTable"]
-  persistState: () => void
+  recordEchoSignature: (chapterNumber: number, signature: StructuralSignature) => void
+  flushPersist: () => Promise<void>
   emitProgress: (patch: Partial<DeAiBatchProgress>) => void
-  updateChapter: (chapterNumber: number, patch: Partial<DeAiChapterState>) => Promise<void>
+  updateChapter: (chapterNumber: number, patch: Partial<DeAiChapterState>) => void
 }
 
 /**
@@ -222,7 +230,22 @@ async function prepareDeAiBatchRun(
   projectPath: string,
   options: DeAiBatchOptions,
 ): Promise<DeAiBatchRunSetup> {
-  const concurrency = clampConcurrency(options.concurrency)
+  const concurrency = clampDeAiBatchConcurrency(options.concurrency)
+  const forceFresh = options.forceFresh === true
+  const rawChapters = options.chapterNumbers ?? (await listAllChapterNumbers(projectPath))
+  const chapterNumbers = normalizeDeAiBatchQueue(rawChapters)
+  if (chapterNumbers.length === 0) {
+    throw new Error("未找到可处理的章节（wiki/chapters 为空）")
+  }
+
+  // 状态：显式子集或 forceFresh → 新批次；否则读取已有批次供断点恢复
+  const existing = options.chapterNumbers || forceFresh ? null : await loadDeAiBatchState(projectPath)
+  const canResume =
+    existing !== null
+    && existing.schemaVersion === DE_AI_BATCH_SCHEMA
+    && existing.phase !== "completed"
+    && existing.phase !== "idle"
+
   const genre = options.genre ?? (await resolveGenre(projectPath))
   const userMemory = await loadUserMemoryForProject(projectPath)
   const userPrompt = options.userPrompt
@@ -237,22 +260,14 @@ async function prepareDeAiBatchRun(
   const customSkill = options.customSkill ?? unifiedDeAi?.skillPrompt ?? undefined
   const tieredTable = unifiedDeAi?.tieredTable
 
-  const chapterNumbers = options.chapterNumbers ?? (await listAllChapterNumbers(projectPath))
-  if (chapterNumbers.length === 0) {
-    throw new Error("未找到可处理的章节（wiki/chapters 为空）")
-  }
-
-  // 状态：显式子集 → 新批次；否则恢复未完成批次
-  const existing = options.chapterNumbers ? null : await loadDeAiBatchState(projectPath)
-  const state = existing && existing.phase !== "completed" && existing.phase !== "idle"
-    ? resumeDeAiBatchState(existing)
+  const state = canResume
+    ? resumeDeAiBatchState({ ...existing, concurrency })
     : createDeAiBatchState({
-        batchId: `de-ai-${Date.now()}`,
+        batchId: generateDeAiBatchId(),
         queue: chapterNumbers,
         concurrency,
         genre,
       })
-  state.concurrency = concurrency
 
   return {
     concurrency,
@@ -262,7 +277,10 @@ async function prepareDeAiBatchRun(
     tieredTable,
     chapterNumbers,
     state,
-    remaining: deriveRemainingQueue(state),
+    canResume,
+    initialPhase: existing?.phase ?? null,
+    initialBatchId: existing?.batchId ?? null,
+    forceFresh,
   }
 }
 
@@ -273,6 +291,7 @@ async function rewriteAndPersistDeAiChapterDraft(
   content: string,
   report: ReturnType<typeof runDeAiDualPass>,
   avoidWordsHits: Array<{ word: string; count: number }>,
+  echoSignature: StructuralSignature,
 ): Promise<void> {
   const { projectPath, options, state, userPrompt, customSkill } = ctx
   // P1-2 preserve-lock: 改写前锁定关键内容（URL/数字/引号/角色名/时间词/对白标签）
@@ -293,11 +312,8 @@ async function rewriteAndPersistDeAiChapterDraft(
   // 53 号报告 P1-1: 改写前作者声纹画像 (targetProfile 未配置时零开销)
   const voiceprintBefore = options.targetProfile ? measurePer1kProfile(content) : []
 
-  // P1-4 跨章回纹 (36 号接线, Track B soft): 注册本章签名, 查窗口回显, 注入改写提示
-  const echoSignature = chapterStructuralSignature(content)
+  // P1-4 跨章回纹 (36 号接线, Track B soft): 查窗口回显, 注入改写提示
   const echoMatches = detectChapterEchoMatches(state, chapterNumber, echoSignature)
-  state.echoSignatures = { ...state.echoSignatures, [chapterNumber]: echoSignature }
-  ctx.persistState()
   const echoNote = echoReportToText(echoMatches, chapterNumber)
 
   const messages = buildDeAiRewriteMessages(lock.maskedText, customSkill, {
@@ -354,7 +370,7 @@ async function rewriteAndPersistDeAiChapterDraft(
     updatedAt: nowIso(),
   }
   const draftPath = await saveDeAiBatchDraft(projectPath, artifact)
-  await ctx.updateChapter(chapterNumber, {
+  ctx.updateChapter(chapterNumber, {
     status: "ready",
     draftPath,
     dualPassScore: report.pass1.weightedScore,
@@ -377,7 +393,7 @@ async function processDeAiBatchChapter(
 ): Promise<void> {
   const { projectPath, options, state, avoidWords, tieredTable } = ctx
   const attempts = (state.perChapter[chapterNumber]?.attempts ?? 0) + 1
-  await ctx.updateChapter(chapterNumber, { status: "running", attempts, updatedAt: nowIso() })
+  ctx.updateChapter(chapterNumber, { status: "running", attempts, updatedAt: nowIso() })
   ctx.emitProgress({ current: { chapterNumber, status: "running" } })
   try {
     const filePath = await findChapterFileByNumber(projectPath, chapterNumber)
@@ -391,13 +407,10 @@ async function processDeAiBatchChapter(
     const avoidWordsHits = scanAvoidWords(content, avoidWords ?? [])
     const mechanicallyClean = report.pass1.hits.length === 0 && avoidWordsHits.length === 0
     // 跨章回纹签名在跳过章上也注册（保持窗口连续性）
-    state.echoSignatures = {
-      ...state.echoSignatures,
-      [chapterNumber]: chapterStructuralSignature(content),
-    }
-    ctx.persistState()
+    const echoSignature = chapterStructuralSignature(content)
+    ctx.recordEchoSignature(chapterNumber, echoSignature)
     if (options.skipCleanChapters && mechanicallyClean) {
-      await ctx.updateChapter(chapterNumber, {
+      ctx.updateChapter(chapterNumber, {
         status: "skipped",
         dualPassScore: report.pass1.weightedScore,
         updatedAt: nowIso(),
@@ -417,15 +430,16 @@ async function processDeAiBatchChapter(
       content,
       report,
       avoidWordsHits,
+      echoSignature,
     )
   } catch (error) {
     if (isAbortError(error)) {
       // 中止：中断残留回 pending，复跑时重新入队
-      await ctx.updateChapter(chapterNumber, { status: "pending", updatedAt: nowIso() })
+      ctx.updateChapter(chapterNumber, { status: "pending", updatedAt: nowIso() })
       return
     }
     const message = toErrorMessage(error)
-    await ctx.updateChapter(chapterNumber, {
+    ctx.updateChapter(chapterNumber, {
       status: "failed",
       lastError: message,
       updatedAt: nowIso(),
@@ -435,6 +449,8 @@ async function processDeAiBatchChapter(
       done: countSettled(state),
       current: null,
     })
+  } finally {
+    await ctx.flushPersist()
   }
 }
 
@@ -449,27 +465,44 @@ export async function runDeAiBatch(
   const startedAt = nowIso()
   const startedMs = Date.now()
   const setup = await prepareDeAiBatchRun(projectPath, options)
-  const { state, remaining } = setup
-  if (remaining.length === 0) {
-    state.phase = "completed"
-    state.updatedAt = nowIso()
-    await saveDeAiBatchState(projectPath, state)
-    return buildSummary(state, startedAt, startedMs)
+  const persistedInitial = sanitizeDeAiBatchState(
+    await persistInitialDeAiBatchState({
+      projectPath,
+      state: setup.state,
+      canResume: setup.canResume,
+      initialPhase: setup.initialPhase,
+      initialBatchId: setup.initialBatchId,
+      forceFresh: setup.forceFresh,
+      concurrency: setup.concurrency,
+      now: nowIso,
+    }),
+  )
+  const effectiveRemaining = deriveRemainingQueue(persistedInitial)
+  if (persistedInitial.phase === "idle" || effectiveRemaining.length === 0) {
+    return buildSummary(persistedInitial, startedAt, startedMs)
   }
 
-  // 状态持久化串行化（读-改-写竞态防护：并发 worker 不交错 save）
-  let saveChain: Promise<unknown> = Promise.resolve()
-  const persistState = (): void => {
-    saveChain = saveChain.then(() => saveDeAiBatchState(projectPath, state)).catch((err) => { logger.warn("de-ai-batch", "saveDeAiBatchState failed in queue", { projectPath, error: toErrorMessage(err) }) })
+  // 在独立工作副本上推进内存状态，避免就地修改已持久化快照对象引用。
+  const state: DeAiBatchState = {
+    ...persistedInitial,
+    queue: [...persistedInitial.queue],
+    perChapter: { ...persistedInitial.perChapter },
+    ...(persistedInitial.echoSignatures
+      ? { echoSignatures: { ...persistedInitial.echoSignatures } }
+      : {}),
   }
+
+  const persister = createDeAiChapterStatePersister(projectPath, state.batchId, nowIso)
 
   const progress: DeAiBatchProgress = {
     phase: "running",
-    done: 0,
-    total: setup.chapterNumbers.length,
-    processed: 0,
-    failed: 0,
-    skipped: 0,
+    done: countSettled(state),
+    total: state.queue.length,
+    processed: countByStatus(state, "ready")
+      + countByStatus(state, "accepted")
+      + countByStatus(state, "rejected"),
+    failed: countByStatus(state, "failed"),
+    skipped: countByStatus(state, "skipped"),
     current: null,
     updatedAt: startedAt,
   }
@@ -484,11 +517,18 @@ export async function runDeAiBatch(
     }
   }
 
-  const updateChapter = async (chapterNumber: number, patch: Partial<DeAiChapterState>): Promise<void> => {
+  const updateChapter = (chapterNumber: number, patch: Partial<DeAiChapterState>): void => {
     const prev = state.perChapter[chapterNumber] ?? { status: "pending" as const, attempts: 0 }
-    state.perChapter[chapterNumber] = { ...prev, ...patch }
-    state.updatedAt = nowIso()
-    persistState()
+    const timestamp = patch.updatedAt ?? nowIso()
+    const nextChapter: DeAiChapterState = { ...prev, ...patch, updatedAt: timestamp }
+    state.perChapter[chapterNumber] = nextChapter
+    state.updatedAt = timestamp
+    persister.persistChapter(chapterNumber, nextChapter)
+  }
+
+  const recordEchoSignature = (chapterNumber: number, signature: StructuralSignature): void => {
+    state.echoSignatures = { ...state.echoSignatures, [chapterNumber]: signature }
+    persister.persistEchoSignature(chapterNumber, signature)
   }
 
   const workerCtx: DeAiBatchWorkerContext = {
@@ -499,30 +539,33 @@ export async function runDeAiBatch(
     avoidWords: setup.avoidWords,
     customSkill: setup.customSkill,
     tieredTable: setup.tieredTable,
-    persistState,
+    recordEchoSignature,
+    flushPersist: () => persister.flush(),
     emitProgress,
     updateChapter,
   }
 
   await runBatch(
-    remaining,
+    effectiveRemaining,
     (chapterNumber) => processDeAiBatchChapter(workerCtx, chapterNumber),
-    { concurrency: setup.concurrency, signal: options.signal },
+    { concurrency: state.concurrency, signal: options.signal },
   )
-  state.phase = options.signal?.aborted ? "paused" : "completed"
+  const finalPhase: DeAiBatchState["phase"] = options.signal?.aborted ? "paused" : "completed"
+  state.phase = finalPhase
   state.updatedAt = nowIso()
-  await saveChain
-  await saveDeAiBatchState(projectPath, state)
-  emitProgress({ phase: state.phase, current: null })
-  return buildSummary(state, startedAt, startedMs)
+  const finalState = await persister.flushAndFinalize(finalPhase, state)
+  emitProgress({ phase: finalState.phase, current: null })
+  return buildSummary(finalState, startedAt, startedMs)
 }
 
 function buildSummary(state: DeAiBatchState, startedAt: string, startedMs: number): DeAiBatchSummary {
   const failed: ChapterFailure[] = []
   for (const [key, chapter] of Object.entries(state.perChapter)) {
+    const chapterNumber = Number(key)
+    if (!isValidDeAiBatchChapterNumber(chapterNumber)) continue
     if (chapter.status === "failed") {
       failed.push({
-        chapterNumber: Number(key),
+        chapterNumber,
         error: chapter.lastError ?? "未知错误",
         retries: Math.max(0, chapter.attempts - 1),
         lastAttemptAt: chapter.updatedAt ?? state.updatedAt,
@@ -629,7 +672,9 @@ async function prepareDeAiAcceptCandidates(
   const errors: DeAiBatchAcceptError[] = []
 
   for (const chapterNumber of targets) {
-    const chapter = state.perChapter[chapterNumber]
+    const chapter = isValidDeAiBatchChapterNumber(chapterNumber)
+      ? state.perChapter[chapterNumber]
+      : undefined
     if (!chapter || chapter.status !== "ready") {
       skipped += 1
       continue
@@ -846,6 +891,7 @@ export async function acceptDeAiBatchDraft(projectPath: string, chapterNumber: n
 
 /** 逐章 reject：锁内增量标记 rejected，不删源文件（工件保留供审计）。 */
 export async function rejectDeAiBatchDraft(projectPath: string, chapterNumber: number): Promise<boolean> {
+  if (!isValidDeAiBatchChapterNumber(chapterNumber)) return false
   const updated = await updateDeAiBatchState(projectPath, (current) => {
     if (!current) return null
     const chapter = current.perChapter[chapterNumber]
@@ -883,7 +929,7 @@ export async function discardDeAiBatch(projectPath: string): Promise<boolean> {
   })
   if (!updated) return false
   for (const chapterNumber of chaptersToDelete) {
-    if (!Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) continue
+    if (!isValidDeAiBatchChapterNumber(chapterNumber)) continue
     try {
       await deleteDeAiBatchDraft(projectPath, chapterNumber)
     } catch (err) {

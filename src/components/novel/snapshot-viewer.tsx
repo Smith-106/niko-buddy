@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
 import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
 import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel"
 import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
 import { WikiReader } from "@/components/editor/wiki-reader"
-import { MonacoDiffEditor } from "./monaco-diff-editor"
 import { toErrorMessage } from "@/lib/utils"
 import { requestConfirm } from "@/lib/confirm-dialog"
+
+const LazyMonacoDiffEditor = lazy(() =>
+  import("./monaco-diff-editor").then((m) => ({
+    default: m.MonacoDiffEditor,
+  })),
+)
 
 interface SnapshotViewerProps {
   projectPath: string
@@ -216,13 +221,24 @@ export function SnapshotDiffModal({ open, original, modified, onClose }: Snapsho
           </button>
         </div>
         <div className="flex-1 overflow-auto px-4 py-4">
-          <MonacoDiffEditor
-            original={original}
-            modified={modified}
-            language="json"
-            readOnly
-            height={520}
-          />
+          <Suspense
+            fallback={
+              <div
+                data-testid="snapshot-diff-monaco-loading"
+                className="flex h-[520px] items-center justify-center rounded-md border border-border/70 bg-muted/20 text-sm text-muted-foreground"
+              >
+                {t("common.loading")}
+              </div>
+            }
+          >
+            <LazyMonacoDiffEditor
+              original={original}
+              modified={modified}
+              language="json"
+              readOnly
+              height={520}
+            />
+          </Suspense>
         </div>
       </div>
       </DialogContent>

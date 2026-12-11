@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { TFunction } from "i18next";
 import {
   exportInterview,
@@ -87,12 +87,59 @@ function resolveChatTargetAgent(params: {
   return { agent, simulationState: params.lastSimulationStateRef.current };
 }
 
+let interviewPlaceholderSeq = 0;
+
+interface InterviewStreamRefs {
+  abortControllerRef: RefObject<AbortController | null>;
+  activePlaceholderIdRef: RefObject<string | null>;
+  chatStreamRef: RefObject<string>;
+  flushTimerRef: RefObject<ReturnType<typeof setTimeout> | null>;
+}
+
+/** 仅当占位消息仍在当前 store 中时，写回已生成的局部文本或移除空占位消息，避免跨项目写穿。 */
+function settleInterviewPlaceholder(placeholderId: string, partialText: string): void {
+  const state = useStorySimulationStore.getState();
+  const idx = state.agentChatMessages.findIndex((msg) => msg.id === placeholderId);
+  if (idx === -1) return;
+  if (partialText.length > 0) {
+    const msgs = [...state.agentChatMessages];
+    msgs[idx] = { ...msgs[idx], content: partialText };
+    useStorySimulationStore.setState({ agentChatMessages: msgs });
+  } else {
+    useStorySimulationStore.setState({
+      agentChatMessages: state.agentChatMessages.filter((msg) => msg.id !== placeholderId),
+    });
+  }
+}
+
+function abortAndSettleInterviewStream(
+  refs: InterviewStreamRefs,
+  settlePlaceholder: boolean,
+): void {
+  if (refs.flushTimerRef.current !== null) {
+    clearTimeout(refs.flushTimerRef.current);
+    refs.flushTimerRef.current = null;
+  }
+  const controller = refs.abortControllerRef.current;
+  refs.abortControllerRef.current = null;
+  const placeholderId = refs.activePlaceholderIdRef.current;
+  refs.activePlaceholderIdRef.current = null;
+  const partialText = refs.chatStreamRef.current;
+  refs.chatStreamRef.current = "";
+  if (settlePlaceholder && placeholderId) {
+    settleInterviewPlaceholder(placeholderId, partialText);
+  }
+  controller?.abort();
+}
+
 async function streamAgentInterviewMessage(params: {
   text: string;
   agent: NovelAgent;
   simulationState: SimulationState;
   llmConfig: ReturnType<typeof resolveDefaultModel>;
   existingMessages: AgentChatMessage[];
+  controller: AbortController;
+  activePlaceholderIdRef: RefObject<string | null>;
   chatStreamRef: RefObject<string>;
   mountedRef: RefObject<boolean>;
   flushTimerRef: RefObject<ReturnType<typeof setTimeout> | null>;
@@ -100,7 +147,7 @@ async function streamAgentInterviewMessage(params: {
   addAgentChatMessage: (msg: AgentChatMessage) => void;
   setError: (err: string | null) => void;
 }): Promise<void> {
-  const placeholderId = `msg_${Date.now()}_stream`;
+  const placeholderId = `msg_${Date.now()}_${++interviewPlaceholderSeq}_stream`;
   const placeholder: AgentChatMessage = {
     id: placeholderId,
     role: "agent",
@@ -111,22 +158,26 @@ async function streamAgentInterviewMessage(params: {
   };
   // P0-5：末条独立更新（只替换 placeholder 那条，不碰其余消息引用）。
   const flushChatPlaceholder = () => {
-    if (!params.mountedRef.current) return;
+    if (!params.mountedRef.current || params.controller.signal.aborted) return;
     const state = useStorySimulationStore.getState();
+    const idx = state.agentChatMessages.findIndex((msg) => msg.id === placeholderId);
+    if (idx === -1) return;
     const msgs = [...state.agentChatMessages];
-    const lastIdx = msgs.length - 1;
-    if (lastIdx >= 0 && msgs[lastIdx].id === placeholderId) {
-      msgs[lastIdx] = {
-        ...msgs[lastIdx],
-        content: params.chatStreamRef.current,
-      };
-      useStorySimulationStore.setState({ agentChatMessages: msgs });
-    }
+    msgs[idx] = {
+      ...msgs[idx],
+      content: params.chatStreamRef.current,
+    };
+    useStorySimulationStore.setState({ agentChatMessages: msgs });
   };
   const clearFlushTimer = () => {
     if (params.flushTimerRef.current !== null) {
       clearTimeout(params.flushTimerRef.current);
       params.flushTimerRef.current = null;
+    }
+  };
+  const clearActivePlaceholder = () => {
+    if (params.activePlaceholderIdRef.current === placeholderId) {
+      params.activePlaceholderIdRef.current = null;
     }
   };
 
@@ -144,6 +195,7 @@ async function streamAgentInterviewMessage(params: {
       timestamp: new Date().toISOString(),
     });
     params.addAgentChatMessage(placeholder);
+    params.activePlaceholderIdRef.current = placeholderId;
 
     await interviewAgent({
       llmConfig: params.llmConfig,
@@ -151,8 +203,9 @@ async function streamAgentInterviewMessage(params: {
       simulationState: params.simulationState,
       userPrompt: params.text,
       session,
+      signal: params.controller.signal,
       onToken: (token) => {
-        if (!params.mountedRef.current) return;
+        if (!params.mountedRef.current || params.controller.signal.aborted) return;
         params.chatStreamRef.current += token;
         if (params.flushTimerRef.current !== null) return;
         params.flushTimerRef.current = setTimeout(() => {
@@ -162,18 +215,57 @@ async function streamAgentInterviewMessage(params: {
       },
       onDone: () => {
         clearFlushTimer();
+        if (params.controller.signal.aborted) return;
         flushChatPlaceholder();
+        clearActivePlaceholder();
+        params.chatStreamRef.current = "";
       },
       onError: (err) => {
         clearFlushTimer();
-        flushChatPlaceholder();
+        if (params.controller.signal.aborted) return;
+        settleInterviewPlaceholder(placeholderId, params.chatStreamRef.current);
+        params.chatStreamRef.current = "";
+        clearActivePlaceholder();
         if (params.mountedRef.current) params.setError(err.message);
       },
     });
   } catch (err) {
-    if (params.mountedRef.current) params.setError(formatOperationError(params.t, err));
+    clearFlushTimer();
+    if (!params.controller.signal.aborted) {
+      settleInterviewPlaceholder(placeholderId, params.chatStreamRef.current);
+      params.chatStreamRef.current = "";
+      if (params.mountedRef.current) params.setError(formatOperationError(params.t, err));
+    }
   } finally {
     clearFlushTimer();
+    clearActivePlaceholder();
+  }
+}
+
+async function exportInterviewChatSession(params: {
+  activeChatAgent: { id: string; name: string };
+  projectPath: string;
+  agentChatMessages: AgentChatMessage[];
+  t: TFunction;
+  setTransientInfoMessage: (msg: string, ms: number) => void;
+  setError: (err: string | null) => void;
+  setChatExporting: (exporting: boolean) => void;
+}): Promise<void> {
+  params.setChatExporting(true);
+  try {
+    const filePath = await exportInterview(
+      params.projectPath,
+      params.activeChatAgent.name,
+      params.agentChatMessages,
+    );
+    params.setTransientInfoMessage(
+      params.t("storySimulation.chatExported", { path: filePath }),
+      5000,
+    );
+  } catch (err) {
+    params.setError(formatOperationError(params.t, err));
+  } finally {
+    params.setChatExporting(false);
   }
 }
 
@@ -231,6 +323,19 @@ async function saveInterviewChatSession(params: {
 }
 
 export function useInterviewChat(params: UseInterviewChatParams) {
+  const {
+    projectPath,
+    baseLlmConfig,
+    currentFramework,
+    selectedResultId,
+    savedResults,
+    lastAgentsRef,
+    lastSimulationStateRef,
+    t,
+    setError,
+    setTransientInfoMessage,
+    showTransientError,
+  } = params;
   const activeChatAgent = useStorySimulationStore((s) => s.activeChatAgent);
   const agentChatMessages = useStorySimulationStore((s) => s.agentChatMessages);
   const continuingInterviewId = useStorySimulationStore((s) => s.continuingInterviewId);
@@ -247,17 +352,23 @@ export function useInterviewChat(params: UseInterviewChatParams) {
   const chatLogRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activePlaceholderIdRef = useRef<string | null>(null);
+
+  const abortActiveStream = useCallback((settlePlaceholder: boolean) => {
+    abortAndSettleInterviewStream(
+      { abortControllerRef, activePlaceholderIdRef, chatStreamRef, flushTimerRef },
+      settlePlaceholder,
+    );
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (flushTimerRef.current !== null) {
-        clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
+      abortActiveStream(true);
     };
-  }, []);
+  }, [abortActiveStream]);
 
   useEffect(() => {
     if (activeChatAgent && chatLogRef.current) {
@@ -266,60 +377,34 @@ export function useInterviewChat(params: UseInterviewChatParams) {
   }, [agentChatMessages, activeChatAgent]);
 
   useEffect(() => {
-    if (!continuingInterviewId || !params.projectPath) return;
-    void restoreInterviewAgentsFromStorage(
-      params.projectPath,
-      continuingInterviewId,
-      params.lastAgentsRef,
-      params.lastSimulationStateRef,
-    );
-  }, [
-    continuingInterviewId,
-    params.projectPath,
-    params.lastAgentsRef,
-    params.lastSimulationStateRef,
-  ]);
+    if (!continuingInterviewId || !projectPath) return;
+    void restoreInterviewAgentsFromStorage(projectPath, continuingInterviewId, lastAgentsRef, lastSimulationStateRef);
+  }, [continuingInterviewId, projectPath, lastAgentsRef, lastSimulationStateRef]);
+
+  const handleCloseChat = () => {
+    abortActiveStream(false);
+    if (mountedRef.current) setChatSending(false);
+    clearAgentChat();
+  };
 
   const handleInterviewAgent = (agentId: string, agentName: string) => {
-    clearAgentChat();
+    handleCloseChat();
     setActiveChatAgent({ id: agentId, name: agentName });
   };
 
   const handleExportChat = async () => {
-    if (!activeChatAgent || !params.projectPath || agentChatMessages.length === 0) return;
-    setChatExporting(true);
-    try {
-      const filePath = await exportInterview(
-        params.projectPath,
-        activeChatAgent.name,
-        agentChatMessages,
-      );
-      params.setTransientInfoMessage(
-        params.t("storySimulation.chatExported", { path: filePath }),
-        5000,
-      );
-    } catch (err) {
-      params.setError(formatOperationError(params.t, err));
-    } finally {
-      setChatExporting(false);
-    }
+    if (!activeChatAgent || !projectPath || agentChatMessages.length === 0) return;
+    await exportInterviewChatSession({
+      activeChatAgent, projectPath, agentChatMessages, t, setTransientInfoMessage, setError, setChatExporting,
+    });
   };
 
   const handleSaveChat = async () => {
-    if (!activeChatAgent || !params.projectPath || agentChatMessages.length === 0) return;
+    if (!activeChatAgent || !projectPath || agentChatMessages.length === 0) return;
     await saveInterviewChatSession({
-      activeChatAgent,
-      projectPath: params.projectPath,
-      agentChatMessages,
-      continuingInterviewId,
-      currentFramework: params.currentFramework,
-      lastAgentsRef: params.lastAgentsRef,
-      lastSimulationStateRef: params.lastSimulationStateRef,
-      t: params.t,
-      setContinuingInterviewId,
-      setTransientInfoMessage: params.setTransientInfoMessage,
-      showTransientError: params.showTransientError,
-      setChatSaving,
+      activeChatAgent, projectPath, agentChatMessages, continuingInterviewId, currentFramework,
+      lastAgentsRef, lastSimulationStateRef, t, setContinuingInterviewId,
+      setTransientInfoMessage, showTransientError, setChatSaving,
     });
   };
 
@@ -327,51 +412,34 @@ export function useInterviewChat(params: UseInterviewChatParams) {
     const text = chatInput.trim();
     if (!text || chatSending || !activeChatAgent) return;
     const resolved = resolveChatTargetAgent({
-      activeChatAgent,
-      selectedResultId: params.selectedResultId,
-      savedResults: params.savedResults,
-      lastAgentsRef: params.lastAgentsRef,
-      lastSimulationStateRef: params.lastSimulationStateRef,
-      t: params.t,
-      setError: params.setError,
+      activeChatAgent, selectedResultId, savedResults, lastAgentsRef, lastSimulationStateRef, t, setError,
     });
     if (!resolved) return;
+
+    abortActiveStream(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setChatInput("");
     setChatSending(true);
     chatStreamRef.current = "";
     try {
       await streamAgentInterviewMessage({
-        text,
-        agent: resolved.agent,
-        simulationState: resolved.simulationState,
-        llmConfig: resolveDefaultModel(params.baseLlmConfig),
-        existingMessages: agentChatMessages,
-        chatStreamRef,
-        mountedRef,
-        flushTimerRef,
-        t: params.t,
-        addAgentChatMessage,
-        setError: params.setError,
+        text, agent: resolved.agent, simulationState: resolved.simulationState,
+        llmConfig: resolveDefaultModel(baseLlmConfig), existingMessages: agentChatMessages,
+        controller, activePlaceholderIdRef, chatStreamRef, mountedRef, flushTimerRef,
+        t, addAgentChatMessage, setError,
       });
     } finally {
-      if (mountedRef.current) setChatSending(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        if (mountedRef.current) setChatSending(false);
+      }
     }
   };
 
   return {
-    activeChatAgent,
-    agentChatMessages,
-    chatInput,
-    setChatInput,
-    chatSending,
-    chatExporting,
-    chatSaving,
-    chatLogRef,
-    handleInterviewAgent,
-    handleCloseChat: () => clearAgentChat(),
-    handleExportChat,
-    handleSaveChat,
-    handleSendChat,
+    activeChatAgent, agentChatMessages, chatInput, setChatInput, chatSending, chatExporting, chatSaving,
+    chatLogRef, handleInterviewAgent, handleCloseChat, handleExportChat, handleSaveChat, handleSendChat,
   };
 }

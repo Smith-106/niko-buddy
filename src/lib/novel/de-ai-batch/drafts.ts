@@ -9,7 +9,13 @@
 import { createDirectory, deleteFile, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
-import { DE_AI_BATCH_SCHEMA, type DeAiBatchDraftArtifact } from "./types"
+import {
+  DE_AI_BATCH_MAX_CHAPTER_NUMBER,
+  DE_AI_BATCH_MIN_CHAPTER_NUMBER,
+  DE_AI_BATCH_SCHEMA,
+  isValidDeAiBatchChapterNumber,
+  type DeAiBatchDraftArtifact,
+} from "./types"
 
 const DE_AI_BATCH_DRAFTS_DIR = "de-ai-batch-drafts"
 
@@ -17,7 +23,22 @@ export function deAiBatchDraftsDirPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.novel/${DE_AI_BATCH_DRAFTS_DIR}`
 }
 
+/**
+ * 校验批量去AI味章节号为 1..100_000 的正安全整数（fail-closed 路径穿越防护，DISC-006 / CWE-22）。
+ * 防止运行期传入 `"../status"`、`0`、`-1`、`1.5`、`NaN`、`Infinity` 或超大值逃逸草稿目录。
+ */
+export function assertValidDeAiBatchChapterNumber(
+  chapterNumber: unknown,
+): asserts chapterNumber is number {
+  if (!isValidDeAiBatchChapterNumber(chapterNumber)) {
+    throw new Error(
+      `非法批量去AI味章节号：${String(chapterNumber)}（必须为 ${DE_AI_BATCH_MIN_CHAPTER_NUMBER}..${DE_AI_BATCH_MAX_CHAPTER_NUMBER} 的正安全整数）`,
+    )
+  }
+}
+
 export function deAiBatchDraftPath(projectPath: string, chapterNumber: number): string {
+  assertValidDeAiBatchChapterNumber(chapterNumber)
   return `${deAiBatchDraftsDirPath(projectPath)}/${chapterNumber}.json`
 }
 
@@ -42,7 +63,7 @@ export async function loadDeAiBatchDraftDetailed(
   chapterNumber: number,
   expectedBatchId?: string,
 ): Promise<DeAiBatchDraftLoadResult> {
-  if (!Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) {
+  if (!isValidDeAiBatchChapterNumber(chapterNumber)) {
     const error = `非法章节号：${String(chapterNumber)}`
     logger.warn("de-ai-batch-drafts", "invalid chapter number requested", { chapterNumber, error })
     return { artifact: null, reason: "schema_mismatch", error }

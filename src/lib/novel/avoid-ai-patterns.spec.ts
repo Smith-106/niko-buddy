@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import {
   analyzeAvoidAiPatterns,
@@ -86,6 +89,64 @@ describe("avoid-ai-patterns full port", () => {
 
     vi.doUnmock("./vendor/avoid-ai-writing/patterns.mjs")
     vi.resetModules()
+  })
+
+  it("DISC-014: vendor patterns.mjs and patterns.cjs contain zero ES2022 Object.hasOwn calls", () => {
+    const mjsPath = resolve(__dirname, "vendor/avoid-ai-writing/patterns.mjs")
+    const cjsPath = resolve(__dirname, "vendor/avoid-ai-writing/patterns.cjs")
+    for (const filePath of [mjsPath, cjsPath]) {
+      const source = readFileSync(filePath, "utf8")
+      expect(source).not.toContain("Object.hasOwn")
+      expect(source).toContain("Object.prototype.hasOwnProperty.call(TIER1,")
+      expect(source).toContain("Object.prototype.hasOwnProperty.call(TIER2,")
+    }
+  })
+
+  it("DISC-014: safely ignores Object.prototype keys and works when Object.hasOwn is unavailable (ES2020)", () => {
+    const protoProse =
+      "The constructor called toString and valueOf while checking hasOwnProperty on prototype and isPrototypeOf across plain notes today."
+    const detectorText =
+      "We delve into the tapestry while constructor toString valueOf hasOwnProperty appear; it is crucial to navigate a nuanced and multifaceted ecosystem."
+
+    const objectWithHasOwn = Object as unknown as { hasOwn?: unknown }
+    const originalHasOwn = objectWithHasOwn.hasOwn
+    const requireFn = createRequire(import.meta.url)
+    const cjsDetector = requireFn("./vendor/avoid-ai-writing/patterns.cjs") as {
+      analyzeText: (text: string, opts?: { contextMode?: string }) => {
+        issues?: Array<{ type: string; text: string }>
+      }
+    }
+
+    try {
+      objectWithHasOwn.hasOwn = undefined
+
+      const protoRes = analyzeAvoidAiPatterns(protoProse)
+      const protoTierIssues = protoRes.issues.filter(
+        (i) =>
+          (i.type === "tier1" || i.type === "tier2") &&
+          ["constructor", "tostring", "valueof", "hasownproperty", "prototype", "isprototypeof"].includes(
+            i.text.toLowerCase(),
+          ),
+      )
+      expect(protoTierIssues).toEqual([])
+
+      const mjsRes = analyzeAvoidAiPatterns(detectorText)
+      expect(mjsRes.issues.some((i) => i.type === "tier1" && i.text === "delve")).toBe(true)
+      expect(mjsRes.issues.some((i) => i.type === "tier2")).toBe(true)
+      expect(
+        mjsRes.issues.some((i) => ["constructor", "tostring", "valueof", "hasownproperty"].includes(i.text.toLowerCase())),
+      ).toBe(false)
+
+      const cjsRes = cjsDetector.analyzeText(detectorText, { contextMode: "general" })
+      const cjsIssues = cjsRes.issues ?? []
+      expect(cjsIssues.some((i) => i.type === "tier1" && i.text === "delve")).toBe(true)
+      expect(cjsIssues.some((i) => i.type === "tier2")).toBe(true)
+      expect(
+        cjsIssues.some((i) => ["constructor", "tostring", "valueof", "hasownproperty"].includes(i.text.toLowerCase())),
+      ).toBe(false)
+    } finally {
+      objectWithHasOwn.hasOwn = originalHasOwn
+    }
   })
 })
 

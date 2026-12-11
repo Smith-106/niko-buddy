@@ -2,6 +2,7 @@
 // StorySimulation store 冒烟覆盖：初始契约 + append 语义 setter + 关键状态迁移
 // （M1 测试债第一块：唯一无 spec 的 store，improve-odyssey 20260914）
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import {
   calculateBranchScore,
   useStorySimulationStore,
@@ -1151,5 +1152,85 @@ describe("story-simulation store — error ownership", () => {
     expect(timers.fireDueTimers(3000)).toBe(1)
     expect(timer.fn).toHaveBeenCalledTimes(1)
     expect(useStorySimulationStore.getState().error).toBeNull()
+  })
+})
+
+describe("DISC-004: reset() 与 project-reset-registry 完整跨项目清理", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    useStorySimulationStore.getState().reset()
+  })
+
+  it("runRegisteredProjectResetCallbacks() 清零全部项目级字段并取消瞬态 error/info 定时器", () => {
+    vi.useFakeTimers()
+    const store = useStorySimulationStore.getState()
+    const mockFramework = {
+      id: "fw-proj-a",
+      title: "旧项目框架",
+      premise: "旧 premise",
+      characters: [],
+      plotNodes: [],
+      worldRules: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    } as never
+
+    store.setPhase("simulating")
+    store.setMode("free-emergence")
+    store.setUserIdea("旧项目机密创意")
+    store.setTargetWords(50000)
+    store.setSourceChapters(24)
+    store.setSimulationRounds(6)
+    store.setCurrentFramework(mockFramework)
+    store.setFrameworks([mockFramework])
+    store.setSelectedFrameworkId("fw-proj-a")
+    store.setBinding({ frameworkId: "fw-proj-a", chapterRange: [1, 10] } as never)
+    store.bumpListRefresh()
+    store.setProgress(65, "推演中")
+    store.setActiveChatAgent({ id: "agent-1", name: "林渊" })
+    store.addAgentChatMessage({
+      id: "m1",
+      role: "user",
+      content: "旧采访问题",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    })
+    store.saveInterruptedState()
+    store.setTransientError("旧项目错误", 3000)
+    store.setTransientInfoMessage("旧项目提示", 3000)
+
+    const prevErrorRevision = useStorySimulationStore.getState().errorRevision
+    const prevInfoRevision = useStorySimulationStore.getState().infoRevision
+    expect(Object.keys(useStorySimulationStore.getState().interruptedSimStates)).toEqual(["fw-proj-a"])
+
+    // 模拟项目切换 / 关闭触发统一注册表回调
+    runRegisteredProjectResetCallbacks()
+
+    const after = useStorySimulationStore.getState()
+    expect(after.phase).toBe("idle")
+    expect(after.mode).toBe("event-driven")
+    expect(after.userIdea).toBe("")
+    expect(after.targetWords).toBe(10000)
+    expect(after.sourceChapters).toBe(10)
+    expect(after.simulationRounds).toBe(0)
+    expect(after.currentFramework).toBeNull()
+    expect(after.frameworks).toEqual([])
+    expect(after.selectedFrameworkId).toBeNull()
+    expect(after.binding).toBeNull()
+    expect(after.listRefreshKey).toBe(0)
+    expect(after.interruptedSimStates).toEqual({})
+    expect(after.activeChatAgent).toBeNull()
+    expect(after.agentChatMessages).toEqual([])
+    expect(after.progress).toBe(0)
+    expect(after.progressLabel).toBe("")
+    expect(after.error).toBeNull()
+    expect(after.infoMessage).toBeNull()
+    expect(after.errorRevision).toBeGreaterThan(prevErrorRevision)
+    expect(after.infoRevision).toBeGreaterThan(prevInfoRevision)
+
+    // 确认旧项目的瞬态定时器已被彻底清除，不会误清后续新项目的状态
+    after.setError("新项目错误")
+    after.setInfoMessage("新项目提示")
+    vi.advanceTimersByTime(5000)
+    expect(useStorySimulationStore.getState().error).toBe("新项目错误")
+    expect(useStorySimulationStore.getState().infoMessage).toBe("新项目提示")
   })
 })

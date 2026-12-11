@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
+// @vitest-environment jsdom
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest"
 import { renderToStaticMarkup } from "react-dom/server"
+import { cleanup, render, waitFor } from "@testing-library/react"
 
 // 隔离 Monaco worker / loader（复用 monaco-diff-editor.spec 的 mock 模式）：
 // node 测试环境下不初始化真实 monaco，仅验证 props 透传契约。
@@ -65,6 +67,10 @@ describe("snapshot-viewer 章节版本对比 (TASK-303)", () => {
     mockDiff.mockClear()
   })
 
+  afterEach(() => {
+    cleanup()
+  })
+
   it("历史版本行渲染对比按钮（硬编码中文「对比当前版本」），与恢复操作并列", () => {
     const html = renderToStaticMarkup(
       <HistoryEntryRow
@@ -80,7 +86,7 @@ describe("snapshot-viewer 章节版本对比 (TASK-303)", () => {
     expect(html).toContain("恢复")
   })
 
-  it("对比模态打开时渲染标题，并透传 original/modified/language=json/readOnly 给 MonacoDiffEditor", () => {
+  it("对比模态打开时渲染标题，并异步解析懒加载 MonacoDiffEditor 透传 original/modified/language=json/readOnly", async () => {
     const html = renderToStaticMarkup(
       <SnapshotDiffModal
         open
@@ -90,7 +96,17 @@ describe("snapshot-viewer 章节版本对比 (TASK-303)", () => {
       />,
     )
     expect(html).toContain("novel.snapshot.compareCurrent")
-    expect(mockDiff).toHaveBeenCalledTimes(1)
+    expect(html).toContain("snapshot-diff-monaco-loading")
+
+    render(
+      <SnapshotDiffModal
+        open
+        original='{"summary":"历史摘要","chapterNumber":1}'
+        modified='{"summary":"当前摘要","chapterNumber":1}'
+        onClose={() => {}}
+      />,
+    )
+    await waitFor(() => expect(mockDiff).toHaveBeenCalledTimes(1))
     const callProps = mockDiff.mock.calls[0][0] as Record<string, unknown>
     expect(callProps.original).toBe('{"summary":"历史摘要","chapterNumber":1}')
     expect(callProps.modified).toBe('{"summary":"当前摘要","chapterNumber":1}')

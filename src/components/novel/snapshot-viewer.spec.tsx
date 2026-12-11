@@ -585,9 +585,9 @@ describe("SnapshotDiffModal", () => {
     expect(diffProps.captured).toHaveLength(0)
   })
 
-  it("passes diff props to MonacoDiffEditor", () => {
+  it("passes diff props to MonacoDiffEditor", async () => {
     render(<SnapshotDiffModal open original={'{"a":1}'} modified={'{"a":2}'} onClose={() => {}} />)
-    expect(screen.getByTestId("monaco-diff")).toBeInTheDocument()
+    expect(await screen.findByTestId("monaco-diff")).toBeInTheDocument()
     expect(diffProps.captured[0]).toMatchObject({ language: "json", readOnly: true, height: 520 })
   })
 
@@ -603,7 +603,7 @@ describe("SnapshotDiffModal", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
 
     onClose.mockClear()
-    fireEvent.pointerDown(screen.getByTestId("monaco-diff"))
+    fireEvent.pointerDown(await screen.findByTestId("monaco-diff"))
     expect(onClose).not.toHaveBeenCalled()
   })
 })

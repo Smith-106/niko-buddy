@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { useMainControlRuntimeStore } from "./main-control-runtime-store"
 
@@ -189,5 +190,52 @@ describe("useMainControlRuntimeStore（纯内存保活与项目切换清理）",
     store.syncProject("")
     expect(useMainControlRuntimeStore.getState().projectPath).toBe("")
     expect(useMainControlRuntimeStore.getState().pendingLaunchDialog).toBeNull()
+  })
+
+  it("DISC-005：通过 runRegisteredProjectResetCallbacks 自动 abort 后台深章任务并清零运行态", () => {
+    const store = useMainControlRuntimeStore.getState()
+    const controller = new AbortController()
+    store.beginDeepRun({
+      projectPath: "/proj-unmounted",
+      chapterNumber: 8,
+      controller,
+      startedAt: 4000,
+    })
+    store.appendDeepActivity(controller, {
+      id: "act-unmounted",
+      stageId: "main_control_deep_chapter",
+      kind: "stage_output",
+      title: "后台深章",
+      content: "运行中",
+      timestamp: 4010,
+    })
+    store.requestLaunchDialog("campaign")
+
+    // MainControlView 已卸载时不会再调用 syncProject，依赖 project-reset-registry 统一清理
+    runRegisteredProjectResetCallbacks()
+
+    expect(controller.signal.aborted).toBe(true)
+    const after = useMainControlRuntimeStore.getState()
+    expect(after.projectPath).toBe("")
+    expect(after.deepRunning).toBe(false)
+    expect(after.deepAbortController).toBeNull()
+    expect(after.deepActivities).toEqual([])
+    expect(after.deepOutput).toBeNull()
+    expect(after.deepSavedDraftId).toBeNull()
+    expect(after.deepAutoSaveError).toBeNull()
+    expect(after.pendingLaunchDialog).toBeNull()
+
+    // 旧 controller 迟到回调不得污染状态
+    after.appendDeepActivity(controller, {
+      id: "late-act",
+      stageId: "main_control_deep_chapter",
+      kind: "stage_output",
+      title: "迟到事件",
+      content: "不应写入",
+      timestamp: 4020,
+    })
+    after.finishDeepRunSuccess(controller, makeOutput("迟到正文"))
+    expect(useMainControlRuntimeStore.getState().deepActivities).toEqual([])
+    expect(useMainControlRuntimeStore.getState().deepOutput).toBeNull()
   })
 })

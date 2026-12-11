@@ -16,22 +16,38 @@ export const DE_AI_BATCH_DEFAULT_CONCURRENCY = 3
 export const DE_AI_BATCH_MIN_CONCURRENCY = 1
 export const DE_AI_BATCH_MAX_CONCURRENCY = 5
 
+/** 章节号与队列长度安全硬边界（DISC-006 / CWE-22 / 资源耗尽防护）。 */
+export const DE_AI_BATCH_MIN_CHAPTER_NUMBER = 1
+export const DE_AI_BATCH_MAX_CHAPTER_NUMBER = 100_000
+export const DE_AI_BATCH_MAX_QUEUE_LENGTH = 5_000
+
 /** 退避重试：最大重试 2 次（共 3 次尝试），基数 1s、指数 2、上限 10s、±20% 抖动。 */
 export const DE_AI_BATCH_MAX_RETRIES = 2
 export const DE_AI_BATCH_BACKOFF_BASE_MS = 1000
 export const DE_AI_BATCH_BACKOFF_CAP_MS = 10000
 export const DE_AI_BATCH_JITTER = 0.2
 
-export type DeAiBatchPhase = "idle" | "running" | "paused" | "completed" | "failed"
+export const DE_AI_BATCH_PHASES = [
+  "idle",
+  "running",
+  "paused",
+  "completed",
+  "failed",
+] as const
 
-export type DeAiChapterStatus =
-  | "pending"
-  | "running"
-  | "ready"
-  | "accepted"
-  | "rejected"
-  | "failed"
-  | "skipped"
+export const DE_AI_CHAPTER_STATUSES = [
+  "pending",
+  "running",
+  "ready",
+  "accepted",
+  "rejected",
+  "failed",
+  "skipped",
+] as const
+
+export type DeAiBatchPhase = (typeof DE_AI_BATCH_PHASES)[number]
+
+export type DeAiChapterStatus = (typeof DE_AI_CHAPTER_STATUSES)[number]
 
 export interface DeAiChapterState {
   status: DeAiChapterStatus
@@ -123,6 +139,8 @@ export interface DeAiBatchOptions {
   onProgress?: (progress: DeAiBatchProgress) => void
   /** 外部中止（触发 phase → paused）。 */
   signal?: AbortSignal
+  /** 显式强制开启新批次（默认 false；忽略未完成续跑与未采纳草稿保护）。 */
+  forceFresh?: boolean
   /**
    * 53 号报告 P1-1 additive: 目标作者声纹画像 (中文 per-1k 度量)。
    * 配置后 de-ai 改写 prompt 追加欠靶恢复指令 + 改写后复测 recovery 记录;
@@ -151,4 +169,48 @@ export interface DeAiBatchDraftArtifact {
   recoveryDeltas?: Array<{ metric: string; recovered: boolean; beforePerK: number; afterPerK: number }>
   createdAt: string
   updatedAt: string
+}
+
+/** 判定是否为合法批量去AI味章节号（1..100_000 的正安全整数）。 */
+export function isValidDeAiBatchChapterNumber(value: unknown): value is number {
+  return (
+    typeof value === "number"
+    && Number.isSafeInteger(value)
+    && value >= DE_AI_BATCH_MIN_CHAPTER_NUMBER
+    && value <= DE_AI_BATCH_MAX_CHAPTER_NUMBER
+  )
+}
+
+/** 夹紧并发上限至安全区间 [1, 5]，非法/非有限值回落默认值 3。 */
+export function clampDeAiBatchConcurrency(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DE_AI_BATCH_DEFAULT_CONCURRENCY
+  }
+  return Math.min(
+    DE_AI_BATCH_MAX_CONCURRENCY,
+    Math.max(DE_AI_BATCH_MIN_CONCURRENCY, Math.floor(value)),
+  )
+}
+
+/**
+ * 归一化批量去AI味队列：过滤非整数/越界章节号、按首次出现顺序去重，并受硬顶上限截断。
+ */
+export function normalizeDeAiBatchQueue(
+  queue: readonly number[] | undefined,
+  maxChapters: number = DE_AI_BATCH_MAX_QUEUE_LENGTH,
+): number[] {
+  if (!Array.isArray(queue) || queue.length === 0) return []
+  const cap = Number.isFinite(maxChapters)
+    ? Math.min(DE_AI_BATCH_MAX_QUEUE_LENGTH, Math.max(1, Math.floor(maxChapters)))
+    : DE_AI_BATCH_MAX_QUEUE_LENGTH
+  const seen = new Set<number>()
+  const normalized: number[] = []
+  for (const chapterNumber of queue) {
+    if (!isValidDeAiBatchChapterNumber(chapterNumber)) continue
+    if (seen.has(chapterNumber)) continue
+    seen.add(chapterNumber)
+    normalized.push(chapterNumber)
+    if (normalized.length >= cap) break
+  }
+  return normalized
 }

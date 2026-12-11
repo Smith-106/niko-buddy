@@ -379,6 +379,10 @@ function invokeStandardStreamChat(
       },
       onReasoningToken: appendReasoning,
       onDone: () => {
+        if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] !== sessionId) {
+          clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
+          return
+        }
         runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           closeReasoning()
           finalizeStream(accumulated, queryRefs, capturedConvId)
@@ -386,6 +390,10 @@ function invokeStandardStreamChat(
         })
       },
       onError: (err) => {
+        if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] !== sessionId) {
+          clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
+          return
+        }
         runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           console.error("[chat] stream error:", toErrorMessage(err))
           finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
@@ -409,7 +417,15 @@ function invokeStandardStreamChat(
       }),
     },
   ).then(() => {
-    if (controller.signal.aborted) cleanupCancelled()
+    if (!controller.signal.aborted) return
+    if (
+      runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId &&
+      runtimeRefs.streamSessionGuardRef.current.isActive(capturedConvId, sessionId)
+    ) {
+      cleanupCancelled()
+    } else {
+      clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
+    }
   })
 }
 
@@ -434,12 +450,14 @@ export function runStandardChatStream(params: RunStandardChatStreamParams): Prom
       return
     }
     if (contextResult.cancelled) {
-      runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
-        finalizeStream(contextResult.message, undefined, capturedConvId)
-        if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-          delete runtimeRefs.activeStreamSessionsRef.current[capturedConvId]
-        }
-      })
+      if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
+        runtimeRefs.streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+          finalizeStream(contextResult.message, undefined, capturedConvId)
+          if (runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId) {
+            delete runtimeRefs.activeStreamSessionsRef.current[capturedConvId]
+          }
+        })
+      }
       clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
       return
     }

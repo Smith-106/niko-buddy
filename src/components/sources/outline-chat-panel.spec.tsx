@@ -1302,31 +1302,121 @@ describe("OutlineChatPanel — 自动滚动", () => {
   })
 
   it("用户上滚后不再自动滚动，回到底部后恢复", () => {
-    mocks.outlineState.conversations = [makeConv({ messages: [{ id: "u1", role: "user", content: "问题" }] })]
-    mocks.outlineState.activeConversationId = "conv-1"
-    const { rerender } = renderPanel()
-    const el = scroller()
-    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true })
-    Object.defineProperty(el, "clientHeight", { value: 500, configurable: true })
-    // 首次滚动到底部 → userScrolledUp=false，lastScrollTop=600
-    el.scrollTop = 600
-    fireEvent.scroll(el)
-    // 上滚 → userScrolledUp=true
-    el.scrollTop = 100
-    fireEvent.scroll(el)
-    // 下滚但未到底 → atBottom=false（覆盖 else-if 假分支）
-    el.scrollTop = 300
-    fireEvent.scroll(el)
-    // 有新内容但用户已上滚 → 不自动滚动
-    mocks.outlineState.streamingContent = "x"
-    rerender(<OutlineChatPanel onClose={() => {}} />)
-    expect(el.scrollTop).toBe(300)
-    // 回到底部 → userScrolledUp=false → 恢复自动滚动
-    el.scrollTop = 600
-    fireEvent.scroll(el)
-    mocks.outlineState.streamingContent = "y"
-    rerender(<OutlineChatPanel onClose={() => {}} />)
-    expect(el.scrollTop).toBe(1000)
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()
+        cb?.(16)
+      }
+    }
+    try {
+      mocks.outlineState.conversations = [makeConv({ messages: [{ id: "u1", role: "user", content: "问题" }] })]
+      mocks.outlineState.activeConversationId = "conv-1"
+      const { rerender } = renderPanel()
+      const el = scroller()
+      Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true })
+      Object.defineProperty(el, "clientHeight", { value: 500, configurable: true })
+      // 首次滚动到底部 → userScrolledUp=false，lastScrollTop=600
+      el.scrollTop = 600
+      fireEvent.scroll(el)
+      flushRaf()
+      // 上滚 → userScrolledUp=true
+      el.scrollTop = 100
+      fireEvent.scroll(el)
+      flushRaf()
+      // 下滚但未到底 → atBottom=false（覆盖 else-if 假分支）
+      el.scrollTop = 300
+      fireEvent.scroll(el)
+      flushRaf()
+      // 有新内容但用户已上滚 → 不自动滚动
+      mocks.outlineState.streamingContent = "x"
+      rerender(<OutlineChatPanel onClose={() => {}} />)
+      expect(el.scrollTop).toBe(300)
+      // 回到底部 → userScrolledUp=false → 恢复自动滚动
+      el.scrollTop = 600
+      fireEvent.scroll(el)
+      flushRaf()
+      mocks.outlineState.streamingContent = "y"
+      rerender(<OutlineChatPanel onClose={() => {}} />)
+      expect(el.scrollTop).toBe(1000)
+    } finally {
+      rafSpy.mockRestore()
+    }
+  })
+
+  it("DISC-012：以 passive 监听 scroll，合并同帧高频滚动为单次 rAF 布局读取，卸载时取消 rAF", () => {
+    let nextRafId = 1
+    const pending = new Map<number, FrameRequestCallback>()
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      const id = nextRafId++
+      pending.set(id, cb)
+      return id
+    })
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id: number) => {
+      pending.delete(id)
+    })
+    const addListenerSpy = vi.spyOn(HTMLDivElement.prototype, "addEventListener")
+
+    try {
+      mocks.outlineState.conversations = [makeConv({ messages: [{ id: "u1", role: "user", content: "问题" }] })]
+      mocks.outlineState.activeConversationId = "conv-1"
+      const { unmount } = renderPanel()
+      const el = scroller()
+
+      expect(addListenerSpy).toHaveBeenCalledWith("scroll", expect.any(Function), { passive: true })
+
+      let scrollHeightReads = 0
+      let clientHeightReads = 0
+      Object.defineProperty(el, "scrollHeight", {
+        configurable: true,
+        get: () => {
+          scrollHeightReads += 1
+          return 1000
+        },
+      })
+      Object.defineProperty(el, "clientHeight", {
+        configurable: true,
+        get: () => {
+          clientHeightReads += 1
+          return 500
+        },
+      })
+
+      rafSpy.mockClear()
+      for (const top of [400, 300, 200, 100]) {
+        el.scrollTop = top
+        fireEvent.scroll(el)
+      }
+      expect(rafSpy).toHaveBeenCalledTimes(1)
+      expect(scrollHeightReads).toBe(0)
+      expect(clientHeightReads).toBe(0)
+
+      // 触发单次 rAF → 仅读取 1 次布局属性
+      for (const [id, cb] of [...pending.entries()]) {
+        pending.delete(id)
+        cb(16)
+      }
+      expect(scrollHeightReads).toBe(1)
+      expect(clientHeightReads).toBe(1)
+
+      // 挂起 rAF 后立即卸载 → 必须 cancelAnimationFrame
+      cancelSpy.mockClear()
+      el.scrollTop = 50
+      fireEvent.scroll(el)
+      expect(pending.size).toBe(1)
+      const pendingId = [...pending.keys()][0]
+      unmount()
+      expect(cancelSpy).toHaveBeenCalledWith(pendingId)
+      expect(pending.size).toBe(0)
+    } finally {
+      addListenerSpy.mockRestore()
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
   })
 })
 

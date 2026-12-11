@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next"
 import { Cpu, Eye, Network, Route, Sparkles, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { useStudioTabs } from "@/components/ui/studio-tabs"
 import type { CommunityInfo, GraphEdge, GraphNode } from "@/lib/wiki-graph"
 import { findSharedNeighbors, type PageRankEntry, type PageRankResult, type ShortestPathResult } from "@/lib/graph-algorithms"
 import type { KnowledgeGap, SurprisingConnection } from "@/lib/graph-insights"
@@ -22,6 +23,12 @@ import { GraphAlgoPanel } from "./graph-algo-panel"
 import { GraphConnectModal } from "./graph-connect-modal"
 
 export type GraphRightTab = "algo" | "inspection"
+
+const GRAPH_RIGHT_TABS: readonly GraphRightTab[] = ["algo", "inspection"]
+const GRAPH_RIGHT_TAB_ITEMS = [
+  { id: "algo", testId: "graph-tab-algo", icon: Cpu, labelKey: "graph.nmem.tabAlgo" },
+  { id: "inspection", testId: "graph-tab-inspection", icon: Eye, labelKey: "graph.nmem.tabInspection" },
+] as const
 
 export interface GraphRightWorkbenchProps {
   readonly open: boolean
@@ -206,6 +213,12 @@ function EmptyInspectionGuide({ onSwitchToAlgo }: { onSwitchToAlgo: () => void }
 
 export function GraphRightWorkbench(props: GraphRightWorkbenchProps) {
   const { t } = useTranslation()
+  const workbenchTabs = useStudioTabs<GraphRightTab>({
+    ids: GRAPH_RIGHT_TABS,
+    activeId: props.activeTab,
+    onSelect: props.onChangeTab,
+    panelMounted: props.open,
+  })
   if (!props.open) return null
 
   const inspectorPageRank: PageRankEntry | null =
@@ -224,44 +237,28 @@ export function GraphRightWorkbench(props: GraphRightWorkbenchProps) {
     >
       <div className="shrink-0 border-b border-border/70 p-2">
         <div
-          role="tablist"
-          aria-label={t("graph.nmem.workbenchTabsAria")}
+          {...workbenchTabs.getTabListProps(t("graph.nmem.workbenchTabsAria"))}
           className="grid grid-cols-2 gap-1 rounded-lg bg-muted/60 p-0.5 text-xs"
         >
-          <button
-            type="button"
-            role="tab"
-            data-testid="graph-tab-algo"
-            aria-selected={props.activeTab === "algo"}
-            onClick={() => props.onChangeTab("algo")}
-            className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 transition-colors ${
-              props.activeTab === "algo"
-                ? "bg-background font-semibold text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("graph.nmem.tabAlgo")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="graph-tab-inspection"
-            aria-selected={props.activeTab === "inspection"}
-            onClick={() => props.onChangeTab("inspection")}
-            className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 transition-colors ${
-              props.activeTab === "inspection"
-                ? "bg-background font-semibold text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("graph.nmem.tabInspection")}</span>
-          </button>
+          {GRAPH_RIGHT_TAB_ITEMS.map(({ id, testId, icon: Icon, labelKey }) => (
+            <button
+              key={id}
+              {...workbenchTabs.getTabProps(id)}
+              data-testid={testId}
+              className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                props.activeTab === id
+                  ? "bg-background font-semibold text-foreground elevation-1"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t(labelKey)}</span>
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div {...workbenchTabs.getTabPanelProps(props.activeTab)} className="flex min-h-0 flex-1 flex-col">
         {props.activeTab === "algo" ? (
           <ScrollArea className="flex-1">
             <GraphAlgoPanel

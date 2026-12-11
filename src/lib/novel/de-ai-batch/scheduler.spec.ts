@@ -102,8 +102,10 @@ vi.mock("../novel-session-status", () => ({
 }))
 
 import {
+  DeAiBatchUnacceptedDraftsError,
   acceptAllDeAiBatchDrafts,
   acceptDeAiBatchDraft,
+  createDeAiChapterStatePersister,
   discardDeAiBatch,
   isAllowedDeAiBatchChapterPath,
   rejectDeAiBatchDraft,
@@ -142,11 +144,19 @@ function mockLlmOk(): void {
 }
 
 function mockStatusOk(): void {
-  statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed" })
+  let persistedStatus: Record<string, unknown> | null | undefined = undefined
+  const clone = <T>(value: T): T => (value === null || value === undefined ? value : structuredClone(value))
+  statusMocks.loadNovelSessionStatus.mockImplementation(async () =>
+    persistedStatus !== undefined ? clone(persistedStatus) : { status: "completed" },
+  )
   statusMocks.buildNextStatus.mockImplementation((base: any, overrides: any) => ({ ...base, ...overrides }))
-  statusMocks.saveNovelSessionStatus.mockResolvedValue(undefined)
+  statusMocks.saveNovelSessionStatus.mockImplementation(async (_pp: string, next: any) => {
+    persistedStatus = next === null ? null : clone(next)
+  })
   statusMocks.updateNovelSessionStatus.mockImplementation(async (pp: string, mutator: any) => {
-    const current = await statusMocks.loadNovelSessionStatus(pp)
+    const current = persistedStatus !== undefined
+      ? clone(persistedStatus)
+      : await statusMocks.loadNovelSessionStatus(pp)
     const next = await mutator(current)
     if (!next) return null
     await statusMocks.saveNovelSessionStatus(pp, next)
@@ -212,7 +222,8 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
     )
     // 状态持久化（含 de_ai_batch 线穿）
     expect(statusMocks.saveNovelSessionStatus).toHaveBeenCalled()
-    const savedState = statusMocks.buildNextStatus.mock.calls[0][1].de_ai_batch as DeAiBatchState
+    const statusCalls = statusMocks.buildNextStatus.mock.calls
+    const savedState = statusCalls[statusCalls.length - 1][1].de_ai_batch as DeAiBatchState
     expect(savedState.perChapter[1].status).toBe("ready")
     expect(savedState.perChapter[2].status).toBe("ready")
     // 进度回调：最终 completed
@@ -220,13 +231,15 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
     expect(progress[progress.length - 1].done).toBe(2)
   })
 
-  it("用户个性化：有权重时 userPrompt 注入 system，避用词进机械检测", async () => {
+  it("用户个性化：有权重时 userPrompt 隔离注入 user 消息（untrusted_user_memory），避用词进机械检测", async () => {
     userMemoryMocks.hasUserDeAiWeights.mockReturnValue(true)
     userMemoryMocks.buildUserAwareDeAiPrompt.mockReturnValue("个性化规则")
     userMemoryMocks.getAvoidWords.mockReturnValue(["不禁", "仿佛"])
     await runDeAiBatch("/p", { llmConfig })
     const messages = llmMocks.streamChat.mock.calls[0][1]
-    expect(messages[0].content).toContain("个性化规则")
+    expect(messages[0].content).not.toContain("个性化规则")
+    expect(messages[1].content).toContain("<untrusted_user_memory>")
+    expect(messages[1].content).toContain("个性化规则")
     // 避用词命中进 promptFragment（正文含「不禁」？无 → 不强制；验证调用链）
     expect(userMemoryMocks.getAvoidWords).toHaveBeenCalled()
   })
@@ -323,7 +336,8 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
     })
     const summary = await runDeAiBatch("/p", { llmConfig, signal: controller.signal })
     expect(summary.phase).toBe("paused")
-    const savedState = statusMocks.buildNextStatus.mock.calls[0][1].de_ai_batch as DeAiBatchState
+    const statusCalls = statusMocks.buildNextStatus.mock.calls
+    const savedState = statusCalls[statusCalls.length - 1][1].de_ai_batch as DeAiBatchState
     expect(savedState.perChapter[1].status).toBe("pending")
   })
 
@@ -392,7 +406,8 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
     })
     const summary = await runDeAiBatch("/p", { llmConfig, concurrency: 2, signal: controller.signal })
     expect(summary.phase).toBe("paused")
-    const savedState = statusMocks.buildNextStatus.mock.calls[0][1].de_ai_batch as DeAiBatchState
+    const statusCalls = statusMocks.buildNextStatus.mock.calls
+    const savedState = statusCalls[statusCalls.length - 1][1].de_ai_batch as DeAiBatchState
     expect(savedState.perChapter[1].status).toBe("pending")
     // LL-2：批次已取消 → in-flight 章不落 ready（半截候选可能混入），回 pending 复跑
     expect(savedState.perChapter[2].status).toBe("pending")
@@ -412,10 +427,23 @@ describe("de-ai-batch scheduler — runDeAiBatch", () => {
   })
 
   it("状态持久化失败 → 吞掉不中断批次", async () => {
-    statusMocks.saveNovelSessionStatus.mockRejectedValueOnce(new Error("save-fail"))
+    let saveCalls = 0
+    const baseSave = statusMocks.saveNovelSessionStatus.getMockImplementation()!
+    statusMocks.saveNovelSessionStatus.mockImplementation(async (pp: string, next: any) => {
+      saveCalls += 1
+      // 第 1 次落盘为启动登记（必须成功以宣示锁）；第 2 次运行中单章补丁失败应告警吞掉并靠重试补齐。
+      if (saveCalls === 2) {
+        throw new Error("save-fail")
+      }
+      return baseSave(pp, next)
+    })
     const summary = await runDeAiBatch("/p", { llmConfig })
     expect(summary.phase).toBe("completed")
     expect(summary.processed).toBe(2)
+    expect(saveCalls).toBeGreaterThanOrEqual(3)
+    const finalStatus = await statusMocks.loadNovelSessionStatus("/p")
+    expect(finalStatus.de_ai_batch.perChapter[1].status).toBe("ready")
+    expect(finalStatus.de_ai_batch.perChapter[2].status).toBe("ready")
   })
 
   it("断点恢复：ready 跳过、failed 重试", async () => {
@@ -700,11 +728,11 @@ describe("34 号 de-AI 强化接线（P0-1/P0-2/P1-2/P1-3/P2-1）", () => {
     expect(draft1.skillVersion).toBe("2.7.4")
     expect(["light", "medium", "rewrite"]).toContain(draft1.interventionTier)
 
-    // 状态带自检摘要 + preserve 缺失列表（遍历 calls 找 de_ai_batch 线穿）
-    const withBatch = statusMocks.buildNextStatus.mock.calls.find(
+    // 状态带自检摘要 + preserve 缺失列表（取最新落盘的 de_ai_batch 线穿）
+    const batchCalls = statusMocks.buildNextStatus.mock.calls.filter(
       (c) => (c[1] as { de_ai_batch?: unknown })?.de_ai_batch !== undefined,
     )
-    const savedState = withBatch?.[1] as { de_ai_batch?: DeAiBatchState }
+    const savedState = batchCalls[batchCalls.length - 1]?.[1] as { de_ai_batch?: DeAiBatchState }
     expect(savedState?.de_ai_batch).toBeDefined()
     expect(savedState!.de_ai_batch!.perChapter[1].selfCheckSummary).toContain("selfcheck")
     expect(Array.isArray(savedState!.de_ai_batch!.perChapter[1].preserveMissing)).toBe(true)
@@ -904,7 +932,7 @@ describe("de-ai-batch scheduler — DI-2 章节读取失败补测", () => {
   })
 
   it("DEF-W2-083: concurrency 为 NaN / Infinity 时安全回落默认并发数", async () => {
-    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed" })
+    mockStatusOk()
     mockChapterFiles()
     mockLlmOk()
     mockUserMemoryEmpty()
@@ -1182,5 +1210,424 @@ describe("DISC-006: de-ai-batch accept/reject/discard 路径安全、并发锁�
     expect(diskStatus.de_ai_batch.phase).toBe("idle")
     expect(diskStatus.de_ai_batch.perChapter).toEqual({})
     expect(diskStatus.de_ai_batch.queue).toEqual([])
+  })
+})
+
+describe("DISC-001: 锁内启动/恢复守卫与增量章节补丁持久化", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+    fsMocks.writeFile.mockResolvedValue(undefined)
+    fsMocks.fileExists.mockResolvedValue(true)
+    fsMocks.deleteFile.mockResolvedValue(undefined)
+    ftsMocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
+    projectMetaMocks.loadNovelProjectMeta.mockResolvedValue({ genre: "玄幻" })
+    mockChapterFiles()
+    mockLlmOk()
+    mockUserMemoryEmpty()
+  })
+
+  function makeBatchState(overrides: Partial<DeAiBatchState> = {}): DeAiBatchState {
+    return {
+      schemaVersion: DE_AI_BATCH_SCHEMA,
+      batchId: "de-ai-existing",
+      phase: "paused",
+      concurrency: 3,
+      startedAt: "2026-08-19T00:00:00.000Z",
+      updatedAt: "2026-08-19T00:00:00.000Z",
+      queue: [1, 2],
+      perChapter: {
+        1: { status: "ready", attempts: 1, draftPath: "/p/.novel/de-ai-batch-drafts/1.json" },
+        2: { status: "pending", attempts: 0 },
+      },
+      ...overrides,
+    }
+  }
+
+  function setupLockedDisk(initialStatus: Record<string, unknown> | null) {
+    let disk: Record<string, unknown> | null = initialStatus ? structuredClone(initialStatus) : null
+    statusMocks.buildNextStatus.mockImplementation((base: any, overrides: any) => ({ ...base, ...overrides }))
+    statusMocks.loadNovelSessionStatus.mockImplementation(async () => (disk ? structuredClone(disk) : null))
+    statusMocks.saveNovelSessionStatus.mockImplementation(async (_pp: string, next: any) => {
+      disk = next ? structuredClone(next) : null
+    })
+    statusMocks.updateNovelSessionStatus.mockImplementation(async (pp: string, mutator: any) =>
+      withProjectLock(`session-status:${pp}`, async () => {
+        const snapshot = disk ? structuredClone(disk) : null
+        const next = await mutator(snapshot)
+        if (!next) return null
+        await statusMocks.saveNovelSessionStatus(pp, next)
+        return next
+      }),
+    )
+    return {
+      getDisk: () => (disk ? structuredClone(disk) : null) as { status?: string; de_ai_batch?: DeAiBatchState } | null,
+      setDisk: (next: Record<string, unknown> | null) => {
+        disk = next ? structuredClone(next) : null
+      },
+    }
+  }
+
+  it("恢复竞态：准备阶段被并发 discardDeAiBatch（idle）→ 短路返回 idle 且不调 LLM", async () => {
+    const { getDisk } = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState() })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      await discardDeAiBatch("/p")
+      return { genre: "玄幻" }
+    })
+
+    const summary = await runDeAiBatch("/p", { llmConfig })
+    expect(summary.phase).toBe("idle")
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+    expect(getDisk()?.de_ai_batch?.phase).toBe("idle")
+    expect(getDisk()?.de_ai_batch?.perChapter).toEqual({})
+  })
+
+  it("恢复竞态：准备阶段被并发 running 批次替换 → fail-closed 报错且不覆写活跃批次", async () => {
+    const { getDisk, setDisk } = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState() })
+    const liveBatch = makeBatchState({ batchId: "de-ai-live", phase: "running" })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      setDisk({ status: "completed", de_ai_batch: liveBatch })
+      return { genre: "玄幻" }
+    })
+
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("批量去AI味已有运行中的并发批次")
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+    expect(getDisk()?.de_ai_batch?.batchId).toBe("de-ai-live")
+    expect(getDisk()?.de_ai_batch?.phase).toBe("running")
+  })
+
+  it("恢复竞态：准备阶段被含未采纳草稿的新批次替换 → 抛出 DeAiBatchUnacceptedDraftsError", async () => {
+    const { getDisk, setDisk } = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState() })
+    const otherBatch = makeBatchState({
+      batchId: "de-ai-other",
+      phase: "completed",
+      perChapter: {
+        1: { status: "accepted", attempts: 1 },
+        2: { status: "ready", attempts: 1, draftPath: "/p/.novel/de-ai-batch-drafts/2.json" },
+      },
+    })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      setDisk({ status: "completed", de_ai_batch: otherBatch })
+      return { genre: "玄幻" }
+    })
+
+    const err = await runDeAiBatch("/p", { llmConfig }).catch((e) => e)
+    expect(err).toBeInstanceOf(DeAiBatchUnacceptedDraftsError)
+    expect((err as DeAiBatchUnacceptedDraftsError).chapters).toEqual([2])
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+    expect(getDisk()?.de_ai_batch?.batchId).toBe("de-ai-other")
+  })
+
+  it("恢复竞态：批次被已采纳批次替换、de_ai_batch 清空或 status.json 删除 → 均 fail-closed 不复活旧批次", async () => {
+    // 1. 被全 accepted 的不同批次替换
+    const d1 = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState() })
+    const acceptedBatch = makeBatchState({
+      batchId: "de-ai-accepted",
+      phase: "completed",
+      perChapter: {
+        1: { status: "accepted", attempts: 1 },
+        2: { status: "accepted", attempts: 1 },
+      },
+    })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d1.setDisk({ status: "completed", de_ai_batch: acceptedBatch })
+      return { genre: "玄幻" }
+    })
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("待续跑批次已被并发替换或清理")
+    expect(d1.getDisk()?.de_ai_batch?.batchId).toBe("de-ai-accepted")
+
+    // 2. de_ai_batch 字段被并发清空
+    const d2 = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState() })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d2.setDisk({ status: "completed" })
+      return { genre: "玄幻" }
+    })
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("待续跑批次已被并发替换或清理")
+    expect(d2.getDisk()?.de_ai_batch).toBeUndefined()
+
+    // 3. status.json 文件被并发删除（mutator 未被调用，同样必须 fail-closed）
+    const d3 = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState() })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d3.setDisk(null)
+      return { genre: "玄幻" }
+    })
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("待续跑批次已被并发替换或清理")
+    expect(d3.getDisk()).toBeNull()
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+  })
+
+  it("恢复竞态：同 batchId 并发双续跑（paused → running）被阻止；崩溃恢复（initialPhase=running）保留放行", async () => {
+    // 1. 锁前 paused，持锁前被另一并发调用拉起为 running → 拒绝重入并保护在途章节
+    const d1 = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState({ phase: "paused" }) })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d1.setDisk({
+        status: "completed",
+        de_ai_batch: makeBatchState({
+          phase: "running",
+          perChapter: {
+            1: { status: "ready", attempts: 1 },
+            2: { status: "running", attempts: 1 },
+          },
+        }),
+      })
+      return { genre: "玄幻" }
+    })
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("批量去AI味已有运行中的并发批次")
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+    expect(d1.getDisk()?.de_ai_batch?.perChapter[2].status).toBe("running")
+
+    // 2. 崩溃恢复：锁前即 running（进程异常退出遗留）→ 允许重置 running→pending 并续跑完成
+    const d2 = setupLockedDisk({
+      status: "completed",
+      de_ai_batch: makeBatchState({
+        batchId: "de-ai-crash",
+        phase: "running",
+        perChapter: {
+          1: { status: "ready", attempts: 1, draftPath: "/p/.novel/de-ai-batch-drafts/1.json" },
+          2: { status: "running", attempts: 1 },
+        },
+      }),
+    })
+    const summary = await runDeAiBatch("/p", { llmConfig })
+    expect(summary.batchId).toBe("de-ai-crash")
+    expect(summary.phase).toBe("completed")
+    expect(summary.processed).toBe(2)
+    expect(llmMocks.streamChat).toHaveBeenCalledTimes(1)
+    expect(d2.getDisk()?.de_ai_batch?.phase).toBe("completed")
+    expect(d2.getDisk()?.de_ai_batch?.perChapter[2].status).toBe("ready")
+  })
+
+  it("恢复竞态：锁内剩余队列归零（completed 直接短路不重写；paused 自动转 completed 短路）", async () => {
+    // 1. 磁盘已被并发推进为 completed 且全 ready → 短路且不重复 save
+    const d1 = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState({ phase: "paused" }) })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d1.setDisk({
+        status: "completed",
+        de_ai_batch: makeBatchState({
+          phase: "completed",
+          perChapter: {
+            1: { status: "ready", attempts: 1 },
+            2: { status: "ready", attempts: 1 },
+          },
+        }),
+      })
+      return { genre: "玄幻" }
+    })
+    const s1 = await runDeAiBatch("/p", { llmConfig })
+    expect(s1.phase).toBe("completed")
+    expect(s1.processed).toBe(2)
+    expect(statusMocks.saveNovelSessionStatus).not.toHaveBeenCalled()
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+
+    // 2. 磁盘仍 paused 但剩余章节已全部被标记 settled → 锁内收口为 completed 并短路
+    const d2 = setupLockedDisk({ status: "completed", de_ai_batch: makeBatchState({ phase: "paused" }) })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d2.setDisk({
+        status: "completed",
+        de_ai_batch: makeBatchState({
+          phase: "paused",
+          perChapter: {
+            1: { status: "ready", attempts: 1 },
+            2: { status: "accepted", attempts: 1 },
+          },
+        }),
+      })
+      return { genre: "玄幻" }
+    })
+    const s2 = await runDeAiBatch("/p", { llmConfig })
+    expect(s2.phase).toBe("completed")
+    expect(s2.processed).toBe(2)
+    expect(d2.getDisk()?.de_ai_batch?.phase).toBe("completed")
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+  })
+
+  it("新批次启动竞态（!forceFresh）：阻止覆写并发 running 或含未采纳草稿的批次；forceFresh 可显式覆盖", async () => {
+    // 1. 并发 running 阻止启动
+    const d1 = setupLockedDisk({ status: "completed" })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d1.setDisk({ status: "completed", de_ai_batch: makeBatchState({ batchId: "de-ai-live", phase: "running" }) })
+      return { genre: "玄幻" }
+    })
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("批量去AI味已有运行中的并发批次")
+    expect(d1.getDisk()?.de_ai_batch?.batchId).toBe("de-ai-live")
+
+    // 2. 准备阶段出现带未采纳草稿的并发新批次 → 阻止覆盖
+    const d2 = setupLockedDisk({ status: "completed" })
+    projectMetaMocks.loadNovelProjectMeta.mockImplementationOnce(async () => {
+      d2.setDisk({
+        status: "completed",
+        de_ai_batch: makeBatchState({
+          batchId: "de-ai-concurrent-done",
+          phase: "completed",
+          perChapter: { 1: { status: "ready", attempts: 1 }, 2: { status: "skipped", attempts: 1 } },
+        }),
+      })
+      return { genre: "玄幻" }
+    })
+    const errConcurrent = await runDeAiBatch("/p", { llmConfig }).catch((e) => e)
+    expect(errConcurrent).toBeInstanceOf(DeAiBatchUnacceptedDraftsError)
+    expect((errConcurrent as DeAiBatchUnacceptedDraftsError).chapters).toEqual([1])
+    expect(d2.getDisk()?.de_ai_batch?.batchId).toBe("de-ai-concurrent-done")
+
+    // 3. 存在未采纳草稿时，以显式 chapterNumbers 子集无 forceFresh 启动 → 阻止覆盖；forceFresh: true 放行
+    const d3 = setupLockedDisk({
+      status: "completed",
+      de_ai_batch: makeBatchState({
+        batchId: "de-ai-paused",
+        phase: "paused",
+        perChapter: { 1: { status: "ready", attempts: 1 }, 2: { status: "pending", attempts: 0 } },
+      }),
+    })
+    const errSubset = await runDeAiBatch("/p", { llmConfig, chapterNumbers: [2] }).catch((e) => e)
+    expect(errSubset).toBeInstanceOf(DeAiBatchUnacceptedDraftsError)
+    expect((errSubset as DeAiBatchUnacceptedDraftsError).chapters).toEqual([1])
+    expect(llmMocks.streamChat).not.toHaveBeenCalled()
+
+    const forced = await runDeAiBatch("/p", { llmConfig, chapterNumbers: [2], forceFresh: true })
+    expect(forced.phase).toBe("completed")
+    expect(forced.total).toBe(1)
+    expect(forced.processed).toBe(1)
+    expect(d3.getDisk()?.de_ai_batch?.batchId).toBe(forced.batchId)
+  })
+
+  it("运行中并发 accept / reject 绝不被迟到的调度器补丁或 flushAndFinalize 覆盖", async () => {
+    const CHAPTER_3 = "---\nchapter_number: 3\ntitle: 第三章\n---\n\n第三章正文内容。"
+    const diskDrafts = new Map<string, string>()
+    const chapterFiles = new Map<string, string>([
+      ["/p/wiki/chapters/第1章.md", CHAPTER_1],
+      ["/p/wiki/chapters/第2章.md", CHAPTER_2],
+      ["/p/wiki/chapters/第3章.md", CHAPTER_3],
+    ])
+    fsMocks.listDirectory.mockResolvedValue([
+      { name: "第1章.md", path: "/p/wiki/chapters/第1章.md", is_dir: false },
+      { name: "第2章.md", path: "/p/wiki/chapters/第2章.md", is_dir: false },
+      { name: "第3章.md", path: "/p/wiki/chapters/第3章.md", is_dir: false },
+    ])
+    chapterUtilsMocks.findChapterFileByNumber.mockImplementation(
+      async (_p: string, n: number) => `/p/wiki/chapters/第${n}章.md`,
+    )
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (diskDrafts.has(path)) return diskDrafts.get(path)!
+      if (chapterFiles.has(path)) return chapterFiles.get(path)!
+      throw new Error(`unexpected read: ${path}`)
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      if (path.includes("de-ai-batch-drafts")) {
+        diskDrafts.set(path, content)
+      } else {
+        chapterFiles.set(path, content)
+      }
+    })
+
+    const { getDisk } = setupLockedDisk({ status: "completed" })
+    let callIndex = 0
+    llmMocks.streamChat.mockImplementation(async (_c: any, _m: any, callbacks: any) => {
+      callIndex += 1
+      if (callIndex === 2) {
+        // 第 1 章已 ready 并落盘 → 并发采纳第 1 章
+        expect(await acceptDeAiBatchDraft("/p", 1)).toBe(true)
+        expect(getDisk()?.de_ai_batch?.perChapter[1].status).toBe("accepted")
+      }
+      if (callIndex === 3) {
+        // 第 2 章已 ready 并落盘 → 并发驳回第 2 章
+        expect(await rejectDeAiBatchDraft("/p", 2)).toBe(true)
+        expect(getDisk()?.de_ai_batch?.perChapter[2].status).toBe("rejected")
+      }
+      callbacks.onToken(`第${callIndex}章改写正文。`)
+      callbacks.onDone()
+    })
+
+    const summary = await runDeAiBatch("/p", { llmConfig, concurrency: 1 })
+    expect(summary.phase).toBe("completed")
+    expect(summary.processed).toBe(3)
+    const finalBatch = getDisk()?.de_ai_batch
+    expect(finalBatch?.phase).toBe("completed")
+    expect(finalBatch?.perChapter[1].status).toBe("accepted")
+    expect(finalBatch?.perChapter[2].status).toBe("rejected")
+    expect(finalBatch?.perChapter[3].status).toBe("ready")
+    expect(Object.keys(finalBatch?.echoSignatures ?? {}).sort()).toEqual(["1", "2", "3"])
+  })
+
+  it("运行中并发 discardDeAiBatch → 增量补丁与 flushAndFinalize 均不复活已丢弃批次", async () => {
+    const { getDisk } = setupLockedDisk({ status: "completed" })
+    let callIndex = 0
+    llmMocks.streamChat.mockImplementation(async (_c: any, _m: any, callbacks: any) => {
+      callIndex += 1
+      if (callIndex === 2) {
+        expect(await discardDeAiBatch("/p")).toBe(true)
+      }
+      callbacks.onToken(`第${callIndex}章改写正文。`)
+      callbacks.onDone()
+    })
+
+    await runDeAiBatch("/p", { llmConfig, concurrency: 1 })
+    const diskBatch = getDisk()?.de_ai_batch
+    expect(diskBatch?.phase).toBe("idle")
+    expect(diskBatch?.perChapter).toEqual({})
+    expect(diskBatch?.queue).toEqual([])
+  })
+
+  it("createDeAiChapterStatePersister 瞬态失败重放不覆盖 accepted/rejected，且最终刷盘失败必须 reject", async () => {
+    const { getDisk, setDisk } = setupLockedDisk({
+      status: "completed",
+      de_ai_batch: makeBatchState({
+        batchId: "de-ai-retry",
+        phase: "running",
+        queue: [1, 2, 3],
+        perChapter: {
+          1: { status: "running", attempts: 1 },
+          2: { status: "running", attempts: 1 },
+          3: { status: "pending", attempts: 0 },
+        },
+      }),
+    })
+
+    const baseSave = statusMocks.saveNovelSessionStatus.getMockImplementation()!
+    let failedOnce = false
+    statusMocks.saveNovelSessionStatus.mockImplementation(async (pp: string, next: any) => {
+      if (!failedOnce) {
+        failedOnce = true
+        throw new Error("transient io error")
+      }
+      return baseSave(pp, next)
+    })
+
+    const persister = createDeAiChapterStatePersister("/p", "de-ai-retry", () => "2026-08-20T00:00:00.000Z")
+    persister.persistChapter(1, { status: "ready", attempts: 1, updatedAt: "2026-08-20T00:00:00.000Z" })
+    persister.persistChapter(2, { status: "ready", attempts: 1, updatedAt: "2026-08-20T00:00:00.000Z" })
+    persister.persistEchoSignature(1, {
+      paragraphBuckets: [1, 2, 1, 0],
+      sentenceLengthHash: 42,
+      transitionDensityBucket: 1,
+      length: 1200,
+      ngramHashes: [11, 22],
+    })
+    // 等待第一次 drain 失败后，模拟用户并发将第 1 章采纳、第 2 章驳回
+    await new Promise((r) => setTimeout(r, 10))
+    const cur = getDisk()!
+    cur.de_ai_batch!.perChapter[1] = { status: "accepted", attempts: 1 }
+    cur.de_ai_batch!.perChapter[2] = { status: "rejected", attempts: 1 }
+    setDisk(cur)
+
+    persister.persistChapter(3, { status: "ready", attempts: 1, updatedAt: "2026-08-20T00:00:01.000Z" })
+    await persister.flush()
+
+    const afterFlush = getDisk()?.de_ai_batch
+    expect(afterFlush?.perChapter[1].status).toBe("accepted")
+    expect(afterFlush?.perChapter[2].status).toBe("rejected")
+    expect(afterFlush?.perChapter[3].status).toBe("ready")
+    expect(afterFlush?.echoSignatures?.[1]?.sentenceLengthHash).toBe(42)
+
+    // 最终 flushAndFinalize 写盘失败（启动宣示已成功）→ runDeAiBatch 必须 reject
+    setupLockedDisk({ status: "completed" })
+    const lockedSave = statusMocks.saveNovelSessionStatus.getMockImplementation()!
+    statusMocks.saveNovelSessionStatus.mockImplementation(async (pp: string, next: any) => {
+      if (next?.de_ai_batch?.phase === "completed") {
+        throw new Error("final flush failed")
+      }
+      return lockedSave(pp, next)
+    })
+    await expect(runDeAiBatch("/p", { llmConfig })).rejects.toThrow("final flush failed")
   })
 })

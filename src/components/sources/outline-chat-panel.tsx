@@ -422,7 +422,9 @@ function useOutlineAutoScroll(activeMessages: OutlineChatMessage[]) {
     const container = scrollRef.current
     if (!container) return
     lastScrollTopRef.current = container.scrollTop
-    const handleScroll = () => {
+    let rafId: number | null = null
+    const flushScrollState = () => {
+      rafId = null
       const currentScrollTop = container.scrollTop
       const atBottom = container.scrollHeight - currentScrollTop - container.clientHeight < 50
       if (currentScrollTop < lastScrollTopRef.current - 1) {
@@ -432,8 +434,18 @@ function useOutlineAutoScroll(activeMessages: OutlineChatMessage[]) {
       }
       lastScrollTopRef.current = currentScrollTop
     }
-    container.addEventListener("scroll", handleScroll)
-    return () => container.removeEventListener("scroll", handleScroll)
+    const handleScroll = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(flushScrollState)
+    }
+    container.addEventListener("scroll", handleScroll, { passive: true })
+    return () => {
+      container.removeEventListener("scroll", handleScroll)
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+    }
   }, [])
 
   return { scrollRef, userScrolledUpRef, lastScrollTopRef }

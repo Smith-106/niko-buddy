@@ -96,10 +96,10 @@ function makeParams(effectiveChatLlmConfig: LlmConfig) {
   const convId = "conv-1"
   const sessionId = guard.start(convId)
   const runtimeRefs = {
-    abortControllersRef: { current: { [convId]: controller } },
+    abortControllersRef: { current: { [convId]: controller } as Record<string, AbortController> },
     streamSessionGuardRef: { current: guard },
-    activeStreamSessionsRef: { current: { [convId]: sessionId } },
-    novelManagedStopRef: { current: {} },
+    activeStreamSessionsRef: { current: { [convId]: sessionId } as Record<string, number> },
+    novelManagedStopRef: { current: {} as Record<string, boolean> },
   }
   return {
     text: "你好",
@@ -222,5 +222,40 @@ describe("chat-panel-stream-send (NB-02)", () => {
       }),
     )
     warnSpy.mockRestore()
+  })
+
+  it("DISC-003: does not invoke cleanupCancelled or finalizeStream when session was cleared by tab deletion or project reset", async () => {
+    const params = makeParams(makeConfig())
+    let resolveStream!: () => void
+    let capturedHandlers: {
+      onToken: (t: string) => void
+      onDone: () => void
+      onError: (e: Error) => void
+    } | null = null
+
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, handlers) => {
+      capturedHandlers = handlers
+      await new Promise<void>((resolve) => {
+        resolveStream = resolve
+      })
+    })
+
+    const runPromise = runStandardChatStream(params)
+    await vi.waitFor(() => expect(capturedHandlers).not.toBeNull())
+
+    // 模拟删除流式标签 / 切换项目：停止 guard、清除 activeSession 与 abortControllers，再 abort controller
+    params.runtimeRefs.streamSessionGuardRef.current.stop(params.capturedConvId, params.sessionId, () => {})
+    delete params.runtimeRefs.activeStreamSessionsRef.current[params.capturedConvId]
+    delete params.runtimeRefs.abortControllersRef.current[params.capturedConvId]
+    params.controller.abort()
+
+    // 即使传输层在 abort 后补发 onDone/onError 并 resolve，也不得调用 cleanupCancelled 或 finalizeStream
+    capturedHandlers!.onDone()
+    capturedHandlers!.onError(new Error("late error"))
+    resolveStream()
+    await runPromise
+
+    expect(params.cleanupCancelled).not.toHaveBeenCalled()
+    expect(params.finalizeStream).not.toHaveBeenCalled()
   })
 })

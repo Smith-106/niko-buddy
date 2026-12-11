@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { act, fireEvent, screen, within } from "@/test-helpers/component-test-utils"
 import { getChatPanelMocks, PROJECT, setConversation, setMessages, msg, renderPanel, rerenderPanel, flushAsync, sendText, lastStreamChatCall, lastFinalize } from "@/test-helpers/chat-panel/chat-panel-test-setup"
 
@@ -366,46 +367,65 @@ describe("ChatPanel — 消息列表与流式状态", () => {
   })
 
   it("滚动 FAB：上滑显示，点击回底隐藏；回到底部自动隐藏", () => {
-    setConversation("conv-1")
-    setMessages([msg({ id: "u1", role: "user", content: "q" })])
-    renderPanel()
-    const container = screen
-      .getAllByTestId("chat-message")[0]
-      .closest(".overflow-y-auto") as HTMLDivElement
-    expect(container).not.toBeNull()
-    Object.defineProperty(container, "scrollHeight", { configurable: true, value: 1000 })
-    Object.defineProperty(container, "clientHeight", { configurable: true, value: 200 })
-    // 先滚到底部（lastScrollTopRef 同步），再向上滚 → FAB 出现
-    container.scrollTop = 1000
-    act(() => {
-      fireEvent.scroll(container)
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
     })
-    container.scrollTop = 100
-    act(() => {
-      fireEvent.scroll(container)
-    })
-    rerenderPanel()
-    const fab = screen.getByLabelText("滚动到最新消息")
-    expect(fab).toBeInTheDocument()
-    act(() => {
-      fireEvent.click(fab)
-    })
-    rerenderPanel()
-    expect(screen.queryByLabelText("滚动到最新消息")).toBeNull()
-    expect(container.scrollTop).toBe(1000)
-    // 再次上滑显示，再滚到底部自动隐藏
-    container.scrollTop = 100
-    act(() => {
-      fireEvent.scroll(container)
-    })
-    rerenderPanel()
-    expect(screen.getByLabelText("滚动到最新消息")).toBeInTheDocument()
-    container.scrollTop = 760
-    act(() => {
-      fireEvent.scroll(container)
-    })
-    rerenderPanel()
-    expect(screen.queryByLabelText("滚动到最新消息")).toBeNull()
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const cb = rafQueue.shift()
+        cb?.(16)
+      }
+    }
+    try {
+      setConversation("conv-1")
+      setMessages([msg({ id: "u1", role: "user", content: "q" })])
+      renderPanel()
+      const container = screen
+        .getAllByTestId("chat-message")[0]
+        .closest(".overflow-y-auto") as HTMLDivElement
+      expect(container).not.toBeNull()
+      Object.defineProperty(container, "scrollHeight", { configurable: true, value: 1000 })
+      Object.defineProperty(container, "clientHeight", { configurable: true, value: 200 })
+      // 先滚到底部（lastScrollTopRef 同步），再向上滚 → FAB 出现
+      container.scrollTop = 1000
+      act(() => {
+        fireEvent.scroll(container)
+        flushRaf()
+      })
+      container.scrollTop = 100
+      act(() => {
+        fireEvent.scroll(container)
+        flushRaf()
+      })
+      rerenderPanel()
+      const fab = screen.getByLabelText("滚动到最新消息")
+      expect(fab).toBeInTheDocument()
+      act(() => {
+        fireEvent.click(fab)
+      })
+      rerenderPanel()
+      expect(screen.queryByLabelText("滚动到最新消息")).toBeNull()
+      expect(container.scrollTop).toBe(1000)
+      // 再次上滑显示，再滚到底部自动隐藏
+      container.scrollTop = 100
+      act(() => {
+        fireEvent.scroll(container)
+        flushRaf()
+      })
+      rerenderPanel()
+      expect(screen.getByLabelText("滚动到最新消息")).toBeInTheDocument()
+      container.scrollTop = 760
+      act(() => {
+        fireEvent.scroll(container)
+        flushRaf()
+      })
+      rerenderPanel()
+      expect(screen.queryByLabelText("滚动到最新消息")).toBeNull()
+    } finally {
+      rafSpy.mockRestore()
+    }
   })
 })
 
@@ -909,5 +929,82 @@ describe("ChatPanel — handleSend 主链路", () => {
     renderPanel()
     await sendText("hi")
     expect(lastStreamChatCall()[0].model).toBe("plain-model")
+  })
+})
+
+describe("DISC-003: 删除流式标签与跨项目重置不泄露孤儿消息", () => {
+  it("删除流式中的会话标签时中止 AbortController 且不向已删会话 finalize 孤儿“已停止生成。”", async () => {
+    let resolveStream!: () => void
+    let capturedSignal: AbortSignal | undefined
+    let capturedHandlers: { onToken?: (t: string) => void; onDone?: () => void } | undefined
+    mocks.streamChat.mockImplementation(async (_cfg: unknown, _msgs: unknown, handlers: { onToken?: (t: string) => void; onDone?: () => void }, signal?: AbortSignal) => {
+      capturedHandlers = handlers
+      capturedSignal = signal
+      await new Promise<void>((resolve) => {
+        resolveStream = resolve
+      })
+    })
+
+    mocks.chatState.conversations = [
+      { id: "conv-1", title: "流式会话", createdAt: 1, updatedAt: Date.now(), deAiMode: false },
+      { id: "conv-2", title: "保留会话", createdAt: 2, updatedAt: Date.now(), deAiMode: false },
+    ]
+    mocks.chatState.activeConversationId = "conv-1"
+    renderPanel()
+
+    await sendText("正在生成")
+    expect(capturedSignal).toBeDefined()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // 删除流式中的 conv-1 标签
+    const tabs = screen.getAllByRole("tab")
+    fireEvent.click(within(tabs[0]).getByLabelText("删除该会话"))
+    fireEvent.click(within(tabs[0]).getByLabelText("确认删除该会话"))
+
+    expect(mocks.chatState.deleteConversation).toHaveBeenCalledWith("conv-1")
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // 模拟 streamChat 在 abort 后 resolve 并补发迟到回调：不得触发 finalizeStream
+    capturedHandlers?.onToken?.("迟到片段")
+    capturedHandlers?.onDone?.()
+    resolveStream()
+    await flushAsync()
+
+    expect(mocks.chatState.finalizeStream).not.toHaveBeenCalled()
+    expect(mocks.chatState.appendStreamToken).not.toHaveBeenCalledWith("迟到片段", "conv-1")
+  })
+
+  it("runRegisteredProjectResetCallbacks() 中止所有活跃流并阻止旧流迟到回调 finalize", async () => {
+    let resolveStream!: () => void
+    let capturedSignal: AbortSignal | undefined
+    let capturedHandlers: { onToken?: (t: string) => void; onDone?: () => void; onError?: (e: Error) => void } | undefined
+    mocks.streamChat.mockImplementation(async (_cfg: unknown, _msgs: unknown, handlers: { onToken?: (t: string) => void; onDone?: () => void; onError?: (e: Error) => void }, signal?: AbortSignal) => {
+      capturedHandlers = handlers
+      capturedSignal = signal
+      await new Promise<void>((resolve) => {
+        resolveStream = resolve
+      })
+    })
+
+    setConversation("conv-proj-a")
+    renderPanel()
+
+    await sendText("旧项目提问")
+    expect(capturedSignal).toBeDefined()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // 触发跨项目重置回调
+    runRegisteredProjectResetCallbacks()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // 迟到事件与 resolve 均不得写入当前 store
+    capturedHandlers?.onToken?.("旧项目泄漏")
+    capturedHandlers?.onDone?.()
+    capturedHandlers?.onError?.(new Error("old stream error"))
+    resolveStream()
+    await flushAsync()
+
+    expect(mocks.chatState.finalizeStream).not.toHaveBeenCalled()
+    expect(mocks.chatState.appendStreamToken).not.toHaveBeenCalledWith("旧项目泄漏", "conv-proj-a")
   })
 })

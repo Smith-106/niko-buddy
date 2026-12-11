@@ -22,6 +22,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import {
+  assertValidDeAiBatchChapterNumber,
   deAiBatchDraftPath,
   deAiBatchDraftsDirPath,
   deleteDeAiBatchDraft,
@@ -29,7 +30,11 @@ import {
   loadDeAiBatchDraftDetailed,
   saveDeAiBatchDraft,
 } from "./drafts"
-import { DE_AI_BATCH_SCHEMA, type DeAiBatchDraftArtifact } from "./types"
+import {
+  DE_AI_BATCH_MAX_CHAPTER_NUMBER,
+  DE_AI_BATCH_SCHEMA,
+  type DeAiBatchDraftArtifact,
+} from "./types"
 
 function artifact(chapterNumber: number): DeAiBatchDraftArtifact {
   return {
@@ -135,5 +140,59 @@ describe("de-ai-batch drafts", () => {
     const badChapter = await loadDeAiBatchDraftDetailed("C:/book", 0)
     expect(badChapter.artifact).toBeNull()
     expect(badChapter.reason).toBe("schema_mismatch")
+  })
+
+  describe("DISC-006 (CWE-22): chapterNumber 路径穿越与越界校验", () => {
+    const invalidChapterNumbers: readonly unknown[] = [
+      "../status",
+      "1",
+      "",
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      DE_AI_BATCH_MAX_CHAPTER_NUMBER + 1,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]
+
+    it("assertValidDeAiBatchChapterNumber 与 deAiBatchDraftPath 拒绝非法章节号，放行 1..100_000", () => {
+      for (const invalid of invalidChapterNumbers) {
+        expect(() => assertValidDeAiBatchChapterNumber(invalid)).toThrow(/非法批量去AI味章节号/)
+        expect(() => deAiBatchDraftPath("C:/book", invalid as number)).toThrow(/非法批量去AI味章节号/)
+      }
+      expect(deAiBatchDraftPath("C:/book", 1)).toBe("C:/book/.novel/de-ai-batch-drafts/1.json")
+      expect(deAiBatchDraftPath("C:/book", DE_AI_BATCH_MAX_CHAPTER_NUMBER)).toBe(
+        `C:/book/.novel/de-ai-batch-drafts/${DE_AI_BATCH_MAX_CHAPTER_NUMBER}.json`,
+      )
+    })
+
+    it("saveDeAiBatchDraft 在触达文件系统前 fail-closed 拦截非法章节号", async () => {
+      for (const invalid of invalidChapterNumbers) {
+        const badArtifact = { ...artifact(1), chapterNumber: invalid as number }
+        await expect(saveDeAiBatchDraft("C:/book", badArtifact)).rejects.toThrow(/非法批量去AI味章节号/)
+      }
+      expect(fsMocks.createDirectory).not.toHaveBeenCalled()
+      expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+    })
+
+    it("deleteDeAiBatchDraft 在触达文件系统前 fail-closed 拦截非法章节号", async () => {
+      for (const invalid of invalidChapterNumbers) {
+        await expect(deleteDeAiBatchDraft("C:/book", invalid as number)).rejects.toThrow(/非法批量去AI味章节号/)
+      }
+      expect(fsMocks.fileExists).not.toHaveBeenCalled()
+      expect(fsMocks.deleteFile).not.toHaveBeenCalled()
+    })
+
+    it("loadDeAiBatchDraftDetailed / loadDeAiBatchDraft 对穿越或超上限章节号降级且不读盘", async () => {
+      for (const invalid of invalidChapterNumbers) {
+        const res = await loadDeAiBatchDraftDetailed("C:/book", invalid as number)
+        expect(res.artifact).toBeNull()
+        expect(res.reason).toBe("schema_mismatch")
+        expect(await loadDeAiBatchDraft("C:/book", invalid as number)).toBeNull()
+      }
+      expect(fsMocks.readFile).not.toHaveBeenCalled()
+    })
   })
 })

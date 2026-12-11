@@ -1043,7 +1043,7 @@ describe("StorySimulationView 采访聊天", () => {
       expect(clearTimeoutSpy).toHaveBeenCalled()
       await new Promise((r) => setTimeout(r, 90))
       const agentMsgAfterReject = useStorySimulationStore.getState().agentChatMessages.find((m) => m.role === "agent")
-      expect(agentMsgAfterReject?.content).toBe("")
+      expect(agentMsgAfterReject?.content).toBe("leaked-chunk")
 
       cleanup()
       resetViewStore()
@@ -1063,13 +1063,14 @@ describe("StorySimulationView 采访聊天", () => {
       const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length
       view.unmount()
       expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount)
+      expect(capturedOpts?.signal?.aborted).toBe(true)
       await act(async () => {
         capturedOpts?.onToken?.("after-unmount")
         resolvePending?.({ fullText: "", session: { agentId: "c1", agentName: "寨主", messages: [] } })
       })
       await new Promise((r) => setTimeout(r, 90))
       const agentMsgAfterUnmount = useStorySimulationStore.getState().agentChatMessages.find((m) => m.role === "agent")
-      expect(agentMsgAfterUnmount?.content).toBe("")
+      expect(agentMsgAfterUnmount?.content).toBe("before-unmount")
     } finally {
       clearTimeoutSpy.mockRestore()
     }

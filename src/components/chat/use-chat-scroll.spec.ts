@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useChatAutoScroll } from "./use-chat-scroll"
 
 type Params = {
@@ -26,15 +26,43 @@ function makeContainer(scrollTop = 0, scrollHeight = 500, clientHeight = 100): H
   return el
 }
 
+let nextRafId = 1
+const pendingRafCallbacks = new Map<number, FrameRequestCallback>()
+let rafSpy: ReturnType<typeof vi.spyOn>
+let cancelRafSpy: ReturnType<typeof vi.spyOn>
+
+function flushAnimationFrames(): void {
+  const entries = [...pendingRafCallbacks.entries()]
+  pendingRafCallbacks.clear()
+  for (const [, cb] of entries) {
+    cb(16)
+  }
+}
+
 function scrollTo(el: HTMLDivElement, top: number): void {
   el.scrollTop = top
   act(() => {
     el.dispatchEvent(new Event("scroll"))
+    flushAnimationFrames()
   })
 }
 
 describe("useChatAutoScroll", () => {
+  beforeEach(() => {
+    nextRafId = 1
+    pendingRafCallbacks.clear()
+    rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      const id = nextRafId++
+      pendingRafCallbacks.set(id, cb)
+      return id
+    })
+    cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id: number) => {
+      pendingRafCallbacks.delete(id)
+    })
+  })
+
   afterEach(() => {
+    pendingRafCallbacks.clear()
     vi.restoreAllMocks()
   })
 
@@ -188,5 +216,72 @@ describe("useChatAutoScroll", () => {
     })
     expect(container.scrollTop).toBe(500)
     expect(result.current.showScrollToBottom).toBe(false)
+  })
+
+  it("DISC-012：以 passive 监听 scroll，合并同帧高频事件为单次 rAF 布局读取，卸载/切换时 cancelAnimationFrame", () => {
+    const { result, rerender, unmount } = renderHook((p: Params) => useChatAutoScroll(p), {
+      initialProps: baseDeps,
+    })
+    let scrollHeightReads = 0
+    let clientHeightReads = 0
+    const container = document.createElement("div")
+    Object.defineProperty(container, "scrollHeight", {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1
+        return 1000
+      },
+    })
+    Object.defineProperty(container, "clientHeight", {
+      configurable: true,
+      get: () => {
+        clientHeightReads += 1
+        return 200
+      },
+    })
+    container.scrollTop = 800
+
+    const addSpy = vi.spyOn(container, "addEventListener")
+    act(() => {
+      result.current.scrollContainerRef.current = container
+    })
+    rerender({ ...baseDeps, activeConversationId: "c1" })
+
+    expect(addSpy).toHaveBeenCalledWith("scroll", expect.any(Function), { passive: true })
+
+    // 同一动画帧内连续触发 5 次 scroll：不立即读取布局，仅调度 1 次 rAF
+    rafSpy.mockClear()
+    scrollHeightReads = 0
+    clientHeightReads = 0
+    act(() => {
+      for (const top of [700, 600, 500, 400, 100]) {
+        container.scrollTop = top
+        container.dispatchEvent(new Event("scroll"))
+      }
+    })
+    expect(rafSpy).toHaveBeenCalledTimes(1)
+    expect(scrollHeightReads).toBe(0)
+    expect(clientHeightReads).toBe(0)
+    expect(result.current.showScrollToBottom).toBe(false)
+
+    // rAF 触发后仅执行一次布局读取并更新状态
+    act(() => {
+      flushAnimationFrames()
+    })
+    expect(scrollHeightReads).toBe(1)
+    expect(clientHeightReads).toBe(1)
+    expect(result.current.showScrollToBottom).toBe(true)
+
+    // 挂起一个待执行 rAF 后立即卸载：必须取消 rAF，避免卸载后残留回调
+    cancelRafSpy.mockClear()
+    act(() => {
+      container.scrollTop = 800
+      container.dispatchEvent(new Event("scroll"))
+    })
+    expect(pendingRafCallbacks.size).toBe(1)
+    const pendingId = [...pendingRafCallbacks.keys()][0]
+    unmount()
+    expect(cancelRafSpy).toHaveBeenCalledWith(pendingId)
+    expect(pendingRafCallbacks.size).toBe(0)
   })
 })

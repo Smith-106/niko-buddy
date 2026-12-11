@@ -1,7 +1,8 @@
-import { memo, useCallback, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { Plus, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useStudioTabs, type StudioTabProps } from "@/components/ui/studio-tabs"
 import { deleteFile } from "@/commands/fs"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { getConversationTabTitle, sortConversationsByUpdatedAt } from "@/lib/workspace-layout"
@@ -143,6 +144,7 @@ export const ConversationTabs = memo(function ConversationTabs({ onAbortStream }
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   const sorted = useMemo(() => sortConversationsByUpdatedAt(conversations), [conversations])
+  const sortedIds = useMemo(() => sorted.map((c) => c.id), [sorted])
 
   const handleDeleteConversation = useCallback((convId: string) => {
     onAbortStream(convId)
@@ -160,6 +162,14 @@ export const ConversationTabs = memo(function ConversationTabs({ onAbortStream }
   const handleSelect = useCallback((convId: string) => {
     setActiveConversation(convId)
   }, [setActiveConversation])
+
+  // ConversationTabs 仅渲染会话标签条，不含独立 tabpanel 容器；panelMounted: false 防止产生悬空 aria-controls。
+  const conversationTabs = useStudioTabs<string>({
+    ids: sortedIds,
+    activeId: activeConversationId,
+    onSelect: handleSelect,
+    panelMounted: false,
+  })
 
   const handleMouseEnter = useCallback((convId: string) => {
     setHoveredId(convId)
@@ -200,18 +210,18 @@ export const ConversationTabs = memo(function ConversationTabs({ onAbortStream }
             {t(novelMode ? "novel.chat.noConversationsYet" : "chat.noConversationsYet")}
           </span>
         ) : (
-          <div role="tablist" className="flex items-center gap-2">
+          <div {...conversationTabs.getTabListProps()} className="flex items-center gap-2">
             {sorted.map((conv) => (
               <ConversationTabItem
                 key={conv.id}
                 conv={conv}
+                tabProps={conversationTabs.getTabProps(conv.id)}
                 isActive={conv.id === activeConversationId}
                 isThisStreaming={streamingIdSet.has(conv.id)}
                 msgCount={messageCounts.get(conv.id) ?? 0}
                 isHovered={hoveredId === conv.id}
                 armed={confirmDeleteId === conv.id}
                 confirmLabel={t("chat.confirmShort")}
-                onSelect={handleSelect}
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
                 onDeleteClick={handleDeleteConversation}
@@ -233,13 +243,13 @@ export const ConversationTabs = memo(function ConversationTabs({ onAbortStream }
 
 interface ConversationTabItemProps {
   conv: ConversationTabMeta
+  tabProps: StudioTabProps
   isActive: boolean
   isThisStreaming: boolean
   msgCount: number
   isHovered: boolean
   armed: boolean
   confirmLabel: string
-  onSelect: (convId: string) => void
   onMouseEnter: (convId: string) => void
   onMouseLeave: () => void
   onDeleteClick: (convId: string) => void
@@ -249,13 +259,13 @@ interface ConversationTabItemProps {
 
 const ConversationTabItem = memo(function ConversationTabItem({
   conv,
+  tabProps,
   isActive,
   isThisStreaming,
   msgCount,
   isHovered,
   armed,
   confirmLabel,
-  onSelect,
   onMouseEnter,
   onMouseLeave,
   onDeleteClick,
@@ -265,27 +275,33 @@ const ConversationTabItem = memo(function ConversationTabItem({
   const visible = isHovered || isActive || armed
   return (
     <div
-      role="tab"
-      tabIndex={0}
-      aria-selected={isActive}
+      id={tabProps.id}
+      role={tabProps.role}
+      tabIndex={tabProps.tabIndex}
+      aria-selected={tabProps["aria-selected"]}
+      aria-controls={tabProps["aria-controls"]}
+      ref={(el) => tabProps.ref(el as unknown as HTMLButtonElement | null)}
       // IS-006/A11Y-008 (odyssey-ui): outer was a <button> with a
       // nested <span onClick> delete — nested interactive elements
       // are invalid HTML and the delete was keyboard-unreachable.
       // Switched to a div[role=tab] so the delete can be a real
       // focusable <button>. Enter/Space activates the tab (W3C ARIA
-      // Pattern for tabs). focus-visible ring restored.
+      // Pattern for tabs); ArrowLeft/ArrowRight/Home/End delegated to useStudioTabs.
       className={`group flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
         isActive
           ? "border-primary/40 bg-background text-foreground elevation-1"
           : "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
       }`}
-      onClick={() => onSelect(conv.id)}
-      onKeyDown={(e) => {
-        /* v8 ignore next */
+      onClick={tabProps.onClick}
+      onFocus={tabProps.onFocus}
+      onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+        if (e.target !== e.currentTarget) return
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault()
-          onSelect(conv.id)
+          tabProps.onClick()
+          return
         }
+        tabProps.onKeyDown(e as unknown as KeyboardEvent<HTMLButtonElement>)
       }}
       onMouseEnter={() => onMouseEnter(conv.id)}
       onMouseLeave={onMouseLeave}

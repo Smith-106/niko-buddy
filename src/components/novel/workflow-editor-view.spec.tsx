@@ -15,7 +15,7 @@
  *   8. 点击「恢复默认」与保存失败报错 → 正确重置或展示告警；卸载取消竞态安全无报错。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { setupDomGlobals, cleanupDomGlobals } from "@/test-helpers/component-test-utils"
 import { WORKFLOW_SKILL_STAGES, createDefaultWorkflowConfig } from "@/lib/novel/pipeline"
@@ -443,5 +443,70 @@ describe("MOD-11 DAG 拓扑画布与互动影游画布", () => {
     await waitFor(() => expect(screen.getByTestId("film-diagnostics-panel").textContent).toContain("1 项图校验告警"))
     fireEvent.click(screen.getByTestId("film-toggle-sample"))
     expect(screen.getByTestId("film-diagnostics-panel").textContent).toContain("0 项告警")
+  })
+
+  it("DISC-015: WAI-ARIA tablist/tabpanel 关联、roving tabIndex 与 ArrowLeft/ArrowRight/Home/End 键盘导航", async () => {
+    setupDomGlobals({ getComputedStyle: true })
+    render(
+      <WorkflowEditorView
+        projectPath="C:/proj"
+        snapshot={{ templates: [], groups: [], ledgerEventCount: 0, recentEvents: [], ledgerError: null }}
+      />,
+    )
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist.getAttribute("aria-orientation")).toBe("horizontal")
+
+    const formTab = screen.getByTestId("workflow-tab-form")
+    const dagTab = screen.getByTestId("workflow-tab-dag")
+    const filmTab = screen.getByTestId("workflow-tab-film")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(formTab.getAttribute("aria-selected")).toBe("true")
+    expect(formTab.getAttribute("tabindex")).toBe("0")
+    expect(formTab.id).toBeTruthy()
+    expect(formTab.getAttribute("aria-controls")).toBe(panel.id)
+    expect(panel.getAttribute("aria-labelledby")).toBe(formTab.id)
+    expect(dagTab.getAttribute("tabindex")).toBe("-1")
+    expect(dagTab.getAttribute("aria-controls")).toBeNull()
+    expect(filmTab.getAttribute("tabindex")).toBe("-1")
+    expect(filmTab.getAttribute("aria-controls")).toBeNull()
+
+    // ArrowRight: form -> dag
+    formTab.focus()
+    fireEvent.keyDown(formTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(dagTab)
+    expect(dagTab.getAttribute("aria-selected")).toBe("true")
+    expect(dagTab.getAttribute("tabindex")).toBe("0")
+    expect(formTab.getAttribute("tabindex")).toBe("-1")
+    const dagPanel = screen.getByRole("tabpanel")
+    expect(dagTab.getAttribute("aria-controls")).toBe(dagPanel.id)
+    expect(dagPanel.getAttribute("aria-labelledby")).toBe(dagTab.id)
+
+    // End -> film
+    fireEvent.keyDown(dagTab, { key: "End" })
+    expect(document.activeElement).toBe(filmTab)
+    expect(filmTab.getAttribute("aria-selected")).toBe("true")
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(filmTab.id)
+
+    // ArrowRight wrap -> form
+    fireEvent.keyDown(filmTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(formTab)
+    expect(formTab.getAttribute("aria-selected")).toBe("true")
+
+    // ArrowLeft wrap -> film
+    fireEvent.keyDown(formTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(filmTab)
+    expect(filmTab.getAttribute("aria-selected")).toBe("true")
+
+    // Home -> form
+    fireEvent.keyDown(filmTab, { key: "Home" })
+    expect(document.activeElement).toBe(formTab)
+    expect(formTab.getAttribute("aria-selected")).toBe("true")
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
   })
 })

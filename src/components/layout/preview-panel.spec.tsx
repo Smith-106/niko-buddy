@@ -1588,7 +1588,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
     fireEvent.click(screen.getByText("去AI味"))
     await waitFor(() => expect(screen.getByTestId("de-ai-close")).toBeInTheDocument())
     fireEvent.click(screen.getByTestId("de-ai-close"))
-    await waitFor(() => expect(screen.getByTestId("de-ai-dialog").dataset.open).toBe("false"))
+    await waitFor(() => expect(screen.queryByTestId("de-ai-dialog")).toBeNull())
     cleanup()
   })
 
@@ -1938,7 +1938,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
     await waitFor(() => expect(screen.getByTestId("de-ai-dialog").dataset.processing).toBe("true"))
 
     fireEvent.click(screen.getByTestId("de-ai-close"))
-    await waitFor(() => expect(screen.getByTestId("de-ai-dialog").dataset.open).toBe("false"))
+    await waitFor(() => expect(screen.queryByTestId("de-ai-dialog")).toBeNull())
 
     await act(async () => {
       pending[0].onToken(JSON.stringify([
@@ -1947,8 +1947,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
       pending[0].onDone()
     })
     await flushAsync(20)
-    expect(screen.getByTestId("de-ai-dialog").dataset.open).toBe("false")
-    expect(screen.getByTestId("de-ai-dialog").dataset.processing).toBe("false")
+    expect(screen.queryByTestId("de-ai-dialog")).toBeNull()
     cleanup()
   })
 
@@ -5086,7 +5085,7 @@ describe("PreviewPanel — U-6v2 去AI味动态导入异常恢复、错字修正
       expect(status.textContent).toContain("chunk load failed [url] [redacted]")
       expect(status.textContent).not.toContain("https://secret.example")
       expect(status.textContent).not.toContain("tok-123")
-      expect(screen.getByTestId("de-ai-dialog").dataset.processing).toBe("false")
+      expect(screen.queryByTestId("de-ai-dialog")).toBeNull()
       expect(screen.getByRole("button", { name: "去AI味" })).not.toBeDisabled()
 
       // 2) 恢复导入打开对话框后，切到 edit 模式再次动态导入失败 → 解除 deAiProcessing 且更新摘要

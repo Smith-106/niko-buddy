@@ -900,4 +900,59 @@ describe("StyleEngineView CRUD 与范例标定", () => {
     expect(screen.queryByTestId("style-error")).toBeNull()
     expect(within(screen.getByTestId("style-list")).getByText("新风B")).toBeInTheDocument()
   })
+
+  it("DISC-015: WAI-ARIA tablist/tabpanel 关联、roving tabIndex 与 ArrowLeft/ArrowRight/Home/End 键盘导航", async () => {
+    const presets = [makePreset("s1", "沧海文风", "沧海卷")]
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.includes("writing-style.json")) return storeJson(presets, "s1")
+      return JSON.stringify({ version: 1, exemplars: [] })
+    })
+    render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    await screen.findByTestId("style-list")
+
+    const tablist = screen.getByRole("tablist")
+    expect(tablist).toHaveAttribute("aria-orientation", "horizontal")
+
+    const presetsTab = screen.getByTestId("tab-presets")
+    const exemplarsTab = screen.getByTestId("tab-exemplars")
+    const panel = screen.getByRole("tabpanel")
+
+    expect(presetsTab).toHaveAttribute("aria-selected", "true")
+    expect(presetsTab).toHaveAttribute("tabindex", "0")
+    expect(presetsTab.id).toBeTruthy()
+    expect(presetsTab).toHaveAttribute("aria-controls", panel.id)
+    expect(panel).toHaveAttribute("aria-labelledby", presetsTab.id)
+    expect(exemplarsTab).toHaveAttribute("aria-selected", "false")
+    expect(exemplarsTab).toHaveAttribute("tabindex", "-1")
+    expect(exemplarsTab).not.toHaveAttribute("aria-controls")
+
+    // ArrowRight -> exemplars
+    presetsTab.focus()
+    fireEvent.keyDown(presetsTab, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(exemplarsTab)
+    expect(exemplarsTab).toHaveAttribute("aria-selected", "true")
+    expect(exemplarsTab).toHaveAttribute("tabindex", "0")
+    expect(presetsTab).toHaveAttribute("tabindex", "-1")
+    const exPanel = screen.getByRole("tabpanel")
+    expect(exemplarsTab).toHaveAttribute("aria-controls", exPanel.id)
+    expect(exPanel).toHaveAttribute("aria-labelledby", exemplarsTab.id)
+    expect(await screen.findByTestId("exemplars-panel")).toBeInTheDocument()
+
+    // ArrowLeft -> presets
+    fireEvent.keyDown(exemplarsTab, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(presetsTab)
+    expect(presetsTab).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", presetsTab.id)
+
+    // End -> exemplars, Home -> presets
+    fireEvent.keyDown(presetsTab, { key: "End" })
+    expect(document.activeElement).toBe(exemplarsTab)
+    expect(exemplarsTab).toHaveAttribute("aria-selected", "true")
+    expect(await screen.findByTestId("exemplars-panel")).toBeInTheDocument()
+
+    fireEvent.keyDown(exemplarsTab, { key: "Home" })
+    expect(document.activeElement).toBe(presetsTab)
+    expect(presetsTab).toHaveAttribute("aria-selected", "true")
+    expect(await screen.findByTestId("style-list")).toBeInTheDocument()
+  })
 })

@@ -8,6 +8,7 @@
 import { createDirectory, deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { chunkFingerprint } from "@/lib/chunk-fingerprint"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import type {
   BindingStaleness,
   BranchCanonBinding,
@@ -92,12 +93,20 @@ export async function saveBinding(
   return binding
 }
 
-/** 清除当前激活的框架绑定。 */
+/** 清除当前激活的框架绑定（缺失文件静默跳过，非 ENOENT IO 错误记录告警并上抛）。 */
 export async function clearBinding(projectPath: string): Promise<void> {
+  const path = bindingFilePath(projectPath)
   try {
-    await deleteFile(bindingFilePath(projectPath))
-  } catch {
-    // 绑定文件可能不存在
+    await deleteFile(path)
+  } catch (err) {
+    if (isFileNotFoundError(err)) {
+      return
+    }
+    logger.warn("framework-binding", "clearBinding failed", {
+      path,
+      error: toErrorMessage(err),
+    })
+    throw err
   }
 }
 

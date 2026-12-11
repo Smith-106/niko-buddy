@@ -7,6 +7,9 @@ import {
   batchAcceptCampaignDrafts,
   filterAcceptableChapters,
   resolveCampaignDraftAdoptionGate,
+  normalizeCampaignChapterRange,
+  MAX_CAMPAIGN_CHAPTERS,
+  MAX_CAMPAIGN_START_CHAPTER,
   CRUISE_FULL_CONFIG,
   type CampaignChapterResult,
 } from "./campaign-runner"
@@ -2713,5 +2716,110 @@ describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => 
     expect(mocks.updateNovelSessionStatus).toHaveBeenCalledTimes(2)
     const endMutator = mocks.updateNovelSessionStatus.mock.calls[1]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
     expect(endMutator({ status: "running" })).toMatchObject({ status: "blocked", active_step_index: 5 })
+  })
+
+  it("DISC-007: normalizeCampaignChapterRange 钳制 Infinity / NaN / 越界值至安全有限整数区间", () => {
+    expect(MAX_CAMPAIGN_CHAPTERS).toBe(100)
+    expect(MAX_CAMPAIGN_START_CHAPTER).toBe(100_000)
+    expect(normalizeCampaignChapterRange(1, Number.POSITIVE_INFINITY)).toEqual({
+      startChapter: 1,
+      total: 1,
+      endChapter: 1,
+    })
+    expect(normalizeCampaignChapterRange(Number.NaN, Number.NaN)).toEqual({
+      startChapter: 1,
+      total: 1,
+      endChapter: 1,
+    })
+    expect(normalizeCampaignChapterRange(-5, 0)).toEqual({
+      startChapter: 1,
+      total: 1,
+      endChapter: 1,
+    })
+    expect(normalizeCampaignChapterRange(3.9, 2.7)).toEqual({
+      startChapter: 3,
+      total: 2,
+      endChapter: 4,
+    })
+    expect(normalizeCampaignChapterRange(999_999, 999_999)).toEqual({
+      startChapter: MAX_CAMPAIGN_START_CHAPTER,
+      total: MAX_CAMPAIGN_CHAPTERS,
+      endChapter: MAX_CAMPAIGN_START_CHAPTER + MAX_CAMPAIGN_CHAPTERS - 1,
+    })
+  })
+
+  it("DISC-007: 串行模式对 Infinity / NaN / 999999 chapterCount 与非法 startChapter 强制钳制", async () => {
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number }) =>
+      generatedBody(`第${input.chapterNumber}章正文`),
+    )
+
+    const infReport = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: Number.NaN,
+      chapterCount: Number.POSITIVE_INFINITY,
+      llmConfig: mockLlmConfig,
+    })
+    expect(infReport.startChapter).toBe(1)
+    expect(infReport.totalChapters).toBe(1)
+    expect(infReport.endChapter).toBe(1)
+    expect(infReport.completedChapters).toBe(1)
+
+    const nanReport = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: Number.POSITIVE_INFINITY,
+      chapterCount: Number.NaN,
+      llmConfig: mockLlmConfig,
+    })
+    expect(nanReport.startChapter).toBe(1)
+    expect(nanReport.totalChapters).toBe(1)
+
+    mocks.runDeepChapterGeneration.mockClear()
+    const cappedReport = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 999_999,
+      chapterCount: 999_999,
+      llmConfig: mockLlmConfig,
+    })
+    expect(cappedReport.startChapter).toBe(MAX_CAMPAIGN_START_CHAPTER)
+    expect(cappedReport.totalChapters).toBe(MAX_CAMPAIGN_CHAPTERS)
+    expect(cappedReport.endChapter).toBe(MAX_CAMPAIGN_START_CHAPTER + MAX_CAMPAIGN_CHAPTERS - 1)
+    expect(mocks.runDeepChapterGeneration).toHaveBeenCalledTimes(MAX_CAMPAIGN_CHAPTERS)
+  })
+
+  it("DISC-007: 重叠模式对 Infinity / NaN / 999999 chapterCount 与非法 startChapter 同样强制钳制", async () => {
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number }) =>
+      generatedBody(`重叠第${input.chapterNumber}章`),
+    )
+    const fastGate = async (draft: { chapterNumber: number }) => ({
+      chapterNumber: draft.chapterNumber,
+      passed: true,
+      consistencyBlocked: false,
+    })
+
+    const infOverlap = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: Number.NaN,
+      chapterCount: Number.POSITIVE_INFINITY,
+      llmConfig: mockLlmConfig,
+      overlapGateWithWriter: true,
+      overlapGateEvaluator: fastGate,
+    })
+    expect(infOverlap.startChapter).toBe(1)
+    expect(infOverlap.totalChapters).toBe(1)
+    expect(infOverlap.endChapter).toBe(1)
+
+    mocks.runDeepChapterGeneration.mockClear()
+    const cappedOverlap = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: -10,
+      chapterCount: 999_999,
+      llmConfig: mockLlmConfig,
+      overlapGateWithWriter: true,
+      overlapGateEvaluator: fastGate,
+    })
+    expect(cappedOverlap.startChapter).toBe(1)
+    expect(cappedOverlap.totalChapters).toBe(MAX_CAMPAIGN_CHAPTERS)
+    expect(cappedOverlap.endChapter).toBe(MAX_CAMPAIGN_CHAPTERS)
+    expect(mocks.runDeepChapterGeneration).toHaveBeenCalledTimes(MAX_CAMPAIGN_CHAPTERS)
   })
 })

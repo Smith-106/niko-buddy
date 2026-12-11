@@ -10,6 +10,7 @@
  * - 分支绑定持久化：round-trip / 损坏与非数组降级
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { logger } from "@/lib/utils"
 
 const fsMocks = vi.hoisted(() => ({
   createDirectory: vi.fn(async () => {}),
@@ -202,9 +203,37 @@ describe("clearBinding", () => {
     expect(fsMocks.deleteFile).toHaveBeenCalledWith(`/proj/${ACTIVE_SUFFIX}`)
   })
 
-  it("文件不存在也不抛错", async () => {
-    fsMocks.deleteFile.mockRejectedValueOnce(new Error("ENOENT"))
-    await expect(clearBinding("/proj")).resolves.toBeUndefined()
+  it("文件不存在（ENOENT）静默跳过且不打告警", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      fsMocks.deleteFile.mockRejectedValueOnce(new Error("ENOENT"))
+      await expect(clearBinding("/proj")).resolves.toBeUndefined()
+      const enoentCodeErr = Object.assign(new Error("missing"), { code: "ENOENT" })
+      fsMocks.deleteFile.mockRejectedValueOnce(enoentCodeErr)
+      await expect(clearBinding("/proj")).resolves.toBeUndefined()
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("DISC-013: 非 ENOENT IO 错误（如 EACCES）记录 logger.warn 并上抛", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+    try {
+      fsMocks.deleteFile.mockRejectedValueOnce(eacces)
+      await expect(clearBinding("/proj")).rejects.toThrow("EACCES: permission denied")
+      expect(warnSpy).toHaveBeenCalledWith(
+        "framework-binding",
+        "clearBinding failed",
+        expect.objectContaining({
+          path: `/proj/${ACTIVE_SUFFIX}`,
+          error: "EACCES: permission denied",
+        }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

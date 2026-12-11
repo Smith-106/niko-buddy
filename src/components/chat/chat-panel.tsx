@@ -28,6 +28,7 @@ import type { SessionContextSummary } from "@/lib/novel/memory"
 import type { ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { normalizePath } from "@/lib/path-utils"
 import { refreshProjectState } from "@/lib/project-refresh"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { saveAiChatModel } from "@/lib/project-store"
 import { createStreamSessionGuard } from "./stream-session"
@@ -88,6 +89,27 @@ const sharedRuntimeRefs: ChatStreamRuntimeRefs = {
   activeStreamSessionsRef: sharedActiveStreamSessionsRef,
   novelManagedStopRef: sharedNovelManagedStopRef,
 }
+
+/**
+ * 项目切换或关闭时同步失效全部流式会话守卫并中止在途请求，
+ * 防止旧项目流句柄在切换后继续写入或落入“已停止生成。”（DISC-003）。
+ */
+export function resetChatPanelStreams(): void {
+  const activeSessions = Object.entries(sharedActiveStreamSessionsRef.current)
+  const activeControllers = Object.values(sharedAbortControllersRef.current)
+  for (const [convId, sessionId] of activeSessions) {
+    sharedStreamSessionGuardRef.current.stop(convId, sessionId, () => {})
+  }
+  sharedStreamSessionGuardRef.current = createStreamSessionGuard()
+  sharedActiveStreamSessionsRef.current = {}
+  sharedNovelManagedStopRef.current = {}
+  sharedAbortControllersRef.current = {}
+  for (const controller of activeControllers) {
+    controller.abort()
+  }
+}
+
+registerProjectResetCallback("chat-panel:streams", resetChatPanelStreams)
 
 type WikiState = ReturnType<typeof useWikiStore.getState>
 type ChatState = ReturnType<typeof useChatStore.getState>
@@ -311,14 +333,18 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
   const controller = new AbortController()
   sharedAbortControllersRef.current[capturedConvId] = controller
   const isStillActive = () =>
-    !controller.signal.aborted && sharedStreamSessionGuardRef.current.isActive(capturedConvId, sessionId)
+    !controller.signal.aborted &&
+    sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId &&
+    sharedStreamSessionGuardRef.current.isActive(capturedConvId, sessionId)
   const cleanupCancelled = () => {
-    sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
-      finalizeStream("已停止生成。", [], capturedConvId)
-      if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
-        delete sharedActiveStreamSessionsRef.current[capturedConvId]
-      }
-    })
+    if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+      sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+        finalizeStream("已停止生成。", [], capturedConvId)
+        if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+          delete sharedActiveStreamSessionsRef.current[capturedConvId]
+        }
+      })
+    }
     clearStreamRuntimeTrackers(sharedRuntimeRefs, capturedConvId, sessionId, controller)
   }
 
@@ -380,12 +406,14 @@ async function runChatSendFlow(params: ExecuteChatSendFlowParams): Promise<void>
     })
   } catch (err) {
     console.error("[chat] send failed:", toErrorMessage(err))
-    sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
-      finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
-      if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
-        delete sharedActiveStreamSessionsRef.current[capturedConvId]
-      }
-    })
+    if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+      sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+        finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
+        if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+          delete sharedActiveStreamSessionsRef.current[capturedConvId]
+        }
+      })
+    }
     clearStreamRuntimeTrackers(sharedRuntimeRefs, capturedConvId, sessionId, controller)
     if (rethrowOnError) throw err
   }
@@ -838,9 +866,16 @@ export function ChatPanel() {
 
   const showWriteButton = mode === "ingest" && !isStreaming && activeMessages.some((m) => m.role === "assistant")
   const abortConversationStream = useCallback((convId: string) => {
-    sharedAbortControllersRef.current[convId]?.abort()
+    const activeSessionId = sharedActiveStreamSessionsRef.current[convId]
+    if (activeSessionId !== undefined) {
+      sharedStreamSessionGuardRef.current.stop(convId, activeSessionId, () => {})
+      delete sharedActiveStreamSessionsRef.current[convId]
+    }
+    delete sharedNovelManagedStopRef.current[convId]
+    const controller = sharedAbortControllersRef.current[convId]
     delete sharedAbortControllersRef.current[convId]
     delete sessionSummariesRef.current[convId]
+    controller?.abort()
   }, [])
 
   return (

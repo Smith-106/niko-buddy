@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
+import { useStudioTabs, type StudioTabsController } from "@/components/ui/studio-tabs"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { createWritingStylePreset, deleteStyleExemplar, deleteWritingStylePreset, duplicateWritingStylePreset, loadStyleExemplars, loadWritingStyleStore, markStyleExemplar, renderStyleProfileSidecar, setEnabledWritingStyle, updateStyleExemplar, updateWritingStylePreset } from "@/lib/novel"
 import type { StyleExemplar } from "@/lib/novel/de-ai"
@@ -27,6 +28,7 @@ export interface StyleEngineViewProps {
 }
 
 type StyleEngineTab = "presets" | "exemplars"
+const STYLE_ENGINE_TABS: readonly StyleEngineTab[] = ["presets", "exemplars"]
 type StyleEngineTranslate = ReturnType<typeof useTranslation>["t"]
 
 function useStyleEngineState(trimmedProjectPath: string, t: StyleEngineTranslate) {
@@ -255,24 +257,24 @@ function useStyleExemplarMutations(state: StyleEngineStateBundle, t: StyleEngine
 }
 
 function StyleEngineHeader({
-  t, activeTab, nextStepHint, presetsCount, enabledPreset, onTabChange,
+  t, activeTab, nextStepHint, presetsCount, enabledPreset, tabsController,
 }: {
   t: StyleEngineTranslate
   activeTab: StyleEngineTab
   nextStepHint: string
   presetsCount: number
   enabledPreset: WritingStylePreset | undefined
-  onTabChange: (tab: StyleEngineTab) => void
+  tabsController: StudioTabsController<StyleEngineTab>
 }) {
   return (
     <div className="shrink-0 border-b p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-semibold">{t("novel.styleEngine.title")}</h1>
-        <div role="tablist" className="flex items-center gap-2">
-          <Button type="button" role="tab" size="sm" variant={activeTab === "presets" ? "default" : "outline"} aria-selected={activeTab === "presets"} data-testid="tab-presets" onClick={() => onTabChange("presets")}>
+        <div {...tabsController.getTabListProps(t("novel.styleEngine.title"))} className="flex items-center gap-2">
+          <Button {...tabsController.getTabProps("presets")} size="sm" variant={activeTab === "presets" ? "default" : "outline"} data-testid="tab-presets">
             {t("novel.styleEngine.tabPresets")}
           </Button>
-          <Button type="button" role="tab" size="sm" variant={activeTab === "exemplars" ? "default" : "outline"} aria-selected={activeTab === "exemplars"} data-testid="tab-exemplars" onClick={() => onTabChange("exemplars")}>
+          <Button {...tabsController.getTabProps("exemplars")} size="sm" variant={activeTab === "exemplars" ? "default" : "outline"} data-testid="tab-exemplars">
             {t("novel.styleEngine.tabExemplars")}
           </Button>
         </div>
@@ -390,45 +392,56 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
           ? t("novel.styleEngine.nextEmpty")
           : t("novel.styleEngine.nextReady")
 
+  const styleTabs = useStudioTabs<StyleEngineTab>({
+    ids: STYLE_ENGINE_TABS,
+    activeId: state.activeTab,
+    onSelect: (tab) => {
+      state.setActiveTab(tab)
+      state.setError("")
+    },
+  })
+
   return (
     <div data-testid="style-engine-view" className="flex h-full flex-col">
       <StyleEngineHeader
         t={t} activeTab={state.activeTab} nextStepHint={nextStepHint} presetsCount={state.presets.length}
-        enabledPreset={enabledPreset} onTabChange={(tab) => { state.setActiveTab(tab); state.setError("") }}
+        enabledPreset={enabledPreset} tabsController={styleTabs}
       />
       {state.error && <div role="alert" data-testid="style-error" className="shrink-0 border-b border-destructive/40 bg-destructive/10 px-4 py-2 text-sm text-destructive">{state.error}</div>}
       {state.notice && <div role="status" className="shrink-0 border-b px-4 py-2 text-sm text-muted-foreground">{state.notice}</div>}
-      {state.activeTab === "presets" ? (
-        state.loading ? (
-          <div className="p-6 text-sm text-muted-foreground">{t("novel.styleEngine.loadingPresets")}</div>
-        ) : state.presetForm.open ? (
-          <StyleEnginePresetFormPanel t={t} presetForm={state.presetForm} saving={state.saving} setPresetForm={state.setPresetForm} onSavePreset={presetMut.handleSavePreset} />
-        ) : !selected ? (
-          <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto p-6">
-            <div data-testid="style-empty" className="rounded-lg border border-dashed p-6 text-sm leading-6 text-muted-foreground">
-              <p>{t("novel.styleEngine.emptyPresets")}</p>
-              <span className="sr-only">writing-style.json</span>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className="rounded border border-border px-2 py-1 text-xs text-foreground" onClick={() => setActiveView("bookAnalysis")}>{t("novel.styleEngine.goBookAnalysis")}</button>
-                <Button type="button" size="sm" variant="outline" data-testid="preset-empty-new-btn" disabled={!trimmedProjectPath} onClick={() => state.setPresetForm(presetFormForCreate())}>{t("novel.styleEngine.newPreset")}</Button>
+      <div {...styleTabs.getTabPanelProps(state.activeTab)} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {state.activeTab === "presets" ? (
+          state.loading ? (
+            <div className="p-6 text-sm text-muted-foreground">{t("novel.styleEngine.loadingPresets")}</div>
+          ) : state.presetForm.open ? (
+            <StyleEnginePresetFormPanel t={t} presetForm={state.presetForm} saving={state.saving} setPresetForm={state.setPresetForm} onSavePreset={presetMut.handleSavePreset} />
+          ) : !selected ? (
+            <div className="subtle-scroll flex-1 space-y-4 overflow-y-auto p-6">
+              <div data-testid="style-empty" className="rounded-lg border border-dashed p-6 text-sm leading-6 text-muted-foreground">
+                <p>{t("novel.styleEngine.emptyPresets")}</p>
+                <span className="sr-only">writing-style.json</span>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button type="button" className="rounded border border-border px-2 py-1 text-xs text-foreground" onClick={() => setActiveView("bookAnalysis")}>{t("novel.styleEngine.goBookAnalysis")}</button>
+                  <Button type="button" size="sm" variant="outline" data-testid="preset-empty-new-btn" disabled={!trimmedProjectPath} onClick={() => state.setPresetForm(presetFormForCreate())}>{t("novel.styleEngine.newPreset")}</Button>
+                </div>
               </div>
+              <StyleEngineRadarCard projectPath={trimmedProjectPath} targetStyle={null} />
             </div>
-            <StyleEngineRadarCard projectPath={trimmedProjectPath} targetStyle={null} />
-          </div>
+          ) : (
+            <StyleEnginePresetSplitView
+              t={t} projectPath={trimmedProjectPath} presets={state.presets} selected={selected} enabledId={state.enabledId} saving={state.saving}
+              setSelectedId={state.setSelectedId} setPresetForm={state.setPresetForm}
+              onToggle={presetMut.handleToggle} onDuplicatePreset={presetMut.handleDuplicatePreset} onDeletePreset={presetMut.handleDeletePreset}
+            />
+          )
         ) : (
-          <StyleEnginePresetSplitView
-            t={t} projectPath={trimmedProjectPath} presets={state.presets} selected={selected} enabledId={state.enabledId} saving={state.saving}
-            setSelectedId={state.setSelectedId} setPresetForm={state.setPresetForm}
-            onToggle={presetMut.handleToggle} onDuplicatePreset={presetMut.handleDuplicatePreset} onDeletePreset={presetMut.handleDeletePreset}
+          <StyleEngineExemplarsPanel
+            t={t} trimmedProjectPath={trimmedProjectPath} exemplars={state.exemplars} exemplarsLoading={state.exemplarsLoading}
+            exemplarForm={state.exemplarForm} saving={state.saving} setExemplarForm={state.setExemplarForm}
+            onSaveExemplar={exemplarMut.handleSaveExemplar} onDeleteExemplar={exemplarMut.handleDeleteExemplar}
           />
-        )
-      ) : (
-        <StyleEngineExemplarsPanel
-          t={t} trimmedProjectPath={trimmedProjectPath} exemplars={state.exemplars} exemplarsLoading={state.exemplarsLoading}
-          exemplarForm={state.exemplarForm} saving={state.saving} setExemplarForm={state.setExemplarForm}
-          onSaveExemplar={exemplarMut.handleSaveExemplar} onDeleteExemplar={exemplarMut.handleDeleteExemplar}
-        />
-      )}
+        )}
+      </div>
     </div>
   )
 }

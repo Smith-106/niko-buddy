@@ -4,14 +4,14 @@ import { combineAbortSignals, extractJsonArraySpan, isRequestCancelledError, isT
 import { streamChatManaged } from "@/lib/llm-stream"
 import { createDirectory, deleteFile, writeFileAtomic, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
 import { getNovelRoleTemperature, resolveNovelModel } from "./model-resolver"
 import type { ContextPack } from "./context-engine"
 import {
   buildNextStatus,
-  loadNovelSessionStatus,
-  persistCheckpointBase,
+  updateNovelSessionStatus,
 } from "./novel-session-status"
+import { mergeEvidenceRefs } from "./novel-status-construction"
 
 /**
  * EPIC-002 / ADR-30 / TASK-011: Scene 数据模型 — 阶段 1.5 中间层产物。
@@ -376,15 +376,29 @@ export async function runSceneBreakdown(
 }
 
 /**
+ * 在 session-status 互斥锁内原子追加 scene 产物路径到 status.json 的 evidence_refs（DISC-002 / CWE-362）。
+ * 若尚无活跃会话（existing === null），返回 null 跳过写入，不制造 stub status.json（HARD-1）。
+ */
+async function recordSceneEvidenceRef(projectPath: string, evidencePath: string): Promise<void> {
+  await updateNovelSessionStatus(projectPath, (existing) => {
+    if (!existing) return null
+    return buildNextStatus(existing, {
+      updated_at: new Date().toISOString(),
+      status: existing.status,
+      evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, evidencePath),
+    })
+  })
+}
+
+/**
  * EPIC-002 / ADR-30 / Story 2.1 + ADR-31: persistSceneBreakdownDraft writes
  * the scene list to `.novel/chapters/{n}/scenes.pending.json` (Draft-first pending,
- * ADR-08) AND threads the lifecycle through the EPIC-000 factory.
+ * ADR-08) AND threads the lifecycle through the EPIC-000 factory under the
+ * session-status project lock (`updateNovelSessionStatus`).
  *
- * ADR-31 lifecycle-twin factory (硬先决, C-002): uses buildNextStatus(base, delta)
- * + persistCheckpointBase to write .novel/status.json (the sole session
- * truth-source, HARD-1) — NOT a manually-inlined next-status literal block. This
- * is the 8th persistence path ADR-31 warned about; the factory eliminates the
- * 5th lifecycle-twin recurrence risk by centralizing the 9 drifting fields.
+ * ADR-31 lifecycle-twin factory (硬先决, C-002): uses `updateNovelSessionStatus`
+ * + `buildNextStatus` + `mergeEvidenceRefs` to atomically update `.novel/status.json`
+ * (the sole session truth-source, HARD-1) without unlocked read-modify-write races.
  *
  * The scene artifacts themselves live at `.novel/chapters/{n}/scenes.pending.json`
  * (chapter-level intermediate product, like chapters/{n}/draft) — NOT a second
@@ -409,23 +423,11 @@ export async function persistSceneBreakdownDraft(
   }
   await writeFileAtomic(pendingPath, JSON.stringify(payload, null, 2))
 
-  // ADR-31: thread the session lifecycle through the factory. Load the current
-  // status.json truth-source, build the next status via buildNextStatus (delta-
-  // only — only what changed: updated_at + evidence_refs pointing at the new
-  // pending scene artifact), then persistCheckpointBase writes status.json.
-  // If no session exists yet (scene-breakdown run before any deep-chapter
-  // session started), there is no truth-source to update — the pending artifact
-  // is still on disk for a later accept; we do NOT create a stub status.json
-  // (that would violate HARD-1 sole truth-source identity).
-  const existing = await loadNovelSessionStatus(projectPath)
-  if (!existing) return
-  const now = new Date().toISOString()
-  const next = buildNextStatus(existing, {
-    updated_at: now,
-    status: existing.status,
-    evidence_refs: [...existing.evidence_refs, pendingPath],
-  })
-  await persistCheckpointBase(projectPath, existing.session_id, next, [pendingPath])
+  // ADR-31 + DISC-002: atomically thread the session lifecycle through
+  // updateNovelSessionStatus + buildNextStatus + mergeEvidenceRefs under the
+  // session-status lock. If no session exists yet, mutator returns null so no
+  // stub status.json is fabricated (HARD-1).
+  await recordSceneEvidenceRef(projectPath, pendingPath)
 }
 
 /**
@@ -473,18 +475,9 @@ export async function acceptSceneBreakdown(
   // for audit, mirroring writeDraftArtifact's superseded artifact pattern in
   // novel-session-status.ts:624). Do NOT delete pending — audit trail.
 
-  // ADR-31: thread the session lifecycle through the factory to record the
-  // formal scene path in evidence_refs (truth-source update). No-op if no
-  // session exists yet.
-  const existing = await loadNovelSessionStatus(projectPath)
-  if (!existing) return
-  const now = new Date().toISOString()
-  const next = buildNextStatus(existing, {
-    updated_at: now,
-    status: existing.status,
-    evidence_refs: [...existing.evidence_refs, formalPath],
-  })
-  await persistCheckpointBase(projectPath, existing.session_id, next, [formalPath])
+  // ADR-31 + DISC-002: atomically thread the formal scene path into
+  // evidence_refs under the session-status lock. No-op if no session exists yet.
+  await recordSceneEvidenceRef(projectPath, formalPath)
 }
 
 /**
@@ -493,19 +486,32 @@ export async function acceptSceneBreakdown(
  * (pending + formal) are removed together. Callers that delete a chapter
  * directory invoke this to ensure no orphaned scene files remain.
  *
- * Idempotent: missing files are not an error (already-deleted chapter, or a
- * chapter where scene-breakdown never ran).
+ * Idempotent for missing files (ENOENT ignored); non-ENOENT IO errors are
+ * logged via logger.warn and rethrown (DISC-013 / CWE-755).
  */
 export async function deleteChapterScenes(
   projectPath: string,
   chapterId: string,
 ): Promise<void> {
-  const pendingPath = scenesPendingPath(projectPath, chapterId)
-  const formalPath = scenesFormalPath(projectPath, chapterId)
-  await Promise.allSettled([
-    deleteFile(pendingPath),
-    deleteFile(formalPath),
-  ])
+  const targets = [
+    scenesPendingPath(projectPath, chapterId),
+    scenesFormalPath(projectPath, chapterId),
+  ]
+  const results = await Promise.allSettled(targets.map((target) => deleteFile(target)))
+  const unexpectedFailures: unknown[] = []
+  for (let i = 0; i < results.length; i++) {
+    const result = results[i]
+    if (result.status === "rejected" && !isFileNotFoundError(result.reason)) {
+      logger.warn("Scene Breakdown", "deleteChapterScenes failed", {
+        path: targets[i],
+        error: toErrorMessage(result.reason),
+      })
+      unexpectedFailures.push(result.reason)
+    }
+  }
+  if (unexpectedFailures.length > 0) {
+    throw unexpectedFailures[0]
+  }
 }
 
 /**

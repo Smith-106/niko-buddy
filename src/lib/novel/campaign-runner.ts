@@ -116,6 +116,33 @@ export const CRUISE_FULL_CONFIG: NovelConfig = {
   ...CRUISE_FULL_CONFIG_OVERRIDES,
 }
 
+/** 单次战役允许的最大连续章节数硬上限（DISC-007 / CWE-770）。 */
+export const MAX_CAMPAIGN_CHAPTERS = 100
+/** 单次战役允许的最大起始章节号硬上限（DISC-007 / CWE-770）。 */
+export const MAX_CAMPAIGN_START_CHAPTER = 100_000
+
+/**
+ * 归一化战役章节范围：
+ * - `chapterCount` 归一化为有限整数并钳制在 `[1, MAX_CAMPAIGN_CHAPTERS]`（非有限值回退 `1`）；
+ * - `startChapter` 归一化为正有限整数并钳制在 `[1, MAX_CAMPAIGN_START_CHAPTER]`（非有限值回退 `1`）。
+ */
+export function normalizeCampaignChapterRange(
+  startChapter: number,
+  chapterCount: number,
+): { startChapter: number; total: number; endChapter: number } {
+  const safeStart = Number.isFinite(startChapter)
+    ? Math.min(MAX_CAMPAIGN_START_CHAPTER, Math.max(1, Math.trunc(startChapter)))
+    : 1
+  const total = Number.isFinite(chapterCount)
+    ? Math.min(MAX_CAMPAIGN_CHAPTERS, Math.max(1, Math.trunc(chapterCount)))
+    : 1
+  return {
+    startChapter: safeStart,
+    total,
+    endChapter: safeStart + total - 1,
+  }
+}
+
 export interface CampaignChapterResult {
   chapterNumber: number
   title?: string
@@ -578,13 +605,16 @@ async function evaluateOverlappedChapterGate(
 async function runOverlappedCampaignMode(
   options: CampaignRunOptions, pp: string, startTime: string, timing: PipelineTimingCollector,
 ): Promise<CampaignReport> {
-  const total = Math.max(1, options.chapterCount), endChapter = options.startChapter + total - 1
+  const { startChapter, total, endChapter } = normalizeCampaignChapterRange(
+    options.startChapter,
+    options.chapterCount,
+  )
   const novelConfig = options.novelConfig ?? CRUISE_FULL_CONFIG, canAutoAccept = options.cruiseMode === true && options.confirmAutoAccept === true
   const results: CampaignChapterResult[] = [], chapterT0 = new Map<number, number>(), arcSettlementChapters: number[] = []
   let totalWords = 0, downstreamBlocked = false
-  const chapterNumbers = Array.from({ length: total }, (_, i) => options.startChapter + i)
+  const chapterNumbers = Array.from({ length: total }, (_, i) => startChapter + i)
   const outlineModel = await loadOutlineModelSafe(pp)
-  await updateCampaignSessionPointerSafe(pp, startTime, "running", options.startChapter, "start")
+  await updateCampaignSessionPointerSafe(pp, startTime, "running", startChapter, "start")
   let finalPointerWritten = false
 
   try {
@@ -615,10 +645,10 @@ async function runOverlappedCampaignMode(
         }
       },
       runGate: async ({ draft }) => {
-        const idx = draft.chapterNumber - options.startChapter
+        const idx = draft.chapterNumber - startChapter
         const evaluated = await resolveOverlappedGateWithArbitration(
           pp, options, draft.draft, idx, total, canAutoAccept, downstreamBlocked,
-          async (chNum, revisedBrief) => ({ chapterNumber: chNum, userRequest: revisedBrief, genResult: await runChapterGen(chNum, chNum - options.startChapter, revisedBrief, undefined, options.signal) }),
+          async (chNum, revisedBrief) => ({ chapterNumber: chNum, userRequest: revisedBrief, genResult: await runChapterGen(chNum, chNum - startChapter, revisedBrief, undefined, options.signal) }),
         )
         if (evaluated.blocked) downstreamBlocked = true
         totalWords += evaluated.result.wordCount
@@ -654,7 +684,7 @@ async function runOverlappedCampaignMode(
     await updateCampaignSessionPointerSafe(pp, endTime, allPassed ? "completed" : "blocked", endChapter, "end")
     finalPointerWritten = true
     return {
-      projectPath: pp, startChapter: options.startChapter, endChapter, totalChapters: total, completedChapters: results.length,
+      projectPath: pp, startChapter, endChapter, totalChapters: total, completedChapters: results.length,
       totalWords, startTime, endTime, results, overlappedPairs: pipelineRes.overlappedPairs,
       arcSettlementTriggered: arcSettlementChapters.length > 0, arcSettlementChapters,
       ...(timing.isEnabled() ? { pipelineTimings: timing.snapshot() } : {}),
@@ -662,7 +692,7 @@ async function runOverlappedCampaignMode(
     }
   } finally {
     if (!finalPointerWritten) {
-      const lastChapter = results.length > 0 ? results[results.length - 1]!.chapterNumber : options.startChapter
+      const lastChapter = results.length > 0 ? results[results.length - 1]!.chapterNumber : startChapter
       await updateCampaignSessionPointerSafe(pp, new Date().toISOString(), "blocked", lastChapter, "end")
     }
   }
@@ -676,24 +706,24 @@ export async function runAutonomousDraftCampaign(
 ): Promise<CampaignReport> {
   assertNoSalvageFailedGate(options, "runAutonomousDraftCampaign")
   const {
-    projectPath, startChapter, chapterCount, llmConfig, novelConfig = CRUISE_FULL_CONFIG,
+    projectPath, startChapter: rawStartChapter, chapterCount: rawChapterCount, llmConfig, novelConfig = CRUISE_FULL_CONFIG,
     cruiseMode = false, confirmAutoAccept = false, buildChapterRequest, enableEventPool = false,
     onProgress, signal,
   } = options
+  const { startChapter, total, endChapter } = normalizeCampaignChapterRange(rawStartChapter, rawChapterCount)
+  const normalizedOptions: CampaignRunOptions = { ...options, startChapter, chapterCount: total }
 
   const pp = normalizePath(projectPath)
   const startTime = new Date().toISOString()
   const timing = new PipelineTimingCollector({ enabled: options.enableTimingTrace === true })
   if (options.overlapGateWithWriter) {
-    return runOverlappedCampaignMode(options, pp, startTime, timing)
+    return runOverlappedCampaignMode(normalizedOptions, pp, startTime, timing)
   }
   const results: CampaignChapterResult[] = []
   const arcSettlementChapters: number[] = []
   let totalWords = 0
   let previousDraftSummary = ""
 
-  const total = Math.max(1, chapterCount)
-  const endChapter = startChapter + total - 1
   const canAutoAccept = cruiseMode === true && confirmAutoAccept === true
 
   if (cruiseMode && !canAutoAccept) {
@@ -719,7 +749,7 @@ export async function runAutonomousDraftCampaign(
           endChapter,
           total,
           previousDraftSummary,
-          options: { ...options, buildChapterRequest, enableEventPool, llmConfig },
+          options: { ...normalizedOptions, buildChapterRequest, enableEventPool, llmConfig },
           llmConfig,
           novelConfig,
           cruiseMode,

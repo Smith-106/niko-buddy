@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { useStudioTabs } from "@/components/ui/studio-tabs"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
@@ -61,6 +62,13 @@ const STAGE_LABEL_KEYS: Record<NovelSkillStage, string> = {
 const BUILTIN_HOOK_SET = new Set<string>(BUILTIN_WORKFLOW_HOOK_IDS)
 
 type WorkflowViewTab = "form" | "dag" | "film"
+
+const WORKFLOW_VIEW_TABS: readonly WorkflowViewTab[] = ["form", "dag", "film"]
+const WORKFLOW_TAB_ITEMS = [
+  { id: "form", testId: "workflow-tab-form", icon: SlidersHorizontal, labelKey: "novel.workflowEditor.tabForm", defaultValue: "表单配置" },
+  { id: "dag", testId: "workflow-tab-dag", icon: Network, labelKey: "novel.workflowEditor.tabDag", defaultValue: "DAG 拓扑" },
+  { id: "film", testId: "workflow-tab-film", icon: GitBranch, labelKey: "novel.workflowEditor.tabFilm", defaultValue: "互动影游画布" },
+] as const
 
 export type { StageToggleValue, WorkflowDraftForm }
 
@@ -328,6 +336,12 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
   const [actionError, setActionError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<WorkflowViewTab>("form")
   const [storyGraph, setStoryGraph] = useState<InteractiveStoryGraph | null>(null)
+  const workflowTabs = useStudioTabs<WorkflowViewTab>({
+    ids: WORKFLOW_VIEW_TABS,
+    activeId: activeTab,
+    onSelect: setActiveTab,
+    panelMounted: !loading && snapshot !== null,
+  })
 
   useEffect(() => {
     if (snapshotOverride !== undefined) {
@@ -405,57 +419,50 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
         </ReportSection>
       ) : (
         <>
-          <div role="tablist" className="flex flex-wrap items-center gap-1.5 border-b border-border pb-2">
-            {(
-              [
-                { id: "form", testId: "workflow-tab-form", icon: SlidersHorizontal, label: t("novel.workflowEditor.tabForm", { defaultValue: "表单配置" }) },
-                { id: "dag", testId: "workflow-tab-dag", icon: Network, label: t("novel.workflowEditor.tabDag", { defaultValue: "DAG 拓扑" }) },
-                { id: "film", testId: "workflow-tab-film", icon: GitBranch, label: t("novel.workflowEditor.tabFilm", { defaultValue: "互动影游画布" }) },
-              ] as const
-            ).map(({ id, testId, icon: Icon, label }) => (
+          <div {...workflowTabs.getTabListProps(t("novel.workflowEditor.title"))} className="flex flex-wrap items-center gap-1.5 border-b border-border pb-2">
+            {WORKFLOW_TAB_ITEMS.map(({ id, testId, icon: Icon, labelKey, defaultValue }) => (
               <Button
                 key={id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === id}
+                {...workflowTabs.getTabProps(id)}
                 size="sm"
                 variant={activeTab === id ? "default" : "outline"}
                 data-testid={testId}
-                onClick={() => setActiveTab(id)}
                 className="h-7 gap-1.5 text-xs"
               >
                 <Icon className="h-3.5 w-3.5" />
-                {label}
+                {t(labelKey, { defaultValue })}
               </Button>
             ))}
           </div>
 
-          {activeTab === "form" ? (
-            <>
-              <WorkflowConfigFormSection
+          <div {...workflowTabs.getTabPanelProps(activeTab)} className="flex flex-col gap-4">
+            {activeTab === "form" ? (
+              <>
+                <WorkflowConfigFormSection
+                  draft={draft}
+                  setDraft={setDraft}
+                  saving={saving}
+                  statusMessage={statusMessage}
+                  actionError={actionError}
+                  onSaveConfig={() => void runConfigMutation(() => saveWorkflowConfig(projectPath, draftToConfigInput(draft)), t("novel.workflowEditor.savedStatus"))}
+                  onResetConfig={() => void runConfigMutation(() => resetWorkflowConfig(projectPath), t("novel.workflowEditor.resetStatus"))}
+                />
+                <WorkflowReadOnlyLedgerSection snapshot={snapshot} />
+              </>
+            ) : (
+              <WorkflowDagCanvas
+                mode={activeTab === "film" ? "film" : "workflow"}
                 draft={draft}
-                setDraft={setDraft}
-                saving={saving}
-                statusMessage={statusMessage}
-                actionError={actionError}
-                onSaveConfig={() => void runConfigMutation(() => saveWorkflowConfig(projectPath, draftToConfigInput(draft)), t("novel.workflowEditor.savedStatus"))}
-                onResetConfig={() => void runConfigMutation(() => resetWorkflowConfig(projectPath), t("novel.workflowEditor.resetStatus"))}
+                storyGraph={storyGraph}
+                onToggleSkillStage={(stage) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    disabledSkillStages: toggleListItem(prev.disabledSkillStages, stage),
+                  }))
+                }
               />
-              <WorkflowReadOnlyLedgerSection snapshot={snapshot} />
-            </>
-          ) : (
-            <WorkflowDagCanvas
-              mode={activeTab === "film" ? "film" : "workflow"}
-              draft={draft}
-              storyGraph={storyGraph}
-              onToggleSkillStage={(stage) =>
-                setDraft((prev) => ({
-                  ...prev,
-                  disabledSkillStages: toggleListItem(prev.disabledSkillStages, stage),
-                }))
-              }
-            />
-          )}
+            )}
+          </div>
         </>
       )}
     </ReportPage>

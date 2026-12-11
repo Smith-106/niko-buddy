@@ -27,7 +27,6 @@ import {
   type ChapterWriteRecovery,
 } from "./preview-panel-helpers"
 import { getNextChatExpanded } from "./chat-layout"
-import { DeAiPreviewDialog } from "@/components/novel/de-ai-preview-dialog"
 import { DeAiBatchDialog } from "@/components/novel/de-ai-batch-dialog"
 import { PreviewOutlineOverlays } from "./preview-outline-overlays"
 import { TextTransformPreviewDialog } from "@/components/novel/text-transform-preview-dialog"
@@ -52,6 +51,12 @@ const SnapshotViewer = lazy(async () => {
   const mod = await import("@/components/novel/snapshot-viewer")
   return { default: mod.SnapshotViewer }
 })
+
+const LazyDeAiPreviewDialog = lazy(() =>
+  import("@/components/novel/de-ai-preview-dialog").then((m) => ({
+    default: m.DeAiPreviewDialog,
+  })),
+)
 
 export interface PreviewPanelProps {
   /**
@@ -843,20 +848,24 @@ const PreviewDialogs = memo(function PreviewDialogs({
         onClosePersona={() => ui.setShowPersona(false)}
         t={t}
       />
-      <DeAiPreviewDialog
-        open={deAi.deAiPreviewOpen}
-        sourceContent={deAi.deAiSourceContent}
-        candidateContent={deAi.deAiCandidateContent}
-        mode={deAi.deAiMode}
-        detectResult={deAi.deAiDetectResult}
-        editResult={deAi.deAiEditResult}
-        editError={deAi.deAiEditError}
-        processing={deAi.deAiProcessing}
-        onModeChange={(mode) => void deAiHandlers.handleDeAiModeChange(mode)}
-        onApply={deAiHandlers.handleDeAiApply}
-        onSaveDraft={() => void deAiHandlers.handleDeAiSaveDraft()}
-        onClose={deAiHandlers.handleDeAiClose}
-      />
+      {deAi.deAiPreviewOpen ? (
+        <Suspense fallback={null}>
+          <LazyDeAiPreviewDialog
+            open={deAi.deAiPreviewOpen}
+            sourceContent={deAi.deAiSourceContent}
+            candidateContent={deAi.deAiCandidateContent}
+            mode={deAi.deAiMode}
+            detectResult={deAi.deAiDetectResult}
+            editResult={deAi.deAiEditResult}
+            editError={deAi.deAiEditError}
+            processing={deAi.deAiProcessing}
+            onModeChange={(mode) => void deAiHandlers.handleDeAiModeChange(mode)}
+            onApply={deAiHandlers.handleDeAiApply}
+            onSaveDraft={() => void deAiHandlers.handleDeAiSaveDraft()}
+            onClose={deAiHandlers.handleDeAiClose}
+          />
+        </Suspense>
+      ) : null}
       <DeAiBatchDialog
         open={deAi.batchDialogOpen}
         running={deAi.batchRunning}

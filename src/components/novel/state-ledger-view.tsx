@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, Backpack, Package, RefreshCw, Search, Sparkles, Users } from "lucide-react"
+import { useStudioTabs, type StudioTabsController } from "@/components/ui/studio-tabs"
 import { listDirectory, readFile } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
@@ -138,13 +139,13 @@ function StateLedgerToolbar({
   activeTab,
   showCultivation,
   searchQuery,
-  onTabChange,
+  tabsController,
   onSearchChange,
 }: {
   readonly activeTab: StateLedgerTab
   readonly showCultivation: boolean
   readonly searchQuery: string
-  readonly onTabChange: (tab: StateLedgerTab) => void
+  readonly tabsController: StudioTabsController<StateLedgerTab>
   readonly onSearchChange: (q: string) => void
 }) {
   const { t } = useTranslation()
@@ -159,8 +160,7 @@ function StateLedgerToolbar({
   return (
     <div className="editorial-paper-sheet flex flex-wrap items-center justify-between gap-2.5 p-3">
       <div
-        role="tablist"
-        aria-label={t("visualStudio.stateLedger.tabsAria")}
+        {...tabsController.getTabListProps(t("visualStudio.stateLedger.tabsAria"))}
         className="inline-flex flex-wrap items-center gap-1 rounded-full border border-border/75 bg-muted/35 p-0.5 text-xs"
       >
         {tabs.map((tab) => {
@@ -169,12 +169,9 @@ function StateLedgerToolbar({
           return (
             <button
               key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
+              {...tabsController.getTabProps(tab.id)}
               data-testid={`state-ledger-tab-${tab.id}`}
-              onClick={() => onTabChange(tab.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 selected
                   ? "bg-primary font-medium text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -596,6 +593,17 @@ export function StateLedgerView({
     if (!showCultivation && activeTab === "cultivation") setActiveTab("characters")
   }, [showCultivation, activeTab])
 
+  const visibleTabIds = useMemo<readonly StateLedgerTab[]>(
+    () => (showCultivation ? ["characters", "resources", "cultivation"] : ["characters", "resources"]),
+    [showCultivation],
+  )
+  const ledgerTabs = useStudioTabs<StateLedgerTab>({
+    ids: visibleTabIds,
+    activeId: activeTab,
+    onSelect: setActiveTab,
+    panelMounted: !loading && !loadError,
+  })
+
   const mutations = useStateLedgerMutations({
     ...loaderState, projectPath, setSaveError, characterSaver, resourceSaver, chapterScanner, bumpDataVersion,
   })
@@ -641,44 +649,46 @@ export function StateLedgerView({
       ) : (
         <>
           <StateLedgerKpiStrip kpis={kpis} showCultivation={showCultivation} />
-          <StateLedgerToolbar activeTab={activeTab} showCultivation={showCultivation} searchQuery={searchQuery} onTabChange={setActiveTab} onSearchChange={setSearchQuery} />
-          {activeTab === "characters" ? (
-            <StateLedgerCharacterPane
-              key={`chars:${projectPath}`}
-              rows={filteredRows}
-              vitalFilter={vitalFilter}
-              onVitalFilterChange={setVitalFilter}
-              saving={mutations.saving}
-              onSaveCharacter={mutations.handleSaveCharacter}
-              onJumpChapter={handleJumpChapter}
-              onInspectHolderItems={(holder) => { setHolderFilter(holder); setActiveTab("resources") }}
-            />
-          ) : activeTab === "resources" ? (
-            <StateLedgerResourcePane
-              key={`res:${projectPath}`}
-              entries={filteredResources}
-              holderFilter={holderFilter}
-              availableHolders={availableHolders}
-              onHolderFilterChange={setHolderFilter}
-              saving={mutations.saving}
-              reconciling={mutations.reconciling}
-              reconcilePreview={reconcilePreview}
-              onRecordEvent={mutations.handleRecordResource}
-              onRunReconcile={mutations.handleRunReconcile}
-              onApplyReconcile={mutations.handleApplyReconcile}
-              onDismissReconcile={() => setReconcilePreview(null)}
-              onJumpChapter={handleJumpChapter}
-            />
-          ) : (
-            <StateLedgerCultivationPane
-              key={`cult:${projectPath}`}
-              characters={cultivationCharacters}
-              realmBuckets={realmBuckets}
-              saving={mutations.saving}
-              onRecordBreakthrough={mutations.handleRecordBreakthrough}
-              onJumpChapter={handleJumpChapter}
-            />
-          )}
+          <StateLedgerToolbar activeTab={activeTab} showCultivation={showCultivation} searchQuery={searchQuery} tabsController={ledgerTabs} onSearchChange={setSearchQuery} />
+          <div {...ledgerTabs.getTabPanelProps(activeTab)}>
+            {activeTab === "characters" ? (
+              <StateLedgerCharacterPane
+                key={`chars:${projectPath}`}
+                rows={filteredRows}
+                vitalFilter={vitalFilter}
+                onVitalFilterChange={setVitalFilter}
+                saving={mutations.saving}
+                onSaveCharacter={mutations.handleSaveCharacter}
+                onJumpChapter={handleJumpChapter}
+                onInspectHolderItems={(holder) => { setHolderFilter(holder); setActiveTab("resources") }}
+              />
+            ) : activeTab === "resources" ? (
+              <StateLedgerResourcePane
+                key={`res:${projectPath}`}
+                entries={filteredResources}
+                holderFilter={holderFilter}
+                availableHolders={availableHolders}
+                onHolderFilterChange={setHolderFilter}
+                saving={mutations.saving}
+                reconciling={mutations.reconciling}
+                reconcilePreview={reconcilePreview}
+                onRecordEvent={mutations.handleRecordResource}
+                onRunReconcile={mutations.handleRunReconcile}
+                onApplyReconcile={mutations.handleApplyReconcile}
+                onDismissReconcile={() => setReconcilePreview(null)}
+                onJumpChapter={handleJumpChapter}
+              />
+            ) : (
+              <StateLedgerCultivationPane
+                key={`cult:${projectPath}`}
+                characters={cultivationCharacters}
+                realmBuckets={realmBuckets}
+                saving={mutations.saving}
+                onRecordBreakthrough={mutations.handleRecordBreakthrough}
+                onJumpChapter={handleJumpChapter}
+              />
+            )}
+          </div>
         </>
       )}
     </div>

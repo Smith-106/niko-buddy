@@ -153,6 +153,16 @@ function dropPendingStreamTokens(conversationId: string): void {
   }
 }
 
+function canAcceptStreamUpdate(
+  state: Pick<ChatState, "conversations" | "streamingContents">,
+  conversationId: string,
+): boolean {
+  return (
+    state.conversations.some((c) => c.id === conversationId) ||
+    conversationId in state.streamingContents
+  )
+}
+
 /** Flush buffered stream tokens into state (single set). Tests call this explicitly. */
 export function flushStreamTokens(conversationId?: string): void {
   const ids = conversationId !== undefined
@@ -160,21 +170,25 @@ export function flushStreamTokens(conversationId?: string): void {
     : [...new Set([...Object.keys(pendingStreamTokens), ...Object.keys(pendingStreamReplaces)])]
   if (ids.length === 0) return
   useChatStore.setState((prev) => {
-    const next = { ...prev.streamingContents }
+    let next: Record<string, string> | null = null
     for (const id of ids) {
       const replace = pendingStreamReplaces[id]
       if (replace !== undefined) {
-        next[id] = replace
         delete pendingStreamReplaces[id]
         delete pendingStreamReplaceDeltas[id]
+        if (!canAcceptStreamUpdate(prev, id)) continue
+        if (next === null) next = { ...prev.streamingContents }
+        next[id] = replace
         continue
       }
       const pending = pendingStreamTokens[id]
       if (pending === undefined) continue
-      next[id] = (next[id] ?? "") + pending
       delete pendingStreamTokens[id]
+      if (!canAcceptStreamUpdate(prev, id)) continue
+      if (next === null) next = { ...prev.streamingContents }
+      next[id] = (next[id] ?? "") + pending
     }
-    return { streamingContents: next }
+    return next === null ? prev : { streamingContents: next }
   })
   if (!hasPendingStreamData() && streamFlushTimer !== null) {
     clearTimeout(streamFlushTimer)
@@ -365,22 +379,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   appendStreamToken: (token, conversationId) => {
+    if (!canAcceptStreamUpdate(get(), conversationId)) {
+      dropPendingStreamTokens(conversationId)
+      return
+    }
     pendingStreamTokens[conversationId] = (pendingStreamTokens[conversationId] ?? "") + token
     scheduleStreamFlush()
   },
 
   setStreamingContent: (content, conversationId) => {
+    const state = get()
+    if (!canAcceptStreamUpdate(state, conversationId)) {
+      dropPendingStreamTokens(conversationId)
+      return
+    }
     if (content === "") {
       // 显式清空优先：丢弃该会话缓冲（与旧语义一致），同步清零。
       dropPendingStreamTokens(conversationId)
-      set((prev) => ({
-        streamingContents: { ...prev.streamingContents, [conversationId]: "" },
-      }))
+      set((prev) => {
+        if (!canAcceptStreamUpdate(prev, conversationId)) return prev
+        return {
+          streamingContents: { ...prev.streamingContents, [conversationId]: "" },
+        }
+      })
       return
     }
     // P0-7 + AUD-P03：非空整体替换走批刷，但仅按相对已提交长度的增量计入 1KB 阈值；
     // 否则正文超过 1024 字符后每次替换都会触发同步刷盘，批刷彻底失效。
-    const committedLen = get().streamingContents[conversationId]?.length ?? 0
+    const committedLen = state.streamingContents[conversationId]?.length ?? 0
     const deltaChars = Math.abs(content.length - committedLen)
     dropPendingStreamTokens(conversationId)
     pendingStreamReplaces[conversationId] = content
@@ -390,10 +416,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   finalizeStream: (content, references, targetConvId) => {
     const st = get()
-    dropPendingStreamTokens(targetConvId ?? st.activeConversationId ?? "")
+    const resolvedConvId = targetConvId ?? st.activeConversationId
+    if (!resolvedConvId) return
+    dropPendingStreamTokens(resolvedConvId)
     set((prev) => {
       const convId = targetConvId ?? prev.activeConversationId
-      if (!convId) return {}
+      if (!convId) return prev
+      if (!prev.conversations.some((c) => c.id === convId)) {
+        if (!(convId in prev.streamingContents)) return prev
+        return {
+          streamingContents: withoutKey(prev.streamingContents, convId),
+        }
+      }
 
       const assistantMsg: DisplayMessage = {
         id: nextMsgId(),

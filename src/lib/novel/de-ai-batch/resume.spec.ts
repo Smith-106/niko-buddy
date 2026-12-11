@@ -17,10 +17,16 @@ import {
   deriveRemainingQueue,
   loadDeAiBatchState,
   resumeDeAiBatchState,
+  sanitizeDeAiBatchState,
   saveDeAiBatchState,
   updateDeAiBatchState,
 } from "./resume"
-import { DE_AI_BATCH_SCHEMA, type DeAiBatchState } from "./types"
+import {
+  DE_AI_BATCH_MAX_CHAPTER_NUMBER,
+  DE_AI_BATCH_MAX_QUEUE_LENGTH,
+  DE_AI_BATCH_SCHEMA,
+  type DeAiBatchState,
+} from "./types"
 
 function state(overrides: Partial<DeAiBatchState> = {}): DeAiBatchState {
   return {
@@ -172,5 +178,84 @@ describe("de-ai-batch resume — load/save", () => {
     })
     expect(updated?.perChapter[1].status).toBe("rejected")
     expect(statusMocks.buildNextStatus).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("DISC-006: resume 状态边界归一化（queue 去重截断 / perChapter 过滤非正整数键 / concurrency 夹紧）", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it("createDeAiBatchState 过滤非法与重复章节号、截断硬顶并夹紧 concurrency", () => {
+    const created = createDeAiBatchState({
+      batchId: "de-ai-sanitized",
+      queue: [3, 0, -2, 1.5, Number.NaN, DE_AI_BATCH_MAX_CHAPTER_NUMBER + 1, 3, 1, 2, 1],
+      concurrency: 99,
+      now: () => "2026-12-11T00:00:00.000Z",
+    })
+    expect(created.queue).toEqual([3, 1, 2])
+    expect(created.concurrency).toBe(5)
+
+    const capped = createDeAiBatchState({
+      batchId: "de-ai-capped",
+      queue: Array.from({ length: DE_AI_BATCH_MAX_QUEUE_LENGTH + 10 }, (_, i) => i + 1),
+      concurrency: 0,
+    })
+    expect(capped.queue).toHaveLength(DE_AI_BATCH_MAX_QUEUE_LENGTH)
+    expect(capped.concurrency).toBe(1)
+  })
+
+  it("loadDeAiBatchState 与 resumeDeAiBatchState 剔除非正整数/越界 perChapter 与 echoSignatures 键（绝无 NaN 键）", async () => {
+    const dirtyState = {
+      ...state({
+        phase: "paused",
+        concurrency: 99,
+        queue: [1, 1, 0, -1, 1.5, DE_AI_BATCH_MAX_CHAPTER_NUMBER + 1, 2, 2],
+      }),
+      perChapter: {
+        "1": { status: "running", attempts: 1 },
+        "2": { status: "ready", attempts: 1 },
+        "abc": { status: "ready", attempts: 1 },
+        "NaN": { status: "ready", attempts: 1 },
+        "0": { status: "ready", attempts: 1 },
+        "-3": { status: "ready", attempts: 1 },
+        "../status": { status: "ready", attempts: 1 },
+        [String(DE_AI_BATCH_MAX_CHAPTER_NUMBER + 1)]: { status: "ready", attempts: 1 },
+      },
+      echoSignatures: {
+        "1": { paragraphBuckets: [1, 0, 0, 0], sentenceLengthHash: 1, transitionDensityBucket: 0, length: 50, ngramHashes: [] },
+        "bad-key": { paragraphBuckets: [1, 0, 0, 0], sentenceLengthHash: 1, transitionDensityBucket: 0, length: 50, ngramHashes: [] },
+        "0": { paragraphBuckets: [1, 0, 0, 0], sentenceLengthHash: 1, transitionDensityBucket: 0, length: 50, ngramHashes: [] },
+      },
+    } as unknown as DeAiBatchState
+
+    statusMocks.loadNovelSessionStatus.mockResolvedValue({ de_ai_batch: dirtyState })
+    const loaded = await loadDeAiBatchState("/p")
+    expect(loaded).not.toBeNull()
+    expect(loaded!.concurrency).toBe(5)
+    expect(loaded!.queue).toEqual([1, 2])
+    expect(Object.keys(loaded!.perChapter)).toEqual(["1", "2"])
+    expect(Object.prototype.hasOwnProperty.call(loaded!.perChapter, "NaN")).toBe(false)
+    expect(Object.keys(loaded!.echoSignatures ?? {})).toEqual(["1"])
+
+    const resumed = resumeDeAiBatchState(dirtyState, () => "2026-12-11T01:00:00.000Z")
+    expect(resumed.phase).toBe("running")
+    expect(resumed.concurrency).toBe(5)
+    expect(resumed.queue).toEqual([1, 2])
+    expect(Object.keys(resumed.perChapter)).toEqual(["1", "2"])
+    expect(resumed.perChapter[1].status).toBe("pending")
+    expect(resumed.perChapter[2].status).toBe("ready")
+    expect(Object.prototype.hasOwnProperty.call(resumed.perChapter, "NaN")).toBe(false)
+    expect(Object.keys(resumed.echoSignatures ?? {})).toEqual(["1"])
+    expect(deriveRemainingQueue(dirtyState)).toEqual([1])
+
+    // 全部非法的 echoSignatures 键清洗后不留脏属性
+    const onlyBadEcho = sanitizeDeAiBatchState({
+      ...state(),
+      echoSignatures: {
+        "NaN": { paragraphBuckets: [], sentenceLengthHash: 0, transitionDensityBucket: 0, length: 0, ngramHashes: [] },
+      } as unknown as DeAiBatchState["echoSignatures"],
+    })
+    expect(onlyBadEcho.echoSignatures).toBeUndefined()
   })
 })

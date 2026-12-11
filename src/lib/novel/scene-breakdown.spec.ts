@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { StreamCallbacks } from "@/lib/llm-client"
+import { logger } from "@/lib/utils"
 import type { ContextPack } from "./context-engine"
 import type { NovelConfig } from "@/stores/wiki-store"
+import type { NovelSessionStatus, NovelSessionStatusMutator } from "./novel-session-status"
+import { emptyDecisionGates } from "./deep-chapter-decision-gates"
 
 /**
  * EPIC-002 / ADR-30 / TASK-011: scene-breakdown spec.
@@ -62,17 +65,14 @@ const mocks = vi.hoisted(() => ({
   writeFileAtomic: vi.fn(async (_path: string, _contents: string): Promise<void> => {}),
   createDirectory: vi.fn(async (_path: string): Promise<void> => {}),
   deleteFile: vi.fn(async (_path: string): Promise<void> => {}),
-  // loadNovelSessionStatus returns Promise<NovelSessionStatus | null> — typed
-  // loosely (any) so mockResolvedValue({...}) accepts a full status object
-  // without TS narrowing the return to `null`.
-  loadStatus: vi.fn(async (_projectPath: string): Promise<unknown> => null),
-  // persistCheckpointBase signature: (projectPath, sessionId, next, evidenceEntries?)
-  persistCheckpoint: vi.fn(async (
-    _projectPath: string,
-    _sessionId: string,
-    _next: unknown,
-    _evidence?: string[],
-  ): Promise<void> => {}),
+  // updateNovelSessionStatus mock — defaults to passing null (no session)
+  // to the mutator unless overridden; realUpdateStatus captures the actual
+  // locked implementation for concurrent RMW regression tests.
+  updateStatus: vi.fn(
+    async (_projectPath: string, mutator: NovelSessionStatusMutator): Promise<NovelSessionStatus | null> =>
+      mutator(null),
+  ),
+  realUpdateStatus: null as null | ((projectPath: string, mutator: NovelSessionStatusMutator) => Promise<NovelSessionStatus | null>),
 }))
 
 vi.mock("@/lib/llm-client", async (importOriginal) => {
@@ -168,15 +168,18 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-// ADR-31 factory persistence: mock loadNovelSessionStatus + persistCheckpointBase
-// to assert factory invocation without hitting Tauri fs. buildNextStatus is a
-// pure function — keep the real implementation so delta-only construction works.
+// ADR-31 + DISC-002 factory persistence: mock updateNovelSessionStatus so unit
+// tests inspect mutator calls without hitting Tauri fs, while capturing the real
+// locked implementation for concurrency tests. buildNextStatus stays real.
 vi.mock("./novel-session-status", async () => {
   const actual = await vi.importActual<typeof import("./novel-session-status")>("./novel-session-status")
+  mocks.realUpdateStatus = actual.updateNovelSessionStatus
   return {
     ...actual,
-    loadNovelSessionStatus: mocks.loadStatus,
-    persistCheckpointBase: mocks.persistCheckpoint,
+    updateNovelSessionStatus: (
+      projectPath: string,
+      mutator: NovelSessionStatusMutator,
+    ) => mocks.updateStatus(projectPath, mutator),
   }
 })
 
@@ -222,14 +225,12 @@ beforeEach(() => {
   mocks.writeFileAtomic.mockReset()
   mocks.createDirectory.mockReset()
   mocks.deleteFile.mockReset()
-  mocks.loadStatus.mockReset()
-  mocks.persistCheckpoint.mockReset()
+  mocks.updateStatus.mockReset()
   mocks.readFile.mockResolvedValue("")
-  mocks.loadStatus.mockResolvedValue(null)
+  mocks.updateStatus.mockImplementation(async (_projectPath, mutator) => mutator(null))
   mocks.writeFileAtomic.mockResolvedValue(undefined)
   mocks.createDirectory.mockResolvedValue(undefined)
   mocks.deleteFile.mockResolvedValue(undefined)
-  mocks.persistCheckpoint.mockResolvedValue(undefined)
 })
 
 describe("EPIC-002 / ADR-30 / TASK-011: runSceneBreakdown", () => {
@@ -499,9 +500,8 @@ describe("EPIC-002 / ADR-31: persistSceneBreakdownDraft (Draft-first pending + f
     expect(payload.latency_ms).toBe(5678)
   })
 
-  it("ADR-31: no manual `const next: Status = {...}` block — uses buildNextStatus + persistCheckpointBase factory", async () => {
-    // Existing session present → factory path activates.
-    mocks.loadStatus.mockResolvedValue({
+  it("ADR-31 + DISC-002: uses updateNovelSessionStatus + buildNextStatus + mergeEvidenceRefs (deduped)", async () => {
+    const existingStatus: NovelSessionStatus = {
       session_id: "sess-1",
       schema_version: "1",
       source: "deep_chapter_generation",
@@ -511,47 +511,110 @@ describe("EPIC-002 / ADR-31: persistSceneBreakdownDraft (Draft-first pending + f
       active_step_index: 0,
       current_task: { task_id: "t1", conversation_id: "conv-1", user_request: "r", checkpoint_stage: "started", status: "running" },
       draft: { draft_id: "conv-1", file_path: "/P/.novel/drafts/conv-1.json", draft_status: "pending", updated_at: "2026-07-10T00:00:00.000Z" },
-      decision_gates: {},
-      evidence_refs: [],
+      decision_gates: emptyDecisionGates(),
+      evidence_refs: ["/P/.novel/existing.json", "/P/.novel/chapters/3/scenes.pending.json"],
+    }
+    let capturedNext: NovelSessionStatus | null = null
+    mocks.updateStatus.mockImplementationOnce(async (_pp, mutator) => {
+      capturedNext = await mutator(existingStatus)
+      return capturedNext
     })
 
     const result: SceneBreakdownResult = { scenes: [makeScene("scene-1", "t")] }
     await persistSceneBreakdownDraft("/P", "3", result)
 
-    // persistCheckpointBase (mocked) must be called — proving the factory path
-    // was taken, NOT a manual status.json write. Signature:
-    //   persistCheckpointBase(projectPath, sessionId, next, evidenceEntries?)
-    expect(mocks.persistCheckpoint).toHaveBeenCalledTimes(1)
-    const [projectPath, sessionId, nextStatus, evidenceEntries] = mocks.persistCheckpoint.mock.calls[0] as [
-      string,
-      string,
-      { session_id: string },
-      string[] | undefined,
-    ]
-    expect(projectPath).toBe("/P")
-    expect(sessionId).toBe("sess-1")
-    expect(nextStatus.session_id).toBe("sess-1")
-    // evidence_refs extended with the pending scene path (factory delta). The
-    // 4th arg is an array of evidence entries; check membership via some().
-    const evidence = (evidenceEntries as string[]) ?? []
-    expect(
-      evidence.some((p) => /\.novel\/chapters\/3\/scenes\.pending\.json$/.test(p)),
-    ).toBe(true)
+    expect(mocks.updateStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.updateStatus).toHaveBeenCalledWith("/P", expect.any(Function))
+    expect(capturedNext).not.toBeNull()
+    expect(capturedNext!.session_id).toBe("sess-1")
+    expect(capturedNext!.status).toBe("running")
+    expect(capturedNext!.evidence_refs).toEqual([
+      "/P/.novel/existing.json",
+      "/P/.novel/chapters/3/scenes.pending.json",
+    ])
   })
 
-  it("HARD-1: when no session exists, does NOT create a stub status.json (no-op on truth-source)", async () => {
-    mocks.loadStatus.mockResolvedValue(null)
+  it("HARD-1: when no session exists, mutator returns null and does NOT create a stub status.json", async () => {
+    let mutatorResult: NovelSessionStatus | null | undefined = undefined
+    mocks.updateStatus.mockImplementationOnce(async (_pp, mutator) => {
+      mutatorResult = await mutator(null)
+      return mutatorResult
+    })
     const result: SceneBreakdownResult = { scenes: [makeScene("scene-1", "t")] }
 
     await persistSceneBreakdownDraft("/P", "3", result)
 
-    // The pending artifact is still written (chapter-level product), but the
-    // session truth-source is NOT fabricated.
     expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
       expect.stringMatching(/scenes\.pending\.json$/),
       expect.any(String),
     )
-    expect(mocks.persistCheckpoint).not.toHaveBeenCalled()
+    expect(mocks.updateStatus).toHaveBeenCalledTimes(1)
+    expect(mutatorResult).toBeNull()
+  })
+
+  it("DISC-002: concurrent persistSceneBreakdownDraft / acceptSceneBreakdown / status updates preserve all fields under session lock", async () => {
+    const fsStore = new Map<string, string>()
+    const initialStatus: NovelSessionStatus = {
+      session_id: "sess-concurrent",
+      schema_version: "1",
+      source: "deep_chapter_generation",
+      created_at: "2026-07-10T00:00:00.000Z",
+      updated_at: "2026-07-10T00:00:00.000Z",
+      status: "running",
+      active_step_index: 2,
+      current_task: { task_id: "t1", conversation_id: "conv-1", user_request: "r", checkpoint_stage: "started", status: "running" },
+      draft: { draft_id: "conv-1", file_path: "/P-race/.novel/drafts/conv-1.json", draft_status: "pending", updated_at: "2026-07-10T00:00:00.000Z" },
+      decision_gates: emptyDecisionGates(),
+      evidence_refs: ["/P-race/.novel/initial.json"],
+    }
+    fsStore.set("/P-race/.novel/status.json", JSON.stringify(initialStatus))
+    fsStore.set(
+      "/P-race/.novel/chapters/2/scenes.pending.json",
+      JSON.stringify({ chapter_id: "2", scenes: [makeScene("scene-2", "旧屋地下室")] }),
+    )
+
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
+    mocks.readFile.mockImplementation(async (path: string) => {
+      await delay(5)
+      const val = fsStore.get(path)
+      if (val === undefined) throw new Error(`ENOENT: ${path}`)
+      return val
+    })
+    mocks.writeFileAtomic.mockImplementation(async (path: string, contents: string) => {
+      await delay(5)
+      fsStore.set(path, contents)
+    })
+    mocks.updateStatus.mockImplementation((pp, mutator) => mocks.realUpdateStatus!(pp, mutator))
+
+    const concurrentExternalUpdate = mocks.realUpdateStatus!("/P-race", async (existing) => {
+      if (!existing) return null
+      await delay(10)
+      return {
+        ...existing,
+        updated_at: new Date().toISOString(),
+        evidence_refs: [...existing.evidence_refs, "/P-race/.novel/concurrent-peer.json"],
+        active_step_index: 9,
+      }
+    })
+
+    await Promise.all([
+      persistSceneBreakdownDraft("/P-race", "3", { scenes: [makeScene("scene-3", "旧屋阁楼")] }),
+      concurrentExternalUpdate,
+      acceptSceneBreakdown("/P-race", "2"),
+    ])
+
+    const finalRaw = fsStore.get("/P-race/.novel/status.json")
+    expect(finalRaw).toBeTruthy()
+    const finalStatus = JSON.parse(finalRaw!) as NovelSessionStatus
+    expect(finalStatus.active_step_index).toBe(9)
+    expect(finalStatus.evidence_refs).toEqual(
+      expect.arrayContaining([
+        "/P-race/.novel/initial.json",
+        "/P-race/.novel/chapters/3/scenes.pending.json",
+        "/P-race/.novel/concurrent-peer.json",
+        "/P-race/.novel/chapters/2/scenes.json",
+      ]),
+    )
   })
 })
 
@@ -589,11 +652,11 @@ describe("EPIC-002 / ADR-08: acceptSceneBreakdown (pending → ready → accept 
     await expect(acceptSceneBreakdown("/P", "3")).rejects.toThrow(/JSON 解析失败/)
   })
 
-  it("ADR-31: threads formal accept through the factory when a session exists", async () => {
+  it("ADR-31 + DISC-002: threads formal accept through updateNovelSessionStatus + buildNextStatus when a session exists", async () => {
     mocks.readFile.mockResolvedValue(
       JSON.stringify({ chapter_id: "3", scenes: [makeScene("scene-1", "t")] }),
     )
-    mocks.loadStatus.mockResolvedValue({
+    const existingStatus: NovelSessionStatus = {
       session_id: "sess-1",
       schema_version: "1",
       source: "deep_chapter_generation",
@@ -603,23 +666,25 @@ describe("EPIC-002 / ADR-08: acceptSceneBreakdown (pending → ready → accept 
       active_step_index: 0,
       current_task: { task_id: "t1", conversation_id: "conv-1", user_request: "r", checkpoint_stage: "started", status: "running" },
       draft: { draft_id: "conv-1", file_path: "/P/.novel/drafts/conv-1.json", draft_status: "pending", updated_at: "2026-07-10T00:00:00.000Z" },
-      decision_gates: {},
-      evidence_refs: [],
+      decision_gates: emptyDecisionGates(),
+      evidence_refs: ["/P/.novel/chapters/3/scenes.pending.json"],
+    }
+    let capturedNext: NovelSessionStatus | null = null
+    mocks.updateStatus.mockImplementationOnce(async (_pp, mutator) => {
+      capturedNext = await mutator(existingStatus)
+      return capturedNext
     })
 
     await acceptSceneBreakdown("/P", "3")
 
-    expect(mocks.persistCheckpoint).toHaveBeenCalledTimes(1)
-    const [projectPath, sessionId, , evidenceEntries] = mocks.persistCheckpoint.mock.calls[0] as [
-      string,
-      string,
-      { session_id: string },
-      string[] | undefined,
-    ]
-    expect(projectPath).toBe("/P")
-    expect(sessionId).toBe("sess-1")
-    const evidence = (evidenceEntries as string[]) ?? []
-    expect(evidence.some((p) => /\.novel\/chapters\/3\/scenes\.json$/.test(p))).toBe(true)
+    expect(mocks.updateStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.updateStatus).toHaveBeenCalledWith("/P", expect.any(Function))
+    expect(capturedNext).not.toBeNull()
+    expect(capturedNext!.session_id).toBe("sess-1")
+    expect(capturedNext!.evidence_refs).toEqual([
+      "/P/.novel/chapters/3/scenes.pending.json",
+      "/P/.novel/chapters/3/scenes.json",
+    ])
   })
 
   it("tolerates pending payload without a scenes array (formal scenes [])", async () => {
@@ -644,10 +709,62 @@ describe("EPIC-002 / ADR-30: deleteChapterScenes (cascade-delete co-located)", (
     expect(deletedPaths.some((p) => /\.novel\/chapters\/3\/scenes\.json$/.test(p))).toBe(true)
   })
 
-  it("is idempotent — missing files are swallowed (Promise.allSettled)", async () => {
-    mocks.deleteFile.mockRejectedValue(new Error("ENOENT"))
-    // Should not throw.
-    await expect(deleteChapterScenes("/P", "3")).resolves.toBeUndefined()
+  it("is idempotent — ENOENT missing files are ignored without warning", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      mocks.deleteFile.mockRejectedValue(new Error("ENOENT: no such file or directory"))
+      await expect(deleteChapterScenes("/P", "3")).resolves.toBeUndefined()
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("DISC-013: logs via logger.warn and rethrows non-ENOENT IO errors while still attempting sibling delete", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const eacces = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+    try {
+      mocks.deleteFile
+        .mockRejectedValueOnce(eacces)
+        .mockResolvedValueOnce(undefined)
+
+      await expect(deleteChapterScenes("/P", "3")).rejects.toThrow("EACCES: permission denied")
+      expect(mocks.deleteFile).toHaveBeenCalledTimes(2)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "Scene Breakdown",
+        "deleteChapterScenes failed",
+        expect.objectContaining({
+          path: "/P/.novel/chapters/3/scenes.pending.json",
+          error: "EACCES: permission denied",
+        }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("DISC-013: rethrows formal-file EACCES when pending file is ENOENT", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const enoent = Object.assign(new Error("not found"), { code: "ENOENT" })
+    const eacces = Object.assign(new Error("EACCES: formal locked"), { code: "EACCES" })
+    try {
+      mocks.deleteFile
+        .mockRejectedValueOnce(enoent)
+        .mockRejectedValueOnce(eacces)
+
+      await expect(deleteChapterScenes("/P", "3")).rejects.toThrow("EACCES: formal locked")
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "Scene Breakdown",
+        "deleteChapterScenes failed",
+        expect.objectContaining({
+          path: "/P/.novel/chapters/3/scenes.json",
+          error: "EACCES: formal locked",
+        }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

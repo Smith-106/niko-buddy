@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { registerProjectResetCallback } from "@/lib/project-reset-registry";
 import type { AgentChatMessage, SimulationMode, StoryFramework, SimulationReport, SimulationResultStatus, SimulationResumePoint, StoryDraft, ExtractionResult, FrameworkBinding, SimulationDebugTrace, TimelineEvent, StagedEventPool, RumorEvent, NovelAgent, SimulationBranch, DirectorEvaluation, SimulationHistoryEntry, SerializedSimulationSnapshot, SavedInterview } from "@/lib/novel/director"
 
 export interface SavedSimulationResult {
@@ -571,10 +572,18 @@ export const useStorySimulationStore = create<StorySimulationState>((set, get) =
     if (infoTimer !== null) clearTimeout(infoTimer);
     set((state) => ({
       phase: "idle",
+      mode: "event-driven",
+      userIdea: "",
+      targetWords: 10000,
+      sourceChapters: 10,
+      simulationRounds: 0,
       extractionResult: null,
       currentFramework: null,
       currentReport: null,
       currentDraft: null,
+      frameworks: [],
+      selectedFrameworkId: null,
+      binding: null,
       error: null,
       errorRevision: state.errorRevision + 1,
       infoMessage: null,
@@ -585,6 +594,7 @@ export const useStorySimulationStore = create<StorySimulationState>((set, get) =
       debugTraces: [],
       activeChatAgent: null,
       agentChatMessages: [],
+      listRefreshKey: 0,
       savedResults: [],
       selectedResultId: null,
       showInterviewHistory: false,
@@ -601,6 +611,7 @@ export const useStorySimulationStore = create<StorySimulationState>((set, get) =
       activeBranchId: null,
       compareBranchIds: [],
       isCompareMode: false,
+      interruptedSimStates: {},
       history: [],
       historyIndex: -1,
       isPlaying: false,
@@ -628,6 +639,10 @@ export const useStorySimulationStore = create<StorySimulationState>((set, get) =
       };
     }),
 }));
+
+registerProjectResetCallback("stores:story-simulation", () => {
+  useStorySimulationStore.getState().reset();
+});
 
 export function calculateBranchScore(
   directorEvaluations: DirectorEvaluation[],

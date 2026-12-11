@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react"
 import {
   Dialog,
   DialogContent,
@@ -6,7 +7,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { MonacoDiffEditor } from "./monaco-diff-editor"
+import { useStudioTabs, type StudioTabPanelProps } from "@/components/ui/studio-tabs"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { cn } from "@/lib/utils"
@@ -19,6 +20,19 @@ import {
   DE_AI_TIER_LABEL_KEY,
   DE_AI_TIER_MECHANICAL_KEY,
 } from "./de-ai-hit-labels"
+
+const LazyMonacoDiffEditor = lazy(() =>
+  import("./monaco-diff-editor").then((m) => ({
+    default: m.MonacoDiffEditor,
+  })),
+)
+
+const DE_AI_MODES: readonly DeAiMode[] = ["detect", "rewrite", "edit"]
+const DE_AI_MODE_TABS: ReadonlyArray<{ id: DeAiMode; labelKey: string }> = [
+  { id: "detect", labelKey: "novel.deai.modeDetect" },
+  { id: "rewrite", labelKey: "novel.deai.modeRewrite" },
+  { id: "edit", labelKey: "novel.deai.modeEdit" },
+]
 
 export interface DeAiPreviewDialogProps {
   open: boolean
@@ -95,6 +109,159 @@ function DeAiStructuralSignalsPanel({ detectResult, t }: { detectResult?: DeAiDe
   )
 }
 
+function DeAiDetectPanel({
+  detectResult,
+  sourceContent,
+  t,
+  panelProps,
+}: {
+  detectResult?: DeAiDetectResult | null
+  sourceContent: string
+  t: TFunction
+  panelProps: StudioTabPanelProps
+}) {
+  const hitsCount = detectResult?.hits?.length ?? 0
+  const slopPenalty = detectResult?.slopPenalty ?? 0
+  const slopClass = detectResult?.slopClass ?? "clean"
+  const slopClassKey = DE_AI_SLOP_CLASS_KEYS[slopClass]
+
+  return (
+    <div {...panelProps} className="flex flex-col gap-3 py-1">
+      <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+        <span className="font-medium">
+          {hitsCount > 0
+            ? t("novel.deai.findingsSummary", { count: hitsCount, penalty: slopPenalty.toFixed(1) })
+            : t("novel.deai.noFindings")}
+        </span>
+        <span
+          className={cn(
+            "rounded-full px-2 py-0.5 text-xs font-semibold",
+            slopClass === "clean" && "border border-success/30 bg-success/10 text-success-foreground",
+            slopClass === "warn" && "border border-warning/35 bg-warning/10 text-warning-foreground",
+            slopClass === "block" && "border border-destructive/35 bg-destructive/10 text-destructive",
+          )}
+        >
+          {slopClassKey ? t(slopClassKey) : slopClass}
+        </span>
+      </div>
+      <DeAiStructuralSignalsPanel detectResult={detectResult} t={t} />
+      {hitsCount > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <div className="text-xs font-semibold text-muted-foreground">
+            {t("novel.deai.detectHitsTitle")} ({hitsCount})
+          </div>
+          <div className="max-h-36 overflow-y-auto rounded-md border divide-y text-xs">
+            {detectResult!.hits.map((hit) => {
+              const categoryKey = DE_AI_HIT_CATEGORY_KEYS[hit.category]
+              const suggestionKey = DE_AI_HIT_SUGGESTION_KEYS[hit.suggestion]
+              return (
+                <div key={hit.id} className="flex items-center justify-between px-2.5 py-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-destructive">「{hit.term}」</span>
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                      {categoryKey ? t(categoryKey) : hit.category}
+                    </span>
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                      {hit.tier === "slop"
+                        ? t(DE_AI_TIER_MECHANICAL_KEY)
+                        : t(DE_AI_TIER_LABEL_KEY, { tier: hit.tier })}
+                    </span>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {suggestionKey ? t(suggestionKey) : hit.suggestion}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1.5">
+        <div className="text-xs font-semibold text-muted-foreground">
+          {t("novel.deai.detectMarkedPreview")}
+        </div>
+        <div
+          data-testid="de-ai-marked-preview"
+          className="h-64 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-3 text-xs font-mono leading-relaxed select-text"
+        >
+          {detectResult?.markedText || sourceContent}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function DeAiDiffPanel({
+  open,
+  currentMode,
+  sourceContent,
+  candidateContent,
+  editResult,
+  hasParseError,
+  hasFailed,
+  failedCount,
+  appliedCount,
+  t,
+  panelProps,
+}: {
+  open: boolean
+  currentMode: DeAiMode
+  sourceContent: string
+  candidateContent: string
+  editResult?: DeAiSpanApplyResult | null
+  hasParseError: boolean
+  hasFailed: boolean
+  failedCount: number
+  appliedCount: number
+  t: TFunction
+  panelProps: StudioTabPanelProps
+}) {
+  return (
+    <div {...panelProps} className="flex flex-col gap-2">
+      {currentMode === "edit" && (editResult || hasParseError) && (
+        <div
+          data-testid="de-ai-edit-status"
+          className={cn(
+            "flex items-center justify-between rounded-lg border px-3 py-2 text-xs",
+            hasFailed || hasParseError
+              ? "border-destructive/35 bg-destructive/10 text-destructive"
+              : "border-success/35 bg-success/10 text-success-foreground",
+          )}
+        >
+          <span className="font-medium">
+            {hasParseError
+              ? t("novel.deai.editParseError")
+              : hasFailed
+                ? t("novel.deai.editConflictNotice", { failed: failedCount })
+                : appliedCount > 0
+                  ? t("novel.deai.editsSummary", { applied: appliedCount, failed: 0 })
+                  : t("novel.deai.editNoChanges")}
+          </span>
+        </div>
+      )}
+      {open ? (
+        <Suspense
+          fallback={
+            <div
+              data-testid="de-ai-monaco-loading"
+              className="flex h-[480px] items-center justify-center rounded-md border border-border/70 bg-muted/20 text-sm text-muted-foreground"
+            >
+              {t("common.loading")}
+            </div>
+          }
+        >
+          <LazyMonacoDiffEditor
+            original={sourceContent}
+            modified={candidateContent}
+            height={currentMode === "edit" && (editResult || hasParseError) ? 440 : 480}
+          />
+        </Suspense>
+      ) : null}
+    </div>
+  )
+}
+
 export function DeAiPreviewDialog({
   open,
   sourceContent,
@@ -111,6 +278,14 @@ export function DeAiPreviewDialog({
 }: DeAiPreviewDialogProps) {
   const { t } = useTranslation()
   const currentMode = mode ?? DEFAULT_DE_AI_MODE
+  const modeTabs = useStudioTabs<DeAiMode>({
+    ids: DE_AI_MODES,
+    activeId: currentMode,
+    onSelect: (nextMode) => {
+      if (!processing) onModeChange?.(nextMode)
+    },
+    panelMounted: open,
+  })
 
   const hasFailed = Boolean(editResult && !editResult.ok)
   const failedCount = editResult && !editResult.ok ? editResult.failed.length : 0
@@ -124,11 +299,6 @@ export function DeAiPreviewDialog({
     candidateContent.trim().length === 0 ||
     (currentMode === "edit" && (hasFailed || hasParseError || nothingToApply))
 
-  const hitsCount = detectResult?.hits?.length ?? 0
-  const slopPenalty = detectResult?.slopPenalty ?? 0
-  const slopClass = detectResult?.slopClass ?? "clean"
-  const slopClassKey = DE_AI_SLOP_CLASS_KEYS[slopClass]
-
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <DialogContent className="sm:max-w-4xl">
@@ -136,159 +306,57 @@ export function DeAiPreviewDialog({
           <div className="flex items-center justify-between gap-4">
             <DialogTitle>{t("novel.deai.preview")}</DialogTitle>
             <div
+              {...modeTabs.getTabListProps(t("novel.deai.mode"))}
               className="flex items-center gap-1 rounded-lg bg-muted p-1 text-xs"
-              role="tablist"
-              aria-label={t("novel.deai.mode")}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={currentMode === "detect"}
-                data-testid="de-ai-mode-detect"
-                disabled={processing}
-                className={cn(
-                  "rounded-md px-3 py-1 font-medium transition-colors",
-                  currentMode === "detect"
-                    ? "bg-background text-foreground elevation-1"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-                onClick={() => onModeChange?.("detect")}
-              >
-                {t("novel.deai.modeDetect")}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={currentMode === "rewrite"}
-                data-testid="de-ai-mode-rewrite"
-                disabled={processing}
-                className={cn(
-                  "rounded-md px-3 py-1 font-medium transition-colors",
-                  currentMode === "rewrite"
-                    ? "bg-background text-foreground elevation-1"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-                onClick={() => onModeChange?.("rewrite")}
-              >
-                {t("novel.deai.modeRewrite")}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={currentMode === "edit"}
-                data-testid="de-ai-mode-edit"
-                disabled={processing}
-                className={cn(
-                  "rounded-md px-3 py-1 font-medium transition-colors",
-                  currentMode === "edit"
-                    ? "bg-background text-foreground elevation-1"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-                onClick={() => onModeChange?.("edit")}
-              >
-                {t("novel.deai.modeEdit")}
-              </button>
+              {DE_AI_MODE_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  {...modeTabs.getTabProps(tab.id)}
+                  data-testid={`de-ai-mode-${tab.id}`}
+                  disabled={processing}
+                  className={cn(
+                    "rounded-md px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    currentMode === tab.id
+                      ? "bg-background text-foreground elevation-1"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t(tab.labelKey)}
+                </button>
+              ))}
             </div>
           </div>
         </DialogHeader>
 
         {processing ? (
-          <div className="flex h-96 flex-col items-center justify-center gap-2 text-muted-foreground">
+          <div
+            {...modeTabs.getTabPanelProps(currentMode)}
+            className="flex h-96 flex-col items-center justify-center gap-2 text-muted-foreground"
+          >
             <div className="text-sm font-medium">{t("novel.deai.processing")}</div>
           </div>
         ) : currentMode === "detect" ? (
-          <div className="flex flex-col gap-3 py-1">
-            <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-3 py-2 text-xs">
-              <span className="font-medium">
-                {hitsCount > 0
-                  ? t("novel.deai.findingsSummary", { count: hitsCount, penalty: slopPenalty.toFixed(1) })
-                  : t("novel.deai.noFindings")}
-              </span>
-              <span
-                className={cn(
-                  "rounded-full px-2 py-0.5 text-xs font-semibold",
-                  slopClass === "clean" && "border border-success/30 bg-success/10 text-success-foreground",
-                  slopClass === "warn" && "border border-warning/35 bg-warning/10 text-warning-foreground",
-                  slopClass === "block" && "border border-destructive/35 bg-destructive/10 text-destructive",
-                )}
-              >
-                {slopClassKey ? t(slopClassKey) : slopClass}
-              </span>
-            </div>
-            <DeAiStructuralSignalsPanel detectResult={detectResult} t={t} />
-            {hitsCount > 0 && (
-              <div className="flex flex-col gap-1.5">
-                <div className="text-xs font-semibold text-muted-foreground">
-                  {t("novel.deai.detectHitsTitle")} ({hitsCount})
-                </div>
-                <div className="max-h-36 overflow-y-auto rounded-md border divide-y text-xs">
-                  {detectResult!.hits.map((hit) => {
-                    const categoryKey = DE_AI_HIT_CATEGORY_KEYS[hit.category]
-                    const suggestionKey = DE_AI_HIT_SUGGESTION_KEYS[hit.suggestion]
-                    return (
-                      <div key={hit.id} className="flex items-center justify-between px-2.5 py-1.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-destructive">「{hit.term}」</span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                            {categoryKey ? t(categoryKey) : hit.category}
-                          </span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                            {hit.tier === "slop"
-                              ? t(DE_AI_TIER_MECHANICAL_KEY)
-                              : t(DE_AI_TIER_LABEL_KEY, { tier: hit.tier })}
-                          </span>
-                        </div>
-                        <span className="text-xs text-muted-foreground">
-                          {suggestionKey ? t(suggestionKey) : hit.suggestion}
-                        </span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1.5">
-              <div className="text-xs font-semibold text-muted-foreground">
-                {t("novel.deai.detectMarkedPreview")}
-              </div>
-              <div
-                data-testid="de-ai-marked-preview"
-                className="h-64 overflow-y-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-3 text-xs font-mono leading-relaxed select-text"
-              >
-                {detectResult?.markedText || sourceContent}
-              </div>
-            </div>
-          </div>
+          <DeAiDetectPanel
+            detectResult={detectResult}
+            sourceContent={sourceContent}
+            t={t}
+            panelProps={modeTabs.getTabPanelProps("detect")}
+          />
         ) : (
-          <div className="flex flex-col gap-2">
-            {currentMode === "edit" && (editResult || hasParseError) && (
-              <div
-                data-testid="de-ai-edit-status"
-                className={cn(
-                  "flex items-center justify-between rounded-lg border px-3 py-2 text-xs",
-                  hasFailed || hasParseError
-                    ? "border-destructive/35 bg-destructive/10 text-destructive"
-                    : "border-success/35 bg-success/10 text-success-foreground",
-                )}
-              >
-                <span className="font-medium">
-                  {hasParseError
-                    ? t("novel.deai.editParseError")
-                    : hasFailed
-                      ? t("novel.deai.editConflictNotice", { failed: failedCount })
-                      : appliedCount > 0
-                        ? t("novel.deai.editsSummary", { applied: appliedCount, failed: 0 })
-                        : t("novel.deai.editNoChanges")}
-                </span>
-              </div>
-            )}
-            <MonacoDiffEditor
-              original={sourceContent}
-              modified={candidateContent}
-              height={currentMode === "edit" && (editResult || hasParseError) ? 440 : 480}
-            />
-          </div>
+          <DeAiDiffPanel
+            open={open}
+            currentMode={currentMode}
+            sourceContent={sourceContent}
+            candidateContent={candidateContent}
+            editResult={editResult}
+            hasParseError={hasParseError}
+            hasFailed={hasFailed}
+            failedCount={failedCount}
+            appliedCount={appliedCount}
+            t={t}
+            panelProps={modeTabs.getTabPanelProps(currentMode)}
+          />
         )}
 
         {currentMode === "detect" ? (

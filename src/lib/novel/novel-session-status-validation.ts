@@ -16,6 +16,16 @@ import {
   BOOK_OPTIMIZATION_SCHEMA_LITERAL,
   bookOptimizationGateSnapshotSchema,
 } from "./book-optimization/schema"
+import {
+  DE_AI_BATCH_MAX_CHAPTER_NUMBER,
+  DE_AI_BATCH_MAX_CONCURRENCY,
+  DE_AI_BATCH_MAX_QUEUE_LENGTH,
+  DE_AI_BATCH_MIN_CHAPTER_NUMBER,
+  DE_AI_BATCH_MIN_CONCURRENCY,
+  DE_AI_BATCH_PHASES,
+  DE_AI_BATCH_SCHEMA,
+  DE_AI_CHAPTER_STATUSES,
+} from "./de-ai-batch/types"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { decideDraftAdoptionGate } from "./deep-chapter-decision-gates"
 import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
@@ -547,6 +557,60 @@ const bookOptimizationChapterStateLoadSchema = z
   })
   .passthrough()
 
+const deAiBatchChapterKeyRegex = /^(?:[1-9]\d{0,4}|100000)$/
+
+const deAiChapterStateLoadSchema = z
+  .object({
+    status: z.enum(DE_AI_CHAPTER_STATUSES),
+    attempts: z.number().int().nonnegative(),
+    lastError: z.string().optional(),
+    dualPassScore: z.number().finite().optional(),
+    draftPath: z.string().optional(),
+    selfCheckSummary: z.string().optional(),
+    preserveMissing: z.array(z.string()).optional(),
+    updatedAt: z.string().optional(),
+  })
+  .passthrough()
+
+const deAiEchoSignatureLoadSchema = z
+  .object({
+    paragraphBuckets: z.array(z.number().finite()),
+    sentenceLengthHash: z.number().finite(),
+    transitionDensityBucket: z.number().finite(),
+    length: z.number().finite().nonnegative(),
+    ngramHashes: z.array(z.number().finite()),
+  })
+  .passthrough()
+
+const deAiBatchStateLoadSchema = z
+  .object({
+    schemaVersion: z.literal(DE_AI_BATCH_SCHEMA),
+    batchId: z.string().min(1),
+    phase: z.enum(DE_AI_BATCH_PHASES),
+    concurrency: z
+      .number()
+      .int()
+      .min(DE_AI_BATCH_MIN_CONCURRENCY)
+      .max(DE_AI_BATCH_MAX_CONCURRENCY),
+    genre: z.string().optional(),
+    startedAt: z.string().optional(),
+    updatedAt: z.string(),
+    queue: z
+      .array(
+        z
+          .number()
+          .int()
+          .min(DE_AI_BATCH_MIN_CHAPTER_NUMBER)
+          .max(DE_AI_BATCH_MAX_CHAPTER_NUMBER),
+      )
+      .max(DE_AI_BATCH_MAX_QUEUE_LENGTH),
+    perChapter: z.record(z.string().regex(deAiBatchChapterKeyRegex), deAiChapterStateLoadSchema),
+    echoSignatures: z
+      .record(z.string().regex(deAiBatchChapterKeyRegex), deAiEchoSignatureLoadSchema)
+      .optional(),
+  })
+  .passthrough()
+
 const bookOptimizationStateLoadSchema = z
   .object({
     schemaVersion: z.literal(BOOK_OPTIMIZATION_SCHEMA_LITERAL),
@@ -641,6 +705,7 @@ const novelSessionStatusLoadSchema = z
       })
       .passthrough()
       .optional(),
+    de_ai_batch: deAiBatchStateLoadSchema.optional(),
     book_optimization: bookOptimizationStateLoadSchema.optional(),
     book_completed: z.boolean().optional(),
   })

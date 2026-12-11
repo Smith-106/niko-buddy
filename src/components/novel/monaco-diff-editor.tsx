@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { DiffEditor, type DiffOnMount } from "@monaco-editor/react"
-import { configureMonaco } from "@/lib/novel"
+import { configureMonaco } from "@/lib/novel/tools"
 import { isDarkEffectiveTheme, readEffectiveThemeFromDocument } from "@/lib/theme-utils"
 
 // P0-15：loader.config 全局 once，多实例/多路由不再重复初始化。
