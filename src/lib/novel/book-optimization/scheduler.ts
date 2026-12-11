@@ -592,7 +592,11 @@ async function resolveInitialBatchState(input: {
   admitted: number[]
   forceFresh: boolean
   now: () => string
-}): Promise<{ state: BookOptimizationState; canResume: boolean }> {
+}): Promise<{
+  state: BookOptimizationState
+  canResume: boolean
+  initialPhase: BookOptimizationState["phase"] | null
+}> {
   const existing = input.forceFresh ? null : await loadBookOptimizationState(input.projectPath)
   const canResume =
     existing !== null
@@ -616,36 +620,42 @@ async function resolveInitialBatchState(input: {
         now: input.now,
       })
 
-  return { state, canResume }
+  return { state, canResume, initialPhase: existing?.phase ?? null }
 }
 
 async function persistResumedBatchState(
   projectPath: string,
   state: BookOptimizationState,
-  forceFresh: boolean,
+  initialPhase: BookOptimizationState["phase"] | null,
   now: () => string,
 ): Promise<BookOptimizationState> {
   let blockedChapters: number[] = []
   let discardedSnapshot: BookOptimizationState | null = null
   let alreadyCompletedSnapshot: BookOptimizationState | null = null
   let blockedByConcurrentRunning = false
+  let blockedByReplacedBatch = false
   const merged = await updateBookOptimizationState(projectPath, async (current) => {
     if (!current || current.batchId !== state.batchId) {
-      if (!forceFresh) {
-        if (current && current.schemaVersion === BOOK_OPTIMIZATION_SCHEMA && current.phase === "running") {
-          blockedByConcurrentRunning = true
-          return null
-        }
-        const unaccepted = await detectUnacceptedDraftChapters(projectPath, current)
-        if (unaccepted.length > 0) {
-          blockedChapters = unaccepted
-          return null
-        }
+      if (current && current.schemaVersion === BOOK_OPTIMIZATION_SCHEMA && current.phase === "running") {
+        blockedByConcurrentRunning = true
+        return null
       }
-      return state
+      const unaccepted = await detectUnacceptedDraftChapters(projectPath, current)
+      if (unaccepted.length > 0) {
+        blockedChapters = unaccepted
+        return null
+      }
+      // 续跑目标批次已被并发替换或清理，绝不回写锁前旧快照复活过期批次。
+      blockedByReplacedBatch = true
+      return null
     }
     if (current.phase === "idle") {
       discardedSnapshot = current
+      return null
+    }
+    // 非崩溃恢复路径（锁前并非 running）若在持锁时发现同批次已被并发拉起运行，拒绝重入并保护在途章节。
+    if (initialPhase !== "running" && current.phase === "running") {
+      blockedByConcurrentRunning = true
       return null
     }
     const normalizedCurrent = sanitizeBookOptimizationBatchState(current)
@@ -674,6 +684,9 @@ async function persistResumedBatchState(
   if (blockedChapters.length > 0) {
     throw new BookOptimizationUnacceptedDraftsError(blockedChapters)
   }
+  if (blockedByReplacedBatch) {
+    throw new Error("整书优化待续跑批次已被并发替换或清理，已中止本次恢复以避免覆盖当前状态。")
+  }
   return merged ?? state
 }
 
@@ -681,11 +694,12 @@ async function persistInitialBatchState(
   projectPath: string,
   state: BookOptimizationState,
   canResume: boolean,
+  initialPhase: BookOptimizationState["phase"] | null,
   forceFresh: boolean,
   now: () => string,
 ): Promise<BookOptimizationState> {
   if (canResume) {
-    return persistResumedBatchState(projectPath, state, forceFresh, now)
+    return persistResumedBatchState(projectPath, state, initialPhase, now)
   }
 
   // 防御性守卫：空队列批次绝不清理既有草稿，也绝不覆写 status.json。
@@ -890,7 +904,7 @@ export async function runBookOptimization(
     now,
   })
   let state = sanitizeBookOptimizationBatchState(resolved.state)
-  const { canResume } = resolved
+  const { canResume, initialPhase } = resolved
   const initialPolicy = state.policy
 
   const remaining = deriveRemainingOptimizationQueue(state)
@@ -918,7 +932,7 @@ export async function runBookOptimization(
   ])
 
   state = sanitizeBookOptimizationBatchState(
-    await persistInitialBatchState(projectPath, state, canResume, forceFresh, now),
+    await persistInitialBatchState(projectPath, state, canResume, initialPhase, forceFresh, now),
   )
   const activePolicy = state.policy
   const effectiveRemaining = deriveRemainingOptimizationQueue(state)

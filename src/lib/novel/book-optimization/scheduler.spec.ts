@@ -1701,5 +1701,136 @@ describe("book-optimization scheduler & draft-first accept", () => {
     expect(afterUnacceptedBlock?.batchId).toBe("race-other-completed-batch")
     expect(afterUnacceptedBlock?.perChapter[2]?.status).toBe("ready")
     expect(evalSpy).not.toHaveBeenCalled()
+
+    // 场景 4（CONF-NEW-02-R1）：续跑加载规则期间，批次被替换为无未采纳草稿的非 running 新批次（全部 passed）或 status.json 被删 → fail-closed 绝不复活旧批次
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "race-stale-a",
+      phase: "paused",
+      policy: basePolicy,
+      startedAt: "2026-12-11T04:00:00.000Z",
+      updatedAt: "2026-12-11T04:01:00.000Z",
+      queue: [1, 2],
+      perChapter: { 1: { status: "passed", attempts: 1, retriesUsed: 0 } },
+    })
+    await expect(
+      runBookOptimization(PROJECT, {
+        policy: basePolicy,
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+          loadBookRulesReadOnly: async () => {
+            await saveBookOptimizationState(PROJECT, {
+              schemaVersion: "book-optimization/1.0",
+              batchId: "race-fresh-b-passed",
+              phase: "completed",
+              policy: basePolicy,
+              startedAt: "2026-12-11T04:02:00.000Z",
+              updatedAt: "2026-12-11T04:03:00.000Z",
+              queue: [1, 2],
+              perChapter: {
+                1: { status: "passed", attempts: 1, retriesUsed: 0 },
+                2: { status: "passed", attempts: 1, retriesUsed: 0 },
+              },
+            })
+            return { loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }
+          },
+          evaluateChapter: evalSpy,
+        },
+      }),
+    ).rejects.toThrow("整书优化待续跑批次已被并发替换或清理")
+    const afterReplacedPassed = await loadBookOptimizationState(PROJECT)
+    expect(afterReplacedPassed?.batchId).toBe("race-fresh-b-passed")
+    expect(afterReplacedPassed?.phase).toBe("completed")
+
+    // 场景 4b：续跑加载规则期间 status.json 被并发删除 → 同样 fail-closed 不复活旧批次
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "race-deleted-status",
+      phase: "paused",
+      policy: basePolicy,
+      startedAt: "2026-12-11T04:10:00.000Z",
+      updatedAt: "2026-12-11T04:11:00.000Z",
+      queue: [1, 2],
+      perChapter: { 1: { status: "passed", attempts: 1, retriesUsed: 0 } },
+    })
+    await expect(
+      runBookOptimization(PROJECT, {
+        policy: basePolicy,
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+          loadBookRulesReadOnly: async () => {
+            memFs.delete(`${PROJECT}/.novel/status.json`)
+            return { loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }
+          },
+          evaluateChapter: evalSpy,
+        },
+      }),
+    ).rejects.toThrow("整书优化待续跑批次已被并发替换或清理")
+    expect(await loadBookOptimizationState(PROJECT)).toBeNull()
+
+    // 场景 5（CONF-NEW-02-R2）：同一 paused batchId 两个并发续跑调用 → 第二个命中同批次 running 互斥守卫，绝不重置第一个的在途章节
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "race-double-resume",
+      phase: "paused",
+      policy: basePolicy,
+      startedAt: "2026-12-11T05:00:00.000Z",
+      updatedAt: "2026-12-11T05:01:00.000Z",
+      queue: [1, 2],
+      perChapter: { 1: { status: "passed", attempts: 1, retriesUsed: 0 } },
+    })
+    await expect(
+      runBookOptimization(PROJECT, {
+        policy: basePolicy,
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+          loadBookRulesReadOnly: async () => {
+            // 模拟第一个并发续跑者已抢先持锁把同 batchId 置为 running 且开始执行第 2 章
+            await saveBookOptimizationState(PROJECT, {
+              schemaVersion: "book-optimization/1.0",
+              batchId: "race-double-resume",
+              phase: "running",
+              policy: basePolicy,
+              startedAt: "2026-12-11T05:00:00.000Z",
+              updatedAt: "2026-12-11T05:02:00.000Z",
+              queue: [1, 2],
+              perChapter: {
+                1: { status: "passed", attempts: 1, retriesUsed: 0 },
+                2: { status: "running", attempts: 1, retriesUsed: 0 },
+              },
+            })
+            return { loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }
+          },
+          evaluateChapter: evalSpy,
+        },
+      }),
+    ).rejects.toThrow("整书优化已有运行中的并发批次")
+    const afterDoubleResume = await loadBookOptimizationState(PROJECT)
+    expect(afterDoubleResume?.batchId).toBe("race-double-resume")
+    expect(afterDoubleResume?.phase).toBe("running")
+    expect(afterDoubleResume?.perChapter[2]?.status).toBe("running")
+    expect(evalSpy).not.toHaveBeenCalled()
+
+    // 场景 5b：崩溃恢复路径（锁前磁盘已为 phase="running"）仍正常恢复并完成剩余章节
+    const crashEvalSpy = vi.fn(async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }))
+    const crashResumed = await runBookOptimization(PROJECT, {
+      policy: basePolicy,
+      llmConfig: LLM,
+      preflight: makePreflight([1, 2]),
+      deps: {
+        findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+        evaluateChapter: crashEvalSpy,
+      },
+    })
+    expect(crashResumed.batchId).toBe("race-double-resume")
+    expect(crashResumed.phase).toBe("completed")
+    expect(crashEvalSpy).toHaveBeenCalledTimes(1)
   })
 })
