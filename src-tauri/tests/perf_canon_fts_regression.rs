@@ -13,7 +13,8 @@ use niko_buddy_lib::canon::store::CanonStore;
 use niko_buddy_lib::canon::types::{CanonEdge, CanonEdgeFilter, EdgeKind};
 use niko_buddy_lib::commands::fs::register_fs_scope_project_root_for_test;
 use niko_buddy_lib::commands::vectorstore::{
-    do_vector_search_chunks, do_vector_upsert_chunks, ChunkUpsertInput,
+    do_vector_search_chunks, do_vector_upsert_chunks, wait_for_chunk_compaction_idle,
+    ChunkUpsertInput,
 };
 use niko_buddy_lib::commands::wiki_fts::{wiki_fts_rebuild, wiki_fts_search};
 
@@ -261,7 +262,7 @@ async fn perf_wiki_fts_500_pages_cjk_rebuild_and_search() {
     check_threshold("wiki_fts_500_search_5q_ms", search_total_ms);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "non-mock performance gate; run via npm run bench:perf:rust"]
 async fn perf_vectorstore_2k_chunks_f16_upsert_and_search() {
     ensure_vault_ready_for_headless_ci();
@@ -295,6 +296,13 @@ async fn perf_vectorstore_2k_chunks_f16_upsert_and_search() {
             .expect("do_vector_upsert_chunks");
     }
     let upsert_ms = t_upsert.elapsed().as_secs_f64() * 1000.0;
+
+    // Wait for PERF-B3 background compaction + IVF-PQ index training to settle so
+    // steady-state search latency is measured without single-thread compaction contention.
+    assert!(
+        wait_for_chunk_compaction_idle(&proj_str, std::time::Duration::from_secs(30)).await,
+        "background chunk compaction did not settle within 30s"
+    );
 
     let query_vec = normalized_embedding(42, dim);
     let _ = do_vector_search_chunks(proj_str.clone(), query_vec.clone(), 8)

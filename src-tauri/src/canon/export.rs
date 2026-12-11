@@ -37,11 +37,12 @@ pub use super::export_types::{
 use super::export_types::{ManifestComponents, ProjectBackupManifest};
 
 // M4-1：文件底层原语已剥离至 `export_fs.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
+#[cfg(test)]
+use super::export_fs::copy_and_hash;
 pub(crate) use super::export_fs::{
-    assert_no_symlink_in_ancestors, base_opts, check_symlink_or_reparse_point, copy_and_hash,
-    enumerate_entries, err_ctx, hex, normalize_pass, now_stamp, sanitize_reason, sidecar_path,
-    stream_file_sha256, unique_suffix, ComponentRoots, BACKUP_CANCELLED_ERR, DRAFTS_REL,
-    LANCEDB_REL, STATUS_REL,
+    assert_no_symlink_in_ancestors, base_opts, check_symlink_or_reparse_point, enumerate_entries,
+    err_ctx, hex, normalize_pass, now_stamp, sanitize_reason, sidecar_path, stream_file_sha256,
+    unique_suffix, ComponentRoots, BACKUP_CANCELLED_ERR, DRAFTS_REL, LANCEDB_REL, STATUS_REL,
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -108,7 +109,7 @@ pub(super) fn emit_canon_progress(
     let should_emit = current <= 1
         || total == 0
         || current >= total
-        || guard.as_ref().map_or(true, |(op, st, ts)| {
+        || guard.as_ref().is_none_or(|(op, st, ts)| {
             op != operation
                 || st != stage
                 || now.duration_since(*ts) >= std::time::Duration::from_millis(65)

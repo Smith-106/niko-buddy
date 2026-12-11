@@ -190,6 +190,31 @@ fn chunk_compaction_key(project_path: &str) -> String {
     key
 }
 
+/// Wait until any in-flight background chunk compaction for `project_path` settles.
+/// Returns `true` when idle before `timeout`, or `false` if still running on timeout.
+pub async fn wait_for_chunk_compaction_idle(project_path: &str, timeout: Duration) -> bool {
+    let key = chunk_compaction_key(project_path);
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let in_flight = {
+            let map = CHUNK_COMPACTING_PROJECTS.lock().unwrap_or_else(|poisoned| {
+                log::error!("[vectorstore] CHUNK_COMPACTING_PROJECTS poisoned; recovering");
+                poisoned.into_inner()
+            });
+            map.get(&key)
+                .map(|flag| flag.load(Ordering::Acquire))
+                .unwrap_or(false)
+        };
+        if !in_flight {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 fn try_acquire_chunk_compaction_flag(project_path: &str) -> Option<Arc<AtomicBool>> {
     let key = chunk_compaction_key(project_path);
     let flag = {
@@ -2688,6 +2713,23 @@ mod tests_v2 {
         assert!((cosine_distance_to_score(0.0).unwrap() - 1.0).abs() < 1e-6);
         assert!((cosine_distance_to_score(-0.01).unwrap() - 1.0).abs() < 1e-6);
         assert!((cosine_distance_to_score(1.0).unwrap() - 0.5).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn wait_for_chunk_compaction_idle_observes_flag_lifecycle() {
+        let dir = tmp_project();
+        let pp = dir.to_string_lossy().to_string();
+        assert!(wait_for_chunk_compaction_idle(&pp, Duration::from_millis(50)).await);
+
+        let flag = try_acquire_chunk_compaction_flag(&pp).expect("acquire compaction flag");
+        assert!(!wait_for_chunk_compaction_idle(&pp, Duration::from_millis(30)).await);
+
+        let release_flag = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _guard = ChunkCompactionFlagGuard(release_flag);
+        });
+        assert!(wait_for_chunk_compaction_idle(&pp, Duration::from_secs(1)).await);
     }
 }
 

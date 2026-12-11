@@ -457,6 +457,7 @@ fn verify_href_origin_matches_endpoint(href: &str, endpoint: &str) -> Result<(),
 ///
 /// 兼容任意 XML 命名空间前缀（如 `d:` / `D:` / `ns0:` / `dav:` / `lp1:` / 默认命名空间）且大小写无关，
 /// 同时过滤路径穿越（`..` / `%2e%2e`）、控制字符与非法 scheme。
+#[cfg(test)]
 pub fn extract_hrefs(xml: &str) -> Vec<String> {
     let (_, hrefs) = scan_webdav_multistatus(xml);
     hrefs

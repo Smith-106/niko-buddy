@@ -85,12 +85,12 @@ impl CanonStore {
                     "corrupt canon_revision: missing StringArray value column in canon_meta"
                         .to_string()
                 })?;
-            for i in 0..arr.len() {
-                if arr.is_null(i) {
+            if !arr.is_empty() {
+                if arr.is_null(0) {
                     // DEF-013: canon_revision 行存在但为 NULL 时 fail-closed，禁止静默回零破坏单调性。
                     return Err("corrupt canon_revision: NULL value in canon_meta".to_string());
                 }
-                let raw = arr.value(i).trim();
+                let raw = arr.value(0).trim();
                 let v = raw.parse::<u64>().map_err(|e| {
                     format!("corrupt canon_revision: non-u64 value '{raw}' in canon_meta: {e}")
                 })?;

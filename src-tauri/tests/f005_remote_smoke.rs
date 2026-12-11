@@ -86,6 +86,7 @@ fn real_http_roundtrip_with_optin_and_bearer() {
             root.to_string_lossy().to_string(),
             SERVER.to_string(),
             body.to_string(),
+            None,
         ))
         .expect("真实 HTTP 请求应成功");
     println!(
@@ -125,6 +126,7 @@ fn real_http_roundtrip_with_optin_and_bearer() {
         root.to_string_lossy().to_string(),
         SERVER.to_string(),
         body.to_string(),
+        None,
     ));
     println!("[5] 5MB 响应 -> {over:?}");
     match over {

@@ -1209,8 +1209,8 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(&real_file, "ok").unwrap();
 
-        assert_eq!(check_symlink_or_reparse_point(&real_file).unwrap(), false);
-        assert_eq!(check_symlink_or_reparse_point(&missing).unwrap(), false);
+        assert!(!check_symlink_or_reparse_point(&real_file).unwrap());
+        assert!(!check_symlink_or_reparse_point(&missing).unwrap());
         // NUL 字符触发 OS InvalidInput 错误，必须 fail-closed 返回 Err 而非 Ok(false)。
         assert!(
             check_symlink_or_reparse_point(Path::new("bad\0path")).is_err(),
@@ -1229,7 +1229,7 @@ mod tests {
                 .status()
                 .expect("spawn mklink /J");
             assert!(status.success());
-            assert_eq!(check_symlink_or_reparse_point(&junction).unwrap(), true);
+            assert!(check_symlink_or_reparse_point(&junction).unwrap());
             let _ = std::fs::remove_dir(&junction);
         }
 

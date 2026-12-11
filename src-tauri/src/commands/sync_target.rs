@@ -252,12 +252,14 @@ pub async fn pull_configured(
 pub use super::sync_target_decision::{
     append_item_journal, append_journal, apply_item_decisions_impl, assert_local_target_allowed,
     assert_no_secret_plaintext, assert_remote_key_allowed, batch_id_of, batches_impl, decide_pull,
-    local_state, parse_remote_revision, read_journal, remote_revision_dir, try_base_state_before,
-    try_local_state, try_read_journal, validate_config, PullDecision, RevisionState, SyncBatch,
-    SyncConfig, SyncConflict, SyncItemDecisionRequest, SyncItemDecisionResult, SyncItemRecord,
+    parse_remote_revision, remote_revision_dir, try_base_state_before, try_local_state,
+    try_read_journal, validate_config, PullDecision, RevisionState, SyncBatch, SyncConfig,
+    SyncConflict, SyncItemDecisionRequest, SyncItemDecisionResult, SyncItemRecord,
     SyncJournalEntry, SyncPullResult, SyncPushResult, SyncStatus, SyncTestResult,
     ITEM_STATUS_APPLIED, ITEM_STATUS_KEEP_BOTH, ITEM_STATUS_REFUSED,
 };
+#[cfg(test)]
+use super::sync_target_decision::{local_state, read_journal};
 
 // M3-3 注：`conflict_file_name` / `journal_line` 留守本文件（未随块迁移）：
 // 其唯一非单测调用者（`decide_pull` / `append_journal`）已迁入 `sync_target_decision`；

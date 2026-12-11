@@ -452,7 +452,7 @@ async fn def_w2_049_and_051_canon_vectors_reject_invalid_vectors_and_dim_mismatc
 
     // Recall with NaN / zero-norm fails closed
     assert!(
-        super::recall_canon_vectors(&pp, &vec![0.0_f32; 32], None, None, 5)
+        super::recall_canon_vectors(&pp, &[0.0_f32; 32], None, None, 5)
             .await
             .is_err()
     );

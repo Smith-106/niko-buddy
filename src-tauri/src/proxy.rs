@@ -169,10 +169,7 @@ pub fn read_proxy_config_from_store(store_path: &Path) -> Result<Option<ProxyCon
 /// - When reading or parsing the store fails, returns `Err` WITHOUT clearing
 ///   existing `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` env vars.
 pub fn apply_proxy_env_from_store(store_path: &Path) -> Result<String, String> {
-    let config = match read_proxy_config_from_store(store_path)? {
-        Some(cfg) => cfg,
-        None => ProxyConfig::default(),
-    };
+    let config = read_proxy_config_from_store(store_path)?.unwrap_or_default();
     Ok(apply_proxy_env(&config))
 }
 

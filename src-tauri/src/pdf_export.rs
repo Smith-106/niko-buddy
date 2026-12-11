@@ -1705,11 +1705,11 @@ mod pdfexport {
         let real_proj = base.join("real_proj");
         std::fs::create_dir_all(real_proj.join(".novel")).unwrap();
         std::fs::write(real_proj.join(".novel").join("status.json"), "{}").unwrap();
-        assert_eq!(is_project_root_dir(&real_proj).unwrap(), true);
+        assert!(is_project_root_dir(&real_proj).unwrap());
 
         let empty_dir = base.join("empty");
         std::fs::create_dir_all(&empty_dir).unwrap();
-        assert_eq!(is_project_root_dir(&empty_dir).unwrap(), false);
+        assert!(!is_project_root_dir(&empty_dir).unwrap());
 
         let prefix = canonicalize_existing_prefix(&empty_dir.join("future").join("out.pdf"))
             .expect("existing ancestor canonicalizes");

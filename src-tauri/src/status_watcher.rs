@@ -497,10 +497,7 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
 
         let missing = base.join(".novel");
-        assert_eq!(
-            watch_novel_dir_with(&missing, |_| Ok(())).expect("missing dir is allowed"),
-            false
-        );
+        assert!(!watch_novel_dir_with(&missing, |_| Ok(())).expect("missing dir is allowed"));
 
         let file_novel = base.join(".novel-file");
         std::fs::write(&file_novel, b"not a dir").unwrap();
@@ -513,10 +510,7 @@ mod tests {
             watch_novel_dir_with(&missing, |_| Err("inotify limit reached".to_string()))
                 .expect_err("watch registration error must surface");
         assert!(watch_err.contains("inotify limit reached"), "{watch_err}");
-        assert_eq!(
-            watch_novel_dir_with(&missing, |_| Ok(())).expect("watch ok"),
-            true
-        );
+        assert!(watch_novel_dir_with(&missing, |_| Ok(())).expect("watch ok"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

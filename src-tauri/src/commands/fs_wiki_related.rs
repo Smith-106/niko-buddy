@@ -93,6 +93,7 @@ pub fn do_find_related_wiki_pages(
     })
 }
 
+#[cfg(test)]
 pub(super) fn collect_related_pages(
     dir: &Path,
     source_name: &str,

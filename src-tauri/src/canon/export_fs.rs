@@ -18,15 +18,21 @@
 //! `pack_project` / `stage_verified_archive` / `swap_directory` 与业务入口）。
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+#[cfg(test)]
+use zip::ZipWriter;
+use zip::{CompressionMethod, ZipArchive};
 
 // ──────────────────────────────────────────────────────────────────────────
 // 路径常量（随本层一起剥离；`export.rs` 回引后继续使用）
@@ -405,6 +411,7 @@ pub(crate) fn enumerate_entries(roots: &ComponentRoots) -> Result<Vec<(String, P
 /// 流式读取文件：同时喂给 zip writer 和 per-file hasher，返回 (len, hex)。
 ///
 /// 单遍完成「写入 + 摘要」，每 64 KiB 轮询一次取消标志，大文件不驻留内存。
+#[cfg(test)]
 pub(crate) fn copy_and_hash(
     file: &mut fs::File,
     sink: &mut ZipWriter<fs::File>,

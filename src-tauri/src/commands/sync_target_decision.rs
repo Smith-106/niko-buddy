@@ -184,6 +184,7 @@ pub fn try_read_journal(project_path: &Path) -> Result<Vec<SyncJournalEntry>, St
 }
 
 /// 读取 journal（兼容既有只读/测试调用；生产同步裁决请使用 [`try_read_journal`]）。
+#[cfg(test)]
 pub fn read_journal(project_path: &Path) -> Vec<SyncJournalEntry> {
     let Ok(raw) = fs::read_to_string(journal_path(project_path)) else {
         return Vec::new();
@@ -229,6 +230,7 @@ pub fn try_local_state(project_path: &Path, manifest_id: &str) -> Result<Revisio
 }
 
 /// 本地已知状态：该 `manifest_id` 在 journal 中 revision 最大的那条记录。
+#[cfg(test)]
 pub fn local_state(project_path: &Path, manifest_id: &str) -> RevisionState {
     local_state_from_entries(read_journal(project_path), manifest_id)
 }
@@ -663,6 +665,7 @@ pub fn try_read_item_journal(project_path: &Path) -> Result<Vec<SyncItemRecord>,
 }
 
 /// 读取逐项记录（兼容既有只读/测试调用；生产查询请使用 [`try_read_item_journal`]）。
+#[cfg(test)]
 pub fn read_item_journal(project_path: &Path) -> Vec<SyncItemRecord> {
     let Ok(raw) = fs::read_to_string(item_journal_path(project_path)) else {
         return Vec::new();

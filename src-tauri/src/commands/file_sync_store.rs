@@ -153,6 +153,7 @@ pub(super) fn hydrate_meta_hash(
     Ok(Some(fast))
 }
 
+#[cfg(test)]
 fn md5_file(path: &Path) -> Result<String, String> {
     let mut file =
         fs::File::open(path).map_err(|e| format!("open failed for '{}': {e}", path.display()))?;

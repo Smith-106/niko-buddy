@@ -523,7 +523,7 @@ mod def_w2_026_tests {
                     io::ErrorKind::PermissionDenied,
                     "promote locked",
                 )),
-                3 => Err(io::Error::new(io::ErrorKind::Other, "rollback disk full")),
+                3 => Err(io::Error::other("rollback disk full")),
                 _ => panic!("unexpected rename call #{step}"),
             }
         })

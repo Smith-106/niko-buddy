@@ -46,10 +46,13 @@ pub(crate) fn archive_limits() -> &'static ArchiveLimits {
 }
 
 /// 单个文本/XML ZIP 条目解压上限（32 MiB）与单次文档提取总字节预算（256 MiB）。
+#[cfg(test)]
 pub(crate) const MAX_ZIP_TEXT_ENTRY_BYTES: u64 =
     FALLBACK_ARCHIVE_LIMITS.max_archive_text_entry_bytes;
+#[cfg(test)]
 pub(crate) const MAX_ZIP_TOTAL_TEXT_BYTES: u64 =
     FALLBACK_ARCHIVE_LIMITS.max_archive_uncompressed_bytes;
+#[cfg(test)]
 pub(crate) const MAX_ARCHIVE_TEXT_ENTRIES: usize = FALLBACK_ARCHIVE_LIMITS.max_archive_entry_count;
 
 /// 流式有界读取 ZIP 文本条目，同时执行单条目上限与共享总解压字节预算。

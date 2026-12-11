@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use crate::commands::file_sync;
 use crate::panic_guard::run_guarded;
@@ -237,12 +239,14 @@ pub(crate) fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
 /// 仅供集成测试在无 `#[cfg(test)]` 编译条件下显式注册测试项目根，严禁暴露为 Tauri IPC 命令。
 #[doc(hidden)]
 pub fn register_fs_scope_project_root_for_test(root: &Path) -> Result<(), String> {
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
     crate::fs_scope::register_project_root(root)
 }
 
 /// 仅供集成测试在无 `#[cfg(test)]` 编译条件下显式授权临时目录子树，严禁暴露为 Tauri IPC 命令。
 #[doc(hidden)]
 pub fn grant_fs_scope_dir_for_test(dir: &Path) -> Result<(), String> {
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
     crate::fs_scope::grant_dir_subtree(dir)
 }
 
@@ -3762,7 +3766,7 @@ mod tests {
             if s.contains("/.niko-buddy/") {
                 Ok(false)
             } else {
-                Err(std::io::Error::new(ErrorKind::Other, "simulated EBUSY"))
+                Err(std::io::Error::other("simulated EBUSY"))
             }
         })
         .expect_err("non-NotFound OS error on .llm-wiki/ must fail closed");

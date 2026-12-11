@@ -24,13 +24,16 @@ use super::fs_archive::{
 };
 
 /// Office / EPUB / legacy-doc 源文件体积硬上限（128 MiB），与 `archive-limits.json` 对齐。
+#[cfg(test)]
 pub(crate) const MAX_OFFICE_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// EPUB / Office ZIP extraction safety limits (zip-bomb defense, unified with `archive-limits.json`).
 ///  - `EXTRACT_MAX_ENTRIES`: hard cap on the number of archive entries (4096).
 ///  - `EXTRACT_MAX_TOTAL_SIZE`: hard cap on the *sum of uncompressed* entry
 ///    sizes (256 MiB, aligned across `fs_office.rs`, `fs_archive.rs`, and `chapter-import.ts`).
+#[cfg(test)]
 pub(crate) const EXTRACT_MAX_ENTRIES: usize = 4096;
+#[cfg(test)]
 pub(crate) const EXTRACT_MAX_TOTAL_SIZE: u64 = 256 * 1024 * 1024;
 
 fn check_office_file_size_limit(path: &str, label: &str) -> Result<u64, String> {
