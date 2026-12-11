@@ -7,6 +7,7 @@
 
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import {
   DRAFT_FILENAME_SUFFIX,
   DRAFT_FILENAME_SUFFIXES,
@@ -150,6 +151,7 @@ const MAX_CHAPTER_INDEX_PROJECTS = 16
 const chapterIndexCache = new Map<string, ChapterIndex>()
 const chapterIndexInflight = new Map<string, Promise<ChapterIndex>>()
 const chapterIndexVersions = new Map<string, number>()
+let globalChapterCacheEpoch = 0
 
 function setBoundedChapterIndex(key: string, index: ChapterIndex): void {
   if (chapterIndexCache.has(key)) chapterIndexCache.delete(key)
@@ -222,19 +224,26 @@ async function getChapterIndex(projectPath: string): Promise<ChapterIndex> {
   if (cached) return cached
   const inflight = chapterIndexInflight.get(key)
   if (inflight) return inflight
+  const epoch = globalChapterCacheEpoch
   const version = chapterIndexVersions.get(key) ?? 0
-  const loading = (async () => {
-    try {
-      const index = await loadChapterIndex(projectPath)
-      // 加载期间若发生过失效（写入/删除），丢弃本次快照，避免缓存过期数据
-      if ((chapterIndexVersions.get(key) ?? 0) === version) {
+  let loading: Promise<ChapterIndex> | null = null
+  const task = Promise.resolve()
+    .then(() => loadChapterIndex(projectPath))
+    .then((index) => {
+      // 加载期间若发生过全局或单项目失效（写入/删除/切换项目），丢弃本次快照，避免缓存过期数据
+      if (
+        globalChapterCacheEpoch === epoch &&
+        (chapterIndexVersions.get(key) ?? 0) === version
+      ) {
         setBoundedChapterIndex(key, index)
       }
       return index
-    } finally {
+    })
+  loading = task.finally(() => {
+    if (chapterIndexInflight.get(key) === loading) {
       chapterIndexInflight.delete(key)
     }
-  })()
+  })
   chapterIndexInflight.set(key, loading)
   return loading
 }
@@ -255,11 +264,16 @@ export function invalidateChapterCache(projectPath?: string): void {
     chapterIndexInflight.delete(key)
     chapterIndexVersions.set(key, (chapterIndexVersions.get(key) ?? 0) + 1)
   } else {
+    globalChapterCacheEpoch += 1
     chapterIndexCache.clear()
     chapterIndexInflight.clear()
     chapterIndexVersions.clear()
   }
 }
+
+registerProjectResetCallback("novel:chapter-index-cache", () => {
+  invalidateChapterCache()
+})
 
 /**
  * 获取下一个章节编号。

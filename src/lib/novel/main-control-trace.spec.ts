@@ -82,6 +82,86 @@ describe("buildTraceEntries", () => {
     expect(entries[0].input).toContain("无参数")
     expect(entries[1].input.length).toBeLessThanOrEqual(241)
   })
+
+  it("DISC-013: 原地 steps.push 与 step.status/result/error/finishedAt 变更必须使缓存失效并重算", () => {
+    const firstStep = step({
+      callId: "c1",
+      name: "read_chapter",
+      params: { name: "第1章" },
+      status: "running",
+      at: 1000,
+    })
+    const steps: MainControlStep[] = [firstStep]
+
+    const initial = buildTraceEntries(steps)
+    expect(initial).toHaveLength(1)
+    expect(initial[0]).toMatchObject({
+      callId: "c1",
+      status: "running",
+      result: undefined,
+      finishedAt: undefined,
+      durationMs: undefined,
+    })
+    // 未变更时命中数组缓存
+    expect(buildTraceEntries(steps)).toBe(initial)
+
+    // 1. 原地修改 step.status / result / finishedAt
+    firstStep.status = "done"
+    firstStep.result = "第一章正文"
+    firstStep.finishedAt = 1350
+
+    const afterDoneSameArray = buildTraceEntries(steps)
+    expect(afterDoneSameArray).not.toBe(initial)
+    expect(afterDoneSameArray[0]).toMatchObject({
+      callId: "c1",
+      status: "done",
+      result: "第一章正文",
+      finishedAt: 1350,
+      durationMs: 350,
+    })
+
+    // 新数组包装同一 step 引用（直接验证 perStepTraceCache 也会因字段变化而失效）
+    firstStep.status = "error"
+    firstStep.error = "读取失败"
+    firstStep.finishedAt = 1500
+    const afterErrorNewArray = buildTraceEntries([firstStep])
+    expect(afterErrorNewArray[0]).toMatchObject({
+      callId: "c1",
+      status: "error",
+      error: "读取失败",
+      finishedAt: 1500,
+      durationMs: 500,
+    })
+
+    // 2. 原地 steps.push 追加新步骤必须失效 stepsTraceArrayCache
+    const secondStep = step({
+      callId: "c2",
+      name: "write_chapter",
+      status: "done",
+      result: "草稿已写入",
+      at: 1600,
+      finishedAt: 1900,
+    })
+    steps.push(secondStep)
+
+    const afterPush = buildTraceEntries(steps)
+    expect(afterPush).toHaveLength(2)
+    expect(afterPush[0]).toMatchObject({
+      callId: "c1",
+      status: "error",
+      error: "读取失败",
+      finishedAt: 1500,
+      durationMs: 500,
+    })
+    expect(afterPush[1]).toMatchObject({
+      callId: "c2",
+      name: "write_chapter",
+      status: "done",
+      result: "草稿已写入",
+      finishedAt: 1900,
+      durationMs: 300,
+    })
+  })
 })
 
 describe("快照持久化", () => {

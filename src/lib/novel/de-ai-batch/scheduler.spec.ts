@@ -42,12 +42,22 @@ const chapterUtilsMocks = vi.hoisted(() => ({
   extractChapterNumber: vi.fn(),
   findChapterFileByNumber: vi.fn(),
   flattenMdFiles: vi.fn(),
+  invalidateChapterCache: vi.fn(),
 }))
 
 vi.mock("../chapter-utils", () => ({
   extractChapterNumber: chapterUtilsMocks.extractChapterNumber,
   findChapterFileByNumber: chapterUtilsMocks.findChapterFileByNumber,
   flattenMdFiles: chapterUtilsMocks.flattenMdFiles,
+  invalidateChapterCache: chapterUtilsMocks.invalidateChapterCache,
+}))
+
+const ftsMocks = vi.hoisted(() => ({
+  syncWikiFtsAfterWrite: vi.fn(),
+}))
+
+vi.mock("@/lib/wiki-fts-sync", () => ({
+  syncWikiFtsAfterWrite: ftsMocks.syncWikiFtsAfterWrite,
 }))
 
 const projectMetaMocks = vi.hoisted(() => ({
@@ -95,9 +105,12 @@ import {
   acceptAllDeAiBatchDrafts,
   acceptDeAiBatchDraft,
   discardDeAiBatch,
+  isAllowedDeAiBatchChapterPath,
   rejectDeAiBatchDraft,
   runDeAiBatch,
 } from "./scheduler"
+import { withProjectLock } from "../novel-locks"
+import { logger } from "@/lib/utils"
 import { DE_AI_BATCH_SCHEMA, type DeAiBatchState } from "./types"
 
 const CHAPTER_1 = "---\nchapter_number: 1\ntitle: 第一章\n---\n\n他不禁深吸一口气，仿佛整个世界都安静了。仿佛时间都停止了，他不禁感到一阵恍惚。"
@@ -496,6 +509,7 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
     fsMocks.writeFileAtomic.mockResolvedValue(undefined)
     fsMocks.fileExists.mockResolvedValue(true)
     fsMocks.deleteFile.mockResolvedValue(undefined)
+    ftsMocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
     mockStatusOk()
     chapterUtilsMocks.findChapterFileByNumber.mockImplementation(async (_p: string, n: number) =>
       n === 1 ? "/p/wiki/chapters/第1章.md" : null,
@@ -601,10 +615,9 @@ describe("de-ai-batch scheduler — accept/reject/discard", () => {
     expect(result.skipped).toBe(2)
     expect(result.conflicts).toEqual([{ chapterNumber: 1, reason: "changed" }])
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
-    // 冲突章节保持 ready（等用户处理后重试），不被误标 accepted
-    const calls = statusMocks.buildNextStatus.mock.calls
-    const savedState = calls[calls.length - 1][1].de_ai_batch as DeAiBatchState
-    expect(savedState.perChapter[1].status).toBe("ready")
+    // 冲突章节保持 ready（等用户处理后重试），且不无故覆写 status.json
+    expect(statusMocks.buildNextStatus).not.toHaveBeenCalled()
+    expect(statusMocks.saveNovelSessionStatus).not.toHaveBeenCalled()
   })
 
   it("DI-2：仅 frontmatter/标题被改动也判定冲突（frontmatter/标题不再回退）", async () => {
@@ -807,6 +820,7 @@ describe("de-ai-batch scheduler — DI-2 章节读取失败补测", () => {
     fsMocks.writeFileAtomic.mockResolvedValue(undefined)
     fsMocks.fileExists.mockResolvedValue(true)
     fsMocks.deleteFile.mockResolvedValue(undefined)
+    ftsMocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
     mockStatusOk()
     chapterUtilsMocks.findChapterFileByNumber.mockImplementation(async (_p: string, n: number) =>
       n === 1 ? "/p/wiki/chapters/第1章.md" : null,
@@ -862,10 +876,9 @@ describe("de-ai-batch scheduler — DI-2 章节读取失败补测", () => {
       },
     ])
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
-    const calls = statusMocks.buildNextStatus.mock.calls
-    const savedState = calls[calls.length - 1][1].de_ai_batch as DeAiBatchState
-    // 读取失败不吞掉 ready 状态（用户可修好后重试）
-    expect(savedState.perChapter[1].status).toBe("ready")
+    // 读取失败不吞掉 ready 状态（用户可修好后重试），且不无故覆写 status.json
+    expect(statusMocks.buildNextStatus).not.toHaveBeenCalled()
+    expect(statusMocks.saveNovelSessionStatus).not.toHaveBeenCalled()
   })
 
   it("DEF-W2-069: 草稿 JSON 损坏记入 errors，且最终刷盘失败时不吞错伪造 completed", async () => {
@@ -904,5 +917,270 @@ describe("de-ai-batch scheduler — DI-2 章节读取失败补测", () => {
     const infCalls = statusMocks.buildNextStatus.mock.calls
     const savedInf = infCalls[infCalls.length - 1]?.[1].de_ai_batch as DeAiBatchState
     expect(savedInf.concurrency).toBe(3)
+  })
+})
+
+describe("DISC-006: de-ai-batch accept/reject/discard 路径安全、并发锁与缓存/FTS 同步", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMocks.writeFile.mockResolvedValue(undefined)
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+    fsMocks.fileExists.mockResolvedValue(true)
+    fsMocks.deleteFile.mockResolvedValue(undefined)
+    ftsMocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
+    mockStatusOk()
+    chapterUtilsMocks.findChapterFileByNumber.mockImplementation(async (_p: string, n: number) =>
+      n === 1 ? "/p/wiki/chapters/第1章.md" : n === 2 ? "/p/wiki/chapters/第2章.md" : null,
+    )
+  })
+
+  function twoReadyState(): DeAiBatchState {
+    return {
+      schemaVersion: DE_AI_BATCH_SCHEMA,
+      batchId: "de-ai-batch-1",
+      phase: "completed",
+      concurrency: 3,
+      startedAt: "2026-08-19T00:00:00.000Z",
+      updatedAt: "2026-08-19T00:00:00.000Z",
+      queue: [1, 2],
+      perChapter: {
+        1: { status: "ready", attempts: 1, draftPath: "/p/.novel/de-ai-batch-drafts/1.json" },
+        2: { status: "ready", attempts: 1, draftPath: "/p/.novel/de-ai-batch-drafts/2.json" },
+      },
+    }
+  }
+
+  function makeDraft(chapterNumber: number, overrides: Record<string, unknown> = {}): string {
+    const originalContent = chapterNumber === 1 ? CHAPTER_1 : CHAPTER_2
+    return JSON.stringify({
+      schemaVersion: DE_AI_BATCH_SCHEMA,
+      batchId: "de-ai-batch-1",
+      chapterNumber,
+      sourcePath: `/p/wiki/chapters/第${chapterNumber}章.md`,
+      originalContent,
+      candidateContent: `第${chapterNumber}章改写后正文。`,
+      dualPassScore: 42,
+      avoidWordsHits: [],
+      createdAt: "2026-08-19T00:00:00.000Z",
+      updatedAt: "2026-08-19T00:00:00.000Z",
+      ...overrides,
+    })
+  }
+
+  it("isAllowedDeAiBatchChapterPath 仅放行项目内 wiki/chapters 与 QM/chapters 下的 .md 路径", () => {
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/第1章.md")).toBe(true)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/QM/chapters/001.md")).toBe(true)
+    expect(isAllowedDeAiBatchChapterPath("C:\\novel\\book", "C:\\novel\\book\\QM\\chapters\\ch01.md")).toBe(true)
+    // 越界、目录穿越、编码穿越、非 .md、根路径、控制字符均拒绝
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/../../etc/passwd.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/%2e%2e/secret.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/%252e%252e/secret.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters_evil/第1章.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/outside/wiki/chapters/第1章.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/第1章.txt")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/", "/wiki/chapters/第1章.md")).toBe(false)
+    expect(isAllowedDeAiBatchChapterPath("/p", "/p/wiki/chapters/第1章\x00.md")).toBe(false)
+  })
+
+  it("CWE-22 路径穿越（draft.sourcePath）与 batchId 不匹配均被拒绝且不落盘", async () => {
+    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: twoReadyState() })
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (path.endsWith("/1.json")) {
+        return makeDraft(1, { sourcePath: "/p/wiki/chapters/../../outside/evil.md" })
+      }
+      if (path.endsWith("/2.json")) {
+        return makeDraft(2, { batchId: "de-ai-stale-batch" })
+      }
+      return CHAPTER_1
+    })
+
+    const result = await acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1, 2] })
+    expect(result.accepted).toBe(0)
+    expect(result.skipped).toBe(0)
+    expect(result.conflicts).toEqual([])
+    expect(result.errors).toEqual([
+      expect.objectContaining({ chapterNumber: 1, reason: "invalid_chapter_path" }),
+      expect.objectContaining({ chapterNumber: 2, reason: "draft_batch_mismatch" }),
+    ])
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(chapterUtilsMocks.invalidateChapterCache).not.toHaveBeenCalled()
+    expect(ftsMocks.syncWikiFtsAfterWrite).not.toHaveBeenCalled()
+    expect(statusMocks.saveNovelSessionStatus).not.toHaveBeenCalled()
+
+    // URL 编码目录穿越同样拒绝
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (path.endsWith("/1.json")) {
+        return makeDraft(1, { sourcePath: "/p/wiki/chapters/%2e%2e/secret.md" })
+      }
+      return CHAPTER_1
+    })
+    const encodedRes = await acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1] })
+    expect(encodedRes.accepted).toBe(0)
+    expect(encodedRes.errors).toEqual([
+      expect.objectContaining({ chapterNumber: 1, reason: "invalid_chapter_path" }),
+    ])
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("采纳落盘后单次触发 invalidateChapterCache + syncWikiFtsAfterWrite（FTS 失败仅记 warn 不阻断）", async () => {
+    statusMocks.loadNovelSessionStatus.mockResolvedValue({ status: "completed", de_ai_batch: twoReadyState() })
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (path.endsWith("/1.json")) return makeDraft(1)
+      if (path.endsWith("/2.json")) return makeDraft(2)
+      if (path.includes("第1章")) return CHAPTER_1
+      if (path.includes("第2章")) return CHAPTER_2
+      throw new Error(`unexpected read: ${path}`)
+    })
+    ftsMocks.syncWikiFtsAfterWrite.mockRejectedValueOnce(new Error("fts sqlite busy"))
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+
+    const result = await acceptAllDeAiBatchDrafts("/p")
+    expect(result).toEqual({ accepted: 2, skipped: 0, conflicts: [], errors: [] })
+    expect(chapterUtilsMocks.invalidateChapterCache).toHaveBeenCalledTimes(1)
+    expect(chapterUtilsMocks.invalidateChapterCache).toHaveBeenCalledWith("/p")
+    expect(ftsMocks.syncWikiFtsAfterWrite).toHaveBeenCalledTimes(1)
+    expect(ftsMocks.syncWikiFtsAfterWrite).toHaveBeenCalledWith("/p", [
+      "/p/wiki/chapters/第1章.md",
+      "/p/wiki/chapters/第2章.md",
+    ])
+    expect(warnSpy).toHaveBeenCalledWith(
+      "de-ai-batch",
+      "syncWikiFtsAfterWrite failed (non-fatal)",
+      expect.objectContaining({ projectPath: "/p", acceptedCount: 2, error: "fts sqlite busy" }),
+    )
+    warnSpy.mockRestore()
+  })
+
+  it("并发 acceptAllDeAiBatchDrafts 在项目锁内串行执行读-改-写，第二次观测到已落盘内容并安全冲突跳过", async () => {
+    let diskStatus: { status: string; de_ai_batch: DeAiBatchState } = {
+      status: "completed",
+      de_ai_batch: twoReadyState(),
+    }
+    const chapterFiles = new Map<string, string>([
+      ["/p/wiki/chapters/第1章.md", CHAPTER_1],
+    ])
+    const lockOrder: string[] = []
+
+    statusMocks.loadNovelSessionStatus.mockImplementation(async () => structuredClone(diskStatus))
+    statusMocks.updateNovelSessionStatus.mockImplementation(async (pp: string, mutator: any) =>
+      withProjectLock(`session-status:${pp}`, async () => {
+        const snapshot = structuredClone(diskStatus)
+        await new Promise((r) => setTimeout(r, 10))
+        const next = await mutator(snapshot)
+        if (!next) return null
+        diskStatus = structuredClone(next)
+        return next
+      }),
+    )
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (path.endsWith("/1.json")) return makeDraft(1)
+      lockOrder.push(`read:${path}`)
+      await new Promise((r) => setTimeout(r, 15))
+      return chapterFiles.get(path) ?? ""
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      lockOrder.push(`write:${path}`)
+      chapterFiles.set(path, content)
+    })
+
+    const [resA, resB] = await Promise.all([
+      acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1] }),
+      acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1] }),
+    ])
+
+    // 仅一次成功写入，另一次在锁内重读后命中 DI-2 冲突跳过（不竞态双写）
+    expect(resA.accepted + resB.accepted).toBe(1)
+    expect(resA.conflicts.length + resB.conflicts.length).toBe(1)
+    expect(lockOrder).toEqual([
+      "read:/p/wiki/chapters/第1章.md",
+      "write:/p/wiki/chapters/第1章.md",
+      "read:/p/wiki/chapters/第1章.md",
+    ])
+    expect(diskStatus.de_ai_batch.perChapter[1].status).toBe("accepted")
+  })
+
+  it("并发 reject / accept / discard 经 updateDeAiBatchState 锁内增量合并，绝不互相覆盖 status.json", async () => {
+    let diskStatus: { status: string; de_ai_batch: DeAiBatchState } = {
+      status: "completed",
+      de_ai_batch: twoReadyState(),
+    }
+    const chapterFiles = new Map<string, string>([
+      ["/p/wiki/chapters/第1章.md", CHAPTER_1],
+      ["/p/wiki/chapters/第2章.md", CHAPTER_2],
+    ])
+
+    statusMocks.loadNovelSessionStatus.mockImplementation(async () => structuredClone(diskStatus))
+    statusMocks.updateNovelSessionStatus.mockImplementation(async (pp: string, mutator: any) =>
+      withProjectLock(`session-status:${pp}`, async () => {
+        const snapshot = structuredClone(diskStatus)
+        await new Promise((r) => setTimeout(r, 10))
+        const next = await mutator(snapshot)
+        if (!next) return null
+        diskStatus = structuredClone(next)
+        return next
+      }),
+    )
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      if (path.endsWith("/1.json")) return makeDraft(1)
+      if (path.endsWith("/2.json")) return makeDraft(2)
+      return chapterFiles.get(path) ?? ""
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      await new Promise((r) => setTimeout(r, 15))
+      chapterFiles.set(path, content)
+    })
+
+    // 1. 两个并发 reject 不同章节 → 两者均保留（且绝不在锁外调 loadNovelSessionStatus）
+    const [r1, r2] = await Promise.all([
+      rejectDeAiBatchDraft("/p", 1),
+      rejectDeAiBatchDraft("/p", 2),
+    ])
+    expect(r1).toBe(true)
+    expect(r2).toBe(true)
+    expect(statusMocks.loadNovelSessionStatus).not.toHaveBeenCalled()
+    expect(diskStatus.de_ai_batch.perChapter[1].status).toBe("rejected")
+    expect(diskStatus.de_ai_batch.perChapter[2].status).toBe("rejected")
+
+    // 2. 重置为双 ready：并发 accept 第 1 章 + reject 第 2 章 → 1=accepted 且 2=rejected
+    diskStatus = { status: "completed", de_ai_batch: twoReadyState() }
+    chapterFiles.set("/p/wiki/chapters/第1章.md", CHAPTER_1)
+    const [acceptRes, rejectRes] = await Promise.all([
+      acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1] }),
+      rejectDeAiBatchDraft("/p", 2),
+    ])
+    expect(acceptRes.accepted).toBe(1)
+    expect(rejectRes).toBe(true)
+    expect(diskStatus.de_ai_batch.perChapter[1].status).toBe("accepted")
+    expect(diskStatus.de_ai_batch.perChapter[2].status).toBe("rejected")
+
+    // 3. 重置为双 ready：accept 写盘中途并发 discard → discard 生效且 accept 回写不复活已丢弃批次
+    diskStatus = { status: "completed", de_ai_batch: twoReadyState() }
+    chapterFiles.set("/p/wiki/chapters/第1章.md", CHAPTER_1)
+    let notifyWriteEntered!: () => void
+    const writeEntered = new Promise<void>((resolve) => {
+      notifyWriteEntered = resolve
+    })
+    let releaseWrite!: () => void
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve
+    })
+    fsMocks.writeFileAtomic.mockImplementationOnce(async (path: string, content: string) => {
+      notifyWriteEntered()
+      await writeGate
+      chapterFiles.set(path, content)
+    })
+
+    const acceptInFlight = acceptAllDeAiBatchDrafts("/p", { chapterNumbers: [1] })
+    await writeEntered
+    const discarded = await discardDeAiBatch("/p")
+    expect(discarded).toBe(true)
+    releaseWrite()
+    await acceptInFlight
+
+    expect(diskStatus.de_ai_batch.phase).toBe("idle")
+    expect(diskStatus.de_ai_batch.perChapter).toEqual({})
+    expect(diskStatus.de_ai_batch.queue).toEqual([])
   })
 })

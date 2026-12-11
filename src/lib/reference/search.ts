@@ -17,6 +17,7 @@ import { novelMixedSearch } from "@/lib/novel/search-adapter"
 import { getUserPreferenceText } from "@/lib/user-memory/store"
 import { loadUserMemoryForProject } from "@/lib/user-memory/session"
 import { clipText } from "@/lib/novel/kernel"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 
 /** 引用段字符上限（与 relatedChapters 同量级） */
 export const REFERENCE_SECTION_CAP = 2000
@@ -26,38 +27,52 @@ export const REFERENCE_SNIPPET_CAP = 300
 export const REFERENCE_TOP_K = 3
 /** LRU 缓存上限 */
 export const REFERENCE_CACHE_MAX = 16
+/** LRU 缓存过期时间（毫秒） */
+export const REFERENCE_CACHE_TTL_MS = 30_000
 /** 并发检索上限（信号量，禁裸 Promise.all 全量） */
 export const REFERENCE_CONCURRENCY_LIMIT = 3
 
 interface CacheEntry {
   key: string
   hits: ReferenceSearchHit[]
+  expiresAt: number
 }
 
 const cache = new Map<string, CacheEntry>()
+let referenceCacheEpoch = 0
 
 function cacheGet(key: string): ReferenceSearchHit[] | undefined {
   const entry = cache.get(key)
   if (!entry) return undefined
+  if (Date.now() >= entry.expiresAt) {
+    cache.delete(key)
+    return undefined
+  }
   // LRU touch：删除后重插
   cache.delete(key)
   cache.set(key, entry)
   return entry.hits
 }
 
-function cacheSet(key: string, hits: ReferenceSearchHit[]): void {
+function cacheSet(key: string, hits: ReferenceSearchHit[], expectedEpoch: number): void {
+  if (referenceCacheEpoch !== expectedEpoch) return
   cache.delete(key)
-  cache.set(key, { key, hits })
+  cache.set(key, { key, hits, expiresAt: Date.now() + REFERENCE_CACHE_TTL_MS })
   while (cache.size > REFERENCE_CACHE_MAX) {
     const oldest = cache.keys().next().value
     if (oldest !== undefined) cache.delete(oldest)
   }
 }
 
-/** 测试辅助：清空检索缓存 */
+/** 清空检索缓存并递增代际，避免在途旧请求回填过期结果。 */
 export function clearReferenceCache(): void {
+  referenceCacheEpoch += 1
   cache.clear()
 }
+
+registerProjectResetCallback("reference:search-cache", () => {
+  clearReferenceCache()
+})
 
 /**
  * 单引用检索（novelMixedSearch 薄封装）。
@@ -85,6 +100,7 @@ async function searchOneReference(
   const cached = cacheGet(key)
   if (cached) return cached
 
+  const epoch = referenceCacheEpoch
   const results = await novelMixedSearch({
     projectPath,
     query: ref.name,
@@ -114,7 +130,7 @@ async function searchOneReference(
       snippet: r.snippet,
       relevance: r.relevance,
     }))
-  cacheSet(key, hits)
+  cacheSet(key, hits, epoch)
   return hits
 }
 

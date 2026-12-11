@@ -662,9 +662,11 @@ pub(crate) fn parse_permission_request(request_id: String, params: &Value) -> Ac
 
 pub(crate) fn rpc_id_key(id: &Value) -> String {
     match id {
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
+        Value::Number(n) => format!("n:{n}"),
+        Value::String(s) => format!("s:{s}"),
+        Value::Bool(b) => format!("b:{b}"),
+        Value::Null => "j:null".to_string(),
+        other => format!("j:{other}"),
     }
 }
 
@@ -884,5 +886,26 @@ mod tests {
         assert!(missing_err.contains("Failed to inspect"), "{missing_err}");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn disc_005_rpc_id_key_separates_json_types_without_collision() {
+        let num_1 = rpc_id_key(&json!(1));
+        let str_1 = rpc_id_key(&json!("1"));
+        assert_eq!(num_1, "n:1");
+        assert_eq!(str_1, "s:1");
+        assert_ne!(num_1, str_1, "Number(1) and String(\"1\") must not collide");
+
+        // 带前缀字符串与空白字符串均不可与数值或去空白值碰撞。
+        assert_eq!(rpc_id_key(&json!("n:1")), "s:n:1");
+        assert_ne!(rpc_id_key(&json!("n:1")), num_1);
+        assert_eq!(rpc_id_key(&json!(" 1 ")), "s: 1 ");
+        assert_ne!(rpc_id_key(&json!(" 1 ")), str_1);
+
+        // Bool / Null / 复合值均与同文本字符串隔离。
+        assert_eq!(rpc_id_key(&json!(true)), "b:true");
+        assert_ne!(rpc_id_key(&json!(true)), rpc_id_key(&json!("true")));
+        assert_eq!(rpc_id_key(&Value::Null), "j:null");
+        assert_ne!(rpc_id_key(&Value::Null), rpc_id_key(&json!("null")));
     }
 }

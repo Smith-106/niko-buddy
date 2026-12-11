@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { memo, useDeferredValue, useEffect, useMemo, useState } from "react"
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { BookmarkPlus, ChevronDown, ChevronUp, MapPin, ScanText, Trash2, X } from "lucide-react"
 import {
@@ -23,6 +23,8 @@ export interface InlineSuggestionNote {
 
 export interface WikiEditorInlineHintsProps {
   text: string
+  /** 当前文档/章节标识（项目路径+文件路径）；切换时防御性重置忽略项、笔记与弹窗状态。 */
+  filePath?: string | null
   defaultEnabled?: boolean
   onLocateHint?: (hint: InlineHintDiagnostic) => void
   /** Draft-first：仅回调/存储建议笔记，严禁修改编辑框正文或触发 onSave。 */
@@ -212,22 +214,27 @@ function InlineHintGutterStrip({
 
 const INLINE_HINTS_DEBOUNCE_MS = 250
 
-/**
- * 紧凑可交互的 Tidy Scan / 内联审校开关条 + 非阻断波浪线边栏标记与提示列表弹出层。
- */
-export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
-  text,
-  defaultEnabled = true,
-  onLocateHint,
-  onAdoptHintNote,
-  showWavyGutter = false,
-}: WikiEditorInlineHintsProps) {
-  const { t } = useTranslation()
+function useInlineHintsDocumentState(
+  text: string,
+  filePath: string | null | undefined,
+  defaultEnabled: boolean,
+) {
   const [enabled, setEnabled] = useState(defaultEnabled)
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set())
   const [notes, setNotes] = useState<InlineSuggestionNote[]>([])
   const [debouncedText, setDebouncedText] = useState(text)
+  const prevFilePathRef = useRef(filePath)
+
+  // 防御性纵深：即使父组件未用 key 卸载重建，filePath 变化也立刻清空上一章的忽略项、笔记与弹窗态（DISC-012）
+  useEffect(() => {
+    if (prevFilePathRef.current === filePath) return
+    prevFilePathRef.current = filePath
+    setPopoverOpen(false)
+    setDismissedIds(new Set())
+    setNotes([])
+    setDebouncedText(text)
+  }, [filePath, text])
 
   useEffect(() => {
     if (!enabled) return
@@ -237,6 +244,43 @@ export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
     }, INLINE_HINTS_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
   }, [enabled, text, debouncedText])
+
+  return {
+    enabled,
+    setEnabled,
+    popoverOpen,
+    setPopoverOpen,
+    dismissedIds,
+    setDismissedIds,
+    notes,
+    setNotes,
+    debouncedText,
+  }
+}
+
+/**
+ * 紧凑可交互的 Tidy Scan / 内联审校开关条 + 非阻断波浪线边栏标记与提示列表弹出层。
+ */
+export const WikiEditorInlineHints = memo(function WikiEditorInlineHints({
+  text,
+  filePath,
+  defaultEnabled = true,
+  onLocateHint,
+  onAdoptHintNote,
+  showWavyGutter = false,
+}: WikiEditorInlineHintsProps) {
+  const { t } = useTranslation()
+  const {
+    enabled,
+    setEnabled,
+    popoverOpen,
+    setPopoverOpen,
+    dismissedIds,
+    setDismissedIds,
+    notes,
+    setNotes,
+    debouncedText,
+  } = useInlineHintsDocumentState(text, filePath, defaultEnabled)
 
   const deferredText = useDeferredValue(debouncedText)
 

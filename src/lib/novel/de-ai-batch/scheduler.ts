@@ -12,15 +12,29 @@ import { listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { makeRequestCancelledError } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
 import type { ChatMessage } from "@/lib/llm-providers"
-import { normalizePath } from "@/lib/path-utils"
+import {
+  arePathsEqual,
+  hasUnsafeEncodedPathTokens,
+  isFilesystemRootPath,
+  isPathInside,
+  normalizeLexicalPath,
+  normalizePath,
+} from "@/lib/path-utils"
 import { replaceWholeChapterBodyIfUnchanged } from "@/lib/chapter-selection"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
   buildUserAwareDeAiPrompt,
   getAvoidWords,
   hasUserDeAiWeights,
   loadUserMemoryForProject,
 } from "@/lib/user-memory"
-import { extractChapterNumber, findChapterFileByNumber, flattenMdFiles } from "../chapter-utils"
+import {
+  extractChapterNumber,
+  findChapterFileByNumber,
+  flattenMdFiles,
+  invalidateChapterCache,
+} from "../chapter-utils"
+import { withProjectLock } from "../novel-locks"
 import { buildDeAiRewriteMessages, BUILTIN_DE_AI_SKILL_VERSION, resolveUnifiedDeAiRuntime } from "../de-ai-adapter"
 import { runDeAiDualPass, formatDualPassPromptFragment } from "../de-ai-dual-pass"
 import { classifyIntervention } from "../de-ai-intensity"
@@ -47,6 +61,7 @@ import {
   loadDeAiBatchState,
   resumeDeAiBatchState,
   saveDeAiBatchState,
+  updateDeAiBatchState,
 } from "./resume"
 import {
   DE_AI_BATCH_DEFAULT_CONCURRENCY,
@@ -532,11 +547,17 @@ function buildSummary(state: DeAiBatchState, startedAt: string, startedMs: numbe
 
 export interface DeAiBatchAcceptError {
   chapterNumber: number
-  reason: "draft_corrupt" | "draft_read_error" | "draft_schema_mismatch" | "chapter_read_error"
+  reason:
+    | "draft_corrupt"
+    | "draft_read_error"
+    | "draft_schema_mismatch"
+    | "draft_batch_mismatch"
+    | "invalid_chapter_path"
+    | "chapter_read_error"
   error: string
 }
 
-/** DI-2: 回填结果——conflicts = 因章节已被用户修改而拒绝回填的章节（skip + 冲突提示）；errors = 损坏/不可读诊断。 */
+/** DI-2: 回填结果——conflicts = 因章节已被用户修改而拒绝回填的章节（skip + 冲突提示）；errors = 损坏/不可读/越界/批次不匹配诊断。 */
 export interface DeAiBatchAcceptResult {
   accepted: number
   skipped: number
@@ -544,13 +565,212 @@ export interface DeAiBatchAcceptResult {
   errors: DeAiBatchAcceptError[]
 }
 
+interface PreparedDeAiAcceptChapter {
+  chapterNumber: number
+  filePath: string
+  artifact: DeAiBatchDraftArtifact
+}
+
+interface AcceptedDeAiChapterRecord {
+  chapterNumber: number
+  filePath: string
+  acceptedAt: string
+}
+
+function resolveAllowedDeAiBatchChapterPath(
+  projectPath: string,
+  targetPath: string,
+): string | null {
+  if (typeof projectPath !== "string" || typeof targetPath !== "string") return null
+  if (!projectPath.trim() || !targetPath.trim()) return null
+  if (/[\x00-\x1f\x7f]/.test(projectPath) || /[\x00-\x1f\x7f]/.test(targetPath)) return null
+  if (hasUnsafeEncodedPathTokens(targetPath)) return null
+  if (/[\\/]$/.test(targetPath.trim())) return null
+  if (targetPath.split(/[\\/]+/).some((seg) => seg === "..")) return null
+
+  const normProject = normalizeLexicalPath(projectPath)
+  const normFile = normalizeLexicalPath(targetPath)
+  if (!normProject || !normFile || isFilesystemRootPath(normProject)) return null
+
+  const fileName = normFile.split("/").pop() ?? ""
+  if (!fileName || fileName === ".md" || !/\.md$/i.test(fileName)) return null
+
+  const base = normProject.replace(/\/+$/, "")
+  const allowedRoots = [
+    normalizeLexicalPath(`${base}/wiki/chapters`),
+    normalizeLexicalPath(`${base}/QM/chapters`),
+  ].filter((root): root is string => root !== null)
+
+  const insideAllowedRoot = allowedRoots.some(
+    (root) => isPathInside(normFile, root) && !arePathsEqual(normFile, root),
+  )
+  return insideAllowedRoot ? normFile : null
+}
+
+/** 校验批量去AI味写回目标路径严格位于当前项目的 `wiki/chapters` 或 `QM/chapters` 内且为 `.md` 文件（CWE-22 防护）。 */
+export function isAllowedDeAiBatchChapterPath(
+  projectPath: string,
+  targetPath: string,
+): boolean {
+  return resolveAllowedDeAiBatchChapterPath(projectPath, targetPath) !== null
+}
+
+async function prepareDeAiAcceptCandidates(
+  projectPath: string,
+  state: DeAiBatchState,
+  targets: readonly number[],
+): Promise<{
+  prepared: PreparedDeAiAcceptChapter[]
+  skipped: number
+  errors: DeAiBatchAcceptError[]
+}> {
+  const prepared: PreparedDeAiAcceptChapter[] = []
+  let skipped = 0
+  const errors: DeAiBatchAcceptError[] = []
+
+  for (const chapterNumber of targets) {
+    const chapter = state.perChapter[chapterNumber]
+    if (!chapter || chapter.status !== "ready") {
+      skipped += 1
+      continue
+    }
+    const loadedDraft = await loadDeAiBatchDraftDetailed(projectPath, chapterNumber, state.batchId)
+    if (!loadedDraft.artifact) {
+      if (loadedDraft.reason === "missing") {
+        skipped += 1
+      } else {
+        const reason: DeAiBatchAcceptError["reason"] =
+          loadedDraft.reason === "corrupt"
+            ? "draft_corrupt"
+            : loadedDraft.reason === "schema_mismatch"
+              ? "draft_schema_mismatch"
+              : loadedDraft.reason === "batch_mismatch"
+                ? "draft_batch_mismatch"
+                : "draft_read_error"
+        errors.push({ chapterNumber, reason, error: loadedDraft.error ?? "草稿工件不可读" })
+      }
+      continue
+    }
+    const artifact = loadedDraft.artifact
+    if (!resolveAllowedDeAiBatchChapterPath(projectPath, artifact.sourcePath)) {
+      logger.warn("de-ai-batch", "rejected unsafe draft sourcePath during accept", {
+        chapterNumber,
+        sourcePath: artifact.sourcePath,
+      })
+      errors.push({
+        chapterNumber,
+        reason: "invalid_chapter_path",
+        error: `草稿源路径越界或非法，已拒绝：${artifact.sourcePath}`,
+      })
+      continue
+    }
+    const foundPath = await findChapterFileByNumber(projectPath, chapterNumber)
+    if (!foundPath) {
+      skipped += 1
+      continue
+    }
+    const safePath = resolveAllowedDeAiBatchChapterPath(projectPath, foundPath)
+    if (!safePath) {
+      logger.warn("de-ai-batch", "rejected unsafe chapter path during accept", {
+        chapterNumber,
+        filePath: foundPath,
+      })
+      errors.push({
+        chapterNumber,
+        reason: "invalid_chapter_path",
+        error: `章节写回路径越界或非法，已拒绝：${foundPath}`,
+      })
+      continue
+    }
+    prepared.push({ chapterNumber, filePath: safePath, artifact })
+  }
+
+  return { prepared, skipped, errors }
+}
+
+async function commitPreparedDeAiChapterWrites(input: {
+  projectPath: string
+  prepared: readonly PreparedDeAiAcceptChapter[]
+  conflicts: DeAiBatchAcceptResult["conflicts"]
+  errors: DeAiBatchAcceptError[]
+  acceptedChapters: AcceptedDeAiChapterRecord[]
+}): Promise<{ skipped: number }> {
+  let skipped = 0
+  await withProjectLock(input.projectPath, async () => {
+    for (const item of input.prepared) {
+      // DI-2 冲突守卫：在项目锁内以当前磁盘内容为真源与生成时快照比对（全文件等价判定，
+      // 覆盖正文与 frontmatter/标题）；读取失败单独记入 errors 而不静默归并到 skipped。
+      let currentContent: string
+      try {
+        currentContent = await readFile(item.filePath)
+      } catch (err) {
+        const error = toErrorMessage(err)
+        logger.warn("de-ai-batch", "readFile chapter failed during accept conflict check", {
+          chapterNumber: item.chapterNumber,
+          filePath: item.filePath,
+          error,
+        })
+        input.errors.push({ chapterNumber: item.chapterNumber, reason: "chapter_read_error", error })
+        continue
+      }
+      const merged = replaceWholeChapterBodyIfUnchanged(
+        currentContent,
+        item.artifact.originalContent,
+        item.artifact.candidateContent,
+      )
+      if (!merged.ok) {
+        input.conflicts.push({ chapterNumber: item.chapterNumber, reason: merged.reason })
+        skipped += 1
+        continue
+      }
+      await writeFileAtomic(item.filePath, merged.merged)
+      input.acceptedChapters.push({
+        chapterNumber: item.chapterNumber,
+        filePath: item.filePath,
+        acceptedAt: nowIso(),
+      })
+    }
+  })
+  return { skipped }
+}
+
+async function persistAcceptedDeAiChapterStates(
+  projectPath: string,
+  batchId: string,
+  acceptedChapters: readonly AcceptedDeAiChapterRecord[],
+): Promise<void> {
+  if (acceptedChapters.length === 0) return
+  await updateDeAiBatchState(projectPath, (current) => {
+    if (!current || current.batchId !== batchId || current.phase === "idle") return null
+    const nextPerChapter = { ...current.perChapter }
+    let changed = false
+    for (const item of acceptedChapters) {
+      const existing = nextPerChapter[item.chapterNumber]
+      if (!existing) continue
+      nextPerChapter[item.chapterNumber] = {
+        ...existing,
+        status: "accepted",
+        updatedAt: item.acceptedAt,
+      }
+      changed = true
+    }
+    if (!changed) return null
+    return {
+      ...current,
+      perChapter: nextPerChapter,
+      updatedAt: nowIso(),
+    }
+  })
+}
+
 /**
  * 一键回填：仅 ready 状态的草稿写回章节文件（保留 frontmatter/标题）。
- * 返回 { accepted, skipped, conflicts, errors }（skipped = 非 ready / 工件缺失 / 文件缺失 / 冲突；errors = 草稿损坏或正文读取失败）。
+ * 返回 { accepted, skipped, conflicts, errors }（skipped = 非 ready / 工件缺失 / 文件缺失 / 冲突；errors = 草稿损坏/批次不匹配/路径越界/正文读取失败）。
  *
- * DI-2: 回填前 re-read 当前文件并与生成时快照 artifact.originalContent 比对，
- * 不一致（用户在批次期间编辑过）→ skip + conflicts 提示，不写盘；
- * 写盘一律走 writeFileAtomic（原子落盘，不再用非原子 writeFile）。
+ * DI-2 + DISC-006:
+ * - Phase 1 校验批次身份与路径白名单（CWE-22 防护）；
+ * - Phase 2 在项目互斥锁内 re-read 磁盘并与生成时快照比对，未变更则经 writeFileAtomic 原子落盘；
+ * - 落盘后单次失效章节缓存并同步 FTS，最后经锁内增量合并回写 status.json，避免并发覆写。
  */
 export async function acceptAllDeAiBatchDrafts(
   projectPath: string,
@@ -558,67 +778,64 @@ export async function acceptAllDeAiBatchDrafts(
 ): Promise<DeAiBatchAcceptResult> {
   const state = await loadDeAiBatchState(projectPath)
   if (!state) return { accepted: 0, skipped: 0, conflicts: [], errors: [] }
-  const targets = options.chapterNumbers ?? Object.keys(state.perChapter).map(Number)
-  let accepted = 0
-  let skipped = 0
+  const rawTargets = options.chapterNumbers ?? Object.keys(state.perChapter).map(Number)
+  const targets = [...new Set(rawTargets)]
+
+  const phase1 = await prepareDeAiAcceptCandidates(projectPath, state, targets)
+  let skipped = phase1.skipped
   const conflicts: DeAiBatchAcceptResult["conflicts"] = []
-  const errors: DeAiBatchAcceptError[] = []
-  for (const chapterNumber of targets) {
-    const chapter = state.perChapter[chapterNumber]
-    if (!chapter || chapter.status !== "ready") {
-      skipped += 1
-      continue
+  const errors = phase1.errors
+  const acceptedChapters: AcceptedDeAiChapterRecord[] = []
+
+  let writeError: unknown = null
+  try {
+    if (phase1.prepared.length > 0) {
+      const phase2 = await commitPreparedDeAiChapterWrites({
+        projectPath,
+        prepared: phase1.prepared,
+        conflicts,
+        errors,
+        acceptedChapters,
+      })
+      skipped += phase2.skipped
     }
-    const loadedDraft = await loadDeAiBatchDraftDetailed(projectPath, chapterNumber)
-    if (!loadedDraft.artifact) {
-      if (loadedDraft.reason === "missing") {
-        skipped += 1
-      } else {
-        const reason =
-          loadedDraft.reason === "corrupt"
-            ? "draft_corrupt"
-            : loadedDraft.reason === "schema_mismatch"
-              ? "draft_schema_mismatch"
-              : "draft_read_error"
-        errors.push({ chapterNumber, reason, error: loadedDraft.error ?? "草稿工件不可读" })
+  } catch (err) {
+    writeError = err
+  } finally {
+    if (acceptedChapters.length > 0) {
+      invalidateChapterCache(projectPath)
+      const writtenPaths = acceptedChapters.map((c) => c.filePath)
+      try {
+        await syncWikiFtsAfterWrite(projectPath, writtenPaths)
+      } catch (ftsErr) {
+        logger.warn("de-ai-batch", "syncWikiFtsAfterWrite failed (non-fatal)", {
+          projectPath,
+          acceptedCount: writtenPaths.length,
+          error: toErrorMessage(ftsErr),
+        })
       }
-      continue
     }
-    const artifact = loadedDraft.artifact
-    const filePath = await findChapterFileByNumber(projectPath, chapterNumber)
-    if (!filePath) {
-      skipped += 1
-      continue
-    }
-    // DI-2 冲突守卫：以当前磁盘内容为真源与生成时快照比对（全文件等价判定，
-    // 覆盖正文与 frontmatter/标题）；读取失败单独记入 errors 而不静默归并到 skipped。
-    let currentContent: string
-    try {
-      currentContent = await readFile(filePath)
-    } catch (err) {
-      const error = toErrorMessage(err)
-      logger.warn("de-ai-batch", "readFile chapter failed during accept conflict check", { chapterNumber, filePath, error })
-      errors.push({ chapterNumber, reason: "chapter_read_error", error })
-      continue
-    }
-    const merged = replaceWholeChapterBodyIfUnchanged(
-      currentContent,
-      artifact.originalContent,
-      artifact.candidateContent,
-    )
-    if (!merged.ok) {
-      conflicts.push({ chapterNumber, reason: merged.reason })
-      skipped += 1
-      continue
-    }
-    await writeFileAtomic(filePath, merged.merged)
-    chapter.status = "accepted"
-    chapter.updatedAt = nowIso()
-    accepted += 1
   }
-  state.updatedAt = nowIso()
-  await saveDeAiBatchState(projectPath, state)
-  return { accepted, skipped, conflicts, errors }
+
+  if (acceptedChapters.length > 0) {
+    const persistPromise = persistAcceptedDeAiChapterStates(projectPath, state.batchId, acceptedChapters)
+    if (writeError !== null) {
+      await persistPromise.catch((saveErr) => {
+        logger.warn("de-ai-batch", "persistAcceptedDeAiChapterStates failed after partial accept error", {
+          projectPath,
+          error: toErrorMessage(saveErr),
+        })
+      })
+    } else {
+      await persistPromise
+    }
+  }
+
+  if (writeError !== null) {
+    throw writeError
+  }
+
+  return { accepted: acceptedChapters.length, skipped, conflicts, errors }
 }
 
 /** 逐章 accept（单章兜底）。 */
@@ -627,30 +844,55 @@ export async function acceptDeAiBatchDraft(projectPath: string, chapterNumber: n
   return result.accepted === 1
 }
 
-/** 逐章 reject：仅标记不删源文件（工件保留供审计）。 */
+/** 逐章 reject：锁内增量标记 rejected，不删源文件（工件保留供审计）。 */
 export async function rejectDeAiBatchDraft(projectPath: string, chapterNumber: number): Promise<boolean> {
-  const state = await loadDeAiBatchState(projectPath)
-  if (!state) return false
-  const chapter = state.perChapter[chapterNumber]
-  if (!chapter || chapter.status !== "ready") return false
-  chapter.status = "rejected"
-  chapter.updatedAt = nowIso()
-  state.updatedAt = nowIso()
-  await saveDeAiBatchState(projectPath, state)
-  return true
+  const updated = await updateDeAiBatchState(projectPath, (current) => {
+    if (!current) return null
+    const chapter = current.perChapter[chapterNumber]
+    if (!chapter || chapter.status !== "ready") return null
+    const timestamp = nowIso()
+    return {
+      ...current,
+      perChapter: {
+        ...current.perChapter,
+        [chapterNumber]: {
+          ...chapter,
+          status: "rejected",
+          updatedAt: timestamp,
+        },
+      },
+      updatedAt: timestamp,
+    }
+  })
+  return updated !== null
 }
 
-/** 丢弃批次（清状态 + 清草稿工件）。 */
+/** 丢弃批次（锁内原子清空状态 + 清理草稿工件）。 */
 export async function discardDeAiBatch(projectPath: string): Promise<boolean> {
-  const state = await loadDeAiBatchState(projectPath)
-  if (!state) return false
-  for (const chapterNumber of Object.keys(state.perChapter)) {
-    await deleteDeAiBatchDraft(projectPath, Number(chapterNumber))
+  let chaptersToDelete: number[] = []
+  const updated = await updateDeAiBatchState(projectPath, (current) => {
+    if (!current) return null
+    chaptersToDelete = Object.keys(current.perChapter).map(Number)
+    return {
+      ...current,
+      phase: "idle",
+      perChapter: {},
+      queue: [],
+      updatedAt: nowIso(),
+    }
+  })
+  if (!updated) return false
+  for (const chapterNumber of chaptersToDelete) {
+    if (!Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) continue
+    try {
+      await deleteDeAiBatchDraft(projectPath, chapterNumber)
+    } catch (err) {
+      logger.warn("de-ai-batch", "discard draft file delete failed", {
+        projectPath,
+        chapterNumber,
+        error: toErrorMessage(err),
+      })
+    }
   }
-  state.phase = "idle"
-  state.perChapter = {}
-  state.queue = []
-  state.updatedAt = nowIso()
-  await saveDeAiBatchState(projectPath, state)
   return true
 }

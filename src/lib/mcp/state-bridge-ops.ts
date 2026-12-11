@@ -23,6 +23,7 @@ import {
 } from "@/lib/novel/director"
 import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { activateProjectLifecycle } from "@/lib/project-activation"
+import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 import { sameInspectedChapter, type InspectedChapter } from "./context-inspection"
@@ -226,12 +227,26 @@ export const MAX_INSPECT_JOBS = 16
 export type InspectJobKind = "inspect" | "prepare"
 
 export type InspectJobEntry =
-  | { kind: InspectJobKind; status: "running"; startedAt: number }
-  | { kind: InspectJobKind; status: "done"; startedAt: number; finishedAt: number; value: unknown }
-  | { kind: InspectJobKind; status: "failed"; startedAt: number; finishedAt: number; error: string }
+  | { kind: InspectJobKind; status: "running"; startedAt: number; projectPath?: string }
+  | { kind: InspectJobKind; status: "done"; startedAt: number; finishedAt: number; value: unknown; projectPath?: string }
+  | { kind: InspectJobKind; status: "failed"; startedAt: number; finishedAt: number; error: string; projectPath?: string }
 
 export const inspectJobs = new Map<string, InspectJobEntry>()
 let inspectJobSeq = 0
+let inspectJobsEpoch = 0
+
+export function getInspectJobsEpoch(): number {
+  return inspectJobsEpoch
+}
+
+export function clearInspectJobs(): void {
+  inspectJobsEpoch += 1
+  inspectJobs.clear()
+}
+
+registerProjectResetCallback("mcp:state-bridge-inspect-jobs", () => {
+  clearInspectJobs()
+})
 
 export function nextInspectJobId(kind: InspectJobKind): string {
   inspectJobSeq += 1

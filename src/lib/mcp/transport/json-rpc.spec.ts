@@ -425,4 +425,86 @@ describe("JsonRpcClient 覆盖补齐", () => {
     requestFn.mockRejectedValueOnce(new Error("pipe broken"))
     await expect(client.call("err_transport")).rejects.toBeInstanceOf(JsonRpcTransportError)
   })
+
+  it("DISC-004: serial call ignores server-initiated request with colliding id=1 and strict-checks id type", async () => {
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {})
+    try {
+      const { transport } = createTransport([
+        // Server-initiated JSON-RPC request whose id (1) collides with client's first call id (1)
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "roots/list", params: { scope: "workspace" } }),
+        // String id "1" must not match numeric id 1
+        JSON.stringify({ jsonrpc: "2.0", id: "1", result: { wrongType: true } }),
+        // Real response for client's id=1
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: ["ok"] } }),
+      ])
+      const serverMessages: Array<{ method: string; params?: unknown; id?: string | number | null }> = []
+      const client = new JsonRpcClient(transport, {
+        onNotification: (msg) => serverMessages.push(msg),
+      })
+
+      await expect(client.call("tools/list")).resolves.toEqual({ tools: ["ok"] })
+      expect(serverMessages).toEqual([
+        { method: "roots/list", params: { scope: "workspace" }, id: 1 },
+      ])
+      expect(transport.receive).toHaveBeenCalledTimes(3)
+      expect(debugSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      debugSpy.mockRestore()
+    }
+  })
+
+  it("DISC-004: serial call rejects malformed frame with matching id lacking result/error or carrying method", async () => {
+    const { transport: noOutcomeTransport } = createTransport([
+      JSON.stringify({ jsonrpc: "2.0", id: 1 }),
+    ])
+    await expect(new JsonRpcClient(noOutcomeTransport).call("tools/list")).rejects.toBeInstanceOf(
+      JsonRpcTransportError,
+    )
+
+    const { transport: hybridTransport } = createTransport([
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "roots/list", result: { bogus: true } }),
+    ])
+    await expect(new JsonRpcClient(hybridTransport).call("tools/list")).rejects.toBeInstanceOf(
+      JsonRpcTransportError,
+    )
+  })
+
+  it("DISC-004: callPipelined rejects server-initiated request with colliding id=1, string id mismatch, and malformed frames", async () => {
+    const serverMessages: Array<{ method: string; params?: unknown; id?: string | number | null }> = []
+    const requestFn = vi.fn()
+    const transport: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => null),
+      request: requestFn,
+      close: vi.fn(async () => {}),
+    }
+    const client = new JsonRpcClient(transport, {
+      onNotification: (msg) => serverMessages.push(msg),
+    })
+
+    // 1. Server-initiated request colliding with id=1 must NOT resolve as undefined
+    requestFn.mockResolvedValueOnce(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sampling/createMessage", params: { maxTokens: 10 } }),
+    )
+    await expect(client.call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+    expect(serverMessages).toEqual([
+      { method: "sampling/createMessage", params: { maxTokens: 10 }, id: 1 },
+    ])
+
+    // 2. String id "2" must not collide with numeric id 2
+    requestFn.mockResolvedValueOnce(
+      JSON.stringify({ jsonrpc: "2.0", id: "2", result: { ok: true } }),
+    )
+    await expect(client.call("tools/call")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // 3. Frame with matching id=3 but missing both result and error
+    requestFn.mockResolvedValueOnce(JSON.stringify({ jsonrpc: "2.0", id: 3 }))
+    await expect(client.call("tools/call")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // 4. Hybrid frame with matching id=4 containing both method and result
+    requestFn.mockResolvedValueOnce(
+      JSON.stringify({ jsonrpc: "2.0", id: 4, method: "roots/list", result: { ok: true } }),
+    )
+    await expect(client.call("tools/call")).rejects.toBeInstanceOf(JsonRpcTransportError)
+  })
 })

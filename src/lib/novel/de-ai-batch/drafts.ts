@@ -33,14 +33,20 @@ export async function saveDeAiBatchDraft(
 
 export interface DeAiBatchDraftLoadResult {
   artifact: DeAiBatchDraftArtifact | null
-  reason?: "missing" | "corrupt" | "read_error" | "schema_mismatch"
+  reason?: "missing" | "corrupt" | "read_error" | "schema_mismatch" | "batch_mismatch"
   error?: string
 }
 
 export async function loadDeAiBatchDraftDetailed(
   projectPath: string,
   chapterNumber: number,
+  expectedBatchId?: string,
 ): Promise<DeAiBatchDraftLoadResult> {
+  if (!Number.isSafeInteger(chapterNumber) || chapterNumber <= 0) {
+    const error = `非法章节号：${String(chapterNumber)}`
+    logger.warn("de-ai-batch-drafts", "invalid chapter number requested", { chapterNumber, error })
+    return { artifact: null, reason: "schema_mismatch", error }
+  }
   const path = deAiBatchDraftPath(projectPath, chapterNumber)
   let raw: string
   try {
@@ -55,16 +61,30 @@ export async function loadDeAiBatchDraftDetailed(
   }
   let parsed: DeAiBatchDraftArtifact
   try {
-    parsed = JSON.parse(raw) as DeAiBatchDraftArtifact
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as DeAiBatchDraftArtifact
   } catch (err) {
     const error = toErrorMessage(err)
     logger.warn("de-ai-batch-drafts", "draft artifact JSON corrupt", { path, error })
     return { artifact: null, reason: "corrupt", error }
   }
-  if (parsed?.schemaVersion !== DE_AI_BATCH_SCHEMA || parsed.chapterNumber !== chapterNumber) {
+  if (
+    parsed?.schemaVersion !== DE_AI_BATCH_SCHEMA
+    || parsed.chapterNumber !== chapterNumber
+    || typeof parsed.batchId !== "string"
+    || !parsed.batchId.trim()
+  ) {
     const error = `草稿 schema 或章节号不匹配（期望 ${DE_AI_BATCH_SCHEMA} / #${chapterNumber}）`
     logger.warn("de-ai-batch-drafts", "draft artifact schema mismatch", { path, error })
     return { artifact: null, reason: "schema_mismatch", error }
+  }
+  if (expectedBatchId !== undefined && parsed.batchId !== expectedBatchId) {
+    const error = `草稿批次不匹配（期望 ${expectedBatchId}，实际 ${parsed.batchId}）`
+    logger.warn("de-ai-batch-drafts", "draft artifact batchId mismatch", {
+      path,
+      expectedBatchId,
+      actualBatchId: parsed.batchId,
+    })
+    return { artifact: null, reason: "batch_mismatch", error }
   }
   return { artifact: parsed }
 }
@@ -72,8 +92,9 @@ export async function loadDeAiBatchDraftDetailed(
 export async function loadDeAiBatchDraft(
   projectPath: string,
   chapterNumber: number,
+  expectedBatchId?: string,
 ): Promise<DeAiBatchDraftArtifact | null> {
-  const loaded = await loadDeAiBatchDraftDetailed(projectPath, chapterNumber)
+  const loaded = await loadDeAiBatchDraftDetailed(projectPath, chapterNumber, expectedBatchId)
   return loaded.artifact
 }
 

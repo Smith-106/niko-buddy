@@ -17,6 +17,7 @@
  */
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { withProjectLock } from "./novel-locks"
 export {
   evaluateStyleDimensions24,
   extractDualModeSamples,
@@ -64,6 +65,10 @@ export interface StyleExemplar {
 
 /** exemplar 存储文件名（相对 .novel/）。 */
 const STYLE_EXEMPLARS_FILENAME = "style-exemplars.json"
+
+function styleExemplarsLockKey(projectPath: string): string {
+  return `style-exemplars:${normalizePath(projectPath).replace(/\/+$/, "")}`
+}
 
 /** 单 exemplar 文本截断上限（token 预算保护，buildContextPack 注入前）。 */
 export const STYLE_EXEMPLAR_TEXT_MAX_CHARS = 2000
@@ -179,37 +184,39 @@ export async function markStyleExemplar(
   mark: { chapterId: string; text: string; markType: StyleExemplarMarkType; note?: string },
 ): Promise<void> {
   assertValidMarkType(mark.markType)
-  const pp = normalizePath(projectPath)
-  const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
+  await withProjectLock(styleExemplarsLockKey(projectPath), async () => {
+    const pp = normalizePath(projectPath)
+    const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
 
-  // read-modify-write：读取现有 exemplars（缺失文件视为空列表），append 新条目。
-  // FIX-2/EC-1：读路径与 load 同解包装（裸数组 + {$schema, exemplars} 包装都认），
-  // 避免把合法包装对象误判为损坏而重建覆盖（F2 数据丢失修复）。
-  let existing: StyleExemplar[] = []
-  try {
-    const raw = await readFile(filePath)
-    const parsed = JSON.parse(raw)
-    const arr = unwrapExemplars(parsed)
-    if (arr !== null) existing = arr.map((e) => normalizeExemplar(e as Record<string, unknown>))
-  } catch {
-    // 文件缺失或真正损坏（JSON 解析失败） — 视为空列表，重建存储（不阻断标记操作）。
-    // 注意：损坏文件不抛错是因为用户标记是显式意图，重建是安全降级
-    // （与 loadStyleExemplars 的损坏抛错不同：load 是被动消费，mark 是主动写入）。
-    existing = []
-  }
+    // read-modify-write：在项目范例互斥锁内读取现有 exemplars（缺失文件视为空列表），append 新条目。
+    // FIX-2/EC-1：读路径与 load 同解包装（裸数组 + {$schema, exemplars} 包装都认），
+    // 避免把合法包装对象误判为损坏而重建覆盖（F2 数据丢失修复）。
+    let existing: StyleExemplar[] = []
+    try {
+      const raw = await readFile(filePath)
+      const parsed = JSON.parse(raw)
+      const arr = unwrapExemplars(parsed)
+      if (arr !== null) existing = arr.map((e) => normalizeExemplar(e as Record<string, unknown>))
+    } catch {
+      // 文件缺失或真正损坏（JSON 解析失败） — 视为空列表，重建存储（不阻断标记操作）。
+      // 注意：损坏文件不抛错是因为用户标记是显式意图，重建是安全降级
+      // （与 loadStyleExemplars 的损坏抛错不同：load 是被动消费，mark 是主动写入）。
+      existing = []
+    }
 
-  const exemplar: StyleExemplar = {
-    exemplarId: crypto.randomUUID(),
-    chapterId: mark.chapterId,
-    text: mark.text,
-    markType: mark.markType,
-    note: mark.note,
-    createdAt: new Date().toISOString(),
-  }
+    const exemplar: StyleExemplar = {
+      exemplarId: crypto.randomUUID(),
+      chapterId: mark.chapterId,
+      text: mark.text,
+      markType: mark.markType,
+      note: mark.note,
+      createdAt: new Date().toISOString(),
+    }
 
-  const next = [...existing, exemplar]
-  await createDirectory(`${pp}/.novel`)
-  await writeFileAtomic(filePath, JSON.stringify(next, null, 2))
+    const next = [...existing, exemplar]
+    await createDirectory(`${pp}/.novel`)
+    await writeFileAtomic(filePath, JSON.stringify(next, null, 2))
+  })
 }
 
 /** updateStyleExemplar 更新载荷。 */
@@ -235,28 +242,30 @@ export async function updateStyleExemplar(
   if (patch.markType !== undefined) {
     assertValidMarkType(patch.markType)
   }
-  const existing = await loadStyleExemplars(projectPath)
-  const index = existing.findIndex((ex) => ex.exemplarId === exemplarId)
-  if (index < 0) {
-    throw new Error("style exemplar not found")
-  }
-  const current = existing[index]
-  const nextNote =
-    patch.note !== undefined ? (patch.note.trim() ? patch.note : undefined) : current.note
-  const updated: StyleExemplar = {
-    ...current,
-    chapterId: patch.chapterId !== undefined ? patch.chapterId : current.chapterId,
-    text: patch.text !== undefined ? patch.text : current.text,
-    markType: patch.markType !== undefined ? patch.markType : current.markType,
-    note: nextNote,
-  }
-  const next = [...existing]
-  next[index] = updated
-  const pp = normalizePath(projectPath)
-  const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
-  await createDirectory(`${pp}/.novel`)
-  await writeFileAtomic(filePath, JSON.stringify(next, null, 2))
-  return updated
+  return withProjectLock(styleExemplarsLockKey(projectPath), async () => {
+    const existing = await loadStyleExemplars(projectPath)
+    const index = existing.findIndex((ex) => ex.exemplarId === exemplarId)
+    if (index < 0) {
+      throw new Error("style exemplar not found")
+    }
+    const current = existing[index]
+    const nextNote =
+      patch.note !== undefined ? (patch.note.trim() ? patch.note : undefined) : current.note
+    const updated: StyleExemplar = {
+      ...current,
+      chapterId: patch.chapterId !== undefined ? patch.chapterId : current.chapterId,
+      text: patch.text !== undefined ? patch.text : current.text,
+      markType: patch.markType !== undefined ? patch.markType : current.markType,
+      note: nextNote,
+    }
+    const next = [...existing]
+    next[index] = updated
+    const pp = normalizePath(projectPath)
+    const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
+    await createDirectory(`${pp}/.novel`)
+    await writeFileAtomic(filePath, JSON.stringify(next, null, 2))
+    return updated
+  })
 }
 
 /**
@@ -266,15 +275,17 @@ export async function deleteStyleExemplar(
   projectPath: string,
   exemplarId: string,
 ): Promise<void> {
-  const existing = await loadStyleExemplars(projectPath)
-  const remaining = existing.filter((ex) => ex.exemplarId !== exemplarId)
-  if (remaining.length === existing.length) {
-    return
-  }
-  const pp = normalizePath(projectPath)
-  const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
-  await createDirectory(`${pp}/.novel`)
-  await writeFileAtomic(filePath, JSON.stringify(remaining, null, 2))
+  await withProjectLock(styleExemplarsLockKey(projectPath), async () => {
+    const existing = await loadStyleExemplars(projectPath)
+    const remaining = existing.filter((ex) => ex.exemplarId !== exemplarId)
+    if (remaining.length === existing.length) {
+      return
+    }
+    const pp = normalizePath(projectPath)
+    const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
+    await createDirectory(`${pp}/.novel`)
+    await writeFileAtomic(filePath, JSON.stringify(remaining, null, 2))
+  })
 }
 
 /**

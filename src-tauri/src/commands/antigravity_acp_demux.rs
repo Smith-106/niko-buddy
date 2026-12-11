@@ -613,7 +613,7 @@ pub(crate) async fn send_rpc_request(
     params: Value,
     timeout: Duration,
 ) -> Result<Value, AcpRpcError> {
-    let key = id.to_string();
+    let key = rpc_id_key(&Value::from(id));
     let (tx, rx) = oneshot::channel();
     pending_rpc.lock().await.insert(key.clone(), tx);
 
@@ -1092,7 +1092,7 @@ mod tests {
 
         let map = resolved.lock().await;
         let err = map
-            .get("1")
+            .get("n:1")
             .expect("id 1 resolved")
             .as_ref()
             .expect_err("missing result and error must fail");
@@ -1100,7 +1100,7 @@ mod tests {
         assert!(err.message.contains("missing both `result` and `error`"));
 
         let ok_null = map
-            .get("2")
+            .get("n:2")
             .expect("id 2 resolved")
             .as_ref()
             .expect("explicit result:null stays Ok");
@@ -1128,7 +1128,7 @@ mod tests {
             "on_loop_exit must run on broken stdin write"
         );
         assert!(
-            !resolved.lock().await.contains_key("8"),
+            !resolved.lock().await.contains_key("n:8"),
             "subsequent lines must not be processed after broken stdin abort"
         );
     }
@@ -1328,5 +1328,93 @@ mod tests {
         );
         drop(_hold_conn);
         clear_slot_session_route_cache(&conn);
+    }
+
+    #[tokio::test]
+    async fn disc_005_demux_rpc_and_permission_ids_do_not_collide_between_number_and_string() {
+        struct CollisionCheckSink {
+            resolved: Arc<Mutex<HashMap<String, Result<Value, AcpRpcError>>>>,
+            perms: PendingPermissionMap,
+        }
+        impl DemuxSessionSink for CollisionCheckSink {
+            fn is_epoch_active(&self) -> bool {
+                true
+            }
+            fn resolve_rpc_response<'a>(
+                &'a self,
+                key: String,
+                result: Result<Value, AcpRpcError>,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.resolved.lock().await.insert(key, result);
+                })
+            }
+            fn write_client_reply<'a>(
+                &'a self,
+                _payload: Value,
+            ) -> BoxFuture<'a, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn insert_pending_permission<'a>(
+                &'a self,
+                req_key: String,
+                entry: PendingPermissionEntry,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.perms.lock().await.insert(req_key, entry);
+                })
+            }
+            fn update_config_options<'a>(
+                &'a self,
+                _evt_sid: Option<String>,
+                _opts: Vec<Value>,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+            fn emit_event(&self, _payload: Value) {}
+            fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let resolved = Arc::new(Mutex::new(HashMap::new()));
+        let perms: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+        let sink = CollisionCheckSink {
+            resolved: Arc::clone(&resolved),
+            perms: Arc::clone(&perms),
+        };
+        let payload = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"kind\":\"num\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"kind\":\"str\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"title\":\"Num perm\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"title\":\"Str perm\"}}\n"
+        );
+        run_stdout_demux_loop(BufReader::new(payload.as_bytes()), sink, 64 * 1024).await;
+
+        let rpc_map = resolved.lock().await;
+        assert_eq!(rpc_map.len(), 2);
+        assert_eq!(
+            rpc_map["n:1"].as_ref().unwrap()["kind"],
+            json!("num"),
+            "numeric id=1 must resolve under n:1"
+        );
+        assert_eq!(
+            rpc_map["s:1"].as_ref().unwrap()["kind"],
+            json!("str"),
+            "string id=\"1\" must resolve under s:1"
+        );
+
+        let perm_map = perms.lock().await;
+        assert_eq!(
+            perm_map.len(),
+            2,
+            "numeric and string permission ids must coexist"
+        );
+        assert_eq!(perm_map["n:1"].rpc_id, json!(1));
+        assert_eq!(perm_map["n:1"].info.request_id, "n:1");
+        assert_eq!(perm_map["n:1"].info.title, "Num perm");
+        assert_eq!(perm_map["s:1"].rpc_id, json!("1"));
+        assert_eq!(perm_map["s:1"].info.request_id, "s:1");
+        assert_eq!(perm_map["s:1"].info.title, "Str perm");
     }
 }

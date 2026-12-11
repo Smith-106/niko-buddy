@@ -75,6 +75,9 @@ const mocks = vi.hoisted(() => {
     parseFactCheckInsertPlan: vi.fn(),
     applyDashboardRewriteToMarkdown: vi.fn(),
     restoreDashboardRewriteInMarkdown: vi.fn(),
+    withProjectLock: vi.fn(),
+    invalidateChapterCache: vi.fn(),
+    syncWikiFtsAfterWrite: vi.fn(),
   }
 })
 
@@ -160,6 +163,26 @@ vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
     
   }
 })
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    invalidateChapterCache: mocks.invalidateChapterCache,
+  }
+})
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
+  mocks.withProjectLock.mockImplementation((projectPath: string, fn: () => Promise<unknown>) =>
+    actual.withProjectLock(projectPath, fn),
+  )
+  return {
+    ...actual,
+    withProjectLock: mocks.withProjectLock,
+  }
+})
+vi.mock("@/lib/wiki-fts-sync", () => ({
+  syncWikiFtsAfterWrite: mocks.syncWikiFtsAfterWrite,
+}))
 vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-tracker")>()
   return {
@@ -312,7 +335,7 @@ function makeSnapshot(over: Partial<ChapterSnapshot> = {}): ChapterSnapshot {
   return {
     chapterNumber: 8,
     title: "第8章",
-    filePath: "E:/Novel/wiki/chapter-8.md",
+    filePath: "E:/Novel/wiki/chapters/chapter-8.md",
     ...over,
   } as ChapterSnapshot
 }
@@ -348,7 +371,7 @@ function runReview() {
   mocks.state.reviewRun = {
     runId: "rr1",
     projectPath: "E:/Novel",
-    filePath: "E:/Novel/chapter-8.md",
+    filePath: "E:/Novel/wiki/chapters/chapter-8.md",
     results: [makeReviewResult()],
     running: false,
     error: null,
@@ -386,6 +409,7 @@ beforeEach(() => {
   mocks.hasUsableLlm.mockReturnValue(true)
   mocks.readFile.mockResolvedValue("# Chapter\n正文")
   mocks.writeFileAtomic.mockResolvedValue(undefined)
+  mocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
   mocks.searchWiki.mockResolvedValue([])
   mocks.listSnapshots.mockResolvedValue([])
   mocks.loadSnapshot.mockResolvedValue(null)
@@ -454,7 +478,7 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     mocks.state.reviewRun = {
       runId: "rr1",
       projectPath: "E:/Novel",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [
         makeReviewResult({ severity: "error", message: "错误项", type: "contradiction" }),
         makeReviewResult({ severity: "warning", message: "警告项", type: "pacing_issue" }),
@@ -559,7 +583,7 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     mocks.state.reviewRun = {
       runId: "rr1",
       projectPath: "E:/Novel",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [
         makeReviewResult({ severity: "error", message: "高危项" }),
         // info → low 组; 分组折叠断言需 low 组存在
@@ -595,7 +619,7 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     const card = dashboardCard("审查消息")
     fireEvent.click(within(card).getByText("dashboard.actions.ignore"))
     await waitFor(() => expect(mocks.saveDashboardIssueState).toHaveBeenCalled())
-    const ignoredKey = ["review", "E:/Novel/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|")
+    const ignoredKey = ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|")
     expect(mocks.saveDashboardIssueState).toHaveBeenCalledWith("E:/Novel", expect.objectContaining({ ignored: { [ignoredKey]: true } }))
     // 项消失
     await waitFor(() => expect(screen.queryByText("审查消息")).not.toBeInTheDocument())
@@ -772,10 +796,10 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
 
   it("非 factcheck: replace 模式对话框, onToken 累积, onDone trim, 应用成功 (selectedFile 匹配)", async () => {
     runReview()
-    mocks.state.selectedFile = "E:/Novel/wiki/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     // resolveDashboardItemTarget (源码 L183-208): 绝对非 wiki 路径先拼 junk 候选 (readFile 拒绝),
     // 再由 stem 搜索 (searchWiki "chapter-8") 命中真实 wiki 页
-    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapter-8.md", title: "第8章" }])
+    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapters/chapter-8.md", title: "第8章" }])
     mocks.readFile.mockImplementation((p: string) =>
       p.includes("/wiki/E:/") ? Promise.reject(new Error("junk candidate")) : Promise.resolve("# Chapter\n正文"),
     )
@@ -792,13 +816,13 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
     fireEvent.change(screen.getByTestId("ttpd-candidate"), { target: { value: "修改后候选" } })
     // apply
     fireEvent.click(screen.getByTestId("ttpd-apply"))
-    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/wiki/chapter-8.md", "# rewritten\n正文"))
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md", "# rewritten\n正文"))
     expect(mocks.state.bumpDataVersion).toHaveBeenCalled()
     expect(mocks.state.setFileContent).toHaveBeenCalled()
-    expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(expect.objectContaining({ path: "E:/Novel/wiki/chapter-8.md", text: "修改后候选" }))
+    expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(expect.objectContaining({ path: "E:/Novel/wiki/chapters/chapter-8.md", text: "修改后候选" }))
     expect(mocks.saveDashboardIssueState).toHaveBeenCalledWith(
       "E:/Novel",
-      expect.objectContaining({ rewrites: expect.objectContaining({ [["review", "E:/Novel/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|")]: expect.objectContaining({ replacementText: "修改后候选" }) }) }),
+      expect.objectContaining({ rewrites: expect.objectContaining({ [["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|")]: expect.objectContaining({ replacementText: "修改后候选" }) }) }),
     )
     // 对话框关闭
     await waitFor(() => expect(screen.queryByTestId("ttpd")).not.toBeInTheDocument())
@@ -843,7 +867,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
       makeFactReport({ results: [makeFactResult({ message: "事实改写项", chapters: [5, 6] })] }),
     )
     // factcheck 项无 targetPath → resolve 走 chapter_number 搜索 (源码 L187-191)
-    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapter-8.md", title: "第8章" }])
+    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapters/chapter-8.md", title: "第8章" }])
     render(<DashboardView />)
     // factcheck 卡片在分组区 + fact 区块重复渲染 → 取第一张卡
     const [card] = await screen.findAllByText("事实改写项")
@@ -861,7 +885,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
 
   it("factcheck: parse plan 失败 → errorParsePlan; 锚点未找到 → errorNoInsertAnchor; 描述为错误串", async () => {
     mocks.runFactCheck.mockResolvedValue(makeFactReport({ results: [makeFactResult({ message: "解析失败项" })] }))
-    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapter-8.md", title: "第8章" }])
+    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapters/chapter-8.md", title: "第8章" }])
     mocks.parseFactCheckInsertPlan.mockReturnValue(null)
     render(<DashboardView />)
     // factReport 异步加载 → 先等卡片出现; 分组区 + fact 区块重复渲染 → 取第一张
@@ -881,7 +905,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
 
   it("streamChat 抛出 → catch 脱敏 + busy 清除; insert_before 无 anchor → applyDisabled", async () => {
     mocks.runFactCheck.mockResolvedValue(makeFactReport({ results: [makeFactResult({ message: "异常项" })] }))
-    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapter-8.md", title: "第8章" }])
+    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapters/chapter-8.md", title: "第8章" }])
     mocks.streamChat.mockRejectedValue(new Error("http://bad.example Authorization: Bearer zzz"))
     render(<DashboardView />)
     const [card] = await screen.findAllByText("异常项")
@@ -912,7 +936,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
   it("handleApplyRewrite 守卫: busy / error / 空 candidate → 早退; refresh anchor 路径", async () => {
     runReview()
     // 同"非 factcheck"用例: 拒绝 junk 候选, stem 搜索命中真实 wiki 页
-    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapter-8.md", title: "第8章" }])
+    mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/chapters/chapter-8.md", title: "第8章" }])
     mocks.readFile.mockImplementation((p: string) =>
       p.includes("/wiki/E:/") ? Promise.reject(new Error("junk candidate")) : Promise.resolve("# Chapter\n正文"),
     )
@@ -929,7 +953,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
       .mockReturnValueOnce(null)
       .mockReturnValueOnce("# refreshed")
     fireEvent.click(screen.getByTestId("ttpd-apply"))
-    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/wiki/chapter-8.md", "# refreshed"))
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md", "# refreshed"))
     expect(mocks.findChapterSelectionByEvidence).toHaveBeenCalled()
   })
 
@@ -942,20 +966,24 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
     // readFile 最新失败
     mocks.readFile.mockRejectedValueOnce(new Error("gone"))
     fireEvent.click(screen.getByTestId("ttpd-apply"))
-    await waitFor(() => expect(mocks.writeFileAtomic).not.toHaveBeenCalled())
+    await waitFor(() => expect(mocks.readFile).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByTestId("ttpd-apply")).not.toBeDisabled())
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     // refresh anchor 返回 null
     mocks.applyDashboardRewriteToMarkdown.mockReturnValue(null)
     mocks.findChapterSelectionByEvidence.mockReturnValueOnce(null)
     fireEvent.click(screen.getByTestId("ttpd-apply"))
-    await waitFor(() => expect(mocks.writeFileAtomic).not.toHaveBeenCalled())
+    await waitFor(() => expect(mocks.applyDashboardRewriteToMarkdown).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId("ttpd-apply")).not.toBeDisabled())
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
     // refresh anchor 有值但二次 apply 仍失败
     mocks.findChapterSelectionByEvidence.mockReturnValueOnce({
       evidence: "x",
       selection: { start: 0, end: 4, text: "正文", bodySnapshot: "正文" },
     })
     fireEvent.click(screen.getByTestId("ttpd-apply"))
-    await waitFor(() => expect(mocks.writeFileAtomic).not.toHaveBeenCalled())
-    expect(mocks.applyDashboardRewriteToMarkdown).toHaveBeenCalledTimes(3)
+    await waitFor(() => expect(mocks.applyDashboardRewriteToMarkdown).toHaveBeenCalledTimes(3))
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
 
@@ -963,19 +991,19 @@ describe("DashboardView — viewRewrite / restore / alert", () => {
   it("viewRewrite + restore (selectedFile 匹配) + restore 失败早退", async () => {
     runReview()
     const backup = {
-      itemId: ["review", "E:/Novel/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
-      targetPath: "E:/Novel/wiki/chapter-8.md",
+      itemId: ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
+      targetPath: "E:/Novel/wiki/chapters/chapter-8.md",
       evidence: "审查证据",
       originalText: "旧文",
       replacementText: "新文",
       updatedAt: "t",
     }
     mocks.loadDashboardIssueState.mockResolvedValue({ ignored: {}, rewrites: { [backup.itemId]: backup } })
-    mocks.state.selectedFile = "E:/Novel/wiki/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     render(<DashboardView />)
     // viewRewrite 按钮依赖 issueState.rewrites 异步加载完成 → findByText
     fireEvent.click(await screen.findByText("dashboard.actions.viewRewrite"))
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapter-8.md"))
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
     expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(expect.objectContaining({ text: "新文" }))
     // restore
     fireEvent.click(screen.getByText("dashboard.actions.restore"))
@@ -992,8 +1020,8 @@ describe("DashboardView — viewRewrite / restore / alert", () => {
   it("viewRewrite: 读取失败静默返回", async () => {
     runReview()
     const backup = {
-      itemId: ["review", "E:/Novel/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
-      targetPath: "E:/Novel/wiki/chapter-8.md",
+      itemId: ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
+      targetPath: "E:/Novel/wiki/chapters/chapter-8.md",
       evidence: "审查证据",
       originalText: "旧文",
       replacementText: "新文",
@@ -1023,7 +1051,7 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
     mocks.state.reviewRun = {
       runId: "rr1",
       projectPath: "E:/Novel",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeReviewResult({ severity: "bogus" as never, message: "越界审查项" })],
       running: false,
       error: null,
@@ -1113,8 +1141,8 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
   it("restore 时最新正文读取失败 → catch + !latestMarkdown 早退 (L533/L534)", async () => {
     runReview()
     const backup = {
-      itemId: ["review", "E:/Novel/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
-      targetPath: "E:/Novel/wiki/chapter-8.md",
+      itemId: ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
+      targetPath: "E:/Novel/wiki/chapters/chapter-8.md",
       evidence: "审查证据",
       originalText: "旧文",
       replacementText: "新文",
@@ -1132,7 +1160,7 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
     mocks.state.reviewRun = {
       runId: "rr1",
       projectPath: "E:/Novel",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [
         makeReviewResult({ message: "消息A", evidence: "证据A", type: "type_a" }),
         makeReviewResult({ message: "消息B", evidence: "证据B", type: "type_b" }),
@@ -1285,8 +1313,8 @@ describe("DashboardView — f4 终局：取消竞态 / 非 Error 异常 / 边界
   it("restore 时 selectedFile 与 backup.targetPath 不匹配 → 跳过 setFileContent（假分支）", async () => {
     runReview()
     const backup = {
-      itemId: ["review", "E:/Novel/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
-      targetPath: "E:/Novel/wiki/chapter-8.md",
+      itemId: ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
+      targetPath: "E:/Novel/wiki/chapters/chapter-8.md",
       evidence: "审查证据",
       originalText: "旧文",
       replacementText: "新文",
@@ -1505,5 +1533,150 @@ describe("DashboardView — 订阅/结账/证据开关补齐", () => {
     fireEvent.click(screen.getByTestId("debt-settle"))
     await act(async () => { await Promise.resolve() })
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+})
+
+describe("DISC-008 回归：Dashboard 改写/恢复路径白名单、同步忙锁、项目锁与缓存/FTS同步、卸载/切项目取消", () => {
+  it("路径穿越与非章节目录路径在 runAiRewrite / restore 均 fail-closed，零磁盘读写", async () => {
+    mocks.state.reviewRun = {
+      runId: "rr-trav",
+      projectPath: "E:/Novel",
+      filePath: "E:/Novel/wiki/chapters/../../../etc/passwd",
+      results: [makeReviewResult()],
+      running: false,
+      error: null,
+    }
+    mocks.searchWiki.mockResolvedValue([])
+    render(<DashboardView />)
+    mocks.readFile.mockClear()
+    fireEvent.click(screen.getByText("dashboard.actions.aiRewrite"))
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("review.rewriteReadTargetFailed"))
+    expect(mocks.readFile).not.toHaveBeenCalledWith(expect.stringContaining("passwd"))
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    cleanup()
+
+    // restore 备份若指向越界路径 → 拒绝读取/写回并弹错误告警
+    runReview()
+    const badBackup = {
+      itemId: ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
+      targetPath: "E:/Novel/wiki/chapters/../../../secret.md",
+      evidence: "审查证据",
+      originalText: "旧文",
+      replacementText: "新文",
+      updatedAt: "t",
+    }
+    mocks.loadDashboardIssueState.mockResolvedValue({ ignored: {}, rewrites: { [badBackup.itemId]: badBackup } })
+    render(<DashboardView />)
+    const restoreBtn = await screen.findByText("dashboard.actions.restore")
+    mocks.readFile.mockClear()
+    fireEvent.click(restoreBtn)
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("review.rewriteReadTargetFailed"))
+    expect(mocks.readFile).not.toHaveBeenCalledWith(expect.stringContaining("secret.md"))
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("handleApplyRewrite 与 handleRestoreRewrite 同步锁+rewriteBusyId 阻断连点，写后触发 withProjectLock + cache/FTS 同步", async () => {
+    runReview()
+    const writeGate = deferred<void>()
+    mocks.writeFileAtomic.mockReturnValueOnce(writeGate.promise)
+    render(<DashboardView />)
+    fireEvent.click(screen.getByText("dashboard.actions.aiRewrite"))
+    await waitFor(() => expect(screen.getByTestId("ttpd")).toBeInTheDocument())
+
+    const applyBtn = screen.getByTestId("ttpd-apply")
+    // 连续点击两次 apply：第二次被同步 inFlightRef + busy 态拦截
+    fireEvent.click(applyBtn)
+    fireEvent.click(applyBtn)
+    await waitFor(() => expect(applyBtn).toBeDisabled())
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1))
+
+    writeGate.resolve(undefined)
+    await waitFor(() => expect(screen.queryByTestId("ttpd")).not.toBeInTheDocument())
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(mocks.withProjectLock).toHaveBeenCalledWith("E:/Novel", expect.any(Function))
+    expect(mocks.invalidateChapterCache).toHaveBeenCalledWith("E:/Novel")
+    expect(mocks.syncWikiFtsAfterWrite).toHaveBeenCalledWith("E:/Novel", ["E:/Novel/wiki/chapters/chapter-8.md"])
+    cleanup()
+
+    // restore 连点守卫
+    runReview()
+    const backup = {
+      itemId: ["review", "E:/Novel/wiki/chapters/chapter-8.md", "character_consistency", "审查消息", "审查证据"].join("|"),
+      targetPath: "E:/Novel/wiki/chapters/chapter-8.md",
+      evidence: "审查证据",
+      originalText: "旧文",
+      replacementText: "新文",
+      updatedAt: "t",
+    }
+    mocks.loadDashboardIssueState.mockResolvedValue({ ignored: {}, rewrites: { [backup.itemId]: backup } })
+    const restoreGate = deferred<void>()
+    mocks.writeFileAtomic.mockClear()
+    mocks.writeFileAtomic.mockReturnValueOnce(restoreGate.promise)
+    render(<DashboardView />)
+    const restoreBtn = await screen.findByText("dashboard.actions.restore")
+    fireEvent.click(restoreBtn)
+    fireEvent.click(restoreBtn)
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1))
+    restoreGate.resolve(undefined)
+    await waitFor(() => expect(mocks.saveDashboardIssueState).toHaveBeenCalled())
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+  })
+
+  it("pre-write 磁盘冲突检测阻止覆盖外部修改，并展示 rewriteApplyFailed", async () => {
+    runReview()
+    render(<DashboardView />)
+    fireEvent.click(screen.getByText("dashboard.actions.aiRewrite"))
+    await waitFor(() => expect(screen.getByTestId("ttpd")).toBeInTheDocument())
+
+    // 写前复检读到磁盘被外部改动
+    mocks.readFile
+      .mockResolvedValueOnce("# Chapter\n正文")
+      .mockResolvedValueOnce("# Chapter\n外部已修改")
+    fireEvent.click(screen.getByTestId("ttpd-apply"))
+    await waitFor(() =>
+      expect(screen.getByTestId("ttpd")).toHaveAttribute("data-description", "review.rewriteApplyFailed"),
+    )
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.state.bumpDataVersion).not.toHaveBeenCalled()
+  })
+
+  it("组件卸载或切换项目时立即取消在途 apply，不落盘且不污染新项目状态", async () => {
+    // 1) 卸载取消
+    runReview()
+    const view1 = render(<DashboardView />)
+    fireEvent.click(screen.getByText("dashboard.actions.aiRewrite"))
+    await waitFor(() => expect(screen.getByTestId("ttpd")).toBeInTheDocument())
+
+    const readGate1 = deferred<string>()
+    mocks.readFile.mockReturnValueOnce(readGate1.promise)
+    fireEvent.click(screen.getByTestId("ttpd-apply"))
+    await act(async () => { await Promise.resolve() })
+    view1.unmount()
+    readGate1.resolve("# Chapter\n正文")
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.state.bumpDataVersion).not.toHaveBeenCalled()
+    expect(mocks.saveDashboardIssueState).not.toHaveBeenCalled()
+
+    // 2) 切换项目取消
+    runReview()
+    const view2 = render(<DashboardView />)
+    fireEvent.click(screen.getByText("dashboard.actions.aiRewrite"))
+    await waitFor(() => expect(screen.getByTestId("ttpd")).toBeInTheDocument())
+
+    const readGate2 = deferred<string>()
+    mocks.readFile.mockReturnValueOnce(readGate2.promise)
+    fireEvent.click(screen.getByTestId("ttpd-apply"))
+    await act(async () => { await Promise.resolve() })
+    mocks.state.project = { path: "E:/OtherNovel" }
+    view2.rerender(<DashboardView />)
+    readGate2.resolve("# Chapter\n正文")
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(mocks.state.bumpDataVersion).not.toHaveBeenCalled()
+    expect(mocks.saveDashboardIssueState).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("ttpd")).not.toBeInTheDocument()
   })
 })

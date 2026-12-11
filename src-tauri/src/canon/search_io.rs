@@ -4,6 +4,7 @@
 //! Canon 混合检索 IO 缓存与 FTS 批次归集辅助（由 `canon/search.rs` 委托调用）。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use arrow_array::{Array, Float32Array, StringArray};
@@ -18,6 +19,7 @@ use super::search_scoring::{RecallItem, RecallSource};
 
 const MAX_CACHED_CONNECTIONS: usize = 16;
 const MAX_CACHED_TABLE_META: usize = 64;
+const MAX_SEARCH_INVALIDATION_EPOCHS: usize = 256;
 
 #[derive(Debug, Clone, Default)]
 struct CachedTableSearchMeta {
@@ -26,42 +28,212 @@ struct CachedTableSearchMeta {
     has_legacy_null_fts_text: Option<bool>,
 }
 
-static CANON_SEARCH_CONN_CACHE: OnceLock<Mutex<HashMap<String, lancedb::Connection>>> =
-    OnceLock::new();
-static CANON_SEARCH_TABLE_META_CACHE: OnceLock<
-    Mutex<HashMap<(String, String), CachedTableSearchMeta>>,
-> = OnceLock::new();
+/// 单调递增的检索缓存失效 epoch，阻止跨 `.await` 的在途连接或表元数据探测回填陈旧数据。
+static CANON_SEARCH_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-fn search_conn_cache() -> &'static Mutex<HashMap<String, lancedb::Connection>> {
-    CANON_SEARCH_CONN_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct InvalidationEpochTracker {
+    per_key: HashMap<String, u64>,
+    min_untracked_epoch: u64,
 }
 
-fn table_meta_cache() -> &'static Mutex<HashMap<(String, String), CachedTableSearchMeta>> {
-    CANON_SEARCH_TABLE_META_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-pub(crate) async fn get_or_open_connection(path: &str) -> Result<lancedb::Connection, String> {
-    if let Some(cached) = search_conn_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(path)
-        .cloned()
-    {
-        return Ok(cached);
+impl InvalidationEpochTracker {
+    fn record_key(&mut self, key: String, epoch: u64) {
+        if !self.per_key.contains_key(&key) && self.per_key.len() >= MAX_SEARCH_INVALIDATION_EPOCHS
+        {
+            if let Some((evict_key, evict_epoch)) = self
+                .per_key
+                .iter()
+                .min_by_key(|(_, &ep)| ep)
+                .map(|(k, &ep)| (k.clone(), ep))
+            {
+                self.min_untracked_epoch = self.min_untracked_epoch.max(evict_epoch);
+                self.per_key.remove(&evict_key);
+            }
+        }
+        self.per_key.insert(key, epoch);
     }
-    let db = connect(path)
-        .execute()
-        .await
-        .map_err(|e| format!("canon_search DB connect: {e}"))?;
+
+    fn record_all(&mut self, epoch: u64) {
+        self.per_key.clear();
+        self.min_untracked_epoch = self.min_untracked_epoch.max(epoch);
+    }
+
+    fn was_invalidated_since(&self, key: &str, epoch_before: u64, current_epoch: u64) -> bool {
+        if current_epoch == epoch_before {
+            return false;
+        }
+        let invalidated_at = self
+            .per_key
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+            .max(self.min_untracked_epoch);
+        invalidated_at > epoch_before
+    }
+}
+
+#[derive(Default)]
+struct SearchConnCacheState {
+    entries: HashMap<String, lancedb::Connection>,
+    epochs: InvalidationEpochTracker,
+}
+
+#[derive(Default)]
+struct TableMetaCacheState {
+    entries: HashMap<(String, String), CachedTableSearchMeta>,
+    epochs: InvalidationEpochTracker,
+}
+
+static CANON_SEARCH_CONN_CACHE: OnceLock<Mutex<SearchConnCacheState>> = OnceLock::new();
+static CANON_SEARCH_TABLE_META_CACHE: OnceLock<Mutex<TableMetaCacheState>> = OnceLock::new();
+
+fn search_conn_cache() -> &'static Mutex<SearchConnCacheState> {
+    CANON_SEARCH_CONN_CACHE.get_or_init(|| Mutex::new(SearchConnCacheState::default()))
+}
+
+fn table_meta_cache() -> &'static Mutex<TableMetaCacheState> {
+    CANON_SEARCH_TABLE_META_CACHE.get_or_init(|| Mutex::new(TableMetaCacheState::default()))
+}
+
+/// 使 `CANON_SEARCH_CONN_CACHE` 与 `CANON_SEARCH_TABLE_META_CACHE` 失效并递增单调 epoch。
+/// 传入 `Some(project_path)` 仅失效该规范化项目，传入 `None` 则全量清空并失效全部旧 epoch。
+#[allow(dead_code)]
+pub(crate) fn invalidate_canon_search_caches(project_path: Option<&str>) {
+    let key = project_path.map(crate::commands::vectorstore_ann::canonical_cache_key);
+    invalidate_canon_search_caches_by_key(key.as_deref());
+}
+
+/// 按已规范化 `cache_key`（或 `None` 全量）顺序清理两张检索叶锁缓存，绝不嵌套持锁。
+pub(crate) fn invalidate_canon_search_caches_by_key(cache_key: Option<&str>) {
     {
         let mut guard = search_conn_cache()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_CACHED_CONNECTIONS && !guard.contains_key(path) {
-            guard.clear();
+        let conn_epoch = CANON_SEARCH_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+        match cache_key {
+            Some(key) => {
+                guard.entries.remove(key);
+                guard.epochs.record_key(key.to_string(), conn_epoch);
+            }
+            None => {
+                guard.entries.clear();
+                guard.epochs.record_all(conn_epoch);
+            }
         }
-        guard.insert(path.to_string(), db.clone());
     }
+    {
+        let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let meta_epoch = CANON_SEARCH_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+        match cache_key {
+            Some(key) => {
+                guard.entries.retain(|(k, _), _| k != key);
+                guard.epochs.record_key(key.to_string(), meta_epoch);
+            }
+            None => {
+                guard.entries.clear();
+                guard.epochs.record_all(meta_epoch);
+            }
+        }
+    }
+}
+
+pub(crate) fn commit_search_conn_if_epoch(
+    cache_key: &str,
+    db: &lancedb::Connection,
+    epoch_before: u64,
+) -> bool {
+    let mut guard = search_conn_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
+    if guard
+        .epochs
+        .was_invalidated_since(cache_key, epoch_before, current_epoch)
+    {
+        return false;
+    }
+    if guard.entries.len() >= MAX_CACHED_CONNECTIONS && !guard.entries.contains_key(cache_key) {
+        guard.entries.clear();
+    }
+    guard.entries.insert(cache_key.to_string(), db.clone());
+    true
+}
+
+pub(crate) fn commit_table_meta_fts_if_epoch(
+    db_key: &str,
+    table_name: &str,
+    ver: u64,
+    column: &str,
+    epoch_before: u64,
+) -> bool {
+    let cache_key = (db_key.to_string(), table_name.to_string());
+    let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
+    if guard
+        .epochs
+        .was_invalidated_since(db_key, epoch_before, current_epoch)
+    {
+        return false;
+    }
+    if guard.entries.len() >= MAX_CACHED_TABLE_META && !guard.entries.contains_key(&cache_key) {
+        guard.entries.clear();
+    }
+    let entry = guard.entries.entry(cache_key).or_default();
+    if entry.table_version != ver {
+        entry.table_version = ver;
+        entry.has_legacy_null_fts_text = None;
+    }
+    entry.fts_indexed_column = Some(column.to_string());
+    true
+}
+
+pub(crate) fn commit_table_meta_legacy_null_if_epoch(
+    db_key: &str,
+    table_name: &str,
+    ver: u64,
+    has_null: bool,
+    epoch_before: u64,
+) -> bool {
+    let cache_key = (db_key.to_string(), table_name.to_string());
+    let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
+    if guard
+        .epochs
+        .was_invalidated_since(db_key, epoch_before, current_epoch)
+    {
+        return false;
+    }
+    if guard.entries.len() >= MAX_CACHED_TABLE_META && !guard.entries.contains_key(&cache_key) {
+        guard.entries.clear();
+    }
+    let entry = guard.entries.entry(cache_key).or_default();
+    if entry.table_version != ver {
+        entry.table_version = ver;
+        entry.fts_indexed_column = None;
+    }
+    entry.has_legacy_null_fts_text = Some(has_null);
+    true
+}
+
+pub(crate) async fn get_or_open_connection(
+    cache_key: &str,
+    db_uri: &str,
+) -> Result<lancedb::Connection, String> {
+    let epoch_before = {
+        let guard = search_conn_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.entries.get(cache_key).cloned() {
+            return Ok(cached);
+        }
+        CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire)
+    };
+    let db = connect(db_uri)
+        .execute()
+        .await
+        .map_err(|e| format!("canon_search DB connect: {e}"))?;
+    commit_search_conn_if_epoch(cache_key, &db, epoch_before);
     Ok(db)
 }
 
@@ -76,14 +248,17 @@ pub(crate) async fn ensure_fts_index_on_table(
     version: Option<u64>,
 ) -> Result<bool, String> {
     let cache_key = (db_key.to_string(), table_name.to_string());
-    if let Some(ver) = version {
+    let epoch_before = {
         let guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(meta) = guard.get(&cache_key) {
-            if meta.table_version == ver && meta.fts_indexed_column.as_deref() == Some(column) {
-                return Ok(false);
+        if let Some(ver) = version {
+            if let Some(meta) = guard.entries.get(&cache_key) {
+                if meta.table_version == ver && meta.fts_indexed_column.as_deref() == Some(column) {
+                    return Ok(false);
+                }
             }
         }
-    }
+        CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire)
+    };
     let indices = db_table
         .list_indices()
         .await
@@ -108,10 +283,16 @@ pub(crate) async fn ensure_fts_index_on_table(
                 log::warn!(
                     "[canon_search] failed to read version after creating FTS index on {table_name}: {e}; bypassing table meta cache"
                 );
-                table_meta_cache()
+                let mut guard = table_meta_cache()
                     .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .remove(&cache_key);
+                    .unwrap_or_else(|err| err.into_inner());
+                let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
+                if !guard
+                    .epochs
+                    .was_invalidated_since(db_key, epoch_before, current_epoch)
+                {
+                    guard.entries.remove(&cache_key);
+                }
                 None
             }
         }
@@ -119,16 +300,7 @@ pub(crate) async fn ensure_fts_index_on_table(
         version
     };
     if let Some(ver) = next_version {
-        let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_CACHED_TABLE_META && !guard.contains_key(&cache_key) {
-            guard.clear();
-        }
-        let entry = guard.entry(cache_key).or_default();
-        if entry.table_version != ver {
-            entry.table_version = ver;
-            entry.has_legacy_null_fts_text = None;
-        }
-        entry.fts_indexed_column = Some(column.to_string());
+        commit_table_meta_fts_if_epoch(db_key, table_name, ver, column, epoch_before);
     }
     Ok(created)
 }
@@ -142,16 +314,19 @@ pub(crate) async fn table_has_legacy_null_fts_text(
     version: Option<u64>,
 ) -> Result<bool, String> {
     let cache_key = (db_key.to_string(), table_name.to_string());
-    if let Some(ver) = version {
+    let epoch_before = {
         let guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(meta) = guard.get(&cache_key) {
-            if meta.table_version == ver {
-                if let Some(flag) = meta.has_legacy_null_fts_text {
-                    return Ok(flag);
+        if let Some(ver) = version {
+            if let Some(meta) = guard.entries.get(&cache_key) {
+                if meta.table_version == ver {
+                    if let Some(flag) = meta.has_legacy_null_fts_text {
+                        return Ok(flag);
+                    }
                 }
             }
         }
-    }
+        CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire)
+    };
     let mut stream = db_table
         .query()
         .only_if("fts_text IS NULL")
@@ -171,16 +346,7 @@ pub(crate) async fn table_has_legacy_null_fts_text(
         }
     }
     if let Some(ver) = version {
-        let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= MAX_CACHED_TABLE_META && !guard.contains_key(&cache_key) {
-            guard.clear();
-        }
-        let entry = guard.entry(cache_key).or_default();
-        if entry.table_version != ver {
-            entry.table_version = ver;
-            entry.fts_indexed_column = None;
-        }
-        entry.has_legacy_null_fts_text = Some(has_null);
+        commit_table_meta_legacy_null_if_epoch(db_key, table_name, ver, has_null, epoch_before);
     }
     Ok(has_null)
 }
@@ -362,6 +528,7 @@ pub(crate) fn cached_meta_entry_for_test(
     table_meta_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+        .entries
         .get(&(db_key.to_string(), table_name.to_string()))
         .map(|m| {
             (
@@ -377,5 +544,21 @@ pub(crate) fn clear_meta_cache_for_test(db_key: &str, table_name: &str) {
     table_meta_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+        .entries
         .remove(&(db_key.to_string(), table_name.to_string()));
+}
+
+#[cfg(test)]
+pub(crate) fn has_cached_search_conn_for_test(project_path: &str) -> bool {
+    let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
+    search_conn_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .contains_key(&key)
+}
+
+#[cfg(test)]
+pub(crate) fn search_cache_epoch_for_test() -> u64 {
+    CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire)
 }

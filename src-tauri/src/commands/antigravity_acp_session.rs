@@ -1342,11 +1342,7 @@ mod w28_coverage_tests {
                     continue;
                 };
                 if let Some(id_val) = val.get("id") {
-                    let key = id_val
-                        .as_u64()
-                        .map(|u| u.to_string())
-                        .or_else(|| id_val.as_str().map(str::to_string))
-                        .unwrap_or_default();
+                    let key = crate::commands::antigravity_acp_protocol::rpc_id_key(id_val);
                     if val.get("method").is_some() {
                         captured.push(val);
                         if let Some(tx) = pending_rpc.lock().await.remove(&key) {

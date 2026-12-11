@@ -18,6 +18,7 @@ import {
   loadDeAiBatchState,
   resumeDeAiBatchState,
   saveDeAiBatchState,
+  updateDeAiBatchState,
 } from "./resume"
 import { DE_AI_BATCH_SCHEMA, type DeAiBatchState } from "./types"
 
@@ -140,5 +141,36 @@ describe("de-ai-batch resume — load/save", () => {
     })
     expect(await saveDeAiBatchState("/p", state())).toBe(false)
     expect(statusMocks.buildNextStatus).not.toHaveBeenCalled()
+  })
+
+  it("updateDeAiBatchState：锁内读取最新 de_ai_batch 并增量落盘，mutator 返回 null 时跳过写入", async () => {
+    const initial = state({
+      perChapter: { 1: { status: "ready", attempts: 1 } },
+    })
+    statusMocks.buildNextStatus.mockImplementation((base: any, overrides: any) => ({
+      ...base,
+      ...overrides,
+    }))
+    statusMocks.updateNovelSessionStatus.mockImplementation(async (_pp: string, mutator: any) => {
+      return mutator({ status: "completed", de_ai_batch: initial })
+    })
+
+    const skipped = await updateDeAiBatchState("/p", () => null)
+    expect(skipped).toBeNull()
+    expect(statusMocks.buildNextStatus).not.toHaveBeenCalled()
+
+    const updated = await updateDeAiBatchState("/p", (current) => {
+      if (!current) return null
+      return {
+        ...current,
+        perChapter: {
+          ...current.perChapter,
+          1: { ...current.perChapter[1], status: "rejected" },
+        },
+        updatedAt: "2026-08-19T03:00:00.000Z",
+      }
+    })
+    expect(updated?.perChapter[1].status).toBe("rejected")
+    expect(statusMocks.buildNextStatus).toHaveBeenCalledTimes(1)
   })
 })

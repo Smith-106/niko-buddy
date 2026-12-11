@@ -47,7 +47,8 @@ use super::antigravity_acp_session::{
     validate_session_workspace_cwd,
 };
 use super::antigravity_acp_types::{
-    emit_acp_event, AcpEventTarget, AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
+    emit_acp_event, AcpEventTarget, PendingPermissionEntry, PendingPermissionMap,
+    AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
 };
 use crate::mcp_server::McpServerHandle;
 
@@ -565,6 +566,46 @@ pub async fn antigravity_acp_set_config_option(
     .await
 }
 
+/// 从 `pending_permissions` 中按类型化 `rpc_id_key` 精确摘取待确认权限条目。
+///
+/// 1. 优先精确匹配 `request_id`（保留 `"s: 1 "` 等含首尾空白的字符串 JSON-RPC id 原样）。
+/// 2. 若包含额外首尾空白再退回 trim 精确匹配。
+/// 3. 兼容仅传入未加前缀原始请求 ID 的外部调用方：仅当 `n:<raw>` / `s:<raw>` 存在唯一无歧义匹配时放行；
+///    若同值数值键与字符串键同时存在，fail-closed 返回 `None` 拒绝猜测。
+async fn take_pending_permission_entry(
+    pending_permissions: &PendingPermissionMap,
+    request_id: &str,
+) -> Option<(String, PendingPermissionEntry)> {
+    let mut guard = pending_permissions.lock().await;
+    if let Some(entry) = guard.remove(request_id) {
+        return Some((request_id.to_string(), entry));
+    }
+    let trimmed = request_id.trim();
+    if trimmed != request_id {
+        if let Some(entry) = guard.remove(trimmed) {
+            return Some((trimmed.to_string(), entry));
+        }
+    }
+    if !trimmed.is_empty()
+        && !trimmed.starts_with("n:")
+        && !trimmed.starts_with("s:")
+        && !trimmed.starts_with("b:")
+        && !trimmed.starts_with("j:")
+    {
+        let num_key = format!("n:{trimmed}");
+        let str_key = format!("s:{trimmed}");
+        let has_num = guard.contains_key(&num_key);
+        let has_str = guard.contains_key(&str_key);
+        if has_num ^ has_str {
+            let matched_key = if has_num { num_key } else { str_key };
+            if let Some(entry) = guard.remove(&matched_key) {
+                return Some((matched_key, entry));
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn antigravity_acp_respond_permission(
     app: AppHandle,
@@ -574,7 +615,6 @@ pub async fn antigravity_acp_respond_permission(
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_respond_permission", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let req_key = request_id.trim().to_string();
 
         let mut any_connected = false;
         let mut matched = None;
@@ -583,12 +623,15 @@ pub async fn antigravity_acp_respond_permission(
             let guard = container.conn.lock().await;
             if let Some(conn) = guard.as_ref() {
                 any_connected = true;
-                if let Some(entry) = conn.pending_permissions.lock().await.remove(&req_key) {
+                if let Some((matched_key, entry)) =
+                    take_pending_permission_entry(&conn.pending_permissions, &request_id).await
+                {
                     matched = Some((
                         container,
                         conn.epoch,
                         Arc::clone(&conn.stdin),
                         Arc::clone(&conn.pending_permissions),
+                        matched_key,
                         entry,
                     ));
                     break;
@@ -596,12 +639,13 @@ pub async fn antigravity_acp_respond_permission(
             }
         }
 
-        let Some((container, my_epoch, stdin, pending_perms, entry)) = matched else {
+        let Some((container, my_epoch, stdin, pending_perms, req_key, entry)) = matched else {
             if !any_connected {
                 return Err("Antigravity ACP is not connected".to_string());
             }
+            let display_id = request_id.trim();
             return Err(format!(
-                "No pending ACP permission request with id `{req_key}`"
+                "No pending ACP permission request with id `{display_id}`"
             ));
         };
 
@@ -1649,8 +1693,8 @@ mod tests {
 
         let (tx1, rx1) = oneshot::channel();
         let (tx2, rx2) = oneshot::channel();
-        pending_rpc.lock().await.insert("1".to_string(), tx1);
-        pending_rpc.lock().await.insert("2".to_string(), tx2);
+        pending_rpc.lock().await.insert("n:1".to_string(), tx1);
+        pending_rpc.lock().await.insert("n:2".to_string(), tx2);
 
         let task = tokio::spawn(async move {
             run_stdout_demux_loop(BufReader::new(reader), sink, MAX_ACP_STDOUT_LINE_BYTES).await;
@@ -1698,18 +1742,18 @@ mod tests {
         assert_eq!(client_replies[0]["error"]["code"], json!(-32601));
 
         // Permission was recorded and emitted
-        assert!(pending_perms.lock().await.contains_key("99"));
+        assert!(pending_perms.lock().await.contains_key("n:99"));
         assert!(events
             .lock()
             .unwrap()
             .iter()
-            .any(|e| e["kind"] == "permission_request" && e["permission"]["requestId"] == "99"));
+            .any(|e| e["kind"] == "permission_request" && e["permission"]["requestId"] == "n:99"));
 
         // Drain stale permissions over a real duplex writer and verify cancelled JSON-RPC response.
         let (stdin_tx, mut stdin_rx) = tokio::io::duplex(4096);
         let shared_stdin = Arc::new(Mutex::new(stdin_tx));
         let drained = drain_pending_permissions(&pending_perms, &shared_stdin).await;
-        assert_eq!(drained, vec!["99".to_string()]);
+        assert_eq!(drained, vec!["n:99".to_string()]);
         assert!(pending_perms.lock().await.is_empty());
         drop(shared_stdin);
 
@@ -3010,7 +3054,7 @@ mod tests {
         }
         {
             let perms = pending_perms.lock().await;
-            assert_eq!(perms["77"].info.slot.as_deref(), Some("reviewer"));
+            assert_eq!(perms["n:77"].info.slot.as_deref(), Some("reviewer"));
         }
         {
             let evts = events.lock().unwrap();
@@ -4120,5 +4164,87 @@ mod tests {
                 "missing require_unlocked_async in ACP block: {block}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn disc_005_take_pending_permission_entry_routes_typed_keys_and_rejects_ambiguous_raw_id()
+    {
+        let pending: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let mut map = pending.lock().await;
+            map.insert(
+                "n:1".to_string(),
+                PendingPermissionEntry {
+                    rpc_id: json!(1),
+                    info: parse_permission_request(
+                        "n:1".to_string(),
+                        &json!({ "sessionId": "s1", "title": "Number 1" }),
+                    ),
+                },
+            );
+            map.insert(
+                "s:1".to_string(),
+                PendingPermissionEntry {
+                    rpc_id: json!("1"),
+                    info: parse_permission_request(
+                        "s:1".to_string(),
+                        &json!({ "sessionId": "s1", "title": "String 1" }),
+                    ),
+                },
+            );
+            map.insert(
+                "s: 1 ".to_string(),
+                PendingPermissionEntry {
+                    rpc_id: json!(" 1 "),
+                    info: parse_permission_request(
+                        "s: 1 ".to_string(),
+                        &json!({ "sessionId": "s1", "title": "Padded 1" }),
+                    ),
+                },
+            );
+            map.insert(
+                "n:99".to_string(),
+                PendingPermissionEntry {
+                    rpc_id: json!(99),
+                    info: parse_permission_request(
+                        "n:99".to_string(),
+                        &json!({ "sessionId": "s1", "title": "Number 99" }),
+                    ),
+                },
+            );
+        }
+
+        // 冲突态下未加前缀的原始 "1" 必须 fail-closed，不得误删任一条目。
+        assert!(take_pending_permission_entry(&pending, "1").await.is_none());
+        assert_eq!(pending.lock().await.len(), 4);
+
+        // 带空白的精确字符串键保留原样匹配。
+        let (k_pad, e_pad) = take_pending_permission_entry(&pending, "s: 1 ")
+            .await
+            .expect("exact padded string key");
+        assert_eq!(k_pad, "s: 1 ");
+        assert_eq!(e_pad.rpc_id, json!(" 1 "));
+
+        // 类型化键 "n:1" 与 "s:1" 互不干扰。
+        let (k_num, e_num) = take_pending_permission_entry(&pending, "n:1")
+            .await
+            .expect("typed numeric key");
+        assert_eq!(k_num, "n:1");
+        assert_eq!(e_num.rpc_id, json!(1));
+        assert!(pending.lock().await.contains_key("s:1"));
+
+        let (k_str, e_str) = take_pending_permission_entry(&pending, "s:1")
+            .await
+            .expect("typed string key");
+        assert_eq!(k_str, "s:1");
+        assert_eq!(e_str.rpc_id, json!("1"));
+
+        // 无歧义时兼容未加前缀的外部原始 ID "99"。
+        let (k_raw, e_raw) = take_pending_permission_entry(&pending, "99")
+            .await
+            .expect("unambiguous legacy raw id");
+        assert_eq!(k_raw, "n:99");
+        assert_eq!(e_raw.rpc_id, json!(99));
+        assert!(pending.lock().await.is_empty());
     }
 }

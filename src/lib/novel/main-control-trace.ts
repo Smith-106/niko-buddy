@@ -84,7 +84,18 @@ export function toWorkflowToolCalls(steps: readonly MainControlStep[]): Workflow
 const TRACE_PARAMS_SUMMARY_MAX_CHARS = 240
 const paramsSummaryCache = new WeakMap<Record<string, unknown>, string>()
 
-interface CachedStepTraceEntry {
+interface StepFieldSnapshot {
+  callId: string
+  name: string
+  params: Record<string, unknown>
+  status: MainControlStep["status"]
+  result: string | undefined
+  error: string | undefined
+  at: number
+  finishedAt: number | undefined
+}
+
+interface CachedStepTraceEntry extends StepFieldSnapshot {
   hasFlow: boolean
   title: string
   summary: string
@@ -92,8 +103,57 @@ interface CachedStepTraceEntry {
   entry: TraceEntry
 }
 
+interface CachedStepArrayItem extends StepFieldSnapshot {
+  step: MainControlStep
+  title: string
+  summary: string
+  detailsSig: string
+}
+
+interface CachedStepsTraceEntry {
+  snapshots: CachedStepArrayItem[]
+  entries: TraceEntry[]
+}
+
 const perStepTraceCache = new WeakMap<MainControlStep, CachedStepTraceEntry>()
-const stepsTraceArrayCache = new WeakMap<readonly MainControlStep[], TraceEntry[]>()
+const stepsTraceArrayCache = new WeakMap<readonly MainControlStep[], CachedStepsTraceEntry>()
+
+function matchesStepFields(step: MainControlStep, snap: StepFieldSnapshot): boolean {
+  return (
+    snap.callId === step.callId &&
+    snap.name === step.name &&
+    snap.params === step.params &&
+    snap.status === step.status &&
+    snap.result === step.result &&
+    snap.error === step.error &&
+    snap.at === step.at &&
+    snap.finishedAt === step.finishedAt
+  )
+}
+
+function isStepsTraceCacheValid(
+  steps: readonly MainControlStep[],
+  cached: CachedStepsTraceEntry,
+): boolean {
+  if (steps.length !== cached.snapshots.length) return false
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i]
+    const snap = cached.snapshots[i]
+    if (step !== snap.step || !matchesStepFields(step, snap)) {
+      return false
+    }
+    const perStep = perStepTraceCache.get(step)
+    if (
+      !perStep ||
+      perStep.title !== snap.title ||
+      perStep.summary !== snap.summary ||
+      perStep.detailsSig !== snap.detailsSig
+    ) {
+      return false
+    }
+  }
+  return true
+}
 
 function appendBoundedJsonValue(
   value: unknown,
@@ -170,14 +230,17 @@ function detailsSignature(
   return sig
 }
 
-/** 生成可回放的轨迹条目（顺序 = 调用顺序；按步骤引用 WeakMap 缓存以降低高频步进开销）。 */
+/** 生成可回放的轨迹条目（顺序 = 调用顺序；按步骤引用 + 字段快照 WeakMap 缓存以降低高频步进开销）。 */
 export function buildTraceEntries(steps: readonly MainControlStep[]): TraceEntry[] {
   if (steps.length === 0) return []
   const cachedAll = stepsTraceArrayCache.get(steps)
-  if (cachedAll) return cachedAll
+  if (cachedAll && isStepsTraceCacheValid(steps, cachedAll)) {
+    return cachedAll.entries
+  }
 
   const calls = toWorkflowToolCalls(steps)
   const semantic = buildAgentWorkflowSteps({ toolCalls: calls })
+  const snapshots: CachedStepArrayItem[] = []
   const entries = steps.map((step, index) => {
     const flow = semantic[index]
     const hasFlow = flow !== undefined
@@ -185,39 +248,70 @@ export function buildTraceEntries(steps: readonly MainControlStep[]): TraceEntry
     const summary = flow?.summary ?? ""
     const sig = hasFlow ? detailsSignature(flow.details) : ""
     const cachedStep = perStepTraceCache.get(step)
+    let entry: TraceEntry
     if (
       cachedStep &&
+      matchesStepFields(step, cachedStep) &&
       cachedStep.hasFlow === hasFlow &&
       cachedStep.title === title &&
       cachedStep.summary === summary &&
       cachedStep.detailsSig === sig
     ) {
-      return cachedStep.entry
+      entry = cachedStep.entry
+    } else {
+      const durationMs =
+        step.finishedAt !== undefined ? Math.max(0, step.finishedAt - step.at) : undefined
+      entry = {
+        callId: step.callId,
+        name: step.name,
+        input: summarizeParams(step.params),
+        result: step.result,
+        error: step.error,
+        status: step.status,
+        startedAt: step.at,
+        finishedAt: step.finishedAt,
+        durationMs,
+        title,
+        summary,
+        details: (flow?.details ?? []).map((detail) => ({
+          label: detail.label,
+          value: detail.value,
+          tone: detail.tone,
+        })),
+      }
+      perStepTraceCache.set(step, {
+        callId: step.callId,
+        name: step.name,
+        params: step.params,
+        status: step.status,
+        result: step.result,
+        error: step.error,
+        at: step.at,
+        finishedAt: step.finishedAt,
+        hasFlow,
+        title,
+        summary,
+        detailsSig: sig,
+        entry,
+      })
     }
-    const durationMs =
-      step.finishedAt !== undefined ? Math.max(0, step.finishedAt - step.at) : undefined
-    const entry: TraceEntry = {
+    snapshots.push({
+      step,
       callId: step.callId,
       name: step.name,
-      input: summarizeParams(step.params),
+      params: step.params,
+      status: step.status,
       result: step.result,
       error: step.error,
-      status: step.status,
-      startedAt: step.at,
+      at: step.at,
       finishedAt: step.finishedAt,
-      durationMs,
       title,
       summary,
-      details: (flow?.details ?? []).map((detail) => ({
-        label: detail.label,
-        value: detail.value,
-        tone: detail.tone,
-      })),
-    }
-    perStepTraceCache.set(step, { hasFlow, title, summary, detailsSig: sig, entry })
+      detailsSig: sig,
+    })
     return entry
   })
-  stepsTraceArrayCache.set(steps, entries)
+  stepsTraceArrayCache.set(steps, { snapshots, entries })
   return entries
 }
 

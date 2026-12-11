@@ -359,7 +359,7 @@ function makeActionItem(over: Partial<NovelReviewActionItem> = {}): NovelReviewA
     detail: "character_consistency",
     evidence: "行动项证据",
     suggestion: "行动项建议",
-    targetPath: "E:/Novel/chapter-8.md",
+    targetPath: "E:/Novel/wiki/chapters/chapter-8.md",
     ...over,
   }
 }
@@ -370,7 +370,7 @@ function makeHistoryEntry(over: Partial<GenerationHistoryEntry> = {}): Generatio
     kind: "review",
     title: "第8章审稿",
     chapterNumber: 8,
-    sourcePath: "E:/Novel/chapter-8.md",
+    sourcePath: "E:/Novel/wiki/chapters/chapter-8.md",
     results: [makeResult()],
     createdAt: "2026-07-01T10:00:00.000Z",
     filePath: "E:/Novel/.novel/history/h-1.json",
@@ -785,7 +785,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("action item 渲染 severity/detail/evidence/suggestion; exists=false 回退原文", () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ severity: "warning", type: "pacing_issue" })],
       running: false,
       error: null,
@@ -803,7 +803,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     mocks.i18nExists.mockReturnValue(false)
     setRun({
       runId: "r2",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ severity: "info", type: "quality_soft" })],
       running: false,
       error: null,
@@ -817,7 +817,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("点击行动项卡片 → 打开 wiki (readFile + setSelectedFile/Content/ActiveView); 原生 button 键盘激活等价 click", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -827,8 +827,8 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     const card = actionItemCard("行动项消息")
     const openBtn = within(card).getByRole("button", { name: /行动项消息/ })
     fireEvent.click(openBtn)
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md"))
-    expect(mocks.readFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md")
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
+    expect(mocks.readFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md")
     expect(mocks.state.setActiveView).toHaveBeenCalledWith("wiki")
     // 原生 button：键盘 Enter/Space 由浏览器转为 click（jsdom 不模拟，故用 click 覆盖等价路径）
     fireEvent.click(openBtn)
@@ -840,7 +840,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("行动项定位按钮 → 打开 wiki 并写入 pendingEditorHighlight（举证高亮）", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -851,10 +851,10 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     ])
     renderView()
     fireEvent.click(screen.getByText("dashboard.actions.edit"))
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md"))
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
     expect(mocks.state.setActiveView).toHaveBeenCalledWith("wiki")
     expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "E:/Novel/chapter-8.md", text: "行动项证据" }),
+      expect.objectContaining({ path: "E:/Novel/wiki/chapters/chapter-8.md", text: "行动项证据" }),
     )
   })
 
@@ -862,7 +862,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -879,7 +879,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("reviewError 渲染错误横幅; running+thinking 渲染思考块", () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: true,
       error: "运行失败",
@@ -894,7 +894,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("review 按钮: 运行中 label + 禁用; export evidence 点击导出 + clipboard; 导出异常被吞", () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: true,
       error: null,
@@ -916,7 +916,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     })
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -929,7 +929,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     const user = userEvent.setup()
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({
         type: "consistency_mechanical",
         continuityMeta: { subtype: "consistency_mechanical", ref: "character:死者", chapter: 8 },
@@ -970,7 +970,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     const user = userEvent.setup()
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ severity: "warning", type: "consistency_mechanical", continuityMeta: { subtype: "consistency_mechanical", ref: "x:1", chapter: 3 } })],
       running: false,
       error: null,
@@ -1004,7 +1004,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     mocks.state.project = null
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ type: "consistency_mechanical", continuityMeta: { subtype: "consistency_mechanical", ref: "r:1", chapter: 1 } })],
       running: false,
       error: null,
@@ -1020,7 +1020,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     mocks.state.project = { path: "E:/Novel" }
     setRun({
       runId: "r2",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ severity: "info", type: "consistency_mechanical", continuityMeta: { subtype: "data_gap", ref: "g:1", chapter: 2, missingField: "lastSeenChapter" } })],
       running: false,
       error: null,
@@ -1035,7 +1035,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("ignore: 首次写 ignored, 二次点击 no-op; alert 关闭按钮清除 alertMessage", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1065,7 +1065,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("AI 改写: alertNoProject / alertNoModel / alertNoChapter 三个前置守卫", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1096,7 +1096,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     const user = userEvent.setup()
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1129,7 +1129,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("AI 改写: 生成异常 → 脱敏错误 (URL→[url], key→[redacted]); busy 状态按钮文案", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1158,7 +1158,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     const user = userEvent.setup()
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1211,7 +1211,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("handleApplyRewrite: 无活动 edits → errorNoActiveEdits; applyResult !ok → errorAnchorFailed", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1241,14 +1241,14 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("handleApplyRewrite: readFile 失败静默返回; selectedFile 匹配 → 回填 content + highlight", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
     })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
     mocks.generateReviewRewriteEdits.mockResolvedValue([{ id: "edit-7", originalText: "原文1", replacementText: "替换1", note: "" }])
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     renderView()
     fireEvent.click(screen.getByText("dashboard.actions.aiRewrite"))
     await waitFor(() => expect(screen.getByText("原文1")).toBeInTheDocument())
@@ -1256,21 +1256,23 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     // (对话框打开时的 readFile 已消耗默认 mock; 这里只需给第一次 apply 注册 reject Once)
     mocks.readFile.mockRejectedValueOnce(new Error("gone")) // 第一次 apply: 读取失败
     fireEvent.click(screen.getByText("review.rewrite.apply"))
-    await waitFor(() => expect(mocks.writeFileAtomic).not.toHaveBeenCalled())
-    // 成功路径 + selectedFile === targetPath
-    mocks.readFile.mockResolvedValueOnce("# latest\n正文")
+    await waitFor(() => expect(mocks.readFile).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByText("review.rewrite.apply").closest("button")).not.toBeDisabled())
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    // 成功路径 + selectedFile === targetPath（锁内含写前复检，使用持续 mockResolvedValue）
+    mocks.readFile.mockResolvedValue("# latest\n正文")
     fireEvent.click(screen.getByText("review.rewrite.apply"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled())
     expect(mocks.state.setFileContent).toHaveBeenCalled()
     expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "E:/Novel/chapter-8.md", text: "替换1" }),
+      expect.objectContaining({ path: "E:/Novel/wiki/chapters/chapter-8.md", text: "替换1" }),
     )
   })
 
   it("viewRewrite / restore 按钮 (hasBackup): 打开并恢复改写", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1279,7 +1281,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     mocks.loadDashboardIssueState.mockResolvedValue({
       ignored: {},
       rewrites: {
-        "a1": { itemId: "a1", targetPath: "E:/Novel/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" },
+        "a1": { itemId: "a1", targetPath: "E:/Novel/wiki/chapters/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" },
       },
     })
     renderView()
@@ -1287,7 +1289,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     await waitFor(() => expect(screen.getByText("dashboard.actions.viewRewrite")).toBeInTheDocument())
     // viewRewrite
     fireEvent.click(screen.getByText("dashboard.actions.viewRewrite"))
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md"))
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
     expect(mocks.state.setFileContent).toHaveBeenCalled()
     expect(mocks.state.setActiveView).toHaveBeenCalledWith("wiki")
     expect(mocks.state.setPendingEditorHighlight).toHaveBeenCalledWith(expect.objectContaining({ text: "新文" }))
@@ -1298,7 +1300,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     // restore
     fireEvent.click(screen.getByText("dashboard.actions.restore"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled())
-    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/chapter-8.md", "restored-md")
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md", "restored-md")
     expect(mocks.saveDashboardIssueState).toHaveBeenCalledWith(
       "E:/Novel",
       expect.objectContaining({ rewrites: {} }),
@@ -1311,13 +1313,13 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
     await waitFor(() => expect(screen.getByText("dashboard.actions.restore")).toBeInTheDocument())
     fireEvent.click(screen.getByText("dashboard.actions.restore"))
     await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(2))
-    expect(mocks.writeFileAtomic.mock.calls[1]).toEqual(["E:/Novel/chapter-8.md", "# Chapter\n正文"])
+    expect(mocks.writeFileAtomic.mock.calls[1]).toEqual(["E:/Novel/wiki/chapters/chapter-8.md", "# Chapter\n正文"])
   })
 
   it("对比改写: FindingCompareDialog 打开, accept/reject/close 关闭", () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1340,7 +1342,7 @@ describe("ReviewView — novel review 结果 / 行动项 / action bar", () => {
   it("continuity subtype 标签: exists=true 渲染 i18n key, exists=false 不渲染", () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ type: "consistency_mechanical", continuityMeta: { subtype: "consistency_mechanical", ref: "r:1", chapter: 1 } })],
       running: false,
       error: null,
@@ -1361,7 +1363,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
   it("dimensionKey=thrill: 评分箱 (trackB 徽标 + notProductGate + fingerprint + summary), rereview 按钮", () => {
     setRun({
       runId: "d1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: false,
       error: null,
@@ -1392,7 +1394,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
   it("dimensionKey=consistency: trackA 徽标 (无 notProductGate); 无 dimensionResults → 无评分箱", () => {
     setRun({
       runId: "d1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: false,
       error: null,
@@ -1412,7 +1414,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
   it("dimensionKey 运行中: dimensionProgress 优先; 无 progress → reviewingDimension; thinking 渲染", () => {
     setRun({
       runId: "d1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: true,
       error: null,
@@ -1427,7 +1429,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
     cleanup()
     setRun({
       runId: "d1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: true,
       error: null,
@@ -1440,18 +1442,18 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
   it("dimensionKey: 点击 review 按钮 → startSixDimensionReviewRun; 无文件 → 守卫 return", async () => {
     setRun({
       runId: "d1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: false,
       error: null,
     })
     mocks.state.fileContent = "# 正文"
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     renderView({ dimensionKey: "thrill" })
     fireEvent.click(screen.getByText("review.rereviewDimension"))
     await waitFor(() =>
       expect(mocks.startSixDimensionReviewRun).toHaveBeenCalledWith(
-        expect.objectContaining({ dimensionKey: "thrill", projectPath: "E:/Novel", selectedFile: "E:/Novel/chapter-8.md" }),
+        expect.objectContaining({ dimensionKey: "thrill", projectPath: "E:/Novel", selectedFile: "E:/Novel/wiki/chapters/chapter-8.md" }),
       ),
     )
     cleanup()
@@ -1467,7 +1469,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
   it("resultScoreDimensionKeys (dimensionScoped): ForScoreDimensions 被调用, 无 resultsTitle", () => {
     setRun({
       runId: "d1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1475,7 +1477,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
     mocks.buildVisibleNovelReviewActionItemsForScoreDimensions.mockReturnValue([makeActionItem({ id: "a1" })])
     renderView({ resultScoreDimensionKeys: ["consistency"] })
     expect(mocks.buildVisibleNovelReviewActionItemsForScoreDimensions).toHaveBeenCalledWith(
-      "E:/Novel/chapter-8.md",
+      "E:/Novel/wiki/chapters/chapter-8.md",
       expect.any(Array),
       expect.any(Object),
       ["consistency"],
@@ -1487,13 +1489,13 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
   it("非维度模式: handleNovelReview → startNovelReviewRun (fileContent 直用 / readFile 分支)", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [],
       running: false,
       error: null,
     })
     mocks.state.fileContent = "# 正文内容"
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     renderView()
     fireEvent.click(screen.getByText("novel.review.startReview"))
     await waitFor(() =>
@@ -1501,7 +1503,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
         expect.objectContaining({
           fileContent: "# 正文内容",
           projectPath: "E:/Novel",
-          selectedFile: "E:/Novel/chapter-8.md",
+          selectedFile: "E:/Novel/wiki/chapters/chapter-8.md",
         }),
       ),
     )
@@ -1509,14 +1511,14 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
     // selectedReviewFilePath 优先, 且 ≠ selectedFile → readFile 分支
     setRun({
       runId: "r2",
-      filePath: "E:/Novel/chapter-9.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-9.md",
       results: [],
       running: false,
       error: null,
     })
     mocks.state.fileContent = "# 正文9"
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
-    mocks.state.selectedReviewFilePath = "E:/Novel/chapter-9.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
+    mocks.state.selectedReviewFilePath = "E:/Novel/wiki/chapters/chapter-9.md"
     mocks.readFile.mockResolvedValue("# 来自文件")
     renderView()
     fireEvent.click(screen.getByText("novel.review.startReview"))
@@ -1526,7 +1528,7 @@ describe("ReviewView — 维度模式 (dimensionKey / resultScoreDimensionKeys)"
     cleanup()
     // fileContent 空 → 守卫 return (前两部分已调用 2 次)
     mocks.state.fileContent = ""
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     renderView()
     fireEvent.click(screen.getByText("novel.review.startReview"))
     expect(mocks.startNovelReviewRun).toHaveBeenCalledTimes(2)
@@ -1640,7 +1642,7 @@ describe("ReviewView — 角色认知面板", () => {
     mocks.loadCognitionState.mockImplementation(async () => makeCognition({ readerKnows: ["稳态检查"] }))
     setRun({
       runId: "memo-check",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ type: "character_consistency" }), makeResult({ type: "pacing_issue" })],
       running: false,
       error: null,
@@ -1670,7 +1672,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
   it("characterOnly 仅把角色一致性结果交给 action builder; issue state 加载失败回退空状态", async () => {
     const character = makeResult({ type: "character_consistency" })
     const pacing = makeResult({ type: "pacing_issue" })
-    setRun({ runId: "co1", filePath: "E:/Novel/chapter-8.md", results: [character, pacing], running: false, error: null })
+    setRun({ runId: "co1", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [character, pacing], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "co-action" })])
     mocks.loadDashboardIssueState.mockRejectedValueOnce(new Error("state read failed"))
     renderView({ characterOnly: true })
@@ -1694,10 +1696,10 @@ describe("ReviewView — W4 边界与异步分支", () => {
   it("并发启动第二个改写时，首个生成完成后的陈旧 dialog updater 保持当前对话框", async () => {
     const first = deferred<ReviewRewriteEdit[]>()
     const second = deferred<ReviewRewriteEdit[]>()
-    setRun({ runId: "rw-concurrent", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
+    setRun({ runId: "rw-concurrent", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([
       makeActionItem({ id: "a1", message: "首个行动项" }),
-      makeActionItem({ id: "a2", message: "第二个行动项", targetPath: "E:/Novel/chapter-9.md" }),
+      makeActionItem({ id: "a2", message: "第二个行动项", targetPath: "E:/Novel/wiki/chapters/chapter-9.md" }),
     ])
     mocks.generateReviewRewriteEdits.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
     renderView()
@@ -1711,7 +1713,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
   })
 
   it("改写生成空错误消息使用默认错误文案", async () => {
-    setRun({ runId: "rw-empty-error", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
+    setRun({ runId: "rw-empty-error", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
     mocks.generateReviewRewriteEdits.mockRejectedValueOnce(new Error(""))
     renderView()
@@ -1720,8 +1722,8 @@ describe("ReviewView — W4 边界与异步分支", () => {
   })
 
   it("应用改写写入 applied backup, 选中文件回填并持久化 rewrites", async () => {
-    setRun({ runId: "rw-applied", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    setRun({ runId: "rw-applied", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
     mocks.generateReviewRewriteEdits.mockResolvedValue([{ id: "edit-10", originalText: "旧文", replacementText: "新文", note: "说明" }])
     mocks.applyReviewRewriteEditsToMarkdown.mockReturnValue({
@@ -1729,7 +1731,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
       markdown: "# 已改写",
       applied: [{
         edit: { id: "a1:edit-1", originalText: "旧文", replacementText: "新文", note: "说明" },
-        backup: { itemId: "a1:edit-1", targetPath: "E:/Novel/chapter-8.md", originalText: "旧文", replacementText: "新文", evidence: "证据", updatedAt: "now" },
+        backup: { itemId: "a1:edit-1", targetPath: "E:/Novel/wiki/chapters/chapter-8.md", originalText: "旧文", replacementText: "新文", evidence: "证据", updatedAt: "now" },
       }],
     })
     renderView()
@@ -1739,14 +1741,14 @@ describe("ReviewView — W4 边界与异步分支", () => {
     fireEvent.click(screen.getByText("review.rewrite.apply"))
     await waitFor(() => expect(mocks.saveDashboardIssueState).toHaveBeenCalledWith(
       "E:/Novel",
-      expect.objectContaining({ rewrites: expect.objectContaining({ "a1:edit-1": expect.objectContaining({ itemId: "a1:edit-1", targetPath: "E:/Novel/chapter-8.md" }) }) }),
+      expect.objectContaining({ rewrites: expect.objectContaining({ "a1:edit-1": expect.objectContaining({ itemId: "a1:edit-1", targetPath: "E:/Novel/wiki/chapters/chapter-8.md" }) }) }),
     ))
     expect(mocks.state.setFileContent).toHaveBeenCalledWith("# 已改写")
     expect(screen.queryByTestId("dialog")).not.toBeInTheDocument()
   })
 
   it("单条重生成读取失败回退原章节, 空结果显示 errorSingleNoResult", async () => {
-    setRun({ runId: "rw-one", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
+    setRun({ runId: "rw-one", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
     mocks.generateReviewRewriteEdits.mockResolvedValueOnce([{ id: "edit-11", originalText: "旧文", replacementText: "新文", note: "" }])
     renderView()
@@ -1765,7 +1767,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
   })
 
   it("单条重生成空错误消息使用默认错误文案", async () => {
-    setRun({ runId: "rw-one-error", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
+    setRun({ runId: "rw-one-error", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
     mocks.generateReviewRewriteEdits.mockResolvedValueOnce([{ id: "edit-12", originalText: "旧文", replacementText: "新文", note: "" }])
     renderView()
@@ -1777,11 +1779,11 @@ describe("ReviewView — W4 边界与异步分支", () => {
   })
 
   it("恢复改写时读取空内容静默返回; 选中文件恢复时回填正文与高亮", async () => {
-    setRun({ runId: "rw-restore", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
+    setRun({ runId: "rw-restore", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "a1" })])
     mocks.loadDashboardIssueState.mockResolvedValue({
       ignored: {},
-      rewrites: { "a1": { itemId: "a1", targetPath: "E:/Novel/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" } },
+      rewrites: { "a1": { itemId: "a1", targetPath: "E:/Novel/wiki/chapters/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" } },
     })
     const view = renderView()
     await waitFor(() => expect(screen.getByText("dashboard.actions.restore")).toBeInTheDocument())
@@ -1790,10 +1792,10 @@ describe("ReviewView — W4 边界与异步分支", () => {
     await waitFor(() => expect(mocks.writeFileAtomic).not.toHaveBeenCalled())
     view.unmount()
 
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     mocks.loadDashboardIssueState.mockResolvedValue({
       ignored: {},
-      rewrites: { "a1": { itemId: "a1", targetPath: "E:/Novel/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" } },
+      rewrites: { "a1": { itemId: "a1", targetPath: "E:/Novel/wiki/chapters/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" } },
     })
     mocks.readFile.mockResolvedValue("# 最新\n新文")
     const view2 = renderView()
@@ -1821,7 +1823,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
 
   it("审稿按钮覆盖无 project 与空正文守卫; compare 对话框使用 project/session fallback", async () => {
     mocks.state.project = null
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     mocks.state.fileContent = "# 正文"
     renderView()
     fireEvent.click(screen.getByText("novel.review.startReview"))
@@ -1829,7 +1831,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
     cleanup()
 
     mocks.state.project = { path: "E:/Novel" }
-    mocks.state.selectedFile = "E:/Novel/chapter-8.md"
+    mocks.state.selectedFile = "E:/Novel/wiki/chapters/chapter-8.md"
     mocks.state.fileContent = "   "
     renderView()
     fireEvent.click(screen.getByText("novel.review.startReview"))
@@ -1862,7 +1864,7 @@ describe("ReviewView — W4 边界与异步分支", () => {
 
   it("novelMode 下 ReviewCard affectedPages 使用 novel pages 文案, action item 缺 evidence/suggestion 仍可渲染", () => {
     mocks.reviewItems = [makeReviewItem({ id: "pages-novel", affectedPages: ["chapter.md"] })]
-    setRun({ runId: "no-text", filePath: "E:/Novel/chapter-8.md", results: [makeResult()], running: false, error: null })
+    setRun({ runId: "no-text", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult()], running: false, error: null })
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([makeActionItem({ id: "no-text-action", evidence: "", suggestion: "" })])
     renderView()
     expect(screen.getByText(/novel\.review\.pages/)).toBeInTheDocument()
@@ -1877,7 +1879,7 @@ describe("ReviewView — 对话框生命周期与守卫", () => {
   it("对话框 onOpenChange(false) busy=false → onClose; busy=true → 不关闭", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1902,7 +1904,7 @@ describe("ReviewView — 对话框生命周期与守卫", () => {
   it("错误横幅在对话框内渲染; cancel 禁用当 busy", async () => {
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -1924,7 +1926,7 @@ describe("ReviewView — 覆盖率终局：可达边界", () => {
   function setNovelRun(over: Partial<NovelReviewActionItem> = {}) {
     setRun({
       runId: "fin2-r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult({ type: "consistency_mechanical", continuityMeta: { subtype: "consistency_mechanical", ref: "c:1", chapter: 3 } })],
       running: false,
       error: null,
@@ -2032,7 +2034,7 @@ describe("ReviewView — 覆盖率终局：可达边界", () => {
 
   it("viewRewrite/restore: 兼容 `itemId:` 前缀备份键; restore 读取拒绝走 catch", async () => {
     setNovelRun()
-    const backup = { itemId: "a1", targetPath: "E:/Novel/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" }
+    const backup = { itemId: "a1", targetPath: "E:/Novel/wiki/chapters/chapter-8.md", evidence: "ev", originalText: "旧文", replacementText: "新文", updatedAt: "t" }
     mocks.loadDashboardIssueState.mockResolvedValue({
       ignored: {},
       rewrites: { "a1": backup, "a1:next": { ...backup, itemId: "a1:next" } },
@@ -2041,14 +2043,14 @@ describe("ReviewView — 覆盖率终局：可达边界", () => {
     await waitFor(() => expect(screen.getByText("dashboard.actions.viewRewrite")).toBeInTheDocument())
     // viewRewrite: 精确键 + 前缀键都进入备份列表 (filter 双分支)
     fireEvent.click(screen.getByText("dashboard.actions.viewRewrite"))
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md"))
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
     // restore: readFile 拒绝 → catch 兜底空串 → 静默 return
     mocks.readFile.mockRejectedValueOnce(new Error("gone"))
     fireEvent.click(screen.getByText("dashboard.actions.restore"))
     await waitFor(() => expect(mocks.writeFileAtomic).not.toHaveBeenCalled())
     // restore 再次点击成功: 双备份回写后清理 rewrites
     fireEvent.click(screen.getByText("dashboard.actions.restore"))
-    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/chapter-8.md", "restored-md"))
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md", "restored-md"))
     expect(mocks.saveDashboardIssueState).toHaveBeenCalledWith("E:/Novel", expect.objectContaining({ rewrites: {} }))
   })
 
@@ -2125,7 +2127,7 @@ describe("ReviewView — 覆盖率终局：可达边界", () => {
   })
 
   it("export evidence: 空 type/severity 结果回退 quality/info", () => {
-    setRun({ runId: "fin2-export", filePath: "E:/Novel/chapter-8.md", results: [makeResult({ type: "", severity: "" })], running: false, error: null })
+    setRun({ runId: "fin2-export", filePath: "E:/Novel/wiki/chapters/chapter-8.md", results: [makeResult({ type: "", severity: "" })], running: false, error: null })
     renderView()
     fireEvent.click(screen.getByTestId("export-evidence-chain"))
     expect(mocks.exportEvidenceChainForReview).toHaveBeenCalledWith(
@@ -2410,7 +2412,7 @@ describe("ReviewView — 保存前审稿待处理条目（P1-01 / BLOCKING-7）"
     mocks.state.project = null
     setRun({
       runId: "r1",
-      filePath: "E:/Novel/chapter-8.md",
+      filePath: "E:/Novel/wiki/chapters/chapter-8.md",
       results: [makeResult()],
       running: false,
       error: null,
@@ -2428,7 +2430,7 @@ describe("ReviewView — 保存前审稿待处理条目（P1-01 / BLOCKING-7）"
     mocks.state.project = { path: "E:/Novel" }
     renderView()
     fireEvent.click(within(actionItemCard("行动项消息")).getByText("dashboard.actions.edit"))
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/chapter-8.md"))
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/chapter-8.md"))
     expect(mocks.state.setPendingEditorHighlight).not.toHaveBeenCalled()
   })
 })

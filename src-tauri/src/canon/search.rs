@@ -672,7 +672,7 @@ impl CanonSearch {
     pub(crate) fn from_connection(project_path: &str, db: lancedb::Connection) -> Self {
         Self {
             db,
-            db_key: db_path(project_path),
+            db_key: crate::commands::vectorstore_ann::canonical_cache_key(project_path),
         }
     }
 
@@ -682,9 +682,14 @@ impl CanonSearch {
             "CanonSearch",
             project_path,
         )?;
+        let cache_key =
+            crate::commands::vectorstore_ann::canonical_cache_key_async(project_path).await;
         let path = db_path(project_path);
-        let db = get_or_open_connection(&path).await?;
-        Ok(Self { db, db_key: path })
+        let db = get_or_open_connection(&cache_key, &path).await?;
+        Ok(Self {
+            db,
+            db_key: cache_key,
+        })
     }
 
     /// 底层连接引用（诊断/T13 包装用）。

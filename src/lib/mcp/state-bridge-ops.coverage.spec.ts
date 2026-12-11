@@ -54,12 +54,16 @@ vi.mock("@/lib/novel/director", async (importOriginal) => {
 })
 
 import {
+  clearInspectJobs,
   executeOutlineWrite,
+  getInspectJobsEpoch,
+  inspectJobs,
   resolveMechanicalGateWorkflowHint,
   runDirectorCheckReadOnly,
   selectChapter,
   upsertCharacterEntityFromParams,
 } from "./state-bridge-ops"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 
 function makeMinimalDeps(): StateBridgeDeps {
   return {
@@ -227,5 +231,24 @@ describe("state-bridge-ops — 角色写入、章号回退、导演只读探针�
       "compact",
     )
     expect(passHint.length).toBeGreaterThan(0)
+  })
+
+  it("DISC-011: clearInspectJobs and runRegisteredProjectResetCallbacks() clear inspectJobs and bump epoch", () => {
+    clearInspectJobs()
+    const epochBefore = getInspectJobsEpoch()
+    inspectJobs.set("cinspect_a", {
+      kind: "inspect",
+      status: "done",
+      startedAt: 1,
+      finishedAt: 2,
+      value: { secret: "proj-a" },
+      projectPath: "/projA",
+    })
+    expect(inspectJobs.size).toBe(1)
+
+    runRegisteredProjectResetCallbacks()
+
+    expect(inspectJobs.size).toBe(0)
+    expect(getInspectJobsEpoch()).toBeGreaterThan(epochBefore)
   })
 })

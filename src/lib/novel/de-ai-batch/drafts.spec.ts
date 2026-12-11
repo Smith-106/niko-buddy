@@ -122,5 +122,18 @@ describe("de-ai-batch drafts", () => {
     const mismatch = await loadDeAiBatchDraftDetailed("C:/book", 3)
     expect(mismatch.artifact).toBeNull()
     expect(mismatch.reason).toBe("schema_mismatch")
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(artifact(3)))
+    const batchMismatch = await loadDeAiBatchDraftDetailed("C:/book", 3, "de-ai-other")
+    expect(batchMismatch.artifact).toBeNull()
+    expect(batchMismatch.reason).toBe("batch_mismatch")
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(artifact(3)))
+    const batchMatch = await loadDeAiBatchDraftDetailed("C:/book", 3, "de-ai-1")
+    expect(batchMatch.artifact?.batchId).toBe("de-ai-1")
+
+    const badChapter = await loadDeAiBatchDraftDetailed("C:/book", 0)
+    expect(badChapter.artifact).toBeNull()
+    expect(badChapter.reason).toBe("schema_mismatch")
   })
 })

@@ -5,7 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createDirectorPipeline } from "@/lib/novel/director"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
-import { inspectJobs, MAX_INSPECT_JOBS } from "./state-bridge-ops"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
+import { clearInspectJobs, inspectJobs, MAX_INSPECT_JOBS } from "./state-bridge-ops"
 import { dispatchStateRequest } from "./state-bridge-handlers"
 import {
   MAX_MECHANICAL_GATE_TEXT_CHARS,
@@ -511,6 +512,70 @@ describe("state-bridge-handlers — mechanical gate & context inspect/prepare jo
     expect(overflowInspect.ok).toBe(false)
     const overflowPrepare = await dispatchStateRequest(req("context-prepare-start", { params: { targetChapter: 1 } }), d, defaultFallbackDrafts)
     expect(overflowPrepare.ok).toBe(false)
+  })
+
+  it("DISC-011: rejects cross-project poll and discards in-flight inspect/prepare jobs after project reset", async () => {
+    clearInspectJobs()
+    let activeProject = "/projA"
+    let releaseInspect!: (value: unknown) => void
+    let releasePrepare!: (value: unknown) => void
+    const deps = makeDeps({
+      readProjectPath: () => activeProject,
+      inspectContext: () => new Promise((resolve) => { releaseInspect = resolve }),
+      prepareWriteContext: () => new Promise((resolve) => { releasePrepare = resolve }),
+    })
+
+    // 1. Start inspect job in /projA and verify cross-project poll is rejected even before reset
+    const inspectStart = await dispatchStateRequest(
+      req("context-inspect-start", { params: { chapter: "1" } }),
+      deps,
+      defaultFallbackDrafts,
+    )
+    expect(inspectStart.ok).toBe(true)
+    const inspectJobId = (inspectStart.value as { jobId: string }).jobId
+
+    const prepareStart = await dispatchStateRequest(
+      req("context-prepare-start", { params: { targetChapter: 1 } }),
+      deps,
+      defaultFallbackDrafts,
+    )
+    expect(prepareStart.ok).toBe(true)
+    const prepareJobId = (prepareStart.value as { jobId: string }).jobId
+
+    activeProject = "/projB"
+    const crossInspectPoll = await dispatchStateRequest(
+      req("context-inspect-poll", { params: { jobId: inspectJobId } }),
+      deps,
+      defaultFallbackDrafts,
+    )
+    expect(crossInspectPoll.ok).toBe(false)
+    expect(crossInspectPoll.error).toContain("跨项目")
+
+    const crossPreparePoll = await dispatchStateRequest(
+      req("context-prepare-poll", { params: { jobId: prepareJobId } }),
+      deps,
+      defaultFallbackDrafts,
+    )
+    expect(crossPreparePoll.ok).toBe(false)
+    expect(crossPreparePoll.error).toContain("跨项目")
+
+    // 2. Project reset clears jobs; late completion of prior project's jobs must not repopulate inspectJobs
+    runRegisteredProjectResetCallbacks()
+    expect(inspectJobs.size).toBe(0)
+
+    releaseInspect({ leaked: "from-projA" })
+    releasePrepare({ leaked: "from-projA" })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(inspectJobs.size).toBe(0)
+    activeProject = "/projA"
+    const afterResetPoll = await dispatchStateRequest(
+      req("context-inspect-poll", { params: { jobId: inspectJobId } }),
+      deps,
+      defaultFallbackDrafts,
+    )
+    expect(afterResetPoll.ok).toBe(false)
   })
 })
 

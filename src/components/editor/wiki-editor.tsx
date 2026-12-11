@@ -33,6 +33,7 @@ const MilkdownWysiwygEditor = lazy(() => import("./milkdown-wysiwyg-editor"))
 
 interface WritingTextareaProps {
   content: string
+  filePath?: string | null
   onSave: (markdown: string) => void
   autoFocus?: boolean
   onSelectionAction?: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void
@@ -566,6 +567,7 @@ function useSyncWritingDraft(params: {
 
 function WritingTextarea({
   content,
+  filePath,
   onSave,
   autoFocus = false,
   onSelectionAction,
@@ -723,12 +725,7 @@ function WritingTextarea({
 
   return (
     <div className="relative flex w-full flex-col">
-      <WikiEditorInlineHints
-        text={value}
-        onLocateHint={locateHint}
-        onAdoptHintNote={onAdoptHintNote}
-        showWavyGutter
-      />
+      <WikiEditorInlineHints key={filePath ?? "inline-hints"} filePath={filePath} text={value} onLocateHint={locateHint} onAdoptHintNote={onAdoptHintNote} showWavyGutter />
       <WritingTextareaOverlays
         selection={selection}
         toolbarPosition={toolbarPosition}
@@ -842,6 +839,7 @@ export function WikiEditor({
   const focusMode = useWikiStore((s) => Boolean(s?.focusMode))
   const projectPath = useWikiStore((s) => (s?.project?.path ? normalizePath(s.project.path) : ""))
   const selectedFile = useWikiStore((s) => s?.selectedFile ?? null)
+  const inlineHintsKey = selectedFile ? (projectPath ? `${projectPath}::${selectedFile}` : selectedFile) : (projectPath ? `${projectPath}::inline-hints` : "inline-hints")
 
   // Split frontmatter from body. Both modes consume `body`;
   // Milkdown additionally rebuilds the full file via `rawBlock`
@@ -902,6 +900,7 @@ export function WikiEditor({
               <div className="editorial-paper-sheet rounded-2xl border border-border/70 bg-card px-7 py-6 pb-[24vh] transition-colors focus-within:border-border">
                 <WritingTextarea
                   content={body}
+                  filePath={inlineHintsKey}
                   onSave={handleSave}
                   autoFocus={immersiveWriting}
                   onSelectionAction={onSelectionAction}
@@ -916,7 +915,7 @@ export function WikiEditor({
         ) : (
           <div className="editorial-prose min-h-0 min-w-0 flex-1 max-w-none overflow-auto p-6">
             {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
-            <WikiEditorInlineHints text={body} onAdoptHintNote={onAdoptHintNote} />
+            <WikiEditorInlineHints key={inlineHintsKey} filePath={inlineHintsKey} text={body} onAdoptHintNote={onAdoptHintNote} />
             <Suspense fallback={<div className="py-4 text-xs text-muted-foreground">{t("common.loading")}</div>}>
               <MilkdownWysiwygEditor
                 key={selectedFile ?? "milkdown"}

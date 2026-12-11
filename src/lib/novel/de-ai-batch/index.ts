@@ -42,9 +42,11 @@ export {
 export {
   loadDeAiBatchState,
   saveDeAiBatchState,
+  updateDeAiBatchState,
   createDeAiBatchState,
   deriveRemainingQueue,
   resumeDeAiBatchState,
+  type DeAiBatchStateMutator,
 } from "./resume"
 export {
   runDeAiBatch,
@@ -52,4 +54,7 @@ export {
   acceptDeAiBatchDraft,
   rejectDeAiBatchDraft,
   discardDeAiBatch,
+  isAllowedDeAiBatchChapterPath,
+  type DeAiBatchAcceptError,
+  type DeAiBatchAcceptResult,
 } from "./scheduler"

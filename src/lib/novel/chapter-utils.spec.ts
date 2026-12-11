@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { DRAFT_FILENAME_SUFFIX, DRAFT_FILENAME_SUFFIXES, detectLastGeneratedChapterNumber, ensureString, extractChapterNumber, findChapterFileByNumber, flattenMdFiles, flattenMdFilesBase, formatStageThinking, getNextChapterNumber, invalidateChapterCache, isDraftChapterFile, readSelectedChapterNumberForFile, resolveTargetChapterNumberForChat } from "./chapter-utils"
 
 const fsMocks = vi.hoisted(() => ({
@@ -301,6 +302,74 @@ describe("project-scoped chapter index cache (ISS-20260724-005)", () => {
     // stale snapshot must NOT have been cached: second call reloads
     fsMocks.listDirectory.mockResolvedValue([chapterNode("chapter-001.md")])
     await expect(getNextChapterNumber("E:/Novel")).resolves.toBe(2)
+    expect(fsMocks.listDirectory).toHaveBeenCalledTimes(2)
+  })
+
+  it("DISC-003: global invalidateChapterCache() racing with cold in-flight load discards stale snapshot and preserves newer inflight entry", async () => {
+    let resolveCold!: (value: unknown) => void
+    let resolveFresh!: (value: unknown) => void
+    fsMocks.listDirectory
+      .mockReturnValueOnce(new Promise((resolve) => { resolveCold = resolve }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFresh = resolve }))
+
+    // Cold load on a never-invalidated project (captured per-key version = 0)
+    const cold = getNextChapterNumber("E:/ColdRaceProject")
+    await Promise.resolve()
+
+    // Global invalidation clears per-key version map and advances global epoch
+    invalidateChapterCache()
+
+    // Start a newer load before the stale cold load finishes
+    const freshA = getNextChapterNumber("E:/ColdRaceProject")
+    await Promise.resolve()
+
+    // Resolve the stale cold load: must NOT cache stale data AND must NOT delete freshA's inflight entry
+    resolveCold([chapterNode("chapter-001.md", "E:/ColdRaceProject")])
+    await expect(cold).resolves.toBe(2)
+
+    // Concurrent caller while freshA is still pending must join freshA instead of launching a 3rd listDirectory
+    const freshB = getNextChapterNumber("E:/ColdRaceProject")
+    expect(fsMocks.listDirectory).toHaveBeenCalledTimes(2)
+
+    resolveFresh([
+      chapterNode("chapter-001.md", "E:/ColdRaceProject"),
+      chapterNode("chapter-002.md", "E:/ColdRaceProject"),
+      chapterNode("chapter-003.md", "E:/ColdRaceProject"),
+    ])
+    await expect(Promise.all([freshA, freshB])).resolves.toEqual([4, 4])
+  })
+
+  it("DISC-003: global invalidateChapterCache() prevents cold in-flight load from poisoning cache even without a concurrent replacement load", async () => {
+    let resolveCold!: (value: unknown) => void
+    fsMocks.listDirectory.mockReturnValueOnce(new Promise((resolve) => { resolveCold = resolve }))
+
+    const cold = getNextChapterNumber("E:/ColdGlobalOnly")
+    await Promise.resolve()
+
+    invalidateChapterCache()
+    resolveCold([chapterNode("chapter-001.md", "E:/ColdGlobalOnly")])
+    await expect(cold).resolves.toBe(2)
+
+    fsMocks.listDirectory.mockResolvedValue([
+      chapterNode("chapter-001.md", "E:/ColdGlobalOnly"),
+      chapterNode("chapter-002.md", "E:/ColdGlobalOnly"),
+    ])
+    await expect(getNextChapterNumber("E:/ColdGlobalOnly")).resolves.toBe(3)
+    expect(fsMocks.listDirectory).toHaveBeenCalledTimes(2)
+  })
+
+  it("DISC-003: runRegisteredProjectResetCallbacks() invalidates cached chapter index", async () => {
+    await expect(getNextChapterNumber("E:/ResetHookProject")).resolves.toBe(4)
+    expect(fsMocks.listDirectory).toHaveBeenCalledTimes(1)
+
+    runRegisteredProjectResetCallbacks()
+    fsMocks.listDirectory.mockResolvedValue([
+      chapterNode("chapter-001.md", "E:/ResetHookProject"),
+      chapterNode("chapter-002.md", "E:/ResetHookProject"),
+      chapterNode("chapter-003.md", "E:/ResetHookProject"),
+      chapterNode("chapter-004.md", "E:/ResetHookProject"),
+    ])
+    await expect(getNextChapterNumber("E:/ResetHookProject")).resolves.toBe(5)
     expect(fsMocks.listDirectory).toHaveBeenCalledTimes(2)
   })
 

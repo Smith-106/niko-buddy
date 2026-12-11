@@ -37,6 +37,9 @@ pub const IVF_PQ_MIN_ROWS: usize = 256;
 pub const MAX_DB_CONN_CACHE_ENTRIES: usize = 32;
 
 static DB_CONN_CACHE_SEQ: AtomicU64 = AtomicU64::new(0);
+static DB_CONN_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+const MAX_DB_CONN_INVALIDATION_EPOCHS: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct CachedTableV2 {
@@ -51,8 +54,54 @@ struct CachedConnection {
     table_v2: Option<CachedTableV2>,
 }
 
-static DB_CONN_CACHE: LazyLock<RwLock<HashMap<String, CachedConnection>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+#[derive(Default)]
+struct DbConnCacheState {
+    entries: HashMap<String, CachedConnection>,
+    /// 记录每个规范化项目键最近一次失效时的单调 epoch，用于屏蔽跨 `.await` 的过期回填。
+    invalidated_epochs: HashMap<String, u64>,
+    /// 当 `invalidated_epochs` 达到上限淘汰最旧键时的保守高水位，保证绝不放行过期写入。
+    min_untracked_epoch: u64,
+}
+
+impl DbConnCacheState {
+    fn record_invalidation(&mut self, key: String, epoch: u64) {
+        if !self.invalidated_epochs.contains_key(&key)
+            && self.invalidated_epochs.len() >= MAX_DB_CONN_INVALIDATION_EPOCHS
+        {
+            if let Some((evict_key, evict_epoch)) = self
+                .invalidated_epochs
+                .iter()
+                .min_by_key(|(_, &ep)| ep)
+                .map(|(k, &ep)| (k.clone(), ep))
+            {
+                self.min_untracked_epoch = self.min_untracked_epoch.max(evict_epoch);
+                self.invalidated_epochs.remove(&evict_key);
+            }
+        }
+        self.invalidated_epochs.insert(key, epoch);
+    }
+
+    fn was_invalidated_since(&self, key: &str, epoch_before: u64) -> bool {
+        if DB_CONN_CACHE_EPOCH.load(Ordering::Acquire) == epoch_before {
+            return false;
+        }
+        let invalidated_at = self
+            .invalidated_epochs
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+            .max(self.min_untracked_epoch);
+        invalidated_at > epoch_before
+    }
+}
+
+static DB_CONN_CACHE: LazyLock<RwLock<DbConnCacheState>> =
+    LazyLock::new(|| RwLock::new(DbConnCacheState::default()));
+
+/// 读取当前连接缓存单调失效 epoch，供跨 `.await` 写入方在回填缓存前做过期校验。
+pub(crate) fn db_conn_cache_epoch() -> u64 {
+    DB_CONN_CACHE_EPOCH.load(Ordering::Acquire)
+}
 
 fn evict_lru_if_full<V>(
     map: &mut HashMap<String, V>,
@@ -205,37 +254,29 @@ pub(crate) async fn assert_vectorstore_scope(
     }
 }
 
-/// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
-pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
-    validate_absolute_project_path("VectorStore", project_path)?;
-    let cache_key = canonical_cache_key_async(project_path).await;
-    {
-        let guard = DB_CONN_CACHE.read().await;
-        if let Some(entry) = guard.get(&cache_key) {
-            let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
-            entry.last_used.store(next_seq, Ordering::Relaxed);
-            return Ok(entry.conn.clone());
-        }
-    }
-    let uri = normalized_db_path(project_path);
-    // 开启强一致读（Duration::ZERO）：缓存的 Table 句柄在外部写入后自动感知最新 manifest，同时避免重复 open_table 与 schema 读取。
-    let conn = connect(&uri)
-        .read_consistency_interval(std::time::Duration::ZERO)
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+async fn commit_cached_db_conn_if_epoch(
+    cache_key: String,
+    conn: Connection,
+    epoch_before: u64,
+) -> Connection {
     let mut guard = DB_CONN_CACHE.write().await;
-    let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
-    if !guard.contains_key(&cache_key) && guard.len() >= MAX_DB_CONN_CACHE_ENTRIES {
-        evict_lru_if_full(&mut guard, MAX_DB_CONN_CACHE_ENTRIES, &cache_key, |e| {
-            e.last_used.load(Ordering::Relaxed)
-        });
+    if guard.was_invalidated_since(&cache_key, epoch_before) {
+        return conn;
     }
-    match guard.entry(cache_key) {
+    let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+    if !guard.entries.contains_key(&cache_key) && guard.entries.len() >= MAX_DB_CONN_CACHE_ENTRIES {
+        evict_lru_if_full(
+            &mut guard.entries,
+            MAX_DB_CONN_CACHE_ENTRIES,
+            &cache_key,
+            |e| e.last_used.load(Ordering::Relaxed),
+        );
+    }
+    match guard.entries.entry(cache_key) {
         std::collections::hash_map::Entry::Occupied(entry) => {
             let existing = entry.get();
             existing.last_used.store(next_seq, Ordering::Relaxed);
-            Ok(existing.conn.clone())
+            existing.conn.clone()
         }
         std::collections::hash_map::Entry::Vacant(entry) => {
             entry.insert(CachedConnection {
@@ -243,9 +284,51 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
                 last_used: AtomicU64::new(next_seq),
                 table_v2: None,
             });
-            Ok(conn)
+            conn
         }
     }
+}
+
+async fn commit_cached_table_v2_if_epoch(
+    cache_key: &str,
+    cached: &CachedTableV2,
+    epoch_before: u64,
+) -> bool {
+    let mut guard = DB_CONN_CACHE.write().await;
+    if guard.was_invalidated_since(cache_key, epoch_before) {
+        return false;
+    }
+    if let Some(entry) = guard.entries.get_mut(cache_key) {
+        let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+        entry.last_used.store(next_seq, Ordering::Relaxed);
+        entry.table_v2 = Some(cached.clone());
+        true
+    } else {
+        false
+    }
+}
+
+/// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
+pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
+    validate_absolute_project_path("VectorStore", project_path)?;
+    let cache_key = canonical_cache_key_async(project_path).await;
+    let epoch_before = {
+        let guard = DB_CONN_CACHE.read().await;
+        if let Some(entry) = guard.entries.get(&cache_key) {
+            let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
+            entry.last_used.store(next_seq, Ordering::Relaxed);
+            return Ok(entry.conn.clone());
+        }
+        DB_CONN_CACHE_EPOCH.load(Ordering::Acquire)
+    };
+    let uri = normalized_db_path(project_path);
+    // 开启强一致读（Duration::ZERO）：缓存的 Table 句柄在外部写入后自动感知最新 manifest，同时避免重复 open_table 与 schema 读取。
+    let conn = connect(&uri)
+        .read_consistency_interval(std::time::Duration::ZERO)
+        .execute()
+        .await
+        .map_err(|e| format!("DB connect error: {e}"))?;
+    Ok(commit_cached_db_conn_if_epoch(cache_key, conn, epoch_before).await)
 }
 
 /// 返回连接与旁路缓存的 `wiki_chunks_v2` 表句柄及 `(DataType, dim)`（未命中时仅探测一次并回填缓存）。
@@ -254,16 +337,17 @@ pub(crate) async fn get_cached_table_v2_with_db(
 ) -> Result<(Connection, Option<CachedTableV2>), String> {
     validate_absolute_project_path("VectorStore", project_path)?;
     let cache_key = canonical_cache_key_async(project_path).await;
-    {
+    let epoch_before = {
         let guard = DB_CONN_CACHE.read().await;
-        if let Some(entry) = guard.get(&cache_key) {
+        if let Some(entry) = guard.entries.get(&cache_key) {
             if let Some(ref cached_table) = entry.table_v2 {
                 let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
                 entry.last_used.store(next_seq, Ordering::Relaxed);
                 return Ok((entry.conn.clone(), Some(cached_table.clone())));
             }
         }
-    }
+        DB_CONN_CACHE_EPOCH.load(Ordering::Acquire)
+    };
     let db = get_or_connect_db(project_path).await?;
     let tables = db
         .table_names()
@@ -280,14 +364,7 @@ pub(crate) async fn get_cached_table_v2_with_db(
         .map_err(|e| format!("Open table error: {e}"))?;
     let vector_spec = detect_vector_column_spec(&table).await?;
     let cached = CachedTableV2 { table, vector_spec };
-    {
-        let mut guard = DB_CONN_CACHE.write().await;
-        if let Some(entry) = guard.get_mut(&cache_key) {
-            let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
-            entry.last_used.store(next_seq, Ordering::Relaxed);
-            entry.table_v2 = Some(cached.clone());
-        }
-    }
+    commit_cached_table_v2_if_epoch(&cache_key, &cached, epoch_before).await;
     Ok((db, Some(cached)))
 }
 
@@ -299,24 +376,30 @@ pub(crate) async fn get_cached_table_v2(
     Ok(table_v2)
 }
 
-/// 首次建表成功后将新创建的 Float16 `wiki_chunks_v2` 表句柄与维度写入旁路缓存。
-pub(crate) async fn put_cached_table_v2_f16(project_path: &str, table: Table, dim: i32) {
+/// 首次建表成功后将新创建的 Float16 `wiki_chunks_v2` 表句柄与维度写入旁路缓存（受失效 epoch 保护）。
+pub(crate) async fn put_cached_table_v2_f16(
+    project_path: &str,
+    table: Table,
+    dim: i32,
+    epoch_before: u64,
+) {
     let cache_key = canonical_cache_key_async(project_path).await;
-    let mut guard = DB_CONN_CACHE.write().await;
-    if let Some(entry) = guard.get_mut(&cache_key) {
-        let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
-        entry.last_used.store(next_seq, Ordering::Relaxed);
-        entry.table_v2 = Some(CachedTableV2 {
-            table,
-            vector_spec: Some((DataType::Float16, dim)),
-        });
-    }
+    let cached = CachedTableV2 {
+        table,
+        vector_spec: Some((DataType::Float16, dim)),
+    };
+    commit_cached_table_v2_if_epoch(&cache_key, &cached, epoch_before).await;
 }
 
 /// Drop a cached connection when a table is recreated or dropped.
 pub(crate) async fn invalidate_db_conn(project_path: &str) {
     let cache_key = canonical_cache_key_async(project_path).await;
-    DB_CONN_CACHE.write().await.remove(&cache_key);
+    {
+        let mut guard = DB_CONN_CACHE.write().await;
+        let next_epoch = DB_CONN_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+        guard.entries.remove(&cache_key);
+        guard.record_invalidation(cache_key, next_epoch);
+    }
     crate::canon::store::invalidate_canon_store_cache(project_path);
 }
 
@@ -925,14 +1008,14 @@ mod tests {
         let _c3 = get_or_connect_db(&alt_variant).await.unwrap();
         {
             let guard = DB_CONN_CACHE.read().await;
-            assert!(guard.contains_key(&expected_key));
+            assert!(guard.entries.contains_key(&expected_key));
         }
 
         invalidate_db_conn(&slash_variant).await;
         {
             let guard = DB_CONN_CACHE.read().await;
             assert!(
-                !guard.contains_key(&expected_key),
+                !guard.entries.contains_key(&expected_key),
                 "invalidate via trailing-slash variant must clear canonical cache entry"
             );
         }
@@ -1284,9 +1367,9 @@ mod w28_coverage_tests {
         {
             let guard = DB_CONN_CACHE.read().await;
             assert!(
-                guard.len() <= MAX_DB_CONN_CACHE_ENTRIES,
+                guard.entries.len() <= MAX_DB_CONN_CACHE_ENTRIES,
                 "cache size {} exceeded max {}",
-                guard.len(),
+                guard.entries.len(),
                 MAX_DB_CONN_CACHE_ENTRIES
             );
         }
@@ -1441,5 +1524,115 @@ mod w28_coverage_tests {
 
         invalidate_db_conn(&pp).await;
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[tokio::test]
+    async fn disc_001_stale_epoch_cannot_overwrite_db_conn_or_table_v2_after_invalidation() {
+        let p = tmp_ann_project();
+        let pp = p.to_string_lossy().to_string();
+        let cache_key = canonical_cache_key(&pp);
+
+        // 1) 初始化旧版 Float32(dim=16) 表并模拟在途连接/表探测捕获 epoch_before。
+        let stale_db = get_or_connect_db(&pp).await.expect("initial connect");
+        let f32_schema = make_schema_v2_f32(16);
+        let init_batch = make_batch_v2_f32(
+            f32_schema,
+            "old-page",
+            &[ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "old f32 row".into(),
+                heading_path: "".into(),
+                embedding: basis_vec(16, 0, 1.0),
+            }],
+            16,
+        )
+        .expect("f32 batch");
+        let stale_table = stale_db
+            .create_table("wiki_chunks_v2", vec![init_batch])
+            .execute()
+            .await
+            .expect("create f32 table");
+        let stale_cached_table = CachedTableV2 {
+            table: stale_table,
+            vector_spec: Some((DataType::Float32, 16)),
+        };
+
+        let epoch_before = db_conn_cache_epoch();
+
+        // 2) 并发重建为 Float16(dim=32) 并触发 invalidate_db_conn -> 单调递增 epoch 并清空缓存。
+        let rebuilt = rebuild_chunks_table_f16(
+            &pp,
+            &[(
+                "new-page".to_string(),
+                vec![ChunkUpsertInput {
+                    chunk_index: 0,
+                    chunk_text: "new f16 row".into(),
+                    heading_path: "".into(),
+                    embedding: basis_vec(32, 1, 1.0),
+                }],
+            )],
+        )
+        .await
+        .expect("rebuild f16");
+        assert_eq!(rebuilt, 1);
+        invalidate_db_conn(&pp).await;
+        let epoch_after_invalidation = db_conn_cache_epoch();
+        assert!(
+            epoch_after_invalidation > epoch_before,
+            "invalidate_db_conn must monotonically advance DB_CONN_CACHE_EPOCH"
+        );
+
+        // 3) 过期 epoch 的在途连接回填不得把已清空的缓存重新填回。
+        let _returned =
+            commit_cached_db_conn_if_epoch(cache_key.clone(), stale_db.clone(), epoch_before).await;
+        {
+            let guard = DB_CONN_CACHE.read().await;
+            assert!(
+                !guard.entries.contains_key(&cache_key),
+                "stale-epoch connect must not re-populate invalidated DB_CONN_CACHE entry"
+            );
+        }
+
+        // 4) 新 epoch 正常打开并缓存 Float16(dim=32) 表句柄。
+        let (_fresh_db, fresh_tbl) = get_cached_table_v2_with_db(&pp)
+            .await
+            .expect("fresh table open");
+        assert_eq!(
+            fresh_tbl.as_ref().and_then(|t| t.vector_spec.clone()),
+            Some((DataType::Float16, 32))
+        );
+
+        // 5) 过期 epoch 的在途 table_v2 回填绝不可覆盖新 epoch 的 Float16(dim=32) 条目。
+        assert!(
+            !commit_cached_table_v2_if_epoch(&cache_key, &stale_cached_table, epoch_before).await,
+            "stale-epoch table_v2 write must be rejected"
+        );
+        {
+            let guard = DB_CONN_CACHE.read().await;
+            let entry = guard
+                .entries
+                .get(&cache_key)
+                .expect("fresh epoch entry remains cached");
+            assert_eq!(
+                entry.table_v2.as_ref().and_then(|t| t.vector_spec.clone()),
+                Some((DataType::Float16, 32)),
+                "newer epoch table_v2 metadata must remain intact"
+            );
+        }
+
+        // 6) 无关项目的 invalidate 不得误伤当前项目的缓存回填。
+        let other = tmp_ann_project();
+        let other_pp = other.to_string_lossy().to_string();
+        let fresh_epoch = db_conn_cache_epoch();
+        invalidate_db_conn(&other_pp).await;
+        let fresh_cached_table = fresh_tbl.expect("fresh cached table");
+        assert!(
+            commit_cached_table_v2_if_epoch(&cache_key, &fresh_cached_table, fresh_epoch).await,
+            "unrelated project invalidation must not reject current project's valid epoch"
+        );
+
+        invalidate_db_conn(&pp).await;
+        let _ = std::fs::remove_dir_all(&p);
+        let _ = std::fs::remove_dir_all(&other);
     }
 }

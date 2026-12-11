@@ -9,6 +9,7 @@ import {
   DE_AI_BATCH_SCHEMA,
   deriveRemainingQueue,
   discardDeAiBatch,
+  isAllowedDeAiBatchChapterPath,
   isTransientLlmError,
   loadDeAiBatchDraft,
   loadDeAiBatchState,
@@ -19,6 +20,7 @@ import {
   runWithBackoff,
   saveDeAiBatchDraft,
   saveDeAiBatchState,
+  updateDeAiBatchState,
 } from "./index"
 
 describe("de-ai-batch index — canonical 出口完整性", () => {
@@ -39,6 +41,8 @@ describe("de-ai-batch index — canonical 出口完整性", () => {
     expect(typeof resumeDeAiBatchState).toBe("function")
     expect(typeof loadDeAiBatchState).toBe("function")
     expect(typeof saveDeAiBatchState).toBe("function")
+    expect(typeof updateDeAiBatchState).toBe("function")
+    expect(typeof isAllowedDeAiBatchChapterPath).toBe("function")
     expect(typeof deAiBatchDraftPath).toBe("function")
     expect(typeof saveDeAiBatchDraft).toBe("function")
     expect(typeof loadDeAiBatchDraft).toBe("function")

@@ -19,43 +19,13 @@ import { withProjectLock } from "@/lib/novel/kernel"
 import { reviewChapter, type NovelReviewResult } from "@/lib/novel/review"
 import { readFile, writeFileAtomic } from "@/commands/fs"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
-import {
-  getFileName,
-  hasUnsafeEncodedPathTokens,
-  isAbsolutePath,
-  isPathInside,
-  joinPath,
-  normalizeLexicalPath,
-  normalizePath,
-} from "@/lib/path-utils"
+import { getFileName, normalizePath } from "@/lib/path-utils"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { isAllowedFindingTargetPath } from "./review-rewrite-io"
 
-const ALLOWED_REL_CHAPTER_RE = /^(?:(?:wiki|QM)\/)?chapters\/.+$/i
-
-/** 校验审校改写目标路径严格位于当前项目的章节目录且为 .md 文件，阻断路径越界写回。 */
-export function isAllowedFindingTargetPath(projectPath: string, targetPath: string): boolean {
-  if (!projectPath.trim() || !targetPath.trim()) return false
-  if (hasUnsafeEncodedPathTokens(targetPath)) return false
-  const normalized = normalizeLexicalPath(targetPath)
-  if (!normalized || !/\.md$/i.test(normalized)) return false
-  if (isAbsolutePath(targetPath)) {
-    const normProject = normalizeLexicalPath(projectPath)
-    if (!normProject) return false
-    const allowedRoots = [
-      joinPath(normProject, "wiki/chapters"),
-      joinPath(normProject, "QM/chapters"),
-    ]
-    return allowedRoots.some(
-      (root) =>
-        isPathInside(normalized, root)
-        && normalized.toLowerCase() !== root.toLowerCase(),
-    )
-  }
-  if (normalized === "." || normalized.startsWith("..")) return false
-  return ALLOWED_REL_CHAPTER_RE.test(normalized)
-}
+export { isAllowedFindingTargetPath }
 
 async function syncFindingRewriteSideEffects(
   projectPath: string,

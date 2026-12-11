@@ -114,6 +114,36 @@ export class JsonRpcClient {
     return err
   }
 
+  private extractResponseResult<T>(
+    parsed: Record<string, unknown>,
+    method: string,
+    id: number,
+  ): T {
+    const hasMethod = typeof parsed.method === "string"
+    const hasOutcome = "result" in parsed || "error" in parsed
+    if (hasMethod || !hasOutcome) {
+      throw new JsonRpcTransportError(
+        `MCP 响应格式无效：缺少 result/error 或包含 method（method=${method}, id=${id}）`,
+      )
+    }
+
+    if ("error" in parsed) {
+      if (typeof parsed.error === "object" && parsed.error !== null) {
+        const rpcErr = (parsed as unknown as JsonRpcFailure).error
+        throw new JsonRpcServerError(
+          rpcErr.message || `MCP 调用失败：${method}`,
+          rpcErr.code,
+          rpcErr.data,
+        )
+      }
+      if (!("result" in parsed)) {
+        throw new JsonRpcTransportError(`MCP 响应错误对象无效（method=${method}, id=${id}）`)
+      }
+    }
+
+    return (parsed as unknown as JsonRpcResponse<T> & JsonRpcSuccess<T>).result
+  }
+
   private async callPipelined<T>(
     method: string,
     params: Record<string, unknown> | undefined,
@@ -152,22 +182,26 @@ export class JsonRpcClient {
       throw new JsonRpcTransportError(`MCP 返回格式无法解析：${method}`)
     }
 
+    const hasMethod = typeof parsed.method === "string"
+    const hasOutcome = "result" in parsed || "error" in parsed
+    if (hasMethod && !hasOutcome) {
+      this.emitNotification({
+        method: parsed.method as string,
+        ...(parsed.params !== undefined ? { params: parsed.params } : {}),
+        ...(parsed.id !== undefined ? { id: parsed.id as string | number | null } : {}),
+      })
+      throw new JsonRpcTransportError(
+        `MCP 收到服务端消息而非响应（method=${method}, serverMethod=${String(parsed.method)}）`,
+      )
+    }
+
     if (parsed.id !== id) {
       throw new JsonRpcTransportError(
         `MCP 响应 ID 不匹配（method=${method}, expected=${id}, actual=${String(parsed.id)}）`,
       )
     }
 
-    if ("error" in parsed && typeof parsed.error === "object" && parsed.error !== null) {
-      const rpcErr = (parsed as unknown as JsonRpcFailure).error
-      throw new JsonRpcServerError(
-        rpcErr.message || `MCP 调用失败：${method}`,
-        rpcErr.code,
-        rpcErr.data,
-      )
-    }
-
-    return (parsed as unknown as JsonRpcResponse<T> & JsonRpcSuccess<T>).result
+    return this.extractResponseResult<T>(parsed, method, id)
   }
 
   async call<T = unknown>(
@@ -260,10 +294,10 @@ export class JsonRpcClient {
         const hasMethod = typeof parsed.method === "string"
         const hasOutcome = "result" in parsed || "error" in parsed
         const msgId = parsed.id
-        const hasValidId = msgId !== undefined && msgId !== null
 
-        // 不带 id 的通知或携带 method 的服务端请求路由给 onNotification，不中断当前等待
-        if (hasMethod && !hasOutcome && (!hasValidId || msgId !== id)) {
+        // 任何携带 method 且无 result/error 的帧（服务端通知或服务端主动请求，即使 id 与客户端冲突）
+        // 绝不可作为客户端待决请求的响应，统一路由给 onNotification 后继续等待
+        if (hasMethod && !hasOutcome) {
           this.emitNotification({
             method: parsed.method as string,
             ...(parsed.params !== undefined ? { params: parsed.params } : {}),
@@ -279,16 +313,7 @@ export class JsonRpcClient {
           continue
         }
 
-        if ("error" in parsed && typeof parsed.error === "object" && parsed.error !== null) {
-          const rpcErr = (parsed as unknown as JsonRpcFailure).error
-          throw new JsonRpcServerError(
-            rpcErr.message || `MCP 调用失败：${method}`,
-            rpcErr.code,
-            rpcErr.data,
-          )
-        }
-
-        return (parsed as unknown as JsonRpcResponse<T> & JsonRpcSuccess<T>).result
+        return this.extractResponseResult<T>(parsed, method, id)
       }
     })
   }

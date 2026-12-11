@@ -10,7 +10,7 @@ import type { ChapterSnapshot } from "@/lib/novel/chapter"
 import type { EmotionLedgerEntry } from "@/lib/novel/character"
 import type { ChaseDebt, ChaseDebtEvent } from "@/lib/novel/control-plane"
 import type { FactCheckReport, ForeshadowingDebtReport } from "@/lib/novel/memory"
-import { readFile, writeFileAtomic } from "@/commands/fs"
+import { readFile } from "@/commands/fs"
 import {
   AlertTriangle,
   AlertOctagon,
@@ -44,6 +44,14 @@ import {
 import type { DashboardIssueRewriteBackup, DashboardIssueState } from "@/lib/dashboard-issue-actions"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { safeUnlisten } from "@/lib/safe-unlisten"
+import {
+  formatLockedRewriteFailure,
+  isAllowedFindingTargetPath,
+  runLockedChapterRewrite,
+  sanitizeRewriteError,
+  syncSelectedEditorAfterRewrite,
+  useRewriteLifecycleGuard,
+} from "@/components/review/review-rewrite-io"
 
 
 const SEVERITY_CONFIG: Record<DashSeverity, { icon: typeof AlertTriangle; labelKey: string; color: string; bgColor: string; dotClass: string }> = {
@@ -152,11 +160,7 @@ function DashCardArticle({ item, config, onOpen, actionBar, t }: DashCardArticle
 
 type DashboardTranslate = ReturnType<typeof useTranslation>["t"]
 
-function sanitizeDashboardError(raw: string): string {
-  return raw
-    .replace(/https?:\/\/[^\s"']+/g, "[url]")
-    .replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-}
+type DashboardResolvedTarget = { path: string; content: string } | { rejectedDisallowed: true } | null
 
 function deriveDashboardGroups(
   reviewRun: ReturnType<typeof useWikiStore.getState>["reviewRun"],
@@ -219,7 +223,11 @@ function deriveDashboardGroups(
   return { items, grouped, visibleFactItems }
 }
 
-async function resolveDashboardTargetPath(projectPath: string, item: DashItem) {
+async function resolveDashboardTargetPath(
+  projectPath: string,
+  item: DashItem,
+  onlyAllowedChapterPaths = false,
+): Promise<DashboardResolvedTarget> {
   const pp = normalizePath(projectPath)
   const candidates: string[] = []
   if (item.targetPath) {
@@ -250,7 +258,15 @@ async function resolveDashboardTargetPath(projectPath: string, item: DashItem) {
     }
   }
 
+  let sawAllowed = false
+  let sawDisallowed = false
   for (const candidate of candidates) {
+    if (onlyAllowedChapterPaths && !isAllowedFindingTargetPath(pp, candidate)) {
+      sawDisallowed = true
+      logger.warn("DashboardView", "resolveDashboardTargetPath rejected disallowed candidate", { projectPath: pp, candidate })
+      continue
+    }
+    sawAllowed = true
     try {
       const content = await readFile(candidate)
       return { path: candidate, content }
@@ -259,7 +275,7 @@ async function resolveDashboardTargetPath(projectPath: string, item: DashItem) {
       console.warn("[Dashboard] Skipping unreadable candidate:", candidate, toErrorMessage(err))
     }
   }
-  return null
+  return !sawAllowed && sawDisallowed ? { rejectedDisallowed: true } : null
 }
 
 function buildRewriteDialogInitialState(
@@ -378,29 +394,54 @@ function useDashboardDataEffects(params: {
   }, [projectPath, setChaseDebtEvents, setChaseDebts])
 }
 
+function applyDashboardRewriteWithAnchorFallback(
+  latestMarkdown: string,
+  dialog: RewriteDialogState,
+  anchor: NonNullable<RewriteDialogState["anchor"]>,
+): string | null {
+  const direct = applyDashboardRewriteToMarkdown(latestMarkdown, anchor, dialog.candidateContent)
+  if (direct) return direct
+  const refreshedAnchor = findChapterSelectionByEvidence(latestMarkdown, [dialog.sourceContent, anchor.evidence])
+  if (!refreshedAnchor) return null
+  return applyDashboardRewriteToMarkdown(latestMarkdown, refreshedAnchor, dialog.candidateContent)
+}
+
 async function runDashboardAiRewriteHelper(params: {
   projectPath: string | undefined
   item: DashItem
-  resolveTarget: (item: DashItem) => Promise<{ path: string; content: string } | null>
+  isWriteInFlight: () => boolean
+  createCancelCheck: (projectPath: string) => () => boolean
+  resolveTarget: (item: DashItem, onlyAllowedChapterPaths?: boolean) => Promise<DashboardResolvedTarget>
   t: DashboardTranslate
   showAiRewriteAlert: (msg: string) => void
-  setRewriteBusyId: (id: string | null) => void
+  setRewriteBusyId: React.Dispatch<React.SetStateAction<string | null>>
   setRewriteError: (err: string | null) => void
   setRewriteDialog: React.Dispatch<React.SetStateAction<RewriteDialogState | null>>
 }) {
-  const { projectPath, item, resolveTarget, t, showAiRewriteAlert, setRewriteBusyId, setRewriteError, setRewriteDialog } = params
+  const { projectPath, item, isWriteInFlight, createCancelCheck, resolveTarget, t, showAiRewriteAlert, setRewriteBusyId, setRewriteError, setRewriteDialog } = params
   if (!projectPath) {
     showAiRewriteAlert(t("dashboard.rewrite.alertNoProject"))
     return
   }
+  if (isWriteInFlight()) return
   const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
   if (!hasUsableLlm(llmConfig)) {
     showAiRewriteAlert(t("dashboard.rewrite.alertNoModel"))
     return
   }
-  const resolved = await resolveTarget(item)
+  const isCancelled = createCancelCheck(projectPath)
+  const resolved = await resolveTarget(item, true)
+  if (isCancelled()) return
   if (!resolved) {
     showAiRewriteAlert(t("dashboard.rewrite.alertNoChapter"))
+    return
+  }
+  if ("rejectedDisallowed" in resolved || !isAllowedFindingTargetPath(projectPath, resolved.path)) {
+    logger.warn("DashboardView", "runAiRewrite rejected disallowed target path", {
+      projectPath,
+      targetPath: "path" in resolved ? resolved.path : item.targetPath,
+    })
+    showAiRewriteAlert(t("review.rewriteReadTargetFailed"))
     return
   }
 
@@ -423,6 +464,7 @@ async function runDashboardAiRewriteHelper(params: {
         : buildDashboardRewriteMessages(item.message, item.suggestion, initialDialog.sourceContent),
       {
         onToken: (token) => {
+          if (isCancelled()) return
           rawResponse += token
           if (item.source === "factcheck") return
           setRewriteDialog((current) =>
@@ -430,6 +472,7 @@ async function runDashboardAiRewriteHelper(params: {
           )
         },
         onDone: () => {
+          if (isCancelled()) return
           setRewriteDialog((current) => {
             if (!current || current.item.id !== item.id) return current
             if (item.source === "factcheck") {
@@ -446,19 +489,21 @@ async function runDashboardAiRewriteHelper(params: {
           setRewriteBusyId(null)
         },
         onError: (error) => {
+          if (isCancelled()) return
           // F-16 (CWE-532 / PAT-DC1-MSG-UI): both onError and catch paths strip sensitive tokens.
           const raw = toErrorMessage(error)
           console.error("[Dashboard] rewrite failed:", raw)
-          setRewriteError(sanitizeDashboardError(raw) || t("dashboard.rewrite.errorFallback"))
+          setRewriteError(sanitizeRewriteError(raw) || t("dashboard.rewrite.errorFallback"))
           setRewriteBusyId(null)
         },
       }, undefined, undefined, { source: "DashboardView" },
     )
   } catch (err) {
+    if (isCancelled()) return
     // F-16 (CWE-532 / PAT-DC1-MSG-UI): catch-path twin of onError above.
     const raw = toErrorMessage(err)
     console.error("[Dashboard] rewrite failed:", raw)
-    setRewriteError(sanitizeDashboardError(raw) || t("dashboard.rewrite.errorFallback"))
+    setRewriteError(sanitizeRewriteError(raw) || t("dashboard.rewrite.errorFallback"))
     setRewriteBusyId(null)
   }
 }
@@ -470,10 +515,10 @@ function useDashboardRewriteHandlers(params: {
   rewriteBusyId: string | null
   rewriteError: string | null
   t: DashboardTranslate
-  resolveDashboardItemTarget: (item: DashItem) => Promise<{ path: string; content: string } | null>
+  resolveDashboardItemTarget: (item: DashItem, onlyAllowedChapterPaths?: boolean) => Promise<DashboardResolvedTarget>
   persistIssueState: (nextState: DashboardIssueState) => Promise<void>
   showAiRewriteAlert: (msg: string) => void
-  setRewriteBusyId: (id: string | null) => void
+  setRewriteBusyId: React.Dispatch<React.SetStateAction<string | null>>
   setRewriteError: (err: string | null) => void
   setRewriteDialog: React.Dispatch<React.SetStateAction<RewriteDialogState | null>>
   setSelectedFile: (file: string | null) => void
@@ -489,44 +534,65 @@ function useDashboardRewriteHandlers(params: {
     setPendingEditorHighlight, bumpDataVersion,
   } = params
 
+  const handleProjectSwitch = useCallback(() => {
+    setRewriteDialog(null)
+    setRewriteBusyId(null)
+    setRewriteError(null)
+  }, [setRewriteBusyId, setRewriteDialog, setRewriteError])
+  const guard = useRewriteLifecycleGuard(projectPath ?? "", handleProjectSwitch)
+
   const runAiRewrite = useCallback(async (item: DashItem) => {
     await runDashboardAiRewriteHelper({
-      projectPath, item, resolveTarget: resolveDashboardItemTarget, t, showAiRewriteAlert, setRewriteBusyId, setRewriteError, setRewriteDialog,
+      projectPath, item, isWriteInFlight: guard.isWriteInFlight, createCancelCheck: guard.createCancelCheck,
+      resolveTarget: resolveDashboardItemTarget, t, showAiRewriteAlert, setRewriteBusyId, setRewriteError, setRewriteDialog,
     })
-  }, [projectPath, resolveDashboardItemTarget, setRewriteBusyId, setRewriteDialog, setRewriteError, showAiRewriteAlert, t])
+  }, [guard, projectPath, resolveDashboardItemTarget, setRewriteBusyId, setRewriteDialog, setRewriteError, showAiRewriteAlert, t])
 
   const handleApplyRewrite = useCallback(async (dialog: RewriteDialogState) => {
     /* v8 ignore next */
-    if (rewriteBusyId === dialog.item.id || rewriteError || !dialog.candidateContent.trim() || !dialog.anchor) return
-    const latestMarkdown = await readFile(dialog.targetPath).catch((err) => { logger.warn("DashboardView", "readFile before applyRewrite failed", { path: dialog.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!latestMarkdown) return
-
-    let nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, dialog.anchor, dialog.candidateContent)
-    if (!nextMarkdown) {
-      const refreshedAnchor = findChapterSelectionByEvidence(latestMarkdown, [dialog.sourceContent, dialog.anchor.evidence])
-      if (!refreshedAnchor) return
-      nextMarkdown = applyDashboardRewriteToMarkdown(latestMarkdown, refreshedAnchor, dialog.candidateContent)
-      if (!nextMarkdown) return
+    if (!projectPath || rewriteBusyId === dialog.item.id || rewriteError || !dialog.candidateContent.trim() || !dialog.anchor) return
+    const itemId = dialog.item.id
+    const anchor = dialog.anchor
+    const lock = guard.acquireWriteLock(projectPath)
+    if (!lock) return
+    setRewriteBusyId(itemId)
+    try {
+      const outcome = await runLockedChapterRewrite({
+        projectPath,
+        targetPath: dialog.targetPath,
+        logTag: "DashboardView",
+        action: "applyRewrite",
+        isCancelled: lock.isCancelled,
+        transform: (latestMarkdown) => {
+          const nextMarkdown = applyDashboardRewriteWithAnchorFallback(latestMarkdown, dialog, anchor)
+          return nextMarkdown ? { ok: true, markdown: nextMarkdown, data: undefined } : { ok: false, silent: true }
+        },
+      })
+      if (lock.isCancelled()) return
+      if (!outcome.ok) {
+        const failureMessage = formatLockedRewriteFailure(outcome, t)
+        if (failureMessage) setRewriteError(failureMessage)
+        return
+      }
+      bumpDataVersion()
+      syncSelectedEditorAfterRewrite({
+        selectedFile, targetPath: dialog.targetPath, markdown: outcome.markdown,
+        highlightText: dialog.candidateContent, setFileContent, setPendingEditorHighlight,
+      })
+      const backup: DashboardIssueRewriteBackup = {
+        itemId, targetPath: dialog.targetPath, evidence: anchor.evidence,
+        originalText: dialog.sourceContent, replacementText: dialog.candidateContent,
+        updatedAt: new Date().toISOString(),
+      }
+      await persistIssueState({ ...issueState, rewrites: { ...issueState.rewrites, [itemId]: backup } })
+      if (lock.isCancelled()) return
+      setRewriteError(null)
+      setRewriteDialog(null)
+    } finally {
+      lock.release()
+      if (!lock.isCancelled()) setRewriteBusyId((current) => (current === itemId ? null : current))
     }
-
-    await writeFileAtomic(dialog.targetPath, nextMarkdown)
-    bumpDataVersion()
-    if (selectedFile === dialog.targetPath) {
-      setFileContent(nextMarkdown)
-      setPendingEditorHighlight({ path: dialog.targetPath, text: dialog.candidateContent, nonce: Date.now() })
-    }
-    const backup: DashboardIssueRewriteBackup = {
-      itemId: dialog.item.id,
-      targetPath: dialog.targetPath,
-      evidence: dialog.anchor.evidence,
-      originalText: dialog.sourceContent,
-      replacementText: dialog.candidateContent,
-      updatedAt: new Date().toISOString(),
-    }
-    await persistIssueState({ ...issueState, rewrites: { ...issueState.rewrites, [dialog.item.id]: backup } })
-    setRewriteError(null)
-    setRewriteDialog(null)
-  }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, setRewriteDialog, setRewriteError])
+  }, [bumpDataVersion, guard, issueState, persistIssueState, projectPath, rewriteBusyId, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, setRewriteBusyId, setRewriteDialog, setRewriteError, t])
 
   const handleRegenerateRewrite = useCallback(async (item: DashItem) => {
     setRewriteError(null)
@@ -534,30 +600,59 @@ function useDashboardRewriteHandlers(params: {
   }, [runAiRewrite, setRewriteError])
 
   const handleRestoreRewrite = useCallback(async (item: DashItem, backup: DashboardIssueRewriteBackup) => {
-    const latestMarkdown = await readFile(backup.targetPath).catch((err) => { logger.warn("DashboardView", "readFile before restoreRewrite failed", { path: backup.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!latestMarkdown) return
-    const restoredMarkdown = restoreDashboardRewriteInMarkdown(latestMarkdown, backup)
-    if (!restoredMarkdown) return
-
-    await writeFileAtomic(backup.targetPath, restoredMarkdown)
-    bumpDataVersion()
-    if (selectedFile === backup.targetPath) {
-      setFileContent(restoredMarkdown)
-      setPendingEditorHighlight({ path: backup.targetPath, text: backup.originalText, nonce: Date.now() })
+    if (!projectPath || rewriteBusyId === item.id) return
+    const lock = guard.acquireWriteLock(projectPath)
+    if (!lock) return
+    setRewriteBusyId(item.id)
+    try {
+      const outcome = await runLockedChapterRewrite({
+        projectPath,
+        targetPath: backup.targetPath,
+        logTag: "DashboardView",
+        action: "restoreRewrite",
+        isCancelled: lock.isCancelled,
+        transform: (latestMarkdown) => {
+          const restoredMarkdown = restoreDashboardRewriteInMarkdown(latestMarkdown, backup)
+          return restoredMarkdown ? { ok: true, markdown: restoredMarkdown, data: undefined } : { ok: false, silent: true }
+        },
+      })
+      if (lock.isCancelled()) return
+      if (!outcome.ok) {
+        const failureMessage = formatLockedRewriteFailure(outcome, t)
+        if (failureMessage) showAiRewriteAlert(failureMessage)
+        return
+      }
+      bumpDataVersion()
+      syncSelectedEditorAfterRewrite({
+        selectedFile, targetPath: backup.targetPath, markdown: outcome.markdown,
+        highlightText: backup.originalText, setFileContent, setPendingEditorHighlight,
+      })
+      const { [item.id]: _removed, ...rest } = issueState.rewrites
+      await persistIssueState({ ...issueState, rewrites: rest })
+    } finally {
+      lock.release()
+      if (!lock.isCancelled()) setRewriteBusyId((current) => (current === item.id ? null : current))
     }
-    const { [item.id]: _removed, ...rest } = issueState.rewrites
-    await persistIssueState({ ...issueState, rewrites: rest })
-  }, [bumpDataVersion, issueState, persistIssueState, selectedFile, setFileContent, setPendingEditorHighlight])
+  }, [bumpDataVersion, guard, issueState, persistIssueState, projectPath, rewriteBusyId, selectedFile, setFileContent, setPendingEditorHighlight, setRewriteBusyId, showAiRewriteAlert, t])
 
   const handleViewRewrite = useCallback(async (backup: DashboardIssueRewriteBackup) => {
+    if (!projectPath) return
+    if (!isAllowedFindingTargetPath(projectPath, backup.targetPath)) {
+      logger.warn("DashboardView", "viewRewrite rejected disallowed target path", {
+        projectPath, targetPath: backup.targetPath,
+      })
+      showAiRewriteAlert(t("review.rewriteReadTargetFailed"))
+      return
+    }
+    const isCancelled = guard.createCancelCheck(projectPath)
     const latestMarkdown = await readFile(backup.targetPath).catch((err) => { logger.warn("DashboardView", "readFile before viewRewrite failed", { path: backup.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!latestMarkdown) return
+    if (isCancelled() || !latestMarkdown) return
 
     setSelectedFile(backup.targetPath)
     setFileContent(latestMarkdown)
     setActiveView("wiki")
     setPendingEditorHighlight({ path: backup.targetPath, text: backup.replacementText, nonce: Date.now() })
-  }, [setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile])
+  }, [guard, projectPath, setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile, showAiRewriteAlert, t])
 
   return { runAiRewrite, handleApplyRewrite, handleRegenerateRewrite, handleRestoreRewrite, handleViewRewrite }
 }
@@ -999,14 +1094,14 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
   }, [project?.path])
   const showAiRewriteAlert = useCallback((message: string) => { setAlertMessage(message) }, [])
 
-  const resolveDashboardItemTarget = useCallback(async (item: DashItem) => {
+  const resolveDashboardItemTarget = useCallback(async (item: DashItem, onlyAllowedChapterPaths = false) => {
     if (!project) return null
-    return resolveDashboardTargetPath(project.path, item)
+    return resolveDashboardTargetPath(project.path, item, onlyAllowedChapterPaths)
   }, [project])
 
   const openDashboardItem = useCallback(async (item: DashItem, highlight = false) => {
     const resolved = await resolveDashboardItemTarget(item)
-    if (!resolved) return null
+    if (!resolved || "rejectedDisallowed" in resolved) return null
     setSelectedFile(resolved.path)
     setFileContent(resolved.content)
     setActiveView("wiki")

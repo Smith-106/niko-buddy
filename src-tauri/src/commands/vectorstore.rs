@@ -762,6 +762,7 @@ pub async fn do_vector_upsert_chunks(
             return Err(format!("Add error: {e}"));
         }
     } else {
+        let epoch_before = super::vectorstore_ann::db_conn_cache_epoch();
         let schema = super::vectorstore_ann::make_schema_v2_f16(dim);
         let batch = super::vectorstore_ann::make_batch_v2_f16(schema, &page_id, &chunks, dim)?;
         let created_table = db
@@ -769,7 +770,13 @@ pub async fn do_vector_upsert_chunks(
             .execute()
             .await
             .map_err(|e| format!("Create table error: {e}"))?;
-        super::vectorstore_ann::put_cached_table_v2_f16(&project_path, created_table, dim).await;
+        super::vectorstore_ann::put_cached_table_v2_f16(
+            &project_path,
+            created_table,
+            dim,
+            epoch_before,
+        )
+        .await;
     }
 
     // Compaction trigger (best-effort): a successful upsert changes chunk rows,

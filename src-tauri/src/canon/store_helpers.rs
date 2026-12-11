@@ -20,6 +20,7 @@ const META_KEY_LANCE_PRE: &str = "lance_pre_migrate";
 
 /// A-17：进程级 per-project `CanonStore` 缓存上限；A8 独立 T5 叶锁（短持有、不跨 `.await`）。
 pub(super) const CANON_STORE_CACHE_CAPACITY: usize = 32;
+const MAX_CANON_STORE_INVALIDATION_EPOCHS: usize = 256;
 
 #[derive(Clone)]
 pub(super) struct CachedCanonEntry {
@@ -30,6 +31,10 @@ pub(super) struct CachedCanonEntry {
 pub(super) struct CanonStoreCache {
     pub(super) entries: HashMap<String, CachedCanonEntry>,
     order: VecDeque<String>,
+    /// 记录各规范化项目键最近一次失效时的单调 epoch，阻止在途 `CanonStore::open` 回填过期连接。
+    invalidated_epochs: HashMap<String, u64>,
+    /// 超出上限淘汰最旧失效记录时的保守高水位。
+    min_untracked_epoch: u64,
 }
 
 impl CanonStoreCache {
@@ -37,6 +42,8 @@ impl CanonStoreCache {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            invalidated_epochs: HashMap::new(),
+            min_untracked_epoch: 0,
         }
     }
 
@@ -59,9 +66,41 @@ impl CanonStoreCache {
         self.entries.insert(key, entry);
     }
 
-    pub(super) fn invalidate(&mut self, key: &str) {
+    pub(super) fn invalidate(&mut self, key: &str, epoch: u64) {
         self.order.retain(|existing| existing != key);
         self.entries.remove(key);
+        if !self.invalidated_epochs.contains_key(key)
+            && self.invalidated_epochs.len() >= MAX_CANON_STORE_INVALIDATION_EPOCHS
+        {
+            if let Some((evict_key, evict_epoch)) = self
+                .invalidated_epochs
+                .iter()
+                .min_by_key(|(_, &ep)| ep)
+                .map(|(k, &ep)| (k.clone(), ep))
+            {
+                self.min_untracked_epoch = self.min_untracked_epoch.max(evict_epoch);
+                self.invalidated_epochs.remove(&evict_key);
+            }
+        }
+        self.invalidated_epochs.insert(key.to_string(), epoch);
+    }
+
+    pub(super) fn was_invalidated_since(
+        &self,
+        key: &str,
+        epoch_before: u64,
+        current_epoch: u64,
+    ) -> bool {
+        if current_epoch == epoch_before {
+            return false;
+        }
+        let invalidated_at = self
+            .invalidated_epochs
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+            .max(self.min_untracked_epoch);
+        invalidated_at > epoch_before
     }
 }
 

@@ -501,4 +501,64 @@ it("exemplarEnabled flag default true — verified via DEFAULT_NOVEL_CONFIG (TAS
     const dimReport = evaluateStyleDimensions24(exemplars.map((e) => e.text).join("\n"))
     expect(dimReport.dimensionCount).toBe(24)
   })
+
+  describe("DISC-009: 并发 RMW 互斥锁防丢写回归", () => {
+    it("并发 markStyleExemplar（含路径写法差异）串行执行且不丢失任一写入", async () => {
+      let diskRaw: string | null = null
+      fsMocks.readFile.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 15))
+        if (diskRaw === null) throw new Error("ENOENT: file not found")
+        return diskRaw
+      })
+      fsMocks.writeFileAtomic.mockImplementation(async (_path: string, contents: string) => {
+        await new Promise((r) => setTimeout(r, 15))
+        diskRaw = contents
+      })
+
+      await Promise.all([
+        markStyleExemplar("C:\\Proj\\", { chapterId: "ch1", text: "第一段并发范例", markType: "style" }),
+        markStyleExemplar("C:/Proj", { chapterId: "ch2", text: "第二段并发范例", markType: "voice" }),
+      ])
+
+      expect(diskRaw).not.toBeNull()
+      const saved = JSON.parse(diskRaw!) as StyleExemplar[]
+      expect(saved).toHaveLength(2)
+      expect(saved.map((e) => e.text).sort()).toEqual(["第一段并发范例", "第二段并发范例"])
+    })
+
+    it("并发 updateStyleExemplar 与 deleteStyleExemplar 串行执行且不丢失任一修改", async () => {
+      const initial: StyleExemplar[] = [
+        { exemplarId: "e1", chapterId: "ch1", text: "原文一", markType: "style", createdAt: "2026-07-10T00:00:00Z" },
+        { exemplarId: "e2", chapterId: "ch2", text: "原文二", markType: "voice", createdAt: "2026-07-10T00:01:00Z" },
+        { exemplarId: "e3", chapterId: "ch3", text: "原文三", markType: "pacing", createdAt: "2026-07-10T00:02:00Z" },
+      ]
+      let diskRaw = JSON.stringify(initial)
+      fsMocks.readFile.mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 12))
+        return diskRaw
+      })
+      fsMocks.writeFileAtomic.mockImplementation(async (_path: string, contents: string) => {
+        await new Promise((r) => setTimeout(r, 12))
+        diskRaw = contents
+      })
+
+      await Promise.all([
+        updateStyleExemplar("/Proj", "e1", { text: "更新后一", markType: "thrill" }),
+        updateStyleExemplar("/Proj", "e2", { text: "更新后二", note: "并发备注" }),
+        deleteStyleExemplar("/Proj", "e3"),
+      ])
+
+      const saved = JSON.parse(diskRaw) as StyleExemplar[]
+      expect(saved).toHaveLength(2)
+      expect(saved.find((e) => e.exemplarId === "e1")).toMatchObject({
+        text: "更新后一",
+        markType: "thrill",
+      })
+      expect(saved.find((e) => e.exemplarId === "e2")).toMatchObject({
+        text: "更新后二",
+        note: "并发备注",
+      })
+      expect(saved.find((e) => e.exemplarId === "e3")).toBeUndefined()
+    })
+  })
 })

@@ -4,8 +4,10 @@ import {
   searchReferences,
   formatReferenceSection,
   clearReferenceCache,
+  REFERENCE_CACHE_TTL_MS,
   REFERENCE_SECTION_CAP,
 } from "./search"
+import { runRegisteredProjectResetCallbacks } from "@/lib/project-reset-registry"
 import { parseReferences, resolveReferences } from "./resolve"
 import type { ResolvedReference } from "./types"
 
@@ -276,5 +278,66 @@ describe("reference/search", () => {
         offlineMode: false,
       }),
     )
+  })
+
+  it("DISC-010: reference cache expires entries after REFERENCE_CACHE_TTL_MS", async () => {
+    let fakeNow = 10_000
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow)
+    try {
+      await searchReferences("/p", [makeRef("林墨")])
+      expect(novelMixedSearch).toHaveBeenCalledTimes(1)
+
+      fakeNow += REFERENCE_CACHE_TTL_MS - 1
+      await searchReferences("/p", [makeRef("林墨")])
+      expect(novelMixedSearch).toHaveBeenCalledTimes(1)
+
+      fakeNow += 1
+      await searchReferences("/p", [makeRef("林墨")])
+      expect(novelMixedSearch).toHaveBeenCalledTimes(2)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it("DISC-010: clearReferenceCache during in-flight search prevents stale result from being cached", async () => {
+    let resolveStale!: (
+      hits: Array<{ type: "keyword"; path: string; title: string; snippet: string; relevance: number }>,
+    ) => void
+    vi.mocked(novelMixedSearch).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveStale = resolve
+      }),
+    )
+
+    const staleCall = searchReferences("/p", [makeRef("林墨")])
+    await Promise.resolve()
+
+    // Invalidate while search is in flight
+    clearReferenceCache()
+
+    resolveStale([
+      { type: "keyword", path: "wiki/entities/林墨.md", title: "林墨", snippet: "旧版本", relevance: 0.5 },
+    ])
+    const staleHits = await staleCall
+    expect(staleHits[0]?.snippet).toBe("旧版本")
+
+    // Next search must miss cache and fetch fresh result
+    vi.mocked(novelMixedSearch).mockResolvedValueOnce([
+      { type: "keyword", path: "wiki/entities/林墨.md", title: "林墨", snippet: "新版本", relevance: 0.95 },
+    ])
+    const freshHits = await searchReferences("/p", [makeRef("林墨")])
+    expect(novelMixedSearch).toHaveBeenCalledTimes(2)
+    expect(freshHits[0]?.snippet).toBe("新版本")
+  })
+
+  it("DISC-010: runRegisteredProjectResetCallbacks() clears reference search cache", async () => {
+    await searchReferences("/p", [makeRef("林墨")])
+    await searchReferences("/p", [makeRef("林墨")])
+    expect(novelMixedSearch).toHaveBeenCalledTimes(1)
+
+    runRegisteredProjectResetCallbacks()
+
+    await searchReferences("/p", [makeRef("林墨")])
+    expect(novelMixedSearch).toHaveBeenCalledTimes(2)
   })
 })

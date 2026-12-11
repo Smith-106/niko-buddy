@@ -145,15 +145,39 @@ pub(crate) fn cold_open_count_for_test(project_path: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// 使指定项目的 `CanonStore` 进程级缓存失效（恢复/迁移/回滚/连接清理后调用）。
-/// 严守 A8 单向锁序：独立叶锁短持有，不跨 `.await`。
-pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
-    let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
+/// 单调递增的 `CANON_STORE_CACHE` 失效 epoch，屏蔽跨 `.await` 并发失效后的陈旧连接回填。
+static CANON_STORE_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn commit_canon_store_cache_if_epoch(
+    cache_key: String,
+    entry: CachedCanonEntry,
+    epoch_before: u64,
+) -> bool {
     let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
         log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
         e.into_inner()
     });
-    guard.invalidate(&key);
+    let current_epoch = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
+    if guard.was_invalidated_since(&cache_key, epoch_before, current_epoch) {
+        return false;
+    }
+    guard.insert(cache_key, entry);
+    true
+}
+
+/// 使指定项目的 `CanonStore` 与 `CanonSearch` 进程级缓存同步失效（恢复/迁移/回滚/连接清理后调用）。
+/// 严守 A8 单向锁序：各叶锁顺序独立短持有、绝不嵌套且不跨 `.await`。
+pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
+    let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
+    {
+        let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
+            log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
+            e.into_inner()
+        });
+        let next_epoch = CANON_STORE_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+        guard.invalidate(&key, next_epoch);
+    }
+    crate::canon::search_io::invalidate_canon_search_caches_by_key(Some(&key));
 }
 
 const UPSERT_CHUNK_SIZE: usize = 200;
@@ -343,12 +367,14 @@ impl CanonStore {
         )?;
         let cache_key =
             crate::commands::vectorstore_ann::canonical_cache_key_async(project_path).await;
-        let cached = {
+        let (cached, mut epoch_before) = {
             let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
                 log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
                 e.into_inner()
             });
-            guard.get(&cache_key)
+            let entry = guard.get(&cache_key);
+            let epoch = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
+            (entry, epoch)
         };
         if let Some(entry) = cached {
             // 仅在 `manifest.version == CURRENT_SCHEMA_VERSION && !backfill_still_pending` 时写入缓存，
@@ -364,6 +390,11 @@ impl CanonStore {
                 });
             }
             invalidate_canon_store_cache(project_path);
+            let _guard = canon_store_cache().lock().unwrap_or_else(|e| {
+                log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
+                e.into_inner()
+            });
+            epoch_before = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
         }
 
         let pending_marker = pending_backfill_marker_path(project_path);
@@ -431,16 +462,13 @@ impl CanonStore {
             }
         }
         if store.manifest.version == CURRENT_SCHEMA_VERSION && !backfill_still_pending {
-            let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
-                log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
-                e.into_inner()
-            });
-            guard.insert(
+            commit_canon_store_cache_if_epoch(
                 cache_key,
                 CachedCanonEntry {
                     db: store.db.clone(),
                     manifest: store.manifest.clone(),
                 },
+                epoch_before,
             );
         }
         Ok(store)
@@ -3792,6 +3820,161 @@ mod tests {
 
         invalidate_canon_store_cache(&pp);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disc_002_invalidate_canon_store_cache_clears_search_caches_and_blocks_stale_epoch() {
+        use crate::canon::search::CanonSearch;
+        use crate::canon::search_io::{
+            cached_meta_entry_for_test, commit_search_conn_if_epoch,
+            commit_table_meta_fts_if_epoch, commit_table_meta_legacy_null_if_epoch,
+            has_cached_search_conn_for_test, search_cache_epoch_for_test,
+            table_has_legacy_null_fts_text,
+        };
+
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+        let pp_slash = format!("{}/", pp.replace('\\', "/"));
+        let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(&pp);
+
+        // 1) 填充 CANON_STORE_CACHE、CANON_SEARCH_CONN_CACHE 与 CANON_SEARCH_TABLE_META_CACHE。
+        let store = CanonStore::open(&pp).await.expect("open store");
+        let search = CanonSearch::open(&pp).await.expect("open search");
+        search
+            .ensure_fts_index(CANON_TABLE_ENTITIES, "fts_text")
+            .await
+            .expect("ensure fts index");
+        let ent_table = search
+            .connection()
+            .open_table(CANON_TABLE_ENTITIES)
+            .execute()
+            .await
+            .expect("open entities");
+        let ent_ver = ent_table.version().await.expect("entities version");
+        let _ = table_has_legacy_null_fts_text(
+            &cache_key,
+            &ent_table,
+            CANON_TABLE_ENTITIES,
+            Some(ent_ver),
+        )
+        .await
+        .expect("probe legacy null fts_text");
+
+        assert!(has_cached_search_conn_for_test(&pp));
+        assert!(cached_meta_entry_for_test(&cache_key, CANON_TABLE_ENTITIES).is_some());
+
+        // 捕获失效前的 epoch（模拟在途 open / 探测）。
+        let store_epoch_before = CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire);
+        let search_epoch_before = search_cache_epoch_for_test();
+
+        // 2) 通过路径变体触发 invalidate_canon_store_cache -> 三张缓存必须全部清空！
+        invalidate_canon_store_cache(&pp_slash);
+
+        assert!(
+            CANON_STORE_CACHE_EPOCH.load(Ordering::Acquire) > store_epoch_before,
+            "invalidate_canon_store_cache must advance CANON_STORE_CACHE_EPOCH"
+        );
+        assert!(
+            search_cache_epoch_for_test() > search_epoch_before,
+            "invalidate_canon_store_cache must advance CANON_SEARCH_CACHE_EPOCH"
+        );
+        {
+            let mut guard = canon_store_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(
+                guard.get(&cache_key).is_none(),
+                "CANON_STORE_CACHE entry must be cleared"
+            );
+        }
+        assert!(
+            !has_cached_search_conn_for_test(&pp),
+            "CANON_SEARCH_CONN_CACHE entry must be cleared by invalidate_canon_store_cache"
+        );
+        assert_eq!(
+            cached_meta_entry_for_test(&cache_key, CANON_TABLE_ENTITIES),
+            None,
+            "CANON_SEARCH_TABLE_META_CACHE entry must be cleared by invalidate_canon_store_cache"
+        );
+
+        // 3) 过期 epoch 的在途回填不得重新写入 CANON_STORE_CACHE 或两张检索缓存。
+        let stale_store_committed = commit_canon_store_cache_if_epoch(
+            cache_key.clone(),
+            CachedCanonEntry {
+                db: store.db.clone(),
+                manifest: store.manifest.clone(),
+            },
+            store_epoch_before,
+        );
+        assert!(
+            !stale_store_committed,
+            "stale-epoch CanonStore commit must be rejected"
+        );
+        {
+            let mut guard = canon_store_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(guard.get(&cache_key).is_none());
+        }
+
+        assert!(
+            !commit_search_conn_if_epoch(&cache_key, search.connection(), search_epoch_before),
+            "stale-epoch CANON_SEARCH_CONN_CACHE commit must be rejected"
+        );
+        assert!(!has_cached_search_conn_for_test(&pp));
+
+        assert!(
+            !commit_table_meta_fts_if_epoch(
+                &cache_key,
+                CANON_TABLE_ENTITIES,
+                ent_ver,
+                "fts_text",
+                search_epoch_before,
+            ),
+            "stale-epoch FTS meta commit must be rejected"
+        );
+        assert!(
+            !commit_table_meta_legacy_null_if_epoch(
+                &cache_key,
+                CANON_TABLE_ENTITIES,
+                ent_ver,
+                false,
+                search_epoch_before,
+            ),
+            "stale-epoch legacy-null meta commit must be rejected"
+        );
+        assert_eq!(
+            cached_meta_entry_for_test(&cache_key, CANON_TABLE_ENTITIES),
+            None
+        );
+
+        // 4) 新 epoch 打开后再次写入正常生效，且全局 invalidate_canon_search_caches(None) 可清全量并推进 epoch。
+        let fresh_search_epoch = search_cache_epoch_for_test();
+        assert!(commit_search_conn_if_epoch(
+            &cache_key,
+            search.connection(),
+            fresh_search_epoch
+        ));
+        assert!(commit_table_meta_fts_if_epoch(
+            &cache_key,
+            CANON_TABLE_ENTITIES,
+            ent_ver,
+            "fts_text",
+            fresh_search_epoch,
+        ));
+        assert!(has_cached_search_conn_for_test(&pp));
+        assert!(cached_meta_entry_for_test(&cache_key, CANON_TABLE_ENTITIES).is_some());
+
+        crate::canon::search_io::invalidate_canon_search_caches(None);
+        assert!(!has_cached_search_conn_for_test(&pp));
+        assert_eq!(
+            cached_meta_entry_for_test(&cache_key, CANON_TABLE_ENTITIES),
+            None
+        );
+        assert!(
+            !commit_search_conn_if_epoch(&cache_key, search.connection(), fresh_search_epoch),
+            "global invalidation must block all prior epochs"
+        );
     }
 }
 

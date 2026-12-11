@@ -19,6 +19,7 @@ import {
   compareChapterName,
   defaultActivateProject,
   executeOutlineWrite,
+  getInspectJobsEpoch,
   inspectJobs,
   MAX_INSPECT_JOBS,
   nextInspectJobId,
@@ -573,16 +574,34 @@ async function handleInspectionOp(
       }
       const jobId = nextInspectJobId("inspect")
       const startedAt = Date.now()
-      inspectJobs.set(jobId, { kind: "inspect", status: "running", startedAt })
+      const epoch = getInspectJobsEpoch()
+      const jobProjectPath = prepared.projectPath
+      inspectJobs.set(jobId, { kind: "inspect", status: "running", startedAt, projectPath: jobProjectPath })
       pruneInspectJobsIfNeeded()
       void (async () => deps.inspectContext(prepared))()
         .then((value) => {
-          inspectJobs.set(jobId, { kind: "inspect", status: "done", startedAt, finishedAt: Date.now(), value })
+          if (getInspectJobsEpoch() !== epoch) return
+          inspectJobs.set(jobId, {
+            kind: "inspect",
+            status: "done",
+            startedAt,
+            finishedAt: Date.now(),
+            value,
+            projectPath: jobProjectPath,
+          })
         })
         .catch((err: unknown) => {
           const message = toErrorMessage(err)
           logger.warn("mcp:state-bridge", `context-inspect job ${jobId} failed`, { error: message })
-          inspectJobs.set(jobId, { kind: "inspect", status: "failed", startedAt, finishedAt: Date.now(), error: message })
+          if (getInspectJobsEpoch() !== epoch) return
+          inspectJobs.set(jobId, {
+            kind: "inspect",
+            status: "failed",
+            startedAt,
+            finishedAt: Date.now(),
+            error: message,
+            projectPath: jobProjectPath,
+          })
         })
       return { ok: true, value: { status: "running", jobId } }
     }
@@ -602,6 +621,10 @@ async function handleInspectionOp(
       if (entry.kind !== expectedKind) {
         return { ok: false, error: `任务类型不匹配：${jobId} 不是 ${jobLabel} 任务` }
       }
+      const activeProjectPath = deps.readProjectPath() ?? ""
+      if (entry.projectPath !== undefined && !areProjectPathsEqual(activeProjectPath, entry.projectPath)) {
+        return { ok: false, error: `任务所属项目已切换，拒绝跨项目读取 ${jobLabel} 任务：${jobId}` }
+      }
       if (entry.status === "running") return { ok: true, value: { status: "running", jobId } }
       if (entry.status === "done") return { ok: true, value: { status: "done", jobId, value: entry.value } }
       return { ok: true, value: { status: "failed", jobId, error: entry.error } }
@@ -617,7 +640,8 @@ async function handleInspectionOp(
       }
       const jobId = nextInspectJobId("prepare")
       const startedAt = Date.now()
-      inspectJobs.set(jobId, { kind: "prepare", status: "running", startedAt })
+      const epoch = getInspectJobsEpoch()
+      inspectJobs.set(jobId, { kind: "prepare", status: "running", startedAt, projectPath })
       pruneInspectJobsIfNeeded()
       const prepareFn =
         deps.prepareWriteContext
@@ -630,12 +654,28 @@ async function handleInspectionOp(
           }))
       void (async () => prepareFn(projectPath, params))()
         .then((value) => {
-          inspectJobs.set(jobId, { kind: "prepare", status: "done", startedAt, finishedAt: Date.now(), value })
+          if (getInspectJobsEpoch() !== epoch) return
+          inspectJobs.set(jobId, {
+            kind: "prepare",
+            status: "done",
+            startedAt,
+            finishedAt: Date.now(),
+            value,
+            projectPath,
+          })
         })
         .catch((err: unknown) => {
           const message = toErrorMessage(err)
           logger.warn("mcp:state-bridge", `context-prepare job ${jobId} failed`, { error: message })
-          inspectJobs.set(jobId, { kind: "prepare", status: "failed", startedAt, finishedAt: Date.now(), error: message })
+          if (getInspectJobsEpoch() !== epoch) return
+          inspectJobs.set(jobId, {
+            kind: "prepare",
+            status: "failed",
+            startedAt,
+            finishedAt: Date.now(),
+            error: message,
+            projectPath,
+          })
         })
       return { ok: true, value: { status: "running", jobId } }
     }

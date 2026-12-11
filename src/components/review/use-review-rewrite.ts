@@ -1,11 +1,11 @@
 import { useCallback, useState } from "react"
 import type { useTranslation } from "react-i18next"
-import { formatOperationError } from "@/lib/format-operation-error"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { resolveDefaultModel } from "@/lib/novel"
-import { readFile, writeFileAtomic } from "@/commands/fs"
+import { readFile } from "@/commands/fs"
 import {
   restoreDashboardRewriteInMarkdown,
+  type DashboardIssueRewriteBackup,
   type DashboardIssueState,
 } from "@/lib/dashboard-issue-actions"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
@@ -16,6 +16,15 @@ import {
   type ReviewRewriteIssue,
 } from "@/lib/review-rewrite-plan"
 import type { ReviewRewriteEditState } from "./review-cards"
+import {
+  formatLockedRewriteFailure,
+  isAllowedFindingTargetPath,
+  runLockedChapterRewrite,
+  sanitizeRewriteError,
+  syncSelectedEditorAfterRewrite,
+  useRewriteLifecycleGuard,
+  type RewriteWriteLockHandle,
+} from "./review-rewrite-io"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -42,6 +51,291 @@ export interface UseReviewRewriteOptions {
   setActiveView: WikiState["setActiveView"]
 }
 
+type GenerateRewriteEditsFn = (
+  item: NovelReviewActionItem,
+  chapterContent: string,
+  targetOriginalText?: string,
+) => Promise<ReviewRewriteEdit[]>
+
+function collectActiveRewriteEdits(edits: ReviewRewriteEditState[]) {
+  return edits
+    .filter((edit) => edit.status !== "ignored" && edit.replacementText.trim())
+    .map((edit) => ({
+      id: edit.id,
+      originalText: edit.originalText,
+      replacementText: edit.replacementText,
+      note: edit.note,
+    }))
+}
+
+async function executeNovelReviewAiRewrite(params: {
+  project: WikiState["project"]
+  item: NovelReviewActionItem
+  isWriteInFlight: () => boolean
+  createCancelCheck: (projectPath: string) => () => boolean
+  generateEdits: GenerateRewriteEditsFn
+  showAiRewriteAlert: (message: string) => void
+  t: TranslateFn
+  setRewriteBusyId: React.Dispatch<React.SetStateAction<string | null>>
+  setRewriteError: (err: string | null) => void
+  setRewriteDialog: React.Dispatch<React.SetStateAction<ReviewRewriteDialogState | null>>
+}) {
+  const {
+    project, item, isWriteInFlight, createCancelCheck, generateEdits,
+    showAiRewriteAlert, t, setRewriteBusyId, setRewriteError, setRewriteDialog,
+  } = params
+  if (!project) {
+    showAiRewriteAlert(t("review.rewrite.alertNoProject"))
+    return
+  }
+  if (isWriteInFlight()) return
+  const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
+  if (!hasUsableLlm(llmConfig)) {
+    showAiRewriteAlert(t("review.rewrite.alertNoModel"))
+    return
+  }
+
+  const activeProjectPath = project.path
+  if (!isAllowedFindingTargetPath(activeProjectPath, item.targetPath)) {
+    logger.warn("UseReviewRewrite", "runNovelReviewAiRewrite rejected disallowed target path", {
+      projectPath: activeProjectPath,
+      targetPath: item.targetPath,
+    })
+    showAiRewriteAlert(t("review.rewriteReadTargetFailed"))
+    return
+  }
+
+  const isCancelled = createCancelCheck(activeProjectPath)
+  const chapterContent = await readFile(item.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before rewrite failed", { path: item.targetPath, error: toErrorMessage(err) }); return "" })
+  if (isCancelled()) return
+  if (!chapterContent) {
+    showAiRewriteAlert(t("review.rewrite.alertNoChapter"))
+    return
+  }
+
+  setRewriteBusyId(item.id)
+  setRewriteError(null)
+  setRewriteDialog({ item, targetPath: item.targetPath, chapterContent, edits: [] })
+
+  try {
+    const edits = await generateEdits(item, chapterContent)
+    if (isCancelled()) return
+    if (edits.length === 0) {
+      setRewriteError(t("review.rewrite.errorNoEdits"))
+      return
+    }
+    setRewriteDialog((current) => {
+      if (!current || current.item.id !== item.id) return current
+      return {
+        ...current,
+        edits: edits.map((edit, index) => ({
+          ...edit,
+          id: `${item.id}:edit-${index + 1}`,
+          status: "pending",
+          editing: false,
+        })),
+      }
+    })
+  } catch (error) {
+    if (isCancelled()) return
+    // F-16 (CWE-532 / PAT-DC1-MSG-UI): err.message from the LLM transport may
+    // carry provider endpoint URL / auth header — strip before surfacing in
+    // the rewriteError banner. Raw message logged to console only.
+    const raw = toErrorMessage(error)
+    console.error("[ReviewView] AI review rewrite failed:", raw)
+    setRewriteError(sanitizeRewriteError(raw) || t("review.rewrite.errorRegenerate"))
+  } finally {
+    if (!isCancelled()) {
+      setRewriteBusyId((current) => (current === item.id ? null : current))
+    }
+  }
+}
+
+async function executeRegenerateOneRewrite(params: {
+  projectPath: string
+  dialog: ReviewRewriteDialogState
+  editId: string
+  originalText: string
+  createCancelCheck: (projectPath: string) => () => boolean
+  generateEdits: GenerateRewriteEditsFn
+  t: TranslateFn
+  setRewriteBusyId: React.Dispatch<React.SetStateAction<string | null>>
+  setRewriteError: (err: string | null) => void
+  setRewriteDialog: React.Dispatch<React.SetStateAction<ReviewRewriteDialogState | null>>
+}) {
+  const {
+    projectPath, dialog, editId, originalText, createCancelCheck,
+    generateEdits, t, setRewriteBusyId, setRewriteError, setRewriteDialog,
+  } = params
+  if (!isAllowedFindingTargetPath(projectPath, dialog.targetPath)) {
+    logger.warn("UseReviewRewrite", "regenerateOneRewrite rejected disallowed target path", {
+      projectPath,
+      targetPath: dialog.targetPath,
+    })
+    setRewriteError(t("review.rewriteReadTargetFailed"))
+    return
+  }
+
+  const isCancelled = createCancelCheck(projectPath)
+  setRewriteBusyId(editId)
+  setRewriteError(null)
+  try {
+    const latestMarkdown = await readFile(dialog.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before regenerateOne failed, using cached", { path: dialog.targetPath, error: toErrorMessage(err) }); return dialog.chapterContent })
+    if (isCancelled()) return
+    const edits = await generateEdits(dialog.item, latestMarkdown, originalText)
+    if (isCancelled()) return
+    const nextEdit = edits[0]
+    if (!nextEdit) {
+      setRewriteError(t("review.rewrite.errorSingleNoResult"))
+      return
+    }
+    setRewriteDialog((current) => {
+      if (!current || current.item.id !== dialog.item.id) return current
+      return {
+        ...current,
+        edits: current.edits.map((row) => row.id === editId
+          ? { ...row, replacementText: nextEdit.replacementText, note: nextEdit.note, status: "pending" }
+          : row),
+      }
+    })
+  } catch (error) {
+    if (isCancelled()) return
+    // F-16 (CWE-532 / PAT-DC1-MSG-UI): catch-path twin of the generate-rewrite
+    // catch above. err.message may carry provider URL/auth — strip before UI.
+    const raw = toErrorMessage(error)
+    console.error("[ReviewView] rewrite apply failed:", raw)
+    setRewriteError(sanitizeRewriteError(raw) || t("review.rewrite.errorRegenerate"))
+  } finally {
+    if (!isCancelled()) {
+      setRewriteBusyId((current) => (current === editId ? null : current))
+    }
+  }
+}
+
+async function executeReviewApplyRewrite(params: {
+  projectPath: string
+  dialog: ReviewRewriteDialogState
+  activeEdits: ReturnType<typeof collectActiveRewriteEdits>
+  lock: RewriteWriteLockHandle
+  issueState: DashboardIssueState
+  selectedFile: WikiState["selectedFile"]
+  t: TranslateFn
+  bumpDataVersion: WikiState["bumpDataVersion"]
+  setFileContent: WikiState["setFileContent"]
+  setPendingEditorHighlight: WikiState["setPendingEditorHighlight"]
+  persistIssueState: (nextState: DashboardIssueState) => Promise<void>
+  setRewriteError: (err: string | null) => void
+  setRewriteDialog: React.Dispatch<React.SetStateAction<ReviewRewriteDialogState | null>>
+}) {
+  const {
+    projectPath, dialog, activeEdits, lock, issueState, selectedFile, t,
+    bumpDataVersion, setFileContent, setPendingEditorHighlight, persistIssueState,
+    setRewriteError, setRewriteDialog,
+  } = params
+  const outcome = await runLockedChapterRewrite({
+    projectPath,
+    targetPath: dialog.targetPath,
+    logTag: "UseReviewRewrite",
+    action: "applyRewrite",
+    isCancelled: lock.isCancelled,
+    transform: (latestMarkdown) => {
+      const applyResult = applyReviewRewriteEditsToMarkdown(latestMarkdown, activeEdits)
+      if (!applyResult.ok) {
+        return {
+          ok: false,
+          errorMessage: t("review.rewrite.errorAnchorFailed", { count: applyResult.failed.length }),
+        }
+      }
+      return { ok: true, markdown: applyResult.markdown, data: applyResult }
+    },
+  })
+  if (lock.isCancelled()) return
+  if (!outcome.ok) {
+    const failureMessage = formatLockedRewriteFailure(outcome, t)
+    if (failureMessage) setRewriteError(failureMessage)
+    return
+  }
+
+  bumpDataVersion()
+  syncSelectedEditorAfterRewrite({
+    selectedFile,
+    targetPath: dialog.targetPath,
+    markdown: outcome.markdown,
+    highlightText: activeEdits[0]?.replacementText ?? "",
+    setFileContent,
+    setPendingEditorHighlight,
+  })
+
+  const nextRewrites = { ...issueState.rewrites }
+  for (const applied of outcome.data.applied) {
+    nextRewrites[applied.edit.id] = {
+      ...applied.backup,
+      itemId: applied.edit.id,
+      targetPath: dialog.targetPath,
+    }
+  }
+  await persistIssueState({ ...issueState, rewrites: nextRewrites })
+  if (lock.isCancelled()) return
+  setRewriteError(null)
+  setRewriteDialog(null)
+}
+
+async function executeReviewRestoreRewrite(params: {
+  projectPath: string
+  backupEntries: Array<[string, DashboardIssueRewriteBackup]>
+  lock: RewriteWriteLockHandle
+  issueState: DashboardIssueState
+  selectedFile: WikiState["selectedFile"]
+  t: TranslateFn
+  showAiRewriteAlert: (message: string) => void
+  bumpDataVersion: WikiState["bumpDataVersion"]
+  setFileContent: WikiState["setFileContent"]
+  setPendingEditorHighlight: WikiState["setPendingEditorHighlight"]
+  persistIssueState: (nextState: DashboardIssueState) => Promise<void>
+}) {
+  const {
+    projectPath, backupEntries, lock, issueState, selectedFile, t,
+    showAiRewriteAlert, bumpDataVersion, setFileContent, setPendingEditorHighlight, persistIssueState,
+  } = params
+  const firstBackup = backupEntries[0][1]
+  const outcome = await runLockedChapterRewrite({
+    projectPath,
+    targetPath: firstBackup.targetPath,
+    logTag: "UseReviewRewrite",
+    action: "restoreRewrite",
+    isCancelled: lock.isCancelled,
+    transform: (latestMarkdown) => {
+      let restoredMarkdown = latestMarkdown
+      for (const [, backup] of backupEntries) {
+        const nextMarkdown = restoreDashboardRewriteInMarkdown(restoredMarkdown, backup)
+        if (nextMarkdown) restoredMarkdown = nextMarkdown
+      }
+      return { ok: true, markdown: restoredMarkdown, data: undefined }
+    },
+  })
+  if (lock.isCancelled()) return
+  if (!outcome.ok) {
+    const failureMessage = formatLockedRewriteFailure(outcome, t)
+    if (failureMessage) showAiRewriteAlert(failureMessage)
+    return
+  }
+
+  bumpDataVersion()
+  syncSelectedEditorAfterRewrite({
+    selectedFile,
+    targetPath: firstBackup.targetPath,
+    markdown: outcome.markdown,
+    highlightText: firstBackup.originalText,
+    setFileContent,
+    setPendingEditorHighlight,
+  })
+  const rest = { ...issueState.rewrites }
+  for (const [key] of backupEntries) {
+    delete rest[key]
+  }
+  await persistIssueState({ ...issueState, rewrites: rest })
+}
+
 /**
  * AI 改写垂直簇（M6-3 自 review-view.tsx 剥离）：
  * rewrite dialog state ×3 + 改写引擎回调 ×7 + edit-state 回调 ×4。
@@ -64,6 +358,13 @@ export function useReviewRewrite({
   const [rewriteBusyId, setRewriteBusyId] = useState<string | null>(null)
   const [rewriteError, setRewriteError] = useState<string | null>(null)
 
+  const handleProjectSwitch = useCallback(() => {
+    setRewriteDialog(null)
+    setRewriteBusyId(null)
+    setRewriteError(null)
+  }, [])
+  const guard = useRewriteLifecycleGuard(project?.path ?? "", handleProjectSwitch)
+
   const generateNovelReviewRewriteEdits = useCallback(async (
     item: NovelReviewActionItem,
     chapterContent: string,
@@ -77,127 +378,39 @@ export function useReviewRewrite({
       secondaryEvidence: item.secondaryEvidence,
       chapterContent,
     }
-    return generateReviewRewriteEdits(issue, chapterContent, llmConfig, {
-      targetOriginalText,
-    })
+    return generateReviewRewriteEdits(issue, chapterContent, llmConfig, { targetOriginalText })
   }, [])
 
   const runNovelReviewAiRewrite = useCallback(async (item: NovelReviewActionItem) => {
-    if (!project) {
-      showAiRewriteAlert(t("review.rewrite.alertNoProject"))
-      return
-    }
-    const llmConfig = resolveDefaultModel(useWikiStore.getState().llmConfig)
-    if (!hasUsableLlm(llmConfig)) {
-      showAiRewriteAlert(t("review.rewrite.alertNoModel"))
-      return
-    }
-
-    const chapterContent = await readFile(item.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before rewrite failed", { path: item.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!chapterContent) {
-      showAiRewriteAlert(t("review.rewrite.alertNoChapter"))
-      return
-    }
-
-    setRewriteBusyId(item.id)
-    setRewriteError(null)
-    setRewriteDialog({
-      item,
-      targetPath: item.targetPath,
-      chapterContent,
-      edits: [],
+    await executeNovelReviewAiRewrite({
+      project, item, isWriteInFlight: guard.isWriteInFlight, createCancelCheck: guard.createCancelCheck,
+      generateEdits: generateNovelReviewRewriteEdits, showAiRewriteAlert, t,
+      setRewriteBusyId, setRewriteError, setRewriteDialog,
     })
-
-    try {
-      const edits = await generateNovelReviewRewriteEdits(item, chapterContent)
-      if (edits.length === 0) {
-        setRewriteError(t("review.rewrite.errorNoEdits"))
-        return
-      }
-      setRewriteDialog((current) => {
-        if (!current || current.item.id !== item.id) return current
-        return {
-          ...current,
-          edits: edits.map((edit, index) => ({
-            ...edit,
-            id: `${item.id}:edit-${index + 1}`,
-            status: "pending",
-            editing: false,
-          })),
-        }
-      })
-    } catch (error) {
-      // F-16 (CWE-532 / PAT-DC1-MSG-UI): err.message from the LLM transport may
-      // carry provider endpoint URL / auth header — strip before surfacing in
-      // the rewriteError banner. Raw message logged to console only.
-      // (Twin of dashboard-view.tsx rewrite catch + ingest.ts activity sites.)
-      const raw = toErrorMessage(error)
-      console.error("[ReviewView] AI review rewrite failed:", raw)
-      const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-      setRewriteError(safe || t("review.rewrite.errorRegenerate"))
-    } finally {
-      setRewriteBusyId(null)
-    }
-  }, [generateNovelReviewRewriteEdits, project, showAiRewriteAlert, t])
+  }, [generateNovelReviewRewriteEdits, guard, project, showAiRewriteAlert, t])
 
   const handleApplyRewrite = useCallback(async () => {
-    if (!rewriteDialog) return
-    if (rewriteBusyId === rewriteDialog.item.id) return
-    if (rewriteError) return
-    const activeEdits = rewriteDialog.edits
-      .filter((edit) => edit.status !== "ignored" && edit.replacementText.trim())
-      .map((edit) => ({
-        id: edit.id,
-        originalText: edit.originalText,
-        replacementText: edit.replacementText,
-        note: edit.note,
-      }))
+    if (!project || !rewriteDialog || rewriteBusyId === rewriteDialog.item.id || rewriteError) return
+    const activeEdits = collectActiveRewriteEdits(rewriteDialog.edits)
     if (activeEdits.length === 0) {
       setRewriteError(t("review.rewrite.errorNoActiveEdits"))
       return
     }
-
-    const latestMarkdown = await readFile(rewriteDialog.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before applyRewrite failed", { path: rewriteDialog.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!latestMarkdown) return
-
-    const applyResult = applyReviewRewriteEditsToMarkdown(latestMarkdown, activeEdits)
-    if (!applyResult.ok) {
-      setRewriteError(t("review.rewrite.errorAnchorFailed", { count: applyResult.failed.length }))
-      return
-    }
-
+    const itemId = rewriteDialog.item.id
+    const lock = guard.acquireWriteLock(project.path)
+    if (!lock) return
+    setRewriteBusyId(itemId)
     try {
-      await writeFileAtomic(rewriteDialog.targetPath, applyResult.markdown)
-    } catch (err) {
-      setRewriteError(formatOperationError(t, err))
-      return
-    }
-    bumpDataVersion()
-    if (selectedFile === rewriteDialog.targetPath) {
-      setFileContent(applyResult.markdown)
-      setPendingEditorHighlight({
-        path: rewriteDialog.targetPath,
-        text: activeEdits[0]?.replacementText ?? "",
-        nonce: Date.now(),
+      await executeReviewApplyRewrite({
+        projectPath: project.path, dialog: rewriteDialog, activeEdits, lock, issueState, selectedFile,
+        t, bumpDataVersion, setFileContent, setPendingEditorHighlight, persistIssueState,
+        setRewriteError, setRewriteDialog,
       })
+    } finally {
+      lock.release()
+      if (!lock.isCancelled()) setRewriteBusyId((current) => (current === itemId ? null : current))
     }
-
-    const nextRewrites = { ...issueState.rewrites }
-    for (const applied of applyResult.applied) {
-      nextRewrites[applied.edit.id] = {
-        ...applied.backup,
-        itemId: applied.edit.id,
-        targetPath: rewriteDialog.targetPath,
-      }
-    }
-
-    await persistIssueState({
-      ...issueState,
-      rewrites: nextRewrites,
-    })
-    setRewriteError(null)
-    setRewriteDialog(null)
-  }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteDialog, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, t])
+  }, [bumpDataVersion, guard, issueState, persistIssueState, project, rewriteBusyId, rewriteDialog, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, t])
 
   const handleRegenerateAllRewrite = useCallback(async () => {
     if (!rewriteDialog) return
@@ -206,163 +419,80 @@ export function useReviewRewrite({
   }, [rewriteDialog, runNovelReviewAiRewrite])
 
   const handleRegenerateOneRewrite = useCallback(async (editId: string) => {
-    if (!rewriteDialog) return
+    if (!project || !rewriteDialog || guard.isWriteInFlight()) return
     const edit = rewriteDialog.edits.find((item) => item.id === editId)
     if (!edit) return
-
-    setRewriteBusyId(editId)
-    setRewriteError(null)
-    try {
-      const latestMarkdown = await readFile(rewriteDialog.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before regenerateOne failed, using cached", { path: rewriteDialog.targetPath, error: toErrorMessage(err) }); return rewriteDialog.chapterContent })
-      const edits = await generateNovelReviewRewriteEdits(rewriteDialog.item, latestMarkdown, edit.originalText)
-      const nextEdit = edits[0]
-      if (!nextEdit) {
-        setRewriteError(t("review.rewrite.errorSingleNoResult"))
-        return
-      }
-      setRewriteDialog((current) => {
-        if (!current || current.item.id !== rewriteDialog.item.id) return current
-        return {
-          ...current,
-          edits: current.edits.map((row) => row.id === editId
-            ? {
-              ...row,
-              replacementText: nextEdit.replacementText,
-              note: nextEdit.note,
-              status: "pending",
-            }
-            : row),
-        }
-      })
-    } catch (error) {
-      // F-16 (CWE-532 / PAT-DC1-MSG-UI): catch-path twin of the generate-rewrite
-      // catch above. err.message may carry provider URL/auth — strip before UI.
-      const raw = toErrorMessage(error)
-      console.error("[ReviewView] rewrite apply failed:", raw)
-      const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-      setRewriteError(safe || t("review.rewrite.errorRegenerate"))
-    } finally {
-      setRewriteBusyId(null)
-    }
-  }, [generateNovelReviewRewriteEdits, rewriteDialog, t])
+    await executeRegenerateOneRewrite({
+      projectPath: project.path, dialog: rewriteDialog, editId, originalText: edit.originalText,
+      createCancelCheck: guard.createCancelCheck, generateEdits: generateNovelReviewRewriteEdits,
+      t, setRewriteBusyId, setRewriteError, setRewriteDialog,
+    })
+  }, [generateNovelReviewRewriteEdits, guard, project, rewriteDialog, t])
 
   const handleRestoreRewrite = useCallback(async (item: NovelReviewActionItem) => {
+    if (!project || rewriteBusyId === item.id) return
     const backupEntries = Object.entries(issueState.rewrites)
       .filter(([key]) => key === item.id || key.startsWith(`${item.id}:`))
       .reverse()
     if (backupEntries.length === 0) return
-
-    const firstBackup = backupEntries[0][1]
-    const latestMarkdown = await readFile(firstBackup.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before restoreRewrite failed", { path: firstBackup.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!latestMarkdown) return
-
-    let restoredMarkdown = latestMarkdown
-    for (const [, backup] of backupEntries) {
-      const nextMarkdown = restoreDashboardRewriteInMarkdown(restoredMarkdown, backup)
-      if (nextMarkdown) restoredMarkdown = nextMarkdown
-    }
-
-    await writeFileAtomic(firstBackup.targetPath, restoredMarkdown)
-    bumpDataVersion()
-    if (selectedFile === firstBackup.targetPath) {
-      setFileContent(restoredMarkdown)
-      setPendingEditorHighlight({
-        path: firstBackup.targetPath,
-        text: firstBackup.originalText,
-        nonce: Date.now(),
+    const lock = guard.acquireWriteLock(project.path)
+    if (!lock) return
+    setRewriteBusyId(item.id)
+    try {
+      await executeReviewRestoreRewrite({
+        projectPath: project.path, backupEntries, lock, issueState, selectedFile, t,
+        showAiRewriteAlert, bumpDataVersion, setFileContent, setPendingEditorHighlight, persistIssueState,
       })
+    } finally {
+      lock.release()
+      if (!lock.isCancelled()) setRewriteBusyId((current) => (current === item.id ? null : current))
     }
-
-    const rest = { ...issueState.rewrites }
-    for (const [key] of backupEntries) {
-      delete rest[key]
-    }
-    await persistIssueState({
-      ...issueState,
-      rewrites: rest,
-    })
-  }, [bumpDataVersion, issueState, persistIssueState, selectedFile, setFileContent, setPendingEditorHighlight])
+  }, [bumpDataVersion, guard, issueState, persistIssueState, project, rewriteBusyId, selectedFile, setFileContent, setPendingEditorHighlight, showAiRewriteAlert, t])
 
   const handleViewRewrite = useCallback(async (item: NovelReviewActionItem) => {
+    if (!project) return
     const backupEntries = Object.entries(issueState.rewrites)
       .filter(([key]) => key === item.id || key.startsWith(`${item.id}:`))
       .map(([, backup]) => backup)
     const firstBackup = backupEntries[0]
     if (!firstBackup) return
+    if (!isAllowedFindingTargetPath(project.path, firstBackup.targetPath)) {
+      logger.warn("UseReviewRewrite", "viewRewrite rejected disallowed target path", {
+        projectPath: project.path, targetPath: firstBackup.targetPath,
+      })
+      showAiRewriteAlert(t("review.rewriteReadTargetFailed"))
+      return
+    }
+    const isCancelled = guard.createCancelCheck(project.path)
     const latestMarkdown = await readFile(firstBackup.targetPath).catch((err) => { logger.warn("UseReviewRewrite", "read chapter before viewRewrite failed", { path: firstBackup.targetPath, error: toErrorMessage(err) }); return "" })
-    if (!latestMarkdown) return
-
+    if (isCancelled() || !latestMarkdown) return
     const highlightText = backupEntries
       .map((backup) => backup.replacementText)
-      .find((text) => text && latestMarkdown.includes(text))
-      || firstBackup.replacementText
-
+      .find((text) => text && latestMarkdown.includes(text)) || firstBackup.replacementText
     setSelectedFile(firstBackup.targetPath)
     setFileContent(latestMarkdown)
     setActiveView("wiki")
-    setPendingEditorHighlight({
-      path: firstBackup.targetPath,
-      text: highlightText,
-      nonce: Date.now(),
-    })
-  }, [issueState.rewrites, setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile])
+    setPendingEditorHighlight({ path: firstBackup.targetPath, text: highlightText, nonce: Date.now() })
+  }, [guard, issueState.rewrites, project, setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile, showAiRewriteAlert, t])
 
   const handleRewriteEditReplacementChange = useCallback((editId: string, replacementText: string) => {
-    setRewriteDialog((current) => current
-      ? {
-        ...current,
-        edits: current.edits.map((edit) => edit.id === editId
-          ? { ...edit, replacementText, status: "pending" }
-          : edit),
-      }
-      : current)
+    setRewriteDialog((current) => current ? { ...current, edits: current.edits.map((edit) => edit.id === editId ? { ...edit, replacementText, status: "pending" } : edit) } : current)
   }, [])
-
   const handleRewriteEditIgnoredChange = useCallback((editId: string, ignored: boolean) => {
-    setRewriteDialog((current) => current
-      ? {
-        ...current,
-        edits: current.edits.map((edit) => edit.id === editId
-          ? { ...edit, status: ignored ? "ignored" : "pending" }
-          : edit),
-      }
-      : current)
+    setRewriteDialog((current) => current ? { ...current, edits: current.edits.map((edit) => edit.id === editId ? { ...edit, status: ignored ? "ignored" : "pending" } : edit) } : current)
   }, [])
-
   const handleIgnoreAllRewriteEdits = useCallback(() => {
-    setRewriteDialog((current) => current
-      ? {
-        ...current,
-        edits: current.edits.map((edit) => ({ ...edit, status: "ignored" })),
-      }
-      : current)
+    setRewriteDialog((current) => current ? { ...current, edits: current.edits.map((edit) => ({ ...edit, status: "ignored" })) } : current)
   }, [])
-
   const handleEditAllRewriteEdits = useCallback(() => {
-    setRewriteDialog((current) => current
-      ? {
-        ...current,
-        edits: current.edits.map((edit) => ({ ...edit, status: "pending", editing: true })),
-      }
-      : current)
+    setRewriteDialog((current) => current ? { ...current, edits: current.edits.map((edit) => ({ ...edit, status: "pending", editing: true })) } : current)
   }, [])
 
   return {
-    rewriteDialog,
-    setRewriteDialog,
-    rewriteBusyId,
-    rewriteError,
-    setRewriteError,
-    generateNovelReviewRewriteEdits,
-    runNovelReviewAiRewrite,
-    handleApplyRewrite,
-    handleRegenerateAllRewrite,
-    handleRegenerateOneRewrite,
-    handleRestoreRewrite,
-    handleViewRewrite,
-    handleRewriteEditReplacementChange,
-    handleRewriteEditIgnoredChange,
-    handleIgnoreAllRewriteEdits,
-    handleEditAllRewriteEdits,
+    rewriteDialog, setRewriteDialog, rewriteBusyId, rewriteError, setRewriteError,
+    generateNovelReviewRewriteEdits, runNovelReviewAiRewrite, handleApplyRewrite,
+    handleRegenerateAllRewrite, handleRegenerateOneRewrite, handleRestoreRewrite, handleViewRewrite,
+    handleRewriteEditReplacementChange, handleRewriteEditIgnoredChange,
+    handleIgnoreAllRewriteEdits, handleEditAllRewriteEdits,
   }
 }
