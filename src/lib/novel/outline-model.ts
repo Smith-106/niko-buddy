@@ -9,6 +9,8 @@ import {
   type OutlineArcContractNode,
   type OutlineIoContract,
 } from "./outline-io-contract"
+import { validateOutlineSceneBeats, type OutlineSceneBeat, type SceneBeatFunction } from "./scene-beats"
+export type { OutlineSceneBeat, SceneBeatFunction }
 export type {
   OutlineArcContractNode,
   OutlineEntryRequirements,
@@ -81,6 +83,8 @@ export interface OutlineModelChapter {
   literaryContract?: ChapterLiteraryContract
   /** MOD-02 可选进出口合同（入口要求 / 出口交付 / 线头交接），缺省 undefined 不改变既有 v2 digest。 */
   ioContract?: OutlineIoContract
+  /** P0 可选 6 要素场景细纲（Beat Sheet），缺省 undefined 不改变既有 v2 digest。 */
+  sceneBeats?: OutlineSceneBeat[]
   /** ISO 时间戳；由写入方用 utils.todayStamp 或调用方注入。 */
   updatedAt: string
 }
@@ -250,6 +254,10 @@ function validateOutlineChapterShape(
   if (chapter.ioContract !== undefined) {
     issues.push(...validateOutlineIoContractNodeShape(chapter.ioContract, where))
   }
+
+  if (chapter.sceneBeats !== undefined) {
+    issues.push(...validateOutlineSceneBeats(chapter.sceneBeats, where))
+  }
 }
 
 export function validateOutlineModel(model: OutlineModel): OutlineModelValidation {
@@ -392,6 +400,7 @@ export function outlineModelContentKey(model: OutlineModel): string {
         prose: chapter.prose,
         ...(chapter.literaryContract !== undefined ? { literaryContract: chapter.literaryContract } : {}),
         ...(chapter.ioContract !== undefined ? { ioContract: chapter.ioContract } : {}),
+        ...(chapter.sceneBeats !== undefined ? { sceneBeats: chapter.sceneBeats } : {}),
       })),
     })),
   })

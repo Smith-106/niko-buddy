@@ -177,7 +177,7 @@ export function ZoomControls() {
   const sigma = useSigma()
 
   return (
-    <div className="absolute top-3 right-3 flex flex-col gap-1">
+    <div className="absolute top-12 right-3 z-20 flex flex-col gap-1">
       <Button
         variant="outline"
         size="icon"

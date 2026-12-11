@@ -27,7 +27,19 @@ export type { OutlineImportCandidate } from "../outline-import"
 export { CHANNELS, getMainGenreLabel } from "../outline-genres"
 export type { ChannelGenre, MainGenre, SubGenre } from "../outline-genres"
 export { OUTLINE_MODEL_SCHEMA_VERSION, computeOutlineModelDigest, emptyOutlineModel, findOutlineChapter, flattenOutlineChapters, normalizeOutlineModel, normalizeOutlinePov, outlineChapterId, outlineModelContentKey, parseOutlineChapterId, validateOutlineModel } from "../outline-model"
-export type { OutlineModel, OutlineModelChapter, OutlineModelForeshadow, OutlineModelProse, OutlineModelValidation, OutlineModelVolume } from "../outline-model"
+export type { OutlineModel, OutlineModelChapter, OutlineModelForeshadow, OutlineModelProse, OutlineModelValidation, OutlineModelVolume, OutlineSceneBeat, SceneBeatFunction } from "../outline-model"
+export {
+  SCENE_BEAT_FUNCTIONS,
+  assessBeatSheetCompleteness,
+  createEmptySceneBeat,
+  createSceneBeatId,
+  formatSceneBeatsForContext,
+  normalizeSceneBeat,
+  syncProseScenesFromBeats,
+  upsertChapterSceneBeats,
+  validateOutlineSceneBeats,
+} from "../scene-beats"
+export type { BeatSheetAssessment, BeatSheetDiagnostic, BeatSheetDiagnosticCode, UpsertChapterSceneBeatsInput } from "../scene-beats"
 export { parseOutlineMarkdownToModel } from "../outline-model-parse"
 export type { OutlineModelParseSignals, OutlineModelParseSource, ParseOutlineModelOptions, ParsedOutlineModel } from "../outline-model-parse"
 export { OUTLINE_MODEL_FILENAME, OUTLINE_MODEL_MIGRATIONS, OutlineModelStoreError, loadOutlineModel, outlineModelFilePath, saveOutlineModel } from "../outline-model-store"

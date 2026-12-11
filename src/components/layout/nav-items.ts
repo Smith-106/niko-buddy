@@ -3,6 +3,7 @@
 
 import {
   ArchiveRestore,
+  Backpack,
   BookMarked,
   BookOpen,
   Bot,
@@ -22,6 +23,7 @@ import {
   Layers,
   LayoutDashboard,
   Library,
+  ListTree,
   Network,
   PenTool,
   Play,
@@ -82,6 +84,7 @@ export const NAV_ITEMS: NavItem[] = [
   { view: "genreLibrary", icon: Shapes, labelKey: "novel.nav.genreLibrary", group: "si", tier: "secondary" },
   { view: "storyModeLibrary", icon: Layers, labelKey: "novel.nav.storyModeLibrary", group: "si", tier: "secondary" },
   { view: "wiki", icon: FileText, labelKey: "novel.nav.wiki", group: "ma", tier: "primary" },
+  { view: "sceneBeats", icon: ListTree, labelKey: "novel.nav.sceneBeats", group: "ma", tier: "primary" },
   { view: "mainControl", icon: Sparkles, labelKey: "novel.nav.mainControl", group: "ma", tier: "primary" },
   { view: "reviewCenter", icon: ClipboardCheck, labelKey: "novel.nav.reviewCenter", group: "review", tier: "primary" },
   { view: "followUpCenter", icon: ClipboardList, labelKey: "novel.nav.followUpCenter", group: "review", tier: "primary" },
@@ -91,6 +94,7 @@ export const NAV_ITEMS: NavItem[] = [
   { view: "graph", icon: Network, labelKey: "novel.nav.graph", group: "shen", tier: "primary" },
   { view: "statusDashboard", icon: Gauge, labelKey: "novel.nav.statusDashboard", group: "shen", tier: "primary" },
   { view: "foreshadowingMap", icon: GitFork, labelKey: "novel.nav.foreshadowingMap", group: "shen", tier: "primary" },
+  { view: "stateLedger", icon: Backpack, labelKey: "novel.nav.stateLedger", group: "shen", tier: "primary" },
   { view: "soul", icon: UserRound, labelKey: "novel.nav.soul", group: "shen", tier: "primary" },
   { view: "canonEditor", icon: ScrollText, labelKey: "novel.nav.canonEditor", group: "shen", tier: "primary" },
   { view: "worldLibrary", icon: Globe2, labelKey: "novel.nav.worldLibrary", group: "shen", tier: "secondary" },

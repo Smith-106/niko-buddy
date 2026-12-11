@@ -60,6 +60,7 @@ export function useGraphStoreBindings() {
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const colorMode = useWikiStore((s) => s.graphColorMode) as ColorMode
+  const setColorMode = useWikiStore((s) => s.setGraphColorMode)
   const displayMode = useWikiStore((s) => s.graphDisplayMode) as GraphDisplayMode
   const graphMode = useWikiStore((s) => s.graphMode) as GraphMode
   const labelDisplayMode = useWikiStore((s) => s.graphLabelDisplayMode) as GraphLabelDisplayMode
@@ -80,7 +81,7 @@ export function useGraphStoreBindings() {
   return {
     novelMode, project, dataVersion, setSelectedFile, setFileContent,
     setPendingEditorHighlight, setActiveView, bumpDataVersion,
-    colorMode, displayMode, graphMode, labelDisplayMode,
+    colorMode, setColorMode, displayMode, graphMode, labelDisplayMode,
     edgeColorHex, edgeStrengthPercent, edgeStyle, edgeLabelsAlwaysVisible,
     isDarkTheme, themeColorsRef, showFilters, setShowFilters, setGraphStats, setRefreshGraph,
   }
@@ -94,17 +95,30 @@ export interface ComputeGraphDisplayDataParams {
   focusOverride: boolean | null
   focusNodeId: string | null
   displayMode: GraphDisplayMode
-  focusDepth: 1 | 2
+  focusDepth: 1 | 2 | 3 | 4 | 5
   inspectorNodeId: string | null
   foreshadowingStore: ForeshadowingStore | null
+  /** 动态 Louvain 重算后的社区覆盖映射（不改写源数组） */
+  communityOverrides?: ReadonlyMap<string, number> | null
+  /** 通过 E 键/扩展按钮额外展开的节点集合（聚焦模式下并入可见子图） */
+  extraExpandedNodeIds?: ReadonlySet<string>
 }
 
 /** 集中派生过滤图、章节时间轴、焦点邻域、可渲染边数、孤立节点与导图模型 */
 export function useGraphDisplayData(params: ComputeGraphDisplayDataParams) {
   const {
-    nodes, edges, effectiveFilters, maxChapter, focusOverride, focusNodeId,
+    nodes: rawNodes, edges, effectiveFilters, maxChapter, focusOverride, focusNodeId,
     displayMode, focusDepth, inspectorNodeId, foreshadowingStore,
+    communityOverrides, extraExpandedNodeIds,
   } = params
+
+  const nodes = useMemo(() => {
+    if (!communityOverrides || communityOverrides.size === 0) return rawNodes
+    return rawNodes.map((n) => {
+      const nextComm = communityOverrides.get(n.id)
+      return nextComm !== undefined && nextComm !== n.community ? { ...n, community: nextComm } : n
+    })
+  }, [rawNodes, communityOverrides])
 
   const typeCounts = useMemo(
     () => nodes.reduce<Record<string, number>>((acc, n) => {
@@ -146,11 +160,29 @@ export function useGraphDisplayData(params: ComputeGraphDisplayDataParams) {
       : autoFocusNode?.id ?? null
   const neighborhood = useMemo(() => {
     if (!focusActive || !effectiveFocusId || displayMode !== "graph") return null
-    return extractNeighborhood(timelineGraph.nodes, timelineGraph.edges, { focusId: effectiveFocusId, depth: focusDepth })
+    return extractNeighborhood(timelineGraph.nodes, timelineGraph.edges, {
+      focusId: effectiveFocusId,
+      depth: focusDepth,
+      maxDepth: 5,
+    })
   }, [focusActive, effectiveFocusId, displayMode, timelineGraph.nodes, timelineGraph.edges, focusDepth])
 
-  const displayNodes = neighborhood?.nodes ?? timelineGraph.nodes
-  const displayEdges = neighborhood?.edges ?? timelineGraph.edges
+  const { displayNodes, displayEdges } = useMemo(() => {
+    if (!neighborhood) {
+      return { displayNodes: timelineGraph.nodes, displayEdges: timelineGraph.edges }
+    }
+    if (!extraExpandedNodeIds || extraExpandedNodeIds.size === 0) {
+      return { displayNodes: neighborhood.nodes, displayEdges: neighborhood.edges }
+    }
+    const mergedIds = new Set(neighborhood.nodes.map((n) => n.id))
+    for (const id of extraExpandedNodeIds) mergedIds.add(id)
+    const mergedNodes = timelineGraph.nodes.filter((n) => mergedIds.has(n.id))
+    const mergedIdSet = new Set(mergedNodes.map((n) => n.id))
+    const mergedEdges = timelineGraph.edges.filter(
+      (e) => mergedIdSet.has(e.source) && mergedIdSet.has(e.target),
+    )
+    return { displayNodes: mergedNodes, displayEdges: mergedEdges }
+  }, [neighborhood, timelineGraph.nodes, timelineGraph.edges, extraExpandedNodeIds])
   const focusNode = effectiveFocusId ? timelineGraph.nodes.find((n) => n.id === effectiveFocusId) ?? null : null
   const displayNodeIdSet = useMemo(() => new Set(displayNodes.map((n) => n.id)), [displayNodes])
   const inspectorNode = useMemo(
@@ -200,11 +232,16 @@ export function useStableSigmaSettings(params: BuildSigmaSettingsParams) {
     edgeCount, nodeCount, edgeColorHex, edgeStyle,
     edgeLabelsAlwaysVisible, labelDisplayMode, themeColorsRef,
   } = params
-  const visualSettings = useMemo(() => getGraphVisualSettings(nodeCount), [nodeCount])
+  const visualTier = nodeCount >= 500 ? 2 : nodeCount >= 100 ? 1 : 0
+  const visualSettings = useMemo(
+    () => getGraphVisualSettings(visualTier === 2 ? 500 : visualTier === 1 ? 100 : 0),
+    [visualTier],
+  )
+  const renderEdgeLabels = edgeLabelsAlwaysVisible && shouldRenderEdgeLabels(edgeCount, false)
   const sigmaSettings = useMemo<Partial<Settings>>(
     () => ({
       allowInvalidContainer: true,
-      renderEdgeLabels: edgeLabelsAlwaysVisible && shouldRenderEdgeLabels(edgeCount, false),
+      renderEdgeLabels,
       defaultEdgeColor: edgeColorHex,
       defaultEdgeType: edgeTypeForStyle(edgeStyle),
       edgeProgramClasses: {
@@ -269,7 +306,7 @@ export function useStableSigmaSettings(params: BuildSigmaSettingsParams) {
         return result
       },
     }),
-    [edgeCount, edgeColorHex, edgeStyle, edgeLabelsAlwaysVisible, labelDisplayMode, themeColorsRef, visualSettings],
+    [renderEdgeLabels, edgeColorHex, edgeStyle, labelDisplayMode, themeColorsRef, visualSettings],
   )
 
   return { visualSettings, sigmaSettings }

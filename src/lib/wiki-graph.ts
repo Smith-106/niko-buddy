@@ -212,7 +212,7 @@ function relationNameToType(name: string): string | undefined {
   return undefined
 }
 
-function extractRelationLinks(content: string): Array<{ target: string; relation: string }> {
+export function extractRelationLinks(content: string): Array<{ target: string; relation: string }> {
   const links: Array<{ target: string; relation: string }> = []
   const regex = /^\s*-\s*\[\[([^\]|]+?)(?:\|[^\]]+?)?\]\]\s*(?:—|-|:|：)\s*([^\n]+?)\s*$/gm
   let match: RegExpExecArray | null

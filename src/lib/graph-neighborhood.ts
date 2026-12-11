@@ -5,8 +5,10 @@ import type { GraphEdge, GraphNode } from "@/lib/wiki-graph"
 
 export interface NeighborhoodOptions {
   focusId: string
-  /** 跳数，只支持 1 或 2，默认 1 */
+  /** 跳数，默认 1，上限由 maxDepth 控制（默认 2 以兼容旧契约，nmem 模式传 5） */
   depth?: number
+  /** 允许的最大跳数上限，默认 2 */
+  maxDepth?: number
   /** 每个节点展开时保留的最强邻居数，默认 40 */
   maxNeighborsPerNode?: number
   /** 子图节点总数上限（BFS 顺序截断），默认 150 */
@@ -39,9 +41,10 @@ export function pickDefaultFocus(nodes: readonly GraphNode[]): GraphNode | null 
   return best
 }
 
-function clampDepth(depth: number | undefined): number {
+function clampDepth(depth: number | undefined, maxDepth = 2): number {
+  const safeMax = Number.isFinite(maxDepth) ? Math.max(1, Math.min(5, Math.floor(maxDepth))) : 2
   if (!Number.isFinite(depth ?? NaN)) return DEFAULT_DEPTH
-  return Math.max(1, Math.min(2, Math.floor(depth as number)))
+  return Math.max(1, Math.min(safeMax, Math.floor(depth as number)))
 }
 
 export function extractNeighborhood(
@@ -49,7 +52,7 @@ export function extractNeighborhood(
   allEdges: readonly GraphEdge[],
   options: NeighborhoodOptions,
 ): NeighborhoodResult {
-  const depth = clampDepth(options.depth)
+  const depth = clampDepth(options.depth, options.maxDepth)
   const maxNeighborsPerNode = Math.max(
     1,
     Math.floor(options.maxNeighborsPerNode ?? DEFAULT_MAX_NEIGHBORS_PER_NODE),

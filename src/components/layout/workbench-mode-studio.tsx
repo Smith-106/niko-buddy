@@ -17,6 +17,7 @@ import { useRef, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
 import {
   ArrowRight,
+  Backpack,
   BookMarked,
   BookOpen,
   Bot,
@@ -30,6 +31,7 @@ import {
   LayoutDashboard,
   ListChecks,
   ListOrdered,
+  ListTree,
   Network,
   PenTool,
   ScrollText,
@@ -317,6 +319,20 @@ function buildCraftToolGroups(
           onClick: onOpenWorkstation,
         },
         {
+          id: "stateLedger",
+          titleKey: "wb.craft.stateLedger",
+          descKey: "wb.craft.stateLedgerDesc",
+          icon: Backpack,
+          onClick: () => onOpenView("stateLedger"),
+        },
+        {
+          id: "sceneBeats",
+          titleKey: "wb.craft.sceneBeats",
+          descKey: "wb.craft.sceneBeatsDesc",
+          icon: ListTree,
+          onClick: () => onOpenView("sceneBeats"),
+        },
+        {
           id: "canonEditor",
           titleKey: "wb.craft.canonConsistency",
           descKey: "wb.craft.canonConsistencyDesc",
@@ -451,6 +467,70 @@ export function WorkbenchCraftToolbox({
   )
 }
 
+function buildCanvasStudioCards(
+  progress: WorkbenchCreationProgress,
+  showLiveCounts: boolean,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): readonly {
+  id: string
+  view: NavView
+  icon: LucideIcon
+  titleKey: string
+  descKey: string
+  metricText?: string
+}[] {
+  return [
+    {
+      id: "graph",
+      view: "graph",
+      icon: Network,
+      titleKey: "wb.canvasMode.graphTitle",
+      descKey: "wb.canvasMode.graphDesc",
+      metricText: showLiveCounts ? t("wb.canvasMode.nodesMetric", { count: progress.entityCount + progress.characterCount }) : undefined,
+    },
+    {
+      id: "worldLibrary",
+      view: "worldLibrary",
+      icon: Globe2,
+      titleKey: "wb.canvasMode.worldTitle",
+      descKey: "wb.canvasMode.worldDesc",
+      metricText: showLiveCounts ? t("wb.canvasMode.entitiesMetric", { count: progress.entityCount }) : undefined,
+    },
+    {
+      id: "sceneBeats",
+      view: "sceneBeats",
+      icon: ListTree,
+      titleKey: "wb.canvasMode.sceneBeatsTitle",
+      descKey: "wb.canvasMode.sceneBeatsDesc",
+      metricText: showLiveCounts ? t("wb.canvasMode.chaptersMetric", { count: progress.chapterCount }) : undefined,
+    },
+    {
+      id: "stateLedger",
+      view: "stateLedger",
+      icon: Backpack,
+      titleKey: "wb.canvasMode.stateLedgerTitle",
+      descKey: "wb.canvasMode.stateLedgerDesc",
+      metricText: showLiveCounts ? t("wb.canvasMode.charactersMetric", { count: progress.characterCount }) : undefined,
+    },
+    {
+      id: "reviewCenter",
+      view: "reviewCenter",
+      icon: LayoutDashboard,
+      titleKey: "wb.canvasMode.storyboardTitle",
+      descKey: "wb.canvasMode.storyboardDesc",
+      metricText: showLiveCounts ? t("wb.canvasMode.chaptersMetric", { count: progress.chapterCount }) : undefined,
+    },
+    {
+      id: "statusDashboard",
+      view: "statusDashboard",
+      icon: Gauge,
+      titleKey: "wb.canvasMode.timelineTitle",
+      descKey: "wb.canvasMode.timelineDesc",
+      metricText: showLiveCounts ? t("wb.canvasMode.foreshadowMetric", { count: progress.openForeshadowingCount }) : undefined,
+    },
+  ]
+}
+
 export function WorkbenchCanvasModePanel({
   progress,
   onOpenView,
@@ -466,55 +546,7 @@ export function WorkbenchCanvasModePanel({
     { id: "chapters", labelKey: "wb.canvasMode.statChapters", value: progress.chapterCount },
     { id: "foreshadowing", labelKey: "wb.canvasMode.statForeshadowing", value: progress.openForeshadowingCount },
   ]
-  const studios: readonly {
-    id: string
-    view: NavView
-    icon: LucideIcon
-    titleKey: string
-    descKey: string
-    metricText?: string
-  }[] = [
-    {
-      id: "graph",
-      view: "graph",
-      icon: Network,
-      titleKey: "wb.canvasMode.graphTitle",
-      descKey: "wb.canvasMode.graphDesc",
-      metricText: showLiveCounts
-        ? t("wb.canvasMode.nodesMetric", { count: progress.entityCount + progress.characterCount })
-        : undefined,
-    },
-    {
-      id: "worldLibrary",
-      view: "worldLibrary",
-      icon: Globe2,
-      titleKey: "wb.canvasMode.worldTitle",
-      descKey: "wb.canvasMode.worldDesc",
-      metricText: showLiveCounts
-        ? t("wb.canvasMode.entitiesMetric", { count: progress.entityCount })
-        : undefined,
-    },
-    {
-      id: "reviewCenter",
-      view: "reviewCenter",
-      icon: LayoutDashboard,
-      titleKey: "wb.canvasMode.storyboardTitle",
-      descKey: "wb.canvasMode.storyboardDesc",
-      metricText: showLiveCounts
-        ? t("wb.canvasMode.chaptersMetric", { count: progress.chapterCount })
-        : undefined,
-    },
-    {
-      id: "statusDashboard",
-      view: "statusDashboard",
-      icon: Gauge,
-      titleKey: "wb.canvasMode.timelineTitle",
-      descKey: "wb.canvasMode.timelineDesc",
-      metricText: showLiveCounts
-        ? t("wb.canvasMode.foreshadowMetric", { count: progress.openForeshadowingCount })
-        : undefined,
-    },
-  ]
+  const studios = buildCanvasStudioCards(progress, showLiveCounts, t)
 
   return (
     <section

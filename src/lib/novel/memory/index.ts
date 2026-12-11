@@ -52,3 +52,19 @@ export type { SessionContextSummary } from "../session-summary-types"
 export { DEFAULT_REFERENCE_LIMIT, DEFAULT_WEKNORA_PACK_ID, MAX_REFERENCE_LIMIT, inspectReferencePack, searchReferencePack } from "../reference-pack-reader"
 export type { ReferencePackHit, ReferencePackHitRaw, ReferencePackInspectResult, ReferencePackSearchIpcResponse, ReferencePackSearchOutput, SearchReferencePackOptions } from "../reference-pack-reader"
 export { assertNoTechLeak } from "../kb-routing-pure"
+export {
+  createEmptyResourceLedgerStore,
+  loadResourceLedger,
+  reconcileResourceLedgerAcrossChapters,
+  resourceLedgerToContextText,
+  saveResourceLedger,
+} from "../resource-ledger"
+export type {
+  ChapterResourceDraftInput,
+  ResourceEntry,
+  ResourceLedgerReconcileInput,
+  ResourceLedgerReconcileResult,
+  ResourceLedgerStore,
+  ResourceTransfer,
+} from "../resource-ledger"
+export type { ResourceBalanceDiscrepancy, ResourceFlowEvent } from "../numeric-fact-checker"

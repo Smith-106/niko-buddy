@@ -63,11 +63,11 @@ describe("nav 六组（批次三·10）", () => {
 })
 
 describe("nav tier 分层", () => {
-  it("34 项总量（接入 marketRadar、补齐 worldLibrary/knowledgeLibrary、bookshelf 降级 secondary），主次分层 17/17，maint 保持 8 项", () => {
-    expect(NAV_ITEMS).toHaveLength(34)
+  it("37 项总量（含 foreshadowingMap / stateLedger / sceneBeats），主次分层 20/17，maint 保持 8 项", () => {
+    expect(NAV_ITEMS).toHaveLength(37)
     const primary = NAV_ITEMS.filter(isNavPrimaryTier)
     const secondary = NAV_ITEMS.filter((i) => !isNavPrimaryTier(i))
-    expect(primary).toHaveLength(17)
+    expect(primary).toHaveLength(20)
     expect(secondary).toHaveLength(17)
     expect(NAV_ITEMS.some((i) => i.view === "liveExecution")).toBe(false)
 

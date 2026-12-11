@@ -112,6 +112,7 @@ import {
   recordProjectionStatus,
   registerProjections,
   PROJECTION_REGISTRY,
+  type ProjectionRegistryEntry,
   type ProjectionStatusLedger,
   withProjectionStoreWriteLock,
 } from "./projection-status-ledger"
@@ -643,7 +644,7 @@ async function syncSnapshotToMemoryUnlocked(
   }
 }
 
-registerProjections({
+const CHAPTER_INGEST_PROJECTIONS: Record<string, ProjectionRegistryEntry> = {
   // —— 9 个 store-backed fold_rebuildable 投影（drift 9 类同源）——
   cognition: storeEntry("cognition-state.json", {
     load: loadCognitionState,
@@ -738,7 +739,22 @@ registerProjections({
   graph_entity_pages: { category: "mutates_existing_non_rebuildable", rebuildable: false, file: null },
   graph_entity_patch_fields: { category: "mutates_existing_non_rebuildable", rebuildable: false, file: null },
   community_summary: { category: "mutates_existing_non_rebuildable", rebuildable: false, file: null },
-})
+}
+
+// Vite Dev HMR 热更新会重新执行 chapter-ingest.ts，而 projection-status-ledger.ts 未改动时仍持有旧注册表；
+// 仅在 Vite HMR 环境中清理本模块条目并挂接 dispose，生产与测试保持严格 fail-loud 重复注册检测不变。
+const hot = import.meta.hot
+if (hot) {
+  for (const id of Object.keys(CHAPTER_INGEST_PROJECTIONS)) {
+    delete PROJECTION_REGISTRY[id]
+  }
+  hot.dispose(() => {
+    for (const id of Object.keys(CHAPTER_INGEST_PROJECTIONS)) {
+      delete PROJECTION_REGISTRY[id]
+    }
+  })
+}
+registerProjections(CHAPTER_INGEST_PROJECTIONS)
 
 function parseAndNormalizeOutlineSnapshot(
   result: string,

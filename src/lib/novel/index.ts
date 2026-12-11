@@ -89,7 +89,9 @@ export {
   getCharacterAuraBindings, listBindableNovelCharacters, listCharacterAuras,
   loadCharacterAuraResearchDocument, loadCharacterAuraSkillDocument, unbindCharacterAura,
   updateCustomCharacterAura, forkBuiltInCharacterAura, normalizeCharacterText, toPinyin, toSimplified,
-  appendExemplarABSample, exemplarABStats, loadCognitionState, loadCharacterStates, excludeDeadFromCast,
+  appendExemplarABSample, exemplarABStats, loadCognitionState, loadCharacterStates, saveCharacterStates,
+  createEmptyCharacterStateStore, characterStatesToContextText, excludeDeadFromCast, isCultivationGenre,
+  recordCultivationBreakthrough,
   DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective,
   buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis,
   loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle,
@@ -112,7 +114,8 @@ export {
 export type {
   CharacterAuraGenerationProgress, CharacterAuraResearchFileName, CharacterAura,
   CharacterAuraBinding, CharacterAuraInput, CharacterAuraStore, CognitionState, ExemplarABSample,
-  CharacterState, CharacterStateStore, EmotionState, DismantlingAnalysis, DismantlingChapter,
+  CharacterState, CharacterStateStore, CharacterCultivationProgress, CultivationMilestone, EmotionState,
+  DismantlingAnalysis, DismantlingChapter,
   DismantlingLibrary, DismantlingProject, EmotionLedgerEntry, EmotionLedgerStore, EmotionalArcBeat,
   EmotionalArcStore, PersonaCritiqueResult, PersonaId, SplitChaptersResult, SplitNovelTextChapter,
   ImportedBookAnalysisAura, BookLibrary, BookLibraryEntry, AnalysisDepth, BookAnalysisConfig,
@@ -302,6 +305,9 @@ export {
   getMainGenreLabel, OUTLINE_MODEL_SCHEMA_VERSION, computeOutlineModelDigest, emptyOutlineModel,
   findOutlineChapter, flattenOutlineChapters, normalizeOutlineModel, normalizeOutlinePov,
   outlineChapterId, outlineModelContentKey, parseOutlineChapterId, validateOutlineModel,
+  SCENE_BEAT_FUNCTIONS, assessBeatSheetCompleteness, createEmptySceneBeat, createSceneBeatId,
+  formatSceneBeatsForContext, normalizeSceneBeat, syncProseScenesFromBeats, upsertChapterSceneBeats,
+  validateOutlineSceneBeats,
   parseOutlineMarkdownToModel, OUTLINE_MODEL_FILENAME, OUTLINE_MODEL_MIGRATIONS,
   OutlineModelStoreError, loadOutlineModel, outlineModelFilePath, saveOutlineModel,
   checkFinaleVolumeDiscipline, isLikelyChapterOutline, summarizeChapterOutlineQuality,
@@ -331,6 +337,8 @@ export type {
   DirectorIdeaInput, DirectorPersistedFile, OutlineRefinementWriteMode, OutlineSectionGenerationKey,
   OutlineImportCandidate, ChannelGenre, MainGenre, SubGenre, OutlineModel, OutlineModelChapter,
   OutlineModelForeshadow, OutlineModelProse, OutlineModelValidation, OutlineModelVolume,
+  OutlineSceneBeat, SceneBeatFunction, BeatSheetAssessment, BeatSheetDiagnostic,
+  BeatSheetDiagnosticCode, UpsertChapterSceneBeatsInput,
   OutlineModelParseSignals, OutlineModelParseSource, ParseOutlineModelOptions, ParsedOutlineModel,
   OutlineModelLoadResult, OutlineModelMigration, OutlineModelStoreDeps, ThrillCheckStatus,
   CompassUpdate, CompleteBookVerdict, CompletionChecklistInput, CompletionChecklistItem,
@@ -439,7 +447,8 @@ export {
   prepareInteractiveChapterSnapshot, commitInteractiveChapterSnapshot, buildSessionContextSummary,
   selectContextHistoryMessages, isSessionSummaryFresh, normalizeSessionContextSummary,
   DEFAULT_REFERENCE_LIMIT, DEFAULT_WEKNORA_PACK_ID, MAX_REFERENCE_LIMIT, inspectReferencePack,
-  searchReferencePack, assertNoTechLeak,
+  searchReferencePack, assertNoTechLeak, createEmptyResourceLedgerStore, loadResourceLedger,
+  reconcileResourceLedgerAcrossChapters, resourceLedgerToContextText, saveResourceLedger,
 } from "./memory"
 export type {
   FactCheckReport, FactCheckResult, ForeshadowingDebtReport, ForeshadowingDebtItem,
@@ -454,7 +463,9 @@ export type {
   PrepareInteractiveSnapshotResult, CommitInteractiveSnapshotOptions,
   CommitInteractiveSnapshotMemoryStatus, CommitInteractiveSnapshotResult, SessionContextSummary,
   ReferencePackHit, ReferencePackHitRaw, ReferencePackInspectResult, ReferencePackSearchIpcResponse,
-  ReferencePackSearchOutput, SearchReferencePackOptions,
+  ReferencePackSearchOutput, SearchReferencePackOptions, ChapterResourceDraftInput, ResourceEntry,
+  ResourceLedgerReconcileInput, ResourceLedgerReconcileResult, ResourceLedgerStore, ResourceTransfer,
+  ResourceBalanceDiscrepancy, ResourceFlowEvent,
 } from "./memory"
 
 export {

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * 42 视图声明式壳层侧栏与布局策略表（防 1280×800 三栏挤压单一真源）。
+ * 45 视图声明式壳层侧栏与布局策略表（防 1280×800 三栏挤压单一真源）。
  *
  * - `tree`（2 视图 + 非小说模式 lint）：挂载 `KnowledgeTree` 章节/大纲树。
  * - `delegated`（11 视图）：挂载该视图专属次级侧栏。
- * - `collapsed`（29 视图）：默认不挂载 220px 次级侧栏，把空间还给主画布/三栏工作室。
+ * - `collapsed`（32 视图）：默认不挂载 220px 次级侧栏，把空间还给主画布/三栏工作室。
  */
 
 import type { AppActiveView } from "@/types/app-config"
@@ -37,17 +37,19 @@ export const VIEW_CHROME_POLICY: Record<AppActiveView, ViewChromePolicy> = {
   search: { sidebarMode: "delegated", chromeProfile: "utility" },
   trash: { sidebarMode: "delegated", chromeProfile: "utility" },
 
-  // Collapsed secondary sidebar views (29) — reclaim +220px for studio / utility canvases
+  // Collapsed secondary sidebar views (32) — reclaim +220px for studio / utility canvases
   workbench: { sidebarMode: "collapsed", chromeProfile: "studio" },
   bookshelf: { sidebarMode: "collapsed", chromeProfile: "studio" },
   storySimulation: { sidebarMode: "collapsed", chromeProfile: "studio" },
   genreLibrary: { sidebarMode: "collapsed", chromeProfile: "studio" },
   storyModeLibrary: { sidebarMode: "collapsed", chromeProfile: "studio" },
   mainControl: { sidebarMode: "collapsed", chromeProfile: "studio" },
+  sceneBeats: { sidebarMode: "collapsed", chromeProfile: "studio" },
   followUpCenter: { sidebarMode: "collapsed", chromeProfile: "studio" },
   antiAiRules: { sidebarMode: "collapsed", chromeProfile: "utility" },
   statusDashboard: { sidebarMode: "collapsed", chromeProfile: "studio" },
   foreshadowingMap: { sidebarMode: "collapsed", chromeProfile: "studio" },
+  stateLedger: { sidebarMode: "collapsed", chromeProfile: "studio" },
   canonEditor: { sidebarMode: "collapsed", chromeProfile: "studio" },
   worldLibrary: { sidebarMode: "collapsed", chromeProfile: "studio" },
   knowledgeLibrary: { sidebarMode: "collapsed", chromeProfile: "studio" },

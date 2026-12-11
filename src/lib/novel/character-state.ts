@@ -1,6 +1,34 @@
 import { createAtomicJsonStore } from "./projection-store"
 import { toErrorMessage } from "@/lib/utils"
 
+/**
+ * P0 修炼/战力进度单次突破记录（挂于 CharacterState.cultivation 可选字段，零第二真源）。
+ */
+export interface CultivationMilestone {
+  chapter: number
+  realm: string
+  stage?: string
+  note?: string
+}
+
+/**
+ * 角色修炼与战力体系进展（Additive optional — 非修仙/玄幻题材缺省为 undefined，零破坏）。
+ */
+export interface CharacterCultivationProgress {
+  /** 体系名称（如 灵脉修仙 / 武道 / 魔导 / 序列途径） */
+  system?: string
+  /** 当前境界（如 筑基期 / 金丹期 / 序列七） */
+  realm: string
+  /** 小阶/层数（如 初期 / 三层 / 圆满） */
+  stage?: string
+  /** 当前瓶颈或突破条件 */
+  bottleneck?: string
+  /** 核心功法/灵根/特殊体质简注 */
+  powerNote?: string
+  /** 按章号递增的突破历程 */
+  milestones?: CultivationMilestone[]
+}
+
 export interface CharacterState {
   characterName: string
   currentLocation: string
@@ -15,6 +43,10 @@ export interface CharacterState {
   // (.novel/emotion-ledger.json) — 职责分离避免双真源。可选字段保向后兼容
   // (旧 character-states.json 无 emotion 字段, load 时 undefined 不报错)。
   emotion?: EmotionState
+  /**
+   * P0 修炼与战力进度（Additive optional — 老 character-states.json 无此字段时为 undefined）。
+   */
+  cultivation?: CharacterCultivationProgress
   /**
    * ADR-31 Phase 2 已落地 (LE-2): 结构化死亡标记 (替代 status 自由文本正则匹配)。
    * 生产端 (chapter-ingest.ts applyCharacterStateChangesToStore) 在死亡事件发生时
@@ -96,7 +128,8 @@ function characterRichness(character: CharacterState): number {
     Object.keys(character.relationships ?? {}).length +
     (character.currentLocation?.trim() ? 1 : 0) +
     (character.status?.trim() ? 1 : 0) +
-    (character.emotion ? 1 : 0)
+    (character.emotion ? 1 : 0) +
+    (character.cultivation?.realm?.trim() ? 1 : 0)
   )
 }
 
@@ -174,11 +207,71 @@ export async function loadCharacterStates(
 export function characterStatesToContextText(store: CharacterStateStore): string {
   if (store.characters.length === 0) return ""
   return store.characters
-    .map(
-      (c) =>
-        `- ${c.characterName}：位于${c.currentLocation}，状态：${c.status}，装备：${c.equipment.join("、") || "无"}，能力：${c.abilities.join("、") || "无"}`,
-    )
+    .map((c) => {
+      const realm = c.cultivation?.realm?.trim()
+      const stage = c.cultivation?.stage?.trim()
+      const cultivationSuffix = realm
+        ? `，境界：${realm}${stage ? `（${stage}）` : ""}`
+        : ""
+      return `- ${c.characterName}：位于${c.currentLocation}，状态：${c.status}${cultivationSuffix}，装备：${c.equipment.join("、") || "无"}，能力：${c.abilities.join("、") || "无"}`
+    })
     .join("\n")
+}
+
+const CULTIVATION_GENRE_RE =
+  /(?:修仙|仙侠|玄幻|奇幻|高武|武侠|修真|灵气复苏|洪荒|异能|御兽|魔法|序列|超凡|xianxia|xuanhuan|wuxia|cultivat|fantasy|litrpg|progression)/iu
+
+/**
+ * 按题材标签或已有角色修炼数据，判断是否默认展开「修炼进度」轨道（用户仍可在界面随时手动开关）。
+ */
+export function isCultivationGenre(
+  genre?: string,
+  characters?: readonly CharacterState[],
+  genreLockPrimary?: string,
+): boolean {
+  if (characters?.some((c) => Boolean(c.cultivation?.realm?.trim() || (c.cultivation?.milestones?.length ?? 0) > 0))) {
+    return true
+  }
+  const combined = `${genre ?? ""} ${genreLockPrimary ?? ""}`.trim()
+  return combined.length > 0 && CULTIVATION_GENRE_RE.test(combined)
+}
+
+/**
+ * 不可变地为角色追加一次境界突破里程碑，并同步最新境界与更新时间。
+ */
+export function recordCultivationBreakthrough(
+  character: CharacterState,
+  milestone: CultivationMilestone,
+  updatedAt: string,
+): CharacterState {
+  const prev = character.cultivation
+  const cleanRealm = milestone.realm.trim()
+  const cleanStage = milestone.stage?.trim()
+  const cleanNote = milestone.note?.trim()
+  const nextEntry: CultivationMilestone = {
+    chapter: Math.max(1, Math.floor(milestone.chapter)),
+    realm: cleanRealm,
+    ...(cleanStage ? { stage: cleanStage } : {}),
+    ...(cleanNote ? { note: cleanNote } : {}),
+  }
+  const prevMilestones = prev?.milestones ?? []
+  const merged = [...prevMilestones, nextEntry].sort((a, b) => a.chapter - b.chapter)
+  const latest = merged[merged.length - 1] ?? nextEntry
+  const { stage: prevStage, ...prevRest } = prev ?? {}
+  const latestIsPreviousLatest =
+    prevMilestones.length > 0 && latest === prevMilestones[prevMilestones.length - 1]
+  const resolvedStage = latest.stage ?? (latestIsPreviousLatest ? prevStage : undefined)
+  return {
+    ...character,
+    cultivation: {
+      ...prevRest,
+      realm: latest.realm,
+      ...(resolvedStage ? { stage: resolvedStage } : {}),
+      milestones: merged,
+    },
+    lastUpdatedChapter: Math.max(character.lastUpdatedChapter, nextEntry.chapter),
+    lastUpdatedAt: updatedAt,
+  }
 }
 
 // S-goal-storymoss-absorb/S2 (2026-10-17, StoryMoss beat_card cast 排除对位):

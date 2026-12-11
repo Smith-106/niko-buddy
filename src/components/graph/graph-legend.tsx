@@ -42,7 +42,7 @@ export interface GraphLegendProps {
   /** double-click a type row toggles its visibility */
   onToggleType: (type: string) => void
   /** click a community row focuses / unfocuses its members */
-  onSelectCommunity: (memberIds: string[], isActive: boolean) => void
+  onSelectCommunity: (memberIds: string[], isActive: boolean, communityId?: number) => void
 }
 
 /**
@@ -71,7 +71,7 @@ export function GraphLegend({
   const { t } = useTranslation()
   const [hoveredType, setHoveredType] = useState<string | null>(null)
   return (
-    <div className="absolute bottom-3 left-3 rounded-lg border bg-background/90 backdrop-blur-sm px-3 py-2 text-xs elevation-1 max-w-[260px]">
+    <div className="absolute bottom-3 left-3 z-20 rounded-lg border bg-background/90 backdrop-blur-sm px-3 py-2 text-xs elevation-1 max-w-[260px]">
       <div className="flex items-center justify-between mb-1.5">
         <span className="font-semibold text-foreground">
           {colorMode === "type" ? t("graph.nodeTypesLabel") : t("graph.communitiesLabel")}
@@ -219,7 +219,7 @@ export function GraphLegend({
                 key={c.id}
                 aria-pressed={isActive}
                 title={t("graph.focusCommunity")}
-                onClick={() => onSelectCommunity(memberIds, isActive)}
+                onClick={() => onSelectCommunity(memberIds, isActive, c.id)}
                 className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-accent/50 ${isActive ? "bg-info/10" : ""}`}
               >
                 <span

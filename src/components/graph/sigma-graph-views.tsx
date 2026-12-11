@@ -7,23 +7,10 @@ import { dedupeImportEdges, type GraphNode, type GraphEdge } from "@/lib/wiki-gr
 import { NOVEL_RELATION_LABELS } from "@/lib/novel/memory"
 import { GRAPH_LAYOUT_ITERATIONS, GRAPH_LAYOUT_PRESETS, type GraphLayoutPresetKey, type GraphVisualTier } from "@/lib/graph-layout"
 import { type GraphMode } from "@/lib/graph-mode"
-import { hexToRgba, initialGraphPosition, nodeColor, nodeSize, safeNodeLabel, shouldShowNodeLabel, type GraphLabelDisplayMode } from "@/lib/graph-style"
+import { COMMUNITY_COLORS, hexToRgba, initialGraphPosition, nodeColor, nodeSize, safeNodeLabel, shouldShowNodeLabel, type GraphLabelDisplayMode } from "@/lib/graph-style"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-export const COMMUNITY_COLORS = [
-  "#60a5fa",  // blue-400
-  "#4ade80",  // green-400
-  "#fb923c",  // orange-400
-  "#c084fc",  // purple-400
-  "#f87171",  // red-400
-  "#2dd4bf",  // teal-400
-  "#facc15",  // yellow-400
-  "#f472b6",  // pink-400
-  "#a78bfa",  // violet-400
-  "#38bdf8",  // sky-400
-  "#34d399",  // emerald-400
-  "#fbbf24",  // amber-400
-]
+export { COMMUNITY_COLORS }
 
 export type ColorMode = "type" | "community"
 
@@ -41,6 +28,13 @@ const EMPTY_HIGHLIGHT: Set<string> = new Set()
 
 /** sigma 底层 graphology 图实例的类型别名（高亮工具函数与事件处理器共用）。 */
 type GraphLike = ReturnType<ReturnType<typeof useSigma>["getGraph"]>
+interface ActiveHighlightSnapshot {
+  highlightedNodes: Set<string>
+  selectedNodeId?: string | null
+  pathEdgeKeys?: ReadonlySet<string>
+}
+// 按 sigma 实例缓存最新高亮快照，GraphLoader 重建图实例时直接重放，零额外 React 重渲染且无闪烁。
+const sigmaHighlightRegistry = new WeakMap<object, ActiveHighlightSnapshot>()
 let lastLayoutDataKey = ""
 // 用户已拖拽节点：布局 Worker 回填时跳过，避免覆盖手工排布；Tween 动画中途被拖拽也立即停靠。
 const draggedNodeIds = new Set<string>()
@@ -175,6 +169,31 @@ function animateLayoutPositions({
   return cancel
 }
 
+function buildGraphLayoutInput(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  maxLinks: number,
+  visualSettings: GraphVisualTier,
+  layoutPreset: GraphLayoutPresetKey,
+) {
+  return {
+    nodes: nodes.map((n, index) => {
+      const cached = positionCache.get(n.id)
+      const initialPosition = initialGraphPosition(n, index, nodes.length)
+      return {
+        id: n.id,
+        x: cached?.x ?? initialPosition.x,
+        y: cached?.y ?? initialPosition.y,
+        size: nodeSize(n.linkCount, maxLinks, visualSettings),
+      }
+    }),
+    edges: edges.map((e) => ({ source: e.source, target: e.target, weight: e.weight })),
+    iterations: GRAPH_LAYOUT_ITERATIONS,
+    settings: GRAPH_LAYOUT_PRESETS[layoutPreset],
+    barnesHutOptimize: nodes.length > 50,
+  }
+}
+
 export function GraphLoader({
   nodes,
   edges,
@@ -188,6 +207,8 @@ export function GraphLoader({
   visualSettings,
   foreshadowingStatusMap,
   layoutPreset,
+  pageRankScores,
+  scaleByPageRank = false,
   onLayoutSettled,
 }: {
   nodes: GraphNode[]
@@ -202,6 +223,9 @@ export function GraphLoader({
   visualSettings: GraphVisualTier
   foreshadowingStatusMap: Map<string, string>
   layoutPreset: GraphLayoutPresetKey
+  /** PageRank 归一化得分表（[0..1]），启用 scaleByPageRank 时按核心度缩放节点尺寸 */
+  pageRankScores?: ReadonlyMap<string, number>
+  scaleByPageRank?: boolean
   /** 布局 tween 完全落定后回调（CameraFocusController 据此按最终坐标校正镜头）。 */
   onLayoutSettled?: () => void
 }) {
@@ -228,10 +252,15 @@ export function GraphLoader({
           assignedColor = FORESHADOWING_STATUS_FILL[status]
         }
       }
+      const prScore = scaleByPageRank ? pageRankScores?.get(node.id) : undefined
+      const computedSize =
+        prScore !== undefined
+          ? visualSettings.baseNodeSize + Math.sqrt(Math.max(0, prScore)) * (visualSettings.maxNodeSize * 1.25 - visualSettings.baseNodeSize)
+          : nodeSize(node.linkCount, maxLinks, visualSettings)
       graph.addNode(node.id, {
         x: cached?.x ?? initialPosition.x,
         y: cached?.y ?? initialPosition.y,
-        size: nodeSize(node.linkCount, maxLinks, visualSettings),
+        size: computedSize,
         color: assignedColor,
         label: shouldShowNodeLabel(node, maxLinks, graphMode, labelDisplayMode) ? safeNodeLabel(node) : "",
         nodeType: node.type,
@@ -274,22 +303,7 @@ export function GraphLoader({
 
     if (needsLayout && nodes.length > 1) {
       lastLayoutDataKey = dataKey
-      const layoutInput = {
-        nodes: nodes.map((n) => {
-          const cached = positionCache.get(n.id)
-          const initialPosition = initialGraphPosition(n, nodes.indexOf(n), nodes.length)
-          return {
-            id: n.id,
-            x: cached?.x ?? initialPosition.x,
-            y: cached?.y ?? initialPosition.y,
-            size: nodeSize(n.linkCount, maxLinks, visualSettings),
-          }
-        }),
-        edges: edges.map((e) => ({ source: e.source, target: e.target, weight: e.weight })),
-        iterations: GRAPH_LAYOUT_ITERATIONS,
-        settings: GRAPH_LAYOUT_PRESETS[layoutPreset],
-        barnesHutOptimize: nodes.length > 50,
-      }
+      const layoutInput = buildGraphLayoutInput(nodes, edges, maxLinks, visualSettings, layoutPreset)
       void computeLayout(layoutInput).then((positions) => {
         // dataKey 与卸载守卫：过期响应或已卸载时不再写坐标/调度 rAF
         if (disposed || lastLayoutDataKey !== dataKey) return
@@ -303,12 +317,25 @@ export function GraphLoader({
       })
     }
 
+    const activeHighlight = sigmaHighlightRegistry.get(sigma)
+    if (activeHighlight) {
+      const targetSet = resolveHighlightSet(
+        graph,
+        activeHighlight.highlightedNodes,
+        activeHighlight.selectedNodeId,
+        activeHighlight.pathEdgeKeys,
+      )
+      if (targetSet.size > 0 || (activeHighlight.pathEdgeKeys && activeHighlight.pathEdgeKeys.size > 0)) {
+        applyHighlightState(graph, targetSet, activeHighlight.pathEdgeKeys)
+      }
+    }
+
     loadGraph(graph)
     return () => {
       disposed = true
       cancelAnimation?.()
     }
-  }, [loadGraph, computeLayout, sigma, nodes, edges, colorMode, novelMode, graphMode, labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeLabelsAlwaysVisible, visualSettings, foreshadowingStatusMap, layoutPreset, onLayoutSettled])
+  }, [loadGraph, computeLayout, sigma, nodes, edges, colorMode, novelMode, graphMode, labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeLabelsAlwaysVisible, visualSettings, foreshadowingStatusMap, layoutPreset, pageRankScores, scaleByPageRank, onLayoutSettled])
 
   return null
 }
@@ -321,7 +348,12 @@ function resolveHighlightSet(
   graph: GraphLike,
   highlightedNodes: Set<string>,
   selectedNodeId?: string | null,
+  pathEdgeKeys?: ReadonlySet<string>,
 ): Set<string> {
+  // 最短路径激活时优先保持完整路径节点高亮，避免检查端节点时压暗中间跳节点。
+  if (pathEdgeKeys && pathEdgeKeys.size > 0 && highlightedNodes instanceof Set && highlightedNodes.size > 0) {
+    return highlightedNodes
+  }
   if (selectedNodeId && graph.hasNode(selectedNodeId)) {
     const selectionSet = new Set<string>([selectedNodeId])
     try {
@@ -338,8 +370,13 @@ function resolveHighlightSet(
  * 把高亮基准态写入 graphology 属性。hover 结束时 EventHandler 会同步重放本函数，
  * 因此这里必须是纯属性写入（不依赖 React state，不触发重渲染）。
  */
-function applyHighlightState(graph: GraphLike, highlighted: Set<string>): void {
-  if (highlighted.size === 0) {
+function applyHighlightState(
+  graph: GraphLike,
+  highlighted: Set<string>,
+  pathEdgeKeys?: ReadonlySet<string>,
+): void {
+  const hasPathEdges = Boolean(pathEdgeKeys && pathEdgeKeys.size > 0)
+  if (highlighted.size === 0 && !hasPathEdges) {
     graph.forEachNode((n) => {
       if (!graph.hasNode(n)) return
       graph.removeNodeAttribute(n, "insightHighlight")
@@ -356,19 +393,24 @@ function applyHighlightState(graph: GraphLike, highlighted: Set<string>): void {
   graph.forEachNode((n) => {
     if (highlighted.has(n)) visibleHighlighted.add(n)
   })
-  graph.forEachNode((n) => {
-    if (!graph.hasNode(n)) return
-    if (visibleHighlighted.has(n)) {
-      graph.setNodeAttribute(n, "insightHighlight", true)
-      graph.removeNodeAttribute(n, "dimmed")
-    } else {
-      graph.setNodeAttribute(n, "dimmed", true)
-      graph.removeNodeAttribute(n, "insightHighlight")
-    }
-  })
+  if (highlighted.size > 0) {
+    graph.forEachNode((n) => {
+      if (!graph.hasNode(n)) return
+      if (visibleHighlighted.has(n)) {
+        graph.setNodeAttribute(n, "insightHighlight", true)
+        graph.removeNodeAttribute(n, "dimmed")
+      } else {
+        graph.setNodeAttribute(n, "dimmed", true)
+        graph.removeNodeAttribute(n, "insightHighlight")
+      }
+    })
+  }
   graph.forEachEdge((e, _attrs, source, target) => {
     if (!graph.hasEdge(e)) return
-    if (visibleHighlighted.has(source) && visibleHighlighted.has(target)) {
+    const isHighlightedEdge = hasPathEdges
+      ? Boolean(pathEdgeKeys?.has(`${source}->${target}`) || pathEdgeKeys?.has(`${target}->${source}`))
+      : visibleHighlighted.has(source) && visibleHighlighted.has(target)
+    if (isHighlightedEdge) {
       graph.setEdgeAttribute(e, "highlighted", true)
       graph.removeEdgeAttribute(e, "dimmed")
     } else {
@@ -378,11 +420,37 @@ function applyHighlightState(graph: GraphLike, highlighted: Set<string>): void {
   })
 }
 
-export function HighlightManager({ highlightedNodes, selectedNodeId }: { highlightedNodes: Set<string>; selectedNodeId?: string | null }) {
+/** 触发相机重置居中的轻量控制器（供磨砂顶部栏 Recenter 按钮调用）。 */
+export function SigmaCameraResetTrigger({ signal }: { signal: number }) {
+  const sigma = useSigma()
+  const prevSignalRef = useRef(signal)
+  useEffect(() => {
+    if (signal === prevSignalRef.current) return
+    prevSignalRef.current = signal
+    try {
+      sigma.getCamera().animatedReset({ duration: 300 })
+    } catch (err) {
+      logger.warn("SigmaGraphViews", "SigmaCameraResetTrigger animatedReset failed", { error: toErrorMessage(err) })
+    }
+  }, [signal, sigma])
+  return null
+}
+
+export function HighlightManager({
+  highlightedNodes,
+  selectedNodeId,
+  pathEdgeKeys,
+}: {
+  highlightedNodes: Set<string>
+  selectedNodeId?: string | null
+  pathEdgeKeys?: ReadonlySet<string>
+}) {
   const sigma = useSigma()
   // P0-1 三重加固：mounted 守卫 + 世代令牌（stale 闭包 refresh 直接丢弃，fail-closed）。
   const mountedRef = useRef(true)
   const genRef = useRef(0)
+
+  sigmaHighlightRegistry.set(sigma, { highlightedNodes, selectedNodeId, pathEdgeKeys })
 
   useEffect(() => {
     mountedRef.current = true
@@ -395,7 +463,11 @@ export function HighlightManager({ highlightedNodes, selectedNodeId }: { highlig
     }
     // 空图守卫：无节点时高亮 mutation 与 refresh 均为无用功，直接返回。
     if (graph.order === 0) return
-    applyHighlightState(graph, resolveHighlightSet(graph, highlightedNodes, selectedNodeId))
+    applyHighlightState(
+      graph,
+      resolveHighlightSet(graph, highlightedNodes, selectedNodeId, pathEdgeKeys),
+      pathEdgeKeys,
+    )
     // 世代令牌 + unmount 双检：任一失配说明本闭包已过期，丢弃 refresh（#37 根因：kill 后 stale 刷）。
     /* v8 ignore next -- 台账 sigma-graph-views.tsx L356：世代令牌读取到本行之间是同步代码（无 await/yield），React cleanup 只在提交/卸载时执行，无法在同步函数体内插队，故本守卫恒为假（纯防御双检） */
     if (!mountedRef.current || gen !== genRef.current) return
@@ -407,7 +479,11 @@ export function HighlightManager({ highlightedNodes, selectedNodeId }: { highlig
     return () => {
       mountedRef.current = false
     }
-  }, [sigma, highlightedNodes, selectedNodeId])
+  }, [sigma, highlightedNodes, selectedNodeId, pathEdgeKeys])
+
+  useEffect(() => () => {
+    sigmaHighlightRegistry.delete(sigma)
+  }, [sigma])
 
   return null
 }
@@ -466,22 +542,51 @@ export function CameraFocusController({
   return null
 }
 
+function applyEnterNodeHoverState(graph: GraphLike, node: string): void {
+  graph.setNodeAttribute(node, "hovering", true)
+  const neighbors = new Set(graph.neighbors(node))
+  neighbors.add(node)
+  graph.forEachNode((n) => {
+    if (neighbors.has(n)) {
+      graph.removeNodeAttribute(n, "dimmed")
+    } else {
+      graph.setNodeAttribute(n, "dimmed", true)
+    }
+  })
+  graph.forEachEdge((e, _attrs, source, target) => {
+    if (source !== node && target !== node) {
+      graph.setEdgeAttribute(e, "dimmed", true)
+    } else {
+      graph.setEdgeAttribute(e, "highlighted", true)
+    }
+  })
+}
+
 export function EventHandler({
   onNodeClick,
+  onNodeCtrlClick,
   onNodeDoubleClick,
   onNodeContextMenu,
+  onNodeHover,
   onStageClick,
   highlightedNodes,
   selectedNodeId,
+  pathEdgeKeys,
 }: {
   onNodeClick: (nodeId: string) => void
+  /** Ctrl/Cmd+点击节点用于多选对比与路径探查（nmem 交互） */
+  onNodeCtrlClick?: (nodeId: string) => void
   onNodeDoubleClick: (nodeId: string) => void
   onNodeContextMenu: (nodeId: string, x: number, y: number) => void
+  /** 悬停节点变化回调（驱动 nmem 悬浮微卡） */
+  onNodeHover?: (nodeId: string | null) => void
   onStageClick?: () => void
   /** 批量高亮集合（图例社区/孤立节点）：hover 结束时用于同步恢复基准态。 */
   highlightedNodes?: Set<string>
   /** 当前选中节点：非空时 hover 结束恢复到“选中 + 1 度邻居”基准态。 */
   selectedNodeId?: string | null
+  /** 最短路径边集合：hover 结束时与 HighlightManager 一致恢复路径边高亮。 */
+  pathEdgeKeys?: ReadonlySet<string>
 }) {
   const registerEvents = useRegisterEvents()
   const sigma = useSigma()
@@ -524,12 +629,17 @@ export function EventHandler({
 
   useEffect(() => {
     registerEvents({
-      clickNode: ({ node }) => {
+      clickNode: (payload: SigmaNodeEventPayload) => {
         if (draggedMovedRef.current) {
           draggedMovedRef.current = false
           return
         }
-        onNodeClick(node)
+        const rawEvent = payload?.event?.original as MouseEvent | undefined
+        if (onNodeCtrlClick && rawEvent && (rawEvent.ctrlKey || rawEvent.metaKey)) {
+          onNodeCtrlClick(payload.node)
+          return
+        }
+        onNodeClick(payload.node)
       },
       doubleClickNode: ({ node }) => {
         if (draggedMovedRef.current) {
@@ -572,46 +682,29 @@ export function EventHandler({
         onStageClick?.()
       },
       enterNode: ({ node }) => {
-        const container = sigma.getContainer()
-        container.style.cursor = "pointer"
-        const graph = sigma.getGraph()
-        graph.setNodeAttribute(node, "hovering", true)
-        const neighbors = new Set(graph.neighbors(node))
-        neighbors.add(node)
-        graph.forEachNode((n) => {
-          if (neighbors.has(n)) {
-            // 悬停集合内必须撤销基准态的置灰，否则 hover 预览会与选中集取交集，
-            // 看起来“悬停无反应”（选区外的节点永远亮不起来）。
-            graph.removeNodeAttribute(n, "dimmed")
-          } else {
-            graph.setNodeAttribute(n, "dimmed", true)
-          }
-        })
-        graph.forEachEdge((e, _attrs, source, target) => {
-          if (source !== node && target !== node) {
-            graph.setEdgeAttribute(e, "dimmed", true)
-          } else {
-            graph.setEdgeAttribute(e, "highlighted", true)
-          }
-        })
+        sigma.getContainer().style.cursor = "pointer"
+        applyEnterNodeHoverState(sigma.getGraph(), node)
         sigma.refresh()
+        onNodeHover?.(node)
       },
       leaveNode: () => {
         if (draggedNodeRef.current) return
-        const container = sigma.getContainer()
-        container.style.cursor = "default"
+        onNodeHover?.(null)
+        sigma.getContainer().style.cursor = "default"
         const graph = sigma.getGraph()
         graph.forEachNode((n) => {
           graph.removeNodeAttribute(n, "hovering")
         })
-        // 同步恢复基准高亮（选中/批量），而不是清空：
-        // sigma 在同一次 mousemove 内先发 leaveNode 再发 enterNode，
-        // 若这里走异步 state 重放，必然晚于 enterNode 的 hover 置灰并把它抹掉。
-        applyHighlightState(graph, resolveHighlightSet(graph, baseHighlight, selectedNodeId))
+        // 同步恢复基准高亮（选中/批量/最短路径边），避免异步 state 重放晚于 enterNode
+        applyHighlightState(
+          graph,
+          resolveHighlightSet(graph, baseHighlight, selectedNodeId, pathEdgeKeys),
+          pathEdgeKeys,
+        )
         sigma.refresh()
       },
     })
-  }, [registerEvents, sigma, onNodeClick, onNodeDoubleClick, onNodeContextMenu, moveDraggedNode, releaseDraggedNode, onStageClick, baseHighlight, selectedNodeId])
+  }, [registerEvents, sigma, onNodeClick, onNodeCtrlClick, onNodeDoubleClick, onNodeContextMenu, onNodeHover, moveDraggedNode, releaseDraggedNode, onStageClick, baseHighlight, selectedNodeId, pathEdgeKeys])
 
   return null
 }

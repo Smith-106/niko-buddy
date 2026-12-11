@@ -791,6 +791,54 @@ describe("outlineDataSource / chapterOutlineDataSource", () => {
     await expect(chapterOutlineDataSource.load(context)).resolves.toBe("第三章细纲")
     expect(mocks.readChapterOutlineContent).toHaveBeenCalledWith("E:/Novel", 3, undefined)
   })
+
+  it("chapterOutlineDataSource.load: outline-model 含该章 6 要素 sceneBeats 时拼接注入上下文块", async () => {
+    mocks.readChapterOutlineContent.mockResolvedValue("第三章细纲")
+    mocks.readFile.mockResolvedValueOnce(
+      JSON.stringify({
+        schemaVersion: 2,
+        updatedAt: "2026-12-11",
+        volumes: [
+          {
+            number: 1,
+            title: "第一卷",
+            arc: "崛起",
+            chapters: [
+              {
+                id: "v01c003",
+                volume: 1,
+                chapter: 3,
+                title: "演武场惊变",
+                pov: "林渊",
+                arc: "",
+                entities: ["林渊"],
+                foreshadow: { plant: [], payoff: [] },
+                constraints: [],
+                prose: { goal: "破局", scenes: [], emotion: "" },
+                sceneBeats: [
+                  {
+                    id: "b3-1",
+                    title: "强敌压境",
+                    entryState: "林渊负伤登台",
+                    goal: "撑过三招",
+                    keyChoice: "引爆残剑剑气",
+                    consequence: "震退对手但经脉受损",
+                    exitState: "赢得喘息并引出幕后长老",
+                    sceneFunction: "cliffhanger",
+                  },
+                ],
+                updatedAt: "2026-12-11",
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    const result = await chapterOutlineDataSource.load(context)
+    expect(result).toContain("第三章细纲")
+    expect(result).toContain("【第3章 场景细纲（6要素节拍）】（演武场惊变）")
+    expect(result).toContain("关键选择：引爆残剑剑气")
+  })
 })
 
 describe("volumeContextDataSource", () => {

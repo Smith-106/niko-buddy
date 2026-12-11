@@ -15,7 +15,10 @@
  * 时同步更新, 不引入新反模式)。
  */
 import { loadEmotionalArcs, emotionalArcsToContextText, type EmotionalArcStore } from "./emotional-arcs"
-import { logger } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { loadOutlineModel } from "./outline-model-store"
+import { flattenOutlineChapters } from "./outline-model"
+import { formatSceneBeatsForContext } from "./scene-beats"
 import { loadSubplotBoard, subplotBoardToContextText } from "./subplot-board"
 import { loadResourceLedger, resourceLedgerToContextText, type ResourceEntry, type ResourceLedgerStore } from "./resource-ledger"
 import { loadEmotionLedger, emotionLedgerToContextText } from "./emotion-ledger"
@@ -482,4 +485,27 @@ export async function readAuraEvolutionText(pp: string, options?: ContextProject
     logger.warn("context-derived-stores", "silent-degrade: 降级返回空值（吞错已标记）", { line: 99 })
   }
   return ""
+}
+
+/**
+ * 读取指定章节在 `.novel/outline-model.json` 中编排的 6 要素场景细纲，
+ * 无细纲或加载异常时降级返回空字符串（零副作用）。
+ */
+export async function readChapterSceneBeatsText(
+  projectPath: string,
+  chapterNumber: number,
+): Promise<string> {
+  try {
+    const loaded = await loadOutlineModel(projectPath)
+    if (!loaded?.model) return ""
+    const target = flattenOutlineChapters(loaded.model).find((ch) => ch.chapter === chapterNumber)
+    if (!target?.sceneBeats || target.sceneBeats.length === 0) return ""
+    return formatSceneBeatsForContext(chapterNumber, target.title, target.sceneBeats)
+  } catch (err) {
+    logger.warn("context-derived-stores", "loadOutlineModel fallback empty in readChapterSceneBeatsText", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+    return ""
+  }
 }

@@ -1,7 +1,7 @@
-import { useEffect, type Dispatch, type SetStateAction } from "react"
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react"
 import { SigmaContainer, useSetSettings } from "@react-sigma/core"
 import type { Settings } from "sigma/settings"
-import { Crosshair, Download, FileText, Network, Upload } from "lucide-react"
+import { Crosshair, Download, FileText, Network, Pause, Play, Upload } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { Button } from "@/components/ui/button"
@@ -22,12 +22,17 @@ import {
   EventHandler,
   GraphLoader,
   HighlightManager,
+  SigmaCameraResetTrigger,
   SigmaResizeRefresher,
   type ColorMode,
 } from "./sigma-graph-views"
 import { NodeInspectorDrawer } from "./node-inspector-drawer"
 import { GraphNodeSearch } from "./graph-node-search"
 import { GraphLegend } from "./graph-legend"
+import { GraphCommunityBubblesOverlay } from "./graph-community-bubbles-overlay"
+import { GraphLassoOverlay } from "./graph-lasso-overlay"
+import { GraphHoverCardLive, type GraphHoverChannel } from "./graph-hover-card"
+import type { PageRankResult } from "@/lib/graph-algorithms"
 import { BatchExtractScopeDialog } from "@/components/layout/knowledge-tree"
 
 async function openProjectFromGraph() {
@@ -187,7 +192,7 @@ export interface GraphFocusStatusBarProps {
 export function GraphFocusStatusBar(props: GraphFocusStatusBarProps) {
   const { t } = useTranslation()
   return (
-    <div className="absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 py-1 pl-3 pr-1.5 text-xs elevation-3 backdrop-blur-sm">
+    <div className="absolute top-3 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 py-1 pl-3 pr-1.5 text-xs elevation-3 backdrop-blur-sm">
       <Crosshair className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       {!props.focusActive ? (
         <button type="button" className="inline-flex min-h-6 items-center rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onEnableFocus}>
@@ -230,11 +235,56 @@ export interface GraphChapterTimelineBarProps {
 
 export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxChapter }: GraphChapterTimelineBarProps) {
   const { t } = useTranslation()
+  const [playing, setPlaying] = useState(false)
+  const { min: minChapter, max: maxChapterBound, current: currentChapter } = chapterRange
+
+  useEffect(() => {
+    if (!playing) return
+    if (minChapter >= maxChapterBound) {
+      setPlaying(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      const next = currentChapter + 1
+      if (next >= maxChapterBound) {
+        onChangeMaxChapter(null)
+        setPlaying(false)
+      } else {
+        onChangeMaxChapter(next)
+      }
+    }, 900)
+    return () => clearTimeout(timer)
+  }, [playing, minChapter, currentChapter, maxChapterBound, onChangeMaxChapter])
+
+  const handleTogglePlay = () => {
+    if (minChapter >= maxChapterBound) return
+    if (playing) {
+      setPlaying(false)
+      return
+    }
+    if (currentChapter >= maxChapterBound) {
+      onChangeMaxChapter(minChapter)
+    }
+    setPlaying(true)
+  }
+
   return (
     <div
-      className="absolute top-12 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 px-3 py-1 text-xs elevation-3 backdrop-blur-sm"
+      className="absolute bottom-3 right-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-full border border-border/80 bg-background/90 px-3 py-1 text-xs elevation-3 backdrop-blur-md sm:max-w-[calc(100%-17.5rem)]"
       data-testid="graph-chapter-timeline"
     >
+      <button
+        type="button"
+        data-testid="graph-chapter-timeline-play"
+        disabled={minChapter >= maxChapterBound}
+        aria-pressed={playing}
+        aria-label={playing ? t("graph.nmem.timelinePause") : t("graph.nmem.timelinePlay")}
+        title={playing ? t("graph.nmem.timelinePause") : t("graph.nmem.timelinePlay")}
+        onClick={handleTogglePlay}
+        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {playing ? <Pause className="h-3 w-3" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
+      </button>
       <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       <span className="shrink-0 tabular-nums text-muted-foreground">
         {t("graph.chapterUpTo", { current: chapterRange.current, max: chapterRange.max, defaultValue: `看到第 ${chapterRange.current} 章 / 共 ${chapterRange.max} 章` })}
@@ -249,6 +299,7 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
         data-testid="graph-chapter-timeline-slider"
         className="h-6 w-36 cursor-pointer accent-primary"
         onChange={(e) => {
+          setPlaying(false)
           const v = Number(e.target.value)
           onChangeMaxChapter(Number.isFinite(v) && v < chapterRange.max ? v : null)
         }}
@@ -258,7 +309,10 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
           type="button"
           data-testid="graph-chapter-timeline-reset"
           className="inline-flex min-h-6 items-center shrink-0 rounded-full px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => onChangeMaxChapter(null)}
+          onClick={() => {
+            setPlaying(false)
+            onChangeMaxChapter(null)
+          }}
         >
           {t("graph.reset", { defaultValue: "重置" })}
         </button>
@@ -341,7 +395,89 @@ export interface GraphCanvasStageProps {
   onShowAllTypes: () => void
   onToggleOrphan: () => void
   onToggleType: (type: string) => void
-  onSelectCommunity: (memberIds: string[], isActive: boolean) => void
+  onSelectCommunity: (memberIds: string[], isActive: boolean, communityId?: number) => void
+  /** nmem 升级扩展 Props（可选，保证向后兼容） */
+  useTopWorkbenchChrome?: boolean
+  showBubbles?: boolean
+  activeCommunityId?: number | null
+  lassoActive?: boolean
+  recenterSignal?: number
+  pageRankScores?: ReadonlyMap<string, number>
+  pageRankResult?: PageRankResult | null
+  scaleByPageRank?: boolean
+  pathEdgeKeys?: ReadonlySet<string>
+  hoverChannel?: GraphHoverChannel
+  hoverSuppressed?: boolean
+  focusActive?: boolean
+  hopsMap?: ReadonlyMap<string, number>
+  onNodeCtrlClick?: (nodeId: string) => void
+  onNodeHover?: (nodeId: string | null) => void
+  onLassoSelectNodes?: (nodeIds: string[]) => void
+}
+
+function SigmaStageCanvas({ props }: { props: GraphCanvasStageProps }) {
+  return (
+    <ErrorBoundary>
+      <SigmaContainer
+        key={`${props.sigmaKey}-${props.edgeStyle}`}
+        style={{ width: "100%", height: "100%", background: "transparent" }}
+        settings={props.sigmaSettings}
+      >
+        <SigmaThemeSync colorsRef={props.themeColorsRef} isDark={props.isDarkTheme} />
+        <GraphLoader
+          nodes={props.displayNodes}
+          edges={props.displayEdges}
+          layoutPreset={props.layoutPreset}
+          colorMode={props.colorMode}
+          novelMode={props.novelMode}
+          graphMode={props.graphMode}
+          labelDisplayMode={props.labelDisplayMode}
+          edgeColorHex={props.edgeColorHex}
+          edgeStrengthPercent={props.edgeStrengthPercent}
+          edgeLabelsAlwaysVisible={props.edgeLabelsAlwaysVisible}
+          visualSettings={props.visualSettings}
+          foreshadowingStatusMap={props.foreshadowingStatusMap}
+          pageRankScores={props.pageRankScores}
+          scaleByPageRank={props.scaleByPageRank}
+          onLayoutSettled={props.onLayoutSettled}
+        />
+        <EventHandler
+          onNodeClick={props.onNodeClick}
+          onNodeCtrlClick={props.onNodeCtrlClick}
+          onNodeDoubleClick={props.onNodeDoubleClick}
+          onNodeContextMenu={props.onNodeContextMenu}
+          onNodeHover={props.onNodeHover}
+          onStageClick={props.onStageClick}
+          highlightedNodes={props.highlightedNodes}
+          selectedNodeId={props.inspectorNodeId}
+          pathEdgeKeys={props.pathEdgeKeys}
+        />
+        <HighlightManager
+          highlightedNodes={props.highlightedNodes}
+          selectedNodeId={props.inspectorNodeId}
+          pathEdgeKeys={props.pathEdgeKeys}
+        />
+        <CameraFocusController
+          targetNodeId={props.cameraFocus?.nodeId ?? null}
+          nonce={props.cameraFocus?.nonce ?? 0}
+          layoutSignal={props.layoutSignal}
+        />
+        <SigmaCameraResetTrigger signal={props.recenterSignal ?? 0} />
+        <GraphCommunityBubblesOverlay
+          enabled={Boolean(props.showBubbles)}
+          communities={props.communities}
+          isDarkTheme={props.isDarkTheme}
+          activeCommunityId={props.activeCommunityId ?? null}
+        />
+        <GraphLassoOverlay
+          active={Boolean(props.lassoActive)}
+          onSelectNodes={props.onLassoSelectNodes ?? (() => undefined)}
+        />
+        <SigmaResizeRefresher />
+        <ZoomControls />
+      </SigmaContainer>
+    </ErrorBoundary>
+  )
 }
 
 /** 渲染核心图谱画布（Sigma/文档/导图模式）、详情抽屉、搜索框、批量提取与图例 */
@@ -365,51 +501,18 @@ export function GraphCanvasStage(props: GraphCanvasStageProps) {
       ) : props.displayMode === "mindmap" ? (
         <MindMapGraphView mindMap={props.graphMindMap} />
       ) : (
-        <ErrorBoundary>
-          <SigmaContainer
-            key={`${props.sigmaKey}-${props.edgeStyle}`}
-            style={{ width: "100%", height: "100%", background: "transparent" }}
-            settings={props.sigmaSettings}
-          >
-            <SigmaThemeSync colorsRef={props.themeColorsRef} isDark={props.isDarkTheme} />
-            <GraphLoader
-              nodes={props.displayNodes}
-              edges={props.displayEdges}
-              layoutPreset={props.layoutPreset}
-              colorMode={props.colorMode}
-              novelMode={props.novelMode}
-              graphMode={props.graphMode}
-              labelDisplayMode={props.labelDisplayMode}
-              edgeColorHex={props.edgeColorHex}
-              edgeStrengthPercent={props.edgeStrengthPercent}
-              edgeLabelsAlwaysVisible={props.edgeLabelsAlwaysVisible}
-              visualSettings={props.visualSettings}
-              foreshadowingStatusMap={props.foreshadowingStatusMap}
-              onLayoutSettled={props.onLayoutSettled}
-            />
-            <EventHandler
-              onNodeClick={props.onNodeClick}
-              onNodeDoubleClick={props.onNodeDoubleClick}
-              onNodeContextMenu={props.onNodeContextMenu}
-              onStageClick={props.onStageClick}
-              highlightedNodes={props.highlightedNodes}
-              selectedNodeId={props.inspectorNodeId}
-            />
-            <HighlightManager highlightedNodes={props.highlightedNodes} selectedNodeId={props.inspectorNodeId} />
-            <CameraFocusController targetNodeId={props.cameraFocus?.nodeId ?? null} nonce={props.cameraFocus?.nonce ?? 0} layoutSignal={props.layoutSignal} />
-            <SigmaResizeRefresher />
-            <ZoomControls />
-          </SigmaContainer>
-        </ErrorBoundary>
+        <SigmaStageCanvas props={props} />
       )}
 
-      {props.displayMode === "graph" && props.inspectorNode && (
+      {!props.useTopWorkbenchChrome && props.displayMode === "graph" && props.inspectorNode && (
         <NodeInspectorDrawer
           node={props.inspectorNode}
           nodes={props.nodes}
           edges={props.edges}
+          isDarkTheme={props.isDarkTheme}
           onSelectNode={props.onInspectorSelectNode}
           onOpenWiki={(path) => {
+            // 章节时间轴防剧透契约：仅允许打开当前时间轴可见节点的 Wiki 档案
             const target = props.timelineNodes.find((n) => n.path === path)
             if (target) props.onOpenNodeFileAndSwitchWiki(target)
           }}
@@ -419,7 +522,22 @@ export function GraphCanvasStage(props: GraphCanvasStageProps) {
         />
       )}
 
-      {props.searchVisible && (
+      {props.displayMode === "graph" && props.hoverChannel && (
+        <GraphHoverCardLive
+          channel={props.hoverChannel}
+          suppressed={Boolean(props.hoverSuppressed)}
+          isDarkTheme={props.isDarkTheme}
+          displayNodes={props.displayNodes}
+          allEdges={props.edges}
+          nodeTypeLabels={props.nodeTypeLabels}
+          communities={props.communities}
+          pageRankResult={props.pageRankResult ?? null}
+          focusActive={Boolean(props.focusActive)}
+          hopsMap={props.hopsMap ?? new Map()}
+        />
+      )}
+
+      {!props.useTopWorkbenchChrome && props.searchVisible && (
         <div className="absolute top-3 left-3 z-20">
           <GraphNodeSearch nodes={props.timelineNodes} onSelectNode={props.onSearchSelectNode} />
         </div>

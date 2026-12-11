@@ -15,7 +15,7 @@ import { extractChapterNumber, flattenMdFiles } from "./chapter-utils"
 import { listSnapshots, loadSnapshot, type ChapterSnapshot } from "./chapter-ingest"
 import { loadChapterSummaries, chapterSummariesToContextText } from "./chapter-summaries"
 import { loadRevisionFeedbackForContext, createEmptyRevisionFeedback, type NovelRevisionFeedback } from "./revision-feedback"
-import { readCognitionStatesText } from "./context-derived-stores"
+import { readCognitionStatesText, readChapterSceneBeatsText } from "./context-derived-stores"
 import { getChapterVolumes } from "./volume"
 import { readSoulDoc } from "./soul-doc"
 import { buildWritingStyleContext, buildWritingStyleVoiceGuide } from "./writing-style-store"
@@ -234,7 +234,12 @@ export const chapterOutlineDataSource: DataSource<string> = {
   priority: 2,
   async load(context: ContextLoadContext): Promise<string> {
     if (!context.chapterNumber) return ""
-    return await readChapterOutlineContent(context.projectPath, context.chapterNumber, context.buildSession)
+    const [outlineText, beatsBlock] = await Promise.all([
+      readChapterOutlineContent(context.projectPath, context.chapterNumber, context.buildSession),
+      readChapterSceneBeatsText(context.projectPath, context.chapterNumber),
+    ])
+    if (!beatsBlock) return outlineText
+    return joinNonEmpty([outlineText, beatsBlock], "\n\n")
   },
 }
 

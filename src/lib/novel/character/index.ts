@@ -13,8 +13,22 @@ export type { CharacterAura, CharacterAuraBinding, CharacterAuraInput, Character
 export { normalizeCharacterText, toPinyin, toSimplified } from "../character-aura-utils"
 export { appendExemplarABSample, exemplarABStats, loadCognitionState } from "../character-cognition"
 export type { CognitionState, ExemplarABSample } from "../character-cognition"
-export { loadCharacterStates, excludeDeadFromCast } from "../character-state"
-export type { CharacterState, CharacterStateStore, EmotionState } from "../character-state"
+export {
+  characterStatesToContextText,
+  createEmptyCharacterStateStore,
+  excludeDeadFromCast,
+  isCultivationGenre,
+  loadCharacterStates,
+  recordCultivationBreakthrough,
+  saveCharacterStates,
+} from "../character-state"
+export type {
+  CharacterCultivationProgress,
+  CharacterState,
+  CharacterStateStore,
+  CultivationMilestone,
+  EmotionState,
+} from "../character-state"
 export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "../dismantling"
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "../dismantling"
 export { calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionLedger } from "../emotion-ledger"

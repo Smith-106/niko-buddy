@@ -1,0 +1,371 @@
+// Copyright © Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * state-ledger-model.ts — 状态、物品与修炼进度台账纯推导与不可变编辑层（零 IO、零硬编码 CJK）。
+ */
+
+import type {
+  CharacterCultivationProgress,
+  CharacterState,
+  CharacterStateStore,
+  CultivationMilestone,
+} from "@/lib/novel/character"
+import { recordCultivationBreakthrough } from "@/lib/novel/character"
+import type {
+  ResourceEntry,
+  ResourceLedgerStore,
+  ResourceTransfer,
+} from "@/lib/novel/memory"
+
+export type StateLedgerTab = "characters" | "resources" | "cultivation"
+export type CharacterVitalFilter = "all" | "alive" | "deceased"
+export type ResourceTransferKind = "stock" | "gain" | "loss" | "transfer"
+
+export interface CharacterLedgerRow {
+  readonly character: CharacterState
+  readonly isAlive: boolean
+  readonly heldItems: readonly ResourceEntry[]
+  readonly milestoneCount: number
+  readonly latestChapter: number
+}
+
+export interface RealmBucket {
+  readonly realm: string
+  readonly count: number
+  readonly characters: readonly string[]
+}
+
+export interface StateLedgerKpis {
+  readonly totalCharacters: number
+  readonly aliveCharacters: number
+  readonly deceasedCharacters: number
+  readonly totalItems: number
+  readonly totalTransfers: number
+  readonly trackedCultivators: number
+  readonly discrepancyCount: number
+}
+
+export function isCharacterCurrentlyAlive(character: CharacterState): boolean {
+  return character.isAlive !== false && character.deathChapter == null
+}
+
+export function buildCharacterLedgerRows(
+  characters: readonly CharacterState[],
+  resources: readonly ResourceEntry[],
+): CharacterLedgerRow[] {
+  const byHolder = new Map<string, ResourceEntry[]>()
+  for (const entry of resources) {
+    const holder = entry.currentHolder.trim()
+    if (!holder) continue
+    const list = byHolder.get(holder)
+    if (list) list.push(entry)
+    else byHolder.set(holder, [entry])
+  }
+
+  return characters.map((character) => {
+    const heldItems = byHolder.get(character.characterName.trim()) ?? []
+    const latestChapter = Math.max(
+      character.lastUpdatedChapter || 0,
+      character.lastSeenChapter || 0,
+    )
+    return {
+      character,
+      isAlive: isCharacterCurrentlyAlive(character),
+      heldItems,
+      milestoneCount: character.cultivation?.milestones?.length ?? 0,
+      latestChapter,
+    }
+  })
+}
+
+export function filterCharacterLedgerRows(
+  rows: readonly CharacterLedgerRow[],
+  vitalFilter: CharacterVitalFilter,
+  query: string,
+): CharacterLedgerRow[] {
+  const needle = query.trim().toLowerCase()
+  return rows.filter((row) => {
+    if (vitalFilter === "alive" && !row.isAlive) return false
+    if (vitalFilter === "deceased" && row.isAlive) return false
+    if (!needle) return true
+    const c = row.character
+    const haystack = [
+      c.characterName,
+      c.currentLocation,
+      c.status,
+      c.cultivation?.realm ?? "",
+      c.cultivation?.stage ?? "",
+      ...c.equipment,
+      ...c.abilities,
+      ...row.heldItems.map((item) => item.item),
+    ]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(needle)
+  })
+}
+
+export function filterResourceEntries(
+  entries: readonly ResourceEntry[],
+  holderFilter: string | null,
+  query: string,
+): ResourceEntry[] {
+  const needle = query.trim().toLowerCase()
+  return entries.filter((entry) => {
+    if (holderFilter && entry.currentHolder.trim() !== holderFilter) return false
+    if (!needle) return true
+    const haystack = [
+      entry.item,
+      entry.currentHolder,
+      entry.transferredFrom ?? "",
+      entry.unit ?? "",
+      ...entry.transferHistory.flatMap((tr) => [tr.fromHolder, tr.toHolder, tr.evidence ?? ""]),
+    ]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(needle)
+  })
+}
+
+export function buildRealmDistribution(characters: readonly CharacterState[]): RealmBucket[] {
+  const map = new Map<string, string[]>()
+  for (const c of characters) {
+    const realm = c.cultivation?.realm?.trim()
+    if (!realm) continue
+    const list = map.get(realm)
+    if (list) list.push(c.characterName)
+    else map.set(realm, [c.characterName])
+  }
+  return Array.from(map.entries())
+    .map(([realm, names]) => ({ realm, count: names.length, characters: names }))
+    .sort((a, b) => b.count - a.count || a.realm.localeCompare(b.realm))
+}
+
+export function computeStateLedgerKpis(
+  characters: readonly CharacterState[],
+  resources: readonly ResourceEntry[],
+  discrepancyCount: number,
+): StateLedgerKpis {
+  let aliveCharacters = 0
+  let trackedCultivators = 0
+  for (const c of characters) {
+    if (isCharacterCurrentlyAlive(c)) aliveCharacters += 1
+    if (c.cultivation?.realm?.trim() || (c.cultivation?.milestones?.length ?? 0) > 0) {
+      trackedCultivators += 1
+    }
+  }
+  let totalTransfers = 0
+  for (const entry of resources) {
+    totalTransfers += entry.transferHistory.length
+  }
+  return {
+    totalCharacters: characters.length,
+    aliveCharacters,
+    deceasedCharacters: characters.length - aliveCharacters,
+    totalItems: resources.length,
+    totalTransfers,
+    trackedCultivators,
+    discrepancyCount,
+  }
+}
+
+export function splitCsvTokens(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,;\n\u3001\uff0c\uff1b]+/u)
+        .map((token) => token.trim())
+        .filter(Boolean),
+    ),
+  )
+}
+
+export interface CharacterEditPayload {
+  readonly characterName: string
+  readonly currentLocation: string
+  readonly status: string
+  readonly equipment: readonly string[]
+  readonly abilities: readonly string[]
+  readonly isAlive: boolean
+  readonly deathChapter?: number
+  readonly lastUpdatedChapter: number
+  readonly cultivation?: CharacterCultivationProgress
+}
+
+export function upsertCharacterInStore(
+  store: CharacterStateStore,
+  payload: CharacterEditPayload,
+  nowIso: string,
+): CharacterStateStore {
+  const cleanName = payload.characterName.trim()
+  if (!cleanName) return store
+  const idx = store.characters.findIndex((c) => c.characterName === cleanName)
+  const existing = idx >= 0 ? store.characters[idx] : undefined
+  const chapter = Math.max(1, Math.floor(payload.lastUpdatedChapter || 1))
+  const nextChar: CharacterState = {
+    characterName: cleanName,
+    currentLocation: payload.currentLocation.trim(),
+    status: payload.status.trim(),
+    equipment: [...payload.equipment],
+    abilities: [...payload.abilities],
+    relationships: existing?.relationships ? { ...existing.relationships } : {},
+    lastUpdatedChapter: chapter,
+    lastSeenChapter: Math.max(existing?.lastSeenChapter ?? 0, chapter),
+    lastUpdatedAt: nowIso,
+    ...(existing?.emotion ? { emotion: existing.emotion } : {}),
+    isAlive: payload.isAlive,
+    ...(!payload.isAlive && payload.deathChapter && payload.deathChapter > 0
+      ? { deathChapter: Math.floor(payload.deathChapter) }
+      : {}),
+    ...(payload.cultivation?.realm?.trim() ? { cultivation: payload.cultivation } : existing?.cultivation ? { cultivation: existing.cultivation } : {}),
+  }
+
+  const nextCharacters =
+    idx >= 0
+      ? store.characters.map((c, i) => (i === idx ? nextChar : c))
+      : [...store.characters, nextChar]
+  return { characters: nextCharacters, lastUpdated: nowIso }
+}
+
+export function applyBreakthroughInStore(
+  store: CharacterStateStore,
+  characterName: string,
+  milestone: CultivationMilestone,
+  system: string,
+  bottleneck: string,
+  powerNote: string,
+  nowIso: string,
+): CharacterStateStore {
+  const nextCharacters = store.characters.map((c) => {
+    if (c.characterName !== characterName) return c
+    const updated = recordCultivationBreakthrough(c, milestone, nowIso)
+    const prevCult = updated.cultivation
+    if (!prevCult) return updated
+    return {
+      ...updated,
+      cultivation: {
+        ...prevCult,
+        ...(system.trim() ? { system: system.trim() } : {}),
+        ...(bottleneck.trim() ? { bottleneck: bottleneck.trim() } : { bottleneck: undefined }),
+        ...(powerNote.trim() ? { powerNote: powerNote.trim() } : { powerNote: undefined }),
+      },
+    }
+  })
+  return { characters: nextCharacters, lastUpdated: nowIso }
+}
+
+export interface NewResourceTransferPayload {
+  readonly item: string
+  readonly chapter: number
+  readonly fromHolder: string
+  readonly toHolder: string
+  readonly kind: ResourceTransferKind
+  readonly delta?: number
+  readonly unit?: string
+  readonly stockBalance?: number
+  readonly evidence?: string
+}
+
+function findMatchingResourceEntryIndex(
+  entries: readonly ResourceEntry[],
+  item: string,
+  kind: ResourceTransferKind,
+  fromHolder: string,
+  toHolder: string,
+): number {
+  const byHolder = (holder: string) =>
+    holder ? entries.findIndex((e) => e.item === item && e.currentHolder === holder) : -1
+
+  if (kind === "transfer" || kind === "loss") {
+    const fromIdx = byHolder(fromHolder)
+    if (fromIdx >= 0) return fromIdx
+    const toIdx = byHolder(toHolder)
+    if (toIdx >= 0) return toIdx
+    const sameItem = entries.filter((e) => e.item === item)
+    return sameItem.length === 1 ? entries.indexOf(sameItem[0]) : -1
+  }
+
+  // gain / stock：按接收持有者匹配（对齐 resource-ledger.ts `holder|item` 键，防止多持有者同名物品串改）
+  if (toHolder) return byHolder(toHolder)
+  const unownedIdx = entries.findIndex((e) => e.item === item && !e.currentHolder)
+  if (unownedIdx >= 0) return unownedIdx
+  const sameItem = entries.filter((e) => e.item === item)
+  return sameItem.length === 1 ? entries.indexOf(sameItem[0]) : -1
+}
+
+export function recordResourceEventInStore(
+  store: ResourceLedgerStore,
+  payload: NewResourceTransferPayload,
+  nowIso: string,
+): ResourceLedgerStore {
+  const cleanItem = payload.item.trim()
+  if (!cleanItem) return store
+  const chapter = Math.max(1, Math.floor(payload.chapter || 1))
+  const cleanFrom = payload.fromHolder.trim()
+  const cleanTo = payload.toHolder.trim()
+  const cleanUnit = payload.unit?.trim() || undefined
+  const cleanEvidence = payload.evidence?.trim() || undefined
+  const hasNumericDelta = payload.delta !== undefined && Number.isFinite(payload.delta)
+  // 遵循 resource-ledger.ts:36 有符号 delta 契约：gain 为 +N，loss 为 -N；transfer 不改总量
+  const signedDelta =
+    hasNumericDelta && payload.kind === "gain"
+      ? Math.abs(payload.delta as number)
+      : hasNumericDelta && payload.kind === "loss"
+        ? -Math.abs(payload.delta as number)
+        : undefined
+
+  const transfer: ResourceTransfer = {
+    fromChapter: chapter,
+    fromHolder: cleanFrom,
+    toHolder: cleanTo,
+    kind: payload.kind,
+    ...(signedDelta !== undefined ? { delta: signedDelta } : {}),
+    ...(cleanUnit ? { unit: cleanUnit } : {}),
+    ...(payload.kind === "stock" && payload.stockBalance !== undefined ? { stockBalance: payload.stockBalance } : {}),
+    ...(cleanEvidence ? { evidence: cleanEvidence } : {}),
+  }
+
+  const idx = findMatchingResourceEntryIndex(store.entries, cleanItem, payload.kind, cleanFrom, cleanTo)
+  if (idx < 0) {
+    const initialBalance =
+      payload.kind === "stock" ? payload.stockBalance : signedDelta
+    const created: ResourceEntry = {
+      item: cleanItem,
+      currentHolder: cleanTo || cleanFrom,
+      acquiredChapter: chapter,
+      ...(cleanFrom ? { transferredFrom: cleanFrom } : {}),
+      transferHistory: [transfer],
+      ...(cleanUnit ? { unit: cleanUnit } : {}),
+      ...(initialBalance !== undefined ? { currentBalance: initialBalance } : {}),
+      lastAuditedChapter: chapter,
+    }
+    return { entries: [...store.entries, created], lastUpdated: nowIso }
+  }
+
+  const nextEntries = store.entries.map((entry, i) => {
+    if (i !== idx) return entry
+    const nextHistory = [...entry.transferHistory, transfer].sort((a, b) => a.fromChapter - b.fromChapter)
+    let nextBalance = entry.currentBalance
+    if (payload.kind === "stock" && payload.stockBalance !== undefined) {
+      nextBalance = payload.stockBalance
+    } else if (signedDelta !== undefined) {
+      nextBalance = (entry.currentBalance ?? 0) + signedDelta
+    }
+    const nextHolder =
+      payload.kind === "transfer"
+        ? cleanTo || entry.currentHolder
+        : cleanTo || entry.currentHolder
+    return {
+      ...entry,
+      currentHolder: nextHolder,
+      ...(cleanFrom ? { transferredFrom: cleanFrom } : {}),
+      ...(cleanUnit ? { unit: cleanUnit } : {}),
+      ...(nextBalance !== undefined ? { currentBalance: nextBalance } : {}),
+      lastAuditedChapter: Math.max(entry.lastAuditedChapter ?? 0, chapter),
+      transferHistory: nextHistory,
+    }
+  })
+
+  return { entries: nextEntries, lastUpdated: nowIso }
+}

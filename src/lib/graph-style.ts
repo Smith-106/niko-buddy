@@ -2,6 +2,21 @@ import { GRAPH_MODE_PRESETS, type GraphMode } from "./graph-mode"
 import type { GraphVisualTier } from "./graph-layout"
 import type { GraphNode } from "./wiki-graph"
 
+export const COMMUNITY_COLORS = [
+  "#60a5fa",  // blue-400
+  "#4ade80",  // green-400
+  "#fb923c",  // orange-400
+  "#c084fc",  // purple-400
+  "#f87171",  // red-400
+  "#2dd4bf",  // teal-400
+  "#facc15",  // yellow-400
+  "#f472b6",  // pink-400
+  "#a78bfa",  // violet-400
+  "#38bdf8",  // sky-400
+  "#34d399",  // emerald-400
+  "#fbbf24",  // amber-400
+]
+
 export const NODE_TYPE_COLORS: Record<string, string> = {
   entity: "#60a5fa",    // blue-400
   concept: "#c084fc",   // purple-400
@@ -63,6 +78,12 @@ export function mixColor(color1: string, color2: string, ratio: number): string 
   const g = Math.round(g1 + (g2 - g1) * ratio)
   const b = Math.round(b1 + (b2 - b1) * ratio)
   return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`
+}
+
+/** 将偏亮的主题色/社区色在浅色（宣纸/护眼/日间）主题下深色化，保障胶囊与文字 >= 4.5:1 对比度。 */
+export function getReadableAccentColor(hex: string, isDarkTheme: boolean): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return hex
+  return isDarkTheme ? hex : mixColor(hex, "#0f172a", 0.45)
 }
 
 export function nodeSize(linkCount: number, maxLinks: number, visualSettings: GraphVisualTier): number {

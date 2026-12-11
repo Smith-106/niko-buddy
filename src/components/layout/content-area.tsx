@@ -190,6 +190,16 @@ const ForeshadowingStudioView = lazy(async () => {
   return { default: mod.ForeshadowingStudioView }
 })
 
+const StateLedgerView = lazy(async () => {
+  const mod = await import("@/components/novel/state-ledger-view")
+  return { default: mod.StateLedgerView }
+})
+
+const SceneBeatsView = lazy(async () => {
+  const mod = await import("@/components/novel/scene-beats-view")
+  return { default: mod.SceneBeatsView }
+})
+
 function LoadingView() {
   const { t } = useTranslation()
   return (
@@ -197,6 +207,21 @@ function LoadingView() {
       <span>{t("common.loading")}</span>
     </div>
   )
+}
+
+function renderExtendedStudioView(activeView: string) {
+  switch (activeView) {
+    case "statusDashboard":
+      return <Suspense fallback={<LoadingView />}><StatusDashboardView /></Suspense>
+    case "foreshadowingMap":
+      return <Suspense fallback={<LoadingView />}><ForeshadowingStudioView /></Suspense>
+    case "stateLedger":
+      return <Suspense fallback={<LoadingView />}><StateLedgerView /></Suspense>
+    case "sceneBeats":
+      return <Suspense fallback={<LoadingView />}><SceneBeatsView /></Suspense>
+    default:
+      return null
+  }
 }
 
 export function ContentArea() {
@@ -272,10 +297,10 @@ export function ContentArea() {
         )
         break
       case "statusDashboard":
-        content = <Suspense fallback={<LoadingView />}><StatusDashboardView /></Suspense>
-        break
       case "foreshadowingMap":
-        content = <Suspense fallback={<LoadingView />}><ForeshadowingStudioView /></Suspense>
+      case "stateLedger":
+      case "sceneBeats":
+        content = renderExtendedStudioView(activeView)
         break
       case "reviewCenter":
         content = (

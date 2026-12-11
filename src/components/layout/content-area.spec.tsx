@@ -99,6 +99,14 @@ vi.mock("@/components/novel/foreshadowing-studio-view", () => ({
   ForeshadowingStudioView: () => <div>mock-foreshadowing-studio</div>,
 }))
 
+vi.mock("@/components/novel/state-ledger-view", () => ({
+  StateLedgerView: () => <div>mock-state-ledger</div>,
+}))
+
+vi.mock("@/components/novel/scene-beats-view", () => ({
+  SceneBeatsView: () => <div>mock-scene-beats</div>,
+}))
+
 vi.mock("@/components/novel/backup-export-view", () => ({
   BackupExportView: () => <div>mock-backup-export</div>,
 }))
@@ -380,6 +388,8 @@ describe("ContentArea — W3 剩余视图全路由", () => {
     ["skillFavorites", "mock-skill-library"],
     ["statusDashboard", "mock-status-dashboard"],
     ["foreshadowingMap", "mock-foreshadowing-studio"],
+    ["stateLedger", "mock-state-ledger"],
+    ["sceneBeats", "mock-scene-beats"],
     ["backupExport", "mock-backup-export"],
     ["diagnosticsCenter", "mock-diagnostics"],
     ["canonEditor", "mock-canon-editor"],

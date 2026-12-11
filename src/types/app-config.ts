@@ -443,3 +443,5 @@ export type AppActiveView =
   | "exportCenter"
   | "statusDashboard"
   | "foreshadowingMap"
+  | "stateLedger"
+  | "sceneBeats"
