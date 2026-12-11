@@ -231,6 +231,8 @@ describe("Visual Batch 2 Modules", () => {
     )
     fireEvent.click(screen.getByTestId("creative-signal-tile-fts-index"))
     expect(onOpenView).toHaveBeenCalledWith("diagnosticsCenter")
+    fireEvent.click(screen.getByTestId("gate-pipeline-node-consistency"))
+    expect(onOpenView).toHaveBeenCalledWith("reviewCenter")
 
     cleanup()
     const items: ReviewItem[] = [

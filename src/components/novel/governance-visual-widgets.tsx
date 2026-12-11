@@ -19,12 +19,6 @@ import type { NavView } from "@/components/layout/nav-items"
 
 type EvidenceGateCard = EvidenceSnapshot["cards"][number]
 
-const GATE_CODES: Record<string, string> = {
-  consistency: "P0",
-  anti_ai: "P1",
-  quality: "P2",
-}
-
 function resolveGateTitle(gate: string, t: TFunction): string {
   switch (gate) {
     case "consistency":
@@ -93,7 +87,6 @@ export function GatePipelineTrack({
         <span className="text-[11px] text-muted-foreground">
           {snapshot.blocked && snapshot.blockingGate
             ? t("visualStudio.governance.blockedAt", {
-                code: GATE_CODES[snapshot.blockingGate] ?? "",
                 title: resolveGateTitle(snapshot.blockingGate, t),
               })
             : snapshot.cards.some((c) => c.hasEvent)
@@ -103,7 +96,6 @@ export function GatePipelineTrack({
       </div>
       <div className="grid gap-2 sm:grid-cols-3">
         {cards.map((card, index) => {
-          const code = GATE_CODES[card.gate] ?? `P${index}`
           const title = resolveGateTitle(card.gate, t)
           const style = gateVisualStyle(card)
           const isPrimaryBlocker = snapshot.blocked && snapshot.blockingGate === card.gate
@@ -113,7 +105,7 @@ export function GatePipelineTrack({
               <div className="min-w-0 space-y-1">
                 <div className="flex items-center gap-1.5">
                   <span className="rounded bg-foreground/10 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-foreground">
-                    {code}
+                    {t("visualStudio.governance.stageStep", { step: index + 1 })}
                   </span>
                   <span className="truncate text-xs font-semibold text-foreground">{title}</span>
                 </div>
@@ -133,7 +125,13 @@ export function GatePipelineTrack({
                   ) : null}
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1 pt-0.5">
+              <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
+                {interactive && isPrimaryBlocker ? (
+                  <span className="inline-flex items-center gap-0.5 rounded-md bg-destructive/15 px-1.5 py-0.5 text-[11px] font-medium text-destructive">
+                    {t("visualStudio.governance.actionInspect")}
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  </span>
+                ) : null}
                 {style.icon === "pass" ? (
                   <CheckCircle2 className="h-4 w-4 text-success" aria-hidden="true" />
                 ) : style.icon === "fail" ? (
@@ -141,9 +139,6 @@ export function GatePipelineTrack({
                 ) : (
                   <CircleDashed className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                 )}
-                {index < cards.length - 1 ? (
-                  <ArrowRight className="hidden h-3 w-3 text-muted-foreground/60 sm:inline" aria-hidden="true" />
-                ) : null}
               </div>
             </div>
           )
@@ -354,6 +349,7 @@ export function FollowupVisualSummary({
   novelReviewEntries,
   loopClosureRate,
   typeLabels,
+  onSelectGate,
 }: {
   readonly snapshot: EvidenceSnapshot | null
   readonly pendingCount: number
@@ -362,6 +358,7 @@ export function FollowupVisualSummary({
   readonly novelReviewEntries: readonly NovelReviewEntry[]
   readonly loopClosureRate: number | null
   readonly typeLabels: Readonly<Record<ReviewItem["type"], string>>
+  readonly onSelectGate?: (gate: string) => void
 }) {
   const { t } = useTranslation()
   const totalTasks = pendingCount + resolvedCount
@@ -378,7 +375,7 @@ export function FollowupVisualSummary({
       aria-label={t("visualStudio.governance.followupAria")}
       className="editorial-paper-sheet mb-4 space-y-4 p-4"
     >
-      {snapshot && hasGateActivity ? <GatePipelineTrack snapshot={snapshot} /> : null}
+      {snapshot && hasGateActivity ? <GatePipelineTrack snapshot={snapshot} onSelectGate={onSelectGate} /> : null}
 
       {totalTasks > 0 ? (
         <div className="grid gap-4 md:grid-cols-[220px_1fr]">

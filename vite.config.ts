@@ -9,7 +9,7 @@ const host = process.env.TAURI_DEV_HOST
 // 端口可由环境变量覆盖（默认 2420，与 tauri devUrl / vite server 保持一致）。
 // 必要性：桌面端 `npm run tauri dev` 会长期占用 2420，而 playwright 的
 // `reuseExistingServer` 会**静默复用开发服务器**，使 e2e 退化为 dev 模式验证
-// （且 dev 的 watcher 忽略 `**/*.json`，i18n 改动看不到）。显式指定 QMAI_PORT
+// （且 dev 的 watcher 忽略非 i18n 的 `**/*.json`，本地数据改动不触发整页重载）。显式指定 QMAI_PORT
 // 可让 e2e 在空闲端口上跑真正的 `vite build` 产物。
 const port = Number(process.env.QMAI_PORT ?? 2420)
 
@@ -120,7 +120,9 @@ export default defineConfig(async () => ({
         "**/wiki/**",
         "**/target/**",
         "**/*.snapshot.*",
-        "**/*.json",
+        (filePath: string) =>
+          filePath.endsWith(".json") &&
+          !/[\\/]src[\\/]i18n[\\/][^\\/]+\.json$/i.test(filePath),
         "**/*.store",
       ],
     },

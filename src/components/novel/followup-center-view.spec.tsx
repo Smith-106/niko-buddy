@@ -479,4 +479,34 @@ describe("FollowupCenterView 修正闭环统计与门重试差分", () => {
     expect(screen.getByTestId("followup-loop-totals").textContent).toContain("失败 1 / 已闭环 0 / 误报 0 / 待闭环 1")
     expect(screen.queryByTestId("followup-retry-diffs")).toBeNull()
   })
+
+  it("作者可读交互：明细默认折叠，下一步/阻塞项/进度卡与空态按钮一键跳转正确视图", () => {
+    const ledger = appendRunEvents(createRunEventLedger(), [
+      gateRun(0, "consistency", "fail", { evidenceRefs: ["finding:1"] }),
+      gateRun(1, "anti_ai", "fail"),
+      gateRun(2, "quality", "pass"),
+    ])
+    const view = render(<FollowupCenterView projectPath="test-proj" ledger={ledger} />)
+
+    const details = screen.getByTestId("followup-advanced-telemetry") as HTMLDetailsElement
+    expect(details.open).toBe(false)
+
+    fireEvent.click(screen.getByTestId("followup-next-action"))
+    expect(useWikiStore.getState().activeView).toBe("reviewCenter")
+
+    fireEvent.click(screen.getByTestId("followup-canon-action"))
+    expect(useWikiStore.getState().activeView).toBe("canonEditor")
+
+    fireEvent.click(screen.getByTestId("followup-blocking-action-anti_ai"))
+    expect(useWikiStore.getState().activeView).toBe("antiAiRules")
+
+    fireEvent.click(screen.getByTestId("gate-pipeline-node-consistency"))
+    expect(useWikiStore.getState().activeView).toBe("reviewCenter")
+
+    view.unmount()
+    render(<FollowupCenterView projectPath="test-proj" ledger={createRunEventLedger()} />)
+    expect(screen.queryByTestId("followup-advanced-telemetry")).toBeNull()
+    fireEvent.click(screen.getByTestId("followup-continue-writing"))
+    expect(useWikiStore.getState().activeView).toBe("wiki")
+  })
 })

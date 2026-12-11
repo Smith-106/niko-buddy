@@ -73,4 +73,13 @@ i18n.on("languageChanged", (lng) => {
   syncDocumentLang(lng)
 })
 
+if (import.meta.hot) {
+  import.meta.hot.accept("./zh.json", (mod) => {
+    if (!mod) return
+    const bundle = (mod as { default?: Record<string, unknown> }).default ?? mod
+    i18n.addResourceBundle("zh", "translation", bundle, true, true)
+    i18n.emit("languageChanged", i18n.resolvedLanguage ?? i18n.language)
+  })
+}
+
 export default i18n

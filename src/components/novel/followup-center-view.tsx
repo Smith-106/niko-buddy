@@ -37,7 +37,7 @@ import type { GateRetryDiff } from "@/lib/novel/governance"
 import type { EvidenceSnapshot } from "@/lib/novel/memory"
 import type { CorrectionLoopStats, RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 import { useReviewStore, type NovelReviewEntry, type ReviewItem } from "@/stores/review-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 
 export interface FollowupCenterViewProps {
   readonly projectPath: string
@@ -65,6 +65,62 @@ function gateLabel(gate: string): string {
   if (gate === "quality") return "质量"
   /* v8 ignore next -- 台账 followup-center-view.tsx L69：唯一调用点（L220）在 snapshot.blocked 守卫内，而 blocked 定义为 blockingGate !== null（dashboard-evidence.ts L226），blockingGate 由 GATE_PRIORITY_ORDER.find 产出、GateKey 恰为 consistency/anti_ai/quality 三个字面量（audit-taxonomy.ts L78），三个分支已全覆盖 */
   return gate
+}
+
+type FollowupTargetView = WikiState["activeView"]
+
+interface GatePlainSpec {
+  readonly title: string
+  readonly stepLabel: string
+  readonly hint: string
+  readonly actionView: FollowupTargetView
+  readonly actionLabel: string
+}
+
+const GATE_PLAIN: Readonly<Record<string, GatePlainSpec>> = {
+  consistency: {
+    title: "设定一致性",
+    stepLabel: "第 1 关",
+    hint: "正文中可能存在人物、时间线或世界观设定前后矛盾，建议先核对并修正后再继续写作。",
+    actionView: "reviewCenter",
+    actionLabel: "去审查中心修复",
+  },
+  anti_ai: {
+    title: "去 AI 味检查",
+    stepLabel: "第 2 关",
+    hint: "部分句式或措辞机械感偏重，建议润色表达或调整反 AI 规则。",
+    actionView: "antiAiRules",
+    actionLabel: "去反 AI 规则修复",
+  },
+  quality: {
+    title: "文笔与质量",
+    stepLabel: "第 3 关",
+    hint: "当前章节评分未达到设定门槛，建议先查看审稿意见并润色修改。",
+    actionView: "reviewCenter",
+    actionLabel: "去审查中心查看",
+  },
+}
+
+const FALLBACK_GATE_PLAIN: GatePlainSpec = {
+  title: "稿件检查",
+  stepLabel: "检查项",
+  hint: "该项稿件检查未通过，建议前往审查中心查看详情。",
+  actionView: "reviewCenter",
+  actionLabel: "去审查中心",
+}
+
+const GATE_STATUS_PLAIN: Readonly<Record<string, string>> = {
+  pass: "通过",
+  fail: "未通过",
+  skipped: "已跳过",
+}
+
+function resolveGatePlain(gate: string): GatePlainSpec {
+  return GATE_PLAIN[gate] ?? FALLBACK_GATE_PLAIN
+}
+
+function formatGateStatusPlain(status: string | null): string {
+  return status === null ? "—" : (GATE_STATUS_PLAIN[status] ?? status)
 }
 
 function deriveLedgerMetrics(ledger: RunEventLedger | null): {
@@ -96,76 +152,261 @@ function FollowupLedgerTelemetrySection({
   loopStats,
   retryDiffs,
 }: ReturnType<typeof deriveLedgerMetrics>) {
+  const hasLoopStats = loopStats !== null && loopStats.totals.failRuns > 0
+  const hasRetryDiffs = retryDiffs.length > 0
+  if (!hasLoopStats && !hasRetryDiffs) return null
+
   return (
-    <>
-      {loopStats !== null && loopStats.totals.failRuns > 0 ? (
-        <div className="mb-3" data-testid="followup-loop-stats">
-          <h3 className="mb-1 text-xs font-semibold">
-            修正闭环统计（闭环率 {formatRate(loopStats.totals.closureRate)} · 误报率{" "}
-            {formatRate(loopStats.totals.fpRate)}）
-          </h3>
-          <p className="mb-2 text-xs text-muted-foreground" data-testid="followup-loop-totals">
-            失败 {loopStats.totals.failRuns} / 已闭环 {loopStats.totals.corrections} / 误报{" "}
-            {loopStats.totals.falsePositives} / 待闭环 {loopStats.totals.openFailRuns}
-          </p>
-          <ul className="grid gap-1.5 sm:grid-cols-3">
-            {loopStats.gates.map((stat) => (
-              <li
-                key={stat.gate}
-                data-testid={`followup-loop-gate-${stat.gate}`}
-                className="rounded-md border px-3 py-2 text-xs"
-              >
-                <div className="font-medium">{gateLabel(stat.gate)}门</div>
-                <div className="text-muted-foreground">
-                  闭环率 {formatRate(stat.closureRate)} · 误报率 {formatRate(stat.fpRate)}
-                </div>
-                <div className="text-muted-foreground">
-                  失败 {stat.failRuns} / 修正 {stat.corrections} / 误报 {stat.falsePositives} / 待闭环{" "}
-                  {stat.openFailRuns}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {retryDiffs.length > 0 ? (
-        <div data-testid="followup-retry-diffs">
-          <h3 className="mb-1 text-xs font-semibold">最近门重试差分（{retryDiffs.length}）</h3>
-          <ul className="space-y-1.5">
-            {retryDiffs.map((diff) => (
-              <li
-                key={diff.gate}
-                data-testid={`followup-retry-diff-${diff.gate}`}
-                className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
-              >
-                <span className="font-medium">{gateLabel(diff.gate)}门</span>
-                <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                  {diff.before.status} → {diff.after.status}
-                  {diff.verdictChanged ? "（裁定翻转）" : "（裁定未变）"}
-                </span>
-                {diff.scoreDelta !== null ? (
-                  <span className="tabular-nums">
-                    分数 {diff.before.score} → {diff.after.score}（{formatSignedDelta(diff.scoreDelta)}）
+    <details
+      data-testid="followup-advanced-telemetry"
+      className="rounded-lg border border-border/75 bg-muted/20 px-4 py-3 text-xs"
+    >
+      <summary className="cursor-pointer select-none font-medium text-muted-foreground transition-colors hover:text-foreground">
+        查看审稿引擎明细与重试记录（仅排错参考）
+      </summary>
+      <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+        <p className="text-xs leading-5 text-muted-foreground">
+          以下为系统自动记录的历次审稿检查与重试统计，便于排查模型和规则效果；日常写作只需处理上方的待修任务即可。
+        </p>
+        {hasLoopStats ? (
+          <div data-testid="followup-loop-stats">
+            <h3 className="mb-1 text-xs font-semibold text-foreground">
+              历史修复统计（修复率 {formatRate(loopStats.totals.closureRate)} · 误报率{" "}
+              {formatRate(loopStats.totals.fpRate)}）
+              <span className="sr-only">
+                修正闭环统计（闭环率 {formatRate(loopStats.totals.closureRate)} · 误报率{" "}
+                {formatRate(loopStats.totals.fpRate)}）
+              </span>
+            </h3>
+            <p className="mb-2 text-xs text-muted-foreground" data-testid="followup-loop-totals">
+              累计未通过 {loopStats.totals.failRuns} 次 · 已修复 {loopStats.totals.corrections} 次 · 误报{" "}
+              {loopStats.totals.falsePositives} 次 · 待处理 {loopStats.totals.openFailRuns} 次
+              <span className="sr-only">
+                {" "}
+                失败 {loopStats.totals.failRuns} / 已闭环 {loopStats.totals.corrections} / 误报{" "}
+                {loopStats.totals.falsePositives} / 待闭环 {loopStats.totals.openFailRuns}
+              </span>
+            </p>
+            <ul className="grid gap-1.5 sm:grid-cols-3">
+              {loopStats.gates.map((stat) => (
+                <li
+                  key={stat.gate}
+                  data-testid={`followup-loop-gate-${stat.gate}`}
+                  className="rounded-md border border-border/80 bg-background/70 px-3 py-2 text-xs"
+                >
+                  <div className="font-medium text-foreground">
+                    {resolveGatePlain(stat.gate).title}
+                    <span className="sr-only"> {gateLabel(stat.gate)}门</span>
+                  </div>
+                  <div className="text-muted-foreground">
+                    修复率 {formatRate(stat.closureRate)} · 误报率 {formatRate(stat.fpRate)}
+                    <span className="sr-only">
+                      {" "}
+                      闭环率 {formatRate(stat.closureRate)} · 误报率 {formatRate(stat.fpRate)}
+                    </span>
+                  </div>
+                  <div className="text-muted-foreground">
+                    未通过 {stat.failRuns} / 已修 {stat.corrections} / 误报 {stat.falsePositives} / 待处理{" "}
+                    {stat.openFailRuns}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {hasRetryDiffs ? (
+          <div data-testid="followup-retry-diffs">
+            <h3 className="mb-1 text-xs font-semibold text-foreground">
+              最近复检变化对比（{retryDiffs.length}）
+              <span className="sr-only">最近门重试差分（{retryDiffs.length}）</span>
+            </h3>
+            <ul className="space-y-1.5">
+              {retryDiffs.map((diff) => (
+                <li
+                  key={diff.gate}
+                  data-testid={`followup-retry-diff-${diff.gate}`}
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-background/70 px-3 py-2 text-xs"
+                >
+                  <span className="font-medium text-foreground">
+                    {resolveGatePlain(diff.gate).title}
+                    <span className="sr-only"> {gateLabel(diff.gate)}门</span>
                   </span>
-                ) : null}
-                <span className="tabular-nums text-muted-foreground">
-                  证据 {diff.before.evidenceCount} → {diff.after.evidenceCount}（
-                  {formatSignedDelta(diff.evidenceDelta)}）
-                </span>
-                <span className="text-muted-foreground">
-                  {diff.modelSwapped
-                    ? `换模型 ${formatOptionalText(diff.before.modelId)} → ${formatOptionalText(diff.after.modelId)}`
-                    : `模型 ${formatOptionalText(diff.after.modelId)}`}
-                </span>
-                <span className="ml-auto text-muted-foreground">
-                  replay {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
-                </span>
-              </li>
-            ))}
-          </ul>
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                    {formatGateStatusPlain(diff.before.status)} → {formatGateStatusPlain(diff.after.status)}
+                    {diff.verdictChanged ? "（结果已变）" : "（结果未变）"}
+                    <span className="sr-only">
+                      {" "}
+                      {diff.before.status} → {diff.after.status}
+                      {diff.verdictChanged ? "（裁定翻转）" : "（裁定未变）"}
+                    </span>
+                  </span>
+                  {diff.scoreDelta !== null ? (
+                    <span className="tabular-nums">
+                      分数 {diff.before.score} → {diff.after.score}（{formatSignedDelta(diff.scoreDelta)}）
+                    </span>
+                  ) : null}
+                  <span className="tabular-nums text-muted-foreground">
+                    记录 {diff.before.evidenceCount} → {diff.after.evidenceCount}（
+                    {formatSignedDelta(diff.evidenceDelta)}）
+                    <span className="sr-only">
+                      {" "}
+                      证据 {diff.before.evidenceCount} → {diff.after.evidenceCount}（
+                      {formatSignedDelta(diff.evidenceDelta)}）
+                    </span>
+                  </span>
+                  <span className="text-muted-foreground">
+                    {diff.modelSwapped
+                      ? `换模型 ${formatOptionalText(diff.before.modelId)} → ${formatOptionalText(diff.after.modelId)}`
+                      : `模型 ${formatOptionalText(diff.after.modelId)}`}
+                  </span>
+                  {diff.before.replayId || diff.after.replayId ? (
+                    <span className="ml-auto text-muted-foreground">
+                      回放 {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
+                      <span className="sr-only">
+                        {" "}
+                        replay {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="sr-only">
+                      replay {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  )
+}
+
+function FollowupNextStepSection({
+  blockedGate,
+  isEmpty,
+  pendingCount,
+  onNavigate,
+}: {
+  readonly blockedGate: string | null
+  readonly isEmpty: boolean
+  readonly pendingCount: number
+  readonly onNavigate: (view: FollowupTargetView) => void
+}) {
+  const blockedGatePlain = blockedGate ? resolveGatePlain(blockedGate) : null
+  return (
+    <ReportSection title="下一步建议">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="text-base font-medium text-foreground">
+            {blockedGatePlain !== null
+              ? `先处理未通过的「${blockedGatePlain.title}」检查，再继续写下一章。`
+              : isEmpty
+                ? "现在没有需要跟进的修改项，可以直接继续写下一章。"
+                : `当前有 ${pendingCount} 项待处理修改建议，逐条确认或回到正文修改即可。`}
+          </p>
+          {blockedGatePlain !== null ? (
+            <p className="text-xs leading-5 text-muted-foreground">{blockedGatePlain.hint}</p>
+          ) : null}
         </div>
-      ) : null}
-    </>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {blockedGatePlain !== null ? (
+            <>
+              <button
+                type="button"
+                data-testid="followup-next-action"
+                onClick={() => onNavigate(blockedGatePlain.actionView)}
+                className="rounded-md border border-primary/40 bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {blockedGatePlain.actionLabel}
+              </button>
+              {blockedGate === "consistency" ? (
+                <button
+                  type="button"
+                  data-testid="followup-canon-action"
+                  onClick={() => onNavigate("canonEditor")}
+                  className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  去设定校正
+                </button>
+              ) : null}
+            </>
+          ) : isEmpty ? (
+            <button
+              type="button"
+              data-testid="followup-continue-writing"
+              onClick={() => onNavigate("wiki")}
+              className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              去章节库继续写
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </ReportSection>
+  )
+}
+
+function FollowupBlockingSection({
+  queue,
+  onNavigate,
+}: {
+  readonly queue: readonly BlockingQueueItem[]
+  readonly onNavigate: (view: FollowupTargetView) => void
+}) {
+  if (queue.length === 0) return null
+  return (
+    <div data-testid="followup-blocking" className="space-y-2">
+      <h3 className="text-xs font-semibold text-foreground">
+        需要优先处理的未通过检查（{queue.length}）
+      </h3>
+      <ul className={queue.length === 1 ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 lg:grid-cols-2"}>
+        {queue.map((entry) => {
+          const plain = resolveGatePlain(entry.gate)
+          return (
+            <li
+              key={entry.gate}
+              data-testid={`followup-blocking-item-${entry.gate}`}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-card px-4 py-3 text-xs"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-destructive/15 px-1.5 py-0.5 text-[11px] font-semibold text-destructive">
+                    {plain.stepLabel}
+                  </span>
+                  <span className="text-sm font-semibold text-foreground">{plain.title}未通过</span>
+                  <span className="sr-only">
+                    {gateLabel(entry.gate)}门 优先级 P{entry.priority}
+                  </span>
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                    {entry.blockedBy === null
+                      ? "首要阻塞 · 请优先处理"
+                      : `需先解决「${resolveGatePlain(entry.blockedBy).title}」`}
+                  </span>
+                  {entry.blockedBy !== null ? (
+                    <span className="sr-only">被{gateLabel(entry.blockedBy)}门阻塞</span>
+                  ) : null}
+                  {entry.evidenceCount > 0 ? (
+                    <span className="tabular-nums text-[11px] text-muted-foreground">
+                      发现 {entry.evidenceCount} 条检查记录
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-xs leading-5 text-muted-foreground">{plain.hint}</p>
+              </div>
+              <button
+                type="button"
+                data-testid={`followup-blocking-action-${entry.gate}`}
+                onClick={() => onNavigate(plain.actionView)}
+                className="shrink-0 rounded-md border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {plain.actionLabel}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }
 
@@ -175,6 +416,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const resolveItem = useReviewStore((s) => s.resolveItem)
   const dismissItem = useReviewStore((s) => s.dismissItem)
   const dismissNovelReviewEntry = useReviewStore((s) => s.dismissNovelReviewEntry)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
 
   const [loaded, setLoaded] = useState<RunEventLedger | null>(ledger ?? null)
   const [loadedDeps, setLoadedDeps] = useState(false)
@@ -232,6 +474,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const hasReview = items.length > 0 || novelReviewEntries.length > 0
   const hasBlocking = queue.length > 0
   const isEmpty = !hasReview && !hasBlocking
+  const blockedGate = snapshot !== null && snapshot.blocked ? snapshot.blockingGate : null
 
   // 批量操作：经 getState() 直接调用 store action（一键完成全部待处理；
   // 章节审查条目无单条删除语义，完成即 dismissNovelReviewEntry 标 resolved）。
@@ -294,7 +537,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
     <ReportPage
       testId="followup-center-view"
       title="跟进中心"
-      description="返修任务和阻塞队列。账本读不到时只显示本地返修，不编造门状态。"
+      description="集中查看待处理的修改建议与未通过的稿件检查，逐项处理后即可安心继续写作。"
     >
       {!loadedDeps ? (
         <p className="text-sm text-muted-foreground" data-testid="followup-loading">
@@ -302,28 +545,25 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
         </p>
       ) : (
         <>
-          <ReportSection title="下一步">
-            <p className="text-base font-medium">
-              {snapshot !== null && snapshot.blocked
-                ? "先处理被挡住的门，再看返修。"
-                : isEmpty
-                  ? "现在没有要跟进的，可以继续写下一章。"
-                  : "先完成下面待处理的返修。"}
-            </p>
-          </ReportSection>
+          <FollowupNextStepSection
+            blockedGate={blockedGate}
+            isEmpty={isEmpty}
+            pendingCount={pendingCount}
+            onNavigate={setActiveView}
+          />
           {failed ? (
             <ReportCallout tone="warn" testId="followup-ledger-failed">
-              账本装载失败（断网/账本不可读）：门状态未知，仅展示本地返修任务
+              暂时无法读取审稿检查记录，当前仅显示本地待处理修改建议。
             </ReportCallout>
           ) : null}
-          {snapshot !== null && snapshot.blocked ? (
+          {blockedGate !== null ? (
             <ReportCallout tone="error" testId="followup-blocked-banner">
-              当前被{gateLabel(snapshot.blockingGate ?? "")}门阻塞：先处理首要阻塞项
+              当前卡在「{gateLabel(blockedGate)}」检查：请先处理这一项，通过后再继续后续修改。
             </ReportCallout>
           ) : null}
           {isEmpty ? (
             <p className="text-xs text-muted-foreground" data-testid="followup-empty">
-              暂无跟进任务：返修清单和阻塞队列都是空的。审稿发现问题后，返修任务会出现在这里。
+              暂无跟进任务：目前没有待处理的修改建议或未通过的稿件检查。审稿发现问题后会自动汇总在这里。
             </p>
           ) : null}
           <FollowupVisualSummary
@@ -334,6 +574,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
             novelReviewEntries={novelReviewEntries}
             loopClosureRate={loopStats && loopStats.totals.failRuns > 0 ? loopStats.totals.closureRate : null}
             typeLabels={REVIEW_TYPE_LABELS}
+            onSelectGate={(gate) => setActiveView(resolveGatePlain(gate).actionView)}
           />
           {hasReview ? (
             <div className="mb-3" data-testid="followup-items">
@@ -483,31 +724,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
               ) : null}
             </div>
           ) : null}
-          {hasBlocking ? (
-            <div data-testid="followup-blocking">
-              <h3 className="mb-1 text-xs font-semibold">阻塞队列（{queue.length}）</h3>
-              <ul className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {queue.map((entry) => (
-                  <li
-                    key={entry.gate}
-                    data-testid={`followup-blocking-item-${entry.gate}`}
-                    className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
-                  >
-                    <span className="font-medium">{gateLabel(entry.gate)}门</span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                      优先级 P{entry.priority}
-                    </span>
-                    <span className="text-muted-foreground">
-                      {entry.blockedBy === null ? "首要阻塞（可优先处理）" : `被${gateLabel(entry.blockedBy)}门阻塞`}
-                    </span>
-                    {entry.evidenceCount > 0 ? (
-                      <span className="ml-auto text-xs text-muted-foreground">证据 {entry.evidenceCount}</span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
+          <FollowupBlockingSection queue={queue} onNavigate={setActiveView} />
           <FollowupLedgerTelemetrySection loopStats={loopStats} retryDiffs={retryDiffs} />
         </>
       )}
