@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.44.0（2026-12-11）：创作者工作台与世界引擎全面升级正式版（自 v2.42.4 累计 148 提交，合并交付未产出资产的 v2.43.0 与其后 71 个提交）。
+    version: "2.44.0",
+    date: "2026-12-11",
+    highlights: {
+      en: [
+        "Consolidated the unreleased v2.43.0 milestone (preserving the immutable tag per RELEASING.md) with 71 subsequent commits (148 total since v2.42.4), shipping two rounds of Odyssey UI polish alongside a comprehensive long-form creative studio expansion.",
+        "Delivered StoryForge-inspired creative studios and visual intelligence: launched the 6-panel World Engine workspace, Cultivation and State Ledger, Revision Impact, Storyline, Story Chronicle, Scene Beats, Foreshadowing Timeline/Story-Tree workbench, NMem-style Knowledge Graph studio, Book Optimization workflow (full-book import polish and chapter quality-gate rewrite), bidirectional WikiLinks, three batches of ECharts visual dashboards, and an adaptive Xuan-paper theme system.",
+        "Accelerated full-stack performance, MCP/Agent tool execution, and fail-closed reliability: completed five performance waves (PERF-B1..B5 bundle splitting, lazy locales, Rust hot-path snapshot caching, and batched writes), five tool-call waves (TOOL-B1..B5 O(1) draft reads, MCP pooling, single-roundtrip state bridge, and zeroized credentials), and full-stack fail-closed I/O, gate, and audit hardening (tightening silent catches to 328).",
+        "Achieved 13/13 green cross-platform CI without lowering any baseline: eliminated Rolldown circular chunk dependencies, restored STD-004 subagent workspace fs_scope guards, resolved Rust 1.100 Clippy and vectorstore perf regressions, aligned WCAG AA accessibility and desktop smoke / Playwright E2E assertions, and added 42 TS and 110 cross-platform Rust unit test suites passing dual-platform coverage ratchets.",
+      ],
+      zh: [
+        "汇总正式发布未产出公开资产的 v2.43.0 里程碑（遵循 RELEASING.md 保留既有不可变 tag）及其后 71 个提交（自 v2.42.4 累计 148 个提交），完整交付两轮 Odyssey UI 精修与长篇创作者工作台全面升级成果。",
+        "全新落地 StoryForge 启发式长篇工作台与可视化智能矩阵：上线世界引擎六大设定面板、修炼与状态总账、改稿影响、故事线、故事年表、场景细纲、伏笔时间链条/剧情树双形态工作台、NMem 风格知识图谱、整书质量门优化（导入旧书全书抛光与自定义分数门槛逐章返修）、双向链接索引、三批 ECharts 数据可视化及自适应书卷宣纸主题体系。",
+        "全栈提速与 Fail-Closed 可靠性深度加固：完成五波性能攻坚（PERF-B1..B5 首屏分包、单语懒载、Rust 热路径缓存与批写压实）、五波 Agent/MCP 工具调用提速（TOOL-B1..B5 草稿 O(1) 直读、MCP 连接池、单往返状态桥与零化凭据）以及全栈 fail-closed I/O 与质量门治理（silent-catch 棘轮收紧至 328）。",
+        "在不降低任何工程基线的前提下达成远端 CI 13/13 全绿：消除 Rolldown 分块循环依赖、恢复 STD-004 子智能体工作区 fs_scope 守卫、清零 Rust 1.100 Clippy 告警与向量性能回归、对齐 WCAG AA 无障碍与桌面烟测/Playwright E2E，并新增 42 份 TS 与 110 条跨平台 Rust 覆盖率单测全量通过双平台棘轮。",
+      ],
+    },
+  },
+  {
     // 2.43.0（2026-12-10）：全栈 UI/UX 精修与安全/性能/可靠性里程碑正式版，汇总交付两轮 Odyssey UI 体验重塑、全栈安全可靠性加固与编辑器 IME/无障碍修复。
     version: "2.43.0",
     date: "2026-12-10",

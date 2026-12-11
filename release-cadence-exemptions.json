@@ -361,6 +361,16 @@
         "weekly-stable",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.44.0",
+      "reason": "用户于 2026-12-11 明确指令「提交改动并push，清理仓库，整理数据，合并分支，维护数据库，发布新版本」并交互批准发布 v2.44.0 正式版（stable 渠道，同意登记 weekly-stable 与 thirty-day-stable 节奏豁免）。因 v2.43.0 此前 CI 未通过且未产出公开 GitHub Release 资产，严格遵循 RELEASING.md 保留既有不可变 tag，以 v2.44.0 汇总交付自 v2.42.4 以来累计 148 个提交（含 v2.43.0 及后续 71 个提交：世界引擎六大面板、整书优化、NMem 风格知识图谱、伏笔/故事线/年表/细纲/改稿影响工作室、双向链接、三批 ECharts 可视化、十波性能与工具调用提速、全栈 fail-closed 加固及零降阈双平台覆盖率补齐）。规则事实（UTC 2026-12-11）：上一已发布正式版为 v2.42.4（UTC 2026-12-09T08:55:20Z，同属 ISO 周 2026-12-07），且近 30 天内 stable 数量超限，故触发 weekly-stable 与 thirty-day-stable；UTC 2026-12-11/2026-12-12 当日均无其他 stable，不触发 same-day-duplicate。主干提交 0421a32b 远端 GitHub Actions CI（48868286070）13/13 项作业全部通过（含 coverage-gate、rust-coverage、双 E2E 与 Windows 桌面烟测），零降阈、未移动或删除任何已发布 tag。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-11",
+      "scope": [
+        "weekly-stable",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

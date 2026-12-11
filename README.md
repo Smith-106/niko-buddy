@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.43.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.44.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,15 +23,14 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.43.0（2026-12-10 发布，当前主干版本）
+## v2.44.0（2026-12-11 发布，当前主干版本）
 
-**当前主干版本（2026-12-10 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.43.0_windows_X64.exe`、便携版 `niko-buddy_2.43.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-11 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.44.0_windows_X64.exe`、便携版 `niko-buddy_2.44.0_windows_X64_portable.zip`）。
 
-- 全面重塑四主题写作壳层与响应式交互：打造简洁单条专注写作画布，修复 1280x720 视口弹窗裁切与 390px 窄屏抽屉/工具栏溢出，统一阴影层级与对比度令牌并打磨编辑稿纸视觉体验。
-- 打通高频导航、设置与首日上手体验：新增设置页即时搜索、Ctrl+, 快捷键与防抖串行落盘，命令面板全量索引设置分区与主题切换，优化欢迎页向导与首日模型自动激活，梳理资产库卡片层次并对 Antigravity ACP 未连接态采用渐进式披露。
-- 深化无障碍合规与编辑器输入稳定性：核心视图达成 WCAG AA 零违规，统一焦点陷阱与 Escape 隔离机制，高危确认门改为默认安全聚焦拒绝按钮以防误敲放行，并修复 Milkdown 样式级联覆盖、命令面板 IME 穿透及引用清框问题。
-- 完成全栈安全与架构加固：落地同步边界隔离、WebDAV SSRF 拦截、项目符号链接与目录联接防护、备份导出凭据脱敏、CSP 与 Tauri 权限收紧、Webview 外链守卫及循环依赖拆解。
-- 大幅提升稳定性、性能与可观测性：加固自动保存、快照恢复、备份导入、设定库、Wiki 全文检索、回收站隔离、文件同步与多章推进链路；优化首屏包体冷启动、流式对话、编辑器与图谱检索性能；补齐 Rust 崩溃守卫、结构化日志、有界环形缓冲与模型调用遥测。
+- 汇总正式发布未产出公开资产的 v2.43.0 里程碑（遵循 RELEASING.md 保留既有不可变 tag）及其后 71 个提交（自 v2.42.4 累计 148 个提交），完整交付两轮 Odyssey UI 精修与长篇创作者工作台全面升级成果。
+- 全新落地 StoryForge 启发式长篇工作台与可视化智能矩阵：上线世界引擎六大设定面板、修炼与状态总账、改稿影响、故事线、故事年表、场景细纲、伏笔时间链条/剧情树双形态工作台、NMem 风格知识图谱、整书质量门优化（导入旧书全书抛光与自定义分数门槛逐章返修）、双向链接索引、三批 ECharts 数据可视化及自适应书卷宣纸主题体系。
+- 全栈提速与 Fail-Closed 可靠性深度加固：完成五波性能攻坚（PERF-B1..B5 首屏分包、单语懒载、Rust 热路径缓存与批写压实）、五波 Agent/MCP 工具调用提速（TOOL-B1..B5 草稿 O(1) 直读、MCP 连接池、单往返状态桥与零化凭据）以及全栈 fail-closed I/O 与质量门治理（silent-catch 棘轮收紧至 328）。
+- 在不降低任何工程基线的前提下达成远端 CI 13/13 全绿：消除 Rolldown 分块循环依赖、恢复 STD-004 子智能体工作区 fs_scope 守卫、清零 Rust 1.100 Clippy 告警与向量性能回归、对齐 WCAG AA 无障碍与桌面烟测/Playwright E2E，并新增 42 份 TS 与 110 条跨平台 Rust 覆盖率单测全量通过双平台棘轮。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
