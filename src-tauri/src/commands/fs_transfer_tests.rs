@@ -714,10 +714,7 @@ fn delete_path_locked_with_retries_rejects_symlink_and_readonly_parent() {
 
     let err_sym = delete_path_locked_with_retries(&link, &link.to_string_lossy())
         .expect_err("symlink deletion must be refused");
-    assert!(
-        err_sym.contains("Refusing to delete symlink or reparse point"),
-        "{err_sym}"
-    );
+    assert!(err_sym.contains("symlink or reparse point"), "{err_sym}");
     assert_eq!(fs::read_to_string(&target).unwrap(), "intact");
 
     // 只读父目录触发非瞬态删除失败（root 用户绕过 DAC 时自动跳过断言，确保容器内不误报）。

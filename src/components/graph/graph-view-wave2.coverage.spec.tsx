@@ -1659,6 +1659,9 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
     fireEvent.click(screen.getByText("graph.editRealProfilePage"))
     await waitFor(() => {
       expect(mocks.writeFileAtomic).toHaveBeenCalled()
+      expect(mocks.state.bumpDataVersion).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText("graph.editRealProfilePage")).toBeNull()
+      expect(screen.getByTestId("mock-canvas-stage")).toBeTruthy()
     })
 
     // Action 2c: open profile page — flat path (no dir)
@@ -1676,11 +1679,17 @@ describe("GraphView — full controller, workspace, workbench, context menu & ed
     fireEvent.click(screen.getByText("graph.editRealProfilePage"))
     await waitFor(() => {
       expect(mocks.writeFileAtomic).toHaveBeenCalledWith("flat.md", "# Flat")
+      expect(mocks.state.bumpDataVersion).toHaveBeenCalledTimes(2)
+      expect(screen.queryByText("graph.editRealProfilePage")).toBeNull()
+      expect(screen.getByTestId("mock-canvas-stage")).toBeTruthy()
     })
 
     // Action 3: set focus
     act(() => {
       ;(captured.stage?.onNodeContextMenu as (id: string, x: number, y: number) => void)("hub", 80, 90)
+    })
+    await waitFor(() => {
+      expect(screen.getByText("设为焦点")).toBeTruthy()
     })
     fireEvent.click(screen.getByText("设为焦点"))
     expect(screen.queryByText("设为焦点")).toBeNull()
