@@ -16,6 +16,7 @@
 import { useRef, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
 import {
+  Activity,
   ArrowRight,
   Backpack,
   BookMarked,
@@ -23,9 +24,11 @@ import {
   Bot,
   Check,
   Clapperboard,
+  Clock,
   Compass,
   FileSearch,
   Gauge,
+  GitBranch,
   GitFork,
   Globe2,
   LayoutDashboard,
@@ -311,6 +314,20 @@ function buildCraftToolGroups(
           onClick: () => onOpenView("foreshadowingMap"),
         },
         {
+          id: "storylineStudio",
+          titleKey: "wb.craft.storylineStudio",
+          descKey: "wb.craft.storylineStudioDesc",
+          icon: GitBranch,
+          onClick: () => onOpenView("storylineStudio"),
+        },
+        {
+          id: "storyChronicle",
+          titleKey: "wb.craft.storyChronicle",
+          descKey: "wb.craft.storyChronicleDesc",
+          icon: Clock,
+          onClick: () => onOpenView("storyChronicle"),
+        },
+        {
           id: "characterStudio",
           titleKey: "wb.craft.characterCognition",
           descKey: "wb.craft.characterCognitionDesc",
@@ -353,6 +370,13 @@ function buildCraftToolGroups(
           icon: ShieldCheck,
           count: reviewQueueCount > 0 ? reviewQueueCount : undefined,
           onClick: () => onOpenView("reviewCenter"),
+        },
+        {
+          id: "revisionImpact",
+          titleKey: "wb.craft.revisionImpact",
+          descKey: "wb.craft.revisionImpactDesc",
+          icon: Activity,
+          onClick: () => onOpenView("revisionImpact"),
         },
         {
           id: "followUpCenter",
@@ -528,6 +552,27 @@ function buildCanvasStudioCards(
       descKey: "wb.canvasMode.timelineDesc",
       metricText: showLiveCounts ? t("wb.canvasMode.foreshadowMetric", { count: progress.openForeshadowingCount }) : undefined,
     },
+    {
+      id: "revisionImpact",
+      view: "revisionImpact",
+      icon: Activity,
+      titleKey: "wb.canvasMode.revisionImpactTitle",
+      descKey: "wb.canvasMode.revisionImpactDesc",
+    },
+    {
+      id: "storylineStudio",
+      view: "storylineStudio",
+      icon: GitBranch,
+      titleKey: "wb.canvasMode.storylineTitle",
+      descKey: "wb.canvasMode.storylineDesc",
+    },
+    {
+      id: "storyChronicle",
+      view: "storyChronicle",
+      icon: Clock,
+      titleKey: "wb.canvasMode.chronicleTitle",
+      descKey: "wb.canvasMode.chronicleDesc",
+    },
   ]
 }
 
@@ -580,7 +625,7 @@ export function WorkbenchCanvasModePanel({
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-3 @md/main:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 @md/main:grid-cols-2 @2xl/main:grid-cols-3">
         {studios.map((studio) => {
           const Icon = studio.icon
           return (

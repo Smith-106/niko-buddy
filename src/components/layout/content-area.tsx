@@ -200,6 +200,21 @@ const SceneBeatsView = lazy(async () => {
   return { default: mod.SceneBeatsView }
 })
 
+const RevisionImpactView = lazy(async () => {
+  const mod = await import("@/components/novel/revision-impact-view")
+  return { default: mod.RevisionImpactView }
+})
+
+const StorylineStudioView = lazy(async () => {
+  const mod = await import("@/components/novel/storyline-studio-view")
+  return { default: mod.StorylineStudioView }
+})
+
+const StoryChronicleView = lazy(async () => {
+  const mod = await import("@/components/novel/story-chronicle-view")
+  return { default: mod.StoryChronicleView }
+})
+
 function LoadingView() {
   const { t } = useTranslation()
   return (
@@ -219,6 +234,12 @@ function renderExtendedStudioView(activeView: string) {
       return <Suspense fallback={<LoadingView />}><StateLedgerView /></Suspense>
     case "sceneBeats":
       return <Suspense fallback={<LoadingView />}><SceneBeatsView /></Suspense>
+    case "revisionImpact":
+      return <Suspense fallback={<LoadingView />}><RevisionImpactView /></Suspense>
+    case "storylineStudio":
+      return <Suspense fallback={<LoadingView />}><StorylineStudioView /></Suspense>
+    case "storyChronicle":
+      return <Suspense fallback={<LoadingView />}><StoryChronicleView /></Suspense>
     default:
       return null
   }
@@ -233,6 +254,8 @@ export function ContentArea() {
   // 计划态视图：已进 union（可被赋值/深链）但功能未实现，渲染如实占位的
   // PlannedView，而不是落到 default 的聊天面板（语义错误的页面）。
   const showPlannedView = !showWritingWorkspace && isPlannedView(activeView)
+  const extendedStudioContent =
+    !showWritingWorkspace && !showPlannedView ? renderExtendedStudioView(activeView) : null
 
   let content: React.ReactNode = null
   
@@ -240,6 +263,8 @@ export function ContentArea() {
     content = <WritingWorkspace />
   } else if (showPlannedView) {
     content = <PlannedView view={activeView} />
+  } else if (extendedStudioContent) {
+    content = extendedStudioContent
   } else {
     switch (activeView) {
       case "settings":
@@ -295,12 +320,6 @@ export function ContentArea() {
             <GraphView />
           </Suspense>
         )
-        break
-      case "statusDashboard":
-      case "foreshadowingMap":
-      case "stateLedger":
-      case "sceneBeats":
-        content = renderExtendedStudioView(activeView)
         break
       case "reviewCenter":
         content = (

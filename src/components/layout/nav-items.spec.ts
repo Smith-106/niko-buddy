@@ -63,11 +63,11 @@ describe("nav 六组（批次三·10）", () => {
 })
 
 describe("nav tier 分层", () => {
-  it("37 项总量（含 foreshadowingMap / stateLedger / sceneBeats），主次分层 20/17，maint 保持 8 项", () => {
-    expect(NAV_ITEMS).toHaveLength(37)
+  it("40 项总量（含 P0/P1 工作室），主次分层 23/17，maint 保持 8 项", () => {
+    expect(NAV_ITEMS).toHaveLength(40)
     const primary = NAV_ITEMS.filter(isNavPrimaryTier)
     const secondary = NAV_ITEMS.filter((i) => !isNavPrimaryTier(i))
-    expect(primary).toHaveLength(20)
+    expect(primary).toHaveLength(23)
     expect(secondary).toHaveLength(17)
     expect(NAV_ITEMS.some((i) => i.view === "liveExecution")).toBe(false)
 

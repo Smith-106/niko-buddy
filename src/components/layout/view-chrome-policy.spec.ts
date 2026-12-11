@@ -9,16 +9,16 @@ import {
   shouldAutoCollapseForBookOptimization,
 } from "./view-chrome-policy"
 
-describe("VIEW_CHROME_POLICY — 45 视图防三栏挤压策略", () => {
-  it("穷举覆盖全部 45 个 AppActiveView（tree=2, delegated=11, collapsed=32）", () => {
+describe("VIEW_CHROME_POLICY — 48 视图防三栏挤压策略", () => {
+  it("穷举覆盖全部 48 个 AppActiveView（tree=2, delegated=11, collapsed=35）", () => {
     const entries = Object.entries(VIEW_CHROME_POLICY)
-    expect(entries).toHaveLength(45)
+    expect(entries).toHaveLength(48)
 
     const counts = { tree: 0, delegated: 0, collapsed: 0 }
     for (const [, policy] of entries) {
       counts[policy.sidebarMode] += 1
     }
-    expect(counts).toEqual({ tree: 2, delegated: 11, collapsed: 32 })
+    expect(counts).toEqual({ tree: 2, delegated: 11, collapsed: 35 })
   })
 
   it("worldLibrary / workbench / settings 默认 collapsed 回收 220px", () => {

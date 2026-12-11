@@ -107,6 +107,18 @@ vi.mock("@/components/novel/scene-beats-view", () => ({
   SceneBeatsView: () => <div>mock-scene-beats</div>,
 }))
 
+vi.mock("@/components/novel/revision-impact-view", () => ({
+  RevisionImpactView: () => <div>mock-revision-impact</div>,
+}))
+
+vi.mock("@/components/novel/storyline-studio-view", () => ({
+  StorylineStudioView: () => <div>mock-storyline-studio</div>,
+}))
+
+vi.mock("@/components/novel/story-chronicle-view", () => ({
+  StoryChronicleView: () => <div>mock-story-chronicle</div>,
+}))
+
 vi.mock("@/components/novel/backup-export-view", () => ({
   BackupExportView: () => <div>mock-backup-export</div>,
 }))
@@ -390,6 +402,9 @@ describe("ContentArea — W3 剩余视图全路由", () => {
     ["foreshadowingMap", "mock-foreshadowing-studio"],
     ["stateLedger", "mock-state-ledger"],
     ["sceneBeats", "mock-scene-beats"],
+    ["revisionImpact", "mock-revision-impact"],
+    ["storylineStudio", "mock-storyline-studio"],
+    ["storyChronicle", "mock-story-chronicle"],
     ["backupExport", "mock-backup-export"],
     ["diagnosticsCenter", "mock-diagnostics"],
     ["canonEditor", "mock-canon-editor"],
