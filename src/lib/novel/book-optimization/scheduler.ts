@@ -520,22 +520,154 @@ async function restorePriorRepairSummaries(
     )
 }
 
+/**
+ * 存在未采纳的整书优化草稿时，若未显式传入 `forceFresh: true` 且当前批次不可续跑，
+ * 调度器以 Fail-Closed 方式拒绝新建批次，防止静默清空作者尚未审阅的草稿（REV2-001 / CWE-459）。
+ */
+export class BookOptimizationUnacceptedDraftsError extends Error {
+  readonly code = "UNACCEPTED_BOOK_OPTIMIZATION_DRAFTS" as const
+  readonly chapters: readonly number[]
+
+  constructor(chapters: readonly number[]) {
+    const sorted = [...new Set(chapters)].sort((a, b) => a - b)
+    const preview = sorted.slice(0, 5).map((n) => `第 ${n} 章`).join("、")
+    const suffix = sorted.length > 5 ? `等 ${sorted.length} 章` : `（共 ${sorted.length} 章）`
+    super(
+      `存在未采纳的整书优化草稿：${preview}${suffix}。为防止静默丢失未审阅草稿，已阻止新建批次；请先采纳、驳回或丢弃现有草稿，或显式传入 forceFresh: true 启动新批次。`,
+    )
+    this.name = "BookOptimizationUnacceptedDraftsError"
+    this.chapters = sorted
+  }
+}
+
+function collectUnacceptedChaptersFromState(state: BookOptimizationState): number[] {
+  const chapters: number[] = []
+  for (const [key, entry] of Object.entries(state.perChapter)) {
+    if (entry.status !== "ready" && entry.status !== "manual_review") continue
+    const ch = Number(key)
+    if (Number.isSafeInteger(ch) && ch > 0) {
+      chapters.push(ch)
+    }
+  }
+  return chapters.sort((a, b) => a - b)
+}
+
+async function detectUnacceptedDraftChapters(
+  projectPath: string,
+  existing: BookOptimizationState | null,
+): Promise<number[]> {
+  if (existing !== null && existing.schemaVersion === BOOK_OPTIMIZATION_SCHEMA) {
+    if (existing.phase === "idle") {
+      return []
+    }
+    const chapters = new Set<number>(collectUnacceptedChaptersFromState(existing))
+    const diskDrafts = await listBookOptimizationDrafts(projectPath, existing.batchId)
+    for (const draft of diskDrafts) {
+      const entry = existing.perChapter[draft.chapterNumber]
+      if (entry?.status === "accepted" || entry?.status === "rejected") {
+        continue
+      }
+      chapters.add(draft.chapterNumber)
+    }
+    return [...chapters].sort((a, b) => a - b)
+  }
+
+  // 无有效 status.json 批次状态时，若草稿目录仍残留合法草稿工件，同样保守阻止静默清空。
+  const diskDrafts = await listBookOptimizationDrafts(projectPath)
+  return [...new Set(diskDrafts.map((draft) => draft.chapterNumber))].sort((a, b) => a - b)
+}
+
+async function resolveInitialBatchState(input: {
+  projectPath: string
+  policy: BookOptimizationPolicy
+  admitted: number[]
+  forceFresh: boolean
+  now: () => string
+}): Promise<{ state: BookOptimizationState; canResume: boolean }> {
+  const existing = input.forceFresh ? null : await loadBookOptimizationState(input.projectPath)
+  const canResume =
+    existing !== null
+    && existing.schemaVersion === BOOK_OPTIMIZATION_SCHEMA
+    && existing.phase !== "idle"
+    && deriveRemainingOptimizationQueue(existing).length > 0
+
+  if (!canResume && !input.forceFresh) {
+    const unacceptedChapters = await detectUnacceptedDraftChapters(input.projectPath, existing)
+    if (unacceptedChapters.length > 0) {
+      throw new BookOptimizationUnacceptedDraftsError(unacceptedChapters)
+    }
+  }
+
+  const state: BookOptimizationState = canResume
+    ? resumeBookOptimizationState(existing, input.now)
+    : createBookOptimizationState({
+        batchId: generateBatchId(),
+        queue: input.admitted,
+        policy: input.policy,
+        now: input.now,
+      })
+
+  return { state, canResume }
+}
+
 async function persistInitialBatchState(
   projectPath: string,
   state: BookOptimizationState,
   canResume: boolean,
+  forceFresh: boolean,
   now: () => string,
 ): Promise<BookOptimizationState> {
-  if (!canResume) {
-    await clearBookOptimizationDrafts(projectPath)
-    await saveBookOptimizationState(projectPath, state)
+  if (canResume) {
+    let blockedChapters: number[] = []
+    const merged = await updateBookOptimizationState(projectPath, (current) => {
+      if (!current || current.batchId !== state.batchId) {
+        if (!forceFresh && current && current.schemaVersion === BOOK_OPTIMIZATION_SCHEMA && current.phase !== "idle") {
+          const unaccepted = collectUnacceptedChaptersFromState(current)
+          if (unaccepted.length > 0) {
+            blockedChapters = unaccepted
+            return null
+          }
+        }
+        return state
+      }
+      return resumeBookOptimizationState(current, now)
+    })
+    if (blockedChapters.length > 0) {
+      throw new BookOptimizationUnacceptedDraftsError(blockedChapters)
+    }
+    return merged ?? state
+  }
+
+  // 防御性守卫：空队列批次绝不清理既有草稿，也绝不覆写 status.json。
+  if (state.queue.length === 0) {
     return state
   }
-  const merged = await updateBookOptimizationState(projectPath, (current) => {
-    if (!current || current.batchId !== state.batchId) return state
-    return resumeBookOptimizationState(current, now)
-  })
-  return merged ?? state
+
+  if (!forceFresh) {
+    let blockedChapters: number[] = []
+    const saved = await updateBookOptimizationState(projectPath, async (current) => {
+      const unaccepted = await detectUnacceptedDraftChapters(projectPath, current)
+      if (unaccepted.length > 0) {
+        blockedChapters = unaccepted
+        return null
+      }
+      return state
+    })
+    if (blockedChapters.length > 0) {
+      throw new BookOptimizationUnacceptedDraftsError(blockedChapters)
+    }
+    if (saved !== null) {
+      await clearBookOptimizationDrafts(projectPath)
+      return saved
+    }
+    return state
+  }
+
+  const saved = await saveBookOptimizationState(projectPath, state)
+  if (saved) {
+    await clearBookOptimizationDrafts(projectPath)
+  }
+  return state
 }
 
 export function createChapterStatePersister(
@@ -699,29 +831,22 @@ export async function runBookOptimization(
   const selection = selectOptimizationQueue(preflight, policy)
   const skippedByBudget = selection.skippedByBudget.length
 
-  const existing = options.forceFresh ? null : await loadBookOptimizationState(projectPath)
-  const canResume =
-    existing !== null
-    && existing.schemaVersion === BOOK_OPTIMIZATION_SCHEMA
-    && existing.phase !== "idle"
-    && deriveRemainingOptimizationQueue(existing).length > 0
-
-  let state: BookOptimizationState = canResume
-    ? resumeBookOptimizationState(existing, now)
-    : createBookOptimizationState({
-        batchId: generateBatchId(),
-        queue: selection.admitted,
-        policy,
-        now,
-      })
+  const forceFresh = options.forceFresh === true
+  const resolved = await resolveInitialBatchState({
+    projectPath,
+    policy,
+    admitted: selection.admitted,
+    forceFresh,
+    now,
+  })
+  let state = resolved.state
+  const { canResume } = resolved
   const activePolicy = state.policy
 
   const remaining = deriveRemainingOptimizationQueue(state)
   if (remaining.length === 0) {
-    if (!canResume) await clearBookOptimizationDrafts(projectPath)
     state.phase = "completed"
     state.updatedAt = now()
-    await saveBookOptimizationState(projectPath, state)
     return buildOptimizationSummary(state, skippedByBudget, startedAt, startedMs, now)
   }
 
@@ -742,7 +867,7 @@ export async function runBookOptimization(
       : Promise.resolve([]),
   ])
 
-  state = await persistInitialBatchState(projectPath, state, canResume, now)
+  state = await persistInitialBatchState(projectPath, state, canResume, forceFresh, now)
   const effectiveRemaining = deriveRemainingOptimizationQueue(state)
   const persister = createChapterStatePersister(projectPath, state.batchId, now)
 

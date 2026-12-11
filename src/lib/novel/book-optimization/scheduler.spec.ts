@@ -54,6 +54,7 @@ import { listBookOptimizationDrafts, loadBookOptimizationDraft, loadBookOptimiza
 import { createBookOptimizationState, loadBookOptimizationState, saveBookOptimizationState } from "./resume"
 import {
   acceptBookOptimizationDrafts,
+  BookOptimizationUnacceptedDraftsError,
   createChapterStatePersister,
   discardBookOptimizationBatch,
   rejectBookOptimizationDraft,
@@ -1179,5 +1180,278 @@ describe("book-optimization scheduler & draft-first accept", () => {
     } finally {
       if (origWrite) writeSpy.mockImplementation(origWrite)
     }
+  })
+
+  it("REV2-001: forceFresh=false 在空队列或已完成/部分批次存在未采纳草稿（ready/manual_review）时绝不静默清空草稿或覆写 status.json", async () => {
+    const ch1Path = seedChapter(1, "第一章原文：雨夜初逢。")
+    const ch2Path = seedChapter(2, "第二章原文：桥头惊变。")
+    const ch3Path = seedChapter(3, "第三章原文：风起云涌。")
+
+    // 1. 先产出包含 ready（第 1 章）与 manual_review（第 2 章）的已完成批次
+    const firstSummary = await runBookOptimization(PROJECT, {
+      policy: {
+        ...createBookOptimizationPresetPolicy("serial_threshold_repair"),
+        scope: "all",
+        maxRetriesPerChapter: 1,
+      },
+      llmConfig: LLM,
+      preflight: makePreflight([1, 2]),
+      deps: {
+        findChapterFileByNumber: async (_pp, n) => (n === 1 ? ch1Path : ch2Path),
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+        evaluateChapter: async (ctx) => {
+          if (ctx.chapterNumber === 1) {
+            return {
+              snapshot: ctx.content.includes("达标稿-1")
+                ? makeSnapshot({ overallPassed: true, sixDimMedian: 9.0 })
+                : makeSnapshot({ p2Passed: false, sixDimMedian: 7.2, overallPassed: false, failedReasons: ["偏低"] }),
+            }
+          }
+          return {
+            snapshot: ctx.content.includes("人工审阅稿-2")
+              ? makeSnapshot({ p2Passed: false, sixDimMedian: 8.1, overallPassed: false, failedReasons: ["仍略低"] })
+              : makeSnapshot({ p2Passed: false, sixDimMedian: 7.2, overallPassed: false, failedReasons: ["偏低"] }),
+          }
+        },
+        reviseChapter: async (ctx) => (ctx.chapterNumber === 1 ? "达标稿-1" : "人工审阅稿-2"),
+      },
+    })
+    expect(firstSummary.phase).toBe("completed")
+    expect(firstSummary.ready).toBe(1)
+    expect(firstSummary.manualReview).toBe(1)
+
+    const statusBefore = memFs.get(`${PROJECT}/.novel/status.json`)
+    const draft1Before = memFs.get(`${PROJECT}/.novel/book-optimization-drafts/1.json`)
+    const draft2Before = memFs.get(`${PROJECT}/.novel/book-optimization-drafts/2.json`)
+    expect(statusBefore).toBeDefined()
+    expect(draft1Before).toBeDefined()
+    expect(draft2Before).toBeDefined()
+
+    const evalSpy = vi.fn(async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }))
+
+    // 2. forceFresh=false 且 selection.admitted 为空 -> 必须拒绝且不得删除草稿或覆写 status.json
+    let emptyAdmittedErr: unknown = null
+    try {
+      await runBookOptimization(PROJECT, {
+        forceFresh: false,
+        policy: { ...createBookOptimizationPresetPolicy("serial_threshold_repair"), scope: "flagged" },
+        llmConfig: LLM,
+        preflight: makePreflight([]),
+        deps: {
+          findChapterFileByNumber: async () => ch3Path,
+          loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+          evaluateChapter: evalSpy,
+        },
+      })
+    } catch (err) {
+      emptyAdmittedErr = err
+    }
+    expect(emptyAdmittedErr).toBeInstanceOf(BookOptimizationUnacceptedDraftsError)
+    expect((emptyAdmittedErr as BookOptimizationUnacceptedDraftsError).code).toBe("UNACCEPTED_BOOK_OPTIMIZATION_DRAFTS")
+    expect((emptyAdmittedErr as BookOptimizationUnacceptedDraftsError).chapters).toEqual([1, 2])
+    expect(evalSpy).not.toHaveBeenCalled()
+    expect(memFs.get(`${PROJECT}/.novel/status.json`)).toBe(statusBefore)
+    expect(memFs.get(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(draft1Before)
+    expect(memFs.get(`${PROJECT}/.novel/book-optimization-drafts/2.json`)).toBe(draft2Before)
+
+    // 3. forceFresh 未显式开启（默认 false）且 selection.admitted 非空 -> 同样拦截，保护旧草稿
+    let nonEmptyAdmittedErr: unknown = null
+    try {
+      await runBookOptimization(PROJECT, {
+        policy: { ...createBookOptimizationPresetPolicy("serial_threshold_repair"), scope: "selected", selectedChapters: [3] },
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2, 3]),
+        deps: {
+          findChapterFileByNumber: async () => ch3Path,
+          loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+          evaluateChapter: evalSpy,
+        },
+      })
+    } catch (err) {
+      nonEmptyAdmittedErr = err
+    }
+    expect(nonEmptyAdmittedErr).toBeInstanceOf(BookOptimizationUnacceptedDraftsError)
+    expect((nonEmptyAdmittedErr as BookOptimizationUnacceptedDraftsError).chapters).toEqual([1, 2])
+    expect(evalSpy).not.toHaveBeenCalled()
+    expect(memFs.get(`${PROJECT}/.novel/status.json`)).toBe(statusBefore)
+    expect(memFs.get(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(draft1Before)
+    expect(memFs.get(`${PROJECT}/.novel/book-optimization-drafts/2.json`)).toBe(draft2Before)
+
+    // 4. 部分采纳（仅采纳第 1 章，第 2 章仍为 manual_review）后，默认 forceFresh=false 仍必须保护第 2 章草稿
+    const partialAccept = await acceptBookOptimizationDrafts(PROJECT, {
+      chapterNumbers: [1],
+      ingestAfterAccept: false,
+      deps: {
+        findChapterFileByNumber: async () => ch1Path,
+        invalidateChapterCache: () => {},
+        syncWikiFtsAfterWrite: async () => {},
+      },
+    })
+    expect(partialAccept.accepted).toBe(1)
+    const statusAfterPartialAccept = memFs.get(`${PROJECT}/.novel/status.json`)
+
+    let partialBatchErr: unknown = null
+    try {
+      await runBookOptimization(PROJECT, {
+        forceFresh: false,
+        policy: { ...createBookOptimizationPresetPolicy("serial_threshold_repair"), scope: "selected", selectedChapters: [3] },
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2, 3]),
+        deps: {
+          findChapterFileByNumber: async () => ch3Path,
+          loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+          evaluateChapter: evalSpy,
+        },
+      })
+    } catch (err) {
+      partialBatchErr = err
+    }
+    expect(partialBatchErr).toBeInstanceOf(BookOptimizationUnacceptedDraftsError)
+    expect((partialBatchErr as BookOptimizationUnacceptedDraftsError).chapters).toEqual([2])
+    expect(memFs.get(`${PROJECT}/.novel/status.json`)).toBe(statusAfterPartialAccept)
+    expect(memFs.get(`${PROJECT}/.novel/book-optimization-drafts/2.json`)).toBe(draft2Before)
+
+    // 5. 即使 forceFresh=true，当 selection.admitted 为空时也绝不清空既有草稿或覆写 status.json
+    const emptyFreshSummary = await runBookOptimization(PROJECT, {
+      forceFresh: true,
+      policy: { ...createBookOptimizationPresetPolicy("serial_threshold_repair"), scope: "flagged" },
+      llmConfig: LLM,
+      preflight: makePreflight([]),
+      deps: {
+        findChapterFileByNumber: async () => ch3Path,
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+        evaluateChapter: evalSpy,
+      },
+    })
+    expect(emptyFreshSummary.total).toBe(0)
+    expect(emptyFreshSummary.phase).toBe("completed")
+    expect(memFs.get(`${PROJECT}/.novel/status.json`)).toBe(statusAfterPartialAccept)
+    expect(memFs.get(`${PROJECT}/.novel/book-optimization-drafts/2.json`)).toBe(draft2Before)
+
+    // 6. 显式传入 forceFresh=true 且队列非空时，正常清理旧草稿并启动新批次
+    const freshSummary = await runBookOptimization(PROJECT, {
+      forceFresh: true,
+      policy: { ...createBookOptimizationPresetPolicy("serial_threshold_repair"), scope: "selected", selectedChapters: [3] },
+      llmConfig: LLM,
+      preflight: makePreflight([1, 2, 3]),
+      deps: {
+        findChapterFileByNumber: async () => ch3Path,
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+        evaluateChapter: async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }),
+      },
+    })
+    expect(freshSummary.phase).toBe("completed")
+    expect(freshSummary.batchId).not.toBe(firstSummary.batchId)
+    expect(freshSummary.passed).toBe(1)
+    expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(false)
+    expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/2.json`)).toBe(false)
+    const freshState = await loadBookOptimizationState(PROJECT)
+    expect(freshState?.batchId).toBe(freshSummary.batchId)
+    expect(freshState?.queue).toEqual([3])
+    expect(freshState?.perChapter[3]?.status).toBe("passed")
+  })
+
+  it("REV2-001: 磁盘孤立未采纳草稿（含 status.json 缺失或 phase=failed）受默认保护；全部驳回/采纳后允许无 forceFresh 开启新批次", async () => {
+    const ch1Path = seedChapter(1, "孤立测试章一。")
+    const ch2Path = seedChapter(2, "孤立测试章二。")
+
+    // 1. status.json 缺失但磁盘仍存在合法草稿 -> forceFresh=false 必须阻断并保留草稿
+    await saveBookOptimizationDraft(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "orphan-batch",
+      chapterNumber: 1,
+      sourcePath: ch1Path,
+      title: "第 1 章",
+      originalContent: "孤立测试章一。",
+      candidateContent: "已修孤立测试章一。",
+      before: makeSnapshot({ overallPassed: false }),
+      after: makeSnapshot({ overallPassed: true }),
+      retriesUsed: 1,
+      status: "ready",
+      degradedRollbackCount: 0,
+      preserveMissing: [],
+      repairNotes: ["第 1 轮：达标"],
+      createdAt: "2026-12-10T04:00:00.000Z",
+      updatedAt: "2026-12-10T04:01:00.000Z",
+    })
+
+    await expect(
+      runBookOptimization(PROJECT, {
+        forceFresh: false,
+        policy: { ...createBookOptimizationPresetPolicy("serial_threshold_repair"), scope: "selected", selectedChapters: [2] },
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async () => ch2Path,
+          loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+          evaluateChapter: async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }),
+        },
+      }),
+    ).rejects.toThrow(BookOptimizationUnacceptedDraftsError)
+    expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(true)
+
+    // 2. phase=failed 且无剩余可续跑章但保留 ready 草稿 -> forceFresh=false 同样拦截
+    const failedPolicy = createBookOptimizationPresetPolicy("serial_threshold_repair")
+    await saveBookOptimizationState(PROJECT, {
+      schemaVersion: "book-optimization/1.0",
+      batchId: "orphan-batch",
+      phase: "failed",
+      policy: failedPolicy,
+      startedAt: "2026-12-10T04:00:00.000Z",
+      updatedAt: "2026-12-10T04:01:00.000Z",
+      queue: [1],
+      perChapter: {
+        1: { status: "ready", attempts: 1, retriesUsed: 1, updatedAt: "2026-12-10T04:01:00.000Z" },
+      },
+    })
+    await expect(
+      runBookOptimization(PROJECT, {
+        forceFresh: false,
+        policy: { ...failedPolicy, scope: "selected", selectedChapters: [2] },
+        llmConfig: LLM,
+        preflight: makePreflight([1, 2]),
+        deps: {
+          findChapterFileByNumber: async () => ch2Path,
+          loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+          evaluateChapter: async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }),
+        },
+      }),
+    ).rejects.toThrow(BookOptimizationUnacceptedDraftsError)
+    expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(true)
+
+    // 3. 驳回第 1 章（审计草稿仍留盘，但已无未采纳草稿）后：
+    //    3a. 空队列运行不清理审计草稿、不覆写 status.json
+    expect(await rejectBookOptimizationDraft(PROJECT, 1)).toBe(true)
+    const statusAfterReject = memFs.get(`${PROJECT}/.novel/status.json`)
+    const emptyAfterReject = await runBookOptimization(PROJECT, {
+      forceFresh: false,
+      policy: { ...failedPolicy, scope: "flagged" },
+      llmConfig: LLM,
+      preflight: makePreflight([]),
+      deps: {
+        findChapterFileByNumber: async () => ch2Path,
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+      },
+    })
+    expect(emptyAfterReject.total).toBe(0)
+    expect(memFs.get(`${PROJECT}/.novel/status.json`)).toBe(statusAfterReject)
+    expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(true)
+
+    //    3b. 非空队列运行（无 forceFresh）可正常启动新批次并清理已终结旧批次的过期草稿
+    const nextSummary = await runBookOptimization(PROJECT, {
+      forceFresh: false,
+      policy: { ...failedPolicy, scope: "selected", selectedChapters: [2] },
+      llmConfig: LLM,
+      preflight: makePreflight([1, 2]),
+      deps: {
+        findChapterFileByNumber: async () => ch2Path,
+        loadBookRulesReadOnly: async () => ({ loaded: false, rules: { version: "1.0", prohibitions: [], allowedDeviations: [] } }),
+        evaluateChapter: async () => ({ snapshot: makeSnapshot({ overallPassed: true }) }),
+      },
+    })
+    expect(nextSummary.phase).toBe("completed")
+    expect(nextSummary.passed).toBe(1)
+    expect(nextSummary.batchId).not.toBe("orphan-batch")
+    expect(memFs.has(`${PROJECT}/.novel/book-optimization-drafts/1.json`)).toBe(false)
   })
 })

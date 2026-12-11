@@ -675,7 +675,7 @@ async function startDeepChapterSessionWithinLock(
     : createNovelSessionId(new Date(now))
   const createdAt = canReuseExistingSession(existing, input) ? existing.created_at : now
   const draftPath = novelDraftArtifactPath(input.projectPath, input.conversationId)
-  const next = createBaseStatus(input, sessionId, createdAt, draftPath)
+  const next = createBaseStatus(input, sessionId, createdAt, draftPath, existing)
   next.updated_at = now
   next.active_step_index = stageToActiveStepIndex(input.resumeCheckpoint?.stage ?? "started")
   next.current_task.checkpoint_stage = input.resumeCheckpoint?.stage ?? "started"
@@ -722,6 +722,7 @@ async function persistDeepChapterCheckpointWithinLock(
       input.sessionId,
       now,
       novelDraftArtifactPath(input.projectPath, input.conversationId),
+      existing,
     )
   const prepared = await prepareDraftWrites(
     input,
@@ -755,6 +756,7 @@ async function completeDeepChapterSessionWithinLock(
       input.sessionId,
       now,
       novelDraftArtifactPath(input.projectPath, input.conversationId),
+      existing,
     )
   const adoptionGate = await createManagedAdoptionGate(
     input.checkpoint?.chapterNumber ?? input.chapterNumber,
@@ -841,6 +843,7 @@ async function pauseOrBlockDeepChapterSessionWithinLock(
       input.sessionId,
       now,
       novelDraftArtifactPath(input.projectPath, input.conversationId),
+      existing,
     )
   let draftPath = base.draft.file_path
   let draftFiles: PendingDraftFile[] = []
@@ -884,6 +887,7 @@ function resolveDecisionBaseStatus(
     input.sessionId ?? createNovelSessionId(new Date(now)),
     now,
     novelDraftArtifactPath(input.projectPath, input.conversationId),
+    existing,
   )
 }
 

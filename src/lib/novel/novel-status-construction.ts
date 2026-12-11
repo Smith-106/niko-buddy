@@ -244,13 +244,87 @@ export function isSameSessionBase<T extends { session_id?: string }>(
   return Boolean(existing && existing.session_id === sessionId)
 }
 
+/**
+ * REV2-002 (CWE-664): 项目级跨会话持久字段白名单（单一真源）。
+ *
+ * 当深章会话启动或生命周期兜底路径新建基底 `NovelSessionStatus` 时，必须保留
+ * 这些挂在 `.novel/status.json` 顶层的项目级累积/配置/批次状态，而绝不把旧会话
+ * 的瞬时字段（`session_id`/`current_task`/`draft`/`decision_gates`/
+ * `resume_checkpoint`/`evidence_refs`/`dimension_results`/`llm_cache_telemetry`/
+ * `avoid_ai_summary`/`step_digest`/`draft_auto_arm`）串带进新会话。
+ */
+export const PROJECT_SCOPED_STATUS_KEYS = [
+  "stage_metrics",
+  "review_job",
+  "chase_debt",
+  "de_ai_batch",
+  "book_optimization",
+  "route_shell_mode",
+  "canon_migration",
+  "anti_ai_mode",
+  "external_draft_revisions",
+  "external_draft_states",
+  "pending_rewrites",
+  "review_interval",
+  "last_global_review_chapter",
+  "arc_settlement_completed",
+  "book_completed",
+] as const satisfies ReadonlyArray<keyof NovelSessionStatus>
+
+export type ProjectScopedStatusKey = (typeof PROJECT_SCOPED_STATUS_KEYS)[number]
+
+/**
+ * REV2-002 (CWE-664): 从既有 `.novel/status.json` 结转全部项目级跨会话持久字段
+ * 至新建基底 `NovelSessionStatus`；若 `base` 已显式设定对应字段则以 `base` 为准。
+ */
+export function carryProjectScopedStatusFields(
+  existing: NovelSessionStatus | null | undefined,
+  base: NovelSessionStatus,
+): NovelSessionStatus {
+  if (!existing) return base
+  const stage_metrics = base.stage_metrics ?? existing.stage_metrics
+  const review_job = base.review_job ?? existing.review_job
+  const chase_debt = base.chase_debt ?? existing.chase_debt
+  const de_ai_batch = base.de_ai_batch ?? existing.de_ai_batch
+  const book_optimization = base.book_optimization ?? existing.book_optimization
+  const route_shell_mode = base.route_shell_mode ?? existing.route_shell_mode
+  const canon_migration = base.canon_migration ?? existing.canon_migration
+  const anti_ai_mode = base.anti_ai_mode ?? existing.anti_ai_mode
+  const external_draft_revisions = base.external_draft_revisions ?? existing.external_draft_revisions
+  const external_draft_states = base.external_draft_states ?? existing.external_draft_states
+  const pending_rewrites = base.pending_rewrites ?? existing.pending_rewrites
+  const review_interval = base.review_interval ?? existing.review_interval
+  const last_global_review_chapter = base.last_global_review_chapter ?? existing.last_global_review_chapter
+  const arc_settlement_completed = base.arc_settlement_completed ?? existing.arc_settlement_completed
+  const book_completed = base.book_completed ?? existing.book_completed
+  return {
+    ...base,
+    ...(stage_metrics !== undefined ? { stage_metrics } : {}),
+    ...(review_job !== undefined ? { review_job } : {}),
+    ...(chase_debt !== undefined ? { chase_debt } : {}),
+    ...(de_ai_batch !== undefined ? { de_ai_batch } : {}),
+    ...(book_optimization !== undefined ? { book_optimization } : {}),
+    ...(route_shell_mode !== undefined ? { route_shell_mode } : {}),
+    ...(canon_migration !== undefined ? { canon_migration } : {}),
+    ...(anti_ai_mode !== undefined ? { anti_ai_mode } : {}),
+    ...(external_draft_revisions !== undefined ? { external_draft_revisions } : {}),
+    ...(external_draft_states !== undefined ? { external_draft_states } : {}),
+    ...(pending_rewrites !== undefined ? { pending_rewrites } : {}),
+    ...(review_interval !== undefined ? { review_interval } : {}),
+    ...(last_global_review_chapter !== undefined ? { last_global_review_chapter } : {}),
+    ...(arc_settlement_completed !== undefined ? { arc_settlement_completed } : {}),
+    ...(book_completed !== undefined ? { book_completed } : {}),
+  }
+}
+
 export function createBaseStatus(
   input: DeepChapterSessionInput,
   sessionId: string,
   createdAt: string,
   draftPath: string,
+  existing?: NovelSessionStatus | null,
 ): NovelSessionStatus {
-  return {
+  const base: NovelSessionStatus = {
     schema_version: "1",
     session_id: sessionId,
     source: "deep_chapter_generation",
@@ -277,6 +351,7 @@ export function createBaseStatus(
     resume_checkpoint: input.resumeCheckpoint,
     evidence_refs: [],
   }
+  return carryProjectScopedStatusFields(existing, base)
 }
 
 export function mergeEvidenceRefs(...refs: Array<string | undefined>): string[] {
