@@ -76,7 +76,7 @@ describe("TitleBar", () => {
 
   it("主题选择器弹出 6 主题并点击切换与持久化", async () => {
     render(<TitleBar />)
-    fireEvent.click(screen.getByLabelText("theme.switch"))
+    fireEvent.click(screen.getByTestId("titlebar-theme-picker"))
     const darkOption = await screen.findByTestId("theme-option-dark")
     expect(screen.getByTestId("theme-option-paper-ink")).toBeInTheDocument()
     fireEvent.click(darkOption)
@@ -146,7 +146,7 @@ describe("TitleBar — 主题图标与非 Tauri 守卫", () => {
     it(`theme=${theme} 时主题按钮展示对应图标（${icon}）`, () => {
       mocks.theme = theme
       const { container } = render(<TitleBar />)
-      const button = screen.getByLabelText("theme.switch")
+      const button = screen.getByTestId("titlebar-theme-picker")
       expect(button.querySelector(`svg.${icon}`)).not.toBeNull()
       expect(container.querySelectorAll("header button svg").length).toBeGreaterThan(0)
     })

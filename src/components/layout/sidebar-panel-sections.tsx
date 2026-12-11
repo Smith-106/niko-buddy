@@ -233,7 +233,7 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
               data-testid="sidebar-switch-chapters"
               aria-pressed={isChapter}
               onClick={() => props.onSwitchTreeMode?.("chapter")}
-              className={`rounded px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`inline-flex h-6 items-center rounded px-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 isChapter ? "bg-card font-semibold text-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -244,7 +244,7 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
               data-testid="sidebar-switch-outlines"
               aria-pressed={!isChapter}
               onClick={() => props.onSwitchTreeMode?.("outline")}
-              className={`rounded px-1.5 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              className={`inline-flex h-6 items-center rounded px-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 !isChapter ? "bg-card font-semibold text-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -256,7 +256,7 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
               type="button"
               data-testid="sidebar-bridge-world"
               onClick={props.onQuickOpenWorld}
-              className="ml-auto rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="ml-auto inline-flex h-6 items-center rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t("sidebar.quickWorldLibrary")}
             </button>
@@ -266,7 +266,7 @@ export function SidebarHeaderBar(props: SidebarHeaderBarProps) {
               type="button"
               data-testid="sidebar-bridge-workstation"
               onClick={props.onQuickOpenWorkstation}
-              className="rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-6 items-center rounded-md px-1.5 text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t("sidebar.quickWorkstation")}
             </button>

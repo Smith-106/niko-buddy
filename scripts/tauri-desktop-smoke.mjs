@@ -1034,6 +1034,14 @@ async function runBookAnalysisAndWorkstationSmoke(ui, bookBPath) {
 
   await ui.clickSelector('[data-testid="station-commit-btn-smoke-char-linyan"]', "station-commit-btn-smoke-char-linyan")
   await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="station-commit-confirm-action-smoke-char-linyan"]\'))'),
+    "station-commit-confirm-action-smoke-char-linyan visible",
+  )
+  await ui.clickSelector(
+    '[data-testid="station-commit-confirm-action-smoke-char-linyan"]',
+    "station-commit-confirm-action-smoke-char-linyan",
+  )
+  await waitUntil(
     () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="station-commit-notice-smoke-char-linyan"]\'))'),
     "station-commit-notice-smoke-char-linyan visible",
   )

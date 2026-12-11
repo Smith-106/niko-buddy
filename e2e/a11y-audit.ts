@@ -236,6 +236,7 @@ export function evaluateScopeA11yInBrowser(
   const selector = "button, a[href], [role=button], [role=switch], input, select, textarea"
 
   const controls = Array.from(scope.querySelectorAll<HTMLElement>(selector)).filter((el) => {
+    if (el.classList.contains("sr-only") && document.activeElement !== el) return false
     const r = el.getBoundingClientRect()
     return r.width > 0 && r.height > 0 && el.offsetParent !== null
   })

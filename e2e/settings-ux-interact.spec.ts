@@ -25,7 +25,7 @@ async function openSettings(page: Page) {
   await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
   await expandNavGroups(page)
   await page.locator('[data-view="settings"]').click()
-  await expect(page.locator("aside nav").last()).toBeVisible()
+  await expect(page.locator("aside nav:has([data-settings-category])")).toBeVisible({ timeout: 15_000 })
 }
 
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(SHOT_DIR, name) })
@@ -37,7 +37,7 @@ test("数字框失焦提交 + 保存回显 + 深蓝主题", async ({ page }) => 
   const log: string[] = []
   await openSettings(page)
 
-  const nav = page.locator("aside nav").last()
+  const nav = page.locator("aside nav:has([data-settings-category])")
   await nav.getByRole("button", { name: /重排/ }).click()
   await page.waitForTimeout(300)
   const expand = page.locator("[aria-expanded]").filter({ hasText: "启用重排" }).first()
@@ -73,13 +73,10 @@ test("数字框失焦提交 + 保存回显 + 深蓝主题", async ({ page }) => 
   log.push(`after save: value=${await input.inputValue()} unsaved=${await page.getByText("有未保存的改动").isVisible().catch(() => false)}`)
   await shot(page, "04-after-save.png")
 
-  // 深蓝主题：循环标题栏主题按钮直到 html 带 deep-blue
-  for (let i = 0; i < 6; i++) {
-    const cls = await page.evaluate(() => document.documentElement.className + " " + (document.documentElement.dataset.theme ?? ""))
-    if (/deep-blue/.test(cls)) break
-    await page.getByRole("button", { name: /^切换到.*模式$/ }).first().click()
-    await page.waitForTimeout(250)
-  }
+  // 深蓝主题：打开标题栏 6 主题选色弹层并选择 deep-blue
+  await page.getByTestId("titlebar-theme-picker").click()
+  await page.getByTestId("theme-option-deep-blue").click()
+  await page.waitForTimeout(250)
   const finalCls = await page.evaluate(() => document.documentElement.className)
   log.push(`theme class: ${finalCls}`)
   await nav.getByRole("button", { name: /更新日志/ }).click()

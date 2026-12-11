@@ -73,7 +73,7 @@ export function ThemePickerPopover({
         type="button"
         data-testid={variant === "icon" ? "titlebar-theme-picker" : "sidebar-theme-picker"}
         title={t("theme.switch")}
-        aria-label={t("theme.switch")}
+        aria-label={variant === "icon" ? `${t("theme.switch")}：${t(currentSpec.labelKey)}` : undefined}
         className={
           variant === "icon"
             ? "soft-button flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2 text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -89,7 +89,7 @@ export function ThemePickerPopover({
         {variant === "sidebar" && (
           <>
             <span className="shrink-0 whitespace-nowrap text-sm">{t("theme.shortLabel")}</span>
-            <span className="ml-auto truncate text-xs text-muted-foreground/80">
+            <span className="ml-auto truncate text-xs text-muted-foreground">
               {t(currentSpec.labelKey)}
             </span>
           </>

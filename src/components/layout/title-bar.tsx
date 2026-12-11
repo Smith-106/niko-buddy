@@ -210,7 +210,7 @@ export function TitleBar({
               data-testid="titlebar-workbench-btn"
               onClick={() => setActiveView?.("workbench")}
               title={t("titleBar.openWorkbench")}
-              className="soft-button max-w-[160px] truncate rounded-lg px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="soft-button inline-flex h-6 max-w-[160px] items-center truncate rounded-lg px-2 text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {project.name}
             </button>
@@ -229,7 +229,7 @@ export function TitleBar({
             type="button"
             data-testid="titlebar-return-pill"
             onClick={() => returnToOrigin?.()}
-            className="soft-button hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-card/85 px-2 py-0.5 text-xs text-foreground hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex"
+            className="soft-button hidden h-6 shrink-0 items-center gap-1 rounded-full border border-border/70 bg-card/85 px-2 text-xs text-foreground hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex"
           >
             <ArrowLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="max-w-[120px] truncate">

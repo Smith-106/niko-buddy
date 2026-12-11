@@ -157,6 +157,7 @@ export function WorkbenchRhythmECharts(props: WorkbenchRhythmEChartsProps) {
       ref={containerRef}
       data-testid="workbench-rhythm-echarts"
       className="h-44 w-full"
+      role="img"
       aria-label={ariaLabel ?? scoreLabel}
     />
   )

@@ -86,7 +86,12 @@ export const MOCK_INIT = `
           if (p.endsWith("chapters")) return [chap];
           return [];
         }
-        case "file_exists": return true;
+        case "file_exists": {
+          const p = (args && args.path) || "";
+          if (F[p] !== undefined) return true;
+          if (/\\.json$/i.test(p)) return false;
+          return true;
+        }
         case "create_directory": return null;
         case "get_file_size": return 0;
         case "get_file_modified_time": return 0;
@@ -97,7 +102,11 @@ export const MOCK_INIT = `
           if (p.includes("chapter-001.md")) {
             return "---\\nchapter_number: 1\\nchapter_name: 第一章 初见\\nchapter_status: final\\n---\\n\\n夜色沉静，少年推开旧宅的门，尘埃在月光里浮起。这是一段用于 UI 实操检验的正文。";
           }
-          return p.includes(".qmai") ? "[]" : "";
+          if (p.includes(".qmai")) return "[]";
+          if (/\\.json$/i.test(p)) {
+            throw new Error("ENOENT: no such file or directory: " + p);
+          }
+          return "";
         }
         case "write_file":
         case "write_file_atomic": {

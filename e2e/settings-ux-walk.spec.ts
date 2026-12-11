@@ -37,8 +37,8 @@ test("设置页逐分类度量 + 截图", async ({ page }, testInfo) => {
   await expandNavGroups(page)
   await assertUsageGuideClearOfSettings(page)
   await page.locator('[data-view="settings"]').click()
-  const nav = page.locator("aside nav").last()
-  await expect(nav).toBeVisible()
+  const nav = page.locator("aside nav:has([data-settings-category])")
+  await expect(nav).toBeVisible({ timeout: 15_000 })
   const count = await nav.locator("button").count()
   const rows: string[] = []
   const allSwitchNoRole: string[] = []

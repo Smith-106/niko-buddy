@@ -240,7 +240,7 @@ function ManagedChartCanvas({
   const containerRef = useRef<HTMLDivElement>(null)
   useResponsiveEChart(containerRef, option)
 
-  return <div ref={containerRef} data-testid={testId} className="h-52 w-full" aria-label={ariaLabel} />
+  return <div ref={containerRef} data-testid={testId} className="h-52 w-full" role="img" aria-label={ariaLabel} />
 }
 
 export function DiagnosticsBudgetECharts(props: DiagnosticsBudgetEChartsProps) {

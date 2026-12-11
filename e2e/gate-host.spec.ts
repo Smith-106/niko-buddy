@@ -36,6 +36,12 @@ async function boot(page: Page, seed: HostSeed = {}): Promise<void> {
   await page.waitForLoadState("domcontentloaded")
 }
 
+/** 打开 mock 项目以激活仅在项目会话内挂载的 GateHost。 */
+async function openMockProject(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "小说目录" }).click()
+  await page.waitForSelector('[data-view="wiki"]', { timeout: 30_000 })
+}
+
 function runningLoop(overrides: Record<string, unknown> = {}) {
   return {
     halted: false,
@@ -111,6 +117,7 @@ test.describe("门与锁的壳层宿主", () => {
       ],
       loop: runningLoop(),
     })
+    await openMockProject(page)
 
     const dialog = page.getByTestId("confirm-gate-dialog")
     await expect(dialog).toBeVisible({ timeout: 15_000 })
@@ -137,6 +144,7 @@ test.describe("门与锁的壳层宿主", () => {
       pending: [],
       loop: runningLoop({ halted: true, halt_request_id: "halt-e2e-9", count: 3, reason: "loop threshold reached" }),
     })
+    await openMockProject(page)
 
     const banner = page.getByTestId("gate-halt-banner")
     await expect(banner).toBeVisible({ timeout: 15_000 })
