@@ -813,3 +813,7 @@ mod tests {
         assert_eq!(EXTRACT_MAX_TOTAL_SIZE, 256 * 1024 * 1024);
     }
 }
+
+#[cfg(test)]
+#[path = "fs_office_tests.rs"]
+mod fs_office_coverage_tests;

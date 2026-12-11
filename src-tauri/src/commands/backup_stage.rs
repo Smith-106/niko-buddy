@@ -205,3 +205,7 @@ pub(crate) fn commit_staged_entries_with_rollback(
 
     Ok(written)
 }
+
+#[cfg(test)]
+#[path = "backup_stage_tests.rs"]
+mod backup_stage_coverage_tests;

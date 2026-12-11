@@ -783,3 +783,7 @@ mod s02_security_tests {
         assert_eq!(listed, vec!["/root/demo/rev-1/manifest.json"]);
     }
 }
+
+#[cfg(test)]
+#[path = "sync_target_webdav_tests.rs"]
+mod sync_target_webdav_coverage_tests;

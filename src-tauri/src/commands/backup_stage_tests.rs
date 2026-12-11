@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use std::io::Write;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let raw =
+            std::env::temp_dir().join(format!("nb-bs-{tag}-{}-{short_id}", std::process::id()));
+        fs::create_dir_all(&raw).expect("create temp test dir");
+        let path = fs::canonicalize(&raw).unwrap_or(raw);
+        Self { path }
+    }
+
+    fn join(&self, rel: &str) -> PathBuf {
+        self.path.join(rel)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn create_zip(zip_path: &Path, dirs: &[&str], files: &[(&str, &[u8])]) {
+    let file = fs::File::create(zip_path).expect("create zip file");
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for dir in dirs {
+        zip.add_directory(*dir, opts).expect("add zip directory");
+    }
+    for (name, payload) in files {
+        zip.start_file(*name, opts).expect("start zip file");
+        zip.write_all(payload).expect("write zip payload");
+    }
+    zip.finish().expect("finish zip");
+}
+
+fn open_zip(zip_path: &Path) -> ZipArchive<fs::File> {
+    ZipArchive::new(fs::File::open(zip_path).expect("open zip")).expect("parse zip archive")
+}
+
+#[test]
+fn stage_zip_entries_handles_empty_plan() {
+    let dir = TempDir::new("stage-empty");
+    let zip_path = dir.join("empty.zip");
+    create_zip(&zip_path, &[], &[]);
+
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live dir");
+    let staging = dir.join("staging");
+
+    let mut archive = open_zip(&zip_path);
+    let staged = stage_zip_entries_to_dir(&mut archive, &[], &target, &staging, 1024, 4096)
+        .expect("empty plan should succeed");
+    assert!(staged.is_empty());
+    assert!(staging.is_dir());
+}
+
+#[test]
+fn stage_zip_entries_stages_nested_dirs_and_files_without_touching_live() {
+    let dir = TempDir::new("stage-nested");
+    let zip_path = dir.join("nested.zip");
+    let bin_bytes: [u8; 6] = [0x00, 0x01, 0xfe, 0xff, 0x7f, 0x80];
+    create_zip(
+        &zip_path,
+        &["sub/", "sub/empty/"],
+        &[
+            ("root.md", b"# Root"),
+            ("sub/chapter1.md", "第一章内容".as_bytes()),
+            ("sub/empty/zero.bin", b""),
+            ("preexisting/doc.md", b"under-existing-parent"),
+            ("deep/bin.dat", &bin_bytes),
+        ],
+    );
+
+    let target = dir.join("live");
+    fs::create_dir_all(target.join("preexisting")).expect("create preexisting live parent");
+    let staging = dir.join("staging");
+
+    let planned = [
+        ("sub/".to_string(), target.join("sub"), true),
+        (
+            "sub/empty/".to_string(),
+            target.join("sub").join("empty"),
+            true,
+        ),
+        ("root.md".to_string(), target.join("root.md"), false),
+        (
+            "sub/chapter1.md".to_string(),
+            target.join("sub").join("chapter1.md"),
+            false,
+        ),
+        (
+            "sub/empty/zero.bin".to_string(),
+            target.join("sub").join("empty").join("zero.bin"),
+            false,
+        ),
+        (
+            "preexisting/doc.md".to_string(),
+            target.join("preexisting").join("doc.md"),
+            false,
+        ),
+        (
+            "deep/bin.dat".to_string(),
+            target.join("deep").join("bin.dat"),
+            false,
+        ),
+    ];
+
+    let mut archive = open_zip(&zip_path);
+    let staged = stage_zip_entries_to_dir(&mut archive, &planned, &target, &staging, 1024, 4096)
+        .expect("staging multi-level archive should succeed");
+
+    assert_eq!(staged.len(), 7);
+    assert!(staged[0].2);
+    assert!(staged[1].2);
+    assert!(!staged[2].2);
+    assert_eq!(fs::read(&staged[2].0).expect("read staged root"), b"# Root");
+    assert_eq!(
+        fs::read_to_string(&staged[3].0).expect("read staged ch1"),
+        "第一章内容"
+    );
+    assert!(fs::read(&staged[4].0).expect("read staged zero").is_empty());
+    assert_eq!(
+        fs::read(&staged[5].0).expect("read staged preexisting"),
+        b"under-existing-parent"
+    );
+    assert_eq!(
+        fs::read(&staged[6].0).expect("read staged binary"),
+        bin_bytes
+    );
+
+    // 暂存阶段绝不得污染现役目标目录。
+    assert!(!target.join("root.md").exists());
+    assert!(!target.join("sub").exists());
+    assert!(!target.join("preexisting").join("doc.md").exists());
+    assert!(!target.join("deep").exists());
+}
+
+#[test]
+fn stage_zip_entries_enforces_entry_and_total_byte_limits() {
+    let dir = TempDir::new("stage-limits");
+    let zip_path = dir.join("limits.zip");
+    create_zip(&zip_path, &[], &[("a.txt", b"12345"), ("b.txt", b"67890")]);
+
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live dir");
+    let planned = [
+        ("a.txt".to_string(), target.join("a.txt"), false),
+        ("b.txt".to_string(), target.join("b.txt"), false),
+    ];
+
+    // 精确等于上限（单条目 5 字节、总计 10 字节）应放行。
+    let staging_exact = dir.join("staging-exact");
+    let mut archive_exact = open_zip(&zip_path);
+    let ok = stage_zip_entries_to_dir(&mut archive_exact, &planned, &target, &staging_exact, 5, 10)
+        .expect("exact boundary should pass");
+    assert_eq!(ok.len(), 2);
+
+    // 单条目超出 max_entry_bytes -> 拦截并清理暂存文件。
+    let staging_entry = dir.join("staging-entry-over");
+    let mut archive_entry = open_zip(&zip_path);
+    let err_entry = stage_zip_entries_to_dir(
+        &mut archive_entry,
+        &planned,
+        &target,
+        &staging_entry,
+        4,
+        100,
+    )
+    .expect_err("entry over max_entry_bytes must fail");
+    assert!(
+        err_entry.contains("解压体积超过安全上限"),
+        "unexpected error: {err_entry}"
+    );
+    assert!(
+        !staging_entry.join("a.txt").exists(),
+        "超限条目暂存文件必须被清理"
+    );
+
+    // 单条目合法但累计超出 max_total_bytes -> 第 2 个条目触发上限并清理自身暂存文件。
+    let staging_total = dir.join("staging-total-over");
+    let mut archive_total = open_zip(&zip_path);
+    let err_total =
+        stage_zip_entries_to_dir(&mut archive_total, &planned, &target, &staging_total, 10, 8)
+            .expect_err("cumulative total over max_total_bytes must fail");
+    assert!(
+        err_total.contains("解压体积超过安全上限"),
+        "unexpected error: {err_total}"
+    );
+    assert!(
+        !staging_total.join("b.txt").exists(),
+        "超总限条目暂存文件必须被清理"
+    );
+}
+
+#[test]
+fn stage_zip_entries_rejects_invalid_paths_missing_entries_and_staging_conflicts() {
+    let dir = TempDir::new("stage-errors");
+    let zip_path = dir.join("sample.zip");
+    create_zip(
+        &zip_path,
+        &["a/sub/", "slot/"],
+        &[("a", b"file-a"), ("a/child.txt", b"child"), ("slot", b"s")],
+    );
+
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+
+    // 1. staging_files_root 被普通文件阻塞 -> 创建导入暂存目录失败。
+    let blocker = dir.join("blocker-file");
+    fs::write(&blocker, "block").expect("write blocker");
+    let mut archive = open_zip(&zip_path);
+    let err_root = stage_zip_entries_to_dir(
+        &mut archive,
+        &[],
+        &target,
+        &blocker.join("staging"),
+        1024,
+        4096,
+    )
+    .expect_err("blocked staging root must fail");
+    assert!(err_root.contains("创建导入暂存目录失败"), "{err_root}");
+
+    // 2. live_dest 位于 canonical_target 之外 -> 安全拦截。
+    let outside = dir.join("outside.txt");
+    let err_outside = stage_zip_entries_to_dir(
+        &mut archive,
+        &[("a".to_string(), outside, false)],
+        &target,
+        &dir.join("st-outside"),
+        1024,
+        4096,
+    )
+    .expect_err("live_dest outside target must fail");
+    assert!(err_outside.contains("安全拦截"), "{err_outside}");
+
+    // 3. live_dest 含 `..` 路径遍历 -> 安全拦截。
+    let err_trav = stage_zip_entries_to_dir(
+        &mut archive,
+        &[("a".to_string(), target.join("..").join("escape.txt"), false)],
+        &target,
+        &dir.join("st-trav"),
+        1024,
+        4096,
+    )
+    .expect_err("traversal live_dest must fail");
+    assert!(err_trav.contains("安全拦截"), "{err_trav}");
+
+    // 4. 相对 live_dest 搭配绝对 canonical_target -> 命中 strip_prefix 失败分支。
+    let err_rel = stage_zip_entries_to_dir(
+        &mut archive,
+        &[("a".to_string(), PathBuf::from("relative/file.txt"), false)],
+        &target,
+        &dir.join("st-rel"),
+        1024,
+        4096,
+    )
+    .expect_err("relative live_dest must fail strip_prefix");
+    assert!(err_rel.contains("无法计算目标相对路径"), "{err_rel}");
+
+    // 5. zip 中缺失的条目名 -> 打开 zip 内文件失败。
+    let err_missing = stage_zip_entries_to_dir(
+        &mut archive,
+        &[("no-such-entry.md".to_string(), target.join("x.md"), false)],
+        &target,
+        &dir.join("st-missing"),
+        1024,
+        4096,
+    )
+    .expect_err("missing zip entry must fail");
+    assert!(err_missing.contains("打开 zip 内文件"), "{err_missing}");
+
+    // 6. 先暂存文件 a，再暂存目录 a/sub -> 创建暂存目录失败。
+    let err_dir_conflict = stage_zip_entries_to_dir(
+        &mut archive,
+        &[
+            ("a".to_string(), target.join("a"), false),
+            ("a/sub/".to_string(), target.join("a").join("sub"), true),
+        ],
+        &target,
+        &dir.join("st-dir-conflict"),
+        1024,
+        4096,
+    )
+    .expect_err("dir entry under staged regular file must fail");
+    assert!(
+        err_dir_conflict.contains("创建暂存目录失败"),
+        "{err_dir_conflict}"
+    );
+
+    // 7. 先暂存文件 a，再暂存文件 a/child.txt -> 创建暂存父目录失败。
+    let err_parent_conflict = stage_zip_entries_to_dir(
+        &mut archive,
+        &[
+            ("a".to_string(), target.join("a"), false),
+            (
+                "a/child.txt".to_string(),
+                target.join("a").join("child.txt"),
+                false,
+            ),
+        ],
+        &target,
+        &dir.join("st-parent-conflict"),
+        1024,
+        4096,
+    )
+    .expect_err("file entry whose staged parent is a file must fail");
+    assert!(
+        err_parent_conflict.contains("创建暂存父目录失败"),
+        "{err_parent_conflict}"
+    );
+
+    // 8. 先暂存目录 slot/，再暂存同名文件 slot -> 创建暂存文件失败。
+    let err_file_conflict = stage_zip_entries_to_dir(
+        &mut archive,
+        &[
+            ("slot/".to_string(), target.join("slot"), true),
+            ("slot".to_string(), target.join("slot"), false),
+        ],
+        &target,
+        &dir.join("st-file-conflict"),
+        1024,
+        4096,
+    )
+    .expect_err("file entry colliding with staged dir must fail");
+    assert!(
+        err_file_conflict.contains("创建暂存文件失败"),
+        "{err_file_conflict}"
+    );
+}
+
+#[test]
+fn stage_zip_entries_cleans_up_partial_file_on_corrupted_zip_crc() {
+    let dir = TempDir::new("stage-crc");
+    let zip_path = dir.join("corrupt.zip");
+    let sentinel = b"STAGE-CRC-CORRUPT-SENTINEL-PAYLOAD";
+    create_zip(&zip_path, &[], &[("bad.txt", sentinel)]);
+
+    let mut raw = fs::read(&zip_path).expect("read zip bytes");
+    let pos = raw
+        .windows(sentinel.len())
+        .position(|w| w == sentinel)
+        .expect("locate sentinel payload in stored zip");
+    raw[pos] ^= 0xFF;
+    fs::write(&zip_path, raw).expect("write corrupted zip");
+
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let staging = dir.join("staging");
+
+    let mut archive = open_zip(&zip_path);
+    let err = stage_zip_entries_to_dir(
+        &mut archive,
+        &[("bad.txt".to_string(), target.join("bad.txt"), false)],
+        &target,
+        &staging,
+        1024,
+        4096,
+    )
+    .expect_err("corrupted CRC payload must fail staging");
+    assert!(err.contains("解压写入文件失败"), "{err}");
+    assert!(
+        !staging.join("bad.txt").exists(),
+        "损坏条目暂存残留必须被清理"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_zip_entries_rejects_symlink_target_and_symlink_ancestor() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("stage-sym");
+    let zip_path = dir.join("sym.zip");
+    create_zip(
+        &zip_path,
+        &[],
+        &[("link_dir/pwn.txt", b"x"), ("link_file.txt", b"y")],
+    );
+
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).expect("create outside");
+    let outside_file = outside.join("secret.txt");
+    fs::write(&outside_file, "keep").expect("write outside secret");
+
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    symlink(&outside, target.join("link_dir")).expect("create dir symlink");
+    symlink(&outside_file, target.join("link_file.txt")).expect("create file symlink");
+
+    let mut archive = open_zip(&zip_path);
+    let err_dir = stage_zip_entries_to_dir(
+        &mut archive,
+        &[(
+            "link_dir/pwn.txt".to_string(),
+            target.join("link_dir").join("pwn.txt"),
+            false,
+        )],
+        &target,
+        &dir.join("st-1"),
+        1024,
+        4096,
+    )
+    .expect_err("symlink ancestor must be blocked");
+    assert!(err_dir.contains("安全拦截"), "{err_dir}");
+    assert!(!outside.join("pwn.txt").exists());
+
+    let err_file = stage_zip_entries_to_dir(
+        &mut archive,
+        &[(
+            "link_file.txt".to_string(),
+            target.join("link_file.txt"),
+            false,
+        )],
+        &target,
+        &dir.join("st-2"),
+        1024,
+        4096,
+    )
+    .expect_err("symlink target file must be blocked");
+    assert!(err_file.contains("安全拦截"), "{err_file}");
+    assert_eq!(fs::read_to_string(&outside_file).unwrap(), "keep");
+}
+
+#[test]
+fn commit_staged_entries_handles_empty_new_and_overwrite_batches() {
+    let dir = TempDir::new("commit-ok");
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let backup_root = dir.join("backups");
+
+    // 1. 空列表提交 -> Ok(0)。
+    let count_empty = commit_staged_entries_with_rollback(&target, &backup_root, &[])
+        .expect("empty commit succeeds");
+    assert_eq!(count_empty, 0);
+
+    // 2. 既有文件覆写 + 全新目录与全新嵌套文件。
+    let existing = target.join("existing.md");
+    fs::write(&existing, "old-version").expect("write existing");
+
+    let staging = dir.join("staged");
+    fs::create_dir_all(staging.join("empty_dir")).expect("create staged dir");
+    let s_existing = staging.join("existing.md");
+    let s_new = staging.join("new.md");
+    fs::write(&s_existing, "new-version").expect("write staged existing");
+    fs::write(&s_new, "brand-new").expect("write staged new");
+
+    let entries = [
+        (
+            staging.join("empty_dir"),
+            target.join("sub").join("empty_dir"),
+            true,
+        ),
+        (s_existing.clone(), existing.clone(), false),
+        (
+            s_new.clone(),
+            target.join("sub").join("nested").join("new.md"),
+            false,
+        ),
+    ];
+
+    let written = commit_staged_entries_with_rollback(&target, &backup_root, &entries)
+        .expect("mixed commit should succeed");
+    assert_eq!(written, 2, "目录条目不计入 written 文件数");
+    assert!(target.join("sub").join("empty_dir").is_dir());
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "new-version");
+    assert_eq!(
+        fs::read_to_string(target.join("sub").join("nested").join("new.md")).unwrap(),
+        "brand-new"
+    );
+    assert!(!s_existing.exists());
+    assert!(!s_new.exists());
+    assert_eq!(
+        fs::read_to_string(backup_root.join("orig-1.bak")).unwrap(),
+        "old-version"
+    );
+}
+
+#[test]
+fn commit_staged_entries_rolls_back_created_and_overwritten_files_on_failure() {
+    let dir = TempDir::new("commit-rollback");
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let backup_root = dir.join("backups");
+    let staging = dir.join("staged");
+    fs::create_dir_all(&staging).expect("create staging");
+
+    let existing = target.join("existing.md");
+    fs::write(&existing, "ORIGINAL-KEEP").expect("write existing");
+
+    let s_new = staging.join("new.md");
+    let s_over = staging.join("existing.md");
+    fs::write(&s_new, "CREATED-SHOULD-BE-REMOVED").expect("write staged new");
+    fs::write(&s_over, "OVERWRITTEN-SHOULD-ROLLBACK").expect("write staged overwrite");
+
+    let entries = [
+        (staging.join("dir_slot"), target.join("fresh_dir"), true),
+        (s_new, target.join("fresh_dir").join("new.md"), false),
+        (s_over, existing.clone(), false),
+        (
+            staging.join("does-not-exist.md"),
+            target.join("boom.md"),
+            false,
+        ),
+    ];
+
+    let (err_msg, preserved) = commit_staged_entries_with_rollback(&target, &backup_root, &entries)
+        .expect_err("missing staged source must trigger rollback");
+    assert!(err_msg.contains("创建目标文件失败"), "{err_msg}");
+    assert!(
+        preserved.is_empty(),
+        "完整回滚不应留下未恢复备份: {preserved:?}"
+    );
+    assert!(
+        !target.join("fresh_dir").join("new.md").exists(),
+        "新建文件必须在回滚中删除"
+    );
+    assert_eq!(
+        fs::read_to_string(&existing).unwrap(),
+        "ORIGINAL-KEEP",
+        "被覆写文件必须恢复原内容"
+    );
+    assert!(
+        !backup_root.join("orig-2.bak").exists(),
+        "成功恢复后的备份文件应已被清理"
+    );
+}
+
+#[test]
+fn commit_staged_entries_covers_backup_dir_parent_dir_and_live_conflicts() {
+    let dir = TempDir::new("commit-conflicts");
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let staging = dir.join("staged");
+    fs::create_dir_all(&staging).expect("create staging");
+
+    // 1. backup_root 被普通文件阻塞 -> 创建回滚备份目录失败。
+    let blocker = dir.join("backup-blocker");
+    fs::write(&blocker, "x").expect("write blocker");
+    let (err_bak_dir, preserved_bak) =
+        commit_staged_entries_with_rollback(&target, &blocker.join("bak"), &[])
+            .expect_err("blocked backup_root must fail");
+    assert!(
+        err_bak_dir.contains("创建回滚备份目录失败"),
+        "{err_bak_dir}"
+    );
+    assert!(preserved_bak.is_empty());
+
+    // 2. 目录条目目标被普通文件占用 -> 创建目录失败并回滚前序新建文件。
+    let live_blocker = target.join("file-blocker");
+    fs::write(&live_blocker, "blocker").expect("write live_blocker");
+    let s1 = staging.join("s1.md");
+    fs::write(&s1, "temp1").expect("write s1");
+    let (err_dir, _) = commit_staged_entries_with_rollback(
+        &target,
+        &dir.join("bak-dir"),
+        &[
+            (s1, target.join("rolled-1.md"), false),
+            (staging.join("unused"), live_blocker.clone(), true),
+        ],
+    )
+    .expect_err("dir entry colliding with regular file must fail");
+    assert!(err_dir.contains("创建目录失败"), "{err_dir}");
+    assert!(!target.join("rolled-1.md").exists());
+
+    // 3. 文件条目父路径被普通文件占用 -> 创建父目录失败并回滚。
+    let s2 = staging.join("s2.md");
+    let s2_child = staging.join("s2_child.md");
+    fs::write(&s2, "temp2").expect("write s2");
+    fs::write(&s2_child, "child").expect("write s2_child");
+    let (err_parent, _) = commit_staged_entries_with_rollback(
+        &target,
+        &dir.join("bak-parent"),
+        &[
+            (s2, target.join("rolled-2.md"), false),
+            (s2_child, live_blocker.join("child.md"), false),
+        ],
+    )
+    .expect_err("file entry with regular-file parent must fail");
+    assert!(err_parent.contains("创建父目录失败"), "{err_parent}");
+    assert!(!target.join("rolled-2.md").exists());
+
+    // 4. 文件条目目标为已存在目录 -> 创建目标文件失败并回滚。
+    let live_dir = target.join("already-a-dir");
+    fs::create_dir_all(&live_dir).expect("create live_dir");
+    let s3 = staging.join("s3.md");
+    let s3_bad = staging.join("s3_bad.md");
+    fs::write(&s3, "temp3").expect("write s3");
+    fs::write(&s3_bad, "cannot-replace-dir").expect("write s3_bad");
+    let (err_live_dir, _) = commit_staged_entries_with_rollback(
+        &target,
+        &dir.join("bak-livedir"),
+        &[
+            (s3, target.join("rolled-3.md"), false),
+            (s3_bad, live_dir, false),
+        ],
+    )
+    .expect_err("renaming file over existing directory must fail");
+    assert!(err_live_dir.contains("创建目标文件失败"), "{err_live_dir}");
+    assert!(!target.join("rolled-3.md").exists());
+
+    // 5. 备份目标 orig-1.bak 被目录占用 -> 备份现有文件失败并回滚前序条目。
+    let existing_f = target.join("exist-bak-fail.md");
+    fs::write(&existing_f, "keep-me").expect("write existing_f");
+    let bak_conflict_root = dir.join("bak-rename-fail");
+    fs::create_dir_all(bak_conflict_root.join("orig-1.bak"))
+        .expect("pre-create dir blocking orig-1.bak");
+    let s4 = staging.join("s4.md");
+    let s4_over = staging.join("s4_over.md");
+    fs::write(&s4, "temp4").expect("write s4");
+    fs::write(&s4_over, "new4").expect("write s4_over");
+    let (err_bak_fail, _) = commit_staged_entries_with_rollback(
+        &target,
+        &bak_conflict_root,
+        &[
+            (s4, target.join("rolled-4.md"), false),
+            (s4_over, existing_f.clone(), false),
+        ],
+    )
+    .expect_err("rename to blocked backup path must fail");
+    assert!(err_bak_fail.contains("备份现有文件失败"), "{err_bak_fail}");
+    assert!(!target.join("rolled-4.md").exists());
+    assert_eq!(fs::read_to_string(&existing_f).unwrap(), "keep-me");
+
+    // 6. live_dest 越出 canonical_target -> 安全拦截并回滚。
+    let s5 = staging.join("s5.md");
+    let s5_out = staging.join("s5_out.md");
+    fs::write(&s5, "temp5").expect("write s5");
+    fs::write(&s5_out, "escape").expect("write s5_out");
+    let (err_escape, _) = commit_staged_entries_with_rollback(
+        &target,
+        &dir.join("bak-escape"),
+        &[
+            (s5, target.join("rolled-5.md"), false),
+            (s5_out, dir.join("escaped.md"), false),
+        ],
+    )
+    .expect_err("live_dest outside canonical_target must fail");
+    assert!(err_escape.contains("安全拦截"), "{err_escape}");
+    assert!(!target.join("rolled-5.md").exists());
+    assert!(!dir.join("escaped.md").exists());
+}
+
+#[test]
+fn commit_staged_entries_preserves_unrestorable_backup_and_handles_missing_created() {
+    let dir = TempDir::new("commit-preserved");
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let staging = dir.join("staged");
+    fs::create_dir_all(&staging).expect("create staging");
+
+    // A. 回滚恢复备份失败时必须把无法恢复的备份路径写入 preserved 返回。
+    let backup_root_a = dir.join("backups-a");
+    let existing = target.join("existing.md");
+    fs::write(&existing, "ORIG-A").expect("write existing");
+    let s0 = staging.join("s0.md");
+    fs::write(&s0, "NEW-A").expect("write s0");
+    let orig_0_bak = backup_root_a.join("orig-0.bak");
+
+    let (err_a, preserved_a) = commit_staged_entries_with_rollback(
+        &target,
+        &backup_root_a,
+        &[
+            (s0, existing, false),
+            // 故意将 orig-0.bak 移走，触发回滚阶段 fs::rename(bak, live_dest) 失败分支。
+            (orig_0_bak.clone(), target.join("stolen.md"), false),
+            (staging.join("missing.md"), target.join("fail.md"), false),
+        ],
+    )
+    .expect_err("stolen backup should trigger rollback restore error");
+    assert!(err_a.contains("创建目标文件失败"), "{err_a}");
+    assert_eq!(preserved_a, [orig_0_bak]);
+    assert!(!target.join("stolen.md").exists());
+
+    // B. 先新建文件，后一条针对同目标先备份移走再失败 -> 回滚删除 created_files 命中 NotFound 忽略分支。
+    let backup_root_b = dir.join("backups-b");
+    let s_dup = staging.join("s_dup.md");
+    fs::write(&s_dup, "FIRST").expect("write s_dup");
+    let dup_target = target.join("dup.md");
+    let (err_b, preserved_b) = commit_staged_entries_with_rollback(
+        &target,
+        &backup_root_b,
+        &[
+            (s_dup, dup_target.clone(), false),
+            (staging.join("missing2.md"), dup_target, false),
+        ],
+    )
+    .expect_err("second entry failure must roll back cleanly");
+    assert!(err_b.contains("创建目标文件失败"), "{err_b}");
+    assert!(preserved_b.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_staged_entries_rejects_symlink_and_rolls_back_previous_entries() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("commit-sym");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&outside).expect("create outside");
+    let outside_secret = outside.join("secret.md");
+    fs::write(&outside_secret, "SECRET-STAY").expect("write secret");
+
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let keep = target.join("keep.md");
+    fs::write(&keep, "KEEP-ORIG").expect("write keep");
+    let sym_dest = target.join("sym.md");
+    symlink(&outside_secret, &sym_dest).expect("create symlink in live");
+
+    let staging = dir.join("staged");
+    fs::create_dir_all(&staging).expect("create staging");
+    let s_keep = staging.join("keep.md");
+    let s_sym = staging.join("sym.md");
+    fs::write(&s_keep, "KEEP-NEW").expect("write s_keep");
+    fs::write(&s_sym, "PWN").expect("write s_sym");
+
+    let (err, preserved) = commit_staged_entries_with_rollback(
+        &target,
+        &dir.join("backups"),
+        &[(s_keep, keep.clone(), false), (s_sym, sym_dest, false)],
+    )
+    .expect_err("symlink destination must fail commit and roll back");
+    assert!(err.contains("安全拦截"), "{err}");
+    assert!(preserved.is_empty());
+    assert_eq!(fs::read_to_string(&keep).unwrap(), "KEEP-ORIG");
+    assert_eq!(fs::read_to_string(&outside_secret).unwrap(), "SECRET-STAY");
+}
+
+#[test]
+fn stage_and_commit_end_to_end_roundtrip() {
+    let dir = TempDir::new("e2e-roundtrip");
+    let zip_path = dir.join("backup.zip");
+    create_zip(
+        &zip_path,
+        &["QM/", "QM/chapters/"],
+        &[
+            ("QM/chapters/ch1.md", "# Chapter 1\nBody".as_bytes()),
+            ("QM/meta.json", br#"{"version":1}"#),
+        ],
+    );
+
+    let target = dir.join("live-project");
+    fs::create_dir_all(target.join("QM")).expect("create live QM");
+    fs::write(target.join("QM").join("meta.json"), br#"{"version":0}"#).expect("seed old meta");
+
+    let planned = [
+        ("QM/".to_string(), target.join("QM"), true),
+        (
+            "QM/chapters/".to_string(),
+            target.join("QM").join("chapters"),
+            true,
+        ),
+        (
+            "QM/chapters/ch1.md".to_string(),
+            target.join("QM").join("chapters").join("ch1.md"),
+            false,
+        ),
+        (
+            "QM/meta.json".to_string(),
+            target.join("QM").join("meta.json"),
+            false,
+        ),
+    ];
+
+    let staging_files = dir.join("staging-files");
+    let backup_root = dir.join("staging-backups");
+    let mut archive = open_zip(&zip_path);
+    let staged = stage_zip_entries_to_dir(
+        &mut archive,
+        &planned,
+        &target,
+        &staging_files,
+        1024 * 1024,
+        4 * 1024 * 1024,
+    )
+    .expect("stage archive");
+
+    let written = commit_staged_entries_with_rollback(&target, &backup_root, &staged)
+        .expect("commit staged archive");
+    assert_eq!(written, 2);
+    assert_eq!(
+        fs::read_to_string(target.join("QM").join("chapters").join("ch1.md")).unwrap(),
+        "# Chapter 1\nBody"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("QM").join("meta.json")).unwrap(),
+        r#"{"version":1}"#
+    );
+}

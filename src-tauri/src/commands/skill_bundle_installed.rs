@@ -786,3 +786,7 @@ pub(crate) fn mark_reviewed_impl(
         revoke_review_receipt(&dir, &receipt_path, receipt_path_display)
     }
 }
+
+#[cfg(test)]
+#[path = "skill_bundle_installed_tests.rs"]
+mod skill_bundle_installed_coverage_tests;

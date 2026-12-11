@@ -1379,3 +1379,7 @@ mod tests {
         close_legacy_sse_stream(&stream_key);
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_remote_sse_tests.rs"]
+mod mcp_remote_sse_coverage_tests;

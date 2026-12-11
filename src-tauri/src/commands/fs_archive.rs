@@ -936,3 +936,7 @@ mod tests {
         assert_eq!(parsed.max_archive_entry_count, MAX_ARCHIVE_TEXT_ENTRIES);
     }
 }
+
+#[cfg(test)]
+#[path = "fs_archive_tests.rs"]
+mod fs_archive_coverage_tests;

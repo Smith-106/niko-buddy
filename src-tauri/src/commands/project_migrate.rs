@@ -657,3 +657,7 @@ fn rename_dir_if_safe(root: &Path, from: &str, to: &str) -> Result<MigrationActi
     })?;
     Ok(MigrationAction::Migrated)
 }
+
+#[cfg(test)]
+#[path = "project_migrate_tests.rs"]
+mod project_migrate_coverage_tests;
