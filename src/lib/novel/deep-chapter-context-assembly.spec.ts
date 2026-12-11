@@ -450,6 +450,49 @@ describe("assembleContext", () => {
       "正文输出协议",
     ])
   })
+
+  it("Wave P0: bookRulesActive 识别 ## 书籍治理规则 与 【书籍治理规则】 并透传 temporalFactsEnabled", async () => {
+    const { callbacks } = makeCallbacks()
+    const pack = createPack({
+      canonRulesBase: "## 书籍治理规则\n- 严禁主角死亡",
+    })
+    const deps1 = makeDeps(makeStreamChat("x"), pack)
+    const out = await assembleContext(
+      deps1,
+      makeInput({ ...DEFAULT_NOVEL_CONFIG, temporalFactsEnabled: true }),
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(out.contextPack.runtimeDiagnostics?.bookRulesActive).toBe(true)
+    expect(deps1.contextPackToPrompt).toHaveBeenCalledWith(
+      pack,
+      expect.any(Number),
+      expect.objectContaining({ temporalFactsEnabled: true }),
+    )
+
+    const pack2 = createPack({
+      canonRules: "【书籍治理规则】\n- 严禁现代词",
+    })
+    const deps2 = makeDeps(makeStreamChat("x"), pack2)
+    const out2 = await assembleContext(
+      deps2,
+      makeInput({ ...DEFAULT_NOVEL_CONFIG, temporalFactsEnabled: false }),
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(out2.contextPack.runtimeDiagnostics?.bookRulesActive).toBe(true)
+    expect(deps2.contextPackToPrompt).toHaveBeenCalledWith(
+      pack2,
+      expect.any(Number),
+      expect.objectContaining({ temporalFactsEnabled: false }),
+    )
+  })
 })
 
 describe("generateTaskBrief 阶段预算播报", () => {

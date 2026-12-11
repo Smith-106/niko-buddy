@@ -917,4 +917,80 @@ describe("deep-chapter-review.ts", () => {
       warnSpy.mockRestore()
     }
   })
+
+  it("Wave P0: .novel/world-blueprint.json 结构化宪法在 Deep Review 触发 P0 world-axiom 阻断且损坏时 fail-closed", async () => {
+    const reviewChapter = vi.fn(async (_pp, _c, _ch, options) => [...(options?.injectedWorldConstraintResults ?? [])])
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/world-blueprint.json") {
+        return JSON.stringify({
+          version: "1.0",
+          worldType: "玄幻",
+          layers: {},
+          crossRefs: [],
+          axiomsStructured: [
+            {
+              id: "no-pistol",
+              title: "禁火器",
+              statement: "严禁热武器",
+              authority: "fiction_overrides_reality",
+              enforcement: "hard_block",
+              forbidTerms: ["左轮手枪"],
+              lockedAtChapter: 5,
+            },
+          ],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const blocked = await runFullReviewWithSixDim(
+      "他冷笑着拔出左轮手枪。",
+      6,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第6章" } as unknown as ContextPack,
+      {},
+    )
+    expect(blocked.reviewResults).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          severity: "error",
+          type: "consistency_mechanical",
+          evidence: "world-axiom:no-pistol:0",
+          relatedMemory: ".novel/world-blueprint.json",
+        }),
+      ]),
+    )
+
+    // 损坏蓝图 → fail-closed 阻断审稿
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/world-blueprint.json") return "{broken"
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    const corrupt = await runFullReviewWithSixDim(
+      "他推门而出。",
+      6,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第6章" } as unknown as ContextPack,
+      {},
+    )
+    expect(
+      corrupt.reviewResults.some(
+        (r) => r.severity === "error" && r.relatedMemory === ".novel/world-blueprint.json",
+      ),
+    ).toBe(true)
+  })
 })

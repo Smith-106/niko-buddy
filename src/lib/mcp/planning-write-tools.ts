@@ -480,6 +480,15 @@ export async function runRulesUpsertBookRules(
       const prev = mode === "merge" ? base.eraConstraints : undefined
       const period = eraConstraintsPatch.period ?? (mode === "merge" ? prev?.period : undefined)
       const region = eraConstraintsPatch.region ?? (mode === "merge" ? prev?.region : undefined)
+      const severity = eraConstraintsPatch.severity ?? (mode === "merge" ? prev?.severity : undefined)
+      const exemptContexts =
+        eraConstraintsPatch.exemptContexts !== undefined
+          ? mode === "merge" && prev?.exemptContexts
+            ? mergeUniqueStrings(prev.exemptContexts, eraConstraintsPatch.exemptContexts)
+            : eraConstraintsPatch.exemptContexts
+          : mode === "merge" && prev?.exemptContexts?.length
+            ? [...prev.exemptContexts]
+            : undefined
       merged.eraConstraints = {
         enabled: eraConstraintsPatch.enabled,
         anachronismTerms:
@@ -490,6 +499,8 @@ export async function runRulesUpsertBookRules(
             : [...(prev?.anachronismTerms ?? [])],
         ...(period ? { period } : {}),
         ...(region ? { region } : {}),
+        ...(severity ? { severity } : {}),
+        ...(exemptContexts && exemptContexts.length > 0 ? { exemptContexts } : {}),
       }
     } else if (mode === "merge" && base.eraConstraints) {
       merged.eraConstraints = {
@@ -497,12 +508,24 @@ export async function runRulesUpsertBookRules(
         anachronismTerms: [...base.eraConstraints.anachronismTerms],
         ...(base.eraConstraints.period ? { period: base.eraConstraints.period } : {}),
         ...(base.eraConstraints.region ? { region: base.eraConstraints.region } : {}),
+        ...(base.eraConstraints.severity ? { severity: base.eraConstraints.severity } : {}),
+        ...(base.eraConstraints.exemptContexts?.length
+          ? { exemptContexts: [...base.eraConstraints.exemptContexts] }
+          : {}),
       }
     }
 
     const effectiveFanfic = fanficMode ?? (mode === "merge" ? base.fanficMode : undefined)
     if (effectiveFanfic) {
       merged.fanficMode = effectiveFanfic
+    }
+    if (mode === "merge") {
+      if (base.canonLockNames?.length) merged.canonLockNames = [...base.canonLockNames]
+      if (base.auDeviations?.length) merged.auDeviations = [...base.auDeviations]
+      if (base.oocMarkers?.length) merged.oocMarkers = [...base.oocMarkers]
+      if (base.pairing !== undefined) {
+        merged.pairing = base.pairing ? [base.pairing[0], base.pairing[1]] : null
+      }
     }
 
     const normalized = normalizeBookRules(merged) ?? { ...EMPTY_BOOK_RULES }

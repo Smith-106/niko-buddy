@@ -4234,4 +4234,56 @@ describe("W2-e ContextPack referencePackPath 透传与默认解析", () => {
     expect(pack.gaps?.some((g) => g.ref === "references:injection-audit" && g.retainedLength === 0)).toBe(true)
     expect(pack.gaps?.some((g) => g.ref === "referenceBindings:injection-audit" && g.reason === "datasource_error")).toBe(true)
   })
+
+  it("Wave P0: .novel/timeline.json 注入 pack.timeline 且 world-blueprint 宪法折叠进 canonRulesBase", async () => {
+    hoisted.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("/.novel/timeline.json")) {
+        return JSON.stringify({
+          version: 1,
+          serial: 1,
+          updatedAt: "2026-12-11T00:00:00.000Z",
+          calendar: {
+            calendarName: "天启纪年",
+            epochLabel: "天启元年",
+            chapterUnitLabel: "章",
+            anchors: [{ chapterNumber: 1, calendarDate: "天启元年春", era: "天启" }],
+          },
+          entries: [
+            { chapterNumber: 1, calendarLabel: "天启元年春", event: "主角入山门", importance: "turning_point" },
+            { chapterNumber: 9, event: "未来事件不可剧透", importance: "turning_point" },
+          ],
+        })
+      }
+      if (p.endsWith("/.novel/world-blueprint.json")) {
+        return JSON.stringify({
+          version: "1.0",
+          worldType: "玄幻",
+          layers: { axioms: ["灵气守恒"], geography: ["青石镇"] },
+          crossRefs: [],
+          realityPolicy: { mode: "fantasy", conflictPriority: "setting_first" },
+          axiomsStructured: [
+            {
+              id: "ax-1",
+              title: "无火器",
+              statement: "严禁现代热武器",
+              authority: "fiction_overrides_reality",
+              enforcement: "hard_block",
+              forbidTerms: ["手枪"],
+              lockedAtChapter: 2,
+            },
+          ],
+        })
+      }
+      return ""
+    })
+
+    const pack = await buildContextPack("/p", "生成第3章正文", 3, {
+      novelConfig: mkNovelConfig(),
+    })
+    expect(pack.timeline).toContain("历法：天启纪年")
+    expect(pack.timeline).toContain("主角入山门")
+    expect(pack.timeline).not.toContain("未来事件不可剧透")
+    expect(pack.canonRules).toContain("世界基调与宪法")
+    expect(pack.canonRules).toContain("严禁现代热武器")
+  })
 })

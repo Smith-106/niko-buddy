@@ -24,6 +24,7 @@
  */
 
 import type { WorldSampleEntry } from "./asset-library"
+import type { WorldBlueprint } from "./world-blueprint"
 import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleRunContext } from "./rule-stack"
 
 // ============================================================================
@@ -32,6 +33,9 @@ import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleRunContext
 
 /** 规则包 id（恒定；combinePacks 元数据字典序参与栈 id）。 */
 export const WORLD_CONSTRAINT_PACK_ID = "world-constraint"
+
+/** 世界蓝图可执行宪法规则包 id。 */
+export const WORLD_BLUEPRINT_AXIOM_PACK_ID = "world-blueprint-axiom"
 
 /** 约束判据种类：forbid=正文不得含 literal；require=正文必须含 literal。 */
 export type WorldConstraintKind = "forbid" | "require"
@@ -168,4 +172,146 @@ export function buildWorldConstraintPack(input: {
     }
   }
   return { id: WORLD_CONSTRAINT_PACK_ID, rules }
+}
+
+const AXIOM_EXEMPT_WINDOW_RADIUS = 24
+
+function isContextWindowExempt(
+  text: string,
+  index: number,
+  length: number,
+  exemptPhrases?: readonly string[],
+  radius = AXIOM_EXEMPT_WINDOW_RADIUS,
+): boolean {
+  if (!exemptPhrases || exemptPhrases.length === 0) return false
+  const winStart = Math.max(0, index - radius)
+  const winEnd = Math.min(text.length, index + length + radius)
+  const windowText = text.slice(winStart, winEnd)
+  return exemptPhrases.some((phrase) => {
+    const clean = phrase.trim()
+    return clean.length > 0 && windowText.includes(clean)
+  })
+}
+
+function findFirstNonExemptOccurrence(
+  text: string,
+  term: string,
+  exemptPhrases?: readonly string[],
+): number {
+  let from = 0
+  while (from <= text.length) {
+    const at = text.indexOf(term, from)
+    if (at === -1) return -1
+    if (!isContextWindowExempt(text, at, term.length, exemptPhrases)) {
+      return at
+    }
+    from = at + term.length
+  }
+  return -1
+}
+
+/**
+ * 构建世界蓝图可执行宪法规则包（P0 consistency 门）：
+ *   - 仅检查 `enforcement !== "prompt_only"` 且配置了 `forbidTerms` 的公理条目；
+ *   - `hard_block` → severity `error`（P0 阻断）；`soft_warn` → severity `warning`；
+ *   - 支持 `exemptPhrases` ±24 字上下文窗口豁免与 `lockedAtChapter` 生效章号边界；
+ *   - 空蓝图或无结构化公理时返回合法空包 `rules: []`（零回归、零模型调用）。
+ */
+export function buildWorldBlueprintAxiomPack(input: {
+  readonly text: string
+  readonly blueprint: WorldBlueprint | null | undefined
+  readonly chapterNumber?: number
+}): RulePackDefinition {
+  const rawAxioms = input.blueprint?.axiomsStructured
+  const axioms = Array.isArray(rawAxioms) ? rawAxioms : []
+  if (axioms.length === 0) {
+    return { id: WORLD_BLUEPRINT_AXIOM_PACK_ID, rules: [] }
+  }
+  const rules: RuleDefinition[] = []
+  const usedSafeIds = new Set<string>()
+  for (const axiom of axioms) {
+    if (!axiom || typeof axiom !== "object") continue
+    if (axiom.enforcement === "prompt_only") continue
+    if (
+      typeof axiom.lockedAtChapter === "number" &&
+      input.chapterNumber !== undefined &&
+      input.chapterNumber < axiom.lockedAtChapter
+    ) {
+      continue
+    }
+    const forbidTerms = (Array.isArray(axiom.forbidTerms) ? axiom.forbidTerms : [])
+      .filter((t): t is string => typeof t === "string")
+      .map((t) => t.trim())
+      .filter(Boolean)
+    if (forbidTerms.length === 0) continue
+    const rawId = typeof axiom.id === "string" ? axiom.id.trim() : ""
+    const rawTitle = typeof axiom.title === "string" ? axiom.title.trim() : ""
+    const rawStmt = typeof axiom.statement === "string" ? axiom.statement.trim() : ""
+    const baseId = escapeEntryId(rawId || rawTitle || "axiom")
+    let safeId = baseId
+    let suffix = 1
+    while (usedSafeIds.has(safeId)) {
+      safeId = `${baseId}_${suffix}`
+      suffix += 1
+    }
+    usedSafeIds.add(safeId)
+    const severity: "error" | "warning" = axiom.enforcement === "hard_block" ? "error" : "warning"
+    const label = rawTitle || rawStmt.slice(0, 30) || rawId || "未命名公理"
+    const exemptPhrases = Array.isArray(axiom.exemptPhrases)
+      ? axiom.exemptPhrases.filter((p): p is string => typeof p === "string")
+      : undefined
+
+    for (let i = 0; i < forbidTerms.length; i += 1) {
+      const term = forbidTerms[i]!
+      const at = findFirstNonExemptOccurrence(input.text, term, exemptPhrases)
+      const finding: RawRuleFinding | null =
+        at === -1
+          ? null
+          : {
+              severity,
+              message:
+                `世界宪法「${label}」${severity === "error" ? "硬约束" : "警示"}违反：` +
+                `正文出现禁词「${term}」 @ …${excerptAround(input.text, at, term.length)}…`,
+            }
+      rules.push({
+        id: `world-axiom:${safeId}:${i}`,
+        gate: "consistency",
+        run: (_ctx: RuleRunContext): readonly RawRuleFinding[] =>
+          finding === null ? [] : [{ ...finding }],
+      })
+    }
+  }
+  return { id: WORLD_BLUEPRINT_AXIOM_PACK_ID, rules }
+}
+
+export interface WorldBlueprintAxiomFinding {
+  ruleId: string
+  severity: "error" | "warning"
+  message: string
+  evidence?: string
+}
+
+/**
+ * 直接求值世界观蓝图结构化宪法公理（复用 `buildWorldBlueprintAxiomPack` 单一真源，
+ * 供 `mcp/mechanical-gate` 等无需整套 RuleStack 的只读门控零分叉调用）。
+ */
+export function evaluateWorldBlueprintAxioms(input: {
+  readonly text: string
+  readonly blueprint: WorldBlueprint | null | undefined
+  readonly chapterNumber?: number
+}): WorldBlueprintAxiomFinding[] {
+  const pack = buildWorldBlueprintAxiomPack(input)
+  const findings: WorldBlueprintAxiomFinding[] = []
+  const ctx: RuleRunContext = { isFinale: false, chapterContent: input.text }
+  for (const rule of pack.rules) {
+    for (const f of rule.run(ctx)) {
+      findings.push({
+        ruleId: rule.id,
+        severity: f.severity === "error" ? "error" : "warning",
+        message: f.message,
+        evidence: rule.id,
+      })
+    }
+  }
+  return findings
 }

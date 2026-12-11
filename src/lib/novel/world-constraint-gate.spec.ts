@@ -8,11 +8,15 @@ import { describe, expect, it } from "vitest"
 import { WORLD_SAMPLE_ENTRY_SCHEMA, type WorldSampleEntry } from "./asset-library"
 import { combinePacks, runRuleStack } from "./rule-stack"
 import {
+  WORLD_BLUEPRINT_AXIOM_PACK_ID,
   WORLD_CONSTRAINT_PACK_ID,
   WorldConstraintGateError,
+  buildWorldBlueprintAxiomPack,
   buildWorldConstraintPack,
+  evaluateWorldBlueprintAxioms,
   parseWorldConstraint,
 } from "./world-constraint-gate"
+import type { WorldBlueprint } from "./world-blueprint"
 
 function sample(input: Partial<WorldSampleEntry> & { entryId: string }): WorldSampleEntry {
   return WORLD_SAMPLE_ENTRY_SCHEMA.parse({ sourceRef: "ref-1", ...input })
@@ -170,5 +174,108 @@ describe("buildWorldConstraintPack（P0 门联动）", () => {
     expect(() =>
       buildWorldConstraintPack({ text: "", samples: [bypassed] }),
     ).toThrow("entryId 为空")
+  })
+})
+
+describe("Wave P0: buildWorldBlueprintAxiomPack & evaluateWorldBlueprintAxioms", () => {
+  const blueprint: WorldBlueprint = {
+    version: "1.0",
+    worldType: "玄幻",
+    layers: {},
+    crossRefs: [],
+    axiomsStructured: [
+      {
+        id: "no-guns",
+        title: "禁热武器",
+        statement: "严禁热武器",
+        authority: "fiction_overrides_reality",
+        enforcement: "hard_block",
+        forbidTerms: ["手枪", "步枪"],
+        exemptPhrases: ["梦境", "幻象"],
+        lockedAtChapter: 3,
+      },
+      {
+        id: "soft-slang",
+        title: "出戏口癖",
+        statement: "少用现代网络词",
+        authority: "reality_baseline",
+        enforcement: "soft_warn",
+        forbidTerms: ["内卷"],
+      },
+      {
+        id: "prompt-only",
+        title: "仅提示",
+        statement: "天道无情",
+        authority: "fiction_overrides_reality",
+        enforcement: "prompt_only",
+        forbidTerms: ["温情"],
+      },
+    ],
+  }
+
+  it("hard_block 命中 P0 失败；lockedAtChapter 未达时不阻断；±24 字豁免语境免误报；prompt_only 跳过", () => {
+    const pack = buildWorldBlueprintAxiomPack({ text: "他拔出手枪扣动扳机，顺带吐槽内卷与温情。", blueprint, chapterNumber: 5 })
+    expect(pack.id).toBe(WORLD_BLUEPRINT_AXIOM_PACK_ID)
+    const stack = runRuleStack(combinePacks([pack]), { isFinale: false })
+    expect(stack.verdicts.consistency).toBe("fail")
+
+    const direct = evaluateWorldBlueprintAxioms({ text: "他拔出手枪扣动扳机，顺带吐槽内卷与温情。", blueprint, chapterNumber: 5 })
+    expect(direct.some((f) => f.ruleId === "world-axiom:no-guns:0" && f.severity === "error")).toBe(true)
+    expect(direct.some((f) => f.ruleId === "world-axiom:soft-slang:0" && f.severity === "warning")).toBe(true)
+    expect(direct.some((f) => f.ruleId.includes("prompt-only"))).toBe(false)
+
+    // 第 2 章未达 lockedAtChapter=3 → 不触发 no-guns
+    const preLock = evaluateWorldBlueprintAxioms({ text: "他拔出手枪。", blueprint, chapterNumber: 2 })
+    expect(preLock).toEqual([])
+
+    // ±24 字内命中豁免词「梦境」→ 免拦截
+    const exempt = evaluateWorldBlueprintAxioms({ text: "他在荒诞梦境中仿佛见到一把手枪闪过。", blueprint, chapterNumber: 5 })
+    expect(exempt).toEqual([])
+  })
+
+  it("Review fix HIGH-02: 碰撞公理 ID 与缺 statement 畸形条目不崩溃且与 combinePacks+runRuleStack 双轨一致", () => {
+    const collidingBp = {
+      version: "1.0",
+      worldType: "玄幻",
+      layers: {},
+      crossRefs: [],
+      axiomsStructured: [
+        {
+          id: "a:1",
+          title: "禁甲",
+          statement: undefined as unknown as string,
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["火药"],
+        },
+        {
+          id: "a_1",
+          title: "禁乙",
+          statement: "严禁机甲",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["机甲"],
+        },
+        {
+          id: "a_1_1",
+          title: "禁丙",
+          statement: "严禁激光",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["激光"],
+        },
+      ],
+    } as unknown as WorldBlueprint
+
+    const text = "城墙上同时出现火药、机甲与激光。"
+    const pack = buildWorldBlueprintAxiomPack({ text, blueprint: collidingBp })
+    expect(pack.rules.map((r) => r.id)).toEqual([
+      "world-axiom:a_1:0",
+      "world-axiom:a_1_1:0",
+      "world-axiom:a_1_1_1:0",
+    ])
+    const stackRes = runRuleStack(combinePacks([pack]), { isFinale: false, chapterContent: text })
+    const directRes = evaluateWorldBlueprintAxioms({ text, blueprint: collidingBp })
+    expect(stackRes.allFindings.map((f) => f.ruleId)).toEqual(directRes.map((f) => f.ruleId))
   })
 })

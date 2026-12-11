@@ -515,7 +515,12 @@ if (project && greetingOnly) {
       // Phase 1-3 回放诊断透出：把运行时技能、De-AI 来源、书规和激活预设写入 replay 快照
       const runtimeDiagnostics = {
         ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
-        bookRulesActive: Boolean(contextPack.canonRulesBase?.includes("【书籍治理规则】") || contextPack.canonRules?.includes("【书籍治理规则】")),
+        bookRulesActive: Boolean(
+          contextPack.canonRulesBase?.includes("## 书籍治理规则")
+          || contextPack.canonRulesBase?.includes("【书籍治理规则】")
+          || contextPack.canonRules?.includes("## 书籍治理规则")
+          || contextPack.canonRules?.includes("【书籍治理规则】"),
+        ),
         ...(deAiDiag
           ? {
               deAiSource: deAiDiag.source,
@@ -545,6 +550,7 @@ if (project && greetingOnly) {
         sectionCharBudget: 4000,
         sectionCharBudgets: DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
         hardInjectEnabled: novelConfig.hardInjectEnabled,
+        temporalFactsEnabled: novelConfig.temporalFactsEnabled,
         excludeCanonRulesBase: stableCanonRulesBase.length > 0,
       })
       if (goldenDirective) {

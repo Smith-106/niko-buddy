@@ -34,6 +34,10 @@ export interface EraConstraints {
   anachronismTerms: string[]
   period?: string
   region?: string
+  /** 时代违禁词执罚级别：默认 "warn"（向后兼容）；设为 "error" 时触发 P0 阻断。 */
+  severity?: "error" | "warn"
+  /** 上下文窗口豁免短语（命中点 ±24 字内出现任一短语时放行，防全局穿透）。 */
+  exemptContexts?: string[]
 }
 
 export interface BookRules {
@@ -162,7 +166,7 @@ export function validateFanficChapter(
     }
   }
 
-  const base = validateAgainstBookRules(rules, text)
+  const base = validateAgainstBookRules(bookRulesWithAuDeviations(rules), text)
   return {
     findings: [...base.findings, ...findings],
     verdict: findings.some((f) => f.severity === "error") || base.verdict === "violate"
@@ -226,6 +230,30 @@ function isDeviationAllowed(hitTerm: string, allowedDeviations: string[]): boole
   return allowedDeviations.some((d) => d !== "" && (d.includes(hitTerm) || hitTerm.includes(d)))
 }
 
+/** 上下文窗口豁免检测：扫描全部命中，仅当至少一次命中不在 ±radius 豁免语境内才返回 true。 */
+function hasNonExemptOccurrence(
+  text: string,
+  term: string,
+  exemptContexts?: readonly string[],
+  radius = 24,
+): boolean {
+  if (term === "") return false
+  if (!exemptContexts || exemptContexts.length === 0) return countOccurrences(text, term) > 0
+  let from = 0
+  while (from <= text.length) {
+    const at = text.indexOf(term, from)
+    if (at === -1) return false
+    const win = text.slice(Math.max(0, at - radius), Math.min(text.length, at + term.length + radius))
+    const exempt = exemptContexts.some((phrase) => {
+      const clean = phrase.trim()
+      return clean.length > 0 && win.includes(clean)
+    })
+    if (!exempt) return true
+    from = at + term.length
+  }
+  return false
+}
+
 /**
  * 结构校验 + 词面级约束检测。确定性：相同输入必产生相同输出。
  * findings 顺序：prohibitions（输入序）→ genreLock.forbidden（输入序）→
@@ -262,12 +290,16 @@ export function validateAgainstBookRules(
   }
 
   if (rules.eraConstraints?.enabled) {
+    const eraSeverity = rules.eraConstraints.severity === "error" ? "error" : "warn"
     for (const t of rules.eraConstraints.anachronismTerms) {
-      if (countOccurrences(text, t) > 0 && !isDeviationAllowed(t, rules.allowedDeviations)) {
+      if (
+        hasNonExemptOccurrence(text, t, rules.eraConstraints.exemptContexts) &&
+        !isDeviationAllowed(t, rules.allowedDeviations)
+      ) {
         findings.push({
           code: "era_anachronism_hit",
           term: t,
-          severity: "warn",
+          severity: eraSeverity,
           message: `时代约束（${rules.eraConstraints.period ?? "未标注"}）：疑似穿越元素「${t}」`,
         })
       }
@@ -390,11 +422,15 @@ export function normalizeBookRules(raw: unknown): BookRules | null {
     const e = obj.eraConstraints as Record<string, unknown>
     const period = typeof e.period === "string" ? e.period.trim() : ""
     const region = typeof e.region === "string" ? e.region.trim() : ""
+    const severity = e.severity === "error" || e.severity === "warn" ? e.severity : undefined
+    const exemptContexts = normalizeStringList(e.exemptContexts)
     rules.eraConstraints = {
       enabled: Boolean(e.enabled),
       anachronismTerms: normalizeStringList(e.anachronismTerms),
       ...(period ? { period } : {}),
       ...(region ? { region } : {}),
+      ...(severity ? { severity } : {}),
+      ...(exemptContexts.length > 0 ? { exemptContexts } : {}),
     }
   }
 
@@ -669,7 +705,7 @@ const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
       fields: ["primary", "forbidden"],
     },
     eraConstraints: {
-      fields: ["enabled", "anachronismTerms", "period", "region"],
+      fields: ["enabled", "anachronismTerms", "period", "region", "severity", "exemptContexts"],
     },
   },
 }
@@ -794,6 +830,24 @@ export function validateBookRulesSchema(raw: unknown): BookRulesSchemaValidation
       key: "fanficMode",
       message: `Invalid "fanficMode": expected one of canon | au | ooc | cp.`,
     })
+  }
+  if (isPlainRecord(raw.eraConstraints)) {
+    const sev = raw.eraConstraints.severity
+    if (sev !== undefined && sev !== "error" && sev !== "warn") {
+      errors.push({
+        path: "eraConstraints.severity",
+        key: "severity",
+        message: `Invalid "eraConstraints.severity": expected "error" | "warn".`,
+      })
+    }
+    const exempt = raw.eraConstraints.exemptContexts
+    if (exempt !== undefined && (!Array.isArray(exempt) || !exempt.every((item) => typeof item === "string"))) {
+      errors.push({
+        path: "eraConstraints.exemptContexts",
+        key: "exemptContexts",
+        message: `Field "eraConstraints.exemptContexts" must be an array of strings.`,
+      })
+    }
   }
   return { valid: errors.length === 0, errors }
 }

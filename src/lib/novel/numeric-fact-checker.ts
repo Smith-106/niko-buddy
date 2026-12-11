@@ -10,6 +10,8 @@
  * 默认观察期 warn-only (对齐 canon-pre-write-gate DEFAULT_PRE_WRITE_GATE_MODE="warn" 纪律)。
  */
 
+import type { WorldPowerRankNode, WorldPowerSystemSpec } from "./world-blueprint"
+
 export type NumericFactKind = "money" | "measure" | "count" | "ordinal"
 export type NumericFactRole = "stock" | "delta_gain" | "delta_loss" | "measurement" | "ordinal"
 
@@ -317,13 +319,267 @@ function eUnitOf(list: readonly ResourceFlowEvent[]): string {
   return list[0]?.unit ?? ""
 }
 
+export interface NumericFactCheckOptions {
+  /** 可选力量/境界阶梯定义（来自 WorldBlueprint.powerSystems）。 */
+  powerSystems?: readonly WorldPowerSystemSpec[]
+}
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function overlapsAnySpan(start: number, end: number, spans?: readonly [number, number][]): boolean {
+  if (!spans || spans.length === 0) return false
+  return spans.some(([s, e]) => start < e && end > s)
+}
+
+const STAGE_LABEL_SUBLEVEL: Readonly<Record<string, number>> = {
+  初期: 1,
+  前期: 1,
+  中期: 2,
+  后期: 3,
+  巅峰: 4,
+  圆满: 4,
+  大圆满: 5,
+}
+
+const RANK_SUBLEVEL_TAIL_RE =
+  /^\s*(?:期|境|阶)?\s*(?:第)?(?:(\d{1,2})|([一二三四五六七八九十百两]+))\s*(层|阶|级|品|重|转|境)|^\s*(?:期|境|阶)?\s*(大圆满|初期|前期|中期|后期|巅峰|圆满)/
+
+function parseTrailingSubLevel(afterText: string): { subLevel: number; consumed: number; label: string } {
+  const m = afterText.match(RANK_SUBLEVEL_TAIL_RE)
+  if (!m) return { subLevel: 0, consumed: 0, label: "" }
+  if (m[4]) {
+    return { subLevel: STAGE_LABEL_SUBLEVEL[m[4]] ?? 0, consumed: m[0].length, label: m[0].trim() }
+  }
+  const num = m[1] ? Number(m[1]) : m[2] ? cnToNumber(m[2]) : null
+  if (num === null || !Number.isFinite(num) || num < 0) return { subLevel: 0, consumed: 0, label: "" }
+  return { subLevel: Math.min(99, Math.trunc(num)), consumed: m[0].length, label: m[0].trim() }
+}
+
+function buildPowerSubjectGlobalRegex(knownSubjects: readonly string[]): RegExp {
+  const list = [...(knownSubjects.length > 0 ? knownSubjects : ["主角", "他", "她"])]
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+  return new RegExp(`(${list.map(escapeRegexLiteral).join("|")})`, "g")
+}
+
+function findNearestSubjectInSentence(
+  before: string,
+  subjectGlobalRe: RegExp,
+  hasKnownSubjects: boolean,
+): string {
+  const lastEnd = Math.max(
+    before.lastIndexOf("。"),
+    before.lastIndexOf("！"),
+    before.lastIndexOf("？"),
+    before.lastIndexOf("!"),
+    before.lastIndexOf("?"),
+    before.lastIndexOf("\n"),
+  )
+  const sentence = lastEnd >= 0 ? before.slice(lastEnd + 1) : before
+  let nearest = ""
+  for (const m of sentence.matchAll(subjectGlobalRe)) {
+    nearest = m[1] ?? nearest
+  }
+  return nearest || (hasKnownSubjects ? "" : "未知")
+}
+
+interface PowerRankMention {
+  chapter: number
+  subject: string
+  rank: WorldPowerRankNode
+  displayLabel: string
+  compositeScore: number
+  isExemptRegression: boolean
+  index: number
+}
+
+function extractPowerMentionsForSystem(
+  chapters: readonly { chapter: number; text: string }[],
+  knownSubjects: readonly string[],
+  system: WorldPowerSystemSpec,
+  coveredSpansByChapter: Map<number, Array<[number, number]>>,
+): PowerRankMention[] {
+  const termEntries: Array<{ term: string; rank: WorldPowerRankNode }> = []
+  for (const rank of system.ranks) {
+    const names = [rank.name, ...(rank.aliases ?? [])].map((n) => n.trim()).filter(Boolean)
+    for (const term of names) termEntries.push({ term, rank })
+  }
+  if (termEntries.length === 0) return []
+  termEntries.sort((a, b) => b.term.length - a.term.length)
+  const termToRank = new Map<string, WorldPowerRankNode>()
+  for (const item of termEntries) {
+    if (!termToRank.has(item.term)) termToRank.set(item.term, item.rank)
+  }
+  const rankRe = new RegExp(`(${[...termToRank.keys()].map(escapeRegexLiteral).join("|")})`, "g")
+  const subjectGlobalRe = buildPowerSubjectGlobalRegex(knownSubjects)
+  const exemptPhrases = (system.allowRegressionPhrases ?? []).map((p) => p.trim()).filter(Boolean)
+  const mentions: PowerRankMention[] = []
+
+  for (const ch of chapters) {
+    const spans = coveredSpansByChapter.get(ch.chapter) ?? []
+    for (const m of ch.text.matchAll(rankRe)) {
+      const term = m[1]!
+      const rank = termToRank.get(term)
+      if (!rank) continue
+      const start = m.index ?? 0
+      const tail = parseTrailingSubLevel(ch.text.slice(start + term.length, start + term.length + 14))
+      const end = start + term.length + tail.consumed
+      spans.push([start, end])
+
+      const before = ch.text.slice(Math.max(0, start - 40), start)
+      const subject = findNearestSubjectInSentence(before, subjectGlobalRe, knownSubjects.length > 0)
+      if (!subject) continue
+
+      const major = system.direction === "descending" ? -rank.order : rank.order
+      const compositeScore = major * 100 + tail.subLevel
+      const ctxWin = ch.text.slice(Math.max(0, start - 32), Math.min(ch.text.length, end + 32))
+      const isExemptRegression = exemptPhrases.some((p) => ctxWin.includes(p))
+      mentions.push({
+        chapter: ch.chapter,
+        subject,
+        rank,
+        displayLabel: `${rank.name}${tail.label}`,
+        compositeScore,
+        isExemptRegression,
+        index: start,
+      })
+    }
+    if (spans.length > 0) coveredSpansByChapter.set(ch.chapter, spans)
+  }
+  return mentions
+}
+
+function checkForbiddenAbilitiesForSubject(
+  system: WorldPowerSystemSpec,
+  subject: string,
+  chapterRankByCh: ReadonlyMap<number, WorldPowerRankNode>,
+  chapters: readonly { chapter: number; text: string }[],
+  findings: NumericFactFinding[],
+): void {
+  const rankWithForbids = system.ranks.filter((r) => (r.forbidAbilityTerms?.length ?? 0) > 0)
+  if (rankWithForbids.length === 0) return
+  const subjEsc = escapeRegexLiteral(subject)
+  const subjRe = new RegExp(subjEsc, "g")
+  const exemptPhrases = (system.allowRegressionPhrases ?? []).map((p) => p.trim()).filter(Boolean)
+
+  const orderedChapters = [...chapters].sort((a, b) => a.chapter - b.chapter)
+  let lastKnownRank: WorldPowerRankNode | undefined
+  for (const ch of orderedChapters) {
+    const explicitRank = chapterRankByCh.get(ch.chapter)
+    if (explicitRank) lastKnownRank = explicitRank
+    const currRank = lastKnownRank
+    if (!currRank) continue
+    const currMajor = system.direction === "descending" ? -currRank.order : currRank.order
+    const applicableTerms = new Set<string>()
+    for (const r of rankWithForbids) {
+      const rMajor = system.direction === "descending" ? -r.order : r.order
+      if (currMajor <= rMajor) {
+        for (const t of r.forbidAbilityTerms ?? []) {
+          const clean = t.trim()
+          if (clean) applicableTerms.add(clean)
+        }
+      }
+    }
+    if (applicableTerms.size === 0) continue
+
+    const hitTerms = new Set<string>()
+    for (const m of ch.text.matchAll(subjRe)) {
+      const pos = m.index ?? 0
+      const win = ch.text.slice(Math.max(0, pos - 24), Math.min(ch.text.length, pos + subject.length + 36))
+      if (exemptPhrases.some((p) => win.includes(p))) continue
+      for (const term of applicableTerms) {
+        if (!hitTerms.has(term) && win.includes(term)) {
+          hitTerms.add(term)
+          findings.push({
+            type: "numeric_drift",
+            subtype: "consistency_mechanical",
+            severity: "warning",
+            ref: `power:${system.id}:${subject}`,
+            message: `${subject} 当前处于【${system.name}·${currRank.name}】，正文出现越阶禁词「${term}」。`,
+            chapter: ch.chapter,
+            evidence: `system=${system.name}; subject=${subject}; rank=${currRank.name}; forbid=${term}`,
+            verdict: "candidate_conflict",
+          })
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 力量/境界体系单调性与越阶能力核查（纯函数）：
+ * - 按 `system.direction`（升序/降序）+ 小阶计算复合序秩，检出命名境界回退并携带
+ *   `"序数类只允许递增"` 标记以交由 preflight 升级 P0 error；
+ * - 返回已覆盖字符区间，供 `extractNumericFacts` 跳过对应裸数字序数，消除跨大境 `9→1` 假阳性。
+ */
+export function checkPowerSystemProgression(
+  chapters: readonly { chapter: number; text: string }[],
+  knownSubjects: readonly string[],
+  powerSystems: readonly WorldPowerSystemSpec[],
+): { findings: NumericFactFinding[]; coveredSpansByChapter: Map<number, Array<[number, number]>> } {
+  const findings: NumericFactFinding[] = []
+  const coveredSpansByChapter = new Map<number, Array<[number, number]>>()
+
+  for (const system of powerSystems) {
+    if (!system.ranks || system.ranks.length === 0) continue
+    const mentions = extractPowerMentionsForSystem(chapters, knownSubjects, system, coveredSpansByChapter)
+    const bySubject = new Map<string, PowerRankMention[]>()
+    for (const m of mentions) {
+      const list = bySubject.get(m.subject) ?? []
+      list.push(m)
+      bySubject.set(m.subject, list)
+    }
+
+    for (const [subject, list] of bySubject) {
+      const sorted = [...list].sort((a, b) => a.chapter - b.chapter || a.index - b.index)
+      const chapterRankByCh = new Map<number, WorldPowerRankNode>()
+      let prev = sorted[0]!
+      chapterRankByCh.set(prev.chapter, prev.rank)
+
+      for (let i = 1; i < sorted.length; i += 1) {
+        const curr = sorted[i]!
+        chapterRankByCh.set(curr.chapter, curr.rank)
+        if (curr.compositeScore < prev.compositeScore && !curr.isExemptRegression) {
+          findings.push({
+            type: "numeric_drift",
+            subtype: "consistency_mechanical",
+            severity: "warning",
+            ref: `power:${system.id}:${subject}`,
+            message: `${subject} 的【${system.name}】境界从第 ${prev.chapter} 章 (${prev.displayLabel}) 回退到第 ${curr.chapter} 章 (${curr.displayLabel})，序数类只允许递增。`,
+            chapter: curr.chapter,
+            evidence: `system=${system.name}; subject=${subject}; ch${prev.chapter}=${prev.displayLabel}; ch${curr.chapter}=${curr.displayLabel}`,
+            verdict: "candidate_conflict",
+          })
+        } else if (curr.compositeScore >= prev.compositeScore || curr.isExemptRegression) {
+          prev = curr
+        }
+      }
+
+      if (subject !== "未知") {
+        checkForbiddenAbilitiesForSubject(system, subject, chapterRankByCh, chapters, findings)
+      }
+    }
+  }
+
+  return { findings, coveredSpansByChapter }
+}
+
 /**
  * 从正文抽取数值事实 (基数类: money/measure/count)。
  * @param text 章节正文
  * @param chapter 章号
  * @param knownSubjects 角色/实体名表 (中文主语绑定, 防英文大写启发式失效)
+ * @param skipOrdinalSpans 已被力量体系命名阶梯覆盖的区间（跳过裸数字序数，避免跨大境 9→1 误报）
  */
-export function extractNumericFacts(text: string, chapter: number, knownSubjects: string[] = []): NumericFact[] {
+export function extractNumericFacts(
+  text: string,
+  chapter: number,
+  knownSubjects: string[] = [],
+  skipOrdinalSpans?: readonly [number, number][],
+): NumericFact[] {
   const facts: NumericFact[] = []
   const subjectRe = buildSubjectRegex(knownSubjects)
 
@@ -336,6 +592,9 @@ export function extractNumericFacts(text: string, chapter: number, knownSubjects
       // 序数类 (境界/层级): 只做单调性校验, 不做量纲换算
       const effectiveKind: NumericFactKind = ORDINAL_KEYWORDS.includes(unit) ? "ordinal" : kind
       const index = m.index ?? 0
+      if (effectiveKind === "ordinal" && overlapsAnySpan(index, index + m[0].length, skipOrdinalSpans)) {
+        continue
+      }
       const before = text.slice(Math.max(0, index - 40), index)
       const subjMatch = before.match(subjectRe)
       const subject = subjMatch ? subjMatch[1]! : "未知"
@@ -360,8 +619,12 @@ export function extractNumericFacts(text: string, chapter: number, knownSubjects
     const value = cnToNumber(m[1]!)
     /* v8 ignore next -- 台账 numeric-fact-checker.ts L141：同 L81，cnToNumber 对正则捕获组恒返回数值，null 分支不可达 */
     if (value === null) continue
+    const index = m.index ?? 0
+    if (overlapsAnySpan(index, index + m[0].length, skipOrdinalSpans)) {
+      continue
+    }
     const unit = m[2]!
-    const before = text.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0)
+    const before = text.slice(Math.max(0, index - 40), index)
     const subjMatch = before.match(subjectRe)
     const subject = subjMatch ? subjMatch[1]! : "未知"
     facts.push({
@@ -420,12 +683,19 @@ export function checkOrdinalMonotonicity(
 export function runNumericFactCheck(
   chapters: { chapter: number; text: string }[],
   knownSubjects: string[] = [],
+  options?: NumericFactCheckOptions,
 ): NumericFactFinding[] {
   const findings: NumericFactFinding[] = []
   const allFacts: NumericFact[] = []
   const flowEvents: ResourceFlowEvent[] = []
+  let coveredSpansByChapter: Map<number, Array<[number, number]>> | undefined
+  if (options?.powerSystems && options.powerSystems.length > 0) {
+    const powerReport = checkPowerSystemProgression(chapters, knownSubjects, options.powerSystems)
+    findings.push(...powerReport.findings)
+    coveredSpansByChapter = powerReport.coveredSpansByChapter
+  }
   for (const ch of chapters) {
-    allFacts.push(...extractNumericFacts(ch.text, ch.chapter, knownSubjects))
+    allFacts.push(...extractNumericFacts(ch.text, ch.chapter, knownSubjects, coveredSpansByChapter?.get(ch.chapter)))
     flowEvents.push(...extractResourceFlowEvents(ch.text, ch.chapter, knownSubjects))
   }
   // 序数类单调性

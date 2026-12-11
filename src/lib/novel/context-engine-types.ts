@@ -340,6 +340,7 @@ export interface ChapterGoalSection {
 
 export interface DerivedStoreSections {
   worldBlueprint: string | undefined
+  worldConstitution?: string | undefined
   narrativeVisibility: string | undefined
   marketRadar: string | undefined
 }

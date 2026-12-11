@@ -19,11 +19,13 @@ export {
   normalizeEdgeKind, normalizeModality, buildCanonEdgeFilter, getFactsKnownByPaged, queryCanonEdges,
   searchCanonHybrid, asOfSnapshot, diffCanonRevisions, distinctRecordedRevisions, REQUIRED_WORLD_LAYERS,
   WORLD_LAYERS, deriveWorldBlueprint, deriveAndSaveWorldBlueprint, loadWorldBlueprint,
-  mergeWorldBlueprintPatch, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment,
+  loadWorldBlueprintReadOnly, mergeWorldBlueprintPatch, saveWorldBlueprint, validateWorldBlueprint,
+  worldBlueprintConstitutionToPromptFragment, worldBlueprintToPromptFragment, worldEntryMetaKey,
   createEmptyWorldBlueprint, loadFanficMergeProposal, proposeCanonMerge, saveFanficMergeProposal,
   OUTLINE_GENRE_CODES, buildGoldenThreeChapterDirective, detectGoldenThreeChapterRequest,
-  ARC_STAGE_VALUES, isArcStage, WORLD_CONSTRAINT_PACK_ID, WorldConstraintGateError,
-  buildWorldConstraintPack, parseWorldConstraint, migrateRelationshipLibrary, listEntityFiles,
+  ARC_STAGE_VALUES, isArcStage, WORLD_BLUEPRINT_AXIOM_PACK_ID, WORLD_CONSTRAINT_PACK_ID,
+  WorldConstraintGateError, buildWorldBlueprintAxiomPack, buildWorldConstraintPack,
+  evaluateWorldBlueprintAxioms, parseWorldConstraint, migrateRelationshipLibrary, listEntityFiles,
   createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subplotBoardToContextText,
 } from "./canon"
 export type {
@@ -35,9 +37,13 @@ export type {
   CanonFactsKnownByResponse, CanonModality, CanonNarrativeModeDto, CanonQueryBatchResponse,
   CanonQueryResponse, CanonSupersedeRequestDto, CanonSupersedeResponse, CanonSupersedeResultDto,
   CanonUpsertEntitiesResponse, CanonWriteResponse, RawCanonEdge, CanonFact, CanonQueryBatchResponseRaw,
-  CanonSearchHit, CanonRevisionDiff, WorldBlueprint, WorldBlueprintPatch, WorldBlueprintSeed,
-  WorldLayer, WorldValidation, WorldFinding, CanonMergeProposal, GoldenThreeChapterRequest,
-  ArcStage, PreWriteGateCode, PreWriteGateState, ParsedWorldConstraint, WorldConstraintKind,
+  CanonSearchHit, CanonRevisionDiff, WorldAxiomAuthority, WorldAxiomEnforcement, WorldAxiomRule,
+  WorldBlueprint, WorldBlueprintPatch, WorldBlueprintReadOnlyResult, WorldBlueprintSeed,
+  WorldConflictPriority, WorldEntryMeta, WorldEntryTier, WorldLayer, WorldPowerRankNode,
+  WorldPowerSystemSpec, WorldRealityMode, WorldRealityPolicy, WorldValidation, WorldFinding,
+  CanonMergeProposal, GoldenThreeChapterRequest,
+  ArcStage, PreWriteGateCode, PreWriteGateState, ParsedWorldConstraint, WorldBlueprintAxiomFinding,
+  WorldConstraintKind,
   RelationshipMigrationDeps, RelationshipMigrationResult, RelationshipMigrationStatus,
   Subplot, SubplotBoardStore, SubplotStatus,
 } from "./canon"
@@ -436,7 +442,8 @@ export {
   getForeshadowingWatermark, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker,
   NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, narrativeEventsToGraphNodes,
   narrativeEventsToGraphEdges, goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented,
-  loadMemoryCenterData, getTimelineEvents, PROJECTION_STATUS_FILE, SNAPSHOT_DIR, STATUS_FILE,
+  loadMemoryCenterData, TIMELINE_IMPORTANCE_LEVELS, deleteTimelineEntry, formatTimelineFileForContext,
+  getTimelineEvents, loadTimeline, saveTimelineCalendar, upsertTimelineEntry, PROJECTION_STATUS_FILE, SNAPSHOT_DIR, STATUS_FILE,
   TIMELINE_PAGE_SIZE, hasNextPage, listSnapshotChain, nextOffset, previewSnapshotPoint,
   restoreSnapshotAtomic, restoreSucceeded, TRUTH_SURFACE_FILES, changedWorldStates, diffTotals,
   formatBytes, formatFieldDiff, isEmptyDiff, touchesTruthSurface, truncateValue,
@@ -454,7 +461,8 @@ export type {
   FactCheckReport, FactCheckResult, ForeshadowingDebtReport, ForeshadowingDebtItem,
   ForeshadowingDebtOptions, CleanupApplyAction, CleanupIssue, ForeshadowingSummary, Foreshadowing,
   ForeshadowingStore, ForeshadowingStatus, MemoryCenterData, MemoryCenterFilePreview,
-  MemoryCenterSnapshotCard, TimelineEntry, CanonVerifyOutcome, FieldDiff, RestoreOutcome,
+  MemoryCenterSnapshotCard, StoryCalendarAnchor, StoryCalendarConfig, TimelineEntry,
+  TimelineEventImportance, TimelineFile, CanonVerifyOutcome, FieldDiff, RestoreOutcome,
   SnapshotChain, SnapshotDiff, SnapshotMeta, StateDiff, DiffTotals, EvidenceGateCard,
   EvidenceSnapshot, SnapshotScanResult, BatchExtractScopeOptions, BatchExtractScopeSelection,
   BatchExtractBudgetPlan, PromotionRetryEntry, PromotionRetryReplayReport, AntigravityMemoryMode,
@@ -465,7 +473,7 @@ export type {
   ReferencePackHit, ReferencePackHitRaw, ReferencePackInspectResult, ReferencePackSearchIpcResponse,
   ReferencePackSearchOutput, SearchReferencePackOptions, ChapterResourceDraftInput, ResourceEntry,
   ResourceLedgerReconcileInput, ResourceLedgerReconcileResult, ResourceLedgerStore, ResourceTransfer,
-  ResourceBalanceDiscrepancy, ResourceFlowEvent,
+  NumericFactCheckOptions, ResourceBalanceDiscrepancy, ResourceFlowEvent,
 } from "./memory"
 
 export {
@@ -536,7 +544,7 @@ export {
   BATCH_REPLACE_OP, applyBatchReplace, buildEdgesFromPlan, isGateDenied, isGateRequireConfirm,
   isPlanBlockedByCanonGate, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace,
   loadProjectChaptersForFactCheck, numericFindingsToReviewResults, runFactCheckMechanicalPreflight,
-  snapshotFactCheckToReviewResults,
+  snapshotFactCheckToReviewResults, analyzeEditImpact, buildBoundedReplanDraft,
 } from "./review"
 export type {
   ContinuityOverrideReasonCode, DimensionReviewResult, ScoringModelSummary, SixReviewDimensionKey,
@@ -547,6 +555,8 @@ export type {
   TensionSample, ThrillQuantifierResult, DiffSummary, FileDiffModel, LineDiffEntry, SafetyIssue,
   SafetyIssueCode, SafetyVerdict, BatchReplaceApplyReport, BatchReplaceRequest, ReplaceRule,
   FactCheckPreflightOptions, FactCheckPreflightResult, LoadedProjectChapter,
+  AffectedEntity, BoundedReplanDraft, DownstreamChapterRef, EditDiff, EditImpactCategory,
+  EditImpactResult, EditImpactStores, EditRiskLevel, ReplanChapterDraftItem, StaleChapterMark,
 } from "./review"
 export {
   BOOK_OPTIMIZATION_CONCURRENCY_MAX, BOOK_OPTIMIZATION_CONCURRENCY_MIN,

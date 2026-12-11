@@ -208,11 +208,22 @@ export function characterStatesToContextText(store: CharacterStateStore): string
   if (store.characters.length === 0) return ""
   return store.characters
     .map((c) => {
+      const system = c.cultivation?.system?.trim()
       const realm = c.cultivation?.realm?.trim()
       const stage = c.cultivation?.stage?.trim()
-      const cultivationSuffix = realm
-        ? `，境界：${realm}${stage ? `（${stage}）` : ""}`
-        : ""
+      const bottleneck = c.cultivation?.bottleneck?.trim()
+      const powerNote = c.cultivation?.powerNote?.trim()
+      const extras = [
+        bottleneck ? `瓶颈：${bottleneck}` : "",
+        powerNote ? `功法：${powerNote}` : "",
+      ].filter(Boolean)
+      const coreLabel = [system, realm].filter(Boolean).join("·")
+      const stagePart = realm && stage ? `（${stage}）` : ""
+      const extraPart = extras.length > 0 ? `［${extras.join("；")}］` : ""
+      const cultivationSuffix =
+        coreLabel || extraPart
+          ? `，境界：${coreLabel || "未定"}${stagePart}${extraPart}`
+          : ""
       return `- ${c.characterName}：位于${c.currentLocation}，状态：${c.status}${cultivationSuffix}，装备：${c.equipment.join("、") || "无"}，能力：${c.abilities.join("、") || "无"}`
     })
     .join("\n")

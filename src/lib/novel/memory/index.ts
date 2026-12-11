@@ -33,8 +33,22 @@ export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, narrativeEventsToGraphNo
 export { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "../kb-shadow-wiring"
 export { loadMemoryCenterData } from "../memory-center"
 export type { MemoryCenterData, MemoryCenterFilePreview, MemoryCenterSnapshotCard } from "../memory-center"
-export { getTimelineEvents } from "../timeline"
-export type { TimelineEntry } from "../timeline"
+export {
+  TIMELINE_IMPORTANCE_LEVELS,
+  deleteTimelineEntry,
+  formatTimelineFileForContext,
+  getTimelineEvents,
+  loadTimeline,
+  saveTimelineCalendar,
+  upsertTimelineEntry,
+} from "../timeline"
+export type {
+  StoryCalendarAnchor,
+  StoryCalendarConfig,
+  TimelineEntry,
+  TimelineEventImportance,
+  TimelineFile,
+} from "../timeline"
 export { PROJECTION_STATUS_FILE, SNAPSHOT_DIR, STATUS_FILE, TIMELINE_PAGE_SIZE, hasNextPage, listSnapshotChain, nextOffset, previewSnapshotPoint, restoreSnapshotAtomic, restoreSucceeded } from "../time-machine/timeline-client"
 export type { CanonVerifyOutcome, FieldDiff, RestoreOutcome, SnapshotChain, SnapshotDiff, SnapshotMeta, StateDiff } from "../time-machine/timeline-client"
 export { TRUTH_SURFACE_FILES, changedWorldStates, diffTotals, formatBytes, formatFieldDiff, isEmptyDiff, touchesTruthSurface, truncateValue } from "../time-machine/snapshot-diff"
@@ -67,4 +81,4 @@ export type {
   ResourceLedgerStore,
   ResourceTransfer,
 } from "../resource-ledger"
-export type { ResourceBalanceDiscrepancy, ResourceFlowEvent } from "../numeric-fact-checker"
+export type { NumericFactCheckOptions, ResourceBalanceDiscrepancy, ResourceFlowEvent } from "../numeric-fact-checker"

@@ -20,6 +20,7 @@ import { extractChapterNumber, flattenMdFiles, isDraftChapterFile } from "./chap
 import { loadCharacterStates } from "./character-state"
 import { runFactCheck, type FactCheckResult } from "./fact-snapshot"
 import { runNumericFactCheck, type NumericFactFinding } from "./numeric-fact-checker"
+import { loadWorldBlueprint } from "./world-blueprint"
 import type { NovelReviewResult } from "./review-adapter"
 
 export interface LoadedProjectChapter {
@@ -116,17 +117,24 @@ export function numericFindingsToReviewResults(
   for (const f of findings) {
     if (targetChapter !== undefined && f.chapter !== targetChapter) continue
     const isOrdinalRegression = f.message.includes(ORDINAL_REGRESSION_MARKER)
+    const isForbidAbility = f.ref.startsWith("power:") && f.evidence.includes("; forbid=")
     out.push({
       severity: isOrdinalRegression ? "error" : "warning",
       type: "consistency_mechanical",
       message: f.message,
       evidence: f.evidence,
-      relatedMemory: "numeric-fact-checker",
+      relatedMemory: isForbidAbility ? ".novel/world-blueprint.json" : "numeric-fact-checker",
       suggestion: isOrdinalRegression
         ? "修正序数/境界/层级回退或显式交代跌境原因后再推进后续章节"
-        : "核对跨章金额/度量/数量是否发生合理变化，避免笔误导致前后矛盾",
+        : isForbidAbility
+          ? "修正越阶使用的能力表述，或先推进角色境界 / 在世界观力量体系中调整禁词与豁免语境"
+          : "核对跨章金额/度量/数量是否发生合理变化，避免笔误导致前后矛盾",
       continuityMeta: {
-        subtype: isOrdinalRegression ? "fact_check_ordinal_regression" : "fact_check_numeric_drift",
+        subtype: isOrdinalRegression
+          ? "fact_check_ordinal_regression"
+          : isForbidAbility
+            ? "fact_check_power_forbid_ability"
+            : "fact_check_numeric_drift",
         ref: f.ref,
         chapter: f.chapter,
       },
@@ -235,18 +243,32 @@ export async function runFactCheckMechanicalPreflight(
   let checkedChapterCount = 0
   let checkedSnapshotCount = 0
 
-  // (1) 正文跨章数值事实前置检查（仅比较 < targetChapter 历史正式章与当前草稿）
+  // (1) 正文跨章数值事实与力量体系前置检查（比较 < targetChapter 历史正式章与当前草稿；
+  //     即使尚无历史章，若蓝图已配置力量体系或蓝图文件损坏，也须执行核查 / fail-closed）
   try {
-    const loadedChapters = await loadProjectChaptersForFactCheck(projectPath)
+    const [loadedChapters, blueprint] = await Promise.all([
+      loadProjectChaptersForFactCheck(projectPath),
+      loadWorldBlueprint(projectPath).catch((err: unknown) => {
+        if (isExpectedMissingError(err)) return null
+        logger.warn("FactCheckPreflight", `loadWorldBlueprint failed: ${toErrorMessage(err)}`)
+        throw err
+      }),
+    ])
     const priorChapters = validTargetChapter !== undefined
       ? loadedChapters.filter((c) => c.chapter < validTargetChapter)
       : loadedChapters
-    if (priorChapters.length > 0) {
-      const targetCh = validTargetChapter ?? priorChapters[priorChapters.length - 1]!.chapter + 1
+    const hasPowerSystems = (blueprint?.powerSystems?.length ?? 0) > 0
+    if (priorChapters.length > 0 || hasPowerSystems) {
+      const targetCh =
+        validTargetChapter ?? (priorChapters.length > 0 ? priorChapters[priorChapters.length - 1]!.chapter + 1 : 1)
       const knownSubjects = await resolveKnownSubjects(projectPath, options.knownSubjects)
       const candidates = [...priorChapters, { chapter: targetCh, text: options.chapterText }]
       checkedChapterCount = candidates.length
-      const numericFindings = runNumericFactCheck(candidates, knownSubjects)
+      const numericFindings = runNumericFactCheck(
+        candidates,
+        knownSubjects,
+        hasPowerSystems ? { powerSystems: blueprint!.powerSystems } : undefined,
+      )
       reviewResults.push(...numericFindingsToReviewResults(numericFindings, targetCh))
     }
   } catch (err) {

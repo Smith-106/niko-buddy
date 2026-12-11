@@ -572,4 +572,65 @@ describe("MOD-15: BookRules parse-time unknown-field validator & Levenshtein sug
       ),
     ).toBe(true)
   })
+
+  it("Wave P0: eraConstraints.severity='error' 升格 P0 阻断、exemptContexts ±24 字豁免、validateFanficChapter 消费 auDeviations", () => {
+    const rules: BookRules = {
+      version: "1.0",
+      prohibitions: [],
+      allowedDeviations: [],
+      eraConstraints: {
+        enabled: true,
+        period: "北宋",
+        anachronismTerms: ["智能手机", "高铁"],
+        severity: "error",
+        exemptContexts: ["前世梦境"],
+      },
+    }
+    expect(validateBookRulesSchema(rules).valid).toBe(true)
+    const normalized = normalizeBookRules(rules)
+    expect(normalized?.eraConstraints?.severity).toBe("error")
+    expect(normalized?.eraConstraints?.exemptContexts).toEqual(["前世梦境"])
+
+    // 命中时代词且 severity=error → 产出 P0 error 阻断
+    const hit = validateAgainstBookRules(rules, "他在汴京酒楼掏出智能手机拍照。")
+    expect(hit.verdict).toBe("violate")
+    expect(hit.findings.some((v) => v.code === "era_anachronism_hit" && v.severity === "error")).toBe(true)
+    const preflight = evaluateBookRulesMechanicalPreflight(rules, "他在汴京酒楼掏出智能手机拍照。")
+    expect(preflight.reviewResults.some((r) => r.severity === "error" && r.evidence.includes("智能手机"))).toBe(true)
+
+    // ±24 字内命中 exemptContexts → 豁免不误报；同文本第二次出现不在豁免窗口内 → 仍拦截
+    const exempt = validateAgainstBookRules(rules, "他在前世梦境里仿佛握着一只智能手机。")
+    expect(exempt.verdict).toBe("comply")
+    expect(exempt.findings).toEqual([])
+    const mixedOcc = validateAgainstBookRules(
+      rules,
+      `他在前世梦境里见过智能手机。${"后来他在汴京城中走过长街短巷，听见商贩吆喝，穿过朱雀门来到酒楼二层坐定，".repeat(2)}他直接掏出智能手机。`,
+    )
+    expect(mixedOcc.verdict).toBe("violate")
+
+    // Review fix MED-03: 非法 eraConstraints.severity / exemptContexts 在解析期被 schema 校验拒绝
+    expect(
+      validateBookRulesSchema({
+        ...rules,
+        eraConstraints: { enabled: true, anachronismTerms: [], severity: "block" },
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateBookRulesSchema({
+        ...rules,
+        eraConstraints: { enabled: true, anachronismTerms: [], exemptContexts: [123] },
+      }).valid,
+    ).toBe(false)
+
+    // validateFanficChapter 尊重 auDeviations 白名单（禁止项命中 auDeviations 时放行）
+    const fanficRules: BookRules = {
+      version: "1.0",
+      prohibitions: ["灵力复苏"],
+      allowedDeviations: [],
+      fanficMode: "au",
+      auDeviations: ["灵力复苏"],
+    }
+    const fanficRes = validateFanficChapter(fanficRules, "城南昨夜爆发灵力复苏。", [])
+    expect(fanficRes.verdict).toBe("comply")
+  })
 })

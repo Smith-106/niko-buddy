@@ -232,7 +232,12 @@ async function buildOutlinePromptPrefix(
   })
   contextPack.runtimeDiagnostics = {
     ...(input.novelConfig.activeCraftPresetId ? { activeCraftPresetId: input.novelConfig.activeCraftPresetId } : {}),
-    bookRulesActive: Boolean(contextPack.canonRulesBase?.includes("【书籍治理规则】") || contextPack.canonRules?.includes("【书籍治理规则】")),
+    bookRulesActive: Boolean(
+      contextPack.canonRulesBase?.includes("## 书籍治理规则")
+      || contextPack.canonRulesBase?.includes("【书籍治理规则】")
+      || contextPack.canonRules?.includes("## 书籍治理规则")
+      || contextPack.canonRules?.includes("【书籍治理规则】"),
+    ),
     runtimeSkills: {
       loadedNames: resolvedWritingSkills.skills.map((s) => s.name),
       missingNames: resolvedWritingSkills.missingNames,
@@ -358,6 +363,7 @@ export async function assembleContext(
       sectionCharBudget: 4000,
       sectionCharBudgets: tierBudgets,
       hardInjectEnabled: input.novelConfig.hardInjectEnabled,
+      temporalFactsEnabled: input.novelConfig.temporalFactsEnabled,
     }),
     communitySummaryInjection ? `## 相关社区摘要\n\n${communitySummaryInjection}` : "",
     skillHookFragments,

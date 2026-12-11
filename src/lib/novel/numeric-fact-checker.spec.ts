@@ -4,7 +4,9 @@ import {
   extractResourceFlowEvents,
   runNumericFactCheck,
   checkOrdinalMonotonicity,
+  checkPowerSystemProgression,
 } from "./numeric-fact-checker"
+import type { WorldPowerSystemSpec } from "./world-blueprint"
 
 describe("numeric-fact-checker (55 号设计 W2-5 / B-01)", () => {
   it("基数类: 同 subject 同单位不同值 → candidate_conflict (warn-only)", () => {
@@ -141,5 +143,127 @@ describe("MOD-02 盘点句硬锚点与动作增减算术对账", () => {
     expect(events.some((e) => e.kind === "gain" && e.delta === 10 && e.unit === "两")).toBe(true)
     expect(events.some((e) => e.kind === "stock" && e.amount === 7 && e.unit === "枚")).toBe(true)
     expect(events.some((e) => e.unit === "剑")).toBe(false)
+  })
+})
+
+describe("Wave P0: powerSystems 境界阶梯防倒退与越阶能力检测", () => {
+  const xianxia: WorldPowerSystemSpec = {
+    id: "ps-xianxia",
+    name: "炼气修仙",
+    direction: "ascending",
+    ranks: [
+      { id: "r1", name: "炼气", order: 1, subLevels: 9, forbidAbilityTerms: ["御剑飞行"] },
+      { id: "r2", name: "筑基", order: 2, subLevels: 3 },
+      { id: "r3", name: "金丹", order: 3 },
+    ],
+    allowRegressionPhrases: ["境界跌落", "自废修为"],
+  }
+  const seqSystem: WorldPowerSystemSpec = {
+    id: "ps-seq",
+    name: "非凡序列",
+    direction: "descending",
+    ranks: [
+      { id: "s9", name: "序列九", order: 9 },
+      { id: "s8", name: "序列八", order: 8 },
+      { id: "s7", name: "序列七", order: 7 },
+    ],
+  }
+
+  it("炼气九层 → 筑基一层正常大境界晋升，彻底消除通用序数 P0 误报", () => {
+    const findings = runNumericFactCheck(
+      [
+        { chapter: 1, text: "林渊已是炼气九层巅峰。" },
+        { chapter: 2, text: "林渊破境踏入筑基一层。" },
+      ],
+      ["林渊"],
+      { powerSystems: [xianxia] },
+    )
+    expect(findings.filter((f) => f.verdict === "candidate_conflict")).toEqual([])
+  })
+
+  it("筑基一层 → 炼气三层真实回退捕获 conflict，命中 allowRegressionPhrases 时豁免；低阶使用 forbidAbilityTerms 报 conflict", () => {
+    const regress = checkPowerSystemProgression(
+      [
+        { chapter: 1, text: "林渊稳固了筑基一层境界。" },
+        { chapter: 3, text: "林渊此刻仍是炼气三层修为。" },
+      ],
+      ["林渊"],
+      [xianxia],
+    )
+    expect(regress.findings.some((f) => f.verdict === "candidate_conflict" && f.chapter === 3 && f.message.includes("回退"))).toBe(true)
+
+    const excused = checkPowerSystemProgression(
+      [
+        { chapter: 1, text: "林渊稳固了筑基一层境界。" },
+        { chapter: 3, text: "林渊重伤后境界跌落，退回炼气三层。" },
+      ],
+      ["林渊"],
+      [xianxia],
+    )
+    expect(excused.findings.filter((f) => f.message.includes("回退"))).toEqual([])
+
+    const forbid = checkPowerSystemProgression(
+      [{ chapter: 1, text: "林渊不过炼气三层，却直接御剑飞行横跨百里。" }],
+      ["林渊"],
+      [xianxia],
+    )
+    expect(forbid.findings.some((f) => f.message.includes("御剑飞行"))).toBe(true)
+  })
+
+  it("descending 体系（序列九 → 序列七）正常晋升不误报，反向（序列七 → 序列九）捕获回退", () => {
+    const ok = checkPowerSystemProgression(
+      [
+        { chapter: 1, text: "克莱恩晋升为序列九。" },
+        { chapter: 4, text: "克莱恩已消化魔药成为序列七。" },
+      ],
+      ["克莱恩"],
+      [seqSystem],
+    )
+    expect(ok.findings).toEqual([])
+
+    const bad = checkPowerSystemProgression(
+      [
+        { chapter: 1, text: "克莱恩已是序列七魔术师。" },
+        { chapter: 5, text: "克莱恩却又变回序列九占卜家。" },
+      ],
+      ["克莱恩"],
+      [seqSystem],
+    )
+    expect(bad.findings.some((f) => f.chapter === 5 && f.message.includes("回退"))).toBe(true)
+  })
+
+  it("Review fix HIGH-04/HIGH-01: 支持「炼气期九层→筑基期一层」去误报、同句最近主语绑定与跨章越阶禁词沿袭", () => {
+    // 1. 「期/境/阶」后缀：炼气期九层 → 筑基期一层 0 误报
+    const periodProgress = runNumericFactCheck(
+      [
+        { chapter: 1, text: "林渊已是炼气期九层巅峰。" },
+        { chapter: 2, text: "林渊破境踏入筑基期一层。" },
+      ],
+      ["林渊"],
+      { powerSystems: [xianxia] },
+    )
+    expect(periodProgress.filter((f) => f.verdict === "candidate_conflict")).toEqual([])
+
+    // 2. 跨句不误绑：王强的炼气三层不得绑给前句的林渊
+    const crossSentence = checkPowerSystemProgression(
+      [
+        { chapter: 1, text: "林渊已至筑基一层。" },
+        { chapter: 2, text: "林渊望向王强。王强不过炼气三层。" },
+      ],
+      ["林渊", "王强"],
+      [xianxia],
+    )
+    expect(crossSentence.findings.filter((f) => f.message.includes("回退"))).toEqual([])
+
+    // 3. 跨章沿袭：第 1 章明确林渊炼气三层，第 2 章未复述境界名直接御剑飞行 → 仍检出越阶禁词
+    const carryForward = checkPowerSystemProgression(
+      [
+        { chapter: 1, text: "林渊不过炼气三层。" },
+        { chapter: 2, text: "林渊当场御剑飞行，掠过城头。" },
+      ],
+      ["林渊"],
+      [xianxia],
+    )
+    expect(carryForward.findings.some((f) => f.chapter === 2 && f.message.includes("御剑飞行"))).toBe(true)
   })
 })

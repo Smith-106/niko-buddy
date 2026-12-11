@@ -3,12 +3,17 @@ import {
   createEmptyWorldBlueprint,
   deriveAndSaveWorldBlueprint,
   deriveWorldBlueprint,
+  extractBlueprintKnownLocations,
   loadWorldBlueprint,
+  loadWorldBlueprintReadOnly,
   mergeWorldBlueprintPatch,
+  normalizeWorldBlueprint,
   REQUIRED_WORLD_LAYERS,
   saveWorldBlueprint,
   validateWorldBlueprint,
+  worldBlueprintConstitutionToPromptFragment,
   worldBlueprintToPromptFragment,
+  worldEntryMetaKey,
   WORLD_LAYERS,
   type WorldBlueprint,
 } from "./world-blueprint"
@@ -272,5 +277,158 @@ describe("world-blueprint · 持久化与推导（MIG-001/MIG-002 增补）", ()
     })
     expect(replaced.layers.axioms).toEqual(["新公理"])
     expect(replaced.layers.geography).toEqual(["九州大陆", "北境冰原"])
+  })
+
+  it("Wave P0: v1.1 宪法渲染（含生效章号）、分级条目预算、前缀交叉引用修复、合并保留与 fail-closed 只读加载", async () => {
+    const bp: WorldBlueprint = {
+      ...completeBlueprint(),
+      layers: {
+        ...completeBlueprint().layers,
+        geography: ["九州大陆：中心平原", "北境冰原", "远古荒漠"],
+      },
+      crossRefs: [{ from: "axioms", to: "geography", term: "九州大陆" }],
+      realityPolicy: { mode: "altered_history", conflictPriority: "setting_first", note: "晚唐改写" },
+      axiomsStructured: [
+        {
+          id: "ax-no-gun",
+          title: "无火器",
+          statement: "严禁出现现代热武器",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["手枪", "导弹"],
+          lockedAtChapter: 5,
+        },
+        {
+          id: "ax-broken",
+          title: "空公理",
+          statement: "",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: [],
+        },
+      ],
+      powerSystems: [
+        {
+          id: "ps-qi",
+          name: "炼气体系",
+          direction: "ascending",
+          ranks: [
+            { id: "r1", name: "炼气", order: 1, subLevels: 9 },
+            { id: "r2", name: "筑基", order: 2 },
+          ],
+          costOrTaboo: "灵力透支反噬",
+        },
+        {
+          id: "ps-empty",
+          name: "空体系",
+          direction: "ascending",
+          ranks: [],
+        },
+      ],
+      entryMeta: {
+        [worldEntryMetaKey("geography", "九州大陆：中心平原")]: { tier: "core", summary: "王都所在", sourceChapter: 1 },
+        [worldEntryMetaKey("geography", "远古荒漠")]: { tier: "background" },
+      },
+    }
+
+    // 1. 宪法片段：未传 chapterNumber 时附 (第5章起生效) 供项目级不变前缀复用；传 chapterNumber=3 时过滤未生效规则
+    const invariantConst = worldBlueprintConstitutionToPromptFragment(bp)
+    expect(invariantConst).toContain("世界基调与宪法")
+    expect(invariantConst).toContain("晚唐改写")
+    expect(invariantConst).toContain("第5章起生效")
+    expect(invariantConst).toContain("炼气(1-9) → 筑基")
+    const ch3Const = worldBlueprintConstitutionToPromptFragment(bp, { chapterNumber: 3 })
+    expect(ch3Const).not.toContain("无火器")
+    const ch5Const = worldBlueprintConstitutionToPromptFragment(bp, { chapterNumber: 5 })
+    expect(ch5Const).toContain("无火器")
+
+    // 2. 分级渲染：core 带摘要、background 默认排除
+    const layerFrag = worldBlueprintToPromptFragment(bp)
+    expect(layerFrag).toContain("[核心] 九州大陆：中心平原 — 王都所在")
+    expect(layerFrag).not.toContain("远古荒漠")
+
+    // 3. 校验：前缀交叉引用（"九州大陆" 匹配 "九州大陆：中心平原"）不再误报悬空；非法公理与空体系出 warn
+    const val = validateWorldBlueprint(bp)
+    expect(val.findings.some((f) => f.code === "dangling_cross_ref")).toBe(false)
+    expect(val.findings.some((f) => f.code === "invalid_axiom")).toBe(true)
+    expect(val.findings.some((f) => f.code === "invalid_power_system")).toBe(true)
+
+    // 4. mergeWorldBlueprintPatch 保留 v1.1 字段
+    const patched = mergeWorldBlueprintPatch(bp, { layers: { geography: ["南海群岛"] } })
+    expect(patched.realityPolicy?.mode).toBe("altered_history")
+    expect(patched.axiomsStructured).toHaveLength(2)
+    expect(patched.powerSystems).toHaveLength(2)
+    expect(patched.entryMeta?.[worldEntryMetaKey("geography", "九州大陆：中心平原")]?.tier).toBe("core")
+
+    // 5. loadWorldBlueprintReadOnly：ENOENT 静默返回 null，损坏 JSON fail-closed 返回 loadError
+    const missing = await loadWorldBlueprintReadOnly("proj-missing")
+    expect(missing).toEqual({ loaded: false, blueprint: null })
+    mem.files.set("proj-bad/.novel/world-blueprint.json", "{broken json")
+    const corrupt = await loadWorldBlueprintReadOnly("proj-bad", undefined, { failOnCorrupt: true })
+    expect(corrupt.blueprint).toBeNull()
+    expect(corrupt.loaded).toBe(false)
+    expect(corrupt.loadError).toBeTruthy()
+  })
+
+  it("Wave P1: locations/planes 规范化、Prompt 片段渲染、旧蓝图零回归与已知地点汇总", () => {
+    const legacy = completeBlueprint()
+    const legacyLayerFrag = worldBlueprintToPromptFragment(legacy)
+    const legacyConstFrag = worldBlueprintConstitutionToPromptFragment(legacy)
+
+    // 1. normalizeWorldBlueprint 防御畸形输入并清理自指/悬空 parentId，且不改变合法旧蓝图的 Prompt 输出
+    const normalizedLegacy = normalizeWorldBlueprint(legacy)
+    expect(worldBlueprintToPromptFragment(normalizedLegacy)).toBe(legacyLayerFrag)
+    expect(worldBlueprintConstitutionToPromptFragment(normalizedLegacy)).toBe(legacyConstFrag)
+
+    const messy = normalizeWorldBlueprint({
+      ...legacy,
+      locations: [
+        { id: "loc-a", name: "青州", parentId: "loc-a", regionType: "region", faction: "青云宗" },
+        { id: "loc-b", name: "玄霜峰", parentId: "loc-a", regionType: "sect", travelNote: "三日马程" },
+        { id: "loc-orphan", name: "断龙崖", parentId: "missing-id", regionType: "landmark" },
+        { id: "loc-blank", name: "   ", regionType: "city" },
+      ],
+      planes: [
+        { id: "pl-1", name: "太虚古境", entryCondition: "朔月阵启", timeRatio: "界内三日=外界一日", ruleOverride: "禁绝元婴威压" },
+        { id: "pl-bad", name: "", ruleOverride: "无效" },
+      ],
+    })
+    expect(messy.locations?.map((l) => [l.id, l.parentId])).toEqual([
+      ["loc-a", undefined],
+      ["loc-b", "loc-a"],
+      ["loc-orphan", undefined],
+    ])
+    expect(messy.planes).toHaveLength(1)
+
+    // 2. Prompt 片段正确渲染地点树（worldBlueprintToPromptFragment）与位面覆写（worldBlueprintConstitutionToPromptFragment）
+    const enrichedFrag = worldBlueprintToPromptFragment(messy)
+    expect(enrichedFrag).toContain("### locations")
+    expect(enrichedFrag).toContain("青州")
+    expect(enrichedFrag).toContain("青州 > 玄霜峰")
+    expect(enrichedFrag).toContain("三日马程")
+    const enrichedConst = worldBlueprintConstitutionToPromptFragment(messy)
+    expect(enrichedConst).toContain("太虚古境")
+    expect(enrichedConst).toContain("禁绝元婴威压")
+    expect(enrichedConst).toContain("界内三日=外界一日")
+
+    // 3. extractBlueprintKnownLocations 合并 layers.geography 与 locations 且去重
+    const known = extractBlueprintKnownLocations(messy)
+    expect(known).toEqual(expect.arrayContaining(["九州大陆", "北境冰原", "青州", "玄霜峰", "断龙崖"]))
+
+    // 4. mergeWorldBlueprintPatch 保留并不可变合并 locations/planes，且自动断开多节点父子环（A -> B -> A）
+    const merged = mergeWorldBlueprintPatch(messy, {
+      locations: [
+        { id: "loc-c", name: "南海群岛", regionType: "continent" },
+        { id: "cyc-1", name: "环甲", parentId: "cyc-2", regionType: "region" },
+        { id: "cyc-2", name: "环乙", parentId: "cyc-1", regionType: "region" },
+      ],
+    })
+    expect(merged.locations?.some((l) => l.name === "南海群岛")).toBe(true)
+    const cycNodes = (merged.locations ?? []).filter((l) => l.id === "cyc-1" || l.id === "cyc-2")
+    expect(cycNodes).toHaveLength(2)
+    // 至少断开环中一条 parentId，确保无环
+    expect(cycNodes.some((l) => l.parentId === undefined)).toBe(true)
+    expect(merged.planes).toHaveLength(1)
+    expect(messy.locations?.some((l) => l.name === "南海群岛")).toBe(false)
   })
 })

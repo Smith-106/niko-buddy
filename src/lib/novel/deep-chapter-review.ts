@@ -15,7 +15,8 @@ import type { WorldSampleEntry } from "./asset-library"
 import { loadAssetLibraryArtifact } from "./asset-library-store"
 import { combinePacks, runRuleStack, type RuleFinding, type RulePackDefinition } from "./rule-stack"
 import { loadAcceptedTrainingRulePackFromProposals } from "./accept-draft-with-ingest"
-import { buildWorldConstraintPack } from "./world-constraint-gate"
+import { buildWorldBlueprintAxiomPack, buildWorldConstraintPack } from "./world-constraint-gate"
+import { loadWorldBlueprint } from "./world-blueprint"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
 import type { SixDimStatus } from "./deep-chapter-decision-gates"
@@ -35,6 +36,7 @@ export function assertNeverSixDimOutcome(value: never): never {
 }
 
 const WORLD_SAMPLE_MEMORY_PATH = ".novel/asset-library/world_sample.json"
+const WORLD_BLUEPRINT_MEMORY_PATH = ".novel/world-blueprint.json"
 const POST_ACCEPT_PROPOSALS_MEMORY_PATH = ".novel/post-accept-proposals.json"
 
 function worldRuleFindingToReviewResult(finding: RuleFinding): NovelReviewResult {
@@ -49,32 +51,50 @@ function worldRuleFindingToReviewResult(finding: RuleFinding): NovelReviewResult
     }
   }
   const isError = finding.severity === "error"
+  const isAxiom = finding.ruleId.startsWith("world-axiom:")
   return {
     severity: finding.severity,
     type: "consistency_mechanical",
     message: finding.message,
     evidence: finding.ruleId,
-    relatedMemory: WORLD_SAMPLE_MEMORY_PATH,
-    suggestion: isError
-      ? "违反世界样本硬约束，请修改正文使其满足世界观设定约束"
-      : "触发世界样本软约束提示，请核对世界观设定一致性",
+    relatedMemory: isAxiom ? WORLD_BLUEPRINT_MEMORY_PATH : WORLD_SAMPLE_MEMORY_PATH,
+    suggestion: isAxiom
+      ? (isError
+          ? "违反世界观宪法硬约束，请修改正文使其满足世界宪法公理"
+          : "触发世界观宪法软约束提示，请核对世界宪法设定一致性")
+      : (isError
+          ? "违反世界样本硬约束，请修改正文使其满足世界观设定约束"
+          : "触发世界样本软约束提示，请核对世界观设定一致性"),
   }
 }
 
 async function runWorldConstraintMechanicalPreflight(
   projectPath: string,
   chapterText: string,
+  chapterNumber?: number,
 ): Promise<NovelReviewResult[]> {
+  let failedMemoryPath = WORLD_SAMPLE_MEMORY_PATH
   try {
-    // DEF-018: 严格读取 world_sample.json（区分缺失 vs 篡改/损坏/读取失败），
-    // 防止资产库被篡改或 RuleStack 完整性异常被吞为 [] 导致世界观硬约束失效。
-    const artifact = await loadAssetLibraryArtifact(projectPath, "world_sample", undefined, {
-      strict: true,
-    })
+    // DEF-018: 严格读取 world_sample.json 与 world-blueprint.json（区分缺失 vs 篡改/损坏/读取失败），
+    // 防止资产库/蓝图被篡改或 RuleStack 完整性异常被吞为 [] 导致世界观硬约束失效。
+    const [artifact, blueprint] = await Promise.all([
+      loadAssetLibraryArtifact(projectPath, "world_sample", undefined, { strict: true }),
+      loadWorldBlueprint(projectPath).catch((err: unknown) => {
+        failedMemoryPath = WORLD_BLUEPRINT_MEMORY_PATH
+        throw err
+      }),
+    ])
     const samples: readonly WorldSampleEntry[] = artifact
       ? (artifact.entries as readonly WorldSampleEntry[])
       : []
-    const pack = buildWorldConstraintPack({ text: chapterText, samples })
+    const samplePack = buildWorldConstraintPack({ text: chapterText, samples })
+    let axiomPack: RulePackDefinition
+    try {
+      axiomPack = buildWorldBlueprintAxiomPack({ text: chapterText, blueprint, chapterNumber })
+    } catch (err) {
+      failedMemoryPath = WORLD_BLUEPRINT_MEMORY_PATH
+      throw err
+    }
     let learnedPack: RulePackDefinition | null = null
     try {
       learnedPack = await loadAcceptedTrainingRulePackFromProposals(projectPath)
@@ -83,7 +103,7 @@ async function runWorldConstraintMechanicalPreflight(
         error: toErrorMessage(err),
       })
     }
-    const stack = combinePacks([pack, ...(learnedPack ? [learnedPack] : [])])
+    const stack = combinePacks([samplePack, axiomPack, ...(learnedPack ? [learnedPack] : [])])
     const stackResult = runRuleStack(stack, { isFinale: false, chapterContent: chapterText })
     return stackResult.allFindings.map(worldRuleFindingToReviewResult)
   } catch (err) {
@@ -96,8 +116,8 @@ async function runWorldConstraintMechanicalPreflight(
       type: "consistency_mechanical",
       message: `世界约束预检失败（已按 Fail-Closed 阻断）：${detail}`,
       evidence: "world_constraint_preflight_failed",
-      relatedMemory: WORLD_SAMPLE_MEMORY_PATH,
-      suggestion: "请检查 .novel/asset-library/world_sample.json 完整性与可读性后再重试审查。",
+      relatedMemory: failedMemoryPath,
+      suggestion: "请检查 .novel/asset-library/world_sample.json 与 .novel/world-blueprint.json 完整性后再重试审查。",
     }]
   }
 }
@@ -209,7 +229,7 @@ export async function runFullReviewWithSixDim(
   const [preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck] = await Promise.all([
     runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
     runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
-    runWorldConstraintMechanicalPreflight(projectPath, content),
+    runWorldConstraintMechanicalPreflight(projectPath, content, chapterNumber),
     runFactCheckMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
   ])
   const priorMechanicalResults = [

@@ -445,3 +445,6 @@ export type AppActiveView =
   | "foreshadowingMap"
   | "stateLedger"
   | "sceneBeats"
+  | "revisionImpact"
+  | "storylineStudio"
+  | "storyChronicle"

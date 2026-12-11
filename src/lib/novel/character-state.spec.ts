@@ -147,6 +147,46 @@ describe("characterStatesToContextText", () => {
     expect(text).toContain("- 林动：位于青山镇，状态：健康，装备：长剑，能力：武学")
     expect(text).toContain("- 绫清竹：位于青山镇，状态：重伤，装备：无，能力：无")
   })
+
+  it("Wave P0: renders cultivation system, bottleneck, and powerNote when present", () => {
+    const store: CharacterStateStore = {
+      characters: [
+        makeState({
+          cultivation: {
+            system: "炼气修仙",
+            realm: "筑基",
+            stage: "后期",
+            bottleneck: "缺结丹丹药",
+            powerNote: "可越阶硬撼金丹初期",
+          },
+        }),
+      ],
+      lastUpdated: "t",
+    }
+    const text = characterStatesToContextText(store)
+    expect(text).toContain("境界：炼气修仙·筑基（后期）")
+    expect(text).toContain("瓶颈：缺结丹丹药")
+    expect(text).toContain("功法：可越阶硬撼金丹初期")
+
+    // Review fix LOW-03: realm 为空但有 bottleneck / powerNote 时仍渲染修炼信息
+    const noRealmStore: CharacterStateStore = {
+      characters: [
+        makeState({
+          cultivation: {
+            system: "序列",
+            realm: "",
+            bottleneck: "魔药未消化",
+            powerNote: "占卜直觉增强",
+          },
+        }),
+      ],
+      lastUpdated: "t",
+    }
+    const noRealmText = characterStatesToContextText(noRealmStore)
+    expect(noRealmText).toContain("境界：序列")
+    expect(noRealmText).toContain("瓶颈：魔药未消化")
+    expect(noRealmText).toContain("功法：占卜直觉增强")
+  })
 })
 
 describe("excludeDeadFromCast", () => {

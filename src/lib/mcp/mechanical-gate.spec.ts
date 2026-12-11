@@ -952,4 +952,65 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(eaccesOverride.verdict).toBe("fail")
     expect(eaccesOverride.blockingGate).toBe("consistency")
   })
+
+  it("Wave P0: .novel/world-blueprint.json 宪法公理与 MCP mechanical-gate P0 双轨一致（含豁免与损坏 fail-closed）", async () => {
+    const bpJson = JSON.stringify({
+      version: "1.0",
+      worldType: "玄幻",
+      layers: {},
+      crossRefs: [],
+      axiomsStructured: [
+        {
+          id: "ban-gun",
+          title: "禁热武器",
+          statement: "严禁热武器",
+          authority: "fiction_overrides_reality",
+          enforcement: "hard_block",
+          forbidTerms: ["左轮手枪"],
+          exemptPhrases: ["前世梦境"],
+          lockedAtChapter: 3,
+        },
+      ],
+    })
+    const cleanText = buildCleanChapterProse()
+    const readBp = async (p: string) =>
+      p.endsWith("world-blueprint.json") ? bpJson : Promise.reject(new Error("ENOENT"))
+
+    const hit = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n他掏出左轮手枪。`, chapterNumber: 5 },
+      makeDeps({ readFileText: readBp }),
+    )
+    expect(hit.verdict).toBe("fail")
+    expect(hit.blockingGate).toBe("consistency")
+    expect(hit.gates.consistency.issues.some((i) => i.evidence === "world-axiom:ban-gun:0" && i.severity === "error")).toBe(true)
+
+    const exempt = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: `${cleanText}\n他在前世梦境里仿佛见过左轮手枪。`, chapterNumber: 5 },
+      makeDeps({ readFileText: readBp }),
+    )
+    expect(exempt.gates.consistency.issues.some((i) => i.evidence.startsWith("world-axiom:"))).toBe(false)
+
+    const corrupt = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText, chapterNumber: 5 },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("world-blueprint.json") ? "{broken" : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(corrupt.verdict).toBe("fail")
+    expect(corrupt.blockingGate).toBe("consistency")
+
+    // Review fix HIGH-02: 非数组 axiomsStructured 在 failOnCorrupt 下 fail-closed，不抛出未捕获异常
+    const malformed = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: cleanText, chapterNumber: 5 },
+      makeDeps({
+        readFileText: async (p) =>
+          p.endsWith("world-blueprint.json")
+            ? JSON.stringify({ version: "1.0", worldType: "玄幻", layers: {}, axiomsStructured: {} })
+            : Promise.reject(new Error("ENOENT")),
+      }),
+    )
+    expect(malformed.verdict).toBe("fail")
+    expect(malformed.blockingGate).toBe("consistency")
+  })
 })

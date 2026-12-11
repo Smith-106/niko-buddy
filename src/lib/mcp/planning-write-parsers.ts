@@ -120,6 +120,8 @@ export const ERA_CONSTRAINTS_KEYS: ReadonlySet<string> = new Set([
   "anachronismTerms",
   "period",
   "region",
+  "severity",
+  "exemptContexts",
 ])
 
 export const COMPASS_UPDATE_KEYS: ReadonlySet<string> = new Set([
@@ -584,6 +586,8 @@ export interface ParsedRulesUpsertBookRulesParams {
     anachronismTerms?: string[]
     period?: string
     region?: string
+    severity?: "error" | "warn"
+    exemptContexts?: string[]
   }
   fanficMode?: FanficMode
   /** 仅包含调用方显式传入的已规范化字段（不合成 mode 等默认值） */
@@ -665,6 +669,24 @@ function parseBookRulesEraConstraintsPatch(
       : {}),
     ...("region" in e
       ? { region: validateSingleLineString(e.region, toolName, "eraConstraints.region", 1, 128) }
+      : {}),
+    ...("severity" in e
+      ? (() => {
+          if (e.severity !== "error" && e.severity !== "warn") {
+            throw new Error(`${toolName}: \`eraConstraints.severity\` 必须为 "error" 或 "warn"`)
+          }
+          return { severity: e.severity }
+        })()
+      : {}),
+    ...("exemptContexts" in e
+      ? {
+          exemptContexts: validateStringArray(
+            e.exemptContexts,
+            toolName,
+            "eraConstraints.exemptContexts",
+            { maxItems: 100, maxItemChars: 200, singleLine: true },
+          ),
+        }
       : {}),
   }
 }

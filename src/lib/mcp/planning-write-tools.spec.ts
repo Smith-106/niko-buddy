@@ -377,6 +377,68 @@ describe("planning-write-tools — 3. rules.upsert_book_rules", () => {
     expect(r3.rules.protagonist).toBeUndefined()
   })
 
+  it("Wave P0: rules.upsert_book_rules 在 merge 模式下保留既有 eraConstraints.severity/exemptContexts 与同人扩展字段", async () => {
+    let saved: BookRules | null = {
+      version: "1.0",
+      prohibitions: ["旧禁项"],
+      allowedDeviations: [],
+      eraConstraints: {
+        enabled: true,
+        anachronismTerms: ["塑料"],
+        period: "大宋",
+        severity: "error",
+        exemptContexts: ["梦境"],
+      },
+      fanficMode: "au",
+      auDeviations: ["主角提前觉醒"],
+      canonLockNames: ["原著反派"],
+    }
+    const deps = {
+      withLock: passThroughLock,
+      loadBookRules: async () => saved,
+      saveBookRules: async (_pp: string, rules: BookRules) => {
+        saved = rules
+      },
+    }
+    const res = await runRulesUpsertBookRules(
+      "/proj",
+      {
+        eraConstraints: { enabled: true, anachronismTerms: ["微信"], period: "北宋" },
+      },
+      deps,
+    )
+    expect(res.rules.eraConstraints?.severity).toBe("error")
+    expect(res.rules.eraConstraints?.exemptContexts).toEqual(["梦境"])
+    expect(res.rules.eraConstraints?.anachronismTerms).toEqual(["塑料", "微信"])
+    expect(res.rules.auDeviations).toEqual(["主角提前觉醒"])
+    expect(res.rules.canonLockNames).toEqual(["原著反派"])
+
+    // Review fix HIGH-03: 显式传入 eraConstraints.severity 与 exemptContexts 可写入且校验非法 severity
+    const resExplicit = await runRulesUpsertBookRules(
+      "/proj",
+      {
+        mode: "replace",
+        eraConstraints: {
+          enabled: true,
+          anachronismTerms: ["智能手机"],
+          period: "北宋",
+          severity: "error",
+          exemptContexts: ["前世梦境"],
+        },
+      },
+      deps,
+    )
+    expect(resExplicit.rules.eraConstraints?.severity).toBe("error")
+    expect(resExplicit.rules.eraConstraints?.exemptContexts).toEqual(["前世梦境"])
+    await expect(
+      runRulesUpsertBookRules(
+        "/proj",
+        { eraConstraints: { enabled: true, severity: "block" } },
+        deps,
+      ),
+    ).rejects.toThrow("eraConstraints.severity")
+  })
+
   it("拒绝空 merge 与非法 fanficMode", async () => {
     await expect(runRulesUpsertBookRules("/proj", {})).rejects.toThrow("至少需提供一个规则字段")
     await expect(

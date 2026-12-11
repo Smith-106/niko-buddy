@@ -44,3 +44,16 @@ export type {
 } from "../fact-check-preflight"
 export { clearOpenKbLinterCache } from "../openkb-linter"
 export { flushClosureTelemetry } from "../main-control-closure-tools"
+export { analyzeEditImpact, buildBoundedReplanDraft } from "../edit-impact-analyzer"
+export type {
+  AffectedEntity,
+  BoundedReplanDraft,
+  DownstreamChapterRef,
+  EditDiff,
+  EditImpactCategory,
+  EditImpactResult,
+  EditImpactStores,
+  EditRiskLevel,
+  ReplanChapterDraftItem,
+  StaleChapterMark,
+} from "../edit-impact-analyzer"

@@ -101,6 +101,7 @@ import {
   createLazyValidSnapshotsLoader,
   formatForeshadowingTrackerForChapter,
   loadBookRulesPromptFragment,
+  loadTimelinePromptFragment,
   normalizeRawSnapshots,
   rawStrField,
   resolveAuraMatchingText,
@@ -593,6 +594,7 @@ async function buildContextPackFromRawData(
     characterAuras,
     communitySummaries,
     bookRulesFragment,
+    timelineStoreText,
     derivedStores,
   ] = await Promise.all([
     loadProjectionTexts(context.projectPath, {
@@ -612,19 +614,25 @@ async function buildContextPackFromRawData(
       novelConfig: context.novelConfig,
     }),
     loadBookRulesPromptFragment(context.projectPath, readCache),
+    loadTimelinePromptFragment(context.projectPath, readCache, context.chapterNumber),
     resolveDerivedStoreSections(context.projectPath, context.recordGap),
   ])
   const characterStates = resolveCharacterStates(rawData, snapshots, projections)
-  const timeline = resolveTimelineSection(rawData, snapshots)
+  const timeline = resolveTimelineSection(rawData, snapshots, timelineStoreText)
   const trackerForeshadowingText = formatForeshadowingTrackerForChapter(
     foreshadowingStore,
     context.chapterNumber,
   )
   const foreshadowingStates = resolveForeshadowingSection(rawData, snapshots, trackerForeshadowingText)
   const temporalFacts = temporalFactsPreloaded
-  const baseCanonRules = bookRulesFragment
-    ? joinNonEmpty([rawCanonRules, bookRulesFragment], "\n\n")
-    : rawCanonRules
+  const baseCanonParts = [
+    rawCanonRules,
+    bookRulesFragment,
+    derivedStores.worldConstitution ?? "",
+  ].filter(Boolean)
+  const baseCanonRules = baseCanonParts.length <= 1
+    ? (baseCanonParts[0] ?? "")
+    : joinNonEmpty(baseCanonParts, "\n\n")
   const canonRules = applyTemporalFactsToCanonRules(baseCanonRules, temporalFacts, targetChapter)
 
   // 职责 6：最终装配

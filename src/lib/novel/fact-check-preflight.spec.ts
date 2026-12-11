@@ -309,4 +309,109 @@ describe("P0 前置事实核查拦截语义审稿与返修闭环", () => {
     expect(preflight.blockingCount).toBe(0)
     expect(preflight.reviewResults).toEqual([])
   })
+
+  it("Wave P0: runFactCheckMechanicalPreflight 读取 world-blueprint.powerSystems 消除炼气九层→筑基一层误报并在蓝图损坏时 fail-closed", async () => {
+    const validBp = JSON.stringify({
+      version: "1.0",
+      worldType: "玄幻",
+      layers: {},
+      crossRefs: [],
+      powerSystems: [
+        {
+          id: "ps-1",
+          name: "修仙",
+          direction: "ascending",
+          ranks: [
+            { id: "r1", name: "炼气", order: 1, subLevels: 9 },
+            { id: "r2", name: "筑基", order: 2, subLevels: 3 },
+          ],
+        },
+      ],
+    })
+    fsListMock.mockImplementation(async (dir?: string) => {
+      if (String(dir).endsWith("/wiki/chapters")) {
+        return [{ name: "chapter-1.md", path: "/proj/wiki/chapters/chapter-1.md", is_dir: false }]
+      }
+      return []
+    })
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/.novel/world-blueprint.json")) return validBp
+      if (path.endsWith("/chapter-1.md")) return "林渊已是炼气九层巅峰。"
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const okRes = await runFactCheckMechanicalPreflight("/proj", 2, {
+      chapterText: "林渊突破至筑基一层。",
+      knownSubjects: ["林渊"],
+    })
+    expect(okRes.blockingCount).toBe(0)
+
+    // 损坏蓝图 JSON → fail-closed 产出 P0 error（有历史章触发数值核查链路）
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/.novel/world-blueprint.json")) return "{corrupt"
+      if (path.endsWith("/chapter-1.md")) return "林渊已是炼气九层巅峰。"
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    const corruptRes = await runFactCheckMechanicalPreflight("/proj", 2, {
+      chapterText: "林渊推门而出。",
+      knownSubjects: ["林渊"],
+    })
+    expect(corruptRes.blockingCount).toBeGreaterThan(0)
+    expect(corruptRes.reviewResults.some((r) => r.severity === "error" && r.evidence === "fact_check_preflight_failed:numeric")).toBe(true)
+
+    // Review fix HIGH-01: 首章（无历史章）同样加载蓝图：命中越阶禁词产出 fact_check_power_forbid_ability；首章蓝图损坏同样 fail-closed
+    const bpWithForbid = JSON.stringify({
+      version: "1.0",
+      worldType: "玄幻",
+      layers: {},
+      crossRefs: [],
+      powerSystems: [
+        {
+          id: "ps-1",
+          name: "修仙",
+          direction: "ascending",
+          ranks: [
+            { id: "r1", name: "炼气", order: 1, subLevels: 9, forbidAbilityTerms: ["御剑飞行"] },
+            { id: "r2", name: "筑基", order: 2 },
+          ],
+        },
+      ],
+    })
+    fsListMock.mockResolvedValue([])
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/.novel/world-blueprint.json")) return bpWithForbid
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    const ch1Forbid = await runFactCheckMechanicalPreflight("/proj", 1, {
+      chapterText: "林渊不过炼气三层，却直接御剑飞行。",
+      knownSubjects: ["林渊"],
+    })
+    expect(
+      ch1Forbid.reviewResults.some(
+        (r) =>
+          r.continuityMeta?.subtype === "fact_check_power_forbid_ability" &&
+          r.relatedMemory === ".novel/world-blueprint.json" &&
+          r.message.includes("御剑飞行"),
+      ),
+    ).toBe(true)
+
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/.novel/world-blueprint.json")) return "{corrupt"
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    const ch1Corrupt = await runFactCheckMechanicalPreflight("/proj", 1, {
+      chapterText: "林渊推门而出。",
+      knownSubjects: ["林渊"],
+    })
+    expect(ch1Corrupt.blockingCount).toBeGreaterThan(0)
+    expect(ch1Corrupt.reviewResults.some((r) => r.evidence === "fact_check_preflight_failed:numeric")).toBe(true)
+  })
 })

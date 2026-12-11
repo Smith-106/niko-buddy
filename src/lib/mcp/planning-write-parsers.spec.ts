@@ -124,8 +124,10 @@ describe("planning-write-parsers — STD-W25-01 架构与枚举对齐边界", ()
     expect([...ERA_CONSTRAINTS_KEYS].sort()).toEqual([
       "anachronismTerms",
       "enabled",
+      "exemptContexts",
       "period",
       "region",
+      "severity",
     ])
     expect([...COMPASS_UPDATE_KEYS].sort()).toEqual([
       "declareFinalVolume",
@@ -292,6 +294,11 @@ describe("planning-write-parsers — 6 大解析器", () => {
     expect(() =>
       parseRulesUpsertBookRulesParams({ protagonist: { personalityLock: ["冷静"] } }),
     ).toThrow("缺少必填参数 `name`")
+    expect(() =>
+      parseRulesUpsertBookRulesParams({
+        eraConstraints: { enabled: true, severity: "fatal" },
+      }),
+    ).toThrow("severity")
 
     const replaceParsed = parseRulesUpsertBookRulesParams({ mode: "replace" })
     expect(replaceParsed.mode).toBe("replace")
@@ -303,7 +310,13 @@ describe("planning-write-parsers — 6 大解析器", () => {
         prohibitions: ["禁止降智", "禁止降智"],
         protagonist: { name: " 沈渊 ", personalityLock: ["冷峻"] },
         genreLock: { primary: "悬疑", forbidden: ["后宫"] },
-        eraConstraints: { enabled: true, anachronismTerms: ["手机"], period: "明代" },
+        eraConstraints: {
+          enabled: true,
+          anachronismTerms: ["手机"],
+          period: "明代",
+          severity: "error",
+          exemptContexts: [" 前世梦境 ", "幻象", "前世梦境"],
+        },
         fanficMode: "au",
         extraTop: true,
       },
@@ -316,13 +329,21 @@ describe("planning-write-parsers — 6 大解析器", () => {
       enabled: true,
       anachronismTerms: ["手机"],
       period: "明代",
+      severity: "error",
+      exemptContexts: ["前世梦境", "幻象"],
     })
     expect(parsed.cleanParams).toEqual({
       version: "v1.2",
       prohibitions: ["禁止降智"],
       protagonist: { name: "沈渊", personalityLock: ["冷峻"] },
       genreLock: { primary: "悬疑", forbidden: ["后宫"] },
-      eraConstraints: { enabled: true, anachronismTerms: ["手机"], period: "明代" },
+      eraConstraints: {
+        enabled: true,
+        anachronismTerms: ["手机"],
+        period: "明代",
+        severity: "error",
+        exemptContexts: ["前世梦境", "幻象"],
+      },
       fanficMode: "au",
     })
   })

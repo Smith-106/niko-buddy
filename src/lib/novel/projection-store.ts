@@ -270,7 +270,7 @@ export function createAtomicJsonStore<T>(
       }
       let parsed: Record<string, unknown>
       try {
-        parsed = JSON.parse(raw) as Record<string, unknown>
+        parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Record<string, unknown>
       } catch (err) {
         const detail = toErrorMessage(err)
         if (onCorrupt === "throw") {

@@ -507,9 +507,8 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
            "",
            "## 原始深度章节上下文包",
            contextPackToPrompt(contextPack, budget, {
-             layeredRecall: "default",
-             sectionCharBudget: 4000,
-             hardInjectEnabled: novelConfig.hardInjectEnabled,
+             layeredRecall: "default", sectionCharBudget: 4000,
+             hardInjectEnabled: novelConfig.hardInjectEnabled, temporalFactsEnabled: novelConfig.temporalFactsEnabled,
            }),
            dismantlingDirective,
          ]

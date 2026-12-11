@@ -19,7 +19,7 @@
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
-import { evaluateBookRulesMechanicalPreflight, loadBookRulesReadOnly, type RuleFinding } from "@/lib/novel/canon"
+import { evaluateBookRulesMechanicalPreflight, evaluateWorldBlueprintAxioms, loadBookRulesReadOnly, loadWorldBlueprintReadOnly, type RuleFinding, type WorldBlueprint } from "@/lib/novel/canon"
 import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import { loadCharacterStates } from "@/lib/novel/character"
 import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
@@ -687,7 +687,7 @@ async function loadMechanicalGateInputs(
       ? loadCharacterStates(input.projectPath)
       : undefined
   // 并发执行所有只读 I/O（零磁盘写）；非 ENOENT/损坏错误一律记为 P0 阻断项（DEF-W2-012）。
-  const [continuityResults, bookRulesLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
+  const [continuityResults, bookRulesLoad, worldBlueprintLoad, characterNames, userMemoryStore, statReport, tieredDeAiLoad] =
     await Promise.all([
       sharedCharStorePromise
         ? runContinuityMechanicalPreflight(input.projectPath, chapterNumber, {
@@ -702,6 +702,7 @@ async function loadMechanicalGateInputs(
             includeNonBlockingAudit: true,
           }),
       loadBookRulesReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
+      loadWorldBlueprintReadOnly(input.projectPath, deps.readFileText, { failOnCorrupt: true }),
       input.characterNames !== undefined
         ? Promise.resolve([...input.characterNames].map((n) => n.trim()).filter((n) => n.length > 0))
         : (sharedCharStorePromise
@@ -728,28 +729,17 @@ async function loadMechanicalGateInputs(
       deps.analyzeStatisticalFactors(body),
       loadTieredDeAiTableReadOnly(input.projectPath, deps.readFileText),
     ])
-  if (bookRulesLoad.loadError) {
-    loadFailures.push(makeMechanicalLoadError("书籍治理规则文件", ".novel/book-rules.json", bookRulesLoad.loadError))
-  }
-  if (tieredDeAiLoad.loadError) {
-    loadFailures.push(
-      makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError),
-    )
-  }
-  return {
-    continuityResults,
-    bookRulesLoad,
-    characterNames,
-    userMemoryStore,
-    statReport,
-    tieredDeAiTable: tieredDeAiLoad.table,
-    loadFailures,
-  }
+  if (bookRulesLoad.loadError) loadFailures.push(makeMechanicalLoadError("书籍治理规则文件", ".novel/book-rules.json", bookRulesLoad.loadError))
+  if (worldBlueprintLoad.loadError) loadFailures.push(makeMechanicalLoadError("世界观蓝图文件", ".novel/world-blueprint.json", worldBlueprintLoad.loadError))
+  if (tieredDeAiLoad.loadError) loadFailures.push(makeMechanicalLoadError("De-AI 分级词表覆写文件", ".niko-buddy/de-ai-tiered-overrides.json", tieredDeAiLoad.loadError))
+  return { continuityResults, bookRulesLoad, worldBlueprintLoad, characterNames, userMemoryStore, statReport, tieredDeAiTable: tieredDeAiLoad.table, loadFailures }
 }
 
 function collectMechanicalP0Issues(
   continuityResults: NovelReviewResult[],
   bookRulesLoad: BookRulesLoadResult,
+  worldBlueprint: WorldBlueprint | null,
+  chapterNumber: number | undefined,
   body: string,
   characterNames: readonly string[],
   loadFailures: readonly NovelReviewResult[],
@@ -758,7 +748,7 @@ function collectMechanicalP0Issues(
   p0Issues: MechanicalGateIssue[]
   bookRulesMetric: BookRulesMetricResult
 } {
-  // ── P0：确定性连续性 + 书籍治理规则（BookRules）+ Fail-Closed 规则加载阻断 ──
+  // ── P0：确定性连续性 + 书籍治理规则（BookRules）+ 世界蓝图宪法 + Fail-Closed 规则加载阻断 ──
   const p0ReviewResults: NovelReviewResult[] = [...continuityResults, ...loadFailures]
   const { validation: bookRulesValidation, reviewResults: bookRulesReviewResults } =
     evaluateBookRulesMechanicalPreflight(
@@ -766,6 +756,17 @@ function collectMechanicalP0Issues(
     )
   const bookRulesMetric = resolveBookRulesGateMetric(bookRulesLoad, bookRulesValidation)
   p0ReviewResults.push(...bookRulesReviewResults)
+  try {
+    for (const f of evaluateWorldBlueprintAxioms({ text: body, blueprint: worldBlueprint, chapterNumber })) {
+      p0ReviewResults.push({
+        severity: f.severity, type: "consistency_mechanical", message: f.message,
+        evidence: f.evidence ?? f.ruleId, relatedMemory: ".novel/world-blueprint.json",
+        suggestion: f.severity === "error" ? "违反世界观宪法硬约束，请修改正文使其满足世界宪法公理" : "触发世界观宪法软约束提示，请核对世界宪法设定一致性",
+      })
+    }
+  } catch (err) {
+    p0ReviewResults.push(makeMechanicalLoadError("世界观蓝图宪法", ".novel/world-blueprint.json", toErrorMessage(err)))
+  }
 
   const p0Issues: MechanicalGateIssue[] = p0ReviewResults.map((r) => ({
     priority: "P0",
@@ -1160,7 +1161,7 @@ export async function runMechanicalGateForMcp(
     depsOverrides?.runContinuityPreflight === undefined && depsOverrides?.loadCharacterNames === undefined
   const inputs = await loadMechanicalGateInputs(input, options.body, options.chapterNumber, deps, shareDefaultCharStore)
   const { p0ReviewResults, p0Issues, bookRulesMetric } = collectMechanicalP0Issues(
-    inputs.continuityResults, inputs.bookRulesLoad, options.body, inputs.characterNames, inputs.loadFailures,
+    inputs.continuityResults, inputs.bookRulesLoad, inputs.worldBlueprintLoad.blueprint, options.chapterNumber, options.body, inputs.characterNames, inputs.loadFailures,
   )
   // ── P1：零 LLM 反 AI / 机械腔 / 行为重复 / 结构信号 / 避用词 / 字数边界 ─────
   const p1ReviewResults: NovelReviewResult[] = []

@@ -15,7 +15,12 @@ import {
   type ContextRawData,
 } from "./context-data-source"
 import { getAllDataSources } from "./context-data-sources"
-import { loadWorldBlueprint, worldBlueprintToPromptFragment } from "./world-blueprint"
+import {
+  loadWorldBlueprint,
+  worldBlueprintConstitutionToPromptFragment,
+  worldBlueprintToPromptFragment,
+} from "./world-blueprint"
+import { formatTimelineFileForContext, type TimelineFile } from "./timeline"
 import { loadNarrativeState } from "./narrative-state"
 import { loadMarketRadarStore, formatMarketRadarContext } from "./market-radar-store"
 import * as foreshadowingTracker from "./foreshadowing-tracker"
@@ -107,12 +112,52 @@ export function resolveSummaryBasics(rawData: ContextRawData, snapshots: RawSnap
   return { recentSummaries, recentChapterContents, recentStateDeltas, previousChapterEnding }
 }
 
-/** 职责 3a：时间线（原内联 joinNonEmpty 逐字搬迁）。 */
-export function resolveTimelineSection(rawData: ContextRawData, snapshots: RawSnapshotView): string {
-  return joinNonEmpty([
+/** 职责 3a：时间线（合并快照、降级时间线与 `.novel/timeline.json` 历法/年表真源，按行去重）。 */
+export function resolveTimelineSection(
+  rawData: ContextRawData,
+  snapshots: RawSnapshotView,
+  timelineStoreText = "",
+): string {
+  const base = joinNonEmpty([
     rawStrField(snapshots.timeline),
-    rawStrField(rawData.fallbackTimeline)
+    rawStrField(rawData.fallbackTimeline),
   ], "\n\n")
+  const extra = timelineStoreText.trim()
+  if (!extra) return base
+  if (!base) return extra
+  const existingLines = new Set(base.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
+  const uniqueExtra = extra
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim()
+      return trimmed.length > 0 && !existingLines.has(trimmed)
+    })
+    .join("\n")
+  return uniqueExtra ? joinNonEmpty([uniqueExtra, base], "\n\n") : base
+}
+
+/** 只读加载 `.novel/timeline.json` 并格式化为上下文片段（缺失/空串静默返回 ""）。 */
+export async function loadTimelinePromptFragment(
+  projectPath: string,
+  readCache?: BuildReadCache,
+  chapterNumber?: number,
+): Promise<string> {
+  const path = `${normalizePath(projectPath)}/.novel/timeline.json`
+  try {
+    const raw = readCache ? await readCache.readFile(path) : await readFile(path)
+    if (!raw || !raw.trim()) return ""
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Partial<TimelineFile>
+    if (parsed?.version !== 1 || !Array.isArray(parsed.entries)) return ""
+    return formatTimelineFileForContext(parsed as TimelineFile, chapterNumber)
+  } catch (err) {
+    if (!isFileNotFoundError(err)) {
+      logger.warn("ContextEngineSections", "loadTimelinePromptFragment failed, skipping", {
+        path,
+        error: toErrorMessage(err),
+      })
+    }
+    return ""
+  }
 }
 
 export function formatForeshadowingTrackerForChapter(
@@ -240,13 +285,16 @@ export async function resolveDerivedStoreSections(
   projectPath: string,
   recordGap?: (ref: string, reason?: ContextGapReason) => void,
 ): Promise<DerivedStoreSections> {
-  const [worldBlueprint, narrativeVisibility, marketRadar] = await Promise.all([
-    loadWorldBlueprint(projectPath).then(
-      (bp) => (bp ? worldBlueprintToPromptFragment(bp) || undefined : undefined),
-    ).catch((error) => {
+  const [worldSections, narrativeVisibility, marketRadar] = await Promise.all([
+    loadWorldBlueprint(projectPath).then((bp) => {
+      if (!bp) return { worldBlueprint: undefined, worldConstitution: undefined }
+      const worldBlueprint = worldBlueprintToPromptFragment(bp) || undefined
+      const worldConstitution = worldBlueprintConstitutionToPromptFragment(bp) || undefined
+      return { worldBlueprint, worldConstitution }
+    }).catch((error) => {
       logDegradation("world blueprint load failed, skipping", error, { sourceFailed: true })
       recordGap?.("worldBlueprint", "datasource_error")
-      return undefined
+      return { worldBlueprint: undefined, worldConstitution: undefined }
     }),
     loadNarrativeState(projectPath).then(
       (store) => narrativeVisibilitySummary(store) || undefined,
@@ -263,7 +311,12 @@ export async function resolveDerivedStoreSections(
       return undefined
     }),
   ])
-  return { worldBlueprint, narrativeVisibility, marketRadar }
+  return {
+    worldBlueprint: worldSections.worldBlueprint,
+    worldConstitution: worldSections.worldConstitution,
+    narrativeVisibility,
+    marketRadar,
+  }
 }
 
 export const TRIM_DROP_ORDER_FIELDS: ReadonlyArray<[keyof ContextPack, string]> = [

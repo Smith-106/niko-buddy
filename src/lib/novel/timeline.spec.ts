@@ -23,7 +23,16 @@ vi.mock("@/lib/path-utils", async (importOriginal) => {
   }
 })
 
-import { getTimelineEvents, loadTimeline, mergeSnapshotTimeline, removeChapterTimelineEvents } from "./timeline"
+import {
+  deleteTimelineEntry,
+  formatTimelineFileForContext,
+  getTimelineEvents,
+  loadTimeline,
+  mergeSnapshotTimeline,
+  removeChapterTimelineEvents,
+  saveTimelineCalendar,
+  upsertTimelineEntry,
+} from "./timeline"
 
 describe("timeline", () => {
   beforeEach(() => {
@@ -167,5 +176,150 @@ describe("timeline", () => {
     mocks.readFile.mockRejectedValueOnce(enoent)
     await expect(removeChapterTimelineEvents("E:/Novel", 99)).resolves.toBe(false)
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("saveTimelineCalendar persists custom calendar config & sorted anchors and supports clearing", async () => {
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({
+      version: 1,
+      entries: [{ chapterNumber: 1, event: "开篇" }],
+      serial: 2,
+      updatedAt: "2026-01-01",
+    }))
+
+    const saved = await saveTimelineCalendar("E:/Novel", {
+      calendarName: "天启历",
+      epochLabel: "天启元年",
+      chapterUnitLabel: "年",
+      anchors: [
+        { chapterNumber: 10, calendarDate: "天启四年·冬", era: "乱世篇" },
+        { chapterNumber: 1, calendarDate: "天启三年·秋", era: "起势篇" },
+      ],
+    })
+
+    expect(saved.serial).toBe(3)
+    expect(saved.calendar?.calendarName).toBe("天启历")
+    expect(saved.calendar?.anchors.map((a) => a.chapterNumber)).toEqual([1, 10])
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+
+    // 传入 null 清除历法配置
+    mocks.readFile.mockResolvedValueOnce(mocks.writeFileAtomic.mock.calls[0]![1] as string)
+    const cleared = await saveTimelineCalendar("E:/Novel", null)
+    expect(cleared.calendar).toBeUndefined()
+    expect(cleared.serial).toBe(4)
+  })
+
+  it("upsertTimelineEntry & deleteTimelineEntry maintain metadata fields and bump serial", async () => {
+    let raw = JSON.stringify({ version: 1, entries: [], serial: 0, updatedAt: "" })
+    mocks.readFile.mockImplementation(async () => raw)
+    mocks.writeFileAtomic.mockImplementation(async (_path: string, value: string) => { raw = value })
+
+    await upsertTimelineEntry("E:/Novel", {
+      chapterNumber: 5,
+      event: "城北签约",
+      calendarLabel: "天启三年·冬",
+      era: "起势篇",
+      importance: "turning_point",
+    })
+    // 同章同事件更新元数据不重复插入
+    const updated = await upsertTimelineEntry("E:/Novel", {
+      chapterNumber: 5,
+      event: "城北签约",
+      calendarLabel: "天启三年·腊月",
+      era: "起势篇",
+      importance: "major",
+    })
+    expect(updated.entries).toHaveLength(1)
+    expect(updated.entries[0]).toEqual({
+      chapterNumber: 5,
+      event: "城北签约",
+      calendarLabel: "天启三年·腊月",
+      era: "起势篇",
+      importance: "major",
+    })
+    expect(updated.serial).toBe(2)
+
+    await expect(deleteTimelineEntry("E:/Novel", 5, "城北签约")).resolves.toBe(true)
+    expect(JSON.parse(raw).entries).toEqual([])
+    await expect(deleteTimelineEntry("E:/Novel", 5, "不存在")).resolves.toBe(false)
+  })
+
+  it("rejects corrupt calendar or invalid importance fail-closed without writing", async () => {
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({
+      version: 1,
+      entries: [{ chapterNumber: 1, event: "事件", importance: "invalid_level" }],
+      serial: 1,
+      updatedAt: "",
+    }))
+    await expect(loadTimeline("E:/Novel")).rejects.toThrow()
+
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify({
+      version: 1,
+      entries: [],
+      serial: 1,
+      updatedAt: "",
+      calendar: { calendarName: "", anchors: "bad" },
+    }))
+    await expect(loadTimeline("E:/Novel")).rejects.toThrow()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -3])(
+    "upsertTimelineEntry rejects invalid chapterNumber (%s) without writing",
+    async (badChapter) => {
+      await expect(
+        upsertTimelineEntry("E:/Novel", { chapterNumber: badChapter, event: "非法章号事件" }),
+      ).rejects.toThrow("positive safe integer")
+      expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    },
+  )
+
+  it("upsertTimelineEntry with originalMatch deduplicates when moved onto an existing key", async () => {
+    let raw = JSON.stringify({
+      version: 1,
+      entries: [
+        { chapterNumber: 1, event: "事件A" },
+        { chapterNumber: 2, event: "事件B" },
+      ],
+      serial: 1,
+      updatedAt: "",
+    })
+    mocks.readFile.mockImplementation(async () => raw)
+    mocks.writeFileAtomic.mockImplementation(async (_path: string, value: string) => { raw = value })
+
+    const updated = await upsertTimelineEntry(
+      "E:/Novel",
+      { chapterNumber: 2, event: "事件B", importance: "turning_point" },
+      { chapterNumber: 1, event: "事件A" },
+    )
+    expect(updated.entries).toEqual([
+      { chapterNumber: 2, event: "事件B", importance: "turning_point" },
+    ])
+  })
+
+  it("Wave P0: formatTimelineFileForContext 渲染历法纪元与章号过滤后的转折/重大/近期事件", () => {
+    const text = formatTimelineFileForContext(
+      {
+        version: 1,
+        serial: 2,
+        updatedAt: "2026-12-11T00:00:00.000Z",
+        calendar: {
+          calendarName: "大胤纪年",
+          epochLabel: "元丰元年",
+          chapterUnitLabel: "章",
+          anchors: [{ chapterNumber: 1, calendarDate: "元丰元年春", era: "元丰", note: "新帝登基" }],
+        },
+        entries: [
+          { chapterNumber: 1, calendarLabel: "元丰元年春", event: "主角拜入青云宗", importance: "turning_point" },
+          { chapterNumber: 3, event: "秘境开启", importance: "major" },
+          { chapterNumber: 8, event: "未来事件不应剧透", importance: "turning_point" },
+        ],
+      },
+      5,
+    )
+    expect(text).toContain("历法：大胤纪年")
+    expect(text).toContain("元丰元年")
+    expect(text).toContain("主角拜入青云宗")
+    expect(text).toContain("秘境开启")
+    expect(text).not.toContain("未来事件不应剧透")
   })
 })
