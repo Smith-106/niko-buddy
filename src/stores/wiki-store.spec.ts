@@ -438,3 +438,55 @@ describe("REV2-041 & REV2-042: setFileTree 空项目守卫与导航/优化预设
     expect(state().pendingBookOptimizationPreset).toBeNull()
   })
 })
+
+describe("P0-1: setProject 跨项目 novelConfig 权限隔离（防 opt-in 开关跨书串权）", () => {
+  it("切换项目或关闭项目时重置 opt-in 与托管模式，同项目斜杠归一保留配置", () => {
+    reset({
+      project: { id: "a", name: "书A", path: "C:\\novels\\a" } as never,
+      novelConfig: {
+        ...DEFAULT_NOVEL_CONFIG,
+        enableProjectLifecycleTools: true,
+        enableAntigravitySubagentTool: true,
+        enableUserMcpTools: true,
+        mainControlAutonomyMode: "high_autonomy",
+        chapterTargetChars: 4500,
+      },
+    })
+
+    // 同一项目路径不同斜杠更新：保留当前配置
+    state().setProject({ id: "a", name: "书A", path: "C:/novels/a" } as never)
+    expect(state().novelConfig.enableAntigravitySubagentTool).toBe(true)
+    expect(state().novelConfig.chapterTargetChars).toBe(4500)
+
+    // 切换到项目 B：整份 novelConfig 重置为默认安全态（所有 opt-in 归 false，托管模式归 standard）
+    state().setProject({ id: "b", name: "书B", path: "C:/novels/b" } as never)
+    expect(state().novelConfig.enableProjectLifecycleTools).toBe(false)
+    expect(state().novelConfig.enableAntigravitySubagentTool).toBe(false)
+    expect(state().novelConfig.enableUserMcpTools).toBe(false)
+    expect(state().novelConfig.mainControlAutonomyMode).toBe("standard")
+    expect(state().novelConfig.chapterTargetChars).toBe(DEFAULT_NOVEL_CONFIG.chapterTargetChars)
+
+    // 从无项目（null）打开新项目：即使内存残留旧权限开关也必须清空为安全默认
+    reset({
+      project: null,
+      novelConfig: {
+        ...DEFAULT_NOVEL_CONFIG,
+        enableProjectLifecycleTools: true,
+        enableAntigravitySubagentTool: true,
+        enableUserMcpTools: true,
+        mainControlAutonomyMode: "high_autonomy",
+      },
+    })
+    state().setProject({ id: "c", name: "书C", path: "C:/novels/c" } as never)
+    expect(state().novelConfig.enableProjectLifecycleTools).toBe(false)
+    expect(state().novelConfig.enableAntigravitySubagentTool).toBe(false)
+    expect(state().novelConfig.enableUserMcpTools).toBe(false)
+    expect(state().novelConfig.mainControlAutonomyMode).toBe("standard")
+
+    // 关闭项目（切回 null）：同样重置为默认安全态
+    state().setNovelConfig({ enableAntigravitySubagentTool: true, mainControlAutonomyMode: "high_autonomy" })
+    state().setProject(null)
+    expect(state().novelConfig.enableAntigravitySubagentTool).toBe(false)
+    expect(state().novelConfig.mainControlAutonomyMode).toBe("standard")
+  })
+})

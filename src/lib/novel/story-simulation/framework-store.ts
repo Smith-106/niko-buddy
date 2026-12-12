@@ -48,12 +48,26 @@ function frameworksDir(projectPath: string): string {
   return `${normalizePath(projectPath)}/${FRAMEWORKS_DIR}`
 }
 
+function assertSafeFrameworkId(frameworkId: string): string {
+  const trimmed = frameworkId.trim()
+  if (
+    !trimmed ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("..") ||
+    /[\\/\0]/.test(trimmed)
+  ) {
+    throw new Error(`Invalid frameworkId: ${frameworkId}`)
+  }
+  return trimmed
+}
+
 function frameworkFilePath(projectPath: string, frameworkId: string): string {
-  return `${frameworksDir(projectPath)}/${frameworkId}.md`
+  return `${frameworksDir(projectPath)}/${assertSafeFrameworkId(frameworkId)}.md`
 }
 
 function frameworkResultsDir(projectPath: string, frameworkId: string): string {
-  return `${normalizePath(projectPath)}/${RESULTS_DIR}/${frameworkId}`
+  return `${normalizePath(projectPath)}/${RESULTS_DIR}/${assertSafeFrameworkId(frameworkId)}`
 }
 
 // ── 目录初始化 ──

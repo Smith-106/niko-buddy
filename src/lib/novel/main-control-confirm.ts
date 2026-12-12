@@ -15,6 +15,18 @@ export const POST_APPROVAL_CONTINUATION_TOOLS: ReadonlySet<string> = new Set([
   "delegate_antigravity_subagent",
 ])
 
+/** 判定某次工具调用在人工批准后是否属于白名单有界分析续推（覆盖顶层与运维总管桥接调用）。 */
+export function isPostApprovalContinuationEligible(
+  call: Pick<ToolCall, "name" | "arguments">,
+): boolean {
+  if (POST_APPROVAL_CONTINUATION_TOOLS.has(call.name)) return true
+  if (call.name === "maintenance_ops_studio") {
+    const action = typeof call.arguments?.action === "string" ? call.arguments.action.trim() : ""
+    return POST_APPROVAL_CONTINUATION_TOOLS.has(action)
+  }
+  return false
+}
+
 /** 单个主控会话内批准后自动续推的默认次数上限。 */
 export const DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS = 2
 
@@ -242,7 +254,7 @@ async function executeApprovedConfirmStep(params: {
   currentDrafts: MainControlDraft[]
   pendingCalls: Map<string, ToolCall>
   emitStep: (step: MainControlStep) => void
-  canContinueAfterApproval: (toolName: string) => boolean
+  canContinueAfterApproval: (call: ToolCall) => boolean
   claimContinuationIndex: () => number
   signal?: AbortSignal
 }): Promise<MainControlConfirmOutcome> {
@@ -295,7 +307,7 @@ async function executeApprovedConfirmStep(params: {
     delete step.error
     mergeUniqueDrafts(currentDrafts, options.extractDrafts([executed.record.result]))
     emitStep(step)
-    if (!canContinueAfterApproval(call.name)) {
+    if (!canContinueAfterApproval(call)) {
       return {
         ok: true,
         approved: true,
@@ -423,10 +435,10 @@ export function createMainControlConfirmController(
           currentDrafts,
           pendingCalls,
           emitStep,
-          canContinueAfterApproval: (toolName) =>
+          canContinueAfterApproval: (approvedCall) =>
             options.continueAfterApproval === true &&
             typeof options.onContinueAfterApproval === "function" &&
-            POST_APPROVAL_CONTINUATION_TOOLS.has(toolName) &&
+            isPostApprovalContinuationEligible(approvedCall) &&
             continuationsUsed < maxContinuations &&
             !signal?.aborted,
           claimContinuationIndex: () => {

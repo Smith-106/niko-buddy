@@ -2,7 +2,7 @@ import { memo } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { Check, CheckCircle2, CircleAlert, Loader2, ShieldAlert, Square, X } from "lucide-react"
-import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES } from "@/lib/novel"
+import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, resolveCanonicalProjectLifecycleAction } from "@/lib/novel"
 import type { MainControlStep } from "@/lib/novel/control-plane"
 
 const PROJECT_LIFECYCLE_TOOL_SET = new Set<string>(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)
@@ -87,8 +87,9 @@ function summarizeStepParams(params: Record<string, unknown>): string {
 }
 
 function resolveProjectLifecycleTargetWorkspace(step: MainControlStep): string | null {
-  if (!PROJECT_LIFECYCLE_TOOL_SET.has(step.name)) return null
-  if (step.name === "project_create") {
+  const canonical = resolveCanonicalProjectLifecycleAction(step)
+  if (!canonical || !PROJECT_LIFECYCLE_TOOL_SET.has(canonical)) return null
+  if (canonical === "project_create") {
     const parent = typeof step.params.parentDir === "string" ? step.params.parentDir.trim() : ""
     const name = typeof step.params.name === "string" ? step.params.name.trim() : ""
     if (!parent && !name) return null

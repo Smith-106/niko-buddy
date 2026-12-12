@@ -13,7 +13,12 @@ import {
   MAIN_CONTROL_CHAPTER_TARGET_FALLBACK,
   MAIN_CONTROL_CHAPTER_TARGET_MAX,
   MAIN_CONTROL_CHAPTER_TARGET_MIN,
+  MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
+  MAIN_CONTROL_MAX_ROUNDS_MAX,
+  MAIN_CONTROL_MAX_ROUNDS_MIN,
   clampChapterTargetChars,
+  clampMainControlMaxRounds,
+  normalizeMainControlAutonomyMode,
   projectMainControlSettings,
 } from "./main-control-settings"
 
@@ -56,5 +61,29 @@ describe("projectMainControlSettings", () => {
     expect(view.aiWorkflowMode).toBe("standard")
     expect("writingModel" in view).toBe(false)
     expect(projectMainControlSettings(cfg(), "strict").aiWorkflowMode).toBe("strict")
+  })
+
+  it("mainControlMaxRounds 默认 24，越界钳制在 8..48，非法值回落 24", () => {
+    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: undefined }), "standard").mainControlMaxRounds).toBe(
+      MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
+    )
+    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: 3 }), "standard").mainControlMaxRounds).toBe(
+      MAIN_CONTROL_MAX_ROUNDS_MIN,
+    )
+    expect(projectMainControlSettings(cfg({ mainControlMaxRounds: 99 }), "standard").mainControlMaxRounds).toBe(
+      MAIN_CONTROL_MAX_ROUNDS_MAX,
+    )
+    expect(clampMainControlMaxRounds(Number.NaN)).toBe(MAIN_CONTROL_MAX_ROUNDS_DEFAULT)
+    expect(clampMainControlMaxRounds(31.6)).toBe(31)
+  })
+
+  it("mainControlAutonomyMode 默认 standard，支持 high_autonomy，非法值回落 standard", () => {
+    expect(
+      projectMainControlSettings(cfg({ mainControlAutonomyMode: undefined }), "standard").mainControlAutonomyMode,
+    ).toBe("standard")
+    expect(
+      projectMainControlSettings(cfg({ mainControlAutonomyMode: "high_autonomy" }), "standard").mainControlAutonomyMode,
+    ).toBe("high_autonomy")
+    expect(normalizeMainControlAutonomyMode("god_mode")).toBe("standard")
   })
 })

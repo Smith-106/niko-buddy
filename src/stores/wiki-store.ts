@@ -451,6 +451,17 @@ export const useWikiStore = create<WikiState>((set, get) => ({
         ? { project }
         : {
             project,
+            // 切项目/关项目时立即重置项目级权限与总管配置，杜绝高危 opt-in 权限跨项目泄漏
+            novelConfig:
+              prevPath !== null
+                ? { ...DEFAULT_NOVEL_CONFIG }
+                : {
+                    ...state.novelConfig,
+                    enableProjectLifecycleTools: false,
+                    enableAntigravitySubagentTool: false,
+                    enableUserMcpTools: false,
+                    mainControlAutonomyMode: "standard",
+                  },
             fileTreeProjectPath: null,
             finalChapterSave: null,
             returnContext: null,

@@ -191,6 +191,9 @@ export interface SourceWatchConfig {
 
 export type TaskPromptKey = "writing" | "outline" | "review" | "summary" | "extract"
 
+/** 主控总管家自主权限模式：标准逐项确认 | 高自主托管（四大硬红线永不自动放行）。 */
+export type MainControlAutonomyMode = "standard" | "high_autonomy"
+
 export interface NovelConfig {
   contextTokenBudget: number
   recentSummaryWindow: number
@@ -290,6 +293,14 @@ export interface NovelConfig {
   enableMultiAgentOutline?: boolean
   /** Opt-in: inject user-configured MCP tools into main-control / writing sessions when true. */
   enableUserMcpTools?: boolean
+  /** Opt-in: expose top-level project_create / project_open / project_switch tools in MainControl (default false). */
+  enableProjectLifecycleTools?: boolean
+  /** Opt-in: allow MainControl to delegate bounded tasks via official agy -p subagent (default false, confirm required). */
+  enableAntigravitySubagentTool?: boolean
+  /** 主控总管家单次任务最大工具调用轮次（默认 24，合法范围 8..48）。 */
+  mainControlMaxRounds?: number
+  /** 主控总管家自主权限模式（默认 "standard"；"high_autonomy" 自动执行只读/常规规划与草稿写入，四大硬红线始终弹窗确认）。 */
+  mainControlAutonomyMode?: MainControlAutonomyMode
 }
 
 // ── Revision feedback / multimodal / output / provider overrides ────────────────

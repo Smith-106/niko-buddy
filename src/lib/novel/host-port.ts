@@ -47,6 +47,7 @@ export type NovelReviewRunFinishState = Omit<
 
 export interface NovelWikiStatePort {
   project: WikiProject | null
+  activeView?: AppActiveView
   fileTree: FileNode[]
   selectedFile: string | null
   fileContent: string

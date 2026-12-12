@@ -40,6 +40,12 @@ const loadConfirmedPlanRecordMock = vi.fn(
     return actual.loadConfirmedPlanRecord(projectPath, chapterNumber)
   },
 )
+const persistNovelConfigPatchMock = vi.fn(
+  async (input: Parameters<typeof import("@/lib/novel").persistNovelConfigPatch>[0]) => {
+    const actual = await vi.importActual<typeof import("@/lib/novel")>("@/lib/novel")
+    return actual.persistNovelConfigPatch(input)
+  },
+)
 
 vi.mock("@/lib/novel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel")>()
@@ -56,6 +62,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     saveTraceSnapshot,
     loadTraceSnapshot,
     loadConfirmedPlanRecord: loadConfirmedPlanRecordMock,
+    persistNovelConfigPatch: persistNovelConfigPatchMock,
   }
 })
 
@@ -92,9 +99,13 @@ const wikiState = vi.hoisted(() => ({
     sceneBreakdownEnabled: false,
     literaryPolishAfterGate: false,
     autoIngestOnSave: false,
-  },
+    enableProjectLifecycleTools: false as boolean | undefined,
+    enableAntigravitySubagentTool: false as boolean | undefined,
+    enableUserMcpTools: false as boolean | undefined,
+  } as Record<string, unknown>,
   dataVersion: 1,
   offlineMode: false,
+  setNovelConfig: undefined as ((patch: Record<string, unknown>) => void) | undefined,
   setSelectedFile: vi.fn((p: string | null) => {
     wikiState.selectedFile = p
   }),
@@ -131,6 +142,9 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     get fileTree() {
       return wikiState.fileTree
     },
+    get setNovelConfig() {
+      return wikiState.setNovelConfig
+    },
     setSelectedFile: wikiState.setSelectedFile,
     setFileTree: wikiState.setFileTree,
     setActiveView,
@@ -154,7 +168,26 @@ afterEach(() => {
   wikiState.selectedFile = null
   wikiState.fileTree = []
   wikiState.offlineMode = false
+  wikiState.setNovelConfig = undefined
+  wikiState.novelConfig = {
+    stageJournalEnabled: true,
+    journalTtlMs: 3_600_000,
+    chapterTargetChars: 3000,
+    preWriteGateMode: "warn",
+    reviewModel: "",
+    sceneBreakdownEnabled: false,
+    literaryPolishAfterGate: false,
+    autoIngestOnSave: false,
+    enableProjectLifecycleTools: false,
+    enableAntigravitySubagentTool: false,
+    enableUserMcpTools: false,
+  }
   wikiState.setSelectedFile.mockClear()
+  persistNovelConfigPatchMock.mockReset()
+  persistNovelConfigPatchMock.mockImplementation(async (input) => {
+    const actual = await vi.importActual<typeof import("@/lib/novel")>("@/lib/novel")
+    return actual.persistNovelConfigPatch(input)
+  })
   wikiState.setFileTree.mockClear()
   listDirectory.mockReset()
   listDirectory.mockResolvedValue([])
@@ -3590,6 +3623,287 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
 
     fireEvent.keyDown(liveTab, { key: "Home" })
     expect(runTab.getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("总管家默认开启 enableStewardTools，触及轮次上限时展示续推按钮并一键继续推进", async () => {
+    runMainControlAgent
+      .mockResolvedValueOnce({
+        finalContent: "第一阶段进度完成，触及上限",
+        steps: [],
+        drafts: [],
+        aborted: false,
+        hitMaxRounds: true,
+        maxRounds: 24,
+      })
+      .mockResolvedValueOnce({
+        finalContent: "续推阶段全部完成",
+        steps: [],
+        drafts: [],
+        aborted: false,
+        hitMaxRounds: false,
+        maxRounds: 24,
+      })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), {
+      target: { value: "梳理全书伏笔并补全第 5 章细纲" },
+    })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(runMainControlAgent).toHaveBeenCalledTimes(1))
+    const firstCall = runMainControlAgent.mock.calls[0][0] as {
+      enableStewardTools?: boolean
+      maxRounds?: number
+      stewardAutonomyMode?: string
+    }
+    expect(firstCall.enableStewardTools).toBe(true)
+    expect(firstCall.maxRounds).toBe(24)
+    expect(firstCall.stewardAutonomyMode).toBe("standard")
+
+    // 触及上限提示条与「继续推进」按钮出现
+    await waitFor(() => expect(screen.getByTestId("main-control-max-rounds-banner")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-continue-max-rounds"))
+
+    await waitFor(() => expect(runMainControlAgent).toHaveBeenCalledTimes(2))
+    const secondCall = runMainControlAgent.mock.calls[1][0] as { goal: string }
+    expect(secondCall.goal).toContain("梳理全书伏笔并补全第 5 章细纲")
+  })
+
+  it("后台作业进度条实时展示总管家作业、支持跳转目标视图与取消作业", async () => {
+    const { startStewardJob, resetStewardJobs } = await import("@/lib/novel")
+    try {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const job = startStewardJob({
+        kind: "book_optimization",
+        projectPath: "/proj",
+        title: "整书质量门优化（测试）",
+        targetView: "reviewCenter",
+        progressTotal: 10,
+        progressLabel: "第 3 章优化中",
+        run: async ({ signal }) => {
+          signal.addEventListener("abort", () => release())
+          await gate
+          return { summary: "done" }
+        },
+      })
+
+      render(<MainControlView />)
+      await waitFor(() => expect(screen.getByTestId("main-control-jobs-strip")).toBeTruthy())
+      expect(screen.getByTestId(`main-control-job-${job.id}`).textContent).toContain("整书质量门优化（测试）")
+
+      // 跳转目标视图
+      fireEvent.click(screen.getByTestId(`main-control-job-open-${job.id}`))
+      expect(setActiveView).toHaveBeenCalledWith("reviewCenter")
+
+      // 取消在途作业
+      fireEvent.click(screen.getByTestId(`main-control-job-cancel-${job.id}`))
+      await waitFor(() => expect(screen.queryByTestId(`main-control-job-cancel-${job.id}`)).toBeNull())
+    } finally {
+      resetStewardJobs()
+    }
+  })
+
+  it("maintenance_ops_studio 桥接 project_create 审批卡同样展示目标工作区路径并支持确认批准", async () => {
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      approved: true,
+      drafts: [],
+      step: {
+        callId: "call_ops_create_1",
+        name: "maintenance_ops_studio",
+        params: { action: "project_create", name: "BookC", parentDir: "D:/Trusted" },
+        status: "done" as const,
+        result: "已创建并激活 D:/Trusted/BookC",
+      },
+    }))
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: false,
+      finalText: "",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_ops_create_1",
+          name: "maintenance_ops_studio",
+          params: { action: "project_create", name: "BookC", parentDir: "D:/Trusted" },
+          status: "approval_required" as const,
+          preview: "新建并激活项目「BookC」（需要用户确认后生效）\n目标工作区路径：D:/Trusted/BookC",
+        },
+      ],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(),
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "在受信任目录新建 BookC" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-target-workspace-call_ops_create_1").textContent).toContain(
+        "D:/Trusted/BookC",
+      ),
+    )
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_ops_create_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_ops_create_1", expect.any(AbortSignal)),
+    )
+  })
+
+  it("P2-1 & REV-MC-04: 审批待决期禁用 opt-in 开关，且 maintenance_ops_studio(project_create) 在途切书不中断审批并归档至原项目", async () => {
+    let approvalSignalAborted = false
+    let releaseApproval!: () => void
+    const approveToolCall = vi.fn(async (_callId: string, signal?: AbortSignal) => {
+      signal?.addEventListener("abort", () => {
+        approvalSignalAborted = true
+      })
+      await new Promise<void>((resolve) => {
+        releaseApproval = resolve
+      })
+      return {
+        ok: true,
+        approved: true,
+        drafts: [],
+        step: {
+          callId: "call_ops_create_2",
+          name: "maintenance_ops_studio",
+          params: { action: "project_create", name: "BookC", parentDir: "D:/Trusted" },
+          status: "done" as const,
+          result: "已创建并激活 D:/Trusted/BookC",
+        },
+      }
+    })
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: false,
+      finalText: "",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_ops_create_2",
+          name: "maintenance_ops_studio",
+          params: { action: "project_create", name: "BookC", parentDir: "D:/Trusted" },
+          status: "approval_required" as const,
+          preview: "新建并激活项目「BookC」\n目标工作区路径：D:/Trusted/BookC",
+        },
+      ],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(),
+    })
+
+    const { rerender } = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "创建并切换到 BookC" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_ops_create_2")).toBeTruthy())
+    // P2-1: 有待审批步骤期间，三个 opt-in 开关全部禁用
+    expect((screen.getByTestId("main-control-project-lifecycle-toggle") as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByTestId("main-control-antigravity-subagent-toggle") as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByTestId("main-control-user-mcp-toggle") as HTMLInputElement).disabled).toBe(true)
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_ops_create_2"))
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledTimes(1))
+
+    // 在审批执行过程中切换至新项目（模拟 createProject + activateProject 触发切书）
+    wikiState.project = { id: "p-bookc", path: "D:/Trusted/BookC" }
+    rerender(<MainControlView />)
+    expect(approvalSignalAborted).toBe(false)
+
+    await act(async () => {
+      releaseApproval()
+      await Promise.resolve()
+    })
+
+    // 快照落盘归档回原项目 /proj，不得写入新项目 D:/Trusted/BookC
+    await waitFor(() => expect(saveTraceSnapshot).toHaveBeenCalledWith("/proj", expect.anything()))
+    expect(saveTraceSnapshot).not.toHaveBeenCalledWith("D:/Trusted/BookC", expect.anything())
+  })
+
+  it("P1-6: 持久化 store 模式下连点双开关串行落盘且合并最新 prev，切书排队任务与失败回滚不串写新项目", async () => {
+    const appliedPatches: Array<{ projectPath: string; patch: Record<string, unknown> }> = []
+    wikiState.setNovelConfig = (patch: Record<string, unknown>) => {
+      appliedPatches.push({ projectPath: wikiState.project?.path ?? "", patch })
+      wikiState.novelConfig = { ...wikiState.novelConfig, ...patch }
+    }
+
+    let releaseFirst!: () => void
+    let rejectThird!: (err: Error) => void
+    const seenPrevs: Array<Record<string, unknown>> = []
+    persistNovelConfigPatchMock
+      .mockImplementationOnce(async (input) => {
+        seenPrevs.push({ ...input.prev } as Record<string, unknown>)
+        input.apply(input.patch)
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+        return { next: { ...input.prev, ...input.patch } }
+      })
+      .mockImplementationOnce(async (input) => {
+        seenPrevs.push({ ...input.prev } as Record<string, unknown>)
+        input.apply(input.patch)
+        return { next: { ...input.prev, ...input.patch } }
+      })
+      .mockImplementationOnce(async (input) => {
+        input.apply(input.patch)
+        try {
+          await new Promise<void>((_resolve, reject) => {
+            rejectThird = reject
+          })
+          return { next: { ...input.prev, ...input.patch } }
+        } catch (err) {
+          input.apply({ enableUserMcpTools: false })
+          throw err
+        }
+      })
+
+    const { rerender } = render(<MainControlView />)
+    const lifecycleToggle = screen.getByTestId("main-control-project-lifecycle-toggle") as HTMLInputElement
+    const subagentToggle = screen.getByTestId("main-control-antigravity-subagent-toggle") as HTMLInputElement
+    const mcpToggle = screen.getByTestId("main-control-user-mcp-toggle") as HTMLInputElement
+
+    // 快速连续勾选两个开关：必须串行落盘，第二次落盘读到的 prev 必须已包含第一次写入
+    fireEvent.click(lifecycleToggle)
+    fireEvent.click(subagentToggle)
+    await waitFor(() => expect(persistNovelConfigPatchMock).toHaveBeenCalledTimes(1))
+
+    await act(async () => {
+      releaseFirst()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(persistNovelConfigPatchMock).toHaveBeenCalledTimes(2))
+    expect(seenPrevs[1].enableProjectLifecycleTools).toBe(true)
+    expect(wikiState.novelConfig.enableProjectLifecycleTools).toBe(true)
+    expect(wikiState.novelConfig.enableAntigravitySubagentTool).toBe(true)
+
+    rerender(<MainControlView />)
+    expect(lifecycleToggle.checked).toBe(true)
+    expect(subagentToggle.checked).toBe(true)
+
+    // 发起第 3 次落盘（未完成时切到项目 B + 再排队一次旧项写入）→ 回滚与旧项目排队写入均不得污染项目 B
+    fireEvent.click(mcpToggle)
+    await waitFor(() => expect(persistNovelConfigPatchMock).toHaveBeenCalledTimes(3))
+    fireEvent.click(lifecycleToggle) // 此时仍在 /proj，排队等待第 3 次结束
+
+    // 在途切到项目 B（项目 B 独立配置，MCP 默认关闭但生命周期开关已设 true）
+    wikiState.project = { id: "p2", path: "/proj-b" }
+    wikiState.novelConfig = {
+      ...wikiState.novelConfig,
+      enableProjectLifecycleTools: true,
+      enableUserMcpTools: true,
+    }
+    rerender(<MainControlView />)
+
+    await act(async () => {
+      rejectThird(new Error("disk busy"))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // 第 3 次回滚不得覆盖项目 B 的 enableUserMcpTools，第 4 次旧项目排队任务也被跳过
+    expect(persistNovelConfigPatchMock).toHaveBeenCalledTimes(3)
+    expect(wikiState.novelConfig.enableUserMcpTools).toBe(true)
+    expect(appliedPatches.filter((entry) => entry.projectPath === "/proj-b")).toHaveLength(0)
   })
 })
 

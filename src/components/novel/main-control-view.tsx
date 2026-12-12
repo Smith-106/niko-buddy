@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Mu
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
-import { buildTraceEntries, invalidateChapterCache } from "@/lib/novel"
+import { buildTraceEntries, invalidateChapterCache, persistNovelConfigPatch } from "@/lib/novel"
 import type { MainControlResult, MainControlStep, MainControlTraceActivity, TraceEntry } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
@@ -10,8 +10,10 @@ import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { AntigravitySnapshotIngestDialog } from "./antigravity-snapshot-ingest-dialog"
 import { MainControlSettingsBlock } from "./main-control-settings-block"
+import { MainControlJobsStrip } from "./main-control-jobs-strip"
 import { MainControlStepsBlock } from "./main-control-steps-block"
 import { PipelineMotionView } from "./pipeline-motion-view"
 import {
@@ -60,13 +62,114 @@ function useOptInFlag(controlled?: boolean): [boolean, (next: boolean) => void] 
   return [value, setValue]
 }
 
+type OptInToggleKey =
+  | "enableProjectLifecycleTools"
+  | "enableAntigravitySubagentTool"
+  | "enableUserMcpTools"
+
+function useMainControlOptInFlags(
+  props: MainControlViewProps,
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  hasPersistedStore: boolean,
+) {
+  const [localProjectLifecycleTools, setLocalProjectLifecycleTools] = useOptInFlag(
+    props.enableProjectLifecycleTools ?? (novelConfig.enableProjectLifecycleTools === true),
+  )
+  const [localAntigravitySubagentTool, setLocalAntigravitySubagentTool] = useOptInFlag(
+    props.enableAntigravitySubagentTool ?? (novelConfig.enableAntigravitySubagentTool === true),
+  )
+  const [localUserMcpTools, setLocalUserMcpTools] = useOptInFlag(
+    props.enableUserMcpTools ?? (novelConfig.enableUserMcpTools === true),
+  )
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const persistOptInFlag = useCallback((key: OptInToggleKey, next: boolean) => {
+    const originProjectPath = normalizePath(useWikiStore.getState().project?.path ?? "")
+    const queueTask = async () => {
+      const live = useWikiStore.getState()
+      if (typeof live.setNovelConfig !== "function") return
+      if (normalizePath(live.project?.path ?? "") !== originProjectPath) return
+      await persistNovelConfigPatch({
+        patch: { [key]: next },
+        prev: live.novelConfig,
+        projectId: live.project?.id,
+        projectPath: live.project?.path ?? "",
+        apply: (patch) => {
+          const current = useWikiStore.getState()
+          if (normalizePath(current.project?.path ?? "") !== originProjectPath) return
+          current.setNovelConfig?.(patch)
+        },
+      })
+    }
+    persistQueueRef.current = persistQueueRef.current
+      .then(queueTask)
+      .catch((err) => {
+        logger.warn("MainControlView", `persist ${key} failed`, { error: toErrorMessage(err) })
+      })
+  }, [])
+  const enableProjectLifecycleTools =
+    props.enableProjectLifecycleTools !== undefined
+      ? localProjectLifecycleTools
+      : hasPersistedStore
+        ? novelConfig.enableProjectLifecycleTools === true
+        : localProjectLifecycleTools
+  const enableAntigravitySubagentTool =
+    props.enableAntigravitySubagentTool !== undefined
+      ? localAntigravitySubagentTool
+      : hasPersistedStore
+        ? novelConfig.enableAntigravitySubagentTool === true
+        : localAntigravitySubagentTool
+  const enableUserMcpTools =
+    props.enableUserMcpTools !== undefined
+      ? localUserMcpTools
+      : hasPersistedStore
+        ? novelConfig.enableUserMcpTools === true
+        : localUserMcpTools
+  const setEnableProjectLifecycleTools = useCallback(
+    (next: boolean) => {
+      if (props.enableProjectLifecycleTools !== undefined || !hasPersistedStore) {
+        setLocalProjectLifecycleTools(next)
+        return
+      }
+      persistOptInFlag("enableProjectLifecycleTools", next)
+    },
+    [hasPersistedStore, persistOptInFlag, props.enableProjectLifecycleTools, setLocalProjectLifecycleTools],
+  )
+  const setEnableAntigravitySubagentTool = useCallback(
+    (next: boolean) => {
+      if (props.enableAntigravitySubagentTool !== undefined || !hasPersistedStore) {
+        setLocalAntigravitySubagentTool(next)
+        return
+      }
+      persistOptInFlag("enableAntigravitySubagentTool", next)
+    },
+    [hasPersistedStore, persistOptInFlag, props.enableAntigravitySubagentTool, setLocalAntigravitySubagentTool],
+  )
+  const setEnableUserMcpTools = useCallback(
+    (next: boolean) => {
+      if (props.enableUserMcpTools !== undefined || !hasPersistedStore) {
+        setLocalUserMcpTools(next)
+        return
+      }
+      persistOptInFlag("enableUserMcpTools", next)
+    },
+    [hasPersistedStore, persistOptInFlag, props.enableUserMcpTools, setLocalUserMcpTools],
+  )
+  return {
+    enableProjectLifecycleTools,
+    setEnableProjectLifecycleTools,
+    enableAntigravitySubagentTool,
+    setEnableAntigravitySubagentTool,
+    enableUserMcpTools,
+    setEnableUserMcpTools,
+  }
+}
+
 function useMainControlStoreBindings(props: MainControlViewProps) {
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
-  const [enableProjectLifecycleTools, setEnableProjectLifecycleTools] = useOptInFlag(props.enableProjectLifecycleTools)
-  const [enableAntigravitySubagentTool, setEnableAntigravitySubagentTool] = useOptInFlag(props.enableAntigravitySubagentTool)
-  const [enableUserMcpTools, setEnableUserMcpTools] = useOptInFlag(props.enableUserMcpTools ?? (novelConfig.enableUserMcpTools === true))
+  const setNovelConfig = useWikiStore((s) => s.setNovelConfig)
+  const optInFlags = useMainControlOptInFlags(props, novelConfig, typeof setNovelConfig === "function")
   const novelMode = useWikiStore((s) => s.novelMode)
   const offlineMode = useWikiStore((s) => s.offlineMode)
   // F16：采纳块要拿到「当前打开的文件」，否则「同书同名复用当前章」分支恒不可达
@@ -96,12 +199,7 @@ function useMainControlStoreBindings(props: MainControlViewProps) {
     projectPath,
     llmConfig,
     novelConfig,
-    enableProjectLifecycleTools,
-    setEnableProjectLifecycleTools,
-    enableAntigravitySubagentTool,
-    setEnableAntigravitySubagentTool,
-    enableUserMcpTools,
-    setEnableUserMcpTools,
+    ...optInFlags,
     novelMode,
     offlineMode,
     selectedFile,
@@ -269,7 +367,8 @@ function useMainControlLifecycleSync(
     if (!switchedProject) return
     const isProjectSwitchApproval =
       activeApprovalToolRef.current === "project_switch" ||
-      activeApprovalToolRef.current === "project_create"
+      activeApprovalToolRef.current === "project_create" ||
+      activeApprovalToolRef.current === "project_open"
     if (!isProjectSwitchApproval) {
       abortRef.current?.abort()
       abortRef.current = null
@@ -657,6 +756,7 @@ function MainControlPanelBody({
           liveTrace={actions.liveTrace}
           motionPanelId={motionPanelId}
           start={actions.start}
+          continueFromMaxRounds={actions.continueFromMaxRounds}
           stop={actions.stop}
           startDeepChapter={actions.startDeepChapter}
           handleApproveStep={actions.handleApproveStep}
@@ -738,6 +838,9 @@ const MainControlRunControlsCard = memo(function MainControlRunControlsCard(prop
   displayError: string | null
   planBlueprintNotice: PlanBlueprintNotice | null
   displayCancelledAt: number | null
+  hitMaxRounds?: boolean
+  maxRounds?: number
+  onContinueMaxRounds?: () => void
   replay: TraceReplay
   onStop: () => void
   onStart: (options?: { confirmedReplayGoal?: boolean }) => Promise<void>
@@ -751,7 +854,7 @@ const MainControlRunControlsCard = memo(function MainControlRunControlsCard(prop
     running, deepRunning, hasPendingApproval, busyApprovalCallId,
     novelMode, chapterTargetChars, runStartAt, deepStartAt,
     runningStep, steps, doneCount, liveActivities,
-    displayError, planBlueprintNotice, displayCancelledAt, replay,
+    displayError, planBlueprintNotice, displayCancelledAt, hitMaxRounds, maxRounds, onContinueMaxRounds, replay,
     onStop, onStart, onStartDeep, onOpenHeatmap, t,
   } = props
 
@@ -854,6 +957,9 @@ const MainControlRunControlsCard = memo(function MainControlRunControlsCard(prop
         running={running}
         deepRunning={deepRunning}
         displayCancelledAt={displayCancelledAt}
+        hitMaxRounds={hitMaxRounds && !hasPendingApproval && busyApprovalCallId === null}
+        maxRounds={maxRounds}
+        onContinueMaxRounds={onContinueMaxRounds}
         stuck={heartbeat.stuck}
         stuckTimeout={heartbeat.stuckTimeout}
         stuckLabel={heartbeat.stuckLabel}
@@ -910,6 +1016,7 @@ function MainControlRunTabSection(props: {
   liveTrace: TraceEntry[]
   motionPanelId: string
   start: (options?: { confirmedReplayGoal?: boolean }) => Promise<void>
+  continueFromMaxRounds: () => Promise<void>
   stop: () => void
   startDeepChapter: () => Promise<void>
   handleApproveStep: (callId: string) => Promise<void>
@@ -918,7 +1025,7 @@ function MainControlRunTabSection(props: {
 }) {
   const {
     store, local, metrics, liveActivities, liveTrace, motionPanelId,
-    start, stop, startDeepChapter, handleApproveStep, handleRejectStep, t,
+    start, continueFromMaxRounds, stop, startDeepChapter, handleApproveStep, handleRejectStep, t,
   } = props
   const activeTrace = useMemo(
     () => (local.steps.length > 0 ? liveTrace : local.trace),
@@ -969,6 +1076,9 @@ function MainControlRunTabSection(props: {
         displayError={metrics.displayError}
         planBlueprintNotice={local.planBlueprintNotice}
         displayCancelledAt={metrics.displayCancelledAt}
+        hitMaxRounds={local.result?.hitMaxRounds}
+        maxRounds={local.result?.maxRounds ?? store.novelConfig.mainControlMaxRounds}
+        onContinueMaxRounds={() => void continueFromMaxRounds()}
         replay={local.replay}
         onStop={stop}
         onStart={start}
@@ -976,8 +1086,14 @@ function MainControlRunTabSection(props: {
         onOpenHeatmap={handleOpenHeatmap}
         t={t}
       />
+      <MainControlJobsStrip projectPath={store.projectPath} onOpenView={store.setActiveView} />
       <MainControlOptInToggles
-        disabled={local.running || store.deepRunning}
+        disabled={
+          local.running ||
+          store.deepRunning ||
+          metrics.hasPendingApproval ||
+          local.busyApprovalCallId !== null
+        }
         enableProjectLifecycleTools={store.enableProjectLifecycleTools}
         onChangeProjectLifecycleTools={store.setEnableProjectLifecycleTools}
         enableAntigravitySubagentTool={store.enableAntigravitySubagentTool}

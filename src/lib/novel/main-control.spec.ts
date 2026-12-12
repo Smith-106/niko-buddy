@@ -463,8 +463,8 @@ describe("装配层：taskRoute 注入（F04）与大纲历史数据源（F08）
       deps: { runner: capturingRunner, registry },
     })
     expect(registry.list().map((tool) => tool.name)).toContain("load_context")
-    // 多一个可用工具不得放宽轮次预算（load_context 只是「一轮里的一个调用」）
-    expect(maxRounds).toBe(8)
+    // 多一个可用工具不得放宽轮次预算（load_context 只是「一轮里的一个调用」；默认总管家轮次为 24）
+    expect(maxRounds).toBe(24)
   })
 
   it("F04：list_outlines 的默认章号来自 routeTask 的顶层 chapterNumber（装配层无补丁）", async () => {

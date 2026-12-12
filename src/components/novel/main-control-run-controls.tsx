@@ -272,6 +272,9 @@ export function MainControlStatusNotices(props: {
   running: boolean
   deepRunning: boolean
   displayCancelledAt: number | null
+  hitMaxRounds?: boolean
+  maxRounds?: number
+  onContinueMaxRounds?: () => void
   stuck: boolean
   stuckTimeout: boolean
   stuckLabel: string
@@ -281,6 +284,7 @@ export function MainControlStatusNotices(props: {
 }) {
   const {
     displayError, planBlueprintNotice, running, deepRunning, displayCancelledAt,
+    hitMaxRounds, maxRounds, onContinueMaxRounds,
     stuck, stuckTimeout, stuckLabel, stuckSeconds, replay, t,
   } = props
   return (
@@ -290,6 +294,27 @@ export function MainControlStatusNotices(props: {
           <CircleAlert className="h-3 w-3" />
           {displayError}
         </p>
+      ) : null}
+      {hitMaxRounds && !running && !deepRunning && onContinueMaxRounds ? (
+        <div
+          role="status"
+          data-testid="main-control-max-rounds-banner"
+          className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-xs"
+        >
+          <CircleAlert className="h-3.5 w-3.5 shrink-0 text-warning-foreground" aria-hidden="true" />
+          <span className="text-warning-foreground">
+            {t("mainControl.maxRoundsReachedHint", { rounds: maxRounds ?? 24 })}
+          </span>
+          <button
+            type="button"
+            onClick={onContinueMaxRounds}
+            data-testid="main-control-continue-max-rounds"
+            className="ml-auto flex h-6 items-center gap-1 rounded-md border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+          >
+            <Play className="h-3 w-3" aria-hidden="true" />
+            <span>{t("mainControl.continueMaxRounds", { rounds: maxRounds ?? 24 })}</span>
+          </button>
+        </div>
       ) : null}
       {/* RVF-08：有计划就中性标识一句；没有则不提示（首跑没计划是正常态，不是异常）。 */}
       {planBlueprintNotice ? (

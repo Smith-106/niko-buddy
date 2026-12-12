@@ -32,6 +32,7 @@ export interface MainControlFinalizedRun {
   finalText: string
   error: string | undefined
   roundsUsed: number
+  hitMaxRounds?: boolean
 }
 
 export interface MainControlRunCollector {
@@ -57,6 +58,7 @@ export function resolveMainControlEnabledToolNames(
       enableAntigravitySubagentTool?: boolean
       enableClosureTools?: boolean
       enableReferenceTools?: boolean
+      enableStewardTools?: boolean
     },
   ) => readonly string[] | undefined,
 ): string[] {
@@ -76,6 +78,7 @@ export function resolveMainControlEnabledToolNames(
             enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
             enableClosureTools: options.enableClosureTools,
             enableReferenceTools: options.enableReferenceTools,
+            enableStewardTools: options.enableStewardTools,
           },
         )
       : undefined
@@ -241,16 +244,74 @@ export function buildMainControlContinuationHandler(deps: {
   }
 }
 
+export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控总管家 Agent（Omnibus Steward）。
+
+工作方式：
+1. 先用只读工具把上下文取全（章节列表 → 相关章节正文 → 记忆/大纲/上下文包），不要凭想象写作。
+2. 可按需调用只读诊断与门控工具校验一致性与长篇状态：workflow_next（推演下一步）、canon_query（查正典事实）、character_read（查角色状态/灵魂）、foreshadowing_list（查伏笔与债务）、audit_longform_health（审计长篇健康）、gate_check_mechanical（对草稿正文做零 LLM 机械门控预检）。
+3. 若已启用全应用总管家工具集，你可统一调度覆盖全部 38+ 专项视图的 7 个域总管：
+   - ui_navigate（页面视图切换、当前视图查询、项目内文件定位）
+   - planning_studio（场景细纲、故事线、故事年表、角色状态/物品/修炼账本、伏笔看板）
+   - world_studio（世界与设定、资产库、正典图谱校正、资料源、题材库与故事模式）
+   - character_soul_studio（角色灵魂光环、角色声音绑定与状态联合检视）
+   - review_impact_studio（改稿影响分析、跟进队列、记忆中心扫库、整书质量门草稿批处理、去 AI 味规则）
+   - research_creative_studio（拆文库、故事模拟推演、标题工坊、创作中枢、文风学习、技能库、市场雷达）
+   - maintenance_ops_studio（工作台/书架与项目新建切换 project_create/project_open/project_switch、状态总览、ACP 状态与受控子智能体委派 delegate_antigravity_subagent、备份恢复、导出预检与沙箱导出 export_book 至项目 exports/、脱敏诊断、数据存储清理与回收站恢复 restore_trash_domain、模型路由、运行模板、MCP 服务管理与能力目录）
+4. 可先调用 skills_list 按阶段/关键词检索可用写作与去 AI 味技能目录，再用 skills_get 按需读取指定技能正文，或调用 apply_skill 加载规范模板；规划或补全大纲节点时可调用 write_outline_node（不静默覆盖既有章纲）。
+5. 用两三句话给出执行计划，再动手。
+6. 严守 4 条永久硬红线（即使在高自主托管模式下也绝不绕过）：
+   - 正式正文采纳与记忆保护：write_chapter 与整书优化均只写入草稿区（Draft-first），严禁直写正式记忆，也绝不可声称已写入正式章节；
+   - 删除与整份覆写：所有 delete_*、replace 覆写与缓存清理必须等待用户人工确认；
+   - 备份恢复：restore_backup 必须等待用户人工确认；
+   - 密钥与外部权限：绝不索取或泄露任何 API Key / Token / 凭据；模型路由修改、MCP 服务启停、项目切换与 Antigravity 委派均须人工确认。
+7. 拿不到的信息如实说明缺失，不要编造设定、人物或既定事实。
+8. 收尾时用一段话汇报：做了哪些工具调用、产出草稿或后台任务在哪、还有哪些需要用户确认。`
+
+export function resolveCanonicalProjectLifecycleAction(
+  step: Pick<MainControlStep, "name" | "params"> | undefined | null,
+): "project_create" | "project_open" | "project_switch" | null {
+  if (!step) return null
+  if (step.name === "project_create" || step.name === "project_open" || step.name === "project_switch") {
+    return step.name
+  }
+  if (step.name === "maintenance_ops_studio") {
+    const action = typeof step.params?.action === "string" ? step.params.action.trim() : ""
+    if (action === "project_create" || action === "project_open" || action === "project_switch") {
+      return action
+    }
+  }
+  return null
+}
+
+export function buildMaxRoundsContinuationGoal(
+  baseGoal: string,
+  steps: readonly MainControlStep[],
+): string {
+  const completedSummary = steps
+    .filter((s) => s.status === "done")
+    .slice(-8)
+    .map((s) => `- ${s.name}: ${(s.result ?? "").slice(0, 220)}`)
+    .join("\n")
+  return [
+    "请继续推进以下未完成的主控任务（上次因达到调用轮次上限提前结束）：",
+    `原始目标：${baseGoal}`,
+    ...(completedSummary ? ["", "此前已完成的工具步骤摘要（勿重复执行已完成步骤）：", completedSummary] : []),
+    "",
+    "请从断点继续推进剩余步骤，严格遵守 Draft-first 与 4 条硬红线，并在完成后汇总最终进展。",
+  ].join("\n")
+}
+
 export function buildMainControlFinalResult(params: {
   finalized: MainControlFinalizedRun
   drafts: MainControlDraft[]
+  maxRounds?: number
   signal?: AbortSignal
   confirmController: {
     approveToolCall: MainControlResult["approveToolCall"]
     rejectToolCall: MainControlResult["rejectToolCall"]
   }
 }): MainControlResult {
-  const { finalized, drafts, signal, confirmController } = params
+  const { finalized, drafts, maxRounds, signal, confirmController } = params
   const steps = finalized.steps
   const runError = finalized.error
   const hasPendingControlSteps = steps.some(
@@ -269,6 +330,8 @@ export function buildMainControlFinalResult(params: {
     steps,
     drafts,
     roundsUsed: finalized.roundsUsed,
+    ...(maxRounds !== undefined ? { maxRounds } : {}),
+    ...(finalized.hitMaxRounds ? { hitMaxRounds: true } : {}),
     error: runError,
     approveToolCall: confirmController.approveToolCall,
     rejectToolCall: confirmController.rejectToolCall,

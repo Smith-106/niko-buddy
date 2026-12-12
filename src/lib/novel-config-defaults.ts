@@ -1,4 +1,5 @@
 import type {
+  MainControlAutonomyMode,
   NovelConfig,
   RerankConfig,
   SearchRecipeId,
@@ -38,6 +39,25 @@ export const CONSENSUS_DEBATE_ROUNDS_MAX = 5
 export const REVIEW_STAGE_TIMEOUT_DEFAULT_MS = 300_000
 export const REVIEW_STAGE_TIMEOUT_MIN_MS = 60_000
 export const REVIEW_STAGE_TIMEOUT_MAX_MS = 1_800_000
+export const MAIN_CONTROL_MAX_ROUNDS_DEFAULT = 24
+export const MAIN_CONTROL_MAX_ROUNDS_MIN = 8
+export const MAIN_CONTROL_MAX_ROUNDS_MAX = 48
+
+/** 主控最大工具调用轮次钳制：非有限数或 <=0 回退默认 24，其余夹到 [8, 48] 并取整。 */
+export function clampMainControlMaxRounds(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return MAIN_CONTROL_MAX_ROUNDS_DEFAULT
+  }
+  return Math.min(
+    MAIN_CONTROL_MAX_ROUNDS_MAX,
+    Math.max(MAIN_CONTROL_MAX_ROUNDS_MIN, Math.floor(value)),
+  )
+}
+
+/** 规范化主控自主模式：仅显式 "high_autonomy" 放行高自主托管，其余一律回落 "standard"。 */
+export function normalizeMainControlAutonomyMode(value: unknown): MainControlAutonomyMode {
+  return value === "high_autonomy" ? "high_autonomy" : "standard"
+}
 
 /** 目标字数钳制：非有限数或 <=0 回退默认值（3000），其余夹到 [500, 20000] 并取整（DEF-055）。 */
 export function clampChapterTargetChars(value: unknown): number {
@@ -149,4 +169,9 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   dialoguePunctuationStyle: "",
   paragraphIndent: "",
   quoteConvention: "",
+  mainControlMaxRounds: MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
+  mainControlAutonomyMode: "standard",
+  enableUserMcpTools: false,
+  enableProjectLifecycleTools: false,
+  enableAntigravitySubagentTool: false,
 }

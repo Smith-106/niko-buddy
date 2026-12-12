@@ -27,7 +27,12 @@ import type { McpConfig } from "@/lib/mcp/config"
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunChapterWorkflowFallbackContext, RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import type { LlmConfig, MainControlAutonomyMode, NovelConfig } from "@/types/app-config"
+import {
+  MAIN_CONTROL_MAX_ROUNDS_DEFAULT,
+  clampMainControlMaxRounds,
+  normalizeMainControlAutonomyMode,
+} from "@/lib/novel-config-defaults"
 import { getOutlineChatStorePort } from "./host-port"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { BuildContextOptions } from "./context-engine-types"
@@ -45,6 +50,7 @@ import {
   type MainControlConfirmOutcome,
 } from "./main-control-confirm"
 import {
+  MAIN_CONTROL_SYSTEM_PROMPT,
   buildMainControlContinuationHandler,
   buildMainControlFinalResult,
   resolveMainControlEnabledToolNames,
@@ -98,6 +104,13 @@ import {
   type MainControlReferenceToolDeps,
   type MainControlReferenceToolName,
 } from "./main-control-reference-tools"
+import { applyAutonomyModeToTool } from "./main-control-steward-policy"
+import {
+  MAIN_CONTROL_STEWARD_TOOL_NAMES,
+  createMainControlStewardTools,
+  type MainControlStewardToolName,
+  type MainControlStewardToolsDeps,
+} from "./main-control-steward-tools"
 
 export {
   MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
@@ -105,12 +118,15 @@ export {
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   MAIN_CONTROL_REFERENCE_TOOL_NAMES,
+  MAIN_CONTROL_STEWARD_TOOL_NAMES,
+  MAIN_CONTROL_SYSTEM_PROMPT,
   assertTrustedWorkspaceProjectPath,
   createMainControlAntigravitySubagentTools,
   createMainControlClosureTools,
   createMainControlMcpWriteTools,
   createMainControlProjectTools,
   createMainControlReferenceTools,
+  createMainControlStewardTools,
   type IsolatedDraftReviewInput,
   type IsolatedDraftReviewVerdict,
   type MainControlAntigravitySubagentToolDeps,
@@ -123,6 +139,8 @@ export {
   type MainControlProjectToolDeps,
   type MainControlReferenceToolDeps,
   type MainControlReferenceToolName,
+  type MainControlStewardToolName,
+  type MainControlStewardToolsDeps,
   type ProjectLifecycleActivationResult,
 }
 
@@ -271,6 +289,7 @@ export function resolveMainControlToolMask(
     enableAntigravitySubagentTool?: boolean
     enableClosureTools?: boolean
     enableReferenceTools?: boolean
+    enableStewardTools?: boolean
     pureRead?: boolean
   },
 ): readonly string[] {
@@ -283,8 +302,9 @@ export function resolveMainControlToolMask(
   const allowLifecycle = Boolean(options?.enableProjectLifecycleTools)
   const allowAntigravity = Boolean(options?.enableAntigravitySubagentTool)
   const allowReference = Boolean(options?.enableReferenceTools)
+  const allowSteward = Boolean(options?.enableStewardTools)
 
-  if (!allowLifecycle && !allowAntigravity && !allowClosureTools && !allowReference) {
+  if (!allowLifecycle && !allowAntigravity && !allowClosureTools && !allowReference && !allowSteward) {
     return base
   }
   const cacheKey = [
@@ -293,6 +313,7 @@ export function resolveMainControlToolMask(
     allowAntigravity ? "A" : "",
     allowClosureTools ? "C" : "",
     allowReference ? "R" : "",
+    allowSteward ? "S" : "",
   ].join("|")
   const cached = resolvedMaskCache.get(cacheKey)
   if (cached) return cached
@@ -302,22 +323,11 @@ export function resolveMainControlToolMask(
     ...(allowAntigravity ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES : []),
     ...(allowClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
     ...(allowReference ? MAIN_CONTROL_REFERENCE_TOOL_NAMES : []),
+    ...(allowSteward ? MAIN_CONTROL_STEWARD_TOOL_NAMES : []),
   ])
   resolvedMaskCache.set(cacheKey, built)
   return built
 }
-
-export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（阶段 1：只读 + 草稿）。
-
-工作方式：
-1. 先用只读工具把上下文取全（章节列表 → 相关章节正文 → 记忆/大纲/上下文包），不要凭想象写作。
-2. 可按需调用只读诊断与门控工具校验一致性与长篇状态：workflow_next（推演下一步）、canon_query（查正典事实）、character_read（查角色状态/灵魂）、foreshadowing_list（查伏笔与债务）、audit_longform_health（审计长篇健康）、gate_check_mechanical（对草稿正文做零 LLM 机械门控预检）。
-3. 可先调用 skills_list 按阶段/关键词检索可用写作与去 AI 味技能目录，再用 skills_get 按需读取指定技能正文，或调用 apply_skill 加载规范模板；规划或补全大纲节点时可调用 write_outline_node（须经确认且不静默覆盖既有章纲）。
-4. 用两三句话给出执行计划，再动手。
-5. 需要产出正文时，只能调用 write_chapter——它写入草稿区，等用户确认后才进正式库。绝不可声称已写入正式章节或正式记忆（严禁直写正式记忆）。
-6. 拿不到的信息如实说明缺失，不要编造设定、人物或既定事实。
-7. 若已显式启用闭环写工具，可通过 draft_record_review（独立评审上下文审稿记录）、workflow_settle_arc（弧/卷末结算）与 export_book（沙箱目录导出书稿）推进闭环，三者均须经人工确认执行，绝不自动采纳草稿。
-8. 收尾时用一段话汇报：做了哪些工具调用、产出草稿在哪、还有哪些需要用户确认。`
 
 export interface MainControlStep {
   callId: string
@@ -344,6 +354,10 @@ export interface MainControlResult {
   steps: MainControlStep[]
   drafts: MainControlDraft[]
   roundsUsed: number
+  /** 本次运行生效的调用轮次上限。 */
+  maxRounds?: number
+  /** 是否因触及调用轮次上限而提前结束（UI 可据此呈现一键续推按钮）。 */
+  hitMaxRounds?: boolean
   error?: string
   /** 确认等待态的 confirm 类工具调用批准通道（底层复用 approveConfirmedToolCall）。 */
   approveToolCall?: (callId: string, signal?: AbortSignal) => Promise<MainControlConfirmOutcome>
@@ -371,6 +385,8 @@ export interface MainControlDeps {
   closureToolsDeps?: Partial<MainControlClosureToolDeps>
   /** 测试注入：opt-in 只读参考知识库工具依赖覆写（Phase 2A / G4）。 */
   referenceToolsDeps?: Partial<MainControlReferenceToolDeps>
+  /** 测试注入：opt-in 全应用 38+ 视图总管家工具依赖覆写。 */
+  stewardToolsDeps?: MainControlStewardToolsDeps
   now?: () => number
 }
 
@@ -455,6 +471,10 @@ export interface RunMainControlOptions {
   enableClosureTools?: boolean
   /** 显式开启只读本地参考包 + 按需 WeKnora 检索工具（默认 false，保持 22 基础工具不变）。 */
   enableReferenceTools?: boolean
+  /** 显式开启覆盖全部 38+ 专项视图的 7 个域总管家工具（默认 false，保持 22 基础工具向后兼容；主控 UI 默认开启）。 */
+  enableStewardTools?: boolean
+  /** 主控自主托管模式（缺省从 novelConfig.mainControlAutonomyMode 读取，默认 "standard"）。 */
+  stewardAutonomyMode?: MainControlAutonomyMode
   /** 显式开启用户配置的 MCP 工具注入（默认 false，保持 22 基础工具不变）。 */
   enableUserMcpTools?: boolean
   /** 可选：显式传入用户 MCP 配置（省略时按 projectPath 合并全局与项目覆盖配置）。 */
@@ -689,26 +709,48 @@ function createMainControlRunCollector(options: {
       const finalizedSteps = finalizeMainControlSteps(record, steps, running, options.now, signal)
       const errorMessage = signal?.aborted && !runError ? "操作已取消" : runError
       const text = (record?.finalText || finalText).trim()
+      const hitMaxRounds = Boolean(
+        record?.hitMaxRounds || (errorMessage && /已达到最大调用轮次/.test(errorMessage)),
+      )
       return {
         steps: finalizedSteps,
         activities: [...activities],
         finalText: text,
         error: errorMessage,
         roundsUsed: record?.roundsUsed ?? 0,
+        ...(hitMaxRounds ? { hitMaxRounds: true } : {}),
       }
     },
   }
 }
 
+function resolveMainControlAutonomyMode(options: RunMainControlOptions): MainControlAutonomyMode {
+  return normalizeMainControlAutonomyMode(
+    options.stewardAutonomyMode ?? options.novelConfig?.mainControlAutonomyMode,
+  )
+}
+
+function resolveMainControlEffectiveMaxRounds(options: RunMainControlOptions): number {
+  if (typeof options.maxRounds === "number" && Number.isFinite(options.maxRounds) && options.maxRounds >= 1) {
+    return Math.floor(options.maxRounds)
+  }
+  if (options.novelConfig?.mainControlMaxRounds !== undefined) {
+    return clampMainControlMaxRounds(options.novelConfig.mainControlMaxRounds)
+  }
+  return MAIN_CONTROL_MAX_ROUNDS_DEFAULT
+}
+
 function assembleOptInMainControlTools(options: RunMainControlOptions) {
+  const autonomyMode = resolveMainControlAutonomyMode(options)
   const optInNames = [
     ...(options.enableStage2WriteTools ? MAIN_CONTROL_MCP_WRITE_TOOL_NAMES : []),
     ...(options.enableProjectLifecycleTools ? MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES : []),
     ...(options.enableAntigravitySubagentTool ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES : []),
     ...(options.enableClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
     ...(options.enableReferenceTools ? MAIN_CONTROL_REFERENCE_TOOL_NAMES : []),
+    ...(options.enableStewardTools ? MAIN_CONTROL_STEWARD_TOOL_NAMES : []),
   ]
-  const optInMcpTools = [
+  const rawOptInMcpTools: Tool[] = [
     ...(options.enableStage2WriteTools
       ? createMainControlMcpWriteTools(options.projectPath, options.deps?.mcpWriteDeps)
       : []),
@@ -730,8 +772,19 @@ function assembleOptInMainControlTools(options: RunMainControlOptions) {
     ...(options.enableReferenceTools
       ? createMainControlReferenceTools(options.projectPath, options.deps?.referenceToolsDeps)
       : []),
+    ...(options.enableStewardTools
+      ? createMainControlStewardTools(options.projectPath, {
+          autonomyMode,
+          llmConfig: options.llmConfig,
+          novelConfig: options.novelConfig,
+          enableProjectLifecycleTools: options.enableProjectLifecycleTools, enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
+          closureToolsDeps: options.deps?.closureToolsDeps, projectToolsDeps: options.deps?.projectToolsDeps, antigravitySubagentDeps: options.deps?.antigravitySubagentDeps,
+          deps: options.deps?.stewardToolsDeps,
+        })
+      : []),
   ]
-  return { optInNames, optInMcpTools }
+  const optInMcpTools = rawOptInMcpTools.map((tool) => applyAutonomyModeToTool(tool, autonomyMode))
+  return { optInNames, optInMcpTools, autonomyMode }
 }
 
 async function loadOptInUserMcpTools(
@@ -934,9 +987,18 @@ function prepareMainControlAgentSetup(params: {
       virtualToolContext: { userMessage: goal, projectPath: options.projectPath, taskRoute },
     },
   )
-  config.maxRounds = options.maxRounds ?? 8
+  config.maxRounds = resolveMainControlEffectiveMaxRounds(options)
   config.taskGoal = goal
   config.requiredToolsOnce = requiredToolsOnce
+  const autonomyMode = resolveMainControlAutonomyMode(options)
+  if (autonomyMode === "high_autonomy") {
+    config.tools = config.tools.map((tool) => {
+      const wrapped = applyAutonomyModeToTool(tool, autonomyMode)
+      if (wrapped !== tool) registry.register(wrapped)
+      return wrapped
+    })
+  }
+  config.tools = [...config.tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   config.requestOverrides = {
     ...config.requestOverrides,
     promptCacheKey: buildPromptCacheKey({
@@ -1112,6 +1174,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     const result = buildMainControlFinalResult({
       finalized,
       drafts,
+      maxRounds: config.maxRounds,
       signal: options.signal,
       confirmController,
     })

@@ -808,10 +808,14 @@ function recordAssistantToolCallMessage(
   ctx.workingMessages.push(assistantMsg)
 }
 
-function canRunConcurrently(tool: Tool | undefined): boolean {
+function canRunConcurrently(tool: Tool | undefined, params: Record<string, unknown>): boolean {
   if (!tool) return false
   if (tool.category === "write") return false
-  if (tool.permission === "confirm" || tool.finalizesRun) return false
+  const effectivePermission = tool.resolvePermission?.(params) ?? tool.permission
+  if (effectivePermission === "confirm" || tool.finalizesRun) return false
+  if (tool.resolvePermission) {
+    return tool.parallelSafe === true
+  }
   return tool.category === "read" || tool.parallelSafe === true
 }
 
@@ -831,7 +835,7 @@ function prepareRoundToolCalls(toolCalls: LlmToolCall[], registry: ToolRegistry)
       argumentError = `工具参数不是合法 JSON：${toErrorMessage(error)}`
     }
     const registeredTool = registry.get(toolName)
-    const parallelSafeRead = !argumentError && canRunConcurrently(registeredTool)
+    const parallelSafeRead = !argumentError && canRunConcurrently(registeredTool, params)
     return { tc, toolName, params, argumentError, registeredTool, parallelSafeRead }
   })
 }
@@ -1019,6 +1023,7 @@ export class AgentRunner {
       ctx.callbacks.onError(new RequiredToolsNotCalledError(missingAtLimit))
       return ctx.record
     }
+    ctx.record.hitMaxRounds = true
     ctx.callbacks.onError(new Error(`Agent 已达到最大调用轮次（${ctx.maxRounds}），请尝试减少引用内容或拆分任务`))
     return ctx.record
   }

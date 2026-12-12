@@ -515,4 +515,40 @@ describe("data-manager", () => {
       `${BASE}/ingest-cache`,
     )
   })
+
+  it("P1-3: listTrash ignores non-directory stray files inside a trash batch", async () => {
+    mocks.fileExists.mockImplementation(async (p: string) => p === `${BASE}/.trash-bin`)
+    mocks.listDirectory.mockImplementation(async (p: string) => {
+      if (p === `${BASE}/.trash-bin`) return [dir(`${BASE}/.trash-bin/s1`, "s1")]
+      if (p === `${BASE}/.trash-bin/s1`) {
+        return [
+          file(`${BASE}/.trash-bin/s1/.DS_Store`, ".DS_Store"),
+          dir(`${BASE}/.trash-bin/s1/caches`, "caches"),
+        ]
+      }
+      return []
+    })
+    const trash = await listTrash(PP)
+    expect(trash).toEqual([{ stamp: "s1", domainIds: ["caches"] }])
+  })
+
+  it("P1-3: restoreDomainFromTrash rejects rogue entries outside domain.relPaths before mutating disk", async () => {
+    const domain = DATA_DOMAINS.find((d) => d.id === "caches")!
+    mocks.fileExists.mockImplementation(async (p: string) =>
+      p === `${BASE}/.trash-bin/s1/caches` || p === `${BASE}/ingest-cache`,
+    )
+    mocks.listDirectory.mockImplementation(async (p: string) =>
+      p === `${BASE}/.trash-bin/s1/caches`
+        ? [
+            dir(`${BASE}/.trash-bin/s1/caches/ingest-cache`, "ingest-cache"),
+            file(`${BASE}/.trash-bin/s1/caches/novel-config.json`, "novel-config.json"),
+          ]
+        : [],
+    )
+    await expect(restoreDomainFromTrash(PP, domain, "s1")).rejects.toThrow("白名单")
+    // 原子预校验：只要批次内出现越界条目，任何合法子项也不得先被删/复制
+    expect(mocks.deleteFile).not.toHaveBeenCalled()
+    expect(mocks.copyDirectory).not.toHaveBeenCalled()
+    expect(mocks.copyFile).not.toHaveBeenCalled()
+  })
 })

@@ -1343,3 +1343,56 @@ describe("DEF-W2-004: loadRerankConfig fail-closed against corrupt file overwrit
     expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
+
+describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与托管配置并做安全归一", () => {
+  beforeEach(() => {
+    mocks.clearStore()
+    vi.clearAllMocks()
+    mocks.fileExists.mockResolvedValue(false)
+    mocks.writeFileAtomic.mockResolvedValue(undefined)
+    mocks.createDirectory.mockResolvedValue(undefined)
+  })
+
+  it("round-trips opt-in toggles, steward autonomy mode, and clamped maxRounds", async () => {
+    await saveNovelConfig(
+      {
+        enableProjectLifecycleTools: true,
+        enableAntigravitySubagentTool: true,
+        enableUserMcpTools: true,
+        mainControlMaxRounds: 36,
+        mainControlAutonomyMode: "high_autonomy",
+        routeShellMode: "authoritative",
+        antiAiMode: "block",
+        enableMultiAgentOutline: true,
+      } as never,
+      "proj-optin",
+      "C:/proj-optin",
+    )
+    const loaded = await loadNovelConfig("proj-optin", "C:/proj-optin")
+    expect(loaded?.enableProjectLifecycleTools).toBe(true)
+    expect(loaded?.enableAntigravitySubagentTool).toBe(true)
+    expect(loaded?.enableUserMcpTools).toBe(true)
+    expect(loaded?.mainControlMaxRounds).toBe(36)
+    expect(loaded?.mainControlAutonomyMode).toBe("high_autonomy")
+    expect(loaded?.routeShellMode).toBe("authoritative")
+    expect(loaded?.antiAiMode).toBe("block")
+    expect(loaded?.enableMultiAgentOutline).toBe(true)
+
+    // 越界轮次与非法枚举值在读回时安全归一，防恶意手改配置文件提权
+    await mocks.store.set("projectNovelConfigs", {
+      "proj-bad": {
+        mainControlMaxRounds: 999,
+        mainControlAutonomyMode: "root_god_mode",
+        routeShellMode: "invalid",
+        antiAiMode: "invalid",
+        enableAntigravitySubagentTool: "yes",
+      },
+    })
+    const sanitized = await loadNovelConfig("proj-bad", "C:/proj-bad")
+    expect(sanitized?.mainControlMaxRounds).toBe(48)
+    expect(sanitized?.mainControlAutonomyMode).toBe("standard")
+    expect(sanitized?.routeShellMode).toBeUndefined()
+    expect(sanitized?.antiAiMode).toBeUndefined()
+    expect(sanitized?.enableAntigravitySubagentTool).toBe(false)
+  })
+})

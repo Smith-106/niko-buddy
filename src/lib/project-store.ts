@@ -10,9 +10,11 @@ import {
   DEFAULT_RERANK_CONFIG,
   clampChapterTargetChars,
   clampConsensusDebateRounds,
+  clampMainControlMaxRounds,
   clampMultimodalConcurrency,
   clampReviewStageTimeoutMs,
   isSearchRecipeId,
+  normalizeMainControlAutonomyMode,
 } from "@/lib/novel-config-defaults"
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
@@ -1115,6 +1117,22 @@ function normalizeNovelConfig(
     ...(typeof config.activeCraftPresetId === "string" && config.activeCraftPresetId.trim()
       ? { activeCraftPresetId: config.activeCraftPresetId.trim() }
       : {}),
+    ...(typeof config.routeShellMode === "string" &&
+    (config.routeShellMode === "legacy" ||
+      config.routeShellMode === "route" ||
+      config.routeShellMode === "authoritative")
+      ? { routeShellMode: config.routeShellMode }
+      : {}),
+    ...(typeof config.antiAiMode === "string" &&
+    (config.antiAiMode === "off" || config.antiAiMode === "warn" || config.antiAiMode === "block")
+      ? { antiAiMode: config.antiAiMode }
+      : {}),
+    enableMultiAgentOutline: config.enableMultiAgentOutline === true,
+    enableUserMcpTools: config.enableUserMcpTools === true,
+    enableProjectLifecycleTools: config.enableProjectLifecycleTools === true,
+    enableAntigravitySubagentTool: config.enableAntigravitySubagentTool === true,
+    mainControlMaxRounds: clampMainControlMaxRounds(config.mainControlMaxRounds),
+    mainControlAutonomyMode: normalizeMainControlAutonomyMode(config.mainControlAutonomyMode),
   }
 }
 

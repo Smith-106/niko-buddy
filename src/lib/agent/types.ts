@@ -33,6 +33,11 @@ export interface Tool {
   description: string
   category: ToolCategory
   permission?: ToolPermission
+  /**
+   * 按本次调用参数动态解析权限（如域总管工具区分只读/常规写/硬红线确认）。
+   * 仅由 tool-executor 执法；未提供时回退静态 `permission`。
+   */
+  resolvePermission?: (params: Record<string, unknown>) => ToolPermission
   /** 工具无副作用且允许与同批只读/并发安全工具并行执行（免确认、非写入、非终结型）。 */
   parallelSafe?: boolean
   /** 0 表示不使用通用工具超时，适用于内部有阶段进度和取消信号的长流程工具。 */
@@ -213,6 +218,8 @@ export interface AgentRunRecord {
   }[]
   roundsUsed: number
   finalText: string
+  /** 是否因触发 maxRounds 上限而中止（供主控 UI 展示一键「继续推进」按钮）。 */
+  hitMaxRounds?: boolean
   /** Cumulative provider usage across all requests in this agent run. */
   usage?: LlmUsage
   /** Provider-managed thread totals cannot be assigned a reliable internal request count. */

@@ -17,8 +17,15 @@ import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { NovelConfig } from "@/stores/wiki-store"
 import { saveAiWorkflowMode } from "@/lib/project-store"
-import { clampChapterTargetChars, persistNovelConfigPatch, projectMainControlSettings } from "@/lib/novel"
-import type { MainControlPreWriteGateMode } from "@/lib/novel/control-plane"
+import {
+  MAIN_CONTROL_MAX_ROUNDS_MAX,
+  MAIN_CONTROL_MAX_ROUNDS_MIN,
+  clampChapterTargetChars,
+  clampMainControlMaxRounds,
+  persistNovelConfigPatch,
+  projectMainControlSettings,
+} from "@/lib/novel"
+import type { MainControlAutonomyMode, MainControlPreWriteGateMode } from "@/lib/novel/control-plane"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { ChatModelSelector } from "@/components/chat/chat-model-selector"
 import { toErrorMessage } from "@/lib/utils"
@@ -34,6 +41,13 @@ const GATE_MODES: ReadonlyArray<{ mode: MainControlPreWriteGateMode; labelKey: s
   { mode: "warn", labelKey: "mainControl.settingsPreWriteGateWarn" },
   { mode: "block", labelKey: "mainControl.settingsPreWriteGateBlock" },
 ]
+
+const AUTONOMY_MODES: ReadonlyArray<{ mode: MainControlAutonomyMode; labelKey: string }> = [
+  { mode: "standard", labelKey: "mainControl.settingsAutonomyStandard" },
+  { mode: "high_autonomy", labelKey: "mainControl.settingsAutonomyHigh" },
+]
+
+const MAX_ROUNDS_PRESETS = [12, 24, 36, 48] as const
 
 function choiceClass(active: boolean): string {
   return `min-h-6 rounded-md border px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
@@ -129,6 +143,9 @@ export function MainControlSettingsBlock() {
           />
         </div>
 
+        {/* 总管家托管模式 + 单次最大调用轮次（8–48，默认 24） */}
+        <MainControlStewardSettings view={view} writeNovelConfig={writeNovelConfig} t={t} />
+
         {/* 工作流强度（全局单键，D1=A） */}
         <div className="flex flex-col gap-1 md:col-span-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -154,6 +171,94 @@ export function MainControlSettingsBlock() {
         </div>
       </div>
     </div>
+  )
+}
+
+function MainControlStewardSettings({
+  view,
+  writeNovelConfig,
+  t,
+}: {
+  view: ReturnType<typeof projectMainControlSettings>
+  writeNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  const [maxRoundsDraft, setMaxRoundsDraft] = useState<string | null>(null)
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium">{t("mainControl.settingsAutonomyMode")}</span>
+          <div role="group" className="flex flex-wrap gap-1.5">
+            {AUTONOMY_MODES.map(({ mode, labelKey }) => (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`main-control-settings-autonomy-${mode}`}
+                aria-pressed={view.mainControlAutonomyMode === mode}
+                onClick={() => void writeNovelConfig({ mainControlAutonomyMode: mode })}
+                className={choiceClass(view.mainControlAutonomyMode === mode)}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="main-control-settings-autonomy-hint"
+        >
+          {t("mainControl.settingsAutonomyModeHint")}
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium">{t("mainControl.settingsMaxRounds")}</span>
+          <input
+            type="number"
+            min={MAIN_CONTROL_MAX_ROUNDS_MIN}
+            max={MAIN_CONTROL_MAX_ROUNDS_MAX}
+            step={1}
+            data-testid="main-control-settings-max-rounds"
+            value={maxRoundsDraft ?? String(view.mainControlMaxRounds)}
+            onChange={(e) => setMaxRoundsDraft(e.target.value)}
+            onBlur={() => {
+              if (maxRoundsDraft === null) return
+              const parsed = Number(maxRoundsDraft)
+              setMaxRoundsDraft(null)
+              void writeNovelConfig({ mainControlMaxRounds: clampMainControlMaxRounds(parsed) })
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.target as HTMLInputElement).blur()
+            }}
+            className="h-7 w-16 rounded-md border bg-transparent px-2 text-xs tabular-nums"
+          />
+          <div className="flex flex-wrap gap-1">
+            {MAX_ROUNDS_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                data-testid={`main-control-settings-max-rounds-preset-${preset}`}
+                onClick={() => {
+                  setMaxRoundsDraft(null)
+                  void writeNovelConfig({ mainControlMaxRounds: preset })
+                }}
+                className={choiceClass(view.mainControlMaxRounds === preset)}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("mainControl.settingsMaxRoundsHint", {
+            min: MAIN_CONTROL_MAX_ROUNDS_MIN,
+            max: MAIN_CONTROL_MAX_ROUNDS_MAX,
+          })}
+        </p>
+      </div>
+    </>
   )
 }
 

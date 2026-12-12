@@ -3,7 +3,7 @@ import type { TFunction } from "i18next"
 import { fileExists } from "@/commands/fs"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
-import { buildStageJournalRuntime, buildTraceEntries, buildTraceSnapshot, createMainControlQualityDeps, loadConfirmedPlanRecord, loadTraceSnapshot, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent, saveTraceSnapshot } from "@/lib/novel"
+import { buildMaxRoundsContinuationGoal, buildStageJournalRuntime, buildTraceEntries, buildTraceSnapshot, clampMainControlMaxRounds, createMainControlQualityDeps, loadConfirmedPlanRecord, loadTraceSnapshot, normalizeMainControlAutonomyMode, resolveCanonicalProjectLifecycleAction, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent, saveTraceSnapshot } from "@/lib/novel"
 import type { ConfirmedPlanRecord, MainControlResult, MainControlStep, TraceEntry } from "@/lib/novel/control-plane"
 import { toErrorMessage } from "@/lib/utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
@@ -133,12 +133,15 @@ function resetStateForRunStart(
   params: UseMainControlRunActionsParams,
   trimmedGoal: string,
   runStartProjectPath: string,
+  preserveBaseGoal = false,
 ): AbortController {
   params.setError(null)
   params.setCancelledAt(null)
   // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
   params.setPlanBlueprintNotice(null)
-  params.runGoalRef.current = trimmedGoal
+  if (!preserveBaseGoal || !params.runGoalRef.current.trim()) {
+    params.runGoalRef.current = trimmedGoal
+  }
   params.resultRef.current = null
   params.resultProjectPathRef.current = runStartProjectPath
   params.stepsRef.current = []
@@ -200,11 +203,11 @@ function applyMainControlRunOutcome(
 async function executeMainControlStart(
   params: UseMainControlRunActionsParams,
   persistSnapshot: PersistSnapshotFn,
-  options: { confirmedReplayGoal?: boolean } = {},
+  options: { confirmedReplayGoal?: boolean; overrideGoal?: string; isContinuation?: boolean } = {},
 ) {
-  const trimmed = params.goal.trim()
+  const trimmed = (options.overrideGoal ?? params.goal).trim()
   if (!trimmed || params.running || params.deepRunning || params.busyApprovalCallId !== null) return
-  if (params.goalFromReplay && !options.confirmedReplayGoal) {
+  if (params.goalFromReplay && !options.confirmedReplayGoal && !options.overrideGoal) {
     params.setConfirmReplayGoal(true)
     return
   }
@@ -213,7 +216,7 @@ async function executeMainControlStart(
     return
   }
   const runStartProjectPath = params.projectPathRef.current
-  const controller = resetStateForRunStart(params, trimmed, runStartProjectPath)
+  const controller = resetStateForRunStart(params, trimmed, runStartProjectPath, Boolean(options.isContinuation))
   try {
     const planChapterNumber = resolveValidPlanChapter(params.currentChapterNumber)
     const [wikiPath, runDeepChapterGeneration, planRecord] = await Promise.all([
@@ -240,7 +243,9 @@ async function executeMainControlStart(
         ? { chapter: planChapterNumber, source: planRecord.source, savedAt: planRecord.savedAt }
         : null,
     )
-    const gateIntent = params.goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined
+    const gateIntent = options.isContinuation
+      ? undefined
+      : (params.goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined)
     const out = await runMainControlAgent({
       projectPath: params.projectPath,
       wikiPath,
@@ -255,6 +260,9 @@ async function executeMainControlStart(
       enableStage2WriteTools: true,
       enableClosureTools: true,
       enableReferenceTools: true,
+      enableStewardTools: true,
+      stewardAutonomyMode: normalizeMainControlAutonomyMode(params.novelConfig.mainControlAutonomyMode),
+      maxRounds: clampMainControlMaxRounds(params.novelConfig.mainControlMaxRounds),
       enableProjectLifecycleTools: params.enableProjectLifecycleTools,
       enableAntigravitySubagentTool: params.enableAntigravitySubagentTool,
       enableUserMcpTools: params.enableUserMcpTools ?? params.novelConfig.enableUserMcpTools === true,
@@ -363,9 +371,10 @@ async function executeApproveStep(
   const preApprovalGoal = params.runGoalRef.current || params.goalRef.current.trim()
   const preApprovalDeepActivities = [...params.deepActivities]
   const preApprovalExtraActivities = [...params.extraActivities]
-  const approvedToolName = preApprovalSteps.find((item) => item.callId === callId)?.name ?? null
-  const isProjectSwitchTool =
-    approvedToolName === "project_switch" || approvedToolName === "project_create"
+  const approvedStep = preApprovalSteps.find((item) => item.callId === callId)
+  const canonicalLifecycleAction = resolveCanonicalProjectLifecycleAction(approvedStep)
+  const approvedToolName = canonicalLifecycleAction ?? approvedStep?.name ?? null
+  const isProjectSwitchTool = canonicalLifecycleAction !== null
   params.activeApprovalToolRef.current = approvedToolName
   params.setBusyApprovalCallId(callId)
   params.setError(null)
@@ -583,10 +592,24 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
   paramsRef.current = params
 
   const start = useCallback(
-    (options: { confirmedReplayGoal?: boolean } = {}) =>
+    (options: { confirmedReplayGoal?: boolean; overrideGoal?: string } = {}) =>
       executeMainControlStart(paramsRef.current, persistSnapshot, options),
     [persistSnapshot],
   )
+  const continueFromMaxRounds = useCallback(() => {
+    const cur = paramsRef.current
+    if (cur.running || cur.deepRunning || cur.busyApprovalCallId !== null || hasPendingControlSteps(cur.stepsRef.current)) {
+      return Promise.resolve()
+    }
+    const baseGoal = (cur.runGoalRef.current || cur.goalRef.current || cur.goal).trim()
+    if (!baseGoal) return Promise.resolve()
+    const continuationGoal = buildMaxRoundsContinuationGoal(baseGoal, cur.stepsRef.current)
+    return executeMainControlStart(cur, persistSnapshot, {
+      confirmedReplayGoal: true,
+      overrideGoal: continuationGoal,
+      isContinuation: true,
+    })
+  }, [persistSnapshot])
   const handleApproveStep = useCallback(
     (callId: string) => executeApproveStep(paramsRef.current, persistSnapshot, callId),
     [persistSnapshot],
@@ -600,5 +623,5 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
     [persistSnapshot],
   )
 
-  return { start, handleApproveStep, handleRejectStep, stop }
+  return { start, continueFromMaxRounds, handleApproveStep, handleRejectStep, stop }
 }

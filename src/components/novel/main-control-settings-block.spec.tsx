@@ -308,3 +308,43 @@ describe("MainControlSettingsBlock 交互边界", () => {
     }
   })
 })
+
+describe("MainControlSettingsBlock 总管家托管模式与最大轮次控件", () => {
+  it("渲染默认 standard 托管模式、四大硬红线提示与默认 24 轮次输入框", () => {
+    render(<MainControlSettingsBlock />)
+    expect(
+      screen.getByTestId("main-control-settings-autonomy-standard").getAttribute("aria-pressed"),
+    ).toBe("true")
+    expect(
+      screen.getByTestId("main-control-settings-autonomy-high_autonomy").getAttribute("aria-pressed"),
+    ).toBe("false")
+    expect(screen.getByTestId("main-control-settings-autonomy-hint").textContent).toContain(
+      "mainControl.settingsAutonomyModeHint",
+    )
+    const roundsInput = screen.getByTestId("main-control-settings-max-rounds") as HTMLInputElement
+    expect(roundsInput.value).toBe("24")
+  })
+
+  it("点击高自主托管模式：单键落盘 mainControlAutonomyMode=high_autonomy", async () => {
+    render(<MainControlSettingsBlock />)
+    fireEvent.click(screen.getByTestId("main-control-settings-autonomy-high_autonomy"))
+    await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
+    const arg = mocks.persistNovelConfigPatch.mock.calls[0][0]
+    expect(Object.keys(arg.patch)).toEqual(["mainControlAutonomyMode"])
+    expect(arg.patch.mainControlAutonomyMode).toBe("high_autonomy")
+  })
+
+  it("轮次输入框越界值失焦时自动钳制在 8..48，且快捷档位按钮单键落盘", async () => {
+    render(<MainControlSettingsBlock />)
+    const roundsInput = screen.getByTestId("main-control-settings-max-rounds") as HTMLInputElement
+    fireEvent.change(roundsInput, { target: { value: "99" } })
+    fireEvent.blur(roundsInput)
+    await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
+    expect(mocks.persistNovelConfigPatch.mock.calls[0][0].patch).toEqual({ mainControlMaxRounds: 48 })
+
+    mocks.persistNovelConfigPatch.mockClear()
+    fireEvent.click(screen.getByTestId("main-control-settings-max-rounds-preset-36"))
+    await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
+    expect(mocks.persistNovelConfigPatch.mock.calls[0][0].patch).toEqual({ mainControlMaxRounds: 36 })
+  })
+})

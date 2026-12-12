@@ -154,7 +154,10 @@ export async function executeAgentTool(
       callbacks.onFinalContent?.(content)
     },
   }
-  const permission = tool.permission ?? (tool.category === "write" ? "confirm" : "auto")
+  const permission =
+    tool.resolvePermission?.(call.arguments)
+    ?? tool.permission
+    ?? (tool.category === "write" ? "confirm" : "auto")
   // J09 F-J09-01: opts.forceExecute 跳过 confirm 预览门——用于用户批准后的真实执行。
   if (permission === "confirm" && !opts?.forceExecute) {
     // 预览阶段绝不执行 tool.execute（防止未批准前产生磁盘/状态副作用），仅调用只读 generatePreview 或返回安全元数据摘要。

@@ -148,7 +148,7 @@ export async function listTrash(projectPath: string): Promise<TrashEntry[]> {
   for (const s of stamps) {
     if (!s.is_dir || !s.name) continue
     const sub = await listDirectory(s.path).catch((err) => { logger.warn("data-manager", "listDirectory trash stamp failed, fallback empty", { path: s.path, error: toErrorMessage(err) }); return [] as FileNode[] })
-    out.push({ stamp: s.name, domainIds: sub.map((x) => x.name).filter(Boolean) })
+    out.push({ stamp: s.name, domainIds: sub.filter((x) => x.is_dir && Boolean(x.name)).map((x) => x.name) })
   }
   return out
 }
@@ -168,10 +168,22 @@ export async function restoreDomainFromTrash(
   const base = buddyDir(projectPath)
   const trashTarget = `${base}/${TRASH_BIN_DIR}/${stamp}/${domain.id}`
   if (!(await fileExists(trashTarget))) return
+  const allowedNames = new Set(
+    domain.relPaths
+      .map((rel) => rel.split("/").pop())
+      .filter((name): name is string => Boolean(name && !name.includes("/") && !name.includes("\\") && name !== "." && name !== "..")),
+  )
   const children = await listDirectory(trashTarget)
+  const validatedNames: string[] = []
   for (const child of children) {
     const name = child.name
     if (!name) continue
+    if (name.includes("/") || name.includes("\\") || name === "." || name === ".." || !allowedNames.has(name)) {
+      throw new Error(`restoreDomainFromTrash: 拒绝恢复越出数据域「${domain.id}」白名单的条目「${name}」`)
+    }
+    validatedNames.push(name)
+  }
+  for (const name of validatedNames) {
     const src = `${trashTarget}/${name}`
     const dest = `${base}/${name}`
     if (await fileExists(dest)) await deleteFile(dest)
