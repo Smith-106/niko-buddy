@@ -1,26 +1,26 @@
 {
   "version": 1,
-  "measuredOn": "2026-12-09",
-  "statements": 98.68,
-  "branches": 96.15,
-  "functions": 98.93,
-  "lines": 99.08,
+  "measuredOn": "2026-12-12",
+  "statements": 98.92,
+  "branches": 96.5,
+  "functions": 99.24,
+  "lines": 99.31,
   "counts": {
     "statements": {
-      "covered": 106003,
-      "total": 107411
+      "covered": 129120,
+      "total": 130495
     },
     "branches": {
-      "covered": 79325,
-      "total": 82494
+      "covered": 98292,
+      "total": 101854
     },
     "functions": {
-      "covered": 21998,
-      "total": 22235
+      "covered": 26711,
+      "total": 26907
     },
     "lines": {
-      "covered": 93071,
-      "total": 93926
+      "covered": 113631,
+      "total": 114390
     }
   },
   "targetThresholds": {
@@ -29,5 +29,5 @@
     "functions": 99.5,
     "lines": 99.9
   },
-  "note": "含 graph-view.spec.tsx 与 scripts 扫描单测串行合并后的真实全仓基线；未达 vite.config.ts 目标阈值 99.9/97/99.5/99.9，系 e425f0b4 后 CI 未接覆盖率门禁期间累积的历史缺口（只升不降防回退棘轮，达标后移除 --baseline）。"
+  "note": "含 graph-view.spec.tsx 与 scripts 扫描单测串行合并后的真实全仓基线；未达 vite.config.ts 目标阈值 99.9/97/99.5/99.9，系 e425f0b4 后 CI 未接覆盖率门禁期间累积的历史缺口（只升不降防回退棘轮，达标后移除 --baseline）。 百分比已按 Linux CI（run 49006635997，v2.45.0）实测校准为 S=98.92/B=96.5/F=99.24/L=99.31，避免 Windows 本地值高于 CI 导致远端门禁误判；counts 为本地 Windows 全量采集，仅作缺口遥测参考。"
 }
