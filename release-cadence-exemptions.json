@@ -371,6 +371,17 @@
         "weekly-stable",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.45.0",
+      "reason": "用户于 2026-12-13 明确指令「提交推送打包发布」并授权发布 v2.45.0 正式版（stable 渠道，同意登记节奏豁免）。版本内容：主控总管家全域工具矩阵（规划/世界/创作/角色/审改影响/运维六大工具域）、运维桥接直调（export_book、项目生命周期、回收站恢复、受控 Antigravity 子智能体委派，默认关闭且逐次确认）与后台作业中枢，新增模块覆盖率 99% 以上，全仓覆盖率棘轮零降阈并上抬。规则事实：上一已发布正式版 v2.44.0 发布于 UTC 2026-12-12T04:08Z（同属 ISO 周 2026-12-07），且近 30 天内 stable 数量超限，故触发 weekly-stable 与 thirty-day-stable；若真实晋升时刻仍落在 UTC 2026-12-12 当日则另触发 same-day-duplicate，两者均为不同 tag 的先后发布，未重打或移动任何已发布 tag，故预先登记并在晋升时按真实 publishedAt 复算。工程门禁（typecheck:force、lint、consistency、gen:check、全量 test:mocks、覆盖率棘轮、size 与 v8-ignore 棘轮）本地全绿，远端 CI 与签名构建照常执行。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-13",
+      "scope": [
+        "weekly-stable",
+        "same-day-duplicate",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

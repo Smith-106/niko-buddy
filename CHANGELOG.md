@@ -7,6 +7,24 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.45.0] - 2026-12-13
+
+> 主控总管家全域工具矩阵与运维桥接直调正式版（自 `v2.44.0` 起）：落地规划/世界/创作/角色/审改影响/运维六大工具域与后台作业中枢，主控可直调 `export_book`、项目生命周期、回收站恢复与受控 Antigravity 子智能体委派；所有新增模块覆盖率 99% 以上，全仓覆盖率棘轮零降阈并上抬。
+
+### Added
+
+- **主控总管家六大工具域**：新增 planning / world / creative / character / review impact / maintenance ops 工具域，统一分级权限（read / write / confirm）、预览优先与 Draft-first 约束，覆盖场景细纲、故事线、年表、伏笔看板、世界设定、正典事实、文风、标题、灵魂光环、反 AI 味规则、整书优化预检与草稿等。
+- **运维桥接直调**：主控直调 `export_book`（沙箱导出到项目输出目录）、`project_create` / `project_open` / `project_switch`（硬确认）、`restore_trash_domain`（回收站域恢复）与 `delegate_antigravity_subagent`（默认关闭、逐次确认、仅调用未经改动的 `agy -p --sandbox`）。
+- **后台作业中枢与作业条**：新增 job hub 与主控作业条，整书优化、快照扫描等长任务可查看进度、查询状态与取消。
+
+### Changed
+
+- `NovelConfig` 新增 `enableUserMcpTools`（默认关闭）与 Antigravity 子智能体开关的持久化归一；主控工具上限保持 `22` 并通过总管家注册表按需装配。
+
+### Tests
+
+- 为全部新增总管家模块补齐单元测试（每个新模块行覆盖率均达 `99%` 以上），全仓覆盖率棘轮抬升至 statements `98.94%` / branches `96.5%` / functions `99.27%` / lines `99.33%`。
+
 ## [2.44.0] - 2026-12-11
 
 > 创作者工作台、世界引擎与可视化全面升级正式版（自 `v2.42.4` 累计 `148` 个提交；遵循 `RELEASING.md` 保留未产出公开资产的不可变 `v2.43.0` tag，合并交付 `v2.43.0` 全部内容及其后 `71` 个提交）：落地世界引擎六大面板、整书优化、NMem 风格知识图谱、伏笔/故事线/年表/细纲/改稿影响工作室、双向链接与书卷宣纸视觉体系，完成 10 波性能与工具调用攻坚及全栈 fail-closed 加固，零降阈通过远端 CI `13/13` 全绿门禁。

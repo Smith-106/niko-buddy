@@ -8,19 +8,19 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.44.0**（2026-12-11 发布 —— **当前版本，GitHub Releases**）
+**v2.45.0**（2026-12-13 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.44.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.44.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.44.0_windows_X64.exe`（配签名 `niko-buddy_2.44.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.44.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.45.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.45.0) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.45.0_windows_X64.exe`（配签名 `niko-buddy_2.45.0_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.45.0_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.44.0 更新要点
+### v2.45.0 更新要点
 
-- 汇总正式发布未产出公开资产的 v2.43.0 里程碑（遵循 RELEASING.md 保留既有不可变 tag）及其后 71 个提交（自 v2.42.4 累计 148 个提交），完整交付两轮 Odyssey UI 精修与长篇创作者工作台全面升级成果。
-- 全新落地 StoryForge 启发式长篇工作台与可视化智能矩阵：上线世界引擎六大设定面板、修炼与状态总账、改稿影响、故事线、故事年表、场景细纲、伏笔时间链条/剧情树双形态工作台、NMem 风格知识图谱、整书质量门优化（导入旧书全书抛光与自定义分数门槛逐章返修）、双向链接索引、三批 ECharts 数据可视化及自适应书卷宣纸主题体系。
-- 全栈提速与 Fail-Closed 可靠性深度加固：完成五波性能攻坚（PERF-B1..B5 首屏分包、单语懒载、Rust 热路径缓存与批写压实）、五波 Agent/MCP 工具调用提速（TOOL-B1..B5 草稿 O(1) 直读、MCP 连接池、单往返状态桥与零化凭据）以及全栈 fail-closed I/O 与质量门治理（silent-catch 棘轮收紧至 328）。
-- 在不降低任何工程基线的前提下达成远端 CI 13/13 全绿：消除 Rolldown 分块循环依赖、恢复 STD-004 子智能体工作区 fs_scope 守卫、清零 Rust 1.100 Clippy 告警与向量性能回归、对齐 WCAG AA 无障碍与桌面烟测/Playwright E2E，并新增 42 份 TS 与 110 条跨平台 Rust 覆盖率单测全量通过双平台棘轮。
+- 主控升级为全域总管家：新增规划、世界、创作、角色、审改影响与运维六大工具域，主控可通过统一的分级权限工具矩阵查看并编辑场景细纲、故事线、年表事件、伏笔、世界设定、正典事实、文风、标题、灵魂光环与反 AI 味规则。
+- 运维动作直连主控：export_book 沙箱导出整书到项目输出目录，project_create / open / switch 项目生命周期动作经硬确认执行，restore_trash_domain 可恢复回收站中的域数据；所有写入仍遵循草稿优先边界，绝不绕过采纳门。
+- 新增后台作业中枢与作业条：整书优化、快照扫描等长任务可实时查看进度、查询状态与取消；delegate_antigravity_subagent 默认关闭，逐次确认，且仅调用未经改动的 agy 沙箱命令行。
+- 在不降低任何基线的前提下加固质量网：每个新增总管家模块均配套覆盖率 99% 以上的单元测试，全仓覆盖率棘轮抬升至语句 98.94、分支 96.5、函数 99.27、行 99.33，类型检查、lint、一致性与生成物门禁全部通过。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -484,13 +484,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.44.0**（2026-12-11 发布）。
+当前版本为 **v2.45.0**（2026-12-13 发布）。
 
-下载 [`niko-buddy_2.44.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.44.0/niko-buddy_2.44.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.45.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.45.0/niko-buddy_2.45.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.44.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.44.0/niko-buddy_2.44.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.45.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.45.0/niko-buddy_2.45.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

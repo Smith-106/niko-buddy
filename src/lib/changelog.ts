@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.45.0（2026-12-13）：主控总管家全域工具矩阵与运维桥接直调正式版（规划/世界/创作/角色/审改/运维六大域，含导出整书、项目生命周期与受控 Antigravity 子智能体委派）。
+    version: "2.45.0",
+    date: "2026-12-13",
+    highlights: {
+      en: [
+        "Turned Main Control into an omnibus steward: added six steward tool domains (planning, world, creative, character, review impact, maintenance ops) so the controller can inspect and edit scene beats, storylines, chronicle events, foreshadowing, world sections, canon facts, style, titles, auras and anti-AI rules through one tiered-permission tool matrix.",
+        "Bridged operations directly into Main Control: export_book now writes into the sandboxed project output folder, project_create / open / switch run behind hard confirmation, and restore_trash_domain recovers deleted domains, while every write still follows the Draft-first boundary and never bypasses the accept gate.",
+        "Added a background job hub with a live jobs strip for long runs such as whole-book optimization and snapshot scans, with progress, status lookup and cancellation; delegate_antigravity_subagent stays off by default, needs per-call confirmation and only launches the unmodified agy sandbox CLI.",
+        "Raised the safety net without lowering any baseline: every new steward module ships with unit tests above 99 percent coverage, lifting the repo-wide coverage ratchet to statements 98.94, branches 96.5, functions 99.27 and lines 99.33, with typecheck, lint, consistency and generated-artifact gates all green.",
+      ],
+      zh: [
+        "主控升级为全域总管家：新增规划、世界、创作、角色、审改影响与运维六大工具域，主控可通过统一的分级权限工具矩阵查看并编辑场景细纲、故事线、年表事件、伏笔、世界设定、正典事实、文风、标题、灵魂光环与反 AI 味规则。",
+        "运维动作直连主控：export_book 沙箱导出整书到项目输出目录，project_create / open / switch 项目生命周期动作经硬确认执行，restore_trash_domain 可恢复回收站中的域数据；所有写入仍遵循草稿优先边界，绝不绕过采纳门。",
+        "新增后台作业中枢与作业条：整书优化、快照扫描等长任务可实时查看进度、查询状态与取消；delegate_antigravity_subagent 默认关闭，逐次确认，且仅调用未经改动的 agy 沙箱命令行。",
+        "在不降低任何基线的前提下加固质量网：每个新增总管家模块均配套覆盖率 99% 以上的单元测试，全仓覆盖率棘轮抬升至语句 98.94、分支 96.5、函数 99.27、行 99.33，类型检查、lint、一致性与生成物门禁全部通过。",
+      ],
+    },
+  },
+  {
     // 2.44.0（2026-12-11）：创作者工作台与世界引擎全面升级正式版（自 v2.42.4 累计 148 提交，合并交付未产出资产的 v2.43.0 与其后 71 个提交）。
     version: "2.44.0",
     date: "2026-12-11",
