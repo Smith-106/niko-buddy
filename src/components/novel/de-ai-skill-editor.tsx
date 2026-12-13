@@ -374,8 +374,8 @@ export function DeAiSkillEditor() {
   }
 
   return (
-    <div className="flex flex-col gap-4 p-4">
-      <div>
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-4 p-4">
+      <div className="shrink-0">
         <h1 className="text-base font-semibold text-foreground">{t("novel.soul.deaiSkill")}</h1>
         <p className="text-sm text-muted-foreground mt-1">
           自定义去AI味规则，将应用到全局所有去AI味功能（章节去AI味、选中文本去AI味、AI会话深度思考阶段6）
@@ -388,7 +388,7 @@ export function DeAiSkillEditor() {
       </div>
 
       {/* 切换标签 */}
-      <div className="flex gap-1 border-b">
+      <div className="flex shrink-0 gap-1 border-b">
         <button
           type="button"
           className={`px-4 py-2 text-sm font-medium transition-colors ${
@@ -445,15 +445,15 @@ function DeAiFreeTextTab(props: {
   const { t } = useTranslation()
   const { content, saving, message, onContentChange, onSave, onReset } = props
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <Textarea
         aria-label={t("novel.deai.rulePlaceholder")}
-        className="min-h-[400px] font-mono text-sm"
+        className="field-sizing-fixed min-h-[260px] flex-1 resize-none font-mono text-sm"
         placeholder={t("novel.deai.rulePlaceholder")}
         value={content}
         onChange={(e) => onContentChange(e.target.value)}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <Button onClick={onSave} disabled={saving || content.trim() === ""}>
           {saving ? "保存中..." : "保存"}
         </Button>
@@ -462,7 +462,7 @@ function DeAiFreeTextTab(props: {
         </Button>
         {message && <span className="text-sm text-muted-foreground">{message}</span>}
       </div>
-      <div className="rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
+      <div className="shrink-0 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
         <div className="font-medium mb-2">{t("novel.deai.usageTips")}</div>
         <ul className="space-y-1 list-disc list-inside">
           <li>{t("novel.deai.tipSave")}</li>
@@ -472,7 +472,7 @@ function DeAiFreeTextTab(props: {
           <li>{t("novel.deai.tipFullSystem")}</li>
         </ul>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -578,7 +578,7 @@ function DeAiAddTermForm(props: {
   return (
     <div
       data-testid="deai-add-term-form"
-      className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/15 p-2.5 text-xs"
+      className="flex shrink-0 flex-wrap items-center gap-2 rounded-md border bg-muted/15 p-2.5 text-xs"
     >
       <Input
         data-testid="deai-new-term-input"
@@ -642,9 +642,9 @@ function DeAiTieredTab(props: {
   const { tiered, saving, message, hasProject } = props
   const { activeStats } = tiered
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       {/* 统计概览 */}
-      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+      <div className="flex shrink-0 flex-wrap items-center gap-4 text-xs text-muted-foreground">
         <span>共 {activeStats.totalEntries} 词</span>
         <span>1A 高 {activeStats.tierCounts["1A"]}</span>
         <span>1B 低 {activeStats.tierCounts["1B"]}</span>
@@ -656,7 +656,7 @@ function DeAiTieredTab(props: {
       </div>
 
       {/* 过滤器 */}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <select
           className="h-8 rounded border bg-background px-2 text-xs"
           value={tiered.filterTier}
@@ -679,7 +679,7 @@ function DeAiTieredTab(props: {
       </div>
 
       {/* 分级表 */}
-      <div className="overflow-auto max-h-[500px] border rounded-md">
+      <div className="subtle-scroll min-h-[240px] flex-1 overflow-auto rounded-md border">
         <table className="w-full text-xs border-collapse">
           <thead className="sticky top-0 bg-muted/80 backdrop-blur">
             <tr className="border-b">
@@ -708,7 +708,7 @@ function DeAiTieredTab(props: {
 
       <DeAiAddTermForm tiered={tiered} />
 
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <Button size="sm" data-testid="deai-save-table-btn" onClick={() => void tiered.handleSaveTable()} disabled={saving || !hasProject}>
           {saving
             ? t("novel.deai.saving", { defaultValue: "保存中..." })
@@ -720,7 +720,7 @@ function DeAiTieredTab(props: {
         {message && <span className="text-sm text-muted-foreground">{message}</span>}
       </div>
 
-      <div className="rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
+      <div className="shrink-0 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
         <div className="font-medium mb-2">{t("novel.deai.gradeNote")}</div>
         <ul className="space-y-1 list-disc list-inside">
           <li>
@@ -738,6 +738,6 @@ function DeAiTieredTab(props: {
           <li>{t("novel.deai.fallbackNote")}</li>
         </ul>
       </div>
-    </>
+    </div>
   )
 }

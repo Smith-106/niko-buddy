@@ -1,6 +1,8 @@
 import type { TFunction } from "i18next"
+import { BookOpen } from "lucide-react"
 import type { ImportResult } from "@/lib/novel/export-kit"
 import type { UserSkill, UserSkillConfig } from "@/lib/novel/skills"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { SkillPackPanel } from "@/components/skills/SkillPackPanel"
 import { toggleValue } from "./writing-skill-helpers"
 import {
@@ -45,30 +47,22 @@ export function WritingSkillEmptyState({
   onToggleMdPanel,
 }: WritingSkillEmptyStateProps) {
   return (
-    <div className="space-y-3 rounded-md border border-dashed p-5 text-sm text-muted-foreground">
-      <div>{emptyHint}</div>
-      {canImport ? (
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="writing-skill-import-md-empty-button"
-            onClick={onImportMdFile}
-            disabled={saving}
-            className="rounded-md border px-3 py-1.5 text-sm text-foreground hover:bg-accent disabled:opacity-60"
-          >
-            {t("skillLibrary.importSkillMd")}
-          </button>
-          <button
-            type="button"
-            data-testid="writing-skill-toggle-md-panel-empty-button"
-            onClick={onToggleMdPanel}
-            className="rounded-md border px-3 py-1.5 text-sm text-foreground hover:bg-accent"
-          >
-            {t("skillLibrary.pasteSkillMdTitle")}
-          </button>
-        </div>
-      ) : null}
-    </div>
+    <EditorialEmptyState
+      className="min-h-full"
+      icon={<BookOpen className="h-5 w-5" />}
+      title={emptyHint}
+      primaryAction={canImport ? {
+        label: t("skillLibrary.importSkillMd"),
+        onClick: onImportMdFile,
+        disabled: saving,
+        testId: "writing-skill-import-md-empty-button",
+      } : undefined}
+      secondaryAction={canImport ? {
+        label: t("skillLibrary.pasteSkillMdTitle"),
+        onClick: onToggleMdPanel,
+        testId: "writing-skill-toggle-md-panel-empty-button",
+      } : undefined}
+    />
   )
 }
 
@@ -280,7 +274,7 @@ function WritingSkillMetaFields({
   const { draftName, draftDescription, draftContent, draftKind, draftStages, draftModes, draftPriority, draftTags, draftCategoryId, updateDraftDirty } = draft
   return (
     <>
-      <div className="grid max-w-4xl gap-3 md:grid-cols-2">
+      <div className="grid w-full gap-3 md:grid-cols-2">
         <label className="grid gap-1.5 text-sm">
           <span className="font-medium">{t("skillLibrary.skillNameLabel")}</span>
           <input

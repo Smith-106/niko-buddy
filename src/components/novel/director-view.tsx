@@ -280,33 +280,47 @@ function DirectorHeroView({
 }: DirectorHeroViewProps) {
   const { t } = useTranslation()
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
-      <Rocket className="h-10 w-10 text-primary" />
-      <h1 className="text-lg font-semibold">{t("directorPanel.heroTitle")}</h1>
-      <p className="max-w-md text-center text-sm text-muted-foreground">{t("directorPanel.heroDesc")}</p>
-      {/* J05-04/F-010：LLM 不可用时，开书管线 CTA 禁用 + 本地写作分流 */}
-      {llmBlocked ? (
-        <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-warning/40 bg-warning/10 p-4" data-testid="director-llm-blocked">
-          <p className="text-sm font-medium text-warning-foreground">{llmHealthLabel}</p>
-          <p className="text-center text-xs text-muted-foreground">
-            {t("directorPanel.llmBlockedHint", { defaultValue: "AI 开书管线需要模型服务。你仍然可以跳过 AI、直接创建第一章手工写作。" })}
-          </p>
-          <DirectorLlmBlockedActions
-            busy={busy}
-            testIdSuffix=""
-            iconClassName="mr-1 h-4 w-4"
-            containerClassName="flex flex-wrap justify-center gap-2"
-            onLocalWrite={onLocalWrite}
-            onUseAntigravityAcp={onUseAntigravityAcp}
-            onConfigureLlm={onConfigureLlm}
-          />
+    <div className="flex min-h-full w-full flex-col items-center justify-center p-6 sm:p-8">
+      <div className="editorial-paper-sheet flex w-full max-w-2xl flex-col items-center gap-5 p-6 text-center sm:p-8">
+        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary/85 text-primary">
+          <Rocket className="h-5 w-5" aria-hidden="true" />
         </div>
-      ) : (
-        <Button onClick={onStart} disabled={busy} data-testid="director-start">
-          <Play className="mr-1 h-4 w-4" />
-          {t("directorPanel.start")}
-        </Button>
-      )}
+        <div className="space-y-1.5">
+          <h1 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">
+            {t("directorPanel.heroTitle")}
+          </h1>
+          <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
+            {t("directorPanel.heroDesc")}
+          </p>
+        </div>
+        {/* J05-04/F-010：LLM 不可用时，开书管线 CTA 禁用 + 本地写作分流 */}
+        {llmBlocked ? (
+          <div className="flex w-full max-w-lg flex-col items-center gap-3 border-t border-border/65 pt-5" data-testid="director-llm-blocked">
+            <div className="w-full space-y-1 rounded-xl bg-warning/10 px-5 py-4">
+              <p className="text-sm font-medium text-warning-foreground">{llmHealthLabel}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("directorPanel.llmBlockedHint", { defaultValue: "AI 开书管线需要模型服务。你仍然可以跳过 AI、直接创建第一章手工写作。" })}
+              </p>
+            </div>
+            <DirectorLlmBlockedActions
+              busy={busy}
+              testIdSuffix=""
+              iconClassName="mr-1 h-4 w-4"
+              containerClassName="flex flex-wrap justify-center gap-2 pt-1"
+              onLocalWrite={onLocalWrite}
+              onUseAntigravityAcp={onUseAntigravityAcp}
+              onConfigureLlm={onConfigureLlm}
+            />
+          </div>
+        ) : (
+          <div className="flex w-full justify-center border-t border-border/65 pt-5">
+            <Button onClick={onStart} disabled={busy} data-testid="director-start">
+              <Play className="mr-1 h-4 w-4" />
+              {t("directorPanel.start")}
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

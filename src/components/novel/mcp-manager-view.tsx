@@ -25,8 +25,9 @@
 
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Loader2 } from "lucide-react"
-import { ReportPage, ReportSection } from "./report-page"
+import { AlertTriangle, Loader2, Server } from "lucide-react"
+import { ReportPage, ReportSection, reportToneClass } from "./report-page"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { DEFAULT_MCP_CONFIG, normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { loadMcpConfig, saveMcpConfig } from "@/lib/project-store"
 
@@ -123,53 +124,73 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
     }
   }
 
+  const enabledCount = config ? config.servers.filter((server) => server.enabled).length : 0
+  const totalCount = config ? config.servers.length : 0
+  const disabledCount = totalCount - enabledCount
+  const hasServers = !loading && error === null && config !== null && totalCount > 0
+
   return (
     <ReportPage
       testId="mcp-manager-view"
       title={t("mcpManager.title")}
       description={t("mcpManager.description")}
     >
-      <ReportSection title={t("mcpManager.nextStepTitle")}>
-        <p className="text-base font-medium">
-          {loading
-            ? t("mcpManager.summaryLoading")
-            : error !== null
-              ? t("mcpManager.summaryError")
-              : config === null
-                ? t("mcpManager.summaryNoProject")
-                : config.servers.length === 0
-                  ? t("mcpManager.summaryNoServers")
-                  : t("mcpManager.summaryActiveCount", {
-                      enabled: config.servers.filter((server) => server.enabled).length,
-                      total: config.servers.length,
-                    })}
-        </p>
-      </ReportSection>
+      <McpSummaryStrip
+        loading={loading}
+        error={error}
+        config={config}
+        enabledCount={enabledCount}
+        disabledCount={disabledCount}
+        totalCount={totalCount}
+        hasServers={hasServers}
+        t={t}
+      />
 
       {loading ? (
-        <p data-testid="mcp-loading" className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          {t("mcpManager.loadingText")}
-        </p>
+        <EditorialEmptyState
+          testId="mcp-loading"
+          className="flex-1"
+          icon={<Loader2 className="h-5 w-5 animate-spin" />}
+          title={t("mcpManager.loadingText")}
+          description={t("mcpManager.summaryLoading")}
+        />
       ) : error !== null ? (
-        <p data-testid="mcp-error" role="alert" className="text-xs text-destructive">
-          {t("mcpManager.readErrorNotice")}
-          <span className="sr-only">{error}</span>
-        </p>
+        <div data-testid="mcp-error" role="alert" className="flex flex-1 flex-col">
+          <EditorialEmptyState
+            className="flex-1"
+            icon={<AlertTriangle className="h-5 w-5 text-destructive" />}
+            title={t("mcpManager.summaryError")}
+            description={t("mcpManager.readErrorNotice")}
+          >
+            <span className="sr-only">{error}</span>
+          </EditorialEmptyState>
+        </div>
       ) : config === null ? (
-        <p data-testid="mcp-empty" className="text-xs text-muted-foreground">
-          {t("mcpManager.noProjectNotice")}
-        </p>
+        <EditorialEmptyState
+          testId="mcp-empty"
+          className="flex-1"
+          icon={<Server className="h-5 w-5" />}
+          title={t("mcpManager.summaryNoProject")}
+          description={t("mcpManager.noProjectNotice")}
+        />
       ) : config.servers.length === 0 ? (
-        <p data-testid="mcp-empty" className="text-xs text-muted-foreground">
-          {fromStore ? t("mcpManager.emptyConfigured") : t("mcpManager.emptyMissingStore")}
-        </p>
+        <EditorialEmptyState
+          testId="mcp-empty"
+          className="flex-1"
+          icon={<Server className="h-5 w-5" />}
+          title={t("mcpManager.summaryNoServers")}
+          description={fromStore ? t("mcpManager.emptyConfigured") : t("mcpManager.emptyMissingStore")}
+        />
       ) : (
         <>
           {saveError !== null ? (
-            <p data-testid="mcp-save-error" role="alert" className="text-xs text-destructive">
+            <div
+              data-testid="mcp-save-error"
+              role="alert"
+              className={`w-full rounded-xl border px-4 py-2.5 text-xs ${reportToneClass("error")}`}
+            >
               {t("mcpManager.saveErrorLine", { error: saveError })}
-            </p>
+            </div>
           ) : null}
           <McpServerListSection
             servers={config.servers}
@@ -180,6 +201,65 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
         </>
       )}
     </ReportPage>
+  )
+}
+
+function McpSummaryStrip({
+  loading,
+  error,
+  config,
+  enabledCount,
+  disabledCount,
+  totalCount,
+  hasServers,
+  t,
+}: {
+  loading: boolean
+  error: string | null
+  config: McpConfig | null
+  enabledCount: number
+  disabledCount: number
+  totalCount: number
+  hasServers: boolean
+  t: (key: string, opts?: Record<string, unknown>) => string
+}) {
+  return (
+    <div className={hasServers ? "grid grid-cols-1 gap-3 md:grid-cols-2" : "w-full"}>
+      <ReportSection title={t("mcpManager.nextStepTitle")} className="h-full">
+        <p className="text-base font-semibold">
+          {loading
+            ? t("mcpManager.summaryLoading")
+            : error !== null
+              ? t("mcpManager.summaryError")
+              : config === null
+                ? t("mcpManager.summaryNoProject")
+                : totalCount === 0
+                  ? t("mcpManager.summaryNoServers")
+                  : t("mcpManager.summaryActiveCount", {
+                      enabled: enabledCount,
+                      total: totalCount,
+                    })}
+        </p>
+      </ReportSection>
+      {hasServers ? (
+        <ReportSection title={t("mcpManager.title")} className="h-full">
+          <dl className="grid grid-cols-2 gap-3 text-xs text-muted-foreground">
+            <div className="rounded-xl bg-secondary/45 px-3 py-2">
+              <dt>{t("mcpManager.statusEnabled")}</dt>
+              <dd className="mt-0.5 text-base font-semibold tabular-nums text-foreground">
+                {enabledCount}
+              </dd>
+            </div>
+            <div className="rounded-xl bg-secondary/45 px-3 py-2">
+              <dt>{t("mcpManager.statusDisabled")}</dt>
+              <dd className="mt-0.5 text-base font-semibold tabular-nums text-foreground">
+                {disabledCount}
+              </dd>
+            </div>
+          </dl>
+        </ReportSection>
+      ) : null}
+    </div>
   )
 }
 
@@ -195,24 +275,31 @@ function McpServerListSection({
   t: (key: string, opts?: Record<string, unknown>) => string
 }) {
   return (
-    <ul data-testid="mcp-server-list" className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 xl:grid-cols-3">
+    <ul
+      data-testid="mcp-server-list"
+      className="grid flex-1 content-start grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3"
+    >
       {servers.map((server) => (
         <li
           key={server.id}
           data-testid={`mcp-server-${server.id}`}
-          className="rounded-md border border-border bg-background px-3 py-2"
+          className="flex h-full flex-col justify-between gap-2.5 rounded-2xl border border-border/75 bg-card p-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-              {server.name}
+            <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-foreground">
+              <span className="truncate">{server.name}</span>
               <span
                 data-testid={`mcp-server-status-${server.id}`}
-                className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${
+                  server.enabled
+                    ? "bg-success/15 text-success-foreground"
+                    : "bg-secondary text-muted-foreground"
+                }`}
               >
                 {server.enabled ? t("mcpManager.statusEnabled") : t("mcpManager.statusDisabled")}
               </span>
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
                 role="switch"
@@ -231,19 +318,21 @@ function McpServerListSection({
                   : t("mcpManager.enable")}
             </label>
           </div>
-          <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <dl className="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-border/65 pt-2.5 text-xs text-muted-foreground">
             <div className="flex gap-1">
               <dt>{t("mcpManager.transportLabel")}</dt>
-              <dd className="font-mono">{server.transport}</dd>
+              <dd className="font-mono text-foreground">{server.transport}</dd>
             </div>
             <div className="flex gap-1">
               <dt>{t("mcpManager.toolsLabel")}</dt>
-              <dd>{t("mcpManager.toolsCount", { count: server.tools.length })}</dd>
+              <dd className="tabular-nums text-foreground">
+                {t("mcpManager.toolsCount", { count: server.tools.length })}
+              </dd>
             </div>
             {server.command ? (
               <div className="flex gap-1">
                 <dt>{t("mcpManager.commandLabel")}</dt>
-                <dd className="font-mono">{server.command}</dd>
+                <dd className="font-mono text-foreground">{server.command}</dd>
               </div>
             ) : null}
           </dl>

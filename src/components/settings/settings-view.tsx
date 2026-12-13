@@ -647,7 +647,7 @@ function SettingsSaveFooter(props: {
   if (saveMode === "auto") {
     return (
       <div className="shrink-0 border-t bg-background px-4 py-3 elevation-1 md:px-8">
-        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-muted-foreground" data-testid="settings-autosave-hint">
             {t("settings.autoSaveHint")}
           </p>
@@ -672,7 +672,7 @@ function SettingsSaveFooter(props: {
   if (saveMode !== "draft") return null
   return (
     <div className="shrink-0 border-t bg-background px-4 py-3 elevation-1 md:px-8">
-      <div className="mx-auto flex w-full max-w-3xl min-w-0 items-center justify-between gap-4">
+      <div className="mx-auto flex w-full max-w-6xl min-w-0 items-center justify-between gap-4">
         <div className="min-w-0 space-y-1" role="status" aria-live="polite">
           <p className={`text-xs ${activeDirty && !saved ? "font-medium text-foreground" : "text-muted-foreground"}`}>
             {saved
@@ -860,7 +860,7 @@ export function SettingsView() {
       <SettingsNavSidebar active={active} dirtyDomains={dirtyDomains} onSelect={setActive} />
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div tabIndex={0} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:px-8 md:py-6">
-          <div className="mx-auto w-full max-w-3xl min-w-0 pb-8">{body}</div>
+          <div className="mx-auto w-full max-w-6xl min-w-0 pb-8">{body}</div>
         </div>
         <SettingsSaveFooter
           saveMode={SETTINGS_SAVE_MODE[active]}

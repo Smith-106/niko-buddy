@@ -33,11 +33,11 @@ function RecentProjectsList({
 }) {
   return (
     <section className="w-full" aria-label={t("welcome.recentProjects")}>
-      <div className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+      <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
         <Clock className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{t("welcome.recentProjects")}</span>
       </div>
-      <div className="soft-card overflow-hidden">
+      <div className="editorial-paper-sheet overflow-hidden">
         {projects.map((proj) => (
           <div
             key={proj.path}
@@ -48,7 +48,7 @@ function RecentProjectsList({
               onClick={() => onSelectProject(proj)}
               className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <div className="truncate text-sm font-medium text-foreground">{proj.name}</div>
+              <div className="truncate text-sm font-semibold text-foreground">{proj.name}</div>
               <div className="truncate text-xs text-muted-foreground">
                 {proj.path}
               </div>
@@ -66,6 +66,72 @@ function RecentProjectsList({
         ))}
       </div>
     </section>
+  )
+}
+
+function WelcomeHeroColumn({
+  novelMode,
+  hasRecent,
+  isRestoring,
+  onCreateProject,
+  onOpenProject,
+  onConfigureLlm,
+  onRequestRestore,
+  t,
+}: {
+  novelMode: boolean
+  hasRecent: boolean
+  isRestoring: boolean
+  onCreateProject: () => void
+  onOpenProject: () => void
+  onConfigureLlm?: () => void
+  onRequestRestore: () => void
+  t: TranslateFn
+}) {
+  return (
+    <div className={`flex w-full flex-col gap-6 ${hasRecent ? "items-center lg:items-start" : "items-center"}`}>
+      <header className={`flex flex-col items-center text-center ${hasRecent ? "lg:items-start lg:text-left" : ""}`}>
+        <div className="editorial-paper-sheet mb-3 inline-flex h-14 w-14 items-center justify-center rounded-2xl p-2">
+          <img
+            src={logoImg}
+            alt={t("iconSidebar.logoAlt")}
+            className="h-10 w-10 rounded-xl"
+          />
+        </div>
+        <h1 className="text-3xl font-semibold tracking-tight text-foreground">{t(novelMode ? "novel.app.title" : "app.title")}</h1>
+        <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
+          {t(novelMode ? "novel.app.subtitle" : "app.subtitle")}
+        </p>
+      </header>
+
+      <div className={`flex w-full max-w-sm flex-wrap items-center justify-center gap-3 ${hasRecent ? "lg:justify-start" : ""}`}>
+        <Button size="lg" className="min-w-[9.5rem] flex-1" onClick={onCreateProject}>
+          <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+          {t("welcome.newProject")}
+        </Button>
+        <Button variant="outline" size="lg" className="min-w-[9.5rem] flex-1" onClick={onOpenProject}>
+          <FolderOpen className="mr-2 h-4 w-4" aria-hidden="true" />
+          {t("welcome.openProject")}
+        </Button>
+      </div>
+
+      {/* Writer-first 3 步交互引导（兼容 quick-start 入口与折叠持久化） */}
+      <WelcomeWizard
+        onCreateProject={onCreateProject}
+        onOpenProject={onOpenProject}
+        onConfigureLlm={onConfigureLlm}
+        hasRecentProjects={hasRecent}
+      />
+
+      {/* J01-T05：恢复数据降级为底部次级入口（ghost+小字），主操作=新建/打开 */}
+      <div className={`flex w-full flex-wrap items-center justify-center gap-2 border-t border-border/60 pt-4 text-xs text-muted-foreground ${hasRecent ? "lg:justify-start" : ""}`}>
+        <span>{t("welcome.restoreHint")}</span>
+        <Button variant="ghost" size="sm" onClick={onRequestRestore} disabled={isRestoring}>
+          <Database className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          {isRestoring ? t("welcome.restoring") : t("welcome.restoreBackup")}
+        </Button>
+      </div>
+    </div>
   )
 }
 
@@ -176,62 +242,44 @@ export function WelcomeScreen({
     }
   }
 
+  const hasRecent = recentProjects.length > 0
+
   return (
     <main
       id="main-content"
       tabIndex={-1}
-      className="subtle-scroll fixed inset-0 overflow-y-auto bg-background outline-none"
+      className="editorial-studio-canvas subtle-scroll fixed inset-0 overflow-y-auto outline-none"
     >
-      <div className="mx-auto flex min-h-full w-full max-w-xl flex-col items-center justify-center gap-6 px-4 py-8">
-        <header className="flex flex-col items-center text-center">
-          <div className="soft-card mb-3 inline-flex h-14 w-14 items-center justify-center rounded-2xl p-2 elevation-1">
-            <img
-              src={logoImg}
-              alt={t("iconSidebar.logoAlt")}
-              className="h-10 w-10 rounded-xl"
-            />
-          </div>
-          <h1 className="text-3xl font-bold tracking-tight">{t(novelMode ? "novel.app.title" : "app.title")}</h1>
-          <p className="mt-2 max-w-md text-sm text-muted-foreground">
-            {t(novelMode ? "novel.app.subtitle" : "app.subtitle")}
-          </p>
-        </header>
-
-        <div className="flex w-full max-w-sm flex-wrap items-center justify-center gap-3">
-          <Button size="lg" className="min-w-[9.5rem] flex-1" onClick={onCreateProject}>
-            <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
-            {t("welcome.newProject")}
-          </Button>
-          <Button variant="outline" size="lg" className="min-w-[9.5rem] flex-1" onClick={onOpenProject}>
-            <FolderOpen className="mr-2 h-4 w-4" aria-hidden="true" />
-            {t("welcome.openProject")}
-          </Button>
-        </div>
-
-        {/* Writer-first 3 步交互引导（兼容 quick-start 入口与折叠持久化） */}
-        <WelcomeWizard
-          onCreateProject={onCreateProject}
-          onOpenProject={onOpenProject}
-          onConfigureLlm={onConfigureLlm}
-          hasRecentProjects={recentProjects.length > 0}
-        />
-
-        {recentProjects.length > 0 && (
-          <RecentProjectsList
-            projects={recentProjects}
-            onSelectProject={onSelectProject}
-            onRemoveRecent={handleRemoveRecent}
+      <div
+        className={`mx-auto flex min-h-full w-full flex-col justify-center gap-6 px-4 py-8 sm:px-6 ${
+          hasRecent ? "max-w-5xl" : "max-w-2xl items-center"
+        }`}
+      >
+        <div
+          className={
+            hasRecent
+              ? "grid w-full grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:items-start"
+              : "flex w-full flex-col items-center gap-6"
+          }
+        >
+          <WelcomeHeroColumn
+            novelMode={novelMode}
+            hasRecent={hasRecent}
+            isRestoring={isRestoring}
+            onCreateProject={onCreateProject}
+            onOpenProject={onOpenProject}
+            onConfigureLlm={onConfigureLlm}
+            onRequestRestore={() => setConfirmRestore(true)}
             t={t}
           />
-        )}
-
-        {/* J01-T05：恢复数据降级为底部次级入口（ghost+小字），主操作=新建/打开 */}
-        <div className="flex w-full flex-wrap items-center justify-center gap-2 border-t border-border/60 pt-4 text-xs text-muted-foreground">
-          <span>{t("welcome.restoreHint")}</span>
-          <Button variant="ghost" size="sm" onClick={() => setConfirmRestore(true)} disabled={isRestoring}>
-            <Database className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            {isRestoring ? t("welcome.restoring") : t("welcome.restoreBackup")}
-          </Button>
+          {hasRecent && (
+            <RecentProjectsList
+              projects={recentProjects}
+              onSelectProject={onSelectProject}
+              onRemoveRecent={handleRemoveRecent}
+              t={t}
+            />
+          )}
         </div>
 
         {/* J01-T05：恢复前应用内确认——说明操作性质+将进入文件选择；不直接用 alert */}

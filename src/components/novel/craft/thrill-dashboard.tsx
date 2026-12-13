@@ -15,8 +15,55 @@ import { Component, useMemo, useState, Suspense, lazy, useId, type ReactNode } f
 import { useTranslation } from "react-i18next"
 // @tanstack/react-table v9 API 不兼容 v8 行/列模型，此处使用原生 HTML 表格
 import { BarChart3, RefreshCw } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { ThrillQuantifierResult, TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel/review"
+
+const SIX_DIM_META: ReadonlyArray<{
+  key: SixReviewDimensionKey
+  i18nKey: string
+  fallback: string
+}> = [
+  { key: "thrill", i18nKey: "reviewCenter.dimension.thrill", fallback: "爽感密度" },
+  { key: "consistency", i18nKey: "reviewCenter.dimension.consistency", fallback: "设定自治" },
+  { key: "pacing", i18nKey: "reviewCenter.dimension.pacing", fallback: "节奏张力" },
+  { key: "character", i18nKey: "reviewCenter.dimension.character", fallback: "人设一致" },
+  { key: "continuity", i18nKey: "reviewCenter.dimension.continuity", fallback: "叙事衔接" },
+  { key: "pull", i18nKey: "reviewCenter.dimension.pull", fallback: "追读引力" },
+]
+
+function SixDimScoreBreakdown({
+  scores,
+}: {
+  scores: Partial<Record<SixReviewDimensionKey, number>>
+}) {
+  const { t } = useTranslation()
+  return (
+    <ul className="divide-y divide-border/65">
+      {SIX_DIM_META.map(({ key, i18nKey, fallback }) => {
+        const raw = scores[key]
+        const value = typeof raw === "number" && Number.isFinite(raw) ? raw : null
+        const pct = value !== null ? Math.max(0, Math.min(100, value * 10)) : 0
+        return (
+          <li key={key} className="flex items-center gap-3 py-2 text-xs">
+            <span className="w-20 shrink-0 font-medium text-foreground">
+              {t(i18nKey, fallback)}
+            </span>
+            <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
+              <div
+                className="h-full rounded-full bg-primary transition-all"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+            <span className="w-12 shrink-0 text-right font-semibold tabular-nums text-foreground">
+              {value !== null ? value.toFixed(1) : "—"}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 // 懒加载 ECharts 图表组件——首次渲染 thrill-dashboard 时才加载 echarts bundle
 const ThrillECharts = lazy(() =>
@@ -41,12 +88,15 @@ const ThrillECharts = lazy(() =>
             <m.BeatIntensityChart hits={props.hits} />
           </div>
           {props.sixDimScores && (
-            <div className="rounded-lg border bg-card p-2 md:col-span-2">
-              <div className="mb-1 px-1 text-sm font-semibold text-foreground" title="六维评分 0–10 分，越高越好">
+            <div className="rounded-lg border bg-card p-3 md:col-span-2">
+              <div className="mb-2 px-1 text-sm font-semibold text-foreground" title="六维评分 0–10 分，越高越好">
                 六维雷达（0–10 分，越高越好）
               </div>
-              <div className="mx-auto max-w-sm">
-                <m.SixDimRadarChart scores={props.sixDimScores} />
+              <div className="grid grid-cols-1 items-center gap-4 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
+                <div className="min-w-0">
+                  <m.SixDimRadarChart scores={props.sixDimScores} />
+                </div>
+                <SixDimScoreBreakdown scores={props.sixDimScores} />
               </div>
             </div>
           )}
@@ -225,15 +275,14 @@ export function ThrillDashboard({ result, sixDimScores, chapterTitle }: ThrillDa
     const goWrite = () => useWikiStore.getState().setActiveView("wiki")
     const goImport = () => useWikiStore.getState().setActiveView("bookAnalysis")
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-        <BarChart3 className="mb-1 h-8 w-8 opacity-40" aria-hidden="true" />
-        <p className="text-sm font-medium text-foreground">{t("craft.thrillDashboard.noData", "暂无爽点量化数据，请先运行爽点量化")}</p>
-        <p className="text-xs text-muted-foreground">先写出第一章正文或导入拆书，再回来生成张力曲线与爽点明细。</p>
-        <div className="mt-1 flex gap-2">
-          <button type="button" onClick={goWrite} className="rounded border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent/40">去写第一章</button>
-          <button type="button" onClick={goImport} className="rounded border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent/40">导入拆书</button>
-        </div>
-      </div>
+      <EditorialEmptyState
+        className="min-h-full flex-1"
+        icon={<BarChart3 className="h-5 w-5" />}
+        title={t("craft.thrillDashboard.noData", "暂无爽点量化数据，请先运行爽点量化")}
+        description="先写出第一章正文或导入拆书，再回来生成张力曲线与爽点明细。"
+        primaryAction={{ label: "去写第一章", onClick: goWrite }}
+        secondaryAction={{ label: "导入拆书", onClick: goImport }}
+      />
     )
   }
 

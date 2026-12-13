@@ -81,16 +81,16 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
     }
   }
   return (
-    <div className="rounded-lg border bg-card">
-      <div className="flex items-center justify-between border-b px-4 py-3">
-        <div className="text-sm font-medium">
+    <div className="editorial-paper-sheet overflow-hidden">
+      <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
+        <div className="text-sm font-semibold text-foreground">
           {t("canon.factTableTitle")}
           <span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">
             {t("canon.factTableEdgeCount", { count: edges.length })}
           </span>
         </div>
         <div
-          className="rounded-md border bg-muted/30 px-2 py-1 text-xs tabular-nums"
+          className="rounded-full bg-secondary/80 px-2.5 py-1 text-xs tabular-nums text-muted-foreground"
           data-testid="canon-max-revision"
         >
           {t("canon.maxRevision")}:{" "}
@@ -99,7 +99,7 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
           </span>
         </div>
       </div>
-      <div className="subtle-scroll max-h-[28rem] overflow-auto">
+      <div className="subtle-scroll max-h-[62vh] min-h-[14rem] overflow-auto">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 z-10 bg-card">
             <tr className="border-b text-left text-xs text-muted-foreground">
@@ -118,11 +118,13 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
               <tr data-testid="canon-fact-table-empty">
                 <td
                   colSpan={COLUMNS.length}
-                  className="px-3 py-8 text-center text-muted-foreground"
+                  className="px-4 py-12 text-center text-muted-foreground"
                 >
-                  <Database className="mx-auto mb-2 h-6 w-6 text-muted-foreground/60" aria-hidden="true" />
-                  <div className="text-sm font-medium text-foreground/80">{t("canon.factTableEmptyTitle")}</div>
-                  <div className="mt-1 text-xs">{t("canon.factTableEmptyHint")}</div>
+                  <span className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-secondary/85 text-foreground" aria-hidden="true">
+                    <Database className="h-5 w-5" />
+                  </span>
+                  <div className="text-sm font-semibold text-foreground">{t("canon.factTableEmptyTitle")}</div>
+                  <div className="mt-1 text-xs text-muted-foreground">{t("canon.factTableEmptyHint")}</div>
                 </td>
               </tr>
             ) : (

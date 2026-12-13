@@ -17,8 +17,9 @@
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { Cpu, Settings2, Users } from "lucide-react"
-import { ReportCallout, ReportPage, ReportSection } from "./report-page"
+import { ReportPage, ReportSection } from "./report-page"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { NOVEL_ROLE_TEMPERATURES, resolveNovelModel, type NovelTaskType } from "@/lib/novel/tools"
 import {
   useWikiStore,
@@ -289,264 +290,347 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
       description={t("novel.modelRoutes.description", {
         defaultValue: "查看正文写作、章节审稿、剧情摘要与记忆提取各自使用的模型。调整请前往设置页。",
       })}
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="model-routes-open-llm-settings"
-          onClick={openLlmSettings}
-        >
-          <Settings2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-          {t("novel.modelRoutes.openLlmSettings", { defaultValue: "前往模型设置" })}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="model-routes-open-novel-settings"
-          onClick={openNovelRouteSettings}
-        >
-          <Settings2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-          {t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" })}
-        </Button>
-      </div>
-
-      {snapshot === null ? (
-        <ReportCallout testId="model-routes-empty" tone="neutral">
-          {projectPath === ""
-            ? t("novel.modelRoutes.noProject", { defaultValue: "未指定项目路径，打开任意项目后查看全局模型分工" })
-            : t("novel.modelRoutes.noModelConfigured", {
-                defaultValue: "尚未配置可用模型，请先前往模型设置完成接入",
-              })}
-        </ReportCallout>
-      ) : (
-        <>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-            <ReportSection title={t("novel.modelRoutes.nextStepTitle", { defaultValue: "当前状态" })}>
-              <p className="text-sm font-medium text-foreground">
-                {hasOverride
-                  ? t("novel.modelRoutes.hasOverridesSummary", {
-                      defaultValue: "部分环节已指定专用模型，其余环节跟随主模型运行。",
-                    })
-                  : t("novel.modelRoutes.allFollowPrimarySummary", {
-                      defaultValue: "四个核心写作环节目前均跟随主模型运行，可在写作设置中为审稿、摘要或提取单独指定模型。",
-                    })}
-              </p>
-            </ReportSection>
-            <div
-              data-testid="model-routes-temp-locks"
-              role="region"
-              aria-label={t("novel.modelRoutes.tempLockTitle", { defaultValue: "分角色温度锁定（原生 API）" })}
-              className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+      actions={
+        snapshot !== null ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="model-routes-open-llm-settings"
+              onClick={openLlmSettings}
             >
-              <p className="font-medium text-foreground">
-                {t("novel.modelRoutes.tempLockTitle", { defaultValue: "分角色温度锁定（原生 API）" })}
-              </p>
-              <p className="mt-1 font-mono text-foreground">
-                {t("novel.modelRoutes.tempLockSummary", {
-                  planner: NOVEL_ROLE_TEMPERATURES.planner,
-                  writing: NOVEL_ROLE_TEMPERATURES.writing,
-                  polish: NOVEL_ROLE_TEMPERATURES.polish,
-                  review: NOVEL_ROLE_TEMPERATURES.review,
-                  defaultValue: `规划 ${NOVEL_ROLE_TEMPERATURES.planner} · 正文 ${NOVEL_ROLE_TEMPERATURES.writing} · 润色 ${NOVEL_ROLE_TEMPERATURES.polish} · 审稿/正典审计 ${NOVEL_ROLE_TEMPERATURES.review}`,
-                })}
-              </p>
-              <p className="mt-0.5">
-                {t("novel.modelRoutes.tempLockHint", {
-                  defaultValue: "各写作阶段温度由引擎按角色自动锁定，只读展示以确保创意与正典一致性平衡。",
-                })}
-              </p>
-            </div>
-            <div data-testid="model-routes-base" className="rounded-md border border-border bg-background px-3 py-2">
-              <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("novel.modelRoutes.primarySectionTitle", { defaultValue: "当前主模型" })}
-              </div>
-              <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <div className="flex gap-1">
-                  <dt>{t("novel.modelRoutes.primaryModelLabel", { defaultValue: "生效主模型：" })}</dt>
-                  <dd data-testid="model-routes-base-id" className="font-mono text-foreground">
-                    {snapshot.primaryModelId || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
-                  </dd>
-                </div>
-                <div className="flex gap-1">
-                  <dt>{t("novel.modelRoutes.chatModelLabel", { defaultValue: "会话模型：" })}</dt>
-                  <dd className="font-mono">
-                    {snapshot.aiChatModel.trim() || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
-                  </dd>
-                </div>
-                <div className="flex gap-1">
-                  <dt>{t("novel.modelRoutes.defaultModelLabel", { defaultValue: "全局默认模型：" })}</dt>
-                  <dd className="font-mono">
-                    {snapshot.defaultLlmModel.trim() || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
-                  </dd>
-                </div>
-              </dl>
-            </div>
+              <Settings2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              {t("novel.modelRoutes.openLlmSettings", { defaultValue: "前往模型设置" })}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="model-routes-open-novel-settings"
+              onClick={openNovelRouteSettings}
+            >
+              <Settings2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              {t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" })}
+            </Button>
           </div>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <div data-testid="model-routes-roles" className="rounded-md border border-border bg-background px-3 py-2">
-            <p className="text-sm font-medium text-foreground">
-              {t("novel.modelRoutes.coreRoutesTitle", { defaultValue: "核心写作环节分工" })}
-            </p>
-            <ul className="mt-1.5 flex flex-col gap-1.5">
-              {snapshot.routes.map((row) => (
-                <li
-                  key={row.task}
-                  data-testid={`model-route-${row.task}`}
-                  className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
-                >
-                  <span className="font-medium text-foreground">
-                    {t(row.labelKey, { defaultValue: row.defaultLabel })}
-                  </span>
-                  <span className="font-mono text-foreground">
-                    {row.resolvedModel || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
-                  </span>
-                  {row.lockedTemperature !== undefined ? (
-                    <span
-                      data-testid={`model-route-temp-${row.task}`}
-                      className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
-                    >
-                      {t("novel.modelRoutes.tempBadge", {
-                        temp: row.lockedTemperature,
-                        defaultValue: `温度 ${row.lockedTemperature}`,
-                      })}
-                    </span>
-                  ) : null}
-                  <span
-                    className={
-                      row.isOverride
-                        ? "rounded bg-primary/10 px-1.5 py-0.5 text-primary"
-                        : "rounded bg-muted px-1.5 py-0.5 text-muted-foreground"
-                    }
-                  >
-                    {row.isOverride
-                      ? t("novel.modelRoutes.badgeOverride", { defaultValue: "专用覆盖" })
-                      : t("novel.modelRoutes.badgeFollowPrimary", { defaultValue: "跟随主模型" })}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div
-            data-testid="model-routes-optional-roles"
-            className="rounded-md border border-border bg-background px-3 py-2"
-          >
-            <p className="text-sm font-medium text-foreground">
-              {t("novel.modelRoutes.optionalRolesTitle", { defaultValue: "可选分角色模型分工" })}
-            </p>
-            <ul className="mt-1.5 flex flex-col gap-1.5">
-              {snapshot.roleRoutes.map((row) => (
-                <li
-                  key={row.task}
-                  data-testid={`model-route-${row.task}`}
-                  className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
-                >
-                  <span className="font-medium text-foreground">
-                    {t(row.labelKey, { defaultValue: row.defaultLabel })}
-                  </span>
-                  <span className="font-mono text-foreground">
-                    {row.resolvedModel || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
-                  </span>
-                  <span
-                    data-testid={`model-route-temp-${row.task}`}
-                    className="rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
-                  >
-                    {t("novel.modelRoutes.tempBadge", {
-                      temp: row.lockedTemperature,
-                      defaultValue: `温度 ${row.lockedTemperature}`,
-                    })}
-                  </span>
-                  <span
-                    className={
-                      row.isOverride
-                        ? "rounded bg-primary/10 px-1.5 py-0.5 text-primary"
-                        : "rounded bg-muted px-1.5 py-0.5 text-muted-foreground"
-                    }
-                  >
-                    {row.isOverride
-                      ? t("novel.modelRoutes.badgeOverride", { defaultValue: "专用覆盖" })
-                      : row.fallbackTarget === "review"
-                        ? t("novel.modelRoutes.badgeFollowReview", { defaultValue: "跟随审稿模型" })
-                        : t("novel.modelRoutes.badgeFollowPrimary", { defaultValue: "跟随主模型" })}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-          </div>
-          {snapshot.consensus.enabled ? (
-            <div data-testid="model-routes-consensus" className="rounded-md border border-border bg-background px-3 py-2">
-              <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-                <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                {t("novel.modelRoutes.consensusTitle", { defaultValue: "多模型协同席位（已开启）" })}
-              </div>
-              <div className="mt-1.5 space-y-1.5 text-xs text-muted-foreground">
-                <div>
-                  <span className="font-medium text-foreground">
-                    {t("novel.modelRoutes.consensusWritingLabel", { defaultValue: "写作协同席位：" })}
-                  </span>
-                  {snapshot.consensus.draftModels.length > 0 ? (
-                    <span className="font-mono">{snapshot.consensus.draftModels.join("、")}</span>
-                  ) : (
-                    <span>{t("novel.modelRoutes.consensusFallbackPrimary", { defaultValue: "跟随主模型（未单独配置席位）" })}</span>
-                  )}
-                </div>
-                <div>
-                  <span className="font-medium text-foreground">
-                    {t("novel.modelRoutes.consensusReviewLabel", { defaultValue: "审稿协同席位：" })}
-                  </span>
-                  {snapshot.consensus.reviewGroups.length > 0 ? (
-                    <ul className="mt-1 space-y-0.5 pl-3">
-                      {snapshot.consensus.reviewGroups.map((group) => (
-                        <li key={group.dimension}>
-                          <span>{group.dimension}：</span>
-                          <span className="font-mono">{group.models.join("、")}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <span>{t("novel.modelRoutes.consensusFallbackReview", { defaultValue: "跟随章节审稿模型" })}</span>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : null}
-          <div data-testid="model-routes-providers" className="rounded-md border border-border bg-background px-3 py-2">
-            <p className="text-sm font-medium text-foreground">
-              {t("novel.modelRoutes.sourcesTitle", {
-                count: snapshot.sources.length,
-                defaultValue: `已配置的模型服务（共 ${snapshot.sources.length} 个）`,
+        ) : null
+      }
+    >
+      {snapshot === null ? (
+        <EditorialEmptyState
+          testId="model-routes-empty"
+          className="flex-1"
+          icon={<Cpu className="h-5 w-5" />}
+          title={t("novel.modelRoutes.nextStepTitle", { defaultValue: "当前状态" })}
+          description={
+            projectPath === ""
+              ? t("novel.modelRoutes.noProject", { defaultValue: "未指定项目路径，打开任意项目后查看全局模型分工" })
+              : t("novel.modelRoutes.noModelConfigured", {
+                  defaultValue: "尚未配置可用模型，请先前往模型设置完成接入",
+                })
+          }
+          primaryAction={{
+            label: t("novel.modelRoutes.openLlmSettings", { defaultValue: "前往模型设置" }),
+            onClick: openLlmSettings,
+            testId: "model-routes-open-llm-settings",
+            icon: <Settings2 className="h-3.5 w-3.5" />,
+          }}
+          secondaryAction={{
+            label: t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" }),
+            onClick: openNovelRouteSettings,
+            testId: "model-routes-open-novel-settings",
+            icon: <Settings2 className="h-3.5 w-3.5" />,
+          }}
+        />
+      ) : (
+        <div className="flex flex-1 flex-col gap-4">
+          <ModelRoutesSummaryStrip snapshot={snapshot} hasOverride={hasOverride} t={t} />
+          <ModelRoutesCoreSection snapshot={snapshot} t={t} />
+          <ModelRoutesProvidersSection snapshot={snapshot} t={t} />
+        </div>
+      )}
+    </ReportPage>
+  )
+}
+
+type RoutesTranslator = (key: string, opts?: Record<string, unknown>) => string
+
+function ModelRoutesSummaryStrip({
+  snapshot,
+  hasOverride,
+  t,
+}: {
+  snapshot: ModelRoutesSnapshot
+  hasOverride: boolean
+  t: RoutesTranslator
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <ReportSection title={t("novel.modelRoutes.nextStepTitle", { defaultValue: "当前状态" })} className="h-full">
+        <p className="text-sm font-semibold text-foreground">
+          {hasOverride
+            ? t("novel.modelRoutes.hasOverridesSummary", {
+                defaultValue: "部分环节已指定专用模型，其余环节跟随主模型运行。",
+              })
+            : t("novel.modelRoutes.allFollowPrimarySummary", {
+                defaultValue: "四个核心写作环节目前均跟随主模型运行，可在写作设置中为审稿、摘要或提取单独指定模型。",
               })}
-            </p>
-            {snapshot.sources.length === 0 ? (
-              <p data-testid="model-routes-no-providers" className="mt-1 text-xs text-muted-foreground">
-                {t("novel.modelRoutes.noSources", { defaultValue: "尚未保存任何模型服务配置" })}
-              </p>
+        </p>
+      </ReportSection>
+      <div
+        data-testid="model-routes-temp-locks"
+        role="region"
+        aria-label={t("novel.modelRoutes.tempLockTitle", { defaultValue: "分角色温度锁定（原生 API）" })}
+        className="flex h-full flex-col justify-between rounded-2xl border border-border/75 bg-card p-4 text-xs text-muted-foreground"
+      >
+        <p className="font-semibold text-foreground">
+          {t("novel.modelRoutes.tempLockTitle", { defaultValue: "分角色温度锁定（原生 API）" })}
+        </p>
+        <p className="mt-1.5 font-mono text-foreground">
+          {t("novel.modelRoutes.tempLockSummary", {
+            planner: NOVEL_ROLE_TEMPERATURES.planner,
+            writing: NOVEL_ROLE_TEMPERATURES.writing,
+            polish: NOVEL_ROLE_TEMPERATURES.polish,
+            review: NOVEL_ROLE_TEMPERATURES.review,
+            defaultValue: `规划 ${NOVEL_ROLE_TEMPERATURES.planner} · 正文 ${NOVEL_ROLE_TEMPERATURES.writing} · 润色 ${NOVEL_ROLE_TEMPERATURES.polish} · 审稿/正典审计 ${NOVEL_ROLE_TEMPERATURES.review}`,
+          })}
+        </p>
+        <p className="mt-1 leading-5">
+          {t("novel.modelRoutes.tempLockHint", {
+            defaultValue: "各写作阶段温度由引擎按角色自动锁定，只读展示以确保创意与正典一致性平衡。",
+          })}
+        </p>
+      </div>
+      <div
+        data-testid="model-routes-base"
+        className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
+      >
+        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+          <Cpu className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          {t("novel.modelRoutes.primarySectionTitle", { defaultValue: "当前主模型" })}
+        </div>
+        <dl className="mt-2 flex flex-col gap-1.5 text-xs text-muted-foreground">
+          <div className="flex flex-wrap gap-1">
+            <dt>{t("novel.modelRoutes.primaryModelLabel", { defaultValue: "生效主模型：" })}</dt>
+            <dd data-testid="model-routes-base-id" className="font-mono text-foreground">
+              {snapshot.primaryModelId || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            <dt>{t("novel.modelRoutes.chatModelLabel", { defaultValue: "会话模型：" })}</dt>
+            <dd className="font-mono">
+              {snapshot.aiChatModel.trim() || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            <dt>{t("novel.modelRoutes.defaultModelLabel", { defaultValue: "全局默认模型：" })}</dt>
+            <dd className="font-mono">
+              {snapshot.defaultLlmModel.trim() || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
+            </dd>
+          </div>
+        </dl>
+      </div>
+    </div>
+  )
+}
+
+function ModelRoutesCoreSection({
+  snapshot,
+  t,
+}: {
+  snapshot: ModelRoutesSnapshot
+  t: RoutesTranslator
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <div data-testid="model-routes-roles" className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4">
+        <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+          {t("novel.modelRoutes.coreRoutesTitle", { defaultValue: "核心写作环节分工" })}
+        </p>
+        <ul className="mt-2.5 flex flex-col gap-2">
+          {snapshot.routes.map((row) => (
+            <li
+              key={row.task}
+              data-testid={`model-route-${row.task}`}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-secondary/45 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span className="font-semibold text-foreground">
+                {t(row.labelKey, { defaultValue: row.defaultLabel })}
+              </span>
+              <span className="font-mono text-foreground">
+                {row.resolvedModel || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
+              </span>
+              {row.lockedTemperature !== undefined ? (
+                <span
+                  data-testid={`model-route-temp-${row.task}`}
+                  className="rounded-full bg-background/80 px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+                >
+                  {t("novel.modelRoutes.tempBadge", {
+                    temp: row.lockedTemperature,
+                    defaultValue: `温度 ${row.lockedTemperature}`,
+                  })}
+                </span>
+              ) : null}
+              <span
+                className={
+                  row.isOverride
+                    ? "rounded-full bg-primary/10 px-2 py-0.5 text-primary"
+                    : "rounded-full bg-secondary px-2 py-0.5 text-muted-foreground"
+                }
+              >
+                {row.isOverride
+                  ? t("novel.modelRoutes.badgeOverride", { defaultValue: "专用覆盖" })
+                  : t("novel.modelRoutes.badgeFollowPrimary", { defaultValue: "跟随主模型" })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div
+        data-testid="model-routes-optional-roles"
+        className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
+      >
+        <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+          {t("novel.modelRoutes.optionalRolesTitle", { defaultValue: "可选分角色模型分工" })}
+        </p>
+        <ul className="mt-2.5 flex flex-col gap-2">
+          {snapshot.roleRoutes.map((row) => (
+            <li
+              key={row.task}
+              data-testid={`model-route-${row.task}`}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-secondary/45 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span className="font-semibold text-foreground">
+                {t(row.labelKey, { defaultValue: row.defaultLabel })}
+              </span>
+              <span className="font-mono text-foreground">
+                {row.resolvedModel || t("novel.modelRoutes.notConfigured", { defaultValue: "未配置" })}
+              </span>
+              <span
+                data-testid={`model-route-temp-${row.task}`}
+                className="rounded-full bg-background/80 px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+              >
+                {t("novel.modelRoutes.tempBadge", {
+                  temp: row.lockedTemperature,
+                  defaultValue: `温度 ${row.lockedTemperature}`,
+                })}
+              </span>
+              <span
+                className={
+                  row.isOverride
+                    ? "rounded-full bg-primary/10 px-2 py-0.5 text-primary"
+                    : "rounded-full bg-secondary px-2 py-0.5 text-muted-foreground"
+                }
+              >
+                {row.isOverride
+                  ? t("novel.modelRoutes.badgeOverride", { defaultValue: "专用覆盖" })
+                  : row.fallbackTarget === "review"
+                    ? t("novel.modelRoutes.badgeFollowReview", { defaultValue: "跟随审稿模型" })
+                    : t("novel.modelRoutes.badgeFollowPrimary", { defaultValue: "跟随主模型" })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  )
+}
+
+function ModelRoutesProvidersSection({
+  snapshot,
+  t,
+}: {
+  snapshot: ModelRoutesSnapshot
+  t: RoutesTranslator
+}) {
+  const providersCard = (
+    <div
+      data-testid="model-routes-providers"
+      className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
+    >
+      <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+        {t("novel.modelRoutes.sourcesTitle", {
+          count: snapshot.sources.length,
+          defaultValue: `已配置的模型服务（共 ${snapshot.sources.length} 个）`,
+        })}
+      </p>
+      {snapshot.sources.length === 0 ? (
+        <EditorialEmptyState
+          surface="plain"
+          testId="model-routes-no-providers"
+          className="min-h-[112px] flex-1 p-3 sm:p-4"
+          description={t("novel.modelRoutes.noSources", { defaultValue: "尚未保存任何模型服务配置" })}
+        />
+      ) : (
+        <ul
+          className={`mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 ${
+            snapshot.consensus.enabled ? "" : "lg:grid-cols-3"
+          }`}
+        >
+          {snapshot.sources.map((source) => (
+            <li
+              key={source.id}
+              data-testid={`model-provider-${source.id}`}
+              className="flex flex-wrap items-center justify-between gap-x-2 rounded-xl bg-secondary/45 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span className="font-semibold text-foreground">{source.label}</span>
+              <span className="tabular-nums">
+                {t("novel.modelRoutes.savedModelsCount", {
+                  count: source.savedModelCount,
+                  defaultValue: `已保存模型 ${source.savedModelCount} 个`,
+                })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+
+  if (!snapshot.consensus.enabled) return providersCard
+
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <div
+        data-testid="model-routes-consensus"
+        className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
+      >
+        <div className="flex items-center gap-1.5 border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+          <Users className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          {t("novel.modelRoutes.consensusTitle", { defaultValue: "多模型协同席位（已开启）" })}
+        </div>
+        <div className="mt-2.5 space-y-2 text-xs text-muted-foreground">
+          <div className="rounded-xl bg-secondary/45 px-3 py-2">
+            <span className="font-semibold text-foreground">
+              {t("novel.modelRoutes.consensusWritingLabel", { defaultValue: "写作协同席位：" })}
+            </span>
+            {snapshot.consensus.draftModels.length > 0 ? (
+              <span className="font-mono text-foreground">{snapshot.consensus.draftModels.join("、")}</span>
             ) : (
-              <ul className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-                {snapshot.sources.map((source) => (
-                  <li
-                    key={source.id}
-                    data-testid={`model-provider-${source.id}`}
-                    className="flex flex-wrap items-center justify-between gap-x-2 rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs text-muted-foreground"
-                  >
-                    <span className="font-medium text-foreground">{source.label}</span>
-                    <span>
-                      {t("novel.modelRoutes.savedModelsCount", {
-                        count: source.savedModelCount,
-                        defaultValue: `已保存模型 ${source.savedModelCount} 个`,
-                      })}
-                    </span>
+              <span>{t("novel.modelRoutes.consensusFallbackPrimary", { defaultValue: "跟随主模型（未单独配置席位）" })}</span>
+            )}
+          </div>
+          <div className="rounded-xl bg-secondary/45 px-3 py-2">
+            <span className="font-semibold text-foreground">
+              {t("novel.modelRoutes.consensusReviewLabel", { defaultValue: "审稿协同席位：" })}
+            </span>
+            {snapshot.consensus.reviewGroups.length > 0 ? (
+              <ul className="mt-1 space-y-0.5 pl-3">
+                {snapshot.consensus.reviewGroups.map((group) => (
+                  <li key={group.dimension}>
+                    <span>{group.dimension}：</span>
+                    <span className="font-mono text-foreground">{group.models.join("、")}</span>
                   </li>
                 ))}
               </ul>
+            ) : (
+              <span>{t("novel.modelRoutes.consensusFallbackReview", { defaultValue: "跟随章节审稿模型" })}</span>
             )}
           </div>
-        </>
-      )}
-    </ReportPage>
+        </div>
+      </div>
+      {providersCard}
+    </div>
   )
 }

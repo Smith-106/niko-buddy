@@ -24,7 +24,7 @@ export function OutputSection({ draft, setDraft, showHistory = true }: Props) {
   const { t } = useTranslation()
 
   return (
-    <div className="space-y-6">
+    <div className="@container space-y-6">
       {/* Section header */}
       <div>
         <h2 className="text-xl font-semibold">{t("settings.sections.output.title")}</h2>
@@ -33,60 +33,62 @@ export function OutputSection({ draft, setDraft, showHistory = true }: Props) {
         </p>
       </div>
 
-      {/* AI output language selector */}
-      <div className="space-y-2">
-        <Label htmlFor="output-language-select">{t("settings.sections.output.aiLanguage")}</Label>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.output.aiLanguageHint")}
-        </p>
-        <select
-          id="output-language-select"
-          value={draft.outputLanguage}
-          onChange={(e) => setDraft("outputLanguage", e.target.value as OutputLanguage)}
-          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          {LANGUAGE_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* History message count picker */}
-      {showHistory ? (
-      <div className="space-y-2">
-        <Label>{t("settings.sections.output.historyLength")}</Label>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.output.historyHint")}
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {HISTORY_OPTIONS.map((n) => {
-            const isActive = draft.maxHistoryMessages === n
-            return (
-              <button
-                key={n}
-                type="button"
-                onClick={() => setDraft("maxHistoryMessages", n)}
-                className={`rounded-md border px-3 py-1.5 text-sm transition-colors ${
-                  isActive
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border hover:bg-accent"
-                }`}
-              >
-                {n}
-              </button>
-            )
-          })}
+      <div className={showHistory ? "grid grid-cols-1 gap-4 @[720px]:grid-cols-2" : "space-y-4"}>
+        {/* AI output language selector */}
+        <div className="space-y-2 rounded-lg border border-border/80 bg-card p-4">
+          <Label htmlFor="output-language-select">{t("settings.sections.output.aiLanguage")}</Label>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.sections.output.aiLanguageHint")}
+          </p>
+          <select
+            id="output-language-select"
+            value={draft.outputLanguage}
+            onChange={(e) => setDraft("outputLanguage", e.target.value as OutputLanguage)}
+            className="w-full max-w-md rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.output.historyCurrent", {
-            count: draft.maxHistoryMessages,
-            turns: draft.maxHistoryMessages / 2,
-          })}
-        </p>
+
+        {/* History message count picker */}
+        {showHistory ? (
+          <div className="space-y-2 rounded-lg border border-border/80 bg-card p-4">
+            <Label>{t("settings.sections.output.historyLength")}</Label>
+            <p className="text-xs text-muted-foreground">
+              {t("settings.sections.output.historyHint")}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {HISTORY_OPTIONS.map((n) => {
+                const isActive = draft.maxHistoryMessages === n
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setDraft("maxHistoryMessages", n)}
+                    className={`rounded-md border px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      isActive
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border hover:bg-accent"
+                    }`}
+                  >
+                    {n}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t("settings.sections.output.historyCurrent", {
+                count: draft.maxHistoryMessages,
+                turns: draft.maxHistoryMessages / 2,
+              })}
+            </p>
+          </div>
+        ) : null}
       </div>
-      ) : null}
     </div>
   )
 }

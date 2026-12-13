@@ -47,7 +47,7 @@ export function FeedbackSection() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="@container space-y-6">
       <div>
         <h2 className="text-xl font-semibold">{t("settings.feedback.title")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -55,20 +55,34 @@ export function FeedbackSection() {
         </p>
       </div>
 
-      <div className="space-y-4 rounded-md border border-border p-4">
-        {/* Feedback type selector */}
-        <div className="space-y-2">
-          <Label htmlFor="feedback-type">{t("settings.feedback.type")}</Label>
-          <select
-            id="feedback-type"
-            value={type}
-            onChange={(event) => setType(event.target.value as FeedbackType)}
-            className="h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
-          >
-            <option value="suggestion">{t("settings.feedback.feature")}</option>
-            <option value="bug">{t("settings.feedback.bug")}</option>
-            <option value="other">{t("settings.feedback.other")}</option>
-          </select>
+      <div className="space-y-4 rounded-lg border border-border/80 bg-card p-5">
+        {/* Feedback type selector & optional contact side-by-side */}
+        <div className="grid grid-cols-1 gap-4 @[640px]:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="feedback-type">{t("settings.feedback.type")}</Label>
+            <select
+              id="feedback-type"
+              value={type}
+              onChange={(event) => setType(event.target.value as FeedbackType)}
+              className="h-9 w-full max-w-md rounded-md border border-input bg-background px-3 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="suggestion">{t("settings.feedback.feature")}</option>
+              <option value="bug">{t("settings.feedback.bug")}</option>
+              <option value="other">{t("settings.feedback.other")}</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="feedback-contact">{t("settings.feedback.contact")}</Label>
+            <Input
+              id="feedback-contact"
+              value={contact}
+              onChange={(event) => setContact(event.target.value)}
+              maxLength={200}
+              placeholder={t("settings.feedback.contactPlaceholder")}
+              className="max-w-lg"
+            />
+          </div>
         </div>
 
         {/* Message textarea */}
@@ -87,18 +101,6 @@ export function FeedbackSection() {
           </p>
         </div>
 
-        {/* Contact input */}
-        <div className="space-y-2">
-          <Label htmlFor="feedback-contact">{t("settings.feedback.contact")}</Label>
-          <Input
-            id="feedback-contact"
-            value={contact}
-            onChange={(event) => setContact(event.target.value)}
-            maxLength={200}
-            placeholder={t("settings.feedback.contactPlaceholder")}
-          />
-        </div>
-
         {/* Submit row */}
         <div className="flex items-center justify-between gap-3">
           <p
@@ -109,7 +111,7 @@ export function FeedbackSection() {
             {status}
           </p>
           <Button type="button" onClick={() => void handleSubmit()} disabled={!canSubmit} className="gap-2">
-            <Send className="h-4 w-4" />
+            <Send aria-hidden="true" className="h-4 w-4" />
             {submitting ? t("settings.feedback.submitting") : t("settings.feedback.submit")}
           </Button>
         </div>

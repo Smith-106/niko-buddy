@@ -154,7 +154,7 @@ export function PipelineMotionView({
   return (
     <div
       data-testid="pipeline-motion-view"
-      className={embedded ? "h-full w-full min-w-0 space-y-2 overflow-y-auto" : "h-full w-full min-w-0 space-y-2 overflow-y-auto p-4"}
+      className={embedded ? "h-full w-full min-w-0 space-y-2 overflow-y-auto" : "flex h-full min-h-0 w-full min-w-0 flex-col gap-2 overflow-y-auto p-4"}
     >
       {!embedded ? (
         <>

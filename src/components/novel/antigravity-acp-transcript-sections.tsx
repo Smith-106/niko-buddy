@@ -620,19 +620,19 @@ export const AcpDisconnectedOnboardingCard = memo(function AcpDisconnectedOnboar
   return (
     <div
       data-testid="acp-onboarding-card"
-      className="soft-card mx-auto my-auto flex max-w-lg flex-col items-center gap-4 p-6 text-center"
+      className="editorial-paper-sheet mx-auto my-auto flex w-full max-w-2xl flex-col items-center gap-5 p-6 text-center sm:p-8"
     >
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
+      <div className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary/85 text-primary">
         <Bot className="h-5 w-5" aria-hidden="true" />
       </div>
       <div className="space-y-1.5">
-        <h2 className="text-sm font-semibold text-foreground">{t("antigravityAcp.onboarding.title")}</h2>
-        <p className="text-xs leading-relaxed text-muted-foreground">{t("antigravityAcp.onboarding.desc")}</p>
+        <h2 className="text-base font-semibold tracking-tight text-foreground">{t("antigravityAcp.onboarding.title")}</h2>
+        <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">{t("antigravityAcp.onboarding.desc")}</p>
       </div>
-      <div className="flex flex-wrap justify-center gap-2 text-[11px] text-muted-foreground">
-        <span className="rounded-full bg-muted/60 px-2.5 py-1">{t("antigravityAcp.onboarding.step1")}</span>
-        <span className="rounded-full bg-muted/60 px-2.5 py-1">{t("antigravityAcp.onboarding.step2")}</span>
-        <span className="rounded-full bg-muted/60 px-2.5 py-1">{t("antigravityAcp.onboarding.step3")}</span>
+      <div className="flex flex-wrap justify-center gap-2 text-xs text-muted-foreground">
+        <span className="rounded-full bg-secondary/75 px-3 py-1">{t("antigravityAcp.onboarding.step1")}</span>
+        <span className="rounded-full bg-secondary/75 px-3 py-1">{t("antigravityAcp.onboarding.step2")}</span>
+        <span className="rounded-full bg-secondary/75 px-3 py-1">{t("antigravityAcp.onboarding.step3")}</span>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
         <Button
@@ -650,7 +650,7 @@ export const AcpDisconnectedOnboardingCard = memo(function AcpDisconnectedOnboar
           {t("antigravityAcp.statusCapsule.showDetails")}
         </Button>
       </div>
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         {hasWorkspace ? t("antigravityAcp.emptyDisconnected") : t("antigravityAcp.onboarding.workspaceHint")}
       </p>
     </div>

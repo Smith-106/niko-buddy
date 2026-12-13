@@ -25,6 +25,7 @@ import {
   Sparkles,
 } from "lucide-react"
 import { listDirectory, readFile } from "@/commands/fs"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, todayStamp, toErrorMessage } from "@/lib/utils"
 import {
@@ -263,7 +264,7 @@ function SceneBeatsChapterRail({
   return (
     <aside
       data-testid="scene-beats-chapter-rail"
-      className="editorial-paper-sheet flex w-full shrink-0 flex-col gap-2.5 p-3 @2xl/main:w-72"
+      className="editorial-paper-sheet flex w-full shrink-0 flex-col gap-2.5 p-3 @[680px]/main:w-72"
     >
       <div className="flex items-center justify-between gap-1.5">
         <span className="text-xs font-semibold text-foreground">{t("visualStudio.sceneBeats.chapterListTitle")}</span>
@@ -315,7 +316,7 @@ function SceneBeatsChapterRail({
         />
       </label>
 
-      <div className="subtle-scroll flex max-h-[32rem] flex-col gap-1 overflow-y-auto @2xl/main:max-h-none @2xl/main:flex-1">
+      <div className="subtle-scroll flex max-h-[32rem] flex-col gap-1 overflow-y-auto @[680px]/main:max-h-none @[680px]/main:flex-1">
         {chapters.length === 0 ? (
           <p className="py-6 text-center text-xs text-muted-foreground">{t("visualStudio.sceneBeats.emptyChaptersHint")}</p>
         ) : (
@@ -807,24 +808,33 @@ function useSceneBeatsActions(params: {
 function SceneBeatsNoProject() {
   const { t } = useTranslation()
   return (
-    <div data-testid="scene-beats-no-project" className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <ListTree className="h-8 w-8 text-muted-foreground" />
-      <h1 className="text-base font-semibold text-foreground">{t("visualStudio.sceneBeats.title")}</h1>
-      <p className="max-w-md text-xs text-muted-foreground">{t("visualStudio.sceneBeats.noProject")}</p>
-    </div>
+    <EditorialEmptyState
+      testId="scene-beats-no-project"
+      className="h-full"
+      icon={<ListTree className="h-5 w-5" />}
+      title={t("visualStudio.sceneBeats.title")}
+      titleAs="h1"
+      description={t("visualStudio.sceneBeats.noProject")}
+    />
   )
 }
 
 function SceneBeatsEmptyChapter({ onCreateFirst }: { readonly onCreateFirst: () => void }) {
   const { t } = useTranslation()
   return (
-    <div className="editorial-paper-sheet flex flex-col items-center justify-center gap-3 p-10 text-center">
-      <p className="text-sm font-medium text-foreground">{t("visualStudio.sceneBeats.noChapterSelectedTitle")}</p>
-      <p className="max-w-md text-xs text-muted-foreground">{t("visualStudio.sceneBeats.noChapterSelectedDesc")}</p>
-      <button type="button" onClick={onCreateFirst} className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90">
-        <Plus className="h-3.5 w-3.5" />
-        <span>{t("visualStudio.sceneBeats.createFirstChapter")}</span>
-      </button>
+    <div className="editorial-paper-sheet flex min-h-full flex-1 flex-col">
+      <EditorialEmptyState
+        surface="plain"
+        className="flex-1"
+        icon={<BookOpen className="h-5 w-5" />}
+        title={t("visualStudio.sceneBeats.noChapterSelectedTitle")}
+        description={t("visualStudio.sceneBeats.noChapterSelectedDesc")}
+        primaryAction={{
+          label: t("visualStudio.sceneBeats.createFirstChapter"),
+          onClick: onCreateFirst,
+          icon: <Plus className="h-3.5 w-3.5" />,
+        }}
+      />
     </div>
   )
 }
@@ -901,7 +911,7 @@ export function SceneBeatsView({
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 @2xl/main:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 @[680px]/main:flex-row">
         <SceneBeatsChapterRail
           chapters={filteredSummaries}
           nextDefaultChapter={nextDefaultChapter}
@@ -941,9 +951,14 @@ export function SceneBeatsView({
               />
               <BeatDiagnosticsBar assessment={assessment} />
               {ws.draftBeats.length === 0 ? (
-                <div className="editorial-paper-sheet flex flex-col items-center justify-center gap-3 p-8 text-center">
-                  <p className="text-sm font-medium text-foreground">{t("visualStudio.sceneBeats.emptyBeatsTitle")}</p>
-                  <p className="max-w-md text-xs text-muted-foreground">{t("visualStudio.sceneBeats.emptyBeatsDesc")}</p>
+                <div className="editorial-paper-sheet flex flex-1 flex-col">
+                  <EditorialEmptyState
+                    surface="plain"
+                    className="min-h-[220px] flex-1"
+                    icon={<ListTree className="h-5 w-5" />}
+                    title={t("visualStudio.sceneBeats.emptyBeatsTitle")}
+                    description={t("visualStudio.sceneBeats.emptyBeatsDesc")}
+                  />
                 </div>
               ) : (
                 <div className="flex flex-col gap-3">

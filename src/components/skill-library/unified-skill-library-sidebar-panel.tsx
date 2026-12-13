@@ -82,10 +82,10 @@ function UnifiedSkillEntryCard({
       <button
         type="button"
         onClick={() => onSelect(entry)}
-        className="w-full min-w-0 cursor-pointer pr-7"
+        className="w-full min-w-0 cursor-pointer pr-7 text-left"
       >
-        <div className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.name}</span>
+        <span className="block truncate text-sm font-medium text-foreground">{entry.name}</span>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
             {entry.kinds.map((kind) => SKILL_KIND_LABELS[kind]).join(" / ") || "未分类"}
           </span>

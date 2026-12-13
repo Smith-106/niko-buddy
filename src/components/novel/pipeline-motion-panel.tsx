@@ -11,6 +11,8 @@
 
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Activity } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import type { PipelineMotionInput, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import {
   usePipelineReplay,
@@ -38,6 +40,7 @@ export interface PipelineMotionPanelProps {
 export function PipelineMotionPanel({
   projection,
   input,
+  embedded = false,
   isLivePolling = false,
   onRefresh,
   focusedStage,
@@ -77,7 +80,11 @@ export function PipelineMotionPanel({
   return (
     <section
       data-testid="pipeline-motion-panel"
-      className="rounded-md border border-border bg-card p-3 font-mono text-foreground"
+      className={
+        embedded
+          ? "rounded-md border border-border bg-card p-3 font-mono text-foreground"
+          : "flex min-h-0 flex-1 flex-col rounded-md border border-border bg-card p-3 font-mono text-foreground"
+      }
     >
       <style>
         {`.motion-glow{filter:drop-shadow(0 0 6px color-mix(in oklch,var(--info,#38bdf8) 65%,transparent))}.motion-glow-red{filter:drop-shadow(0 0 6px rgba(248,81,73,.75))}.motion-glow-amber{filter:drop-shadow(0 0 6px color-mix(in oklch,var(--warning,#f59e0b) 60%,transparent))}.motion-pulse-dot{filter:drop-shadow(0 0 6px currentColor)}.motion-node-focus:focus-visible{outline:2px solid var(--ring,var(--accent));outline-offset:3px}`}
@@ -103,9 +110,13 @@ export function PipelineMotionPanel({
       />
 
       {isEmpty ? (
-        <p data-testid="motion-empty" className="py-8 text-center text-xs text-muted-foreground">
-          {t("pipelineMotion.emptyNotice")}
-        </p>
+        <EditorialEmptyState
+          testId="motion-empty"
+          surface="plain"
+          className={embedded ? "min-h-[160px]" : "min-h-[220px] flex-1"}
+          icon={<Activity className="h-5 w-5" />}
+          description={t("pipelineMotion.emptyNotice")}
+        />
       ) : (
         <PipelineMotionSvg
           resolved={resolved}

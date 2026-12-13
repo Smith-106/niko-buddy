@@ -26,6 +26,7 @@ import {
 } from "lucide-react"
 import { ask } from "@tauri-apps/plugin-dialog"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Input } from "@/components/ui/input"
 import { DATA_DOMAINS, domainRequiresTypedConfirm } from "@/lib/novel"
 import type { DataDomain } from "@/lib/novel/export-kit"
@@ -209,9 +210,7 @@ export function DataManagerView() {
 
   if (!projectPath) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        {t("dataManager.noProject")}
-      </div>
+      <EditorialEmptyState className="h-full" icon={<Database className="h-5 w-5" />} title={t("dataManager.title")} description={t("dataManager.noProject")} />
     )
   }
 

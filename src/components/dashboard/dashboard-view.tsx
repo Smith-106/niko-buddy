@@ -27,6 +27,7 @@ import { DebtBoardView } from "./debt-board-view"
 import { DoctorPanel } from "./doctor-panel"
 import { TextTransformPreviewDialog } from "@/components/novel/text-transform-preview-dialog"
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { streamChatManaged } from "@/lib/llm-stream"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import {
@@ -52,7 +53,6 @@ import {
   syncSelectedEditorAfterRewrite,
   useRewriteLifecycleGuard,
 } from "@/components/review/review-rewrite-io"
-
 
 const SEVERITY_CONFIG: Record<DashSeverity, { icon: typeof AlertTriangle; labelKey: string; color: string; bgColor: string; dotClass: string }> = {
   blocking: { icon: AlertOctagon, labelKey: "dashboard.severity.blocking", color: "text-destructive", bgColor: "border-destructive/30 bg-destructive/5", dotClass: "bg-destructive" },
@@ -861,11 +861,13 @@ function DashboardIssueGroupsList({
 }) {
   if (noIssues) {
     return (
-      <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-        <Info className="h-8 w-8 text-success/50" />
-        <p>{t("dashboard.noIssues")}</p>
-        <p className="text-xs text-muted-foreground">{t("dashboard.noIssuesHint")}</p>
-      </div>
+      <EditorialEmptyState
+        className="flex-1"
+        surface="plain"
+        icon={<Info className="h-5 w-5 text-success-foreground" />}
+        title={t("dashboard.noIssues")}
+        description={t("dashboard.noIssuesHint")}
+      />
     )
   }
   return (
@@ -893,7 +895,7 @@ function DashboardIssueGroupsList({
             </button>
             <div id={panelId} role="region" aria-label={t(config.labelKey)} className="collapsible-panel mt-1" data-open={!isCollapsed}>
               <div>
-                <div className="space-y-1 pl-8 pt-1">
+                <div className="grid grid-cols-1 gap-2 pl-8 pt-1 xl:grid-cols-2">
                   {group.map((item) => renderDashCard(item, config, item.id))}
                 </div>
               </div>
@@ -1001,7 +1003,7 @@ function DashboardScrollBody({
   extrasLoading: boolean
 }) {
   return (
-    <div className="flex-1 overflow-y-auto scroll-fade-y">
+    <div className="flex flex-1 flex-col overflow-y-auto scroll-fade-y">
       <DashboardIssueGroupsList t={t} noIssues={noIssues} grouped={grouped} collapsed={collapsed} toggleCollapse={toggleCollapse} renderDashCard={renderDashCard} />
       <DashboardDebtAndFactSection t={t} factReport={factReport} visibleFactItems={visibleFactItems} debtReport={debtReport} />
       <DashboardChapterEcgSection t={t} debtReport={debtReport} emotionDebts={emotionDebts} chapterCount={chapterCount} />

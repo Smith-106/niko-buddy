@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObjec
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, Backpack, Package, RefreshCw, Search, Sparkles, Users } from "lucide-react"
 import { useStudioTabs, type StudioTabsController } from "@/components/ui/studio-tabs"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { listDirectory, readFile } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
@@ -573,11 +574,14 @@ function StateLedgerHeader({
 function StateLedgerNoProject() {
   const { t } = useTranslation()
   return (
-    <div data-testid="state-ledger-no-project" className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <Backpack className="h-8 w-8 text-muted-foreground" />
-      <h1 className="text-base font-semibold text-foreground">{t("visualStudio.stateLedger.title")}</h1>
-      <p className="max-w-md text-xs text-muted-foreground">{t("visualStudio.stateLedger.noProject")}</p>
-    </div>
+    <EditorialEmptyState
+      testId="state-ledger-no-project"
+      className="h-full"
+      icon={<Backpack className="h-5 w-5" />}
+      title={t("visualStudio.stateLedger.title")}
+      titleAs="h1"
+      description={t("visualStudio.stateLedger.noProject")}
+    />
   )
 }
 

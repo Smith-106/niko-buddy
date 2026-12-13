@@ -15,7 +15,9 @@
  */
 
 import { useState } from "react"
-import { ReportCallout, ReportPage, ReportSection } from "./report-page"
+import { Search } from "lucide-react"
+import { ReportPage, ReportSection } from "./report-page"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 
 export interface HelpItem {
   readonly q: string
@@ -120,41 +122,56 @@ export function HelpView({ projectPath }: HelpViewProps) {
   return (
     <ReportPage testId="help-view" title="帮助" description="先搜索，再看对应说明。">
       <ReportSection title="下一步">
-        <p className="text-base font-medium">在下面搜一个词。没有匹配就换个说法，不要把整页当说明书往下读。</p>
-      <div className="flex items-center gap-2">
-        <label htmlFor="help-search" className="text-xs text-muted-foreground">
-          搜索帮助
-        </label>
-        <input
-          id="help-search"
-          data-testid="help-search"
-          type="search"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-          placeholder="输入关键词过滤，如：导出"
-          className="w-64 rounded border border-border bg-background px-2 py-1 text-xs"
-        />
-      </div>
+        <p className="text-base font-semibold">在下面搜一个词。没有匹配就换个说法，不要把整页当说明书往下读。</p>
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <label htmlFor="help-search" className="shrink-0 text-xs text-muted-foreground">
+            搜索帮助
+          </label>
+          <div className="min-w-0 flex-1 max-w-md">
+            <input
+              id="help-search"
+              data-testid="help-search"
+              type="search"
+              value={keyword}
+              onChange={(event) => setKeyword(event.target.value)}
+              placeholder="输入关键词过滤，如：导出"
+              className="w-full max-w-md rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </div>
+        </div>
       </ReportSection>
 
       {visible.length === 0 ? (
-        <ReportCallout testId="help-no-match" tone="neutral">
-          无匹配的帮助条目（关键词：{keyword.trim()}），请换个关键词再试。
-        </ReportCallout>
+        <EditorialEmptyState
+          testId="help-no-match"
+          className="flex-1"
+          icon={<Search className="h-5 w-5" />}
+          title="无匹配的帮助条目"
+          description={`当前关键词「${keyword.trim()}」没有命中帮助内容，请换个关键词再试。`}
+          primaryAction={{
+            label: "清空关键词",
+            onClick: () => setKeyword(""),
+          }}
+        />
       ) : (
-        <div data-testid="help-sections" className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
+        <div
+          data-testid="help-sections"
+          className="grid flex-1 content-start grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3"
+        >
           {visible.map((section) => (
             <div
               key={section.id}
               data-testid={`help-section-${section.id}`}
-              className="rounded-md border border-border bg-background px-3 py-2"
+              className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4 sm:p-5"
             >
-              <p className="text-sm font-medium text-foreground">{section.title}</p>
-              <dl className="mt-1 flex flex-col gap-2">
+              <p className="border-b border-border/70 pb-2 text-[15px] font-semibold text-foreground">
+                {section.title}
+              </p>
+              <dl className="mt-3 flex flex-col gap-3">
                 {section.items.map((item) => (
                   <div key={item.q} data-testid="help-item">
-                    <dt className="text-xs font-medium text-foreground">问：{item.q}</dt>
-                    <dd className="mt-0.5 text-xs leading-5 text-muted-foreground">答：{item.a}</dd>
+                    <dt className="text-xs font-semibold text-foreground">问：{item.q}</dt>
+                    <dd className="mt-1 text-xs leading-5 text-muted-foreground">答：{item.a}</dd>
                   </div>
                 ))}
               </dl>

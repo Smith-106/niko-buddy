@@ -1,7 +1,8 @@
-import type { Dispatch, SetStateAction } from "react"
+import type { Dispatch, ReactNode, SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { AlertTriangle, Link2, Plus, Sparkles, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Label } from "@/components/ui/label"
 import { Pagination } from "@/components/ui/pagination"
 import { WikiReader } from "@/components/editor/wiki-reader"
@@ -368,6 +369,22 @@ export function CharacterAuraPreviewSection({
   )
 }
 
+/** 角色灵魂主工作区双栏网格：宽屏左栏承载绑定与预览，右栏承载详情/表单。 */
+export function CharacterAuraWorkspaceGrid({
+  left,
+  right,
+}: {
+  left: ReactNode
+  right: ReactNode
+}) {
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-6 @[1024px]/aura:grid @[1024px]/aura:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @[1024px]/aura:items-start">
+      <div className="flex min-w-0 flex-col gap-6">{left}</div>
+      <div className="min-w-0">{right}</div>
+    </div>
+  )
+}
+
 /** 渲染自定义灵魂表单、详情页、空提示或内置灵魂详情页。 */
 export function CharacterAuraDetailSection({
   effectiveSection,
@@ -433,9 +450,11 @@ export function CharacterAuraDetailSection({
       )
     }
     return (
-      <div className="rounded-lg border border-dashed bg-card p-6 text-sm text-muted-foreground">
-        {labels.emptyCustomMainHint}
-      </div>
+      <EditorialEmptyState
+        surface="plain"
+        icon={<Sparkles className="h-5 w-5" />}
+        title={labels.emptyCustomMainHint}
+      />
     )
   }
 

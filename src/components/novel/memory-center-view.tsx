@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { deleteFile, readFile, writeFile } from "@/commands/fs"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { parseFrontmatter } from "@/lib/frontmatter"
@@ -485,8 +486,8 @@ export function MemoryCenterView() {
   }
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b px-4 py-3">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
         <div className="min-w-0">
           <h1 className="text-sm font-semibold">{detailView?.title ?? t("novel.memoryCenter.title")}</h1>
           <p className="mt-1 text-xs text-muted-foreground">{detailView?.description ?? t("novel.memoryCenter.nextStepEmpty")}</p>
@@ -504,7 +505,7 @@ export function MemoryCenterView() {
         )}
       </div>
 
-      <div ref={scrollContainerRef} className="subtle-scroll flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollContainerRef} className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-4">
         {error ? (
           <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>
         ) : null}
@@ -525,7 +526,7 @@ export function MemoryCenterView() {
             t={t}
           />
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+          <div className="flex min-h-full flex-1 items-center justify-center text-sm text-muted-foreground">
             <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
             {t("novel.memoryCenter.loading")}
           </div>
@@ -556,20 +557,27 @@ const MemoryCenterEmptyState = memo(function MemoryCenterEmptyState({
   onGoToWriting: () => void
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-muted-foreground">
-      <FileText className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
-      <p className="font-medium text-foreground/85">{t("novel.memoryCenter.selectPrompt")}</p>
-      <p className="max-w-sm text-xs">{t("novel.memoryCenter.selectHint")}</p>
-      <Button
-        size="sm"
-        variant="outline"
-        className="mt-2"
-        data-testid="memory-center-goto-writing"
-        onClick={onGoToWriting}
-      >
-        {t("novel.memoryCenter.goToWriting")}
-      </Button>
-    </div>
+    <EditorialEmptyState
+      className="min-h-full flex-1"
+      icon={<FileText className="h-5 w-5" />}
+      title={t("novel.memoryCenter.selectPrompt")}
+      description={t("novel.memoryCenter.selectHint")}
+      primaryAction={{
+        label: t("novel.memoryCenter.goToWriting"),
+        onClick: onGoToWriting,
+        testId: "memory-center-goto-writing",
+      }}
+      hints={[
+        {
+          title: t("novel.memoryCenter.snapshots.title"),
+          description: t("novel.memoryCenter.snapshots.listDescription"),
+        },
+        {
+          title: t("novel.memoryCenter.nextStepTitle"),
+          description: t("novel.memoryCenter.emptyHint"),
+        },
+      ]}
+    />
   )
 })
 

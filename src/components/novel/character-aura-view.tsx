@@ -36,6 +36,7 @@ import {
   CharacterAuraPreviewSection,
   CharacterAuraSidebar,
   CharacterAuraTabBar,
+  CharacterAuraWorkspaceGrid,
   type CharacterAuraViewLabels,
 } from "./character-aura-sections"
 
@@ -369,7 +370,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   const [message, setMessage] = useState("")
   const [soulTab, setSoulTab] = useState<"project" | "character">("project")
   const [auraPage, setAuraPage] = useState(0)
-
   const effectiveSection = hideSidebar ? storedSelectedSoulSection : section
   const effectiveSelectedId = hideSidebar ? (storedSelectedSoulId ?? "") : selectedId
   const builtInAuras = useMemo(() => auras.filter((aura) => aura.builtIn), [auras])
@@ -379,7 +379,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   const visibleAuraPageItems = visibleAuras.slice(auraPage * PAGINATION_PAGE_SIZE, (auraPage + 1) * PAGINATION_PAGE_SIZE)
   useEffect(() => { setAuraPage(0) }, [effectiveSection])
   useEffect(() => { if (auraPage > auraPageCount - 1) setAuraPage(0) }, [auraPage, auraPageCount])
-
   const selected = useMemo(
     () => (effectiveSelectedId === "new-custom-soul" ? null : visibleAuras.find((aura) => aura.id === effectiveSelectedId) ?? visibleAuras[0] ?? null),
     [visibleAuras, effectiveSelectedId],
@@ -387,11 +386,9 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   const selectedBindings = useMemo(() => bindings.filter((binding) => binding.auraId === selected?.id), [bindings, selected?.id])
   const updateSelectedId = (nextId: string) => (hideSidebar ? setStoredSelectedSoulId(nextId) : setSelectedId(nextId))
   const updateSection = (nextSection: "builtIn" | "custom") => (hideSidebar ? setStoredSelectedSoulSection(nextSection) : setSection(nextSection))
-
   const projectPath = project?.path
   const projectPathRef = useRef(projectPath)
   projectPathRef.current = projectPath
-
   const runAction = async (action: () => Promise<void>, fallbackMessage: string) => {
     try { await action() } catch (error) { setMessage(error instanceof Error && error.message ? error.message : fallbackMessage) }
   }
@@ -399,7 +396,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     projectPathRef, hideSidebar, storedSelectedSoulId, effectiveSection,
     setAuras, setCharacterOptions, setBindings, setCharacterName, setSelectedId, setStoredSelectedSoulId,
   })
-
   const refreshRef = useRef(refresh)
   refreshRef.current = refresh
   const runActionRef = useRef(runAction)
@@ -408,7 +404,6 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     if (!projectPath) return
     void runActionRef.current(() => refreshRef.current(projectPath), "角色灵魂加载失败，请稍后重试")
   }, [projectPath])
-
   const selectedRef = useRef(selected)
   selectedRef.current = selected
   useEffect(() => {
@@ -439,12 +434,12 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
   })
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex h-full min-h-0 flex-col">
       {!hideSidebar && <CharacterAuraTabBar soulTab={soulTab} t={t} onSelectTab={setSoulTab} />}
       {soulTab === "project" && !hideSidebar ? (
         <SoulDocEditor />
       ) : (
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex min-h-0 flex-1 overflow-hidden">
           {!hideSidebar && (
             <CharacterAuraSidebar
               section={section} effectiveSection={effectiveSection} visibleAurasCount={visibleAuras.length}
@@ -458,29 +453,33 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
               onNextPage={() => setAuraPage((p) => Math.min(auraPageCount - 1, p + 1))}
             />
           )}
-          <div role="region" aria-label="人物气场" className="subtle-scroll flex-1 overflow-y-auto p-6">
+          <div role="region" aria-label="人物气场" className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-6">
             {hideSidebar ? <h1 className="sr-only">{CHARACTER_AURA_LABELS.sidebarTitle}</h1> : null}
-            <div className="w-full min-w-0 space-y-6">
-              <CharacterAuraBindingCard
-                fieldIdPrefix={fieldIdPrefix} hasSelected={Boolean(selected)} characterName={characterName}
-                characterAliases={characterAliases} characterOptions={characterOptions} selectedBindings={selectedBindings}
-                isGenerating={isGeneratingCustomAura} message={message} labels={CHARACTER_AURA_LABELS} t={t}
-                onChangeCharacterName={setCharacterName} onChangeCharacterAliases={setCharacterAliases}
-                onBind={() => void bindAndPreview.handleBind()} onUnbind={(name) => void bindAndPreview.handleUnbind(name)}
-              />
-              <CharacterAuraPreviewSection
-                fieldIdPrefix={fieldIdPrefix} hasProject={Boolean(project)} auraPreviewTask={auraPreviewTask}
-                auraPreview={auraPreview} auraPreviewLoading={auraPreviewLoading} labels={CHARACTER_AURA_LABELS} t={t}
-                onChangeTask={setAuraPreviewTask} onPreview={() => void bindAndPreview.handlePreviewAuraContext()}
-              />
-              <CharacterAuraDetailSection
-                effectiveSection={effectiveSection} showCustomEditor={showCustomEditor} selected={selected}
-                form={form} setForm={setForm} mode={mode} isGenerating={isGeneratingCustomAura}
-                generationProgress={generationProgress} canFork={Boolean(project)} labels={CHARACTER_AURA_LABELS}
-                onCreate={() => void crud.handleCreate()} onUpdate={() => void crud.handleUpdate()}
-                onDelete={() => void crud.handleDelete(selected)} onCancel={() => setShowCustomEditor(false)}
-                onEdit={(aura) => { setForm(formFromAura(aura)); setMode("edit"); setShowCustomEditor(true) }}
-                onFork={(aura) => { if (project) void crud.handleForkBuiltInAura(project.path, aura) }}
+            <div className="@container/aura w-full min-w-0">
+              <CharacterAuraWorkspaceGrid
+                left={<>
+                  <CharacterAuraBindingCard
+                    fieldIdPrefix={fieldIdPrefix} hasSelected={Boolean(selected)} characterName={characterName}
+                    characterAliases={characterAliases} characterOptions={characterOptions} selectedBindings={selectedBindings}
+                    isGenerating={isGeneratingCustomAura} message={message} labels={CHARACTER_AURA_LABELS} t={t}
+                    onChangeCharacterName={setCharacterName} onChangeCharacterAliases={setCharacterAliases}
+                    onBind={() => void bindAndPreview.handleBind()} onUnbind={(name) => void bindAndPreview.handleUnbind(name)}
+                  />
+                  <CharacterAuraPreviewSection
+                    fieldIdPrefix={fieldIdPrefix} hasProject={Boolean(project)} auraPreviewTask={auraPreviewTask}
+                    auraPreview={auraPreview} auraPreviewLoading={auraPreviewLoading} labels={CHARACTER_AURA_LABELS} t={t}
+                    onChangeTask={setAuraPreviewTask} onPreview={() => void bindAndPreview.handlePreviewAuraContext()}
+                  />
+                </>}
+                right={<CharacterAuraDetailSection
+                  effectiveSection={effectiveSection} showCustomEditor={showCustomEditor} selected={selected}
+                  form={form} setForm={setForm} mode={mode} isGenerating={isGeneratingCustomAura}
+                  generationProgress={generationProgress} canFork={Boolean(project)} labels={CHARACTER_AURA_LABELS}
+                  onCreate={() => void crud.handleCreate()} onUpdate={() => void crud.handleUpdate()}
+                  onDelete={() => void crud.handleDelete(selected)} onCancel={() => setShowCustomEditor(false)}
+                  onEdit={(aura) => { setForm(formFromAura(aura)); setMode("edit"); setShowCustomEditor(true) }}
+                  onFork={(aura) => { if (project) void crud.handleForkBuiltInAura(project.path, aura) }}
+                />}
               />
             </div>
           </div>

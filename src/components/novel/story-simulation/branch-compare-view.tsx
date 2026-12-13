@@ -208,24 +208,26 @@ function ScoreCompareTab({ branches }: { branches: SimulationBranch[] }) {
   const scoresList = branches.map((b) => getAvgDirectorScore(b))
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-center">
-        <RadarChart branches={branches} size={360} />
+    <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,400px)_minmax(0,1fr)] xl:items-start">
+      <div className="flex flex-col items-center gap-4">
+        <div className="flex justify-center">
+          <RadarChart branches={branches} size={360} />
+        </div>
+
+        <div className="flex flex-wrap justify-center gap-4">
+          {branches.map((b, idx) => (
+            <div key={b.id} className="flex items-center gap-2">
+              <div
+                className="h-3 w-3 rounded-full"
+                style={{ backgroundColor: BRANCH_COLORS[idx] }}
+              />
+              <span className="text-xs">{b.name}</span>
+            </div>
+          ))}
+        </div>
       </div>
 
-      <div className="flex justify-center gap-4 flex-wrap">
-        {branches.map((b, idx) => (
-          <div key={b.id} className="flex items-center gap-2">
-            <div
-              className="h-3 w-3 rounded-full"
-              style={{ backgroundColor: BRANCH_COLORS[idx] }}
-            />
-            <span className="text-xs">{b.name}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className="overflow-x-auto">
+      <div className="min-w-0 overflow-x-auto">
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr className="border-b">

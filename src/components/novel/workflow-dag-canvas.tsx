@@ -334,7 +334,7 @@ function InteractiveFilmCanvasView({
         )}
       </div>
 
-      <div className="h-[440px] w-full overflow-hidden rounded-md border bg-muted/10">
+      <div className="h-[min(68vh,760px)] min-h-[440px] w-full overflow-hidden rounded-md border bg-muted/10">
         {canMountReactFlow ? (
           <ReactFlow
             nodes={film.nodes}
@@ -454,7 +454,7 @@ export function WorkflowDagCanvas({
         </span>
       </div>
 
-      <div className="h-[440px] w-full overflow-hidden rounded-md border bg-muted/10">
+      <div className="h-[min(68vh,760px)] min-h-[440px] w-full overflow-hidden rounded-md border bg-muted/10">
         {canMountReactFlow ? (
           <ReactFlow
             nodes={dag.nodes}

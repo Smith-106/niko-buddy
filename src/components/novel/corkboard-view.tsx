@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { LayoutGrid, Move, Plus } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { listSnapshots, loadSnapshot, findChapterFileByNumber, getNextChapterNumber, invalidateChapterCache, extractChapterNumber } from "@/lib/novel/chapter"
 import { loadEmotionalArcs } from "@/lib/novel/character"
@@ -394,21 +395,24 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
         onSetViewMode={setViewMode}
         onCreateScene={() => void handleCreateScene()}
       />
-      <div className="flex-1 overflow-y-auto scroll-fade-y p-3">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-fade-y p-3">
         {loading ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3" role="status" aria-label={t("novel.corkboard.loading")}>
             {[0, 1, 2, 3].map((i) => <div key={`corkboard-skeleton-${i}`} className="skeleton-bar h-28 w-full rounded-lg" />)}
           </div>
         ) : cards.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-            <LayoutGrid className="h-8 w-8 text-muted-foreground" />
-            <p>{t("novel.corkboard.noData")}</p>
-            <p className="text-xs italic">{t("novel.corkboard.noDataHint")}</p>
-            <button type="button" onClick={() => void handleCreateScene()} disabled={busyChapter === -1} className="mt-1 flex items-center gap-1 rounded border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50">
-              <Plus className="h-3.5 w-3.5" />
-              {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
-            </button>
-          </div>
+          <EditorialEmptyState
+            className="min-h-full flex-1"
+            icon={<LayoutGrid className="h-5 w-5" />}
+            title={t("novel.corkboard.noData")}
+            description={t("novel.corkboard.noDataHint")}
+            primaryAction={{
+              label: t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" }),
+              onClick: () => void handleCreateScene(),
+              disabled: busyChapter === -1,
+              icon: <Plus className="h-3.5 w-3.5" />,
+            }}
+          />
         ) : (
           <CorkboardDndCanvas mode={viewMode} cards={cards} draft={reorderDraft} pendingDelete={pendingDelete} busyChapter={busyChapter} onOpenChapter={(n) => void handleOpenChapter(n)} onDeleteChapter={(n) => void handleDeleteChapter(n)} onSetPendingDelete={setPendingDelete} onUpdateOrder={handleUpdateOrder} onUpdatePosition={handleUpdatePosition} onApplyDraft={() => void handleApplyDraft()} onDiscardDraft={handleDiscardDraft} />
         )}

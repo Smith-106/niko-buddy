@@ -16,6 +16,7 @@ import {
   Upload,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -90,6 +91,248 @@ export async function loadMarketRadarSnapshot(projectPath?: string): Promise<Mar
   }
   const store = await loadMarketRadarStore(trimmed)
   return storeToMarketRadarSnapshot(store)
+}
+
+type MarketRadarTranslate = ReturnType<typeof useTranslation>["t"]
+
+function MarketRadarFeedAndImport({
+  t,
+  feedUrl,
+  onFeedUrlChange,
+  onFetchFeed,
+  importFormat,
+  onImportFormatChange,
+  sourceRefInput,
+  onSourceRefChange,
+  importText,
+  onImportTextChange,
+  onImport,
+  busyMode,
+  controlsDisabled,
+}: {
+  t: MarketRadarTranslate
+  feedUrl: string
+  onFeedUrlChange: (value: string) => void
+  onFetchFeed: () => void
+  importFormat: LocalMarketFormat
+  onImportFormatChange: (format: LocalMarketFormat) => void
+  sourceRefInput: string
+  onSourceRefChange: (value: string) => void
+  importText: string
+  onImportTextChange: (value: string) => void
+  onImport: (mode: MarketRadarMergeMode) => void
+  busyMode: "idle" | "fetch" | "import" | "mutate"
+  controlsDisabled: boolean
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <ReportSection title={t("novel.marketRadar.feedTitle")} className="h-full">
+        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.feedDesc")}</p>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input
+            data-testid="market-radar-feed-url"
+            value={feedUrl}
+            onChange={(e) => onFeedUrlChange(e.target.value)}
+            placeholder={t("novel.marketRadar.feedPlaceholder")}
+            disabled={controlsDisabled}
+          />
+          <Button
+            type="button"
+            data-testid="market-radar-fetch-btn"
+            onClick={onFetchFeed}
+            disabled={controlsDisabled}
+            className="shrink-0"
+          >
+            <Globe className="size-4" />
+            {busyMode === "fetch" ? t("novel.marketRadar.fetching") : t("novel.marketRadar.feedButton")}
+          </Button>
+        </div>
+      </ReportSection>
+
+      <ReportSection title={t("novel.marketRadar.importTitle")} className="h-full">
+        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.importDesc")}</p>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="market-radar-format">{t("novel.marketRadar.formatLabel")}</Label>
+            <select
+              id="market-radar-format"
+              data-testid="market-radar-format"
+              value={importFormat}
+              onChange={(e) => onImportFormatChange(e.target.value as LocalMarketFormat)}
+              disabled={controlsDisabled}
+              className="h-8 rounded-md border border-input bg-background px-2.5 text-sm"
+            >
+              <option value="markdown">{t("novel.marketRadar.formatMarkdown")}</option>
+              <option value="json">{t("novel.marketRadar.formatJson")}</option>
+              <option value="csv">{t("novel.marketRadar.formatCsv")}</option>
+              <option value="tsv">{t("novel.marketRadar.formatTsv")}</option>
+            </select>
+            <Label htmlFor="market-radar-source-ref">
+              {t("novel.marketRadar.sourceRefLabel")}
+            </Label>
+            <Input
+              id="market-radar-source-ref"
+              data-testid="market-radar-source-ref"
+              value={sourceRefInput}
+              onChange={(e) => onSourceRefChange(e.target.value)}
+              placeholder={t("novel.marketRadar.sourceRefPlaceholder")}
+              disabled={controlsDisabled}
+              className="h-8 min-w-[120px] flex-1"
+            />
+          </div>
+          <Textarea
+            data-testid="market-radar-import-text"
+            value={importText}
+            onChange={(e) => onImportTextChange(e.target.value)}
+            placeholder={t("novel.marketRadar.importPlaceholder")}
+            rows={2}
+            className="min-h-14"
+            disabled={controlsDisabled}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              data-testid="market-radar-import-merge"
+              onClick={() => onImport("merge")}
+              disabled={controlsDisabled}
+            >
+              <Upload className="size-4" />
+              {busyMode === "import" ? t("novel.marketRadar.importing") : t("novel.marketRadar.importMerge")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="market-radar-import-replace"
+              onClick={() => onImport("replace")}
+              disabled={controlsDisabled}
+            >
+              <RefreshCw className="size-4" />
+              {t("novel.marketRadar.importReplace")}
+            </Button>
+          </div>
+        </div>
+      </ReportSection>
+    </div>
+  )
+}
+
+function MarketRadarSignalsSection({
+  t,
+  snapshot,
+  loading,
+  controlsDisabled,
+  onToggleContext,
+  onClearSignals,
+  onRemoveSignal,
+}: {
+  t: MarketRadarTranslate
+  snapshot: MarketRadarSnapshot
+  loading: boolean
+  controlsDisabled: boolean
+  onToggleContext: () => void
+  onClearSignals: () => void
+  onRemoveSignal: (signalId: string) => void
+}) {
+  return (
+    <ReportSection title={t("novel.marketRadar.signalsTitle")} className="flex flex-1 flex-col" bodyClassName="flex min-h-0 flex-1 flex-col gap-2 space-y-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+          <input
+            type="checkbox"
+            data-testid="market-radar-use-in-context"
+            checked={snapshot.useInContext}
+            onChange={onToggleContext}
+            disabled={controlsDisabled}
+          />
+          <span>{t("novel.marketRadar.useInContextLabel")}</span>
+        </label>
+        {snapshot.signals.length > 0 ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid="market-radar-clear-btn"
+            onClick={onClearSignals}
+            disabled={controlsDisabled}
+          >
+            <Trash2 className="size-3.5" />
+            {t("novel.marketRadar.clearAll")}
+          </Button>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted-foreground">{t("novel.marketRadar.useInContextDesc")}</p>
+
+      {snapshot.health ? (
+        <div
+          data-testid="market-radar-health"
+          className="flex w-full items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+        >
+          {snapshot.health.conserved ? (
+            <>
+              <CheckCircle2 className="size-4 shrink-0 text-success-foreground" />
+              <span>{t("novel.marketRadar.healthOk", { count: snapshot.health.totalSignals })}</span>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
+              <span>
+                {t("novel.marketRadar.healthViolation", {
+                  missing: snapshot.health.missingProvenance.length,
+                  duplicates: snapshot.health.duplicates.length,
+                })}
+              </span>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {loading ? (
+        <div className="h-24 rounded-md bg-muted/30" data-testid="market-radar-skeleton" />
+      ) : snapshot.signals.length > 0 ? (
+        <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2" data-testid="market-radar-list">
+          {snapshot.signals.map((signal) => (
+            <li
+              key={signal.id}
+              data-testid={`market-radar-signal-${signal.id}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-secondary/45 px-3 py-2 text-sm"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <span className="font-medium text-foreground">#{signal.rank}</span>
+                <span className="font-medium text-foreground">{signal.title}</span>
+                <span className="rounded bg-card px-1.5 py-0.5 text-xs text-muted-foreground">
+                  {t("novel.marketRadar.heatLabel", { heat: signal.heat })}
+                </span>
+                <span className="rounded bg-card/70 px-1.5 py-0.5 text-xs text-muted-foreground">
+                  {signal.origin === "feed" ? t("novel.marketRadar.originFeed") : t("novel.marketRadar.originLocal")}
+                </span>
+                <span className="truncate text-xs text-muted-foreground">{signal.source}</span>
+                {signal.note ? <span className="text-xs text-muted-foreground">— {signal.note}</span> : null}
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-testid={`market-radar-remove-${signal.id}`}
+                onClick={() => onRemoveSignal(signal.id)}
+                disabled={controlsDisabled}
+              >
+                {t("novel.marketRadar.removeSignal")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EditorialEmptyState
+          surface="plain"
+          testId="market-radar-empty"
+          className="min-h-0 flex-1 p-0 sm:p-0"
+          icon={<Globe className="h-5 w-5" />}
+          title={t("novel.marketRadar.emptyTitle")}
+          description={t("novel.marketRadar.emptyDesc")}
+        />
+      )}
+    </ReportSection>
+  )
 }
 
 export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
@@ -256,184 +499,31 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
         </div>
       ) : null}
 
-      <ReportSection title={t("novel.marketRadar.feedTitle")}>
-        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.feedDesc")}</p>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Input
-            data-testid="market-radar-feed-url"
-            value={feedUrl}
-            onChange={(e) => setFeedUrl(e.target.value)}
-            placeholder={t("novel.marketRadar.feedPlaceholder")}
-            disabled={controlsDisabled}
-          />
-          <Button
-            type="button"
-            data-testid="market-radar-fetch-btn"
-            onClick={handleFetchFeed}
-            disabled={controlsDisabled}
-          >
-            <Globe className="size-4" />
-            {busyMode === "fetch" ? t("novel.marketRadar.fetching") : t("novel.marketRadar.feedButton")}
-          </Button>
-        </div>
-      </ReportSection>
+      <MarketRadarFeedAndImport
+        t={t}
+        feedUrl={feedUrl}
+        onFeedUrlChange={setFeedUrl}
+        onFetchFeed={handleFetchFeed}
+        importFormat={importFormat}
+        onImportFormatChange={setImportFormat}
+        sourceRefInput={sourceRefInput}
+        onSourceRefChange={setSourceRefInput}
+        importText={importText}
+        onImportTextChange={setImportText}
+        onImport={handleImport}
+        busyMode={busyMode}
+        controlsDisabled={controlsDisabled}
+      />
 
-      <ReportSection title={t("novel.marketRadar.importTitle")}>
-        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.importDesc")}</p>
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <Label htmlFor="market-radar-format">{t("novel.marketRadar.formatLabel")}</Label>
-            <select
-              id="market-radar-format"
-              data-testid="market-radar-format"
-              value={importFormat}
-              onChange={(e) => setImportFormat(e.target.value as LocalMarketFormat)}
-              disabled={controlsDisabled}
-              className="h-9 rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="markdown">{t("novel.marketRadar.formatMarkdown")}</option>
-              <option value="json">{t("novel.marketRadar.formatJson")}</option>
-              <option value="csv">{t("novel.marketRadar.formatCsv")}</option>
-              <option value="tsv">{t("novel.marketRadar.formatTsv")}</option>
-            </select>
-            <Label htmlFor="market-radar-source-ref">
-              {t("novel.marketRadar.sourceRefLabel")}
-            </Label>
-            <Input
-              id="market-radar-source-ref"
-              data-testid="market-radar-source-ref"
-              value={sourceRefInput}
-              onChange={(e) => setSourceRefInput(e.target.value)}
-              placeholder={t("novel.marketRadar.sourceRefPlaceholder")}
-              disabled={controlsDisabled}
-              className="max-w-xs"
-            />
-          </div>
-          <Textarea
-            data-testid="market-radar-import-text"
-            value={importText}
-            onChange={(e) => setImportText(e.target.value)}
-            placeholder={t("novel.marketRadar.importPlaceholder")}
-            rows={4}
-            disabled={controlsDisabled}
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              data-testid="market-radar-import-merge"
-              onClick={() => handleImport("merge")}
-              disabled={controlsDisabled}
-            >
-              <Upload className="size-4" />
-              {busyMode === "import" ? t("novel.marketRadar.importing") : t("novel.marketRadar.importMerge")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              data-testid="market-radar-import-replace"
-              onClick={() => handleImport("replace")}
-              disabled={controlsDisabled}
-            >
-              <RefreshCw className="size-4" />
-              {t("novel.marketRadar.importReplace")}
-            </Button>
-          </div>
-        </div>
-      </ReportSection>
-
-      <ReportSection title={t("novel.marketRadar.signalsTitle")}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-            <input
-              type="checkbox"
-              data-testid="market-radar-use-in-context"
-              checked={snapshot.useInContext}
-              onChange={handleToggleContext}
-              disabled={controlsDisabled}
-            />
-            <span>{t("novel.marketRadar.useInContextLabel")}</span>
-          </label>
-          {snapshot.signals.length > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              data-testid="market-radar-clear-btn"
-              onClick={handleClearSignals}
-              disabled={controlsDisabled}
-            >
-              <Trash2 className="size-3.5" />
-              {t("novel.marketRadar.clearAll")}
-            </Button>
-          ) : null}
-        </div>
-        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.useInContextDesc")}</p>
-
-        {snapshot.health ? (
-          <div
-            data-testid="market-radar-health"
-            className="flex w-fit max-w-full items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs"
-          >
-            {snapshot.health.conserved ? (
-              <>
-                <CheckCircle2 className="size-4 text-success-foreground" />
-                <span>{t("novel.marketRadar.healthOk", { count: snapshot.health.totalSignals })}</span>
-              </>
-            ) : (
-              <>
-                <AlertTriangle className="size-4 text-warning-foreground" />
-                <span>
-                  {t("novel.marketRadar.healthViolation", {
-                    missing: snapshot.health.missingProvenance.length,
-                    duplicates: snapshot.health.duplicates.length,
-                  })}
-                </span>
-              </>
-            )}
-          </div>
-        ) : null}
-
-        {loading ? (
-          <div className="h-24 rounded-md border border-border/60 bg-muted/30" data-testid="market-radar-skeleton" />
-        ) : snapshot.signals.length > 0 ? (
-          <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2" data-testid="market-radar-list">
-            {snapshot.signals.map((signal) => (
-              <li
-                key={signal.id}
-                data-testid={`market-radar-signal-${signal.id}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-3 py-2 text-sm"
-              >
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <span className="font-medium text-foreground">#{signal.rank}</span>
-                  <span className="font-medium text-foreground">{signal.title}</span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {t("novel.marketRadar.heatLabel", { heat: signal.heat })}
-                  </span>
-                  <span className="rounded bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {signal.origin === "feed" ? t("novel.marketRadar.originFeed") : t("novel.marketRadar.originLocal")}
-                  </span>
-                  <span className="truncate text-xs text-muted-foreground">{signal.source}</span>
-                  {signal.note ? <span className="text-xs text-muted-foreground">— {signal.note}</span> : null}
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  data-testid={`market-radar-remove-${signal.id}`}
-                  onClick={() => handleRemoveSignal(signal.id)}
-                  disabled={controlsDisabled}
-                >
-                  {t("novel.marketRadar.removeSignal")}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <ReportCallout tone="neutral" testId="market-radar-empty">
-            {t("novel.marketRadar.emptyDesc")}
-          </ReportCallout>
-        )}
-      </ReportSection>
+      <MarketRadarSignalsSection
+        t={t}
+        snapshot={snapshot}
+        loading={loading}
+        controlsDisabled={controlsDisabled}
+        onToggleContext={handleToggleContext}
+        onClearSignals={handleClearSignals}
+        onRemoveSignal={handleRemoveSignal}
+      />
     </ReportPage>
   )
 }

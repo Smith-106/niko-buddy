@@ -53,14 +53,14 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
   const selectedModeInfo = MODE_VISUAL_INFO[mode]
 
   return (
-    <div className="@container flex w-full min-w-0 flex-col gap-6 p-6 pb-0">
+    <div className="@container/sim flex w-full min-w-0 flex-col gap-6 p-6 pb-0">
       {/* 1. 仿真模式选择 */}
       <section className="flex flex-col gap-3">
         <h3 className="flex items-center gap-1.5 text-sm font-medium">
           {t("storySimulation.selectMode")}
           <Info className="h-3.5 w-3.5 text-muted-foreground" />
         </h3>
-        <div className="grid grid-cols-1 gap-3 @[520px]:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 @[520px]/sim:grid-cols-2">
           {MODES.map((m) => {
             const info = MODE_VISUAL_INFO[m.mode]
             const isSelected = mode === m.mode
@@ -98,7 +98,6 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
                 {t("storySimulation.recommended")}
               </span>
             </div>
-            
             <div className="mb-3 grid grid-cols-3 gap-2 text-center text-xs">
               <div className="rounded-md bg-background p-2">
                 <div className="text-muted-foreground">{t("storySimulation.statRounds")}</div>
@@ -113,7 +112,6 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
                 <div className="mt-0.5 font-medium">{selectedModeInfo.freedomLabel}</div>
               </div>
             </div>
-
             <div className="mb-2">
               <p className="mb-1.5 text-xs font-medium text-muted-foreground">{t("storySimulation.modeFeatures")}</p>
               <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -125,7 +123,6 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
                 ))}
               </ul>
             </div>
-
             <div className="rounded-md bg-primary/5 p-2 text-xs">
               <span className="font-medium text-primary">{t("storySimulation.bestFor")}</span>
               <span className="text-foreground"> {selectedModeInfo.bestFor}</span>
@@ -133,45 +130,47 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           </div>
         )}
       </section>
-      {/* 2. 用户思路 */}
-      <section className="flex flex-col gap-3">
-        <h3 id="sim-idea-heading" className="text-sm font-medium">{t("storySimulation.yourIdea")}</h3>
-        <Textarea
-          aria-labelledby="sim-idea-heading" value={userIdea}
-          onChange={(e) => setUserIdea(e.target.value)}
-          placeholder={t("storySimulation.yourIdeaPlaceholder")}
-          rows={4}
-        />
-      </section>
-      {/* 3. 目标字数 */}
-      <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">{t("storySimulation.targetWords")}</h3>
-        <div className="flex flex-wrap items-center gap-2">
-          {WORD_BUDGET_PRESETS.map((preset) => (
-            <Button
-              key={preset}
-              variant={targetWords === preset ? "default" : "outline"}
-              size="sm"
-              onClick={() => setTargetWords(preset)}
-            >
-              {t(WORD_LABEL_KEYS[preset])}
-            </Button>
-          ))}
-          <span className="text-sm text-muted-foreground">{t("storySimulation.wordsCustom")}</span>
-          <Input
-            type="number" aria-label={t("storySimulation.wordsCustom")}
-            className="w-28"
-            value={targetWords}
-            min={1}
-            onChange={(e) => {
-              const val = parseInt(e.target.value, 10)
-              if (!isNaN(val) && val > 0) {
-                setTargetWords(val)
-              }
-            }}
+      <div className="grid grid-cols-1 gap-6 @[960px]/sim:grid-cols-2">
+        {/* 2. 用户思路 */}
+        <section className="flex flex-col gap-3">
+          <h3 id="sim-idea-heading" className="text-sm font-medium">{t("storySimulation.yourIdea")}</h3>
+          <Textarea
+            aria-labelledby="sim-idea-heading" value={userIdea}
+            onChange={(e) => setUserIdea(e.target.value)}
+            placeholder={t("storySimulation.yourIdeaPlaceholder")}
+            rows={4}
           />
-        </div>
-      </section>
+        </section>
+        {/* 3. 目标字数 */}
+        <section className="flex flex-col gap-3">
+          <h3 className="text-sm font-medium">{t("storySimulation.targetWords")}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            {WORD_BUDGET_PRESETS.map((preset) => (
+              <Button
+                key={preset}
+                variant={targetWords === preset ? "default" : "outline"}
+                size="sm"
+                onClick={() => setTargetWords(preset)}
+              >
+                {t(WORD_LABEL_KEYS[preset])}
+              </Button>
+            ))}
+            <span className="text-sm text-muted-foreground">{t("storySimulation.wordsCustom")}</span>
+            <Input
+              type="number" aria-label={t("storySimulation.wordsCustom")}
+              className="w-28"
+              value={targetWords}
+              min={1}
+              onChange={(e) => {
+                const val = parseInt(e.target.value, 10)
+                if (!isNaN(val) && val > 0) {
+                  setTargetWords(val)
+                }
+              }}
+            />
+          </div>
+        </section>
+      </div>
       <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
         {/* 4. 提取章节数量 */}
         <section className="flex flex-col gap-3">

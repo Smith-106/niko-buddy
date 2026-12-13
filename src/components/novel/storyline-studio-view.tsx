@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, GitBranch, Columns3, Plus, RefreshCw, Search } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { EditorialStudioBody } from "@/components/ui/editorial-studio-shell"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, todayStamp, toErrorMessage } from "@/lib/utils"
 import {
@@ -393,18 +395,70 @@ function StorylineFilterToolbar({
   )
 }
 
+function StorylineStudioHeader({
+  loading,
+  writeDisabled,
+  onCreateNew,
+  onReload,
+}: {
+  readonly loading: boolean
+  readonly writeDisabled: boolean
+  readonly onCreateNew: () => void
+  readonly onReload: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/75 bg-card/90 px-4 py-3 sm:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <GitBranch className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+        <div className="min-w-0">
+          <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
+            {t("visualStudio.storyline.title")}
+          </h1>
+          <p className="truncate text-xs text-muted-foreground">
+            {t("visualStudio.storyline.subtitle")}
+          </p>
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          data-testid="storyline-new-btn"
+          disabled={writeDisabled}
+          onClick={onCreateNew}
+          className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t("visualStudio.storyline.newSubplot")}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="storyline-refresh-btn"
+          onClick={onReload}
+          disabled={loading}
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+          <span>{t("visualStudio.storyline.refresh")}</span>
+        </button>
+      </div>
+    </header>
+  )
+}
+
 export function StorylineStudioView(props: StorylineStudioViewProps = {}) {
   const { t } = useTranslation()
   const ctrl = useStorylineController(props)
 
   if (!ctrl.project) {
     return (
-      <div
-        data-testid="storyline-no-project"
-        className="editorial-studio-canvas flex h-full items-center justify-center p-6 text-sm text-muted-foreground"
-      >
-        {t("visualStudio.storyline.noProject")}
-      </div>
+      <EditorialEmptyState
+        testId="storyline-no-project"
+        className="editorial-studio-canvas h-full"
+        icon={<GitBranch className="h-5 w-5" />}
+        title={t("visualStudio.storyline.noProject")}
+        description={t("visualStudio.storyline.noProjectHint")}
+      />
     )
   }
 
@@ -415,127 +469,102 @@ export function StorylineStudioView(props: StorylineStudioViewProps = {}) {
       data-testid="storyline-studio-view"
       className="editorial-studio-canvas flex h-full min-h-0 flex-col overflow-hidden"
     >
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/75 bg-card/90 px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <GitBranch className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
-              {t("visualStudio.storyline.title")}
-            </h1>
-            <p className="truncate text-xs text-muted-foreground">
-              {t("visualStudio.storyline.subtitle")}
-            </p>
+      <StorylineStudioHeader
+        loading={ctrl.loading}
+        writeDisabled={Boolean(ctrl.loadErrorMsg)}
+        onCreateNew={() => {
+          ctrl.setSelectedId(null)
+          ctrl.setCreatingNew(true)
+        }}
+        onReload={ctrl.reload}
+      />
+
+      <EditorialStudioBody>
+        {ctrl.loadErrorMsg || ctrl.saveErrorMsg ? (
+          <div
+            role="alert"
+            data-testid="storyline-error-alert"
+            className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+          >
+            {ctrl.loadErrorMsg
+              ? t("visualStudio.storyline.loadError", { error: ctrl.loadErrorMsg })
+              : t("visualStudio.storyline.saveError", { error: ctrl.saveErrorMsg ?? "" })}
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="storyline-new-btn"
-            disabled={Boolean(ctrl.loadErrorMsg)}
-            onClick={() => {
-              ctrl.setSelectedId(null)
-              ctrl.setCreatingNew(true)
-            }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+        ) : null}
+        {ctrl.missingChapterNum !== null ? (
+          <div
+            role="status"
+            data-testid="storyline-status-notice"
+            className="rounded-xl border border-warning/45 bg-warning/15 px-3.5 py-2 text-xs text-warning-foreground"
           >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t("visualStudio.storyline.newSubplot")}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="storyline-refresh-btn"
-            onClick={ctrl.reload}
-            disabled={ctrl.loading}
-            className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-accent"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${ctrl.loading ? "animate-spin" : ""}`} aria-hidden="true" />
-            <span>{t("visualStudio.storyline.refresh")}</span>
-          </button>
-        </div>
-      </header>
+            {t("visualStudio.storyline.chapterFileNotFound", { num: ctrl.missingChapterNum })}
+          </div>
+        ) : null}
+        <StorylineKpiBar kpis={ctrl.kpis} />
+        <StorylineFilterToolbar
+          viewMode={ctrl.viewMode}
+          search={ctrl.search}
+          kindFilter={ctrl.kindFilter}
+          onlyAlerts={ctrl.onlyAlerts}
+          onViewModeChange={ctrl.setViewMode}
+          onSearchChange={ctrl.setSearch}
+          onKindFilterChange={ctrl.setKindFilter}
+          onToggleAlerts={() => ctrl.setOnlyAlerts((v) => !v)}
+        />
 
-      <div className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4">
-          {ctrl.loadErrorMsg || ctrl.saveErrorMsg ? (
-            <div
-              role="alert"
-              data-testid="storyline-error-alert"
-              className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-            >
-              {ctrl.loadErrorMsg
-                ? t("visualStudio.storyline.loadError", { error: ctrl.loadErrorMsg })
-                : t("visualStudio.storyline.saveError", { error: ctrl.saveErrorMsg ?? "" })}
-            </div>
-          ) : null}
-          {ctrl.missingChapterNum !== null ? (
-            <div
-              role="status"
-              data-testid="storyline-status-notice"
-              className="rounded-xl border border-warning/45 bg-warning/15 px-3.5 py-2 text-xs text-warning-foreground"
-            >
-              {t("visualStudio.storyline.chapterFileNotFound", { num: ctrl.missingChapterNum })}
-            </div>
-          ) : null}
-          <StorylineKpiBar kpis={ctrl.kpis} />
-          <StorylineFilterToolbar
-            viewMode={ctrl.viewMode}
-            search={ctrl.search}
-            kindFilter={ctrl.kindFilter}
-            onlyAlerts={ctrl.onlyAlerts}
-            onViewModeChange={ctrl.setViewMode}
-            onSearchChange={ctrl.setSearch}
-            onKindFilterChange={ctrl.setKindFilter}
-            onToggleAlerts={() => ctrl.setOnlyAlerts((v) => !v)}
-          />
-
-          <div className={`grid grid-cols-1 gap-4 ${showInspector ? "lg:grid-cols-[1fr_340px]" : ""}`}>
-            <div>
-              {ctrl.viewMode === "swimlane" ? (
-                <StorylineSwimlaneBoard
-                  tracks={ctrl.filteredTracks}
-                  watermark={ctrl.watermark}
-                  selectedId={ctrl.selectedId}
-                  onSelectTrack={(id) => {
-                    ctrl.setCreatingNew(false)
-                    ctrl.setSelectedId(id)
-                  }}
-                  onOpenChapter={(ch) => void ctrl.handleOpenChapter(ch)}
-                />
-              ) : (
-                <StorylineStageBoard
-                  tracks={ctrl.filteredTracks}
-                  selectedId={ctrl.selectedId}
-                  saving={ctrl.saving}
-                  writeDisabled={Boolean(ctrl.loadErrorMsg)}
-                  onSelectTrack={(id) => {
-                    ctrl.setCreatingNew(false)
-                    ctrl.setSelectedId(id)
-                  }}
-                  onQuickStatus={(id, st) => void ctrl.handleQuickStatus(id, st)}
-                />
-              )}
-            </div>
-
-            {showInspector ? (
-              <StorylineInspectorDrawer
-                key={`${ctrl.project.path}:${ctrl.creatingNew ? "new" : ctrl.selectedTrack?.id ?? "none"}`}
-                track={ctrl.creatingNew ? null : ctrl.selectedTrack}
+        <div
+          className={`grid flex-1 grid-cols-1 items-start gap-4 ${
+            showInspector
+              ? "@[1024px]/studio:grid-cols-[minmax(0,1fr)_340px] @[1440px]/studio:grid-cols-[minmax(0,1fr)_380px]"
+              : ""
+          }`}
+        >
+          <div className="@container/board flex min-h-full min-w-0 flex-col self-stretch">
+            {ctrl.viewMode === "swimlane" ? (
+              <StorylineSwimlaneBoard
+                tracks={ctrl.filteredTracks}
                 watermark={ctrl.watermark}
+                selectedId={ctrl.selectedId}
+                onSelectTrack={(id) => {
+                  ctrl.setCreatingNew(false)
+                  ctrl.setSelectedId(id)
+                }}
+                onOpenChapter={(ch) => void ctrl.handleOpenChapter(ch)}
+              />
+            ) : (
+              <StorylineStageBoard
+                tracks={ctrl.filteredTracks}
+                selectedId={ctrl.selectedId}
                 saving={ctrl.saving}
                 writeDisabled={Boolean(ctrl.loadErrorMsg)}
-                onSaveSubplot={(p) => ctrl.handleSaveSubplot(p)}
-                onAppendProgress={(id, txt, ch) => ctrl.handleAppendProgress(id, txt, ch)}
-                onDeleteSubplot={(id) => ctrl.handleDeleteSubplot(id)}
-                onOpenChapter={(ch) => void ctrl.handleOpenChapter(ch)}
-                onClose={() => {
+                onSelectTrack={(id) => {
                   ctrl.setCreatingNew(false)
-                  ctrl.setSelectedId(null)
+                  ctrl.setSelectedId(id)
                 }}
+                onQuickStatus={(id, st) => void ctrl.handleQuickStatus(id, st)}
               />
-            ) : null}
+            )}
           </div>
+
+          {showInspector ? (
+            <StorylineInspectorDrawer
+              key={`${ctrl.project.path}:${ctrl.creatingNew ? "new" : ctrl.selectedTrack?.id ?? "none"}`}
+              track={ctrl.creatingNew ? null : ctrl.selectedTrack}
+              watermark={ctrl.watermark}
+              saving={ctrl.saving}
+              writeDisabled={Boolean(ctrl.loadErrorMsg)}
+              onSaveSubplot={(p) => ctrl.handleSaveSubplot(p)}
+              onAppendProgress={(id, txt, ch) => ctrl.handleAppendProgress(id, txt, ch)}
+              onDeleteSubplot={(id) => ctrl.handleDeleteSubplot(id)}
+              onOpenChapter={(ch) => void ctrl.handleOpenChapter(ch)}
+              onClose={() => {
+                ctrl.setCreatingNew(false)
+                ctrl.setSelectedId(null)
+              }}
+            />
+          ) : null}
         </div>
-      </div>
+      </EditorialStudioBody>
     </div>
   )
 }

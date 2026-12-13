@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Clock } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { getTimelineEvents, findChapterFileByNumber } from "@/lib/novel"
 import type { TimelineEntry } from "@/lib/novel/memory"
@@ -58,8 +59,8 @@ export function TimelineView({ onChapterOpened }: TimelineViewProps = {}) {
   if (!project) return null
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="border-b px-4 py-3">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="shrink-0 border-b px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-muted-foreground" />
@@ -85,18 +86,8 @@ export function TimelineView({ onChapterOpened }: TimelineViewProps = {}) {
           </div>
         </div>
       </div>
-      {/* 可视化：章节序刻度 + 每章泳道 + 事件点（只读；无法分道处显式 N/A） */}
-      {!loading && events.length > 0 ? (
-        <div className="border-b px-3 py-3">
-          <TimelineBoard
-            entries={visibleEvents}
-            filteredOut={events.length > 0 && visibleEvents.length === 0}
-            onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
-          />
-        </div>
-      ) : null}
-      <div className="flex-1 overflow-y-auto scroll-fade-y">
-        {loading ? (
+      {loading ? (
+        <div className="flex-1 overflow-y-auto scroll-fade-y">
           <div className="space-y-3 p-4" role="status" aria-label={t("novel.timeline.loading")}>
             {[0, 1, 2, 3].map((i) => (
               <div key={`timeline-skeleton-${i}`} className="flex items-start gap-4">
@@ -105,34 +96,50 @@ export function TimelineView({ onChapterOpened }: TimelineViewProps = {}) {
               </div>
             ))}
           </div>
-        ) : events.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-            <Clock className="h-8 w-8 text-muted-foreground" />
-            <p>{t("novel.timeline.noEvents")}</p>
-            <p className="text-xs italic">{t("novel.timeline.noEventsHint")}</p>
+        </div>
+      ) : events.length === 0 ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-fade-y">
+          <EditorialEmptyState
+            className="min-h-full flex-1"
+            icon={<Clock className="h-5 w-5" />}
+            title={t("novel.timeline.noEvents")}
+            description={t("novel.timeline.noEventsHint")}
+          />
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto xl:grid xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] xl:overflow-hidden">
+          {/* 可视化：章节序刻度 + 每章泳道 + 事件点（只读；无法分道处显式 N/A） */}
+          <div className="subtle-scroll min-w-0 shrink-0 border-b px-3 py-3 xl:min-h-0 xl:overflow-y-auto xl:border-r xl:border-b-0 xl:p-4">
+            <TimelineBoard
+              entries={visibleEvents}
+              filteredOut={events.length > 0 && visibleEvents.length === 0}
+              onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
+            />
           </div>
-        ) : (
-          <div className="relative" data-testid="timeline-list">
-            <div className="absolute left-6 top-0 h-full w-px bg-border" />
-            <div className="space-y-0">
-              {visibleEvents.map((item) => (
-                <button type="button"
-                  key={`${item.chapterNumber}-${item.event.slice(0, 16)}`}
-                  onClick={() => void handleOpenChapter(item.chapterNumber)}
-                  title={t("novel.timeline.openChapter", { num: item.chapterNumber })}
-                  className="relative flex cursor-pointer items-start gap-4 px-4 py-2 pl-10 hover:bg-muted/40"
-                >
-                  <div className="absolute left-[18px] top-3 h-3 w-3 rounded-full border-2 border-primary bg-background" />
-                  <div className="min-w-[60px] text-xs font-medium text-primary">
-                    {t("novel.timeline.chapter", { num: item.chapterNumber })}
-                  </div>
-                  <div className="text-sm text-foreground">{item.event}</div>
-                </button>
-              ))}
+          <div className="subtle-scroll min-w-0 flex-1 scroll-fade-y xl:min-h-0 xl:overflow-y-auto">
+            <div className="relative" data-testid="timeline-list">
+              <div className="absolute left-6 top-0 h-full w-px bg-border" />
+              <div className="space-y-0">
+                {visibleEvents.map((item) => (
+                  <button
+                    type="button"
+                    key={`${item.chapterNumber}-${item.event.slice(0, 16)}`}
+                    onClick={() => void handleOpenChapter(item.chapterNumber)}
+                    title={t("novel.timeline.openChapter", { num: item.chapterNumber })}
+                    className="relative flex w-full cursor-pointer items-start gap-4 px-4 py-2 pl-10 text-left hover:bg-muted/40"
+                  >
+                    <div className="absolute left-[18px] top-3 h-3 w-3 rounded-full border-2 border-primary bg-background" />
+                    <div className="min-w-[60px] text-xs font-medium text-primary">
+                      {t("novel.timeline.chapter", { num: item.chapterNumber })}
+                    </div>
+                    <div className="text-sm text-foreground">{item.event}</div>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

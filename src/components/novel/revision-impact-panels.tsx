@@ -18,6 +18,7 @@ import {
   ScrollText,
   Sparkles,
 } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import type { EditRiskLevel, RawCanonEdge, ResourceEntry } from "@/lib/novel"
 import type {
   RevisionImpactReport,
@@ -51,7 +52,7 @@ export function RevisionImpactKpiBar({
   return (
     <div
       data-testid="revision-impact-kpis"
-      className="grid grid-cols-2 gap-2.5 sm:grid-cols-5"
+      className="grid grid-cols-2 gap-2.5 @[640px]/studio:grid-cols-3 @[1120px]/studio:grid-cols-5"
     >
       <div className={`rounded-xl border px-3 py-2.5 ${RISK_STYLE[report.riskLevel]}`}>
         <span className="text-[11px] opacity-85">{t("visualStudio.revisionImpact.kpiRisk")}</span>
@@ -117,23 +118,24 @@ export function RippleChaptersPanel({
 
   if (chapters.length === 0) {
     return (
-      <div
-        data-testid="revision-impact-chapters-empty"
-        className="editorial-paper-sheet flex flex-col items-center justify-center gap-2 p-8 text-center"
-      >
-        <CheckCircle2 className="h-7 w-7 text-success-foreground" aria-hidden="true" />
-        <p className="text-sm font-medium text-foreground">
-          {t("visualStudio.revisionImpact.noDownstreamImpact")}
-        </p>
-        <p className="max-w-md text-xs text-muted-foreground">
-          {t("visualStudio.revisionImpact.noDownstreamImpactHint")}
-        </p>
+      <div className="editorial-paper-sheet flex min-h-[320px] flex-1 flex-col">
+        <EditorialEmptyState
+          testId="revision-impact-chapters-empty"
+          surface="plain"
+          className="flex-1"
+          icon={<CheckCircle2 className="h-5 w-5 text-success-foreground" />}
+          title={t("visualStudio.revisionImpact.noDownstreamImpact")}
+          description={t("visualStudio.revisionImpact.noDownstreamImpactHint")}
+        />
       </div>
     )
   }
 
   return (
-    <div data-testid="revision-impact-chapters-list" className="flex flex-col gap-2.5">
+    <div
+      data-testid="revision-impact-chapters-list"
+      className="grid grid-cols-1 gap-3 @[1280px]/studio:grid-cols-2"
+    >
       {chapters.map((item) => {
         const checked = reviewedChapters.has(item.chapterNumber)
         return (
@@ -220,8 +222,8 @@ export function RippleThreadsPanel({
 }) {
   const { t } = useTranslation()
   return (
-    <div data-testid="revision-impact-threads-panel" className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      <section className="editorial-paper-sheet flex flex-col gap-2.5 p-4">
+    <div data-testid="revision-impact-threads-panel" className="grid flex-1 grid-cols-1 gap-3 @[1280px]/studio:grid-cols-2">
+      <section className="editorial-paper-sheet flex min-w-0 flex-col gap-2.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
             <GitFork className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -240,9 +242,11 @@ export function RippleThreadsPanel({
           </button>
         </div>
         {report.impactedForeshadows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("visualStudio.revisionImpact.noForeshadows")}
-          </p>
+          <EditorialEmptyState
+            surface="plain"
+            className="min-h-[180px] flex-1 p-4 sm:p-4"
+            description={t("visualStudio.revisionImpact.noForeshadows")}
+          />
         ) : (
           <ul className="flex flex-col gap-2">
             {report.impactedForeshadows.map((f) => (
@@ -266,7 +270,7 @@ export function RippleThreadsPanel({
         )}
       </section>
 
-      <section className="editorial-paper-sheet flex flex-col gap-2.5 p-4">
+      <section className="editorial-paper-sheet flex min-w-0 flex-col gap-2.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
             <Sparkles className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -285,9 +289,11 @@ export function RippleThreadsPanel({
           </button>
         </div>
         {report.impactedSubplots.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("visualStudio.revisionImpact.noSubplots")}
-          </p>
+          <EditorialEmptyState
+            surface="plain"
+            className="min-h-[180px] flex-1 p-4 sm:p-4"
+            description={t("visualStudio.revisionImpact.noSubplots")}
+          />
         ) : (
           <ul className="flex flex-col gap-2">
             {report.impactedSubplots.map((s) => (
@@ -326,8 +332,8 @@ export function RippleCanonPanel({
 }) {
   const { t } = useTranslation()
   return (
-    <div data-testid="revision-impact-canon-panel" className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      <section className="editorial-paper-sheet flex flex-col gap-2.5 p-4">
+    <div data-testid="revision-impact-canon-panel" className="grid flex-1 grid-cols-1 gap-3 @[1280px]/studio:grid-cols-2">
+      <section className="editorial-paper-sheet flex min-w-0 flex-col gap-2.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
             <ScrollText className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -342,9 +348,11 @@ export function RippleCanonPanel({
           </button>
         </div>
         {edges.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("visualStudio.revisionImpact.noCanonEdges")}
-          </p>
+          <EditorialEmptyState
+            surface="plain"
+            className="min-h-[180px] flex-1 p-4 sm:p-4"
+            description={t("visualStudio.revisionImpact.noCanonEdges")}
+          />
         ) : (
           <ul className="flex flex-col gap-2">
             {edges.map((edge) => (
@@ -368,7 +376,7 @@ export function RippleCanonPanel({
         )}
       </section>
 
-      <section className="editorial-paper-sheet flex flex-col gap-2.5 p-4">
+      <section className="editorial-paper-sheet flex min-w-0 flex-col gap-2.5 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
             <Backpack className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -385,9 +393,11 @@ export function RippleCanonPanel({
           </button>
         </div>
         {resources.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("visualStudio.revisionImpact.noResources")}
-          </p>
+          <EditorialEmptyState
+            surface="plain"
+            className="min-h-[180px] flex-1 p-4 sm:p-4"
+            description={t("visualStudio.revisionImpact.noResources")}
+          />
         ) : (
           <ul className="flex flex-col gap-2">
             {resources.map((res, idx) => (
@@ -435,7 +445,7 @@ export function BoundedReplanDraftPanel({
   return (
     <section
       data-testid="revision-impact-replan-panel"
-      className="editorial-paper-sheet flex flex-col gap-3 p-4"
+      className="editorial-paper-sheet flex flex-1 flex-col gap-3 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-3">
         <div className="space-y-0.5">
@@ -509,9 +519,7 @@ export function BoundedReplanDraftPanel({
       </div>
 
       {replanDraft.items.length === 0 ? (
-        <p className="py-4 text-center text-xs text-muted-foreground">
-          {t("visualStudio.revisionImpact.noReplanNeeded")}
-        </p>
+        <EditorialEmptyState surface="plain" className="min-h-[200px] flex-1 p-4 sm:p-4" description={t("visualStudio.revisionImpact.noReplanNeeded")} />
       ) : (
         <ul className="flex flex-col gap-2.5">
           {replanDraft.items.map((item) => (

@@ -26,6 +26,7 @@ import { parseChapterMeta } from "@/lib/novel/chapter"
 import { persistRevisionFeedbackForChapter, pickRevisionFeedbackFromLintResults, deleteGenerationHistoryEntry, listGenerationHistory, saveGenerationHistoryEntry } from "@/lib/novel/review"
 import type { GenerationHistoryEntry } from "@/lib/novel/review"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { toErrorMessage } from "@/lib/utils"
 import { requestConfirm } from "@/lib/confirm-dialog"
 
@@ -308,8 +309,8 @@ export function LintView() {
   const visibleHistory = history.slice(historyPage * LINT_HISTORY_PAGE_SIZE, (historyPage + 1) * LINT_HISTORY_PAGE_SIZE)
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="shrink-0 flex items-center justify-between border-b px-4 py-3">
+    <div className="editorial-studio-canvas flex h-full flex-col">
+      <div className="shrink-0 flex items-center justify-between border-b border-border/75 bg-card/85 px-4 py-3">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">{t(novelMode ? "novel.lint.title" : "lint.title")}</h2>
           {hasRun && results.length > 0 && (
@@ -339,7 +340,7 @@ export function LintView() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
         {error && (
           <div className="m-3 flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -347,17 +348,19 @@ export function LintView() {
           </div>
         )}
         {!hasRun ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-            <CheckCircle2 className="h-8 w-8 text-muted-foreground" />
-            <p>{t(novelMode ? "novel.lint.runLintHint" : "lint.runLintHint")}</p>
-            <p className="text-xs">{t("lint.runLintDescription")}</p>
-          </div>
+          <EditorialEmptyState
+            className="min-h-full flex-1"
+            icon={<CheckCircle2 className="h-5 w-5 text-muted-foreground" />}
+            title={t(novelMode ? "novel.lint.runLintHint" : "lint.runLintHint")}
+            description={t("lint.runLintDescription")}
+          />
         ) : results.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-            <CheckCircle2 className="h-8 w-8 text-success/60" />
-            <p className="text-success-foreground font-medium">{t(novelMode ? "novel.lint.allClear" : "lint.allClear")}</p>
-            <p className="text-xs">{t("lint.noIssues")}</p>
-          </div>
+          <EditorialEmptyState
+            className="min-h-full flex-1"
+            icon={<CheckCircle2 className="h-5 w-5 text-success-foreground" />}
+            title={<span className="text-success-foreground">{t(novelMode ? "novel.lint.allClear" : "lint.allClear")}</span>}
+            description={t("lint.noIssues")}
+          />
         ) : (
           <div className="flex flex-col gap-2 p-3">
             <div className="flex flex-wrap gap-1" data-testid="lint-type-chips">

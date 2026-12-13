@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { GitFork, Table } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { listSnapshots, findChapterFileByNumber } from "@/lib/novel/chapter"
 import { loadForeshadowingTracker } from "@/lib/novel/memory"
@@ -201,8 +202,8 @@ export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: Pl
   ]
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="border-b px-4 py-3">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="shrink-0 border-b px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Table className="h-4 w-4 text-muted-foreground" />
@@ -238,7 +239,7 @@ export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: Pl
           </div>
         </div>
       </div>
-      <div className="flex-1 overflow-auto scroll-fade-y p-3">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto scroll-fade-y p-3">
         {loading ? (
           <div className="space-y-2" role="status" aria-label={t("novel.plotgrid.loading")}>
             <div className="skeleton-bar h-8 w-full rounded-md" />
@@ -246,17 +247,19 @@ export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: Pl
             <div className="skeleton-bar h-8 w-4/6 rounded-md" />
           </div>
         ) : rows.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-            <Table className="h-8 w-8 text-muted-foreground" />
-            <p>{t("novel.plotgrid.noData")}</p>
-            <p className="text-xs italic">{t("novel.plotgrid.noDataHint")}</p>
-          </div>
+          <EditorialEmptyState
+            className="min-h-full flex-1"
+            icon={<Table className="h-5 w-5" />}
+            title={t("novel.plotgrid.noData")}
+            description={t("novel.plotgrid.noDataHint")}
+          />
         ) : chapters.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-            <Table className="h-8 w-8 text-muted-foreground" />
-            <p>{t("novel.plotgrid.noChapters")}</p>
-            <p className="text-xs italic">{t("novel.plotgrid.noChaptersHint")}</p>
-          </div>
+          <EditorialEmptyState
+            className="min-h-full flex-1"
+            icon={<Table className="h-5 w-5" />}
+            title={t("novel.plotgrid.noChapters")}
+            description={t("novel.plotgrid.noChaptersHint")}
+          />
         ) : viewMode === "subway" ? (
           <PlotgridSubwayMap rows={rows} chapters={visibleChapters} onOpenChapter={(ch) => void handleOpenChapter(ch)} />
         ) : (

@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Library, Plus, RefreshCw, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { DISMANTLING_DIRECTIVE_MAX_CHARS, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, splitDismantlingTextIntoChapters } from "@/lib/novel/character"
 import type { BookAnalysisLibraryState, DismantlingLibrary, DismantlingProject } from "@/lib/novel/character"
 import { BookAnalysisActiveContext } from "./book-analysis-active-context"
@@ -597,13 +598,17 @@ export function BookAnalysisLibraryLayout({
               />
             </>
           ) : (
-            <div className="flex flex-1 items-center justify-center p-8 text-center">
-              <div>
-                <h3 className="text-lg font-semibold">{t("bookAnalysis.noWorks")}</h3>
-                <p className="mt-2 text-sm text-muted-foreground">{t("bookAnalysis.noWorksHint")}</p>
-                <Button className="mt-4" onClick={onImportNovel}>{t("bookAnalysis.importNovel")}</Button>
-              </div>
-            </div>
+            <EditorialEmptyState
+              className="min-h-[280px] flex-1"
+              icon={<Library className="h-5 w-5" />}
+              title={t("bookAnalysis.noWorks")}
+              description={t("bookAnalysis.noWorksHint")}
+              primaryAction={{
+                label: t("bookAnalysis.importNovel"),
+                onClick: onImportNovel,
+                icon: <Plus className="h-4 w-4" />,
+              }}
+            />
           )}
           <BookAnalysisDismantlingPanel
             library={dismantlingLibrary}

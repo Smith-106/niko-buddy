@@ -3,6 +3,7 @@
 
 import { useTranslation } from "react-i18next"
 import { Construction, LayoutDashboard } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { getPlannedView } from "./planned-views"
 
@@ -20,33 +21,32 @@ export function PlannedView({ view }: { view: string }) {
   const spec = getPlannedView(view)
 
   return (
-    <div
-      className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"
-      data-testid="planned-view"
-      data-planned-view={view}
+    <EditorialEmptyState
+      testId="planned-view"
+      dataAttributes={{ "data-planned-view": view }}
+      className="editorial-studio-canvas h-full"
+      icon={<Construction className="h-5 w-5" />}
+      secondaryAction={{
+        label: t("wb.plannedView.back"),
+        testId: "planned-view-back",
+        icon: <LayoutDashboard className="h-4 w-4" />,
+        onClick: () => setActiveView("workbench"),
+      }}
     >
-      <Construction className="h-8 w-8 text-muted-foreground" />
-      <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+      <span className="rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground">
         {t("wb.planned")}
       </span>
-      <h1 className="text-lg font-semibold" data-testid="planned-view-title">
-        {spec ? t(spec.labelKey) : view}
-      </h1>
-      {spec && (
-        <p className="max-w-md text-sm text-muted-foreground" data-testid="planned-view-desc">
-          {t(spec.descKey)}
-        </p>
-      )}
-      <p className="max-w-md text-xs text-muted-foreground">{t("wb.plannedView.hint")}</p>
-      <button
-        type="button"
-        onClick={() => setActiveView("workbench")}
-        data-testid="planned-view-back"
-        className="mt-2 inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors hover:bg-accent"
-      >
-        <LayoutDashboard className="h-4 w-4" />
-        {t("wb.plannedView.back")}
-      </button>
-    </div>
+      <div className="space-y-1.5">
+        <h1 className="text-lg font-semibold tracking-tight text-foreground" data-testid="planned-view-title">
+          {spec ? t(spec.labelKey) : view}
+        </h1>
+        {spec ? (
+          <p className="max-w-lg text-sm leading-relaxed text-muted-foreground" data-testid="planned-view-desc">
+            {t(spec.descKey)}
+          </p>
+        ) : null}
+      </div>
+      <p className="max-w-lg text-xs leading-relaxed text-muted-foreground">{t("wb.plannedView.hint")}</p>
+    </EditorialEmptyState>
   )
 }

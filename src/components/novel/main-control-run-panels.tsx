@@ -40,6 +40,169 @@ export interface MainControlRunPanelsProps {
   traceEmptyKey: "mainControl.traceEmptySnapshot" | "mainControl.traceCorruptEmpty" | "mainControl.traceEmpty"
 }
 
+function MainControlActivitiesCard({
+  activitiesEmptyKey,
+  displayActivities,
+  replaySnapshot,
+  stageJournalEnabled,
+  t,
+}: {
+  activitiesEmptyKey: MainControlRunPanelsProps["activitiesEmptyKey"]
+  displayActivities: DisplayActivity[]
+  replaySnapshot: MainControlTraceSnapshot | null
+  stageJournalEnabled: boolean | undefined
+  t: TFunction
+}) {
+  return (
+    <div className="h-full min-w-0 rounded-lg border p-2" data-testid="main-control-activities">
+      <h3 className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold">
+        {t("mainControl.activitiesTitle", { count: displayActivities.length })}
+        {replaySnapshot ? (
+          <span className="text-xs font-normal text-muted-foreground" data-testid="main-control-activities-replay">
+            {t("mainControl.traceReplay")}
+          </span>
+        ) : null}
+      </h3>
+      {stageJournalEnabled === false ? (
+        <p className="text-xs text-muted-foreground" data-testid="main-control-stage-journal-off">
+          {t("mainControl.stageJournalOff")}
+        </p>
+      ) : null}
+      {displayActivities.length === 0 ? (
+        // TASK-014 / RV-06：四种「空」必须说成四件事——快照不存在 / 快照损坏 /
+        // 快照存在但那次没有阶段事件 / 本次运行没有阶段事件。
+        <p className="text-xs text-muted-foreground" data-testid="main-control-activities-empty">
+          {t(activitiesEmptyKey)}
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-0.5">
+          {displayActivities.map((activity) => (
+            <li key={activity.key} className="text-xs" data-testid={`main-control-activity-${activity.kind}`}>
+              <span className="mr-1 font-medium">
+                {ACTIVITY_KIND_LABEL_KEYS[activity.kind]
+                  ? t(ACTIVITY_KIND_LABEL_KEYS[activity.kind] as string)
+                  : activity.kind}
+              </span>
+              <span className="text-muted-foreground">{activity.title}</span>
+              {activity.content ? (
+                <span className="ml-1 text-muted-foreground">
+                  {activity.content.length > 240 ? `${activity.content.slice(0, 240)}…` : activity.content}
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function MainControlTraceCard({
+  expanded,
+  replaySnapshot,
+  setExpanded,
+  t,
+  trace,
+  traceEmptyKey,
+}: {
+  expanded: string[]
+  replaySnapshot: MainControlTraceSnapshot | null
+  setExpanded: Dispatch<SetStateAction<string[]>>
+  t: TFunction
+  trace: TraceEntry[]
+  traceEmptyKey: MainControlRunPanelsProps["traceEmptyKey"]
+}) {
+  return (
+    <div className="h-full min-w-0 rounded-lg border p-2" data-testid="main-control-trace">
+      <h3 className="mb-1 flex items-center gap-2 text-xs font-semibold">
+        {t("mainControl.traceTitle", { count: trace.length })}
+        {replaySnapshot ? (
+          <span className="text-xs font-normal text-muted-foreground" data-testid="main-control-trace-replay">
+            {t("mainControl.traceReplay")}
+          </span>
+        ) : null}
+      </h3>
+      {trace.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="main-control-trace-empty">
+          {t(traceEmptyKey)}
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-1.5">
+          {trace.map((entry) => {
+            const open = expanded.includes(entry.callId)
+            return (
+              <li
+                key={entry.callId}
+                className="rounded-md border border-border/60 p-1.5"
+                data-testid={`main-control-trace-entry-${entry.name}`}
+              >
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() =>
+                    setExpanded((prev) =>
+                      prev.includes(entry.callId)
+                        ? prev.filter((id) => id !== entry.callId)
+                        : [...prev, entry.callId],
+                    )
+                  }
+                  data-testid={`main-control-trace-toggle-${entry.name}`}
+                  className="flex w-full flex-wrap items-center gap-1.5 text-left text-xs"
+                >
+                  <StepIcon status={entry.status} />
+                  <span className="font-medium">{entry.title}</span>
+                  <code className="text-xs text-muted-foreground">{entry.name}</code>
+                  <span
+                    data-testid={`main-control-trace-status-${entry.callId}`}
+                    data-status={entry.status}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${STEP_STATUS_BADGE[entry.status].className}`}
+                  >
+                    {t(STEP_STATUS_BADGE[entry.status].key)}
+                  </span>
+                  {entry.durationMs !== undefined ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t("mainControl.traceDuration", { ms: entry.durationMs })}
+                    </span>
+                  ) : null}
+                  <span className="ml-auto text-xs text-primary">
+                    {open ? t("mainControl.traceHideRaw") : t("mainControl.traceShowRaw")}
+                  </span>
+                </button>
+                <p className="mt-0.5 text-xs text-muted-foreground">{entry.summary}</p>
+                <p className="text-xs text-muted-foreground" data-testid={`main-control-trace-input-${entry.name}`}>
+                  {t("mainControl.traceInput", { input: entry.input })}
+                </p>
+                {entry.error ? (
+                  <p className="text-xs text-destructive">
+                    {t("mainControl.traceFailure", { reason: entry.error })}
+                  </p>
+                ) : null}
+                {entry.details.length > 0 ? (
+                  <ul className="mt-0.5 flex flex-col gap-0.5">
+                    {entry.details.map((detail, index) => (
+                      <li key={`${detail.label}-${index}`} className="text-xs text-muted-foreground">
+                        {detail.label}：{detail.value}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {open ? (
+                  <pre
+                    className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-1 text-xs"
+                    data-testid={`main-control-trace-raw-${entry.name}`}
+                  >
+                    {(entry.error ?? entry.result ?? t("mainControl.traceNoResult")).slice(0, 4000)}
+                  </pre>
+                ) : null}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export function MainControlRunPanels(props: MainControlRunPanelsProps) {
   const {
     activitiesEmptyKey,
@@ -70,136 +233,23 @@ export function MainControlRunPanels(props: MainControlRunPanelsProps) {
   return (
     <>
       {tab === "run" && (
-      <div className="rounded-lg border p-2" data-testid="main-control-activities">
-        <h3 className="mb-1 flex flex-wrap items-center gap-2 text-xs font-semibold">
-          {t("mainControl.activitiesTitle", { count: displayActivities.length })}
-          {replaySnapshot ? (
-            <span className="text-xs font-normal text-muted-foreground" data-testid="main-control-activities-replay">
-              {t("mainControl.traceReplay")}
-            </span>
-          ) : null}
-        </h3>
-        {novelConfig.stageJournalEnabled === false ? (
-          <p className="text-xs text-muted-foreground" data-testid="main-control-stage-journal-off">
-            {t("mainControl.stageJournalOff")}
-          </p>
-        ) : null}
-        {displayActivities.length === 0 ? (
-          // TASK-014 / RV-06：四种「空」必须说成四件事——快照不存在 / 快照损坏 /
-          // 快照存在但那次没有阶段事件 / 本次运行没有阶段事件。
-          <p className="text-xs text-muted-foreground" data-testid="main-control-activities-empty">
-            {t(activitiesEmptyKey)}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-0.5">
-            {displayActivities.map((activity) => (
-              <li key={activity.key} className="text-xs" data-testid={`main-control-activity-${activity.kind}`}>
-                <span className="mr-1 font-medium">
-                  {ACTIVITY_KIND_LABEL_KEYS[activity.kind]
-                    ? t(ACTIVITY_KIND_LABEL_KEYS[activity.kind] as string)
-                    : activity.kind}
-                </span>
-                <span className="text-muted-foreground">{activity.title}</span>
-                {activity.content ? (
-                  <span className="ml-1 text-muted-foreground">
-                    {activity.content.length > 240 ? `${activity.content.slice(0, 240)}…` : activity.content}
-                  </span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-      )}
-
-      {tab === "run" && (
-      <div className="rounded-lg border p-2" data-testid="main-control-trace">
-        <h3 className="mb-1 flex items-center gap-2 text-xs font-semibold">
-          {t("mainControl.traceTitle", { count: trace.length })}
-          {replaySnapshot ? (
-            <span className="text-xs font-normal text-muted-foreground" data-testid="main-control-trace-replay">
-              {t("mainControl.traceReplay")}
-            </span>
-          ) : null}
-        </h3>
-        {trace.length === 0 ? (
-          <p className="text-xs text-muted-foreground" data-testid="main-control-trace-empty">
-            {t(traceEmptyKey)}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-1.5">
-            {trace.map((entry) => {
-              const open = expanded.includes(entry.callId)
-              return (
-                <li
-                  key={entry.callId}
-                  className="rounded-md border border-border/60 p-1.5"
-                  data-testid={`main-control-trace-entry-${entry.name}`}
-                >
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    onClick={() =>
-                      setExpanded((prev) =>
-                        prev.includes(entry.callId)
-                          ? prev.filter((id) => id !== entry.callId)
-                          : [...prev, entry.callId],
-                      )
-                    }
-                    data-testid={`main-control-trace-toggle-${entry.name}`}
-                    className="flex w-full flex-wrap items-center gap-1.5 text-left text-xs"
-                  >
-                    <StepIcon status={entry.status} />
-                    <span className="font-medium">{entry.title}</span>
-                    <code className="text-xs text-muted-foreground">{entry.name}</code>
-                    <span
-                      data-testid={`main-control-trace-status-${entry.callId}`}
-                      data-status={entry.status}
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${STEP_STATUS_BADGE[entry.status].className}`}
-                    >
-                      {t(STEP_STATUS_BADGE[entry.status].key)}
-                    </span>
-                    {entry.durationMs !== undefined ? (
-                      <span className="text-xs text-muted-foreground">
-                        {t("mainControl.traceDuration", { ms: entry.durationMs })}
-                      </span>
-                    ) : null}
-                    <span className="ml-auto text-xs text-primary">
-                      {open ? t("mainControl.traceHideRaw") : t("mainControl.traceShowRaw")}
-                    </span>
-                  </button>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{entry.summary}</p>
-                  <p className="text-xs text-muted-foreground" data-testid={`main-control-trace-input-${entry.name}`}>
-                    {t("mainControl.traceInput", { input: entry.input })}
-                  </p>
-                  {entry.error ? (
-                    <p className="text-xs text-destructive">
-                      {t("mainControl.traceFailure", { reason: entry.error })}
-                    </p>
-                  ) : null}
-                  {entry.details.length > 0 ? (
-                    <ul className="mt-0.5 flex flex-col gap-0.5">
-                      {entry.details.map((detail, index) => (
-                        <li key={`${detail.label}-${index}`} className="text-xs text-muted-foreground">
-                          {detail.label}：{detail.value}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {open ? (
-                    <pre
-                      className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted/40 p-1 text-xs"
-                      data-testid={`main-control-trace-raw-${entry.name}`}
-                    >
-                      {(entry.error ?? entry.result ?? t("mainControl.traceNoResult")).slice(0, 4000)}
-                    </pre>
-                  ) : null}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <MainControlActivitiesCard
+            activitiesEmptyKey={activitiesEmptyKey}
+            displayActivities={displayActivities}
+            replaySnapshot={replaySnapshot}
+            stageJournalEnabled={novelConfig.stageJournalEnabled}
+            t={t}
+          />
+          <MainControlTraceCard
+            expanded={expanded}
+            replaySnapshot={replaySnapshot}
+            setExpanded={setExpanded}
+            t={t}
+            trace={trace}
+            traceEmptyKey={traceEmptyKey}
+          />
+        </div>
       )}
 
       {tab === "drafts" && (

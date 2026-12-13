@@ -130,7 +130,7 @@ export function ReportPhaseCenter({
           <>
             {currentReport && currentReport.characterAnalyses.length > 0 && (
               <div className="shrink-0 border-b px-3 py-2" data-testid="sim-score-overview">
-                <div className={currentReport.branches.length > 0 ? "grid gap-4 md:grid-cols-2" : "max-w-3xl"}>
+                <div className={currentReport.branches.length > 0 ? "grid gap-4 md:grid-cols-2" : "w-full"}>
                   <div>
                     <div className="mb-1 text-xs font-medium">人设一致性评分</div>
                     <div className="space-y-1">

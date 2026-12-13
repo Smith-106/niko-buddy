@@ -27,6 +27,7 @@ import { WorkflowTemplatePanel } from "./workflow-template-panel"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, ChevronRight, Download, Eye, FileSearch, RefreshCw, Wrench } from "lucide-react"
 import { ask } from "@tauri-apps/plugin-dialog"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { pickSave, writeFileAtomic } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import {
@@ -447,32 +448,40 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
             <h3 className="text-sm font-semibold text-foreground">
               {HEALTH_STATUS_ZH[g.status]}（{g.items.length}）
             </h3>
-            {g.items.map((item) => (
-              <HealthItemRow
-                key={item.id}
-                item={item}
-                recovering={props.recovering}
-                onRecover={props.onRecover}
-              />
-            ))}
+            <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+              {g.items.map((item) => (
+                <HealthItemRow
+                  key={item.id}
+                  item={item}
+                  recovering={props.recovering}
+                  onRecover={props.onRecover}
+                />
+              ))}
+            </div>
           </div>
         ),
       )}
-      <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
-        <FileSearch className="h-4 w-4" />
-        导出历史溯源（J14 反查入口）
-      </h3>
-      <HistoryViewSection historyView={props.historyView} />
-      <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
-        <Eye className="h-4 w-4" />
-        诊断包导出
-      </h3>
-      <BundleSection
-        preview={props.bundlePreview}
-        bundleNote={props.bundleNote}
-        onPreviewBundle={props.onPreviewBundle}
-        onExportBundle={props.onExportBundle}
-      />
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-2">
+          <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
+            <FileSearch className="h-4 w-4" />
+            导出历史溯源（J14 反查入口）
+          </h3>
+          <HistoryViewSection historyView={props.historyView} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-2">
+          <h3 className="flex items-center gap-1 text-sm font-semibold text-foreground">
+            <Eye className="h-4 w-4" />
+            诊断包导出
+          </h3>
+          <BundleSection
+            preview={props.bundlePreview}
+            bundleNote={props.bundleNote}
+            onPreviewBundle={props.onPreviewBundle}
+            onExportBundle={props.onExportBundle}
+          />
+        </div>
+      </div>
       <p className="flex items-center gap-1 text-xs text-muted-foreground">
         <AlertTriangle className="h-3 w-3" />
         诊断数据仅保存在本地，不会自动上传；删除项目、覆盖正文等危险操作不在此执行。
@@ -489,7 +498,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
           />
           <span>只读审计（提示词 / 方法论 / 模板 / 技能覆盖 / 叙事结构 / 设置盘点）</span>
         </summary>
-        <div className="mt-3 space-y-4">
+        <div className="mt-3 grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
           <PromptRegistryPanel projectPath={report.projectPath} />
           <MethodologyPanel />
           <WorkflowTemplatePanel />
@@ -586,6 +595,62 @@ async function createAuthorizedBundlePreview(params: {
     bundle,
     targetPath: "diagnostic-bundle.json（由保存对话框确认）",
   })
+}
+
+function DiagnosticsCenterStateGate({
+  hasProject,
+  loading,
+  loadError,
+  noProjectText,
+  onRetry,
+}: {
+  hasProject: boolean
+  loading: boolean
+  loadError: string | null
+  noProjectText: string
+  onRetry: () => void
+}) {
+  if (!hasProject) {
+    return (
+      <section data-testid="diagnostics-center-empty" className="flex h-full w-full flex-col">
+        <EditorialEmptyState
+          className="flex-1"
+          icon={<FileSearch className="h-5 w-5" />}
+          title="诊断中心"
+          description={noProjectText}
+        />
+      </section>
+    )
+  }
+  if (loadError) {
+    return (
+      <section data-testid="diagnostics-center-error" role="alert" className="flex h-full w-full flex-col">
+        <EditorialEmptyState
+          className="flex-1"
+          icon={<AlertTriangle className="h-5 w-5 text-destructive" />}
+          title="诊断检测失败"
+          description={loadError}
+          primaryAction={{
+            label: "重试",
+            onClick: onRetry,
+            testId: "diagnostics-retry",
+            disabled: loading,
+            icon: <RefreshCw className="h-3.5 w-3.5" />,
+          }}
+        />
+      </section>
+    )
+  }
+  return (
+    <section data-testid="diagnostics-center-loading" className="flex h-full w-full flex-col">
+      <EditorialEmptyState
+        className="flex-1"
+        icon={<RefreshCw className="h-5 w-5 animate-spin" />}
+        title="正在检测…"
+        description="正在采集项目健康状态与导出历史记录。"
+      />
+    </section>
+  )
 }
 
 export function DiagnosticsCenterView() {
@@ -791,44 +856,15 @@ export function DiagnosticsCenterView() {
     }
   }, [bundlePreview, report])
 
-  if (!projectPath) {
+  if (!projectPath || !report) {
     return (
-      <section data-testid="diagnostics-center-empty" className="flex h-full items-center justify-center p-4">
-        <p className="text-sm text-muted-foreground">
-          {tOr("novel.diagnostics.noProject", "请先打开一个项目再使用诊断中心。")}
-        </p>
-      </section>
-    )
-  }
-  if (!report && loadError) {
-    return (
-      <section
-        data-testid="diagnostics-center-error"
-        role="alert"
-        className="flex h-full flex-col items-center justify-center gap-3 p-4"
-      >
-        <p className="flex items-center gap-1.5 text-sm text-destructive">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>诊断检测失败：{loadError}</span>
-        </p>
-        <button
-          type="button"
-          data-testid="diagnostics-retry"
-          disabled={loading}
-          onClick={() => void refresh()}
-          className="flex items-center gap-1 rounded border border-border px-3 py-1.5 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          重试
-        </button>
-      </section>
-    )
-  }
-  if (!report) {
-    return (
-      <section data-testid="diagnostics-center-loading" className="flex h-full items-center justify-center p-4">
-        <p className="text-sm text-muted-foreground">正在检测…</p>
-      </section>
+      <DiagnosticsCenterStateGate
+        hasProject={Boolean(projectPath)}
+        loading={loading}
+        loadError={loadError}
+        noProjectText={tOr("novel.diagnostics.noProject", "请先打开一个项目再使用诊断中心。")}
+        onRetry={() => void refresh()}
+      />
     )
   }
   return (

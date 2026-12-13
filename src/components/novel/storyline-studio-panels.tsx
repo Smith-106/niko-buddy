@@ -16,6 +16,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import type { SubplotStatus } from "@/lib/novel"
 import {
   computeSwimlaneSpan,
@@ -47,7 +48,7 @@ const STATUS_COLUMNS: readonly SubplotStatus[] = ["proposed", "active", "paused"
 export function StorylineKpiBar({ kpis }: { readonly kpis: StorylineKpis }) {
   const { t } = useTranslation()
   return (
-    <div data-testid="storyline-kpis" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+    <div data-testid="storyline-kpis" className="grid grid-cols-2 gap-2.5 @[640px]/studio:grid-cols-4">
       <div className="editorial-paper-sheet px-3 py-2.5">
         <span className="text-[11px] text-muted-foreground">{t("visualStudio.storyline.kpiTotal")}</span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
@@ -98,13 +99,15 @@ export function StorylineSwimlaneBoard({
   const { t } = useTranslation()
   if (tracks.length === 0) {
     return (
-      <div
-        data-testid="storyline-swimlane-empty"
-        className="editorial-paper-sheet flex flex-col items-center justify-center gap-2 p-8 text-center"
-      >
-        <GitBranch className="h-7 w-7 text-muted-foreground" aria-hidden="true" />
-        <p className="text-sm font-medium text-foreground">{t("visualStudio.storyline.empty")}</p>
-        <p className="text-xs text-muted-foreground">{t("visualStudio.storyline.emptyHint")}</p>
+      <div className="editorial-paper-sheet flex min-h-[340px] flex-1 flex-col">
+        <EditorialEmptyState
+          testId="storyline-swimlane-empty"
+          surface="plain"
+          className="flex-1"
+          icon={<GitBranch className="h-5 w-5" />}
+          title={t("visualStudio.storyline.empty")}
+          description={t("visualStudio.storyline.emptyHint")}
+        />
       </div>
     )
   }
@@ -121,7 +124,7 @@ export function StorylineSwimlaneBoard({
   ]
 
   return (
-    <div data-testid="storyline-swimlane-board" className="editorial-paper-sheet overflow-x-auto p-4">
+    <div data-testid="storyline-swimlane-board" className="editorial-paper-sheet min-w-0 overflow-x-auto p-4">
       <div className="flex min-w-[560px] flex-col gap-3">
         <div className="grid grid-cols-[minmax(180px,240px)_1fr] items-center gap-4 border-b border-border/70 pb-2 text-[11px] text-muted-foreground">
           <span className="font-medium">{t("visualStudio.storyline.trackColumnLabel")}</span>
@@ -221,14 +224,14 @@ export function StorylineStageBoard({
 }) {
   const { t } = useTranslation()
   return (
-    <div data-testid="storyline-stage-board" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+    <div data-testid="storyline-stage-board" className="grid flex-1 grid-cols-1 gap-3 @[640px]/board:grid-cols-2 @[1024px]/board:grid-cols-4">
       {STATUS_COLUMNS.map((colStatus) => {
         const items = tracks.filter((tr) => tr.status === colStatus)
         return (
           <section
             key={colStatus}
             data-testid={`storyline-col-${colStatus}`}
-            className="editorial-paper-sheet flex flex-col gap-2.5 p-3"
+            className="editorial-paper-sheet flex min-h-[260px] flex-col gap-2.5 p-3"
           >
             <div className="flex items-center justify-between border-b border-border/65 pb-2">
               <h3 className="text-xs font-semibold text-foreground">
@@ -239,7 +242,7 @@ export function StorylineStageBoard({
               </span>
             </div>
             {items.length === 0 ? (
-              <p className="py-4 text-center text-[11px] text-muted-foreground">
+              <p className="flex flex-1 items-center justify-center py-4 text-center text-[11px] text-muted-foreground">
                 {t("visualStudio.storyline.columnEmpty")}
               </p>
             ) : (
@@ -604,7 +607,7 @@ export function StorylineInspectorDrawer({
   return (
     <aside
       data-testid="storyline-inspector"
-      className="editorial-paper-sheet flex flex-col gap-3 p-4"
+      className="editorial-paper-sheet flex flex-col gap-3 p-4 @[1024px]/studio:sticky @[1024px]/studio:top-0"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2.5">
         <h2 className="text-sm font-semibold text-foreground">

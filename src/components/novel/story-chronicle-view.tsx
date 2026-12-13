@@ -12,6 +12,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Calendar, Clock, RefreshCw, Search } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { EditorialStudioBody } from "@/components/ui/editorial-studio-shell"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
@@ -481,12 +483,13 @@ export function StoryChronicleView(props: StoryChronicleViewProps = {}) {
 
   if (!ctrl.project) {
     return (
-      <div
-        data-testid="chronicle-no-project"
-        className="editorial-studio-canvas flex h-full items-center justify-center p-6 text-sm text-muted-foreground"
-      >
-        {t("visualStudio.chronicle.noProject")}
-      </div>
+      <EditorialEmptyState
+        testId="chronicle-no-project"
+        className="editorial-studio-canvas h-full"
+        icon={<Clock className="h-5 w-5" />}
+        title={t("visualStudio.chronicle.noProject")}
+        description={t("visualStudio.chronicle.noProjectHint")}
+      />
     )
   }
 
@@ -495,8 +498,8 @@ export function StoryChronicleView(props: StoryChronicleViewProps = {}) {
       data-testid="story-chronicle-view"
       className="editorial-studio-canvas flex h-full min-h-0 flex-col overflow-hidden"
     >
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/75 bg-card/90 px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/75 bg-card/90 px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <Clock className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
@@ -507,7 +510,7 @@ export function StoryChronicleView(props: StoryChronicleViewProps = {}) {
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             data-testid="chronicle-calendar-toggle"
@@ -530,57 +533,63 @@ export function StoryChronicleView(props: StoryChronicleViewProps = {}) {
         </div>
       </header>
 
-      <div className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4">
-          {ctrl.loadErrorMsg || ctrl.saveErrorMsg ? (
-            <div
-              role="alert"
-              data-testid="chronicle-error-alert"
-              className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-            >
-              {ctrl.loadErrorMsg
-                ? t("visualStudio.chronicle.loadError", { error: ctrl.loadErrorMsg })
-                : t("visualStudio.chronicle.saveError", { error: ctrl.saveErrorMsg ?? "" })}
-            </div>
-          ) : null}
-          {ctrl.missingChapterNum !== null ? (
-            <div
-              role="status"
-              data-testid="chronicle-status-notice"
-              className="rounded-xl border border-warning/45 bg-warning/15 px-3.5 py-2 text-xs text-warning-foreground"
-            >
-              {t("visualStudio.chronicle.chapterFileNotFound", { num: ctrl.missingChapterNum })}
-            </div>
-          ) : null}
-          <ChronicleKpiBar kpis={ctrl.kpis} />
+      <EditorialStudioBody>
+        {ctrl.loadErrorMsg || ctrl.saveErrorMsg ? (
+          <div
+            role="alert"
+            data-testid="chronicle-error-alert"
+            className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
+          >
+            {ctrl.loadErrorMsg
+              ? t("visualStudio.chronicle.loadError", { error: ctrl.loadErrorMsg })
+              : t("visualStudio.chronicle.saveError", { error: ctrl.saveErrorMsg ?? "" })}
+          </div>
+        ) : null}
+        {ctrl.missingChapterNum !== null ? (
+          <div
+            role="status"
+            data-testid="chronicle-status-notice"
+            className="rounded-xl border border-warning/45 bg-warning/15 px-3.5 py-2 text-xs text-warning-foreground"
+          >
+            {t("visualStudio.chronicle.chapterFileNotFound", { num: ctrl.missingChapterNum })}
+          </div>
+        ) : null}
+        <ChronicleKpiBar kpis={ctrl.kpis} />
 
-          {ctrl.showCalendarEditor ? (
-            <ChronicleCalendarEditor
-              key={`${ctrl.project.path}:${ctrl.timeline.serial}`}
-              calendar={ctrl.timeline.calendar}
-              saving={ctrl.saving}
-              writeDisabled={Boolean(ctrl.loadErrorMsg)}
-              onSaveCalendar={(next) => ctrl.handleSaveCalendar(next)}
-              onClose={() => ctrl.setShowCalendarEditor(false)}
-            />
-          ) : null}
-
-          <ChronicleFilterToolbar
-            trackFilter={ctrl.trackFilter}
-            importance={ctrl.importance}
-            search={ctrl.search}
-            eraFilter={ctrl.eraFilter}
-            eras={ctrl.eras}
-            rangeFrom={ctrl.rangeFrom}
-            rangeTo={ctrl.rangeTo}
-            onTrackFilterChange={ctrl.setTrackFilter}
-            onImportanceChange={ctrl.setImportance}
-            onSearchChange={ctrl.setSearch}
-            onEraChange={ctrl.setEraFilter}
-            onRangeFromChange={ctrl.setRangeFrom}
-            onRangeToChange={ctrl.setRangeTo}
+        {ctrl.showCalendarEditor ? (
+          <ChronicleCalendarEditor
+            key={`${ctrl.project.path}:${ctrl.timeline.serial}`}
+            calendar={ctrl.timeline.calendar}
+            saving={ctrl.saving}
+            writeDisabled={Boolean(ctrl.loadErrorMsg)}
+            onSaveCalendar={(next) => ctrl.handleSaveCalendar(next)}
+            onClose={() => ctrl.setShowCalendarEditor(false)}
           />
+        ) : null}
 
+        <ChronicleFilterToolbar
+          trackFilter={ctrl.trackFilter}
+          importance={ctrl.importance}
+          search={ctrl.search}
+          eraFilter={ctrl.eraFilter}
+          eras={ctrl.eras}
+          rangeFrom={ctrl.rangeFrom}
+          rangeTo={ctrl.rangeTo}
+          onTrackFilterChange={ctrl.setTrackFilter}
+          onImportanceChange={ctrl.setImportance}
+          onSearchChange={ctrl.setSearch}
+          onEraChange={ctrl.setEraFilter}
+          onRangeFromChange={ctrl.setRangeFrom}
+          onRangeToChange={ctrl.setRangeTo}
+        />
+
+        <div
+          className={
+            ctrl.trackFilter === "dual"
+              ? "grid flex-1 grid-cols-1 items-start gap-4 @[1120px]/studio:grid-cols-2"
+              : "flex flex-1 flex-col gap-4"
+          }
+        >
           {ctrl.trackFilter !== "story" ? (
             <ChronicleWorldTrackSection
               events={ctrl.filteredWorld}
@@ -601,7 +610,7 @@ export function StoryChronicleView(props: StoryChronicleViewProps = {}) {
             />
           ) : null}
         </div>
-      </div>
+      </EditorialStudioBody>
     </div>
   )
 }

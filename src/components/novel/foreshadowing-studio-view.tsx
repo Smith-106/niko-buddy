@@ -15,6 +15,8 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
+import { GitBranch } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -657,12 +659,14 @@ export function ForeshadowingStudioView({
 
   if (!projectPath) {
     return (
-      <div data-testid="foreshadowing-studio-no-project" className="flex h-full flex-col gap-3 p-6">
-        <h1 className="text-lg font-semibold text-foreground">
-          {t("visualStudio.foreshadowingStudio.title")}
-        </h1>
-        <p className="text-sm text-muted-foreground">{t("novel.statusDashboard.noProject")}</p>
-      </div>
+      <EditorialEmptyState
+        testId="foreshadowing-studio-no-project"
+        className="h-full"
+        icon={<GitBranch className="h-5 w-5" />}
+        title={t("visualStudio.foreshadowingStudio.title")}
+        titleAs="h1"
+        description={t("novel.statusDashboard.noProject")}
+      />
     )
   }
 

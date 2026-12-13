@@ -10,6 +10,7 @@ import { resolveMarkdownImageSrc } from "@/lib/markdown-image-resolver"
 import { findRawSourceForImage, imageUrlToAbsolute } from "@/lib/raw-source-resolver"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { Pagination } from "@/components/ui/pagination"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { toErrorMessage } from "@/lib/utils"
 import {
   SearchHitlAliasToolbar,
@@ -250,6 +251,48 @@ function SearchFilterChips({
   )
 }
 
+function SearchEmptyBody({
+  searching,
+  hasSearched,
+  novelMode,
+  query,
+  t,
+}: {
+  searching: boolean
+  hasSearched: boolean
+  novelMode: boolean
+  query: string
+  t: ReturnType<typeof useTranslation>["t"]
+}) {
+  if (searching) {
+    return (
+      <EditorialEmptyState
+        className="min-h-0 flex-1 overflow-y-auto"
+        icon={<Search className="h-5 w-5 animate-pulse" />}
+        title={t("search.searching")}
+      />
+    )
+  }
+  if (!hasSearched) {
+    return (
+      <EditorialEmptyState
+        className="min-h-0 flex-1 overflow-y-auto"
+        icon={<Search className="h-5 w-5" />}
+        title={t("search.pressEnter")}
+        description={t(novelMode ? "novel.search.emptyHint" : "search.emptyHint")}
+      />
+    )
+  }
+  return (
+    <EditorialEmptyState
+      className="min-h-0 flex-1 overflow-y-auto"
+      icon={<Search className="h-5 w-5" />}
+      title={t(novelMode ? "novel.search.noResults" : "search.noResults")}
+      description={<span className="font-semibold text-foreground">"{query}"</span>}
+    />
+  )
+}
+
 export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   const { t } = useTranslation()
   const novelMode = useWikiStore((s) => s.novelMode)
@@ -402,8 +445,8 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 border-b px-4 py-3">
+    <div className="editorial-studio-canvas flex h-full flex-col overflow-hidden">
+      <div className="shrink-0 border-b border-border/75 bg-card/85 px-4 py-3">
         <h1 className="sr-only">{t(novelMode ? "novel.search.title" : "search.title")}</h1>
         <form
           className="flex items-center gap-2"
@@ -473,20 +516,14 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
        * doesn't push the text list off-screen, both areas scroll
        * inside themselves."
        */}
-      {searching ? (
-        <div className="flex-1 p-4 text-center text-sm text-muted-foreground">
-          {t("search.searching")}
-        </div>
-      ) : !hasSearched ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
-          <Search className="h-8 w-8 text-muted-foreground" />
-          <p>{t("search.pressEnter")}</p>
-          <p className="max-w-md text-xs text-muted-foreground">{t(novelMode ? "novel.search.emptyHint" : "search.emptyHint")}</p>
-        </div>
-      ) : results.length === 0 ? (
-        <div className="flex-1 p-4 text-center text-sm text-muted-foreground">
-          {t(novelMode ? "novel.search.noResults" : "search.noResults")} <span className="font-medium">"{query}"</span>
-        </div>
+      {searching || !hasSearched || results.length === 0 ? (
+        <SearchEmptyBody
+          searching={searching}
+          hasSearched={hasSearched}
+          novelMode={novelMode}
+          query={query}
+          t={t}
+        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 px-3 pt-3 pb-1 text-xs tabular-nums text-muted-foreground">

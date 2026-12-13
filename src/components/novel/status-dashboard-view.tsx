@@ -34,6 +34,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { BarChart3, Loader2 } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { applyGraphFilters, DEFAULT_GRAPH_FILTERS } from "@/lib/graph-filters"
 import type { GraphEdge, GraphNode } from "@/lib/wiki-graph"
@@ -356,23 +358,26 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
 
   if (!project) {
     return (
-      <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
-        <h1 className="text-lg font-semibold">{t("novel.statusDashboard.title", { defaultValue: "状态总览" })}</h1>
-        <p data-testid="dashboard-no-project" className="text-sm text-muted-foreground">
-          {t("novel.statusDashboard.noProject", { defaultValue: "未打开项目。" })}
-        </p>
-      </div>
+      <EditorialEmptyState
+        testId="dashboard-no-project"
+        className="h-full"
+        icon={<BarChart3 className="h-5 w-5" />}
+        title={t("novel.statusDashboard.title", { defaultValue: "状态总览" })}
+        titleAs="h1"
+        description={t("novel.statusDashboard.noProject", { defaultValue: "未打开项目。" })}
+      />
     )
   }
 
   if (loading && !data) {
     return (
-      <div className="flex h-full flex-col gap-4 overflow-y-auto p-4">
-        <h1 className="text-lg font-semibold">{t("novel.statusDashboard.title", { defaultValue: "状态总览" })}</h1>
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("novel.statusDashboard.loading", { defaultValue: "加载中..." })}
-        </p>
-      </div>
+      <EditorialEmptyState
+        className="h-full"
+        icon={<Loader2 className="h-5 w-5 animate-spin" />}
+        title={t("novel.statusDashboard.title", { defaultValue: "状态总览" })}
+        titleAs="h1"
+        description={<span role="status">{t("novel.statusDashboard.loading", { defaultValue: "加载中..." })}</span>}
+      />
     )
   }
 

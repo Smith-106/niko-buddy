@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Star, Copy, Trash2, Search } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
@@ -59,18 +60,15 @@ export function FavoriteListView() {
 
   if (favorites.length === 0) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
-        <Star className="h-12 w-12 opacity-30" />
-        <p className="text-sm">{t("skillLibrary.noFavorites")}</p>
-        <p className="text-xs">{t("skillLibrary.favoriteHint")}</p>
-        <button
-          type="button"
-          className="mt-2 rounded border border-border px-3 py-1.5 text-sm text-foreground"
-          onClick={() => setActiveView("skillLibrary")}
-        >
-          去技能库挑一个
-        </button>
-      </div>
+      <EditorialEmptyState
+        icon={<Star className="h-5 w-5" />}
+        title={t("skillLibrary.noFavorites")}
+        description={t("skillLibrary.favoriteHint")}
+        primaryAction={{
+          label: "去技能库挑一个",
+          onClick: () => setActiveView("skillLibrary"),
+        }}
+      />
     )
   }
 
@@ -91,23 +89,27 @@ export function FavoriteListView() {
       </div>
 
       {/* 收藏列表 */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {filteredFavorites.map((entry) => (
-            <FavoriteCard
-              key={entry.favoriteId}
-              entry={entry}
-              isCurrentProject={!!project && (project.path === entry.originProjectPath || entry.source === "built-in")}
-              hasCurrentProject={!!project}
-              copying={copyingId === entry.favoriteId}
-              onCopy={() => handleCopy(entry.favoriteId)}
-              onRemove={() => handleRemove(entry.favoriteId, entry.snapshot.name)}
-            />
-          ))}
-        </div>
-        {filteredFavorites.length === 0 && (
-          <div className="py-8 text-center text-sm text-muted-foreground">
-            没有匹配的收藏
+      <div className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
+        {filteredFavorites.length === 0 ? (
+          <EditorialEmptyState
+            surface="plain"
+            className="flex-1 min-h-[320px]"
+            icon={<Search className="h-5 w-5" />}
+            title="没有匹配的收藏"
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {filteredFavorites.map((entry) => (
+              <FavoriteCard
+                key={entry.favoriteId}
+                entry={entry}
+                isCurrentProject={!!project && (project.path === entry.originProjectPath || entry.source === "built-in")}
+                hasCurrentProject={!!project}
+                copying={copyingId === entry.favoriteId}
+                onCopy={() => handleCopy(entry.favoriteId)}
+                onRemove={() => handleRemove(entry.favoriteId, entry.snapshot.name)}
+              />
+            ))}
           </div>
         )}
       </div>

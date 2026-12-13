@@ -435,7 +435,7 @@ export function CorkboardDndCanvas({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-0 flex-1 flex-col space-y-3">
       {draft && (
         <CorkboardDraftPreviewBanner
           draft={draft}
@@ -448,7 +448,7 @@ export function CorkboardDndCanvas({
         {mode === "canvas" ? (
           <div
             data-testid="corkboard-2d-canvas"
-            className="relative min-h-[460px] w-full overflow-auto rounded-lg border bg-muted/20"
+            className="relative min-h-[560px] flex-1 w-full overflow-auto rounded-lg border bg-muted/20"
           >
             {orderedCards.map((card) => (
               <Draggable2DCorkboardCard

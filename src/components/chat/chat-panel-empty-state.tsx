@@ -1,6 +1,7 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 import { useTranslation } from "react-i18next"
 import { Settings2, Sparkles } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { resolveEffectiveChatLlmConfig } from "./chat-panel-llm-config"
@@ -32,58 +33,52 @@ export function ChatPanelEmptyState({ onSuggest }: ChatPanelEmptyStateProps) {
     : null
   const modelReady = effectiveLlm ? hasUsableLlm(effectiveLlm) : true
 
+  const suggestions = novelMode
+    ? [
+        t("novel.chat.suggestWorldview"),
+        t("novel.chat.suggestNextChapter"),
+        t("novel.chat.suggestCharacterArc"),
+      ]
+    : [
+        t("chat.suggestKnowledgeStructure"),
+        t("chat.suggestConceptRelations"),
+        t("chat.suggestCompareSources"),
+      ]
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-muted/20 p-4 sm:p-5 subtle-scroll">
-      <div className="mx-auto my-auto w-full max-w-md text-center">
-        <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
-          <Sparkles className="h-5 w-5 shrink-0" />
-        </div>
-        <h3 className="text-sm font-medium text-foreground sm:text-base">
-          {t(novelMode ? "novel.chat.startNewConversation" : "chat.startNewConversation")}
-        </h3>
-        <p className="mt-1 text-xs text-muted-foreground sm:text-sm">
-          {t(novelMode ? "novel.chat.clickNewChatToBegin" : "chat.clickNewChatToBegin")}
-        </p>
-        {!modelReady && setActiveView ? (
-          <div className="mt-3">
-            <button
-              type="button"
-              data-testid="chat-empty-configure-model"
-              onClick={() => {
-                setActiveSettingsCategory?.("llm")
-                setActiveView("settings")
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground elevation-1 transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Settings2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {t("chat.configureModelCta")}
-            </button>
-          </div>
-        ) : null}
-        <div className="mt-3.5 flex flex-wrap justify-center gap-1.5 sm:mt-4 sm:gap-2">
-          {(novelMode
-            ? [
-                t("novel.chat.suggestWorldview"),
-                t("novel.chat.suggestNextChapter"),
-                t("novel.chat.suggestCharacterArc"),
-              ]
-            : [
-                t("chat.suggestKnowledgeStructure"),
-                t("chat.suggestConceptRelations"),
-                t("chat.suggestCompareSources"),
-              ]
-          ).map((suggestion) => (
+    <div className="editorial-studio-canvas subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <EditorialEmptyState
+        className="min-h-full flex-1 p-4 sm:p-6"
+        icon={<Sparkles className="h-5 w-5 text-primary" />}
+        title={t(novelMode ? "novel.chat.startNewConversation" : "chat.startNewConversation")}
+        description={t(novelMode ? "novel.chat.clickNewChatToBegin" : "chat.clickNewChatToBegin")}
+        primaryAction={
+          !modelReady && setActiveView
+            ? {
+                label: t("chat.configureModelCta"),
+                testId: "chat-empty-configure-model",
+                icon: <Settings2 className="h-3.5 w-3.5" />,
+                onClick: () => {
+                  setActiveSettingsCategory?.("llm")
+                  setActiveView("settings")
+                },
+              }
+            : undefined
+        }
+      >
+        <div className="flex w-full max-w-xl flex-wrap justify-center gap-2 pt-1">
+          {suggestions.map((suggestion) => (
             <button
               key={suggestion}
               type="button"
               onClick={() => onSuggest(suggestion)}
-              className="rounded-full border border-border bg-background px-3 py-1.5 text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="editorial-press rounded-full border border-border/75 bg-background px-3.5 py-1.5 text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {suggestion}
             </button>
           ))}
         </div>
-      </div>
+      </EditorialEmptyState>
     </div>
   )
 }

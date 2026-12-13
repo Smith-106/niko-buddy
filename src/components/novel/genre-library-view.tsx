@@ -24,6 +24,7 @@
 import { useEffect, useState } from "react"
 import { Database, Loader2 } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { CHANNELS, loadAssetLibrarySnapshot } from "@/lib/novel"
 import type { ChannelGenre, MainGenre, SubGenre } from "@/lib/novel/director"
 import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
@@ -128,7 +129,11 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
               data-testid={`genre-channel-${item.key}`}
               aria-pressed={item.key === channelKey}
               onClick={() => switchChannel(item.key)}
-              className="rounded border border-border px-2 py-1 text-xs"
+              className={`rounded-full border px-3 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                item.key === channelKey
+                  ? "border-primary/40 bg-accent font-semibold text-foreground"
+                  : "border-border/75 bg-card text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+              }`}
             >
               {item.label}
             </button>
@@ -140,51 +145,66 @@ export function GenreLibraryView({ projectPath, snapshot: snapshotOverride }: Ge
         <p className="text-base font-medium">先用右上角切换频道，再点一个主分类。下面是分类名，不是项目进度。</p>
       </ReportSection>
 
-      <div data-testid="genre-tree" className="flex flex-col gap-2">
-        <p data-testid="genre-tree-summary" className="text-xs text-muted-foreground">
-          {channel.label}：{channel.mainGenres.length} 主分类 · {countSubTypes(channel)} 子类型
-        </p>
-        <ul className="flex flex-wrap gap-1.5" aria-label="主分类">
-          {channel.mainGenres.map((main) => (
-            <li key={main.key}>
-              <button
-                type="button"
-                data-testid={`genre-main-${main.key}`}
-                aria-pressed={main.key === (selectedMain !== null ? selectedMain.key : "")}
-                onClick={() => setMainKey(main.key)}
-                className="rounded border border-border px-2 py-1 text-xs"
-              >
-                {main.label}（{main.subGenres.length}）
-              </button>
-            </li>
-          ))}
-        </ul>
-        {selectedMain !== null ? (
-          <div className="rounded-md border border-border bg-background px-3 py-2">
-            <p data-testid="genre-selected-main" className="text-sm font-medium text-foreground">
-              {selectedMain.label}
-            </p>
-            <ul className="mt-1 flex flex-wrap gap-1.5" aria-label={`${selectedMain.label}子类型`}>
-              {subTypes.map((sub) => (
-                <li
-                  key={sub.key}
-                  data-testid={`genre-sub-${sub.key}`}
-                  className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
-                >
-                  {sub.label}
+      <div
+        data-testid="genre-tree"
+        className="grid flex-1 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]"
+      >
+        <section className="flex flex-col gap-3 rounded-2xl border border-border/75 bg-card p-4 sm:p-5">
+          <p data-testid="genre-tree-summary" className="text-xs font-semibold tabular-nums text-muted-foreground">
+            {channel.label}：{channel.mainGenres.length} 主分类 · {countSubTypes(channel)} 子类型
+          </p>
+          <ul className="flex flex-wrap gap-2" aria-label="主分类">
+            {channel.mainGenres.map((main) => {
+              const pressed = main.key === (selectedMain !== null ? selectedMain.key : "")
+              return (
+                <li key={main.key}>
+                  <button
+                    type="button"
+                    data-testid={`genre-main-${main.key}`}
+                    aria-pressed={pressed}
+                    onClick={() => setMainKey(main.key)}
+                    className={`rounded-lg px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      pressed
+                        ? "bg-accent font-semibold text-foreground"
+                        : "bg-secondary/55 text-foreground hover:bg-accent/70"
+                    }`}
+                  >
+                    {main.label}（{main.subGenres.length}）
+                  </button>
                 </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </div>
+              )
+            })}
+          </ul>
+        </section>
 
-      <GenreSnapshotSection
-        loading={loading}
-        snapshot={snapshot}
-        snapshotError={snapshotError}
-        projectPath={projectPath}
-      />
+        <div className="flex min-w-0 flex-col gap-4">
+          {selectedMain !== null ? (
+            <section className="rounded-2xl border border-border/75 bg-card p-4 sm:p-5">
+              <p data-testid="genre-selected-main" className="text-[15px] font-semibold text-foreground">
+                {selectedMain.label}
+              </p>
+              <ul className="mt-3 flex flex-wrap gap-2" aria-label={`${selectedMain.label}子类型`}>
+                {subTypes.map((sub) => (
+                  <li
+                    key={sub.key}
+                    data-testid={`genre-sub-${sub.key}`}
+                    className="rounded-lg bg-secondary/75 px-2.5 py-1 text-xs text-foreground"
+                  >
+                    {sub.label}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <GenreSnapshotSection
+            loading={loading}
+            snapshot={snapshot}
+            snapshotError={snapshotError}
+            projectPath={projectPath}
+          />
+        </div>
+      </div>
     </ReportPage>
   )
 }
@@ -201,50 +221,68 @@ function GenreSnapshotSection({
   projectPath: string
 }) {
   return (
-    <div data-testid="genre-snapshot" className="w-fit max-w-full rounded-md border border-border bg-background px-3 py-2">
-      <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-        <Database className="h-3.5 w-3.5" />
+    <div
+      data-testid="genre-snapshot"
+      className="flex w-full flex-1 flex-col rounded-2xl border border-border/75 bg-card p-4 sm:p-5"
+    >
+      <div className="flex items-center gap-2 border-b border-border/70 pb-2.5 text-sm font-semibold text-foreground">
+        <Database className="h-4 w-4 text-muted-foreground" />
         本项目题材文件
         <span className="sr-only">genre_base.json</span>
       </div>
       {loading ? (
-        <p data-testid="genre-snapshot-loading" className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取题材基底库…
-        </p>
+        <EditorialEmptyState
+          surface="plain"
+          testId="genre-snapshot-loading"
+          className="flex-1 p-4 sm:p-5"
+          icon={<Loader2 className="h-4 w-4 animate-spin" />}
+          title="正在读取题材基底库…"
+        />
       ) : snapshot !== null && snapshot.present ? (
-        <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <div className="flex gap-1">
+        <dl className="mt-3 grid grid-cols-1 gap-3 text-xs text-muted-foreground sm:grid-cols-3">
+          <div className="rounded-xl bg-secondary/45 px-3 py-2">
             <dt>状态：</dt>
-            <dd data-testid="genre-snapshot-present">已生成</dd>
+            <dd data-testid="genre-snapshot-present" className="mt-0.5 text-sm font-semibold text-foreground">
+              已生成
+            </dd>
           </div>
-          <div className="flex gap-1">
+          <div className="rounded-xl bg-secondary/45 px-3 py-2">
             <dt>条目数：</dt>
-            <dd data-testid="genre-snapshot-count">{snapshot.entryCount} 条</dd>
+            <dd data-testid="genre-snapshot-count" className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
+              {snapshot.entryCount} 条
+            </dd>
           </div>
-          <div className="flex gap-1">
+          <div className="rounded-xl bg-secondary/45 px-3 py-2">
             <dt>内容哈希：</dt>
-            <dd data-testid="genre-snapshot-hash" className="font-mono">
+            <dd data-testid="genre-snapshot-hash" className="mt-0.5 truncate font-mono text-xs text-foreground">
               {snapshot.contentHash ?? "未知"}
             </dd>
           </div>
         </dl>
       ) : (
-        <div className="mt-1">
-          <p data-testid="genre-empty" className="text-xs text-muted-foreground">
-            未生成
-            <span className="sr-only">
-              {projectPath === ""
-                ? "（未指定项目路径）"
-                : "（本项目尚未生成 `.novel/asset-library/genre_base.json`）"}
-            </span>
-          </p>
+        <EditorialEmptyState
+          surface="plain"
+          testId="genre-empty"
+          className="flex-1 p-4 sm:p-5"
+          icon={<Database className="h-4 w-4" />}
+          title="未生成"
+          description={
+            projectPath === ""
+              ? "未指定项目路径，打开项目后可查看题材基底快照。"
+              : "本项目尚未生成题材基底快照，上方静态分类树仍可正常浏览。"
+          }
+        >
+          <span className="sr-only">
+            {projectPath === ""
+              ? "（未指定项目路径）"
+              : "（本项目尚未生成 `.novel/asset-library/genre_base.json`）"}
+          </span>
           {snapshotError !== null ? (
-            <p data-testid="genre-snapshot-error" className="mt-1 text-xs text-destructive">
+            <p data-testid="genre-snapshot-error" className="text-xs text-destructive">
               读取失败：{snapshotError}
             </p>
           ) : null}
-        </div>
+        </EditorialEmptyState>
       )}
     </div>
   )

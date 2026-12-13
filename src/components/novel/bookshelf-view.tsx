@@ -20,7 +20,9 @@
  */
 
 import { useEffect, useState } from "react"
-import { ReportCallout, ReportPage, ReportSection } from "./report-page"
+import { BookOpen, Loader2 } from "lucide-react"
+import { ReportPage, ReportSection } from "./report-page"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { loadBookLibrary } from "@/lib/novel"
 import type { BookLibraryEntry } from "@/lib/novel/character"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
@@ -132,27 +134,28 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
       }
     >
       {entries === null ? (
-        <p className="text-sm text-muted-foreground">正在读取书架…</p>
+        <EditorialEmptyState
+          className="flex-1"
+          icon={<Loader2 className="h-5 w-5 animate-spin" />}
+          title="正在读取书架…"
+        />
       ) : entries.length === 0 ? (
-        <ReportSection title="下一步">
-          <p className="text-base font-medium">书架是空的。先去「拆文库」导入一本小说。</p>
-          <ReportCallout testId="bookshelf-empty" tone="neutral">
-            暂无拆文作品。先去「拆文库」导入一本小说吧。
-          </ReportCallout>
-          {/* UX-G3-D3-02: 空态此前只有文字指引、无可点击入口（非空态的 openInAnalysis 已存在却未复用）。 */}
-          <button
-            type="button"
-            data-testid="bookshelf-empty-cta"
-            onClick={() => setActiveView("bookAnalysis")}
-            className="mt-2 rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-          >
-            去拆文库
-          </button>
-        </ReportSection>
+        <EditorialEmptyState
+          testId="bookshelf-empty"
+          className="flex-1"
+          icon={<BookOpen className="h-5 w-5" />}
+          title="暂无拆文作品"
+          description="先去「拆文库」导入一本小说，即可在这里选择并打开拆书分析。"
+          primaryAction={{
+            label: "去拆文库",
+            onClick: () => setActiveView("bookAnalysis"),
+            testId: "bookshelf-empty-cta",
+          }}
+        />
       ) : (
         <>
         <ReportSection title="下一步">
-          <p className="text-base font-medium">点一本，打开拆书分析。</p>
+          <p className="text-base font-semibold">点一本，打开拆书分析。</p>
         </ReportSection>
         <ul data-testid="bookshelf-list" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {entries.map((entry) => {
@@ -161,8 +164,8 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
               <li
                 key={entry.bookId}
                 data-testid={`bookshelf-card-${entry.bookId}`}
-                className={`rounded-md border px-3 py-2 ${
-                  selected ? "border-primary bg-primary/10" : "bg-background"
+                className={`flex h-full flex-col justify-between rounded-2xl border p-4 transition-colors ${
+                  selected ? "border-primary bg-primary/10" : "border-border/75 bg-card"
                 }`}
               >
                 <button
@@ -170,9 +173,9 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
                   data-testid={`bookshelf-select-${entry.bookId}`}
                   aria-pressed={selected}
                   onClick={() => setSelectedLibraryBookId(entry.bookId)}
-                  className="w-full text-left"
+                  className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
                     {entry.title}
                     {selected ? <span className="text-xs text-primary">已选中</span> : null}
                   </span>
@@ -181,16 +184,16 @@ export function BookshelfView({ projectPath }: BookshelfViewProps) {
                       {entry.author}
                     </span>
                   ) : null}
-                  <span className="mt-1 block text-xs text-muted-foreground">
+                  <span className="mt-1 block text-xs tabular-nums text-muted-foreground">
                     {entry.totalChapters} 章 · {entry.totalWords} 字 · {STATUS_LABEL[entry.status]}
                   </span>
                 </button>
-                <span className="mt-2 flex gap-2">
+                <span className="mt-3 flex gap-2">
                   <button
                     type="button"
                     data-testid={`bookshelf-open-analysis-${entry.bookId}`}
                     onClick={() => openInAnalysis(entry.bookId)}
-                    className="rounded border border-border px-2 py-1 text-xs"
+                    className="rounded-full border border-border/75 bg-background px-3 py-1 text-xs font-semibold text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     打开拆书分析
                   </button>

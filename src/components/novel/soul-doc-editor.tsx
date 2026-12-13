@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react"
+import { Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Textarea } from "@/components/ui/textarea"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readSoulDoc, writeSoulDoc } from "@/lib/novel/tools"
@@ -46,8 +48,8 @@ export function SoulDocEditor() {
   }
 
   return (
-    <div className="flex flex-col gap-4 p-4">
-      <div>
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-4 p-4">
+      <div className="shrink-0">
         <div className="flex items-center justify-between gap-2">
           <h1 id="project-soul-heading" className="text-base leading-none font-semibold">{i18n.t("novel.soul.projectSoul")}</h1>
           <div className="flex shrink-0 gap-1" role="group" aria-label={i18n.t("novel.soul.projectSoul")}>
@@ -75,29 +77,31 @@ export function SoulDocEditor() {
       </div>
       {mode === "read" ? (
         content.trim() ? (
-          <div className="min-h-[300px] rounded-md border bg-card p-4">
+          <div className="subtle-scroll min-h-0 flex-1 overflow-y-auto rounded-md border bg-card p-4">
             <WikiReader body={content} />
           </div>
         ) : (
-          <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border/80 bg-muted/20 p-6 text-center">
-            <p className="max-w-md text-sm text-muted-foreground">
-              {i18n.t("novel.soul.projectSoulPlaceholder")}
-            </p>
-            <Button size="sm" variant="outline" onClick={() => setMode("edit")}>
-              {i18n.t("novel.soul.startWriting")}
-            </Button>
-          </div>
+          <EditorialEmptyState
+            className="min-h-[260px] flex-1"
+            icon={<Sparkles className="h-5 w-5" />}
+            title={i18n.t("novel.soul.projectSoulItem")}
+            description={i18n.t("novel.soul.projectSoulPlaceholder")}
+            primaryAction={{
+              label: i18n.t("novel.soul.startWriting"),
+              onClick: () => setMode("edit"),
+            }}
+          />
         )
       ) : (
         <>
           <Textarea
             aria-labelledby="project-soul-heading"
-            className="min-h-[300px] font-mono text-sm"
+            className="field-sizing-fixed min-h-[260px] flex-1 resize-none font-mono text-sm"
             placeholder={i18n.t("novel.soul.projectSoulPlaceholder")}
             value={content}
             onChange={(e) => setContent(e.target.value)}
           />
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Button onClick={handleSave} disabled={saving || content.trim() === ""}>
               {saving ? "..." : i18n.t("novel.soul.saveProjectSoul")}
             </Button>

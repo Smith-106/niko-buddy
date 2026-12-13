@@ -21,7 +21,9 @@
  */
 
 import { useEffect, useState } from "react"
-import { ReportPage, ReportSection } from "./report-page"
+import { Sparkles } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import { forgeTitles, loadAssetLibraryArtifact, TITLE_SEED_ENTRY_SCHEMA } from "@/lib/novel"
 import type { TitleForgeReport } from "@/lib/novel/director"
 import type { TitleSeedEntry } from "@/lib/novel/skills"
@@ -50,6 +52,151 @@ function reasonLabel(reason: string): string {
   if (reason === "admitted") return "通过"
   /* v8 ignore next -- 台账 title-studio-view.tsx L55：reason 的唯一生产者 title-forge.ts:162 是三元表达式，值域恒为 {no_seed_pattern_match, below_min_constraint_hits, admitted} */
   return reason
+}
+
+function TitleStudioInputSection({
+  draft,
+  onDraftChange,
+  onFilter,
+  disabled,
+  hint,
+}: {
+  readonly draft: string
+  readonly onDraftChange: (value: string) => void
+  readonly onFilter: () => void
+  readonly disabled: boolean
+  readonly hint: string | null
+}) {
+  return (
+    <ReportSection title="候选筛选" className="h-full">
+      <div className="flex flex-col gap-2">
+        <label htmlFor="title-studio-input" className="text-sm font-medium text-foreground">
+          候选标题（每行一个）
+        </label>
+        <textarea
+          id="title-studio-input"
+          data-testid="title-input"
+          value={draft}
+          onChange={(event) => onDraftChange(event.target.value)}
+          rows={7}
+          placeholder={"江湖剑恩仇传\n星际远航"}
+          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        />
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            type="button"
+            data-testid="title-filter"
+            onClick={onFilter}
+            disabled={disabled}
+            className="editorial-press inline-flex items-center justify-center rounded-full bg-primary px-5 py-1.5 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+          >
+            筛选
+          </button>
+          {hint ? (
+            <p data-testid="title-hint" className="text-xs text-muted-foreground">
+              {hint}
+            </p>
+          ) : null}
+        </div>
+      </div>
+    </ReportSection>
+  )
+}
+
+function TitleStudioSeedsSection({ seeds }: { readonly seeds: readonly TitleSeedEntry[] }) {
+  return (
+    <ReportSection title="种子">
+      <p className="text-xs text-muted-foreground">筛选依据。正常时收在这里，不挡输入。</p>
+      <ul data-testid="title-seeds" className="grid grid-cols-1 gap-2 md:grid-cols-2">
+        {seeds.map((seed) => (
+          <li
+            key={seed.entryId}
+            data-testid={`title-seed-${seed.entryId}`}
+            className="rounded-lg bg-secondary/45 px-3 py-2 text-xs"
+          >
+            <div className="text-sm font-medium text-foreground">{`模式：${seed.pattern}`}</div>
+            <div className="mt-0.5 text-muted-foreground">
+              {seed.constraints.length > 0
+                ? `约束：${seed.constraints.join(" / ")}`
+                : "无约束（仅按模式命中）"}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </ReportSection>
+  )
+}
+
+function TitleStudioResultGroup({
+  report,
+  admitted,
+}: {
+  readonly report: TitleForgeReport
+  readonly admitted: boolean
+}) {
+  const rows = report.rows.filter((row) => row.admitted === admitted)
+  const testId = admitted ? "title-admitted" : "title-rejected"
+  const heading = admitted ? `通过（${rows.length}）` : `淘汰（${rows.length}）`
+  return (
+    <section data-testid={testId} className="flex min-w-0 flex-col gap-2">
+      <h3 className="text-sm font-semibold text-foreground">{heading}</h3>
+      {rows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">无</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {rows.map((row) => (
+            <li
+              key={row.candidateId}
+              data-testid={`title-row-${row.candidateId}`}
+              className="rounded-lg bg-secondary/45 px-3 py-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-medium text-foreground">{row.title}</span>
+                <span className="text-xs text-muted-foreground">
+                  {`命中种子 ${row.seedMatchCount} · 命中约束 ${row.totalConstraintHits} · ${reasonLabel(row.reason)}`}
+                  <span className="sr-only">{row.reason}</span>
+                </span>
+              </div>
+              <ul className="mt-1 flex flex-col gap-1 pl-4 text-xs text-muted-foreground">
+                {row.seedRows.map((seedRow) => (
+                  <li key={seedRow.seedEntryId}>
+                    <span>
+                      {`种子 ${seedRow.seedEntryId}：模式${seedRow.patternMatched ? "命中" : "未命中"} · 约束 ${seedRow.matchedCount}/${seedRow.totalCount}`}
+                    </span>
+                    {seedRow.constraintChecks.length > 0 ? (
+                      <ul className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs">
+                        {seedRow.constraintChecks.map((check) => (
+                          <li key={`${seedRow.seedEntryId}:${check.constraint}`} className="rounded bg-card px-1.5 py-0.5 text-foreground">
+                            {`${check.hit ? "命中" : "缺失"}约束锚「${check.constraint}」`}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function TitleStudioResultSection({ report }: { readonly report: TitleForgeReport }) {
+  return (
+    <ReportSection title="筛选结果">
+      <div data-testid="title-result" className="flex flex-col gap-3">
+        <p className="text-xs text-muted-foreground">
+          {`共 ${report.rows.length} 个候选：通过 ${report.admitted.length} · 淘汰 ${report.rejected.length}（机械判据，可按约束逐条对账）`}
+        </p>
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <TitleStudioResultGroup report={report} admitted={true} />
+          <TitleStudioResultGroup report={report} admitted={false} />
+        </div>
+      </div>
+    </ReportSection>
+  )
 }
 
 export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
@@ -115,56 +262,6 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
     setReport(forgeTitles({ candidates, seeds: seedList, ts: new Date().toISOString() }))
   }
 
-  const renderGroup = (admitted: boolean) => {
-    const rows = (report?.rows ?? []).filter((row) => row.admitted === admitted)
-    const testId = admitted ? "title-admitted" : "title-rejected"
-    const heading = admitted ? `通过（${rows.length}）` : `淘汰（${rows.length}）`
-    return (
-      <section data-testid={testId} className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium text-foreground">{heading}</h3>
-        {rows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">无</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {rows.map((row) => (
-              <li
-                key={row.candidateId}
-                data-testid={`title-row-${row.candidateId}`}
-                className="rounded-md border border-border bg-background px-3 py-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground">{row.title}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {`命中种子 ${row.seedMatchCount} · 命中约束 ${row.totalConstraintHits} · ${reasonLabel(row.reason)}`}
-                    <span className="sr-only">{row.reason}</span>
-                  </span>
-                </div>
-                <ul className="mt-1 flex flex-col gap-1 pl-4 text-xs text-muted-foreground">
-                  {row.seedRows.map((seedRow) => (
-                    <li key={seedRow.seedEntryId}>
-                      <span>
-                        {`种子 ${seedRow.seedEntryId}：模式${seedRow.patternMatched ? "命中" : "未命中"} · 约束 ${seedRow.matchedCount}/${seedRow.totalCount}`}
-                      </span>
-                      {seedRow.constraintChecks.length > 0 ? (
-                        <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                          {seedRow.constraintChecks.map((check) => (
-                            <li key={`${seedRow.seedEntryId}:${check.constraint}`} className="rounded border border-border/60 bg-muted/30 px-1.5 py-0.5">
-                              {`${check.hit ? "命中" : "缺失"}约束锚「${check.constraint}」`}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    )
-  }
-
   return (
     <ReportPage
       testId="title-studio-view"
@@ -180,81 +277,45 @@ export function TitleStudioView({ projectPath }: TitleStudioViewProps) {
               : "把候选标题贴在下面，每行一个，然后按筛选。"}
         </p>
       </ReportSection>
-      {loading ? (
-        <p data-testid="title-loading" className="text-xs text-muted-foreground">
-          正在读取标题种子…
-        </p>
-      ) : null}
       {!loading && loadError ? (
-        <p data-testid="title-error" className="text-xs text-destructive">
+        <ReportCallout tone="error" testId="title-error">
           读取失败：{loadError}
-        </p>
+        </ReportCallout>
       ) : null}
-      {!loading && !hasSeeds ? (
-        <p data-testid="title-empty" className="text-xs text-muted-foreground">
-          暂无标题种子，无法筛选。请先生成标题种子后再试。
-          <span className="sr-only">title_seed 库未生成或为空</span>
-        </p>
-      ) : null}
-      <div className="flex max-w-3xl flex-col gap-1">
-        <label htmlFor="title-studio-input" className="text-sm font-medium text-foreground">
-          候选标题（每行一个）
-        </label>
-        <textarea
-          id="title-studio-input"
-          data-testid="title-input"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          rows={6}
-          placeholder={"江湖剑恩仇传\n星际远航"}
-          className="rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-        />
-      </div>
-      <div>
-        <button
-          type="button"
-          data-testid="title-filter"
-          onClick={runFilter}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+        <TitleStudioInputSection
+          draft={draft}
+          onDraftChange={setDraft}
+          onFilter={runFilter}
           disabled={loading || !hasSeeds}
-          className="rounded border border-border px-3 py-1 text-sm"
-        >
-          筛选
-        </button>
-      </div>
-      {!loading && hasSeeds ? (
-        <ReportSection title="种子">
-          <p className="text-xs text-muted-foreground">筛选依据。正常时收在这里，不挡输入。</p>
-          <ul data-testid="title-seeds" className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-            {seedList.map((seed) => (
-              <li
-                key={seed.entryId}
-                data-testid={`title-seed-${seed.entryId}`}
-                className="rounded-md border border-border bg-background px-3 py-2 text-xs"
+          hint={hint}
+        />
+        <div className="flex min-w-0 flex-col gap-4">
+          {loading ? (
+            <ReportSection title="种子">
+              <p data-testid="title-loading" className="text-xs text-muted-foreground">
+                正在读取标题种子…
+              </p>
+            </ReportSection>
+          ) : !hasSeeds ? (
+            <ReportSection title="种子">
+              <EditorialEmptyState
+                surface="plain"
+                testId="title-empty"
+                className="min-h-0 py-6 sm:py-8"
+                icon={<Sparkles className="h-5 w-5" />}
+                title="暂无标题种子"
+                description="无法筛选。请先生成标题种子后再试。"
               >
-                <div className="text-sm font-medium text-foreground">{`模式：${seed.pattern}`}</div>
-                <div className="mt-0.5 text-muted-foreground">
-                  {seed.constraints.length > 0
-                    ? `约束：${seed.constraints.join(" / ")}`
-                    : "无约束（仅按模式命中）"}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </ReportSection>
-      ) : null}
-      {hint ? (
-        <p data-testid="title-hint" className="text-xs text-muted-foreground">
-          {hint}
-        </p>
-      ) : null}
-      {report ? (
-        <div data-testid="title-result" className="flex flex-col gap-3">
-          <p className="text-xs text-muted-foreground">
-            {`共 ${report.rows.length} 个候选：通过 ${report.admitted.length} · 淘汰 ${report.rejected.length}（机械判据，可按约束逐条对账）`}
-          </p>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">{renderGroup(true)}{renderGroup(false)}</div>
+                <span className="sr-only">title_seed 库未生成或为空</span>
+              </EditorialEmptyState>
+            </ReportSection>
+          ) : (
+            <TitleStudioSeedsSection seeds={seedList} />
+          )}
+          {report ? <TitleStudioResultSection report={report} /> : null}
         </div>
-      ) : null}
+      </div>
     </ReportPage>
   )
 }

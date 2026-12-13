@@ -27,7 +27,7 @@ export function NetworkSection({ draft, setDraft }: Props) {
   const showError = draft.proxyEnabled && validation && !validation.ok
 
   return (
-    <div className="space-y-6">
+    <div className="@container space-y-6">
       {/* Section header */}
       <div>
         <h2 className="text-xl font-semibold">
@@ -41,70 +41,76 @@ export function NetworkSection({ draft, setDraft }: Props) {
         </p>
       </div>
 
-      {/* Enable proxy checkbox */}
-      <label className="flex min-h-6 cursor-pointer items-center gap-2">
-        <input
-          type="checkbox"
-          checked={draft.proxyEnabled}
-          onChange={(e) => setDraft("proxyEnabled", e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">
-          {t("settings.sections.network.enable", { defaultValue: "Enable proxy" })}
-        </span>
-      </label>
+      <div className="grid grid-cols-1 items-start gap-4 @[720px]:grid-cols-2">
+        {/* Proxy toggle + URL panel */}
+        <div className="space-y-4 rounded-lg border border-border/80 bg-card p-4">
+          {/* Enable proxy checkbox */}
+          <label className="flex min-h-6 cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={draft.proxyEnabled}
+              onChange={(e) => setDraft("proxyEnabled", e.target.checked)}
+              className="h-4 w-4 shrink-0"
+            />
+            <span className="text-sm font-semibold text-foreground">
+              {t("settings.sections.network.enable", { defaultValue: "Enable proxy" })}
+            </span>
+          </label>
 
-      {/* Proxy URL input */}
-      <div className="space-y-2">
-        <Label htmlFor="proxy-url">
-          {t("settings.sections.network.url", { defaultValue: "Proxy URL" })}
-        </Label>
-        <Input
-          id="proxy-url"
-          value={draft.proxyUrl}
-          onChange={(e) => setDraft("proxyUrl", e.target.value)}
-          placeholder="http://127.0.0.1:7890"
-          disabled={!draft.proxyEnabled}
-          className={showError ? "border-destructive" : ""}
-        />
-        <p className="text-xs text-muted-foreground">
-          {t("settings.sections.network.urlHelp", {
-            defaultValue:
-              "Full URL with scheme. Supported: http://, https://. (SOCKS5 not supported in this version.)",
-          })}
-        </p>
-        {showError && validation && !validation.ok && (
-          <p className="flex items-center gap-1 text-xs text-destructive">
-            <AlertTriangle className="h-3 w-3" />
-            {validation.error}
-          </p>
-        )}
-      </div>
-
-      {/* Bypass local addresses checkbox */}
-      <label className="flex items-start gap-2">
-        <input
-          type="checkbox"
-          checked={draft.proxyBypassLocal}
-          onChange={(e) => setDraft("proxyBypassLocal", e.target.checked)}
-          disabled={!draft.proxyEnabled}
-          className="mt-0.5 h-4 w-4"
-        />
-        <div className="space-y-1">
-          <span className="text-sm">
-            {t("settings.sections.network.bypassLocal", {
-              defaultValue: "Bypass proxy for local addresses (recommended)",
-            })}
-          </span>
-          <p className="text-xs text-muted-foreground">
-            {t("settings.sections.network.bypassLocalHelp", {
-              defaultValue:
-                "Requests to localhost, 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, and *.local don't go through the proxy. Keep this on if you use Ollama / LM Studio / other local or LAN-deployed LLMs.",
-            })}
-          </p>
+          {/* Proxy URL input */}
+          <div className="space-y-2">
+            <Label htmlFor="proxy-url">
+              {t("settings.sections.network.url", { defaultValue: "Proxy URL" })}
+            </Label>
+            <Input
+              id="proxy-url"
+              value={draft.proxyUrl}
+              onChange={(e) => setDraft("proxyUrl", e.target.value)}
+              placeholder="http://127.0.0.1:7890"
+              disabled={!draft.proxyEnabled}
+              className={showError ? "max-w-lg border-destructive" : "max-w-lg"}
+            />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {t("settings.sections.network.urlHelp", {
+                defaultValue:
+                  "Full URL with scheme. Supported: http://, https://. (SOCKS5 not supported in this version.)",
+              })}
+            </p>
+            {showError && validation && !validation.ok && (
+              <p className="flex items-center gap-1 text-xs text-destructive">
+                <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0" />
+                {validation.error}
+              </p>
+            )}
+          </div>
         </div>
-      </label>
 
+        {/* Bypass local addresses panel */}
+        <div className="rounded-lg border border-border/80 bg-card p-4">
+          <label className="flex cursor-pointer items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={draft.proxyBypassLocal}
+              onChange={(e) => setDraft("proxyBypassLocal", e.target.checked)}
+              disabled={!draft.proxyEnabled}
+              className="mt-0.5 h-4 w-4 shrink-0"
+            />
+            <div className="space-y-1.5">
+              <span className="block text-sm font-semibold text-foreground">
+                {t("settings.sections.network.bypassLocal", {
+                  defaultValue: "Bypass proxy for local addresses (recommended)",
+                })}
+              </span>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("settings.sections.network.bypassLocalHelp", {
+                  defaultValue:
+                    "Requests to localhost, 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, and *.local don't go through the proxy. Keep this on if you use Ollama / LM Studio / other local or LAN-deployed LLMs.",
+                })}
+              </p>
+            </div>
+          </label>
+        </div>
+      </div>
     </div>
   )
 }

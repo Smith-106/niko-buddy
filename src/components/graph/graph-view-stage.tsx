@@ -5,6 +5,7 @@ import { Crosshair, Download, FileText, Network, Pause, Play, Upload } from "luc
 import { useTranslation } from "react-i18next"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { toast } from "@/lib/toast"
 import { normalizePath } from "@/lib/path-utils"
@@ -71,12 +72,14 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
   const { t } = useTranslation()
   if (!props.hasProject) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
+      <EditorialEmptyState
+        className="editorial-studio-canvas h-full min-h-full flex-1"
+        icon={<Network className="h-5 w-5" />}
+        title={t("graph.openProject")}
+        primaryAction={{ label: "打开项目", onClick: openProjectFromGraph }}
+      >
         <h1 className="sr-only">{t("novel.graph.title")}</h1>
-        <Network className="h-10 w-10 opacity-30" aria-hidden="true" />
-        <p className="text-sm">{t("graph.openProject")}</p>
-        <Button variant="outline" size="sm" onClick={() => void openProjectFromGraph()}>打开项目</Button>
-      </div>
+      </EditorialEmptyState>
     )
   }
   if (props.loading) {
@@ -96,22 +99,26 @@ export function GraphEmptyStateView(props: GraphEmptyStateViewProps) {
   }
   if (props.error) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
+      <EditorialEmptyState
+        className="editorial-studio-canvas h-full min-h-full flex-1"
+        icon={<Network className="h-5 w-5 text-destructive" />}
+        description={<span className="text-destructive">{props.error}</span>}
+        primaryAction={{ label: t("graph.retry"), onClick: props.onRetry }}
+      >
         <h1 className="sr-only">{t("novel.graph.title")}</h1>
-        <Network className="h-10 w-10 opacity-30" aria-hidden="true" />
-        <p className="text-sm text-destructive">{props.error}</p>
-        <Button variant="outline" size="sm" onClick={props.onRetry}>{t("graph.retry")}</Button>
-      </div>
+      </EditorialEmptyState>
     )
   }
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground">
+    <EditorialEmptyState
+      className="editorial-studio-canvas h-full min-h-full flex-1"
+      icon={<Network className="h-5 w-5" />}
+      title={t("graph.noPages")}
+      description={t(props.novelMode ? "novel.graph.importSourcesHint" : "graph.importSourcesHint")}
+      primaryAction={{ label: "去导入资料", onClick: props.onGoToSources }}
+    >
       <h1 className="sr-only">{t("novel.graph.title")}</h1>
-      <Network className="h-10 w-10 opacity-30" aria-hidden="true" />
-      <p className="text-sm">{t("graph.noPages")}</p>
-      <p className="text-xs">{t(props.novelMode ? "novel.graph.importSourcesHint" : "graph.importSourcesHint")}</p>
-      <Button variant="outline" size="sm" onClick={props.onGoToSources}>去导入资料</Button>
-    </div>
+    </EditorialEmptyState>
   )
 }
 

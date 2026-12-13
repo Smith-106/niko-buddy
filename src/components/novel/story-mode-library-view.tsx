@@ -27,8 +27,9 @@
  */
 
 import { useEffect, useState } from "react"
-import { AlertTriangle, CheckCircle2, Loader2, Lock } from "lucide-react"
+import { AlertTriangle, BookOpen, CheckCircle2, Loader2, Lock } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot, normalizeAdvanceMode } from "@/lib/novel"
 import type { AdvanceMode } from "@/lib/novel/director"
 import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
@@ -87,42 +88,44 @@ function StoryModeSnapshotBanner({
   return (
     <div
       data-testid="story-mode-snapshot"
-      className="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+      className="flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-border/75 bg-card px-4 py-2.5 text-xs"
     >
-      <span className="flex items-center gap-1 text-muted-foreground">
-        <Lock className="h-3 w-3" />
+      <span className="flex items-center gap-1.5 font-semibold text-foreground">
+        <Lock className="h-3.5 w-3.5 text-muted-foreground" />
         本项目的推进模式：
         <span className="sr-only">pacing_pattern.json</span>
       </span>
-      {loading ? (
-        <span className="flex items-center gap-1 text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取快照…
-        </span>
-      ) : present && snapshot !== null ? (
-        <>
-          <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-            已生成 {snapshot.entryCount} 个模式
+      <div className="flex flex-wrap items-center gap-2">
+        {loading ? (
+          <span className="flex items-center gap-1 text-muted-foreground">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            正在读取快照…
           </span>
-          {snapshot.conserved ? (
-            <span className="flex items-center gap-1 rounded bg-success/10 px-1.5 py-0.5 text-success-foreground">
-              <CheckCircle2 className="h-3 w-3" />
-              守恒校验通过
+        ) : present && snapshot !== null ? (
+          <>
+            <span className="rounded-full bg-secondary px-2 py-0.5 tabular-nums text-foreground">
+              已生成 {snapshot.entryCount} 个模式
             </span>
-          ) : (
-            <span className="flex items-center gap-1 rounded bg-destructive/10 px-1.5 py-0.5 text-destructive">
-              <AlertTriangle className="h-3 w-3" />
-              守恒失配（疑似手工篡改）
-            </span>
-          )}
-        </>
-      ) : error ? (
-        <span className="text-destructive">读取失败：{error}</span>
-      ) : (
-        <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-          未生成<span className="sr-only">（pacing_pattern.json 缺失）</span>
-        </span>
-      )}
+            {snapshot.conserved ? (
+              <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-success-foreground">
+                <CheckCircle2 className="h-3 w-3" />
+                守恒校验通过
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-destructive">
+                <AlertTriangle className="h-3 w-3" />
+                守恒失配（疑似手工篡改）
+              </span>
+            )}
+          </>
+        ) : error ? (
+          <span className="text-destructive">读取失败：{error}</span>
+        ) : (
+          <span className="rounded-full bg-secondary px-2 py-0.5 text-muted-foreground">
+            未生成<span className="sr-only">（pacing_pattern.json 缺失）</span>
+          </span>
+        )}
+      </div>
     </div>
   )
 }
@@ -137,30 +140,37 @@ function StoryModeListSection({
   invalidEntries: readonly string[]
 }) {
   return (
-    <>
-      <ul data-testid="story-mode-list" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+    <div className="flex flex-1 flex-col gap-3">
+      <ul
+        data-testid="story-mode-list"
+        className={
+          modes.length === 0
+            ? "hidden"
+            : "grid flex-1 content-start grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+        }
+      >
         {modes.map((mode) => (
           <li
             key={mode.modeId}
             data-testid={`story-mode-card-${mode.modeId}`}
-            className="rounded-md border border-border bg-background px-3 py-2"
+            className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
           >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium text-foreground">{mode.displayName}</span>
+            <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+              <span className="text-[15px] font-semibold text-foreground">{mode.displayName}</span>
               <span className="sr-only">{mode.modeId}</span>
             </div>
-            <ol className="mt-1 flex flex-col gap-1 pl-1">
+            <ol className="mt-2.5 flex flex-col gap-2">
               {mode.phases.map((phase, phaseIndex) => (
                 <li
                   key={phase.key}
                   data-testid={`story-mode-phase-${mode.modeId}-${phase.key}`}
-                  className="text-xs text-muted-foreground"
+                  className="rounded-xl bg-secondary/45 px-3 py-2 text-xs leading-5 text-muted-foreground"
                 >
-                  <span className="text-foreground">
+                  <span className="font-semibold text-foreground">
                     阶段{phaseIndex + 1}：{phase.name}
                   </span>
                   <span className="sr-only">（{phase.key}）</span>
-                  <span>
+                  <span className="block">
                     入场门：{gateText(phase.entryGates)}；出场门：{gateText(phase.exitGates)}
                   </span>
                 </li>
@@ -170,24 +180,31 @@ function StoryModeListSection({
         ))}
       </ul>
       {modes.length === 0 ? (
-        <p data-testid="story-mode-empty" className="text-xs text-muted-foreground">
-          {present
-            ? "暂无可展示的推进模式（条目缺失或校验未通过，见快照状态）"
-            : "本项目尚未生成节奏模式"}
+        <EditorialEmptyState
+          testId="story-mode-empty"
+          className="flex-1"
+          icon={<BookOpen className="h-5 w-5" />}
+          title={present ? "暂无可展示的推进模式" : "本项目尚未生成节奏模式"}
+          description={
+            present
+              ? "暂无可展示的推进模式（条目缺失或校验未通过，见快照状态）"
+              : "生成节奏模式资产后，各个阶段与三门裁定条件会展示在这里。"
+          }
+        >
           {present ? null : <span className="sr-only">（pacing_pattern 未生成）</span>}
-        </p>
+        </EditorialEmptyState>
       ) : null}
       {invalidEntries.length > 0 ? (
         <ul
           data-testid="story-mode-invalid"
-          className="list-disc pl-5 text-xs text-destructive"
+          className="list-disc rounded-xl border border-destructive/30 bg-destructive/10 py-3 pl-8 pr-4 text-xs text-destructive"
         >
           {invalidEntries.map((reason) => (
             <li key={reason}>{reason}</li>
           ))}
         </ul>
       ) : null}
-    </>
+    </div>
   )
 }
 
@@ -263,10 +280,11 @@ export function StoryModeLibraryView({ projectPath }: StoryModeLibraryViewProps)
       </ReportSection>
       <StoryModeSnapshotBanner loading={loading} snapshot={snapshot} present={present} error={error} />
       {loading ? (
-        <p className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取推进模式…
-        </p>
+        <EditorialEmptyState
+          className="flex-1"
+          icon={<Loader2 className="h-5 w-5 animate-spin" />}
+          title="正在读取推进模式…"
+        />
       ) : (
         <StoryModeListSection modes={state.modes} present={present} invalidEntries={state.invalidEntries} />
       )}

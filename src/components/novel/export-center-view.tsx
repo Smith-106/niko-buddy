@@ -35,6 +35,7 @@ import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { PdfExportDialog } from "@/components/export/PdfExportDialog"
 
 export type ExportCenterSnapshot = ExportableChaptersInspection
@@ -518,77 +519,93 @@ export function ExportCenterView({
     useChapterAndFolderActions({ projectPath, snapshot, selectedSingleChapterPath, openLocation, t })
 
   return (
-    <section data-testid="export-center-view" className="flex flex-col gap-3 p-4">
-      <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
-        <FileDown className="h-4 w-4" aria-hidden="true" />
-        {t("novel.exportCenter.title", { defaultValue: "导出中心（书稿导出）" })}
-      </h1>
-      <p className="text-xs text-muted-foreground">
-        {t("novel.exportCenter.subtitle", {
-          defaultValue:
-            "将书稿导出为 TXT、Word、EPUB 或 PDF 阅读文件；导出仅读取章节内容，不会改写正式正文或状态。项目数据备份请前往备份恢复页面。",
-        })}
-      </p>
+    <section data-testid="export-center-view" className="@container/export subtle-scroll flex h-full w-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-6">
+      <div className="shrink-0 space-y-1">
+        <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+          <FileDown className="h-4 w-4" aria-hidden="true" />
+          {t("novel.exportCenter.title", { defaultValue: "导出中心（书稿导出）" })}
+        </h1>
+        <p className="text-xs text-muted-foreground">
+          {t("novel.exportCenter.subtitle", {
+            defaultValue:
+              "将书稿导出为 TXT、Word、EPUB 或 PDF 阅读文件；导出仅读取章节内容，不会改写正式正文或状态。项目数据备份请前往备份恢复页面。",
+          })}
+        </p>
+      </div>
       {loading ? (
-        <p data-testid="export-center-loading" className="flex items-center gap-1 text-xs text-muted-foreground">
+        <p data-testid="export-center-loading" className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
           {t("novel.exportCenter.loading", { defaultValue: "正在统计可导出章节…" })}
         </p>
       ) : snapshot === null ? (
-        <p data-testid="export-center-empty" className="text-xs text-muted-foreground">
-          {t("novel.exportCenter.noProject", { defaultValue: "未指定项目路径" })}
-        </p>
+        <div className="flex flex-1 flex-col">
+          <EditorialEmptyState
+            testId="export-center-empty"
+            className="flex-1"
+            icon={<FileDown className="h-5 w-5" />}
+            title={t("novel.exportCenter.noProject", { defaultValue: "未指定项目路径" })}
+            description={t("novel.exportCenter.noProjectHint", {
+              defaultValue: "请先打开或创建一个小说项目，随后可将书稿只读导出为 TXT、Word、EPUB 或 PDF。",
+            })}
+          />
+        </div>
       ) : (
         <>
-          <ExportStatusSummary snapshot={snapshot} exportableCount={exportableCount} t={t} />
-          <ExportConfigPanel
-            folderName={folderName}
-            baseName={baseName}
-            startChapterInput={startChapterInput}
-            endChapterInput={endChapterInput}
-            includeDrafts={includeDrafts}
-            firstLineIndent={firstLineIndent}
-            includeBom={includeBom}
-            rangeInvalid={rangeInvalid}
-            pickDirectoryImpl={pickDirectoryImpl}
-            onFolderNameChange={(value) => {
-              setFolderName(value)
-              setPendingOverwrite(null)
-            }}
-            onBaseNameChange={(value) => {
-              setBaseName(value)
-              setPendingOverwrite(null)
-            }}
-            onStartChapterChange={setStartChapterInput}
-            onEndChapterChange={setEndChapterInput}
-            onIncludeDraftsChange={setIncludeDrafts}
-            onFirstLineIndentChange={setFirstLineIndent}
-            onIncludeBomChange={setIncludeBom}
-            t={t}
-          />
-          <ExportActionsSection
-            projectPath={projectPath}
-            folderName={folderName}
-            baseName={baseName}
-            pendingOverwrite={pendingOverwrite}
-            canExport={canExport}
-            exporting={exporting}
-            onExport={(format, confirmed) => void handleExport(format, confirmed)}
-            onCancelOverwrite={() => setPendingOverwrite(null)}
-            t={t}
-          />
-          <ExportSinglePdfCard
-            snapshot={snapshot}
-            selectedSingleChapterPath={selectedSingleChapterPath}
-            onSelectChapter={setSelectedSingleChapterPath}
-            onOpenSingleChapterPdf={() => void handleOpenSingleChapterPdf()}
-            t={t}
-          />
-          <ExportHistorySection
-            records={records}
-            onOpenFolder={(recordPath) => void handleOpenFolder(recordPath)}
-            t={t}
-          />
+          <div className="grid shrink-0 grid-cols-1 items-start gap-4 @[1100px]/export:grid-cols-[minmax(0,1.25fr)_minmax(340px,1fr)]">
+            <div className="flex min-w-0 flex-col gap-3">
+              <ExportConfigPanel
+                folderName={folderName}
+                baseName={baseName}
+                startChapterInput={startChapterInput}
+                endChapterInput={endChapterInput}
+                includeDrafts={includeDrafts}
+                firstLineIndent={firstLineIndent}
+                includeBom={includeBom}
+                rangeInvalid={rangeInvalid}
+                pickDirectoryImpl={pickDirectoryImpl}
+                onFolderNameChange={(value) => {
+                  setFolderName(value)
+                  setPendingOverwrite(null)
+                }}
+                onBaseNameChange={(value) => {
+                  setBaseName(value)
+                  setPendingOverwrite(null)
+                }}
+                onStartChapterChange={setStartChapterInput}
+                onEndChapterChange={setEndChapterInput}
+                onIncludeDraftsChange={setIncludeDrafts}
+                onFirstLineIndentChange={setFirstLineIndent}
+                onIncludeBomChange={setIncludeBom}
+                t={t}
+              />
+              <ExportActionsSection
+                projectPath={projectPath}
+                folderName={folderName}
+                baseName={baseName}
+                pendingOverwrite={pendingOverwrite}
+                canExport={canExport}
+                exporting={exporting}
+                onExport={(format, confirmed) => void handleExport(format, confirmed)}
+                onCancelOverwrite={() => setPendingOverwrite(null)}
+                t={t}
+              />
+            </div>
+            <div className="flex min-w-0 flex-col gap-4">
+              <ExportStatusSummary snapshot={snapshot} exportableCount={exportableCount} t={t} />
+              <ExportSinglePdfCard
+                snapshot={snapshot}
+                selectedSingleChapterPath={selectedSingleChapterPath}
+                onSelectChapter={setSelectedSingleChapterPath}
+                onOpenSingleChapterPdf={() => void handleOpenSingleChapterPdf()}
+                t={t}
+              />
+              <ExportHistorySection
+                records={records}
+                onOpenFolder={(recordPath) => void handleOpenFolder(recordPath)}
+                t={t}
+              />
+            </div>
+          </div>
           <ExportSinglePdfModal
             projectPath={projectPath}
             dialog={singlePdfDialog}
@@ -611,7 +628,7 @@ function ExportStatusSummary({
   t: TFunction
 }) {
   return (
-    <div data-testid="export-center-status" className="w-fit max-w-full rounded-md border border-border bg-background px-3 py-2">
+    <div data-testid="export-center-status" className="w-full rounded-md border border-border bg-background px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         <span>
           {t("novel.exportCenter.finalCountLabel", { defaultValue: "已定稿章节：" })}
@@ -825,7 +842,7 @@ function ExportScopeAndTxtOptions(props: {
         <div
           role="alert"
           data-testid="export-include-drafts-alert"
-          className="flex w-fit max-w-full items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+          className="flex w-full items-center gap-1.5 rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>
@@ -953,7 +970,7 @@ function ExportSinglePdfCard({
   return (
     <div
       data-testid="export-single-pdf-card"
-      className="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+      className="flex w-full flex-wrap items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
     >
       <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <Label htmlFor="export-single-chapter-select" className="text-xs font-medium text-foreground">
@@ -964,7 +981,7 @@ function ExportSinglePdfCard({
         data-testid="export-single-chapter-select"
         value={selectedSingleChapterPath}
         onChange={(e) => onSelectChapter(e.target.value)}
-        className="max-w-xs rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+        className="min-w-[10.5rem] flex-1 rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
       >
         {snapshot.finalChapters.map((ch) => (
           <option key={ch.path} value={ch.path}>
@@ -1007,7 +1024,7 @@ function ExportHistorySection({
           {t("novel.exportCenter.historyEmpty", { defaultValue: "暂无导出记录" })}
         </p>
       ) : (
-        <ul data-testid="export-history-list" className="mt-2 grid grid-cols-1 gap-2 xl:grid-cols-2">
+        <ul data-testid="export-history-list" className="mt-2 grid grid-cols-1 gap-2 @[1680px]/export:grid-cols-2">
           {records.map((record) => (
             <li
               key={record.id}

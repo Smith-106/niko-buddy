@@ -20,8 +20,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { CheckCircle2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
@@ -564,19 +566,21 @@ function FollowupBlockingSection({
   gateSpecs,
   t,
   onNavigate,
+  compact = false,
 }: {
   readonly queue: readonly BlockingQueueItem[]
   readonly gateSpecs: GateSpecRegistry
   readonly t: TranslateFn
   readonly onNavigate: (view: FollowupTargetView) => void
+  readonly compact?: boolean
 }) {
   if (queue.length === 0) return null
   return (
-    <div data-testid="followup-blocking" className="space-y-2">
+    <div data-testid="followup-blocking" className="min-w-0 space-y-2">
       <h3 className="text-xs font-semibold text-foreground">
         {t("followupCenter.blocking.heading", { count: queue.length })}
       </h3>
-      <ul className={queue.length === 1 ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 lg:grid-cols-2"}>
+      <ul className={queue.length === 1 || compact ? "grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2 lg:grid-cols-2"}>
         {queue.map((entry) => {
           const plain = resolveGatePlain(gateSpecs, entry.gate)
           return (
@@ -644,7 +648,7 @@ function FollowupPendingItemsList({
       <h4 className="mb-1 text-xs font-medium">
         {t("followupCenter.items.pendingHeading", { count: pendingItems.length })}
       </h4>
-      <ul className="space-y-1.5">
+      <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
         {pendingItems.map((item) => (
           <li
             key={item.id}
@@ -777,7 +781,7 @@ function FollowupResolvedItemsList({
       <h4 className="mb-1 text-xs font-medium">
         {t("followupCenter.items.resolvedHeading", { count: resolvedItems.length })}
       </h4>
-      <ul className="space-y-1.5">
+      <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2">
         {resolvedItems.map((item) => (
           <li
             key={item.id}
@@ -932,6 +936,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
 
   const hasReview = items.length > 0 || novelReviewEntries.length > 0
   const hasBlocking = queue.length > 0
+  const hasTelemetry = (loopStats !== null && loopStats.totals.failRuns > 0) || retryDiffs.length > 0
   const isEmpty = !hasReview && !hasBlocking
   const blockedGate = snapshot !== null && snapshot.blocked ? snapshot.blockingGate : null
 
@@ -973,9 +978,13 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
             </ReportCallout>
           ) : null}
           {isEmpty ? (
-            <p className="text-xs text-muted-foreground" data-testid="followup-empty">
-              {t("followupCenter.empty")}
-            </p>
+            <EditorialEmptyState
+              testId="followup-empty"
+              className="min-h-0 flex-1 py-4 sm:py-6"
+              icon={<CheckCircle2 className="h-5 w-5" />}
+              title={t("followupCenter.title")}
+              description={t("followupCenter.empty")}
+            />
           ) : null}
           <FollowupVisualSummary
             snapshot={snapshot}
@@ -1006,14 +1015,35 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
               onDismissEntry={dismissNovelReviewEntry}
             />
           ) : null}
-          <FollowupBlockingSection queue={queue} gateSpecs={gateSpecs} t={t} onNavigate={setActiveView} />
-          <FollowupLedgerTelemetrySection
-            loopStats={loopStats}
-            retryDiffs={retryDiffs}
-            gateSpecs={gateSpecs}
-            statusMap={gateStatusMap}
-            t={t}
-          />
+          {hasBlocking && hasTelemetry ? (
+            <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+              <FollowupBlockingSection
+                queue={queue}
+                gateSpecs={gateSpecs}
+                t={t}
+                onNavigate={setActiveView}
+                compact
+              />
+              <FollowupLedgerTelemetrySection
+                loopStats={loopStats}
+                retryDiffs={retryDiffs}
+                gateSpecs={gateSpecs}
+                statusMap={gateStatusMap}
+                t={t}
+              />
+            </div>
+          ) : (
+            <>
+              <FollowupBlockingSection queue={queue} gateSpecs={gateSpecs} t={t} onNavigate={setActiveView} />
+              <FollowupLedgerTelemetrySection
+                loopStats={loopStats}
+                retryDiffs={retryDiffs}
+                gateSpecs={gateSpecs}
+                statusMap={gateStatusMap}
+                t={t}
+              />
+            </>
+          )}
         </>
       )}
     </ReportPage>

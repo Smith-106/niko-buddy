@@ -85,7 +85,7 @@ function ReviewDashboardRadarCard({
       <section
         data-testid="review-center-dashboard-six-dim-radar"
         aria-label={t("reviewCenter.sixDimRadarTitle")}
-        className="editorial-paper-sheet mx-auto max-w-5xl p-4"
+        className="editorial-paper-sheet w-full p-4"
       >
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-foreground">
@@ -152,7 +152,7 @@ function renderReviewCenterContent(args: {
     return (
       <div className="flex h-full flex-col overflow-y-auto subtle-scroll">
         <ReviewDashboardRadarCard scores={sixDimScores} />
-        <div className="min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 flex-col">
           <DashboardView headerActions={<ReviewStartButton />} />
         </div>
       </div>

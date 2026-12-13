@@ -14,6 +14,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Activity, RefreshCw, Sparkles } from "lucide-react"
 import { listDirectory, readFile } from "@/commands/fs"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { EditorialStudioBody } from "@/components/ui/editorial-studio-shell"
 import { useWikiStore } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -257,14 +259,14 @@ function ImpactSimulatorControls({
           </button>
         </div>
 
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>{t("visualStudio.revisionImpact.sourceChapterLabel")}</span>
+        <label className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="shrink-0">{t("visualStudio.revisionImpact.sourceChapterLabel")}</span>
           {chapters.length > 0 ? (
             <select
               data-testid="revision-impact-chapter-select"
               value={sourceChapterNumber}
               onChange={(e) => onSelectChapter(Number(e.target.value))}
-              className="rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+              className="min-w-0 max-w-full flex-1 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground"
             >
               {chapters.map((ch) => (
                 <option key={ch.chapterNumber} value={ch.chapterNumber}>
@@ -707,12 +709,13 @@ export function RevisionImpactView({ bundleLoader }: RevisionImpactViewProps = {
 
   if (!ctrl.project) {
     return (
-      <div
-        data-testid="revision-impact-no-project"
-        className="editorial-studio-canvas flex h-full items-center justify-center p-6 text-sm text-muted-foreground"
-      >
-        {t("visualStudio.revisionImpact.noProject")}
-      </div>
+      <EditorialEmptyState
+        testId="revision-impact-no-project"
+        className="editorial-studio-canvas h-full"
+        icon={<Activity className="h-5 w-5" />}
+        title={t("visualStudio.revisionImpact.noProject")}
+        description={t("visualStudio.revisionImpact.noProjectHint")}
+      />
     )
   }
 
@@ -747,8 +750,8 @@ export function RevisionImpactView({ bundleLoader }: RevisionImpactViewProps = {
       data-testid="revision-impact-view"
       className="editorial-studio-canvas flex h-full min-h-0 flex-col overflow-hidden"
     >
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border/75 bg-card/90 px-4 py-3 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/75 bg-card/90 px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <Activity className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0">
             <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
@@ -764,65 +767,70 @@ export function RevisionImpactView({ bundleLoader }: RevisionImpactViewProps = {
           data-testid="revision-impact-refresh"
           onClick={ctrl.reload}
           disabled={ctrl.loading}
-          className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${ctrl.loading ? "animate-spin" : ""}`} aria-hidden="true" />
           <span>{t("visualStudio.revisionImpact.refresh")}</span>
         </button>
       </header>
 
-      <div className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4">
-          {ctrl.loadErrorMsg ? (
-            <div
-              role="alert"
-              data-testid="revision-impact-load-error"
-              className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
-            >
-              {t("visualStudio.revisionImpact.loadError", { error: ctrl.loadErrorMsg })}
-            </div>
-          ) : null}
-          {statusText ? (
-            <div
-              role="status"
-              data-testid="revision-impact-status-notice"
-              className="rounded-xl border border-warning/45 bg-warning/15 px-3.5 py-2 text-xs text-warning-foreground"
-            >
-              {statusText}
-            </div>
-          ) : null}
-          <ImpactSimulatorControls
-            mode={ctrl.mode}
-            chapters={ctrl.bundle.chapters}
-            sourceChapterNumber={ctrl.sourceChapterNumber}
-            editedDraftText={ctrl.editedDraftText}
-            termsInput={ctrl.termsInput}
-            suggestedEntities={ctrl.suggestedEntities}
-            onModeChange={ctrl.setMode}
-            onSelectChapter={ctrl.handleSelectChapter}
-            onEditedDraftChange={ctrl.setEditedDraftText}
-            onTermsInputChange={ctrl.setTermsInput}
-            onToggleSuggestedTerm={ctrl.handleToggleSuggestedTerm}
-            onSimulateDeleteEntity={ctrl.handleSimulateDeleteEntity}
-          />
-
-          <RevisionImpactKpiBar report={ctrl.report} reviewedCount={ctrl.reviewedCount} />
-
-          <RippleTabBar tabs={tabs} activeTab={ctrl.activeTab} onSelectTab={ctrl.setActiveTab} />
-
+      <EditorialStudioBody>
+        {ctrl.loadErrorMsg ? (
           <div
-            role="tabpanel"
-            id={`revision-impact-panel-${ctrl.activeTab}`}
-            aria-labelledby={`revision-impact-tab-${ctrl.activeTab}`}
+            role="alert"
+            data-testid="revision-impact-load-error"
+            className="rounded-xl border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
           >
-            <RippleTabContent
-              ctrl={ctrl}
-              copied={copied}
-              onCopyChecklist={() => void handleCopyChecklist()}
+            {t("visualStudio.revisionImpact.loadError", { error: ctrl.loadErrorMsg })}
+          </div>
+        ) : null}
+        {statusText ? (
+          <div
+            role="status"
+            data-testid="revision-impact-status-notice"
+            className="rounded-xl border border-warning/45 bg-warning/15 px-3.5 py-2 text-xs text-warning-foreground"
+          >
+            {statusText}
+          </div>
+        ) : null}
+        <div className="grid flex-1 grid-cols-1 items-start gap-4 @[1120px]/studio:grid-cols-[minmax(320px,380px)_minmax(0,1fr)] @[1520px]/studio:grid-cols-[minmax(360px,420px)_minmax(0,1fr)]">
+          <div className="min-w-0 @[1120px]/studio:sticky @[1120px]/studio:top-0">
+            <ImpactSimulatorControls
+              mode={ctrl.mode}
+              chapters={ctrl.bundle.chapters}
+              sourceChapterNumber={ctrl.sourceChapterNumber}
+              editedDraftText={ctrl.editedDraftText}
+              termsInput={ctrl.termsInput}
+              suggestedEntities={ctrl.suggestedEntities}
+              onModeChange={ctrl.setMode}
+              onSelectChapter={ctrl.handleSelectChapter}
+              onEditedDraftChange={ctrl.setEditedDraftText}
+              onTermsInputChange={ctrl.setTermsInput}
+              onToggleSuggestedTerm={ctrl.handleToggleSuggestedTerm}
+              onSimulateDeleteEntity={ctrl.handleSimulateDeleteEntity}
             />
           </div>
+
+          <div className="flex min-h-full min-w-0 flex-col gap-4 self-stretch">
+            <RevisionImpactKpiBar report={ctrl.report} reviewedCount={ctrl.reviewedCount} />
+
+            <RippleTabBar tabs={tabs} activeTab={ctrl.activeTab} onSelectTab={ctrl.setActiveTab} />
+
+            <div
+              role="tabpanel"
+              id={`revision-impact-panel-${ctrl.activeTab}`}
+              aria-labelledby={`revision-impact-tab-${ctrl.activeTab}`}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <RippleTabContent
+                ctrl={ctrl}
+                copied={copied}
+                onCopyChecklist={() => void handleCopyChecklist()}
+              />
+            </div>
+          </div>
         </div>
-      </div>
+      </EditorialStudioBody>
     </div>
   )
 }

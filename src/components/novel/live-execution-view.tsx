@@ -18,7 +18,9 @@
  */
 
 import { useEffect, useRef, useState } from "react"
+import { Activity, Loader2 } from "lucide-react"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 
 import { createFsRunEventLedgerStoreDeps, loadRunEventLedgerStore, loadTraceSnapshot } from "@/lib/novel"
 import type { TraceEntry } from "@/lib/novel/control-plane"
@@ -60,28 +62,69 @@ function LiveExecutionBody({
 }) {
   if (!ready) {
     return (
-      <p data-testid="live-view-loading" className="text-sm text-muted-foreground">
-        实况装载中…
-      </p>
+      <EditorialEmptyState
+        testId="live-view-loading"
+        className="flex-1"
+        icon={<Loader2 className="h-5 w-5 animate-spin" />}
+        title="实况装载中…"
+      />
     )
   }
 
   const isEmpty = running.length === 0 && recentEvents.length === 0 && loadedEntries.length === 0
   if (isEmpty) {
     return (
-      <ReportSection title="下一步">
-        <p className="text-base font-medium">现在没有正在跑的事。有运行之后，活动、事件和轨迹会出现在这里。</p>
-        <ReportCallout testId="live-empty" tone="neutral">
-          暂无运行中的活动、事件与轨迹
-        </ReportCallout>
-      </ReportSection>
+      <EditorialEmptyState
+        testId="live-empty"
+        className="flex-1"
+        icon={<Activity className="h-5 w-5" />}
+        title="暂无运行中的活动、事件与轨迹"
+        description="现在没有正在跑的事。有运行之后，活动、事件和轨迹会出现在这里。"
+      />
     )
   }
+
+  const hasEventsAndTrace = recentEvents.length > 0 && loadedEntries.length > 0
+  const itemGridClass = hasEventsAndTrace
+    ? "grid grid-cols-1 gap-2 md:grid-cols-2"
+    : "grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3"
+
+  const eventsSection =
+    recentEvents.length > 0 ? (
+      <ReportSection testId="live-events" title="最近事件" className={hasEventsAndTrace ? "h-full" : undefined}>
+        <ul className={itemGridClass}>
+          {recentEvents.map((event) => (
+            <li key={event.eventId} data-testid="live-event-item" className="rounded-xl bg-secondary/45 px-3 py-2 text-sm">
+              <span className="font-semibold text-foreground">{event.kind}</span>
+              <span className="text-muted-foreground"> / {event.actor} / {event.ts}</span>
+            </li>
+          ))}
+        </ul>
+      </ReportSection>
+    ) : null
+
+  const traceSection =
+    loadedEntries.length > 0 ? (
+      <ReportSection testId="live-trace" title="轨迹" className={hasEventsAndTrace ? "h-full" : undefined}>
+        <ul className={itemGridClass}>
+          {loadedEntries.map((entry) => (
+            <li key={entry.callId} data-testid="live-trace-item" className="rounded-xl bg-secondary/45 px-3 py-2 text-sm">
+              <span className="font-semibold text-foreground">{entry.name}</span>
+              <span className="text-muted-foreground">
+                {" "}/ {entry.status}
+                {entry.durationMs !== undefined ? ` / ${entry.durationMs}ms` : " / 进行中"}
+              </span>
+              {entry.error ? <span className="text-destructive">：{entry.error}</span> : null}
+            </li>
+          ))}
+        </ul>
+      </ReportSection>
+    ) : null
 
   return (
     <>
       <ReportSection title="下一步">
-        <p className="text-base font-medium text-foreground">
+        <p className="text-base font-semibold text-foreground">
           {running.length > 0 ? `${running.length} 个活动正在运行。先看运行中的，再看最近事件。` : "当前没有正在运行的活动。下面只留已经发生的事件和轨迹。"}
         </p>
       </ReportSection>
@@ -89,8 +132,8 @@ function LiveExecutionBody({
         <ReportSection testId="live-running" title="运行中活动">
           <ul className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
             {running.map((item) => (
-              <li key={item.id} data-testid="live-running-item" className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-sm">
-                <span className="font-medium">{item.title}</span>
+              <li key={item.id} data-testid="live-running-item" className="rounded-xl bg-secondary/45 px-3 py-2 text-sm">
+                <span className="font-semibold text-foreground">{item.title}</span>
                 <span className="text-muted-foreground">（{item.type}）</span>
                 {item.detail ? <span className="text-muted-foreground">：{item.detail}</span> : null}
               </li>
@@ -98,34 +141,17 @@ function LiveExecutionBody({
           </ul>
         </ReportSection>
       ) : null}
-      {recentEvents.length > 0 ? (
-        <ReportSection testId="live-events" title="最近事件">
-          <ul className="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
-            {recentEvents.map((event) => (
-              <li key={event.eventId} data-testid="live-event-item" className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-sm">
-                <span className="font-medium">{event.kind}</span>
-                <span className="text-muted-foreground"> / {event.actor} / {event.ts}</span>
-              </li>
-            ))}
-          </ul>
-        </ReportSection>
-      ) : null}
-      {loadedEntries.length > 0 ? (
-        <ReportSection testId="live-trace" title="轨迹">
-          <ul className="grid grid-cols-1 gap-1.5 md:grid-cols-2 xl:grid-cols-3">
-            {loadedEntries.map((entry) => (
-              <li key={entry.callId} data-testid="live-trace-item" className="rounded border border-border/60 bg-muted/20 px-2.5 py-1.5 text-sm">
-                <span className="font-medium">{entry.name}</span>
-                <span className="text-muted-foreground">
-                  {" "}/ {entry.status}
-                  {entry.durationMs !== undefined ? ` / ${entry.durationMs}ms` : " / 进行中"}
-                </span>
-                {entry.error ? <span className="text-destructive">：{entry.error}</span> : null}
-              </li>
-            ))}
-          </ul>
-        </ReportSection>
-      ) : null}
+      {hasEventsAndTrace ? (
+        <div className="grid flex-1 grid-cols-1 items-start gap-4 xl:grid-cols-2">
+          {eventsSection}
+          {traceSection}
+        </div>
+      ) : (
+        <>
+          {eventsSection}
+          {traceSection}
+        </>
+      )}
     </>
   )
 }

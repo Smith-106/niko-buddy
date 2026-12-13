@@ -17,6 +17,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import type {
   EraConstraints,
   StoryCalendarAnchor,
@@ -42,7 +43,7 @@ const IMPORTANCE_BADGE_STYLE: Record<TimelineEventImportance, string> = {
 export function ChronicleKpiBar({ kpis }: { readonly kpis: ChronicleKpis }) {
   const { t } = useTranslation()
   return (
-    <div data-testid="chronicle-kpis" className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+    <div data-testid="chronicle-kpis" className="grid grid-cols-2 gap-2.5 @[640px]/studio:grid-cols-3 @[1024px]/studio:grid-cols-5">
       <div className="editorial-paper-sheet px-3 py-2.5">
         <span className="text-[11px] text-muted-foreground">{t("visualStudio.chronicle.kpiWorld")}</span>
         <p className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">{kpis.worldEventsCount}</p>
@@ -254,7 +255,7 @@ export function ChronicleWorldTrackSection({
   return (
     <section
       data-testid="chronicle-world-track"
-      className="editorial-paper-sheet flex flex-col gap-3 p-4"
+      className="editorial-paper-sheet flex min-w-0 flex-col gap-3 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -278,9 +279,12 @@ export function ChronicleWorldTrackSection({
       </div>
 
       {events.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border/75 bg-muted/20 px-4 py-4 text-xs text-muted-foreground">
-          {t("visualStudio.chronicle.worldTrackEmpty")}
-        </p>
+        <EditorialEmptyState
+          surface="plain"
+          className="min-h-[220px] p-4 sm:p-4"
+          icon={<Globe2 className="h-5 w-5" />}
+          description={t("visualStudio.chronicle.worldTrackEmpty")}
+        />
       ) : (
         <div className="subtle-scroll relative overflow-x-auto pb-2">
           <div className="relative flex min-w-max items-stretch gap-3 pt-4">
@@ -362,56 +366,60 @@ export function ChronicleEventQuickAddForm({
     <form
       onSubmit={handleSubmit}
       data-testid="chronicle-add-event-form"
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-border/75 bg-background/70 p-2.5 text-xs"
+      className="flex flex-col gap-2 rounded-xl border border-border/75 bg-background/70 p-2.5 text-xs"
     >
-      <input
-        type="number"
-        min={1}
-        aria-label={t("visualStudio.chronicle.eventChapterAria")}
-        data-testid="chronicle-event-chapter"
-        value={chapter}
-        onChange={(e) => setChapter(e.target.value)}
-        className="w-16 rounded-lg border border-border bg-background px-2 py-1 text-xs"
-      />
-      <input
-        type="text"
-        required
-        aria-label={t("visualStudio.chronicle.eventTextAria")}
-        data-testid="chronicle-event-text"
-        value={eventText}
-        onChange={(e) => setEventText(e.target.value)}
-        placeholder={t("visualStudio.chronicle.eventTextPlaceholder")}
-        className="min-w-[180px] flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs"
-      />
-      <input
-        type="text"
-        aria-label={t("visualStudio.chronicle.eventDateAria")}
-        data-testid="chronicle-event-date"
-        value={calendarLabel}
-        onChange={(e) => setCalendarLabel(e.target.value)}
-        placeholder={t("visualStudio.chronicle.eventDatePlaceholder")}
-        className="w-36 rounded-lg border border-border bg-background px-2.5 py-1 text-xs"
-      />
-      <select
-        aria-label={t("visualStudio.chronicle.eventImportanceAria")}
-        data-testid="chronicle-event-importance"
-        value={importance}
-        onChange={(e) => setImportance(e.target.value as TimelineEventImportance)}
-        className="rounded-lg border border-border bg-background px-2 py-1 text-xs"
-      >
-        <option value="minor">{t("visualStudio.chronicle.importance_minor")}</option>
-        <option value="major">{t("visualStudio.chronicle.importance_major")}</option>
-        <option value="turning_point">{t("visualStudio.chronicle.importance_turning_point")}</option>
-      </select>
-      <button
-        type="submit"
-        data-testid="chronicle-event-submit"
-        disabled={saving || writeDisabled || !eventText.trim()}
-        className="inline-flex items-center gap-1 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-      >
-        <Plus className="h-3 w-3" aria-hidden="true" />
-        <span>{t("visualStudio.chronicle.addEventAction")}</span>
-      </button>
+      <div className="flex items-center gap-2">
+        <input
+          type="number"
+          min={1}
+          aria-label={t("visualStudio.chronicle.eventChapterAria")}
+          data-testid="chronicle-event-chapter"
+          value={chapter}
+          onChange={(e) => setChapter(e.target.value)}
+          className="w-16 shrink-0 rounded-lg border border-border bg-background px-2 py-1 text-xs"
+        />
+        <input
+          type="text"
+          required
+          aria-label={t("visualStudio.chronicle.eventTextAria")}
+          data-testid="chronicle-event-text"
+          value={eventText}
+          onChange={(e) => setEventText(e.target.value)}
+          placeholder={t("visualStudio.chronicle.eventTextPlaceholder")}
+          className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs"
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="text"
+          aria-label={t("visualStudio.chronicle.eventDateAria")}
+          data-testid="chronicle-event-date"
+          value={calendarLabel}
+          onChange={(e) => setCalendarLabel(e.target.value)}
+          placeholder={t("visualStudio.chronicle.eventDatePlaceholder")}
+          className="min-w-[140px] flex-1 rounded-lg border border-border bg-background px-2.5 py-1 text-xs"
+        />
+        <select
+          aria-label={t("visualStudio.chronicle.eventImportanceAria")}
+          data-testid="chronicle-event-importance"
+          value={importance}
+          onChange={(e) => setImportance(e.target.value as TimelineEventImportance)}
+          className="shrink-0 rounded-lg border border-border bg-background px-2 py-1 text-xs"
+        >
+          <option value="minor">{t("visualStudio.chronicle.importance_minor")}</option>
+          <option value="major">{t("visualStudio.chronicle.importance_major")}</option>
+          <option value="turning_point">{t("visualStudio.chronicle.importance_turning_point")}</option>
+        </select>
+        <button
+          type="submit"
+          data-testid="chronicle-event-submit"
+          disabled={saving || writeDisabled || !eventText.trim()}
+          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+        >
+          <Plus className="h-3 w-3" aria-hidden="true" />
+          <span>{t("visualStudio.chronicle.addEventAction")}</span>
+        </button>
+      </div>
     </form>
   )
 }
@@ -437,7 +445,7 @@ export function ChronicleStoryTrackSection({
   return (
     <section
       data-testid="chronicle-story-track"
-      className="editorial-paper-sheet flex flex-col gap-3 p-4"
+      className="editorial-paper-sheet flex min-w-0 flex-col gap-3 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -454,12 +462,13 @@ export function ChronicleStoryTrackSection({
       <ChronicleEventQuickAddForm saving={saving} writeDisabled={writeDisabled} onAddEvent={onAddEvent} />
 
       {events.length === 0 ? (
-        <p
-          data-testid="chronicle-story-empty"
-          className="rounded-lg border border-dashed border-border/75 bg-muted/20 px-4 py-6 text-center text-xs text-muted-foreground"
-        >
-          {t("visualStudio.chronicle.storyTrackEmpty")}
-        </p>
+        <EditorialEmptyState
+          testId="chronicle-story-empty"
+          surface="plain"
+          className="min-h-[220px] p-4 sm:p-4"
+          icon={<Sparkles className="h-5 w-5" />}
+          description={t("visualStudio.chronicle.storyTrackEmpty")}
+        />
       ) : (
         <ol className="relative flex flex-col gap-2 pl-5">
           <div className="pointer-events-none absolute bottom-2 left-2 top-2 w-px bg-border" />

@@ -17,8 +17,10 @@
 // 与只读版共享同一后端命令，无新增 Rust 面。
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { BookOpen, Database } from "lucide-react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { canonQueryBatch, canonSupersedeEdges } from "@/commands/canon"
 import { CanonFactTable } from "./canon-fact-table"
 import { CanonFactsKnownByPanel } from "./canon-facts-known-by-panel"
@@ -667,12 +669,18 @@ function CanonBrowseView({
           disabled={query.loading}
           testIdPrefix="canon"
         />
-        <CanonFactsKnownByPanel
-          projectId={projectId}
-          povAllowlist={povAllowlist}
-          refreshSignal={query.maxRevision ?? 0}
-        />
-        <CanonRevisionViewer projectId={projectId} refreshSignal={query.maxRevision ?? 0} />
+        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
+          <div className="min-w-0">
+            <CanonFactsKnownByPanel
+              projectId={projectId}
+              povAllowlist={povAllowlist}
+              refreshSignal={query.maxRevision ?? 0}
+            />
+          </div>
+          <div className="min-w-0">
+            <CanonRevisionViewer projectId={projectId} refreshSignal={query.maxRevision ?? 0} />
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -696,7 +704,7 @@ function CanonRulesView({
       className={className ?? "h-full overflow-auto bg-background p-6"}
       data-testid="canon-editor-root"
     >
-      <div className="w-full min-w-0 space-y-5">
+      <div className="flex min-h-full w-full min-w-0 flex-col gap-5">
         <header className="rounded-lg border bg-card p-5 elevation-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
@@ -727,9 +735,14 @@ function CanonRulesView({
         {projectPath ? (
           <BookRulesPanel projectPath={projectPath} />
         ) : (
-          <div className="rounded-lg border border-dashed bg-card p-6 text-sm text-muted-foreground">
-            {t("canon.openProjectForRules")}
-          </div>
+          <section className="editorial-paper-sheet flex flex-1 flex-col">
+            <EditorialEmptyState
+              surface="plain"
+              className="min-h-[18rem] flex-1"
+              icon={<BookOpen className="h-5 w-5" />}
+              description={t("canon.openProjectForRules")}
+            />
+          </section>
         )}
       </div>
     </div>
@@ -868,9 +881,13 @@ function CanonCorrectEdgeListSection({
         </span>
       </div>
       {query.correctEdges.length === 0 ? (
-        <p className="px-1 py-3 text-sm text-muted-foreground" data-testid="canon-empty">
-          {t("canon.noEdgesFiltered")}
-        </p>
+        <EditorialEmptyState
+          surface="plain"
+          testId="canon-empty"
+          className="min-h-[12rem] p-4 sm:p-6"
+          icon={<Database className="h-5 w-5" />}
+          description={t("canon.noEdgesFiltered")}
+        />
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs" data-testid="canon-edge-table">

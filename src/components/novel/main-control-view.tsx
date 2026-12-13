@@ -745,7 +745,7 @@ function MainControlPanelBody({
       role="tabpanel"
       id={`main-control-panel-${local.tab}`}
       aria-labelledby={`main-control-tab-${local.tab}`}
-      className="flex flex-col gap-3"
+      className="@container/mc flex flex-col gap-3"
     >
       {local.tab === "run" && (
         <MainControlRunTabSection
@@ -987,7 +987,7 @@ const MainControlMotionCard = memo(function MainControlMotionCard({
   t: TFunction
 }) {
   return (
-    <div className="rounded-lg border p-2" data-testid="main-control-motion">
+    <div className="min-w-0 rounded-lg border p-2" data-testid="main-control-motion">
       <button
         type="button"
         onClick={onToggleMotion}
@@ -1052,71 +1052,77 @@ function MainControlRunTabSection(props: {
 
   return (
     <>
-      <MainControlRunControlsCard
-        goalRef={local.goalRef}
-        goalSyncRef={local.goalSyncRef}
-        goalSource={local.goalSource}
-        goalFromReplay={local.goalFromReplay}
-        confirmReplayGoal={local.confirmReplayGoal}
-        setGoalSource={local.setGoalSource}
-        setGoalFromReplay={local.setGoalFromReplay}
-        setConfirmReplayGoal={local.setConfirmReplayGoal}
-        running={local.running}
-        deepRunning={store.deepRunning}
-        hasPendingApproval={metrics.hasPendingApproval}
-        busyApprovalCallId={local.busyApprovalCallId}
-        novelMode={store.novelMode}
-        chapterTargetChars={store.novelConfig.chapterTargetChars}
-        runStartAt={local.runStartAt}
-        deepStartAt={store.deepStartAt}
-        runningStep={metrics.runningStep}
-        steps={local.steps}
-        doneCount={metrics.doneCount}
-        liveActivities={liveActivities}
-        displayError={metrics.displayError}
-        planBlueprintNotice={local.planBlueprintNotice}
-        displayCancelledAt={metrics.displayCancelledAt}
-        hitMaxRounds={local.result?.hitMaxRounds}
-        maxRounds={local.result?.maxRounds ?? store.novelConfig.mainControlMaxRounds}
-        onContinueMaxRounds={() => void continueFromMaxRounds()}
-        replay={local.replay}
-        onStop={stop}
-        onStart={start}
-        onStartDeep={startDeepChapter}
-        onOpenHeatmap={handleOpenHeatmap}
-        t={t}
-      />
-      <MainControlJobsStrip projectPath={store.projectPath} onOpenView={store.setActiveView} />
-      <MainControlOptInToggles
-        disabled={
-          local.running ||
-          store.deepRunning ||
-          metrics.hasPendingApproval ||
-          local.busyApprovalCallId !== null
-        }
-        enableProjectLifecycleTools={store.enableProjectLifecycleTools}
-        onChangeProjectLifecycleTools={store.setEnableProjectLifecycleTools}
-        enableAntigravitySubagentTool={store.enableAntigravitySubagentTool}
-        onChangeAntigravitySubagentTool={store.setEnableAntigravitySubagentTool}
-        enableUserMcpTools={store.enableUserMcpTools}
-        onChangeUserMcpTools={store.setEnableUserMcpTools}
-        t={t}
-      />
-      <MainControlSettingsBlock />
-      <MainControlStepsBlock
-        steps={local.steps}
-        busyApprovalCallId={local.busyApprovalCallId}
-        onApproveStep={canApprove ? onApproveStepStable : undefined}
-        onRejectStep={canReject ? handleRejectStep : undefined}
-      />
-      <MainControlMotionCard
-        motionOpen={local.motionOpen}
-        motionPanelId={motionPanelId}
-        projectPath={store.projectPath}
-        traceEntries={motionTraceEntries}
-        onToggleMotion={handleToggleMotion}
-        t={t}
-      />
+      <div className="grid grid-cols-1 items-start gap-3 @[1024px]/mc:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
+        <MainControlRunControlsCard
+          goalRef={local.goalRef}
+          goalSyncRef={local.goalSyncRef}
+          goalSource={local.goalSource}
+          goalFromReplay={local.goalFromReplay}
+          confirmReplayGoal={local.confirmReplayGoal}
+          setGoalSource={local.setGoalSource}
+          setGoalFromReplay={local.setGoalFromReplay}
+          setConfirmReplayGoal={local.setConfirmReplayGoal}
+          running={local.running}
+          deepRunning={store.deepRunning}
+          hasPendingApproval={metrics.hasPendingApproval}
+          busyApprovalCallId={local.busyApprovalCallId}
+          novelMode={store.novelMode}
+          chapterTargetChars={store.novelConfig.chapterTargetChars}
+          runStartAt={local.runStartAt}
+          deepStartAt={store.deepStartAt}
+          runningStep={metrics.runningStep}
+          steps={local.steps}
+          doneCount={metrics.doneCount}
+          liveActivities={liveActivities}
+          displayError={metrics.displayError}
+          planBlueprintNotice={local.planBlueprintNotice}
+          displayCancelledAt={metrics.displayCancelledAt}
+          hitMaxRounds={local.result?.hitMaxRounds}
+          maxRounds={local.result?.maxRounds ?? store.novelConfig.mainControlMaxRounds}
+          onContinueMaxRounds={() => void continueFromMaxRounds()}
+          replay={local.replay}
+          onStop={stop}
+          onStart={start}
+          onStartDeep={startDeepChapter}
+          onOpenHeatmap={handleOpenHeatmap}
+          t={t}
+        />
+        <div className="flex min-w-0 flex-col gap-3">
+          <MainControlJobsStrip projectPath={store.projectPath} onOpenView={store.setActiveView} />
+          <MainControlOptInToggles
+            disabled={
+              local.running ||
+              store.deepRunning ||
+              metrics.hasPendingApproval ||
+              local.busyApprovalCallId !== null
+            }
+            enableProjectLifecycleTools={store.enableProjectLifecycleTools}
+            onChangeProjectLifecycleTools={store.setEnableProjectLifecycleTools}
+            enableAntigravitySubagentTool={store.enableAntigravitySubagentTool}
+            onChangeAntigravitySubagentTool={store.setEnableAntigravitySubagentTool}
+            enableUserMcpTools={store.enableUserMcpTools}
+            onChangeUserMcpTools={store.setEnableUserMcpTools}
+            t={t}
+          />
+          <MainControlSettingsBlock />
+        </div>
+      </div>
+      <div className="grid grid-cols-1 items-start gap-3 @[1024px]/mc:grid-cols-2">
+        <MainControlStepsBlock
+          steps={local.steps}
+          busyApprovalCallId={local.busyApprovalCallId}
+          onApproveStep={canApprove ? onApproveStepStable : undefined}
+          onRejectStep={canReject ? handleRejectStep : undefined}
+        />
+        <MainControlMotionCard
+          motionOpen={local.motionOpen}
+          motionPanelId={motionPanelId}
+          projectPath={store.projectPath}
+          traceEntries={motionTraceEntries}
+          onToggleMotion={handleToggleMotion}
+          t={t}
+        />
+      </div>
     </>
   )
 }

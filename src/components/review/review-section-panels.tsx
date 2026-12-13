@@ -14,6 +14,7 @@ import type { ReviewStoreState, ReviewWikiState, DimensionMeterRow, ReviewSeveri
 import { AlertTriangle, CheckCircle2, ChevronDown, Copy, Trash2 } from "lucide-react"
 import { BreakerStatusBadge, NovelReviewEntryCard, ReviewCard } from "./review-cards"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { MeterBar } from "@/components/ui/status-visuals"
 import { Pagination } from "@/components/ui/pagination"
 import { ReviewJobStatusStrip } from "@/components/novel/review-job-status-strip"
@@ -230,20 +231,18 @@ export const ReviewEmptyState = memo(function ReviewEmptyState(props: {
   const { t } = useTranslation()
 
   return (
-    <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-success-foreground">
-      <CheckCircle2 className="h-8 w-8 animate-pulse text-success" style={{ animationDuration: "1.5s" }} aria-hidden="true" />
-      <p>{props.emptyMessage || t(props.novelMode ? "novel.review.allClear" : "review.allClear")}</p>
-      <p className="text-xs italic text-muted-foreground">{t(props.novelMode ? "novel.review.allClearHint" : "review.allClearHint")}</p>
-      <Button
-        variant="outline"
-        size="sm"
-        data-testid="review-empty-continue"
-        className="mt-2 text-foreground"
-        onClick={props.onContinueWriting}
-      >
-        {t("review.continueWriting")}
-      </Button>
-    </div>
+    <EditorialEmptyState
+      className="flex-1"
+      surface="plain"
+      icon={<CheckCircle2 className="h-5 w-5 text-success-foreground" />}
+      title={props.emptyMessage || t(props.novelMode ? "novel.review.allClear" : "review.allClear")}
+      description={t(props.novelMode ? "novel.review.allClearHint" : "review.allClearHint")}
+      primaryAction={{
+        label: t("review.continueWriting"),
+        onClick: props.onContinueWriting,
+        testId: "review-empty-continue",
+      }}
+    />
   )
 })
 
@@ -293,27 +292,35 @@ export const ReviewItemsQueueSection = memo(function ReviewItemsQueueSection(pro
           )}
         </div>
       )}
-      {props.pending.map((item) => (
-        <ReviewCard
-          key={item.id}
-          item={item}
-          onResolve={props.onResolve}
-          onDismiss={props.onDismissItem}
-        />
-      ))}
+      {props.pending.length > 0 && (
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+          {props.pending.map((item) => (
+            <ReviewCard
+              key={item.id}
+              item={item}
+              onResolve={props.onResolve}
+              onDismiss={props.onDismissItem}
+            />
+          ))}
+        </div>
+      )}
       {props.resolved.length > 0 && props.pending.length > 0 && (
         <div className="my-2 text-center text-xs text-muted-foreground">
           — {t(props.novelMode ? "novel.review.resolvedSeparator" : "review.resolvedSeparator")} —
         </div>
       )}
-      {props.resolved.map((item) => (
-        <ReviewCard
-          key={item.id}
-          item={item}
-          onResolve={props.onResolve}
-          onDismiss={props.onDismissItem}
-        />
-      ))}
+      {props.resolved.length > 0 && (
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+          {props.resolved.map((item) => (
+            <ReviewCard
+              key={item.id}
+              item={item}
+              onResolve={props.onResolve}
+              onDismiss={props.onDismissItem}
+            />
+          ))}
+        </div>
+      )}
     </>
   )
 })
@@ -626,7 +633,7 @@ export interface ReviewScrollContentProps {
 
 export const ReviewScrollContent = memo(function ReviewScrollContent(props: ReviewScrollContentProps) {
   return (
-    <div className="flex-1 overflow-y-auto">
+    <div className="flex flex-1 flex-col overflow-y-auto">
       <ReviewTopStatusBlocks
         reviewActionError={props.reviewActionError}
         reviewError={props.reviewError}

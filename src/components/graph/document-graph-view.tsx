@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { writeFileAtomic } from "@/commands/fs"
 import { type GraphEdge, type GraphNode } from "@/lib/wiki-graph"
@@ -199,6 +200,127 @@ async function exportGraphRiskReport(
   }
 }
 
+function DocumentGraphActiveGroupSection({
+  activeGroupTitle,
+  activeGroupIndex,
+  visibleNodeTotal,
+  visibleDocumentNodes,
+  documentNodePage,
+  documentNodePageCount,
+  showOnlyIsolatedNodes,
+  nodes,
+  edges,
+  riskStateOverrides,
+  riskStateHistory,
+  expandedNodeIds,
+  editingNode,
+  editingPath,
+  editingContent,
+  editStatus,
+  savingNode,
+  labels,
+  t,
+  onToggleNode,
+  onCycleRiskState,
+  onEditNode,
+  onChangeEditingContent,
+  onSaveNodeEdit,
+  onCancelNodeEdit,
+  onPrevPage,
+  onNextPage,
+}: {
+  activeGroupTitle: string
+  activeGroupIndex: number
+  visibleNodeTotal: number
+  visibleDocumentNodes: GraphNode[]
+  documentNodePage: number
+  documentNodePageCount: number
+  showOnlyIsolatedNodes: boolean
+  nodes: GraphNode[]
+  edges: GraphEdge[]
+  riskStateOverrides: Record<string, string>
+  riskStateHistory: RiskStateHistoryEntry[]
+  expandedNodeIds: Set<string>
+  editingNode: GraphNode | null
+  editingPath: string
+  editingContent: string
+  editStatus: string | null
+  savingNode: boolean
+  labels: DocumentGraphLabels
+  t: TFunction
+  onToggleNode: (nodeId: string) => void
+  onCycleRiskState: (node: GraphNode) => void
+  onEditNode: (node: GraphNode) => void
+  onChangeEditingContent: (content: string) => void
+  onSaveNodeEdit: () => void
+  onCancelNodeEdit: () => void
+  onPrevPage: () => void
+  onNextPage: () => void
+}) {
+  return (
+    <section className="editorial-paper-sheet p-5">
+      <h2 className="mb-4 border-b border-border/65 pb-3 text-lg font-semibold text-foreground">
+        {activeGroupIndex + 1}. {activeGroupTitle}
+      </h2>
+      {visibleNodeTotal === 0 ? (
+        <EditorialEmptyState
+          surface="plain"
+          className="min-h-[12rem] p-4 sm:p-6"
+          title={showOnlyIsolatedNodes ? labels.emptyIsolatedHint : labels.emptyFilteredHint}
+          description={labels.adjustFilterHint}
+        />
+      ) : (
+        <div
+          className={
+            editingNode
+              ? "space-y-3 [&>article]:rounded-xl [&>article]:border-transparent [&>article]:bg-secondary/35"
+              : "grid grid-cols-1 items-start gap-3 xl:grid-cols-2 [&>article]:rounded-xl [&>article]:border-transparent [&>article]:bg-secondary/35"
+          }
+        >
+          {visibleDocumentNodes.map((node, nodeIndex) => {
+            const riskStateLabel = riskStateOverrides[node.id] ?? getGraphNodeRiskStateLabel(node.type)
+            const isEditing = editingNode?.id === node.id
+            return (
+              <DocumentGraphNodeCard
+                key={node.id}
+                node={node}
+                headingPrefix={`${activeGroupIndex + 1}.${documentNodePage * PAGINATION_PAGE_SIZE + nodeIndex + 1}`}
+                nodes={nodes}
+                edges={edges}
+                riskStateOverride={riskStateOverrides[node.id]}
+                nodeHistory={riskStateHistory.filter((h) => h.nodeId === node.id)}
+                isExpanded={expandedNodeIds.has(node.id) || isEditing}
+                isEditing={isEditing}
+                isDangerNode={isDangerRiskStateLabel(riskStateLabel)}
+                editingPath={editingPath}
+                editingContent={editingContent}
+                editStatus={editStatus}
+                savingNode={savingNode}
+                getNodeLabel={(id) => graphNodeLabel(nodes, id)}
+                labels={labels}
+                t={t}
+                onToggleNode={onToggleNode}
+                onCycleRiskState={onCycleRiskState}
+                onEditNode={onEditNode}
+                onChangeEditingContent={onChangeEditingContent}
+                onSaveNodeEdit={onSaveNodeEdit}
+                onCancelNodeEdit={onCancelNodeEdit}
+              />
+            )
+          })}
+        </div>
+      )}
+      <Pagination
+        page={documentNodePage + 1}
+        pageCount={documentNodePageCount}
+        total={visibleNodeTotal}
+        onPrev={onPrevPage}
+        onNext={onNextPage}
+      />
+    </section>
+  )
+}
+
 export function DocumentGraphView(props: DocumentGraphViewProps) {
   const {
     nodes, edges, editingNode, editingPath, editingContent, editStatus, savingNode,
@@ -263,12 +385,12 @@ export function DocumentGraphView(props: DocumentGraphViewProps) {
   )
 
   return (
-    <div className="h-full overflow-auto bg-background p-6">
+    <div className="editorial-studio-canvas subtle-scroll h-full overflow-auto p-5 sm:p-6">
       <div className="w-full min-w-0 space-y-5">
-        <div className="rounded-lg border bg-card p-5 elevation-1">
-          <h1 className="text-xl font-semibold">{t("graph.docTitle")}</h1>
-          <p className="mt-2 text-sm text-muted-foreground">{t("graph.docHint")}</p>
-        </div>
+        <header className="border-b border-border/75 pb-3">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">{t("graph.docTitle")}</h1>
+          <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{t("graph.docHint")}</p>
+        </header>
         <DocumentGraphRiskSummaryCard
           totalRiskCount={totalRiskCount} activeQuickRiskFilterKey={state.activeQuickRiskFilterKey}
           riskReportStatus={riskReportStatus} filteredRiskSummaryItems={filteredRiskSummaryItems}
@@ -299,41 +421,35 @@ export function DocumentGraphView(props: DocumentGraphViewProps) {
           onApplyQuickRiskFilter={applyQuickRiskFilter}
         />
         {state.activeGroup && (
-          <section className="rounded-lg border bg-card p-5 elevation-1">
-            <h2 className="mb-4 text-lg font-semibold">{activeGroupIndex + 1}. {state.activeGroup.title}</h2>
-            {state.visibleNodes.length === 0 ? (
-              <div>
-                <p className="text-sm text-muted-foreground">{state.showOnlyIsolatedNodes ? labels.emptyIsolatedHint : labels.emptyFilteredHint}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{labels.adjustFilterHint}</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {visibleDocumentNodes.map((node, nodeIndex) => {
-                  const riskStateLabel = riskStateOverrides[node.id] ?? getGraphNodeRiskStateLabel(node.type)
-                  const isEditing = editingNode?.id === node.id
-                  return (
-                    <DocumentGraphNodeCard
-                      key={node.id} node={node}
-                      headingPrefix={`${activeGroupIndex + 1}.${state.documentNodePage * PAGINATION_PAGE_SIZE + nodeIndex + 1}`}
-                      nodes={nodes} edges={edges} riskStateOverride={riskStateOverrides[node.id]}
-                      nodeHistory={state.riskStateHistory.filter((h) => h.nodeId === node.id)}
-                      isExpanded={state.expandedNodeIds.has(node.id) || isEditing} isEditing={isEditing}
-                      isDangerNode={isDangerRiskStateLabel(riskStateLabel)}
-                      editingPath={editingPath} editingContent={editingContent} editStatus={editStatus} savingNode={savingNode}
-                      getNodeLabel={(id) => graphNodeLabel(nodes, id)} labels={labels} t={t}
-                      onToggleNode={toggleNode} onCycleRiskState={cycleRiskStateLabel} onEditNode={onEditNode}
-                      onChangeEditingContent={onChangeEditingContent} onSaveNodeEdit={onSaveNodeEdit} onCancelNodeEdit={onCancelNodeEdit}
-                    />
-                  )
-                })}
-              </div>
-            )}
-            <Pagination
-              page={state.documentNodePage + 1} pageCount={state.documentNodePageCount} total={state.visibleNodes.length}
-              onPrev={() => state.setDocumentNodePage((p) => Math.max(0, p - 1))}
-              onNext={() => state.setDocumentNodePage((p) => Math.min(state.documentNodePageCount - 1, p + 1))}
-            />
-          </section>
+          <DocumentGraphActiveGroupSection
+            activeGroupTitle={state.activeGroup.title}
+            activeGroupIndex={activeGroupIndex}
+            visibleNodeTotal={state.visibleNodes.length}
+            visibleDocumentNodes={visibleDocumentNodes}
+            documentNodePage={state.documentNodePage}
+            documentNodePageCount={state.documentNodePageCount}
+            showOnlyIsolatedNodes={state.showOnlyIsolatedNodes}
+            nodes={nodes}
+            edges={edges}
+            riskStateOverrides={riskStateOverrides}
+            riskStateHistory={state.riskStateHistory}
+            expandedNodeIds={state.expandedNodeIds}
+            editingNode={editingNode}
+            editingPath={editingPath}
+            editingContent={editingContent}
+            editStatus={editStatus}
+            savingNode={savingNode}
+            labels={labels}
+            t={t}
+            onToggleNode={toggleNode}
+            onCycleRiskState={cycleRiskStateLabel}
+            onEditNode={onEditNode}
+            onChangeEditingContent={onChangeEditingContent}
+            onSaveNodeEdit={onSaveNodeEdit}
+            onCancelNodeEdit={onCancelNodeEdit}
+            onPrevPage={() => state.setDocumentNodePage((p) => Math.max(0, p - 1))}
+            onNextPage={() => state.setDocumentNodePage((p) => Math.min(state.documentNodePageCount - 1, p + 1))}
+          />
         )}
       </div>
     </div>

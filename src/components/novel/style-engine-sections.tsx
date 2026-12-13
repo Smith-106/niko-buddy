@@ -1,6 +1,8 @@
 import type { Dispatch, SetStateAction } from "react"
+import { BookOpen } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -157,58 +159,64 @@ export function StyleEnginePresetFormPanel({
   onSavePreset: () => void
 }) {
   return (
-    <div className="flex-1 overflow-y-auto p-6">
-      <div data-testid="preset-form" className="mx-auto max-w-2xl space-y-4 rounded-lg border p-4">
-        <div className="text-sm font-semibold">
+    <div className="subtle-scroll flex-1 overflow-y-auto p-6">
+      <div data-testid="preset-form" className="editorial-paper-sheet w-full space-y-5 p-5 sm:p-6">
+        <div className="text-[15px] font-semibold text-foreground">
           {presetForm.editingId ? t("novel.styleEngine.editPresetTitle") : t("novel.styleEngine.createPresetTitle")}
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label htmlFor="preset-name-input">{t("novel.styleEngine.fieldPresetName")}</Label>
-            <Input id="preset-name-input" data-testid="preset-input-name" value={presetForm.name} placeholder={t("novel.styleEngine.fieldPresetNamePlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, name: e.target.value }))} />
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
+          <div className="min-w-0 space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="preset-name-input">{t("novel.styleEngine.fieldPresetName")}</Label>
+                <Input id="preset-name-input" data-testid="preset-input-name" value={presetForm.name} placeholder={t("novel.styleEngine.fieldPresetNamePlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, name: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="preset-source-book-input">{t("novel.styleEngine.fieldSourceBook")}</Label>
+                <Input id="preset-source-book-input" data-testid="preset-input-source-book" value={presetForm.sourceBook} placeholder={t("novel.styleEngine.fieldSourceBookPlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, sourceBook: e.target.value }))} />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="preset-constitution-input">{t("novel.styleEngine.fieldConstitution")}</Label>
+              <Textarea id="preset-constitution-input" data-testid="preset-input-constitution" rows={6} value={presetForm.constitution} placeholder={t("novel.styleEngine.fieldConstitutionPlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, constitution: e.target.value }))} />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1">
+                <Label htmlFor="preset-narrative-voice-input">{t("novel.styleEngine.fieldNarrativeVoice")}</Label>
+                <Input id="preset-narrative-voice-input" data-testid="preset-input-narrative-voice" value={presetForm.narrativeVoice} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, narrativeVoice: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="preset-dialogue-style-input">{t("novel.styleEngine.fieldDialogueStyle")}</Label>
+                <Input id="preset-dialogue-style-input" data-testid="preset-input-dialogue-style" value={presetForm.dialogueStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, dialogueStyle: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="preset-sentence-style-input">{t("novel.styleEngine.fieldSentenceStyle")}</Label>
+                <Input id="preset-sentence-style-input" data-testid="preset-input-sentence-style" value={presetForm.sentenceStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, sentenceStyle: e.target.value }))} />
+              </div>
+            </div>
           </div>
-          <div className="space-y-1">
-            <Label htmlFor="preset-source-book-input">{t("novel.styleEngine.fieldSourceBook")}</Label>
-            <Input id="preset-source-book-input" data-testid="preset-input-source-book" value={presetForm.sourceBook} placeholder={t("novel.styleEngine.fieldSourceBookPlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, sourceBook: e.target.value }))} />
+          <div className="min-w-0 space-y-4">
+            <div className="space-y-1">
+              <Label htmlFor="preset-samples-input">{t("novel.styleEngine.fieldSamples")}</Label>
+              <Textarea id="preset-samples-input" data-testid="preset-input-samples" rows={6} value={presetForm.samplesText} placeholder={t("novel.styleEngine.fieldSamplesPlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, samplesText: e.target.value }))} />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-1">
+              <div className="space-y-1">
+                <Label htmlFor="preset-punctuation-style-input">{t("novel.styleEngine.fieldPunctuationStyle")}</Label>
+                <Input id="preset-punctuation-style-input" data-testid="preset-input-punctuation-style" value={presetForm.punctuationStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, punctuationStyle: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="preset-paragraph-style-input">{t("novel.styleEngine.fieldParagraphStyle")}</Label>
+                <Input id="preset-paragraph-style-input" data-testid="preset-input-paragraph-style" value={presetForm.paragraphStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, paragraphStyle: e.target.value }))} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="preset-dialogue-tag-style-input">{t("novel.styleEngine.fieldDialogueTagStyle")}</Label>
+                <Input id="preset-dialogue-tag-style-input" data-testid="preset-input-dialogue-tag-style" value={presetForm.dialogueTagStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, dialogueTagStyle: e.target.value }))} />
+              </div>
+            </div>
           </div>
         </div>
-        <div className="space-y-1">
-          <Label htmlFor="preset-constitution-input">{t("novel.styleEngine.fieldConstitution")}</Label>
-          <Textarea id="preset-constitution-input" data-testid="preset-input-constitution" rows={4} value={presetForm.constitution} placeholder={t("novel.styleEngine.fieldConstitutionPlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, constitution: e.target.value }))} />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="space-y-1">
-            <Label htmlFor="preset-narrative-voice-input">{t("novel.styleEngine.fieldNarrativeVoice")}</Label>
-            <Input id="preset-narrative-voice-input" data-testid="preset-input-narrative-voice" value={presetForm.narrativeVoice} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, narrativeVoice: e.target.value }))} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="preset-dialogue-style-input">{t("novel.styleEngine.fieldDialogueStyle")}</Label>
-            <Input id="preset-dialogue-style-input" data-testid="preset-input-dialogue-style" value={presetForm.dialogueStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, dialogueStyle: e.target.value }))} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="preset-sentence-style-input">{t("novel.styleEngine.fieldSentenceStyle")}</Label>
-            <Input id="preset-sentence-style-input" data-testid="preset-input-sentence-style" value={presetForm.sentenceStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, sentenceStyle: e.target.value }))} />
-          </div>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="preset-samples-input">{t("novel.styleEngine.fieldSamples")}</Label>
-          <Textarea id="preset-samples-input" data-testid="preset-input-samples" rows={3} value={presetForm.samplesText} placeholder={t("novel.styleEngine.fieldSamplesPlaceholder")} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, samplesText: e.target.value }))} />
-        </div>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="space-y-1">
-            <Label htmlFor="preset-punctuation-style-input">{t("novel.styleEngine.fieldPunctuationStyle")}</Label>
-            <Input id="preset-punctuation-style-input" data-testid="preset-input-punctuation-style" value={presetForm.punctuationStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, punctuationStyle: e.target.value }))} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="preset-paragraph-style-input">{t("novel.styleEngine.fieldParagraphStyle")}</Label>
-            <Input id="preset-paragraph-style-input" data-testid="preset-input-paragraph-style" value={presetForm.paragraphStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, paragraphStyle: e.target.value }))} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="preset-dialogue-tag-style-input">{t("novel.styleEngine.fieldDialogueTagStyle")}</Label>
-            <Input id="preset-dialogue-tag-style-input" data-testid="preset-input-dialogue-tag-style" value={presetForm.dialogueTagStyle} disabled={saving} onChange={(e) => setPresetForm((prev) => ({ ...prev, dialogueTagStyle: e.target.value }))} />
-          </div>
-        </div>
-        <div className="flex items-center gap-2 pt-2">
+        <div className="flex items-center gap-2 border-t border-border/70 pt-4">
           <Button type="button" size="sm" data-testid="preset-save-btn" disabled={saving} onClick={onSavePreset}>
             {saving ? t("novel.styleEngine.savingAction") : t("novel.styleEngine.saveAction")}
           </Button>
@@ -231,40 +239,44 @@ function ExemplarFormCard({
   onSaveExemplar: () => void
 }) {
   return (
-    <div data-testid="exemplar-form" className="mb-4 max-w-3xl space-y-3 rounded-lg border p-4">
-      <div className="text-sm font-semibold">
+    <div data-testid="exemplar-form" className="editorial-paper-sheet mb-4 w-full space-y-4 p-5">
+      <div className="text-[15px] font-semibold text-foreground">
         {exemplarForm.editingId ? t("novel.styleEngine.editExemplarTitle") : t("novel.styleEngine.createExemplarTitle")}
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1">
-          <Label htmlFor="exemplar-mark-type-select">{t("novel.styleEngine.fieldMarkType")}</Label>
-          <select
-            id="exemplar-mark-type-select"
-            data-testid="exemplar-input-mark-type"
-            className="h-9 w-full rounded-md border bg-background px-2 text-sm"
-            value={exemplarForm.markType}
-            disabled={saving}
-            onChange={(e) => setExemplarForm((prev) => ({ ...prev, markType: e.target.value as StyleExemplarMarkType }))}
-          >
-            {ALL_EXEMPLAR_MARK_TYPES.map((kind) => (
-              <option key={kind} value={kind}>{t(MARK_TYPE_LABEL_KEYS[kind])}</option>
-            ))}
-          </select>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
+        <div className="min-w-0 space-y-1">
+          <Label htmlFor="exemplar-text-input">{t("novel.styleEngine.fieldExemplarText")}</Label>
+          <Textarea id="exemplar-text-input" data-testid="exemplar-input-text" rows={5} value={exemplarForm.text} placeholder={t("novel.styleEngine.fieldExemplarTextPlaceholder")} disabled={saving} onChange={(e) => setExemplarForm((prev) => ({ ...prev, text: e.target.value }))} />
         </div>
-        <div className="space-y-1">
-          <Label htmlFor="exemplar-chapter-id-input">{t("novel.styleEngine.fieldChapterId")}</Label>
-          <Input id="exemplar-chapter-id-input" data-testid="exemplar-input-chapter-id" value={exemplarForm.chapterId} placeholder={t("novel.styleEngine.fieldChapterIdPlaceholder")} disabled={saving} onChange={(e) => setExemplarForm((prev) => ({ ...prev, chapterId: e.target.value }))} />
+        <div className="min-w-0 space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label htmlFor="exemplar-mark-type-select">{t("novel.styleEngine.fieldMarkType")}</Label>
+              <select
+                id="exemplar-mark-type-select"
+                data-testid="exemplar-input-mark-type"
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                value={exemplarForm.markType}
+                disabled={saving}
+                onChange={(e) => setExemplarForm((prev) => ({ ...prev, markType: e.target.value as StyleExemplarMarkType }))}
+              >
+                {ALL_EXEMPLAR_MARK_TYPES.map((kind) => (
+                  <option key={kind} value={kind}>{t(MARK_TYPE_LABEL_KEYS[kind])}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="exemplar-chapter-id-input">{t("novel.styleEngine.fieldChapterId")}</Label>
+              <Input id="exemplar-chapter-id-input" data-testid="exemplar-input-chapter-id" value={exemplarForm.chapterId} placeholder={t("novel.styleEngine.fieldChapterIdPlaceholder")} disabled={saving} onChange={(e) => setExemplarForm((prev) => ({ ...prev, chapterId: e.target.value }))} />
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="exemplar-note-input">{t("novel.styleEngine.fieldExemplarNote")}</Label>
+            <Input id="exemplar-note-input" data-testid="exemplar-input-note" value={exemplarForm.note} placeholder={t("novel.styleEngine.fieldExemplarNotePlaceholder")} disabled={saving} onChange={(e) => setExemplarForm((prev) => ({ ...prev, note: e.target.value }))} />
+          </div>
         </div>
       </div>
-      <div className="space-y-1">
-        <Label htmlFor="exemplar-text-input">{t("novel.styleEngine.fieldExemplarText")}</Label>
-        <Textarea id="exemplar-text-input" data-testid="exemplar-input-text" rows={3} value={exemplarForm.text} placeholder={t("novel.styleEngine.fieldExemplarTextPlaceholder")} disabled={saving} onChange={(e) => setExemplarForm((prev) => ({ ...prev, text: e.target.value }))} />
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor="exemplar-note-input">{t("novel.styleEngine.fieldExemplarNote")}</Label>
-        <Input id="exemplar-note-input" data-testid="exemplar-input-note" value={exemplarForm.note} placeholder={t("novel.styleEngine.fieldExemplarNotePlaceholder")} disabled={saving} onChange={(e) => setExemplarForm((prev) => ({ ...prev, note: e.target.value }))} />
-      </div>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 border-t border-border/70 pt-3">
         <Button type="button" size="sm" data-testid="exemplar-save-btn" disabled={saving} onClick={onSaveExemplar}>
           {saving ? t("novel.styleEngine.savingAction") : t("novel.styleEngine.saveAction")}
         </Button>
@@ -291,7 +303,7 @@ export function StyleEngineExemplarsPanel({
   onDeleteExemplar: (exemplar: StyleExemplar) => void
 }) {
   return (
-    <div data-testid="exemplars-panel" className="flex min-h-0 flex-1 flex-col overflow-y-auto p-6">
+    <div data-testid="exemplars-panel" className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">{t("novel.styleEngine.exemplarsSummary", { count: exemplars.length })}</span>
         <Button type="button" size="sm" variant="outline" data-testid="exemplar-new-btn" disabled={!trimmedProjectPath || saving || exemplarsLoading} onClick={() => setExemplarForm(exemplarFormForCreate())}>
@@ -304,16 +316,20 @@ export function StyleEngineExemplarsPanel({
       {exemplarsLoading ? (
         <div className="text-sm text-muted-foreground">{t("novel.styleEngine.loadingExemplars")}</div>
       ) : exemplars.length === 0 ? (
-        <div data-testid="exemplar-empty" className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
-          {t("novel.styleEngine.emptyExemplars")}
-        </div>
+        <EditorialEmptyState
+          testId="exemplar-empty"
+          className="min-h-0 flex-1"
+          icon={<BookOpen className="h-5 w-5" />}
+          title={t("novel.styleEngine.tabExemplars")}
+          description={t("novel.styleEngine.emptyExemplars")}
+        />
       ) : (
-        <ul data-testid="exemplar-list" className="grid grid-cols-1 gap-2.5 xl:grid-cols-2">
+        <ul data-testid="exemplar-list" className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           {exemplars.map((ex) => (
-            <li key={ex.exemplarId} data-testid="exemplar-item" className="rounded-md border bg-muted/10 p-3 text-sm">
+            <li key={ex.exemplarId} data-testid="exemplar-item" className="rounded-xl border border-border/75 bg-card p-3.5 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="rounded bg-primary/10 px-2 py-0.5 font-medium text-primary">{t(MARK_TYPE_LABEL_KEYS[ex.markType])}</span>
+                  <span className="rounded-full bg-primary/10 px-2.5 py-0.5 font-semibold text-primary">{t(MARK_TYPE_LABEL_KEYS[ex.markType])}</span>
                   {ex.chapterId ? <span className="text-muted-foreground">{ex.chapterId}</span> : null}
                 </div>
                 <div className="flex items-center gap-2">

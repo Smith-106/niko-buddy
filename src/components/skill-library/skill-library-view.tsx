@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Sparkles } from "lucide-react"
+import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { createBlankProjectDeAiSkill, deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDeAiSkillEnabled, setDefaultDeAiSkill, updateDeAiSkill, deAiSkillToUserSkill } from "@/lib/novel/de-ai"
 import { SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS } from "@/lib/novel/skills"
 import type { DeAiSkill, DeAiSkillConfig } from "@/lib/novel/de-ai"
@@ -173,10 +175,10 @@ export function SkillLibrarySidebarPanel() {
             >
               <button type="button"
                 onClick={() => setSelectedSkillId(skill.id)}
-                className="w-full min-w-0 cursor-pointer"
+                className="w-full min-w-0 cursor-pointer text-left"
               >
-                <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{skill.name}</span>
+                <span className="block truncate text-sm font-medium text-foreground">{skill.name}</span>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                     {sourceLabel(skill)}
                   </span>
@@ -434,7 +436,7 @@ export function SkillLibraryView() {
         {!project ? <p className="mt-1 text-sm text-destructive">请先打开项目</p> : null}
       </div>
 
-      <div role="region" aria-label={t("skillLibrary.deaiSkill")} className="subtle-scroll min-h-0 flex-1 overflow-y-auto p-5">
+      <div role="region" aria-label={t("skillLibrary.deaiSkill")} className="subtle-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-5">
         {loadError ? (
           <div className="w-full min-w-0 rounded-lg border border-destructive/30 bg-destructive/5 p-4">
             <div className="text-sm font-medium text-foreground">{loadError}</div>
@@ -464,7 +466,12 @@ export function SkillLibraryView() {
             </div>
           </div>
         ) : !selectedSkill ? (
-          <div className="text-sm text-muted-foreground">{t("skillLibrary.noSkills")}</div>
+          <EditorialEmptyState
+            className="flex-1"
+            icon={<Sparkles className="h-5 w-5" />}
+            title={t("skillLibrary.noSkills")}
+            description={t("skillLibrary.manageHint")}
+          />
         ) : (
           <div className="flex w-full min-w-0 flex-col gap-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -546,35 +553,37 @@ export function SkillLibraryView() {
               </div>
             </div>
 
-            <label className="grid gap-1.5 text-sm">
-              <span className="font-medium">{t("skillLibrary.skillName")}</span>
-              <input
-                data-testid="skill-name-input"
-                value={draftName}
-                onChange={(event) => {
-                  const nextName = event.target.value
-                  setDraftName(nextName)
-                  updateDraftDirty(nextName, draftDescription, draftContent)
-                }}
-                disabled={!selectedIsEditable}
-                className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
-              />
-            </label>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <label className="grid gap-1.5 text-sm">
+                <span className="font-medium">{t("skillLibrary.skillName")}</span>
+                <input
+                  data-testid="skill-name-input"
+                  value={draftName}
+                  onChange={(event) => {
+                    const nextName = event.target.value
+                    setDraftName(nextName)
+                    updateDraftDirty(nextName, draftDescription, draftContent)
+                  }}
+                  disabled={!selectedIsEditable}
+                  className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
+                />
+              </label>
 
-            <label className="grid gap-1.5 text-sm">
-              <span className="font-medium">{t("skillLibrary.description")}</span>
-              <input
-                data-testid="skill-description-input"
-                value={draftDescription}
-                onChange={(event) => {
-                  const nextDescription = event.target.value
-                  setDraftDescription(nextDescription)
-                  updateDraftDirty(draftName, nextDescription, draftContent)
-                }}
-                disabled={!selectedIsEditable}
-                className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
-              />
-            </label>
+              <label className="grid gap-1.5 text-sm">
+                <span className="font-medium">{t("skillLibrary.description")}</span>
+                <input
+                  data-testid="skill-description-input"
+                  value={draftDescription}
+                  onChange={(event) => {
+                    const nextDescription = event.target.value
+                    setDraftDescription(nextDescription)
+                    updateDraftDirty(draftName, nextDescription, draftContent)
+                  }}
+                  disabled={!selectedIsEditable}
+                  className="rounded-md border bg-background px-3 py-2 outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70"
+                />
+              </label>
+            </div>
 
             <label className="grid min-h-0 gap-1.5 text-sm">
               <span className="font-medium">{t("skillLibrary.ruleBody")}</span>

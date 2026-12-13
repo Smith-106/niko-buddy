@@ -146,10 +146,10 @@ function WorkbenchModuleCatalog({
           {t("wb.stage.allModulesCount", { count: MODULE_CARDS.length })}
         </span>
       </summary>
-      <div className="mt-5 space-y-6">
+      <div className="mt-5 divide-y divide-border/65">
         {groups.map(({ group, cards }) => {
           const grid = (
-            <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2 @[680px]:grid-cols-3 @[960px]:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2 @[420px]:grid-cols-2 @[680px]:grid-cols-3 @[960px]:grid-cols-4">
               {cards.map((card) => {
                 const Icon = card.icon
                 const planned = isPlannedView(card.view)
@@ -160,24 +160,24 @@ function WorkbenchModuleCatalog({
                     disabled={planned}
                     onClick={() => onSelectView(card.view)}
                     data-workbench-card={card.view}
-                    className={`soft-card group flex min-w-0 flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    className={`editorial-press group flex min-w-0 flex-col items-start gap-2 rounded-xl border border-transparent bg-transparent p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       planned
                         ? "cursor-not-allowed opacity-50"
-                        : "hover:border-primary/50 hover:bg-accent/50"
+                        : "hover:border-border/75 hover:bg-accent/50"
                     }`}
                   >
                     <div className="flex w-full items-center justify-between">
-                      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground transition-colors group-hover:bg-primary/10 group-hover:text-primary">
-                        <Icon className="h-5 w-5" aria-hidden="true" />
+                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-secondary/80 text-foreground transition-colors group-hover:bg-accent">
+                        <Icon className="h-4 w-4" aria-hidden="true" />
                       </span>
                       {planned && (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                        <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
                           {t("wb.planned")}
                         </span>
                       )}
                     </div>
-                    <span className="text-sm font-medium">{t(card.labelKey)}</span>
-                    <span className="line-clamp-2 text-xs text-muted-foreground">
+                    <span className="text-sm font-semibold text-foreground">{t(card.labelKey)}</span>
+                    <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                       {t(card.descKey)}
                     </span>
                   </button>
@@ -187,8 +187,8 @@ function WorkbenchModuleCatalog({
           )
           if (group === "dev") {
             return (
-              <details key={group} className="mb-2" data-testid="workbench-dev-views">
-                <summary className="mb-2 cursor-pointer text-sm font-semibold text-muted-foreground">
+              <details key={group} className="py-5 first:pt-0 last:pb-0" data-testid="workbench-dev-views">
+                <summary className="mb-2.5 cursor-pointer text-sm font-semibold text-muted-foreground">
                   {t("wb.group.dev")}
                 </summary>
                 {grid}
@@ -196,8 +196,8 @@ function WorkbenchModuleCatalog({
             )
           }
           return (
-            <section key={group}>
-              <h2 className="mb-2 text-sm font-semibold text-muted-foreground">{t(`wb.group.${group}`)}</h2>
+            <section key={group} className="py-5 first:pt-0 last:pb-0">
+              <h2 className="mb-2.5 text-sm font-semibold text-muted-foreground">{t(`wb.group.${group}`)}</h2>
               {grid}
             </section>
           )
@@ -457,6 +457,7 @@ export function WorkbenchView() {
   return (
     <EditorialStudioShell
       testId="workbench-view"
+      stretchMain
       header={
         <>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -473,7 +474,7 @@ export function WorkbenchView() {
         </>
       }
       main={
-        <div className="@container flex flex-col">
+        <div className="@container flex flex-1 flex-col">
           {!project ? <WorkbenchNoProjectHero onOpenView={setActiveView} /> : null}
           {mode === "step_by_step" ? (
             <div

@@ -411,8 +411,8 @@ export function WritingSkillLibrarySidebarPanel() {
                 onClick={() => void handleSelectSkill(skill.id)}
                 className="w-full min-w-0 cursor-pointer text-left"
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{skill.name}</span>
+                <span className="block truncate text-sm font-medium text-foreground">{skill.name}</span>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{t("skillLibrary.writing")}</span>
                   {isLinked ? (
                     <span className="shrink-0 rounded bg-info/15 px-1.5 py-0.5 text-xs text-info">引用</span>

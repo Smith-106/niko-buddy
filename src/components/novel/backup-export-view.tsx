@@ -1008,8 +1008,8 @@ export function BackupExportView() {
     // 自身必须持滚动：内容（口令卡 + 进度 + 5 张操作卡 + 云端备份 + 快照时间线）
     // 实测 1962px > 720px 视口，缺 overflow-y-auto 时整块被裁剪且鼠标滚轮会去滚
     // document（落到外壳泄露出来的 200px 上），用户观感『不能滚动』。
-    <div className="subtle-scroll h-full overflow-y-auto p-6" data-testid="backup-export-view">
-      <div className="mx-auto max-w-6xl space-y-6">
+    <div className="@container/backup subtle-scroll h-full overflow-y-auto p-6" data-testid="backup-export-view">
+      <div className="w-full space-y-5">
       <div>
         <h1 className="text-xl font-semibold">
           {tOr("novel.backupExport.title", "项目备份与恢复")}
@@ -1022,12 +1022,23 @@ export function BackupExportView() {
         </p>
       </div>
 
-      <BackupPassphraseCard
-        passphrase={lifecycle.passphrase}
-        onChange={lifecycle.setPassphrase}
-        disabled={lifecycle.isBusy !== null}
-        tOr={tOr}
-      />
+      <div className="grid grid-cols-1 items-start gap-4 @[1040px]/backup:grid-cols-2">
+        <BackupPassphraseCard
+          passphrase={lifecycle.passphrase}
+          onChange={lifecycle.setPassphrase}
+          disabled={lifecycle.isBusy !== null}
+          tOr={tOr}
+        />
+
+        <ExportBackupCard
+          projectPath={projectPath}
+          scopeInventory={lifecycle.scopeInventory}
+          isBusy={lifecycle.isBusy}
+          exportResult={lifecycle.exportResult}
+          onExport={() => void runBackupExport({ ...actionCtx, setExportResult: lifecycle.setExportResult })}
+          tOr={tOr}
+        />
+      </div>
 
       {lifecycle.isBusy !== null && (
         <BackupProgressArea
@@ -1042,15 +1053,6 @@ export function BackupExportView() {
           tOr={tOr}
         />
       )}
-
-      <ExportBackupCard
-        projectPath={projectPath}
-        scopeInventory={lifecycle.scopeInventory}
-        isBusy={lifecycle.isBusy}
-        exportResult={lifecycle.exportResult}
-        onExport={() => void runBackupExport({ ...actionCtx, setExportResult: lifecycle.setExportResult })}
-        tOr={tOr}
-      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <VerifyBackupCard
@@ -1078,26 +1080,28 @@ export function BackupExportView() {
         />
       </div>
 
-      <BackupHistoryCard
-        projectPath={projectPath}
-        backupHistory={lifecycle.backupHistory}
-        backupHistoryPage={lifecycle.backupHistoryPage}
-        pageSize={BACKUP_HISTORY_PAGE_SIZE}
-        isBusy={lifecycle.isBusy}
-        onPageChange={lifecycle.setBackupHistoryPage}
-        onRestoreFromHistory={(entry) =>
-          void runBackupRestoreFromHistory(entry, { ...actionCtx, setRestoreResult: lifecycle.setRestoreResult })
-        }
-        tOr={tOr}
-      />
+      <div className="grid grid-cols-1 items-start gap-4 @[1120px]/backup:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <BackupHistoryCard
+          projectPath={projectPath}
+          backupHistory={lifecycle.backupHistory}
+          backupHistoryPage={lifecycle.backupHistoryPage}
+          pageSize={BACKUP_HISTORY_PAGE_SIZE}
+          isBusy={lifecycle.isBusy}
+          onPageChange={lifecycle.setBackupHistoryPage}
+          onRestoreFromHistory={(entry) =>
+            void runBackupRestoreFromHistory(entry, { ...actionCtx, setRestoreResult: lifecycle.setRestoreResult })
+          }
+          tOr={tOr}
+        />
 
-      <BackupCloudSection
-        projectPath={projectPath}
-        deviceId={lifecycle.deviceId}
-        disabled={lifecycle.isBusy !== null}
-        onDeviceIdChange={lifecycle.setDeviceIdState}
-        tOr={tOr}
-      />
+        <BackupCloudSection
+          projectPath={projectPath}
+          deviceId={lifecycle.deviceId}
+          disabled={lifecycle.isBusy !== null}
+          onDeviceIdChange={lifecycle.setDeviceIdState}
+          tOr={tOr}
+        />
+      </div>
 
       {projectPath ? (
         <div className="rounded-lg border" data-testid="snapshot-timeline-section">

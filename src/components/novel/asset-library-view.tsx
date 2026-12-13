@@ -68,7 +68,7 @@ interface AssetLibraryCardGridProps {
 
 function AssetLibraryCardGrid({ rows }: AssetLibraryCardGridProps) {
   return (
-    <ul className="grid grid-cols-1 gap-3 md:grid-cols-2" data-testid="asset-library-grid">
+    <ul className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-2 @[1280px]/asset:grid-cols-3" data-testid="asset-library-grid">
       {LIBRARY_IDS.map((libraryId) => {
         const row = rows.find((item) => item.libraryId === libraryId)
         const present = row?.present ?? false
@@ -178,7 +178,7 @@ function AssetDiagnosticsAccordion({ linkageInput, extractionInput }: AssetDiagn
       open={open}
       onToggle={(e) => setOpen(e.currentTarget.open)}
       data-testid="asset-library-diagnostics"
-      className="soft-card overflow-hidden"
+      className="soft-card shrink-0 overflow-hidden"
     >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/40">
         <span className="flex items-center gap-2">
@@ -363,8 +363,8 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
       : null
 
   return (
-    <section data-testid="asset-library-view" className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 sm:p-5">
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
+    <section data-testid="asset-library-view" className="@container/asset subtle-scroll flex h-full w-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-6">
+      <header className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-border/60 pb-3">
         <div className="space-y-1">
           <h1 className="flex items-center gap-2 text-lg font-semibold text-foreground">
             <Database className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -401,7 +401,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         <div
           role="status"
           data-testid="asset-library-migrate-status"
-          className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+          className="shrink-0 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
         >
           {`迁移结果：${MIGRATE_STATUS_LABEL[migrateState.status]}（${migrateState.entryCount} 条边）`}
           <span className="sr-only">{migrateState.status}</span>
@@ -413,7 +413,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         <div
           role="alert"
           data-testid="asset-library-migrate-error"
-          className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex shrink-0 items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>迁移角色关系失败：{migrateError}</span>
@@ -424,7 +424,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
         <div
           role="alert"
           data-testid="asset-library-load-error"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
         >
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -442,7 +442,7 @@ export function AssetLibraryView({ projectPath, snapshots, deps, migrateRelation
       ) : null}
 
       {loading ? (
-        <p data-testid="asset-library-loading" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p data-testid="asset-library-loading" className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           正在读取资产库…
         </p>
