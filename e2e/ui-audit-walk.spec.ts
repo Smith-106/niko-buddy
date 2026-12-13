@@ -12,7 +12,7 @@
  * 环境变量 `UI_AUDIT_LABEL`（默认 "before"）决定截图目录后缀，例如：
  *   UI_AUDIT_LABEL=after npx playwright test e2e/ui-audit-walk.spec.ts
  */
-import { test, expect } from "@playwright/test"
+import { test, expect, type Page } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
 import {
   collectSeriousAxeAcrossThemes,
@@ -104,6 +104,257 @@ async function measureView(page: import("@playwright/test").Page, view: string):
     iconOnlyDetails: a11y.iconOnlyWithoutLabel,
     orphanLabelDetails: a11y.orphanLabels,
   }
+}
+
+interface DesktopLayoutMetric {
+  id: string
+  view: string
+  screenshot: string | null
+  viewport: string
+  fontScale: number
+  theme: "paper-ink" | "dark"
+  mainWidth: number
+  mainHeight: number
+  contentWidth: number
+  widthRatio: number
+  contentHeight: number
+  heightRatio: number
+  docHorizontalOverflowPx: number
+  mainHorizontalOverflowPx: number
+  horizontalOverflowPx: number
+  maxGridColumns: number
+  mainRegionWidthRatio: number | null
+}
+
+const FLUID_WIDTH_VIEWS = new Set([
+  "revisionImpact",
+  "storyChronicle",
+  "storylineStudio",
+  "assetLibrary",
+  "exportCenter",
+  "backupExport",
+  "reviewCenter",
+  "bookshelf",
+  "worldLibrary",
+  "marketRadar",
+])
+
+const MULTI_COLUMN_VIEWS = new Set([
+  "revisionImpact",
+  "assetLibrary",
+  "exportCenter",
+  "backupExport",
+  "worldLibrary",
+])
+
+const DESKTOP_130_VIEWS: ReadonlyArray<{
+  view: string
+  navView: string
+  screenshot: string
+}> = [
+  { view: "storyChronicle", navView: "storyChronicle", screenshot: "desktop-1440-130-storyChronicle.png" },
+  { view: "storylineStudio", navView: "storylineStudio", screenshot: "desktop-1440-130-storylineStudio.png" },
+  { view: "assetLibrary", navView: "knowledgeLibrary", screenshot: "desktop-1440-130-assetLibrary.png" },
+  { view: "exportCenter", navView: "exportCenter", screenshot: "desktop-1440-130-exportCenter.png" },
+  { view: "backupExport", navView: "backupExport", screenshot: "desktop-1440-130-backupExport.png" },
+  { view: "settings", navView: "settings", screenshot: "desktop-1440-130-settings.png" },
+  { view: "reviewCenter", navView: "reviewCenter", screenshot: "desktop-1440-130-reviewCenter.png" },
+  { view: "skillLibrary", navView: "skillLibrary", screenshot: "desktop-1440-130-skillLibrary.png" },
+  { view: "bookshelf", navView: "bookshelf", screenshot: "desktop-1440-130-bookshelf.png" },
+  { view: "worldLibrary", navView: "worldLibrary", screenshot: "desktop-1440-130-worldLibrary.png" },
+  { view: "marketRadar", navView: "marketRadar", screenshot: "desktop-1440-130-marketRadar.png" },
+]
+
+async function waitForLayoutSettle(page: Page, delayMs = 250): Promise<void> {
+  await page.waitForTimeout(delayMs)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve())
+        })
+      }),
+  )
+}
+
+async function setDesktopTheme(page: Page, theme: "paper-ink" | "dark"): Promise<void> {
+  await page.evaluate((targetTheme) => {
+    window.dispatchEvent(new CustomEvent("qmai:sync-theme", { detail: targetTheme }))
+  }, theme)
+  await expect
+    .poll(
+      async () => page.evaluate((cls) => document.documentElement.classList.contains(cls), theme),
+      { timeout: 5_000, message: `html should have theme class "${theme}"` },
+    )
+    .toBe(true)
+  await waitForLayoutSettle(page, 200)
+}
+
+async function setUiFontScaleViaTitleBar(page: Page, targetPercent: 100 | 130): Promise<void> {
+  const targetCss = `${targetPercent}%`
+  const incBtn = page.locator('button[aria-label="增大字号"]').first()
+  const decBtn = page.locator('button[aria-label="减小字号"]').first()
+  for (let step = 0; step < 14; step += 1) {
+    const current = await page.evaluate(() => parseInt(document.documentElement.style.fontSize || "100", 10) || 100)
+    if (current === targetPercent) break
+    const btn = current < targetPercent ? incBtn : decBtn
+    await expect(btn).toBeVisible({ timeout: 5_000 })
+    await btn.click()
+  }
+  await expect
+    .poll(
+      async () => page.evaluate(() => document.documentElement.style.fontSize),
+      { timeout: 5_000, message: `documentElement fontSize should be ${targetCss}` },
+    )
+    .toBe(targetCss)
+  await waitForLayoutSettle(page, 250)
+}
+
+async function openDesktopAuditView(page: Page, navView: string): Promise<void> {
+  const btn = page.locator(`[data-view="${navView}"]`).first()
+  await btn.scrollIntoViewIfNeeded()
+  await expect(btn).toBeVisible({ timeout: 10_000 })
+  await btn.click()
+  await expect(page.locator(`[data-view="${navView}"].qm-selected`)).toBeVisible({ timeout: 10_000 })
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const main = document.querySelector("main")
+          const text = (main?.innerText ?? "").trim()
+          const loadingCount = main?.querySelectorAll('[data-testid$="-loading"]').length ?? 0
+          return text.length >= 20 && loadingCount === 0 && !/^加载中|^loading/i.test(text)
+        }),
+      { timeout: 10_000, message: `view "${navView}" should finish loading` },
+    )
+    .toBe(true)
+  await waitForLayoutSettle(page, 300)
+}
+
+async function measureDesktopLayout(
+  page: Page,
+  meta: {
+    id: string
+    view: string
+    screenshot: string | null
+    viewport: string
+    fontScale: number
+    theme: "paper-ink" | "dark"
+  },
+): Promise<DesktopLayoutMetric> {
+  const geo = await page.evaluate(() => {
+    const main = (document.querySelector("main") ?? document.querySelector("#root") ?? document.body) as HTMLElement
+    const mainRect = main.getBoundingClientRect()
+    const isVisibleEl = (el: Element): el is HTMLElement => {
+      if (!(el instanceof HTMLElement) || el.classList.contains("sr-only")) return false
+      const style = getComputedStyle(el)
+      if (style.display === "none" || style.visibility === "hidden") return false
+      const r = el.getBoundingClientRect()
+      return r.width > 0 && r.height > 0
+    }
+    const visibleChildren = (el: HTMLElement): HTMLElement[] => Array.from(el.children).filter(isVisibleEl)
+
+    let cur: HTMLElement = main
+    for (let depth = 0; depth < 6; depth += 1) {
+      const kids = visibleChildren(cur)
+      if (kids.length === 1) {
+        cur = kids[0]
+        continue
+      }
+      const nonHeaders = kids.filter((k) => k.tagName !== "HEADER")
+      if (kids.length === 2 && nonHeaders.length === 1) {
+        const bodyStyle = getComputedStyle(nonHeaders[0])
+        if (bodyStyle.overflowY === "auto" || bodyStyle.overflowY === "scroll") {
+          cur = nonHeaders[0]
+          continue
+        }
+      }
+      break
+    }
+
+    const kids = visibleChildren(cur)
+    const contentNodes =
+      kids.length > 1 && kids.some((k) => k.tagName === "HEADER")
+        ? kids.filter((k) => k.tagName !== "HEADER")
+        : kids.length > 0
+          ? kids
+          : [cur]
+
+    let minLeft = Number.POSITIVE_INFINITY
+    let maxRight = Number.NEGATIVE_INFINITY
+    let minTop = Number.POSITIVE_INFINITY
+    let maxBottom = Number.NEGATIVE_INFINITY
+    for (const node of contentNodes) {
+      const r = node.getBoundingClientRect()
+      minLeft = Math.min(minLeft, r.left)
+      maxRight = Math.max(maxRight, r.right)
+      minTop = Math.min(minTop, r.top)
+      maxBottom = Math.max(maxBottom, r.bottom)
+    }
+
+    const mainWidth = Math.round(mainRect.width)
+    const mainHeight = Math.round(mainRect.height)
+    const contentWidth = Number.isFinite(minLeft) ? Math.round(maxRight - minLeft) : 0
+    const contentHeight = Number.isFinite(minTop) ? Math.round(maxBottom - minTop) : 0
+    const docHorizontalOverflowPx = Math.max(
+      0,
+      document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    const mainHorizontalOverflowPx = Math.max(0, main.scrollWidth - main.clientWidth)
+
+    let maxGridColumns = 0
+    for (const el of Array.from(main.querySelectorAll("*"))) {
+      if (!isVisibleEl(el)) continue
+      const style = getComputedStyle(el)
+      if (style.display !== "grid") continue
+      const rect = el.getBoundingClientRect()
+      if (rect.width < 300 || rect.height < 40) continue
+      const cols = style.gridTemplateColumns
+        .trim()
+        .split(/\s+/)
+        .filter((t) => parseFloat(t) > 0).length
+      if (cols > maxGridColumns) maxGridColumns = cols
+    }
+
+    const regionEl = main.querySelector('[role="region"]')
+    const mainRegionWidthRatio =
+      regionEl && isVisibleEl(regionEl)
+        ? Number((regionEl.getBoundingClientRect().width / Math.max(1, mainWidth)).toFixed(3))
+        : null
+
+    return {
+      mainWidth,
+      mainHeight,
+      contentWidth,
+      widthRatio: Number((contentWidth / Math.max(1, mainWidth)).toFixed(3)),
+      contentHeight,
+      heightRatio: Number((contentHeight / Math.max(1, mainHeight)).toFixed(3)),
+      docHorizontalOverflowPx,
+      mainHorizontalOverflowPx,
+      horizontalOverflowPx: Math.max(docHorizontalOverflowPx, mainHorizontalOverflowPx),
+      maxGridColumns,
+      mainRegionWidthRatio,
+    }
+  })
+  return { ...meta, ...geo }
+}
+
+async function captureDesktopAuditSample(
+  page: Page,
+  meta: {
+    id: string
+    view: string
+    screenshot: string | null
+    viewport: string
+    fontScale: number
+    theme: "paper-ink" | "dark"
+  },
+): Promise<DesktopLayoutMetric> {
+  const metric = await measureDesktopLayout(page, meta)
+  if (meta.screenshot) {
+    await page.screenshot({ path: path.join(SHOT_DIR, meta.screenshot), fullPage: false })
+  }
+  return metric
 }
 
 test.describe("UI 审计走查", () => {
@@ -218,5 +469,139 @@ test.describe("UI 审计走查", () => {
     expect(iconOffenders, "icon-only controls without accessible name").toEqual([])
     expect(orphanOffenders, "orphan <label> elements").toEqual([])
     expect(axeFailures, `[axe WCAG 2.1 AA] 18 views:\n${axeFailures.join("\n")}`).toEqual([])
+  })
+
+  test("桌面宽屏与 130% 字号缩放布局利用率与溢出校验 + 截图", async ({ page }) => {
+    test.setTimeout(180_000)
+    fs.mkdirSync(SHOT_DIR, { recursive: true })
+    await page.addInitScript(MOCK_INIT)
+    const errors = collectErrors(page)
+    const desktopMetrics: DesktopLayoutMetric[] = []
+
+    // 1. 1920x1080 欢迎屏（100% 字号，Paper Ink 主题）
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    await page.goto("/")
+    await page.waitForSelector("#root", { state: "attached" })
+    await expect(page.getByRole("button", { name: "小说目录" })).toBeVisible({ timeout: 15_000 })
+    await setDesktopTheme(page, "paper-ink")
+    desktopMetrics.push(
+      await captureDesktopAuditSample(page, {
+        id: "welcome-1920-100-paper",
+        view: "welcome",
+        screenshot: "desktop-1920-welcome.png",
+        viewport: "1920x1080",
+        fontScale: 1,
+        theme: "paper-ink",
+      }),
+    )
+
+    // 进入主工作区并展开全部导航分组
+    await page.getByRole("button", { name: "小说目录" }).click()
+    await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
+    await expandNavGroups(page)
+    await assertUsageGuideClearOfSettings(page)
+
+    // 2. 1920x1080 @ 100%（Paper Ink）：revisionImpact
+    await setUiFontScaleViaTitleBar(page, 100)
+    await openDesktopAuditView(page, "revisionImpact")
+    desktopMetrics.push(
+      await captureDesktopAuditSample(page, {
+        id: "revisionImpact-1920-100-paper",
+        view: "revisionImpact",
+        screenshot: "desktop-1920-100-revisionImpact-paper.png",
+        viewport: "1920x1080",
+        fontScale: 1,
+        theme: "paper-ink",
+      }),
+    )
+
+    // 3. 1440x900 @ 100%（Paper Ink 基线测量）：revisionImpact
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await waitForLayoutSettle(page, 250)
+    desktopMetrics.push(
+      await captureDesktopAuditSample(page, {
+        id: "revisionImpact-1440-100-paper",
+        view: "revisionImpact",
+        screenshot: null,
+        viewport: "1440x900",
+        fontScale: 1,
+        theme: "paper-ink",
+      }),
+    )
+
+    // 4. 1440x900 @ 130% 字号缩放：revisionImpact（Paper Ink + Dark）
+    await setUiFontScaleViaTitleBar(page, 130)
+    desktopMetrics.push(
+      await captureDesktopAuditSample(page, {
+        id: "revisionImpact-1440-130-paper",
+        view: "revisionImpact",
+        screenshot: "desktop-1440-130-revisionImpact-paper.png",
+        viewport: "1440x900",
+        fontScale: 1.3,
+        theme: "paper-ink",
+      }),
+    )
+    await setDesktopTheme(page, "dark")
+    desktopMetrics.push(
+      await captureDesktopAuditSample(page, {
+        id: "revisionImpact-1440-130-dark",
+        view: "revisionImpact",
+        screenshot: "desktop-1440-130-revisionImpact-dark.png",
+        viewport: "1440x900",
+        fontScale: 1.3,
+        theme: "dark",
+      }),
+    )
+    await setDesktopTheme(page, "paper-ink")
+
+    // 5. 1440x900 @ 130% 字号缩放：其余 11 个核心桌面视图（Paper Ink）
+    for (const target of DESKTOP_130_VIEWS) {
+      await openDesktopAuditView(page, target.navView)
+      desktopMetrics.push(
+        await captureDesktopAuditSample(page, {
+          id: `${target.view}-1440-130-paper`,
+          view: target.view,
+          screenshot: target.screenshot,
+          viewport: "1440x900",
+          fontScale: 1.3,
+          theme: "paper-ink",
+        }),
+      )
+    }
+
+    const outFile = path.join(SHOT_DIR, "desktop-layout-metrics.json")
+    fs.writeFileSync(outFile, JSON.stringify(desktopMetrics, null, 2), "utf8")
+    for (const m of desktopMetrics) {
+      console.log(
+        `[DESKTOP-LAYOUT] ${m.id} (${m.viewport} ${Math.round(m.fontScale * 100)}% ${m.theme}) ` +
+          `main=${m.mainWidth}x${m.mainHeight} content=${m.contentWidth}x${m.contentHeight} ` +
+          `wRatio=${m.widthRatio} hRatio=${m.heightRatio} overflow=${m.horizontalOverflowPx}px ` +
+          `maxGridCols=${m.maxGridColumns} regionRatio=${m.mainRegionWidthRatio ?? "n/a"}`,
+      )
+    }
+
+    expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
+    const overflowFailures = desktopMetrics
+      .filter((m) => m.docHorizontalOverflowPx > 2 || m.mainHorizontalOverflowPx > 2)
+      .map((m) => `${m.id}: doc=${m.docHorizontalOverflowPx}px main=${m.mainHorizontalOverflowPx}px`)
+    expect(overflowFailures, "horizontal overflow > 2px").toEqual([])
+
+    const narrowFailures = desktopMetrics
+      .filter((m) => FLUID_WIDTH_VIEWS.has(m.view) && m.widthRatio < 0.85)
+      .map((m) => `${m.id}: widthRatio=${m.widthRatio} (${m.contentWidth}/${m.mainWidth})`)
+    expect(narrowFailures, "fluid views widthRatio < 0.85").toEqual([])
+
+    const multiColumnFailures = desktopMetrics
+      .filter((m) => MULTI_COLUMN_VIEWS.has(m.view) && m.maxGridColumns < 2)
+      .map((m) => `${m.id}: maxGridColumns=${m.maxGridColumns}`)
+    expect(multiColumnFailures, "multi-column views maxGridColumns < 2").toEqual([])
+
+    const worldLibraryMetric = desktopMetrics.find((m) => m.id === "worldLibrary-1440-130-paper")
+    expect(worldLibraryMetric, "worldLibrary-1440-130-paper sample should exist").toBeDefined()
+    const worldLibraryRegionRatio = worldLibraryMetric?.mainRegionWidthRatio ?? null
+    expect(
+      worldLibraryRegionRatio !== null && worldLibraryRegionRatio >= 0.48,
+      `worldLibrary-1440-130-paper mainRegionWidthRatio=${worldLibraryRegionRatio ?? "null"} should be >= 0.48`,
+    ).toBe(true)
   })
 })

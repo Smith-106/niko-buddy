@@ -392,8 +392,18 @@ describe("Odyssey FIX：空态行动 + 数值含义", () => {
   })
 
   it("图表分区标题带单位与含义（懒加载解析后）", async () => {
-    render(<ThrillDashboard result={MOCK_THRILL_RESULT} />)
-    expect(await screen.findByText(/张力曲线/, {}, { timeout: 5000 })).toBeInTheDocument()
-    expect(await screen.findByText(/Beat 强度/, {}, { timeout: 5000 })).toBeInTheDocument()
+    render(
+      <ThrillDashboard
+        result={MOCK_THRILL_RESULT}
+        sixDimScores={{ thrill: 8.6, consistency: 9.2, pacing: 7.4 }}
+      />,
+    )
+    expect(await screen.findByText(/张力曲线/, {}, { timeout: 10000 })).toBeInTheDocument()
+    expect(await screen.findByText(/Beat 强度/, {}, { timeout: 10000 })).toBeInTheDocument()
+    expect(await screen.findByText(/六维雷达/, {}, { timeout: 10000 })).toBeInTheDocument()
+    expect(screen.getByText("8.6")).toBeInTheDocument()
+    expect(screen.getByText("9.2")).toBeInTheDocument()
+    expect(screen.getByText("7.4")).toBeInTheDocument()
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(3)
   }, 15000)
 })
