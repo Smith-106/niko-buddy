@@ -34,7 +34,7 @@ export function ReportPage({
 }) {
   return (
     <div data-testid={testId} className="h-full w-full min-w-0 overflow-y-auto bg-background">
-      <div className="flex w-full min-w-0 flex-col gap-4 px-6 py-5">
+      <div className="flex min-h-full w-full min-w-0 flex-col gap-4 px-6 py-5">
         <header className="flex items-start justify-between gap-4 border-b border-border pb-3">
           <div className="min-w-0 space-y-1">
             <h1 className="text-lg font-semibold tracking-tight text-foreground">{title}</h1>
@@ -55,18 +55,20 @@ export function ReportSection({
   title,
   children,
   className,
+  bodyClassName,
 }: {
   readonly testId?: string
   readonly title?: string
   readonly children: ReactNode
   readonly className?: string
+  readonly bodyClassName?: string
 }) {
   return (
     <section data-testid={testId} className={cn("rounded-md border border-border bg-card", className)}>
       {title ? (
         <h2 className="border-b border-border px-4 py-2 text-sm font-medium text-foreground">{title}</h2>
       ) : null}
-      <div className="space-y-2 px-4 py-3 text-sm leading-6">{children}</div>
+      <div className={cn("space-y-2 px-4 py-3 text-sm leading-6", bodyClassName)}>{children}</div>
     </section>
   )
 }
@@ -74,14 +76,23 @@ export function ReportSection({
 export function ReportCallout({
   testId,
   tone,
+  compact = false,
   children,
 }: {
   readonly testId?: string
   readonly tone: ReportTone
+  readonly compact?: boolean
   readonly children: ReactNode
 }) {
   return (
-    <p data-testid={testId} className={cn("w-fit max-w-full rounded-md border px-3 py-2 text-sm leading-6", TONE_CLASS[tone])}>
+    <p
+      data-testid={testId}
+      className={cn(
+        compact ? "w-fit" : "w-full",
+        "max-w-full rounded-md border px-3 py-2 text-sm leading-6",
+        TONE_CLASS[tone],
+      )}
+    >
       {children}
     </p>
   )

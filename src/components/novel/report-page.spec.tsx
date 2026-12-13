@@ -32,7 +32,25 @@ describe("ReportPage", () => {
     const column = root.firstElementChild as HTMLElement
     expect(root.className).toContain("w-full")
     expect(column.className).toContain("w-full")
+    expect(column.className).toContain("min-h-full")
     expect(root.className).not.toContain("max-w-")
     expect(column.className).not.toContain("max-w-")
+
+    const callout = screen.getByTestId("report-callout")
+    const calloutClasses = callout.className.split(/\s+/)
+    expect(calloutClasses).toContain("w-full")
+    expect(calloutClasses).not.toContain("w-fit")
+  })
+
+  it("ReportCallout 在 compact=true 时收窄为 w-fit", () => {
+    render(
+      <ReportCallout testId="report-callout-compact" tone="ok" compact>
+        紧凑状态提示
+      </ReportCallout>,
+    )
+    const callout = screen.getByTestId("report-callout-compact")
+    const calloutClasses = callout.className.split(/\s+/)
+    expect(calloutClasses).toContain("w-fit")
+    expect(calloutClasses).not.toContain("w-full")
   })
 })

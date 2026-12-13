@@ -7,6 +7,7 @@
  *
  * 提供三区渐进式书卷布局：
  * - EditorialStudioShell：左分类目录 + 中央象牙纸白主容器 + 右侧状态与行动栏
+ * - EditorialStudioBody：独立工作室滚动正文区辅助容器
  * - EditorialCategoryNav：无边框暖底胶囊选中态的左侧分类导航
  * - EditorialOverviewGrid：单容器内 2 列细线分隔门户网格（零嵌套卡片框）
  * - EditorialRailCard / EditorialPillButton：右侧状态与主/次胶囊行动卡
@@ -22,6 +23,7 @@ export interface EditorialStudioShellProps {
   rightRail?: ReactNode
   header?: ReactNode
   mainAriaLabel?: string
+  stretchMain?: boolean
   className?: string
   testId?: string
 }
@@ -32,15 +34,16 @@ export function EditorialStudioShell({
   rightRail,
   header,
   mainAriaLabel,
+  stretchMain = true,
   className,
   testId,
 }: EditorialStudioShellProps) {
   const gridColsClass = leftRail && rightRail
-    ? "grid-cols-1 @[48rem]/studio:grid-cols-[12rem_minmax(0,1fr)] @[64rem]/studio:grid-cols-[13rem_minmax(0,1fr)_18rem] @[88rem]/studio:grid-cols-[14rem_minmax(0,1fr)_20rem] @[112rem]/studio:grid-cols-[15rem_minmax(0,1fr)_22rem]"
+    ? "grid-cols-1 @[768px]/studio:grid-cols-[clamp(180px,12rem,200px)_minmax(0,1fr)] @[1160px]/studio:grid-cols-[clamp(184px,12.5rem,204px)_minmax(0,1fr)_clamp(248px,16.5rem,268px)] @[1360px]/studio:grid-cols-[clamp(196px,13.5rem,220px)_minmax(0,1fr)_clamp(268px,18.5rem,296px)] @[1760px]/studio:grid-cols-[clamp(212px,14.5rem,240px)_minmax(0,1fr)_clamp(296px,20.5rem,332px)]"
     : leftRail
-      ? "grid-cols-1 @[48rem]/studio:grid-cols-[12rem_minmax(0,1fr)] @[64rem]/studio:grid-cols-[13rem_minmax(0,1fr)] @[88rem]/studio:grid-cols-[14rem_minmax(0,1fr)] @[112rem]/studio:grid-cols-[15rem_minmax(0,1fr)]"
+      ? "grid-cols-1 @[768px]/studio:grid-cols-[clamp(180px,12rem,200px)_minmax(0,1fr)] @[1024px]/studio:grid-cols-[clamp(188px,13rem,212px)_minmax(0,1fr)] @[1360px]/studio:grid-cols-[clamp(200px,14rem,224px)_minmax(0,1fr)] @[1760px]/studio:grid-cols-[clamp(216px,15rem,244px)_minmax(0,1fr)]"
       : rightRail
-        ? "grid-cols-1 @[64rem]/studio:grid-cols-[minmax(0,1fr)_18rem] @[88rem]/studio:grid-cols-[minmax(0,1fr)_20rem] @[112rem]/studio:grid-cols-[minmax(0,1fr)_22rem]"
+        ? "grid-cols-1 @[1024px]/studio:grid-cols-[minmax(0,1fr)_clamp(248px,17rem,276px)] @[1360px]/studio:grid-cols-[minmax(0,1fr)_clamp(268px,19rem,300px)] @[1760px]/studio:grid-cols-[minmax(0,1fr)_clamp(296px,21rem,336px)]"
         : "grid-cols-1"
 
   return (
@@ -59,29 +62,60 @@ export function EditorialStudioShell({
       <div className="@container/studio min-h-0 flex-1 overflow-y-auto subtle-scroll">
         <div
           className={cn(
-            "grid min-h-full w-full items-start gap-5 p-4 sm:p-5 @[72rem]/studio:gap-6 @[72rem]/studio:px-6 @[100rem]/studio:gap-7 @[100rem]/studio:px-8",
+            "grid min-h-full w-full items-start gap-4 p-4 sm:p-5 @[1160px]/studio:gap-5 @[1360px]/studio:px-6 @[1600px]/studio:gap-6 @[1600px]/studio:px-7",
             gridColsClass,
           )}
         >
           {leftRail ? (
-            <aside className="flex w-full min-w-0 flex-col @[48rem]/studio:self-stretch">
+            <aside className="flex w-full min-w-0 flex-col @[768px]/studio:self-stretch">
               {leftRail}
             </aside>
           ) : null}
-          <div role="region" aria-label={mainAriaLabel} className="@container/main min-w-0">
+          <div
+            role="region"
+            aria-label={mainAriaLabel}
+            className={cn("@container/main min-w-0", stretchMain && "flex flex-col self-stretch")}
+          >
             {main}
           </div>
           {rightRail ? (
             <aside
               className={cn(
-                "flex w-full min-w-0 flex-col gap-4 @[64rem]/studio:sticky @[64rem]/studio:top-4 @[64rem]/studio:self-start",
-                leftRail ? "@[48rem]/studio:col-span-full @[64rem]/studio:col-span-1" : "",
+                "flex w-full min-w-0 flex-col gap-4",
+                leftRail
+                  ? "@[768px]/studio:col-span-full @[1160px]/studio:col-span-1 @[1160px]/studio:sticky @[1160px]/studio:top-4 @[1160px]/studio:self-start"
+                  : "@[1024px]/studio:sticky @[1024px]/studio:top-4 @[1024px]/studio:self-start",
               )}
             >
               {rightRail}
             </aside>
           ) : null}
         </div>
+      </div>
+    </div>
+  )
+}
+
+export interface EditorialStudioBodyProps {
+  children: ReactNode
+  className?: string
+  contentClassName?: string
+  testId?: string
+}
+
+export function EditorialStudioBody({
+  children,
+  className,
+  contentClassName,
+  testId,
+}: EditorialStudioBodyProps) {
+  return (
+    <div
+      data-testid={testId}
+      className={cn("@container/studio subtle-scroll min-h-0 flex-1 overflow-y-auto", className)}
+    >
+      <div className={cn("flex min-h-full w-full flex-col gap-4 p-4 sm:p-5 @[1360px]/studio:p-6", contentClassName)}>
+        {children}
       </div>
     </div>
   )
@@ -137,13 +171,13 @@ export function EditorialCategoryNav({
     <nav
       aria-label={title}
       className={cn(
-        "editorial-paper-sheet flex flex-col gap-1 p-2.5 @[48rem]/studio:min-h-full",
+        "editorial-paper-sheet flex flex-col gap-1 p-2.5 @[768px]/studio:min-h-full",
         className,
       )}
     >
-      <div className="flex flex-col gap-1 @[48rem]/studio:sticky @[48rem]/studio:top-4">
+      <div className="flex flex-col gap-1 @[768px]/studio:sticky @[768px]/studio:top-4">
         <div className="px-2.5 py-1.5 text-xs text-muted-foreground">{title}</div>
-        <div className="scroll-fade-x flex flex-row gap-1 overflow-x-auto pb-0.5 pr-6 @[48rem]/studio:mask-fade-none @[48rem]/studio:flex-col @[48rem]/studio:overflow-visible @[48rem]/studio:pb-0 @[48rem]/studio:pr-0">
+        <div className="scroll-fade-x flex flex-row gap-1 overflow-x-auto pb-0.5 pr-6 @[768px]/studio:mask-fade-none @[768px]/studio:flex-col @[768px]/studio:overflow-visible @[768px]/studio:pb-0 @[768px]/studio:pr-0">
           {items.map((item, idx) => {
             const isActive = item.id === activeId
             return (
@@ -212,17 +246,17 @@ export function EditorialOverviewGrid({
 }: EditorialOverviewGridProps) {
   const allowThreeCols = tiles.length >= 7
   return (
-    <section className={cn("editorial-paper-sheet p-5 sm:p-6 @[68rem]/main:p-7", className)}>
-      <div className="pb-4 @[68rem]/main:pb-5">
-        <h2 className="text-lg font-semibold tracking-tight text-foreground @[68rem]/main:text-xl">{heading}</h2>
+    <section className={cn("editorial-paper-sheet p-5 sm:p-6 @[960px]/main:p-7", className)}>
+      <div className="pb-4 @[960px]/main:pb-5">
+        <h2 className="text-lg font-semibold tracking-tight text-foreground @[960px]/main:text-xl">{heading}</h2>
         {subtitle ? (
           <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{subtitle}</p>
         ) : null}
       </div>
       <div
         className={cn(
-          "grid grid-cols-1 border-t border-border/70 @[34rem]/main:grid-cols-2 @[34rem]/main:gap-x-10",
-          allowThreeCols && "@[68rem]/main:grid-cols-3 @[68rem]/main:gap-x-8",
+          "grid grid-cols-1 border-t border-border/70 @[520px]/main:grid-cols-2 @[520px]/main:gap-x-10",
+          allowThreeCols && "@[960px]/main:grid-cols-3 @[960px]/main:gap-x-8",
         )}
       >
         {tiles.map((tile, idx) => {
@@ -238,10 +272,10 @@ export function EditorialOverviewGrid({
             data-testid={tile.testId}
             onClick={tile.onClick}
             className={cn(
-              "editorial-press group flex items-start gap-4 border-b border-border/65 px-2.5 py-5 text-left hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring last:border-b-0 @[68rem]/main:py-6",
-              isLastTwoColRow && "@[34rem]/main:border-b-0",
-              allowThreeCols && isLastTwoColRow && !isLastThreeColRow && "@[68rem]/main:border-b",
-              allowThreeCols && isLastThreeColRow && "@[68rem]/main:border-b-0",
+              "editorial-press group flex items-start gap-4 border-b border-border/65 px-2.5 py-5 text-left hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring last:border-b-0 @[960px]/main:py-6",
+              isLastTwoColRow && "@[520px]/main:border-b-0",
+              allowThreeCols && isLastTwoColRow && !isLastThreeColRow && "@[960px]/main:border-b",
+              allowThreeCols && isLastThreeColRow && "@[960px]/main:border-b-0",
             )}
           >
             <span
@@ -252,7 +286,7 @@ export function EditorialOverviewGrid({
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex items-center justify-between gap-2">
-                <span className="truncate text-[15px] font-semibold text-foreground @[68rem]/main:text-base">
+                <span className="truncate text-[15px] font-semibold text-foreground @[960px]/main:text-base">
                   {tile.title}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-muted-foreground">
@@ -263,7 +297,7 @@ export function EditorialOverviewGrid({
                   />
                 </span>
               </span>
-              <span className="mt-1.5 block text-xs leading-relaxed text-muted-foreground @[68rem]/main:text-[13px]">
+              <span className="mt-1.5 block text-xs leading-relaxed text-muted-foreground @[960px]/main:text-[13px]">
                 {tile.description}
               </span>
             </span>

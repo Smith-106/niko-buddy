@@ -13,6 +13,7 @@ import {
   EditorialCategoryNav,
   EditorialOverviewGrid,
   EditorialRailCard,
+  EditorialStudioBody,
   EditorialStudioShell,
   type EditorialCategoryNavItem,
   type EditorialOverviewTile,
@@ -66,6 +67,107 @@ describe("EditorialStudioShell", () => {
     )
     expect(screen.getByTestId("shell-main-only").querySelectorAll("aside")).toHaveLength(0)
     mainOnly.unmount()
+  })
+
+  it("applies stretchMain=true by default and omits flex/self-stretch when stretchMain=false", () => {
+    const stretched = render(
+      <EditorialStudioShell main={<div>主区</div>} mainAriaLabel="可伸展主区" />,
+    )
+    const defaultRegion = screen.getByRole("region", { name: "可伸展主区" })
+    expect(defaultRegion.className).toContain("@container/main")
+    expect(defaultRegion.className).toContain("flex")
+    expect(defaultRegion.className).toContain("flex-col")
+    expect(defaultRegion.className).toContain("self-stretch")
+    stretched.unmount()
+
+    const compact = render(
+      <EditorialStudioShell main={<div>主区</div>} mainAriaLabel="紧凑主区" stretchMain={false} />,
+    )
+    const compactRegion = screen.getByRole("region", { name: "紧凑主区" })
+    expect(compactRegion.className).toContain("@container/main")
+    expect(compactRegion.className).not.toContain("self-stretch")
+    expect(compactRegion.className).not.toContain("flex-col")
+    compact.unmount()
+  })
+
+  it("uses px-based @container/studio breakpoints and clamped rail tracks across shell grids and rails", () => {
+    const { container, unmount } = render(
+      <EditorialStudioShell
+        testId="shell-px"
+        leftRail={
+          <EditorialCategoryNav
+            title="导航"
+            items={[{ id: "a", label: "条目 A" }]}
+            activeId="a"
+            onSelect={() => {}}
+          />
+        }
+        rightRail={<div>右侧状态</div>}
+        main={<div>主区</div>}
+      />,
+    )
+    const html = container.innerHTML
+    expect(html).toContain("@[768px]/studio:grid-cols-[clamp(180px,12rem,200px)_minmax(0,1fr)]")
+    expect(html).toContain("@[1160px]/studio:grid-cols-[clamp(184px,12.5rem,204px)_minmax(0,1fr)_clamp(248px,16.5rem,268px)]")
+    expect(html).toContain("@[1360px]/studio:grid-cols-[clamp(196px,13.5rem,220px)_minmax(0,1fr)_clamp(268px,18.5rem,296px)]")
+    expect(html).toContain("@[1760px]/studio:grid-cols-[clamp(212px,14.5rem,240px)_minmax(0,1fr)_clamp(296px,20.5rem,332px)]")
+    expect(html).toContain("@[1160px]/studio:gap-5")
+    expect(html).toContain("@[1360px]/studio:px-6")
+    expect(html).toContain("@[1600px]/studio:gap-6")
+    expect(html).toContain("@[1600px]/studio:px-7")
+    expect(html).toContain("@[1160px]/studio:col-span-1")
+    expect(html).toContain("@[1160px]/studio:sticky")
+    expect(html).not.toContain("@[1024px]/studio:sticky")
+    expect(html).toContain("@[768px]/studio:min-h-full")
+    expect(html).not.toMatch(/rem\]\/(studio|main)/)
+    unmount()
+
+    const leftOnly = render(
+      <EditorialStudioShell leftRail={<div>左栏</div>} main={<div>主区</div>} />,
+    )
+    expect(leftOnly.container.innerHTML).toContain("@[1024px]/studio:grid-cols-[clamp(188px,13rem,212px)_minmax(0,1fr)]")
+    expect(leftOnly.container.innerHTML).toContain("@[1760px]/studio:grid-cols-[clamp(216px,15rem,244px)_minmax(0,1fr)]")
+    expect(leftOnly.container.innerHTML).not.toMatch(/rem\]\/(studio|main)/)
+    leftOnly.unmount()
+
+    const rightOnly = render(
+      <EditorialStudioShell rightRail={<div>右栏</div>} main={<div>主区</div>} />,
+    )
+    expect(rightOnly.container.innerHTML).toContain("@[1024px]/studio:grid-cols-[minmax(0,1fr)_clamp(248px,17rem,276px)]")
+    expect(rightOnly.container.innerHTML).toContain("@[1760px]/studio:grid-cols-[minmax(0,1fr)_clamp(296px,21rem,336px)]")
+    expect(rightOnly.container.innerHTML).toContain("@[1024px]/studio:sticky")
+    expect(rightOnly.container.innerHTML).not.toMatch(/rem\]\/(studio|main)/)
+    rightOnly.unmount()
+  })
+})
+
+describe("EditorialStudioBody", () => {
+  afterEach(cleanup)
+
+  it("renders scrollable @container/studio outer region without self-query and responsive inner content with contentClassName", () => {
+    render(
+      <EditorialStudioBody
+        testId="studio-body"
+        className="custom-body"
+        contentClassName="custom-body-content"
+      >
+        <div data-testid="studio-body-child">正文内容</div>
+      </EditorialStudioBody>,
+    )
+    const body = screen.getByTestId("studio-body")
+    expect(body.className).toContain("@container/studio")
+    expect(body.className).toContain("subtle-scroll")
+    expect(body.className).toContain("min-h-0")
+    expect(body.className).toContain("flex-1")
+    expect(body.className).toContain("overflow-y-auto")
+    expect(body.className).toContain("custom-body")
+    expect(body.className).not.toContain("@[1360px]/studio")
+
+    const inner = body.firstElementChild as HTMLElement | null
+    expect(inner).not.toBeNull()
+    expect(inner?.className).toContain("@[1360px]/studio:p-6")
+    expect(inner?.className).toContain("custom-body-content")
+    expect(screen.getByTestId("studio-body-child").textContent).toBe("正文内容")
   })
 })
 
@@ -193,23 +295,25 @@ describe("EditorialOverviewGrid", () => {
     expect(screen.getByText("选择一项进入编辑")).toBeTruthy()
     fireEvent.click(screen.getByTestId("overview-tile-0"))
     expect(onTileClick).toHaveBeenCalledWith("tile-0")
-    expect(screen.getByTestId("overview-tile-2").className).toContain("@[34rem]/main:border-b-0")
+    expect(screen.getByTestId("overview-tile-2").className).toContain("@[520px]/main:border-b-0")
+    expect(g4.container.innerHTML).not.toMatch(/rem\]\/main/)
     g4.unmount()
 
     // 奇数 < 7（3 项，无 subtitle）
     const g3 = render(<EditorialOverviewGrid heading="三项门户" tiles={makeTiles(3, onTileClick)} />)
-    expect(screen.getByTestId("overview-tile-2").className).toContain("@[34rem]/main:border-b-0")
+    expect(screen.getByTestId("overview-tile-2").className).toContain("@[520px]/main:border-b-0")
     g3.unmount()
 
     // 9 项（>= 7 且整除 3：lastThreeColRem === 0）
     const g9 = render(<EditorialOverviewGrid heading="九宫门户" tiles={makeTiles(9, onTileClick)} />)
-    expect(screen.getByTestId("overview-tile-6").className).toContain("@[68rem]/main:border-b-0")
+    expect(screen.getByTestId("overview-tile-6").className).toContain("@[960px]/main:border-b-0")
     g9.unmount()
 
     // 10 项（>= 7 且余 1：idx=8 命中 isLastTwoColRow && !isLastThreeColRow）
     const g10 = render(<EditorialOverviewGrid heading="十项门户" tiles={makeTiles(10, onTileClick)} />)
-    expect(screen.getByTestId("overview-tile-8").className).toContain("@[68rem]/main:border-b")
-    expect(screen.getByTestId("overview-tile-9").className).toContain("@[68rem]/main:border-b-0")
+    expect(screen.getByTestId("overview-tile-8").className).toContain("@[960px]/main:border-b")
+    expect(screen.getByTestId("overview-tile-9").className).toContain("@[960px]/main:border-b-0")
+    expect(g10.container.innerHTML).not.toMatch(/rem\]\/main/)
     g10.unmount()
   })
 })
