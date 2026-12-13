@@ -1,31 +1,46 @@
 /**
- * model-routes-view.tsx — 写作模型分工视图（响应式订阅 + 快捷跳转设置）。
+ * model-routes-view.tsx — 写作模型分工与 AGY 黄金混合配置视图（响应式订阅 + 页内直编）。
  *
  * ## 职责
  *   - 响应式订阅 `useWikiStore`（切设置返回立即同步，不留陈旧缓存）；
- *   - 使用 `@/lib/novel` 的 `resolveNovelModel` 真实解析四条核心写作任务路由：
- *     正文写作（writing）、章节审稿（review）、剧情摘要（summary）、记忆提取（extract），
- *     明确标出「专用覆盖」或「跟随主模型」；
+ *   - 使用 `@/lib/novel` 的 `resolveNovelModel` 真实解析四条核心写作任务路由与三条可选角色路由，
+ *     明确标出「专用覆盖」或「跟随主模型/审稿模型」，并支持页内直改与模型联通测试；
+ *   - 集成 AGY 黄金混合（`golden_hybrid`）就绪状态卡与审稿合规通道入口（ACP `reviewer [RO]`）；
  *   - 若已开启多模型共识，展示写作共识与审稿共识席位；
- *   - 提供「前往模型设置」「前往写作路由设置」快捷入口。
- *
- * 中文 UI；只读展示（修改统一前往设置页）。
+ *   - 提供「前往模型设置」「前往向量检索设置」「前往写作路由设置」快捷入口。
  *
  * @license MIT © Niko Buddy
  */
 
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
-import { Cpu, Settings2, Users } from "lucide-react"
+import { Cpu, Database, Settings2, Users } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { Button } from "@/components/ui/button"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import { NOVEL_ROLE_TEMPERATURES, resolveNovelModel, type NovelTaskType } from "@/lib/novel/tools"
+import {
+  NovelAntigravityHybridCard,
+  countEnabledSavedModels,
+  openAntigravityAcpReviewerSlot,
+} from "@/components/settings/sections/novel-antigravity-hybrid-card"
+import {
+  InlineRouteControls,
+  useModelRoutesTester,
+  useModelRoutesUpdater,
+  type RouteModelTestStates,
+} from "./model-routes-editor-section"
+import {
+  NOVEL_ROLE_TEMPERATURES,
+  resolveNovelModel,
+  type NovelTaskType,
+  type TestableNovelModelTask,
+} from "@/lib/novel/tools"
 import {
   useWikiStore,
   type LlmConfig,
   type NovelConfig,
   type ProviderConfigs,
+  type SettingsCategoryId,
 } from "@/stores/wiki-store"
 
 /** 四条核心写作任务路由（与 model-resolver.ts 的真实解析对齐）。 */
@@ -144,16 +159,16 @@ export interface ModelRoutesStoreSlice {
  * 主模型与所有任务覆盖均为空 → 返回 null（诚实「未配置」，不编造绑定）。
  */
 export function loadModelRoutesSnapshot(slice: ModelRoutesStoreSlice): ModelRoutesSnapshot | null {
-  const aiChat = slice.aiChatModel.trim()
-  const defaultModel = slice.defaultLlmModel.trim()
-  const baseConfigModel = slice.llmConfig.model.trim()
+  const aiChat = slice.aiChatModel?.trim() ?? ""
+  const defaultModel = slice.defaultLlmModel?.trim() ?? ""
+  const baseConfigModel = slice.llmConfig.model?.trim() ?? ""
   const primaryModelId = aiChat || defaultModel || baseConfigModel
 
   const taskOverrides: Record<CoreNovelRouteTask, string> = {
     writing: "",
-    review: slice.novelConfig.reviewModel.trim(),
-    summary: slice.novelConfig.summaryModel.trim(),
-    extract: slice.novelConfig.extractModel.trim(),
+    review: slice.novelConfig.reviewModel?.trim() ?? "",
+    summary: slice.novelConfig.summaryModel?.trim() ?? "",
+    extract: slice.novelConfig.extractModel?.trim() ?? "",
   }
 
   const optionalOverrides: Record<OptionalRoleRouteTask, string> = {
@@ -165,7 +180,8 @@ export function loadModelRoutesSnapshot(slice: ModelRoutesStoreSlice): ModelRout
   const hasAnyModel =
     primaryModelId !== "" ||
     Object.values(taskOverrides).some((m) => m !== "") ||
-    Object.values(optionalOverrides).some((m) => m !== "")
+    Object.values(optionalOverrides).some((m) => m !== "") ||
+    countEnabledSavedModels(slice.providerConfigs) > 0
   if (!hasAnyModel) return null
 
   const storeSnapshot = {
@@ -249,16 +265,31 @@ export interface ModelRoutesViewProps {
 
 export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
   const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
+  const embeddingConfig = useWikiStore((s) => s.embeddingConfig)
   const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel)
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
+  const setNovelConfig = useWikiStore((s) => s.setNovelConfig)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
 
+  const trimmedProjectPath = projectPath.trim()
+  const effectiveProjectPath = trimmedProjectPath || project?.path?.trim() || ""
+  const hasProject = effectiveProjectPath !== ""
+
+  const updateNovelConfig = useModelRoutesUpdater({
+    novelConfig,
+    projectId: project?.id,
+    projectPath: effectiveProjectPath || undefined,
+    setNovelConfigStore: setNovelConfig,
+  })
+  const { testStates, runModelTest } = useModelRoutesTester(llmConfig, novelConfig)
+
   const snapshot = useMemo(() => {
-    if (projectPath === "") return null
+    if (trimmedProjectPath === "") return null
     return loadModelRoutesSnapshot({
       llmConfig,
       novelConfig,
@@ -266,17 +297,18 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
       aiChatModel,
       providerConfigs,
     })
-  }, [aiChatModel, defaultLlmModel, llmConfig, novelConfig, projectPath, providerConfigs])
+  }, [aiChatModel, defaultLlmModel, llmConfig, novelConfig, providerConfigs, trimmedProjectPath])
 
-  const openLlmSettings = () => {
-    setActiveSettingsCategory("llm")
-    setActiveView("settings")
+  const openSettingsCategory = (category: SettingsCategoryId) => {
+    setActiveSettingsCategory?.(category)
+    setActiveView?.("settings")
   }
 
-  const openNovelRouteSettings = () => {
-    setActiveSettingsCategory("novel")
-    setActiveView("settings")
-  }
+  const openLlmSettings = () => openSettingsCategory("llm")
+  const openEmbeddingSettings = () => openSettingsCategory("embedding")
+  const openNovelRouteSettings = () => openSettingsCategory("novel")
+  const openExternalControlSettings = () => openSettingsCategory("external-control")
+  const openAntigravityReviewer = () => openAntigravityAcpReviewerSlot(setActiveView)
 
   const hasOverride =
     (snapshot?.routes.some((row) => row.isOverride) ||
@@ -287,8 +319,9 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
     <ReportPage
       testId="model-routes-view"
       title={t("novel.modelRoutes.title", { defaultValue: "模型分工" })}
-      description={t("novel.modelRoutes.description", {
-        defaultValue: "查看正文写作、章节审稿、剧情摘要与记忆提取各自使用的模型。调整请前往设置页。",
+      description={t("novel.modelRoutes.descriptionEditable", {
+        defaultValue:
+          "查看并直接配置正文写作、章节审稿、剧情摘要、记忆提取及分角色使用的模型，实时掌控 AGY 黄金混合就绪状态。",
       })}
       actions={
         snapshot !== null ? (
@@ -307,6 +340,16 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
               type="button"
               variant="outline"
               size="sm"
+              data-testid="model-routes-open-embedding-settings"
+              onClick={openEmbeddingSettings}
+            >
+              <Database className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              {t("novel.modelRoutes.openEmbeddingSettings", { defaultValue: "向量检索设置" })}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               data-testid="model-routes-open-novel-settings"
               onClick={openNovelRouteSettings}
             >
@@ -318,35 +361,82 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
       }
     >
       {snapshot === null ? (
-        <EditorialEmptyState
-          testId="model-routes-empty"
-          className="flex-1"
-          icon={<Cpu className="h-5 w-5" />}
-          title={t("novel.modelRoutes.nextStepTitle", { defaultValue: "当前状态" })}
-          description={
-            projectPath === ""
-              ? t("novel.modelRoutes.noProject", { defaultValue: "未指定项目路径，打开任意项目后查看全局模型分工" })
-              : t("novel.modelRoutes.noModelConfigured", {
-                  defaultValue: "尚未配置可用模型，请先前往模型设置完成接入",
-                })
-          }
-          primaryAction={{
-            label: t("novel.modelRoutes.openLlmSettings", { defaultValue: "前往模型设置" }),
-            onClick: openLlmSettings,
-            testId: "model-routes-open-llm-settings",
-            icon: <Settings2 className="h-3.5 w-3.5" />,
-          }}
-          secondaryAction={{
-            label: t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" }),
-            onClick: openNovelRouteSettings,
-            testId: "model-routes-open-novel-settings",
-            icon: <Settings2 className="h-3.5 w-3.5" />,
-          }}
-        />
+        <div className="flex flex-1 flex-col gap-4">
+          <EditorialEmptyState
+            testId="model-routes-empty"
+            className="flex-1"
+            icon={<Cpu className="h-5 w-5" />}
+            title={t("novel.modelRoutes.nextStepTitle", { defaultValue: "当前状态" })}
+            description={
+              trimmedProjectPath === ""
+                ? t("novel.modelRoutes.noProject", { defaultValue: "未指定项目路径，打开任意项目后查看全局模型分工" })
+                : t("novel.modelRoutes.noModelConfigured", {
+                    defaultValue: "尚未配置可用模型，请先前往模型设置完成接入",
+                  })
+            }
+            primaryAction={{
+              label: t("novel.modelRoutes.openLlmSettings", { defaultValue: "前往模型设置" }),
+              onClick: openLlmSettings,
+              testId: "model-routes-open-llm-settings",
+              icon: <Settings2 className="h-3.5 w-3.5" />,
+            }}
+            secondaryAction={{
+              label: t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" }),
+              onClick: openNovelRouteSettings,
+              testId: "model-routes-open-novel-settings",
+              icon: <Settings2 className="h-3.5 w-3.5" />,
+            }}
+          />
+          {trimmedProjectPath !== "" ? (
+            <NovelAntigravityHybridCard
+              llmConfig={llmConfig}
+              novelConfig={novelConfig}
+              embeddingConfig={embeddingConfig}
+              providerConfigs={providerConfigs}
+              defaultLlmModel={defaultLlmModel}
+              aiChatModel={aiChatModel}
+              hasProject={hasProject}
+              onUpdateNovelConfig={(patch) => void updateNovelConfig(patch)}
+              onOpenSettingsCategory={openSettingsCategory}
+              onOpenAntigravityReviewer={openAntigravityReviewer}
+              showNovelSettingsLink
+              hasInlineRoutesBelow={false}
+              testId="model-routes-hybrid-card"
+            />
+          ) : null}
+        </div>
       ) : (
         <div className="flex flex-1 flex-col gap-4">
+          <NovelAntigravityHybridCard
+            llmConfig={llmConfig}
+            novelConfig={novelConfig}
+            embeddingConfig={embeddingConfig}
+            providerConfigs={providerConfigs}
+            defaultLlmModel={defaultLlmModel}
+            aiChatModel={aiChatModel}
+            hasProject={hasProject}
+            onUpdateNovelConfig={(patch) => void updateNovelConfig(patch)}
+            onOpenSettingsCategory={openSettingsCategory}
+            onOpenAntigravityReviewer={openAntigravityReviewer}
+            showNovelSettingsLink
+            testId="model-routes-hybrid-card"
+          />
           <ModelRoutesSummaryStrip snapshot={snapshot} hasOverride={hasOverride} t={t} />
-          <ModelRoutesCoreSection snapshot={snapshot} t={t} />
+          <ModelRoutesCoreSection
+            snapshot={snapshot}
+            aiChatModel={aiChatModel}
+            reviewModel={novelConfig.reviewModel ?? ""}
+            reviewBeforeSave={Boolean(novelConfig.reviewBeforeSave)}
+            hasProject={hasProject}
+            providerConfigs={providerConfigs}
+            testStates={testStates}
+            onUpdateConfig={(patch) => void updateNovelConfig(patch)}
+            onRunTest={(task) => void runModelTest(task)}
+            onOpenEmbeddingSettings={openEmbeddingSettings}
+            onOpenExternalControl={openExternalControlSettings}
+            onOpenAntigravityReviewer={openAntigravityReviewer}
+            t={t}
+          />
           <ModelRoutesProvidersSection snapshot={snapshot} t={t} />
         </div>
       )}
@@ -435,26 +525,48 @@ function ModelRoutesSummaryStrip({
   )
 }
 
-function ModelRoutesCoreSection({
-  snapshot,
+function ModelRoutesPrimaryListCard({
+  routes,
+  aiChatModel,
+  reviewModel,
+  reviewBeforeSave,
+  hasProject,
+  providerConfigs,
+  testStates,
+  onUpdateConfig,
+  onRunTest,
+  onOpenEmbeddingSettings,
+  onOpenExternalControl,
+  onOpenAntigravityReviewer,
   t,
 }: {
-  snapshot: ModelRoutesSnapshot
+  routes: ModelRoutesSnapshot["routes"]
+  aiChatModel: string
+  reviewModel: string
+  reviewBeforeSave: boolean
+  hasProject: boolean
+  providerConfigs: ProviderConfigs
+  testStates: RouteModelTestStates
+  onUpdateConfig: (patch: Partial<NovelConfig>) => void
+  onRunTest: (task: TestableNovelModelTask) => void
+  onOpenEmbeddingSettings: () => void
+  onOpenExternalControl: () => void
+  onOpenAntigravityReviewer: () => void
   t: RoutesTranslator
 }) {
   return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      <div data-testid="model-routes-roles" className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4">
-        <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
-          {t("novel.modelRoutes.coreRoutesTitle", { defaultValue: "核心写作环节分工" })}
-        </p>
-        <ul className="mt-2.5 flex flex-col gap-2">
-          {snapshot.routes.map((row) => (
-            <li
-              key={row.task}
-              data-testid={`model-route-${row.task}`}
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-secondary/45 px-3 py-2 text-xs text-muted-foreground"
-            >
+    <div data-testid="model-routes-roles" className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4">
+      <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+        {t("novel.modelRoutes.coreRoutesTitle", { defaultValue: "核心写作环节分工" })}
+      </p>
+      <ul className="mt-2.5 flex flex-col gap-2.5">
+        {routes.map((row) => (
+          <li
+            key={row.task}
+            data-testid={`model-route-${row.task}`}
+            className="flex flex-col rounded-xl bg-secondary/45 px-3 py-2.5 text-xs text-muted-foreground"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-semibold text-foreground">
                 {t(row.labelKey, { defaultValue: row.defaultLabel })}
               </span>
@@ -483,24 +595,84 @@ function ModelRoutesCoreSection({
                   ? t("novel.modelRoutes.badgeOverride", { defaultValue: "专用覆盖" })
                   : t("novel.modelRoutes.badgeFollowPrimary", { defaultValue: "跟随主模型" })}
               </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div
-        data-testid="model-routes-optional-roles"
-        className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
-      >
-        <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
-          {t("novel.modelRoutes.optionalRolesTitle", { defaultValue: "可选分角色模型分工" })}
-        </p>
-        <ul className="mt-2.5 flex flex-col gap-2">
-          {snapshot.roleRoutes.map((row) => (
-            <li
-              key={row.task}
-              data-testid={`model-route-${row.task}`}
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl bg-secondary/45 px-3 py-2 text-xs text-muted-foreground"
-            >
+            </div>
+            {row.task === "writing" ? (
+              <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
+                {t("novel.modelRoutes.writingFollowsChatHint", {
+                  defaultValue:
+                    "正文写作始终使用当前 AI 会话所选模型；若使用 Antigravity 订阅创作，请直接通过 ACP 面板或外部 MCP 驱动。",
+                })}
+              </p>
+            ) : (
+              <InlineRouteControls
+                task={row.task}
+                configuredModel={row.configuredModel}
+                followTarget="primary"
+                aiChatModel={aiChatModel}
+                reviewModel={reviewModel}
+                reviewBeforeSave={reviewBeforeSave}
+                hasProject={hasProject}
+                providerConfigs={providerConfigs}
+                testState={testStates[row.task]}
+                onUpdateConfig={onUpdateConfig}
+                onRunTest={onRunTest}
+                onOpenEmbeddingSettings={onOpenEmbeddingSettings}
+                onOpenExternalControl={onOpenExternalControl}
+                onOpenAntigravityReviewer={onOpenAntigravityReviewer}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function ModelRoutesOptionalRolesCard({
+  roleRoutes,
+  aiChatModel,
+  reviewModel,
+  reviewBeforeSave,
+  hasProject,
+  providerConfigs,
+  testStates,
+  onUpdateConfig,
+  onRunTest,
+  onOpenEmbeddingSettings,
+  onOpenExternalControl,
+  onOpenAntigravityReviewer,
+  t,
+}: {
+  roleRoutes: ModelRoutesSnapshot["roleRoutes"]
+  aiChatModel: string
+  reviewModel: string
+  reviewBeforeSave: boolean
+  hasProject: boolean
+  providerConfigs: ProviderConfigs
+  testStates: RouteModelTestStates
+  onUpdateConfig: (patch: Partial<NovelConfig>) => void
+  onRunTest: (task: TestableNovelModelTask) => void
+  onOpenEmbeddingSettings: () => void
+  onOpenExternalControl: () => void
+  onOpenAntigravityReviewer: () => void
+  t: RoutesTranslator
+}) {
+  return (
+    <div
+      data-testid="model-routes-optional-roles"
+      className="flex h-full flex-col rounded-2xl border border-border/75 bg-card p-4"
+    >
+      <p className="border-b border-border/70 pb-2 text-sm font-semibold text-foreground">
+        {t("novel.modelRoutes.optionalRolesTitle", { defaultValue: "可选分角色模型分工" })}
+      </p>
+      <ul className="mt-2.5 flex flex-col gap-2.5">
+        {roleRoutes.map((row) => (
+          <li
+            key={row.task}
+            data-testid={`model-route-${row.task}`}
+            className="flex flex-col rounded-xl bg-secondary/45 px-3 py-2.5 text-xs text-muted-foreground"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-semibold text-foreground">
                 {t(row.labelKey, { defaultValue: row.defaultLabel })}
               </span>
@@ -529,10 +701,77 @@ function ModelRoutesCoreSection({
                     ? t("novel.modelRoutes.badgeFollowReview", { defaultValue: "跟随审稿模型" })
                     : t("novel.modelRoutes.badgeFollowPrimary", { defaultValue: "跟随主模型" })}
               </span>
-            </li>
-          ))}
-        </ul>
-      </div>
+            </div>
+            <InlineRouteControls
+              task={row.task}
+              configuredModel={row.configuredModel}
+              followTarget={row.fallbackTarget}
+              aiChatModel={aiChatModel}
+              reviewModel={reviewModel}
+              reviewBeforeSave={reviewBeforeSave}
+              hasProject={hasProject}
+              providerConfigs={providerConfigs}
+              testState={testStates[row.task]}
+              onUpdateConfig={onUpdateConfig}
+              onRunTest={onRunTest}
+              onOpenEmbeddingSettings={onOpenEmbeddingSettings}
+              onOpenExternalControl={onOpenExternalControl}
+              onOpenAntigravityReviewer={onOpenAntigravityReviewer}
+            />
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function ModelRoutesCoreSection({
+  snapshot,
+  aiChatModel,
+  reviewModel,
+  reviewBeforeSave,
+  hasProject,
+  providerConfigs,
+  testStates,
+  onUpdateConfig,
+  onRunTest,
+  onOpenEmbeddingSettings,
+  onOpenExternalControl,
+  onOpenAntigravityReviewer,
+  t,
+}: {
+  snapshot: ModelRoutesSnapshot
+  aiChatModel: string
+  reviewModel: string
+  reviewBeforeSave: boolean
+  hasProject: boolean
+  providerConfigs: ProviderConfigs
+  testStates: RouteModelTestStates
+  onUpdateConfig: (patch: Partial<NovelConfig>) => void
+  onRunTest: (task: TestableNovelModelTask) => void
+  onOpenEmbeddingSettings: () => void
+  onOpenExternalControl: () => void
+  onOpenAntigravityReviewer: () => void
+  t: RoutesTranslator
+}) {
+  const sharedProps = {
+    aiChatModel,
+    reviewModel,
+    reviewBeforeSave,
+    hasProject,
+    providerConfigs,
+    testStates,
+    onUpdateConfig,
+    onRunTest,
+    onOpenEmbeddingSettings,
+    onOpenExternalControl,
+    onOpenAntigravityReviewer,
+    t,
+  }
+  return (
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+      <ModelRoutesPrimaryListCard routes={snapshot.routes} {...sharedProps} />
+      <ModelRoutesOptionalRolesCard roleRoutes={snapshot.roleRoutes} {...sharedProps} />
     </div>
   )
 }

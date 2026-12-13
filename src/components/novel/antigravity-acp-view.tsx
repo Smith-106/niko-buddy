@@ -27,6 +27,7 @@ import {
   getAntigravityAcpStatus,
   getWriterPluginStatus,
   isWriterPluginStatus,
+  switchAntigravityAcpSlot,
   type McpToolProfile,
   type WriterPluginGlobalResult,
   type WriterPluginStatus,
@@ -289,9 +290,29 @@ function useAcpLifecycleSync(params: {
       if (!mountedRef.current) return
       setDetect(det && typeof det === "object" && typeof det.installed === "boolean" ? det : null)
       if (st) {
-        applyStatusSnapshot(st)
-        setEnableHttpMcp(st.httpMcpEnabled)
-        if (st.cwd) setWorkspacePath(st.cwd)
+        const handoffSlot = useAntigravityAcpStore.getState().consumeSlotHandoff()
+        let effectiveStatus = st
+        if (handoffSlot && st.connected && st.activeSlot !== handoffSlot) {
+          try {
+            const switched = await switchAntigravityAcpSlot(handoffSlot)
+            if (!mountedRef.current) return
+            if (switched) effectiveStatus = switched
+          } catch (switchErr) {
+            logger.warn("AntigravityAcpView", "handoff switchAntigravityAcpSlot failed", {
+              slot: handoffSlot,
+              error: toErrorMessage(switchErr),
+            })
+          }
+        }
+        applyStatusSnapshot(effectiveStatus)
+        if (handoffSlot && effectiveStatus.activeSlot !== handoffSlot) {
+          useAntigravityAcpStore.getState().setActiveSlot(handoffSlot)
+        }
+        setEnableHttpMcp(effectiveStatus.httpMcpEnabled)
+        if (effectiveStatus.cwd) setWorkspacePath(effectiveStatus.cwd)
+      } else {
+        const handoffSlot = useAntigravityAcpStore.getState().consumeSlotHandoff()
+        if (handoffSlot) useAntigravityAcpStore.getState().setActiveSlot(handoffSlot)
       }
       if (mcp) setMcpStatus(mcp)
     } catch (e) {
@@ -450,6 +471,7 @@ function buildAcpViewPanelProps(params: {
     lastLocalMcpSkipReason: acp.lastLocalMcpSkipReason, localMcpProfile: acp.localMcpProfile, mcpBusy: local.mcpBusy,
     mcpProfile: acp.mcpProfile, mcpStatus: local.mcpStatus, memoryModeInfo,
     openExternalControlSettings: messageActions.openExternalControlSettings, openManualSnapshotIngest: messageActions.openManualSnapshotIngest,
+    openModelRoutes: messageActions.openModelRoutes,
     openNovelExtractSettings: messageActions.openNovelExtractSettings, opsExpanded: local.opsExpanded,
     pluginError: local.pluginError, pluginFeedback: local.pluginFeedback, pluginGlobalBusy: local.pluginGlobalBusy,
     pluginSyncBusy: local.pluginSyncBusy, profileChangePending: meta.profileChangePending, project: wiki.project,

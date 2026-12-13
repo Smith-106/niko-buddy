@@ -14,19 +14,30 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { NovelSection } from "./novel-section"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { SettingsDraft } from "../settings-types"
 
 const mocks = vi.hoisted(() => {
   const wikiState: {
     setNovelConfig: ReturnType<typeof vi.fn>
     llmConfig: Record<string, unknown>
+    embeddingConfig?: Record<string, unknown>
+    providerConfigs?: Record<string, unknown>
+    defaultLlmModel?: string
     aiChatModel: string
     project: { id: string; path: string } | null
+    setActiveView: ReturnType<typeof vi.fn>
+    setActiveSettingsCategory: ReturnType<typeof vi.fn>
   } = {
     setNovelConfig: vi.fn(),
     llmConfig: { provider: "openai", apiKey: "k", model: "gpt" },
+    embeddingConfig: undefined,
+    providerConfigs: undefined,
+    defaultLlmModel: "",
     aiChatModel: "chat-model",
     project: { id: "p1", path: "/p1" },
+    setActiveView: vi.fn(),
+    setActiveSettingsCategory: vi.fn(),
   }
   return {
     wikiState,
@@ -308,8 +319,14 @@ beforeEach(() => {
   vi.clearAllMocks()
   currentDraft = buildDraft()
   mocks.wikiState.setNovelConfig.mockClear()
+  mocks.wikiState.embeddingConfig = undefined
+  mocks.wikiState.providerConfigs = undefined
+  mocks.wikiState.defaultLlmModel = ""
   mocks.wikiState.aiChatModel = "chat-model"
   mocks.wikiState.project = { id: "p1", path: "/p1" }
+  mocks.wikiState.setActiveView.mockClear()
+  mocks.wikiState.setActiveSettingsCategory.mockClear()
+  useAntigravityAcpStore.setState({ activeSlot: "writer" })
   mocks.testNovelModel.mockResolvedValue({ model: "m", content: "c", usedFallbackModel: false })
   mocks.saveNovelConfig.mockClear()
   mocks.loadAntiAiTelemetryConsent.mockReset()
@@ -1192,6 +1209,64 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
           within(canonRow).getByText("novel.settings.testSuccess novel.settings.testUsingDefaultMainModel:gpt-4o"),
         ).toBeInTheDocument()
       })
+    })
+  })
+
+  describe("AGY 黄金混合就绪卡片、智能回填与合规审稿提示", () => {
+    it("aiChatModel 为空但已启用服务商含已保存模型时，取消跟随智能回填首个已保存模型", async () => {
+      mocks.wikiState.aiChatModel = ""
+      mocks.wikiState.providerConfigs = {
+        ollama: {
+          enabled: true,
+          savedModels: [{ id: "m1", name: "qwen", model: "qwen2.5:7b", createdAt: 1 }],
+        },
+      }
+      renderSection()
+
+      const extractRow = modelRow("novel.settings.extractModel")
+      fireEvent.click(within(extractRow).getByRole("checkbox"))
+      await waitFor(() => {
+        expect(currentDraft.novelConfig.extractModel).toBe("ollama/qwen2.5:7b")
+      })
+
+      // canon_audit 在 reviewModel 与 aiChatModel 均为空时同样智能回填首个已保存模型
+      const canonRow = modelRow("novel.settings.canonAuditModel")
+      fireEvent.click(within(canonRow).getByRole("checkbox"))
+      await waitFor(() => {
+        expect(currentDraft.novelConfig.canonAuditModel).toBe("ollama/qwen2.5:7b")
+      })
+    })
+
+    it("展示 AGY 黄金混合卡片、提取模型旁向量设置入口及审稿合规通道（含一键关闭保存前自动审稿）", async () => {
+      currentDraft.novelConfig.reviewBeforeSave = true
+      currentDraft.novelConfig.autoIngestOnSave = false
+      renderSection()
+
+      expect(screen.getByTestId("novel-antigravity-hybrid-card")).toBeInTheDocument()
+
+      fireEvent.click(screen.getByTestId("hybrid-toggle-auto-ingest"))
+      await waitFor(() => {
+        expect(currentDraft.novelConfig.autoIngestOnSave).toBe(true)
+      })
+
+      fireEvent.click(screen.getByTestId("hybrid-open-llm-settings"))
+      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("llm")
+      expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("settings")
+
+      fireEvent.click(screen.getByTestId("novel-extract-open-embedding"))
+      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("embedding")
+
+      fireEvent.click(screen.getByTestId("review-open-external-control"))
+      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
+
+      fireEvent.click(screen.getByTestId("review-disable-before-save"))
+      await waitFor(() => {
+        expect(currentDraft.novelConfig.reviewBeforeSave).toBe(false)
+      })
+
+      fireEvent.click(screen.getByTestId("review-open-acp-reviewer"))
+      expect(useAntigravityAcpStore.getState().activeSlot).toBe("reviewer")
+      expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("antigravityAcp")
     })
   })
 })

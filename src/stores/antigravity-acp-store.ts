@@ -781,7 +781,26 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
 
   setActiveSlot: (slot) => {
     flushAcpPendingTextDeltas()
-    set((state) => projectActiveSlot(state.slots, slot, state.status, true))
+    set((state) => ({
+      ...projectActiveSlot(state.slots, slot, state.status, true),
+      pendingSlotHandoff: null,
+    }))
+  },
+
+  requestSlotHandoff: (slot) => {
+    flushAcpPendingTextDeltas()
+    set((state) => ({
+      ...projectActiveSlot(state.slots, slot, state.status, true),
+      pendingSlotHandoff: slot,
+    }))
+  },
+
+  consumeSlotHandoff: () => {
+    const slot = get().pendingSlotHandoff
+    if (slot !== null) {
+      set({ pendingSlotHandoff: null })
+    }
+    return slot
   },
 
   setSlotComposerText: (slot, text) => {

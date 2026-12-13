@@ -104,7 +104,14 @@ export async function rotateMcpServerToken(): Promise<McpTokenStatus> {
 /** 由 Rust 后端从凭据库读取 token 并原子写入 `~/.gemini/config/mcp_config.json`。 */
 export async function writeAntigravityMcpConfig(
   profile: string,
+  options?: { dualProfile?: boolean },
 ): Promise<AntigravityMcpConfigWriteResult> {
+  if (options?.dualProfile === true) {
+    return invoke<AntigravityMcpConfigWriteResult>("mcp_server_write_antigravity_config", {
+      profile,
+      dualProfile: true,
+    })
+  }
   return invoke<AntigravityMcpConfigWriteResult>("mcp_server_write_antigravity_config", {
     profile,
   })

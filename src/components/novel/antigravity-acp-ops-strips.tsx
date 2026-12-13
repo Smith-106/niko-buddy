@@ -51,6 +51,7 @@ export interface AntigravityAcpOpsPanelProps {
   memoryModeInfo: AntigravityMemoryModeInfo
   openExternalControlSettings: () => void
   openManualSnapshotIngest: () => void
+  openModelRoutes: () => void
   openNovelExtractSettings: () => void
   opsExpanded: boolean
   pluginError: string | null
@@ -128,6 +129,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
         hasProjectPath={hasProjectPath}
         memoryModeInfo={props.memoryModeInfo}
         openManualSnapshotIngest={props.openManualSnapshotIngest}
+        openModelRoutes={props.openModelRoutes}
         openNovelExtractSettings={props.openNovelExtractSettings}
         t={t}
       />

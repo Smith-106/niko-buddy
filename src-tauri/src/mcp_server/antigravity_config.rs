@@ -5,19 +5,37 @@ use std::path::Path;
 
 use super::{acl, build_token_status, session, AntigravityMcpConfigWriteResult};
 
-/// 原子更新 Antigravity `mcp_config.json`（保留其余 top-level 键与其它 `mcpServers` 条目）。
-pub fn write_antigravity_mcp_config_to_path(
+const MANAGED_MCP_SERVER_NAMES: [&str; 3] =
+    ["niko-buddy", "niko-buddy-writer", "niko-buddy-reviewer"];
+
+fn build_antigravity_server_entry(
+    port: u16,
+    profile: session::ToolProfile,
+    trimmed_token: &str,
+) -> (String, Value) {
+    let endpoint = format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str());
+    let entry = json!({
+        "serverUrl": endpoint,
+        "headers": {
+            "Authorization": format!("Bearer {trimmed_token}"),
+        },
+        "timeoutSeconds": 600,
+    });
+    (endpoint, entry)
+}
+
+fn write_antigravity_mcp_entries_to_path(
     home_root: &Path,
     config_path: &Path,
     port: u16,
-    profile: session::ToolProfile,
+    entries: &[(&str, session::ToolProfile)],
+    remove_server_names: &[&str],
     token: &str,
-) -> Result<AntigravityMcpConfigWriteResult, String> {
+) -> Result<(String, String), String> {
     let trimmed_token = token.trim();
     if trimmed_token.is_empty() {
         return Err("MCP bearer token is empty; refusing to write Antigravity config".to_string());
     }
-    let endpoint = format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str());
 
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
     if let Some(parent) = config_path.parent() {
@@ -47,16 +65,19 @@ pub fn write_antigravity_mcp_config_to_path(
             config_path.display()
         )
     })?;
-    servers_obj.insert(
-        "niko-buddy".to_string(),
-        json!({
-            "serverUrl": endpoint,
-            "headers": {
-                "Authorization": format!("Bearer {trimmed_token}"),
-            },
-            "timeoutSeconds": 600,
-        }),
-    );
+
+    for removed in remove_server_names {
+        servers_obj.remove(*removed);
+    }
+
+    let mut primary_endpoint = String::new();
+    for (server_name, profile) in entries {
+        let (endpoint, entry) = build_antigravity_server_entry(port, *profile, trimmed_token);
+        if primary_endpoint.is_empty() {
+            primary_endpoint = endpoint;
+        }
+        servers_obj.insert((*server_name).to_string(), entry);
+    }
 
     let mut serialized = serde_json::to_string_pretty(&root_doc)
         .map_err(|e| format!("Failed to serialize Antigravity mcp_config.json: {e}"))?;
@@ -69,6 +90,26 @@ pub fn write_antigravity_mcp_config_to_path(
         .strip_prefix(r"\\?\")
         .unwrap_or(&raw_display)
         .to_string();
+    Ok((clean_path, primary_endpoint))
+}
+
+/// 原子更新 Antigravity `mcp_config.json`（单配置模式：移除旧双配置受管条目，保留其余 top-level 键与其它第三方 `mcpServers`）。
+pub fn write_antigravity_mcp_config_to_path(
+    home_root: &Path,
+    config_path: &Path,
+    port: u16,
+    profile: session::ToolProfile,
+    token: &str,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    let trimmed_token = token.trim();
+    let (clean_path, endpoint) = write_antigravity_mcp_entries_to_path(
+        home_root,
+        config_path,
+        port,
+        &[("niko-buddy", profile)],
+        &["niko-buddy-writer", "niko-buddy-reviewer"],
+        trimmed_token,
+    )?;
     Ok(AntigravityMcpConfigWriteResult {
         config_path: clean_path,
         server_name: "niko-buddy".to_string(),
@@ -78,7 +119,37 @@ pub fn write_antigravity_mcp_config_to_path(
     })
 }
 
-/// 若已存在包含 `mcpServers.niko-buddy` 的 `mcp_config.json`，按新 token 原位同步（保留既有 profile）。
+/// 原子写入推荐双 Profile 配置：`niko-buddy-writer`（writer-sub）+ `niko-buddy-reviewer`（reviewer），
+/// 同时清理既有单配置受管条目 `niko-buddy` 以保证写作/审校角色隔离与后续 Token 轮换无冲突。
+pub fn write_dual_profile_antigravity_mcp_config_to_path(
+    home_root: &Path,
+    config_path: &Path,
+    port: u16,
+    token: &str,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    let trimmed_token = token.trim();
+    let (clean_path, endpoint) = write_antigravity_mcp_entries_to_path(
+        home_root,
+        config_path,
+        port,
+        &[
+            ("niko-buddy-writer", session::ToolProfile::WriterSub),
+            ("niko-buddy-reviewer", session::ToolProfile::Reviewer),
+        ],
+        &["niko-buddy"],
+        trimmed_token,
+    )?;
+    Ok(AntigravityMcpConfigWriteResult {
+        config_path: clean_path,
+        server_name: "niko-buddy-writer + niko-buddy-reviewer".to_string(),
+        endpoint,
+        profile: "dual-writer-reviewer".to_string(),
+        token_status: build_token_status(Some(trimmed_token)),
+    })
+}
+
+/// 若已存在受管 Niko Buddy MCP 条目（`niko-buddy` / `niko-buddy-writer` / `niko-buddy-reviewer`），
+/// 按新 token 原位同步并严格保留各条目既有 profile（任一条目 profile 非法时 fail-closed 不落盘）。
 pub fn sync_existing_mcp_config_token(
     home_root: &Path,
     config_path: &Path,
@@ -111,16 +182,22 @@ pub fn sync_existing_mcp_config_token(
     }
 
     let root_doc = read_existing_config_or_empty(config_path)?;
-    let Some(entry) = root_doc
-        .get("mcpServers")
-        .and_then(Value::as_object)
-        .and_then(|servers| servers.get("niko-buddy"))
-    else {
+    let Some(servers) = root_doc.get("mcpServers").and_then(Value::as_object) else {
         return Ok(false);
     };
 
-    let profile = resolve_existing_entry_profile(entry)?;
-    write_antigravity_mcp_config_to_path(home_root, config_path, port, profile, token)?;
+    let mut to_sync: Vec<(&str, session::ToolProfile)> = Vec::new();
+    for server_name in MANAGED_MCP_SERVER_NAMES {
+        if let Some(entry) = servers.get(server_name) {
+            let profile = resolve_existing_entry_profile(server_name, entry)?;
+            to_sync.push((server_name, profile));
+        }
+    }
+    if to_sync.is_empty() {
+        return Ok(false);
+    }
+
+    write_antigravity_mcp_entries_to_path(home_root, config_path, port, &to_sync, &[], token)?;
     Ok(true)
 }
 
@@ -196,7 +273,10 @@ fn read_existing_config_or_empty(config_path: &Path) -> Result<Value, String> {
     }
 }
 
-fn extract_profile_from_headers(entry: &Value) -> Result<Option<session::ToolProfile>, String> {
+fn extract_profile_from_headers(
+    server_name: &str,
+    entry: &Value,
+) -> Result<Option<session::ToolProfile>, String> {
     let Some(headers_val) = entry.get("headers") else {
         return Ok(None);
     };
@@ -204,25 +284,26 @@ fn extract_profile_from_headers(entry: &Value) -> Result<Option<session::ToolPro
         return Ok(None);
     }
     let headers_obj = headers_val.as_object().ok_or_else(|| {
-        "Existing `mcpServers.niko-buddy.headers` must be a JSON object (refusing to overwrite)"
-            .to_string()
+        format!(
+            "Existing `mcpServers.{server_name}.headers` must be a JSON object (refusing to overwrite)"
+        )
     })?;
     let mut found: Option<session::ToolProfile> = None;
     for (key, value) in headers_obj {
         if key.eq_ignore_ascii_case("x-niko-profile") {
             if found.is_some() {
-                return Err(
-                    "Duplicate `X-Niko-Profile` header in existing `mcpServers.niko-buddy` config (refusing to overwrite)"
-                        .to_string(),
-                );
+                return Err(format!(
+                    "Duplicate `X-Niko-Profile` header in existing `mcpServers.{server_name}` config (refusing to overwrite)"
+                ));
             }
             let raw = value.as_str().ok_or_else(|| {
-                "Non-string `X-Niko-Profile` header in existing `mcpServers.niko-buddy` config (refusing to overwrite)"
-                    .to_string()
+                format!(
+                    "Non-string `X-Niko-Profile` header in existing `mcpServers.{server_name}` config (refusing to overwrite)"
+                )
             })?;
             let parsed = session::ToolProfile::parse(raw).ok_or_else(|| {
                 format!(
-                    "Unknown MCP tool profile `{raw}` in `headers[\"X-Niko-Profile\"]` (refusing to overwrite)"
+                    "Unknown MCP tool profile `{raw}` in `mcpServers.{server_name}.headers[\"X-Niko-Profile\"]` (refusing to overwrite)"
                 )
             })?;
             found = Some(parsed);
@@ -232,6 +313,7 @@ fn extract_profile_from_headers(entry: &Value) -> Result<Option<session::ToolPro
 }
 
 fn extract_profile_from_server_url(
+    server_name: &str,
     server_url: &str,
 ) -> Result<Option<session::ToolProfile>, String> {
     let without_fragment = server_url.split('#').next().unwrap_or(server_url);
@@ -249,15 +331,14 @@ fn extract_profile_from_server_url(
         };
         if key == "profile" {
             if found.is_some() {
-                return Err(
-                    "Duplicate `profile` query parameter in existing `mcpServers.niko-buddy.serverUrl` (refusing to overwrite)"
-                        .to_string(),
-                );
+                return Err(format!(
+                    "Duplicate `profile` query parameter in existing `mcpServers.{server_name}.serverUrl` (refusing to overwrite)"
+                ));
             }
             let raw_profile = val_opt.unwrap_or("");
             let parsed = session::ToolProfile::parse(raw_profile).ok_or_else(|| {
                 format!(
-                    "Unknown MCP tool profile `{raw_profile}` in `serverUrl` query (refusing to overwrite)"
+                    "Unknown MCP tool profile `{raw_profile}` in `mcpServers.{server_name}.serverUrl` query (refusing to overwrite)"
                 )
             })?;
             found = Some(parsed);
@@ -266,40 +347,40 @@ fn extract_profile_from_server_url(
     Ok(found)
 }
 
-/// 严格解析既有 `mcpServers.niko-buddy` 的 MCP Profile（DEF-W2-006）：
+/// 严格解析既有受管 `mcpServers.<server_name>` 条目的 MCP Profile（DEF-W2-006）：
 /// 优先读取 `headers["X-Niko-Profile"]`，其次剥离 `#fragment` 解析 `serverUrl` query；
 /// 两端冲突、未知或均缺失时 fail-closed 拒绝覆写，绝不静默提权为 `WriterSub`。
-fn resolve_existing_entry_profile(entry: &Value) -> Result<session::ToolProfile, String> {
+fn resolve_existing_entry_profile(
+    server_name: &str,
+    entry: &Value,
+) -> Result<session::ToolProfile, String> {
     if !entry.is_object() {
-        return Err(
-            "Existing `mcpServers.niko-buddy` entry must be a JSON object (refusing to overwrite)"
-                .to_string(),
-        );
+        return Err(format!(
+            "Existing `mcpServers.{server_name}` entry must be a JSON object (refusing to overwrite)"
+        ));
     }
-    let header_profile = extract_profile_from_headers(entry)?;
+    let header_profile = extract_profile_from_headers(server_name, entry)?;
     let url_profile = match entry.get("serverUrl") {
         None | Some(Value::Null) => None,
-        Some(Value::String(url)) => extract_profile_from_server_url(url)?,
+        Some(Value::String(url)) => extract_profile_from_server_url(server_name, url)?,
         Some(_) => {
-            return Err(
-                "Existing `mcpServers.niko-buddy.serverUrl` must be a string (refusing to overwrite)"
-                    .to_string(),
-            );
+            return Err(format!(
+                "Existing `mcpServers.{server_name}.serverUrl` must be a string (refusing to overwrite)"
+            ));
         }
     };
 
     match (header_profile, url_profile) {
         (Some(h), Some(u)) if h != u => Err(format!(
-            "Conflicting MCP tool profile in existing `mcpServers.niko-buddy` config: header `{}` vs serverUrl `{}` (refusing to overwrite)",
+            "Conflicting MCP tool profile in existing `mcpServers.{server_name}` config: header `{}` vs serverUrl `{}` (refusing to overwrite)",
             h.as_str(),
             u.as_str()
         )),
         (Some(h), _) => Ok(h),
         (None, Some(u)) => Ok(u),
-        (None, None) => Err(
-            "Missing MCP tool profile in existing `mcpServers.niko-buddy` config (`headers[\"X-Niko-Profile\"]` and `serverUrl?profile=` are both absent; refusing to overwrite)"
-                .to_string(),
-        ),
+        (None, None) => Err(format!(
+            "Missing MCP tool profile in existing `mcpServers.{server_name}` config (`headers[\"X-Niko-Profile\"]` and `serverUrl?profile=` are both absent; refusing to overwrite)"
+        )),
     }
 }
 
@@ -525,6 +606,157 @@ mod tests {
             .expect_err("malformed mcp_config.json must return Err");
         assert!(err.contains("malformed JSON"));
         assert!(!err.contains("super_secret_token_999"));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn write_dual_profile_antigravity_mcp_config_writes_writer_and_reviewer_and_preserves_other_servers(
+    ) {
+        let home = new_temp_home("dual-profile-write");
+        let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cfg,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"npx"},"niko-buddy":{"serverUrl":"http://127.0.0.1:45871/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let res = write_dual_profile_antigravity_mcp_config_to_path(
+            &home,
+            &cfg,
+            45871,
+            "dual_tok_abcdef123456",
+        )
+        .expect("dual profile write should succeed");
+        assert_eq!(res.profile, "dual-writer-reviewer");
+        assert_eq!(res.server_name, "niko-buddy-writer + niko-buddy-reviewer");
+        assert_eq!(
+            res.endpoint,
+            "http://127.0.0.1:45871/mcp?profile=writer-sub"
+        );
+        // 绝不在序列化返回体中泄露明文 Token
+        assert!(!serde_json::to_string(&res)
+            .unwrap()
+            .contains("dual_tok_abcdef123456"));
+
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(parsed["theme"], "dark");
+        assert_eq!(parsed["mcpServers"]["other"]["command"], "npx");
+        // 旧单配置受管条目 `niko-buddy` 必须被清理，防止重复挂载或后续轮换被损坏条目阻断
+        assert!(parsed["mcpServers"].get("niko-buddy").is_none());
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-writer"]["serverUrl"],
+            "http://127.0.0.1:45871/mcp?profile=writer-sub"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-reviewer"]["serverUrl"],
+            "http://127.0.0.1:45871/mcp?profile=reviewer"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
+            "Bearer dual_tok_abcdef123456"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
+            "Bearer dual_tok_abcdef123456"
+        );
+
+        // 切回单配置时应自动清理双配置条目，并继续保留第三方服务
+        write_antigravity_mcp_config_to_path(
+            &home,
+            &cfg,
+            45871,
+            session::ToolProfile::Reviewer,
+            "single_tok_xyz987654",
+        )
+        .expect("switch back to single profile should succeed");
+        let switched: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(switched["mcpServers"]["other"]["command"], "npx");
+        assert!(switched["mcpServers"].get("niko-buddy-writer").is_none());
+        assert!(switched["mcpServers"].get("niko-buddy-reviewer").is_none());
+        assert_eq!(
+            switched["mcpServers"]["niko-buddy"]["serverUrl"],
+            "http://127.0.0.1:45871/mcp?profile=reviewer"
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn sync_existing_mcp_config_token_fails_closed_on_invalid_dual_entry_and_names_offending_key() {
+        let home = new_temp_home("dual-profile-fail-closed");
+        let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        let original = r#"{
+  "mcpServers": {
+    "niko-buddy-writer": {
+      "serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub",
+      "headers": { "Authorization": "Bearer old_tok_111" }
+    },
+    "niko-buddy-reviewer": {
+      "serverUrl": "http://127.0.0.1:45871/mcp",
+      "headers": { "Authorization": "Bearer old_tok_111" }
+    }
+  }
+}"#;
+        std::fs::write(&cfg, original).unwrap();
+
+        let err = sync_existing_mcp_config_token(&home, &cfg, 45872, "secret_new_tok_777")
+            .expect_err("missing profile on reviewer entry must fail closed");
+        assert!(err.contains("mcpServers.niko-buddy-reviewer"));
+        assert!(!err.contains("secret_new_tok_777"));
+        // 整文件原子 fail-closed：未发生部分写入
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), original);
+
+        // 非对象条目同样准确报键名且不覆写
+        let non_obj = r#"{
+  "mcpServers": {
+    "niko-buddy-writer": {
+      "serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"
+    },
+    "niko-buddy-reviewer": "corrupt-string"
+  }
+}"#;
+        std::fs::write(&cfg, non_obj).unwrap();
+        let err2 = sync_existing_mcp_config_token(&home, &cfg, 45872, "secret_new_tok_888")
+            .expect_err("non-object reviewer entry must fail closed");
+        assert!(err2.contains("mcpServers.niko-buddy-reviewer"));
+        assert!(!err2.contains("secret_new_tok_888"));
+        assert_eq!(std::fs::read_to_string(&cfg).unwrap(), non_obj);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn sync_existing_mcp_config_token_rotates_dual_profile_entries_in_place() {
+        let home = new_temp_home("dual-profile-rotate");
+        let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        write_dual_profile_antigravity_mcp_config_to_path(&home, &cfg, 45871, "old_dual_tok_000")
+            .unwrap();
+
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45872, "new_dual_tok_999")
+            .expect("dual profile token rotation sync should succeed");
+        assert!(synced);
+
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-writer"]["serverUrl"],
+            "http://127.0.0.1:45872/mcp?profile=writer-sub"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-reviewer"]["serverUrl"],
+            "http://127.0.0.1:45872/mcp?profile=reviewer"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
+            "Bearer new_dual_tok_999"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
+            "Bearer new_dual_tok_999"
+        );
 
         let _ = std::fs::remove_dir_all(&home);
     }

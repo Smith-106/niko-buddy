@@ -141,6 +141,7 @@ export function ExternalControlSection() {
         running={server.running}
         copiedAntigravity={antigravity.copiedAntigravity}
         antigravityProfile={antigravity.antigravityProfile}
+        antigravityDualProfile={antigravity.antigravityDualProfile}
         antigravityMcpSnippet={antigravity.antigravityMcpSnippet}
         antigravityCopyWarning={antigravity.antigravityCopyWarning}
         writeConfigBusy={antigravity.writeConfigBusy}
@@ -152,6 +153,7 @@ export function ExternalControlSection() {
         pluginFeedback={plugin.pluginFeedback}
         pluginError={plugin.pluginError}
         onSelectProfile={antigravity.setAntigravityProfile}
+        onSelectDualProfile={antigravity.setAntigravityDualProfile}
         onWriteAntigravityConfig={() => void antigravity.writeAntigravityConfig()}
         onCopyAntigravityConfig={() => void antigravity.copyAntigravityConfig()}
         onOpenAntigravityAcp={handleOpenAntigravityAcp}

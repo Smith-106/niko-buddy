@@ -80,23 +80,11 @@ function AntigravityStatusBanners({
   )
 }
 
-function AntigravityProfileSnippetSection({
+function AntigravitySingleProfileControls({
   antigravityProfile,
-  antigravityMcpSnippet,
-  hasStatus,
-  running,
-  antigravityCopyWarning,
-  writeConfigResult,
-  writeConfigError,
   onSelectProfile,
 }: {
   antigravityProfile: McpToolProfile
-  antigravityMcpSnippet: string
-  hasStatus: boolean
-  running: boolean
-  antigravityCopyWarning: "stopped_and_masked" | "masked" | null
-  writeConfigResult: AntigravityMcpConfigWriteResult | null
-  writeConfigError: string | null
   onSelectProfile: (profile: McpToolProfile) => void
 }) {
   const { t } = useTranslation()
@@ -160,6 +148,94 @@ function AntigravityProfileSnippetSection({
           })}
         </span>
       </div>
+    </>
+  )
+}
+
+function AntigravityProfileSnippetSection({
+  antigravityProfile,
+  antigravityDualProfile,
+  antigravityMcpSnippet,
+  hasStatus,
+  running,
+  antigravityCopyWarning,
+  writeConfigResult,
+  writeConfigError,
+  onSelectProfile,
+  onSelectDualProfile,
+}: {
+  antigravityProfile: McpToolProfile
+  antigravityDualProfile: boolean
+  antigravityMcpSnippet: string
+  hasStatus: boolean
+  running: boolean
+  antigravityCopyWarning: "stopped_and_masked" | "masked" | null
+  writeConfigResult: AntigravityMcpConfigWriteResult | null
+  writeConfigError: string | null
+  onSelectProfile: (profile: McpToolProfile) => void
+  onSelectDualProfile: (dual: boolean) => void
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      <div
+        role="group"
+        aria-label={t("settings.sections.externalControl.antigravityConfigModeLabel", {
+          defaultValue: "Antigravity MCP configuration mode",
+        })}
+        className="flex flex-wrap items-center gap-2 text-xs"
+      >
+        <Button
+          type="button"
+          variant={!antigravityDualProfile ? "secondary" : "outline"}
+          size="sm"
+          aria-pressed={!antigravityDualProfile}
+          className="h-7 px-2.5 text-xs"
+          data-testid="external-control-antigravity-mode-single"
+          onClick={() => onSelectDualProfile(false)}
+        >
+          {t("settings.sections.externalControl.antigravityModeSingle", {
+            defaultValue: "Single server (niko-buddy)",
+          })}
+        </Button>
+        <Button
+          type="button"
+          variant={antigravityDualProfile ? "secondary" : "outline"}
+          size="sm"
+          aria-pressed={antigravityDualProfile}
+          className="h-7 px-2.5 text-xs"
+          data-testid="external-control-antigravity-mode-dual"
+          onClick={() => onSelectDualProfile(true)}
+        >
+          {t("settings.sections.externalControl.antigravityModeDual", {
+            defaultValue: "Recommended: Dual-profile isolation (writer + reviewer)",
+          })}
+        </Button>
+      </div>
+      {antigravityDualProfile ? (
+        <div
+          data-testid="external-control-antigravity-dual-desc"
+          className="flex flex-wrap items-start gap-2 rounded-md border border-primary/40 bg-primary/5 px-2.5 py-2 text-xs text-muted-foreground"
+        >
+          <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
+            {t("settings.sections.externalControl.antigravityDualBadge", {
+              defaultValue: "writer-sub (41) + reviewer (28)",
+            })}
+          </span>
+          <span className="min-w-0 flex-1 leading-relaxed">
+            {t("settings.sections.externalControl.antigravityDualDesc", {
+              defaultValue:
+                "Registers both niko-buddy-writer (?profile=writer-sub, draft-safe writes) and niko-buddy-reviewer (?profile=reviewer, isolated read-only review + draft.record_review) in global mcp_config.json, matching the niko-buddy-writer plugin handoff protocol. Rotating the Bearer token updates both entries automatically.",
+            })}
+          </span>
+        </div>
+      ) : (
+        <AntigravitySingleProfileControls
+          antigravityProfile={antigravityProfile}
+          onSelectProfile={onSelectProfile}
+        />
+      )}
       <pre
         className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
         data-testid="external-control-antigravity-snippet"
@@ -380,6 +456,7 @@ export interface ExternalControlAntigravityCardProps {
   running: boolean
   copiedAntigravity: boolean
   antigravityProfile: McpToolProfile
+  antigravityDualProfile: boolean
   antigravityMcpSnippet: string
   antigravityCopyWarning: "stopped_and_masked" | "masked" | null
   writeConfigBusy: boolean
@@ -391,6 +468,7 @@ export interface ExternalControlAntigravityCardProps {
   pluginFeedback: string | null
   pluginError: string | null
   onSelectProfile: (profile: McpToolProfile) => void
+  onSelectDualProfile: (dual: boolean) => void
   onWriteAntigravityConfig: () => void
   onCopyAntigravityConfig: () => void
   onOpenAntigravityAcp: () => void
@@ -405,6 +483,7 @@ export function ExternalControlAntigravityCard({
   running,
   copiedAntigravity,
   antigravityProfile,
+  antigravityDualProfile,
   antigravityMcpSnippet,
   antigravityCopyWarning,
   writeConfigBusy,
@@ -416,6 +495,7 @@ export function ExternalControlAntigravityCard({
   pluginFeedback,
   pluginError,
   onSelectProfile,
+  onSelectDualProfile,
   onWriteAntigravityConfig,
   onCopyAntigravityConfig,
   onOpenAntigravityAcp,
@@ -515,6 +595,7 @@ export function ExternalControlAntigravityCard({
       ) : null}
       <AntigravityProfileSnippetSection
         antigravityProfile={antigravityProfile}
+        antigravityDualProfile={antigravityDualProfile}
         antigravityMcpSnippet={antigravityMcpSnippet}
         hasStatus={hasStatus}
         running={running}
@@ -522,6 +603,7 @@ export function ExternalControlAntigravityCard({
         writeConfigResult={writeConfigResult}
         writeConfigError={writeConfigError}
         onSelectProfile={onSelectProfile}
+        onSelectDualProfile={onSelectDualProfile}
       />
       <ExternalControlWriterPluginRow
         projectPath={projectPath}

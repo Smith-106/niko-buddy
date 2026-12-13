@@ -34,6 +34,7 @@ pub mod writes;
 
 pub use antigravity_config::{
     sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path,
+    write_dual_profile_antigravity_mcp_config_to_path,
 };
 use handle::write_antigravity_config_with_handle;
 pub use handle::{
@@ -960,22 +961,33 @@ pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
 pub async fn mcp_server_write_antigravity_config(
     handle: tauri::State<'_, McpServerHandle>,
     profile: Option<String>,
+    dual_profile: Option<bool>,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
+    let write_dual = dual_profile.unwrap_or(false);
     crate::panic_guard::run_guarded_async("mcp_server_write_antigravity_config", async move {
         crate::app_lock::require_unlocked_async().await?;
-        write_antigravity_config_with_handle(&handle, profile, |port, parsed_profile| {
+        write_antigravity_config_with_handle(&handle, profile, move |port, parsed_profile| {
             crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
                 let home = crate::commands::local_cli_config::resolve_home_dir()
                     .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
                 let config_path = home.join(".gemini").join("config").join("mcp_config.json");
                 let token = auth::ensure_token()?;
-                write_antigravity_mcp_config_to_path(
-                    &home,
-                    &config_path,
-                    port,
-                    parsed_profile,
-                    &token,
-                )
+                if write_dual {
+                    write_dual_profile_antigravity_mcp_config_to_path(
+                        &home,
+                        &config_path,
+                        port,
+                        &token,
+                    )
+                } else {
+                    write_antigravity_mcp_config_to_path(
+                        &home,
+                        &config_path,
+                        port,
+                        parsed_profile,
+                        &token,
+                    )
+                }
             })
         })
         .await

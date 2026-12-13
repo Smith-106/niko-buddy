@@ -1817,8 +1817,72 @@ describe("AntigravityAcpView", () => {
     expect(screen.getByTestId("acp-memory-mode-embedding-badge")).toBeInTheDocument()
     expect(screen.getByTestId("acp-memory-mode-auto-ingest-off-note")).toBeInTheDocument()
     expect(screen.queryByTestId("acp-configure-extract-model-btn")).toBeNull()
+    expect(screen.getByTestId("acp-open-model-routes-btn")).toBeDisabled()
     expect(screen.getByTestId("acp-open-snapshot-ingest-btn")).toBeDisabled()
     expect(screen.getByTestId("acp-toggle-draft-drawer-btn")).toBeDisabled()
+  })
+
+  it("opens Model Routes view when clicking acp-open-model-routes-btn on memory mode banner with an active project", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "antigravity_cli_detect") {
+        return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+      }
+      if (cmd === "antigravity_acp_status") return INITIAL_STATUS
+      return undefined
+    })
+
+    render(<AntigravityAcpView />)
+    await screen.findByTestId("acp-cli-ready")
+
+    const btn = screen.getByTestId("acp-open-model-routes-btn")
+    expect(btn).not.toBeDisabled()
+    fireEvent.click(btn)
+    expect(mocks.setActiveView).toHaveBeenCalledWith("modelRoutes")
+  })
+
+  it("preserves pendingSlotHandoff('reviewer') across mount refreshState in both disconnected and connected states", async () => {
+    // 1. 未连接态：后端 status 默认 activeSlot="writer"，handoff 必须保住 reviewer 而不被弹回
+    useAntigravityAcpStore.getState().requestSlotHandoff("reviewer")
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "antigravity_cli_detect") {
+        return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+      }
+      if (cmd === "antigravity_acp_status") {
+        return { ...INITIAL_STATUS, connected: false, activeSlot: "writer" }
+      }
+      return undefined
+    })
+
+    const { unmount } = render(<AntigravityAcpView />)
+    await screen.findByTestId("acp-cli-ready")
+    await waitFor(() => {
+      expect(useAntigravityAcpStore.getState().pendingSlotHandoff).toBeNull()
+    })
+    expect(useAntigravityAcpStore.getState().activeSlot).toBe("reviewer")
+    unmount()
+
+    // 2. 已连接态：后端当前处于 writer，挂载时应调用 antigravity_acp_switch_slot("reviewer") 同步后端槽位
+    useAntigravityAcpStore.getState().requestSlotHandoff("reviewer")
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { slot?: string }) => {
+      if (cmd === "antigravity_cli_detect") {
+        return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+      }
+      if (cmd === "antigravity_acp_status") {
+        return { ...INITIAL_STATUS, connected: true, activeSlot: "writer" }
+      }
+      if (cmd === "antigravity_acp_switch_slot") {
+        return { ...INITIAL_STATUS, connected: true, activeSlot: args?.slot ?? "reviewer" }
+      }
+      return undefined
+    })
+
+    render(<AntigravityAcpView />)
+    await screen.findByTestId("acp-cli-ready")
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_switch_slot", { slot: "reviewer" })
+      expect(useAntigravityAcpStore.getState().activeSlot).toBe("reviewer")
+    })
+    expect(useAntigravityAcpStore.getState().pendingSlotHandoff).toBeNull()
   })
 
   it("toggles inline Draft-first drawer via header & handoff buttons while preserving pending-drafts badge and Main Control handoff", async () => {

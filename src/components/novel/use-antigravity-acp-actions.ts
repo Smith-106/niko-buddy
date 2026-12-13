@@ -506,6 +506,10 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
     setActiveView("settings")
   }, [setActiveSettingsCategory, setActiveView])
 
+  const openModelRoutes = useCallback(() => {
+    setActiveView("modelRoutes")
+  }, [setActiveView])
+
   const openMainControlDrafts = useCallback(() => {
     setMainControlTabHandoff("drafts")
     setActiveView("mainControl")
@@ -554,6 +558,7 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
     jumpToLatest,
     openExternalControlSettings,
     openNovelExtractSettings,
+    openModelRoutes,
     openMainControlDrafts,
     openMainControlGateRerun,
     openMemoryCenter,

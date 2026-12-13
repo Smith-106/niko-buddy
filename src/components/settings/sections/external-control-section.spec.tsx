@@ -1571,5 +1571,62 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       expect(screen.getByTestId("trusted-root-path-0")).toHaveTextContent("E:/Novels")
     })
   })
+
+  it("支持切换「双配置隔离」模式：预览并复制 writer+reviewer 双条目（占位符），写入时透传 dualProfile: true", async () => {
+    const writeText = stubClipboard()
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "mcp_server_write_antigravity_config") {
+        return Promise.resolve({
+          configPath: "C:/Users/tester/.gemini/config/mcp_config.json",
+          serverName: "niko-buddy-writer + niko-buddy-reviewer",
+          endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub",
+          profile: "dual-writer-reviewer",
+          tokenStatus: TOKEN_STATUS_CONFIGURED,
+        })
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+
+    render(<ExternalControlSection />)
+    await screen.findByTestId("external-control-antigravity-mode-dual")
+
+    // 切换至双配置隔离模式
+    fireEvent.click(screen.getByTestId("external-control-antigravity-mode-dual"))
+    expect(screen.getByTestId("external-control-antigravity-dual-desc")).toBeInTheDocument()
+    expect(screen.queryByTestId("external-control-antigravity-profile")).toBeNull()
+
+    const snippet = screen.getByTestId("external-control-antigravity-snippet").textContent ?? ""
+    expect(snippet).toContain('"niko-buddy-writer"')
+    expect(snippet).toContain('"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"')
+    expect(snippet).toContain('"niko-buddy-reviewer"')
+    expect(snippet).toContain('"serverUrl": "http://127.0.0.1:45871/mcp?profile=reviewer"')
+    expect(snippet).toContain("Bearer <YOUR_BEARER_TOKEN>")
+
+    // 复制双配置脱敏片段
+    fireEvent.click(screen.getByTestId("external-control-copy-antigravity-mcp"))
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"niko-buddy-reviewer"'))
+    })
+
+    // 一键写入：透传 dualProfile: true
+    fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {
+        profile: "writer-sub",
+        dualProfile: true,
+      })
+    })
+    expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveTextContent(
+      "mcp_config.json",
+    )
+
+    // 切回单配置模式时自动清理双配置写入结果提示，避免误导
+    fireEvent.click(screen.getByTestId("external-control-antigravity-mode-single"))
+    expect(screen.queryByTestId("external-control-antigravity-write-result")).toBeNull()
+    expect(screen.getByTestId("external-control-antigravity-profile")).toBeInTheDocument()
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent('"niko-buddy"')
+  })
 })
 

@@ -16,6 +16,12 @@ import type { TestableNovelModelTask } from "@/lib/novel/tools"
 import { ChatModelSelector } from "@/components/chat/chat-model-selector"
 import { WritingPreferenceSection } from "./writing-preference-section"
 import { NovelBaseSettingsSection } from "./novel-base-settings-section"
+import {
+  NovelAntigravityHybridCard,
+  NovelReviewAntigravityNotice,
+  openAntigravityAcpReviewerSlot,
+  resolveFirstSavedModelKey,
+} from "./novel-antigravity-hybrid-card"
 import { NovelSettingTooltip, NovelSwitchRow } from "./novel-section-panels"
 import {
   NovelCraftPresetPanel,
@@ -26,7 +32,14 @@ import type { UserSkill } from "@/lib/novel/skills"
 import { NOVEL_GROUP_HEADING_CLASS } from "./novel-section-style"
 import { CommitCsvInput, CommitNumberInput, CommitTextarea, CommitTextInput } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
-import type { LlmConfig, NovelConfig, RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
+import type {
+  EmbeddingConfig,
+  LlmConfig,
+  NovelConfig,
+  ProviderConfigs,
+  RevisionFeedbackWindowConfig,
+  SettingsCategoryId,
+} from "@/stores/wiki-store"
 import { TASK_PROMPT_KEYS } from "@/stores/wiki-store"
 import { CONSENSUS_DEBATE_ROUNDS_MAX, CONSENSUS_DEBATE_ROUNDS_MIN } from "@/lib/novel-config-defaults"
 import { toErrorMessage } from "@/lib/utils"
@@ -312,6 +325,7 @@ function NovelModelOverrideRow({
   extraHintKey,
   wrapperClassName,
   testId,
+  extraFooter,
   state,
   onUpdateConfig,
   onRunTest,
@@ -326,6 +340,7 @@ function NovelModelOverrideRow({
   extraHintKey?: string
   wrapperClassName: string
   testId?: string
+  extraFooter?: React.ReactNode
   state: ModelTestState | undefined
   onUpdateConfig: (patch: Partial<NovelConfig>) => void
   onRunTest: (task: TestableNovelModelTask) => void
@@ -387,6 +402,7 @@ function NovelModelOverrideRow({
       {extraHintKey ? (
         <p className="text-xs leading-5 text-muted-foreground">{t(extraHintKey)}</p>
       ) : null}
+      {extraFooter}
       {state?.message ? (
         <p className={`text-xs ${state.success ? "text-success-foreground" : "text-destructive"}`}>
           {state.message}
@@ -445,25 +461,53 @@ function NovelCoreSettingsGroup({
   ids,
   draft,
   setDraft,
+  llmConfig,
+  embeddingConfig,
+  providerConfigs,
+  defaultLlmModel,
   aiChatModel,
+  hasProject,
   testStates,
   updateNovelConfig,
   runModelTest,
+  onOpenSettingsCategory,
+  onOpenAntigravityReviewer,
 }: {
   ids: string
   draft: SettingsDraft
   setDraft: DraftSetter
+  llmConfig: LlmConfig
+  embeddingConfig?: Partial<EmbeddingConfig> | null
+  providerConfigs?: ProviderConfigs | null
+  defaultLlmModel: string
   aiChatModel: string
+  hasProject: boolean
   testStates: ModelTestStates
   updateNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
   runModelTest: (task: TestableNovelModelTask) => Promise<void>
+  onOpenSettingsCategory: (category: SettingsCategoryId) => void
+  onOpenAntigravityReviewer: () => void
 }) {
   const { t } = useTranslation()
+  const firstSavedModelKey = resolveFirstSavedModelKey(providerConfigs)
   return (
     <div className="space-y-2">
       <h3 className={NOVEL_GROUP_HEADING_CLASS}>{t("novel.settings.title")}</h3>
       <div className="grid gap-4 rounded-lg border p-4">
         <NovelBaseSettingsSection draft={draft} setDraft={setDraft} updateNovelConfig={updateNovelConfig} />
+
+        <NovelAntigravityHybridCard
+          llmConfig={llmConfig}
+          novelConfig={draft.novelConfig}
+          embeddingConfig={embeddingConfig}
+          providerConfigs={providerConfigs}
+          defaultLlmModel={defaultLlmModel}
+          aiChatModel={aiChatModel}
+          hasProject={hasProject}
+          onUpdateNovelConfig={(patch) => void updateNovelConfig(patch)}
+          onOpenSettingsCategory={onOpenSettingsCategory}
+          onOpenAntigravityReviewer={onOpenAntigravityReviewer}
+        />
 
         {MODEL_ITEMS.map((item) => (
           <NovelModelOverrideRow
@@ -472,9 +516,35 @@ function NovelCoreSettingsGroup({
             task={item.task}
             field={item.field}
             modelValue={draft.novelConfig[item.field] || ""}
-            fallbackInit={aiChatModel || " "}
+            fallbackInit={aiChatModel?.trim() || firstSavedModelKey || " "}
             followLabelKey="novel.settings.followChatModel"
             extraHintKey={item.task === "extract" ? "novel.settings.extractModelHint" : undefined}
+            extraFooter={
+              item.task === "review" ? (
+                <NovelReviewAntigravityNotice
+                  hasProject={hasProject}
+                  reviewBeforeSave={Boolean(draft.novelConfig.reviewBeforeSave)}
+                  onOpenAntigravityReviewer={onOpenAntigravityReviewer}
+                  onOpenExternalControl={() => onOpenSettingsCategory("external-control")}
+                  onDisableReviewBeforeSave={() => void updateNovelConfig({ reviewBeforeSave: false })}
+                />
+              ) : item.task === "extract" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    data-testid="novel-extract-open-embedding"
+                    onClick={() => onOpenSettingsCategory("embedding")}
+                  >
+                    {t("novel.modelRoutes.openEmbeddingSettingsShort", {
+                      defaultValue: "前往向量检索设置",
+                    })}
+                  </Button>
+                </div>
+              ) : null
+            }
             wrapperClassName={item.wrapperClassName}
             state={testStates[item.task]}
             onUpdateConfig={updateNovelConfig}
@@ -494,8 +564,8 @@ function NovelCoreSettingsGroup({
           {OPTIONAL_ROLE_MODEL_ITEMS.map((item) => {
             const fallbackInit =
               item.task === "canon_audit"
-                ? draft.novelConfig.reviewModel?.trim() || aiChatModel || " "
-                : aiChatModel || " "
+                ? draft.novelConfig.reviewModel?.trim() || aiChatModel?.trim() || firstSavedModelKey || " "
+                : aiChatModel?.trim() || firstSavedModelKey || " "
             return (
               <NovelModelOverrideRow
                 key={item.task}
@@ -925,8 +995,19 @@ export function NovelSection({ draft, setDraft }: Props) {
   const { t } = useTranslation()
   const setNovelConfigStore = useWikiStore((s) => s.setNovelConfig)
   const llmConfig = useWikiStore((s) => s.llmConfig)
+  const embeddingConfig = useWikiStore((s) => s.embeddingConfig)
+  const providerConfigs = useWikiStore((s) => s.providerConfigs)
+  const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel) ?? ""
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const project = useWikiStore((s) => s.project)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+
+  const handleOpenSettingsCategory = (category: SettingsCategoryId) => {
+    setActiveSettingsCategory?.(category)
+    setActiveView?.("settings")
+  }
+  const handleOpenAntigravityReviewer = () => openAntigravityAcpReviewerSlot(setActiveView)
 
   const ids = useId()
   const availableWritingSkills = useProjectAvailableWritingSkills(project?.path)
@@ -964,10 +1045,17 @@ export function NovelSection({ draft, setDraft }: Props) {
           ids={ids}
           draft={draft}
           setDraft={setDraft}
+          llmConfig={llmConfig}
+          embeddingConfig={embeddingConfig}
+          providerConfigs={providerConfigs}
+          defaultLlmModel={defaultLlmModel}
           aiChatModel={aiChatModel}
+          hasProject={Boolean(project?.path?.trim())}
           testStates={testStates}
           updateNovelConfig={updateNovelConfig}
           runModelTest={runModelTest}
+          onOpenSettingsCategory={handleOpenSettingsCategory}
+          onOpenAntigravityReviewer={handleOpenAntigravityReviewer}
         />
 
         {/* 多模型共识（consensus feature）：关闭时零行为变更 */}

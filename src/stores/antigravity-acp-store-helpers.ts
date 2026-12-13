@@ -94,6 +94,8 @@ export interface AcpRoleSlotState {
 export interface AntigravityAcpStoreState {
   status: AcpStatusSnapshot | null
   activeSlot: AcpRoleSlotId
+  /** 一次性跨视图槽位交接意图（供外部入口切入 `reviewer` 等槽位，避免被首次 status 刷新覆盖）。 */
+  pendingSlotHandoff: AcpRoleSlotId | null
   slots: Record<AcpRoleSlotId, AcpRoleSlotState>
   transcript: AcpTranscriptItem[]
   composerText: string
@@ -129,6 +131,8 @@ export interface AntigravityAcpStoreState {
   beginPromptTurn: (userText: string, slot?: AcpRoleSlotId) => void
   finishPromptTurn: (stopReason?: string | null, slot?: AcpRoleSlotId) => void
   setActiveSlot: (slot: AcpRoleSlotId) => void
+  requestSlotHandoff: (slot: AcpRoleSlotId) => void
+  consumeSlotHandoff: () => AcpRoleSlotId | null
   setSlotComposerText: (slot: AcpRoleSlotId, text: string) => void
   setComposerText: (text: string) => void
   setConfigOptions: (
@@ -152,6 +156,7 @@ export type AntigravityAcpDataState = Pick<
   AntigravityAcpStoreState,
   | "status"
   | "activeSlot"
+  | "pendingSlotHandoff"
   | "slots"
   | "transcript"
   | "composerText"
@@ -295,6 +300,7 @@ export function createInitialDataState(): AntigravityAcpDataState {
   const projected = projectActiveSlot(slots, "writer", null, false)
   return {
     ...projected,
+    pendingSlotHandoff: null,
     stderrLogs: [],
     authRequired: false,
     error: null,

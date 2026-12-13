@@ -476,6 +476,7 @@ export function useExternalControlAntigravity(options: {
   const { endpoint, running, onError, onTokenStatus } = options
   const [copiedAntigravity, setCopiedAntigravity] = useState(false)
   const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
+  const [antigravityDualProfile, setAntigravityDualProfile] = useState(false)
   const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
     "stopped_and_masked" | "masked" | null
   >(null)
@@ -503,8 +504,46 @@ export function useExternalControlAntigravity(options: {
     setWriteConfigError(null)
   }, [])
 
+  const selectAntigravityProfile = useCallback((profile: McpToolProfile) => {
+    setAntigravityProfile(profile)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
+    setAntigravityCopyWarning(null)
+  }, [])
+
+  const selectAntigravityDualProfile = useCallback((dual: boolean) => {
+    setAntigravityDualProfile(dual)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
+    setAntigravityCopyWarning(null)
+  }, [])
+
   const antigravityMcpSnippet = useMemo(() => {
     const baseEndpoint = endpoint ?? "http://127.0.0.1:45871/mcp"
+    if (antigravityDualProfile) {
+      return JSON.stringify(
+        {
+          mcpServers: {
+            "niko-buddy-writer": {
+              serverUrl: buildProfiledEndpoint(baseEndpoint, "writer-sub"),
+              headers: {
+                Authorization: "Bearer <YOUR_BEARER_TOKEN>",
+              },
+              timeoutSeconds: 600,
+            },
+            "niko-buddy-reviewer": {
+              serverUrl: buildProfiledEndpoint(baseEndpoint, "reviewer"),
+              headers: {
+                Authorization: "Bearer <YOUR_BEARER_TOKEN>",
+              },
+              timeoutSeconds: 600,
+            },
+          },
+        },
+        null,
+        2,
+      )
+    }
     const profiledEndpoint = buildProfiledEndpoint(baseEndpoint, antigravityProfile)
     return JSON.stringify(
       {
@@ -521,7 +560,7 @@ export function useExternalControlAntigravity(options: {
       null,
       2,
     )
-  }, [antigravityProfile, endpoint])
+  }, [antigravityDualProfile, antigravityProfile, endpoint])
 
   const copyAntigravityConfig = useCallback(async () => {
     try {
@@ -545,7 +584,9 @@ export function useExternalControlAntigravity(options: {
     setWriteConfigResult(null)
     setWriteConfigError(null)
     try {
-      const res = await writeAntigravityMcpConfig(antigravityProfile)
+      const res = antigravityDualProfile
+        ? await writeAntigravityMcpConfig("writer-sub", { dualProfile: true })
+        : await writeAntigravityMcpConfig(antigravityProfile)
       if (!mountedRef.current) return
       setWriteConfigResult(res)
       if (isMcpTokenStatus(res?.tokenStatus)) {
@@ -556,12 +597,14 @@ export function useExternalControlAntigravity(options: {
     } finally {
       if (mountedRef.current) setWriteConfigBusy(false)
     }
-  }, [antigravityProfile, onTokenStatus, writeConfigBusy])
+  }, [antigravityDualProfile, antigravityProfile, onTokenStatus, writeConfigBusy])
 
   return {
     copiedAntigravity,
     antigravityProfile,
-    setAntigravityProfile,
+    setAntigravityProfile: selectAntigravityProfile,
+    antigravityDualProfile,
+    setAntigravityDualProfile: selectAntigravityDualProfile,
     antigravityCopyWarning,
     writeConfigBusy,
     writeConfigResult,

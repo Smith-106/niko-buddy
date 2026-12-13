@@ -519,6 +519,7 @@ interface AcpMemoryModeBannerProps {
   hasProjectPath: boolean
   memoryModeInfo: AntigravityMemoryModeInfo
   openManualSnapshotIngest: () => void
+  openModelRoutes: () => void
   openNovelExtractSettings: () => void
   t: TFunction
 }
@@ -528,6 +529,7 @@ export function AcpMemoryModeBanner({
   hasProjectPath,
   memoryModeInfo,
   openManualSnapshotIngest,
+  openModelRoutes,
   openNovelExtractSettings,
   t,
 }: AcpMemoryModeBannerProps) {
@@ -606,6 +608,27 @@ export function AcpMemoryModeBanner({
             {t("antigravityAcp.memoryMode.configureExtractModelBtn")}
           </Button>
         )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          disabled={!hasProjectPath}
+          title={
+            !hasProjectPath
+              ? t("antigravityAcp.memoryMode.openModelRoutesNoProject", {
+                  defaultValue: "Open a novel project first to view or edit model routes.",
+                })
+              : undefined
+          }
+          onClick={openModelRoutes}
+          data-testid="acp-open-model-routes-btn"
+        >
+          <SlidersHorizontal className="mr-1 h-3 w-3" aria-hidden="true" />
+          {t("antigravityAcp.memoryMode.openModelRoutesBtn", {
+            defaultValue: "Model Routes",
+          })}
+        </Button>
         <Button
           type="button"
           variant={isPureSubscription ? "secondary" : "outline"}
