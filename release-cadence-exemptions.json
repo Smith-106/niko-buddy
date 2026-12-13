@@ -382,6 +382,16 @@
         "same-day-duplicate",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.46.0",
+      "reason": "用户于 2026-12-13 明确指令「COMMIT ,PUSH 发布新版本」并交互选择以 v2.46.0 正式稳定版（stable 渠道，批准登记 weekly-stable 与 thirty-day-stable 节奏豁免）发布全站空置与留白 UI 全面修复及布局原语升级成果（新增 EditorialEmptyState 与 EditorialStudioBody 共享原语，修复 48 个桌面视图的 130% 缩放自适应流式布局与纵向填充，保留 10 个正文/阅读视图不变）。规则事实（UTC 2026-12-13）：上一已发布正式版 v2.45.0 发布于 UTC 2026-12-12T19:03:07Z（同属 ISO 周 2026-12-07），且近 30 天内 stable 数量超限，故触发 weekly-stable 与 thirty-day-stable；UTC 2026-12-13 当日无其他 stable，不触发 same-day-duplicate。未移动或删除任何已发布 tag，全部本地工程门禁（typecheck:force、lint、consistency、gen:check、audit-gate、size/v8-ignore 棘轮、全量 test:mocks 与覆盖率棘轮 S98.94/B96.51/F99.26/L99.33）、Playwright 14/14 桌面视觉审计与独立两轴终审（0 硬违规）均已通过，远端 CI 与签名构建照常执行。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-13",
+      "scope": [
+        "weekly-stable",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

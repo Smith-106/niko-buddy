@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.46.0（2026-12-13）：全站空置与留白 UI 全面升级正式版（新增 EditorialEmptyState 与 EditorialStudioBody 共享原语，完成 48 个桌面视图的 130% 缩放自适应流式布局与纵向填充修复）。
+    version: "2.46.0",
+    date: "2026-12-13",
+    highlights: {
+      en: [
+        "Eliminated large empty and whitespace-heavy areas across 48 audited QMAI views while keeping all 10 prose and reading views untouched at comfortable 65-75ch reading measure.",
+        "Introduced the shared EditorialEmptyState paper-sheet primitive (adopted across 47 components) with full-height vertical fill, async CTA double-click settling guard and spinner feedback, and semantic h1/h2 heading support restoring page landmarks on full-page empty states.",
+        "Upgraded EditorialStudioShell, EditorialOverviewGrid, EditorialStudioBody, and ReportSection for 130 percent UI font scaling: converted desktop container queries to pixel breakpoints, clamped 3-column side-rail widths so the primary workspace always holds at least 50 percent width, removed CSS container self-queries, and enabled nested flex empty-state fill.",
+        "Expanded Playwright desktop visual regression audits to cover 130 percent font scaling, multi-column grid track assertions, and 3-column main-pane width ratios (16/16 desktop samples at 0px horizontal overflow, 18 views across 4 themes with 0 WCAG AA violations), while passing full unit tests and the repo-wide coverage ratchet above baseline.",
+      ],
+      zh: [
+        "全面盘点全站 62 个视图并系统修复 48 个存在横向大块留白或纵向底部空置的界面，同时严格保留 10 个正文读写与排版正常视图的 65-75ch 舒适阅读行宽不受影响。",
+        "新增共享纸面空态原语 EditorialEmptyState（全站 47 个组件接入），统一提供纵向撑满居中、异步按钮防双击加载守卫与语义化 h1/h2 标题级别支持，恢复 4 个整页空态视图的页面主标题地标。",
+        "针对 130% 全局字体缩放重构 EditorialStudioShell、EditorialOverviewGrid、EditorialStudioBody 与 ReportSection：桌面端容器查询统一改为像素断点，三栏侧栏轨宽采用 clamp 上界锁定以确保主工作区始终占据 50% 以上宽度，消除同元素容器自查询并打通嵌套 Flex 纵向填充。",
+        "扩充 Playwright 桌面布局回归审计，覆盖 130% 字体缩放、多列网格轨数断言与三栏主区占比校验（16 组桌面样本全部 0px 水平溢出、18 视图乘 4 套主题 WCAG AA 零违规），全量单测与覆盖率棘轮均高于基线通过。",
+      ],
+    },
+  },
+  {
     // 2.45.0（2026-12-13）：主控总管家全域工具矩阵与运维桥接直调正式版（规划/世界/创作/角色/审改/运维六大域，含导出整书、项目生命周期与受控 Antigravity 子智能体委派）。
     version: "2.45.0",
     date: "2026-12-13",

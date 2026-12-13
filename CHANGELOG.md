@@ -7,6 +7,31 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.46.0] - 2026-12-13
+
+> 全站空置与留白 UI 全面修复及布局原语升级正式版（自 `v2.45.0` 起）：系统审计全站 `62` 个视图，新增 `EditorialEmptyState` / `EditorialStudioBody` 共享布局原语，修复全部 `48` 个空置与留白界面在 `100%–130%` 字体缩放下的横向槽宽与纵向填充问题；严格保留 `10` 个正文阅读/正常排版视图不变，独立两轴终审零硬违规通过，全量覆盖率棘轮高于基线通过。
+
+### Added
+
+- **共享纸面空态原语 `EditorialEmptyState`**：新增 `src/components/ui/editorial-empty-state.tsx` 并在全站 `47` 个组件中统一接入，支持 `sheet` / `plain` 双表面、`min-h-full` / `flex-1` 纵向填满、异步 CTA 防双击 `settling` + `inFlightRef` + `Loader2` 守卫（对齐 Wiki `legacy-76753d80` 规则 2）以及 `titleAs="h1" | "h2"` 语义地标配置。
+- **独立工作室容器封装 `EditorialStudioBody`**：在 `EditorialStudioShell` 中新增外层 `@container/studio` 与内层响应内边距解耦的 `EditorialStudioBody`，并落地于改稿影响、故事年表与故事线三大独立工作室。
+- **桌面 `130%` 缩放多列与三栏主区回归审计**：在 `e2e/ui-audit-walk.spec.ts` 新增 `worldLibrary` / `marketRadar` 样本、`maxGridColumns >= 2` 多列轨数断言及 `worldLibrary` `mainRegionWidthRatio >= 0.48`（实测 `0.516`）硬断言。
+
+### Changed
+
+- **130% 字体缩放桌面容器断点与侧栏轨宽重构**：将 `EditorialStudioShell` 与 `EditorialOverviewGrid` 全量切换为像素容器断点（`@[768px]/studio`、`@[1160px]/studio`、`@[520px]/main`、`@[960px]/main`），三栏侧栏轨宽改为上界锁定的 `clamp(px, rem, px)`，消除 `130%` 缩放下三栏主区被挤压跌破 40% 的问题。
+- **全站 48 个 P0/P1/P2 视图流式宽屏与空态填充优化**：全面优化改稿影响、故事年表、故事线、市场雷达、资产库、导出中心、备份导出、设置中心、审查中心、技能库、书架、欢迎页、爽点仪表盘（含六维雷达明细）等 48 个视图，流式视图桌面 `widthRatio` 达 `94.1%–100.0%`、`0px` 水平溢出。
+- **`ReportSection` 嵌套 Flex 支持**：为 `src/components/novel/report-page.tsx` 的 `ReportSection` 增加可选 `bodyClassName`，打通市场雷达等报表区块内部空态卡片的纵向居中撑满链路。
+
+### Fixed
+
+- **消除 CSS Containment Level 3 容器自查询死规则**：修复改稿影响、故事年表、故事线 3 个 P0 独立工作室同元素声明 `@container/studio` 与 `@[1360px]/studio:p-6` 导致的响应内边距失效问题。
+- **恢复 4 个整页空态视图 `<h1>` 语义地标与异步 CTA 防重入**：为伏笔工作室、场景细纲、状态总账与状态总览 4 个整页空态补齐 `titleAs="h1"`，并将 `GraphEmptyStateView` 打开项目回调直传 `Promise` 纳入异步忙态守卫；同步清理 2 个冗余 `skillLibrary` i18n 键（中英精确 `7593 / 7593` 对齐）。
+
+### Tests
+
+- 新增 `src/components/ui/editorial-empty-state.spec.tsx`，扩展 `editorial-studio-shell.coverage.spec.tsx`、`report-page.spec.tsx`、`craft-panels.spec.tsx` 与 `e2e/ui-audit-walk.spec.ts`；全量覆盖率棘轮实测 statements `98.94%` / branches `96.51%` / functions `99.26%` / lines `99.33%`（四维均高于基线），Playwright `14/14`（18 视图 × 4 主题 WCAG AA 零违规）与独立视觉审查全部通过。
+
 ## [2.45.0] - 2026-12-13
 
 > 主控总管家全域工具矩阵与运维桥接直调正式版（自 `v2.44.0` 起）：落地规划/世界/创作/角色/审改影响/运维六大工具域与后台作业中枢，主控可直调 `export_book`、项目生命周期、回收站恢复与受控 Antigravity 子智能体委派；所有新增模块覆盖率 99% 以上，全仓覆盖率棘轮零降阈并上抬。

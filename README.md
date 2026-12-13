@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.45.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.46.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,14 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.45.0（2026-12-13 发布，当前主干版本）
+## v2.46.0（2026-12-13 发布，当前主干版本）
 
-**当前主干版本（2026-12-13 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.45.0_windows_X64.exe`、便携版 `niko-buddy_2.45.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-13 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.46.0_windows_X64.exe`、便携版 `niko-buddy_2.46.0_windows_X64_portable.zip`）。
 
-- 主控升级为全域总管家：新增规划、世界、创作、角色、审改影响与运维六大工具域，主控可通过统一的分级权限工具矩阵查看并编辑场景细纲、故事线、年表事件、伏笔、世界设定、正典事实、文风、标题、灵魂光环与反 AI 味规则。
-- 运维动作直连主控：export_book 沙箱导出整书到项目输出目录，project_create / open / switch 项目生命周期动作经硬确认执行，restore_trash_domain 可恢复回收站中的域数据；所有写入仍遵循草稿优先边界，绝不绕过采纳门。
-- 新增后台作业中枢与作业条：整书优化、快照扫描等长任务可实时查看进度、查询状态与取消；delegate_antigravity_subagent 默认关闭，逐次确认，且仅调用未经改动的 agy 沙箱命令行。
-- 在不降低任何基线的前提下加固质量网：每个新增总管家模块均配套覆盖率 99% 以上的单元测试，全仓覆盖率棘轮抬升至语句 98.94、分支 96.5、函数 99.27、行 99.33，类型检查、lint、一致性与生成物门禁全部通过。
+- 全面盘点全站 62 个视图并系统修复 48 个存在横向大块留白或纵向底部空置的界面，同时严格保留 10 个正文读写与排版正常视图的 65-75ch 舒适阅读行宽不受影响。
+- 新增共享纸面空态原语 EditorialEmptyState（全站 47 个组件接入），统一提供纵向撑满居中、异步按钮防双击加载守卫与语义化 h1/h2 标题级别支持，恢复 4 个整页空态视图的页面主标题地标。
+- 针对 130% 全局字体缩放重构 EditorialStudioShell、EditorialOverviewGrid、EditorialStudioBody 与 ReportSection：桌面端容器查询统一改为像素断点，三栏侧栏轨宽采用 clamp 上界锁定以确保主工作区始终占据 50% 以上宽度，消除同元素容器自查询并打通嵌套 Flex 纵向填充。
+- 扩充 Playwright 桌面布局回归审计，覆盖 130% 字体缩放、多列网格轨数断言与三栏主区占比校验（16 组桌面样本全部 0px 水平溢出、18 视图乘 4 套主题 WCAG AA 零违规），全量单测与覆盖率棘轮均高于基线通过。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

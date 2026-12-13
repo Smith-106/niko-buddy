@@ -8,19 +8,19 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.45.0**（2026-12-13 发布 —— **当前版本，GitHub Releases**）
+**v2.46.0**（2026-12-13 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.45.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.45.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.45.0_windows_X64.exe`（配签名 `niko-buddy_2.45.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.45.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.46.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.46.0) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.46.0_windows_X64.exe`（配签名 `niko-buddy_2.46.0_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.46.0_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.45.0 更新要点
+### v2.46.0 更新要点
 
-- 主控升级为全域总管家：新增规划、世界、创作、角色、审改影响与运维六大工具域，主控可通过统一的分级权限工具矩阵查看并编辑场景细纲、故事线、年表事件、伏笔、世界设定、正典事实、文风、标题、灵魂光环与反 AI 味规则。
-- 运维动作直连主控：export_book 沙箱导出整书到项目输出目录，project_create / open / switch 项目生命周期动作经硬确认执行，restore_trash_domain 可恢复回收站中的域数据；所有写入仍遵循草稿优先边界，绝不绕过采纳门。
-- 新增后台作业中枢与作业条：整书优化、快照扫描等长任务可实时查看进度、查询状态与取消；delegate_antigravity_subagent 默认关闭，逐次确认，且仅调用未经改动的 agy 沙箱命令行。
-- 在不降低任何基线的前提下加固质量网：每个新增总管家模块均配套覆盖率 99% 以上的单元测试，全仓覆盖率棘轮抬升至语句 98.94、分支 96.5、函数 99.27、行 99.33，类型检查、lint、一致性与生成物门禁全部通过。
+- 全面盘点全站 62 个视图并系统修复 48 个存在横向大块留白或纵向底部空置的界面，同时严格保留 10 个正文读写与排版正常视图的 65-75ch 舒适阅读行宽不受影响。
+- 新增共享纸面空态原语 EditorialEmptyState（全站 47 个组件接入），统一提供纵向撑满居中、异步按钮防双击加载守卫与语义化 h1/h2 标题级别支持，恢复 4 个整页空态视图的页面主标题地标。
+- 针对 130% 全局字体缩放重构 EditorialStudioShell、EditorialOverviewGrid、EditorialStudioBody 与 ReportSection：桌面端容器查询统一改为像素断点，三栏侧栏轨宽采用 clamp 上界锁定以确保主工作区始终占据 50% 以上宽度，消除同元素容器自查询并打通嵌套 Flex 纵向填充。
+- 扩充 Playwright 桌面布局回归审计，覆盖 130% 字体缩放、多列网格轨数断言与三栏主区占比校验（16 组桌面样本全部 0px 水平溢出、18 视图乘 4 套主题 WCAG AA 零违规），全量单测与覆盖率棘轮均高于基线通过。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -484,13 +484,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.45.0**（2026-12-13 发布）。
+当前版本为 **v2.46.0**（2026-12-13 发布）。
 
-下载 [`niko-buddy_2.45.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.45.0/niko-buddy_2.45.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.46.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.46.0/niko-buddy_2.46.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.45.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.45.0/niko-buddy_2.45.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.46.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.46.0/niko-buddy_2.46.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求
