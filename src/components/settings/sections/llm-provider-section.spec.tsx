@@ -842,17 +842,30 @@ describe("LlmProviderSection — local CLI pills", () => {
     expect(mocks.state.providerConfigs["claude-cli"].localCliIsolation).toBe(false)
   })
 
-  it("localCliIsolation toggle is offered for Claude/Codex only, not the antigravity/Gemini card", () => {
-    mocks.LLM_PRESETS.push({ id: "antigravity-cli", label: "AntigravityCli", provider: "antigravity-cli" })
+  it("localCliIsolation toggle is offered for Claude/Codex only, not cursor-cli or ollama cards", async () => {
+    mocks.getCursorProxyStatus.mockResolvedValue({
+      healthy: true,
+      base_url: "http://127.0.0.1:8765",
+      managed: false,
+      error: null,
+    })
     render(<LlmProviderSection />)
     const codex = cardByLabel("CodexCli")
     expandCard(codex)
     expect(within(codex).getByLabelText("隔离本地 CLI 配置")).toBeInTheDocument()
-    const antigravity = cardByLabel("AntigravityCli")
-    expandCard(antigravity)
-    // the antigravity status pill proves the card body is expanded
-    expect(within(antigravity).getByText("CLI 状态")).toBeInTheDocument()
-    expect(within(antigravity).queryByLabelText("隔离本地 CLI 配置")).not.toBeInTheDocument()
+
+    const cursor = cardByLabel("CursorCli")
+    expandCard(cursor)
+    await waitFor(() => {
+      expect(mocks.getCursorProxyStatus).toHaveBeenCalled()
+    })
+    expect(within(cursor).getByTestId("model-select-input")).toBeInTheDocument()
+    expect(within(cursor).queryByLabelText("隔离本地 CLI 配置")).not.toBeInTheDocument()
+
+    const ollama = cardByLabel("OllamaLocal")
+    expandCard(ollama)
+    expect(within(ollama).getByTestId("model-select-input")).toBeInTheDocument()
+    expect(within(ollama).queryByLabelText("隔离本地 CLI 配置")).not.toBeInTheDocument()
   })
 
   it("codex-cli timeout input: numeric clamp, NaN → undefined, out-of-range clamp", () => {

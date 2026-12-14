@@ -177,7 +177,9 @@ describe("ModelRoutesView", () => {
     expect(useWikiStore.getState().activeSettingsCategory).toBe("llm")
     expect(useWikiStore.getState().activeView).toBe("settings")
 
-    fireEvent.click(screen.getByTestId("model-routes-open-novel-settings"))
+    const openNovelBtn = screen.getByTestId("model-routes-open-novel-settings")
+    expect(openNovelBtn.textContent).toContain("前往写作规则设置")
+    fireEvent.click(openNovelBtn)
     expect(useWikiStore.getState().activeSettingsCategory).toBe("novel")
     expect(useWikiStore.getState().activeView).toBe("settings")
   })
@@ -538,5 +540,27 @@ describe("ModelRoutesView", () => {
     expect(secondSaved.summaryModel).toBe("ollama/qwen2.5:7b")
     expect(useWikiStore.getState().novelConfig.extractModel).toBe("")
     expect(useWikiStore.getState().novelConfig.summaryModel).toBe("ollama/qwen2.5:7b")
+  })
+
+  it("C2 单源文案：全跟随摘要指向本页下方直配，返回链接明确标注「前往写作规则设置」", () => {
+    // 1. 空态（零 API Key）下的返回链接与 AGY 卡片提示指向本页直接配置
+    const { rerender } = render(<ModelRoutesView projectPath="C:/proj" />)
+    expect(screen.getByTestId("model-routes-open-novel-settings").textContent).toContain("前往写作规则设置")
+    expect(screen.getByTestId("hybrid-check-extract-summary").textContent).toContain(
+      "在此页直接指定提取与摘要模型",
+    )
+    expect(screen.getByTestId("hybrid-check-extract-summary").textContent).not.toContain("或小说设置中")
+
+    // 2. 已配主模型且全部环节跟随主模型 → 状态摘要引导在下方直接指定，不再指向写作设置
+    act(() => {
+      useWikiStore.setState({
+        defaultLlmModel: "openai/gpt-4o",
+      })
+    })
+    rerender(<ModelRoutesView projectPath="C:/proj" />)
+    const viewText = screen.getByTestId("model-routes-view").textContent ?? ""
+    expect(viewText).toContain("可直接在下方为审稿、摘要、提取或可选角色单独指定模型")
+    expect(viewText).not.toContain("可在写作设置中")
+    expect(screen.getByTestId("model-routes-open-novel-settings").textContent).toContain("前往写作规则设置")
   })
 })

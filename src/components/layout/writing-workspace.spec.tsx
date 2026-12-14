@@ -132,10 +132,6 @@ vi.mock("./preview-panel", async () => {
   }
 })
 
-vi.mock("@/components/novel/export-center-view", () => ({
-  ExportCenterView: () => <div data-testid="export-center-view">export</div>,
-}))
-
 vi.mock("@/components/novel/foreshadowing-panel", () => ({
   ForeshadowingPanel: () => <div data-testid="foreshadowing-panel">foreshadow</div>,
 }))
@@ -824,9 +820,11 @@ describe("WritingWorkspace — 写作工具抽屉接线", () => {
     fireEvent.click(screen.getByTestId("workspace-desk-foreshadow"))
     expect(await screen.findByTestId("foreshadowing-panel")).toBeTruthy()
     expect(screen.getByTestId("workspace-desk-drafts")).toBeTruthy()
-    fireEvent.click(screen.getByTestId("workspace-tools-toggle-manuscript"))
-    expect(await screen.findByTestId("export-center-view")).toBeTruthy()
-    expect(screen.getByTestId("manuscript-export-section").className).toContain("max-h-[40dvh]")
+    const exportBtn = screen.getByTestId("workspace-tools-toggle-manuscript")
+    expect(exportBtn).not.toHaveAttribute("aria-pressed")
+    fireEvent.click(exportBtn)
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("exportCenter")
+    expect(screen.queryByTestId("manuscript-export-section")).toBeNull()
     expect(screen.getByTestId("chat-panel")).toBeTruthy()
   })
 
@@ -1271,19 +1269,18 @@ describe("WritingWorkspace — W4 剩余分支收敛（77-branch 冲刺）", () 
     })
   })
 
-  it("工具面板开关可二次点击关闭（L285 pdf / L303 manuscript toggle-off）", async () => {
+  it("工具面板开关：PDF 二次点击关闭；导出书稿直跳独立 ExportCenterView", async () => {
     mocks.wikiState.project = { path: "C:/novels/demo" }
     render(<WritingWorkspace />)
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-pdf"))
     expect(screen.getByTestId("pdf-export-section")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("workspace-tools-toggle-pdf"))
     expect(screen.queryByTestId("pdf-export-section")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("workspace-tools-toggle-manuscript"))
-    expect(await screen.findByTestId("manuscript-export-section")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("workspace-tools-toggle-manuscript"))
-    await waitFor(() => {
-      expect(screen.queryByTestId("manuscript-export-section")).not.toBeInTheDocument()
-    })
+    const exportBtn = screen.getByTestId("workspace-tools-toggle-manuscript")
+    expect(exportBtn).not.toHaveAttribute("aria-pressed")
+    fireEvent.click(exportBtn)
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("exportCenter")
+    expect(screen.queryByTestId("manuscript-export-section")).not.toBeInTheDocument()
   })
 
   it("空正文文件：目标行无字数/落盘/快照后缀（L319 双 ternary falsy）", async () => {

@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => {
   return {
     bookAnalysis,
     llmConfig,
+    bumpDataVersion: vi.fn(),
     loadBookAnalysisLibraryState: vi.fn<LoadBookAnalysisLibraryStateFn>(),
     analyzeWritingStyle: vi.fn<AnalyzeWritingStyleFn>(),
     importBookAnalysisSkillsAsAuras: vi.fn<ImportBookAnalysisSkillsAsAurasFn>(),
@@ -79,7 +80,10 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: Object.assign((s: (x: unknown) => unknown) => s({}), { getState: () => ({ llmConfig: mocks.llmConfig }) }),
+      useWikiStore: Object.assign(
+        (s: (x: unknown) => unknown) => s({}),
+        { getState: () => ({ llmConfig: mocks.llmConfig, bumpDataVersion: mocks.bumpDataVersion }) },
+      ),
     
   }
 })
@@ -377,6 +381,7 @@ describe("useLibraryOperations", () => {
     const { result: r2 } = makeParams({ selectedLibraryBook: { ...libraryBook, styleProfile: undefined } })
     await act(async () => { await r2.current.handleLibraryToggleStyle() })
     expect(mocks.setEnabledWritingStyle).not.toHaveBeenCalled()
+    expect(mocks.bumpDataVersion).not.toHaveBeenCalled()
   })
 
   it("toggle: 当前已启用该书文风 → 取消启用", async () => {
@@ -388,6 +393,7 @@ describe("useLibraryOperations", () => {
     })
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("/proj", null)
+    expect(mocks.bumpDataVersion).toHaveBeenCalledTimes(1)
     expect(mocks.toast.success).toHaveBeenCalledWith("已取消启用该文风。")
   })
 
@@ -400,6 +406,7 @@ describe("useLibraryOperations", () => {
       profile: styleProfile,
     })
     expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("/proj", "preset-1")
+    expect(mocks.bumpDataVersion).toHaveBeenCalledTimes(1)
     expect(mocks.toast.success).toHaveBeenCalledWith("已启用该文风，生成时会按此文风写作。")
   })
 
@@ -415,6 +422,7 @@ describe("useLibraryOperations", () => {
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(confirmSpy).toHaveBeenCalled()
     expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("/proj", "preset-1")
+    expect(mocks.bumpDataVersion).toHaveBeenCalledTimes(1)
   })
 
   it("toggle: 切换时 confirm 取消 → 不执行", async () => {
@@ -429,6 +437,7 @@ describe("useLibraryOperations", () => {
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(confirmSpy).toHaveBeenCalled()
     expect(mocks.setEnabledWritingStyle).not.toHaveBeenCalled()
+    expect(mocks.bumpDataVersion).not.toHaveBeenCalled()
   })
 
   it("toggle: 操作抛错（含非 Error）→ toast.error", async () => {
@@ -441,9 +450,11 @@ describe("useLibraryOperations", () => {
     })
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(mocks.toast.error).toHaveBeenCalledWith("操作失败：io")
+    expect(mocks.bumpDataVersion).not.toHaveBeenCalled()
     mocks.setEnabledWritingStyle.mockRejectedValue("raw-io")
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(mocks.toast.error).toHaveBeenCalledWith("操作失败：raw-io")
+    expect(mocks.bumpDataVersion).not.toHaveBeenCalled()
   })
 
   // ── handleLibraryAddSkillsToSoul ──────────────────────────────────────────────

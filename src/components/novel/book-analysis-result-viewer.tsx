@@ -165,6 +165,7 @@ async function runToggleWorkStyle(params: {
       setStyleEnabledSourceBook(bookTitle)
       toast.success(params.t("bookAnalysis.viewer.styleEnabledToast"))
     }
+    useWikiStore.getState().bumpDataVersion()
   } catch (err) {
     toast.error(params.t("bookAnalysis.viewer.operationFailed", { message: toErrorMessage(err) }))
   }

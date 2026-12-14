@@ -125,7 +125,7 @@ export function VectorHealthCard() {
         <Button
           size="sm"
           variant="destructive"
-          disabled={!project || busy !== null}
+          disabled={!project || busy !== null || legacy === null || legacy === 0}
           onClick={() => void run("drop")}
           data-testid="vector-health-drop-legacy"
         >

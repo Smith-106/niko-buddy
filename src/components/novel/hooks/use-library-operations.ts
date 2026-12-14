@@ -25,6 +25,31 @@ export interface UseLibraryOperationsParams {
   startTask: (projectPath: string, config: BookAnalysisConfig, abortController?: AbortController) => string
 }
 
+async function loadReextractChapterEntry(file: { name: string; path: string }, index: number) {
+  const id = file.name.replace(/\.md$/, "")
+  let title = id
+  let order = index
+  let wordCount = 0
+  try {
+    const content = await readFile(file.path)
+    const fmMatch = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/)
+    if (fmMatch) {
+      const fm = fmMatch[1]
+      const body = fmMatch[2]
+      const titleMatch = fm.match(/title:\s*(.+)/)
+      const orderMatch = fm.match(/order:\s*(\d+)/)
+      const wordCountMatch = fm.match(/wordCount:\s*(\d+)/)
+      if (titleMatch) title = titleMatch[1].trim()
+      if (orderMatch) order = parseInt(orderMatch[1], 10)
+      if (wordCountMatch) wordCount = parseInt(wordCountMatch[1], 10)
+      else wordCount = body.length
+    }
+  } catch (err) {
+    logger.warn("UseLibraryOperations", "parse chapter frontmatter failed", { path: file.path, error: toErrorMessage(err) })
+  }
+  return { id, title, order, wordCount, path: file.path }
+}
+
 /**
  * 作品库操作钩子
  *
@@ -171,6 +196,7 @@ export function useLibraryOperations({
         await setEnabledWritingStyle(currentProjectPath, preset.id)
         toast.success("已启用该文风，生成时会按此文风写作。")
       }
+      useWikiStore.getState().bumpDataVersion()
       await reloadLibraryState()
     } catch (err) {
       toast.error(`操作失败：${toErrorMessage(err)}`)
@@ -329,30 +355,7 @@ export function useLibraryOperations({
       await Promise.all(
         chapterFiles
           .filter((f) => !f.is_dir && f.name.endsWith(".md"))
-          .map(async (f, i) => {
-            const id = f.name.replace(/\.md$/, "")
-            let title = id
-            let order = i
-            let wordCount = 0
-            try {
-              const content = await readFile(f.path)
-              const fmMatch = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/)
-              if (fmMatch) {
-                const fm = fmMatch[1]
-                const body = fmMatch[2]
-                const titleMatch = fm.match(/title:\s*(.+)/)
-                const orderMatch = fm.match(/order:\s*(\d+)/)
-                const wordCountMatch = fm.match(/wordCount:\s*(\d+)/)
-                if (titleMatch) title = titleMatch[1].trim()
-                if (orderMatch) order = parseInt(orderMatch[1], 10)
-                if (wordCountMatch) wordCount = parseInt(wordCountMatch[1], 10)
-                else wordCount = body.length
-              }
-            } catch (err) {
-              logger.warn("UseLibraryOperations", "parse chapter frontmatter failed", { path: f.path, error: toErrorMessage(err) })
-            }
-            return { id, title, order, wordCount, path: f.path }
-          }),
+          .map((f, i) => loadReextractChapterEntry(f, i)),
       )
     ).sort((a, b) => a.id.localeCompare(b.id))
 

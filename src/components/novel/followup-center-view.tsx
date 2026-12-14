@@ -47,6 +47,11 @@ import {
 } from "@/lib/novel/pipeline"
 import { useReviewStore, type NovelReviewEntry, type ReviewItem } from "@/stores/review-store"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
+import {
+  executeReviewItemAction,
+  hasPrefixedSideEffectAction,
+  isPrefixedReviewAction,
+} from "@/components/review/review-view-helpers"
 
 export interface FollowupCenterViewProps {
   readonly projectPath: string
@@ -819,6 +824,7 @@ function FollowupReviewItemsSection({
   pendingCount,
   resolvedCount,
   hasResolved,
+  batchSkippedCount,
   typeLabels,
   openNote,
   t,
@@ -835,6 +841,7 @@ function FollowupReviewItemsSection({
   readonly pendingCount: number
   readonly resolvedCount: number
   readonly hasResolved: boolean
+  readonly batchSkippedCount: number
   readonly typeLabels: Readonly<Record<ReviewItem["type"], string>>
   readonly openNote: string | null
   readonly t: TranslateFn
@@ -870,6 +877,16 @@ function FollowupReviewItemsSection({
           {t("followupCenter.items.clearResolved")}
         </button>
       </div>
+      {batchSkippedCount > 0 ? (
+        <div className="mb-3">
+          <ReportCallout tone="warn" testId="followup-batch-skipped-notice">
+            {t("review.batchSkippedDestructive", {
+              count: batchSkippedCount,
+              defaultValue: "Skipped {{count}} item(s) requiring individual confirmation or file actions.",
+            })}
+          </ReportCallout>
+        </div>
+      ) : null}
       <FollowupPendingItemsList
         pendingItems={pendingItems}
         typeLabels={typeLabels}
@@ -940,10 +957,64 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const isEmpty = !hasReview && !hasBlocking
   const blockedGate = snapshot !== null && snapshot.blocked ? snapshot.blockingGate : null
 
-  // 批量操作：通过原子动作一键完成全部待处理（跳过矛盾项；章节审查条目同步标为已解决）。
+  const [batchSkippedCount, setBatchSkippedCount] = useState(0)
+
+  useEffect(() => {
+    setBatchSkippedCount(0)
+  }, [projectPath])
+
+  const handleResolveItem = useCallback(
+    (id: string, action: string) => {
+      if (!isPrefixedReviewAction(action)) {
+        resolveItem(id, action)
+        return
+      }
+      const wikiState = useWikiStore.getState()
+      const activeProject = projectPath ? { path: projectPath } : null
+      void executeReviewItemAction({
+        id,
+        action,
+        project: activeProject,
+        items,
+        setFileTree: wikiState.setFileTree,
+        resolveItem,
+        t,
+        preservePlainAction: true,
+      })
+    },
+    [items, projectPath, resolveItem, t],
+  )
+
+  // 批量操作：无副作用项走原子 resolveAllPending；含带前缀副作用项时跳过矛盾项与副作用项并展示提示。
   const handleResolveAllPending = useCallback(() => {
-    resolveAllPending()
-  }, [resolveAllPending])
+    const nonContradictionPending = pendingItems.filter((item) => item.type !== "contradiction")
+    const skippedSideEffects = nonContradictionPending.filter(hasPrefixedSideEffectAction)
+    if (skippedSideEffects.length === 0) {
+      setBatchSkippedCount(0)
+      resolveAllPending()
+      return
+    }
+    const safeTargets = nonContradictionPending.filter((item) => !hasPrefixedSideEffectAction(item))
+    for (const item of safeTargets) {
+      resolveItem(item.id, item.options[0]?.action ?? "accept")
+    }
+    if (pendingEntries.length > 0) {
+      useReviewStore.setState((prev) => ({
+        novelReviewEntries: prev.novelReviewEntries.map((entry) =>
+          entry.resolved ? entry : { ...entry, resolved: true },
+        ),
+      }))
+    }
+    setBatchSkippedCount(skippedSideEffects.length)
+  }, [pendingEntries.length, pendingItems, resolveAllPending, resolveItem])
+
+  const visibleBatchSkippedCount = useMemo(
+    () =>
+      pendingItems.some((item) => item.type !== "contradiction" && hasPrefixedSideEffectAction(item))
+        ? batchSkippedCount
+        : 0,
+    [batchSkippedCount, pendingItems],
+  )
 
   return (
     <ReportPage
@@ -1004,12 +1075,13 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
               pendingCount={pendingCount}
               resolvedCount={resolvedCount}
               hasResolved={resolvedItems.length > 0 || resolvedEntries.length > 0}
+              batchSkippedCount={visibleBatchSkippedCount}
               typeLabels={reviewTypeLabels}
               openNote={openNote}
               t={t}
               onResolveAllPending={handleResolveAllPending}
               onClearResolved={clearResolvedAll}
-              onResolveItem={resolveItem}
+              onResolveItem={handleResolveItem}
               onDismissItem={dismissItem}
               onOpenEntry={openEntryInChapter}
               onDismissEntry={dismissNovelReviewEntry}

@@ -322,19 +322,23 @@ function WriterPluginFeedbackBanners({
 function ExternalControlWriterPluginRow({
   projectPath,
   writerPluginStatus,
+  includeClaudeMd,
   pluginSyncBusy,
   pluginGlobalBusy,
   pluginFeedback,
   pluginError,
+  onIncludeClaudeMdChange,
   onSyncProjectWriterPlugin,
   onInstallGlobalWriterPlugin,
 }: {
   projectPath: string | null
   writerPluginStatus: WriterPluginStatus | null
+  includeClaudeMd: boolean
   pluginSyncBusy: boolean
   pluginGlobalBusy: boolean
   pluginFeedback: string | null
   pluginError: string | null
+  onIncludeClaudeMdChange: (next: boolean) => void
   onSyncProjectWriterPlugin: () => void
   onInstallGlobalWriterPlugin: () => void
 }) {
@@ -439,6 +443,22 @@ function ExternalControlWriterPluginRow({
           </Button>
         </div>
       </div>
+      <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={includeClaudeMd}
+            disabled={!projectPath || pluginSyncBusy}
+            onChange={(e) => onIncludeClaudeMdChange(e.target.checked)}
+            data-testid="external-control-include-claude-md"
+          />
+          <span>
+            {t("settings.sections.externalControl.writerPluginIncludeClaudeMd", {
+              defaultValue: "Also write/update project CLAUDE.md mirror",
+            })}
+          </span>
+        </label>
+      </div>
       <WriterPluginFeedbackBanners
         projectPath={projectPath}
         writerPluginStatus={writerPluginStatus}
@@ -463,6 +483,7 @@ export interface ExternalControlAntigravityCardProps {
   writeConfigResult: AntigravityMcpConfigWriteResult | null
   writeConfigError: string | null
   writerPluginStatus: WriterPluginStatus | null
+  includeClaudeMd: boolean
   pluginSyncBusy: boolean
   pluginGlobalBusy: boolean
   pluginFeedback: string | null
@@ -472,6 +493,7 @@ export interface ExternalControlAntigravityCardProps {
   onWriteAntigravityConfig: () => void
   onCopyAntigravityConfig: () => void
   onOpenAntigravityAcp: () => void
+  onIncludeClaudeMdChange: (next: boolean) => void
   onSyncProjectWriterPlugin: () => void
   onInstallGlobalWriterPlugin: () => void
 }
@@ -490,6 +512,7 @@ export function ExternalControlAntigravityCard({
   writeConfigResult,
   writeConfigError,
   writerPluginStatus,
+  includeClaudeMd,
   pluginSyncBusy,
   pluginGlobalBusy,
   pluginFeedback,
@@ -499,6 +522,7 @@ export function ExternalControlAntigravityCard({
   onWriteAntigravityConfig,
   onCopyAntigravityConfig,
   onOpenAntigravityAcp,
+  onIncludeClaudeMdChange,
   onSyncProjectWriterPlugin,
   onInstallGlobalWriterPlugin,
 }: ExternalControlAntigravityCardProps) {
@@ -608,10 +632,12 @@ export function ExternalControlAntigravityCard({
       <ExternalControlWriterPluginRow
         projectPath={projectPath}
         writerPluginStatus={writerPluginStatus}
+        includeClaudeMd={includeClaudeMd}
         pluginSyncBusy={pluginSyncBusy}
         pluginGlobalBusy={pluginGlobalBusy}
         pluginFeedback={pluginFeedback}
         pluginError={pluginError}
+        onIncludeClaudeMdChange={onIncludeClaudeMdChange}
         onSyncProjectWriterPlugin={onSyncProjectWriterPlugin}
         onInstallGlobalWriterPlugin={onInstallGlobalWriterPlugin}
       />

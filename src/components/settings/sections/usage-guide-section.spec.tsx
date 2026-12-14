@@ -6,7 +6,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
-import { render, screen } from "@/test-helpers/component-test-utils"
+import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
+import { KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts"
+import { useWikiStore } from "@/stores/wiki-store"
 import { UsageGuideSection } from "./usage-guide-section"
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +28,7 @@ vi.mock("../resource-link", () => ({
 
 beforeEach(() => {
   mocks.t.mockClear()
+  useWikiStore.setState({ activeView: "settings" })
 })
 
 afterEach(() => {
@@ -59,5 +62,24 @@ describe("UsageGuideSection", () => {
     const { container } = render(<UsageGuideSection />)
     const icons = container.querySelectorAll("svg")
     expect(icons.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it("renders all 7 shared keyboard shortcuts including Ctrl/⌘ + Shift + B", () => {
+    render(<UsageGuideSection />)
+    expect(KEYBOARD_SHORTCUTS).toHaveLength(7)
+    for (const item of KEYBOARD_SHORTCUTS) {
+      expect(screen.getByText(item.keys)).toBeInTheDocument()
+      expect(screen.getByText(item.labelKey)).toBeInTheDocument()
+    }
+    expect(screen.getByText("Ctrl/⌘ + Shift + B")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.usageGuide.shortcuts.peekDrawer")).toBeInTheDocument()
+  })
+
+  it("navigates to HelpView when clicking the cross-link button", () => {
+    render(<UsageGuideSection />)
+    const btn = screen.getByTestId("usage-guide-open-help")
+    expect(btn).toHaveTextContent("settings.sections.usageGuide.openHelp")
+    fireEvent.click(btn)
+    expect(useWikiStore.getState().activeView).toBe("help")
   })
 })

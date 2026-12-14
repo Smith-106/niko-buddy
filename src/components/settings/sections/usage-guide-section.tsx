@@ -3,16 +3,10 @@
 
 import { BookOpen, FileText, Keyboard, Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Button } from "@/components/ui/button"
+import { KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts"
+import { useWikiStore } from "@/stores/wiki-store"
 import { ResourceLink } from "../resource-link"
-
-const KEYBOARD_SHORTCUTS = [
-  { keys: "Ctrl/⌘ + K", labelKey: "settings.sections.usageGuide.shortcuts.commandPalette" },
-  { keys: "Ctrl/⌘ + \\", labelKey: "settings.sections.usageGuide.shortcuts.focusMode" },
-  { keys: "Ctrl/⌘ + J", labelKey: "settings.sections.usageGuide.shortcuts.aiChat" },
-  { keys: "Ctrl/⌘ + ,", labelKey: "settings.sections.usageGuide.shortcuts.settings" },
-  { keys: "Ctrl/⌘ + S", labelKey: "settings.sections.usageGuide.shortcuts.save" },
-  { keys: "Esc", labelKey: "settings.sections.usageGuide.shortcuts.escape" },
-] as const
 
 /** External documentation links displayed in the usage guide panel. */
 const GUIDE_LINKS = [
@@ -41,14 +35,26 @@ const GUIDE_LINKS = [
  */
 export function UsageGuideSection() {
   const { t } = useTranslation()
+  const setActiveView = useWikiStore((s) => s.setActiveView)
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-semibold">{t("settings.sections.usageGuide.title")}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {t("settings.sections.usageGuide.description")}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold">{t("settings.sections.usageGuide.title")}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("settings.sections.usageGuide.description")}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="usage-guide-open-help"
+          onClick={() => setActiveView("help")}
+        >
+          {t("settings.sections.usageGuide.openHelp", { defaultValue: "Open In-App Help & FAQ" })}
+        </Button>
       </div>
 
       <div className="space-y-3">
@@ -94,7 +100,7 @@ export function UsageGuideSection() {
             <dl className="mt-3 grid gap-2 sm:grid-cols-2">
               {KEYBOARD_SHORTCUTS.map((item) => (
                 <div
-                  key={item.keys}
+                  key={item.id}
                   className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs"
                 >
                   <dt className="min-w-0 text-muted-foreground">{t(item.labelKey)}</dt>

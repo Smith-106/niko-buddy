@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   Circle,
   Database,
+  Route,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
@@ -311,7 +312,7 @@ function HybridChecklistGrid({
             })
           : t("novel.hybridCard.extractSummaryMissingNoRoutes", {
               defaultValue:
-                "Complete Step 1 to add a lightweight API or local Ollama model first, then assign extraction and summary models here or in Novel Settings.",
+                "Complete Step 1 to add a lightweight API or local Ollama model first, then assign extraction and summary models directly on this page.",
             })
 
   return (
@@ -572,5 +573,234 @@ export function NovelReviewAntigravityNotice({
         </div>
       ) : null}
     </div>
+  )
+}
+
+const SUMMARY_ROUTE_ROLES = [
+  { task: "review", field: "reviewModel", labelKey: "novel.modelRoutes.taskReview", defaultLabel: "Chapter Review" },
+  { task: "summary", field: "summaryModel", labelKey: "novel.modelRoutes.taskSummary", defaultLabel: "Plot Summary" },
+  { task: "extract", field: "extractModel", labelKey: "novel.modelRoutes.taskExtract", defaultLabel: "Memory Extraction" },
+  { task: "planner", field: "plannerModel", labelKey: "novel.modelRoutes.taskPlanner", defaultLabel: "Planning / Breakdown" },
+  { task: "polish", field: "polishModel", labelKey: "novel.modelRoutes.taskPolish", defaultLabel: "Polish / Repair" },
+  {
+    task: "canon_audit",
+    field: "canonAuditModel",
+    labelKey: "novel.modelRoutes.taskCanonAudit",
+    defaultLabel: "Canon Audit",
+  },
+] as const
+
+export interface NovelModelRoutesSummaryCardProps {
+  llmConfig: LlmConfig
+  novelConfig: NovelConfig
+  embeddingConfig?: Partial<EmbeddingConfig> | null
+  providerConfigs?: ProviderConfigs | null
+  aiChatModel?: string
+  defaultLlmModel?: string
+  onOpenModelRoutes: () => void
+  testId?: string
+}
+
+interface SummaryRouteItem {
+  readonly task: string
+  readonly labelKey: string
+  readonly defaultLabel: string
+  readonly model: string
+  readonly followsReview: boolean
+}
+
+function ModelRoutesSummaryHeader({
+  mode,
+  testId,
+  onOpenModelRoutes,
+}: {
+  mode: "golden_hybrid" | "full_api" | "pure_subscription"
+  testId: string
+  onOpenModelRoutes: () => void
+}) {
+  const { t } = useTranslation()
+  const isGoldenHybrid = mode === "golden_hybrid"
+  const isPureSubscription = mode === "pure_subscription"
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Route className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+          <h3 className="text-sm font-semibold text-foreground">
+            {t("novel.modelRoutesSummary.title", {
+              defaultValue: "Model Routing & AGY Hybrid Mode",
+            })}
+          </h3>
+          <span
+            data-testid={`${testId}-mode-badge`}
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              isGoldenHybrid
+                ? "bg-success/20 text-success-foreground"
+                : isPureSubscription
+                  ? "bg-warning/20 text-warning-foreground"
+                  : "bg-secondary text-foreground"
+            }`}
+          >
+            {t(`antigravityAcp.memoryMode.modes.${mode}`, {
+              defaultValue: mode,
+            })}
+          </span>
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">
+          {t("novel.modelRoutesSummary.description", {
+            defaultValue:
+              "Drafting always follows the active AI chat model. Manage all 6 per-task model overrides and AGY Golden Hybrid readiness in Model Routes.",
+          })}
+        </p>
+      </div>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="h-7 shrink-0 px-2.5 text-xs"
+        data-testid="novel-open-model-routes"
+        onClick={onOpenModelRoutes}
+      >
+        <Route className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+        {t("novel.modelRoutesSummary.openRoutesBtn", {
+          defaultValue: "Open Model Routes",
+        })}
+      </Button>
+    </div>
+  )
+}
+
+function ModelRoutesSummaryList({ routeItems }: { routeItems: readonly SummaryRouteItem[] }) {
+  const { t } = useTranslation()
+  return (
+    <ul
+      data-testid="novel-model-routes-summary-routes"
+      className="flex flex-wrap gap-1.5 text-[11px]"
+    >
+      {routeItems.map((item) => (
+        <li
+          key={item.task}
+          data-testid={`novel-model-routes-summary-route-${item.task}`}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 ${
+            item.model
+              ? "border-primary/35 bg-primary/10 text-foreground"
+              : "border-border/60 bg-background/70 text-muted-foreground"
+          }`}
+        >
+          <span className="font-medium text-foreground">
+            {t(item.labelKey, { defaultValue: item.defaultLabel })}
+          </span>
+          <span className={item.model ? "font-mono text-primary" : ""}>
+            {item.model
+              ? item.model
+              : item.followsReview
+                ? t("novel.modelRoutes.badgeFollowReview", {
+                    defaultValue: "Follows Review Model",
+                  })
+                : t("novel.modelRoutesSummary.followPrimary", {
+                    defaultValue: "Follows primary",
+                  })}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/**
+ * 小说设置页顶部的紧凑只读模型路由摘要卡：
+ * 实时展示 AGY 混合模式、主模型与 6 角色路由生效状态，一键直达权威编辑页 `ModelRoutesView`
+ * （Writer Mode 与 Advanced Mode 下均可直达，零重复表单）。
+ */
+export function NovelModelRoutesSummaryCard({
+  llmConfig,
+  novelConfig,
+  embeddingConfig,
+  providerConfigs,
+  aiChatModel = "",
+  defaultLlmModel = "",
+  onOpenModelRoutes,
+  testId = "novel-model-routes-summary-card",
+}: NovelModelRoutesSummaryCardProps) {
+  const { t } = useTranslation()
+
+  const memoryModeInfo = useMemo(
+    () =>
+      detectAntigravityMemoryMode(llmConfig, novelConfig, embeddingConfig, {
+        providerConfigs: providerConfigs ?? {},
+        defaultLlmModel,
+        aiChatModel,
+      }),
+    [aiChatModel, defaultLlmModel, embeddingConfig, llmConfig, novelConfig, providerConfigs],
+  )
+
+  const primaryModel =
+    aiChatModel.trim() || defaultLlmModel.trim() || llmConfig.model?.trim() || ""
+  const reviewOverride = novelConfig.reviewModel?.trim() ?? ""
+
+  const routeItems = useMemo(
+    () =>
+      SUMMARY_ROUTE_ROLES.map((entry) => {
+        const model = novelConfig[entry.field]?.trim() ?? ""
+        const followsReview = entry.task === "canon_audit" && !model && reviewOverride !== ""
+        return {
+          ...entry,
+          model,
+          followsReview,
+        }
+      }),
+    [novelConfig, reviewOverride],
+  )
+
+  const overriddenCount = routeItems.filter((item) => item.model !== "").length
+  const isGoldenHybrid = memoryModeInfo.mode === "golden_hybrid"
+  const isPureSubscription = memoryModeInfo.mode === "pure_subscription"
+
+  return (
+    <section
+      aria-label={t("novel.modelRoutesSummary.title", {
+        defaultValue: "Model Routing & AGY Hybrid Mode",
+      })}
+      data-testid={testId}
+      data-memory-mode={memoryModeInfo.mode}
+      className={`space-y-3 rounded-xl border p-4 ${
+        isGoldenHybrid
+          ? "border-success/40 bg-success/5"
+          : isPureSubscription
+            ? "border-warning/45 bg-warning/5"
+            : "border-border/75 bg-card"
+      }`}
+    >
+      <ModelRoutesSummaryHeader
+        mode={memoryModeInfo.mode}
+        testId={testId}
+        onOpenModelRoutes={onOpenModelRoutes}
+      />
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex items-center gap-1.5" data-testid="novel-model-routes-summary-primary">
+          <span>
+            {t("novel.modelRoutesSummary.primaryModel", { defaultValue: "Primary model" })}:
+          </span>
+          <span className="font-mono text-foreground">
+            {primaryModel ||
+              t("novel.modelRoutes.notConfigured", { defaultValue: "Not configured" })}
+          </span>
+        </div>
+        <span data-testid="novel-model-routes-summary-count">
+          {overriddenCount > 0
+            ? t("novel.modelRoutesSummary.overriddenCount", {
+                count: overriddenCount,
+                total: SUMMARY_ROUTE_ROLES.length,
+                defaultValue: `${overriddenCount} / ${SUMMARY_ROUTE_ROLES.length} task routes overridden`,
+              })
+            : t("novel.modelRoutesSummary.allFollowing", {
+                defaultValue: "All 6 task routes follow the primary / review model",
+              })}
+        </span>
+      </div>
+
+      <ModelRoutesSummaryList routeItems={routeItems} />
+    </section>
   )
 }

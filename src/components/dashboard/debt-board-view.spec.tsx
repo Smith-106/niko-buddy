@@ -1,20 +1,31 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { DebtBoardView, getChaseDebtSpan, getForeshadowingDebtGauge, buildEmotionSparkline } from "./debt-board-view"
 import type { EmotionLedgerEntry } from "@/lib/novel/character"
 import type { ChaseDebt, ChaseDebtEvent } from "@/lib/novel/control-plane"
 import type { ForeshadowingDebtReport } from "@/lib/novel/memory"
 
+const tMock = vi.hoisted(() => vi.fn((key: string) => key))
+
 // useTranslation mock — 返回 key fallback（i18n 在 SSR 下需要 mock，
 // 与 inspector-panel.spec.tsx / review-view.dismiss.spec.tsx 同款模式）。
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: tMock,
   }),
 }))
+
+beforeEach(() => {
+  tMock.mockClear()
+})
+
+afterEach(() => {
+  cleanup()
+})
 
 const sampleChaseDebts: ChaseDebt[] = [
   {
@@ -199,6 +210,68 @@ describe("W3 / R16 / TASK-302: DebtBoardView 债务看板", () => {
     expect(html).toContain("72")
     expect(html).toContain("dashboard.debtLevel.critical")
     expect(html).toContain("dashboard.debtLevel.warning")
+    expect(html).not.toContain('data-testid="debt-board-foreshadowing-items"')
+  })
+
+  it("伏笔逾期明细列表（C8 迁移）：渲染非 normal 条目的 critical/warning 徽标、plantedAgo/advancedAgo 与描述，忽略 normal 条目", () => {
+    const detailedReport: ForeshadowingDebtReport = {
+      totalUnresolved: 3,
+      criticalCount: 1,
+      warningCount: 1,
+      debtScore: 55,
+      thresholds: { plantedStale: 5, advancedStale: 10, densityLimit: 5 },
+      items: [
+        {
+          id: "fb-a",
+          name: "伏笔A",
+          debtLevel: "critical",
+          status: "planted",
+          plantedChapter: 2,
+          chaptersSincePlanted: 6,
+          lastAdvancedChapter: 0,
+          chaptersSinceAdvanced: 0,
+          description: "描述A",
+        },
+        {
+          id: "fb-b",
+          name: "伏笔B",
+          debtLevel: "warning",
+          status: "advanced",
+          plantedChapter: 1,
+          chaptersSincePlanted: 0,
+          lastAdvancedChapter: 5,
+          chaptersSinceAdvanced: 4,
+          description: "描述B",
+        },
+        {
+          id: "fb-c",
+          name: "伏笔C",
+          debtLevel: "normal",
+          status: "planted",
+          plantedChapter: 1,
+          chaptersSincePlanted: 0,
+          lastAdvancedChapter: 0,
+          chaptersSinceAdvanced: 0,
+          description: "描述C",
+        },
+      ],
+    }
+
+    render(<DebtBoardView debtReport={detailedReport} />)
+    const list = screen.getByTestId("debt-board-foreshadowing-items")
+    expect(list).toBeInTheDocument()
+    expect(screen.getByText(/55\/100/)).toBeInTheDocument()
+    expect(screen.getByText("伏笔A")).toBeInTheDocument()
+    expect(screen.getByText("描述A")).toBeInTheDocument()
+    expect(screen.getByText("伏笔B")).toBeInTheDocument()
+    expect(screen.getByText("描述B")).toBeInTheDocument()
+    expect(screen.queryByText("伏笔C")).not.toBeInTheDocument()
+    expect(screen.getByText("dashboard.debt.plantedAgo")).toBeInTheDocument()
+    expect(screen.getByText("dashboard.debt.advancedAgo")).toBeInTheDocument()
+    expect(tMock).toHaveBeenCalledWith("dashboard.debt.plantedAgo", expect.objectContaining({ chapter: 2, since: 6 }))
+    expect(tMock).toHaveBeenCalledWith("dashboard.debt.advancedAgo", expect.objectContaining({ chapter: 5, since: 4 }))
+    expect(screen.getByText("[dashboard.debtLevel.critical]")).toHaveClass("text-destructive")
+    expect(screen.getByText("[dashboard.debtLevel.warning]")).toHaveClass("text-warning-foreground")
   })
 
   it("情绪债务分区渲染角色名与机械层净值（calculateEmotionNetValue）", () => {

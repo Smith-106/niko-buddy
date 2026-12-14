@@ -415,6 +415,215 @@ describe("useExternalControlWriterPlugin coverage", () => {
     d6.reject(new Error("global unmount err"))
     await p6
   })
+
+  it("initializes includeClaudeMd from status, honors explicit toggles, and resets on project switch", async () => {
+    mocks.syncProjectWriterPlugin.mockResolvedValue({
+      ok: true,
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      projectPath: "/proj-claude",
+      includeClaudeMd: true,
+      writtenFiles: ["AGENTS.md"],
+      unchangedFiles: [],
+      agentsMdPreservedUserContent: true,
+      parentCodeRepoWarning: null,
+      status: VALID_PLUGIN_STATUS,
+    })
+
+    const { result, rerender } = renderHook(
+      ({ p }: { p: string | null }) => useExternalControlWriterPlugin(p),
+      { initialProps: { p: "/proj-claude" as string | null } },
+    )
+    await waitFor(() => {
+      expect(result.current.includeClaudeMd).toBe(true)
+    })
+
+    // Sync passes initialized true
+    await act(async () => {
+      await result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(mocks.syncProjectWriterPlugin).toHaveBeenLastCalledWith("/proj-claude", true)
+
+    // Explicit toggle false -> sync passes false
+    act(() => {
+      result.current.setIncludeClaudeMd(false)
+    })
+    expect(result.current.includeClaudeMd).toBe(false)
+    await act(async () => {
+      await result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(mocks.syncProjectWriterPlugin).toHaveBeenLastCalledWith("/proj-claude", false)
+
+    // Explicit toggle true before pending status resolves -> late status load must not overwrite
+    const pendingFalseStatus = createDeferred<WriterPluginStatus>()
+    mocks.getWriterPluginStatus.mockReturnValueOnce(pendingFalseStatus.promise)
+    rerender({ p: "/proj-pending" })
+    expect(result.current.includeClaudeMd).toBe(false)
+    act(() => {
+      result.current.setIncludeClaudeMd(true)
+    })
+    await act(async () => {
+      pendingFalseStatus.resolve({
+        ...VALID_PLUGIN_STATUS,
+        projectPath: "/proj-pending",
+        projectHasClaudeMd: false,
+      })
+      await Promise.resolve()
+    })
+    expect(result.current.includeClaudeMd).toBe(true)
+
+    // Explicit toggle true before pending status rejects -> rejection must not overwrite
+    const pendingErr = createDeferred<WriterPluginStatus>()
+    mocks.getWriterPluginStatus.mockReturnValueOnce(pendingErr.promise)
+    rerender({ p: "/proj-err" })
+    act(() => {
+      result.current.setIncludeClaudeMd(true)
+    })
+    await act(async () => {
+      pendingErr.reject(new Error("status err"))
+      await Promise.resolve()
+    })
+    expect(result.current.includeClaudeMd).toBe(true)
+
+    // Switching to null resets includeClaudeMd to false
+    rerender({ p: null })
+    expect(result.current.includeClaudeMd).toBe(false)
+  })
+
+  it("STD-005 回归：同步进行中切换项目，旧项目的成功/失败回调与全局安装刷新均不污染新项目状态", async () => {
+    const statusA: WriterPluginStatus = { ...VALID_PLUGIN_STATUS, projectPath: "/proj-a", projectState: "needs_update" }
+    const statusASynced: WriterPluginStatus = { ...VALID_PLUGIN_STATUS, projectPath: "/proj-a", projectState: "synced" }
+    const statusB: WriterPluginStatus = { ...VALID_PLUGIN_STATUS, projectPath: "/proj-b", projectState: "not_synced" }
+
+    mocks.getWriterPluginStatus.mockImplementation(async (p: string) =>
+      p === "/proj-b" ? statusB : statusA,
+    )
+
+    const { result, rerender } = renderHook(
+      ({ p }: { p: string | null }) => useExternalControlWriterPlugin(p),
+      { initialProps: { p: "/proj-a" as string | null } },
+    )
+    await waitFor(() => expect(result.current.writerPluginStatus).toEqual(statusA))
+
+    // 场景 1：/proj-a 同步返回成功时已切到 /proj-b，不得覆盖 status/feedback/busy
+    const syncADeferred = createDeferred<WriterPluginSyncResult>()
+    mocks.syncProjectWriterPlugin.mockReturnValueOnce(syncADeferred.promise)
+    let pSyncA!: Promise<void>
+    act(() => {
+      pSyncA = result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(result.current.pluginSyncBusy).toBe(true)
+
+    rerender({ p: "/proj-b" })
+    await waitFor(() => expect(result.current.writerPluginStatus).toEqual(statusB))
+    expect(result.current.pluginSyncBusy).toBe(false)
+
+    // 在 /proj-b 启动新的同步以验证旧 /proj-a finally 不会清掉 /proj-b 的 busy
+    const syncBDeferred = createDeferred<WriterPluginSyncResult>()
+    mocks.syncProjectWriterPlugin.mockReturnValueOnce(syncBDeferred.promise)
+    let pSyncB!: Promise<void>
+    act(() => {
+      pSyncB = result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(result.current.pluginSyncBusy).toBe(true)
+
+    syncADeferred.resolve({
+      ok: true,
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      projectPath: "/proj-a",
+      includeClaudeMd: true,
+      writtenFiles: ["A.md"],
+      unchangedFiles: [],
+      agentsMdPreservedUserContent: true,
+      parentCodeRepoWarning: null,
+      status: statusASynced,
+    })
+    await act(async () => {
+      await pSyncA
+    })
+
+    expect(result.current.writerPluginStatus).toEqual(statusB)
+    expect(result.current.pluginFeedback).toBeNull()
+    expect(result.current.pluginError).toBeNull()
+    expect(result.current.pluginSyncBusy).toBe(true)
+
+    // 结束 /proj-b 同步
+    const statusBSynced: WriterPluginStatus = { ...statusB, projectState: "synced" }
+    syncBDeferred.resolve({
+      ok: true,
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      projectPath: "/proj-b",
+      includeClaudeMd: true,
+      writtenFiles: ["B.md"],
+      unchangedFiles: [],
+      agentsMdPreservedUserContent: true,
+      parentCodeRepoWarning: null,
+      status: statusBSynced,
+    })
+    await act(async () => {
+      await pSyncB
+    })
+    expect(result.current.writerPluginStatus).toEqual(statusBSynced)
+    expect(result.current.pluginSyncBusy).toBe(false)
+
+    // 场景 2：切回 /proj-a 后同步抛错晚于切到 /proj-b，不得写入 pluginError 或覆盖 statusB
+    rerender({ p: "/proj-a" })
+    await waitFor(() => expect(result.current.writerPluginStatus).toEqual(statusA))
+    const syncAErrDeferred = createDeferred<WriterPluginSyncResult>()
+    mocks.syncProjectWriterPlugin.mockReturnValueOnce(syncAErrDeferred.promise)
+    let pSyncAErr!: Promise<void>
+    act(() => {
+      pSyncAErr = result.current.handleSyncProjectWriterPlugin()
+    })
+    expect(result.current.pluginSyncBusy).toBe(true)
+
+    rerender({ p: "/proj-b" })
+    await waitFor(() => expect(result.current.writerPluginStatus).toEqual(statusB))
+    expect(result.current.pluginSyncBusy).toBe(false)
+
+    syncAErrDeferred.reject(new Error("proj-a sync boom"))
+    await act(async () => {
+      await pSyncAErr
+    })
+    expect(result.current.writerPluginStatus).toEqual(statusB)
+    expect(result.current.pluginError).toBeNull()
+    expect(result.current.pluginFeedback).toBeNull()
+    expect(result.current.pluginSyncBusy).toBe(false)
+
+    // 场景 3：全局安装刷新挂起期间切换项目，旧项目的刷新结果不覆盖新项目状态
+    rerender({ p: "/proj-a" })
+    await waitFor(() => expect(result.current.writerPluginStatus).toEqual(statusA))
+    const staleRefresh = createDeferred<WriterPluginStatus>()
+    mocks.installGlobalWriterPlugin.mockResolvedValueOnce({
+      ok: true,
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      installPath: "/g",
+      enabled: false,
+      disabled: true,
+      writtenFiles: [],
+      unchangedFiles: [],
+      enableCommand: "en",
+      disableCommand: "dis",
+    })
+    mocks.getWriterPluginStatus.mockImplementationOnce(() => staleRefresh.promise)
+    let pGlobal!: Promise<void>
+    act(() => {
+      pGlobal = result.current.handleInstallGlobalWriterPlugin()
+    })
+    await waitFor(() => expect(mocks.installGlobalWriterPlugin).toHaveBeenCalledTimes(1))
+
+    rerender({ p: "/proj-b" })
+    await waitFor(() => expect(result.current.writerPluginStatus).toEqual(statusB))
+
+    staleRefresh.resolve(statusASynced)
+    await act(async () => {
+      await pGlobal
+    })
+    expect(result.current.writerPluginStatus).toEqual(statusB)
+  })
 })
 
 describe("useExternalControlAntigravity coverage", () => {

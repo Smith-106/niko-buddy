@@ -1,11 +1,15 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react"
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
+import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { OUTLINE_GENRE_CODES } from "@/lib/novel/canon"
-import { sanitizeJournalTtlMs } from "@/lib/novel/pipeline"
+import { loadWorkflowConfig, sanitizeJournalTtlMs, type WorkflowConfig } from "@/lib/novel/pipeline"
+import { saveAiWorkflowMode } from "@/lib/project-store"
+import { toast } from "@/lib/toast"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   getDiscardedWritingConfig,
   getDiscardedWritingConfigRevision,
@@ -96,8 +100,11 @@ function DiscardedWritingConfigNoticeBanner(): React.ReactElement | null {
           setDismissed(true)
           try {
             localStorage.setItem(storageKey, "1")
-          } catch {
+          } catch (err) {
             // 隐私模式/存储禁用：关掉本次即可，不阻断设置页
+            logger.warn("NovelBaseSettingsSection", "dismiss discarded writing config notice failed", {
+              error: toErrorMessage(err),
+            })
           }
         }}
       >
@@ -166,12 +173,260 @@ const CONTENT_ASSEMBLY_SWITCH_KEYS = [
   ["stateDeltaBlocksTrackA", "stateDeltaBlocksTrackA"],
 ] as const
 
+const WORKFLOW_MODE_OVERRIDE_KEYS: Record<AiWorkflowMode, string> = {
+  fast: "novel.workflowEditor.modeFast",
+  standard: "novel.workflowEditor.modeStandard",
+  strict: "novel.workflowEditor.modeStrict",
+}
+
+function hasActiveWorkflowOverrides(config: WorkflowConfig | null): boolean {
+  if (!config) return false
+  return (
+    config.workflowModeOverride != null ||
+    config.stageSettings.consensusEnabled !== undefined ||
+    config.stageSettings.literaryPolishAfterGate !== undefined
+  )
+}
+
 /** 按钮组选中态样式（chat 历史长度 / 审查推理强度共用）。 */
 function choiceClass(active: boolean, size: "md" | "sm"): string {
   const base = size === "md" ? "rounded-md border px-3 py-1.5 text-sm" : "min-h-6 rounded-md border px-2.5 py-1 text-xs"
   return `${base} transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
     active ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-accent"
   }`
+}
+
+function formatActiveWorkflowOverrides(
+  workflowConfig: WorkflowConfig | null,
+  t: (key: string) => string,
+): string[] {
+  if (!workflowConfig) return []
+  const items: string[] = []
+  if (workflowConfig.workflowModeOverride != null) {
+    items.push(
+      `${t("novel.workflowEditor.modeLabel")}: ${t(WORKFLOW_MODE_OVERRIDE_KEYS[workflowConfig.workflowModeOverride])}`,
+    )
+  }
+  if (workflowConfig.stageSettings.consensusEnabled !== undefined) {
+    items.push(
+      `${t("novel.workflowEditor.consensusLabel")}: ${t(
+        workflowConfig.stageSettings.consensusEnabled
+          ? "novel.workflowEditor.toggleEnabled"
+          : "novel.workflowEditor.toggleDisabled",
+      )}`,
+    )
+  }
+  if (workflowConfig.stageSettings.literaryPolishAfterGate !== undefined) {
+    items.push(
+      `${t("novel.workflowEditor.polishLabel")}: ${t(
+        workflowConfig.stageSettings.literaryPolishAfterGate
+          ? "novel.workflowEditor.toggleEnabled"
+          : "novel.workflowEditor.toggleDisabled",
+      )}`,
+    )
+  }
+  return items
+}
+
+function NovelAiWorkflowModeBlock({
+  draft,
+  setDraft,
+}: {
+  draft: SettingsDraft
+  setDraft: DraftSetter
+}) {
+  const { t } = useTranslation()
+  const aiWorkflowLabelId = `${useId()}-ai-workflow-mode`
+  const projectPath = useWikiStore((s) => s.project?.path ?? null)
+  const storeAiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode)
+  const setAiWorkflowMode = useWikiStore((s) => s.setAiWorkflowMode)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const activeWorkflowMode = storeAiWorkflowMode ?? draft.aiWorkflowMode
+  const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | null>(null)
+  const saveSeqRef = useRef(0)
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!projectPath) {
+      setWorkflowConfig((prev) => (prev === null ? prev : null))
+      return
+    }
+    let cancelled = false
+    void loadWorkflowConfig(projectPath)
+      .then((loaded) => {
+        if (!cancelled) {
+          setWorkflowConfig((prev) =>
+            hasActiveWorkflowOverrides(loaded) ? loaded : prev === null ? prev : null,
+          )
+        }
+      })
+      .catch((err) => {
+        logger.warn("NovelBaseSettingsSection", "loadWorkflowConfig failed", {
+          error: toErrorMessage(err),
+        })
+        if (!cancelled) {
+          setWorkflowConfig((prev) => (prev === null ? prev : null))
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath])
+
+  const activeWorkflowOverrides = useMemo(
+    () => formatActiveWorkflowOverrides(workflowConfig, t),
+    [workflowConfig, t],
+  )
+
+  function handleSelectAiWorkflowMode(mode: AiWorkflowMode): Promise<void> {
+    const seq = ++saveSeqRef.current
+    const next = saveQueueRef.current.then(async () => {
+      if (seq !== saveSeqRef.current) return
+      try {
+        await saveAiWorkflowMode(mode)
+        if (!mountedRef.current || seq !== saveSeqRef.current) return
+        setAiWorkflowMode?.(mode)
+        setDraft("aiWorkflowMode", mode)
+      } catch (err) {
+        if (!mountedRef.current || seq !== saveSeqRef.current) return
+        toast.error(t("mainControl.settingsSaveFailed", { message: toErrorMessage(err) }))
+      }
+    })
+    saveQueueRef.current = next
+    return next
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <span id={aiWorkflowLabelId} className="text-sm leading-none font-medium">
+          {t("mainControl.settingsAiWorkflowMode")}
+        </span>
+      </div>
+      <div role="group" aria-labelledby={aiWorkflowLabelId} className="flex flex-wrap gap-2">
+        {([
+          ["fast", "mainControl.workflowModeFast"],
+          ["standard", "mainControl.workflowModeStandard"],
+          ["strict", "mainControl.workflowModeStrict"],
+        ] as const).map(([mode, labelKey]) => {
+          const active = activeWorkflowMode === mode
+          return (
+            <button
+              key={mode}
+              type="button"
+              data-testid={`novel-ai-workflow-mode-${mode}`}
+              aria-pressed={active}
+              onClick={() => void handleSelectAiWorkflowMode(mode)}
+              className={choiceClass(active, "md")}
+            >
+              {t(labelKey)}
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground">{t("mainControl.settingsAiWorkflowModeHint")}</p>
+      {activeWorkflowOverrides.length > 0 ? (
+        <div
+          data-testid="novel-workflow-override-notice"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+        >
+          <div className="space-y-0.5">
+            <p className="font-medium text-foreground">
+              {t("novel.settings.workflowOverrideNotice", {
+                defaultValue:
+                  "Project-level overrides are active in Workflow Editor and take precedence over the defaults above:",
+              })}
+            </p>
+            <p className="text-muted-foreground">{activeWorkflowOverrides.join(" · ")}</p>
+          </div>
+          <button
+            type="button"
+            data-testid="novel-open-workflow-editor"
+            onClick={() => setActiveView?.("workflowEditor")}
+            className="shrink-0 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t("novel.settings.workflowOverrideOpenEditor", {
+              defaultValue: "Open Workflow Editor",
+            })}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function NovelExperimentalSettingsBlock({
+  draft,
+  updateNovelConfig,
+}: {
+  draft: SettingsDraft
+  updateNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
+}) {
+  const { t } = useTranslation()
+  return (
+    <NovelExperimentalDetails>
+      <div className="space-y-2 rounded-md border p-3">
+        <div className="flex items-center gap-1.5">
+          <h4 className="text-sm font-medium">{t("novel.settings.retrievalRoutingSection")}</h4>
+          <NovelSettingTooltip tipKey="retrievalRoutingSectionHint" />
+        </div>
+        <NovelSwitchRow
+          label={t("novel.settings.dualKbRoutingEnabled")}
+          tipKey="dualKbRoutingEnabledHint"
+          checked={draft.novelConfig.dualKbRoutingEnabled === true}
+          onChange={() => updateNovelConfig({ dualKbRoutingEnabled: !(draft.novelConfig.dualKbRoutingEnabled === true) })}
+        />
+        <NovelSwitchRow
+          label={t("novel.settings.usefulnessRerankEnabled")}
+          tipKey="usefulnessRerankEnabledHint"
+          checked={draft.novelConfig.usefulnessRerankEnabled === true}
+          onChange={() => updateNovelConfig({ usefulnessRerankEnabled: !(draft.novelConfig.usefulnessRerankEnabled === true) })}
+        />
+        <NovelSwitchRow
+          label={t("novel.settings.hardInjectEnabled")}
+          tipKey="hardInjectEnabledHint"
+          checked={draft.novelConfig.hardInjectEnabled !== false}
+          onChange={() => updateNovelConfig({ hardInjectEnabled: !(draft.novelConfig.hardInjectEnabled !== false) })}
+        />
+        <NovelDecimalField
+          label={t("novel.settings.entityBoostWeight")}
+          tipKey="entityBoostWeightHint"
+          value={draft.novelConfig.entityBoostWeight}
+          min={0}
+          max={1}
+          step={0.05}
+          onCommit={(n) => updateNovelConfig({ entityBoostWeight: n })}
+        />
+      </div>
+
+      <div className="space-y-2 rounded-md border p-3">
+        <h4 className="text-sm font-medium">{t("novel.settings.contentAssemblySection")}</h4>
+        {CONTENT_ASSEMBLY_SWITCH_KEYS.map(([configKey, i18nKey]) => {
+          // DEF-058: 从 DEFAULT_NOVEL_CONFIG 派生缺省态，避免 sceneBreakdownEnabled / stateDeltaBlocksTrackA 被误渲染为默认开启。
+          const isEnabled = (draft.novelConfig[configKey] ?? DEFAULT_NOVEL_CONFIG[configKey]) === true
+          return (
+            <NovelSwitchRow
+              key={configKey}
+              label={t(`novel.settings.${i18nKey}`)}
+              tipKey={`${i18nKey}Hint`}
+              checked={isEnabled}
+              onChange={() => updateNovelConfig({ [configKey]: !isEnabled } as Partial<NovelConfig>)}
+            />
+          )
+        })}
+      </div>
+
+      <NovelOrchestrationSwitches draft={draft} updateNovelConfig={updateNovelConfig} />
+    </NovelExperimentalDetails>
+  )
 }
 
 /**
@@ -185,9 +440,9 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
   const baseId = useId()
   const chatHistoryLabelId = `${baseId}-chat-history`
   const reasoningLabelId = `${baseId}-reasoning`
-  const aiWorkflowLabelId = `${baseId}-ai-workflow-mode`
   const genreSelectId = `${baseId}-genre`
   const settingTooltip = (key: string) => <NovelSettingTooltip tipKey={key} />
+
   return (
     <>
           <NovelNumberField
@@ -343,37 +598,8 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
             onChange={() => updateNovelConfig({ autoPlanningEnabled: !(draft.novelConfig.autoPlanningEnabled !== false) })}
           />
 
-          {/* D1=A：工作流强度是应用级偏好（全局单键落盘），设置页是草稿-保存模型，
-              因此只改 draft，点“保存”才经 saveAiWorkflowMode 落盘。 */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <span id={aiWorkflowLabelId} className="text-sm leading-none font-medium">
-                {t("mainControl.settingsAiWorkflowMode")}
-              </span>
-            </div>
-            <div role="group" aria-labelledby={aiWorkflowLabelId} className="flex flex-wrap gap-2">
-              {([
-                ["fast", "mainControl.workflowModeFast"],
-                ["standard", "mainControl.workflowModeStandard"],
-                ["strict", "mainControl.workflowModeStrict"],
-              ] as const).map(([mode, labelKey]) => {
-                const active = draft.aiWorkflowMode === mode
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    data-testid={`novel-ai-workflow-mode-${mode}`}
-                    aria-pressed={active}
-                    onClick={() => setDraft("aiWorkflowMode", mode)}
-                    className={choiceClass(active, "md")}
-                  >
-                    {t(labelKey)}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="text-xs text-muted-foreground">{t("mainControl.settingsAiWorkflowModeHint")}</p>
-          </div>
+          {/* 工作流强度为全局单键（D1=A），与 MainControlSettingsBlock 一致立即落盘并同步 store/draft，避免双入口失同步。 */}
+          <NovelAiWorkflowModeBlock draft={draft} setDraft={setDraft} />
 
           <DiscardedWritingConfigNoticeBanner />
 
@@ -489,60 +715,7 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
             onChange={() => updateNovelConfig({ outlineThrillSoftGateEnabled: !(draft.novelConfig.outlineThrillSoftGateEnabled !== false) })}
           />
 
-          <NovelExperimentalDetails>
-            <div className="space-y-2 rounded-md border p-3">
-              <div className="flex items-center gap-1.5">
-                <h4 className="text-sm font-medium">{t("novel.settings.retrievalRoutingSection")}</h4>
-                {settingTooltip("retrievalRoutingSectionHint")}
-              </div>
-              <NovelSwitchRow
-                label={t("novel.settings.dualKbRoutingEnabled")}
-                tipKey="dualKbRoutingEnabledHint"
-                checked={draft.novelConfig.dualKbRoutingEnabled === true}
-                onChange={() => updateNovelConfig({ dualKbRoutingEnabled: !(draft.novelConfig.dualKbRoutingEnabled === true) })}
-              />
-              <NovelSwitchRow
-                label={t("novel.settings.usefulnessRerankEnabled")}
-                tipKey="usefulnessRerankEnabledHint"
-                checked={draft.novelConfig.usefulnessRerankEnabled === true}
-                onChange={() => updateNovelConfig({ usefulnessRerankEnabled: !(draft.novelConfig.usefulnessRerankEnabled === true) })}
-              />
-              <NovelSwitchRow
-                label={t("novel.settings.hardInjectEnabled")}
-                tipKey="hardInjectEnabledHint"
-                checked={draft.novelConfig.hardInjectEnabled !== false}
-                onChange={() => updateNovelConfig({ hardInjectEnabled: !(draft.novelConfig.hardInjectEnabled !== false) })}
-              />
-              <NovelDecimalField
-                label={t("novel.settings.entityBoostWeight")}
-                tipKey="entityBoostWeightHint"
-                value={draft.novelConfig.entityBoostWeight}
-                min={0}
-                max={1}
-                step={0.05}
-                onCommit={(n) => updateNovelConfig({ entityBoostWeight: n })}
-              />
-            </div>
-
-            <div className="space-y-2 rounded-md border p-3">
-              <h4 className="text-sm font-medium">{t("novel.settings.contentAssemblySection")}</h4>
-              {CONTENT_ASSEMBLY_SWITCH_KEYS.map(([configKey, i18nKey]) => {
-                // DEF-058: 从 DEFAULT_NOVEL_CONFIG 派生缺省态，避免 sceneBreakdownEnabled / stateDeltaBlocksTrackA 被误渲染为默认开启。
-                const isEnabled = (draft.novelConfig[configKey] ?? DEFAULT_NOVEL_CONFIG[configKey]) === true
-                return (
-                  <NovelSwitchRow
-                    key={configKey}
-                    label={t(`novel.settings.${i18nKey}`)}
-                    tipKey={`${i18nKey}Hint`}
-                    checked={isEnabled}
-                    onChange={() => updateNovelConfig({ [configKey]: !isEnabled } as Partial<NovelConfig>)}
-                  />
-                )
-              })}
-            </div>
-
-            <NovelOrchestrationSwitches draft={draft} updateNovelConfig={updateNovelConfig} />
-          </NovelExperimentalDetails>
+          <NovelExperimentalSettingsBlock draft={draft} updateNovelConfig={updateNovelConfig} />
 
           {draft.novelConfig.communitySummaryEnabled && (
             <>

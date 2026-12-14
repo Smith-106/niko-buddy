@@ -38,12 +38,14 @@ vi.mock("@tauri-apps/api/path", () => ({
   join: pathMock.join,
 }))
 
+import { useWikiStore } from "@/stores/wiki-store"
 import { AntiAiRulesView } from "./anti-ai-rules-view"
 
 const PROJECT_PATH = "E:/Novel"
 
 beforeEach(() => {
   vi.clearAllMocks()
+  useWikiStore.setState({ activeView: "antiAiRules" })
   pathMock.join.mockImplementation(async (...parts: string[]) => parts.join("/"))
   // 默认：无磁盘配置 → loadDeAiSkillConfig 回退到默认（5 内置技能全启用）
   fsMock.readFile.mockRejectedValue(new Error("no file"))
@@ -86,7 +88,8 @@ describe("AntiAiRulesView", () => {
     expect(preview.textContent).toContain("禁用 0 个")
   })
 
-  it("技能开关切换：禁用后写盘保存并更新预览计数", async () => {
+  it("技能开关切换：禁用后写盘保存、递增 dataVersion 并更新预览计数", async () => {
+    const beforeVersion = useWikiStore.getState().dataVersion
     render(<AntiAiRulesView projectPath={PROJECT_PATH} />)
     const toggle = await screen.findByTestId("anti-ai-toggle-built-in:comprehensive")
     expect(screen.getByTestId("anti-ai-skill-status-built-in:comprehensive").textContent).toContain("已启用")
@@ -94,6 +97,7 @@ describe("AntiAiRulesView", () => {
     fireEvent.click(toggle)
 
     await waitFor(() => expect(fsMock.writeFileAtomic).toHaveBeenCalledTimes(1))
+    expect(useWikiStore.getState().dataVersion).toBe(beforeVersion + 1)
     // 写盘内容包含禁用 id
     const written = String(fsMock.writeFileAtomic.mock.calls[0]?.[1] ?? "")
     expect(written).toContain("built-in:comprehensive")
@@ -108,7 +112,8 @@ describe("AntiAiRulesView", () => {
     expect(screen.queryByTestId("anti-ai-save-error")).toBeNull()
   })
 
-  it("保存失败：显式报错且不翻转状态", async () => {
+  it("保存失败：显式报错、不翻转状态且不递增 dataVersion", async () => {
+    const beforeVersion = useWikiStore.getState().dataVersion
     fsMock.writeFileAtomic.mockRejectedValue(new Error("disk full"))
     render(<AntiAiRulesView projectPath={PROJECT_PATH} />)
     const toggle = await screen.findByTestId("anti-ai-toggle-built-in:reduce-explanation")
@@ -117,6 +122,7 @@ describe("AntiAiRulesView", () => {
 
     const error = await screen.findByTestId("anti-ai-save-error")
     expect(error.textContent).toContain("保存失败")
+    expect(useWikiStore.getState().dataVersion).toBe(beforeVersion)
     // 写盘失败 → 配置不更新，仍为已启用
     expect(
       screen.getByTestId("anti-ai-skill-status-built-in:reduce-explanation").textContent,
@@ -134,6 +140,12 @@ describe("AntiAiRulesView", () => {
     // 技能无可用 → 空态（规则分类仍为 7 类只读展示，不受技能配置影响）
     expect(screen.getByTestId("anti-ai-empty").textContent).toContain("暂无可用技能")
     expect(screen.getByTestId("anti-ai-categories")).toBeTruthy()
+  })
+
+  it("点击「前往技能库管理」跳转到统一技能库视图", () => {
+    render(<AntiAiRulesView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("anti-ai-open-skill-library"))
+    expect(useWikiStore.getState().activeView).toBe("skillLibrary")
   })
 })
 

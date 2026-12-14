@@ -50,9 +50,100 @@ function formatTimestamp(value: string | undefined): string | null {
   return parsed.toLocaleString()
 }
 
+function SyncSettingsControls({
+  enabled,
+  intervalMinutes,
+  scheduler,
+  configured,
+  busy,
+  onToggleEnabled,
+  onChangeInterval,
+  onSyncNow,
+  onOpenBackupExport,
+}: {
+  enabled: boolean
+  intervalMinutes: SyncScheduleIntervalMinutes
+  scheduler: SyncSchedulerStatus | null
+  configured: boolean
+  busy: boolean
+  onToggleEnabled: (next: boolean) => void
+  onChangeInterval: (next: SyncScheduleIntervalMinutes) => void
+  onSyncNow: () => void
+  onOpenBackupExport: () => void
+}) {
+  const { t } = useTranslation()
+  const lastRunLabel = formatTimestamp(scheduler?.lastRunAt)
+  const nextRunLabel = formatTimestamp(scheduler?.nextRunAt)
+
+  return (
+    <>
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={enabled}
+          disabled={busy}
+          onChange={(event) => onToggleEnabled(event.target.checked)}
+        />
+        <span className="flex flex-col gap-1">
+          {t("sync.enabled")}
+          <span className="text-xs text-muted-foreground">{t("sync.enabledHint")}</span>
+        </span>
+      </label>
+
+      <label className="flex flex-col gap-1 text-sm">
+        {t("sync.schedule.interval")}
+        <select
+          className="h-9 w-48 rounded-md border bg-background px-2 text-sm"
+          value={intervalMinutes}
+          disabled={busy}
+          onChange={(event) => {
+            const next = Number(event.target.value)
+            if (isSyncScheduleInterval(next)) onChangeInterval(next)
+          }}
+        >
+          {SYNC_SCHEDULE_INTERVALS.map((minutes) => (
+            <option key={minutes} value={minutes}>
+              {t("sync.schedule.minutes", { minutes })}
+            </option>
+          ))}
+        </select>
+        <span className="text-xs text-muted-foreground">{t("sync.schedule.intervalHint")}</span>
+      </label>
+
+      <div className="flex flex-wrap gap-4 text-xs text-muted-foreground" data-testid="sync-schedule-status">
+        <span>
+          {t("sync.schedule.state")}：{t(scheduler?.running === true ? "sync.schedule.running" : "sync.schedule.stopped")}
+        </span>
+        <span>
+          {t("sync.schedule.last")}：{lastRunLabel ?? t("sync.schedule.never")}
+        </span>
+        <span>
+          {t("sync.schedule.next")}：{nextRunLabel ?? t("sync.schedule.notScheduled")}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" disabled={busy || !configured || !enabled} onClick={onSyncNow}>
+          {t("sync.now")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="sync-settings-open-backup-export"
+          onClick={onOpenBackupExport}
+        >
+          {t("sync.openBackupExport", { defaultValue: "Open Backup & Export" })}
+        </Button>
+        {!configured && <span className="text-xs text-muted-foreground">{t("sync.notConfigured")}</span>}
+      </div>
+    </>
+  )
+}
+
 export function SyncSettingsSection({ projectPath }: SyncSettingsSectionProps = {}) {
   const { t } = useTranslation()
   const currentProject = useWikiStore((s) => s.project)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
   const resolvedProjectPath = projectPath ?? currentProject?.path ?? ""
 
   /** 全局开关（`sync_enabled`）：只有显式 true 才算开启（读不出来 = 关闭）。 */
@@ -173,9 +264,6 @@ export function SyncSettingsSection({ projectPath }: SyncSettingsSectionProps = 
     [run, resolvedProjectPath, refresh, t],
   )
 
-  const lastRunLabel = formatTimestamp(scheduler?.lastRunAt)
-  const nextRunLabel = formatTimestamp(scheduler?.nextRunAt)
-
   return (
     <section className="flex flex-col gap-3" data-testid="sync-settings-section">
       <header className="flex flex-col gap-1">
@@ -183,57 +271,17 @@ export function SyncSettingsSection({ projectPath }: SyncSettingsSectionProps = 
         <p className="text-xs text-muted-foreground">{t("sync.subtitle")}</p>
       </header>
 
-      <label className="flex items-start gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={enabled}
-          disabled={busy}
-          onChange={(event) => void applyEnabled(event.target.checked)}
-        />
-        <span className="flex flex-col gap-1">
-          {t("sync.enabled")}
-          <span className="text-xs text-muted-foreground">{t("sync.enabledHint")}</span>
-        </span>
-      </label>
-
-      <label className="flex flex-col gap-1 text-sm">
-        {t("sync.schedule.interval")}
-        <select
-          className="h-9 w-48 rounded-md border bg-background px-2 text-sm"
-          value={intervalMinutes}
-          disabled={busy}
-          onChange={(event) => {
-            const next = Number(event.target.value)
-            if (isSyncScheduleInterval(next)) void applyInterval(next)
-          }}
-        >
-          {SYNC_SCHEDULE_INTERVALS.map((minutes) => (
-            <option key={minutes} value={minutes}>
-              {t("sync.schedule.minutes", { minutes })}
-            </option>
-          ))}
-        </select>
-        <span className="text-xs text-muted-foreground">{t("sync.schedule.intervalHint")}</span>
-      </label>
-
-      <div className="flex flex-wrap gap-4 text-xs text-muted-foreground" data-testid="sync-schedule-status">
-        <span>
-          {t("sync.schedule.state")}：{t(scheduler?.running === true ? "sync.schedule.running" : "sync.schedule.stopped")}
-        </span>
-        <span>
-          {t("sync.schedule.last")}：{lastRunLabel ?? t("sync.schedule.never")}
-        </span>
-        <span>
-          {t("sync.schedule.next")}：{nextRunLabel ?? t("sync.schedule.notScheduled")}
-        </span>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" disabled={busy || !configured || !enabled} onClick={() => void syncNow()}>
-          {t("sync.now")}
-        </Button>
-        {!configured && <span className="text-xs text-muted-foreground">{t("sync.notConfigured")}</span>}
-      </div>
+      <SyncSettingsControls
+        enabled={enabled}
+        intervalMinutes={intervalMinutes}
+        scheduler={scheduler}
+        configured={configured}
+        busy={busy}
+        onToggleEnabled={(next) => void applyEnabled(next)}
+        onChangeInterval={(next) => void applyInterval(next)}
+        onSyncNow={() => void syncNow()}
+        onOpenBackupExport={() => setActiveView?.("backupExport")}
+      />
 
       {notice.length > 0 && <p className="text-sm">{notice}</p>}
       {error.length > 0 && <p className="text-sm text-destructive">{error}</p>}

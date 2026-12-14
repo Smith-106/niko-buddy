@@ -22,7 +22,7 @@ import {
 } from "lucide-react"
 import { searchWiki } from "@/lib/search"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
-import { DEBT_LEVEL_LABEL_KEYS, DashSeverity, DashItem, RewriteDialogState, extractChapterNumberFromTargetPath, formatDashItemDetail, mapFactCheckSeverity, mapLintSeverity, mapReviewSeverity } from "./dashboard-items"
+import { DashSeverity, DashItem, RewriteDialogState, extractChapterNumberFromTargetPath, formatDashItemDetail, mapFactCheckSeverity, mapLintSeverity, mapReviewSeverity } from "./dashboard-items"
 import { DebtBoardView } from "./debt-board-view"
 import { DoctorPanel } from "./doctor-panel"
 import { TextTransformPreviewDialog } from "@/components/novel/text-transform-preview-dialog"
@@ -744,59 +744,23 @@ function DashboardDebtAndFactSection({
   t,
   factReport,
   visibleFactItems,
-  debtReport,
 }: {
   t: DashboardTranslate
   factReport: FactCheckReport | null
   visibleFactItems: DashItem[]
-  debtReport: ForeshadowingDebtReport | null
 }) {
+  if (!factReport || visibleFactItems.length === 0) return null
   return (
-    <>
-      {factReport && visibleFactItems.length > 0 && (
-        <div className="border-t p-3">
-          <div className="mb-2 flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 text-muted-foreground" />
-            <h3 className="text-sm font-medium">{t("dashboard.section.factCheck")}</h3>
-            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-              {factReport.checkedChapterCount} {t("dashboard.section.chapters")}
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground">{t("dashboard.section.factCheckHint")}</p>
-        </div>
-      )}
-      {debtReport && debtReport.totalUnresolved > 0 && (
-        <div className="border-t p-3">
-          <div className="mb-2 flex items-center gap-2">
-            <AlertOctagon className="h-4 w-4 text-muted-foreground" />
-            <h3 className="text-sm font-medium">{t("dashboard.section.foreshadowingDebt")}</h3>
-            <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-              {t("dashboard.section.debtScore")}: {debtReport.debtScore}/100
-            </span>
-          </div>
-          <div className="mb-2 flex gap-2 text-xs">
-            <span className="flex items-center gap-1 text-destructive"><span className="inline-block h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden="true" />{debtReport.criticalCount} {t(DEBT_LEVEL_LABEL_KEYS.critical)}</span>
-            <span className="flex items-center gap-1 text-warning-foreground"><span className="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />{debtReport.warningCount} {t(DEBT_LEVEL_LABEL_KEYS.warning)}</span>
-          </div>
-          {debtReport.items.filter((item) => item.debtLevel !== "normal").map((item) => (
-            <div key={item.name} className="mb-1 rounded-md border bg-muted/30 p-2 text-xs">
-              <div className="flex items-center gap-2">
-                <span className={item.debtLevel === "critical" ? "text-destructive" : "text-warning-foreground"}>
-                  [{item.debtLevel === "critical" ? t(DEBT_LEVEL_LABEL_KEYS.critical) : t(DEBT_LEVEL_LABEL_KEYS.warning)}]
-                </span>
-                <span>{item.name}</span>
-              </div>
-              <p className="text-muted-foreground">
-                {item.status === "planted"
-                  ? t("dashboard.debt.plantedAgo", { chapter: item.plantedChapter, since: item.chaptersSincePlanted })
-                  : t("dashboard.debt.advancedAgo", { chapter: item.lastAdvancedChapter, since: item.chaptersSinceAdvanced })}
-              </p>
-              <p className="text-muted-foreground">{item.description}</p>
-            </div>
-          ))}
-        </div>
-      )}
-    </>
+    <div className="border-t p-3">
+      <div className="mb-2 flex items-center gap-2">
+        <ShieldAlert className="h-4 w-4 text-muted-foreground" />
+        <h3 className="text-sm font-medium">{t("dashboard.section.factCheck")}</h3>
+        <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+          {factReport.checkedChapterCount} {t("dashboard.section.chapters")}
+        </span>
+      </div>
+      <p className="text-xs text-muted-foreground">{t("dashboard.section.factCheckHint")}</p>
+    </div>
   )
 }
 
@@ -1005,7 +969,7 @@ function DashboardScrollBody({
   return (
     <div className="flex flex-1 flex-col overflow-y-auto scroll-fade-y">
       <DashboardIssueGroupsList t={t} noIssues={noIssues} grouped={grouped} collapsed={collapsed} toggleCollapse={toggleCollapse} renderDashCard={renderDashCard} />
-      <DashboardDebtAndFactSection t={t} factReport={factReport} visibleFactItems={visibleFactItems} debtReport={debtReport} />
+      <DashboardDebtAndFactSection t={t} factReport={factReport} visibleFactItems={visibleFactItems} />
       <DashboardChapterEcgSection t={t} debtReport={debtReport} emotionDebts={emotionDebts} chapterCount={chapterCount} />
       <DebtBoardView
         chaseDebts={chaseDebts}

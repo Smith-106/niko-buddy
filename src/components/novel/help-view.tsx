@@ -6,8 +6,8 @@
  *   - 本地关键词过滤（纯前端过滤，无磁盘/网络 IO）。
  *
  * ## 数据源
- *   - 无：静态文案（`HELP_SECTIONS`）。刻意不断言未经核实的快捷键与外部链接；
- *     未引用 i18n（不新增 i18n key，见任务约束）。
+ *   - 静态帮助文案（`HELP_SECTIONS`），快捷键列表复用 `@/lib/keyboard-shortcuts` 单一真源，
+ *     并提供直达「设置 → 使用说明」的交叉跳转入口。
  *
  * 中文 UI；只读；与项目无关（`projectPath` 保留统一签名，内部 void 以过 lint）。
  *
@@ -16,8 +16,11 @@
 
 import { useState } from "react"
 import { Search } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { KEYBOARD_SHORTCUTS, formatShortcutsSummaryZh } from "@/lib/keyboard-shortcuts"
+import { useWikiStore } from "@/stores/wiki-store"
 
 export interface HelpItem {
   readonly q: string
@@ -44,8 +47,8 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
         a: "不会。标注「只读」的视图只展示磁盘与配置现状，不写盘、不调模型；凡涉及写盘的操作都有明确按钮与二次确认。",
       },
       {
-        q: "「运行模板与记录（只读）」为什么不能编辑？",
-        a: "「运行模板与记录（只读）」用于查看内置写作模板和最近生成、审稿记录，仅供查阅，不会改写你的文稿或配置。",
+        q: "「工作流编排台」里哪些能改、哪些只读？",
+        a: "工作流编排台（WorkflowEditorView）支持编辑当前项目的工作流规则与阶段覆写（如工作流强度、多模型共识、门控后润色等，写入 .novel/workflow-config.json）；仅内置工作流模板清单与 .novel/run-events.jsonl 运行事件账本保持只读，不会改写你的正文文稿。",
       },
     ],
   },
@@ -63,7 +66,7 @@ export const HELP_SECTIONS: readonly HelpSection[] = [
       },
       {
         q: "操作以按钮为准还是快捷键为准？",
-        a: "所有核心功能都提供界面按钮与菜单入口，同时也支持高频快捷键：Ctrl/⌘+K 打开命令面板（直达章节、视图、设置与主题）、Ctrl/⌘+\\ 切换专注写作模式、Ctrl/⌘+J 展开或收起 AI 对话栏、Ctrl/⌘+, 打开设置中心、Ctrl/⌘+S 保存当前章节、Esc 关闭当前弹窗或抽屉。",
+        a: `所有核心功能都提供界面按钮与菜单入口，同时也支持高频快捷键：${formatShortcutsSummaryZh(KEYBOARD_SHORTCUTS)}。`,
       },
     ],
   },
@@ -117,10 +120,30 @@ export interface HelpViewProps {
 export function HelpView({ projectPath }: HelpViewProps) {
   void projectPath
   const [keyword, setKeyword] = useState("")
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
   const visible = filterHelpSections(HELP_SECTIONS, keyword)
 
   return (
-    <ReportPage testId="help-view" title="帮助" description="先搜索，再看对应说明。">
+    <ReportPage
+      testId="help-view"
+      title="帮助"
+      description="先搜索，再看对应说明。"
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="help-open-usage-guide"
+          onClick={() => {
+            setActiveSettingsCategory("usage-guide")
+            setActiveView("settings")
+          }}
+        >
+          打开使用说明与快捷键
+        </Button>
+      }
+    >
       <ReportSection title="下一步">
         <p className="text-base font-semibold">在下面搜一个词。没有匹配就换个说法，不要把整页当说明书往下读。</p>
         <div className="flex flex-wrap items-center gap-2.5 pt-1">

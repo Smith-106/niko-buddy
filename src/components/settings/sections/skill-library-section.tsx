@@ -1,82 +1,49 @@
-import { BookOpen, Sparkles, ShieldCheck } from "lucide-react"
+import { BookOpen, ExternalLink } from "lucide-react"
+import { useTranslation } from "react-i18next"
+import { Button } from "@/components/ui/button"
+import { useWikiStore } from "@/stores/wiki-store"
 
 /**
- * 技能库只读视图（SkillHub MVP，2026-08-29）。
- * 展示内置技能（skills/ 目录）的名称/描述/用途；只读浏览，不提供编辑。
- * 后续二期：分类筛选 + 收藏 + 拖拽排序（@dnd-kit）。
+ * 技能库设置入口卡片：直达统一技能库（UnifiedSkillLibraryView），
+ * 消除旧只读 3 卡片硬编码占位与失真文案。
  */
-
-interface SkillEntry {
-  id: string
-  name: string
-  description: string
-  usage: string
-  icon: typeof BookOpen
-  files: number
-}
-
-const SKILLS: SkillEntry[] = [
-  {
-    id: "de-ai-writing",
-    name: "去 AI 化写作",
-    description: "消除机械 AI 味：改写收敛、孪生对拍、影子遥测四因子。",
-    usage: "de-ai 批处理 / 草稿改写出口",
-    icon: ShieldCheck,
-    files: 2,
-  },
-  {
-    id: "good-writing",
-    name: "好文笔",
-    description: "文笔提升规则集：句式、节奏、感官细节、避免陈词滥调。",
-    usage: "写作提示词装配（good-writing 规则）",
-    icon: Sparkles,
-    files: 2,
-  },
-  {
-    id: "soulskill",
-    name: "作品灵魂",
-    description: "灵魂 Doc 视角库：Karpathy / 避避咚 / 避谣 等写作人格视角。",
-    usage: "角色灵魂装配（Soul Doc + 视角）",
-    icon: BookOpen,
-    files: 4,
-  },
-]
-
 export function SkillLibrarySection() {
+  const { t } = useTranslation()
+  const title = t("settings.sections.skillLibrary.title", {
+    defaultValue: "Skill Library",
+  })
+
   return (
-    <section className="space-y-4" aria-label="技能库">
-      <div>
-        <h2 className="text-lg font-semibold">技能库</h2>
-        <p className="text-sm text-muted-foreground">
-          内置写作技能（只读浏览）。技能随版本发布，编辑与自定义将在后续版本开放。
-        </p>
-      </div>
-      <div className="grid gap-3">
-        {SKILLS.map((skill) => {
-          const Icon = skill.icon
-          return (
-            <div
-              key={skill.id}
-              className="flex items-start gap-3 rounded-lg border p-3"
-            >
-              <Icon className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-medium">{skill.name}</h3>
-                  <span className="text-xs text-muted-foreground">
-                    {skill.files} 文件
-                  </span>
-                </div>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {skill.description}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  用途：{skill.usage}
-                </p>
-              </div>
-            </div>
-          )
-        })}
+    <section
+      className="space-y-4"
+      aria-label={title}
+      data-testid="skill-library-section"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-card p-4">
+        <div className="flex items-start gap-3">
+          <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold">{title}</h2>
+            <p className="text-sm text-muted-foreground">
+              {t("settings.sections.skillLibrary.description", {
+                defaultValue:
+                  "Browse, toggle, and customize built-in and custom de-AI, writing, and soul skills in the unified Skill Library.",
+              })}
+            </p>
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          data-testid="skill-library-open-unified"
+          onClick={() => useWikiStore.getState().setActiveView("skillLibrary")}
+        >
+          <ExternalLink className="h-4 w-4" />
+          {t("settings.sections.skillLibrary.openUnifiedBtn", {
+            defaultValue: "Open Skill Library",
+          })}
+        </Button>
       </div>
     </section>
   )

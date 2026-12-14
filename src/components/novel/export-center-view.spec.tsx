@@ -20,6 +20,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 import { fileExists, listDirectory, openFileLocation, openProjectFolder, readFile } from "@/commands/fs"
 import { toast } from "@/lib/toast"
 import type { ManuscriptExportHistoryEntry } from "@/lib/export/pdf-export-gate"
+import { useWikiStore } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { ExportCenterView, loadExportCenterSnapshot, manuscriptExportPath, type ManuscriptExportHistoryStore } from "./export-center-view"
 
@@ -63,7 +64,10 @@ function mockDraftOnlyChapter() {
   })
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  useWikiStore.setState({ project: null })
+})
 
 beforeEach(() => {
   listDirectoryMock.mockReset()
@@ -489,5 +493,58 @@ describe("ExportCenterView", () => {
     } finally {
       toastSpy.mockRestore()
     }
+  })
+
+  it("F15 回归：导出 EPUB 时透传项目名作为 meta.title（prop 优先，缺省回退 store project.name）", async () => {
+    mockOneFinalChapter()
+    const exportEpub = vi.fn().mockResolvedValue({
+      success: true,
+      exportedPath: "C:/proj/exports/complete-novel.epub",
+      chapterCount: 1,
+      message: "ok",
+    })
+
+    // 1. 显式传入 projectName
+    const { unmount } = render(
+      <ExportCenterView
+        projectPath="C:/proj"
+        projectName="Test Novel"
+        historyStore={createMemoryHistoryStore()}
+        actions={{ exportDocx: vi.fn(), exportEpub }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("export-center-count")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("export-epub-button"))
+    await waitFor(() => expect(exportEpub).toHaveBeenCalledTimes(1))
+    expect(exportEpub).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/proj",
+        exportPath: "C:/proj/exports/complete-novel.epub",
+        meta: { title: "Test Novel" },
+      }),
+    )
+    unmount()
+
+    // 2. 缺省 projectName 时回退读取 useWikiStore project.name
+    useWikiStore.setState({
+      project: { id: "p-epub", name: "Store Novel", path: "C:/proj" } as never,
+    })
+    render(
+      <ExportCenterView
+        projectPath="C:/proj"
+        historyStore={createMemoryHistoryStore()}
+        actions={{ exportDocx: vi.fn(), exportEpub }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("export-center-count")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("export-epub-button"))
+    await waitFor(() => expect(exportEpub).toHaveBeenCalledTimes(2))
+    expect(exportEpub).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/proj",
+        exportPath: "C:/proj/exports/complete-novel.epub",
+        meta: { title: "Store Novel" },
+      }),
+    )
   })
 })

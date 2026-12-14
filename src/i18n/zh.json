@@ -980,6 +980,7 @@
     "title": "待审阅",
     "clearResolved": "清除已解决",
     "clearAll": "清空全部",
+    "batchSkippedDestructive": "已跳过 {{count}} 条涉及文件写入、创建或删除的条目，请逐条确认后再执行。",
     "allClear": "一切正常，无需审阅",
     "allClearHint": "好小说是改出来的，继续创作下一章",
     "continueWriting": "继续写作",
@@ -1190,6 +1191,7 @@
         "title": "软件使用说明",
         "description": "常用教程和小说功能说明会在浏览器中打开，方便边看边配置。",
         "open": "打开",
+        "openHelp": "打开应用内帮助与常见问题",
         "links": {
           "fullGuideTitle": "Niko Buddy完整使用说明",
           "fullGuideDesc": "从安装、模型配置到资料库、小说创作流程的完整说明。",
@@ -1204,6 +1206,7 @@
           "commandPalette": "打开命令面板（搜章节、视图、设置与主题）",
           "focusMode": "切换专注写作模式",
           "aiChat": "展开 / 收起 AI 对话栏",
+          "peekDrawer": "专注模式下切换设定与上下文速览抽屉",
           "settings": "打开设置中心",
           "save": "保存当前章节",
           "escape": "关闭当前弹窗或抽屉"
@@ -1438,6 +1441,8 @@
         "dropLegacy": "删除旧版索引",
         "droppingLegacy": "正在清理…",
         "dropLegacyDone": "旧版索引已删除。",
+        "openMaintenance": "前往维护与体检清理",
+        "legacyStatusNote": "检测到 {{count}} 条旧版向量残留，如需安全清理（含二次确认）请前往「维护与体检 → 向量库健康」。",
         "reconcileDone": "索引对账：清理陈旧页 {{deleted}}，重建 {{upserted}}，未变更 {{unchanged}}，仍漂移 {{drifted}}。",
         "reconcileFailedPages": "索引对账：已清理 {{deleted}} 个陈旧页，{{failed}} 个页失败（仍漂移 {{drifted}}）。",
         "reconcileFailed": "索引对账失败：{{message}}",
@@ -1655,7 +1660,7 @@
         "writingPreference": {
           "add": "添加",
           "delete": "删除",
-          "description": "个性化审查打分与去 AI 味规则（v2.5.0 手动录入版，自动提炼将在 v2.6 提供）。",
+          "description": "手动配置本作的个性化审查打分权重与去 AI 味写作偏好。",
           "empty": "暂无写作偏好，添加一条开始个性化。",
           "preset": "偏好类型",
           "title": "写作偏好",
@@ -1802,6 +1807,12 @@
         "vectorNoProject": "请先打开项目",
         "vectorRefresh": "刷新",
         "vectorTitle": "向量库",
+        "openExportCenterTitle": "书稿导出（TXT / Word / EPUB / PDF）",
+        "openExportCenterDesc": "书稿导出已统一至导出中心，支持章节范围、草稿开关、TXT 排版选项与导出历史记录。",
+        "openExportCenterBtn": "前往导出中心",
+        "openMaintenanceTitle": "向量库健康与旧表清理",
+        "openMaintenanceDesc": "向量索引统计、压缩、对账校验以及带二次确认的旧版残留清理已统一至「维护与体检」。",
+        "openMaintenanceBtn": "前往维护与体检",
         "importStrategyFull": "完全覆盖（清除当前所有数据）",
         "importStrategyGlobalOnly": "仅导入全局配置（模型、UI偏好）",
         "importStrategyFullShort": "完全覆盖（清除当前所有数据）",
@@ -1986,6 +1997,7 @@
         "writerPluginStateNotSynced": "本项目未同步",
         "writerPluginSyncBtn": "同步本项目写作 Agent 配置",
         "writerPluginSyncing": "同步中…",
+        "writerPluginIncludeClaudeMd": "同时生成/更新项目 CLAUDE.md 镜像",
         "writerPluginNoProjectHint": "请先打开一个小说项目，再同步项目级写作 Agent 配置。",
         "writerPluginSyncSuccess": "已同步项目写作 Agent 配置（写入 {{written}} 个文件，未变更 {{unchanged}} 个文件）。",
         "writerPluginInstallGlobalBtn": "安装全局禁用版插件",
@@ -2008,6 +2020,11 @@
         "trustedRootsRemoveCancel": "取消",
         "trustedRootsErrorEmpty": "请先输入要添加的目录路径。",
         "trustedRootsErrorInvalid": "路径必须是合法的非根目录绝对路径，且不能包含 '.'、'..' 或编码穿越字符。"
+      },
+      "skillLibrary": {
+        "title": "技能库",
+        "description": "在统一技能库中浏览、启停与自定义去 AI 化写作、文笔润色和作品灵魂技能。",
+        "openUnifiedBtn": "打开统一技能库"
       }
     },
     "llm": "模型",
@@ -2606,7 +2623,7 @@
       "groupReview": "审改",
       "groupTools": "创作工具",
       "fanficMerge": "同人正典合并",
-      "dataManager": "数据管理",
+      "dataManager": "项目清理与重置",
       "workbench": "工作台",
       "followUpCenter": "跟进中心",
       "mainControl": "主控",
@@ -2870,7 +2887,7 @@
       "relatedChaptersEnabled": "四维反查相关章节",
       "relatedChaptersEnabledHint": "开启后注入 related 章节文本（roadmap R06/TASK-101 生产接线默认开）。",
       "referenceEnabled": "@ 引用注入",
-      "referenceEnabledHint": "开启后在生成中注入 @ 引用段（v2.5.0 默认开）。",
+      "referenceEnabledHint": "开启后在生成中注入 @ 引用段。默认开。",
       "sceneBreakdownEnabled": "场景拆解（阶段 1.5）",
       "sceneBreakdownEnabledHint": "开启后章节生成前先做场景拆解（scene-breakdown 锚点）。默认关。",
       "conditionalRoutingEnabled": "条件路由",
@@ -2887,7 +2904,9 @@
       "enableMultiAgentOutline": "多智能体协同大纲生成",
       "enableMultiAgentOutlineHint": "默认关闭。开启后，自主孵化器生成宏观总纲与分卷计划时启用多智能体协同推演，非取消失败时自动回退单智能体。",
       "enableUserMcpTools": "主控与写作会话注入用户 MCP 工具",
-      "enableUserMcpToolsHint": "默认关闭。开启后，全局主控与章节写作会话初始化时默认勾选注入已连接的用户 MCP 服务器工具（需在「MCP 工具」设置中启用且具备可信工作区授权）。",
+      "enableUserMcpToolsHint": "默认关闭。开启后，仅控制「全局主控」与「章节写作」会话初始化时默认勾选注入用户 MCP 工具（具体服务的启停、命令与远端传输授权仍在「设置 → MCP 工具」中统一管理，且需具备可信工作区授权）。",
+      "workflowOverrideNotice": "当前项目在「工作流编排台」启用了项目级覆写，运行时会优先于上方全局或默认配置生效：",
+      "workflowOverrideOpenEditor": "打开工作流编排台",
       "kbShadowCollectionSection": "KB 影子采集（R5 双臂）",
       "kbShadowCollectionHint": "双臂（baseline 全关 / experiment 全开）对 golden 34 参考库检索回归集逐例双跑，落 {项目}/.novel/telemetry/kb-shadow/dual-arm-*.jsonl；采集后 npm run eval:gov -- --shadow-input 消费（ADR-47 检索维实测解锁）。需先开启反 AI 遥测同意。",
       "kbShadowRunButton": "开始采集（golden 34 × 双臂）",
@@ -4977,7 +4996,7 @@
       "openLlmSettings": "前往模型设置",
       "openEmbeddingSettings": "向量检索设置",
       "openEmbeddingSettingsShort": "前往向量检索设置",
-      "openNovelSettings": "前往写作路由设置",
+      "openNovelSettings": "前往写作规则设置",
       "extractNotEmbeddingNote": "用于章节/大纲记忆抽取（非向量嵌入模型）；语义向量召回请在 Embedding 中单独配置。",
       "writingFollowsChatHint": "正文写作始终使用当前 AI 会话所选模型；若使用 Antigravity 订阅创作，请直接通过 ACP 面板或外部 MCP 驱动。",
       "primarySectionTitle": "当前主模型",
@@ -4999,7 +5018,7 @@
       "nextStepTitle": "当前状态",
       "noModelConfigured": "尚未配置可用模型，请先前往模型设置完成接入",
       "hasOverridesSummary": "部分环节已指定专用模型，其余环节跟随主模型运行。",
-      "allFollowPrimarySummary": "四个核心写作环节目前均跟随主模型运行，可在写作设置中为审稿、摘要或提取单独指定模型。",
+      "allFollowPrimarySummary": "四个核心写作环节目前均跟随主模型运行，可直接在下方为审稿、摘要、提取或可选角色单独指定模型。",
       "taskWriting": "正文写作",
       "taskReview": "章节审稿",
       "taskSummary": "剧情摘要",
@@ -5013,6 +5032,15 @@
       "taskPlanner": "规划/分镜",
       "taskPolish": "润色/返修",
       "taskCanonAudit": "正典审计"
+    },
+    "modelRoutesSummary": {
+      "title": "模型路由与 AGY 混合模式",
+      "description": "正文写作固定跟随当前 AI 会话模型；6 个分环节模型覆盖与 AGY 黄金混合配置已收敛至「模型路由」统一管理。",
+      "primaryModel": "主模型",
+      "followPrimary": "跟随主模型",
+      "overriddenCount": "已覆盖 {{count}} / {{total}} 个分环节",
+      "allFollowing": "6 个分环节均跟随主模型 / 审稿模型",
+      "openRoutesBtn": "打开模型路由"
     },
     "hybridCard": {
       "title": "AGY 黄金混合配置状态",
@@ -5029,7 +5057,7 @@
       "extractSummaryBothSet": "提取：{{extract}} · 摘要：{{summary}}",
       "extractSummaryPartial": "提取：{{extract}} · 摘要：{{summary}}",
       "extractSummaryMissing": "尚未指定专用提取/摘要模型；在下方取消「跟随」后即可分别指定轻量或本地模型。",
-      "extractSummaryMissingNoRoutes": "请先完成步骤 1 添加轻量 API 或本地 Ollama 模型，随后即可在此页或小说设置中指定提取与摘要模型。",
+      "extractSummaryMissingNoRoutes": "请先完成步骤 1 添加轻量 API 或本地 Ollama 模型，随后即可在此页直接指定提取与摘要模型。",
       "extractSummaryUnavailable": "已填模型（提取：{{extract}} · 摘要：{{summary}}），但对应服务商未启用或缺少有效 API Key / 端点，自动记忆提取当前未激活。",
       "stepAutoIngestTitle": "3. 保存定稿后自动提取记忆",
       "stepAutoIngestOn": "已开启：采纳草稿后自动更新人物、伏笔与正史记忆。",
@@ -6042,6 +6070,7 @@
   "sync.enabledHint": "关闭时后台调度器与一切自动触发全停，仅保留手动操作入口。",
   "sync.disabledNotice": "全局开关已关闭，后台调度器已停机",
   "sync.now": "立即同步",
+  "sync.openBackupExport": "前往备份与导出配置目标",
   "sync.nowDone": "已同步到版本 {{revision}}，裁决：{{decision}}",
   "sync.nowSkipped": "本次未执行：{{reason}}",
   "sync.schedule.interval": "后台同步间隔",
@@ -6241,6 +6270,9 @@
   "mcp.transport.override.saved": "已保存服务 {{serverId}} 的传输覆写",
   "mcp.transport.override.cleared": "已清除服务 {{serverId}} 的传输覆写",
   "mcp.transport.override.needServerId": "请先填写要覆写的服务 id",
+  "mcp.transport.projectPolicyTitle": "项目级远程传输安全策略",
+  "mcp.transport.projectPolicyHint": "作用于当前项目下的所有远端 MCP 传输（全局连接与 Bearer 凭据请在上方服务卡片中配置）。",
+  "mcp.manager.openSettings": "在设置中管理 MCP",
   "batchreplace.preview.title": "批量替换预览",
   "batchreplace.reason.empty_find_text": "查找内容为空",
   "batchreplace.reason.no_target_files": "没有目标文件",
@@ -6321,7 +6353,7 @@
     "placeholder": "图表"
   },
   "dataManager": {
-    "title": "数据管理",
+    "title": "项目清理与重置",
     "noProject": "请先打开一个项目再管理其数据。",
     "total": "本机数据共 {{size}}（.niko-buddy 数据域）",
     "refresh": "刷新",
@@ -6569,6 +6601,8 @@
     "settingsLiteraryPolish": "门后文学打磨",
     "settingsReviewModel": "审查模型",
     "settingsFollowChatModel": "跟随会话模型",
+    "settingsReviewModelFollowing": "跟随会话模型",
+    "settingsReviewModelManageInRoutes": "在模型路由中管理",
     "settingsWritingModelRemoved": "写作模型已移除：正文始终使用 AI 会话当前模型。",
     "settingsWritingModelDiscardedTitle": "写作模型配置已移除",
     "settingsWritingModelDiscardedBody": "旧配置里的写作模型「{{value}}」已被丢弃，正文现在始终使用 AI 会话当前模型。如果你希望继续用原来的模型写作，请在会话里切换到该模型。",
@@ -7001,7 +7035,7 @@
       "diagnosticsDesc": "健康检测/恢复/脱敏诊断包",
       "backup": "备份恢复",
       "backupDesc": "项目备份/导出/恢复",
-      "dataManager": "数据管理",
+      "dataManager": "项目清理与重置",
       "dataManagerDesc": "数据域隔离/清空/回收站/重置",
       "exportCenter": "导出中心",
       "exportCenterDesc": "统一导出全部格式与场景"
@@ -8468,5 +8502,8 @@
       "modelSame": "模型 {{model}}",
       "replayChain": "回放 {{before}} → {{after}}"
     }
+  },
+  "antiAi": {
+    "openSkillLibrary": "前往技能库管理"
   }
 }

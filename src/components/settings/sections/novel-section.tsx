@@ -11,17 +11,9 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { persistNovelConfigPatch, NovelConfigPersistError } from "@/lib/novel/control-plane"
 import { applyAntiAiTelemetryConsentOnProjectOpen, loadAntiAiTelemetryConsent, saveAntiAiTelemetryConsent } from "@/lib/novel/de-ai"
 import { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "@/lib/novel/memory"
-import { NOVEL_ROLE_TEMPERATURES, testNovelModel } from "@/lib/novel/tools"
-import type { TestableNovelModelTask } from "@/lib/novel/tools"
-import { ChatModelSelector } from "@/components/chat/chat-model-selector"
 import { WritingPreferenceSection } from "./writing-preference-section"
 import { NovelBaseSettingsSection } from "./novel-base-settings-section"
-import {
-  NovelAntigravityHybridCard,
-  NovelReviewAntigravityNotice,
-  openAntigravityAcpReviewerSlot,
-  resolveFirstSavedModelKey,
-} from "./novel-antigravity-hybrid-card"
+import { NovelModelRoutesSummaryCard } from "./novel-antigravity-hybrid-card"
 import { NovelSettingTooltip, NovelSwitchRow } from "./novel-section-panels"
 import {
   NovelCraftPresetPanel,
@@ -33,12 +25,8 @@ import { NOVEL_GROUP_HEADING_CLASS } from "./novel-section-style"
 import { CommitCsvInput, CommitNumberInput, CommitTextarea, CommitTextInput } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 import type {
-  EmbeddingConfig,
-  LlmConfig,
   NovelConfig,
-  ProviderConfigs,
   RevisionFeedbackWindowConfig,
-  SettingsCategoryId,
 } from "@/stores/wiki-store"
 import { TASK_PROMPT_KEYS } from "@/stores/wiki-store"
 import { CONSENSUS_DEBATE_ROUNDS_MAX, CONSENSUS_DEBATE_ROUNDS_MIN } from "@/lib/novel-config-defaults"
@@ -49,22 +37,6 @@ interface Props {
   draft: SettingsDraft
   setDraft: DraftSetter
 }
-
-type ModelFieldKey =
-  | "reviewModel"
-  | "summaryModel"
-  | "extractModel"
-  | "plannerModel"
-  | "polishModel"
-  | "canonAuditModel"
-
-interface ModelTestState {
-  loading: boolean
-  message: string
-  success: boolean
-}
-
-type ModelTestStates = Record<TestableNovelModelTask, ModelTestState | undefined>
 
 interface KbShadowRunState {
   running: boolean
@@ -82,56 +54,6 @@ const CONSENSUS_DIMENSION_KEYS = [
   "continuity",
   "pull",
 ] as const
-
-const MODEL_ITEMS: ReadonlyArray<{
-  task: TestableNovelModelTask
-  field: ModelFieldKey
-  wrapperClassName: string
-}> = [
-  { task: "review", field: "reviewModel", wrapperClassName: "space-y-2" },
-  { task: "summary", field: "summaryModel", wrapperClassName: "space-y-2" },
-  {
-    task: "extract",
-    field: "extractModel",
-    wrapperClassName: "space-y-2 rounded-md border border-primary/30 bg-primary/5 p-3",
-  },
-]
-
-const OPTIONAL_ROLE_MODEL_ITEMS: ReadonlyArray<{
-  task: TestableNovelModelTask
-  field: ModelFieldKey
-  temperature: number
-  followLabelKey: string
-}> = [
-  {
-    task: "planner",
-    field: "plannerModel",
-    temperature: NOVEL_ROLE_TEMPERATURES.planner,
-    followLabelKey: "novel.settings.followChatModel",
-  },
-  {
-    task: "polish",
-    field: "polishModel",
-    temperature: NOVEL_ROLE_TEMPERATURES.polish,
-    followLabelKey: "novel.settings.followChatModel",
-  },
-  {
-    task: "canon_audit",
-    field: "canonAuditModel",
-    temperature: NOVEL_ROLE_TEMPERATURES.canon_audit,
-    followLabelKey: "novel.settings.followReviewModel",
-  },
-]
-
-const INITIAL_TEST_STATES: ModelTestStates = {
-  writing: undefined,
-  review: undefined,
-  summary: undefined,
-  extract: undefined,
-  planner: undefined,
-  polish: undefined,
-  canon_audit: undefined,
-}
 
 function useNovelConfigUpdater({
   novelConfig,
@@ -181,52 +103,6 @@ function useNovelConfigUpdater({
     persistQueueRef.current = next
     return next
   }
-}
-
-function useNovelModelTester(llmConfig: LlmConfig, novelConfig: NovelConfig) {
-  const { t } = useTranslation()
-  const [testStates, setTestStates] = useState<ModelTestStates>(INITIAL_TEST_STATES)
-
-  const runModelTest = async (task: TestableNovelModelTask) => {
-    setTestStates((prev) => ({
-      ...prev,
-      [task]: {
-        loading: true,
-        message: t("novel.settings.testingModel"),
-        success: false,
-      },
-    }))
-
-    try {
-      const result = await testNovelModel(llmConfig, novelConfig, task)
-      const suffix = result.usedFallbackModel
-        ? task === "canon_audit" && Boolean(novelConfig.reviewModel?.trim())
-          ? t("novel.settings.testUsingReviewModel", { model: result.model })
-          : t("novel.settings.testUsingDefaultMainModel", { model: result.model })
-        : t("novel.settings.testUsingCurrentModel", { model: result.model })
-      setTestStates((prev) => ({
-        ...prev,
-        [task]: {
-          loading: false,
-          message: `${t("novel.settings.testSuccess")} ${suffix}`,
-          success: true,
-        },
-      }))
-    } catch (error) {
-      setTestStates((prev) => ({
-        ...prev,
-        [task]: {
-          loading: false,
-          message: t("novel.settings.testFailed", {
-            message: toErrorMessage(error),
-          }),
-          success: false,
-        },
-      }))
-    }
-  }
-
-  return { testStates, runModelTest }
 }
 
 function useAntiAiTelemetryState(projectPath?: string) {
@@ -312,282 +188,6 @@ function useAntiAiTelemetryState(projectPath?: string) {
     toggleAntiAiTelemetryConsent,
     runKbShadowCollection,
   }
-}
-
-function NovelModelOverrideRow({
-  ids,
-  task,
-  field,
-  modelValue,
-  fallbackInit,
-  followLabelKey,
-  temperature,
-  extraHintKey,
-  wrapperClassName,
-  testId,
-  extraFooter,
-  state,
-  onUpdateConfig,
-  onRunTest,
-}: {
-  ids: string
-  task: TestableNovelModelTask
-  field: ModelFieldKey
-  modelValue: string
-  fallbackInit: string
-  followLabelKey: string
-  temperature?: number
-  extraHintKey?: string
-  wrapperClassName: string
-  testId?: string
-  extraFooter?: React.ReactNode
-  state: ModelTestState | undefined
-  onUpdateConfig: (patch: Partial<NovelConfig>) => void
-  onRunTest: (task: TestableNovelModelTask) => void
-}) {
-  const { t } = useTranslation()
-  const isFollowing = !modelValue
-  const displayValue = isFollowing ? "" : modelValue
-  const modelLabelId = `${ids}-${field}`
-
-  return (
-    <div
-      data-testid={testId}
-      role="group"
-      aria-labelledby={modelLabelId}
-      className={wrapperClassName}
-    >
-      <div className="flex items-center gap-1.5">
-        <span id={modelLabelId} className="text-sm leading-none font-medium">
-          {t(`novel.settings.${field}`)}
-        </span>
-        {temperature !== undefined ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-            {t("novel.settings.roleTempTag", { temp: temperature })}
-          </span>
-        ) : null}
-        <NovelSettingTooltip tipKey={`${field}Hint`} />
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-2">
-          <label className="flex min-h-6 cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={isFollowing}
-              onChange={(e) => {
-                onUpdateConfig({
-                  [field]: e.target.checked ? "" : fallbackInit,
-                } as Partial<NovelConfig>)
-              }}
-              className="h-4 w-4"
-            />
-            <span className="text-sm">{t(followLabelKey)}</span>
-          </label>
-          <ChatModelSelector
-            value={displayValue}
-            onChange={(model) => onUpdateConfig({ [field]: model } as Partial<NovelConfig>)}
-            disabled={isFollowing}
-          />
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={state?.loading}
-          onClick={() => onRunTest(task)}
-        >
-          {state?.loading ? t("novel.settings.testingModel") : t("novel.settings.testModel")}
-        </Button>
-      </div>
-      {extraHintKey ? (
-        <p className="text-xs leading-5 text-muted-foreground">{t(extraHintKey)}</p>
-      ) : null}
-      {extraFooter}
-      {state?.message ? (
-        <p className={`text-xs ${state.success ? "text-success-foreground" : "text-destructive"}`}>
-          {state.message}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
-function NovelRoleTempLocksCard({ ids }: { ids: string }) {
-  const { t } = useTranslation()
-  return (
-    <div
-      data-testid="novel-role-temp-locks"
-      role="region"
-      aria-labelledby={`${ids}-role-temp-locks`}
-      className="space-y-1.5 rounded-md border bg-muted/30 p-3"
-    >
-      <h4 id={`${ids}-role-temp-locks`} className="text-sm font-medium">
-        {t("novel.settings.roleTempLockTitle")}
-      </h4>
-      <p className="text-xs leading-5 text-muted-foreground">
-        {t("novel.settings.roleTempLockHint")}
-      </p>
-      <div className="flex flex-wrap gap-1.5 font-mono text-xs">
-        <span
-          data-testid="novel-role-temp-planner"
-          className="rounded border bg-background px-2 py-0.5 text-foreground"
-        >
-          {t("novel.settings.roleTempBadgePlanner", { temp: NOVEL_ROLE_TEMPERATURES.planner })}
-        </span>
-        <span
-          data-testid="novel-role-temp-writing"
-          className="rounded border bg-background px-2 py-0.5 text-foreground"
-        >
-          {t("novel.settings.roleTempBadgeWriting", { temp: NOVEL_ROLE_TEMPERATURES.writing })}
-        </span>
-        <span
-          data-testid="novel-role-temp-polish"
-          className="rounded border bg-background px-2 py-0.5 text-foreground"
-        >
-          {t("novel.settings.roleTempBadgePolish", { temp: NOVEL_ROLE_TEMPERATURES.polish })}
-        </span>
-        <span
-          data-testid="novel-role-temp-review"
-          className="rounded border bg-background px-2 py-0.5 text-foreground"
-        >
-          {t("novel.settings.roleTempBadgeReviewAudit", { temp: NOVEL_ROLE_TEMPERATURES.review })}
-        </span>
-      </div>
-    </div>
-  )
-}
-
-function NovelCoreSettingsGroup({
-  ids,
-  draft,
-  setDraft,
-  llmConfig,
-  embeddingConfig,
-  providerConfigs,
-  defaultLlmModel,
-  aiChatModel,
-  hasProject,
-  testStates,
-  updateNovelConfig,
-  runModelTest,
-  onOpenSettingsCategory,
-  onOpenAntigravityReviewer,
-}: {
-  ids: string
-  draft: SettingsDraft
-  setDraft: DraftSetter
-  llmConfig: LlmConfig
-  embeddingConfig?: Partial<EmbeddingConfig> | null
-  providerConfigs?: ProviderConfigs | null
-  defaultLlmModel: string
-  aiChatModel: string
-  hasProject: boolean
-  testStates: ModelTestStates
-  updateNovelConfig: (patch: Partial<NovelConfig>) => Promise<void>
-  runModelTest: (task: TestableNovelModelTask) => Promise<void>
-  onOpenSettingsCategory: (category: SettingsCategoryId) => void
-  onOpenAntigravityReviewer: () => void
-}) {
-  const { t } = useTranslation()
-  const firstSavedModelKey = resolveFirstSavedModelKey(providerConfigs)
-  return (
-    <div className="space-y-2">
-      <h3 className={NOVEL_GROUP_HEADING_CLASS}>{t("novel.settings.title")}</h3>
-      <div className="grid gap-4 rounded-lg border p-4">
-        <NovelBaseSettingsSection draft={draft} setDraft={setDraft} updateNovelConfig={updateNovelConfig} />
-
-        <NovelAntigravityHybridCard
-          llmConfig={llmConfig}
-          novelConfig={draft.novelConfig}
-          embeddingConfig={embeddingConfig}
-          providerConfigs={providerConfigs}
-          defaultLlmModel={defaultLlmModel}
-          aiChatModel={aiChatModel}
-          hasProject={hasProject}
-          onUpdateNovelConfig={(patch) => void updateNovelConfig(patch)}
-          onOpenSettingsCategory={onOpenSettingsCategory}
-          onOpenAntigravityReviewer={onOpenAntigravityReviewer}
-        />
-
-        {MODEL_ITEMS.map((item) => (
-          <NovelModelOverrideRow
-            key={item.task}
-            ids={ids}
-            task={item.task}
-            field={item.field}
-            modelValue={draft.novelConfig[item.field] || ""}
-            fallbackInit={aiChatModel?.trim() || firstSavedModelKey || " "}
-            followLabelKey="novel.settings.followChatModel"
-            extraHintKey={item.task === "extract" ? "novel.settings.extractModelHint" : undefined}
-            extraFooter={
-              item.task === "review" ? (
-                <NovelReviewAntigravityNotice
-                  hasProject={hasProject}
-                  reviewBeforeSave={Boolean(draft.novelConfig.reviewBeforeSave)}
-                  onOpenAntigravityReviewer={onOpenAntigravityReviewer}
-                  onOpenExternalControl={() => onOpenSettingsCategory("external-control")}
-                  onDisableReviewBeforeSave={() => void updateNovelConfig({ reviewBeforeSave: false })}
-                />
-              ) : item.task === "extract" ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
-                    data-testid="novel-extract-open-embedding"
-                    onClick={() => onOpenSettingsCategory("embedding")}
-                  >
-                    {t("novel.modelRoutes.openEmbeddingSettingsShort", {
-                      defaultValue: "前往向量检索设置",
-                    })}
-                  </Button>
-                </div>
-              ) : null
-            }
-            wrapperClassName={item.wrapperClassName}
-            state={testStates[item.task]}
-            onUpdateConfig={updateNovelConfig}
-            onRunTest={runModelTest}
-          />
-        ))}
-
-        <NovelRoleTempLocksCard ids={ids} />
-
-        <div className="space-y-3 border-t pt-3">
-          <div className="space-y-1">
-            <h4 className="text-sm font-medium">{t("novel.settings.optionalRoleModelsTitle")}</h4>
-            <p className="text-xs leading-5 text-muted-foreground">
-              {t("novel.settings.optionalRoleModelsHint")}
-            </p>
-          </div>
-          {OPTIONAL_ROLE_MODEL_ITEMS.map((item) => {
-            const fallbackInit =
-              item.task === "canon_audit"
-                ? draft.novelConfig.reviewModel?.trim() || aiChatModel?.trim() || firstSavedModelKey || " "
-                : aiChatModel?.trim() || firstSavedModelKey || " "
-            return (
-              <NovelModelOverrideRow
-                key={item.task}
-                ids={ids}
-                task={item.task}
-                field={item.field}
-                modelValue={draft.novelConfig[item.field] || ""}
-                fallbackInit={fallbackInit}
-                followLabelKey={item.followLabelKey}
-                temperature={item.temperature}
-                wrapperClassName="space-y-2"
-                testId={`novel-optional-role-${item.task}`}
-                state={testStates[item.task]}
-                onUpdateConfig={updateNovelConfig}
-                onRunTest={runModelTest}
-              />
-            )
-          })}
-        </div>
-      </div>
-    </div>
-  )
 }
 
 function NovelConsensusSection({
@@ -994,6 +594,7 @@ function NovelAntiAiTelemetrySection({
 export function NovelSection({ draft, setDraft }: Props) {
   const { t } = useTranslation()
   const setNovelConfigStore = useWikiStore((s) => s.setNovelConfig)
+  const storeNovelConfig = useWikiStore((s) => s.novelConfig)
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const embeddingConfig = useWikiStore((s) => s.embeddingConfig)
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
@@ -1001,13 +602,6 @@ export function NovelSection({ draft, setDraft }: Props) {
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const project = useWikiStore((s) => s.project)
   const setActiveView = useWikiStore((s) => s.setActiveView)
-  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
-
-  const handleOpenSettingsCategory = (category: SettingsCategoryId) => {
-    setActiveSettingsCategory?.(category)
-    setActiveView?.("settings")
-  }
-  const handleOpenAntigravityReviewer = () => openAntigravityAcpReviewerSlot(setActiveView)
 
   const ids = useId()
   const availableWritingSkills = useProjectAvailableWritingSkills(project?.path)
@@ -1018,7 +612,6 @@ export function NovelSection({ draft, setDraft }: Props) {
     projectPath: project?.path,
     setNovelConfigStore,
   })
-  const { testStates, runModelTest } = useNovelModelTester(llmConfig, draft.novelConfig)
   const {
     antiAiTelemetryConsent,
     consentError,
@@ -1041,22 +634,26 @@ export function NovelSection({ draft, setDraft }: Props) {
           </p>
         </div>
 
-        <NovelCoreSettingsGroup
-          ids={ids}
-          draft={draft}
-          setDraft={setDraft}
+        <NovelModelRoutesSummaryCard
           llmConfig={llmConfig}
+          novelConfig={storeNovelConfig ?? draft.novelConfig}
           embeddingConfig={embeddingConfig}
           providerConfigs={providerConfigs}
-          defaultLlmModel={defaultLlmModel}
           aiChatModel={aiChatModel}
-          hasProject={Boolean(project?.path?.trim())}
-          testStates={testStates}
-          updateNovelConfig={updateNovelConfig}
-          runModelTest={runModelTest}
-          onOpenSettingsCategory={handleOpenSettingsCategory}
-          onOpenAntigravityReviewer={handleOpenAntigravityReviewer}
+          defaultLlmModel={defaultLlmModel}
+          onOpenModelRoutes={() => setActiveView?.("modelRoutes")}
         />
+
+        <div className="space-y-2">
+          <h3 className={NOVEL_GROUP_HEADING_CLASS}>{t("novel.settings.title")}</h3>
+          <div className="grid gap-4 rounded-lg border p-4">
+            <NovelBaseSettingsSection
+              draft={draft}
+              setDraft={setDraft}
+              updateNovelConfig={updateNovelConfig}
+            />
+          </div>
+        </div>
 
         {/* 多模型共识（consensus feature）：关闭时零行为变更 */}
         <NovelConsensusSection

@@ -22,7 +22,10 @@ import DefaultExport from "./sync-settings"
 
 const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string, _options?: Record<string, unknown>) => key),
-  state: { project: null as { path: string } | null },
+  state: {
+    project: null as { path: string } | null,
+    setActiveView: vi.fn(),
+  },
   isTauri: vi.fn(() => true),
   getDeviceId: vi.fn(() => "dev-1"),
   cloudBackupStatus: vi.fn(),
@@ -202,6 +205,15 @@ describe("SyncSettingsSection — 导出与降级路径", () => {
     await waitFor(() => {
       expect(mocks.cloudBackupStatus).toHaveBeenCalledWith("/p/store")
     })
+  })
+
+  it("点击「前往备份与导出配置目标」跳转到 backupExport 视图", async () => {
+    render(<SyncSettingsSection projectPath={PATH} />)
+    await waitFor(() => {
+      expect(mocks.cloudBackupStatus).toHaveBeenCalledWith(PATH)
+    })
+    fireEvent.click(screen.getByTestId("sync-settings-open-backup-export"))
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("backupExport")
   })
 })
 

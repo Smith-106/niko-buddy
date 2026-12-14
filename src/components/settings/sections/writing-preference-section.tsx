@@ -228,7 +228,7 @@ export function WritingPreferenceSection() {
         </h3>
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.novel.writingPreference.description", {
-            defaultValue: "个性化审查打分与去 AI 味规则（v2.5.0 手动录入版，自动提炼将在 v2.6 提供）。",
+            defaultValue: "Manually configure personalized review scoring weights and de-AI writing preferences for this project.",
           })}
         </p>
       </div>

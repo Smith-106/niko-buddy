@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useWikiStore } from "@/stores/wiki-store"
 import {
-  dropLegacyVectorTable,
   embedAllPages,
   getEmbeddingCount,
   getLastEmbeddingError,
@@ -142,10 +141,7 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
   const [reindex, setReindex] = useState<ReindexState>({ kind: "idle" })
   /** 重索引尾部的对账结果（B4）；失败/跳过都要可见，不得静默。 */
   const [reconcileOutcome, setReconcileOutcome] = useState<EmbeddingReconcileOutcome | null>(null)
-  const [legacyDropped, setLegacyDropped] = useState(false)
-  const [droppingLegacy, setDroppingLegacy] = useState(false)
   const reindexingRef = useRef(false)
-  const droppingLegacyRef = useRef(false)
   const nextReindexSignal = useReindexAbortController()
 
   const refreshStats = useCallback(async () => {
@@ -190,25 +186,7 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
     }
   }, [project, embeddingConfig, nextReindexSignal, refreshStats])
 
-  const handleDropLegacy = useCallback(async () => {
-    /* v8 ignore next */
-    if (!project || droppingLegacyRef.current) return
-    droppingLegacyRef.current = true
-    setDroppingLegacy(true)
-    try {
-      await dropLegacyVectorTable(project.path)
-      setLegacyCount(0)
-      setLegacyDropped(true)
-    } catch (error) {
-      // vector_drop_legacy 无本地 catch：此处承接，否则裸 await rejection 沿 onClick 冒泡为 unhandled rejection
-      setLastError(toErrorMessage(error))
-    } finally {
-      droppingLegacyRef.current = false
-      setDroppingLegacy(false)
-    }
-  }, [project])
-
-  return { chunkCount, legacyCount, lastError, reindex, reconcileOutcome, legacyDropped, droppingLegacy, handleReindex, handleDropLegacy }
+  return { chunkCount, legacyCount, lastError, reindex, reconcileOutcome, handleReindex }
 }
 
 interface EmbeddingSectionHeaderProps {
@@ -452,14 +430,12 @@ interface EmbeddingStatsCardProps {
   lastError: string | null
   reindex: ReindexState
   reconcileOutcome: EmbeddingReconcileOutcome | null
-  legacyDropped: boolean
-  droppingLegacy: boolean
   onReindex: () => void
-  onDropLegacy: () => void
+  onOpenMaintenance: () => void
 }
 
 function EmbeddingStatsCard({
-  hasProject, chunkCount, legacyCount, lastError, reindex, reconcileOutcome, legacyDropped, droppingLegacy, onReindex, onDropLegacy,
+  hasProject, chunkCount, legacyCount, lastError, reindex, reconcileOutcome, onReindex, onOpenMaintenance,
 }: EmbeddingStatsCardProps) {
   const { t } = useTranslation()
   const showLegacyMigration = legacyCount > 0 && (chunkCount === null || chunkCount === 0)
@@ -486,9 +462,14 @@ function EmbeddingStatsCard({
               : t("settings.sections.embedding.reindexAll")}
           </Button>
           {legacyCount > 0 && (
-            <Button type="button" variant="outline" size="sm" onClick={onDropLegacy} disabled={!hasProject || droppingLegacy} aria-busy={droppingLegacy || undefined}>
-              {droppingLegacy ? <Loader2 aria-hidden="true" className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
-              {droppingLegacy ? t("settings.sections.embedding.droppingLegacy") : t("settings.sections.embedding.dropLegacy")}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="embedding-open-maintenance"
+              onClick={onOpenMaintenance}
+            >
+              {t("settings.sections.embedding.openMaintenance", { defaultValue: "Clean in Maintenance" })}
             </Button>
           )}
         </div>
@@ -498,8 +479,13 @@ function EmbeddingStatsCard({
           </p>
         )}
         <EmbeddingReconcileStatus outcome={reconcileOutcome} />
-        {legacyDropped && (
-          <p className="text-xs text-muted-foreground">{t("settings.sections.embedding.dropLegacyDone")}</p>
+        {legacyCount > 0 && (
+          <p className="text-xs text-muted-foreground" data-testid="embedding-legacy-status">
+            {t("settings.sections.embedding.legacyStatusNote", {
+              count: legacyCount,
+              defaultValue: "Detected {{count}} legacy vector row(s). Go to Maintenance -> Vector Health for confirmed cleanup.",
+            })}
+          </p>
         )}
         {lastError && (
           <div className="space-y-1">
@@ -522,11 +508,15 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
   const embeddingConfig = useWikiStore((s) => s.embeddingConfig)
   const offlineMode = useWikiStore((s) => s.offlineMode)
   const setOfflineMode = useWikiStore((s) => s.setOfflineMode)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const [expanded, setExpanded] = useState(false)
   const probe = useEmbeddingModelProbe(draft)
   const stats = useEmbeddingIndexStats(project, embeddingConfig)
   const hasConfig = Boolean(draft.embeddingEndpoint || draft.embeddingModel)
   const handleOpenPanel = useCallback(() => setExpanded((prev) => !prev), [])
+  const handleOpenMaintenance = useCallback(() => {
+    setActiveSettingsCategory?.("maintenance")
+  }, [setActiveSettingsCategory])
 
   return (
     <div className="space-y-4">
@@ -587,10 +577,8 @@ export function EmbeddingSection({ draft, setDraft }: Props) {
               lastError={stats.lastError}
               reindex={stats.reindex}
               reconcileOutcome={stats.reconcileOutcome}
-              legacyDropped={stats.legacyDropped}
-              droppingLegacy={stats.droppingLegacy}
               onReindex={stats.handleReindex}
-              onDropLegacy={stats.handleDropLegacy}
+              onOpenMaintenance={handleOpenMaintenance}
             />
           </div>
         )}

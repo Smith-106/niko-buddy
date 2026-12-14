@@ -24,16 +24,9 @@ const mocks = vi.hoisted(() => {
     exportBackup: vi.fn(),
     cancelBackup: vi.fn(async () => {}),
     importBackup: vi.fn(),
-    exportNovelDocx: vi.fn(),
-    exportNovelEpub: vi.fn(),
-    revealInFileManager: vi.fn(),
-    countFinalChapters: vi.fn(),
-    countVectorChunks: vi.fn(),
-    legacyVectorRowCount: vi.fn(),
-    dropLegacyVectorTable: vi.fn(),
     runCanonHistoryBackfill: vi.fn(),
-    listen: vi.fn(),
-    unlisten: vi.fn(),
+    setActiveView: vi.fn(),
+    setActiveSettingsCategory: vi.fn(),
     project: { path: "E:/Novel", name: "Test Novel" },
   }
 })
@@ -52,47 +45,26 @@ vi.mock("@/lib/backup/import", () => ({
   importBackup: mocks.importBackup,
 }))
 
-vi.mock("@/lib/novel/export", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/export")>()
-  return {
-    ...actual,
-      exportNovelDocx: mocks.exportNovelDocx,
-      exportNovelEpub: mocks.exportNovelEpub,
-      countFinalChapters: mocks.countFinalChapters,
-    
-  }
-})
-
-vi.mock("@/lib/reveal-in-file-manager", () => ({
-  revealInFileManager: mocks.revealInFileManager,
-}))
-
 vi.mock("@/lib/novel/canon-backfill", () => ({
   runCanonHistoryBackfill: mocks.runCanonHistoryBackfill,
-}))
-
-vi.mock("@/lib/embedding", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/embedding")>()
-  return {
-    ...actual,
-      countVectorChunks: mocks.countVectorChunks,
-      legacyVectorRowCount: mocks.legacyVectorRowCount,
-      dropLegacyVectorTable: mocks.dropLegacyVectorTable,
-    
-  }
-})
-
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: mocks.listen,
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: { project: { path: string; name: string } | null }) => unknown) =>
-        selector({ project: mocks.project }),
-    
+    useWikiStore: (
+      selector: (s: {
+        project: { path: string; name: string } | null
+        setActiveView: typeof mocks.setActiveView
+        setActiveSettingsCategory: typeof mocks.setActiveSettingsCategory
+      }) => unknown,
+    ) =>
+      selector({
+        project: mocks.project,
+        setActiveView: mocks.setActiveView,
+        setActiveSettingsCategory: mocks.setActiveSettingsCategory,
+      }),
   }
 })
 
@@ -129,22 +101,11 @@ beforeEach(() => {
   mocks.t.mockClear()
   mocks.exportBackup.mockReset()
   mocks.importBackup.mockReset()
-  mocks.exportNovelDocx.mockReset()
-  mocks.exportNovelEpub.mockReset()
-  mocks.revealInFileManager.mockReset()
-  mocks.countFinalChapters.mockReset()
-  mocks.countVectorChunks.mockReset()
-  mocks.legacyVectorRowCount.mockReset()
-  mocks.dropLegacyVectorTable.mockReset()
   mocks.runCanonHistoryBackfill.mockReset()
-  mocks.listen.mockReset()
-  mocks.unlisten.mockReset()
+  mocks.setActiveView.mockReset()
+  mocks.setActiveSettingsCategory.mockReset()
   mocks.exportBackup.mockResolvedValue(exportResult())
   mocks.importBackup.mockResolvedValue(importResult())
-  mocks.countFinalChapters.mockResolvedValue(3)
-  mocks.countVectorChunks.mockResolvedValue(12)
-  mocks.legacyVectorRowCount.mockResolvedValue(0)
-  mocks.listen.mockResolvedValue(mocks.unlisten)
   confirmMock = vi.fn(() => true)
   setConfirmDialogHandler((opts) => confirmMock(opts.message))
 })
@@ -582,265 +543,26 @@ describe("DataManagementSection", () => {
     expect(screen.queryByText("import done")).not.toBeInTheDocument()
   })
 
-  it("docx export success: shows success block with chapter count", async () => {
-    mocks.exportNovelDocx.mockResolvedValueOnce({
-      success: true,
-      exportedPath: "E:/Novel/complete-novel.docx",
-      chapterCount: 12,
-      message: "exported 12 chapters",
-    })
+  it("manuscript export deep-link card navigates to ExportCenterView and removes legacy DOCX/EPUB cards", () => {
     render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.docxExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.docxExportSuccess")).toBeInTheDocument()
-    })
-    expect(screen.getByText("settings.sections.dataManagement.docxExportCount")).toBeInTheDocument()
-    expect(mocks.exportNovelDocx).toHaveBeenCalledWith({
-      projectPath: "E:/Novel",
-      exportPath: "E:/Novel/complete-novel.docx",
-    })
+    expect(screen.queryByText("settings.sections.dataManagement.docxExportButton")).not.toBeInTheDocument()
+    expect(screen.queryByText("settings.sections.dataManagement.epubExportButton")).not.toBeInTheDocument()
+    expect(screen.getByText("settings.sections.dataManagement.openExportCenterTitle")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.dataManagement.openExportCenterDesc")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("data-management-open-export-center"))
+    expect(mocks.setActiveView).toHaveBeenCalledWith("exportCenter")
   })
 
-  it("docx export failure: shows message and no success block", async () => {
-    mocks.exportNovelDocx.mockResolvedValueOnce({
-      success: false,
-      exportedPath: "",
-      chapterCount: 0,
-      message: "pack failed",
-    })
+  it("maintenance deep-link card navigates to Settings -> maintenance and removes duplicate VectorStoreCard", () => {
     render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.docxExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("pack failed")).toBeInTheDocument()
-    })
-    expect(screen.queryByText("settings.sections.dataManagement.docxExportSuccess")).not.toBeInTheDocument()
-  })
+    expect(screen.queryByText("settings.sections.dataManagement.vectorTitle")).not.toBeInTheDocument()
+    expect(screen.queryByText("settings.sections.dataManagement.vectorCleanButton")).not.toBeInTheDocument()
+    expect(screen.getByText("settings.sections.dataManagement.openMaintenanceTitle")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.dataManagement.openMaintenanceDesc")).toBeInTheDocument()
 
-  it("docx export throws: String(err) shown", async () => {
-    mocks.exportNovelDocx.mockRejectedValueOnce(new Error("invoke boom"))
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.docxExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("Error: invoke boom")).toBeInTheDocument()
-    })
-  })
-
-  it("docx export button disabled without a project", () => {
-    mocks.project.path = ""
-    render(<DataManagementSection />)
-    expect(screen.getByText("settings.sections.dataManagement.docxExportButton")).toBeDisabled()
-    mocks.project.path = "E:/Novel"
-  })
-
-  it("docx export disabled with zero final chapters and shows empty-state hint", async () => {
-    mocks.countFinalChapters.mockResolvedValue(0)
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.docxEmptyChapters")).toBeInTheDocument()
-    })
-    expect(screen.getByText("settings.sections.dataManagement.docxExportButton")).toBeDisabled()
-    expect(screen.queryByText("settings.sections.dataManagement.docxNoProject")).not.toBeInTheDocument()
-  })
-
-  it("docx export shows 请先打开项目 hint without a project", async () => {
-    mocks.project.path = ""
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.docxNoProject")).toBeInTheDocument()
-    })
-    mocks.project.path = "E:/Novel"
-  })
-
-  it("epub export success: shows success block with chapter count (54 ⑥)", async () => {
-    mocks.exportNovelEpub.mockResolvedValueOnce({
-      success: true,
-      exportedPath: "E:/Novel/complete-novel.epub",
-      chapterCount: 12,
-      message: "exported 12 chapters",
-    })
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.epubExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.epubExportSuccess")).toBeInTheDocument()
-    })
-    expect(mocks.exportNovelEpub).toHaveBeenCalledWith({
-      projectPath: "E:/Novel",
-      exportPath: "E:/Novel/complete-novel.epub",
-      // F15（user -1.2 回归钉）：EPUB 必须注入项目名作 title，阅读器不再显示缺省书名
-      meta: { title: "Test Novel" },
-    })
-  })
-
-  it("epub export success: open-folder button calls revealInFileManager with exportedPath (55 W1-2)", async () => {
-    mocks.exportNovelEpub.mockResolvedValueOnce({
-      success: true,
-      exportedPath: "E:/Novel/complete-novel.epub",
-      chapterCount: 12,
-      message: "exported 12 chapters",
-    })
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.epubExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.epubExportSuccess")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.openFolder"))
-    expect(mocks.revealInFileManager).toHaveBeenCalledTimes(1)
-    // 消费链穿透: 断言真实契约字段 exportedPath (54 P1-b 教训: 禁近似字段名)
-    expect(mocks.revealInFileManager).toHaveBeenCalledWith("E:/Novel/complete-novel.epub")
-  })
-
-  it("docx export success: open-folder button calls revealInFileManager with exportedPath (55 W1-2)", async () => {
-    mocks.exportNovelDocx.mockResolvedValueOnce({
-      success: true,
-      exportedPath: "E:/Novel/complete-novel.docx",
-      chapterCount: 12,
-      message: "exported 12 chapters",
-    })
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.docxExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.docxExportSuccess")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.openFolder"))
-    expect(mocks.revealInFileManager).toHaveBeenCalledTimes(1)
-    expect(mocks.revealInFileManager).toHaveBeenCalledWith("E:/Novel/complete-novel.docx")
-  })
-
-  it("export failure: open-folder button not rendered (55 W1-2 negative)", async () => {
-    mocks.exportNovelEpub.mockResolvedValueOnce({
-      success: false,
-      exportedPath: "",
-      chapterCount: 0,
-      message: "zip failed",
-    })
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.epubExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("zip failed")).toBeInTheDocument()
-    })
-    expect(screen.queryByText("settings.sections.dataManagement.openFolder")).not.toBeInTheDocument()
-  })
-
-  it("epub export failure: shows message and no success block", async () => {
-    mocks.exportNovelEpub.mockResolvedValueOnce({
-      success: false,
-      exportedPath: "",
-      chapterCount: 0,
-      message: "zip failed",
-    })
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.epubExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("zip failed")).toBeInTheDocument()
-    })
-    expect(screen.queryByText("settings.sections.dataManagement.epubExportSuccess")).not.toBeInTheDocument()
-  })
-
-  it("epub export disabled without a project with epubNoProject hint", async () => {
-    mocks.project.path = ""
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.epubNoProject")).toBeInTheDocument()
-    })
-    expect(screen.getByText("settings.sections.dataManagement.epubExportButton")).toBeDisabled()
-    mocks.project.path = "E:/Novel"
-  })
-
-  it("docx export progress: docx-export-progress event drives the progress bar", async () => {
-    render(<DataManagementSection />)
-    expect(mocks.listen).toHaveBeenCalledWith(
-      "docx-export-progress",
-      expect.any(Function),
-    )
-    const handler = mocks.listen.mock.calls[0][1] as (event: { payload: { current: number; total: number } }) => void
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.docxExportButton"))
-    act(() => {
-      handler({ payload: { current: 1, total: 3 } })
-    })
-    expect(screen.getByText("settings.sections.dataManagement.docxExportProgress")).toBeInTheDocument()
-    expect(mocks.t).toHaveBeenCalledWith("settings.sections.dataManagement.docxExportProgress", expect.objectContaining({ current: 1, total: 3 }))
-    act(() => {
-      handler({ payload: { current: 3, total: 3 } })
-    })
-  })
-
-  it("vector store: shows chunk and legacy counts", async () => {
-    mocks.legacyVectorRowCount.mockResolvedValue(7)
-    render(<DataManagementSection />)
-    expect(screen.getByText("settings.sections.dataManagement.vectorTitle")).toBeInTheDocument()
-    await waitFor(() => {
-      expect(mocks.countVectorChunks).toHaveBeenCalledWith("E:/Novel")
-      expect(mocks.legacyVectorRowCount).toHaveBeenCalledWith("E:/Novel")
-    })
-    expect(screen.getByText("12")).toBeInTheDocument()
-    expect(screen.getByText("7")).toBeInTheDocument()
-  })
-
-  it("vector store: clean legacy double-confirms then drops and refreshes counts", async () => {
-    confirmMock.mockReset().mockReturnValue(true)
-    mocks.legacyVectorRowCount.mockResolvedValue(5)
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("5")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
-    await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledTimes(2)
-    })
-    await waitFor(() => {
-      expect(mocks.dropLegacyVectorTable).toHaveBeenCalledWith("E:/Novel")
-      expect(mocks.countVectorChunks).toHaveBeenCalledTimes(2)
-    })
-  })
-
-  it("vector store: first confirm cancel aborts the cleanup", async () => {
-    confirmMock.mockReset().mockReturnValue(false)
-    mocks.legacyVectorRowCount.mockResolvedValue(5)
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("5")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
-    await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledTimes(1)
-    })
-    expect(mocks.dropLegacyVectorTable).not.toHaveBeenCalled()
-  })
-
-  it("vector store: clean button disabled when legacy rows are zero", async () => {
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("settings.sections.dataManagement.vectorCleanButton")).toBeInTheDocument()
-    })
-    expect(screen.getByText("settings.sections.dataManagement.vectorCleanButton")).toBeDisabled()
-  })
-
-  it("vector store: 清理失败必须显式提示（旧实现只有 finally：无 catch、无 UI 反馈）", async () => {
-    confirmMock.mockReset().mockReturnValue(true)
-    mocks.legacyVectorRowCount.mockResolvedValue(5)
-    mocks.dropLegacyVectorTable.mockRejectedValue(new Error("vault locked"))
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("5")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
-    await waitFor(() => {
-      const alert = screen.getByTestId("vector-clean-error")
-      expect(alert).toHaveAttribute("role", "alert")
-      // 本地化引导（mock 的 t 返回 key）+ 原始诊断都必须可见
-      expect(alert.textContent).toContain("settings.sections.dataManagement.vectorCleanFailed")
-      expect(alert.textContent).toContain("vault locked")
-    })
-  })
-
-  it("vector store: countFinalChapters 失败不得变成未处理 rejection（计数回退为空）", async () => {
-    mocks.countFinalChapters.mockRejectedValue(new Error("db locked"))
-    render(<DataManagementSection />)
-    // 若缺 catch，这里会抛出未处理 rejection 并让用例失败
-    await waitFor(() => {
-      expect(mocks.countFinalChapters).toHaveBeenCalledWith("E:/Novel")
-    })
-    expect(screen.queryByTestId("vector-clean-error")).toBeNull()
+    fireEvent.click(screen.getByTestId("data-management-open-maintenance"))
+    expect(mocks.setActiveSettingsCategory).toHaveBeenCalledWith("maintenance")
   })
 
   it("canon backfill calls the current project path and shows the report", async () => {
@@ -943,32 +665,6 @@ describe("DataManagementSection", () => {
     expect(orphans).toHaveLength(0)
   })
 
-  it("epub export progress: epub-export-progress 事件驱动进度条", async () => {
-    render(<DataManagementSection />)
-    // 第二个 listen 在首个 await 之后：先放行微任务
-    await flushAsync()
-    expect(mocks.listen).toHaveBeenCalledWith(
-      "epub-export-progress",
-      expect.any(Function),
-    )
-    const handler = mocks.listen.mock.calls[1][1] as (event: { payload: { current: number; total: number } }) => void
-    act(() => {
-      handler({ payload: { current: 2, total: 5 } })
-    })
-    expect(screen.getByText("settings.sections.dataManagement.epubExportProgress")).toBeInTheDocument()
-    expect(mocks.t).toHaveBeenCalledWith("settings.sections.dataManagement.epubExportProgress", expect.objectContaining({ current: 2, total: 5 }))
-  })
-
-  it("epub export throws: String(err) shown, 无成功块", async () => {
-    mocks.exportNovelEpub.mockRejectedValueOnce(new Error("epub invoke down"))
-    render(<DataManagementSection />)
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.epubExportButton"))
-    await waitFor(() => {
-      expect(screen.getByText("Error: epub invoke down")).toBeInTheDocument()
-    })
-    expect(screen.queryByText("settings.sections.dataManagement.epubExportSuccess")).not.toBeInTheDocument()
-  })
-
   it("import full 策略二次确认拒绝：不执行导入", async () => {
     confirmMock.mockReturnValueOnce(true).mockReturnValueOnce(false)
     render(<DataManagementSection />)
@@ -976,89 +672,5 @@ describe("DataManagementSection", () => {
     await flushAsync()
     expect(mocks.importBackup).not.toHaveBeenCalled()
     expect(confirmMock).toHaveBeenCalledTimes(2)
-  })
-
-  it("vector store: 统计失败回退占位符、无未处理拒绝", async () => {
-    mocks.countVectorChunks.mockRejectedValue(new Error("vec down"))
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(mocks.countVectorChunks).toHaveBeenCalledWith("E:/Novel")
-    })
-    await flushAsync()
-    // 加载态结束、占位符回退、且无清理错误条（catch 只写 null，不写 cleanLegacyError）
-    expect(screen.queryByText("settings.sections.dataManagement.vectorLoading")).toBeNull()
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2)
-    expect(screen.queryByTestId("vector-clean-error")).toBeNull()
-    expect(screen.getByText("settings.sections.dataManagement.vectorCleanButton")).toBeDisabled()
-  })
-
-  it("vector store: 第二次清理确认拒绝不删表", async () => {
-    confirmMock.mockReset().mockReturnValueOnce(true).mockReturnValueOnce(false)
-    mocks.legacyVectorRowCount.mockResolvedValue(5)
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(screen.getByText("5")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
-    await flushAsync()
-    expect(confirmMock).toHaveBeenCalledTimes(2)
-    expect(mocks.dropLegacyVectorTable).not.toHaveBeenCalled()
-    expect(screen.queryByTestId("vector-clean-error")).toBeNull()
-  })
-
-  it("vector store: 刷新按钮重新拉取统计", async () => {
-    render(<DataManagementSection />)
-    await waitFor(() => {
-      expect(mocks.countVectorChunks).toHaveBeenCalledWith("E:/Novel")
-    })
-    await flushAsync()
-    fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorRefresh"))
-    await waitFor(() => {
-      expect(mocks.countVectorChunks).toHaveBeenCalledTimes(2)
-    })
-    expect(mocks.legacyVectorRowCount).toHaveBeenCalledTimes(2)
-  })
-
-  it("卸载后迟到的进度事件与章节计数结算不再写 state（cancelled=true 两侧）", async () => {
-    let resolveCount: (n: number) => void = () => {}
-    let rejectCount: (e: unknown) => void = () => {}
-    mocks.countFinalChapters
-      .mockReturnValueOnce(new Promise<number>((resolve) => { resolveCount = resolve }))
-      .mockReturnValueOnce(new Promise<number>((_resolve, reject) => { rejectCount = reject }))
-    // 首次渲染：计数悬挂 → 卸载 → 进度回调 + resolve 结算均被 cancelled 吞掉
-    const first = render(<DataManagementSection />)
-    // 两个 listen 分处首个 await 前后：放行微任务后再取 handler
-    await flushAsync()
-    const docxHandler = mocks.listen.mock.calls[0][1] as (event: { payload: { current: number; total: number } }) => void
-    const epubHandler = mocks.listen.mock.calls[1][1] as (event: { payload: { current: number; total: number } }) => void
-    first.unmount()
-    act(() => {
-      docxHandler({ payload: { current: 1, total: 2 } })
-      epubHandler({ payload: { current: 1, total: 2 } })
-    })
-    await act(async () => { resolveCount(3) })
-    await flushAsync()
-    // 第二次渲染：reject 结算同样被 cancelled 吞掉（无未处理拒绝）
-    const second = render(<DataManagementSection />)
-    await flushAsync()
-    expect(mocks.listen).toHaveBeenCalledTimes(4)
-    second.unmount()
-    await act(async () => { rejectCount(new Error("late")) })
-    await flushAsync()
-    expect(document.body.textContent).not.toContain("settings.sections.dataManagement.docxExportProgress")
-  })
-
-  it("DISC-001: 卸载早于 listen resolve 时立即调用迟到的 unlisten 防止监听器泄漏", async () => {
-    let resolveDocx: ((fn: () => void) => void) | undefined
-    const lateDocxUnlisten = vi.fn()
-    mocks.listen.mockReset().mockImplementationOnce(
-      () => new Promise<() => void>((resolve) => { resolveDocx = resolve }),
-    )
-    const view = render(<DataManagementSection />)
-    view.unmount()
-    resolveDocx?.(lateDocxUnlisten)
-    await flushAsync()
-    expect(lateDocxUnlisten).toHaveBeenCalledTimes(1)
-    expect(mocks.listen).toHaveBeenCalledTimes(1)
   })
 })

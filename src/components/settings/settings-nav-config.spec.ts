@@ -15,15 +15,36 @@ describe("settings-nav-config", () => {
     expect([...listed].sort()).toEqual(Object.keys(SETTINGS_SAVE_MODE).sort())
   })
 
-  it("三域的 draft 键互不重叠，且覆盖 SettingsDraft 全部字段", () => {
+  it("三域的 draft 键互不重叠，且覆盖 SettingsDraft 全部 29 个活跃字段", () => {
     const all = Object.values(SETTINGS_DOMAIN_DRAFT_KEYS).flat()
     expect(new Set(all).size).toBe(all.length)
     // 从 settings-types.ts 源码取接口字段名，防止新字段漏登记导致"未保存"提示失效
     const src = readFileSync(join(__dirname, "settings-types.ts"), "utf8")
     const body = src.slice(src.indexOf("export interface SettingsDraft"), src.indexOf("export type DraftSetter"))
     const fields = [...body.matchAll(/^\s+(\w+)\??:/gm)].map((m) => m[1])
-    expect(fields.length).toBeGreaterThan(40)
+    expect(fields.length).toBe(29)
     expect([...all].sort()).toEqual([...fields].sort())
+    const removedDeadKeys = [
+      "provider",
+      "apiKey",
+      "model",
+      "ollamaUrl",
+      "customEndpoint",
+      "azureApiVersion",
+      "azureModelFamily",
+      "maxContextSize",
+      "apiMode",
+      "reasoning",
+      "localCliIsolation",
+      "claudeCliFailoverEnabled",
+      "scheduledImportEnabled",
+      "scheduledImportPath",
+      "scheduledImportInterval",
+      "sourceWatchConfig",
+    ]
+    for (const deadKey of removedDeadKeys) {
+      expect(fields, `dead key ${deadKey} should stay pruned from SettingsDraft`).not.toContain(deadKey)
+    }
   })
 
   it("settings-view 中界面域/存储域/模型域的分类与 saveMode 一致（llm 走即时自动保存）", () => {
@@ -90,10 +111,10 @@ describe("settings-view-helpers", () => {
   })
 
   it("dirtySettingsDomains 只统计改过且与基线不同的键", () => {
-    const b = { proxyUrl: "", uiLanguage: "zh", apiKey: "k" } as unknown as SettingsDraft
-    const d = { proxyUrl: "x", uiLanguage: "zh", apiKey: "k2" } as unknown as SettingsDraft
+    const b = { proxyUrl: "", uiLanguage: "zh", embeddingModel: "bge-m3" } as unknown as SettingsDraft
+    const d = { proxyUrl: "x", uiLanguage: "zh", embeddingModel: "text-embedding-3-small" } as unknown as SettingsDraft
     expect([...dirtySettingsDomains(d, b, new Set(["proxyUrl", "uiLanguage"]))]).toEqual(["storage"])
-    expect([...dirtySettingsDomains(d, b, new Set(["apiKey"]))]).toEqual(["model"])
+    expect([...dirtySettingsDomains(d, b, new Set(["embeddingModel"]))]).toEqual(["model"])
     expect(dirtySettingsDomains(b, b, new Set(["proxyUrl"])).size).toBe(0)
   })
 })

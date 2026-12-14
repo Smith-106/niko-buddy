@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Loader2, SlidersHorizontal } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { DE_AI_STRUCTURED_RULES, getAllDeAiSkills, loadDeAiSkillConfig, saveDeAiSkillConfig, setDeAiSkillEnabled, type DeAiSkill, type DeAiSkillConfig } from "@/lib/novel/de-ai"
 import { toErrorMessage } from "@/lib/utils"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
+import { useWikiStore } from "@/stores/wiki-store"
 import { ReportPage, ReportSection } from "./report-page"
 
 const SEVERITY_LABEL: Record<string, string> = {
@@ -38,6 +41,7 @@ export interface AntiAiRulesViewProps {
  *   DE_AI_STRUCTURED_RULES 按首次出现顺序派生（期望 7 类）。
  */
 export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
+  const { t } = useTranslation()
   const [config, setConfig] = useState<DeAiSkillConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -119,6 +123,7 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
     setSaveError(null)
     try {
       await saveDeAiSkillConfig(projectPath, next)
+      useWikiStore.getState().bumpDataVersion()
       setConfig(next)
     } catch (error: unknown) {
       const message = toErrorMessage(error)
@@ -133,6 +138,17 @@ export function AntiAiRulesView({ projectPath }: AntiAiRulesViewProps) {
       testId="anti-ai-rules-view"
       title="反AI规则"
       description="先拨技能开关。规则说明在下面，只读。"
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="anti-ai-open-skill-library"
+          onClick={() => useWikiStore.getState().setActiveView("skillLibrary")}
+        >
+          {t("antiAi.openSkillLibrary", { defaultValue: "Manage in Skill Library" })}
+        </Button>
+      }
     >
       <ReportSection title="下一步">
         <p className="text-base font-medium">先看技能开关。要收紧或放开某一项，直接点启用或禁用。规则分类只是说明。</p>

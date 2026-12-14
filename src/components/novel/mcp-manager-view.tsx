@@ -23,13 +23,15 @@
  * @license MIT © Niko Buddy
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, Loader2, Server } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { ReportPage, ReportSection, reportToneClass } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { DEFAULT_MCP_CONFIG, normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { loadMcpConfig, saveMcpConfig } from "@/lib/project-store"
+import { useWikiStore } from "@/stores/wiki-store"
 
 export interface McpManagerSnapshot {
   readonly config: McpConfig
@@ -66,6 +68,9 @@ export interface McpManagerViewProps {
 
 export function McpManagerView({ projectPath, config: configOverride }: McpManagerViewProps) {
   const { t } = useTranslation()
+  const storeMcpConfig = useWikiStore((s) => s.mcpConfig)
+  const prevStoreMcpConfigRef = useRef<McpConfig | null>(storeMcpConfig)
+  const loadEpochRef = useRef(0)
   const [config, setConfig] = useState<McpConfig | null>(configOverride ?? null)
   const [fromStore, setFromStore] = useState(configOverride !== undefined)
   const [loading, setLoading] = useState(configOverride === undefined && projectPath !== "")
@@ -74,6 +79,19 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
   const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => {
+    const prev = prevStoreMcpConfigRef.current
+    prevStoreMcpConfigRef.current = storeMcpConfig
+    if (configOverride !== undefined || projectPath === "") return
+    if (storeMcpConfig === null || storeMcpConfig === prev) return
+    loadEpochRef.current += 1
+    setConfig(normalizeMcpConfig(storeMcpConfig))
+    setFromStore(true)
+    setLoading(false)
+    setError(null)
+  }, [storeMcpConfig, configOverride, projectPath])
+
+  useEffect(() => {
+    const epoch = ++loadEpochRef.current
     if (configOverride !== undefined) {
       setConfig(configOverride)
       setFromStore(true)
@@ -91,17 +109,17 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
     setError(null)
     void loadMcpManagerSnapshot()
       .then((snapshot) => {
-        if (cancelled) return
+        if (cancelled || epoch !== loadEpochRef.current) return
         setConfig(snapshot.config)
         setFromStore(snapshot.fromStore)
       })
       .catch((err) => {
-        if (cancelled) return
+        if (cancelled || epoch !== loadEpochRef.current) return
         setConfig(null)
         setError(err instanceof Error && err.message ? err.message : t("mcpManager.loadFailed"))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && epoch === loadEpochRef.current) setLoading(false)
       })
     return () => {
       cancelled = true
@@ -115,6 +133,8 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
     setSaveError(null)
     try {
       await saveMcpConfig(next)
+      loadEpochRef.current += 1
+      useWikiStore.getState().setMcpConfig(next)
       setConfig(next)
     } catch (err) {
       // 落盘失败不改内存态：开关保持原值，错误可见。
@@ -134,6 +154,21 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
       testId="mcp-manager-view"
       title={t("mcpManager.title")}
       description={t("mcpManager.description")}
+      actions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="mcp-manager-open-settings"
+          onClick={() => {
+            const s = useWikiStore.getState()
+            s.setActiveSettingsCategory("mcp")
+            s.setActiveView("settings")
+          }}
+        >
+          {t("mcp.manager.openSettings", { defaultValue: "Manage in Settings -> MCP" })}
+        </Button>
+      }
     >
       <McpSummaryStrip
         loading={loading}
@@ -146,61 +181,99 @@ export function McpManagerView({ projectPath, config: configOverride }: McpManag
         t={t}
       />
 
-      {loading ? (
-        <EditorialEmptyState
-          testId="mcp-loading"
-          className="flex-1"
-          icon={<Loader2 className="h-5 w-5 animate-spin" />}
-          title={t("mcpManager.loadingText")}
-          description={t("mcpManager.summaryLoading")}
-        />
-      ) : error !== null ? (
-        <div data-testid="mcp-error" role="alert" className="flex flex-1 flex-col">
-          <EditorialEmptyState
-            className="flex-1"
-            icon={<AlertTriangle className="h-5 w-5 text-destructive" />}
-            title={t("mcpManager.summaryError")}
-            description={t("mcpManager.readErrorNotice")}
-          >
-            <span className="sr-only">{error}</span>
-          </EditorialEmptyState>
-        </div>
-      ) : config === null ? (
-        <EditorialEmptyState
-          testId="mcp-empty"
-          className="flex-1"
-          icon={<Server className="h-5 w-5" />}
-          title={t("mcpManager.summaryNoProject")}
-          description={t("mcpManager.noProjectNotice")}
-        />
-      ) : config.servers.length === 0 ? (
-        <EditorialEmptyState
-          testId="mcp-empty"
-          className="flex-1"
-          icon={<Server className="h-5 w-5" />}
-          title={t("mcpManager.summaryNoServers")}
-          description={fromStore ? t("mcpManager.emptyConfigured") : t("mcpManager.emptyMissingStore")}
-        />
-      ) : (
-        <>
-          {saveError !== null ? (
-            <div
-              data-testid="mcp-save-error"
-              role="alert"
-              className={`w-full rounded-xl border px-4 py-2.5 text-xs ${reportToneClass("error")}`}
-            >
-              {t("mcpManager.saveErrorLine", { error: saveError })}
-            </div>
-          ) : null}
-          <McpServerListSection
-            servers={config.servers}
-            savingId={savingId}
-            onToggle={handleToggle}
-            t={t}
-          />
-        </>
-      )}
+      <McpManagerBody
+        loading={loading}
+        error={error}
+        config={config}
+        fromStore={fromStore}
+        saveError={saveError}
+        savingId={savingId}
+        onToggle={handleToggle}
+        t={t}
+      />
     </ReportPage>
+  )
+}
+
+function McpManagerBody({
+  loading,
+  error,
+  config,
+  fromStore,
+  saveError,
+  savingId,
+  onToggle,
+  t,
+}: {
+  loading: boolean
+  error: string | null
+  config: McpConfig | null
+  fromStore: boolean
+  saveError: string | null
+  savingId: string | null
+  onToggle: (serverId: string, enabled: boolean) => Promise<void>
+  t: (key: string, opts?: Record<string, unknown>) => string
+}) {
+  if (loading) {
+    return (
+      <EditorialEmptyState
+        testId="mcp-loading"
+        className="flex-1"
+        icon={<Loader2 className="h-5 w-5 animate-spin" />}
+        title={t("mcpManager.loadingText")}
+        description={t("mcpManager.summaryLoading")}
+      />
+    )
+  }
+  if (error !== null) {
+    return (
+      <div data-testid="mcp-error" role="alert" className="flex flex-1 flex-col">
+        <EditorialEmptyState
+          className="flex-1"
+          icon={<AlertTriangle className="h-5 w-5 text-destructive" />}
+          title={t("mcpManager.summaryError")}
+          description={t("mcpManager.readErrorNotice")}
+        >
+          <span className="sr-only">{error}</span>
+        </EditorialEmptyState>
+      </div>
+    )
+  }
+  if (config === null) {
+    return (
+      <EditorialEmptyState
+        testId="mcp-empty"
+        className="flex-1"
+        icon={<Server className="h-5 w-5" />}
+        title={t("mcpManager.summaryNoProject")}
+        description={t("mcpManager.noProjectNotice")}
+      />
+    )
+  }
+  if (config.servers.length === 0) {
+    return (
+      <EditorialEmptyState
+        testId="mcp-empty"
+        className="flex-1"
+        icon={<Server className="h-5 w-5" />}
+        title={t("mcpManager.summaryNoServers")}
+        description={fromStore ? t("mcpManager.emptyConfigured") : t("mcpManager.emptyMissingStore")}
+      />
+    )
+  }
+  return (
+    <>
+      {saveError !== null ? (
+        <div
+          data-testid="mcp-save-error"
+          role="alert"
+          className={`w-full rounded-xl border px-4 py-2.5 text-xs ${reportToneClass("error")}`}
+        >
+          {t("mcpManager.saveErrorLine", { error: saveError })}
+        </div>
+      ) : null}
+      <McpServerListSection servers={config.servers} savingId={savingId} onToggle={onToggle} t={t} />
+    </>
   )
 }
 

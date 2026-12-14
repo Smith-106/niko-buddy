@@ -1760,6 +1760,7 @@
     },
     "clearResolved": "Clear resolved",
     "clearAll": "Clear all",
+    "batchSkippedDestructive": "Skipped {{count}} item(s) requiring individual confirmation or file actions.",
     "historyTitle": "Review history",
     "chapterReviewTitle": "Chapter {{chapter}} review",
     "historySummary": "{{errors}} critical issues, {{warnings}} warnings",
@@ -1957,6 +1958,7 @@
         "title": "Usage Guide",
         "description": "Open tutorials and novel-writing guides in your browser while configuring the app.",
         "open": "Open",
+        "openHelp": "Open In-App Help & FAQ",
         "links": {
           "fullGuideTitle": "Niko Buddy Complete Guide",
           "fullGuideDesc": "Complete guide covering installation, model setup, knowledge library, and novel-writing workflows.",
@@ -1971,6 +1973,7 @@
           "commandPalette": "Open Command Palette (search chapters, views, settings, and themes)",
           "focusMode": "Toggle Focus Writing Mode",
           "aiChat": "Toggle AI Chat Panel",
+          "peekDrawer": "Toggle context & cast peek drawer in focus mode",
           "settings": "Open Settings",
           "save": "Save Current Chapter",
           "escape": "Close active modal or drawer"
@@ -2205,6 +2208,8 @@
         "dropLegacy": "Delete legacy index",
         "droppingLegacy": "Cleaning up…",
         "dropLegacyDone": "Legacy index deleted.",
+        "openMaintenance": "Clean in Maintenance",
+        "legacyStatusNote": "Detected {{count}} legacy vector row(s). Go to Maintenance -> Vector Health for confirmed cleanup.",
         "reconcileDone": "Vector reconcile: pruned {{deleted}} stale page(s), re-provisioned {{upserted}}, unchanged {{unchanged}}, still drifted {{drifted}}.",
         "reconcileFailedPages": "Vector reconcile: pruned {{deleted}} stale page(s); {{failed}} page(s) failed (still drifted {{drifted}}).",
         "reconcileFailed": "Vector reconcile failed: {{message}}",
@@ -2397,6 +2402,12 @@
         "vectorNoProject": "Open a project first",
         "vectorRefresh": "Refresh",
         "vectorTitle": "Vector Store",
+        "openExportCenterTitle": "Manuscript Export (TXT / Word / EPUB / PDF)",
+        "openExportCenterDesc": "Manuscript exports are unified in Export Center with chapter ranges, draft inclusion, TXT layout options, and export history.",
+        "openExportCenterBtn": "Open Export Center",
+        "openMaintenanceTitle": "Vector Store Health & Legacy Cleanup",
+        "openMaintenanceDesc": "Vector chunk stats, compaction, reconciliation, and double-confirmed legacy table cleanup are unified in Maintenance.",
+        "openMaintenanceBtn": "Open Maintenance",
         "importStrategyFull": "Full overwrite (clears all current data)",
         "importStrategyGlobalOnly": "Global settings only (models, UI preferences)",
         "importStrategyFullShort": "full overwrite, clears all current data",
@@ -2515,7 +2526,7 @@
         "writingPreference": {
           "add": "Add",
           "delete": "Delete",
-          "description": "Personalized review scoring and AI-flavor removal rules (manual entry in v2.5.0; automatic extraction coming in v2.6).",
+          "description": "Manually configure personalized review scoring weights and de-AI writing preferences for this project.",
           "empty": "No writing preferences yet. Add one to start personalizing.",
           "preset": "Preference Type",
           "title": "Writing Preferences",
@@ -2753,6 +2764,7 @@
         "writerPluginStateNotSynced": "Not synced",
         "writerPluginSyncBtn": "Sync Project Writer Agent Config",
         "writerPluginSyncing": "Syncing...",
+        "writerPluginIncludeClaudeMd": "Also write/update project CLAUDE.md mirror",
         "writerPluginNoProjectHint": "Open a novel project first to sync project-level writer agent config.",
         "writerPluginSyncSuccess": "Synced project writer agent config ({{written}} written, {{unchanged}} unchanged).",
         "writerPluginInstallGlobalBtn": "Install Global Plugin (Disabled)",
@@ -2775,6 +2787,11 @@
         "trustedRootsRemoveCancel": "Cancel",
         "trustedRootsErrorEmpty": "Please enter a directory path before adding.",
         "trustedRootsErrorInvalid": "Path must be a valid non-root absolute directory without '.', '..', or encoded traversal tokens."
+      },
+      "skillLibrary": {
+        "title": "Skill Library",
+        "description": "Browse, toggle, and customize built-in and custom de-AI, writing, and soul skills in the unified Skill Library.",
+        "openUnifiedBtn": "Open Skill Library"
       }
     },
     "feedback": {
@@ -2998,7 +3015,7 @@
       "groupReview": "Review",
       "groupTools": "Writing tools",
       "fanficMerge": "Fanfic Canon Merge",
-      "dataManager": "Data Manager",
+      "dataManager": "Project Cleanup & Reset",
       "workbench": "Workbench",
       "followUpCenter": "Follow-up Center",
       "mainControl": "Main Control",
@@ -3265,7 +3282,7 @@
       "relatedChaptersEnabled": "Related-chapter back-references",
       "relatedChaptersEnabledHint": "When on, injects related chapter texts (roadmap R06/TASK-101, default on).",
       "referenceEnabled": "@ reference injection",
-      "referenceEnabledHint": "When on, injects @ reference passages during generation (v2.5.0 default on).",
+      "referenceEnabledHint": "When on, injects @ reference passages during generation. Default on.",
       "sceneBreakdownEnabled": "Scene breakdown (stage 1.5)",
       "sceneBreakdownEnabledHint": "When on, scene breakdown runs before chapter generation. Default off.",
       "conditionalRoutingEnabled": "Conditional routing",
@@ -3282,7 +3299,9 @@
       "enableMultiAgentOutline": "Multi-agent outline orchestration",
       "enableMultiAgentOutlineHint": "Off by default. When enabled, the autonomous incubator uses multi-agent orchestration for macro outlines and volume plans, falling back to single-agent mode on non-abort errors.",
       "enableUserMcpTools": "Inject user MCP tools into writing sessions",
-      "enableUserMcpToolsHint": "Off by default. When enabled, main-control and chapter-writing sessions default-enable connected user MCP tools (requires enabled servers in MCP settings and a trusted workspace).",
+      "enableUserMcpToolsHint": "Off by default. Controls whether Main Control and chapter-writing sessions opt in by default to injecting connected user MCP tools (manage server toggles, commands, and transport permissions in Settings -> MCP, with a trusted workspace).",
+      "workflowOverrideNotice": "Project-level overrides are active in Workflow Editor and take precedence over the defaults above:",
+      "workflowOverrideOpenEditor": "Open Workflow Editor",
       "kbShadowCollectionSection": "KB shadow collection (R5 dual-arm)",
       "kbShadowCollectionHint": "Runs golden-34 reference-KB retrieval regression set through both arms (baseline all-off / experiment all-on), writing {project}/.novel/telemetry/kb-shadow/dual-arm-*.jsonl; consume with npm run eval:gov -- --shadow-input (ADR-47 retrieval-dimension unlock). Requires anti-AI telemetry consent first.",
       "kbShadowRunButton": "Start collection (golden 34 × dual-arm)",
@@ -5369,7 +5388,7 @@
       "openLlmSettings": "Open Model Settings",
       "openEmbeddingSettings": "Embedding Settings",
       "openEmbeddingSettingsShort": "Open Embedding Settings",
-      "openNovelSettings": "Open Writing Route Settings",
+      "openNovelSettings": "Novel Writing Settings",
       "extractNotEmbeddingNote": "Used for chapter/outline memory extraction (not a vector embedding model); configure semantic retrieval separately in Embedding Settings.",
       "writingFollowsChatHint": "Chapter drafting always follows the active AI chat model; when drafting with an Antigravity subscription, drive it directly via the ACP panel or external MCP.",
       "primarySectionTitle": "Primary Model",
@@ -5391,7 +5410,7 @@
       "nextStepTitle": "Current Status",
       "noModelConfigured": "No model configured yet. Open Model Settings to connect a model.",
       "hasOverridesSummary": "Dedicated models are assigned to some stages; remaining stages follow the primary model.",
-      "allFollowPrimarySummary": "All four core stages currently follow the primary model. You can assign dedicated models in Writing Settings.",
+      "allFollowPrimarySummary": "All four core stages currently follow the primary model. You can assign dedicated models for review, summary, extraction, or optional roles directly below.",
       "taskWriting": "Chapter Drafting",
       "taskReview": "Chapter Review",
       "taskSummary": "Plot Summary",
@@ -5405,6 +5424,15 @@
       "taskPlanner": "Planning / Breakdown",
       "taskPolish": "Polish / Repair",
       "taskCanonAudit": "Canon Audit"
+    },
+    "modelRoutesSummary": {
+      "title": "Model Routing & AGY Hybrid Mode",
+      "description": "Drafting always follows the active AI chat model. Manage all 6 per-task model overrides and AGY Golden Hybrid readiness in Model Routes.",
+      "primaryModel": "Primary model",
+      "followPrimary": "Follows primary",
+      "overriddenCount": "{{count}} / {{total}} task routes overridden",
+      "allFollowing": "All 6 task routes follow the primary / review model",
+      "openRoutesBtn": "Open Model Routes"
     },
     "hybridCard": {
       "title": "Antigravity Golden Hybrid Readiness",
@@ -5421,7 +5449,7 @@
       "extractSummaryBothSet": "Extract: {{extract}} · Summary: {{summary}}",
       "extractSummaryPartial": "Extract: {{extract}} · Summary: {{summary}}",
       "extractSummaryMissing": "No dedicated extraction/summary model assigned yet; uncheck Follow below to select a lightweight or local model.",
-      "extractSummaryMissingNoRoutes": "Complete Step 1 to add a lightweight API or local Ollama model first, then assign extraction and summary models here or in Novel Settings.",
+      "extractSummaryMissingNoRoutes": "Complete Step 1 to add a lightweight API or local Ollama model first, then assign extraction and summary models directly on this page.",
       "extractSummaryUnavailable": "Models configured (Extract: {{extract}} · Summary: {{summary}}), but the provider is disabled or missing a valid API key / endpoint, so auto-extraction is inactive.",
       "stepAutoIngestTitle": "3. Auto-Extract Memory on Final Save",
       "stepAutoIngestOn": "Enabled: accepting a draft automatically updates character, foreshadowing, and canon memory.",
@@ -6042,6 +6070,7 @@
   "sync.enabledHint": "When off, the background scheduler and every automatic trigger stop; only manual actions remain available.",
   "sync.disabledNotice": "Global switch is off; the background scheduler has stopped",
   "sync.now": "Sync now",
+  "sync.openBackupExport": "Open Backup & Export",
   "sync.nowDone": "Synced to revision {{revision}}, decision: {{decision}}",
   "sync.nowSkipped": "Skipped this round: {{reason}}",
   "sync.schedule.interval": "Background sync interval",
@@ -6241,6 +6270,9 @@
   "mcp.transport.override.saved": "Saved transport override for {{serverId}}",
   "mcp.transport.override.cleared": "Cleared transport override for {{serverId}}",
   "mcp.transport.override.needServerId": "Please enter a server id to override",
+  "mcp.transport.projectPolicyTitle": "Project-Scoped Remote Transport Policy",
+  "mcp.transport.projectPolicyHint": "Applies to remote MCP transport security for the current project (configure per-server connections and Bearer credentials in the server cards above).",
+  "mcp.manager.openSettings": "Manage in Settings -> MCP",
   "batchreplace.preview.title": "Batch replace preview",
   "batchreplace.reason.empty_find_text": "Find text is empty",
   "batchreplace.reason.no_target_files": "No target files",
@@ -6321,7 +6353,7 @@
     "placeholder": "Diagram"
   },
   "dataManager": {
-    "title": "Data Manager",
+    "title": "Project Cleanup & Reset",
     "noProject": "Open a project to manage its data.",
     "total": "Local data total {{size}} (.niko-buddy domains)",
     "refresh": "Refresh",
@@ -6569,6 +6601,8 @@
     "settingsLiteraryPolish": "Literary polish after gate",
     "settingsReviewModel": "Review model",
     "settingsFollowChatModel": "Follow chat model",
+    "settingsReviewModelFollowing": "Follows chat model",
+    "settingsReviewModelManageInRoutes": "Manage in Model Routes",
     "settingsWritingModelRemoved": "Writing model removed: body text always uses the current AI chat model.",
     "settingsWritingModelDiscardedTitle": "Writing model setting removed",
     "settingsWritingModelDiscardedBody": "The writing model from your old configuration (“{{value}}”) has been discarded; body text now always uses the current AI chat model. To keep writing with that model, switch the chat to it.",
@@ -7001,7 +7035,7 @@
       "diagnosticsDesc": "Health check / recovery / redacted bundle",
       "backup": "Backup & Restore",
       "backupDesc": "Project backup/export/restore",
-      "dataManager": "Data Manager",
+      "dataManager": "Project Cleanup & Reset",
       "dataManagerDesc": "Data domains isolation/clear/trash/reset",
       "exportCenter": "Export Center",
       "exportCenterDesc": "Unified export of all formats & scenes"
@@ -8468,5 +8502,8 @@
       "modelSame": "Model {{model}}",
       "replayChain": "Replay {{before}} → {{after}}"
     }
+  },
+  "antiAi": {
+    "openSkillLibrary": "Manage in Skill Library"
   }
 }

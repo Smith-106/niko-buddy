@@ -14,11 +14,13 @@ import {
   type SixReviewDimensionKey,
 } from "@/lib/novel/review"
 import { PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
-import { useReviewStore } from "@/stores/review-store"
+import { useReviewStore, type ReviewItem } from "@/stores/review-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
 import { requestConfirm } from "@/lib/confirm-dialog"
-import { writeFileAtomic, readFile, listDirectory } from "@/commands/fs"
+import { writeFileAtomic, readFile, listDirectory, deleteFile } from "@/commands/fs"
+import { normalizePath } from "@/lib/path-utils"
+import { actionLooksLikeCreate, detectPageType } from "./review-cards"
 import {
   createEmptyDashboardIssueState,
   loadDashboardIssueState,
@@ -181,6 +183,23 @@ export function useReviewProjectEffects(params: {
   return { cognitionState, breakerStatus, issueState, setIssueState }
 }
 
+export function isPrefixedSideEffectAction(action: string): boolean {
+  return (
+    action.startsWith("delete:") ||
+    action.startsWith("save:") ||
+    action.startsWith("__create_page__:") ||
+    actionLooksLikeCreate(action)
+  )
+}
+
+export function isPrefixedReviewAction(action: string): boolean {
+  return isPrefixedSideEffectAction(action) || action.startsWith("open:")
+}
+
+export function hasPrefixedSideEffectAction(item: ReviewItem): boolean {
+  return item.options?.some((o) => isPrefixedSideEffectAction(o.action)) ?? false
+}
+
 export function useReviewBatchControls(params: {
   items: ReviewStoreState["items"]
   setItems: ReviewStoreState["setItems"]
@@ -189,14 +208,21 @@ export function useReviewBatchControls(params: {
 }) {
   const { items, setItems, resolveItem, t } = params
   const [lastBatchIds, setLastBatchIds] = useState<string[] | null>(null)
+  const [skippedSideEffectCount, setSkippedSideEffectCount] = useState(0)
 
   const handleBatchAccept = useCallback(async () => {
-    const targets = items.filter((i) => !i.resolved)
-    if (targets.length === 0) return
-    if (!(await requestConfirm(t("review.batchAcceptConfirm", { count: targets.length })))) return
-    const ids = targets.map((i) => i.id)
+    const unresolved = items.filter((i) => !i.resolved)
+    const skippedSideEffects = unresolved.filter(hasPrefixedSideEffectAction)
+    const safeTargets = unresolved.filter((i) => !hasPrefixedSideEffectAction(i))
+    if (safeTargets.length === 0) {
+      setSkippedSideEffectCount(skippedSideEffects.length)
+      return
+    }
+    if (!(await requestConfirm(t("review.batchAcceptConfirm", { count: safeTargets.length })))) return
+    const ids = safeTargets.map((i) => i.id)
     ids.forEach((id) => resolveItem(id, "batch-accept"))
     setLastBatchIds(ids)
+    setSkippedSideEffectCount(skippedSideEffects.length)
   }, [items, resolveItem, t])
 
   const handleBatchUndo = useCallback(() => {
@@ -207,9 +233,10 @@ export function useReviewBatchControls(params: {
         : i,
     ))
     setLastBatchIds(null)
+    setSkippedSideEffectCount(0)
   }, [items, lastBatchIds, setItems])
 
-  return { lastBatchIds, handleBatchAccept, handleBatchUndo }
+  return { lastBatchIds, skippedSideEffectCount, handleBatchAccept, handleBatchUndo }
 }
 
 /** 聚合审稿视图的筛选、告警、对比与异议驳回 UI 状态 */
@@ -390,6 +417,99 @@ export async function resolveOpenPageAction(params: {
       ? (novelMode ? i18n.t("novel.review.notifications.openedChapter", { page }) : i18n.t("review.notifications.openedPage", { page }))
       : (novelMode ? i18n.t("novel.review.notifications.openFailed", { page }) : i18n.t("review.notifications.openFailed", { page })),
   )
+}
+
+export async function resolveCreatePageAction(params: {
+  id: string
+  action: string
+  pp: string
+  novelMode: boolean
+  items: ReviewStoreState["items"]
+  setFileTree: ReviewWikiState["setFileTree"]
+  resolveItem: ReviewStoreState["resolveItem"]
+}): Promise<void> {
+  const { id, action, pp, novelMode, items, setFileTree, resolveItem } = params
+  const realAction = action.startsWith("__create_page__:") ? action.slice("__create_page__:".length) : action
+  const item = items.find((i) => i.id === id)
+  if (!item) {
+    resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
+    return
+  }
+  try {
+    const titlePrefixPattern = new RegExp(`^(${i18n.t(novelMode ? "novel.review.fallbacks.stripTitlePrefixes" : "review.fallbacks.stripTitlePrefixes")})[:\\s]*`, "i")
+    const title = item.title.replace(titlePrefixPattern, "").trim() || i18n.t(novelMode ? "novel.review.fallbacks.untitled" : "review.fallbacks.untitled")
+    const slug = title.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50)
+    const date = todayStamp()
+
+    const pageType = detectPageType(realAction, item.type)
+    const dir = pageType === "query" ? "queries" : pageType === "entity" ? "entities" : pageType === "concept" ? "concepts" : "queries"
+    const fileName = `${slug}-${date}.md`
+    const filePath = `${pp}/wiki/${dir}/${fileName}`
+
+    const frontmatter = `---\ntype: ${pageType}\ntitle: "${title.replace(/"/g, '\\"')}"\ncreated: ${date}\ntags: []\nrelated: []\n---\n\n`
+    await writeFileAtomic(filePath, frontmatter + `# ${title}\n\n${item.description}\n`)
+
+    await appendWikiIndexAndLog({
+      pp,
+      sectionHeader: `## ${dir.charAt(0).toUpperCase() + dir.slice(1)}`,
+      entry: `- [[${dir}/${slug}-${date}|${title}]]`,
+      logLine: `- ${date}: Created ${pageType} page \`${fileName}\` from review`,
+    })
+
+    const tree = await listDirectory(pp)
+    setFileTree(tree)
+    useWikiStore.getState().bumpDataVersion()
+    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.created", { title }) : i18n.t("review.notifications.createdPage", { title }))
+  } catch (err) {
+    console.error("Failed to create review page:", err)
+    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.createFailed") : i18n.t("review.notifications.createFailed"))
+  }
+}
+
+export async function executeReviewItemAction(params: {
+  id: string
+  action: string
+  project: Pick<NonNullable<ReviewWikiState["project"]>, "path"> | null
+  items: ReviewStoreState["items"]
+  setFileTree: ReviewWikiState["setFileTree"]
+  resolveItem: ReviewStoreState["resolveItem"]
+  t: TFunction
+  preservePlainAction?: boolean
+}): Promise<void> {
+  const { id, action, project, items, setFileTree, resolveItem, t, preservePlainAction = false } = params
+  const novelMode = useWikiStore.getState().novelMode
+  const pp = project ? normalizePath(project.path) : ""
+  if (action.startsWith("save:") && project) {
+    await resolveSaveQueryAction({ id, action, pp, novelMode, setFileTree, resolveItem })
+  } else if (action.startsWith("open:") && project) {
+    await resolveOpenPageAction({ id, action, pp, novelMode, resolveItem })
+  } else if (action.startsWith("delete:") && project) {
+    const filePath = action.slice(7)
+    const confirmed = await requestConfirm(t("review.deleteFileConfirm", { path: filePath }))
+    if (!confirmed) {
+      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
+      return
+    }
+    try {
+      await deleteFile(filePath)
+      const tree = await listDirectory(pp)
+      setFileTree(tree)
+      useWikiStore.getState().bumpDataVersion()
+      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleted") : i18n.t("review.notifications.deleted"))
+    } catch (err) {
+      console.error("Failed to delete file:", err)
+      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
+    }
+  } else if ((action.startsWith("__create_page__:") || actionLooksLikeCreate(action)) && project) {
+    await resolveCreatePageAction({ id, action, pp, novelMode, items, setFileTree, resolveItem })
+  } else {
+    resolveItem(
+      id,
+      preservePlainAction
+        ? action
+        : i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"),
+    )
+  }
 }
 
 export function exportReviewEvidenceChain(allReviewResults: NovelReviewResult[]): void {

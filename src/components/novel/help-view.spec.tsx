@@ -9,8 +9,10 @@
  *
  * `projectPath` 保留统一签名，组件内部 void；`@/commands/fs` mock 按统一要求保留。
  */
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts"
+import { useWikiStore } from "@/stores/wiki-store"
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -18,6 +20,10 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import { HelpView, filterHelpSections, HELP_SECTIONS } from "./help-view"
+
+beforeEach(() => {
+  useWikiStore.setState({ activeView: "help", activeSettingsCategory: null })
+})
 
 afterEach(cleanup)
 
@@ -64,5 +70,25 @@ describe("HelpView", () => {
     expect(hit).toHaveLength(1)
     expect(hit[0]?.id).toBe("nav")
     expect(hit[0]?.items).toEqual(HELP_SECTIONS[0]?.items)
+  })
+
+  it("展示共享的 7 个快捷键（含 Ctrl/⌘ + Shift + B 速览抽屉）与准确的 WorkflowEditorView 规则说明", () => {
+    render(<HelpView projectPath="C:/proj" />)
+    const text = screen.getByTestId("help-sections").textContent ?? ""
+    expect(KEYBOARD_SHORTCUTS).toHaveLength(7)
+    for (const entry of KEYBOARD_SHORTCUTS) {
+      expect(text).toContain(entry.keys)
+    }
+    expect(text).toContain("Ctrl/⌘ + Shift + B")
+    expect(text).toContain("WorkflowEditorView")
+    expect(text).toContain(".novel/run-events.jsonl")
+    expect(text).not.toContain("「运行模板与记录（只读）」为什么不能编辑？")
+  })
+
+  it("点击「打开使用说明与快捷键」按钮跳转到设置页 usage-guide 分区", () => {
+    render(<HelpView projectPath="C:/proj" />)
+    fireEvent.click(screen.getByTestId("help-open-usage-guide"))
+    expect(useWikiStore.getState().activeSettingsCategory).toBe("usage-guide")
+    expect(useWikiStore.getState().activeView).toBe("settings")
   })
 })

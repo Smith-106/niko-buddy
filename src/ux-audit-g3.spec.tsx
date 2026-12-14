@@ -101,12 +101,19 @@ afterEach(() => {
 
 describe("G3-F1 审稿 delete: 分支删除确认", () => {
   it("delete: 分支先 requestConfirm 才调 deleteFile", () => {
-    const src = readSrc("src/components/review/review-view.tsx")
-    const branch = src.indexOf('action.startsWith("delete:")')
+    const helperSrc = readSrc("src/components/review/review-view-helpers.ts")
+    const execStart = helperSrc.indexOf("export async function executeReviewItemAction")
+    expect(execStart).toBeGreaterThan(-1)
+    const branch = helperSrc.indexOf('action.startsWith("delete:")', execStart)
     expect(branch).toBeGreaterThan(-1)
-    const window_ = src.slice(branch, branch + 1200)
+    const window_ = helperSrc.slice(branch, branch + 1200)
     expect(window_).toContain("requestConfirm")
     expect(window_.indexOf("requestConfirm")).toBeLessThan(window_.indexOf("deleteFile"))
+
+    const reviewViewSrc = readSrc("src/components/review/review-view.tsx")
+    expect(reviewViewSrc).toContain("executeReviewItemAction(")
+    const followupCenterSrc = readSrc("src/components/novel/followup-center-view.tsx")
+    expect(followupCenterSrc).toContain("executeReviewItemAction(")
   })
 })
 

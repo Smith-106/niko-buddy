@@ -7,7 +7,7 @@
  *     明确标出「专用覆盖」或「跟随主模型/审稿模型」，并支持页内直改与模型联通测试；
  *   - 集成 AGY 黄金混合（`golden_hybrid`）就绪状态卡与审稿合规通道入口（ACP `reviewer [RO]`）；
  *   - 若已开启多模型共识，展示写作共识与审稿共识席位；
- *   - 提供「前往模型设置」「前往向量检索设置」「前往写作路由设置」快捷入口。
+ *   - 提供「前往模型设置」「前往向量检索设置」「前往写作规则设置」快捷入口。
  *
  * @license MIT © Niko Buddy
  */
@@ -354,7 +354,7 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
               onClick={openNovelRouteSettings}
             >
               <Settings2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              {t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" })}
+              {t("novel.modelRoutes.openNovelSettings", { defaultValue: "Novel Writing Settings" })}
             </Button>
           </div>
         ) : null
@@ -381,7 +381,7 @@ export function ModelRoutesView({ projectPath }: ModelRoutesViewProps) {
               icon: <Settings2 className="h-3.5 w-3.5" />,
             }}
             secondaryAction={{
-              label: t("novel.modelRoutes.openNovelSettings", { defaultValue: "前往写作路由设置" }),
+              label: t("novel.modelRoutes.openNovelSettings", { defaultValue: "Novel Writing Settings" }),
               onClick: openNovelRouteSettings,
               testId: "model-routes-open-novel-settings",
               icon: <Settings2 className="h-3.5 w-3.5" />,
@@ -464,7 +464,8 @@ function ModelRoutesSummaryStrip({
                 defaultValue: "部分环节已指定专用模型，其余环节跟随主模型运行。",
               })
             : t("novel.modelRoutes.allFollowPrimarySummary", {
-                defaultValue: "四个核心写作环节目前均跟随主模型运行，可在写作设置中为审稿、摘要或提取单独指定模型。",
+                defaultValue:
+                  "All four core stages currently follow the primary model. You can assign dedicated models for review, summary, extraction, or optional roles directly below.",
               })}
         </p>
       </ReportSection>

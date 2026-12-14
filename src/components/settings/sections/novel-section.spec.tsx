@@ -14,12 +14,12 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { NovelSection } from "./novel-section"
-import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { SettingsDraft } from "../settings-types"
 
 const mocks = vi.hoisted(() => {
   const wikiState: {
     setNovelConfig: ReturnType<typeof vi.fn>
+    novelConfig?: SettingsDraft["novelConfig"]
     llmConfig: Record<string, unknown>
     embeddingConfig?: Record<string, unknown>
     providerConfigs?: Record<string, unknown>
@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
     setActiveSettingsCategory: ReturnType<typeof vi.fn>
   } = {
     setNovelConfig: vi.fn(),
+    novelConfig: undefined,
     llmConfig: { provider: "openai", apiKey: "k", model: "gpt" },
     embeddingConfig: undefined,
     providerConfigs: undefined,
@@ -50,12 +51,10 @@ const mocks = vi.hoisted(() => {
         return key
       },
     ),
-    testNovelModel: vi.fn(async () => ({ model: "m", content: "c", usedFallbackModel: false })),
     saveNovelConfig: vi.fn(async () => {}),
     loadAntiAiTelemetryConsent: vi.fn(async () => false),
     saveAntiAiTelemetryConsent: vi.fn(async () => {}),
     applyAntiAiTelemetryConsentOnProjectOpen: vi.fn(async () => {}),
-    selectModelChanged: vi.fn(),
     runKbShadowArmsIfConsented: vi.fn(async () => ({ written: 68, failed: 0, skipped: true })),
     goldenKbShadowCases: vi.fn(() => [
       { caseId: "GOLDEN-01", query: "q1", obligationCoverage: null, scaleViolation: false, minHits: 1 },
@@ -101,15 +100,6 @@ vi.mock("@/lib/novel/anti-ai-telemetry-wiring", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/novel-model-test", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/novel-model-test")>()
-  return {
-    ...actual,
-      testNovelModel: mocks.testNovelModel,
-    
-  }
-})
-
 vi.mock("@/lib/novel/kb-shadow-wiring", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/kb-shadow-wiring")>()
   return {
@@ -120,23 +110,6 @@ vi.mock("@/lib/novel/kb-shadow-wiring", async (importOriginal) => {
     
   }
 })
-
-vi.mock("@/components/chat/chat-model-selector", () => ({
-  ChatModelSelector: (props: { value: string; onChange: (m: string) => void; disabled?: boolean }) => {
-    mocks.selectModelChanged(props.disabled === true ? "disabled" : props.value)
-    return (
-      <select
-        data-testid={`model-select-${props.value || "empty"}`}
-        value={props.value}
-        disabled={props.disabled}
-        onChange={(e) => props.onChange(e.target.value)}
-      >
-        <option value="">（跟随）</option>
-        <option value="model-a">model-a</option>
-      </select>
-    )
-  },
-}))
 
 vi.mock("@/components/ui/tooltip", () => ({
   TooltipProvider: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -159,17 +132,6 @@ const setDraft = vi.fn((key: keyof SettingsDraft, value: unknown) => {
 
 function buildDraft(): SettingsDraft {
   return {
-    provider: "openai",
-    apiKey: "k",
-    model: "m",
-    ollamaUrl: "",
-    customEndpoint: "",
-    azureApiVersion: "",
-    azureModelFamily: "openai",
-    maxContextSize: 128000,
-    apiMode: undefined,
-    reasoning: undefined,
-    localCliIsolation: false,
     embeddingEnabled: true,
     embeddingEndpoint: "",
     embeddingApiKey: "",
@@ -193,12 +155,8 @@ function buildDraft(): SettingsDraft {
     proxyEnabled: false,
     proxyUrl: "",
     proxyBypassLocal: true,
-    scheduledImportEnabled: false,
-    scheduledImportPath: "",
-    scheduledImportInterval: 30,
     uiLanguage: "zh-CN",
     uiFontSizeScale: 1,
-    sourceWatchConfig: { enabled: false, watchPath: "", watchInterval: 5 },
     revisionFeedbackWindowConfig: {
       currentChapterIncludeShouldImprove: true,
       previousChapterCarryEnabled: true,
@@ -274,17 +232,6 @@ function toggleButtonFor(labelText: string): HTMLButtonElement {
   return btn
 }
 
-/** 找到模型项 wrapper（space-y-2 容器）。 */
-function modelRow(labelText: string): HTMLElement {
-  const el = screen.getByText(labelText)
-  let node: HTMLElement | null = el
-  while (node && !String(node.className).includes("space-y-2")) {
-    node = node.parentElement
-  }
-  if (!node) throw new Error(`model row not found for ${labelText}`)
-  return node
-}
-
 /** CommitNumberInput：输入后失焦才提交 */
 function commitValue(input: HTMLElement, value: string): void {
   fireEvent.change(input, { target: { value } })
@@ -319,6 +266,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   currentDraft = buildDraft()
   mocks.wikiState.setNovelConfig.mockClear()
+  mocks.wikiState.novelConfig = undefined
+  mocks.wikiState.llmConfig = { provider: "openai", apiKey: "k", model: "gpt" }
   mocks.wikiState.embeddingConfig = undefined
   mocks.wikiState.providerConfigs = undefined
   mocks.wikiState.defaultLlmModel = ""
@@ -326,8 +275,6 @@ beforeEach(() => {
   mocks.wikiState.project = { id: "p1", path: "/p1" }
   mocks.wikiState.setActiveView.mockClear()
   mocks.wikiState.setActiveSettingsCategory.mockClear()
-  useAntigravityAcpStore.setState({ activeSlot: "writer" })
-  mocks.testNovelModel.mockResolvedValue({ model: "m", content: "c", usedFallbackModel: false })
   mocks.saveNovelConfig.mockClear()
   mocks.loadAntiAiTelemetryConsent.mockReset()
   mocks.loadAntiAiTelemetryConsent.mockResolvedValue(false)
@@ -348,9 +295,12 @@ describe("NovelSection", () => {
     expect(screen.getByText("novel.settings.contextTokenBudget")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.chatHistoryLength")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.chapterTargetChars")).toBeInTheDocument()
-    expect(screen.getByText("novel.settings.reviewModel")).toBeInTheDocument()
-    expect(screen.getByText("novel.settings.summaryModel")).toBeInTheDocument()
-    expect(screen.getByText("novel.settings.extractModel")).toBeInTheDocument()
+    // C2: 顶部展示紧凑模型路由摘要卡，零重复 6 角色下拉与 AGY 完整卡片
+    expect(screen.getByTestId("novel-model-routes-summary-card")).toBeInTheDocument()
+    expect(screen.getByTestId("novel-open-model-routes")).toBeInTheDocument()
+    expect(screen.queryByTestId("novel-antigravity-hybrid-card")).toBeNull()
+    expect(screen.queryByTestId("novel-review-antigravity-notice")).toBeNull()
+    expect(screen.queryByTestId("novel-role-temp-locks")).toBeNull()
     // tooltip 内容（hint 文案）随行渲染
     expect(screen.getByText("novel.settings.recentSummaryWindowHint")).toBeInTheDocument()
     expect(screen.getByText("novel.settings.searchTopKHint")).toBeInTheDocument()
@@ -645,116 +595,12 @@ describe("NovelSection", () => {
     expect(screen.queryByText("novel.settings.communitySummaryAsync")).not.toBeInTheDocument()
   })
 
-  it("model item：取消跟随 → aiChatModel 回填 → 选择模型", async () => {
-    const { rerender } = renderSection()
-    const row = modelRow("novel.settings.reviewModel")
-    const checkbox = within(row).getByRole("checkbox")
-    expect(checkbox).toBeChecked()
-    const select = within(row).getByTestId("model-select-empty")
-    expect(select).toBeDisabled()
-
-    // 取消跟随 → else 分支：aiChatModel || " "
-    fireEvent.click(checkbox)
-    await waitFor(() => expect(currentDraft.novelConfig.reviewModel).toBe("chat-model"))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith({ reviewModel: "chat-model" })
-
-    rerender()
-    const enabledSelect = within(row).getByTestId("model-select-chat-model")
-    expect(enabledSelect).toBeEnabled()
-    fireEvent.change(enabledSelect, { target: { value: "model-a" } })
-    await waitFor(() => expect(currentDraft.novelConfig.reviewModel).toBe("model-a"))
-  })
-
-  it("model item：aiChatModel 为空时回退单空格", async () => {
-    mocks.wikiState.aiChatModel = ""
-    renderSection()
-    const row = modelRow("novel.settings.summaryModel")
-    const checkbox = within(row).getByRole("checkbox")
-    fireEvent.click(checkbox)
-    await waitFor(() => expect(currentDraft.novelConfig.summaryModel).toBe(" "))
-  })
-
-  it("model item：重新勾选跟随 → 清空模型值（checked 真分支）", async () => {
-    currentDraft.novelConfig.reviewModel = "chat-model"
-    renderSection()
-    const row = modelRow("novel.settings.reviewModel")
-    const checkbox = within(row).getByRole("checkbox")
-    expect(checkbox).not.toBeChecked()
-    fireEvent.click(checkbox)
-    await waitFor(() => expect(currentDraft.novelConfig.reviewModel).toBe(""))
-  })
-
-  it("模型测试：加载中 → 成功（usedFallbackModel=false）", async () => {
-    renderSection()
-    const row = modelRow("novel.settings.reviewModel")
-    const testBtn = within(row).getByRole("button", { name: "novel.settings.testModel" })
-    fireEvent.click(testBtn)
-    await waitFor(() => {
-      expect(screen.getByText("novel.settings.testSuccess novel.settings.testUsingCurrentModel:m")).toBeInTheDocument()
-    })
-    expect(mocks.testNovelModel).toHaveBeenCalledWith(
-      mocks.wikiState.llmConfig,
-      currentDraft.novelConfig,
-      "review",
-    )
-  })
-
-  it("模型测试：usedFallbackModel=true 时展示默认主模型后缀", async () => {
-    mocks.testNovelModel.mockResolvedValue({ model: "fallback-m", content: "c", usedFallbackModel: true })
-    renderSection()
-    const row = modelRow("novel.settings.summaryModel")
-    fireEvent.click(within(row).getByRole("button", { name: "novel.settings.testModel" }))
-    await waitFor(() => {
-      expect(screen.getByText("novel.settings.testSuccess novel.settings.testUsingDefaultMainModel:fallback-m")).toBeInTheDocument()
-    })
-  })
-
-  it("模型测试：加载态禁用按钮并显示测试中文案", async () => {
-    mocks.testNovelModel.mockReturnValueOnce(new Promise(() => {}))
-    renderSection()
-    const row = modelRow("novel.settings.reviewModel")
-    const testBtn = within(row).getByRole("button", { name: "novel.settings.testModel" })
-    fireEvent.click(testBtn)
-    const loadingBtn = await waitFor(() =>
-      within(row).getByRole("button", { name: "novel.settings.testingModel" }),
-    )
-    expect(loadingBtn).toBeDisabled()
-  })
-
-  it("模型测试：Error 异常 → testFailed 展示 error.message", async () => {
-    mocks.testNovelModel.mockRejectedValueOnce(new Error("boom"))
-    renderSection()
-    const row = modelRow("novel.settings.reviewModel")
-    fireEvent.click(within(row).getByRole("button", { name: "novel.settings.testModel" }))
-    await waitFor(() => {
-      expect(screen.getByText("novel.settings.testFailed:boom")).toBeInTheDocument()
-    })
-  })
-
-  it("模型测试：非 Error 异常 → String(error)", async () => {
-    mocks.testNovelModel.mockRejectedValueOnce("string-error")
-    renderSection()
-    const row = modelRow("novel.settings.extractModel")
-    fireEvent.click(within(row).getByRole("button", { name: "novel.settings.testModel" }))
-    await waitFor(() => {
-      expect(screen.getByText("novel.settings.testFailed:string-error")).toBeInTheDocument()
-    })
-  })
-
-  it("extract 项展示专属提示文案（ternary 真分支）", () => {
-    renderSection()
-    // hint 同时出现在 tooltip 内容与 extract 项提示段落中
-    expect(screen.getAllByText("novel.settings.extractModelHint").length).toBeGreaterThanOrEqual(2)
-  })
-
   it("project 为 null 时 saveNovelConfig 的 projectId/path 为 undefined", async () => {
     mocks.wikiState.project = null
     renderSection()
-    const row = modelRow("novel.settings.reviewModel")
-    const checkbox = within(row).getByRole("checkbox")
-    fireEvent.click(checkbox)
-    await waitFor(() => {
-      expect(mocks.saveNovelConfig).toHaveBeenCalledWith(currentDraft.novelConfig, undefined, undefined, { strictFileWrite: true })
+    await clickToggle("novel.settings.autoIngestOnSave")
+    expect(mocks.saveNovelConfig).toHaveBeenCalledWith(currentDraft.novelConfig, undefined, undefined, {
+      strictFileWrite: true,
     })
   })
 
@@ -1115,28 +961,40 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
     })
   })
 
-  describe("Phase 3: 分角色温度锁定条与可选角色模型槽位", () => {
-    it("渲染只读分角色温度锁定条（0.5 / 0.8 / 0.6 / 0.15）与 3 个可选角色槽位且零孤立 label", () => {
+  describe("C2: 模型路由摘要卡与单源收口", () => {
+    it("顶部展示 NovelModelRoutesSummaryCard，零重复 6 角色编辑器/AGY 完整卡片且一键跳转 modelRoutes", () => {
+      currentDraft.novelConfig.reviewModel = "anthropic/claude-sonnet"
+      currentDraft.novelConfig.extractModel = "ollama/qwen2.5:7b"
       renderSection()
 
-      const tempStrip = screen.getByTestId("novel-role-temp-locks")
-      expect(tempStrip).toHaveAttribute("role", "region")
-      expect(screen.getByTestId("novel-role-temp-planner")).toHaveTextContent("novel.settings.roleTempBadgePlanner:0.5")
-      expect(screen.getByTestId("novel-role-temp-writing")).toHaveTextContent("novel.settings.roleTempBadgeWriting:0.8")
-      expect(screen.getByTestId("novel-role-temp-polish")).toHaveTextContent("novel.settings.roleTempBadgePolish:0.6")
-      expect(screen.getByTestId("novel-role-temp-review")).toHaveTextContent("novel.settings.roleTempBadgeReviewAudit:0.15")
+      const summaryCard = screen.getByTestId("novel-model-routes-summary-card")
+      expect(summaryCard).toBeInTheDocument()
+      expect(summaryCard).toHaveAttribute("data-memory-mode", "golden_hybrid")
+      expect(screen.getByTestId("novel-model-routes-summary-primary")).toHaveTextContent("chat-model")
+      expect(screen.getByTestId("novel-model-routes-summary-count")).toHaveTextContent("2 / 6")
+      expect(screen.getByTestId("novel-model-routes-summary-route-review")).toHaveTextContent(
+        "anthropic/claude-sonnet",
+      )
+      expect(screen.getByTestId("novel-model-routes-summary-route-extract")).toHaveTextContent(
+        "ollama/qwen2.5:7b",
+      )
 
-      const plannerRow = modelRow("novel.settings.plannerModel")
-      expect(plannerRow).toHaveTextContent("novel.settings.roleTempTag:0.5")
-      expect(plannerRow).toHaveTextContent("novel.settings.followChatModel")
+      // 零重复编辑器 / AGY 完整卡片 / 重复 autoIngestOnSave & reviewBeforeSave 控件
+      expect(screen.queryByTestId("novel-antigravity-hybrid-card")).toBeNull()
+      expect(screen.queryByTestId("novel-review-antigravity-notice")).toBeNull()
+      expect(screen.queryByTestId("novel-role-temp-locks")).toBeNull()
+      expect(screen.queryByTestId("novel-optional-role-planner")).toBeNull()
+      expect(screen.queryByTestId("novel-optional-role-polish")).toBeNull()
+      expect(screen.queryByTestId("novel-optional-role-canon_audit")).toBeNull()
+      expect(screen.queryByTestId("novel-extract-open-embedding")).toBeNull()
+      expect(screen.queryByTestId("hybrid-toggle-auto-ingest")).toBeNull()
+      expect(screen.queryByTestId("review-disable-before-save")).toBeNull()
+      expect(screen.getAllByRole("switch", { name: "novel.settings.autoIngestOnSave" })).toHaveLength(1)
+      expect(screen.getAllByRole("switch", { name: "novel.settings.reviewBeforeSave" })).toHaveLength(1)
 
-      const polishRow = modelRow("novel.settings.polishModel")
-      expect(polishRow).toHaveTextContent("novel.settings.roleTempTag:0.6")
-      expect(polishRow).toHaveTextContent("novel.settings.followChatModel")
-
-      const canonRow = modelRow("novel.settings.canonAuditModel")
-      expect(canonRow).toHaveTextContent("novel.settings.roleTempTag:0.15")
-      expect(canonRow).toHaveTextContent("novel.settings.followReviewModel")
+      // 一键打开模型路由（Writer Mode 与 Advanced Mode 下均通过 setActiveView("modelRoutes") 直达）
+      fireEvent.click(screen.getByTestId("novel-open-model-routes"))
+      expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("modelRoutes")
 
       // 零孤立 <label>
       const orphans = Array.from(document.querySelectorAll("label")).filter(
@@ -1145,128 +1003,42 @@ describe("NovelSection 未覆盖分支（覆盖战役补齐）", () => {
       expect(orphans.map((l) => l.textContent)).toEqual([])
     })
 
-    it("plannerModel / polishModel / canonAuditModel 取消跟随、选择模型与重新跟随均可持久化", async () => {
-      currentDraft.novelConfig.reviewModel = "review-custom-model"
+    it("实时响应 store novelConfig / providerConfigs 变更并刷新 AGY 模式与路由覆盖摘要", () => {
+      mocks.wikiState.llmConfig = { provider: "openai", apiKey: "", model: "" }
+      mocks.wikiState.aiChatModel = ""
+      mocks.wikiState.novelConfig = {
+        ...currentDraft.novelConfig,
+        extractModel: "",
+        summaryModel: "",
+      }
       const { rerender } = renderSection()
-
-      // planner: 取消跟随 → 回填 aiChatModel → 选择 model-a → 重新勾选清空
-      const plannerRow = modelRow("novel.settings.plannerModel")
-      fireEvent.click(within(plannerRow).getByRole("checkbox"))
-      await waitFor(() => expect(currentDraft.novelConfig.plannerModel).toBe("chat-model"))
-      rerender()
-      fireEvent.change(within(plannerRow).getByTestId("model-select-chat-model"), { target: { value: "model-a" } })
-      await waitFor(() => expect(currentDraft.novelConfig.plannerModel).toBe("model-a"))
-      rerender()
-      fireEvent.click(within(plannerRow).getByRole("checkbox"))
-      await waitFor(() => expect(currentDraft.novelConfig.plannerModel).toBe(""))
-
-      // polish: 取消跟随 → 回填 aiChatModel
-      const polishRow = modelRow("novel.settings.polishModel")
-      fireEvent.click(within(polishRow).getByRole("checkbox"))
-      await waitFor(() => expect(currentDraft.novelConfig.polishModel).toBe("chat-model"))
-
-      // canon_audit: 取消跟随 → 优先回填 reviewModel
-      const canonRow = modelRow("novel.settings.canonAuditModel")
-      fireEvent.click(within(canonRow).getByRole("checkbox"))
-      await waitFor(() => expect(currentDraft.novelConfig.canonAuditModel).toBe("review-custom-model"))
-    })
-
-    it("canon_audit 模型测试：回退且 reviewModel 非空时展示 testUsingReviewModel，reviewModel 为空时展示 testUsingDefaultMainModel", async () => {
-      currentDraft.novelConfig.reviewModel = "anthropic/claude-sonnet"
-      currentDraft.novelConfig.canonAuditModel = ""
-      mocks.testNovelModel.mockResolvedValueOnce({
-        model: "claude-sonnet",
-        content: "ok",
-        usedFallbackModel: true,
-      })
-
-      const { rerender } = renderSection()
-      const canonRow = modelRow("novel.settings.canonAuditModel")
-      fireEvent.click(within(canonRow).getByRole("button", { name: "novel.settings.testModel" }))
-
-      await waitFor(() => {
-        expect(
-          within(canonRow).getByText("novel.settings.testSuccess novel.settings.testUsingReviewModel:claude-sonnet"),
-        ).toBeInTheDocument()
-      })
-      expect(mocks.testNovelModel).toHaveBeenCalledWith(
-        mocks.wikiState.llmConfig,
-        currentDraft.novelConfig,
-        "canon_audit",
+      expect(screen.getByTestId("novel-model-routes-summary-card")).toHaveAttribute(
+        "data-memory-mode",
+        "pure_subscription",
       )
 
-      // reviewModel 清空后再测 → 退回主模型文案
-      currentDraft.novelConfig.reviewModel = ""
-      mocks.testNovelModel.mockResolvedValueOnce({
-        model: "gpt-4o",
-        content: "ok",
-        usedFallbackModel: true,
-      })
-      rerender()
-      fireEvent.click(within(canonRow).getByRole("button", { name: "novel.settings.testModel" }))
-      await waitFor(() => {
-        expect(
-          within(canonRow).getByText("novel.settings.testSuccess novel.settings.testUsingDefaultMainModel:gpt-4o"),
-        ).toBeInTheDocument()
-      })
-    })
-  })
-
-  describe("AGY 黄金混合就绪卡片、智能回填与合规审稿提示", () => {
-    it("aiChatModel 为空但已启用服务商含已保存模型时，取消跟随智能回填首个已保存模型", async () => {
-      mocks.wikiState.aiChatModel = ""
+      // 模拟在 ModelRoutesView 配置 Ollama 提取模型并写回 store
       mocks.wikiState.providerConfigs = {
         ollama: {
           enabled: true,
+          baseUrl: "http://127.0.0.1:11434",
           savedModels: [{ id: "m1", name: "qwen", model: "qwen2.5:7b", createdAt: 1 }],
         },
       }
-      renderSection()
+      mocks.wikiState.novelConfig = {
+        ...currentDraft.novelConfig,
+        extractModel: "ollama/qwen2.5:7b",
+      }
+      rerender()
 
-      const extractRow = modelRow("novel.settings.extractModel")
-      fireEvent.click(within(extractRow).getByRole("checkbox"))
-      await waitFor(() => {
-        expect(currentDraft.novelConfig.extractModel).toBe("ollama/qwen2.5:7b")
-      })
-
-      // canon_audit 在 reviewModel 与 aiChatModel 均为空时同样智能回填首个已保存模型
-      const canonRow = modelRow("novel.settings.canonAuditModel")
-      fireEvent.click(within(canonRow).getByRole("checkbox"))
-      await waitFor(() => {
-        expect(currentDraft.novelConfig.canonAuditModel).toBe("ollama/qwen2.5:7b")
-      })
-    })
-
-    it("展示 AGY 黄金混合卡片、提取模型旁向量设置入口及审稿合规通道（含一键关闭保存前自动审稿）", async () => {
-      currentDraft.novelConfig.reviewBeforeSave = true
-      currentDraft.novelConfig.autoIngestOnSave = false
-      renderSection()
-
-      expect(screen.getByTestId("novel-antigravity-hybrid-card")).toBeInTheDocument()
-
-      fireEvent.click(screen.getByTestId("hybrid-toggle-auto-ingest"))
-      await waitFor(() => {
-        expect(currentDraft.novelConfig.autoIngestOnSave).toBe(true)
-      })
-
-      fireEvent.click(screen.getByTestId("hybrid-open-llm-settings"))
-      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("llm")
-      expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("settings")
-
-      fireEvent.click(screen.getByTestId("novel-extract-open-embedding"))
-      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("embedding")
-
-      fireEvent.click(screen.getByTestId("review-open-external-control"))
-      expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
-
-      fireEvent.click(screen.getByTestId("review-disable-before-save"))
-      await waitFor(() => {
-        expect(currentDraft.novelConfig.reviewBeforeSave).toBe(false)
-      })
-
-      fireEvent.click(screen.getByTestId("review-open-acp-reviewer"))
-      expect(useAntigravityAcpStore.getState().activeSlot).toBe("reviewer")
-      expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+      expect(screen.getByTestId("novel-model-routes-summary-card")).toHaveAttribute(
+        "data-memory-mode",
+        "golden_hybrid",
+      )
+      expect(screen.getByTestId("novel-model-routes-summary-count")).toHaveTextContent("1 / 6")
+      expect(screen.getByTestId("novel-model-routes-summary-route-extract")).toHaveTextContent(
+        "ollama/qwen2.5:7b",
+      )
     })
   })
 })

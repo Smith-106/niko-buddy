@@ -5,8 +5,6 @@ import type { CustomApiMode } from "@/lib/llm-config/llm-presets"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type {
   AzureModelFamily,
-  ReasoningConfig,
-  SourceWatchConfig,
   RevisionFeedbackWindowConfig,
   NovelConfig,
   RerankConfig,
@@ -21,20 +19,6 @@ import type {
  * and disk in one atomic flush.
  */
 export interface SettingsDraft {
-  // ── LLM provider ──
-  provider: "openai" | "anthropic" | "google" | "azure" | "ollama" | "custom" | "minimax" | "claude-code" | "codex-cli" | "cursor-cli" | "antigravity-cli"
-  apiKey: string
-  model: string
-  ollamaUrl: string
-  customEndpoint: string
-  azureApiVersion: string
-  azureModelFamily: AzureModelFamily
-  maxContextSize: number
-  apiMode: CustomApiMode | undefined
-  reasoning: ReasoningConfig | undefined
-  localCliIsolation: boolean
-  claudeCliFailoverEnabled?: boolean
-
   // ── Embedding ──
   embeddingEnabled: boolean
   embeddingEndpoint: string
@@ -71,17 +55,9 @@ export interface SettingsDraft {
   proxyUrl: string
   proxyBypassLocal: boolean
 
-  // ── Scheduled Import ──
-  scheduledImportEnabled: boolean
-  scheduledImportPath: string
-  scheduledImportInterval: number // minutes
-
   // ── UI ──
   uiLanguage: string
   uiFontSizeScale: number
-
-  // ── Source folder auto watch ──
-  sourceWatchConfig: SourceWatchConfig
 
   // ── Novel feedback window ──
   revisionFeedbackWindowConfig: RevisionFeedbackWindowConfig

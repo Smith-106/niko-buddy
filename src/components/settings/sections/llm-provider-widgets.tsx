@@ -18,7 +18,6 @@ import { SavedModelsManager } from "./saved-models-manager"
 import { CommitNumberInput, SettingsSwitch } from "../settings-widgets"
 import { toErrorMessage } from "@/lib/utils"
 import {
-  AntigravityCliStatusPill,
   ClaudeCliStatusPill,
   CodexCliStatusPill,
   CursorProxyStatusBadge,
@@ -26,7 +25,6 @@ import {
 
 export type { CursorProxyStatusPayload, DetectResult } from "./llm-provider-cli-pills"
 export {
-  AntigravityCliStatusPill,
   ClaudeCliStatusPill,
   CodexCliStatusPill,
   CursorProxyStatusBadge,
@@ -335,7 +333,6 @@ function PresetCliAndKeyFields({
     <>
       {provider === "claude-code" && <ClaudeCliStatusPill />}
       {provider === "codex-cli" && <CodexCliStatusPill />}
-      {provider === "antigravity-cli" && <AntigravityCliStatusPill />}
       {provider === "cursor-cli" && <CursorProxyStatusBadge />}
 
       {supportsLocalCliIsolation && (

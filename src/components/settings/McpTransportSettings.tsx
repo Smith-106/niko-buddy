@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { logger, toErrorMessage } from "@/lib/utils";
-import { McpRemoteCredentialControl } from "@/components/settings/mcp-remote-credential-control";
 import { McpServerOverridesSection } from "@/components/settings/McpServerOverridesSection";
 
 import {
@@ -246,7 +245,6 @@ interface McpTransportControlsSectionProps {
   onClose: () => void;
   onServerIdChange: (value: string) => void;
   onSourceLicenseChange: (value: string) => void;
-  onCredentialChange: (present: boolean) => void;
   t: ReturnType<typeof useTranslation>["t"];
 }
 
@@ -272,7 +270,6 @@ function McpTransportControlsSection({
   onClose,
   onServerIdChange,
   onSourceLicenseChange,
-  onCredentialChange,
   t,
 }: McpTransportControlsSectionProps) {
   return (
@@ -313,14 +310,6 @@ function McpTransportControlsSection({
         onClose={onClose}
         t={t}
       />
-
-      {mode !== "stdio" ? (
-        <McpRemoteCredentialControl
-          serverId={serverId}
-          idPrefix="mcp-transport"
-          onCredentialChange={onCredentialChange}
-        />
-      ) : null}
 
       <label htmlFor="mcp-server-id" className="flex flex-col gap-1 text-sm">
         <span>{t("mcp.transport.serverId")}</span>
@@ -598,7 +587,22 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
 
   return (
     <section data-testid="mcp-transport-settings" className="flex flex-col gap-3 p-4">
-      <h2 className="text-lg font-semibold">{t("mcp.transport.mode")}</h2>
+      <div className="flex flex-col gap-1">
+        <h2 className="text-lg font-semibold">
+          {t("mcp.transport.projectPolicyTitle", {
+            defaultValue: "Project-Scoped Remote Transport Policy",
+          })}
+        </h2>
+        <p
+          data-testid="mcp-transport-project-policy-hint"
+          className="text-xs text-muted-foreground"
+        >
+          {t("mcp.transport.projectPolicyHint", {
+            defaultValue:
+              "Applies to remote MCP transport security for the current project (configure per-server connections and Bearer credentials in the server cards above).",
+          })}
+        </p>
+      </div>
 
       <McpConnectionStatusBanner phase={state.phase} session={state.session} t={t} />
 
@@ -627,7 +631,6 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
         onClose={() => void disconnect()}
         onServerIdChange={state.setServerId}
         onSourceLicenseChange={state.setSourceLicense}
-        onCredentialChange={(present) => state.setSession((prev) => (prev ? { ...prev, credential_present: present } : prev))}
         t={t}
       />
 

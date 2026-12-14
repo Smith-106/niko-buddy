@@ -8,7 +8,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { readFile } from "@/commands/fs"
+import { deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import { findChapterFileByNumber } from "@/lib/novel/chapter"
 import { buildBlockingQueue } from "@/lib/novel/director"
 import { buildDashboardEvidenceSnapshot, diffLatestGateRetries } from "@/lib/novel/governance"
@@ -64,12 +65,18 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return {
     ...actual,
     readFile: vi.fn(async () => ""),
+    writeFileAtomic: vi.fn(async () => undefined),
+    listDirectory: vi.fn(async () => []),
+    deleteFile: vi.fn(async () => undefined),
   }
 })
 
 const TS = "2026-09-16T00:00:00.000Z"
 
-afterEach(() => cleanup())
+afterEach(() => {
+  resetConfirmDialogForTests()
+  cleanup()
+})
 
 beforeEach(() => {
   useReviewStore.setState({ items: [], novelReviewEntries: [] })
@@ -78,11 +85,18 @@ beforeEach(() => {
     activeView: "followUpCenter",
     pendingEditorHighlight: null,
     selectedFile: null,
+    fileTree: [],
   })
   vi.mocked(findChapterFileByNumber).mockReset()
   vi.mocked(findChapterFileByNumber).mockResolvedValue(null)
   vi.mocked(readFile).mockReset()
   vi.mocked(readFile).mockResolvedValue("")
+  vi.mocked(writeFileAtomic).mockReset()
+  vi.mocked(writeFileAtomic).mockResolvedValue(undefined)
+  vi.mocked(listDirectory).mockReset()
+  vi.mocked(listDirectory).mockResolvedValue([])
+  vi.mocked(deleteFile).mockReset()
+  vi.mocked(deleteFile).mockResolvedValue(undefined)
 })
 
 function gateRun(
@@ -1140,5 +1154,231 @@ describe("REV2-058 原型键安全查找（CWE-1321）", () => {
     expect(screen.getByTestId("followup-item-proto-resolved").textContent).toContain("constructor")
     expect(container.textContent).not.toContain("function ")
     expect(container.textContent).not.toContain("[native code]")
+  })
+})
+
+describe("FollowupCenterView — 带前缀副作用动作与批量安全守卫 (C8)", () => {
+  it("单条 save: 动作执行真实写文件、更新索引并刷新 fileTree", async () => {
+    useWikiStore.setState({
+      project: { id: "proj-1", name: "测试书稿", path: "C:/book" },
+      novelMode: true,
+    })
+    vi.mocked(readFile).mockImplementation(async (path: string) => {
+      if (path.endsWith("index.md")) return "# Wiki Index\n\n## Queries\n"
+      if (path.endsWith("log.md")) return "# Wiki Log\n"
+      return ""
+    })
+    const refreshedTree = [{ name: "wiki", path: "C:/book/wiki", is_dir: true }]
+    vi.mocked(listDirectory).mockResolvedValue(refreshedTree)
+    const encoded = btoa("# Saved Query\nQuery body line")
+    useReviewStore.setState({
+      items: [
+        {
+          ...makeItem("sv-1", "保存查询结果", false),
+          options: [{ label: "保存", action: `save:${encoded}` }],
+        },
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-sv-1"))
+
+    await waitFor(() => expect(writeFileAtomic).toHaveBeenCalled())
+    const queryWrite = vi.mocked(writeFileAtomic).mock.calls.find(([p]) => String(p).includes("/wiki/queries/"))
+    expect(queryWrite).toBeTruthy()
+    expect(String(queryWrite?.[1])).toContain("Saved Query")
+    expect(listDirectory).toHaveBeenCalledWith("C:/book")
+    await waitFor(() => expect(useWikiStore.getState().fileTree).toEqual(refreshedTree))
+    expect(useReviewStore.getState().items.find((i) => i.id === "sv-1")?.resolved).toBe(true)
+  })
+
+  it("单条 delete: 动作经确认后删除文件、刷新 fileTree 并递增 dataVersion；取消确认则不删除", async () => {
+    useWikiStore.setState({
+      project: { id: "proj-1", name: "测试书稿", path: "C:/book" },
+      novelMode: true,
+    })
+    const confirmSpy = vi.fn(() => true)
+    setConfirmDialogHandler(confirmSpy)
+    const refreshedTree = [{ name: "wiki", path: "C:/book/wiki", is_dir: true }]
+    vi.mocked(listDirectory).mockResolvedValue(refreshedTree)
+    const prevVersion = useWikiStore.getState().dataVersion
+
+    useReviewStore.setState({
+      items: [
+        {
+          ...makeItem("del-1", "删除重复条目", false),
+          type: "duplicate",
+          options: [{ label: "删除", action: "delete:C:/book/wiki/dup.md" }],
+        },
+      ],
+    })
+
+    const view = render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-del-1"))
+
+    await waitFor(() => expect(deleteFile).toHaveBeenCalledWith("C:/book/wiki/dup.md"))
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(listDirectory).toHaveBeenCalledWith("C:/book")
+    expect(useWikiStore.getState().fileTree).toEqual(refreshedTree)
+    expect(useWikiStore.getState().dataVersion).toBe(prevVersion + 1)
+    expect(useReviewStore.getState().items.find((i) => i.id === "del-1")?.resolved).toBe(true)
+
+    view.unmount()
+    vi.mocked(deleteFile).mockClear()
+    confirmSpy.mockReturnValue(false)
+    const versionBeforeCancel = useWikiStore.getState().dataVersion
+    useReviewStore.setState({
+      items: [
+        {
+          ...makeItem("del-2", "取消删除条目", false),
+          type: "duplicate",
+          options: [{ label: "删除", action: "delete:C:/book/wiki/keep.md" }],
+        },
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-del-2"))
+
+    await waitFor(() => expect(useReviewStore.getState().items.find((i) => i.id === "del-2")?.resolved).toBe(true))
+    expect(deleteFile).not.toHaveBeenCalled()
+    expect(useWikiStore.getState().dataVersion).toBe(versionBeforeCancel)
+  })
+
+  it("一键完成跳过 delete:/save:/__create_page__: 副作用项与矛盾项，仅解决安全项和待审章节并显示 followup-batch-skipped-notice", () => {
+    useWikiStore.setState({
+      project: { id: "proj-1", name: "测试书稿", path: "C:/book" },
+      novelMode: true,
+    })
+    useReviewStore.setState({
+      items: [
+        makeItem("safe-1", "安全建议", false),
+        {
+          ...makeItem("contra-1", "时间线矛盾", false),
+          type: "contradiction",
+          options: [{ label: "接受", action: "accept" }],
+        },
+        {
+          ...makeItem("del-1", "重复页删除", false),
+          type: "duplicate",
+          options: [{ label: "删除", action: "delete:C:/book/wiki/dup.md" }],
+        },
+        {
+          ...makeItem("sv-1", "查询写盘", false),
+          options: [{ label: "保存", action: `save:${btoa("# Note")}` }],
+        },
+        {
+          ...makeItem("cr-1", "缺失实体建页", false),
+          type: "missing-page",
+          options: [{ label: "建页", action: "__create_page__:entity:hero" }],
+        },
+      ],
+      novelReviewEntries: [makeEntry("entry-1", 4, false)],
+    })
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-all"))
+
+    const state = useReviewStore.getState()
+    expect(state.items.find((i) => i.id === "safe-1")).toMatchObject({ resolved: true, resolvedAction: "accept" })
+    expect(state.novelReviewEntries.find((e) => e.id === "entry-1")?.resolved).toBe(true)
+    expect(state.items.find((i) => i.id === "contra-1")?.resolved).toBe(false)
+    expect(state.items.find((i) => i.id === "del-1")?.resolved).toBe(false)
+    expect(state.items.find((i) => i.id === "sv-1")?.resolved).toBe(false)
+    expect(state.items.find((i) => i.id === "cr-1")?.resolved).toBe(false)
+    expect(deleteFile).not.toHaveBeenCalled()
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+    const notice = screen.getByTestId("followup-batch-skipped-notice")
+    expect(notice).toBeTruthy()
+    expect(notice.textContent).toContain("3")
+  })
+
+  it("STD-001 回归：一键完成跳过 create:/创建 类建页副作用条目并展示 followup-batch-skipped-notice", () => {
+    useWikiStore.setState({
+      project: { id: "proj-1", name: "测试书稿", path: "C:/book" },
+      novelMode: true,
+    })
+    useReviewStore.setState({
+      items: [
+        makeItem("safe-2", "普通建议", false),
+        {
+          ...makeItem("cr-prefixed", "新建人物页", false),
+          type: "missing-page",
+          options: [{ label: "创建", action: "create:设定/新人物.md" }],
+        },
+        {
+          ...makeItem("cr-cjk", "中文创建动作", false),
+          type: "missing-page",
+          options: [{ label: "创建人物卡", action: "创建人物卡" }],
+        },
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="C:/book" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-all"))
+
+    const state = useReviewStore.getState()
+    expect(state.items.find((i) => i.id === "safe-2")).toMatchObject({ resolved: true, resolvedAction: "accept" })
+    expect(state.items.find((i) => i.id === "cr-prefixed")?.resolved).toBe(false)
+    expect(state.items.find((i) => i.id === "cr-cjk")?.resolved).toBe(false)
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+    const notice = screen.getByTestId("followup-batch-skipped-notice")
+    expect(notice).toBeTruthy()
+    expect(notice.textContent).toContain("2")
+  })
+
+  it("STD-004 回归：projectPath 为空时不回退全局 wikiStore.project，不执行文件副作用", async () => {
+    useWikiStore.setState({
+      project: { id: "proj-global", name: "全局项目", path: "C:/global-proj" },
+      novelMode: true,
+    })
+    const encoded = btoa("# Should Not Write\nBody")
+    useReviewStore.setState({
+      items: [
+        {
+          ...makeItem("sv-empty-proj", "无项目路径保存", false),
+          options: [{ label: "保存", action: `save:${encoded}` }],
+        },
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-sv-empty-proj"))
+
+    await waitFor(() => expect(useReviewStore.getState().items.find((i) => i.id === "sv-empty-proj")?.resolved).toBe(true))
+    expect(writeFileAtomic).not.toHaveBeenCalled()
+    expect(deleteFile).not.toHaveBeenCalled()
+    expect(listDirectory).not.toHaveBeenCalled()
+  })
+
+  it("STD-004 回归：显式 projectPath 优先于全局 wikiStore.project，副作用严格落盘到传入项目", async () => {
+    useWikiStore.setState({
+      project: { id: "proj-wrong", name: "错误项目", path: "C:/wrong-proj" },
+      novelMode: true,
+    })
+    vi.mocked(readFile).mockImplementation(async (path: string) => {
+      if (path.endsWith("index.md")) return "# Wiki Index\n\n## Queries\n"
+      if (path.endsWith("log.md")) return "# Wiki Log\n"
+      return ""
+    })
+    const encoded = btoa("# Right Target\nContent")
+    useReviewStore.setState({
+      items: [
+        {
+          ...makeItem("sv-right-proj", "目标项目保存", false),
+          options: [{ label: "保存", action: `save:${encoded}` }],
+        },
+      ],
+    })
+
+    render(<FollowupCenterView projectPath="C:/right-proj" ledger={createRunEventLedger()} />)
+    fireEvent.click(screen.getByTestId("followup-resolve-sv-right-proj"))
+
+    await waitFor(() => expect(writeFileAtomic).toHaveBeenCalled())
+    const writtenPaths = vi.mocked(writeFileAtomic).mock.calls.map(([p]) => String(p))
+    expect(writtenPaths.some((p) => p.startsWith("C:/right-proj/wiki/queries/"))).toBe(true)
+    expect(writtenPaths.every((p) => !p.includes("wrong-proj"))).toBe(true)
+    expect(listDirectory).toHaveBeenCalledWith("C:/right-proj")
+    expect(listDirectory).not.toHaveBeenCalledWith("C:/wrong-proj")
   })
 })

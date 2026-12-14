@@ -1238,9 +1238,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
         expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent("45871")
       })
 
-      // 无项目时：零 writer_plugin_status 调用、同步按钮禁用并显示提示
+      // 无项目时：零 writer_plugin_status 调用、同步按钮与 CLAUDE.md 开关均禁用并显示提示
       expect(invokeMock).not.toHaveBeenCalledWith("writer_plugin_status", expect.anything())
       expect(screen.getByTestId("external-control-sync-writer-plugin")).toBeDisabled()
+      expect(screen.getByTestId("external-control-include-claude-md")).toBeDisabled()
+      expect(screen.getByTestId("external-control-include-claude-md")).not.toBeChecked()
       expect(screen.getByTestId("external-control-writer-plugin-no-project-hint")).toHaveAttribute(
         "role",
         "status",
@@ -1627,6 +1629,116 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(screen.queryByTestId("external-control-antigravity-write-result")).toBeNull()
     expect(screen.getByTestId("external-control-antigravity-profile")).toBeInTheDocument()
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent('"niko-buddy"')
+  })
+
+  it("写作插件同步行：external-control-include-claude-md 复选框显式控制 includeClaudeMd（含已有 CLAUDE.md 初始化与来回切换）", async () => {
+    const baseStatus = {
+      pluginName: "niko-buddy-writer",
+      pluginVersion: "1.0.0",
+      declarativeOnly: true,
+      skillCount: 4,
+      agentCount: 5,
+      isolatedPluginPath: "C:\\Users\\demo\\AppData\\Local\\niko-buddy\\writer-plugin",
+      isolatedPluginUpToDate: true,
+      projectPath: "C:\\books\\claude-toggle",
+      projectState: "not_synced" as "synced" | "needs_update" | "not_synced",
+      projectVersion: null as string | null,
+      projectHasClaudeMd: false,
+      globalInstalled: false,
+      globalEnabled: false,
+      globalUpToDate: false,
+      globalPath: null,
+      parentCodeRepoWarning: null,
+    }
+    let currentStatus = { ...baseStatus }
+
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "writer_plugin_status") return Promise.resolve(currentStatus)
+      if (cmd === "writer_plugin_sync_project") {
+        const include = Boolean(args?.includeClaudeMd)
+        currentStatus = {
+          ...currentStatus,
+          projectState: "synced",
+          projectVersion: "1.0.0",
+          projectHasClaudeMd: include,
+        }
+        return Promise.resolve({
+          ok: true,
+          pluginName: "niko-buddy-writer",
+          pluginVersion: "1.0.0",
+          projectPath: String(args?.projectPath ?? ""),
+          includeClaudeMd: include,
+          writtenFiles: include ? ["AGENTS.md", "CLAUDE.md"] : ["AGENTS.md"],
+          unchangedFiles: [],
+          agentsMdPreservedUserContent: true,
+          parentCodeRepoWarning: null,
+          status: currentStatus,
+        })
+      }
+      return Promise.resolve(undefined)
+    })
+
+    act(() => {
+      useWikiStore.setState({
+        project: { id: "p-claude-1", name: "Claude Toggle", path: "C:\\books\\claude-toggle" },
+      })
+    })
+    try {
+      const first = render(<ExternalControlSection />)
+      await screen.findByTestId("external-control-writer-plugin-state")
+      const checkbox = screen.getByTestId("external-control-include-claude-md") as HTMLInputElement
+      expect(checkbox).not.toBeDisabled()
+      expect(checkbox.checked).toBe(false)
+
+      // 显式勾选 -> 同步透传 includeClaudeMd: true
+      fireEvent.click(checkbox)
+      expect(checkbox.checked).toBe(true)
+      fireEvent.click(screen.getByTestId("external-control-sync-writer-plugin"))
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith("writer_plugin_sync_project", {
+          projectPath: "C:\\books\\claude-toggle",
+          includeClaudeMd: true,
+        })
+      })
+
+      // 显式取消勾选 -> 同步透传 includeClaudeMd: false
+      fireEvent.click(checkbox)
+      expect(checkbox.checked).toBe(false)
+      fireEvent.click(screen.getByTestId("external-control-sync-writer-plugin"))
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith("writer_plugin_sync_project", {
+          projectPath: "C:\\books\\claude-toggle",
+          includeClaudeMd: false,
+        })
+      })
+      first.unmount()
+
+      // 首次加载时项目已存在 CLAUDE.md -> 复选框自动初始化为勾选态，用户可手动取消
+      currentStatus = { ...baseStatus, projectPath: "C:\\books\\has-claude", projectHasClaudeMd: true }
+      act(() => {
+        useWikiStore.setState({
+          project: { id: "p-claude-2", name: "Has Claude", path: "C:\\books\\has-claude" },
+        })
+      })
+      render(<ExternalControlSection />)
+      await waitFor(() => {
+        expect(screen.getByTestId("external-control-include-claude-md")).toBeChecked()
+      })
+      fireEvent.click(screen.getByTestId("external-control-include-claude-md"))
+      expect(screen.getByTestId("external-control-include-claude-md")).not.toBeChecked()
+      fireEvent.click(screen.getByTestId("external-control-sync-writer-plugin"))
+      await waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith("writer_plugin_sync_project", {
+          projectPath: "C:\\books\\has-claude",
+          includeClaudeMd: false,
+        })
+      })
+    } finally {
+      act(() => {
+        useWikiStore.setState({ project: null })
+      })
+    }
   })
 })
 

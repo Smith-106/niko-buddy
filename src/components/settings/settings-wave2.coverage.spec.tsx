@@ -7,7 +7,6 @@ import type { ButtonHTMLAttributes } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { act, fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
 import type {
   EmbeddingConfig,
   LlmConfig,
@@ -15,8 +14,6 @@ import type {
   NovelConfig,
   ProxyConfig,
   RerankConfig,
-  ScheduledImportConfig,
-  SourceWatchConfig,
 } from "@/stores/wiki-store"
 import type { WikiProject } from "@/types/wiki"
 import type { RevisionFeedbackWindowConfig } from "@/lib/project-store"
@@ -32,8 +29,6 @@ type SettingsWikiState = {
   multimodalConfig: MultimodalConfig
   outputLanguage: string
   proxyConfig: ProxyConfig
-  scheduledImportConfig: ScheduledImportConfig
-  sourceWatchConfig: SourceWatchConfig
   revisionFeedbackWindowConfig: RevisionFeedbackWindowConfig
   novelConfig: Partial<NovelConfig>
   aiWorkflowMode: "fast" | "standard" | "strict"
@@ -71,16 +66,6 @@ function createDeferred<T>(): Deferred<T> {
 }
 
 const mocks = vi.hoisted(() => {
-  const defaultSourceWatch = (): SourceWatchConfig => ({
-    enabled: false,
-    autoIngest: false,
-    includeExtensions: [],
-    excludeExtensions: [],
-    excludeDirs: [],
-    excludeGlobs: [],
-    maxFileSizeMb: 10,
-  })
-
   const wikiState: SettingsWikiState = {
     project: null,
     activeSettingsCategory: null,
@@ -132,8 +117,6 @@ const mocks = vi.hoisted(() => {
     },
     outputLanguage: "zh-CN",
     proxyConfig: { enabled: false, url: "", bypassLocal: true },
-    scheduledImportConfig: { enabled: false, path: "", interval: 60, lastScan: 0 },
-    sourceWatchConfig: defaultSourceWatch(),
     revisionFeedbackWindowConfig: {
       currentChapterIncludeShouldImprove: true,
       previousChapterCarryEnabled: false,
@@ -191,7 +174,6 @@ const mocks = vi.hoisted(() => {
   return {
     wikiState,
     chatState,
-    defaultSourceWatch,
     getLatestDraft: () => latestDraft,
     setLatestDraft: (d: SettingsDraft | null) => {
       latestDraft = d
@@ -206,7 +188,7 @@ const mocks = vi.hoisted(() => {
     pickDirectory: vi.fn<() => Promise<string | null>>(async () => null),
     toastError: vi.fn(),
     invoke: vi.fn<(cmd: string, args?: Record<string, unknown>) => Promise<string>>(async () => "applied"),
-    loadSourceWatchConfig: vi.fn<(projectId?: string) => Promise<SourceWatchConfig>>(async () => defaultSourceWatch()),
+    loadSourceWatchConfig: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => null),
     loadNovelConfig: vi.fn<(projectId?: string, projectPath?: string) => Promise<NovelConfig | null>>(async () => null),
     loadRerankConfig: vi.fn<(projectId?: string, projectPath?: string) => Promise<RerankConfig | null>>(async () => null),
     saveLlmConfig: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
@@ -366,11 +348,7 @@ vi.mock("./sections/interface-section", () => ({ InterfaceSection: captureDraftS
 vi.mock("./sections/novel-section", () => ({ NovelSection: captureDraftSection("sec-novel") }))
 vi.mock("./sections/multimodal-section", () => ({ MultimodalSection: captureDraftSection("sec-multimodal") }))
 vi.mock("./sections/output-section", () => ({
-  OutputSection: ({ draft, setDraft, showHistory }: { draft: SettingsDraft; setDraft: DraftSetter; showHistory?: boolean }) => {
-    mocks.setLatestDraft(draft)
-    mocks.setLatestSetDraft(setDraft)
-    return <div data-testid="sec-output" data-show-history={String(showHistory)} />
-  },
+  OutputSection: captureDraftSection("sec-output"),
 }))
 vi.mock("./sections/usage-guide-section", () => ({ UsageGuideSection: () => <div data-testid="sec-usage-guide" /> }))
 vi.mock("./sections/skill-library-section", () => ({ SkillLibrarySection: () => <div data-testid="sec-skill-library" /> }))
@@ -408,7 +386,7 @@ function resetAllMocks(): void {
   mocks.pickDirectory.mockReset().mockResolvedValue(null)
   mocks.toastError.mockReset()
   mocks.invoke.mockReset().mockResolvedValue("applied")
-  mocks.loadSourceWatchConfig.mockReset().mockResolvedValue(mocks.defaultSourceWatch())
+  mocks.loadSourceWatchConfig.mockReset().mockResolvedValue(null)
   mocks.loadNovelConfig.mockReset().mockResolvedValue(null)
   mocks.loadRerankConfig.mockReset().mockResolvedValue(null)
   mocks.saveLlmConfig.mockReset().mockResolvedValue(undefined)
@@ -493,8 +471,6 @@ function resetAllMocks(): void {
   }
   mocks.wikiState.outputLanguage = "zh-CN"
   mocks.wikiState.proxyConfig = { enabled: false, url: "", bypassLocal: true }
-  mocks.wikiState.scheduledImportConfig = { enabled: false, path: "", interval: 60, lastScan: 0 }
-  mocks.wikiState.sourceWatchConfig = mocks.defaultSourceWatch()
   mocks.wikiState.revisionFeedbackWindowConfig = {
     currentChapterIncludeShouldImprove: true,
     previousChapterCarryEnabled: false,
@@ -558,7 +534,7 @@ describe("SettingsView", () => {
     // 合法 activeSettingsCategory 自动切换
     mocks.wikiState.activeSettingsCategory = "output"
     rerender(<SettingsView />)
-    await waitFor(() => expect(screen.getByTestId("sec-output")).toHaveAttribute("data-show-history", "false"))
+    await waitFor(() => expect(screen.getByTestId("sec-output")).toBeInTheDocument())
 
     // 逐一切换其余 17 个分类确保全部分支挂载
     const categories: Array<[string, string]> = [
@@ -606,81 +582,53 @@ describe("SettingsView", () => {
     expect(document.querySelector('[data-settings-category="llm"]')).not.toBeNull()
   })
 
-  it("initialDraft 路径归一化与可选默认值、项目配置同步（成功/空/失败/卸载取消）", async () => {
-    // 测试缺省字段 fallback 与相对/绝对 scheduledImport 路径
+  it("initialDraft 可选默认值与项目配置同步（成功/空/失败/卸载取消/切换项目重同步）", async () => {
+    // 测试 multimodal 缺省字段 fallback 且不再触发已剥离的 loadSourceWatchConfig
     mocks.wikiState.project = { id: "p1", name: "Book", path: "E:/Book" }
-    mocks.wikiState.llmConfig = {
-      provider: "azure",
-      apiKey: "k",
-      model: "m",
-      ollamaUrl: "",
-      customEndpoint: "",
-      azureApiVersion: undefined,
-      azureModelFamily: undefined,
-      maxContextSize: undefined,
-      localCliIsolation: true,
-    }
     mocks.wikiState.multimodalConfig = {
       ...mocks.wikiState.multimodalConfig,
       azureApiVersion: undefined,
       azureModelFamily: undefined,
     }
-    mocks.wikiState.scheduledImportConfig = { enabled: false, path: "", interval: 60, lastScan: 0 }
 
-    const swDeferred = createDeferred<SourceWatchConfig>()
     const novelDeferred = createDeferred<NovelConfig | null>()
     const rerankDeferred = createDeferred<RerankConfig | null>()
-    mocks.loadSourceWatchConfig.mockReturnValueOnce(swDeferred.promise)
     mocks.loadNovelConfig.mockReturnValueOnce(novelDeferred.promise)
     mocks.loadRerankConfig.mockReturnValueOnce(rerankDeferred.promise)
 
     const { unmount } = render(<SettingsView />)
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-category="embedding"]')!)
-    expect(mocks.getLatestDraft()?.scheduledImportPath).toBe("E:/Book/raw/sources")
-    expect(mocks.getLatestDraft()?.maxContextSize).toBe(DEFAULT_MAX_CONTEXT_TOKENS)
-    expect(mocks.getLatestDraft()?.azureApiVersion).toBe("2024-10-21")
     expect(mocks.getLatestDraft()?.multimodalAzureApiVersion).toBe("2024-10-21")
-    expect(mocks.getLatestDraft()?.localCliIsolation).toBe(true)
+    expect(mocks.getLatestDraft()?.multimodalAzureModelFamily).toBe("auto")
+    expect(mocks.loadSourceWatchConfig).not.toHaveBeenCalled()
 
-    // 先卸载再 resolve/reject，覆盖 cancelled 分支
+    // 先卸载再 resolve，覆盖 cancelled 分支
     unmount()
-    swDeferred.resolve({ ...mocks.defaultSourceWatch(), enabled: true })
     novelDeferred.resolve({ ...mocks.wikiState.novelConfig, chapterTargetChars: 5555 } as NovelConfig)
     rerankDeferred.resolve({ ...mocks.wikiState.rerankConfig, enabled: true })
     await Promise.resolve()
-    expect(mocks.wikiState.setSourceWatchConfig).not.toHaveBeenCalled()
+    expect(mocks.wikiState.setNovelConfig).not.toHaveBeenCalled()
+    expect(mocks.wikiState.setRerankConfig).not.toHaveBeenCalled()
 
-    // 卸载前 reject 的 cancelled 分支
-    const swRejectDeferred = createDeferred<SourceWatchConfig>()
-    mocks.loadSourceWatchConfig.mockReturnValueOnce(swRejectDeferred.promise)
-    const { unmount: unmount2 } = render(<SettingsView />)
-    unmount2()
-    swRejectDeferred.reject(new Error("cancelled sw err"))
-    await Promise.resolve()
-    expect(mocks.wikiState.setSourceWatchConfig).not.toHaveBeenCalled()
-
-    // 相对路径、Windows 绝对路径与成功/失败加载
-    mocks.wikiState.scheduledImportConfig = { enabled: false, path: "inbox/notes", interval: 60, lastScan: 0 }
-    mocks.loadSourceWatchConfig.mockRejectedValueOnce(new Error("sw fail"))
+    // 成功加载 novel/rerank 配置
     mocks.loadNovelConfig.mockResolvedValueOnce({ ...mocks.wikiState.novelConfig, chapterTargetChars: 4444 } as NovelConfig)
     mocks.loadRerankConfig.mockResolvedValueOnce({ ...mocks.wikiState.rerankConfig, enabled: true })
 
     const { rerender } = render(<SettingsView />)
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-category="embedding"]')!)
-    expect(mocks.getLatestDraft()?.scheduledImportPath).toBe("E:/Book/inbox/notes")
     await waitFor(() => {
-      expect(mocks.wikiState.setSourceWatchConfig).toHaveBeenCalled()
       expect(mocks.wikiState.setNovelConfig).toHaveBeenCalled()
       expect(mocks.wikiState.setRerankConfig).toHaveBeenCalled()
     })
+    expect(mocks.loadSourceWatchConfig).not.toHaveBeenCalled()
 
     // 切换项目触发 projectChanged 分支与 novel/rerank reject 分支
     mocks.loadNovelConfig.mockRejectedValueOnce(new Error("novel load err"))
     mocks.loadRerankConfig.mockRejectedValueOnce(new Error("rerank load err"))
     mocks.wikiState.project = { id: "p2", name: "Book2", path: "E:/Book2" }
-    mocks.wikiState.scheduledImportConfig = { enabled: false, path: "D:/AbsDir", interval: 60, lastScan: 0 }
+    mocks.wikiState.proxyConfig = { enabled: true, url: "http://127.0.0.1:8756", bypassLocal: true }
     rerender(<SettingsView />)
-    await waitFor(() => expect(mocks.getLatestDraft()?.scheduledImportPath).toBe("D:/AbsDir"))
+    await waitFor(() => expect(mocks.getLatestDraft()?.proxyUrl).toBe("http://127.0.0.1:8756"))
 
     // 同项目仅 store base 变化触发 mergeResyncedDraft
     mocks.wikiState.outputLanguage = "English"
@@ -693,16 +641,14 @@ describe("SettingsView", () => {
     mocks.isTauri.mockReturnValue(true)
 
     const { unmount } = render(<SettingsView />)
-    await waitFor(() => expect(mocks.wikiState.setSourceWatchConfig).toHaveBeenCalledTimes(1))
+    expect(mocks.loadSourceWatchConfig).not.toHaveBeenCalled()
 
-    // 切到 embedding (model 域) 改写 model 域草稿，包括 azure/custom/clamp/claudeCliFailoverEnabled
+    // 切到 embedding (model 域) 改写活跃 model 域草稿（embedding / rerank / multimodal）
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-category="embedding"]')!)
     act(() => {
       const setDraft = mocks.getLatestSetDraft()!
-      setDraft("provider", "azure")
-      setDraft("provider", "azure") // 覆盖 touched.has(key) === true
-      setDraft("azureApiVersion", " 2025-01-01 ")
-      setDraft("claudeCliFailoverEnabled", true)
+      setDraft("embeddingModel", "bge-m3")
+      setDraft("embeddingModel", "bge-m3") // 覆盖 touched.has(key) === true
       setDraft("rerankConfig", { ...mocks.wikiState.rerankConfig, provider: "custom", maxCandidates: 0 })
       setDraft("multimodalProvider", "azure")
       setDraft("multimodalAzureApiVersion", " 2025-02-02 ")
@@ -715,10 +661,6 @@ describe("SettingsView", () => {
       const setDraft = mocks.getLatestSetDraft()!
       setDraft("proxyEnabled", true)
       setDraft("proxyUrl", " http://127.0.0.1:7890 ")
-      setDraft("sourceWatchConfig", { ...mocks.defaultSourceWatch(), enabled: true })
-      setDraft("scheduledImportEnabled", true)
-      setDraft("scheduledImportPath", "E:/Book/in")
-      setDraft("scheduledImportInterval", 0)
     })
 
     expect(screen.getByTestId("settings-dirty-dot-embedding")).toBeInTheDocument()
@@ -747,37 +689,42 @@ describe("SettingsView", () => {
     fireEvent.keyDown(window, { key: "s", ctrlKey: true, altKey: true })
     fireEvent.keyDown(window, { key: "s", ctrlKey: true, shiftKey: true })
     fireEvent.keyDown(window, { key: "a", ctrlKey: true })
+    expect(mocks.saveEmbeddingConfig).not.toHaveBeenCalled()
     expect(mocks.saveLlmConfig).not.toHaveBeenCalled()
 
-    // 测试 model 域保存：防重入 + saving 中态 UI + Ctrl+S 触发
-    const saveLlmDeferred = createDeferred<void>()
-    mocks.saveLlmConfig.mockReturnValueOnce(saveLlmDeferred.promise)
+    // 测试 model 域保存：防重入 + saving 中态 UI + Ctrl+S 触发（绝不调 saveLlmConfig）
+    const saveEmbedDeferred = createDeferred<void>()
+    mocks.saveEmbeddingConfig.mockReturnValueOnce(saveEmbedDeferred.promise)
     fireEvent.keyDown(window, { key: "s", ctrlKey: true })
     await waitFor(() => expect(screen.getByTestId("settings-save-domain")).toBeDisabled())
     expect(screen.getByText(/settings\.saving/)).toBeInTheDocument()
     // 保存期间再次按 Meta+S 命中 savingRef 防重入早退
     fireEvent.keyDown(window, { key: "S", metaKey: true })
-    expect(mocks.saveLlmConfig).toHaveBeenCalledTimes(1)
+    expect(mocks.saveEmbeddingConfig).toHaveBeenCalledTimes(1)
 
     await act(async () => {
-      saveLlmDeferred.resolve()
-      await saveLlmDeferred.promise
+      saveEmbedDeferred.resolve()
+      await saveEmbedDeferred.promise
     })
     await waitFor(() => expect(screen.getByText("settings.saved")).toBeInTheDocument())
-    expect(mocks.saveLlmConfig).toHaveBeenCalledWith(
+    expect(mocks.saveEmbeddingConfig).toHaveBeenCalledWith(
       expect.objectContaining({
-        provider: "azure",
-        azureApiVersion: "2025-01-01",
-        claudeCliFailoverEnabled: true,
+        model: "bge-m3",
       }),
     )
+    expect(mocks.saveMultimodalConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "azure",
+        azureApiVersion: "2025-02-02",
+        concurrency: 4,
+      }),
+    )
+    expect(mocks.saveLlmConfig).not.toHaveBeenCalled()
+    expect(mocks.wikiState.setLlmConfig).not.toHaveBeenCalled()
 
-    // 再切到 custom provider + non-custom rerank 保存一次（也覆盖清除前一个 savedTimerRef）
+    // 再切到 custom multimodal + non-custom rerank 保存一次（也覆盖清除前一个 savedTimerRef）
     act(() => {
       const setDraft = mocks.getLatestSetDraft()!
-      setDraft("provider", "custom")
-      setDraft("apiMode", "chat_completions")
-      setDraft("claudeCliFailoverEnabled", undefined)
       setDraft("rerankConfig", { ...mocks.wikiState.rerankConfig, provider: "openai", maxCandidates: 99 })
       setDraft("multimodalProvider", "custom")
       setDraft("multimodalApiMode", "responses")
@@ -785,30 +732,27 @@ describe("SettingsView", () => {
     })
     fireEvent.click(screen.getByTestId("settings-save-domain"))
     await waitFor(() => expect(mocks.saveMultimodalConfig).toHaveBeenCalledTimes(2))
+    expect(mocks.saveLlmConfig).not.toHaveBeenCalled()
 
-    // 保存 storage 域：先测 startProjectFileSync 失败 + Tauri set_proxy_env "disabled (empty url)" + startScheduledImport
+    // 保存 storage 域：Tauri set_proxy_env "disabled (empty url)"，且绝不调用已剥离的 sourceWatch/scheduledImport
     fireEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-category="network"]')!)
-    mocks.startProjectFileSync.mockRejectedValueOnce(new Error("watch start boom"))
     mocks.invoke.mockResolvedValueOnce("disabled (empty url)")
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
 
     fireEvent.click(screen.getByTestId("settings-save-domain"))
     await waitFor(() => expect(mocks.saveMaxHistoryMessages).toHaveBeenCalledTimes(1))
-    expect(mocks.startProjectFileSync).toHaveBeenCalledTimes(1)
-    expect(mocks.startScheduledImport).toHaveBeenCalledTimes(1)
+    expect(mocks.saveSourceWatchConfig).not.toHaveBeenCalled()
+    expect(mocks.startProjectFileSync).not.toHaveBeenCalled()
+    expect(mocks.stopProjectFileSync).not.toHaveBeenCalled()
+    expect(mocks.saveScheduledImportConfig).not.toHaveBeenCalled()
+    expect(mocks.startScheduledImport).not.toHaveBeenCalled()
+    expect(mocks.stopScheduledImport).not.toHaveBeenCalled()
     expect(mocks.toastError).toHaveBeenCalledWith("settings.proxyToast.emptyUrl")
 
-    // 再测 storage 域：关闭 sourceWatch/scheduledImport + set_proxy_env "disabled (bad scheme)"
-    act(() => {
-      const setDraft = mocks.getLatestSetDraft()!
-      setDraft("sourceWatchConfig", { ...mocks.defaultSourceWatch(), enabled: false })
-      setDraft("scheduledImportEnabled", false)
-    })
+    // 再测 storage 域：set_proxy_env "disabled (bad scheme)"
     mocks.invoke.mockResolvedValueOnce("disabled (bad scheme)")
     fireEvent.click(screen.getByTestId("settings-save-domain"))
-    await waitFor(() => expect(mocks.stopProjectFileSync).toHaveBeenCalledTimes(1))
-    expect(mocks.stopScheduledImport).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mocks.saveMaxHistoryMessages).toHaveBeenCalledTimes(2))
     expect(mocks.toastError).toHaveBeenCalledWith("settings.proxyToast.notApplied")
 
     // 再测 Tauri invoke 抛错
@@ -836,7 +780,6 @@ describe("SettingsView", () => {
     // 卸载清除 savedTimerRef 与 setSettingsDraftDirty(false)
     unmount()
     expect(mocks.wikiState.setSettingsDraftDirty).toHaveBeenLastCalledWith(false)
-    errSpy.mockRestore()
     warnSpy.mockRestore()
   })
 

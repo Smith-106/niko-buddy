@@ -675,6 +675,7 @@ describe("ReviewView — handleResolve (save/open/delete/create/generic)", () =>
     await waitFor(() => expect(mocks.resolveItem).toHaveBeenCalledWith("d1", "novel.review.notifications.deleted"))
     expect(mocks.deleteFile).toHaveBeenCalledWith("E:/Novel/target.md")
     expect(mocks.state.setFileTree).toHaveBeenCalled()
+    expect(mocks.state.bumpDataVersion).toHaveBeenCalled()
     cleanup()
     mocks.reviewItems = [makeReviewItem({ id: "d2", options: [{ label: "删除", action: "delete:E:/Novel/target.md" }] })]
     mocks.deleteFile.mockRejectedValue(new Error("locked"))
@@ -2210,7 +2211,10 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
 
   it("批量采纳：confirm 后逐条 resolve 并出现撤销入口", async () => {
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
-    mocks.reviewItems = [makeReviewItem({ id: "b1" }), makeReviewItem({ id: "b2" })]
+    mocks.reviewItems = [
+      makeReviewItem({ id: "b1", options: [{ label: "接受", action: "accept:1" }] }),
+      makeReviewItem({ id: "b2", options: [{ label: "接受", action: "accept:1" }] }),
+    ]
     const spy = confirmOnce(true)
     try {
       renderView()
@@ -2225,7 +2229,7 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
 
   it("批量采纳：拒绝确认则不处理且无撤销入口", async () => {
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
-    mocks.reviewItems = [makeReviewItem({ id: "b1" })]
+    mocks.reviewItems = [makeReviewItem({ id: "b1", options: [{ label: "接受", action: "accept:1" }] })]
     const spy = confirmOnce(false)
     try {
       renderView()
@@ -2241,8 +2245,8 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
   it("撤销：仅回滚 batch-accept 标记条目，逐条处理的不动", async () => {
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
     mocks.reviewItems = [
-      makeReviewItem({ id: "b1" }),
-      makeReviewItem({ id: "b2" }),
+      makeReviewItem({ id: "b1", options: [{ label: "接受", action: "accept:1" }] }),
+      makeReviewItem({ id: "b2", options: [{ label: "接受", action: "accept:1" }] }),
       makeReviewItem({ id: "k1", resolved: true, resolvedAction: "accept:9" }),
     ]
     const spy = confirmOnce(true)
@@ -2262,6 +2266,84 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
       expect(arg.find((i) => i.id === "b1")).toMatchObject({ resolved: false, resolvedAction: undefined })
       expect(arg.find((i) => i.id === "b2")).toMatchObject({ resolved: false, resolvedAction: undefined })
       expect(arg.find((i) => i.id === "k1")).toMatchObject({ resolved: true, resolvedAction: "accept:9" })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("批量采纳：跳过带前缀副作用条目（delete:/save:/__create_page__:），仅采纳安全项并显示 review-batch-skipped-notice", async () => {
+    mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
+    mocks.reviewItems = [
+      makeReviewItem({ id: "safe-1", options: [{ label: "接受", action: "accept" }] }),
+      makeReviewItem({ id: "del-1", options: [{ label: "删除", action: "delete:E:/Novel/dup.md" }] }),
+      makeReviewItem({ id: "sv-1", options: [{ label: "保存", action: `save:${btoa("# Query\nbody")}` }] }),
+      makeReviewItem({ id: "cr-1", options: [{ label: "建页", action: "__create_page__:entity:hero" }] }),
+    ]
+    const spy = confirmOnce(true)
+    try {
+      renderView()
+      fireEvent.click(screen.getByTestId("review-batch-accept"))
+      await waitFor(() => expect(mocks.resolveItem).toHaveBeenCalledWith("safe-1", "batch-accept"))
+      expect(mocks.resolveItem).toHaveBeenCalledTimes(1)
+      expect(mocks.resolveItem).not.toHaveBeenCalledWith("del-1", expect.anything())
+      expect(mocks.resolveItem).not.toHaveBeenCalledWith("sv-1", expect.anything())
+      expect(mocks.resolveItem).not.toHaveBeenCalledWith("cr-1", expect.anything())
+      expect(mocks.deleteFile).not.toHaveBeenCalled()
+      expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+      expect(screen.getByTestId("review-batch-skipped-notice")).toBeInTheDocument()
+      expect(mocks.t).toHaveBeenCalledWith(
+        "review.batchSkippedDestructive",
+        expect.objectContaining({ count: 3 }),
+      )
+      expect(screen.getByTestId("review-batch-undo")).toBeInTheDocument()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("批量采纳：全部待处理项均为带前缀副作用条目时不弹确认、零 resolve 并显示跳过提示", async () => {
+    mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
+    mocks.reviewItems = [
+      makeReviewItem({ id: "del-only", options: [{ label: "删除", action: "delete:E:/Novel/dup.md" }] }),
+      makeReviewItem({ id: "sv-only", options: [{ label: "保存", action: `save:${btoa("# Only")}` }] }),
+    ]
+    const spy = confirmOnce(true)
+    try {
+      renderView()
+      fireEvent.click(screen.getByTestId("review-batch-accept"))
+      await waitFor(() => expect(screen.getByTestId("review-batch-skipped-notice")).toBeInTheDocument())
+      expect(confirmMock).not.toHaveBeenCalled()
+      expect(mocks.resolveItem).not.toHaveBeenCalled()
+      expect(mocks.t).toHaveBeenCalledWith(
+        "review.batchSkippedDestructive",
+        expect.objectContaining({ count: 2 }),
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("STD-001 回归：批量采纳跳过 create:/创建 类副作用条目并显示 review-batch-skipped-notice", async () => {
+    mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
+    mocks.reviewItems = [
+      makeReviewItem({ id: "safe-create-check", options: [{ label: "接受", action: "accept:1" }] }),
+      makeReviewItem({ id: "create-prefixed", options: [{ label: "新建设定", action: "create:设定/新人物.md" }] }),
+      makeReviewItem({ id: "create-cjk", options: [{ label: "创建角色页", action: "创建角色页" }] }),
+    ]
+    const spy = confirmOnce(true)
+    try {
+      renderView()
+      fireEvent.click(screen.getByTestId("review-batch-accept"))
+      await waitFor(() => expect(mocks.resolveItem).toHaveBeenCalledWith("safe-create-check", "batch-accept"))
+      expect(mocks.resolveItem).toHaveBeenCalledTimes(1)
+      expect(mocks.resolveItem).not.toHaveBeenCalledWith("create-prefixed", expect.anything())
+      expect(mocks.resolveItem).not.toHaveBeenCalledWith("create-cjk", expect.anything())
+      expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+      expect(screen.getByTestId("review-batch-skipped-notice")).toBeInTheDocument()
+      expect(mocks.t).toHaveBeenCalledWith(
+        "review.batchSkippedDestructive",
+        expect.objectContaining({ count: 2 }),
+      )
     } finally {
       spy.mockRestore()
     }

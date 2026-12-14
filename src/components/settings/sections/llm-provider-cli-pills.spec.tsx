@@ -3,14 +3,13 @@
 // SPDX-License-Identifier: MIT
 //
 // llm-provider-cli-pills.tsx 全口径覆盖 spec（TASK-020 从零新建）。
-// 三个 CLI 健康 pill + Cursor 代理徽章 + proxyEndpointLabel 纯函数。
+// 两个 CLI 健康 pill + Cursor 代理徽章 + proxyEndpointLabel 纯函数。
 // invoke / isTauri / cursor-cli-proxy 全部 mock：只测面板自身的分支逻辑。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import {
-  AntigravityCliStatusPill,
   ClaudeCliStatusPill,
   CodexCliStatusPill,
   CursorProxyStatusBadge,
@@ -91,7 +90,6 @@ describe("proxyEndpointLabel 纯函数", () => {
 describe.each([
   { name: "Claude", Pill: ClaudeCliStatusPill, cmd: "claude_cli_detect", readyKey: "settings.sections.llm.cliStatus.claudeReady", detectingKey: "settings.sections.llm.cliStatus.claudeDetecting", unavailableKey: "settings.sections.llm.cliStatus.claudeUnavailable" },
   { name: "Codex", Pill: CodexCliStatusPill, cmd: "codex_cli_detect", readyKey: "settings.sections.llm.cliStatus.codexReady", detectingKey: "settings.sections.llm.cliStatus.codexDetecting", unavailableKey: "settings.sections.llm.cliStatus.codexUnavailable" },
-  { name: "Antigravity", Pill: AntigravityCliStatusPill, cmd: "antigravity_cli_detect", readyKey: "settings.sections.llm.cliStatus.antigravityReady", detectingKey: "settings.sections.llm.cliStatus.antigravityDetecting", unavailableKey: "settings.sections.llm.cliStatus.antigravityUnavailable" },
 ])("$name pill", ({ Pill, cmd, readyKey, detectingKey, unavailableKey }) => {
   it("非桌面环境：直接 desktopOnly 错误，不调 invoke", async () => {
     mocks.isTauri.mockReturnValue(false)
@@ -170,28 +168,6 @@ describe.each([
     await waitFor(() => {
       expect(screen.getByText(new RegExp(readyKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))).toBeTruthy()
     })
-  })
-})
-
-describe("Antigravity pill fallback 路径展示", () => {
-  it("fallback 与主路径不同：展示 fallback 行", async () => {
-    mocks.invoke.mockResolvedValue(
-      okDetect({ path: "/usr/bin/gemini", fallback_path: "/opt/antigravity/bin/gemini" }),
-    )
-    render(<AntigravityCliStatusPill />)
-    await waitFor(() => {
-      expect(screen.getByText("/opt/antigravity/bin/gemini", { exact: false })).toBeTruthy()
-    })
-    expect(screen.getByText(/antigravityFallback/)).toBeTruthy()
-  })
-
-  it("fallback 与主路径相同：不展示 fallback 行", async () => {
-    mocks.invoke.mockResolvedValue(okDetect({ path: "/usr/bin/gemini", fallback_path: "/usr/bin/gemini" }))
-    render(<AntigravityCliStatusPill />)
-    await waitFor(() => {
-      expect(screen.getByText(/antigravityReady/)).toBeTruthy()
-    })
-    expect(screen.queryByText(/antigravityFallback/)).toBeNull()
   })
 })
 

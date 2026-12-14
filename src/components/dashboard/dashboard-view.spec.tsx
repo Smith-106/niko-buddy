@@ -236,8 +236,15 @@ vi.mock("@/lib/doctor-extras", () => ({
 }))
 
 vi.mock("./debt-board-view", () => ({
-  DebtBoardView: (props: { chaseDebts: unknown[]; chaseDebtEvents: unknown[]; currentChapter: number; debtReport: unknown; emotionDebts: unknown[]; onSettleDebt?: (debtId: string, newStatus: string) => Promise<unknown> }) => (
-    <div data-testid="debt-board-view" data-chase={String(props.chaseDebts.length)} data-chapter={String(props.currentChapter)} data-emotion={String(props.emotionDebts.length)}>
+  DebtBoardView: (props: { chaseDebts: unknown[]; chaseDebtEvents: unknown[]; currentChapter: number; debtReport: ForeshadowingDebtReport | null; emotionDebts: unknown[]; onSettleDebt?: (debtId: string, newStatus: string) => Promise<unknown> }) => (
+    <div
+      data-testid="debt-board-view"
+      data-chase={String(props.chaseDebts.length)}
+      data-chapter={String(props.currentChapter)}
+      data-emotion={String(props.emotionDebts.length)}
+      data-debt-unresolved={String(props.debtReport?.totalUnresolved ?? 0)}
+      data-debt-score={String(props.debtReport?.debtScore ?? 0)}
+    >
       <button type="button" data-testid="debt-settle" onClick={() => void props.onSettleDebt?.("d1", "paid")}>settle-d1</button>
     </div>
   ),
@@ -678,8 +685,9 @@ describe("DashboardView — extras 加载 (fact / debt / chase / emotion)", () =
     expect(screen.getByTestId("debt-board-view")).toHaveAttribute("data-emotion", "1")
     // fact 区块 (factcheck 卡片在分组区 + fact 区块重复渲染)
     expect(screen.getAllByText("加载事实项").length).toBeGreaterThan(0)
-    // debt 区块
-    expect(screen.getByText("dashboard.section.foreshadowingDebt")).toBeInTheDocument()
+    // debt 统一交由 DebtBoardView 渲染，DashboardView 不再重复渲染 foreshadowingDebt 区块
+    expect(screen.getByTestId("debt-board-view")).toHaveAttribute("data-debt-unresolved", "1")
+    expect(screen.queryByText("dashboard.section.foreshadowingDebt")).not.toBeInTheDocument()
     // 骨架屏消失
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument())
   })
@@ -719,8 +727,8 @@ describe("DashboardView — extras 加载 (fact / debt / chase / emotion)", () =
   })
 })
 
-describe("DashboardView — 伏笔债务区块", () => {
-  it("debtReport.totalUnresolved>0: 区块渲染, planted/advanced 状态文案, critical/warning 分级", async () => {
+describe("DashboardView — 伏笔债务委托 DebtBoardView 唯一渲染 (C8)", () => {
+  it("debtReport.totalUnresolved>0: 透传给 DebtBoardView，不在 DashboardView 外部重复渲染 foreshadowingDebt", async () => {
     mocks.analyzeForeshadowingDebt.mockReturnValue(
       makeDebtReport({
         totalUnresolved: 2,
@@ -735,28 +743,16 @@ describe("DashboardView — 伏笔债务区块", () => {
       }),
     )
     render(<DashboardView />)
-    await waitFor(() => expect(screen.getByText("dashboard.section.foreshadowingDebt")).toBeInTheDocument())
-    expect(screen.getByText(/dashboard.section.debtScore/)).toBeInTheDocument()
-    // 源码 L706: "{t('dashboard.section.debtScore')}: {debtScore}/100"
-    expect(screen.getByText(/55\/100/)).toBeInTheDocument()
-    // odyssey-ui H3: 状态文案入 i18n（identity t 渲染 key 文本；插值参数经 mocks.t 调用断言）
-    expect(screen.getByText("dashboard.debt.plantedAgo")).toBeInTheDocument()
-    expect(screen.getByText("dashboard.debt.advancedAgo")).toBeInTheDocument()
-    expect(mocks.t).toHaveBeenCalledWith("dashboard.debt.plantedAgo", expect.objectContaining({ chapter: 2 }))
-    expect(mocks.t).toHaveBeenCalledWith("dashboard.debt.advancedAgo", expect.objectContaining({ chapter: 5 }))
-    expect(screen.getByText("伏笔A")).toBeInTheDocument()
-    expect(screen.getByText("伏笔B")).toBeInTheDocument()
-    // normal 级不渲染
-    expect(screen.queryByText("伏笔C")).not.toBeInTheDocument()
-    // 计数行 "{count} {label}" 与项标签 "[{label}]" 均含 labelKey → 允许重复
-    expect(screen.getAllByText(/dashboard\.debtLevel\.critical/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/dashboard\.debtLevel\.warning/).length).toBeGreaterThan(0)
+    await waitFor(() => expect(screen.getByTestId("debt-board-view")).toHaveAttribute("data-debt-unresolved", "2"))
+    expect(screen.getByTestId("debt-board-view")).toHaveAttribute("data-debt-score", "55")
+    expect(screen.queryByText("dashboard.section.foreshadowingDebt")).not.toBeInTheDocument()
   })
 
-  it("totalUnresolved=0 → 不渲染债务区块", async () => {
+  it("totalUnresolved=0 → 透传 0 且不渲染重复债务区块", async () => {
     mocks.analyzeForeshadowingDebt.mockReturnValue(makeDebtReport())
     render(<DashboardView />)
     await waitFor(() => expect(mocks.analyzeForeshadowingDebt).toHaveBeenCalled())
+    expect(screen.getByTestId("debt-board-view")).toHaveAttribute("data-debt-unresolved", "0")
     expect(screen.queryByText("dashboard.section.foreshadowingDebt")).not.toBeInTheDocument()
   })
 })

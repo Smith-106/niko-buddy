@@ -28,7 +28,6 @@ vi.mock("react-i18next", () => ({
 function makeDraft(overrides: Partial<SettingsDraft> = {}): SettingsDraft {
   return {
     outputLanguage: "auto",
-    maxHistoryMessages: 6,
     ...overrides,
   } as SettingsDraft
 }
@@ -73,33 +72,10 @@ describe("OutputSection", () => {
     expect(setDraftSpy).toHaveBeenCalledWith("outputLanguage", "Chinese")
   })
 
-  it("renders all history length presets with the active one styled", () => {
-    render(<ControlledSection initial={makeDraft({ maxHistoryMessages: 4 })} />)
-    const buttons = screen.getAllByRole("button")
-    expect(buttons.map((b) => b.textContent)).toEqual(["2", "4", "6", "8", "10", "20"])
-    const active = buttons.find((b) => b.className.includes("border-primary"))
-    expect(active?.textContent).toBe("4")
-  })
-
-  it("clicking a history preset updates maxHistoryMessages", () => {
-    const setDraftSpy = vi.fn()
-    render(<ControlledSection setDraftSpy={setDraftSpy as DraftSetter} />)
-    fireEvent.click(screen.getByRole("button", { name: "10" }))
-    expect(setDraftSpy).toHaveBeenCalledWith("maxHistoryMessages", 10)
-  })
-
-  it("renders the history current text with turns computed from the draft", () => {
-    render(<ControlledSection initial={makeDraft({ maxHistoryMessages: 8 })} />)
-    const call = mocks.t.mock.calls.find((c) => c[0] === "settings.sections.output.historyCurrent")
-    expect(call?.[1]).toEqual({ count: 8, turns: 4 })
-  })
-})
-
-describe("OutputSection showHistory", () => {
-  afterEach(() => cleanup())
-  it("showHistory=false 只显示 AI 回复语言，不显示历史消息数", () => {
-    render(<OutputSection draft={makeDraft()} setDraft={vi.fn()} showHistory={false} />)
-    expect(screen.getByText("settings.sections.output.aiLanguage")).toBeTruthy()
-    expect(screen.queryByText("settings.sections.output.historyLength")).toBeNull()
+  it("renders only the AI output language selector and no history-length controls", () => {
+    render(<ControlledSection />)
+    expect(screen.getByText("settings.sections.output.aiLanguage")).toBeInTheDocument()
+    expect(screen.queryByText("settings.sections.output.historyLength")).not.toBeInTheDocument()
+    expect(screen.queryAllByRole("button")).toHaveLength(0)
   })
 })

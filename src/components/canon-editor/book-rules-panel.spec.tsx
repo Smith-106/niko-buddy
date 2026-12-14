@@ -5,6 +5,7 @@ import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import { BookRulesPanel } from "./book-rules-panel"
 import type { BookRules } from "@/lib/novel/canon"
+import { useWikiStore } from "@/stores/wiki-store"
 
 const novelMocks = vi.hoisted(() => ({
   loadBookRules: vi.fn(),
@@ -63,6 +64,7 @@ describe("BookRulesPanel", () => {
     fireEvent.change(screen.getByPlaceholderText("CP 角色 A"), { target: { value: "林澈" } })
     fireEvent.change(screen.getByPlaceholderText("CP 角色 B"), { target: { value: "苏遥" } })
 
+    const versionBeforeSave = useWikiStore.getState().dataVersion
     fireEvent.click(screen.getByTestId("book-rules-save"))
     await waitFor(() => expect(novelMocks.saveBookRules).toHaveBeenCalledTimes(1))
     const saved = novelMocks.saveBookRules.mock.calls[0]?.[1] as BookRules
@@ -80,6 +82,7 @@ describe("BookRulesPanel", () => {
       pairing: ["林澈", "苏遥"],
     })
     expect(await screen.findByTestId("book-rules-saved")).toBeInTheDocument()
+    expect(useWikiStore.getState().dataVersion).toBe(versionBeforeSave + 1)
   })
 
   it("populates existing v1.1 rules on load and surfaces load/save errors", async () => {
@@ -97,8 +100,10 @@ describe("BookRulesPanel", () => {
     expect(screen.getByDisplayValue("甲")).toBeInTheDocument()
     expect(screen.getByText(/CP 配对：甲 × 乙/)).toBeInTheDocument()
 
+    const versionBeforeFailedSave = useWikiStore.getState().dataVersion
     fireEvent.click(screen.getByTestId("book-rules-save"))
     expect(await screen.findByTestId("book-rules-error")).toHaveTextContent("保存书籍规则失败：磁盘只读")
+    expect(useWikiStore.getState().dataVersion).toBe(versionBeforeFailedSave)
 
     cleanup()
     novelMocks.loadBookRules.mockRejectedValueOnce(new Error("JSON 损坏"))
@@ -172,5 +177,28 @@ describe("BookRulesPanel", () => {
     expect(screen.getByTestId("book-rules-prohibitions")).not.toBeDisabled()
     expect(screen.getByTestId("book-rules-genre-primary")).toHaveAttribute("aria-label")
     expect(screen.getByTestId("book-rules-protagonist-name")).toHaveAttribute("aria-label")
+  })
+
+  it("C10: bumps useWikiStore dataVersion by 1 on saveBookRules success and leaves it unchanged on rejection", async () => {
+    novelMocks.loadBookRules.mockResolvedValueOnce({
+      version: "1.1",
+      prohibitions: ["禁词"],
+      allowedDeviations: [],
+    } satisfies BookRules)
+    novelMocks.saveBookRules
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("权限不足"))
+
+    render(<BookRulesPanel projectPath="/proj" />)
+    expect(await screen.findByTestId("book-rules-panel")).toBeInTheDocument()
+
+    const initialVersion = useWikiStore.getState().dataVersion
+    fireEvent.click(screen.getByTestId("book-rules-save"))
+    expect(await screen.findByTestId("book-rules-saved")).toBeInTheDocument()
+    expect(useWikiStore.getState().dataVersion).toBe(initialVersion + 1)
+
+    fireEvent.click(screen.getByTestId("book-rules-save"))
+    expect(await screen.findByTestId("book-rules-error")).toHaveTextContent("保存书籍规则失败：权限不足")
+    expect(useWikiStore.getState().dataVersion).toBe(initialVersion + 1)
   })
 })

@@ -6,6 +6,8 @@ import { ArrowLeft, Minus, Square, X, Type, Search, Expand, Shrink, Menu } from 
 import { useWikiStore } from "@/stores/wiki-store"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { isTauri } from "@/lib/platform"
+import { saveUiFontSizeScale } from "@/lib/project-store"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { ThemePickerPopover } from "./theme-picker-popover"
 import { NAV_ITEMS } from "./nav-items"
 
@@ -37,8 +39,14 @@ function TitleBarQuickActions() {
   const setFocusMode = useWikiStore((s) => s.setFocusMode)
 
   const bumpFont = (delta: number) => {
-    const next = Math.round((uiFontSizeScale + delta) * 100) / 100
+    const next = Math.max(0.85, Math.min(1.3, Math.round((uiFontSizeScale + delta) * 100) / 100))
     setUiFontSizeScale(next)
+    void Promise.resolve(saveUiFontSizeScale(next)).catch((err: unknown) => {
+      logger.warn("TitleBar", "saveUiFontSizeScale failed", {
+        scale: next,
+        error: toErrorMessage(err),
+      })
+    })
   }
 
   return (

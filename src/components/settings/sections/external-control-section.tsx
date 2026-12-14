@@ -148,6 +148,7 @@ export function ExternalControlSection() {
         writeConfigResult={antigravity.writeConfigResult}
         writeConfigError={antigravity.writeConfigError}
         writerPluginStatus={plugin.writerPluginStatus}
+        includeClaudeMd={plugin.includeClaudeMd}
         pluginSyncBusy={plugin.pluginSyncBusy}
         pluginGlobalBusy={plugin.pluginGlobalBusy}
         pluginFeedback={plugin.pluginFeedback}
@@ -157,6 +158,7 @@ export function ExternalControlSection() {
         onWriteAntigravityConfig={() => void antigravity.writeAntigravityConfig()}
         onCopyAntigravityConfig={() => void antigravity.copyAntigravityConfig()}
         onOpenAntigravityAcp={handleOpenAntigravityAcp}
+        onIncludeClaudeMdChange={plugin.setIncludeClaudeMd}
         onSyncProjectWriterPlugin={() => void plugin.handleSyncProjectWriterPlugin()}
         onInstallGlobalWriterPlugin={() => void plugin.handleInstallGlobalWriterPlugin()}
       />

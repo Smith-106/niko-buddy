@@ -218,4 +218,11 @@ describe("WritingPreferenceSection", () => {
     render(<WritingPreferenceSection />)
     await waitFor(() => expect(screen.getByText("deai_boost:句式")).toBeInTheDocument())
   })
+
+  it("不包含过期版本号文案（v2.5.0 / v2.6）", async () => {
+    const { container } = render(<WritingPreferenceSection />)
+    await waitFor(() => expect(mocks.listPreferences).toHaveBeenCalledWith("/p1"))
+    expect(container.textContent).not.toContain("v2.5.0")
+    expect(container.textContent).not.toContain("v2.6")
+  })
 })

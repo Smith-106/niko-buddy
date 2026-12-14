@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => {
     embeddingConfig: Record<string, unknown>
     offlineMode: boolean
     setOfflineMode: (next: boolean) => void
+    setActiveSettingsCategory: ReturnType<typeof vi.fn<(category: string) => void>>
   } = {
     project: null,
     embeddingConfig: {},
@@ -47,6 +48,7 @@ const mocks = vi.hoisted(() => {
     setOfflineMode: (next: boolean) => {
       state.offlineMode = next
     },
+    setActiveSettingsCategory: vi.fn<(category: string) => void>(),
   }
   return {
     state,
@@ -454,58 +456,35 @@ describe("EmbeddingSection", () => {
     expect(mocks.embedAllPages).not.toHaveBeenCalled()
   })
 
-  it("drop legacy：删除旧表并显示完成文案", async () => {
+  it("检测到旧版残留时仅展示只读状态与维护页跳转，不直接触发删表", async () => {
     mocks.state.project = DEFAULT_PROJECT
-    mocks.getEmbeddingCount.mockResolvedValue(0)
+    mocks.getEmbeddingCount.mockResolvedValue(4)
     mocks.legacyVectorRowCount.mockResolvedValue(5)
     render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
     await flushAsync()
     expandPanel()
 
-    fireEvent.click(screen.getByText("settings.sections.embedding.dropLegacy"))
-    await flushAsync()
+    expect(screen.queryByText("settings.sections.embedding.dropLegacy")).toBeNull()
+    expect(screen.getByTestId("embedding-legacy-status")).toHaveTextContent("settings.sections.embedding.legacyStatusNote")
+    const jumpBtn = screen.getByTestId("embedding-open-maintenance")
+    expect(jumpBtn).toHaveTextContent("settings.sections.embedding.openMaintenance")
 
-    expect(mocks.dropLegacyVectorTable).toHaveBeenCalledWith("/p/mybook")
-    expect(screen.getByText("settings.sections.embedding.dropLegacyDone")).toBeTruthy()
-  })
-
-  it("drop legacy 失败时承接 rejection 并显示 lastError（无 unhandled rejection）", async () => {
-    mocks.state.project = DEFAULT_PROJECT
-    mocks.getEmbeddingCount.mockResolvedValue(0)
-    mocks.legacyVectorRowCount.mockResolvedValue(5)
-    mocks.dropLegacyVectorTable.mockRejectedValue(new Error("drop-fail"))
-    render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
-    await flushAsync()
-    expandPanel()
-
-    fireEvent.click(screen.getByText("settings.sections.embedding.dropLegacy"))
-    await flushAsync()
-
-    expect(mocks.dropLegacyVectorTable).toHaveBeenCalledWith("/p/mybook")
-    // catch 生效：错误写入 lastError 并渲染，而非沿 onClick 冒泡
-    expect(screen.getByText("settings.sections.embedding.lastErrorHeading")).toBeTruthy()
-    expect(screen.getByText(/drop-fail/)).toBeTruthy()
-    expect(screen.queryByText("settings.sections.embedding.dropLegacyDone")).toBeNull()
-  })
-
-  it("drop legacy 无项目时按钮禁用（项目被切走后 legacyCount 仍在）", async () => {
-    mocks.state.project = DEFAULT_PROJECT
-    mocks.getEmbeddingCount.mockResolvedValue(0)
-    mocks.legacyVectorRowCount.mockResolvedValue(5)
-    const { rerender } = render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
-    await flushAsync()
-    expandPanel()
-    expect(screen.getByText("settings.sections.embedding.dropLegacy")).toBeTruthy()
-
-    // 切走项目后按钮保留但禁用
-    mocks.state.project = null
-    rerender(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
-    await flushAsync()
-    const btn = screen.getByText("settings.sections.embedding.dropLegacy") as HTMLButtonElement
-    expect(btn.disabled).toBe(true)
-    fireEvent.click(btn)
-    await flushAsync()
+    fireEvent.click(jumpBtn)
+    expect(mocks.state.setActiveSettingsCategory).toHaveBeenCalledWith("maintenance")
     expect(mocks.dropLegacyVectorTable).not.toHaveBeenCalled()
+  })
+
+  it("无旧版残留时不展示维护页清理跳转", async () => {
+    mocks.state.project = DEFAULT_PROJECT
+    mocks.getEmbeddingCount.mockResolvedValue(4)
+    mocks.legacyVectorRowCount.mockResolvedValue(0)
+    render(<EmbeddingSection draft={makeDraft()} setDraft={mocks.setDraft} />)
+    await flushAsync()
+    expandPanel()
+
+    expect(screen.queryByTestId("embedding-open-maintenance")).toBeNull()
+    expect(screen.queryByTestId("embedding-legacy-status")).toBeNull()
+    expect(screen.queryByText("settings.sections.embedding.dropLegacy")).toBeNull()
   })
 
   it("组件卸载时主动中止进行中的 reindex 并忽略后续完成回调", async () => {

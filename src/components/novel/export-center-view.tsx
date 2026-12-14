@@ -37,6 +37,7 @@ import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { PdfExportDialog } from "@/components/export/PdfExportDialog"
+import { useWikiStore } from "@/stores/wiki-store"
 
 export type ExportCenterSnapshot = ExportableChaptersInspection
 
@@ -172,6 +173,7 @@ async function runManuscriptFormatExport(params: {
   format: ManuscriptExportFormat
   resolvedActions: Required<ExportCenterActions>
   projectPath: string
+  projectTitle?: string
   exportPath: string
   scope: ManuscriptExportScope
   startChapter: number | null
@@ -182,7 +184,7 @@ async function runManuscriptFormatExport(params: {
   snapshotDraftCount: number
 }) {
   const {
-    format, resolvedActions, projectPath, exportPath, scope,
+    format, resolvedActions, projectPath, projectTitle, exportPath, scope,
     startChapter, endChapter, includeDrafts, firstLineIndent, includeBom, snapshotDraftCount,
   } = params
   const baseOptions = { projectPath, exportPath, scope, startChapter, endChapter, includeDrafts }
@@ -208,7 +210,10 @@ async function runManuscriptFormatExport(params: {
   }
   const res = format === "DOCX"
     ? await resolvedActions.exportDocx(baseOptions)
-    : await resolvedActions.exportEpub(baseOptions)
+    : await resolvedActions.exportEpub({
+        ...baseOptions,
+        ...(projectTitle ? { meta: { title: projectTitle } } : {}),
+      })
   return {
     exportedPath: res.exportedPath,
     chapterCount: res.chapterCount,
@@ -221,6 +226,8 @@ async function runManuscriptFormatExport(params: {
 export interface ExportCenterViewProps {
   /** 项目根路径（统计、默认导出路径与持久导出历史均由此派生）。 */
   readonly projectPath: string
+  /** 项目名称（可选；缺省时回退读取当前 store 的 project.name，用于 EPUB 元数据书名）。 */
+  readonly projectName?: string
   /** 显式注入导出动作（测试优先；缺省为真实 barrel 导出函数）。 */
   readonly actions?: ExportCenterActions
   /** 显式注入持久化历史读写（测试优先；缺省为 pdf-export-gate）。 */
@@ -302,6 +309,7 @@ function useExportCenterData(
 
 function useManuscriptExportRunner(params: {
   projectPath: string
+  projectTitle?: string
   folderName: string
   baseName: string
   startChapter: number | null
@@ -361,6 +369,7 @@ function useManuscriptExportRunner(params: {
         format,
         resolvedActions: params.resolvedActions,
         projectPath: params.projectPath,
+        projectTitle: params.projectTitle,
         exportPath,
         scope,
         startChapter: params.startChapter,
@@ -476,6 +485,7 @@ function useChapterAndFolderActions(params: {
 
 export function ExportCenterView({
   projectPath,
+  projectName,
   actions = DEFAULT_EXPORT_ACTIONS,
   historyStore = DEFAULT_HISTORY_STORE,
   fileExists: fileExistsImpl = fileExists,
@@ -483,6 +493,8 @@ export function ExportCenterView({
   openLocation,
 }: ExportCenterViewProps) {
   const { t } = useTranslation()
+  const storeProjectName = useWikiStore((s) => s.project?.name)
+  const effectiveTitle = (projectName ?? storeProjectName)?.trim() || undefined
   const {
     snapshot,
     loading,
@@ -510,7 +522,7 @@ export function ExportCenterView({
   const rangeInvalid = startChapter !== null && endChapter !== null && startChapter > endChapter
   const exportableCount = snapshot ? snapshot.finalCount + (includeDrafts ? snapshot.draftCount : 0) : 0
   const { exporting, pendingOverwrite, setPendingOverwrite, handleExport } = useManuscriptExportRunner({
-    projectPath, folderName, baseName, startChapter, endChapter, includeDrafts,
+    projectPath, projectTitle: effectiveTitle, folderName, baseName, startChapter, endChapter, includeDrafts,
     firstLineIndent, includeBom, rangeInvalid, snapshot, resolvedActions,
     historyStore, fileExistsImpl, setRecords,
   })

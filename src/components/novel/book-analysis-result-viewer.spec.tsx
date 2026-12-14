@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     llmConfig: LLM_CONFIG,
     aiChatModel: "",
     providerConfigs: {},
+    bumpDataVersion: vi.fn(),
   }
   const bookState: any = {
     tasks: [],
@@ -364,6 +365,7 @@ describe("BookAnalysisResultViewer", () => {
     mocks.wikiState.llmConfig = mocks.llmConfig
     mocks.wikiState.aiChatModel = ""
     mocks.wikiState.providerConfigs = {}
+    mocks.wikiState.bumpDataVersion.mockClear()
     mocks.bookState.tasks = []
     mocks.bookState.currentResult = null
     setupDefaults()
@@ -999,12 +1001,14 @@ describe("BookAnalysisResultViewer", () => {
       expect.objectContaining({ name: "长夜书 · 文风", sourceBook: "长夜书" }),
     )
     expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("E:/Novel", "preset-1")
+    expect(mocks.wikiState.bumpDataVersion).toHaveBeenCalledTimes(1)
     expect(mocks.toast.success).toHaveBeenCalledWith("已启用该文风，生成时会按此文风写作")
     expect(screen.getByRole("button", { name: "已启用 ✓" })).toBeInTheDocument()
     expect(screen.getByText(/只模仿写法/)).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("button", { name: "已启用 ✓" }))
     expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("E:/Novel", null)
+    expect(mocks.wikiState.bumpDataVersion).toHaveBeenCalledTimes(2)
     expect(mocks.toast.success).toHaveBeenCalledWith("已取消启用该文风")
     expect(screen.getByRole("button", { name: "启用此文风" })).toBeInTheDocument()
   })
@@ -1033,15 +1037,25 @@ describe("BookAnalysisResultViewer", () => {
     const r1 = renderViewer({ result: makeResult({ styleProfile: makeStyleProfile() }) })
     await userEvent.click(screen.getByRole("button", { name: "启用此文风" }))
     expect(mocks.upsertWritingStylePreset).not.toHaveBeenCalled()
+    expect(mocks.wikiState.bumpDataVersion).not.toHaveBeenCalled()
     r1.unmount()
 
-    // upsert 失败 → toast 操作失败
+    // upsert 失败 → toast 操作失败且不 bumpDataVersion
     mocks.wikiState.project = PROJECT
     mocks.bookState.tasks = [makeTask({ styleProfile: makeStyleProfile() })]
     mocks.upsertWritingStylePreset.mockRejectedValueOnce(new Error("preset-fail"))
-    renderViewer()
+    const r2 = renderViewer()
     await userEvent.click(screen.getByRole("button", { name: "启用此文风" }))
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("操作失败：preset-fail"))
+    expect(mocks.wikiState.bumpDataVersion).not.toHaveBeenCalled()
+    r2.unmount()
+
+    // setEnabledWritingStyle 失败 → toast 操作失败且不 bumpDataVersion
+    mocks.setEnabledWritingStyle.mockRejectedValueOnce(new Error("enable-fail"))
+    renderViewer()
+    await userEvent.click(screen.getByRole("button", { name: "启用此文风" }))
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("操作失败：enable-fail"))
+    expect(mocks.wikiState.bumpDataVersion).not.toHaveBeenCalled()
   })
 
   it("guards style extraction without bookId / llm config and surfaces errors", async () => {
@@ -1381,6 +1395,7 @@ describe("BookAnalysisResultViewer", () => {
     renderViewer()
     await userEvent.click(screen.getByRole("button", { name: "启用此文风" }))
     await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith("操作失败：toggle-boom"))
+    expect(mocks.wikiState.bumpDataVersion).not.toHaveBeenCalled()
   })
 
   it("runs single reextract with a runtime aiChatModel", async () => {

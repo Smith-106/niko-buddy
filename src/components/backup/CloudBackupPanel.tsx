@@ -17,8 +17,8 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { StatusChip } from "@/components/ui/status-visuals"
-import { cloudBackupStatus, configureCloudBackup, listCloudConflicts, pullCloudBackup, pushCloudBackup, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler, summarizeConflict, testCloudBackup, validateSyncConfig } from "@/lib/novel"
-import type { GitHubConfig, SyncConfig, SyncConfigFile, SyncConflict, SyncSchedulerStatus, SyncStatus, SyncTestResult } from "@/lib/novel/tools"
+import { SYNC_SCHEDULE_INTERVALS, cloudBackupStatus, configureCloudBackup, isSyncScheduleInterval, listCloudConflicts, pullCloudBackup, pushCloudBackup, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler, summarizeConflict, testCloudBackup, validateSyncConfig } from "@/lib/novel"
+import type { GitHubConfig, SyncConfig, SyncConfigFile, SyncConflict, SyncScheduleIntervalMinutes, SyncSchedulerStatus, SyncStatus, SyncTestResult } from "@/lib/novel/tools"
 import {
   GITHUB_SYNC_ENDPOINT,
   LOCAL_SYNC_ENDPOINT,
@@ -92,6 +92,26 @@ const TARGET_OPTIONS: readonly { kind: SyncTargetKind; labelKey: string }[] = [
   { kind: GITHUB_SYNC_ENDPOINT, labelKey: "sync.target.github" },
   { kind: "webdav", labelKey: "sync.target.webdav" },
 ]
+
+const SCHEDULE_INTERVAL_FALLBACK: readonly SyncScheduleIntervalMinutes[] = [15, 30, 60]
+
+function resolveScheduleIntervals(): readonly SyncScheduleIntervalMinutes[] {
+  try {
+    return Array.isArray(SYNC_SCHEDULE_INTERVALS) ? SYNC_SCHEDULE_INTERVALS : SCHEDULE_INTERVAL_FALLBACK
+  } catch (err) {
+    logger.warn("CloudBackupPanel", "resolveScheduleIntervals fallback", { error: toErrorMessage(err) })
+    return SCHEDULE_INTERVAL_FALLBACK
+  }
+}
+
+function isValidScheduleInterval(value: number): value is SyncScheduleIntervalMinutes {
+  try {
+    return isSyncScheduleInterval(value)
+  } catch (err) {
+    logger.warn("CloudBackupPanel", "isValidScheduleInterval fallback", { error: toErrorMessage(err) })
+    return (SCHEDULE_INTERVAL_FALLBACK as readonly number[]).includes(value)
+  }
+}
 
 const GITHUB_FIELD_DEFS: ReadonlyArray<{
   key: keyof GitHubConfig
@@ -568,6 +588,7 @@ function CloudBackupTargetConfigSection({
   onPickLocalFolder: () => void
 }) {
   const { t } = useTranslation()
+  const scheduleIntervals = resolveScheduleIntervals()
   return (
     <>
       {/* 传输目标选择器（G2a）：本地文件夹 / GitHub / WebDAV。 */}
@@ -644,6 +665,29 @@ function CloudBackupTargetConfigSection({
             {t("sync.enabled")}
           </span>
           <span className="text-xs text-muted-foreground">{t("sync.enabledHint")}</span>
+        </label>
+
+        <label className="col-span-2 flex flex-col gap-1 text-sm">
+          {t("sync.schedule.interval")}
+          <select
+            data-testid="cloud-backup-schedule-interval"
+            className="h-9 w-48 rounded-md border bg-background px-2 text-sm"
+            value={String(config.schedule?.intervalMinutes ?? 15)}
+            disabled={busy}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              if (isValidScheduleInterval(next)) {
+                onChangeConfig({ ...config, schedule: { intervalMinutes: next } })
+              }
+            }}
+          >
+            {scheduleIntervals.map((minutes) => (
+              <option key={minutes} value={String(minutes)}>
+                {t("sync.schedule.minutes", { minutes })}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-muted-foreground">{t("sync.schedule.intervalHint")}</span>
         </label>
       </div>
 

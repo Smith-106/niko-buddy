@@ -462,7 +462,7 @@ describe("McpTransportSettings — 挂载回读持久化模式", () => {
   })
 })
 
-describe("McpTransportSettings — 策略选项、互斥锁与凭据控件 (R4-A11)", () => {
+describe("McpTransportSettings — 策略选项、互斥锁与项目级作用域声明 (R4-A11 / C11)", () => {
   it("勾选 allowLoopback 与 allowPlaintextHttp 时透传第 4 参数；未勾选保持 3 参数", async () => {
     mocks.setTransportMode.mockResolvedValue({
       transport: "http",
@@ -517,13 +517,15 @@ describe("McpTransportSettings — 策略选项、互斥锁与凭据控件 (R4-A
     expect((screen.getByTestId("mcp-transport-request") as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it("stdio 隐藏凭据控件，切换至 http/sse 后挂载 McpRemoteCredentialControl", () => {
+  it("C11: stdio / http / sse 均不重复挂载 McpRemoteCredentialControl（凭据由 McpServerCard 唯一管理）", async () => {
     renderPanel()
+    await waitFor(() => expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT))
     expect(screen.queryByTestId("mcp-transport-credential-control")).toBeNull()
     setMode("http")
-    expect(screen.getByTestId("mcp-transport-credential-control")).toBeTruthy()
-    setMode("stdio")
     expect(screen.queryByTestId("mcp-transport-credential-control")).toBeNull()
+    setMode("sse")
+    expect(screen.queryByTestId("mcp-transport-credential-control")).toBeNull()
+    expect(mocks.hasRemoteCredential).not.toHaveBeenCalled()
   })
 
   it("R5-A12: 展示已持久化的单服务覆写并支持新增保存、编辑回填与清除", async () => {
@@ -645,28 +647,16 @@ describe("McpTransportSettings — 策略选项、互斥锁与凭据控件 (R4-A
     )
   })
 
-  it("onCredentialChange 在未连接(null)与已连接(session)双分支正确同步 credential_present", async () => {
-    mocks.hasRemoteCredential.mockResolvedValue(false)
-    mocks.setRemoteCredential.mockResolvedValue(true)
-    mocks.deleteRemoteCredential.mockResolvedValue(true)
+  it("C11: 渲染项目级远程传输策略标题与作用域提示，且不再暴露重复凭据按钮", async () => {
     renderPanel()
-    setMode("http")
-    setServerId("s1")
-    const input = screen.getByPlaceholderText("mcp.transport.credential.placeholder")
-    fireEvent.change(input, { target: { value: "secret-1" } })
-    fireEvent.click(screen.getByTestId("mcp-transport-credential-save"))
-    await waitFor(() => expect(mocks.setRemoteCredential).toHaveBeenCalledWith("s1", "secret-1"))
-
-    fireEvent.click(screen.getByTestId("mcp-transport-connect"))
-    await waitFor(() => expect(connectionState()).toBe("connected"))
-
-    fireEvent.change(input, { target: { value: "secret-2" } })
-    fireEvent.click(screen.getByTestId("mcp-transport-credential-save"))
-    await waitFor(() => expect(mocks.setRemoteCredential).toHaveBeenCalledWith("s1", "secret-2"))
-
-    fireEvent.click(screen.getByTestId("mcp-transport-credential-clear"))
-    await waitFor(() => expect(mocks.deleteRemoteCredential).toHaveBeenCalledWith("s1"))
-    expect(screen.getByTestId("mcp-transport-connection").textContent).toContain("mcp.transport.credential.absent")
+    await waitFor(() => expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT))
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toContain(
+      "mcp.transport.projectPolicyTitle",
+    )
+    const hint = screen.getByTestId("mcp-transport-project-policy-hint")
+    expect(hint.textContent).toContain("mcp.transport.projectPolicyHint")
+    expect(screen.queryByTestId("mcp-transport-credential-save")).toBeNull()
+    expect(screen.queryByTestId("mcp-transport-credential-clear")).toBeNull()
   })
 
   it("save/override 返回缺省 servers 走 ?? {}，且 unmount 后 pending 异步操作不更新状态", async () => {

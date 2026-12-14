@@ -4,6 +4,7 @@ import { Loader2, RotateCcw } from "lucide-react"
 import { BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadBookRules, saveBookRules } from "@/lib/novel"
 import type { BookRules, FanficMode } from "@/lib/novel/canon"
 import { toErrorMessage } from "@/lib/utils"
+import { useWikiStore } from "@/stores/wiki-store"
 
 export interface BookRulesPanelProps {
   projectPath: string
@@ -203,6 +204,7 @@ function useBookRulesController(projectPath: string) {
     setSavedFlag(false)
     try {
       await saveBookRules(projectPath, draftRules)
+      useWikiStore.getState().bumpDataVersion()
       if (!mountedRef.current || epochRef.current !== startEpoch) return
       setSavedFlag(true)
     } catch (err) {

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   saveAiWorkflowMode: vi.fn(async () => undefined),
   setNovelConfig: vi.fn(),
   setAiWorkflowMode: vi.fn(),
+  setActiveView: vi.fn(),
   toastError: vi.fn(),
   t: vi.fn((key: string) => key),
 }))
@@ -34,7 +35,6 @@ vi.mock("@/lib/project-store", async (importOriginal) => {
   return { ...actual, saveAiWorkflowMode: mocks.saveAiWorkflowMode }
 })
 
-// ChatModelSelector 读 providerConfigs（缺了会抛），这里给最小可用形态。
 const wikiState = vi.hoisted(() => ({
   novelConfig: {
     chapterTargetChars: 3000,
@@ -46,11 +46,9 @@ const wikiState = vi.hoisted(() => ({
   aiWorkflowMode: "standard" as "fast" | "standard" | "strict",
   aiChatModel: "m1",
   project: { id: "p1", path: "/proj" } as { id: string; path: string } | null,
-  // 审查模型下拉的 provider 配置（默认为空 ⇒ ChatModelSelector 渲染 null；
-  // 「选定具体模型」用例临时注入一份可用配置）。
-  providerConfigs: {} as Record<string, unknown>,
   setNovelConfig: mocks.setNovelConfig,
   setAiWorkflowMode: mocks.setAiWorkflowMode,
+  setActiveView: mocks.setActiveView,
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -68,14 +66,14 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     get project() {
       return wikiState.project
     },
-    get providerConfigs() {
-      return wikiState.providerConfigs
-    },
     get setNovelConfig() {
       return wikiState.setNovelConfig
     },
     get setAiWorkflowMode() {
       return wikiState.setAiWorkflowMode
+    },
+    get setActiveView() {
+      return wikiState.setActiveView
     },
   }
   const useWikiStore = <T,>(selector: (s: typeof state) => T) => selector(state)
@@ -94,6 +92,7 @@ beforeEach(() => {
   mocks.saveAiWorkflowMode.mockResolvedValue(undefined)
   mocks.setNovelConfig.mockClear()
   mocks.setAiWorkflowMode.mockClear()
+  mocks.setActiveView.mockClear()
   mocks.toastError.mockClear()
 })
 
@@ -166,8 +165,14 @@ describe("G1 设置块逐项渲染与写入（前端验收）", () => {
     expect(screen.getByTestId("main-control-ai-workflow-mode-fast")).toBeTruthy()
     expect(screen.getByTestId("main-control-ai-workflow-mode-standard").getAttribute("aria-pressed")).toBe("true")
     expect(screen.getByTestId("main-control-ai-workflow-mode-strict").getAttribute("aria-pressed")).toBe("false")
-    // 审查模型：reviewModel 为空串 ⇒ 「跟随会话模型」勾选态
-    expect((screen.getByTestId("main-control-settings-review-follow") as HTMLInputElement).checked).toBe(true)
+    // 审查模型：reviewModel 为空串 ⇒ 只读展示跟随会话模型 + 跳转模型路由按钮，无重复勾选框
+    const reviewSummary = screen.getByTestId("main-control-settings-review-summary")
+    expect(reviewSummary.textContent).toContain("mainControl.settingsReviewModelFollowing")
+    expect(reviewSummary.textContent).toContain("(m1)")
+    expect(screen.queryByTestId("main-control-settings-review-follow")).toBeNull()
+    expect(screen.getByTestId("main-control-open-model-routes").textContent).toContain(
+      "mainControl.settingsReviewModelManageInRoutes",
+    )
   })
 
   it("写前门控切 block：patch 只带 preWriteGateMode", async () => {
@@ -197,50 +202,34 @@ describe("G1 设置块逐项渲染与写入（前端验收）", () => {
     expect(arg.patch.literaryPolishAfterGate).toBe(true)
   })
 
-  it("取消「跟随会话模型」：patch 只带 reviewModel=当前会话模型", async () => {
+  it("审查模型点击「在模型路由中管理」：跳转 modelRoutes 视图且不写 novelConfig", () => {
     render(<MainControlSettingsBlock />)
-    fireEvent.click(screen.getByTestId("main-control-settings-review-follow"))
-    await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
-    const arg = mocks.persistNovelConfigPatch.mock.calls[0][0]
-    expect(Object.keys(arg.patch)).toEqual(["reviewModel"])
-    expect(arg.patch.reviewModel).toBe("m1")
+    fireEvent.click(screen.getByTestId("main-control-open-model-routes"))
+    expect(mocks.setActiveView).toHaveBeenCalledWith("modelRoutes")
+    expect(mocks.persistNovelConfigPatch).not.toHaveBeenCalled()
   })
 
-  it("审查模型下拉选定具体模型：patch 只带 reviewModel=provider/model", async () => {
-    const prevProviders = wikiState.providerConfigs
+  it("审查模型已指定专用模型时：只读摘要展示具体模型 ID 而非跟随文案", () => {
     const prevConfig = wikiState.novelConfig
-    wikiState.providerConfigs = {
-      openai: {
-        enabled: true,
-        label: "OpenAI",
-        savedModels: [{ id: "sm1", name: "GPT Test", model: "gpt-test" }],
-      },
-    }
     wikiState.novelConfig = { ...prevConfig, reviewModel: "openai/gpt-test" }
     try {
       render(<MainControlSettingsBlock />)
-      // 非空 reviewModel ⇒ 「跟随会话模型」未勾选，下拉可用
-      expect((screen.getByTestId("main-control-settings-review-follow") as HTMLInputElement).checked).toBe(false)
-      const trigger = screen.getByRole("button", { name: /GPT Test/ })
-      fireEvent.click(trigger)
-      const option = await screen.findByRole("option", { name: /gpt-test/ })
-      fireEvent.click(option)
-      await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
-      const arg = mocks.persistNovelConfigPatch.mock.calls[0][0]
-      expect(Object.keys(arg.patch)).toEqual(["reviewModel"])
-      expect(arg.patch.reviewModel).toBe("openai/gpt-test")
+      const summary = screen.getByTestId("main-control-settings-review-summary")
+      expect(summary.textContent).toContain("openai/gpt-test")
+      expect(summary.textContent).not.toContain("mainControl.settingsReviewModelFollowing")
+      fireEvent.click(screen.getByTestId("main-control-open-model-routes"))
+      expect(mocks.setActiveView).toHaveBeenCalledWith("modelRoutes")
     } finally {
-      wikiState.providerConfigs = prevProviders
       wikiState.novelConfig = prevConfig
     }
   })
 })
 
 /**
- * statements 缺口补齐（第十五批）：
+ * statements 缺口补齐（第十五批 + C2 收口）：
  * - writeAiWorkflowMode 的失败 toast（全局单键落盘失败不得静默、不得回写 store）；
  * - 目标字数数字框的「未改动失焦」提前返回与「回车＝失焦」键盘等价路径；
- * - 审查模型「跟随会话模型」勾选框的 checked=true 分支与 aiChatModel 为空时的占位分支。
+ * - 审查模型空串/遗留脏空格 + 空 aiChatModel 时只读摘要与模型路由跳转。
  */
 describe("MainControlSettingsBlock 交互边界", () => {
   it("工作流强度落盘失败 → toast.error 显示原因，且不回写 store", async () => {
@@ -275,33 +264,19 @@ describe("MainControlSettingsBlock 交互边界", () => {
     expect(document.activeElement).not.toBe(input)
   })
 
-  it("勾选「跟随会话模型」（原为具体模型）→ reviewModel 落盘空串", async () => {
-    const prevConfig = wikiState.novelConfig
-    wikiState.novelConfig = { ...prevConfig, reviewModel: "openai/gpt-test" }
-    try {
-      render(<MainControlSettingsBlock />)
-      const follow = screen.getByTestId("main-control-settings-review-follow") as HTMLInputElement
-      expect(follow.checked).toBe(false)
-      fireEvent.click(follow)
-      await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
-      expect(mocks.persistNovelConfigPatch.mock.calls[0][0].patch).toEqual({ reviewModel: "" })
-    } finally {
-      wikiState.novelConfig = prevConfig
-    }
-  })
-
-  it("取消跟随且会话模型为空 → reviewModel 落盘单空格占位（不再跟随）", async () => {
+  it("审查模型为空或遗留脏空格且会话模型为空 → 诚实显示跟随文案且不向磁盘写脏空格", () => {
     const prevConfig = wikiState.novelConfig
     const prevModel = wikiState.aiChatModel
-    wikiState.novelConfig = { ...prevConfig, reviewModel: "" }
+    wikiState.novelConfig = { ...prevConfig, reviewModel: " " }
     wikiState.aiChatModel = ""
     try {
       render(<MainControlSettingsBlock />)
-      const follow = screen.getByTestId("main-control-settings-review-follow") as HTMLInputElement
-      expect(follow.checked).toBe(true)
-      fireEvent.click(follow)
-      await waitFor(() => expect(mocks.persistNovelConfigPatch).toHaveBeenCalledTimes(1))
-      expect(mocks.persistNovelConfigPatch.mock.calls[0][0].patch).toEqual({ reviewModel: " " })
+      const summary = screen.getByTestId("main-control-settings-review-summary")
+      expect(summary.textContent).toContain("mainControl.settingsReviewModelFollowing")
+      expect(summary.textContent).not.toContain("()")
+      fireEvent.click(screen.getByTestId("main-control-open-model-routes"))
+      expect(mocks.setActiveView).toHaveBeenCalledWith("modelRoutes")
+      expect(mocks.persistNovelConfigPatch).not.toHaveBeenCalled()
     } finally {
       wikiState.novelConfig = prevConfig
       wikiState.aiChatModel = prevModel

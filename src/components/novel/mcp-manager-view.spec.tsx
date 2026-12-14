@@ -28,6 +28,7 @@ vi.mock("@/lib/project-store", async (importOriginal) => {
 import { loadMcpConfig, saveMcpConfig } from "@/lib/project-store"
 import { McpManagerView, loadMcpManagerSnapshot, toggleMcpServerEnabled } from "./mcp-manager-view"
 import { DEFAULT_MCP_CONFIG, type McpConfig } from "@/lib/mcp/config"
+import { useWikiStore } from "@/stores/wiki-store"
 
 const loadMcpConfigMock = vi.mocked(loadMcpConfig)
 const saveMcpConfigMock = vi.mocked(saveMcpConfig)
@@ -44,6 +45,11 @@ afterEach(cleanup)
 beforeEach(() => {
   loadMcpConfigMock.mockReset()
   saveMcpConfigMock.mockReset()
+  useWikiStore.setState({
+    mcpConfig: null,
+    activeView: "mcpManager",
+    activeSettingsCategory: null,
+  })
 })
 
 /**
@@ -112,6 +118,35 @@ describe("McpManagerView", () => {
     expect(persisted?.servers.find((server) => server.id === "s2")?.enabled).toBe(true)
     // 落盘成功后内存态跟进，开关态翻转。
     await waitFor(() => expect(screen.getByTestId("mcp-server-status-s2").textContent).toContain("已启用"))
+    // 同步写回全局 wiki-store，设置页 -> MCP 立即看见最新状态。
+    expect(useWikiStore.getState().mcpConfig?.servers.find((server) => server.id === "s2")?.enabled).toBe(true)
+  })
+
+  it("store mcpConfig 更新后无需重新挂载即刻同步渲染", async () => {
+    loadMcpConfigMock.mockResolvedValue(DEMO_CONFIG)
+    render(<McpManagerView projectPath="C:/proj" />)
+    await waitFor(() => expect(screen.getByTestId("mcp-server-s1")).toBeTruthy())
+    expect(screen.queryByTestId("mcp-server-s3")).toBeNull()
+
+    const updated: McpConfig = {
+      servers: [
+        ...DEMO_CONFIG.servers,
+        { id: "s3", name: "新接入服务", enabled: true, transport: "stdio", command: "uvx", tools: [] },
+      ],
+    }
+    act(() => {
+      useWikiStore.getState().setMcpConfig(updated)
+    })
+
+    await waitFor(() => expect(screen.getByTestId("mcp-server-s3")).toBeTruthy())
+    expect(screen.getByTestId("mcp-server-status-s3").textContent).toContain("已启用")
+  })
+
+  it("点击「在设置中管理 MCP」跳转到设置页 mcp 分区", () => {
+    render(<McpManagerView projectPath="C:/proj" config={DEMO_CONFIG} />)
+    fireEvent.click(screen.getByTestId("mcp-manager-open-settings"))
+    expect(useWikiStore.getState().activeSettingsCategory).toBe("mcp")
+    expect(useWikiStore.getState().activeView).toBe("settings")
   })
 
   it("纯函数：toggle/load 快照语义", async () => {
@@ -158,8 +193,9 @@ describe("McpManagerView 分支补齐：失败文案/空列表/重入守卫/过�
     render(<McpManagerView projectPath="C:/proj" config={DEMO_CONFIG} />)
     fireEvent.click(screen.getByLabelText("启用 MCP 服务「已停用服务」"))
     await waitFor(() => expect(screen.getByTestId("mcp-save-error").textContent).toContain("disk full"))
-    // 落盘失败 → 内存态保持原值（开关仍显示「已停用」）
+    // 落盘失败 → 内存态与全局 store 均保持原值（开关仍显示「已停用」）
     expect(screen.getByTestId("mcp-server-status-s2").textContent).toContain("已停用")
+    expect(useWikiStore.getState().mcpConfig).toBeNull()
     expect(screen.getByLabelText("启用 MCP 服务「已停用服务」")).toBeTruthy()
 
     // 非 Error 抛出（string / undefined message）→ 通用文案，不渲染 undefined
@@ -228,5 +264,69 @@ describe("McpManagerView 分支补齐：失败文案/空列表/重入守卫/过�
     expect(screen.queryByTestId("mcp-error")).toBeNull()
     expect(screen.getByTestId("mcp-server-s1")).toBeTruthy()
     expect(screen.getByTestId("mcp-manager-view").textContent).not.toContain("stale load failed")
+  })
+
+  it("STD-002 回归：初始快照晚于 store 实时更新返回 → 丢弃过期快照，保留最新 store 配置", async () => {
+    let releaseStale: ((value: McpConfig) => void) | undefined
+    loadMcpConfigMock.mockImplementationOnce(
+      () =>
+        new Promise<McpConfig | null>((resolve) => {
+          releaseStale = (value) => resolve(value)
+        }),
+    )
+    const freshConfig: McpConfig = {
+      servers: [
+        { id: "fresh-1", name: "实时同步服务", enabled: true, transport: "stdio", command: "uvx", tools: [] },
+      ],
+    }
+
+    render(<McpManagerView projectPath="C:/proj" />)
+    expect(screen.getByTestId("mcp-loading")).toBeTruthy()
+
+    act(() => {
+      useWikiStore.getState().setMcpConfig(freshConfig)
+    })
+    await waitFor(() => expect(screen.getByTestId("mcp-server-fresh-1")).toBeTruthy())
+
+    await act(async () => {
+      releaseStale?.(STALE_CONFIG)
+      await Promise.resolve()
+    })
+
+    expect(screen.getByTestId("mcp-server-fresh-1")).toBeTruthy()
+    expect(screen.queryByTestId("mcp-server-stale")).toBeNull()
+    expect(screen.queryByTestId("mcp-error")).toBeNull()
+  })
+
+  it("STD-002 回归：初始快照晚于 store 实时更新失败 → 忽略过期异常，不进入错误态", async () => {
+    let rejectStale: ((reason: unknown) => void) | undefined
+    loadMcpConfigMock.mockImplementationOnce(
+      () =>
+        new Promise<McpConfig | null>((_resolve, reject) => {
+          rejectStale = (reason) => reject(reason)
+        }),
+    )
+    const freshConfig: McpConfig = {
+      servers: [
+        { id: "fresh-2", name: "新鲜配置服务", enabled: true, transport: "stdio", command: "node", tools: [] },
+      ],
+    }
+
+    render(<McpManagerView projectPath="C:/proj" />)
+    expect(screen.getByTestId("mcp-loading")).toBeTruthy()
+
+    act(() => {
+      useWikiStore.getState().setMcpConfig(freshConfig)
+    })
+    await waitFor(() => expect(screen.getByTestId("mcp-server-fresh-2")).toBeTruthy())
+
+    await act(async () => {
+      rejectStale?.(new Error("late snapshot error"))
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId("mcp-error")).toBeNull()
+    expect(screen.getByTestId("mcp-server-fresh-2")).toBeTruthy()
+    expect(screen.getByTestId("mcp-manager-view").textContent).not.toContain("late snapshot error")
   })
 })

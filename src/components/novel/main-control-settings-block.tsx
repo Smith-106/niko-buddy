@@ -27,7 +27,6 @@ import {
 } from "@/lib/novel"
 import type { MainControlAutonomyMode, MainControlPreWriteGateMode } from "@/lib/novel/control-plane"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import { ChatModelSelector } from "@/components/chat/chat-model-selector"
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 
@@ -61,6 +60,7 @@ export function MainControlSettingsBlock() {
   const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode)
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const project = useWikiStore((s) => s.project)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
   // 数字输入框本地草稿（失焦/回车才提交，避免每敲一位就落盘）
   const [chapterTargetDraft, setChapterTargetDraft] = useState<string | null>(null)
   const view = projectMainControlSettings(novelConfig, aiWorkflowMode)
@@ -121,26 +121,36 @@ export function MainControlSettingsBlock() {
         {/* 写前门控 + 场景切分 / 门后文学打磨 */}
         <MainControlPreWriteAndToggles view={view} writeNovelConfig={writeNovelConfig} t={t} />
 
-        {/* 审查模型（空串=跟随会话模型） */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* 审查模型（只读摘要 + 一键跳转模型路由统一配置，消除重复编辑器与脏空格写入） */}
+        <div
+          className="flex flex-wrap items-center gap-2"
+          data-testid="main-control-settings-review-summary"
+        >
           <span className="text-xs font-medium">{t("mainControl.settingsReviewModel")}</span>
-          <label className="flex min-h-6 cursor-pointer items-center gap-2 text-xs">
-            <input
-              type="checkbox"
-              data-testid="main-control-settings-review-follow"
-              checked={view.reviewModel === ""}
-              onChange={(e) =>
-                void writeNovelConfig({ reviewModel: e.target.checked ? "" : aiChatModel || " " })
-              }
-              className="h-4 w-4"
-            />
-            <span>{t("mainControl.settingsFollowChatModel")}</span>
-          </label>
-          <ChatModelSelector
-            value={view.reviewModel}
-            onChange={(model) => void writeNovelConfig({ reviewModel: model })}
-            disabled={view.reviewModel === ""}
-          />
+          {view.reviewModel.trim() ? (
+            <span className="rounded bg-muted px-2 py-0.5 font-mono text-xs text-foreground">
+              {view.reviewModel.trim()}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              {t("mainControl.settingsReviewModelFollowing", {
+                defaultValue: "Follows chat model",
+              })}
+              {aiChatModel.trim() ? (
+                <span className="ml-1 font-mono text-foreground">({aiChatModel.trim()})</span>
+              ) : null}
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="main-control-open-model-routes"
+            onClick={() => setActiveView?.("modelRoutes")}
+            className="min-h-6 rounded-md border border-border px-2.5 py-1 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t("mainControl.settingsReviewModelManageInRoutes", {
+              defaultValue: "Manage in Model Routes",
+            })}
+          </button>
         </div>
 
         {/* 总管家托管模式 + 单次最大调用轮次（8–48，默认 24） */}

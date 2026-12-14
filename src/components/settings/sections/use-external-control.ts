@@ -342,10 +342,12 @@ async function refreshWriterPluginStatusSafely(
   projectPath: string,
   mountedRef: RefObject<boolean>,
   setWriterPluginStatus: (status: WriterPluginStatus | null) => void,
+  isStale: () => boolean,
 ): Promise<void> {
   try {
     const next = await getWriterPluginStatus(projectPath)
-    if (mountedRef.current && isWriterPluginStatus(next)) {
+    if (!mountedRef.current || isStale()) return
+    if (isWriterPluginStatus(next)) {
       setWriterPluginStatus(next)
     }
   } catch (err) {
@@ -356,11 +358,19 @@ async function refreshWriterPluginStatusSafely(
 export function useExternalControlWriterPlugin(projectPath: string | null) {
   const { t } = useTranslation()
   const [writerPluginStatus, setWriterPluginStatus] = useState<WriterPluginStatus | null>(null)
+  const [includeClaudeMd, setIncludeClaudeMdState] = useState(false)
   const [pluginSyncBusy, setPluginSyncBusy] = useState(false)
   const [pluginGlobalBusy, setPluginGlobalBusy] = useState(false)
   const [pluginFeedback, setPluginFeedback] = useState<string | null>(null)
   const [pluginError, setPluginError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const includeClaudeMdTouchedRef = useRef(false)
+  const projectEpochRef = useRef(0)
+
+  const setIncludeClaudeMd = useCallback((next: boolean) => {
+    includeClaudeMdTouchedRef.current = true
+    setIncludeClaudeMdState(next)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -371,24 +381,36 @@ export function useExternalControlWriterPlugin(projectPath: string | null) {
 
   // 仅当存在已打开小说项目时才查询写作插件状态，避免无项目场景发出额外 invoke。
   useEffect(() => {
+    const epoch = ++projectEpochRef.current
+    includeClaudeMdTouchedRef.current = false
+    setPluginSyncBusy(false)
     if (!projectPath) {
       setWriterPluginStatus(null)
+      setIncludeClaudeMdState(false)
       setPluginFeedback(null)
       setPluginError(null)
       return
     }
     let cancelled = false
+    setIncludeClaudeMdState(false)
     setPluginFeedback(null)
     setPluginError(null)
     void getWriterPluginStatus(projectPath).then(
       (raw) => {
-        if (cancelled || !mountedRef.current) return
-        setWriterPluginStatus(isWriterPluginStatus(raw) ? raw : null)
+        if (cancelled || !mountedRef.current || epoch !== projectEpochRef.current) return
+        const validStatus = isWriterPluginStatus(raw) ? raw : null
+        setWriterPluginStatus(validStatus)
+        if (!includeClaudeMdTouchedRef.current) {
+          setIncludeClaudeMdState(validStatus?.projectHasClaudeMd ?? false)
+        }
       },
       (err: unknown) => {
         logger.warn("ExternalControl", "getWriterPluginStatus failed", { error: toErrorMessage(err) })
-        if (cancelled || !mountedRef.current) return
+        if (cancelled || !mountedRef.current || epoch !== projectEpochRef.current) return
         setWriterPluginStatus(null)
+        if (!includeClaudeMdTouchedRef.current) {
+          setIncludeClaudeMdState(false)
+        }
       },
     )
     return () => {
@@ -398,21 +420,20 @@ export function useExternalControlWriterPlugin(projectPath: string | null) {
 
   const handleSyncProjectWriterPlugin = useCallback(async () => {
     if (!projectPath || pluginSyncBusy) return
+    const epoch = projectEpochRef.current
+    const isStale = () => epoch !== projectEpochRef.current
     setPluginSyncBusy(true)
     setPluginFeedback(null)
     setPluginError(null)
     try {
-      const res = await syncProjectWriterPlugin(
-        projectPath,
-        writerPluginStatus?.projectHasClaudeMd ?? false,
-      )
-      if (!mountedRef.current) return
+      const res = await syncProjectWriterPlugin(projectPath, includeClaudeMd)
+      if (!mountedRef.current || isStale()) return
       if (isWriterPluginStatus(res?.status)) {
         setWriterPluginStatus(res.status)
       } else {
-        await refreshWriterPluginStatusSafely(projectPath, mountedRef, setWriterPluginStatus)
+        await refreshWriterPluginStatusSafely(projectPath, mountedRef, setWriterPluginStatus, isStale)
       }
-      if (!mountedRef.current) return
+      if (!mountedRef.current || isStale()) return
       setPluginFeedback(
         t("settings.sections.externalControl.writerPluginSyncSuccess", {
           defaultValue:
@@ -422,22 +443,24 @@ export function useExternalControlWriterPlugin(projectPath: string | null) {
         }),
       )
     } catch (e) {
-      if (mountedRef.current) setPluginError(toErrorMessage(e))
+      if (mountedRef.current && !isStale()) setPluginError(toErrorMessage(e))
     } finally {
-      if (mountedRef.current) setPluginSyncBusy(false)
+      if (mountedRef.current && !isStale()) setPluginSyncBusy(false)
     }
-  }, [pluginSyncBusy, projectPath, t, writerPluginStatus?.projectHasClaudeMd])
+  }, [includeClaudeMd, pluginSyncBusy, projectPath, t])
 
   const handleInstallGlobalWriterPlugin = useCallback(async () => {
     if (pluginGlobalBusy) return
+    const epoch = projectEpochRef.current
+    const isStale = () => epoch !== projectEpochRef.current
     setPluginGlobalBusy(true)
     setPluginFeedback(null)
     setPluginError(null)
     try {
       const res = await installGlobalWriterPlugin(false)
       if (!mountedRef.current) return
-      if (projectPath) {
-        await refreshWriterPluginStatusSafely(projectPath, mountedRef, setWriterPluginStatus)
+      if (projectPath && !isStale()) {
+        await refreshWriterPluginStatusSafely(projectPath, mountedRef, setWriterPluginStatus, isStale)
       }
       if (!mountedRef.current) return
       setPluginFeedback(
@@ -458,6 +481,8 @@ export function useExternalControlWriterPlugin(projectPath: string | null) {
 
   return {
     writerPluginStatus,
+    includeClaudeMd,
+    setIncludeClaudeMd,
     pluginSyncBusy,
     pluginGlobalBusy,
     pluginFeedback,

@@ -9,6 +9,7 @@ import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { LlmConfig, NovelConfig, ProviderConfigs } from "@/stores/wiki-store"
 import {
   NovelAntigravityHybridCard,
+  NovelModelRoutesSummaryCard,
   NovelReviewAntigravityNotice,
   countEnabledSavedModels,
   openAntigravityAcpReviewerSlot,
@@ -338,5 +339,95 @@ describe("NovelReviewAntigravityNotice", () => {
 
     fireEvent.click(screen.getByTestId("review-disable-before-save"))
     expect(onDisableReviewBeforeSave).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("NovelModelRoutesSummaryCard", () => {
+  it("实时展示 AGY 模式徽章、主模型回退、6 角色覆盖计数与一键打开模型路由回调", () => {
+    const onOpenModelRoutes = vi.fn()
+    const { rerender } = render(
+      <NovelModelRoutesSummaryCard
+        llmConfig={EMPTY_LLM}
+        novelConfig={{ ...BASE_NOVEL_CONFIG, reviewModel: " " }}
+        embeddingConfig={{ enabled: false }}
+        providerConfigs={{}}
+        aiChatModel=""
+        defaultLlmModel=""
+        onOpenModelRoutes={onOpenModelRoutes}
+      />,
+    )
+
+    const card = screen.getByTestId("novel-model-routes-summary-card")
+    expect(card).toHaveAttribute("data-memory-mode", "pure_subscription")
+    expect(screen.getByTestId("novel-model-routes-summary-card-mode-badge")).toBeInTheDocument()
+    expect(screen.getByTestId("novel-model-routes-summary-primary").textContent).toContain("未配置")
+    // 脏空格不当作覆盖，6 个分环节均跟随
+    expect(screen.getByTestId("novel-model-routes-summary-count").textContent).toContain("均跟随")
+
+    fireEvent.click(screen.getByTestId("novel-open-model-routes"))
+    expect(onOpenModelRoutes).toHaveBeenCalledTimes(1)
+
+    // 切换为 golden_hybrid 且设置 reviewModel + extractModel（canon_audit 自动跟随审稿模型）
+    rerender(
+      <NovelModelRoutesSummaryCard
+        llmConfig={EMPTY_LLM}
+        novelConfig={{
+          ...BASE_NOVEL_CONFIG,
+          reviewModel: "anthropic/claude-sonnet",
+          extractModel: "ollama/qwen2.5:7b",
+          summaryModel: "",
+          plannerModel: "",
+          polishModel: "",
+          canonAuditModel: "",
+        }}
+        embeddingConfig={{ enabled: true }}
+        providerConfigs={{
+          ollama: {
+            enabled: true,
+            baseUrl: "http://127.0.0.1:11434",
+            savedModels: [{ id: "m1", name: "qwen", model: "qwen2.5:7b", createdAt: 1 }],
+          },
+        }}
+        aiChatModel="openai/gpt-4o"
+        defaultLlmModel="openai/gpt-4o-mini"
+        onOpenModelRoutes={onOpenModelRoutes}
+      />,
+    )
+
+    expect(screen.getByTestId("novel-model-routes-summary-card")).toHaveAttribute(
+      "data-memory-mode",
+      "golden_hybrid",
+    )
+    expect(screen.getByTestId("novel-model-routes-summary-primary").textContent).toContain("openai/gpt-4o")
+    expect(screen.getByTestId("novel-model-routes-summary-count").textContent).toContain("2 / 6")
+    expect(screen.getByTestId("novel-model-routes-summary-route-review").textContent).toContain(
+      "anthropic/claude-sonnet",
+    )
+    expect(screen.getByTestId("novel-model-routes-summary-route-extract").textContent).toContain(
+      "ollama/qwen2.5:7b",
+    )
+    expect(screen.getByTestId("novel-model-routes-summary-route-canon_audit").textContent).toContain(
+      "跟随审稿模型",
+    )
+
+    // 切至 full_api 并验证 defaultLlmModel 回退
+    rerender(
+      <NovelModelRoutesSummaryCard
+        llmConfig={ACTIVE_LLM}
+        novelConfig={BASE_NOVEL_CONFIG}
+        embeddingConfig={{ enabled: false }}
+        providerConfigs={{}}
+        aiChatModel=""
+        defaultLlmModel="openai/gpt-4o-default"
+        onOpenModelRoutes={onOpenModelRoutes}
+      />,
+    )
+    expect(screen.getByTestId("novel-model-routes-summary-card")).toHaveAttribute(
+      "data-memory-mode",
+      "full_api",
+    )
+    expect(screen.getByTestId("novel-model-routes-summary-primary").textContent).toContain(
+      "openai/gpt-4o-default",
+    )
   })
 })

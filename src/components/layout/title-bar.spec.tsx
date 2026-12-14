@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   setActiveView: vi.fn(),
   setActiveSettingsCategory: vi.fn(),
   saveTheme: vi.fn(),
+  saveUiFontSizeScale: vi.fn(async () => {}),
   applyTheme: vi.fn(),
   isTauri: true,
   win: { minimize: vi.fn(), toggleMaximize: vi.fn(), close: vi.fn() },
@@ -46,7 +47,10 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/project-store", () => ({ saveTheme: mocks.saveTheme }))
+vi.mock("@/lib/project-store", () => ({
+  saveTheme: mocks.saveTheme,
+  saveUiFontSizeScale: mocks.saveUiFontSizeScale,
+}))
 vi.mock("@/lib/theme-utils", () => ({ applyTheme: mocks.applyTheme }))
 vi.mock("@/lib/platform", () => ({ isTauri: () => mocks.isTauri }))
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => mocks.win }))
@@ -85,12 +89,30 @@ describe("TitleBar", () => {
     expect(mocks.applyTheme).toHaveBeenCalledWith("dark")
   })
 
-  it("字号±按钮按0.05步进", () => {
+  it("字号±按钮按0.05步进并持久化", () => {
     render(<TitleBar />)
     fireEvent.click(screen.getByLabelText("增大字号"))
     expect(mocks.setUiFontSizeScale).toHaveBeenCalledWith(1.05)
+    expect(mocks.saveUiFontSizeScale).toHaveBeenCalledWith(1.05)
     fireEvent.click(screen.getByLabelText("减小字号"))
     expect(mocks.setUiFontSizeScale).toHaveBeenCalledWith(0.95)
+    expect(mocks.saveUiFontSizeScale).toHaveBeenCalledWith(0.95)
+  })
+
+  it("字号步进超出范围时钳制在 [0.85, 1.3]，持久化失败不阻塞界面", async () => {
+    mocks.saveUiFontSizeScale.mockRejectedValueOnce(new Error("disk full"))
+    mocks.uiFontSizeScale = 1.28
+    const { rerender } = render(<TitleBar />)
+    fireEvent.click(screen.getByLabelText("增大字号"))
+    expect(mocks.setUiFontSizeScale).toHaveBeenCalledWith(1.3)
+    expect(mocks.saveUiFontSizeScale).toHaveBeenCalledWith(1.3)
+
+    mocks.uiFontSizeScale = 0.87
+    rerender(<TitleBar />)
+    fireEvent.click(screen.getByLabelText("减小字号"))
+    expect(mocks.setUiFontSizeScale).toHaveBeenCalledWith(0.85)
+    expect(mocks.saveUiFontSizeScale).toHaveBeenCalledWith(0.85)
+    await Promise.resolve()
   })
 
   it("字号到界时按钮禁用", () => {

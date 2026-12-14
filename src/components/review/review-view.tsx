@@ -2,7 +2,6 @@ import { useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
-import i18n from "@/i18n"
 import { dismissFinding } from "@/lib/novel/governance"
 import {
   deleteGenerationHistoryEntry,
@@ -13,11 +12,11 @@ import {
   type SixReviewDimensionKey,
 } from "@/lib/novel/review"
 import { resolveDefaultModel } from "@/lib/novel/tools"
-import { actionLooksLikeCreate, detectPageType, ReviewRewritePreviewDialog } from "./review-cards"
+import { ReviewRewritePreviewDialog } from "./review-cards"
 import { useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { getUserMemoryStore } from "@/lib/user-memory/session"
-import { writeFileAtomic, readFile, listDirectory, deleteFile } from "@/commands/fs"
+import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { saveDashboardIssueState, type DashboardIssueState } from "@/lib/dashboard-issue-actions"
 import {
@@ -29,14 +28,13 @@ import {
 import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { FindingCompareDialog } from "./finding-compare-dialog"
 import { useReviewRewrite } from "./use-review-rewrite"
-import { toErrorMessage, todayStamp } from "@/lib/utils"
+import { toErrorMessage } from "@/lib/utils"
 import {
-  appendWikiIndexAndLog,
   computeReviewDimensionMeters,
+  executeReviewItemAction,
   exportReviewEvidenceChain,
+  hasPrefixedSideEffectAction,
   openNovelReviewChapterAction,
-  resolveOpenPageAction,
-  resolveSaveQueryAction,
   runNovelReviewAction,
   useReviewBatchControls,
   useReviewHistoryUiState,
@@ -202,92 +200,6 @@ async function deleteReviewHistoryItem(params: {
   await loadReviewHistory()
 }
 
-async function resolveCreatePageAction(params: {
-  id: string
-  action: string
-  pp: string
-  novelMode: boolean
-  items: ReviewStoreState["items"]
-  setFileTree: ReviewWikiState["setFileTree"]
-  resolveItem: ReviewStoreState["resolveItem"]
-}): Promise<void> {
-  const { id, action, pp, novelMode, items, setFileTree, resolveItem } = params
-  const realAction = action.startsWith("__create_page__:") ? action.slice("__create_page__:".length) : action
-  const item = items.find((i) => i.id === id)
-  if (!item) {
-    resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
-    return
-  }
-  try {
-    const titlePrefixPattern = new RegExp(`^(${i18n.t(novelMode ? "novel.review.fallbacks.stripTitlePrefixes" : "review.fallbacks.stripTitlePrefixes")})[:\\s]*`, "i")
-    const title = item.title.replace(titlePrefixPattern, "").trim() || i18n.t(novelMode ? "novel.review.fallbacks.untitled" : "review.fallbacks.untitled")
-    const slug = title.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50)
-    const date = todayStamp()
-
-    const pageType = detectPageType(realAction, item.type)
-    const dir = pageType === "query" ? "queries" : pageType === "entity" ? "entities" : pageType === "concept" ? "concepts" : "queries"
-    const fileName = `${slug}-${date}.md`
-    const filePath = `${pp}/wiki/${dir}/${fileName}`
-
-    const frontmatter = `---\ntype: ${pageType}\ntitle: "${title.replace(/"/g, '\\"')}"\ncreated: ${date}\ntags: []\nrelated: []\n---\n\n`
-    await writeFileAtomic(filePath, frontmatter + `# ${title}\n\n${item.description}\n`)
-
-    await appendWikiIndexAndLog({
-      pp,
-      sectionHeader: `## ${dir.charAt(0).toUpperCase() + dir.slice(1)}`,
-      entry: `- [[${dir}/${slug}-${date}|${title}]]`,
-      logLine: `- ${date}: Created ${pageType} page \`${fileName}\` from review`,
-    })
-
-    const tree = await listDirectory(pp)
-    setFileTree(tree)
-    useWikiStore.getState().bumpDataVersion()
-    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.created", { title }) : i18n.t("review.notifications.createdPage", { title }))
-  } catch (err) {
-    console.error("Failed to create review page:", err)
-    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.createFailed") : i18n.t("review.notifications.createFailed"))
-  }
-}
-
-async function resolveReviewItemAction(params: {
-  id: string
-  action: string
-  project: ReviewWikiState["project"]
-  items: ReviewStoreState["items"]
-  setFileTree: ReviewWikiState["setFileTree"]
-  resolveItem: ReviewStoreState["resolveItem"]
-  t: TFunction
-}): Promise<void> {
-  const { id, action, project, items, setFileTree, resolveItem, t } = params
-  const novelMode = useWikiStore.getState().novelMode
-  const pp = project ? normalizePath(project.path) : ""
-  if (action.startsWith("save:") && project) {
-    await resolveSaveQueryAction({ id, action, pp, novelMode, setFileTree, resolveItem })
-  } else if (action.startsWith("open:") && project) {
-    await resolveOpenPageAction({ id, action, pp, novelMode, resolveItem })
-  } else if (action.startsWith("delete:") && project) {
-    const filePath = action.slice(7)
-    const confirmed = await requestConfirm(t("review.deleteFileConfirm", { path: filePath }))
-    if (!confirmed) {
-      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
-      return
-    }
-    try {
-      await deleteFile(filePath)
-      const tree = await listDirectory(pp)
-      setFileTree(tree)
-      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleted") : i18n.t("review.notifications.deleted"))
-    } catch (err) {
-      console.error("Failed to delete file:", err)
-      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
-    }
-  } else if ((action.startsWith("__create_page__:") || actionLooksLikeCreate(action)) && project) {
-    await resolveCreatePageAction({ id, action, pp, novelMode, items, setFileTree, resolveItem })
-  } else {
-    resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
-  }
-}
-
 function useStableReviewCallbacks(params: {
   allReviewResults: NovelReviewResult[]
   project: ReviewWikiState["project"]
@@ -352,6 +264,75 @@ function useStableReviewCallbacks(params: {
   }
 }
 
+function ReviewBatchSkippedNotice({
+  skippedSideEffectCount,
+  hasPendingSideEffectItems,
+  t,
+}: {
+  skippedSideEffectCount: number
+  hasPendingSideEffectItems: boolean
+  t: TFunction
+}) {
+  if (skippedSideEffectCount <= 0 || !hasPendingSideEffectItems) return null
+  return (
+    <div
+      role="status"
+      data-testid="review-batch-skipped-notice"
+      className="border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning-foreground"
+    >
+      {t("review.batchSkippedDestructive", {
+        count: skippedSideEffectCount,
+        defaultValue: "Skipped {{count}} item(s) requiring individual confirmation or file actions.",
+      })}
+    </div>
+  )
+}
+
+function ReviewViewDialogs({
+  rewrite,
+  findingCompareTarget,
+  selectedFile,
+  fileContent,
+  findingCompareLlmConfig,
+  projectPath,
+  reviewRunId,
+  onCloseFindingCompare,
+}: {
+  rewrite: ReturnType<typeof useReviewRewrite>
+  findingCompareTarget: NovelReviewActionItem | null
+  selectedFile: string | null
+  fileContent: string
+  findingCompareLlmConfig: ReturnType<typeof resolveDefaultModel>
+  projectPath: string
+  reviewRunId: string
+  onCloseFindingCompare: () => void
+}) {
+  return (
+    <>
+      <ReviewRewritePreviewDialog
+        open={Boolean(rewrite.rewriteDialog)} edits={rewrite.rewriteDialog?.edits ?? []} error={rewrite.rewriteError}
+        busy={Boolean(rewrite.rewriteBusyId)} busyId={rewrite.rewriteBusyId}
+        onReplacementChange={rewrite.handleRewriteEditReplacementChange} onIgnoredChange={rewrite.handleRewriteEditIgnoredChange}
+        onRegenerateOne={rewrite.handleRegenerateOneRewrite} onRegenerateAll={rewrite.handleRegenerateAllRewrite}
+        onIgnoreAll={rewrite.handleIgnoreAllRewriteEdits} onEditAll={rewrite.handleEditAllRewriteEdits} onApply={rewrite.handleApplyRewrite}
+        onClose={() => { if (rewrite.rewriteBusyId !== rewrite.rewriteDialog?.item.id) { rewrite.setRewriteError(null); rewrite.setRewriteDialog(null) } }}
+      />
+      {findingCompareTarget ? (
+        <FindingCompareDialog
+          open finding={findingCompareTarget}
+          chapterContent={
+            selectedFile && normalizePath(selectedFile) === normalizePath(findingCompareTarget.targetPath)
+              ? fileContent
+              : ""
+          }
+          llmConfig={findingCompareLlmConfig} projectPath={projectPath} sessionId={reviewRunId}
+          onClose={onCloseFindingCompare} onAccept={onCloseFindingCompare} onReject={onCloseFindingCompare}
+        />
+      ) : null}
+    </>
+  )
+}
+
 export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dimensionKey, characterOnly = false }: ReviewViewProps = {}) {
   const { t } = useTranslation()
   const {
@@ -412,10 +393,10 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
     if (!issueState.ignored[item.id]) await persistIssueState({ ...issueState, ignored: { ...issueState.ignored, [item.id]: true } })
   }, [issueState, persistIssueState])
   const handleResolve = useCallback(
-    (id: string, action: string) => resolveReviewItemAction({ id, action, project, items, setFileTree, resolveItem, t }),
+    (id: string, action: string) => executeReviewItemAction({ id, action, project, items, setFileTree, resolveItem, t }),
     [project, items, setFileTree, resolveItem, t],
   )
-  const { lastBatchIds, handleBatchAccept, handleBatchUndo } = useReviewBatchControls({ items, setItems, resolveItem, t })
+  const { lastBatchIds, skippedSideEffectCount, handleBatchAccept, handleBatchUndo } = useReviewBatchControls({ items, setItems, resolveItem, t })
 
   const { pending, resolved, pendingNovelEntries } = useMemo(
     () => dimensionScoped
@@ -423,6 +404,7 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
       : { pending: items.filter((i) => !i.resolved), resolved: items.filter((i) => i.resolved), pendingNovelEntries: novelReviewEntries.filter((entry) => !entry.resolved) },
     [dimensionScoped, items, novelReviewEntries],
   )
+  const hasPendingSideEffectItems = useMemo(() => pending.some(hasPrefixedSideEffectAction), [pending])
   const headerCount = dimensionScoped ? novelReviewActionItems.length : pending.length + pendingNovelEntries.length
   const showReviewHistory = !dimensionScoped && historyUi.reviewHistory.length > 0
   const reviewButtonLabel = isReviewing
@@ -446,6 +428,7 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
         onExportEvidence={handlers.handleExportEvidence} onNovelReview={handlers.handleNovelReview}
         onClearResolved={clearResolved} onDismissAlert={handlers.handleDismissAlert}
       />
+      <ReviewBatchSkippedNotice skippedSideEffectCount={skippedSideEffectCount} hasPendingSideEffectItems={hasPendingSideEffectItems} t={t} />
       <ReviewScrollContent
         reviewActionError={ui.reviewActionError} reviewError={reviewError} dimensionKey={dimensionKey}
         selectedDimensionResult={selectedDimensionResult} measurementFingerprint={measurementFingerprint}
@@ -473,26 +456,11 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
         cognitionState={!dimensionScoped && novelMode ? cognitionState : null} cognitionExpanded={ui.cognitionExpanded}
         onToggleCognition={handlers.handleToggleCognition}
       />
-      <ReviewRewritePreviewDialog
-        open={Boolean(rewrite.rewriteDialog)} edits={rewrite.rewriteDialog?.edits ?? []} error={rewrite.rewriteError}
-        busy={Boolean(rewrite.rewriteBusyId)} busyId={rewrite.rewriteBusyId}
-        onReplacementChange={rewrite.handleRewriteEditReplacementChange} onIgnoredChange={rewrite.handleRewriteEditIgnoredChange}
-        onRegenerateOne={rewrite.handleRegenerateOneRewrite} onRegenerateAll={rewrite.handleRegenerateAllRewrite}
-        onIgnoreAll={rewrite.handleIgnoreAllRewriteEdits} onEditAll={rewrite.handleEditAllRewriteEdits} onApply={rewrite.handleApplyRewrite}
-        onClose={() => { if (rewrite.rewriteBusyId !== rewrite.rewriteDialog?.item.id) { rewrite.setRewriteError(null); rewrite.setRewriteDialog(null) } }}
+      <ReviewViewDialogs
+        rewrite={rewrite} findingCompareTarget={ui.findingCompareTarget} selectedFile={selectedFile}
+        fileContent={fileContent} findingCompareLlmConfig={findingCompareLlmConfig}
+        projectPath={project?.path ?? ""} reviewRunId={reviewRunId ?? ""} onCloseFindingCompare={closeFindingCompare}
       />
-      {ui.findingCompareTarget ? (
-        <FindingCompareDialog
-          open finding={ui.findingCompareTarget}
-          chapterContent={
-            selectedFile && normalizePath(selectedFile) === normalizePath(ui.findingCompareTarget.targetPath)
-              ? fileContent
-              : ""
-          }
-          llmConfig={findingCompareLlmConfig} projectPath={project?.path ?? ""} sessionId={reviewRunId ?? ""}
-          onClose={closeFindingCompare} onAccept={closeFindingCompare} onReject={closeFindingCompare}
-        />
-      ) : null}
     </div>
   )
 }

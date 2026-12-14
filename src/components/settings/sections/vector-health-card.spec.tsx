@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import {
   dropLegacyVectorTable,
+  legacyVectorRowCount,
   listExpectedVectorPageIds,
   vectorReconcilePages,
 } from "@/lib/embedding"
@@ -50,6 +51,7 @@ function stubConfirm() {
 describe("VectorHealthCard", () => {
   beforeEach(() => {
     vi.mocked(dropLegacyVectorTable).mockClear()
+    vi.mocked(legacyVectorRowCount).mockReset().mockResolvedValue(0)
   })
   afterEach(() => {
     cleanup()
@@ -89,10 +91,33 @@ describe("VectorHealthCard", () => {
     expect(vectorReconcilePages).toHaveBeenCalledWith("/p/book", ["ch-001", "role-a"], { pruneStale: true })
   })
 
+  it("清理旧版残留：legacy 为 0 或加载失败（null）时按钮禁用且不触发清理", async () => {
+    const confirmSpy = stubConfirm().mockReturnValue(true)
+    vi.mocked(legacyVectorRowCount).mockResolvedValueOnce(0)
+    render(<VectorHealthCard />)
+    await screen.findByText(/旧表残留 0/)
+    const btnZero = screen.getByTestId("vector-health-drop-legacy") as HTMLButtonElement
+    expect(btnZero.disabled).toBe(true)
+    fireEvent.click(btnZero)
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(dropLegacyVectorTable).not.toHaveBeenCalled()
+    cleanup()
+
+    vi.mocked(legacyVectorRowCount).mockRejectedValueOnce(new Error("read-fail"))
+    render(<VectorHealthCard />)
+    await screen.findByText(/旧表残留 —/)
+    const btnNull = screen.getByTestId("vector-health-drop-legacy") as HTMLButtonElement
+    expect(btnNull.disabled).toBe(true)
+    fireEvent.click(btnNull)
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(dropLegacyVectorTable).not.toHaveBeenCalled()
+  })
+
   it("清理旧版残留：第一次确认取消 → 不删除", async () => {
+    vi.mocked(legacyVectorRowCount).mockResolvedValue(3)
     const confirmSpy = stubConfirm().mockReturnValueOnce(false)
     render(<VectorHealthCard />)
-    await screen.findByText(/Chunk总数 7/)
+    await screen.findByText(/旧表残留 3/)
     fireEvent.click(screen.getByTestId("vector-health-drop-legacy"))
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
     expect(confirmSpy.mock.calls[0][0].message).toMatch(/不可恢复/)
@@ -100,18 +125,20 @@ describe("VectorHealthCard", () => {
   })
 
   it("清理旧版残留：第二次确认取消 → 不删除", async () => {
+    vi.mocked(legacyVectorRowCount).mockResolvedValue(3)
     const confirmSpy = stubConfirm().mockReturnValueOnce(true).mockReturnValueOnce(false)
     render(<VectorHealthCard />)
-    await screen.findByText(/Chunk总数 7/)
+    await screen.findByText(/旧表残留 3/)
     fireEvent.click(screen.getByTestId("vector-health-drop-legacy"))
     await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2))
     expect(dropLegacyVectorTable).not.toHaveBeenCalled()
   })
 
   it("清理旧版残留：两次确认通过 → 删除并提示完成；按钮为危险样式", async () => {
+    vi.mocked(legacyVectorRowCount).mockResolvedValue(3)
     stubConfirm().mockReturnValue(true)
     render(<VectorHealthCard />)
-    await screen.findByText(/Chunk总数 7/)
+    await screen.findByText(/旧表残留 3/)
     const btn = screen.getByTestId("vector-health-drop-legacy")
     expect(btn.className).toContain("bg-destructive")
     fireEvent.click(btn)

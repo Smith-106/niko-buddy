@@ -33,10 +33,6 @@ const StoryboardStudioView = lazy(async () => {
   return { default: mod.StoryboardStudioView }
 })
 
-const ExportCenterView = lazy(async () => {
-  const mod = await import("@/components/novel/export-center-view")
-  return { default: mod.ExportCenterView }
-})
 const ForeshadowingPanel = lazy(async () => {
   const mod = await import("@/components/novel/foreshadowing-panel")
   return { default: mod.ForeshadowingPanel }
@@ -64,7 +60,7 @@ const CampaignDashboardDialog = lazy(async () => ({ default: (await import("@/co
 const AntigravitySnapshotIngestDialog = lazy(async () => ({ default: (await import("@/components/novel/antigravity-snapshot-ingest-dialog")).AntigravitySnapshotIngestDialog }))
 
 type WorkspaceDeskTab = "outline" | "search" | "foreshadow" | "drafts" | "links" | null
-type WorkspaceToolsPanel = "pdf" | "batch" | "manuscript" | null
+type WorkspaceToolsPanel = "pdf" | "batch" | null
 interface PendingApprovalHandlers {
   projectPath: string
   approveToolCall?: MainControlResult["approveToolCall"]
@@ -580,6 +576,7 @@ function WorkspaceToolsBar(props: {
   pendingDraftCount: number | null
   foreshadowOverdue: { critical: number; warning: number } | null
   onGenerateDraft: () => void
+  onOpenExportCenter: () => void
   onOpenCampaign: () => void
 }) {
   const { t, projectPath, selectedFile, focusMode, deskTab, toolsPanel, foreshadowOverdue } = props
@@ -621,8 +618,8 @@ function WorkspaceToolsBar(props: {
         <button type="button" data-testid="workspace-tools-toggle-batch" aria-pressed={toolsPanel === "batch"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "batch" ? null : "batch"))}>
           {t("workspace.tools.batchReplace")}
         </button>
-        <button type="button" data-testid="workspace-tools-toggle-manuscript" aria-pressed={toolsPanel === "manuscript"} className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50 aria-[pressed=true]:border-primary/50 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-foreground" onClick={() => props.setToolsPanel((current) => (current === "manuscript" ? null : "manuscript"))}>
-          {t("workspace.tools.exportManuscript", { defaultValue: "导出书稿" })}
+        <button type="button" data-testid="workspace-tools-toggle-manuscript" className="rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50" onClick={props.onOpenExportCenter}>
+          {t("workspace.tools.exportManuscript", { defaultValue: "Export Book" })}
         </button>
         <button type="button" data-testid="workspace-tools-toggle-campaign" className="inline-flex items-center gap-1.5 rounded border px-2 py-1 text-xs transition-colors hover:bg-accent/50" onClick={props.onOpenCampaign}>
           <Flame className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
@@ -647,13 +644,6 @@ function WorkspaceToolsBar(props: {
         <div className="max-h-[40dvh] overflow-auto border-t" data-testid="batch-replace-section">
           <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading", { defaultValue: "加载中..." })}</div>}>
             <BatchReplacePanel projectPath={projectPath} targets={props.batchTargets} />
-          </Suspense>
-        </div>
-      ) : null}
-      {!focusMode && toolsPanel === "manuscript" ? (
-        <div className="max-h-[40dvh] overflow-auto border-t" data-testid="manuscript-export-section">
-          <Suspense fallback={<div className="p-2 text-xs text-muted-foreground">{t("common.loading", { defaultValue: "加载中..." })}</div>}>
-            <ExportCenterView projectPath={projectPath} />
           </Suspense>
         </div>
       ) : null}
@@ -1050,6 +1040,7 @@ export function WritingWorkspace() {
   const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
   const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
   const handleCloseStoryboard = useCallback(() => { setStoryboardOpen(false) }, [])
+  const handleOpenExportCenter = useCallback(() => { setActiveView("exportCenter") }, [setActiveView])
   const handleOpenCampaign = useCallback(() => { setCampaignOpen(true) }, [])
   const handleExitFocus = useCallback(() => { setFocusMode?.(false) }, [setFocusMode])
   const handleTogglePeek = useCallback(() => { setFocusPeekOpen((open) => !open) }, [setFocusPeekOpen])
@@ -1101,7 +1092,7 @@ export function WritingWorkspace() {
           t={t} projectPath={projectPath} selectedFile={selectedFile} batchTargets={batchTargets}
           snapshotMtime={snapshotMtime} focusMode={focusMode} setFocusMode={setFocusMode} storyboardOpen={storyboardOpen} setStoryboardOpen={setStoryboardOpen} deskTab={deskTab} setDeskTab={setDeskTab}
           toolsPanel={toolsPanel} setToolsPanel={setToolsPanel} pendingDraftCount={pendingDraftCount}
-          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenCampaign={handleOpenCampaign}
+          foreshadowOverdue={foreshadowOverdue} onGenerateDraft={openMainControlForDraft} onOpenExportCenter={handleOpenExportCenter} onOpenCampaign={handleOpenCampaign}
         />
       )}
       {focusMode && !isTrashView && (

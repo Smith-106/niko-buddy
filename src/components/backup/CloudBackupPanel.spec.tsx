@@ -366,6 +366,41 @@ describe("保存 / 测试 / 立即同步", () => {
     expect(screen.getByText("backup.cloud.saved")).toBeInTheDocument()
   })
 
+  it("保存：显式选择后台同步间隔 30 分钟后透传 schedule.intervalMinutes 到配置与调度器", async () => {
+    renderPanel()
+    await flushAsync()
+    const intervalSelect = screen.getByTestId("cloud-backup-schedule-interval") as HTMLSelectElement
+    expect(intervalSelect.value).toBe("15")
+
+    fireEvent.change(intervalSelect, { target: { value: "30" } })
+    expect(intervalSelect.value).toBe("30")
+
+    fireEvent.click(screen.getByText("backup.cloud.save"))
+    await flushAsync()
+    expect(mocks.configureCloudBackup).toHaveBeenCalledWith(
+      PROJECT,
+      expect.objectContaining({
+        endpoint: "https://dav.example.com",
+        enabled: true,
+        schedule: { intervalMinutes: 30 },
+      }),
+    )
+    expect(mocks.startSyncScheduler).toHaveBeenCalledWith(PROJECT, DEVICE, 30)
+  })
+
+  it("读取已有 schedule.intervalMinutes=60 时下拉框回显 60", async () => {
+    mocks.readCloudBackupConfig.mockResolvedValue({
+      endpoint: "https://dav.example.com",
+      root: "backups",
+      credentialRef: "nb:webdav:mybook",
+      enabled: true,
+      schedule: { intervalMinutes: 60 },
+    })
+    renderPanel()
+    await flushAsync()
+    expect((screen.getByTestId("cloud-backup-schedule-interval") as HTMLSelectElement).value).toBe("60")
+  })
+
   it("保存：enabled=false 时落盘并停止调度器", async () => {
     mocks.cloudBackupStatus.mockResolvedValue({ ...WEBDAV_STATUS, enabled: false })
     renderPanel()

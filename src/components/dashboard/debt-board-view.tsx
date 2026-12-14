@@ -116,6 +116,255 @@ export interface DebtBoardViewProps {
   onSettleDebt?: (debtId: string, newStatus: "paid" | "written_off") => void | Promise<void>
 }
 
+function ChaseDebtSection({
+  chaseDebts,
+  chaseDebtEvents,
+  currentChapter,
+  settling,
+  onSettleDebt,
+  onHandleSettle,
+}: {
+  chaseDebts: ChaseDebt[]
+  chaseDebtEvents: ChaseDebtEvent[]
+  currentChapter: number
+  settling: { id: string; status: "paid" | "written_off" } | null
+  onSettleDebt?: DebtBoardViewProps["onSettleDebt"]
+  onHandleSettle: (debtId: string, status: "paid" | "written_off") => Promise<void>
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="mb-2 rounded-md border bg-muted/30 p-2">
+      <div className="mb-2 flex items-center gap-2">
+        <Coins className="h-4 w-4 text-muted-foreground" />
+        <h3 className="text-sm font-medium">{t("dashboard.section.chaseDebt")}</h3>
+      </div>
+      <div className="space-y-1">
+        {chaseDebts.map((debt) => {
+          const computed = computeChaseDebtState(debt, currentChapter, chaseDebtEvents)
+          const isOverdue = computed.status === "overdue"
+          const isSettled = computed.status === "paid" || computed.status === "written_off"
+          const span = getChaseDebtSpan(
+            debt.source_chapter,
+            debt.due_chapter,
+            currentChapter,
+            debt.original_amount,
+            computed.current_amount,
+          )
+          const duePct =
+            Math.min(
+              Math.max((debt.due_chapter - debt.source_chapter) / Math.max(debt.due_chapter - debt.source_chapter, 1), 0),
+              1,
+            ) * 100
+          return (
+            <div key={debt.id} className="rounded border p-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className={isOverdue ? "text-destructive" : isSettled ? "text-muted-foreground" : ""}>
+                  {t(CHASE_DEBT_TYPE_LABEL_KEYS[debt.debt_type] ?? debt.debt_type)}
+                </span>
+                {isOverdue && (
+                  <span className="rounded bg-destructive/10 px-1 py-0.5 text-destructive">
+                    {t("dashboard.debtStatus.overdue")}
+                  </span>
+                )}
+                <span className="ml-auto text-muted-foreground">
+                  {t(CHASE_DEBT_STATUS_LABEL_KEYS[computed.status] ?? computed.status)}
+                </span>
+              </div>
+              <p className="text-muted-foreground">
+                {t("dashboard.section.chaseDebtAmount")}: {computed.current_amount.toFixed(2)} ·{" "}
+                {t("dashboard.section.chaseDebtInterest")}: {t("dashboard.section.chaseDebtRateUnit", { rate: debt.interest_rate })} ·{" "}
+                {t("dashboard.section.chaseDebtDue")}:{" "}
+                {t("dashboard.section.chapterOrdinal", { chapter: debt.due_chapter })}
+              </p>
+              {/* 第 6 块：章节跨度甘特条（source→due 槽 + currentChapter 游标 + 超期赤字 + 复利条）。 */}
+              <div className="mt-1" data-testid={`debt-span-bar-${debt.id}`}>
+                <div className="relative h-2 overflow-hidden rounded bg-muted">
+                  <div className="absolute inset-y-0 left-0 rounded-l bg-accent/60" style={{ width: `${span.cursorPct}%` }} />
+                  {isOverdue && (
+                    <div
+                      className="absolute inset-y-0 rounded-r bg-destructive/70"
+                      style={{ left: `${duePct}%`, width: `${Math.max(span.cursorPct - duePct, 0)}%` }}
+                    />
+                  )}
+                  <div
+                    className="absolute inset-y-0 w-0.5 bg-foreground"
+                    style={{ left: `${span.cursorPct}%` }}
+                    title={`current:${currentChapter}`}
+                  />
+                </div>
+                <p className="mt-0.5 text-muted-foreground">
+                  {t("dashboard.section.chaseDebtSpanRange", { source: debt.source_chapter, due: debt.due_chapter })} ·{" "}
+                  {t("dashboard.section.chaseDebtCurrentChapter", { chapter: currentChapter })} ·{" "}
+                  {t("dashboard.section.chaseDebtCompound")}×{span.compoundRatio.toFixed(2)}
+                  {span.overdueBy > 0 && !isSettled ? ` · ${t("dashboard.section.chaseDebtOverdue", { count: span.overdueBy })}` : ""}
+                </p>
+              </div>
+              {/* 55 号设计 W1-5 (54④ 收尾): 结账按钮——paid/written_off 态可达 (updateChaseDebtStatus 接线)。
+                  回调缺省 → 不渲染 (现状只读行为)。 */}
+              {onSettleDebt && !isSettled && (
+                <div className="mt-1 flex gap-1">
+                  <button
+                    type="button"
+                    data-testid={`settle-debt-${debt.id}`}
+                    onClick={() => void onHandleSettle(debt.id, "paid")}
+                    disabled={settling?.id === debt.id}
+                    className="inline-flex min-h-6 items-center gap-1 rounded border border-input px-2 py-1 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {settling?.id === debt.id && settling.status === "paid" && (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    )}
+                    {t("dashboard.section.chaseDebtSettle")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`writeoff-debt-${debt.id}`}
+                    onClick={() => void onHandleSettle(debt.id, "written_off")}
+                    disabled={settling?.id === debt.id}
+                    className="inline-flex min-h-6 items-center gap-1 rounded border border-input px-2 py-1 text-xs text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {settling?.id === debt.id && settling.status === "written_off" && (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    )}
+                    {t("dashboard.section.chaseDebtWriteOff")}
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+function ForeshadowingDebtSection({ debtReport }: { debtReport: ForeshadowingDebtReport }) {
+  const { t } = useTranslation()
+  const gauge = getForeshadowingDebtGauge(
+    debtReport.totalUnresolved,
+    debtReport.criticalCount,
+    debtReport.warningCount,
+  )
+  const nonNormalItems = debtReport.items.filter((item) => item.debtLevel !== "normal")
+
+  return (
+    <div className="mb-2 rounded-md border bg-muted/30 p-2">
+      <div className="mb-2 flex items-center gap-2">
+        <AlertOctagon className="h-4 w-4 text-muted-foreground" />
+        <h3 className="text-sm font-medium">{t("dashboard.section.foreshadowingDebt")}</h3>
+        <span className="ml-auto text-xs text-muted-foreground">
+          {t("dashboard.section.debtScore")}: {debtReport.debtScore}/100
+        </span>
+      </div>
+      <div className="flex gap-2 text-xs">
+        <span className="flex items-center gap-1 text-destructive">
+          <span className="inline-block h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden="true" />
+          {debtReport.criticalCount} {t("dashboard.debtLevel.critical")}
+        </span>
+        <span className="flex items-center gap-1 text-warning-foreground">
+          <span className="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />
+          {debtReport.warningCount} {t("dashboard.debtLevel.warning")}
+        </span>
+      </div>
+      {/* 第 6 块：伏笔风险三色堆叠条 + debtScore 压力水位槽。 */}
+      <div className="mt-1" data-testid="foreshadowing-debt-gauge">
+        <div className="flex h-2 overflow-hidden rounded bg-muted" title={`critical:${debtReport.criticalCount} warning:${debtReport.warningCount}`}>
+          <div className="h-full bg-destructive/80" style={{ width: `${gauge.criticalPct}%` }} />
+          <div className="h-full bg-warning/80" style={{ width: `${gauge.warningPct}%` }} />
+          <div className="h-full bg-muted-foreground/40" style={{ width: `${gauge.restPct}%` }} />
+        </div>
+        <div className="mt-1 h-1.5 overflow-hidden rounded bg-muted" title={`debtScore:${debtReport.debtScore}`}>
+          <div
+            className="h-full rounded bg-accent/70"
+            style={{ width: `${Math.min(Math.max(debtReport.debtScore, 0), 100)}%` }}
+          />
+        </div>
+      </div>
+      {nonNormalItems.length > 0 && (
+        <div className="mt-2 space-y-1" data-testid="debt-board-foreshadowing-items">
+          {nonNormalItems.map((item) => (
+            <div key={item.id || item.name} className="rounded border bg-background/60 p-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className={item.debtLevel === "critical" ? "text-destructive" : "text-warning-foreground"}>
+                  [{item.debtLevel === "critical" ? t("dashboard.debtLevel.critical") : t("dashboard.debtLevel.warning")}]
+                </span>
+                <span>{item.name}</span>
+              </div>
+              <p className="text-muted-foreground">
+                {item.status === "planted"
+                  ? t("dashboard.debt.plantedAgo", { chapter: item.plantedChapter, since: item.chaptersSincePlanted })
+                  : t("dashboard.debt.advancedAgo", { chapter: item.lastAdvancedChapter, since: item.chaptersSinceAdvanced })}
+              </p>
+              {item.description ? <p className="text-muted-foreground">{item.description}</p> : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function EmotionDebtSection({
+  emotionDebts,
+  emotionMaxAbs,
+}: {
+  emotionDebts: EmotionLedgerEntry[]
+  emotionMaxAbs: number
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="rounded-md border bg-muted/30 p-2">
+      <div className="mb-2 flex items-center gap-2">
+        <HeartCrack className="h-4 w-4 text-muted-foreground" />
+        <h3 className="text-sm font-medium">{t("dashboard.section.emotionDebt")}</h3>
+      </div>
+      <div className="space-y-1">
+        {emotionDebts.map((entry) => {
+          const netValue = calculateEmotionNetValue(entry)
+          const pct = Math.min((Math.abs(netValue) / emotionMaxAbs) * 50, 50)
+          const points = entry.history.length >= 2 ? buildEmotionSparkline(entry.history) : ""
+          return (
+            <div key={entry.characterName} className="text-xs">
+              <div className="flex items-center justify-between">
+                <span>{entry.characterName}</span>
+                <span
+                  className={
+                    netValue < -0.3
+                      ? "text-destructive"
+                      : netValue > 0.3
+                        ? "text-foreground"
+                        : "text-muted-foreground"
+                  }
+                >
+                  {t("dashboard.section.emotionNetValue")}: {netValue.toFixed(2)}
+                </span>
+              </div>
+              {/* 第 6 块：0 中轴双向条 + V/A/D 胶囊 + history sparkline。 */}
+              <div className="mt-0.5 flex items-center gap-1.5" data-testid={`emotion-net-bar-${entry.characterName}`}>
+                <div className="relative h-2 flex-1 overflow-hidden rounded bg-muted" title={`net:${netValue.toFixed(2)}`}>
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-foreground/60" />
+                  {netValue < 0 ? (
+                    <div className="absolute inset-y-0 bg-destructive/70" style={{ right: "50%", width: `${pct}%` }} />
+                  ) : netValue > 0 ? (
+                    <div className="absolute inset-y-0 bg-success/70" style={{ left: "50%", width: `${pct}%` }} />
+                  ) : null}
+                </div>
+                <span className="shrink-0 rounded border px-1 text-muted-foreground">
+                  V{entry.valence.toFixed(1)} A{entry.arousal.toFixed(1)} D{entry.dominance.toFixed(1)}
+                </span>
+                {points ? (
+                  <svg width="72" height="20" aria-hidden="true" className="shrink-0">
+                    <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" className="text-muted-foreground" />
+                  </svg>
+                ) : null}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 export function DebtBoardView({
   chaseDebts = [],
   chaseDebtEvents = [],
@@ -124,7 +373,6 @@ export function DebtBoardView({
   emotionDebts = [],
   onSettleDebt,
 }: DebtBoardViewProps = {}) {
-  const { t } = useTranslation()
   const [settling, setSettling] = useState<{ id: string; status: "paid" | "written_off" } | null>(null)
 
   // odyssey-ui M4：异步结账 busy 态——等待期间禁用两钮防双击重复入账
@@ -152,212 +400,21 @@ export function DebtBoardView({
     <div data-debt-board-view="true" className="border-t p-3">
       {/* 1. chase_debt 追读债务（overdue 高亮） */}
       {hasChaseDebts && (
-        <div className="mb-2 rounded-md border bg-muted/30 p-2">
-          <div className="mb-2 flex items-center gap-2">
-            <Coins className="h-4 w-4 text-muted-foreground" />
-            <h3 className="text-sm font-medium">{t("dashboard.section.chaseDebt")}</h3>
-          </div>
-          <div className="space-y-1">
-            {chaseDebts.map((debt) => {
-              const computed = computeChaseDebtState(debt, currentChapter, chaseDebtEvents)
-              const isOverdue = computed.status === "overdue"
-              const isSettled = computed.status === "paid" || computed.status === "written_off"
-              return (
-                <div key={debt.id} className="rounded border p-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className={isOverdue ? "text-destructive" : isSettled ? "text-muted-foreground" : ""}>
-                      {t(CHASE_DEBT_TYPE_LABEL_KEYS[debt.debt_type] ?? debt.debt_type)}
-                    </span>
-                    {isOverdue && (
-                      <span className="rounded bg-destructive/10 px-1 py-0.5 text-destructive">
-                        {t("dashboard.debtStatus.overdue")}
-                      </span>
-                    )}
-                    <span className="ml-auto text-muted-foreground">
-                      {t(CHASE_DEBT_STATUS_LABEL_KEYS[computed.status] ?? computed.status)}
-                    </span>
-                  </div>
-                  <p className="text-muted-foreground">
-                    {t("dashboard.section.chaseDebtAmount")}: {computed.current_amount.toFixed(2)} ·{" "}
-                    {t("dashboard.section.chaseDebtInterest")}: {t("dashboard.section.chaseDebtRateUnit", { rate: debt.interest_rate })} ·{" "}
-                    {t("dashboard.section.chaseDebtDue")}:{" "}
-                    {t("dashboard.section.chapterOrdinal", { chapter: debt.due_chapter })}
-                  </p>
-                  {/* 第 6 块：章节跨度甘特条（source→due 槽 + currentChapter 游标 + 超期赤字 + 复利条）。 */}
-                  {(() => {
-                    const span = getChaseDebtSpan(
-                      debt.source_chapter,
-                      debt.due_chapter,
-                      currentChapter,
-                      debt.original_amount,
-                      computed.current_amount,
-                    )
-                    const duePct =
-                      Math.min(
-                        Math.max((debt.due_chapter - debt.source_chapter) / Math.max(debt.due_chapter - debt.source_chapter, 1), 0),
-                        1,
-                      ) * 100
-                    return (
-                      <div className="mt-1" data-testid={`debt-span-bar-${debt.id}`}>
-                        <div className="relative h-2 overflow-hidden rounded bg-muted">
-                          <div className="absolute inset-y-0 left-0 rounded-l bg-accent/60" style={{ width: `${span.cursorPct}%` }} />
-                          {isOverdue && (
-                            <div
-                              className="absolute inset-y-0 rounded-r bg-destructive/70"
-                              style={{ left: `${duePct}%`, width: `${Math.max(span.cursorPct - duePct, 0)}%` }}
-                            />
-                          )}
-                          <div
-                            className="absolute inset-y-0 w-0.5 bg-foreground"
-                            style={{ left: `${span.cursorPct}%` }}
-                            title={`current:${currentChapter}`}
-                          />
-                        </div>
-                        <p className="mt-0.5 text-muted-foreground">
-                          {t("dashboard.section.chaseDebtSpanRange", { source: debt.source_chapter, due: debt.due_chapter })} ·{" "}
-                          {t("dashboard.section.chaseDebtCurrentChapter", { chapter: currentChapter })} ·{" "}
-                          {t("dashboard.section.chaseDebtCompound")}×{span.compoundRatio.toFixed(2)}
-                          {span.overdueBy > 0 && !isSettled ? ` · ${t("dashboard.section.chaseDebtOverdue", { count: span.overdueBy })}` : ""}
-                        </p>
-                      </div>
-                    )
-                  })()}
-                  {/* 55 号设计 W1-5 (54④ 收尾): 结账按钮——paid/written_off 态可达 (updateChaseDebtStatus 接线)。
-                      回调缺省 → 不渲染 (现状只读行为)。 */}
-                  {onSettleDebt && !isSettled && (
-                    <div className="mt-1 flex gap-1">
-                      <button
-                        type="button"
-                        data-testid={`settle-debt-${debt.id}`}
-                        onClick={() => void handleSettle(debt.id, "paid")}
-                        disabled={settling?.id === debt.id}
-                        className="inline-flex min-h-6 items-center gap-1 rounded border border-input px-2 py-1 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {settling?.id === debt.id && settling.status === "paid" && (
-                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                        )}
-                        {t("dashboard.section.chaseDebtSettle")}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`writeoff-debt-${debt.id}`}
-                        onClick={() => void handleSettle(debt.id, "written_off")}
-                        disabled={settling?.id === debt.id}
-                        className="inline-flex min-h-6 items-center gap-1 rounded border border-input px-2 py-1 text-xs text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {settling?.id === debt.id && settling.status === "written_off" && (
-                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                        )}
-                        {t("dashboard.section.chaseDebtWriteOff")}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
+        <ChaseDebtSection
+          chaseDebts={chaseDebts}
+          chaseDebtEvents={chaseDebtEvents}
+          currentChapter={currentChapter}
+          settling={settling}
+          onSettleDebt={onSettleDebt}
+          onHandleSettle={handleSettle}
+        />
       )}
 
       {/* 2. 伏笔逾期聚合（ForeshadowingDebtReport 摘要） */}
-      {hasForeshadowingDebt && debtReport && (
-        <div className="mb-2 rounded-md border bg-muted/30 p-2">
-          <div className="mb-2 flex items-center gap-2">
-            <AlertOctagon className="h-4 w-4 text-muted-foreground" />
-            <h3 className="text-sm font-medium">{t("dashboard.section.foreshadowingDebt")}</h3>
-            <span className="ml-auto text-xs text-muted-foreground">
-              {t("dashboard.section.debtScore")}: {debtReport.debtScore}/100
-            </span>
-          </div>
-          <div className="flex gap-2 text-xs">
-            <span className="flex items-center gap-1 text-destructive">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden="true" />
-              {debtReport.criticalCount} {t("dashboard.debtLevel.critical")}
-            </span>
-            <span className="flex items-center gap-1 text-warning-foreground">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />
-              {debtReport.warningCount} {t("dashboard.debtLevel.warning")}
-            </span>
-          </div>
-          {/* 第 6 块：伏笔风险三色堆叠条 + debtScore 压力水位槽。 */}
-          {(() => {
-            const gauge = getForeshadowingDebtGauge(
-              debtReport.totalUnresolved,
-              debtReport.criticalCount,
-              debtReport.warningCount,
-            )
-            return (
-              <div className="mt-1" data-testid="foreshadowing-debt-gauge">
-                <div className="flex h-2 overflow-hidden rounded bg-muted" title={`critical:${debtReport.criticalCount} warning:${debtReport.warningCount}`}>
-                  <div className="h-full bg-destructive/80" style={{ width: `${gauge.criticalPct}%` }} />
-                  <div className="h-full bg-warning/80" style={{ width: `${gauge.warningPct}%` }} />
-                  <div className="h-full bg-muted-foreground/40" style={{ width: `${gauge.restPct}%` }} />
-                </div>
-                <div className="mt-1 h-1.5 overflow-hidden rounded bg-muted" title={`debtScore:${debtReport.debtScore}`}>
-                  <div
-                    className="h-full rounded bg-accent/70"
-                    style={{ width: `${Math.min(Math.max(debtReport.debtScore, 0), 100)}%` }}
-                  />
-                </div>
-              </div>
-            )
-          })()}
-        </div>
-      )}
+      {hasForeshadowingDebt && debtReport && <ForeshadowingDebtSection debtReport={debtReport} />}
 
       {/* 3. 情绪债务 Top-N（calculateEmotionNetValue 净值展示） */}
-      {hasEmotionDebts && (
-        <div className="rounded-md border bg-muted/30 p-2">
-          <div className="mb-2 flex items-center gap-2">
-            <HeartCrack className="h-4 w-4 text-muted-foreground" />
-            <h3 className="text-sm font-medium">{t("dashboard.section.emotionDebt")}</h3>
-          </div>
-          <div className="space-y-1">
-            {emotionDebts.map((entry) => {
-              const netValue = calculateEmotionNetValue(entry)
-              const pct = Math.min((Math.abs(netValue) / emotionMaxAbs) * 50, 50)
-              const points = entry.history.length >= 2 ? buildEmotionSparkline(entry.history) : ""
-              return (
-                <div key={entry.characterName} className="text-xs">
-                  <div className="flex items-center justify-between">
-                    <span>{entry.characterName}</span>
-                    <span
-                      className={
-                        netValue < -0.3
-                          ? "text-destructive"
-                          : netValue > 0.3
-                            ? "text-foreground"
-                            : "text-muted-foreground"
-                      }
-                    >
-                      {t("dashboard.section.emotionNetValue")}: {netValue.toFixed(2)}
-                    </span>
-                  </div>
-                  {/* 第 6 块：0 中轴双向条 + V/A/D 胶囊 + history sparkline。 */}
-                  <div className="mt-0.5 flex items-center gap-1.5" data-testid={`emotion-net-bar-${entry.characterName}`}>
-                    <div className="relative h-2 flex-1 overflow-hidden rounded bg-muted" title={`net:${netValue.toFixed(2)}`}>
-                      <div className="absolute inset-y-0 left-1/2 w-px bg-foreground/60" />
-                      {netValue < 0 ? (
-                        <div className="absolute inset-y-0 bg-destructive/70" style={{ right: "50%", width: `${pct}%` }} />
-                      ) : netValue > 0 ? (
-                        <div className="absolute inset-y-0 bg-success/70" style={{ left: "50%", width: `${pct}%` }} />
-                      ) : null}
-                    </div>
-                    <span className="shrink-0 rounded border px-1 text-muted-foreground">
-                      V{entry.valence.toFixed(1)} A{entry.arousal.toFixed(1)} D{entry.dominance.toFixed(1)}
-                    </span>
-                    {points ? (
-                      <svg width="72" height="20" aria-hidden="true" className="shrink-0">
-                        <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" className="text-muted-foreground" />
-                      </svg>
-                    ) : null}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
+      {hasEmotionDebts && <EmotionDebtSection emotionDebts={emotionDebts} emotionMaxAbs={emotionMaxAbs} />}
     </div>
   )
 }

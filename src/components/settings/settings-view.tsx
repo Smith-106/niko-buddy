@@ -3,7 +3,6 @@
 
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
 import {
   Bot,
   BookOpen,
@@ -34,9 +33,8 @@ import { isTauri } from "@/lib/platform"
 import { toast } from "@/lib/toast"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat-store"
-import { loadSourceWatchConfig, loadNovelConfig, loadRerankConfig } from "@/lib/project-store"
+import { loadNovelConfig, loadRerankConfig } from "@/lib/project-store"
 import type { SettingsDraft, DraftSetter } from "./settings-types"
-import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import {
   SETTINGS_DOMAIN_DRAFT_KEYS,
   SETTINGS_DOMAIN_FIRST_CATEGORY,
@@ -146,41 +144,19 @@ const CATEGORIES: Category[] = [
 ]
 
 function initialDraft(
-  llm: ReturnType<typeof useWikiStore.getState>["llmConfig"],
   embed: ReturnType<typeof useWikiStore.getState>["embeddingConfig"],
   rerank: ReturnType<typeof useWikiStore.getState>["rerankConfig"],
   multimodal: ReturnType<typeof useWikiStore.getState>["multimodalConfig"],
   outputLanguage: ReturnType<typeof useWikiStore.getState>["outputLanguage"],
   proxy: ReturnType<typeof useWikiStore.getState>["proxyConfig"],
-  scheduledImport: ReturnType<typeof useWikiStore.getState>["scheduledImportConfig"],
-  sourceWatch: ReturnType<typeof useWikiStore.getState>["sourceWatchConfig"],
   revisionFeedbackWindowConfig: ReturnType<typeof useWikiStore.getState>["revisionFeedbackWindowConfig"],
   novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
   aiWorkflowMode: ReturnType<typeof useWikiStore.getState>["aiWorkflowMode"],
   maxHistoryMessages: number,
   uiLanguage: string,
   uiFontSizeScale: number,
-  projectPath?: string,
 ): SettingsDraft {
-  let displayPath = scheduledImport.path || ""
-  if (!displayPath && projectPath) {
-    displayPath = `${projectPath}/raw/sources`
-  } else if (displayPath && projectPath && !displayPath.startsWith("/") && !displayPath.match(/^[a-zA-Z]:[/\\]/)) {
-    displayPath = `${projectPath}/${displayPath}`
-  }
-
   return {
-    provider: llm.provider,
-    apiKey: llm.apiKey,
-    model: llm.model,
-    ollamaUrl: llm.ollamaUrl,
-    customEndpoint: llm.customEndpoint,
-    azureApiVersion: llm.azureApiVersion ?? "2024-10-21",
-    azureModelFamily: llm.azureModelFamily ?? "auto",
-    maxContextSize: llm.maxContextSize ?? DEFAULT_MAX_CONTEXT_TOKENS,
-    apiMode: llm.apiMode, reasoning: llm.reasoning,
-    localCliIsolation: llm.localCliIsolation === true,
-    claudeCliFailoverEnabled: llm.claudeCliFailoverEnabled,
     embeddingEnabled: embed.enabled,
     embeddingEndpoint: embed.endpoint,
     embeddingApiKey: embed.apiKey,
@@ -205,10 +181,6 @@ function initialDraft(
     proxyEnabled: proxy.enabled,
     proxyUrl: proxy.url,
     proxyBypassLocal: proxy.bypassLocal,
-    scheduledImportEnabled: scheduledImport.enabled,
-    scheduledImportPath: displayPath,
-    scheduledImportInterval: scheduledImport.interval,
-    sourceWatchConfig: normalizeSourceWatchConfig(sourceWatch),
     revisionFeedbackWindowConfig,
     novelConfig,
     aiWorkflowMode,
@@ -223,8 +195,6 @@ function useSettingsStoreSlices() {
   const project = useWikiStore((s) => s.project)
   const activeSettingsCategory = useWikiStore((s) => s.activeSettingsCategory)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
-  const llmConfig = useWikiStore((s) => s.llmConfig)
-  const setLlmConfig = useWikiStore((s) => s.setLlmConfig)
   const embeddingConfig = useWikiStore((s) => s.embeddingConfig)
   const setEmbeddingConfig = useWikiStore((s) => s.setEmbeddingConfig)
   const rerankConfig = useWikiStore((s) => s.rerankConfig)
@@ -235,10 +205,6 @@ function useSettingsStoreSlices() {
   const setOutputLanguage = useWikiStore((s) => s.setOutputLanguage)
   const proxyConfig = useWikiStore((s) => s.proxyConfig)
   const setProxyConfig = useWikiStore((s) => s.setProxyConfig)
-  const scheduledImportConfig = useWikiStore((s) => s.scheduledImportConfig)
-  const setScheduledImportConfig = useWikiStore((s) => s.setScheduledImportConfig)
-  const sourceWatchConfig = useWikiStore((s) => s.sourceWatchConfig)
-  const setSourceWatchConfig = useWikiStore((s) => s.setSourceWatchConfig)
   const revisionFeedbackWindowConfig = useWikiStore((s) => s.revisionFeedbackWindowConfig)
   const setRevisionFeedbackWindowConfig = useWikiStore((s) => s.setRevisionFeedbackWindowConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
@@ -251,10 +217,9 @@ function useSettingsStoreSlices() {
   const setUiFontSizeScale = useWikiStore((s) => s.setUiFontSizeScale)
   return {
     project, activeSettingsCategory, setActiveSettingsCategory,
-    llmConfig, setLlmConfig, embeddingConfig, setEmbeddingConfig,
+    embeddingConfig, setEmbeddingConfig,
     rerankConfig, setRerankConfig, multimodalConfig, setMultimodalConfig,
     outputLanguage, setOutputLanguage, proxyConfig, setProxyConfig,
-    scheduledImportConfig, setScheduledImportConfig, sourceWatchConfig, setSourceWatchConfig,
     revisionFeedbackWindowConfig, setRevisionFeedbackWindowConfig, novelConfig, setNovelConfig,
     aiWorkflowMode, setAiWorkflowMode, maxHistoryMessages, setMaxHistoryMessages,
     uiFontSizeScale, setUiFontSizeScale,
@@ -263,30 +228,10 @@ function useSettingsStoreSlices() {
 
 function useSettingsProjectConfigSync(
   project: WikiStoreState["project"],
-  setSourceWatchConfig: WikiStoreState["setSourceWatchConfig"],
   setNovelConfig: WikiStoreState["setNovelConfig"],
   setRerankConfig: WikiStoreState["setRerankConfig"],
   setDraftState: React.Dispatch<React.SetStateAction<SettingsDraft>>,
 ) {
-  useEffect(() => {
-    let cancelled = false
-    loadSourceWatchConfig(project?.id)
-      .then((config) => {
-        if (cancelled) return
-        const normalized = normalizeSourceWatchConfig(config)
-        setSourceWatchConfig(normalized)
-        setDraftState((prev) => ({ ...prev, sourceWatchConfig: normalized }))
-      })
-      .catch((err) => {
-        logger.warn("settings-view", "loadSourceWatchConfig fallback to defaults", { error: toErrorMessage(err) })
-        if (cancelled) return
-        const fallback = normalizeSourceWatchConfig()
-        setSourceWatchConfig(fallback)
-        setDraftState((prev) => ({ ...prev, sourceWatchConfig: fallback }))
-      })
-    return () => { cancelled = true }
-  }, [project?.id, setSourceWatchConfig, setDraftState])
-
   useEffect(() => {
     let cancelled = false
     loadNovelConfig(project?.id, project?.path)
@@ -317,26 +262,12 @@ async function persistSettingsModelDomain(
   project: WikiStoreState["project"],
   slices: Pick<
     ReturnType<typeof useSettingsStoreSlices>,
-    "setLlmConfig" | "setEmbeddingConfig" | "setRerankConfig" | "setMultimodalConfig"
+    "setEmbeddingConfig" | "setRerankConfig" | "setMultimodalConfig"
   >,
 ) {
-  const { saveLlmConfig, saveEmbeddingConfig, saveRerankConfig, saveMultimodalConfig } = await import(
+  const { saveEmbeddingConfig, saveRerankConfig, saveMultimodalConfig } = await import(
     "@/lib/project-store"
   )
-  const newLlm = {
-    provider: draft.provider,
-    apiKey: draft.apiKey,
-    model: draft.model,
-    ollamaUrl: draft.ollamaUrl,
-    customEndpoint: draft.customEndpoint,
-    azureApiVersion: draft.provider === "azure" ? draft.azureApiVersion.trim() : undefined,
-    azureModelFamily: draft.provider === "azure" ? draft.azureModelFamily : undefined,
-    maxContextSize: draft.maxContextSize,
-    apiMode: draft.provider === "custom" ? draft.apiMode : undefined,
-    reasoning: draft.reasoning,
-    localCliIsolation: draft.localCliIsolation,
-    ...(draft.claudeCliFailoverEnabled !== undefined ? { claudeCliFailoverEnabled: draft.claudeCliFailoverEnabled } : {}),
-  }
   const newEmbed = {
     enabled: draft.embeddingEnabled,
     endpoint: draft.embeddingEndpoint,
@@ -364,8 +295,6 @@ async function persistSettingsModelDomain(
     apiMode: draft.multimodalProvider === "custom" ? draft.multimodalApiMode : undefined,
     concurrency: Math.max(1, Math.min(16, draft.multimodalConcurrency || 4)),
   }
-  await saveLlmConfig(newLlm)
-  slices.setLlmConfig(newLlm)
   await saveEmbeddingConfig(newEmbed)
   slices.setEmbeddingConfig(newEmbed)
   await saveRerankConfig(newRerank, project?.id, project?.path)
@@ -377,12 +306,10 @@ async function persistSettingsModelDomain(
 async function persistSettingsStorageDomain(
   draft: SettingsDraft,
   project: WikiStoreState["project"],
-  lastScan: WikiStoreState["scheduledImportConfig"]["lastScan"],
   slices: Pick<
     ReturnType<typeof useSettingsStoreSlices>,
+    | "aiWorkflowMode"
     | "setProxyConfig"
-    | "setScheduledImportConfig"
-    | "setSourceWatchConfig"
     | "setRevisionFeedbackWindowConfig"
     | "setNovelConfig"
     | "setAiWorkflowMode"
@@ -392,8 +319,6 @@ async function persistSettingsStorageDomain(
 ) {
   const {
     saveProxyConfig,
-    saveScheduledImportConfig,
-    saveSourceWatchConfig,
     saveRevisionFeedbackWindowConfig,
     saveNovelConfig,
     saveAiWorkflowMode,
@@ -403,20 +328,6 @@ async function persistSettingsStorageDomain(
   const newProxy = { enabled: draft.proxyEnabled, url: draft.proxyUrl.trim(), bypassLocal: draft.proxyBypassLocal }
   await saveProxyConfig(newProxy)
   slices.setProxyConfig(newProxy)
-
-  const newSourceWatch = normalizeSourceWatchConfig(draft.sourceWatchConfig)
-  await saveSourceWatchConfig(newSourceWatch, project?.id, project?.path)
-  slices.setSourceWatchConfig(newSourceWatch)
-  if (project) {
-    const { startProjectFileSync, stopProjectFileSync } = await import("@/lib/project-file-sync")
-    if (newSourceWatch.enabled) {
-      await startProjectFileSync(project, newSourceWatch).catch((err) =>
-        console.error("Failed to start project file sync:", err),
-      )
-    } else {
-      await stopProjectFileSync()
-    }
-  }
 
   // Apply proxy env vars live so the next request picks them up
   try {
@@ -436,30 +347,15 @@ async function persistSettingsStorageDomain(
     toast.error(t("settings.proxyToast.applyFailed", { error: toErrorMessage(err) }))
   }
 
-  const newScheduledImport = {
-    enabled: draft.scheduledImportEnabled,
-    path: draft.scheduledImportPath,
-    interval: Math.max(1, Math.min(1440, draft.scheduledImportInterval || 60)),
-    lastScan,
-  }
-  if (project) await saveScheduledImportConfig(project.path, newScheduledImport)
-  slices.setScheduledImportConfig(newScheduledImport)
-  if (project) {
-    const { startScheduledImport, stopScheduledImport } = await import("@/lib/scheduled-import")
-    if (newScheduledImport.enabled && newScheduledImport.path && newScheduledImport.interval > 0) {
-      startScheduledImport(project, newScheduledImport)
-    } else {
-      stopScheduledImport()
-    }
-  }
-
   await saveRevisionFeedbackWindowConfig(draft.revisionFeedbackWindowConfig, project?.id, project?.path)
   slices.setRevisionFeedbackWindowConfig(draft.revisionFeedbackWindowConfig)
   await saveNovelConfig(draft.novelConfig, project?.id, project?.path)
   slices.setNovelConfig(draft.novelConfig)
   // D1=A：工作流强度走全局单键（不随项目覆盖），与项目级 novelConfig 分开落盘。
-  await saveAiWorkflowMode(draft.aiWorkflowMode)
-  slices.setAiWorkflowMode(draft.aiWorkflowMode)
+  if (draft.aiWorkflowMode !== slices.aiWorkflowMode) {
+    await saveAiWorkflowMode(draft.aiWorkflowMode)
+    slices.setAiWorkflowMode(draft.aiWorkflowMode)
+  }
   // 对话历史长度在"小说"页编辑，按项目落盘，归存储域。
   await saveMaxHistoryMessages(draft.maxHistoryMessages, project?.id, project?.path)
   slices.setMaxHistoryMessages(draft.maxHistoryMessages)
@@ -509,8 +405,8 @@ function renderSettingsSectionBody(active: CategoryId, draft: SettingsDraft, set
     case "web-search":
       return <WebSearchSection />
     case "output":
-      // 历史消息数已在「小说」页（novel-base-settings-section）编辑，这里只留 AI 回复语言，避免两处入口
-      return <OutputSection draft={draft} setDraft={setDraft} showHistory={false} />
+      // 历史消息数已在「小说」页（novel-base-settings-section）编辑，OutputSection 仅保留 AI 回复语言
+      return <OutputSection draft={draft} setDraft={setDraft} />
     case "maintenance":
       return <MaintenanceSection />
     case "data-management":
@@ -765,16 +661,16 @@ export function SettingsView() {
   const base = useMemo(
     () =>
       initialDraft(
-        slices.llmConfig, slices.embeddingConfig, slices.rerankConfig, slices.multimodalConfig,
-        slices.outputLanguage, slices.proxyConfig, slices.scheduledImportConfig, slices.sourceWatchConfig,
+        slices.embeddingConfig, slices.rerankConfig, slices.multimodalConfig,
+        slices.outputLanguage, slices.proxyConfig,
         slices.revisionFeedbackWindowConfig, slices.novelConfig, slices.aiWorkflowMode,
-        slices.maxHistoryMessages, uiLanguageNow, slices.uiFontSizeScale, project?.path,
+        slices.maxHistoryMessages, uiLanguageNow, slices.uiFontSizeScale,
       ),
     [
-      slices.llmConfig, slices.embeddingConfig, slices.rerankConfig, slices.multimodalConfig,
-      slices.outputLanguage, slices.proxyConfig, slices.scheduledImportConfig, slices.sourceWatchConfig,
+      slices.embeddingConfig, slices.rerankConfig, slices.multimodalConfig,
+      slices.outputLanguage, slices.proxyConfig,
       slices.revisionFeedbackWindowConfig, slices.novelConfig, slices.aiWorkflowMode,
-      slices.maxHistoryMessages, uiLanguageNow, slices.uiFontSizeScale, project?.path,
+      slices.maxHistoryMessages, uiLanguageNow, slices.uiFontSizeScale,
     ],
   )
   const [draft, setDraftState] = useState<SettingsDraft>(base)
@@ -789,7 +685,7 @@ export function SettingsView() {
   }, [activeSettingsCategory, setActiveSettingsCategory])
 
   useSettingsProjectConfigSync(
-    project, slices.setSourceWatchConfig, slices.setNovelConfig, slices.setRerankConfig, setDraftState,
+    project, slices.setNovelConfig, slices.setRerankConfig, setDraftState,
   )
 
   const baseRef = useRef(base)
@@ -828,7 +724,7 @@ export function SettingsView() {
       if (domain === "model") {
         await persistSettingsModelDomain(draft, project, slices)
       } else if (domain === "storage") {
-        await persistSettingsStorageDomain(draft, project, slices.scheduledImportConfig.lastScan, slices, t)
+        await persistSettingsStorageDomain(draft, project, slices, t)
       } else {
         await persistSettingsInterfaceDomain(draft, project, slices)
       }

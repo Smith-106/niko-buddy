@@ -13,13 +13,42 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent } from "@testing-library/react"
-import { render, screen } from "@/test-helpers/component-test-utils"
+import { render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import {
   __resetDiscardedWritingConfigForTest,
   noteDiscardedWritingConfig,
 } from "@/lib/discarded-writing-config-notice"
+import { createDefaultWorkflowConfig } from "@/lib/novel/pipeline"
+import { toast } from "@/lib/toast"
 import { useWikiStore } from "@/stores/wiki-store"
 import { NovelBaseSettingsSection } from "./novel-base-settings-section"
+
+const passthroughMocks = vi.hoisted(() => ({
+  saveAiWorkflowMode: vi.fn(),
+  loadWorkflowConfig: vi.fn(),
+  realSaveAiWorkflowMode: undefined as ((mode: "fast" | "standard" | "strict") => Promise<void>) | undefined,
+  realLoadWorkflowConfig: undefined as ((projectPath: string) => Promise<unknown>) | undefined,
+}))
+
+vi.mock("@/lib/project-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/project-store")>()
+  passthroughMocks.realSaveAiWorkflowMode = actual.saveAiWorkflowMode
+  return {
+    ...actual,
+    saveAiWorkflowMode: (...args: Parameters<typeof actual.saveAiWorkflowMode>) =>
+      passthroughMocks.saveAiWorkflowMode(...args),
+  }
+})
+
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  passthroughMocks.realLoadWorkflowConfig = actual.loadWorkflowConfig
+  return {
+    ...actual,
+    loadWorkflowConfig: (...args: Parameters<typeof actual.loadWorkflowConfig>) =>
+      passthroughMocks.loadWorkflowConfig(...args),
+  }
+})
 
 const t = vi.fn((key: string, options?: Record<string, unknown>) =>
   options && typeof options.value === "string" ? `${key}::${options.value}` : key,
@@ -52,14 +81,29 @@ function renderSection() {
 
 beforeEach(() => {
   t.mockClear()
+  passthroughMocks.saveAiWorkflowMode.mockReset()
+  passthroughMocks.loadWorkflowConfig.mockReset()
+  passthroughMocks.saveAiWorkflowMode.mockImplementation((mode: "fast" | "standard" | "strict") =>
+    passthroughMocks.realSaveAiWorkflowMode
+      ? passthroughMocks.realSaveAiWorkflowMode(mode)
+      : Promise.resolve(),
+  )
+  passthroughMocks.loadWorkflowConfig.mockImplementation((path: string) =>
+    passthroughMocks.realLoadWorkflowConfig
+      ? passthroughMocks.realLoadWorkflowConfig(path)
+      : Promise.resolve(createDefaultWorkflowConfig()),
+  )
+  useWikiStore.setState({ aiWorkflowMode: "standard", activeView: "settings" })
   __resetDiscardedWritingConfigForTest()
   localStorage.clear()
 })
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   __resetDiscardedWritingConfigForTest()
   setProject(null)
+  useWikiStore.setState({ aiWorkflowMode: "standard", activeView: "settings" })
   localStorage.clear()
 })
 
@@ -215,11 +259,142 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(updateNovelConfig).toHaveBeenLastCalledWith({ genre: undefined })
   })
 
-  it("工作流强度按钮：点击 fast 只改 draft（D1=A，不直接落盘）", () => {
+  it("工作流强度按钮：点击 fast 立即落盘并同步 store 与 draft", async () => {
+    passthroughMocks.saveAiWorkflowMode.mockResolvedValueOnce(undefined)
     renderFull()
     fireEvent.click(screen.getByTestId("novel-ai-workflow-mode-fast"))
+    await waitFor(() => {
+      expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenCalledWith("fast")
+    })
+    expect(useWikiStore.getState().aiWorkflowMode).toBe("fast")
     expect(setDraft).toHaveBeenCalledWith("aiWorkflowMode", "fast")
     expect(updateNovelConfig).not.toHaveBeenCalled()
+  })
+
+  it("工作流强度按钮：落盘失败时弹错误提示且不改 store 与 draft", async () => {
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => {})
+    passthroughMocks.saveAiWorkflowMode.mockRejectedValueOnce(new Error("permission denied"))
+    renderFull()
+    fireEvent.click(screen.getByTestId("novel-ai-workflow-mode-strict"))
+    await waitFor(() => {
+      expect(errorSpy).toHaveBeenCalled()
+    })
+    expect(useWikiStore.getState().aiWorkflowMode).toBe("standard")
+    expect(setDraft).not.toHaveBeenCalled()
+  })
+
+  it("STD-003 回归：连续快速点击 fast -> strict 时串行落盘且最终稳定在 strict，不被旧结果回退", async () => {
+    let resolveFast!: () => void
+    let resolveStrict!: () => void
+    const fastPromise = new Promise<void>((res) => {
+      resolveFast = res
+    })
+    const strictPromise = new Promise<void>((res) => {
+      resolveStrict = res
+    })
+    passthroughMocks.saveAiWorkflowMode
+      .mockImplementationOnce(() => fastPromise)
+      .mockImplementationOnce(() => strictPromise)
+
+    renderFull()
+    fireEvent.click(screen.getByTestId("novel-ai-workflow-mode-fast"))
+    await waitFor(() => {
+      expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenCalledTimes(1)
+      expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenLastCalledWith("fast")
+    })
+
+    // 首次保存尚未完成时再点 strict：串行队列等待 fast 结束再发起 strict
+    fireEvent.click(screen.getByTestId("novel-ai-workflow-mode-strict"))
+    await Promise.resolve()
+    expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveFast()
+      await fastPromise
+    })
+    await waitFor(() => {
+      expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenCalledTimes(2)
+      expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenLastCalledWith("strict")
+    })
+    // 过期的 fast 完成不得提交到 store 或 draft
+    expect(useWikiStore.getState().aiWorkflowMode).toBe("standard")
+    expect(setDraft).not.toHaveBeenCalledWith("aiWorkflowMode", "fast")
+
+    await act(async () => {
+      resolveStrict()
+      await strictPromise
+    })
+    await waitFor(() => {
+      expect(useWikiStore.getState().aiWorkflowMode).toBe("strict")
+    })
+    expect(setDraft).toHaveBeenCalledWith("aiWorkflowMode", "strict")
+    expect(setDraft).not.toHaveBeenCalledWith("aiWorkflowMode", "fast")
+  })
+
+  it("STD-003 回归：旧请求在更新请求排队后失败时不弹过期错误 toast，后续请求正常提交", async () => {
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => {})
+    let rejectFast!: (err: Error) => void
+    const fastPromise = new Promise<void>((_res, rej) => {
+      rejectFast = rej
+    })
+    passthroughMocks.saveAiWorkflowMode
+      .mockImplementationOnce(() => fastPromise)
+      .mockResolvedValueOnce(undefined)
+
+    renderFull()
+    fireEvent.click(screen.getByTestId("novel-ai-workflow-mode-fast"))
+    await waitFor(() => expect(passthroughMocks.saveAiWorkflowMode).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId("novel-ai-workflow-mode-strict"))
+    await act(async () => {
+      rejectFast(new Error("stale disk busy"))
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(useWikiStore.getState().aiWorkflowMode).toBe("strict")
+    })
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(setDraft).toHaveBeenCalledWith("aiWorkflowMode", "strict")
+  })
+
+  it("项目存在 WorkflowEditor 覆写时展示提示横幅并支持一键跳转工作流编排台", async () => {
+    setProject(PROJECT_PATH)
+    passthroughMocks.loadWorkflowConfig.mockResolvedValueOnce({
+      ...createDefaultWorkflowConfig(),
+      workflowModeOverride: "strict",
+      stageSettings: {
+        consensusEnabled: true,
+        literaryPolishAfterGate: false,
+      },
+    })
+    renderFull()
+    const notice = await screen.findByTestId("novel-workflow-override-notice")
+    expect(notice.textContent).toContain("novel.settings.workflowOverrideNotice")
+    expect(notice.textContent).toContain("novel.workflowEditor.modeLabel")
+    expect(notice.textContent).toContain("novel.workflowEditor.modeStrict")
+    expect(notice.textContent).toContain("novel.workflowEditor.consensusLabel")
+    expect(notice.textContent).toContain("novel.workflowEditor.polishLabel")
+
+    fireEvent.click(screen.getByTestId("novel-open-workflow-editor"))
+    expect(useWikiStore.getState().activeView).toBe("workflowEditor")
+  })
+
+  it("项目无 WorkflowEditor 覆写或加载失败时不渲染覆写横幅", async () => {
+    setProject(PROJECT_PATH)
+    passthroughMocks.loadWorkflowConfig.mockResolvedValueOnce(createDefaultWorkflowConfig())
+    renderFull()
+    await waitFor(() => {
+      expect(passthroughMocks.loadWorkflowConfig).toHaveBeenCalledWith(PROJECT_PATH)
+    })
+    expect(screen.queryByTestId("novel-workflow-override-notice")).toBeNull()
+
+    cleanup()
+    passthroughMocks.loadWorkflowConfig.mockRejectedValueOnce(new Error("read failed"))
+    renderFull()
+    await waitFor(() => {
+      expect(passthroughMocks.loadWorkflowConfig).toHaveBeenCalledTimes(2)
+    })
+    expect(screen.queryByTestId("novel-workflow-override-notice")).toBeNull()
   })
 
   it("实验性检索开关三连：dualKb/usefulness/hardInject 取反写入", () => {
