@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7480,
-  "loc": 455138
+  "loc": 455146
  },
  "modules": [
   {
@@ -8261,7 +8261,7 @@
   {
    "p": "src/components/project/create-project-writing-preset-picker.tsx",
    "s": 16,
-   "l": 105,
+   "l": 108,
    "r": true,
    "o": false,
    "x": false,
@@ -23297,7 +23297,7 @@
   {
    "p": "src/lib/novel/writing-presets.ts",
    "s": 18,
-   "l": 119,
+   "l": 124,
    "r": true,
    "o": false,
    "x": false,
