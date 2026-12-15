@@ -60,13 +60,15 @@ import {
   type RulePackDefinition,
   type StackRunResult,
 } from "./rule-stack"
-import type { GateKey } from "./audit-taxonomy"
+import type { AuditDimensionId, GateKey } from "./audit-taxonomy"
 export {
   CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
   CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
   REVIEW_PAYLOAD_JSON_SCHEMA,
+  REVIEW_PAYLOAD_TYPE_ENUM,
   buildCanonModalityContext,
   buildReviewPrompt,
+  resolveAuditDimensionId,
   resolveReviewGateKey,
 } from "./review-prompt-assembly"
 export {
@@ -87,6 +89,12 @@ export {
 export interface NovelReviewResult {
   severity: "error" | "warning" | "info"
   type: string
+  /**
+   * 可选规范 37 维审计维度 ID（`AuditDimensionId`）：供机械/连续性检测器等上游透传
+   * 精确维度归属（如 `consistency_mechanical` 携带 `timeline_consistency`），使下游
+   * `resolveAuditDimensionId` 与门控升级逻辑无需依赖弱类型字符串猜测。additive 可选。
+   */
+  dimensionId?: AuditDimensionId
   message: string
   evidence: string
   relatedMemory: string

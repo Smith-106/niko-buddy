@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest"
 import {
   buildDecisionGates,
+  collectBlockingIssues,
   isNonBlockingQualityUpgrade,
   type DeepChapterDecisionGates,
 } from "./deep-chapter-decision-gates"
 import type { NovelReviewResult } from "./review-adapter"
 import {
+  countGateBlockingIssues,
   evaluateRevisionVerdictGuard,
   type RevisionVerdictSnapshot,
 } from "./revision-verdict-guard"
@@ -40,7 +42,7 @@ function makeSnapshot(
     options.genre,
     true,
   )
-  const blockingCount = findings.filter((item) => item.severity === "error").length
+  const blockingCount = collectBlockingIssues(gates).length
   return {
     gates,
     blockingCount,
@@ -144,5 +146,63 @@ describe("evaluateRevisionVerdictGuard (P0 > P1 > P2)", () => {
     expect(res.worsened).toBe(true)
     expect(res.code).toBe("revision_worsened_verdict")
     expect(res.violatedTier).toBe("P2_quality")
+  })
+
+  it("S1-C P0 阻断计数守卫：tuili 零误差但 timeline_consistency 升级告警由 1 增至 2 时触发 P0_consistency 回滚", () => {
+    const before = makeSnapshot(
+      [finding("timeline_consistency", "warning", "时间线偏移-1")],
+      { genre: "tuili" },
+    )
+    const after = makeSnapshot(
+      [
+        finding("timeline_consistency", "warning", "时间线偏移-1"),
+        finding("timeline_consistency", "warning", "时间线偏移-2"),
+      ],
+      { genre: "tuili" },
+    )
+
+    expect(before.gates.consistency.findings.filter((f) => f.severity === "error")).toHaveLength(0)
+    expect(after.gates.consistency.findings.filter((f) => f.severity === "error")).toHaveLength(0)
+    expect(countGateBlockingIssues(before.gates.consistency, "consistency")).toBe(1)
+    expect(countGateBlockingIssues(after.gates.consistency, "consistency")).toBe(2)
+
+    const res = evaluateRevisionVerdictGuard(before, after)
+    expect(res.worsened).toBe(true)
+    expect(res.code).toBe("revision_worsened_verdict")
+    expect(res.violatedTier).toBe("P0_consistency")
+
+    // 对照 1：tuili 升级告警从 2 降至 1（P0 阻断净改善）时，允许优先保留 P0 改善而不被 P1 新增回退
+    const improvedP0WithP1 = makeSnapshot(
+      [
+        finding("timeline_consistency", "warning", "时间线偏移-1"),
+        finding("anti_ai", "error", "残留 AI 表达"),
+      ],
+      { genre: "tuili" },
+    )
+    const improvedRes = evaluateRevisionVerdictGuard(after, improvedP0WithP1)
+    expect(improvedRes.worsened).toBe(false)
+    expect(improvedRes.violatedTier).toBeNull()
+
+    // 对照 2：仅新增未注册升级阈值的普通 P0 warning（character_consistency）不误计为阻断增量
+    const withNonUpgradedWarn = makeSnapshot(
+      [
+        finding("timeline_consistency", "warning", "时间线偏移-1"),
+        finding("character_consistency", "warning", "普通角色语气提示"),
+      ],
+      { genre: "tuili" },
+    )
+    expect(countGateBlockingIssues(withNonUpgradedWarn.gates.consistency, "consistency")).toBe(1)
+    expect(evaluateRevisionVerdictGuard(before, withNonUpgradedWarn).worsened).toBe(false)
+
+    // 对照 3：P2 quality 3 条 warning 升级不计入阻断计数
+    const qualityUpgraded = makeSnapshot(
+      [
+        finding("quality", "warning", "节奏-1"),
+        finding("thrill", "warning", "爽点-2"),
+        finding("pacing", "warning", "张力-3"),
+      ],
+      { genre: "tuili" },
+    )
+    expect(countGateBlockingIssues(qualityUpgraded.gates.quality, "quality")).toBe(0)
   })
 })

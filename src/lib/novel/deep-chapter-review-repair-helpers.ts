@@ -28,9 +28,10 @@ import {
   collectLiteraryPolishIssues,
   collectRepairIssues,
   emptyDecisionGates,
+  partitionBlockingIssuesByScope,
+  type DeepChapterDecisionGates,
 } from "./deep-chapter-decision-gates"
 import type {
-  DeepChapterDecisionGates,
   DeepChapterGenerationCallbacks,
   DeepChapterGenerationDeps,
   DeepChapterGenerationInput,
@@ -71,7 +72,7 @@ import {
 import { getNovelRoleTemperature } from "./model-resolver"
 import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import { DEFAULT_PLATEAU_CONFIG, SlopHistoryTracker, recommendPostPlateauAction } from "./plateau-stop"
-import type { NovelReviewResult } from "./review-adapter"
+import { resolveReviewGateKey, type NovelReviewResult } from "./review-adapter"
 import { evaluateRevisionVerdictGuard } from "./revision-verdict-guard"
 import { buildStructureFirstRewriteConstraint } from "./structure-first-rewrite"
 import { checkChapterStyleDrift, type ChapterStyleDriftReport } from "./style-drift-guard"
@@ -133,6 +134,8 @@ export interface ReviewAndRepairResult {
   manualReviewRequired: boolean
   currentContent: string
   revised: boolean
+  /** S1-C: 阶段5前置单轮机械重结算（resettle_only）已执行并刷新状态轻检/连续性结果。 */
+  resettled?: boolean
   manualHandoff: boolean
   semanticallyReviewedContent?: string
   dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
@@ -168,6 +171,7 @@ export interface ReviewRepairRuntimeState {
   latestDimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> | undefined
   currentContent: string
   revised: boolean
+  resettled?: boolean
   lastRepairScope: ArbiterInterventionScope | undefined
   latestStyleDrift: PostRewriteDriftBundle | undefined
   blockingIssues: NovelReviewResult[]
@@ -291,9 +295,13 @@ export function buildManualHandoffResult(
   state: ReviewRepairRuntimeState,
   includeUndefinedSemantic = false,
 ): ReviewAndRepairResult {
-  const { reviewResults, decisionGates, retryCount, currentContent, revised, latestDimensionResults, lastRepairScope, latestStyleDrift } = state
+  const {
+    reviewResults, decisionGates, retryCount, currentContent, revised, resettled,
+    latestDimensionResults, lastRepairScope, latestStyleDrift,
+  } = state
   return {
     reviewResults, decisionGates, retryCount, manualReviewRequired: true, currentContent, revised, manualHandoff: true,
+    ...(resettled ? { resettled: true } : {}),
     ...(includeUndefinedSemantic ? { semanticallyReviewedContent: undefined } : {}),
     ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
     ...(lastRepairScope ? { repairScope: lastRepairScope } : {}),
@@ -492,9 +500,18 @@ async function tripCircuitBreaker(
   const { generation, prompts, callbacks } = ctx.params
   const { input, draftContent } = generation
   const { taskBrief } = prompts
+  const sixDimMeta = {
+    status: state.decisionGates.six_dim_status,
+    coreFailed: state.decisionGates.six_dim_core_failed,
+  }
   state.manualReviewRequired = true
   state.decisionGates = buildDecisionGates(
-    state.reviewResults, state.retryCount, true, ctx.effectiveGenre, state.semanticallyReviewedContent !== undefined,
+    state.reviewResults,
+    state.retryCount,
+    true,
+    ctx.effectiveGenre,
+    state.semanticallyReviewedContent !== undefined,
+    sixDimMeta,
   )
   callbacks.onThinking?.(formatStageThinking(title, bodyLines.join("\n")))
   const base = {
@@ -512,6 +529,94 @@ async function tripCircuitBreaker(
     : createResumeCheckpoint(input, "after_review", base)
   await callbacks.onCheckpoint?.(checkpoint)
   return buildManualHandoffResult(state)
+}
+
+/**
+ * S1-C: 有界单轮机械重结算（`audit-taxonomy.ts` `RepairScope === "resettle_only"`）。
+ * 仅在 LLM 返修循环前最多执行一次，绝不修改 `state.currentContent`，仅刷新机械态结果并保留
+ * 已有 LLM 语义 findings；若 P0 `resettle_only` 阻断仍未解除（或连续性机械 critical 触发），
+ * 严格遵循 `Consistency(P0) > Anti-AI(P1)` 立即零重写转人工。
+ */
+export async function runResettleOnlyPhase(
+  ctx: ReviewRepairSharedContext,
+  state: ReviewRepairRuntimeState,
+): Promise<ReviewAndRepairResult | null> {
+  const initialP0Resettle = partitionBlockingIssuesByScope(state.decisionGates, ctx.effectiveGenre)
+    .resettle
+    .filter((item) => resolveReviewGateKey(item.type) === "consistency")
+  if (initialP0Resettle.length === 0) return null
+
+  const { generation, prompts, runtime, callbacks, stateDelta } = ctx.params
+  const { input, draftContent } = generation
+  const { taskBrief } = prompts
+  const { signal } = runtime
+  callbacks.onThinking?.(formatStageThinking("阶段5：机械重结算（resettle_only）", [
+    `检测到 ${initialP0Resettle.length} 条 P0 resettle_only 阻断项，执行单轮有界机械重结算（不修改正文、零 LLM 重写）。`,
+    "", formatReviewIssueList(initialP0Resettle),
+  ].join("\n")))
+
+  const recheckedStateDelta = stateDelta?.recheck ? await stateDelta.recheck(state.currentContent) : undefined
+  const continuityCritical = await checkContinuityCritical(input.projectPath, input.chapterNumber, state.currentContent)
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+
+  const preservedFindings = recheckedStateDelta !== undefined
+    ? state.reviewResults.filter((item) => item.type !== "state_delta_light_check")
+    : [...state.reviewResults]
+  const nextReviewResults: NovelReviewResult[] = [...(recheckedStateDelta ?? []), ...preservedFindings]
+  if (
+    continuityCritical.tripped
+    && !nextReviewResults.some(
+      (item) => item.type === "consistency_mechanical" && item.severity === "error" && item.message === continuityCritical.reason,
+    )
+  ) {
+    nextReviewResults.push({
+      severity: "error",
+      type: "consistency_mechanical",
+      message: continuityCritical.reason,
+      evidence: continuityCritical.degraded ? "continuity_critical_degraded" : "continuity_critical_tripped",
+      relatedMemory: "continuity-engine",
+      suggestion: "请人工核对连续性机械关键阻断并修正状态或正文，避免自动重写加深不一致。",
+    })
+  }
+
+  const sixDimMeta = { status: state.decisionGates.six_dim_status, coreFailed: state.decisionGates.six_dim_core_failed }
+  state.resettled = true
+  state.reviewResults = nextReviewResults
+  state.decisionGates = buildDecisionGates(
+    state.reviewResults, state.retryCount, state.manualReviewRequired ? true : undefined,
+    ctx.effectiveGenre, state.semanticallyReviewedContent !== undefined, sixDimMeta,
+  )
+  state.blockingIssues = collectBlockingIssues(state.decisionGates)
+
+  const remainingP0Resettle = partitionBlockingIssuesByScope(state.decisionGates, ctx.effectiveGenre)
+    .resettle
+    .filter((item) => resolveReviewGateKey(item.type) === "consistency")
+  if (remainingP0Resettle.length > 0 || continuityCritical.tripped) {
+    return tripCircuitBreaker(ctx, state, "阶段5：resettle_only 机械重结算未解除转人工", [
+      ...(continuityCritical.tripped ? [continuityCritical.reason, ""] : []),
+      "P0 一致性 resettle_only 阻断经单轮机械重结算仍未解除，遵循 Consistency(P0) > Anti-AI(P1) 立即转人工（零 LLM 正文重写）。",
+      "", formatReviewIssueList(remainingP0Resettle.length > 0 ? remainingP0Resettle : state.blockingIssues),
+    ])
+  }
+
+  callbacks.onThinking?.(formatStageThinking(
+    "阶段5：机械重结算通过",
+    state.blockingIssues.length === 0
+      ? "单轮机械重结算已消除 P0 resettle_only 阻断项，未修改正文且跳过 LLM 自动返修。"
+      : `单轮机械重结算已消除 P0 resettle_only 阻断项，剩余 ${state.blockingIssues.length} 条可重写阻断项进入常规返修循环。`,
+  ))
+  const ckptBase = {
+    taskBrief, draftContent, reviewResults: state.reviewResults,
+    ...(state.latestDimensionResults ? { dimensionResults: state.latestDimensionResults } : {}),
+    decisionGates: state.decisionGates, retryCount: state.retryCount,
+    ...(state.semanticallyReviewedContent ? { semanticallyReviewedContent: state.semanticallyReviewedContent } : {}),
+  }
+  await callbacks.onCheckpoint?.(
+    state.revised
+      ? createResumeCheckpoint(input, "after_revision", { ...ckptBase, currentContent: state.currentContent, revisionReviewPending: false })
+      : createResumeCheckpoint(input, "after_review", ckptBase),
+  )
+  return null
 }
 
 export async function evaluateRepairCircuitBreakers(

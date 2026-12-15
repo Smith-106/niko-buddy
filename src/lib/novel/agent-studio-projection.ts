@@ -290,7 +290,7 @@ export const AGENT_STUDIO_SETTING_CATALOG: readonly AgentStudioCatalogEntry[] = 
     duplicatedIn: [
       "src/stores/wiki-store.ts:441",
       "src/lib/project-store.ts:695",
-      "src/lib/llm/model-resolver.ts:35",
+      "src/test-helpers/eval/model-resolver.ts:35",
       "src/components/settings/sections/novel-section.tsx:159",
     ],
   },
@@ -354,12 +354,12 @@ export const AGENT_STUDIO_SETTING_CATALOG: readonly AgentStudioCatalogEntry[] = 
   {
     id: "judge.judgePool",
     label: "判官池（多判官路由）",
-    sourceFile: "src/lib/llm/model-resolver.ts:159",
+    sourceFile: "src/test-helpers/eval/model-resolver.ts:159",
     hasDefault: false,
     defaultValue: null,
     duplicatedIn: [
-      "src/lib/llm/model-resolver.ts:59",
-      "src/lib/llm/model-resolver.ts:179",
+      "src/test-helpers/eval/model-resolver.ts:59",
+      "src/test-helpers/eval/model-resolver.ts:179",
     ],
   },
   {
@@ -436,7 +436,7 @@ export const AGENT_STUDIO_NOT_APPLICABLE: readonly AgentStudioNotApplicableItem[
     id: "judge.judgePool.singleJudge",
     label: "judgePool（单判官回退）",
     reason:
-      "无 judgePool 配置时 resolveJudgePool 回退 [resolveRoleModel(\"judge\")]（单判官现状），此时该设置不参与路由（src/lib/llm/model-resolver.ts:201）。",
+      "无 judgePool 配置时 resolveJudgePool 回退 [resolveRoleModel(\"judge\")]（单判官现状），此时该设置不参与路由（src/test-helpers/eval/model-resolver.ts:201）。",
   },
   {
     id: "novel.consensusModels.consensusOff",

@@ -7,8 +7,19 @@
  */
 
 import type { DraftGateStatus } from "./lifecycle-types"
-import { resolveReviewGateKey, type NovelReviewResult } from "./review-adapter"
-import { getUpgradeThreshold, getRepairScope, GATE_MAPPING, normalizeAuditGenre } from "./audit-taxonomy"
+import {
+  resolveAuditDimensionId,
+  resolveReviewGateKey,
+  type NovelReviewResult,
+} from "./review-adapter"
+import {
+  getExplicitUpgradeThreshold,
+  getUpgradeThreshold,
+  getRepairScope,
+  GATE_MAPPING,
+  normalizeAuditGenre,
+  type AuditDimensionId,
+} from "./audit-taxonomy"
 
 export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
 export type DeepChapterGateVerdict = "pending" | "pass" | "warning" | "fail" | "manual_review"
@@ -27,6 +38,12 @@ export interface DeepChapterDecisionGate {
   retry_count: number
   updated_at?: string
   manual_review_required?: boolean
+  /**
+   * 仅 P0/P1 门在显式题材阈值（GENRE_UPGRADE_THRESHOLDS）命中时填充：
+   * 记录触发 warn→fail 升级的规范 37 维 AuditDimensionId 列表，
+   * 供 collectBlockingIssues 精准收集升级阻断告警（P2 quality 永不使用）。
+   */
+  upgraded_warning_dimensions?: AuditDimensionId[]
 }
 
 export interface DeepChapterDecisionGates {
@@ -114,6 +131,32 @@ export function resolveGateStatus(input: {
   return "passed"
 }
 
+/**
+ * S1-B: 统计单个 P0/P1 门内命中显式题材阈值（GENRE_UPGRADE_THRESHOLDS，不回退默认阈值 3）
+ * 的 warning 规范维度列表；按维度首次出现顺序去重返回。
+ */
+function collectUpgradedWarningDimensions(
+  findings: readonly NovelReviewResult[],
+  normalizedGenre: string | undefined,
+): AuditDimensionId[] {
+  if (normalizedGenre === undefined) return []
+  const counts = new Map<AuditDimensionId, number>()
+  for (const item of findings) {
+    if (item.severity !== "warning") continue
+    const dimId = resolveAuditDimensionId(item)
+    if (!dimId) continue
+    counts.set(dimId, (counts.get(dimId) ?? 0) + 1)
+  }
+  const upgraded: AuditDimensionId[] = []
+  for (const [dimId, count] of counts) {
+    const threshold = getExplicitUpgradeThreshold(normalizedGenre, dimId)
+    if (threshold !== undefined && count >= threshold) {
+      upgraded.push(dimId)
+    }
+  }
+  return upgraded
+}
+
 export function buildDecisionGates(
   reviewResults: NovelReviewResult[],
   retryCount: number,
@@ -131,6 +174,7 @@ export function buildDecisionGates(
     grouped[resolveDecisionGateKey(item.type)].push(item)
   }
   const updatedAt = new Date().toISOString()
+  const normalizedGenre = normalizeAuditGenre(genre)
   const createGate = (findings: NovelReviewResult[], gateKey: DeepChapterDecisionGateKey): DeepChapterDecisionGate => {
     const hasError = findings.some((item) => item.severity === "error")
     if (!semanticReviewCompleted && !hasError) {
@@ -138,16 +182,20 @@ export function buildDecisionGates(
     }
     const hasWarning = findings.some((item) => item.severity === "warning")
     const warningCount = findings.filter((item) => item.severity === "warning").length
-    const normalizedGenre = normalizeAuditGenre(genre)
-    // 53 号报告 P0-3 接线② additive: 题材级 warn→fail 升级 (inkos
-    // getUpgradeThreshold 模式, AGPL 只借模式)。仅 genre 已传时启用
-    // (缺省零行为变更), 且只作用于 Quality 门 (P0/P1 恒硬门不受题材影响)。
+    const upgradedWarningDims =
+      gateKey === "quality"
+        ? []
+        : collectUpgradedWarningDimensions(findings, normalizedGenre)
+    // 53 号报告 P0-3 接线② + S1-B：题材级 warn→fail 升级（inkos getUpgradeThreshold 模式，AGPL 只借模式）。
+    // - P2 quality：仅 genre 已传且 warning 总数 >= getUpgradeThreshold 时升级（保持既有默认阈值 3 兼容，非阻断）；
+    // - P0/P1：仅在显式注册的 GENRE_UPGRADE_THRESHOLDS 命中时升级（绝不回退默认阈值 3，避免未注册题材误升级）。
     const upgradedToFail =
-      gateKey === "quality" &&
-      normalizedGenre !== undefined &&
-      !hasError &&
-      hasWarning &&
-      warningCount >= getUpgradeThreshold(normalizedGenre, GATE_MAPPING.quality.dimensionIds[0])
+      gateKey === "quality"
+        ? normalizedGenre !== undefined &&
+          !hasError &&
+          hasWarning &&
+          warningCount >= getUpgradeThreshold(normalizedGenre, GATE_MAPPING.quality.dimensionIds[0])
+        : !hasError && upgradedWarningDims.length > 0
     // ISS-20260709-044: 状态与裁决分两步显式分支（与改前嵌套三元逐项等价）。
     const status = resolveGateStatus({ hasError, upgradedToFail })
     return {
@@ -158,6 +206,9 @@ export function buildDecisionGates(
       retry_count: retryCount,
       updated_at: updatedAt,
       manual_review_required: manualReviewRequired && (hasError || upgradedToFail) ? true : undefined,
+      ...(gateKey !== "quality" && upgradedWarningDims.length > 0
+        ? { upgraded_warning_dimensions: upgradedWarningDims }
+        : {}),
     }
   }
   const gates: DeepChapterDecisionGates = {
@@ -233,20 +284,87 @@ export function resolveOverallVerdict(
   return "pass"
 }
 
-export function collectBlockingIssues(decisionGates: DeepChapterDecisionGates): NovelReviewResult[] {
-  // CORR-005 fix: accumulate error-severity findings across ALL failed gates.
+/**
+ * 收集单门阻断项（单一真源，供 `collectBlockingIssues` 与 `revision-verdict-guard` 复用）：
+ * - 仅当 `gate.status === "failed"` 时生效，否则返回空数组；
+ * - 收集全部 `severity === "error"` finding；
+ * - 对 P0/P1 门（`gateKey !== "quality"`），额外收集命中显式题材升级维度 `upgraded_warning_dimensions` 的 `warning`；
+ * - P2 `quality` 门严格仅收 `error`，守恒 `isNonBlockingQualityUpgrade` 非阻断语义。
+ */
+export function collectGateBlockingIssues(
+  gate: DeepChapterDecisionGate,
+  gateKey: DeepChapterDecisionGateKey,
+): NovelReviewResult[] {
+  if (gate.status !== "failed") return []
   const blocking: NovelReviewResult[] = []
-  for (const gateKey of ["consistency", "anti_ai", "quality"] as const) {
-    const gate = decisionGates[gateKey]
-    if (gate.status === "failed") {
-      for (const finding of gate.findings) {
-        if (finding.severity === "error") {
-          blocking.push(finding)
-        }
+  const upgradedDims =
+    gateKey !== "quality" && gate.upgraded_warning_dimensions?.length
+      ? new Set<AuditDimensionId>(gate.upgraded_warning_dimensions)
+      : undefined
+  for (const finding of gate.findings) {
+    if (finding.severity === "error") {
+      blocking.push(finding)
+      continue
+    }
+    if (upgradedDims && finding.severity === "warning") {
+      const dimId = resolveAuditDimensionId(finding)
+      if (dimId && upgradedDims.has(dimId)) {
+        blocking.push(finding)
       }
     }
   }
   return blocking
+}
+
+export function collectBlockingIssues(decisionGates: DeepChapterDecisionGates): NovelReviewResult[] {
+  // CORR-005 fix: accumulate error-severity findings across ALL failed gates.
+  // S1-B: for failed P0/P1 gates, also include warnings matching explicit upgraded_warning_dimensions;
+  // P2 quality strictly remains error-only so isNonBlockingQualityUpgrade never becomes blocking.
+  const blocking: NovelReviewResult[] = []
+  for (const gateKey of ["consistency", "anti_ai", "quality"] as const) {
+    blocking.push(...collectGateBlockingIssues(decisionGates[gateKey], gateKey))
+  }
+  return blocking
+}
+
+/**
+ * S1-C: 按 `audit-taxonomy.ts` 的 `RepairScope`（`resettle_only` vs 其余）拆分阻断项。
+ * 注意：`RepairScope` 控制阶段5前置机械重结算还是进入正文返修循环，与 `arbiter-triage.ts`
+ * 的 `ArbiterInterventionScope`（`"none" | "hot_fix" | "revise"`）分属不同契约，禁止混淆。
+ */
+export function partitionBlockingIssuesByScope(
+  decisionGates: DeepChapterDecisionGates,
+  genre?: string,
+): { resettle: NovelReviewResult[]; rewrite: NovelReviewResult[] } {
+  const blocking = collectBlockingIssues(decisionGates)
+  const normalizedGenre = normalizeAuditGenre(genre)
+  if (normalizedGenre === undefined) {
+    return { resettle: [], rewrite: blocking }
+  }
+  const resettle: NovelReviewResult[] = []
+  const rewrite: NovelReviewResult[] = []
+  for (const finding of blocking) {
+    const dimId =
+      resolveAuditDimensionId(finding)
+      ?? GATE_MAPPING[resolveDecisionGateKey(finding.type)].dimensionIds[0]
+    const scope = getRepairScope(normalizedGenre, dimId)
+    if (scope === "resettle_only") {
+      resettle.push(finding)
+    } else {
+      rewrite.push(finding)
+    }
+  }
+  return { resettle, rewrite }
+}
+
+/**
+ * S1-C: 收集当前阻断项中题材路由为 `resettle_only` 的子集（纯函数）。
+ */
+export function collectResettleIssues(
+  decisionGates: DeepChapterDecisionGates,
+  genre?: string,
+): NovelReviewResult[] {
+  return partitionBlockingIssuesByScope(decisionGates, genre).resettle
 }
 
 /**
@@ -279,18 +397,37 @@ export function collectRepairIssues(
   return warnings
 }
 
+const LITERARY_POLISH_TYPES: ReadonlySet<string> = new Set<string>([
+  "plot",
+  "thrill",
+  "pacing",
+  "pull",
+  "quality",
+  ...GATE_MAPPING.quality.dimensionIds,
+])
+
+function isLiteraryPolishType(normalizedType: string): boolean {
+  if (!normalizedType || resolveDecisionGateKey(normalizedType) !== "quality") return false
+  return (
+    LITERARY_POLISH_TYPES.has(normalizedType)
+    || normalizedType.includes("thrill")
+    || normalizedType.includes("pacing")
+    || normalizedType.includes("pull")
+    || normalizedType.includes("plot")
+  )
+}
+
 /**
  * Track B literary polish (optional, post Track A gate-green):
- * thril/pacing/pull warnings only. Never includes consistency/anti_ai errors.
+ * Quality 12-dim + legacy thril/pacing/pull warnings only. Never includes consistency/anti_ai findings.
  */
 export function collectLiteraryPolishIssues(decisionGates: DeepChapterDecisionGates): NovelReviewResult[] {
-  const literaryTypes = new Set(["plot", "thrill", "pacing", "pull", "quality"])
   const out: NovelReviewResult[] = []
   for (const finding of collectRepairIssues(decisionGates)) {
     const t = (finding.type || "").toLowerCase()
     /* v8 ignore next -- 台账 deep-chapter-decision-gates.ts L243：上游 collectRepairIssues（L225-229）只收 severity === "warning" 的 finding，此处恒为 warning */
     if (finding.severity !== "warning" && finding.severity !== "info") continue
-    if (literaryTypes.has(t) || t.includes("thrill") || t.includes("pacing") || t.includes("pull") || t.includes("plot")) {
+    if (isLiteraryPolishType(t)) {
       out.push(finding)
     }
   }
@@ -298,7 +435,7 @@ export function collectLiteraryPolishIssues(decisionGates: DeepChapterDecisionGa
   for (const finding of quality.findings) {
     if (finding.severity === "error") continue
     const t = (finding.type || "").toLowerCase()
-    if (literaryTypes.has(t) || t.includes("thrill") || t.includes("pacing") || t.includes("pull") || t.includes("plot")) {
+    if (isLiteraryPolishType(t)) {
       if (!out.some((x) => x.message === finding.message)) out.push(finding)
     }
   }

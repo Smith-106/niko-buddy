@@ -25,6 +25,18 @@ import type { ChapterStructurePlan } from "./chapter-structure-plan"
 import type { ResidualRewriteMode } from "./residual-rewrite-policy"
 import type { WatchdogState } from "./watchdog"
 import type { PipelineTimingCollector, PipelineTimingSummary } from "./pipeline-concurrency"
+import type {
+  DeepChapterDecisionGate,
+  DeepChapterDecisionGateKey,
+  DeepChapterDecisionGates,
+  DeepChapterGateVerdict,
+} from "./deep-chapter-decision-gates"
+export type {
+  DeepChapterDecisionGate,
+  DeepChapterDecisionGateKey,
+  DeepChapterDecisionGates,
+  DeepChapterGateVerdict,
+}
 
 export interface DeepChapterGenerationInput {
   projectPath: string
@@ -158,26 +170,6 @@ export interface DeepChapterGenerationResult {
   styleDriftReport?: ChapterStyleDriftReport
   properNounInvariance?: ProperNounInvarianceResult
   pipelineTimings?: PipelineTimingSummary
-}
-
-export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
-export type DeepChapterGateVerdict = "pending" | "pass" | "warning" | "fail" | "manual_review"
-
-export interface DeepChapterDecisionGate {
-  status: "pending" | "passed" | "failed"
-  verdict: DeepChapterGateVerdict
-  findings: NovelReviewResult[]
-  repair_suggestions: string[]
-  retry_count: number
-  updated_at?: string
-  manual_review_required?: boolean
-}
-
-export interface DeepChapterDecisionGates {
-  consistency: DeepChapterDecisionGate
-  anti_ai: DeepChapterDecisionGate
-  quality: DeepChapterDecisionGate
-  overall: DeepChapterGateVerdict
 }
 
 export type DeepChapterGenerationResumeStage =

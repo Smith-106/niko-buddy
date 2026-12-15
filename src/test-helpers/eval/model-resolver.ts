@@ -1,7 +1,12 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 
 /**
- * model-resolver.ts — T33 角色化绑定 + fallback 链解析
+ * model-resolver.ts — T33 角色化绑定 + fallback 链解析（offline-eval / scheduling-gate / T36 判官池契约辅助模块）
+ *
+ * 定位（P0-3 收口迁移至 `src/test-helpers/eval/`）：
+ *   生产路由运行于 `src/lib/novel/model-resolver.ts`；移除空壳路由适配层后，本模块仅由
+ *   `scheduling-gate.ts`、`offline-replay-t36-ab-pair.spec.ts` 与 `provider-registry.spec.ts`
+ *   等离线评测与契约测试消费，按 QMAI 既有 `src/test-helpers/eval/` 约定归档于此。
  *
  * 蓝图 §7 T33:
  *   五角色 writer/critic/reviser/arbiter/judge 的角色化绑定；
@@ -32,9 +37,8 @@ export const ALL_WRITING_ROLES: readonly WritingRole[] = [
 // TASK-009：`writingModel` 已从 NovelConfig（src/stores/wiki-store-config.ts）与
 // ProjectModelConfig 中删除，不再是活字段。
 //   - 删除前的证据链：该字段在生产链路上**没有任何写入方**（设置面板早已撤掉控件，
-//     只留一行「已移除」只读说明），线上行为一直是「正文始终使用 AI 会话当前模型」；
-//     唯一的读取点是 route 薄壳分支，而 resolveRouteShellMode 生产恒返回 "legacy"
-//     （deep-chapter-route-shell.ts），该分支不可达。故字段删除对线上行为零变化。
+//     只留一行「已移除」只读说明），且已无任何生产读取方，线上行为一直是「正文始终
+//     使用 AI 会话当前模型」。故字段删除对线上行为零变化。
 //   - 删除后 writer / reviser **不绑定任何项目配置字段**（下方映射显式为 null），
 //     resolveRoleModel 对这两个角色返回空串，调用方据此回退到写作/会话模型 ——
 //     与删除前的线上行为一致（默认「全角色单模型」）。

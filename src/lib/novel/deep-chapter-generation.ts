@@ -19,7 +19,6 @@ import { recordChapterGateEvidence } from "./deep-chapter-gate-evidence"
 import { formatNormalize } from "./format-normalizer"
 import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
-import { loadNovelSessionStatus } from "./novel-session-status"
 import {
   formatThrillSoftGateThinkingWithAck,
   isThrillSoftGateAcknowledged,
@@ -116,32 +115,6 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
 // CONSISTENCY_REVIEW_TYPES / ANTI_AI_REVIEW_TYPES 已删除，resolveDecisionGateKey
 // 现在委托给 review-adapter 的 resolveReviewGateKey。
 
-// ── route-shell 子模块（M8-2 增量切片）─────────────────────────
-// T10 route 薄壳 + role→model 解析 + route-runtime 纯函数已抽离到
-// deep-chapter-route-shell.ts；import 供本模块编排使用 + re-export 保持
-// 外部 import 路径不变（route-shell.spec / b-improvements 零改动）。
-import {
-  bindDeepChapterObservability,
-  buildDeepChapterRouteRuntime,
-  computeStepDigest, scheduleMergedStepDigest,
-  resolveNextStageViaRoute,
-  resolveRoleModel,
-  selectRouteStageConfig,
-} from "./deep-chapter-route-shell"
-export {
-  buildDeepChapterRouteRuntime,
-  computeStepDigest,
-  resolveAntiAiMode,
-  resolveDeepChapterRoleConfigs,
-  resolveNextStageViaRoute,
-  resolveRoleModel,
-  resolveRouteShellMode,
-  selectRouteStageConfig,
-  shouldUseDeepChapterGeneration,
-  stageShortLabelForDisplay,
-} from "./deep-chapter-route-shell"
-export type { DeepChapterRouteRuntime } from "./deep-chapter-route-shell"
-
 // ── 决策门子模块（arch-risk W4 god-object 拆分）─────────────────────────
 // DeepChapterDecisionGate*/buildDecisionGates/collect*Issues/createEmpty* 已抽离
 // 到 deep-chapter-decision-gates.ts；import 供本模块编排使用 + re-export 保持
@@ -193,6 +166,7 @@ import { runContinuityPreCheck } from "./deep-chapter-continuity"
 // 对外 API 不变：以下符号仍从本模块 re-export（spec/调用方零改动）。
 import {
   USER_ABORT_MESSAGE,
+  bindDeepChapterObservability,
   createPartialState,
   notePartialState,
   clearPartialState,
@@ -203,6 +177,7 @@ export {
   evaluateResidualPolicyForInput,
   hasResidualOptIn,
   resolveStructurePlanForResidual,
+  stageShortLabelForDisplay,
 } from "./deep-chapter-runtime-support"
 import {
   assembleContext,
@@ -255,40 +230,6 @@ function persistChapterGateEvidence(
     modelId: writingConfig.model, llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
     intent: input.resumeCheckpoint ? "resume" : undefined,
   }, deps.gateEvidence)
-}
-
-async function applyRouteSelectionPhase(
-  input: DeepChapterGenerationInput,
-  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
-  novelConfig: NovelConfig,
-  baseWritingConfig: LlmConfig,
-  callbacks: DeepChapterGenerationCallbacks,
-  statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined,
-): Promise<LlmConfig> {
-  // ── T10 薄编排化：route() 接入（默认 legacy 分支，A-35 字节级等价不破）──
-  // legacy（route_shell_mode 缺省/非 "route"）：routeInstruction === null，
-  // 下方既有顺序流水线一字不改运行，所有现有 deep-chapter *.spec.ts 零回归。
-  // route：routeInstruction 由 control-kernel.route() 纯函数裁定（13 分支互斥），
-  // 驱动阶段机。
-  const routeRuntime = buildDeepChapterRouteRuntime(input, resumeCheckpoint, novelConfig)
-  const routeInstruction = resolveNextStageViaRoute(input, novelConfig, routeRuntime)
-  if (!routeInstruction) return baseWritingConfig
-
-  // T07 × T09 step_digest：基于 checkpoint-digest 计算当前步骤幂等摘要（落 status.json 用）。
-  const stepDigest = await computeStepDigest(routeInstruction.action, routeRuntime)
-  // DEBT-20260820-01 + W5-1：先读取完整 NovelSessionStatus 再经 statusMerger 整快照回写，避免覆盖其他字段
-  if (statusMerger) await scheduleMergedStepDigest(statusMerger, loadNovelSessionStatus, input.projectPath, stepDigest)
-  // T33 角色绑定：按 route() 裁定的角色取真实 per-role 模型（未配置角色模型时
-  // 回退写作模型，与旧行为位级等价）。内容角色会真正接管本次内容阶段的执行
-  // 模型（selectRouteStageConfig）；审阅类角色仍由 review-adapter 解析，避免
-  // reviewModel 双重应用。
-  const routeRoleConfig = resolveRoleModel(routeInstruction.role, { writingConfig: baseWritingConfig, novelConfig })
-  const stageWritingConfig = selectRouteStageConfig(routeInstruction.role, routeRoleConfig, baseWritingConfig)
-  callbacks.onThinking?.(formatStageThinking(
-    "阶段路由(route)",
-    `route() 裁定: action=${routeInstruction.action} role=${routeInstruction.role ?? "-"} model=${routeRoleConfig.model} stageModel=${stageWritingConfig.model} reason=${routeInstruction.reason}`,
-  ))
-  return stageWritingConfig
 }
 
 interface ContextPreparationResult {
@@ -665,7 +606,7 @@ export async function runDeepChapterGeneration(
     const notePartial = (reason: string) => notePartialState(partialState, reason)
     const clearPartial = () => clearPartialState(partialState)
     const resumeCheckpoint = input.resumeCheckpoint
-    const baseWritingConfig = resolveWritingConfig(input.llmConfig)
+    const writingConfig = resolveWritingConfig(input.llmConfig)
     const novelConfig = input.novelConfig
     const lengthSpec = resolveCurrentChapterLengthSpec(novelConfig)
 
@@ -681,9 +622,6 @@ export async function runDeepChapterGeneration(
       await statusMerger?.drain()
     }
 
-    const writingConfig = await applyRouteSelectionPhase(
-      input, resumeCheckpoint, novelConfig, baseWritingConfig, callbacks, statusMerger,
-    )
     // 可选角色模型槽位解析：槽位留空时原样返回 writingConfig（零行为变更、零 store 读取）。
     const plannerConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "planner")
     const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
@@ -711,7 +649,9 @@ export async function runDeepChapterGeneration(
     })
     pipelineGuard.mark("review_repair")
     const includeInitialStateDelta =
-      !stage45.revised && !stage45.reviewResults.some((item) => item.type === "state_delta_light_check")
+      !stage45.revised
+      && !stage45.resettled
+      && !stage45.reviewResults.some((item) => item.type === "state_delta_light_check")
     const mergedReviewResults = [
       ...prep.thrilSoftGateReviewResults,
       ...(includeInitialStateDelta ? stateDeltaReviewResults : []),

@@ -191,7 +191,6 @@ import type { NovelReviewResult } from "./review-adapter"
 import { ReviewParseError } from "./review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import {
-  shouldUseDeepChapterGeneration,
   runDeepChapterGeneration,
   runFullReviewWithSixDim,
   collectLiteraryPolishIssues,
@@ -375,14 +374,6 @@ describe("runDeepChapterGeneration", () => {
     expect(finalPolishPrompt).toContain("中文小说去 AI 味补充规则")
     expect(finalPolishPrompt).toContain("角色声线")
     expect(finalPolishPrompt).toContain("不要按非虚构文章规则硬删副词")
-  })
-
-  it("only enables deep generation for write-chapter routes when the switch is on", () => {
-    expect(shouldUseDeepChapterGeneration({ intent: "write_chapter", confidence: 1, extractedParams: {} }, true)).toBe(true)
-    expect(shouldUseDeepChapterGeneration({ intent: "continue_chapter", confidence: 1, extractedParams: {} }, true)).toBe(true)
-    expect(shouldUseDeepChapterGeneration({ intent: "write_chapter", confidence: 1, extractedParams: {} }, false)).toBe(false)
-    expect(shouldUseDeepChapterGeneration({ intent: "general_chat", confidence: 1, extractedParams: {} }, true)).toBe(true)
-    expect(shouldUseDeepChapterGeneration(null, true)).toBe(true)
   })
 
   it("publishes stage results into thinking and returns the final simple review result when review passes", async () => {
@@ -4613,14 +4604,32 @@ describe("F8 journal 接线：阶段2任务书 digest-keyed 缓存（默认关�
 })
 
 describe("A6 stageShortLabelForDisplay（UI 阶段短标签统一出口）", () => {
-  it("resume stage / 端点映射中文短标签", () => {
+  it("after_* 恢复阶段与端点映射中文短标签", () => {
+    expect(stageShortLabelForDisplay("after_context")).toBe("上下文")
+    expect(stageShortLabelForDisplay("after_scene_breakdown")).toBe("场景拆解")
+    expect(stageShortLabelForDisplay("after_task_brief")).toBe("任务简报")
     expect(stageShortLabelForDisplay("after_draft")).toBe("草稿")
     expect(stageShortLabelForDisplay("after_review")).toBe("审稿")
+    expect(stageShortLabelForDisplay("after_revision")).toBe("修订")
     expect(stageShortLabelForDisplay("started")).toBe("上下文")
     expect(stageShortLabelForDisplay("completed")).toBe("完成")
   })
-  it("未知值不隐藏、null/undefined 降级上下文", () => {
-    expect(stageShortLabelForDisplay("bogus-stage")).toContain("未知阶段")
+  it("规范阶段（canonical stages）映射各自中文短标签", () => {
+    expect(stageShortLabelForDisplay("context")).toBe("上下文")
+    expect(stageShortLabelForDisplay("scene_breakdown")).toBe("场景拆解")
+    expect(stageShortLabelForDisplay("task_brief")).toBe("任务简报")
+    expect(stageShortLabelForDisplay("draft")).toBe("草稿")
+    expect(stageShortLabelForDisplay("review")).toBe("审稿")
+    expect(stageShortLabelForDisplay("revision")).toBe("修订")
+    expect(stageShortLabelForDisplay("done")).toBe("完成")
+  })
+  it("未知值与原型属性名标为未知阶段，空串/null/undefined 降级上下文", () => {
+    expect(stageShortLabelForDisplay("bogus-stage")).toBe("未知阶段(bogus-stage)")
+    for (const protoKey of ["constructor", "toString", "__proto__", "valueOf", "hasOwnProperty"]) {
+      expect(stageShortLabelForDisplay(protoKey), `stage=${protoKey}`).toBe(`未知阶段(${protoKey})`)
+    }
+    expect(stageShortLabelForDisplay("")).toBe("上下文")
+    expect(stageShortLabelForDisplay("   ")).toBe("上下文")
     expect(stageShortLabelForDisplay(null)).toBe("上下文")
     expect(stageShortLabelForDisplay(undefined)).toBe("上下文")
   })
@@ -4848,7 +4857,7 @@ describe("覆盖增补：终稿后接线（avoid-ai 锁内持久化 / 数值检�
   })
 })
 
-describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
+describe("覆盖增补：snapshotWriter 注入", () => {
   beforeEach(() => {
     sessionStatusMocks.loadNovelSessionStatus.mockReset()
     sessionStatusMocks.loadNovelSessionStatus.mockResolvedValue(null)
@@ -4856,83 +4865,6 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
     sessionStatusMocks.saveNovelSessionStatus.mockResolvedValue(undefined)
     sessionStatusMocks.updateNovelSessionStatus.mockReset()
     sessionStatusMocks.updateNovelSessionStatus.mockImplementation(sessionStatusMocks.defaultUpdateImpl)
-  })
-
-  it("routeShellMode=route：route() 裁定摘要经 statusMerger 落盘（step_digest 与原字段均保留）", async () => {
-    sessionStatusMocks.loadNovelSessionStatus.mockResolvedValueOnce({
-      schema_version: "1",
-      session_id: "s-route",
-      source: "deep_chapter_generation",
-      created_at: "2026-11-05T00:00:00.000Z",
-      updated_at: "2026-11-05T00:00:00.000Z",
-      chase_debt: { debt_events: [] },
-    } as never)
-    const snapshotWriter = vi.fn(async (_payload: string) => {})
-    const thinking: string[] = []
-
-    const result = await runDeepChapterGeneration(
-      {
-        projectPath: "E:/Novel",
-        userRequest: "生成第9章",
-        chapterNumber: 9,
-        llmConfig,
-        novelConfig,
-        routeShellMode: "route",
-        snapshotWriter,
-      },
-      { onThinking: (content) => thinking.push(content) },
-      createDeps([[], []]),
-    )
-
-    // route 阶段摘要写入（非关键调度 → 阶段边界 drain 落盘，且保留已有状态字段）
-    expect(snapshotWriter).toHaveBeenCalledTimes(1)
-    const payload = snapshotWriter.mock.calls[0][0]
-    expect(payload).toContain("step_digest")
-    const parsed = JSON.parse(payload) as Record<string, unknown>
-    expect(typeof parsed.step_digest).toBe("string")
-    expect(parsed.session_id).toBe("s-route")
-    // route 提示带裁定动作与模型
-    expect(thinking.join("\n")).toContain("阶段路由(route)")
-    expect(result.manualReviewRequired).toBe(false)
-    expect(result.finalContent).toContain("最终去AI味正文")
-  })
-
-  it("routeShellMode=route 缺省 snapshotWriter 与 onThinking 时安全跳过摘要落盘与思考回调", async () => {
-    const result = await runDeepChapterGeneration(
-      {
-        projectPath: "E:/Novel",
-        userRequest: "生成第9章",
-        chapterNumber: 9,
-        llmConfig,
-        novelConfig,
-        routeShellMode: "route",
-      },
-      {},
-      createDeps([[], []]),
-    )
-
-    expect(result.manualReviewRequired).toBe(false)
-    expect(result.finalContent).toContain("最终去AI味正文")
-  })
-
-  it("routeShellMode=route 在 chapterNumber=0 触发 halt 裁定时 role 回退为 '-'", async () => {
-    const thinking: string[] = []
-    const result = await runDeepChapterGeneration(
-      {
-        projectPath: "E:/Novel",
-        userRequest: "触发 halt role 回退",
-        chapterNumber: 0,
-        llmConfig,
-        novelConfig,
-        routeShellMode: "route",
-      },
-      { onThinking: (content) => thinking.push(content) },
-      createDeps([[], []]),
-    )
-
-    expect(thinking.join("\n")).toContain("阶段路由(route)")
-    expect(thinking.join("\n")).toContain("action=halt role=-")
-    expect(result.finalContent).toContain("最终去AI味正文")
   })
 
   it("legacy 分支注入 snapshotWriter 但无调度：不落盘，正文行为不变", async () => {
@@ -4982,61 +4914,6 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
     expect(result.manualReviewRequired).toBe(true)
     expect(result.decisionGates.overall).toBe("manual_review")
     // 无调度 → flush 空转（不写盘），交接结果照常返回
-    expect(snapshotWriter).not.toHaveBeenCalled()
-  })
-
-  it("W4-a-1: 下游阶段在 drain 前抛错时，finally 仍触发 statusMerger.flush 落盘已调度摘要", async () => {
-    sessionStatusMocks.loadNovelSessionStatus.mockResolvedValueOnce({
-      schema_version: "1",
-      session_id: "s-flush",
-      source: "deep_chapter_generation",
-      created_at: "2026-11-05T00:00:00.000Z",
-      updated_at: "2026-11-05T00:00:00.000Z",
-      chase_debt: { debt_events: [] },
-    } as never)
-    const snapshotWriter = vi.fn(async (_payload: string) => {})
-
-    await expect(
-      runDeepChapterGeneration(
-        {
-          projectPath: "E:/Novel",
-          userRequest: "生成第9章",
-          chapterNumber: 9,
-          llmConfig,
-          novelConfig,
-          routeShellMode: "route",
-          snapshotWriter,
-        },
-        {
-          onThinking: (content) => {
-            if (content.includes("阶段路由(route)")) {
-              throw new Error("injected downstream failure")
-            }
-          },
-        },
-        createDeps([[], []]),
-      ),
-    ).rejects.toThrow("injected downstream failure")
-
-    expect(snapshotWriter).toHaveBeenCalledTimes(1)
-    expect(JSON.parse(snapshotWriter.mock.calls[0][0]).step_digest).toBeTypeOf("string")
-  })
-
-  it("W5-1: loadNovelSessionStatus 返回 null 时不调度局部 step_digest 覆盖 status.json", async () => {
-    const snapshotWriter = vi.fn(async (_payload: string) => {})
-    await runDeepChapterGeneration(
-      {
-        projectPath: "E:/Novel",
-        userRequest: "生成第9章",
-        chapterNumber: 9,
-        llmConfig,
-        novelConfig,
-        routeShellMode: "route",
-        snapshotWriter,
-      },
-      undefined,
-      createDeps([[], []]),
-    )
     expect(snapshotWriter).not.toHaveBeenCalled()
   })
 })
@@ -5697,7 +5574,7 @@ describe("R2-W05 & R2-W03：StateDelta 真阻断 / 容错损坏 JSON / Stage 6.6
         projectPath: "E:/Novel",
         userRequest: "写第3章",
         chapterNumber: 3,
-        genre: "mystery",
+        genre: "duanpian",
         llmConfig,
         novelConfig: { ...novelConfig, stateDeltaBlocksTrackA: true, stateDeltaLightCheckEnabled: true },
       },
@@ -5709,6 +5586,82 @@ describe("R2-W05 & R2-W03：StateDelta 真阻断 / 容错损坏 JSON / Stage 6.6
     expect(result.retryCount).toBe(1)
     expect(result.decisionGates.consistency.status).toBe("passed")
     expect(result.finalContent).not.toContain("老周")
+  })
+
+  it("S1-C (WARN-03): tuili 下机械 state_delta_light_check 经单轮 resettle_only 消除且 revised=false 时不回灌过期初稿 stateDelta 错误", async () => {
+    let charStateReads = 0
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("character-states.json")) {
+        charStateReads += 1
+        return JSON.stringify({
+          characters: [{
+            characterName: "老周",
+            isAlive: charStateReads > 1,
+            ...(charStateReads === 1 ? { deathChapter: 1, status: "已故" } : { status: "在场" }),
+            currentLocation: "旧宅",
+            equipment: [],
+            abilities: [],
+            relationships: {},
+            lastUpdatedChapter: 1,
+            lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+          }],
+          lastUpdated: "2026-01-01T00:00:00.000Z",
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    const draft = chapterText("老周推开木门走进雨夜里，神色平静。", 2600)
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const revisionPrompts: string[] = []
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("[REVISION_STAGE_MARKER]") || prompt.includes("请根据审稿问题返修")) {
+          revisionPrompts.push(prompt)
+          callbacks.onToken(draft)
+        } else if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(draft)
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "写第3章",
+        chapterNumber: 3,
+        genre: "tuili",
+        llmConfig,
+        novelConfig: {
+          ...novelConfig,
+          autoGenerateChapterTitle: false,
+          stateDeltaBlocksTrackA: true,
+          stateDeltaLightCheckEnabled: true,
+        },
+      },
+      {},
+      deps,
+    )
+
+    expect(revisionPrompts).toHaveLength(0)
+    expect(result.revised).toBe(false)
+    expect(result.retryCount).toBe(0)
+    expect(result.manualReviewRequired).toBe(false)
+    expect(result.decisionGates.consistency.status).toBe("passed")
+    expect(result.reviewResults.some((item) => item.type === "state_delta_light_check")).toBe(false)
   })
 
   it("损坏的嵌入式 state-delta JSON 块不崩掉轻检，优雅回退 heuristic 并仍产出告警", async () => {

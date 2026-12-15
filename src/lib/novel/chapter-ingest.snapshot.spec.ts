@@ -93,8 +93,6 @@ const moduleMocks = vi.hoisted(() => ({
   buildEntityLinkIndex: vi.fn(),
   resolveEntityLink: vi.fn(),
   extractEntitySummary: vi.fn(),
-  planAddOpsFromCanonFacts: vi.fn(),
-  applyMemoryOps: vi.fn(),
   embedPage: vi.fn(),
 }))
 
@@ -150,10 +148,6 @@ vi.mock("@/lib/dedup", async (importOriginal) => {
   }
 })
 
-vi.mock("./memory-op", () => ({
-  planAddOpsFromCanonFacts: (...args: unknown[]) => moduleMocks.planAddOpsFromCanonFacts(...args),
-  applyMemoryOps: (...args: unknown[]) => moduleMocks.applyMemoryOps(...args),
-}))
 
 vi.mock("@/lib/embedding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/embedding")>()
@@ -259,8 +253,6 @@ beforeEach(() => {
   moduleMocks.buildEntityLinkIndex.mockReturnValue({})
   moduleMocks.resolveEntityLink.mockReturnValue(null)
   moduleMocks.extractEntitySummary.mockReturnValue(null)
-  moduleMocks.planAddOpsFromCanonFacts.mockReturnValue([])
-  moduleMocks.applyMemoryOps.mockReturnValue([])
   moduleMocks.embedPage.mockResolvedValue(undefined)
 })
 

@@ -145,8 +145,6 @@ const moduleMocks = vi.hoisted(() => ({
   buildEntityLinkIndex: vi.fn(),
   resolveEntityLink: vi.fn(),
   extractEntitySummary: vi.fn(),
-  planAddOpsFromCanonFacts: vi.fn(),
-  applyMemoryOps: vi.fn(),
   embedPage: vi.fn(),
 }))
 
@@ -202,10 +200,6 @@ vi.mock("@/lib/dedup", async (importOriginal) => {
   }
 })
 
-vi.mock("./memory-op", () => ({
-  planAddOpsFromCanonFacts: (...args: unknown[]) => moduleMocks.planAddOpsFromCanonFacts(...args),
-  applyMemoryOps: (...args: unknown[]) => moduleMocks.applyMemoryOps(...args),
-}))
 
 vi.mock("@/lib/embedding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/embedding")>()
@@ -323,8 +317,6 @@ beforeEach(() => {
   moduleMocks.buildEntityLinkIndex.mockReturnValue({})
   moduleMocks.resolveEntityLink.mockReturnValue(null)
   moduleMocks.extractEntitySummary.mockReturnValue(null)
-  moduleMocks.planAddOpsFromCanonFacts.mockReturnValue([])
-  moduleMocks.applyMemoryOps.mockReturnValue([])
   moduleMocks.embedPage.mockResolvedValue(undefined)
 })
 
@@ -684,21 +676,6 @@ describe("ingestChapter — full success path with projections", () => {
     )
   })
 
-  it("runs memory-op rehearsal when canon facts produce ops, and warns when it throws", async () => {
-    mockChapterSource(chapterContent())
-    mockLlmJsonResponse(llmSnapshotJson())
-    moduleMocks.planAddOpsFromCanonFacts.mockReturnValue([{ op: "add", fact: "黑剑" }])
-    moduleMocks.applyMemoryOps.mockReturnValue([{ ok: true }])
-    await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(moduleMocks.applyMemoryOps).toHaveBeenCalled()
-
-    moduleMocks.planAddOpsFromCanonFacts.mockImplementation(() => {
-      throw new Error("memory-op boom")
-    })
-    mockChapterSource(chapterContent())
-    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot).not.toBeNull()
-  })
 
   it("records a failed projection to the ledger and continues when a projection throws", async () => {
     mockChapterSource(chapterContent())
@@ -1213,15 +1190,6 @@ describe("chapter-ingest residual branches (L2A)", () => {
     expect(result.snapshot?.entityIsNew).toEqual({})
   })
 
-  it("logs String(err) when the memory-op rehearsal throws a non-Error", async () => {
-    mockChapterSource(chapterContent())
-    mockLlmJsonResponse(llmSnapshotJson())
-    moduleMocks.planAddOpsFromCanonFacts.mockImplementation(() => {
-      throw "memory-op boom"
-    })
-    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot).not.toBeNull()
-  })
 
   it("logs String(err) when a projection fails with a non-Error", async () => {
     mockChapterSource(chapterContent())

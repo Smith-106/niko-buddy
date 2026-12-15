@@ -658,7 +658,7 @@ async function emitAcceptIngestTelemetry(
   const ok = ingestStatus !== "failed"
   const chapterNumber = chapterNum ?? resolvePositiveChapterNumber(input.formalChapterPath)
   recordModuleHit({ path: "src/lib/novel/accept-draft-with-ingest.ts", at: now, ok, ms, detail: `采纳正文 (${ingestStatus})` })
-  const ranIngest = ingestStatus === "ok" || ingestStatus === "partial" || ingestStatus === "failed"
+  const ranIngest = ingestStatus === "ok" || ingestStatus === "partial" || ingestStatus === "pending" || ingestStatus === "failed"
   if (ranIngest) {
     recordModuleHit({ path: "src/lib/novel/chapter-ingest.ts", at: now, ok, ms, detail: `摄取与回流 (${ingestStatus})` })
   }

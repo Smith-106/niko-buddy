@@ -23,6 +23,7 @@ import {
   loadCharacterProperNounContext,
   recheckAfterRevisionAndGuard,
   runInitialStage4Review,
+  runResettleOnlyPhase,
   runResumedStage55Review,
   runTrackBLiteraryPolish,
   type ReviewAndRepairGenerationInput,
@@ -92,6 +93,7 @@ export async function runReviewAndRepair(
         : undefined,
     currentContent: draftContent,
     revised: false,
+    resettled: false,
     lastRepairScope: undefined,
     latestStyleDrift: undefined,
     blockingIssues: [],
@@ -121,6 +123,11 @@ export async function runReviewAndRepair(
     return buildManualHandoffResult(state, true)
   }
 
+  if (novelConfig.deepChapterReview && state.blockingIssues.length > 0) {
+    const resettleHandoff = await runResettleOnlyPhase(ctx, state)
+    if (resettleHandoff) return resettleHandoff
+  }
+
   const { plateauCharacterNames, knownProperNouns } = await loadCharacterProperNounContext(
     input.projectPath, input.chapterNumber, contextPack,
   )
@@ -143,6 +150,7 @@ export async function runReviewAndRepair(
     manualReviewRequired: state.manualReviewRequired,
     currentContent: state.currentContent,
     revised: state.revised,
+    ...(state.resettled ? { resettled: true } : {}),
     manualHandoff: false,
     semanticallyReviewedContent: state.semanticallyReviewedContent,
     ...(state.latestDimensionResults ? { dimensionResults: state.latestDimensionResults } : {}),

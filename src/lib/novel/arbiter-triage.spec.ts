@@ -96,4 +96,30 @@ describe("arbiter-triage（MOD-09 分诊 / 零LLM压缩 / CJK token 估算）", 
     ).toBe("revise")
     expect(buildHotFixRepairDirective(structural, [])).toBe("")
   })
+
+  it("S1-A: timeline/foreshadowing/setting/consistency_mechanical/contract/state_delta_light_check 级 error 分诊为 revise", () => {
+    const structuralLegacyAndMechanicalTypes = [
+      "timeline",
+      "foreshadowing",
+      "setting",
+      "consistency_mechanical",
+      "contract",
+      "state_delta_light_check",
+    ] as const
+
+    for (const type of structuralLegacyAndMechanicalTypes) {
+      const errorTriage = triageInterventionScope({
+        issues: [{ severity: "error", type, evidence: "第2段", message: "数值锚点存在冲突" }],
+        totalParagraphs: 10,
+      })
+      expect(errorTriage.scope, `error ${type} 必须走 revise`).toBe("revise")
+      expect(errorTriage.directive).toBe("")
+
+      const warnTriage = triageInterventionScope({
+        issues: [{ severity: "warning", type, evidence: "第2段", message: "轻微提示待核对" }],
+        totalParagraphs: 10,
+      })
+      expect(warnTriage.scope, `warning ${type} 无结构关键词时仍走 hot_fix`).toBe("hot_fix")
+    }
+  })
 })

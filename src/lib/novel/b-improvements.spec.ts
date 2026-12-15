@@ -8,7 +8,6 @@ import {
   segmentIndexForChapter,
   segmentRange,
 } from "./segment-summary"
-import { resolveRouteShellMode } from "./deep-chapter-generation"
 import { getFactsKnownBy, queryCanonEdges } from "./canon-graph-client"
 
 function block(id: string): TechniquePromptBlock {
@@ -49,16 +48,6 @@ describe("B1/B2 默认行为锁定", () => {
     const ordered = orderTechniqueBlocksByPreference(blocks, { b: { accept: 3, reject: 0 } })
     expect(ordered.map((b) => b.blockId)[0]).toBe("b")
     expect(ordered).toHaveLength(3)
-  })
-
-  it("route 灰度：缺省恒 legacy；显式 route/authoritative 才激活（T10/#42 既定语义）", () => {
-    const base = { projectPath: "pp", userRequest: "r", chapterNumber: 1, llmConfig: {}, novelConfig: {} } as never
-    expect(resolveRouteShellMode(base, undefined as never)).toBe("legacy")
-    expect(resolveRouteShellMode(base, {} as never)).toBe("legacy")
-    // 显式写 route 即激活（route-shell.spec 锁定，不另设二重闸）
-    expect(
-      resolveRouteShellMode({ ...(base as object), routeShellMode: "route" } as never, {} as never),
-    ).toBe("route")
   })
 
   it("canon 降级：非 Tauri 宿主返回空形状不抛", async () => {

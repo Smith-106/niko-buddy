@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { logger } from "@/lib/utils"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
+import { cloneDecisionGates } from "./novel-status-construction"
 import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
@@ -1566,6 +1567,162 @@ describe("novel-session-status 分支补足", () => {
     expect(noVerdict.decision_gates.consistency.verdict).toBe("fail")
     expect(noVerdict.decision_gates.anti_ai.verdict).toBe("pass")
     expect(noVerdict.decision_gates.quality.verdict).toBe("pending")
+  })
+
+  it("STD-003: cloneDecisionGates 与 validateAndBackfillNovelSessionStatus 保留 upgraded_warning_dimensions（防御拷贝）、six_dim_status 与 six_dim_core_failed", () => {
+    const sourceDims: Array<"timeline_consistency" | "causal_chain"> = [
+      "timeline_consistency",
+      "causal_chain",
+    ]
+    const antiAiDims: Array<"slop_explanation"> = ["slop_explanation"]
+    const inputGates: DeepChapterDecisionGates = {
+      consistency: {
+        status: "failed",
+        verdict: "fail",
+        findings: [],
+        repair_suggestions: [],
+        retry_count: 1,
+        upgraded_warning_dimensions: sourceDims,
+      },
+      anti_ai: {
+        status: "failed",
+        verdict: "fail",
+        findings: [],
+        repair_suggestions: [],
+        retry_count: 0,
+        upgraded_warning_dimensions: antiAiDims,
+      },
+      quality: {
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        repair_suggestions: [],
+        retry_count: 0,
+      },
+      overall: "fail",
+      six_dim_status: "partial_failed",
+      six_dim_core_failed: true,
+    }
+
+    const cloned = cloneDecisionGates(inputGates)
+    expect(cloned.consistency.upgraded_warning_dimensions).toEqual(["timeline_consistency", "causal_chain"])
+    expect(cloned.consistency.upgraded_warning_dimensions).not.toBe(sourceDims)
+    expect(cloned.anti_ai.upgraded_warning_dimensions).toEqual(["slop_explanation"])
+    expect(cloned.anti_ai.upgraded_warning_dimensions).not.toBe(antiAiDims)
+    expect("upgraded_warning_dimensions" in cloned.quality).toBe(false)
+    expect(cloned.six_dim_status).toBe("partial_failed")
+    expect(cloned.six_dim_core_failed).toBe(true)
+
+    // 修改源数组不得影响克隆产物（防御性拷贝）
+    sourceDims.push("causal_chain")
+    expect(cloned.consistency.upgraded_warning_dimensions).toEqual(["timeline_consistency", "causal_chain"])
+
+    // 验证全部合法 six_dim_status 枚举值及 six_dim_core_failed=false
+    for (const statusValue of ["complete", "partial_failed", "failed", "skipped"] as const) {
+      const variant = cloneDecisionGates({
+        ...inputGates,
+        six_dim_status: statusValue,
+        six_dim_core_failed: false,
+      })
+      expect(variant.six_dim_status).toBe(statusValue)
+      expect(variant.six_dim_core_failed).toBe(false)
+    }
+
+    // 经 validateAndBackfillNovelSessionStatus 完整 status 往返保留全部三个字段且保持独立数组引用
+    const rawStatus: NovelSessionStatus = {
+      schema_version: "1",
+      session_id: "sess-std003",
+      source: "deep_chapter_generation",
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      status: "running",
+      active_step_index: 3,
+      current_task: {
+        task_id: "tsk-std003",
+        conversation_id: "conv-std003",
+        user_request: "写第1章",
+        checkpoint_stage: "after_review",
+        status: "running",
+      },
+      draft: {
+        draft_id: "conv-std003",
+        file_path: "/proj/.novel/drafts/conv-std003.json",
+        draft_status: "pending",
+        updated_at: "2026-01-01T00:00:00.000Z",
+      },
+      decision_gates: {
+        ...inputGates,
+        consistency: {
+          ...inputGates.consistency,
+          upgraded_warning_dimensions: ["timeline_consistency", "causal_chain"],
+        },
+      },
+      evidence_refs: [],
+    }
+    const roundTripped = validateAndBackfillNovelSessionStatus(rawStatus)
+    expect(roundTripped).not.toBeNull()
+    expect(roundTripped!.decision_gates.consistency.upgraded_warning_dimensions).toEqual([
+      "timeline_consistency",
+      "causal_chain",
+    ])
+    expect(roundTripped!.decision_gates.consistency.upgraded_warning_dimensions).not.toBe(
+      rawStatus.decision_gates.consistency.upgraded_warning_dimensions,
+    )
+    expect(roundTripped!.decision_gates.six_dim_status).toBe("partial_failed")
+    expect(roundTripped!.decision_gates.six_dim_core_failed).toBe(true)
+
+    // WARN-001：缺省时不物化 undefined 键，畸形 JSON 值安全忽略/过滤
+    const omitted = cloneDecisionGates({
+      consistency: { status: "passed", verdict: "pass", findings: [], repair_suggestions: [], retry_count: 0 },
+      anti_ai: { status: "passed", verdict: "pass", findings: [], repair_suggestions: [], retry_count: 0 },
+      quality: { status: "passed", verdict: "pass", findings: [], repair_suggestions: [], retry_count: 0 },
+      overall: "pass",
+    })
+    expect("upgraded_warning_dimensions" in omitted.consistency).toBe(false)
+    expect("six_dim_status" in omitted).toBe(false)
+    expect("six_dim_core_failed" in omitted).toBe(false)
+
+    const malformed = cloneDecisionGates({
+      consistency: {
+        status: "failed",
+        verdict: "fail",
+        findings: [],
+        repair_suggestions: [],
+        retry_count: 0,
+        upgraded_warning_dimensions: ["timeline_consistency", 123, null, "", "   "] as unknown as DeepChapterDecisionGates["consistency"]["upgraded_warning_dimensions"],
+      },
+      anti_ai: {
+        status: "failed",
+        verdict: "fail",
+        findings: [],
+        repair_suggestions: [],
+        retry_count: 0,
+        upgraded_warning_dimensions: "not-an-array" as unknown as DeepChapterDecisionGates["anti_ai"]["upgraded_warning_dimensions"],
+      },
+      quality: {
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        repair_suggestions: [],
+        retry_count: 0,
+        upgraded_warning_dimensions: [null, 42, ""] as unknown as DeepChapterDecisionGates["quality"]["upgraded_warning_dimensions"],
+      },
+      overall: "fail",
+      six_dim_status: "invalid_status" as unknown as DeepChapterDecisionGates["six_dim_status"],
+      six_dim_core_failed: "true" as unknown as boolean,
+    })
+    expect(malformed.consistency.upgraded_warning_dimensions).toEqual(["timeline_consistency"])
+    expect("upgraded_warning_dimensions" in malformed.anti_ai).toBe(false)
+    expect("upgraded_warning_dimensions" in malformed.quality).toBe(false)
+    expect("six_dim_status" in malformed).toBe(false)
+    expect("six_dim_core_failed" in malformed).toBe(false)
+
+    // 原型链键（如 toString）也不得被视为合法 six_dim_status
+    const protoStatus = cloneDecisionGates({
+      overall: "pass",
+      six_dim_status: "toString" as unknown as DeepChapterDecisionGates["six_dim_status"],
+    })
+    expect("six_dim_status" in protoStatus).toBe(false)
   })
 
   it("Wave 4: de_ai_batch additive 字段经 buildNextStatus 线穿（ADR-31）", () => {

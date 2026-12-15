@@ -30,6 +30,7 @@ import {
   GENRE_AUDIT_ACTIVATION,
   normalizeAuditGenre,
   selectAuditDimensions,
+  getExplicitUpgradeThreshold,
   getUpgradeThreshold,
   getRepairScope,
   DEFAULT_UPGRADE_THRESHOLD,
@@ -417,6 +418,26 @@ describe("getUpgradeThreshold（§六-④ 升级阈值）", () => {
 
   it("推理题材因果链同样零容忍", () => {
     expect(getUpgradeThreshold("tuili", "causal_chain")).toBe(1)
+  })
+})
+
+describe("getExplicitUpgradeThreshold（S1-B 显式题材阈值，无默认回退）", () => {
+  it("仅命中 GENRE_UPGRADE_THRESHOLDS 时返回 1（支持 tuili / mystery / 悬疑 归一化别名）", () => {
+    for (const alias of ["tuili", "mystery", "MYSTERY", "悬疑", "推理", "悬疑推理"]) {
+      expect(getExplicitUpgradeThreshold(alias, "timeline_consistency")).toBe(1)
+      expect(getExplicitUpgradeThreshold(alias, "causal_chain")).toBe(1)
+    }
+  })
+
+  it("未注册 genre×dimension 返回 undefined，绝不回退 DEFAULT_UPGRADE_THRESHOLD", () => {
+    expect(getExplicitUpgradeThreshold(undefined, "timeline_consistency")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("   ", "timeline_consistency")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("xuanhuan", "timeline_consistency")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("xuanhuan", "causal_chain")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("dushi", "timeline_consistency")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("tuili", "character_consistency")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("tuili", "slop_explanation")).toBeUndefined()
+    expect(getExplicitUpgradeThreshold("tuili", "thrill_density")).toBeUndefined()
   })
 })
 

@@ -3,9 +3,10 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { StreamCallbacks } from "@/lib/llm-client"
 import type { ContextPack } from "./context-engine"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, parseReviewPayloadWithGate, REVIEW_PAYLOAD_JSON_SCHEMA, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
+import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, parseReviewPayloadWithGate, REVIEW_PAYLOAD_JSON_SCHEMA, REVIEW_PAYLOAD_TYPE_ENUM, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveAuditDimensionId, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
-import { ALL_AUDIT_DIMENSION_IDS, AUDIT_TAXONOMY, type AuditDimensionId } from "./audit-taxonomy"
+import { ALL_AUDIT_DIMENSION_IDS, AUDIT_TAXONOMY, GATE_MAPPING, type AuditDimensionId } from "./audit-taxonomy"
+import { applyJsonSchemaOverride, toGeminiResponseSchema } from "@/lib/llm-schema-adapter"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
 import type { TemporalFact } from "./temporal-memory"
 
@@ -2549,5 +2550,135 @@ describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控�
     expect(findings.every((item) => item.type !== "engine_error")).toBe(true)
     expect(mocks.streamChatWithFailoverMock).toHaveBeenCalledTimes(1)
     expect(streamChatMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("S1-A: 37 维审稿提示词清单、严格 JSON Schema 枚举与 resolveAuditDimensionId", () => {
+  it("buildReviewPrompt 全量模式渲染全部 37 维 AuditDimensionId 且不含旧 6 值 type 提示", () => {
+    const prompt = buildReviewPrompt(contextPack, "主角在祠堂停步观察。", false)
+    expect(prompt).not.toContain("character_consistency|timeline|foreshadowing|setting|plot|style")
+    for (const dimId of ALL_AUDIT_DIMENSION_IDS) {
+      const def = AUDIT_TAXONOMY[dimId]
+      expect(prompt, `缺少维度 ${dimId}`).toContain(`${def.id} (${def.label}): ${def.description}`)
+    }
+    expect(prompt).toContain("slop_explanation")
+    expect(prompt).toContain("translationese")
+    expect(prompt).toContain("thrill_density")
+    expect(prompt).toContain("consistency_of_voice")
+    expect(prompt).not.toContain("本轮审查维度激活集")
+  })
+
+  it("buildReviewPrompt characterOnly 模式仅渲染 5 个角色一致性规范维且不注入题材激活段", () => {
+    const prompt = buildReviewPrompt(contextPack, "主角在祠堂停步观察。", true, "tuili")
+    for (const dimId of [
+      "character_consistency",
+      "knowledge_boundary",
+      "memory_consistency",
+      "secret_guarding",
+      "emotional_arc_consistency",
+    ] as const) {
+      expect(prompt).toContain(`${dimId} (${AUDIT_TAXONOMY[dimId].label})`)
+    }
+    expect(prompt).not.toContain("slop_explanation")
+    expect(prompt).not.toContain("translationese")
+    expect(prompt).not.toContain("thrill_density")
+    expect(prompt).not.toContain("consistency_of_voice")
+    expect(prompt).not.toContain("本轮审查维度激活集")
+  })
+
+  it("REVIEW_PAYLOAD_JSON_SCHEMA type enum 含 48 个唯一值（37 维 + 11 CORR108 别名去重 + plot）且兼容 OpenAI strict:true 与 Gemini", () => {
+    const issuesProp = (
+      REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<
+        string,
+        {
+          items?: {
+            additionalProperties?: boolean
+            properties?: Record<string, { type?: string; enum?: string[] }>
+            required?: string[]
+          }
+        }
+      >
+    ).issues
+    const typeProp = issuesProp?.items?.properties?.type
+    expect(typeProp?.type).toBe("string")
+    expect(Array.isArray(typeProp?.enum)).toBe(true)
+    const enumValues = typeProp?.enum ?? []
+    expect(enumValues).toEqual(REVIEW_PAYLOAD_TYPE_ENUM)
+    expect(new Set(enumValues).size).toBe(enumValues.length)
+    expect(enumValues).toHaveLength(48)
+    for (const dimId of ALL_AUDIT_DIMENSION_IDS) {
+      expect(enumValues).toContain(dimId)
+    }
+    for (const legacy of [
+      ...CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
+      ...CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
+      "plot",
+    ]) {
+      expect(enumValues).toContain(legacy)
+    }
+    expect(REVIEW_PAYLOAD_JSON_SCHEMA.additionalProperties).toBe(false)
+    expect(issuesProp?.items?.additionalProperties).toBe(false)
+    expect(issuesProp?.items?.required).toEqual(Object.keys(issuesProp?.items?.properties ?? {}))
+
+    const openAiBody = applyJsonSchemaOverride("openai", {}, REVIEW_PAYLOAD_JSON_SCHEMA, { name: "review_payload" })
+    const responseFormat = openAiBody.response_format as {
+      json_schema?: { strict?: boolean; schema?: Record<string, unknown> }
+    }
+    expect(responseFormat.json_schema?.strict).toBe(true)
+    const geminiSchema = toGeminiResponseSchema(REVIEW_PAYLOAD_JSON_SCHEMA)
+    expect(geminiSchema.additionalProperties).toBeUndefined()
+    const geminiTypeEnum = (
+      geminiSchema.properties as {
+        issues?: { items?: { properties?: { type?: { enum?: string[] } } } }
+      }
+    )?.issues?.items?.properties?.type?.enum
+    expect(geminiTypeEnum).toHaveLength(48)
+    expect(GATE_MAPPING.quality.dimensionIds).toHaveLength(12)
+  })
+
+  it("resolveAuditDimensionId 按显式 dimensionId > 规范/生产者别名 > 无歧义 legacy 顺序解析且不误折叠通用类型", () => {
+    // 1. 显式 dimensionId 优先于 type
+    expect(resolveAuditDimensionId({ type: "consistency_mechanical", dimensionId: "timeline_consistency" })).toBe(
+      "timeline_consistency",
+    )
+    expect(resolveAuditDimensionId({ type: "timeline", dimensionId: "causal_chain" })).toBe("causal_chain")
+    // 非法 dimensionId 回退到 type
+    expect(
+      resolveAuditDimensionId({
+        type: "timeline_consistency",
+        dimensionId: "not_a_real_dim" as AuditDimensionId,
+      }),
+    ).toBe("timeline_consistency")
+
+    // 2. 规范 37 维 id 与生产者别名（大小写/空白不敏感）
+    expect(resolveAuditDimensionId({ type: "  SLOP_EXPLANATION " })).toBe("slop_explanation")
+    expect(resolveAuditDimensionId({ type: "character_behavior" })).toBe("behavioral_repetition")
+    expect(resolveAuditDimensionId({ type: "state_delta_light_check" })).toBe("character_consistency")
+
+    // 3. 无歧义 CORR108 legacy 别名
+    expect(resolveAuditDimensionId({ type: "timeline" })).toBe("timeline_consistency")
+    expect(resolveAuditDimensionId({ type: "setting" })).toBe("setting_consistency")
+    expect(resolveAuditDimensionId({ type: "foreshadowing" })).toBe("foreshadowing_integrity")
+    expect(resolveAuditDimensionId({ type: "de_ai" })).toBe("de_ai_residual")
+    expect(resolveAuditDimensionId({ type: "slop" })).toBe("slop_mechanical")
+
+    // 4. 通用/未知类型不得误折叠为 timeline_consistency 或具体单维
+    for (const genericType of ["consistency", "consistency_mechanical", "contract", "anti_ai", "style", "plot", "unknown", ""]) {
+      expect(resolveAuditDimensionId({ type: genericType }), `type=${genericType}`).toBeUndefined()
+    }
+  })
+
+  it("resolveAuditDimensionId 对 Object.prototype 原型属性名返回 undefined（防止原型链误命中）", () => {
+    for (const protoKey of ["constructor", "toString", "__proto__", "valueOf", "hasOwnProperty"]) {
+      expect(resolveAuditDimensionId({ type: protoKey }), `type=${protoKey}`).toBeUndefined()
+      expect(
+        resolveAuditDimensionId({ type: protoKey.toUpperCase() }),
+        `type=${protoKey.toUpperCase()}`,
+      ).toBeUndefined()
+      expect(
+        resolveAuditDimensionId({ type: protoKey, dimensionId: protoKey as AuditDimensionId }),
+        `dimensionId=${protoKey}`,
+      ).toBeUndefined()
+    }
   })
 })

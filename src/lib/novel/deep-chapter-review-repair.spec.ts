@@ -23,7 +23,12 @@ import type {
   DeepChapterGenerationInput,
   DeepChapterGenerationResumeCheckpoint,
 } from "./deep-chapter-generation"
-import { emptyDecisionGates } from "./deep-chapter-decision-gates"
+import {
+  buildDecisionGates,
+  collectResettleIssues,
+  emptyDecisionGates,
+  partitionBlockingIssuesByScope,
+} from "./deep-chapter-decision-gates"
 import {
   buildDeepChapterRevisionPrompt,
   buildStableContextPrefix,
@@ -1043,9 +1048,9 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
   it("3 处熔断转人工点（emotion CB / continuity critical / MAX_GATE_RETRY）对齐透传 genre 与 semanticReviewCompleted", async () => {
     const findingsWithUpgrade: NovelReviewResult[] = [ERR_FINDING, ...THREE_QUALITY_WARNINGS]
 
-    // (a) MAX_GATE_RETRY 熔断（L494）：调回调 + genre=mystery → anti_ai=passed, quality=failed(upgradedToFail)
+    // (a) MAX_GATE_RETRY 熔断（L494）：调回调 + genre=duanpian（rewrite_body + P2 阈值 3）→ anti_ai=passed, quality=failed(upgradedToFail)
     const retryReviewed = await runRepair({
-      genre: "mystery",
+      genre: "duanpian",
       reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
         options?.onSemanticReviewCompleted?.()
         return findingsWithUpgrade
@@ -1060,7 +1065,7 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
 
     // (a2) MAX_GATE_RETRY 熔断：未调回调 → 非 error 门保持 pending（不伪通）
     const retryUnreviewed = await runRepair({
-      genre: "mystery",
+      genre: "duanpian",
       reviewChapter: vi.fn(async () => findingsWithUpgrade) as unknown as DeepChapterGenerationDeps["reviewChapter"],
     })
     expect(retryUnreviewed.result.manualHandoff).toBe(true)
@@ -1090,7 +1095,7 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
       throw err
     })
     const emotionReviewed = await runRepair({
-      genre: "mystery",
+      genre: "duanpian",
       reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
         options?.onSemanticReviewCompleted?.()
         return findingsWithUpgrade
@@ -1103,7 +1108,7 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
     expect(emotionReviewed.result.decisionGates.quality.status).toBe("failed")
 
     const emotionUnreviewed = await runRepair({
-      genre: "mystery",
+      genre: "duanpian",
       reviewChapter: vi.fn(async () => findingsWithUpgrade) as unknown as DeepChapterGenerationDeps["reviewChapter"],
     })
     expect(emotionUnreviewed.result.manualHandoff).toBe(true)
@@ -1135,7 +1140,7 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     try {
       const continuityReviewed = await runRepair({
-        genre: "mystery",
+        genre: "duanpian",
         chapterNumber: 8,
         reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
           options?.onSemanticReviewCompleted?.()
@@ -1149,7 +1154,7 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
       expect(continuityReviewed.result.decisionGates.quality.status).toBe("failed")
 
       const continuityUnreviewed = await runRepair({
-        genre: "mystery",
+        genre: "duanpian",
         chapterNumber: 8,
         reviewChapter: vi.fn(async () => findingsWithUpgrade) as unknown as DeepChapterGenerationDeps["reviewChapter"],
       })
@@ -1220,7 +1225,7 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
     )
     const out = await runReviewAndRepair({
       generation: {
-        input: makeInput(novelConfig, "mystery", 3),
+        input: makeInput(novelConfig, "duanpian", 3),
         novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
         writingConfig: LLM,
         contextPack: CONTEXT_PACK,
@@ -2077,5 +2082,349 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
     expect(emptyPolishStream).toHaveBeenCalledTimes(1)
     expect(cbResidual.thinking.some((t) => t.includes("Residual structure 抛光"))).toBe(true)
     expect(residualRes.currentContent).toContain("残差抛光原稿")
+  })
+})
+
+describe("S1-C resettle_only 单轮机械重结算与 P0 > P1 零重写守卫", () => {
+  const makeStateDeltaErr = (): NovelReviewResult => ({
+    severity: "error",
+    type: "state_delta_light_check",
+    message: "已故角色「老周」在本章正文中仍呈活跃描写",
+    evidence: "dead_character_active",
+    relatedMemory: "character:老周",
+    suggestion: "核对角色状态表或正文",
+  })
+
+  const makeTimelineWarn = (): NovelReviewResult => ({
+    severity: "warning",
+    type: "timeline_consistency",
+    message: "案发时间线比前章提前两小时",
+    evidence: "第2段",
+    relatedMemory: "",
+    suggestion: "核对案发时间锚点",
+  })
+
+  const makeAntiAiErr = (): NovelReviewResult => ({
+    severity: "error",
+    type: "anti_ai",
+    message: "高密度 AI 总结腔",
+    evidence: "第4段",
+    relatedMemory: "",
+    suggestion: "替换为具体感官动作",
+  })
+
+  it("partitionBlockingIssuesByScope / collectResettleIssues 按 audit-taxonomy RepairScope 精准分流", () => {
+    const timelineWarn = makeTimelineWarn()
+    const antiAiErr = makeAntiAiErr()
+    const semanticP0Err: NovelReviewResult = {
+      severity: "error",
+      type: "consistency",
+      message: "凶器位置前后矛盾",
+      evidence: "第3段",
+      relatedMemory: "",
+      suggestion: "核对线索链",
+    }
+    const gates = buildDecisionGates([semanticP0Err, timelineWarn, antiAiErr], 0, false, "tuili", true)
+
+    for (const genre of ["tuili", "mystery", "悬疑", "lingyi"] as const) {
+      const part = partitionBlockingIssuesByScope(gates, genre)
+      expect(part.resettle, genre).toEqual([semanticP0Err, timelineWarn])
+      expect(part.rewrite, genre).toEqual([antiAiErr])
+      expect(collectResettleIssues(gates, genre), genre).toEqual([semanticP0Err, timelineWarn])
+    }
+
+    for (const genre of ["duanpian", "xuanhuan", undefined, "   "] as const) {
+      const part = partitionBlockingIssuesByScope(gates, genre)
+      expect(part.resettle).toEqual([])
+      expect(part.rewrite).toEqual([semanticP0Err, timelineWarn, antiAiErr])
+    }
+  })
+
+  it("tuili/mystery 下 P0 timeline_consistency warning + P1 anti_ai error：零 LLM 重写且立即 manualHandoff，保留 six_dim 元数据", async () => {
+    const draft = chapterText("推理雨夜现场，")
+    const timelineWarn = makeTimelineWarn()
+    const antiAiErr = makeAntiAiErr()
+    const coreDimFailedWarn: NovelReviewResult = {
+      severity: "warning",
+      type: "continuity",
+      message: "[6-dim 执行失败·非阻断] 连续性维度超时",
+      evidence: "",
+      relatedMemory: "dimension-execution-failed",
+      suggestion: "",
+    }
+
+    for (const genre of ["tuili", "mystery"] as const) {
+      const streamChat = makeStreamChat(chapterText("绝不应被调用的改写稿，"))
+      const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+        options?.onSemanticReviewCompleted?.()
+        return [timelineWarn, antiAiErr, coreDimFailedWarn]
+      })
+      const { result, thinking } = await runRepair({
+        draft,
+        genre,
+        reviewChapter: reviewChapter as unknown as DeepChapterGenerationDeps["reviewChapter"],
+        streamChat: streamChat as unknown as DeepChapterGenerationDeps["streamChat"],
+      })
+
+      expect(streamChat, genre).not.toHaveBeenCalled()
+      expect(result.currentContent, genre).toBe(draft)
+      expect(result.revised, genre).toBe(false)
+      expect(result.resettled, genre).toBe(true)
+      expect(result.retryCount, genre).toBe(0)
+      expect(result.manualHandoff, genre).toBe(true)
+      expect(result.manualReviewRequired, genre).toBe(true)
+      expect(result.decisionGates.overall, genre).toBe("manual_review")
+      expect(result.decisionGates.consistency.status, genre).toBe("failed")
+      expect(result.decisionGates.anti_ai.status, genre).toBe("failed")
+      // WARN-04: tripCircuitBreaker 必须透传 stage4 原始 six_dim_status（本例无 6-dim 桩故为 "skipped"，不会被丢弃回退）与 core_failed
+      expect(result.decisionGates.six_dim_status, genre).toBe("skipped")
+      expect(result.decisionGates.six_dim_core_failed, genre).toBe(true)
+      expect(thinking.join("\n"), genre).toContain("resettle_only")
+    }
+  })
+
+  it("tuili 下纯机械 state_delta_light_check 经单轮 recheck(draft) 消除：0 次 LLM 重写、revised=false、consistency passed", async () => {
+    const draft = chapterText("推理纯机械重结算初稿，")
+    const recheck = vi.fn(async () => [])
+    const streamChat = makeStreamChat(chapterText("不应触发重写，"))
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const novelConfig = makeNovelConfig()
+    const { callbacks, thinking } = makeCallbacks()
+
+    const out = await runReviewAndRepair({
+      generation: {
+        input: makeInput(novelConfig, "tuili", 3),
+        novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲",
+        contextPrompt: "上下文",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(reviewChapter as unknown as ReturnType<typeof makeReviewChapter>, streamChat),
+        notePartial: vi.fn(),
+      },
+      callbacks,
+      stateDelta: {
+        initialResults: [makeStateDeltaErr()],
+        recheck,
+      },
+    })
+
+    expect(recheck).toHaveBeenCalledTimes(1)
+    expect(recheck).toHaveBeenCalledWith(draft)
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(out.currentContent).toBe(draft)
+    expect(out.revised).toBe(false)
+    expect(out.resettled).toBe(true)
+    expect(out.retryCount).toBe(0)
+    expect(out.manualHandoff).toBe(false)
+    expect(out.manualReviewRequired).toBe(false)
+    expect(out.decisionGates.consistency.status).toBe("passed")
+    expect(out.decisionGates.overall).toBe("pass")
+    expect(out.reviewResults.some((item) => item.type === "state_delta_light_check")).toBe(false)
+    expect(thinking.join("\n")).toContain("阶段5：机械重结算通过")
+  })
+
+  it("tuili 下 stateDelta 重结算消除但语义 P0 仍在：绝不抹除 LLM 语义 P0，零重写转人工", async () => {
+    const draft = chapterText("语义与机械并存初稿，")
+    const semanticP0: NovelReviewResult = {
+      severity: "error",
+      type: "character_consistency",
+      message: "侦探尚未拿到尸检报告却已知道死因",
+      evidence: "第5段",
+      relatedMemory: "",
+      suggestion: "调整线索揭示顺序",
+    }
+    const recheck = vi.fn(async () => [])
+    const streamChat = makeStreamChat(chapterText("不应触发重写，"))
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [semanticP0]
+    })
+    const novelConfig = makeNovelConfig()
+    const { callbacks } = makeCallbacks()
+
+    const out = await runReviewAndRepair({
+      generation: {
+        input: makeInput(novelConfig, "tuili", 3),
+        novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲",
+        contextPrompt: "上下文",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(reviewChapter as unknown as ReturnType<typeof makeReviewChapter>, streamChat),
+        notePartial: vi.fn(),
+      },
+      callbacks,
+      stateDelta: {
+        initialResults: [makeStateDeltaErr()],
+        recheck,
+      },
+    })
+
+    expect(recheck).toHaveBeenCalledTimes(1)
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(out.currentContent).toBe(draft)
+    expect(out.revised).toBe(false)
+    expect(out.resettled).toBe(true)
+    expect(out.manualHandoff).toBe(true)
+    expect(out.manualReviewRequired).toBe(true)
+    expect(out.reviewResults.some((item) => item.type === "state_delta_light_check")).toBe(false)
+    expect(out.reviewResults.some((item) => item.message === semanticP0.message)).toBe(true)
+  })
+
+  it("tuili 下纯机械 P0 重结算消除且共存 P1 anti_ai error：仅让剩余 P1 进入常规返修循环收敛", async () => {
+    const draft = chapterText("含机械P0与P1初稿，")
+    const rewritten = chapterText("已去AI味且保持人设一致的返修稿，")
+    const recheck = vi.fn(async () => [])
+    const streamChat = makeStreamChat(rewritten)
+    let reviewCalls = 0
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      reviewCalls += 1
+      options?.onSemanticReviewCompleted?.()
+      return reviewCalls === 1 ? [makeAntiAiErr()] : []
+    })
+    const novelConfig = makeNovelConfig()
+    const { callbacks } = makeCallbacks()
+
+    const out = await runReviewAndRepair({
+      generation: {
+        input: makeInput(novelConfig, "tuili", 3),
+        novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+        writingConfig: LLM,
+        contextPack: CONTEXT_PACK,
+        draftContent: draft,
+      },
+      prompts: {
+        outlinePrompt: "大纲",
+        contextPrompt: "上下文",
+        taskBrief: "任务书",
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+      },
+      runtime: {
+        deps: makeDeps(reviewChapter as unknown as ReturnType<typeof makeReviewChapter>, streamChat),
+        notePartial: vi.fn(),
+      },
+      callbacks,
+      stateDelta: {
+        initialResults: [makeStateDeltaErr()],
+        recheck,
+      },
+    })
+
+    expect(recheck).toHaveBeenCalledWith(draft)
+    expect(streamChat).toHaveBeenCalledTimes(1)
+    expect(out.revised).toBe(true)
+    expect(out.resettled).toBe(true)
+    expect(out.retryCount).toBe(1)
+    expect(out.manualHandoff).toBe(false)
+    expect(out.decisionGates.consistency.status).toBe("passed")
+    expect(out.decisionGates.anti_ai.status).toBe("passed")
+  })
+
+  it("tuili 下 stateDelta 重结算消除但 checkContinuityCritical 触发：补充 consistency_mechanical error 并零重写转人工，且保留非推导态 six_dim 元数据（WARN-04）", async () => {
+    const draft = chapterText("伏笔逾期连续性阻断初稿，")
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("foreshadowing-tracker.json")) {
+        return JSON.stringify({
+          items: [{
+            id: "f1",
+            name: "锈钥匙",
+            description: "旧屋锈钥匙",
+            status: "planted",
+            plantedChapter: 1,
+            advancedChapters: [],
+            relatedCharacters: ["主角"],
+            relatedEvents: [],
+            notes: "",
+          }],
+          lastUpdated: "",
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    const recheck = vi.fn(async () => [])
+    const streamChat = makeStreamChat(chapterText("不应触发重写，"))
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const novelConfig = makeNovelConfig()
+    const { callbacks } = makeCallbacks()
+    // 通过 after_review checkpoint 注入无法从 findings 推导的 six_dim_status="complete" + six_dim_core_failed=true，验证 WARN-04 透传
+    const presetGates = buildDecisionGates([makeStateDeltaErr()], 0, false, "tuili", true, {
+      status: "complete",
+      coreFailed: true,
+    })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const out = await runReviewAndRepair({
+        generation: {
+          input: makeInput(novelConfig, "tuili", 8),
+          novelConfig: novelConfig as DeepChapterGenerationInput["novelConfig"],
+          writingConfig: LLM,
+          contextPack: CONTEXT_PACK,
+          draftContent: draft,
+          resumeCheckpoint: {
+            version: 1,
+            originalRequest: "写第8章",
+            chapterNumber: 8,
+            stage: "after_review",
+            taskBrief: "任务书",
+            draftContent: draft,
+            reviewResults: [makeStateDeltaErr()],
+            decisionGates: presetGates,
+            retryCount: 0,
+            semanticallyReviewedContent: draft,
+          },
+        },
+        prompts: {
+          outlinePrompt: "大纲",
+          contextPrompt: "上下文",
+          taskBrief: "任务书",
+          lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+        },
+        runtime: {
+          deps: makeDeps(reviewChapter as unknown as ReturnType<typeof makeReviewChapter>, streamChat),
+          notePartial: vi.fn(),
+        },
+        callbacks,
+        stateDelta: {
+          initialResults: [makeStateDeltaErr()],
+          recheck,
+        },
+      })
+
+      expect(recheck).toHaveBeenCalledTimes(1)
+      expect(streamChat).not.toHaveBeenCalled()
+      expect(out.currentContent).toBe(draft)
+      expect(out.revised).toBe(false)
+      expect(out.resettled).toBe(true)
+      expect(out.manualHandoff).toBe(true)
+      expect(out.manualReviewRequired).toBe(true)
+      expect(out.reviewResults.some((item) => item.type === "consistency_mechanical" && item.severity === "error")).toBe(true)
+      expect(out.decisionGates.six_dim_status).toBe("complete")
+      expect(out.decisionGates.six_dim_core_failed).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

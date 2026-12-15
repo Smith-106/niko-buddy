@@ -537,7 +537,7 @@ describe("P1 返修裁决退化守卫与全量 manualHandoff 诊断透传", () =
 
     let callsA = 0
     const upgraded = await runCase({
-      genre: "mystery",
+      genre: "duanpian",
       draft,
       streamOutputs: [polishedClean],
       reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {
@@ -556,7 +556,7 @@ describe("P1 返修裁决退化守卫与全量 manualHandoff 诊断透传", () =
     // 对照：P0 未改善且新增 P2 quality error → 触发 P2_quality 回滚
     let callsB = 0
     const blockedByP2Error = await runCase({
-      genre: "mystery",
+      genre: "duanpian",
       draft,
       streamOutputs: [polishedClean],
       reviewChapter: vi.fn(async (_pp, _c, _ch, opts) => {

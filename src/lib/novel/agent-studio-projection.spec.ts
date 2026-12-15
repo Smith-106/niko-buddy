@@ -284,8 +284,8 @@ describe("projectAgentStudioSettings", () => {
     expect(row?.status).toBe("missing")
     // 码点升序：":179" 在 ":59" 之前（'1' < '5'）
     expect(row?.duplicatedIn).toEqual([
-      "src/lib/llm/model-resolver.ts:179",
-      "src/lib/llm/model-resolver.ts:59",
+      "src/test-helpers/eval/model-resolver.ts:179",
+      "src/test-helpers/eval/model-resolver.ts:59",
     ])
     expect(projection.duplicateRowIds).toContain("judge.judgePool")
   })
@@ -371,7 +371,7 @@ describe("真实仓库探针（口径回归闸）", () => {
 
     // ── 闸门自校验（防“空断言”假绿）：确实扫到了真实仓库文件，且关键文件在列 ──
     expect(nonSpec.length).toBeGreaterThan(200)
-    expect(nonSpec).toContain("src/lib/llm/model-resolver.ts")
+    expect(nonSpec).toContain("src/test-helpers/eval/model-resolver.ts")
     expect(nonSpec).toContain("src/lib/project-store.ts")
     expect(nonSpec.filter(isSpecPath)).toEqual([])
 
@@ -388,15 +388,14 @@ describe("真实仓库探针（口径回归闸）", () => {
       "src/components/novel/main-control-settings-block.tsx", // 文件头注 + JSX 注释：已删除说明
       "src/components/settings/sections/novel-base-settings-section.tsx", // JSX 注释：已删除说明
       "src/lib/changelog.ts", // 历史 changelog 文本（字符串数据，不是字段）
-      "src/lib/llm/model-resolver.ts", // 文件头注：字段已删、writer/reviser 映射为 null
-      "src/lib/novel/deep-chapter-route-shell.ts", // 注释：writer/reviser 无独立字段
       "src/lib/novel/novel-model-test.ts", // 注释：writing 任务无独立字段
       "src/lib/project-store.ts", // DEC-R5=A 迁移日志：旧键名只作为字符串比对，不是字段
+      "src/test-helpers/eval/model-resolver.ts", // 文件头注：字段已删、writer/reviser 映射为 null
     ])
 
     // ③ 去注释/去字符串器自身的有效性校验（否则 ① 可能因为“整文件被吃空”而永远为真）：
     //    同一文件处理后必须仍保留真代码标识符与 reviewModel 映射。
-    const resolverSurface = codeSurface(readSource("src/lib/llm/model-resolver.ts"))
+    const resolverSurface = codeSurface(readSource("src/test-helpers/eval/model-resolver.ts"))
     expect(resolverSurface).toContain("ROLE_TO_CONFIG_FIELD")
     expect(resolverSurface).toContain("reviewModel")
     // 角色→字段映射的**形状**也钉住：writer / reviser 显式 null（无项目配置字段）。

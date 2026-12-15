@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
+import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host"
+import { resetNovelHostPortsForTest } from "./host-port"
 import { resolveReviewChapterTarget, startNovelReviewRun } from "./start-review-run"
 
 const mocks = vi.hoisted(() => ({
@@ -45,6 +47,7 @@ describe("resolveReviewChapterTarget (pure fn, P2-4 absorb)", () => {
 describe("startNovelReviewRun", () => {
   beforeEach(() => {
     useWikiStore.getState().setReviewRun(null)
+    useWikiStore.getState().setNovelConfig({ genre: undefined })
     mocks.reviewChapter.mockReset()
     mocks.saveGenerationHistoryEntry.mockReset()
     mocks.persistRevisionFeedbackForChapter.mockReset()
@@ -201,5 +204,82 @@ describe("startNovelReviewRun", () => {
       t: ((key: string) => key) as never,
     })
     expect(useWikiStore.getState().reviewRun).toBeNull()
+  })
+
+  it("S1-A: forwards explicit genre or falls back to wikiStore novelConfig.genre and stays backward compatible when omitted", async () => {
+    mocks.reviewChapter.mockResolvedValue([])
+    mocks.saveGenerationHistoryEntry.mockResolvedValue(undefined)
+    mocks.persistRevisionFeedbackForChapter.mockResolvedValue(undefined)
+
+    // 1. 无 genre 且 store 未配置 → 不传 genre 键（向后兼容）
+    await startNovelReviewRun({
+      fileContent: "---\nchapter_number: 4\n---\n正文",
+      projectPath: "E:/Novel",
+      selectedFile: "E:/Novel/wiki/chapters/004.md",
+      t: ((key: string) => key) as never,
+    })
+    const omittedOptions = mocks.reviewChapter.mock.calls[0]?.[3] as Record<string, unknown>
+    expect("genre" in omittedOptions).toBe(false)
+
+    // 2. store 配置 novelConfig.genre → 自动回退透传
+    useWikiStore.getState().setNovelConfig({ genre: "mystery" })
+    await startNovelReviewRun({
+      fileContent: "---\nchapter_number: 5\n---\n正文",
+      projectPath: "E:/Novel",
+      selectedFile: "E:/Novel/wiki/chapters/005.md",
+      t: ((key: string) => key) as never,
+    })
+    expect(mocks.reviewChapter.mock.calls[1]?.[3]).toEqual(
+      expect.objectContaining({ genre: "mystery" }),
+    )
+
+    // 3. 显式 genre 优先覆盖 store 配置
+    await startNovelReviewRun({
+      fileContent: "---\nchapter_number: 6\n---\n正文",
+      projectPath: "E:/Novel",
+      selectedFile: "E:/Novel/wiki/chapters/006.md",
+      t: ((key: string) => key) as never,
+      genre: "tuili",
+    })
+    expect(mocks.reviewChapter.mock.calls[2]?.[3]).toEqual(
+      expect.objectContaining({ genre: "tuili" }),
+    )
+  })
+
+  it("WARN-06: tolerates unregistered NovelHostPorts when storeActions DI is provided", async () => {
+    mocks.reviewChapter.mockResolvedValue([])
+    mocks.saveGenerationHistoryEntry.mockResolvedValue(undefined)
+    mocks.persistRevisionFeedbackForChapter.mockResolvedValue(undefined)
+
+    const holder: { reviewRun: ReturnType<typeof useWikiStore.getState>["reviewRun"] } = {
+      reviewRun: null,
+    }
+    resetNovelHostPortsForTest()
+    try {
+      await startNovelReviewRun({
+        fileContent: "---\nchapter_number: 7\n---\n正文",
+        projectPath: "E:/Novel",
+        selectedFile: "E:/Novel/wiki/chapters/007.md",
+        t: ((key: string) => key) as never,
+        storeActions: {
+          setReviewRun: (next) => {
+            holder.reviewRun = next
+          },
+          finishReviewRun: (runId, patch) => {
+            if (holder.reviewRun?.runId === runId) {
+              holder.reviewRun = { ...holder.reviewRun, ...patch }
+            }
+          },
+          getReviewRun: () => holder.reviewRun,
+        },
+      })
+    } finally {
+      registerNovelHostPortsFromStores()
+    }
+
+    expect(mocks.reviewChapter).toHaveBeenCalledTimes(1)
+    const callOptions = mocks.reviewChapter.mock.calls[0]?.[3] as Record<string, unknown>
+    expect("genre" in callOptions).toBe(false)
+    expect(holder.reviewRun?.running).toBe(false)
   })
 })

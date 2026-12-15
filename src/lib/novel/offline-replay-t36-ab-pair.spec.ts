@@ -69,7 +69,7 @@ import {
   DEFAULT_JUDGE_POOL,
   resolveJudgePool,
   resolveJudgePair,
-} from "@/lib/llm/model-resolver"
+} from "@/test-helpers/eval/model-resolver"
 
 
 // ──────────────────────────────────────────────────────────────────────────

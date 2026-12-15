@@ -2,11 +2,11 @@
  * chapter-ingest (A) 波拆分第 2 步：快照提交段。
  *
  * 承载 `ingestChapter` 的**提交点**（commit-then-project 的 commit 部分）：
- *   实体链接/校验 → 快照落盘 → 章节摄取产物 → memory-op 预演 → facts-store
+ *   实体链接/校验 → 快照落盘 → 章节摄取产物 → facts-store
  *   接线 → canon 影子双写钩子。
  *
  * 设计约束（只搬不改）：
- *   - 三个非致命 `try/catch`（校验失败、memory-op 预演、facts-store 写入）的
+ *   - 两个非致命 `try/catch`（校验失败、facts-store 写入）的
  *     **吞错边界与日志文案零变化**。它们的存在是既有契约：任何一环失败都不得
  *     阻断提交点，否则「章已摄取但快照未落盘」的中间态会变成不可恢复。
  *   - 提交顺序不可调换：`saveSnapshot` 先于 `saveChapterIngestOutput`，两者都
@@ -192,7 +192,7 @@ async function runCommitSnapshotValidation(pp: string, snapshot: ChapterSnapshot
 }
 
 /**
- * 提交一章的摄取结果。归档/快照/产物写入失败向上抛出；校验、rehearsal、
+ * 提交一章的摄取结果。归档/快照/产物写入失败向上抛出；校验与
  * facts-store 仍非致命（降级为 warn + factsStoreFailed 标志）。
  *
  * 源守卫（仅 sourceRead 存在时）：实体校验结束后、saveSnapshot 之前对**同一**
@@ -270,26 +270,6 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
   // saver 返回**它实际序列化落盘**的 normalized snapshot；提交点内部的 output/
   // Canon/receipt 共用这一个值（snapshot JSON 可能含 extraction 时不存在的新身份）。
   const committedSnapshot = persisted.snapshot
-
-  // Wave B: plan Mem0-style ADD ops from newCanonFacts (pure; log only).
-  // Does not dual-write a fact store — temporal VIEW remains derived from snapshots.
-  try {
-    const { planAddOpsFromCanonFacts, applyMemoryOps } = await import("./memory-op")
-    const ops = planAddOpsFromCanonFacts(
-      committedSnapshot.chapterNumber,
-      committedSnapshot.newCanonFacts ?? [],
-    )
-    if (ops.length > 0) {
-      const planned: import("./temporal-memory").TemporalFact[] = []
-      const results = applyMemoryOps(planned, ops)
-      const ok = results.filter((r) => r.ok).length
-      logger.info("Chapter Ingest", `memory-op planned ADD ${ok}/${ops.length} (view-only rehearsal)`)
-    }
-  } catch (err) {
-    logger.warn("Chapter Ingest", "memory-op plan skipped", {
-      error: toErrorMessage(err),
-    })
-  }
 
   // 54 号设计 ③: facts-store 接线 (graphiti Fact 契约吸收)。
   // newCanonFacts → facts 表 (JSON 文件唯一持久化源, ADR-26 无第二真源);

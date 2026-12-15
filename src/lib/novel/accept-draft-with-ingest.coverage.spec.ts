@@ -672,4 +672,74 @@ describe("accept-draft-with-ingest w30 complementary coverage", () => {
       expect.arrayContaining([expect.objectContaining({ kind: "accept", evidenceRefs: [] })]),
     )
   })
+
+  it("pending ingest 仍记录 chapter-ingest 模块命中与 kb-rebuild pending 事件，且不调用 verifyRebuildOutcome", async () => {
+    const pp = "/proj-pending-telemetry"
+    const formalPath = `${pp}/wiki/chapters/chapter-03.md`
+    readFileMock.mockResolvedValue("---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n待投影正文。")
+    ingestChapter.mockResolvedValueOnce({
+      snapshot: normalizeChapterSnapshot({ chapterNumber: 3, snapshotId: "ch3-r7", revision: 7, isHistorical: false }),
+      receipt: {
+        readPath: formalPath,
+        chapterNumber: 3,
+        bodySha256: "b",
+        contentSha256: "c",
+        snapshotIdAtExtractionCommit: "ch3-r7",
+        snapshotRevisionAtExtractionCommit: 7,
+        snapshotJsonSha256AtExtractionCommit: "j",
+        canonOutcome: { status: "skipped", reason: "no_facts" },
+      },
+      projectionReceipt: { revision: 8 },
+      ledgerSaveFailed: false,
+      factsStoreFailed: false,
+      failedProjections: [],
+      pendingProjections: ["sync_foreshadowing"],
+      committedProjections: ["sync_snapshot_to_memory"],
+      canonOutcome: { status: "skipped", reason: "no_facts" },
+      selfHeal: { triggered: false, healed: false },
+      sourceBinding: { verified: true },
+    })
+
+    const out = await acceptDraftAndIngest({
+      projectPath: pp,
+      formalChapterPath: formalPath,
+      accept: async () => {},
+      novelConfig: novelConfig({ autoIngestOnSave: true }),
+      llmConfig,
+    })
+
+    expect(out.ingest).toBe("pending")
+    expect(out.failReason).toBe("memory_pending")
+    expect(verifyRebuildOutcome).not.toHaveBeenCalled()
+    expect(recordModuleHitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "src/lib/novel/accept-draft-with-ingest.ts",
+        ok: true,
+      }),
+    )
+    expect(recordModuleHitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "src/lib/novel/chapter-ingest.ts",
+        ok: true,
+        detail: "摄取与回流 (pending)",
+      }),
+    )
+    expect(recordPipelineRunEventsMock).toHaveBeenCalledWith(
+      pp,
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "accept",
+          actor: "user",
+          chapterId: 3,
+          payload: { ingest: "pending" },
+        }),
+        expect.objectContaining({
+          kind: "kb-rebuild",
+          actor: "system",
+          chapterId: 3,
+          payload: { stage: "reflow", ingest: "pending" },
+        }),
+      ]),
+    )
+  })
 })

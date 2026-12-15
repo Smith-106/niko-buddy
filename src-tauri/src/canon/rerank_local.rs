@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! MOD-04：Rust 同进程本地重排引擎（纯 Rust 滑窗交叉打分 + 严格离线模型探针）。
+//! MOD-04：Rust 同进程本地重排引擎（纯 Rust 滑窗词法交叉打分 + 严格离线模型探针）。
 //!
 //! 特性：
 //! - `512-token`（安全字符/词边界切片、`overlap = 80`）滑窗 `max-pooling`：
 //!   确保超长文本末尾关键线索与跨窗短语均不丢失；
 //! - `local_files_only` 严格离线探针：仅检查本地权重/manifest 文件存在性，绝对零网络请求；
 //! - 超时部分重排降级：超时后已打分候选按分数降序排前，未及打分候选保留原输入（RRF）尾序，
-//!   完整保留全部候选集并显式返回 `partial` / `scored_count` / `provider`；
-//! - 预留 `#[cfg(feature = "ort-onnx")]` 扩展接口（零额外二进制构建依赖）。
-
-#![allow(unexpected_cfgs)]
+//!   完整保留全部候选集并显式返回 `partial` / `scored_count` / `provider`。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
@@ -26,17 +23,8 @@ pub const RERANK_WINDOW_TOKENS: usize = 512;
 /// 默认滑窗重叠（tokens）。
 pub const RERANK_WINDOW_OVERLAP: usize = 80;
 
-/// 本地重排后端标识（默认纯 Rust 滑窗词法重排；启用 `ort-onnx` feature 时启用 ONNX 扩展后端）。
-#[cfg(not(feature = "ort-onnx"))]
-const LOCAL_RERANK_BACKEND: &str = "rust_sliding_window_lexical";
-#[cfg(feature = "ort-onnx")]
-const LOCAL_RERANK_BACKEND: &str = "onnx_cross_encoder_with_rust_fallback";
-
-/// 预留 ONNX Runtime 跨编码器扩展接口（启用 `ort-onnx` feature 时接入）。
-#[cfg(feature = "ort-onnx")]
-pub trait OnnxCrossEncoderBackend: Send + Sync {
-    fn score_passage(&self, query: &str, passage: &str) -> Result<f64, String>;
-}
+/// 本地重排后端标识（纯 Rust 滑窗词法重排）。
+pub const LOCAL_RERANK_BACKEND: &str = "rust_sliding_window_lexical";
 
 /// 预计算的查询词元结构：提前构造唯一词表、去重集合与二元组，避免每个滑窗重复分配。
 #[derive(Debug, Clone)]
@@ -333,46 +321,6 @@ pub fn score_candidate_max_pooling(
     score_candidate_max_pooling_prepared(&prepared, candidate, cfg)
 }
 
-/// 启用 `ort-onnx` feature 时，通过外部 ONNX CrossEncoder 后端对滑窗片段打分。
-#[cfg(feature = "ort-onnx")]
-pub fn score_candidate_with_onnx_backend(
-    backend: &dyn OnnxCrossEncoderBackend,
-    query: &str,
-    candidate: &LocalRerankCandidate,
-    cfg: SlidingWindowConfig,
-) -> Result<(f64, usize), String> {
-    if query.trim().is_empty() {
-        return Ok((0.0, 0));
-    }
-    let chunks = crate::text_chunk_simd::chunk_text_fast(
-        &candidate.snippet,
-        crate::text_chunk_simd::TextChunkOptions {
-            target_chars: cfg.window_tokens.max(1),
-            max_chars: cfg.window_tokens.saturating_mul(2).max(1),
-            overlap_chars: cfg.overlap_tokens.min(cfg.window_tokens.saturating_sub(1)),
-        },
-    );
-    let mut best_score = 0.0_f64;
-    let mut best_window_index = 0usize;
-    if chunks.is_empty() {
-        let score = backend.score_passage(query, &candidate.title)?;
-        return Ok((score, 0));
-    }
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let passage = if candidate.title.is_empty() {
-            chunk.text.clone()
-        } else {
-            format!("{}\n{}", candidate.title, chunk.text)
-        };
-        let score = backend.score_passage(query, &passage)?;
-        if idx == 0 || score > best_score {
-            best_score = score;
-            best_window_index = idx;
-        }
-    }
-    Ok((best_score, best_window_index))
-}
-
 fn contains_parent_traversal(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::ParentDir))
 }
@@ -550,104 +498,6 @@ pub fn rerank_local_sync(
         SlidingWindowConfig::default(),
         |_| false,
     )
-}
-
-/// 启用 `ort-onnx` feature 时的同进程本地重排入口：优先调用外部 [`OnnxCrossEncoderBackend`]，
-/// 单条打分失败时回落至预计算滑窗打分。
-#[cfg(feature = "ort-onnx")]
-pub fn rerank_local_with_onnx_backend(
-    backend: &dyn OnnxCrossEncoderBackend,
-    query: &str,
-    candidates: &[LocalRerankCandidate],
-    model_path: Option<&str>,
-    timeout_ms: Option<u64>,
-    local_files_only: bool,
-    cfg: SlidingWindowConfig,
-) -> LocalRerankResponse {
-    let model_probe = probe_local_model(model_path, local_files_only);
-    if candidates.is_empty() {
-        return LocalRerankResponse {
-            ordered_ids: Vec::new(),
-            items: Vec::new(),
-            partial: false,
-            scored_count: 0,
-            provider: LOCAL_RERANK_PROVIDER.to_string(),
-            model_probe,
-        };
-    }
-
-    let started = Instant::now();
-    let deadline = timeout_ms.map(Duration::from_millis);
-
-    let mut scored_records: Vec<(usize, LocalRerankScoredItem)> = Vec::new();
-    let mut unscored_records: Vec<LocalRerankScoredItem> = Vec::new();
-    let mut partial = false;
-
-    for (idx, candidate) in candidates.iter().enumerate() {
-        if deadline.is_some_and(|limit| started.elapsed() >= limit) {
-            partial = true;
-            for rest in &candidates[idx..] {
-                unscored_records.push(LocalRerankScoredItem {
-                    id: rest.id.clone(),
-                    score: 0.0,
-                    scored: false,
-                    best_window_index: 0,
-                });
-            }
-            break;
-        }
-        // DEF-048: 单条 ONNX 推理失败时标记 partial=true 并归入 unscored_records，
-        // 禁止把不同量纲的词面分混入 ONNX logit 排序池并伪报 scored:true / partial:false。
-        match score_candidate_with_onnx_backend(backend, query, candidate, cfg) {
-            Ok((score, best_window_index)) => {
-                scored_records.push((
-                    idx,
-                    LocalRerankScoredItem {
-                        id: candidate.id.clone(),
-                        score,
-                        scored: true,
-                        best_window_index,
-                    },
-                ));
-            }
-            Err(err) => {
-                log::warn!(
-                    "[rerank_local] ONNX scoring failed for candidate '{}' (marking partial): {err}",
-                    candidate.id
-                );
-                partial = true;
-                unscored_records.push(LocalRerankScoredItem {
-                    id: candidate.id.clone(),
-                    score: 0.0,
-                    scored: false,
-                    best_window_index: 0,
-                });
-            }
-        }
-    }
-
-    scored_records.sort_by(|(idx_a, item_a), (idx_b, item_b)| {
-        item_b
-            .score
-            .partial_cmp(&item_a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| idx_a.cmp(idx_b))
-    });
-
-    let scored_count = scored_records.len();
-    let mut items: Vec<LocalRerankScoredItem> =
-        scored_records.into_iter().map(|(_, item)| item).collect();
-    items.extend(unscored_records);
-    let ordered_ids = items.iter().map(|item| item.id.clone()).collect();
-
-    LocalRerankResponse {
-        ordered_ids,
-        items,
-        partial,
-        scored_count,
-        provider: LOCAL_RERANK_PROVIDER.to_string(),
-        model_probe,
-    }
 }
 
 #[cfg(test)]

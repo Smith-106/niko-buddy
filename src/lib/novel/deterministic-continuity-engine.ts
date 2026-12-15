@@ -764,6 +764,8 @@ export function formatContinuityFindingsForPrompt(
 export interface ContinuityReviewResult {
   severity: "error" | "warning" | "info"
   type: "consistency_mechanical"
+  /** 透传自 ContinuityFinding.taxonomyDimId 的规范 37 维审计维度 ID（data_gap 等未映射项缺省）。 */
+  dimensionId?: AuditDimensionId
   message: string
   evidence: string
   relatedMemory: string
@@ -813,6 +815,7 @@ export function toConsistencyReviewResult(
     return {
       severity,
       type: "consistency_mechanical",
+      ...(f.taxonomyDimId !== undefined ? { dimensionId: f.taxonomyDimId } : {}),
       message: f.message,
       evidence: "",
       relatedMemory: "",

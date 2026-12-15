@@ -737,6 +737,36 @@ describe("EPIC-001 ADR-32 双层薄包装 (产不同 result type)", () => {
     expect(results[0].severity).toBe("info")
     expect(results[0].continuityMeta?.missingField).toBe("lastSeenChapter")
     expect(results[0].continuityMeta?.subtype).toBe("data_gap")
+    expect(results[0].dimensionId).toBeUndefined()
+    expect("dimensionId" in results[0]).toBe(false)
+  })
+
+  it("S1-B toConsistencyReviewResult: timeline_drift 透传 dimensionId='timeline_consistency'，缺 taxonomyDimId 时省略字段", () => {
+    const driftFindings = detectTimelineDrift(
+      [{ ref: "character:林默", chapter: 10, referencedChapter: 6 }],
+      10,
+    )
+    expect(driftFindings).toHaveLength(1)
+    expect(driftFindings[0]!.severity).toBe("warning")
+    expect(driftFindings[0]!.taxonomyDimId).toBe("timeline_consistency")
+
+    const dataGapFinding: ContinuityFinding = {
+      type: "data_gap",
+      subtype: "data_gap",
+      severity: "info",
+      ref: "subplot:S2",
+      message: "缺 lastSeenChapter",
+      chapter: 10,
+      missingField: "lastSeenChapter",
+    }
+    const results = toConsistencyReviewResult([...driftFindings, dataGapFinding])
+    expect(results).toHaveLength(2)
+    expect(results[0]!.type).toBe("consistency_mechanical")
+    expect(results[0]!.severity).toBe("warning")
+    expect(results[0]!.dimensionId).toBe("timeline_consistency")
+    expect(results[1]!.severity).toBe("info")
+    expect(results[1]!.dimensionId).toBeUndefined()
+    expect("dimensionId" in results[1]!).toBe(false)
   })
 
   it("两薄包装产不同 result type 守 MAINT-1 (文本 vs 对象)", () => {

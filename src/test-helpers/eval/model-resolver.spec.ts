@@ -1,4 +1,4 @@
-/** C4 冒烟覆盖：src/lib/llm/model-resolver.ts（自动生成，核心行为由专项 spec 加深） */
+/** C4 冒烟覆盖：src/test-helpers/eval/model-resolver.ts（离线评测/契约辅助模块冒烟测试，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
 import { ALL_WRITING_ROLES, resolveRoleModel, buildRoleModelMap, buildDefaultRoleModelMap, ALL_TASK_TIERS, resolveTierModel, resolveTierRole, DEFAULT_JUDGE_POOL, resolveJudgePool, resolveJudgePair, resolveFallbackChain, isRetryableError, isContentError, NovelError, RetryableError, ContentError, FatalError, classifyError } from "./model-resolver"
 describe("model-resolver.ts smoke", () => {

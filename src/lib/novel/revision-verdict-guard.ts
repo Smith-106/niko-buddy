@@ -9,8 +9,10 @@
  */
 
 import {
+  collectGateBlockingIssues,
   isNonBlockingQualityUpgrade,
   type DeepChapterDecisionGate,
+  type DeepChapterDecisionGateKey,
   type DeepChapterDecisionGates,
 } from "./deep-chapter-decision-gates"
 
@@ -35,6 +37,17 @@ export interface RevisionVerdictGuardResult {
 
 function countGateErrors(gate: DeepChapterDecisionGate): number {
   return gate.findings.filter((item) => item.severity === "error").length
+}
+
+/**
+ * S1-C: 统计单门阻断项计数（含 `severity === "error"` 及 P0/P1 命中显式题材升级阈值的 warning）。
+ * P2 `quality` 永不计入 warning 升级项，以守恒 `isNonBlockingQualityUpgrade` 非阻断语义。
+ */
+export function countGateBlockingIssues(
+  gate: DeepChapterDecisionGate,
+  gateKey: DeepChapterDecisionGateKey,
+): number {
+  return collectGateBlockingIssues(gate, gateKey).length
 }
 
 function worsenedResult(
@@ -70,6 +83,8 @@ export function evaluateRevisionVerdictGuard(
 
   const beforeP0Errors = countGateErrors(before.gates.consistency)
   const afterP0Errors = countGateErrors(after.gates.consistency)
+  const beforeP0Blocking = countGateBlockingIssues(before.gates.consistency, "consistency")
+  const afterP0Blocking = countGateBlockingIssues(after.gates.consistency, "consistency")
   if (before.gates.consistency.status === "passed" && after.gates.consistency.status === "failed") {
     return worsenedResult("P0_consistency", "返修导致一致性门控由 passed 退化为 failed")
   }
@@ -79,28 +94,41 @@ export function evaluateRevisionVerdictGuard(
       `返修导致一致性 error 计数增加（${beforeP0Errors} -> ${afterP0Errors}）`,
     )
   }
+  if (afterP0Blocking > beforeP0Blocking) {
+    return worsenedResult(
+      "P0_consistency",
+      `返修导致一致性阻断项计数增加（${beforeP0Blocking} -> ${afterP0Blocking}）`,
+    )
+  }
 
   const p0NetImproved =
     afterP0Errors < beforeP0Errors
+    || afterP0Blocking < beforeP0Blocking
     || (before.gates.consistency.status === "failed" && after.gates.consistency.status === "passed")
 
   // ── P1: Anti-AI（仅在 P0 未净改善时拦截 P1 退化）────────────────────────
   const beforeP1Errors = countGateErrors(before.gates.anti_ai)
   const afterP1Errors = countGateErrors(after.gates.anti_ai)
+  const beforeP1Blocking = countGateBlockingIssues(before.gates.anti_ai, "anti_ai")
+  const afterP1Blocking = countGateBlockingIssues(after.gates.anti_ai, "anti_ai")
   const p1StatusRegressed =
     before.gates.anti_ai.status === "passed" && after.gates.anti_ai.status === "failed"
   const p1ErrorIncreased = afterP1Errors > beforeP1Errors
-  if (!p0NetImproved && (p1StatusRegressed || p1ErrorIncreased)) {
+  const p1BlockingIncreased = afterP1Blocking > beforeP1Blocking
+  if (!p0NetImproved && (p1StatusRegressed || p1ErrorIncreased || p1BlockingIncreased)) {
     return worsenedResult(
       "P1_anti_ai",
       p1StatusRegressed
         ? "返修导致 Anti-AI 门控由 passed 退化为 failed（且 P0 未净改善）"
-        : `返修导致 Anti-AI error 计数增加（${beforeP1Errors} -> ${afterP1Errors}，且 P0 未净改善）`,
+        : p1ErrorIncreased
+          ? `返修导致 Anti-AI error 计数增加（${beforeP1Errors} -> ${afterP1Errors}，且 P0 未净改善）`
+          : `返修导致 Anti-AI 阻断项计数增加（${beforeP1Blocking} -> ${afterP1Blocking}，且 P0 未净改善）`,
     )
   }
 
   const p1NetImproved =
     afterP1Errors < beforeP1Errors
+    || afterP1Blocking < beforeP1Blocking
     || (before.gates.anti_ai.status === "failed" && after.gates.anti_ai.status === "passed")
 
   // ── P2: Quality（豁免纯题材 warning 升级；仅新增 quality error 且 P0/P1 未改善时回退）

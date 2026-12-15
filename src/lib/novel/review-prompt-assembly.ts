@@ -15,8 +15,11 @@ import { sliceChapterForReview } from "./chapter-window"
 import {
   ALL_AUDIT_DIMENSION_IDS,
   AUDIT_TAXONOMY,
+  GATE_MAPPING,
+  getAllAuditDimensions,
   getGateForDimension,
   selectAuditDimensions,
+  type AuditDimensionDefinition,
   type AuditDimensionId,
   type GateKey,
 } from "./audit-taxonomy"
@@ -107,35 +110,80 @@ export function resolveReviewGateKey(type: string): GateKey {
   return "quality"
 }
 
-/** 角色一致性相关的审查维度，用于 characterOnly 轻量审查模式 */
-const CHARACTER_REVIEW_DIMENSIONS = [
-  "是否人设崩坏",
-  "是否人物动机不一致",
-  "是否角色脱离记忆库设定",
-  "是否提前泄露秘密",
-  "是否角色知道了不该知道的信息",
+/**
+ * 无歧义历史 legacy finding type → 规范 37 维 AuditDimensionId 映射表。
+ * 仅收录与 `resolveReviewGateKey` 门归属严格一致且一对一明确的历史别名；
+ * 通用宽口径类型（`consistency` / `consistency_mechanical` / `contract` /
+ * `anti_ai` / `style` / `plot`）故意不映射，避免误将通用告警坍缩为具体单维或跨门错配。
+ */
+const LEGACY_TYPE_TO_DIMENSION_ID: Readonly<Record<string, AuditDimensionId>> = {
+  timeline: "timeline_consistency",
+  setting: "setting_consistency",
+  foreshadowing: "foreshadowing_integrity",
+  de_ai: "de_ai_residual",
+  slop: "slop_mechanical",
+}
+
+/**
+ * 将审查结果解析为规范 37 维 `AuditDimensionId`（纯函数，无循环依赖）。
+ *
+ * 解析优先级：
+ *   1. `result.dimensionId` 已显式提供且在 37 维注册表内 → 直接返回；
+ *   2. 归一化 `result.type` 经 `PRODUCER_TYPE_ALIASES` 前置归一后若在 37 维注册表内 → 返回规范 ID；
+ *   3. 命中无歧义 `LEGACY_TYPE_TO_DIMENSION_ID` → 返回对应规范 ID；
+ *   4. 通用/未知类型返回 `undefined`。
+ */
+export function resolveAuditDimensionId(
+  result: { type: string; dimensionId?: AuditDimensionId },
+): AuditDimensionId | undefined {
+  if (result.dimensionId && AUDIT_DIMENSION_ID_SET.has(result.dimensionId)) {
+    return result.dimensionId
+  }
+  const normalized = (result.type || "").trim().toLowerCase()
+  if (!normalized) return undefined
+  const canonicalType = Object.prototype.hasOwnProperty.call(PRODUCER_TYPE_ALIASES, normalized)
+    ? PRODUCER_TYPE_ALIASES[normalized]
+    : normalized
+  if (AUDIT_DIMENSION_ID_SET.has(canonicalType)) {
+    return canonicalType as AuditDimensionId
+  }
+  return Object.prototype.hasOwnProperty.call(LEGACY_TYPE_TO_DIMENSION_ID, normalized)
+    ? LEGACY_TYPE_TO_DIMENSION_ID[normalized]
+    : undefined
+}
+
+/** 角色一致性专项审查使用的 5 个规范维度 ID，用于 characterOnly 轻量审查模式。 */
+export const CHARACTER_AUDIT_DIMENSION_IDS: readonly AuditDimensionId[] = [
+  "character_consistency",
+  "knowledge_boundary",
+  "memory_consistency",
+  "secret_guarding",
+  "emotional_arc_consistency",
 ]
 
-const REVIEW_DIMENSIONS = [
-  "是否违背总大纲",
-  "是否违背分卷大纲",
-  "是否违背章节目标",
-  "本章必须完成项是否已完成",
-  "本章避免违背项是否存在违背",
-  "下一章推进建议是否被忽略或反向推进",
-  "是否人设崩坏",
-  "是否人物动机不一致",
-  "是否角色脱离记忆库设定",
-  "是否时间线错误",
-  "是否地点错误",
-  "是否能力体系崩坏",
-  "是否伏笔遗忘",
-  "是否提前泄露秘密",
-  "是否角色知道了不该知道的信息",
-  "是否新增未登记设定",
-  "是否剧情水文",
-  "是否缺少章节钩子",
-]
+function formatAuditChecklistItem(dim: AuditDimensionDefinition, index: number): string {
+  const hint = dim.checks.length > 0 ? ` [要点：${dim.checks.slice(0, 2).join("；")}]` : ""
+  return `${index + 1}. ${dim.id} (${dim.label}): ${dim.description}${hint}`
+}
+
+function buildAuditChecklistSection(characterOnly: boolean): string {
+  if (characterOnly) {
+    return CHARACTER_AUDIT_DIMENSION_IDS.map((id, index) =>
+      formatAuditChecklistItem(AUDIT_TAXONOMY[id], index),
+    ).join("\n")
+  }
+  const allDimensions = getAllAuditDimensions()
+  const sections: string[] = []
+  let index = 0
+  for (const gateKey of ["consistency", "anti_ai", "quality"] as const) {
+    const gate = GATE_MAPPING[gateKey]
+    const gateDims = allDimensions.filter((dim) => dim.gate === gateKey)
+    const header = `### P${gate.priority} ${gate.label}（${gate.key}，${gateDims.length}维）`
+    const items = gateDims.map((dim) => formatAuditChecklistItem(dim, index++))
+    sections.push(`${header}\n${items.join("\n")}`)
+  }
+  return sections.join("\n\n")
+}
 
 const REVIEW_STAGES = [
   "阶段1：审查任务识别",
@@ -209,11 +257,14 @@ export function buildReviewPrompt(
   /** P2-IMP-07: hardInject 渲染门穿参（缺省 undefined → flag 默认 false，零行为变化）。 */
   hardInjectEnabled?: boolean,
 ): string {
-  const dimensions = characterOnly ? CHARACTER_REVIEW_DIMENSIONS : REVIEW_DIMENSIONS
+  const checklistSection = buildAuditChecklistSection(characterOnly)
   const modeTitle = characterOnly ? "角色一致性专项审查" : "阶段式深度审查工作流"
   const modeStages = characterOnly
     ? ["阶段1：角色提取", "阶段2：记忆库对照", "阶段3：脱离判定", "阶段4：二次复核"]
     : REVIEW_STAGES
+  const typeGuidance = characterOnly
+    ? "<必须使用上方审查维度清单中的规范维度 ID，如 character_consistency / knowledge_boundary / memory_consistency / secret_guarding / emotional_arc_consistency>"
+    : "<必须使用上方 37 维审查清单中的规范维度 ID，如 timeline_consistency / character_consistency / slop_explanation / thrill_density>"
   // 落点③：把 canon 图投影时序事实（携带 modality）组装为审查上下文，仅注入
   // belief/hypothesis/retconned 非 Assertive 模态；formerFacts 仅由 context-engine
   // 独立分块呈现（P0 护栏），不在此 spread。全 Assertive 或空 → 空串不注入。
@@ -242,7 +293,7 @@ ${characterOnly
     ].join("\n")}
 
 ${i18n.t("novel.reviewPrompt.reviewChapterInstruction")}
-${dimensions.map((key, i) => `${i + 1}. ${i18n.t(key)}`).join("\n")}
+${checklistSection}
 
 ${characterOnly ? "" : `${i18n.t("novel.reviewPrompt.specialChecksTitle")}
 - ${i18n.t("novel.reviewPrompt.specialChecks.mustDo")}
@@ -268,7 +319,7 @@ ${i18n.t("novel.reviewPrompt.outputFormat")}
   "issues": [
     {
       "severity": "error|warning|info",
-      "type": "character_consistency|timeline|foreshadowing|setting|plot|style",
+      "type": "${typeGuidance}",
       "message": "问题描述",
       "evidence": "正文片段",
       "relatedMemory": "相关记忆引用",
@@ -297,6 +348,19 @@ function buildGenreActivationSection(genre: string | undefined, characterOnly: b
   return `\n\n## 本轮审查维度激活集（按题材《${genre}》裁剪）\n仅以下维度参与阻断与修复路由（未列出的 Quality 维度本轮跳过）: ${labels}`
 }
 
+/**
+ * 审稿 JSON Schema 的 `issues[].type` 严格枚举集（OpenAI `strict: true` 与 Gemini 兼容）：
+ * 37 维规范 `AuditDimensionId` + 11 个 CORR-108 历史别名（去重重叠的 `character_consistency`）+ `'plot'` = 48 个唯一值。
+ */
+export const REVIEW_PAYLOAD_TYPE_ENUM: readonly string[] = [
+  ...new Set([
+    ...ALL_AUDIT_DIMENSION_IDS,
+    ...CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
+    ...CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
+    "plot",
+  ]),
+]
+
 export const REVIEW_PAYLOAD_JSON_SCHEMA: Record<string, unknown> = {
   type: "object",
   additionalProperties: false,
@@ -308,7 +372,7 @@ export const REVIEW_PAYLOAD_JSON_SCHEMA: Record<string, unknown> = {
         additionalProperties: false,
         properties: {
           severity: { type: "string", enum: ["error", "warning", "info"] },
-          type: { type: "string" },
+          type: { type: "string", enum: [...REVIEW_PAYLOAD_TYPE_ENUM] },
           message: { type: "string" },
           evidence: { type: "string" },
           relatedMemory: { type: "string" },

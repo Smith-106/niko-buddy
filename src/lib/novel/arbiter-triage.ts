@@ -71,6 +71,12 @@ export interface CompactStoreSummaryResult {
 const STRUCTURAL_TYPES = new Set([
   "consistency",
   "continuity",
+  "timeline",
+  "foreshadowing",
+  "setting",
+  "consistency_mechanical",
+  "contract",
+  "state_delta_light_check",
   "timeline_consistency",
   "character_consistency",
   "setting_consistency",

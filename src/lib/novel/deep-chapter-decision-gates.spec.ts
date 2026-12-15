@@ -4,6 +4,7 @@ import {
   createEmptyDecisionGate,
   emptyDecisionGates,
   buildDecisionGates,
+  collectGateBlockingIssues,
   collectBlockingIssues,
   collectRepairIssues,
   collectLiteraryPolishIssues,
@@ -12,6 +13,8 @@ import {
   type DeepChapterDecisionGate,
   type DeepChapterDecisionGates,
 } from "./deep-chapter-decision-gates"
+import { GATE_MAPPING } from "./audit-taxonomy"
+import { detectTimelineDrift, toConsistencyReviewResult } from "./deterministic-continuity-engine"
 import type { NovelReviewResult } from "./review-adapter"
 
 function makeFinding(
@@ -49,6 +52,9 @@ describe("deep-chapter-decision-gates.ts smoke", () => {
   })
   it("exports buildDecisionGates", () => {
     expect(buildDecisionGates).toBeDefined()
+  })
+  it("exports collectGateBlockingIssues", () => {
+    expect(collectGateBlockingIssues).toBeDefined()
   })
   it("exports collectBlockingIssues", () => {
     expect(collectBlockingIssues).toBeDefined()
@@ -250,5 +256,281 @@ describe("N-4 decideDraftAdoptionGate 真值矩阵与 Quality upgradedToFail 死
     expect(nonCorePartialGates.six_dim_status).toBe("partial_failed")
     expect(nonCorePartialGates.six_dim_core_failed).toBeUndefined()
     expect(decideDraftAdoptionGate(nonCorePartialGates, { reviewed: true })).toBe("passed")
+  })
+})
+
+describe("S1-A collectLiteraryPolishIssues — 覆盖全部 12 个 Quality 规范维且隔离 P0/P1", () => {
+  it("收集全部 12 个 GATE_MAPPING.quality.dimensionIds（含 consistency_of_voice）且排除 P0/P1 一致性告警", () => {
+    const qualityWarnings = GATE_MAPPING.quality.dimensionIds.map((dimId) =>
+      makeFinding("warning", dimId, `quality-warn:${dimId}`),
+    )
+    const qualityInfos = GATE_MAPPING.quality.dimensionIds.map((dimId) =>
+      makeFinding("info", dimId, `quality-info:${dimId}`),
+    )
+    const p0Warnings = [
+      makeFinding("warning", "consistency", "p0:consistency"),
+      makeFinding("warning", "character_consistency", "p0:character_consistency"),
+      makeFinding("warning", "timeline_consistency", "p0:timeline_consistency"),
+      makeFinding("warning", "plot_continuity", "p0:plot_continuity"),
+      makeFinding("warning", "consistency_mechanical", "p0:consistency_mechanical"),
+    ]
+    const p1Warnings = [
+      makeFinding("warning", "anti_ai", "p1:anti_ai"),
+      makeFinding("warning", "slop_explanation", "p1:slop_explanation"),
+    ]
+    const nonLiteraryQuality = [
+      makeFinding("warning", "other_quality_note", "other:warning"),
+      makeFinding("error", "consistency_of_voice", "quality-error:consistency_of_voice"),
+    ]
+
+    const gates = buildDecisionGates(
+      [...qualityWarnings, ...qualityInfos, ...p0Warnings, ...p1Warnings, ...nonLiteraryQuality],
+      0,
+      false,
+      undefined,
+      true,
+    )
+    const collected = collectLiteraryPolishIssues(gates)
+    const messages = collected.map((item) => item.message)
+
+    for (const dimId of GATE_MAPPING.quality.dimensionIds) {
+      expect(messages, `应收集 warning ${dimId}`).toContain(`quality-warn:${dimId}`)
+      expect(messages, `应收集 info ${dimId}`).toContain(`quality-info:${dimId}`)
+    }
+    expect(collected).toHaveLength(GATE_MAPPING.quality.dimensionIds.length * 2)
+    expect(messages).not.toContain("p0:consistency")
+    expect(messages).not.toContain("p0:character_consistency")
+    expect(messages).not.toContain("p0:timeline_consistency")
+    expect(messages).not.toContain("p0:plot_continuity")
+    expect(messages).not.toContain("p0:consistency_mechanical")
+    expect(messages).not.toContain("p1:anti_ai")
+    expect(messages).not.toContain("p1:slop_explanation")
+    expect(messages).not.toContain("other:warning")
+    expect(messages).not.toContain("quality-error:consistency_of_voice")
+  })
+})
+
+describe("S1-B tuili 零容忍阈值激活与 P0/P1 升级阻断矩阵", () => {
+  const makeMechanicalTimelineWarning = (): NovelReviewResult => {
+    const driftFindings = detectTimelineDrift(
+      [{ ref: "character:林默", chapter: 10, referencedChapter: 6 }],
+      10,
+    )
+    const [reviewItem] = toConsistencyReviewResult(driftFindings)
+    expect(reviewItem).toBeDefined()
+    expect(reviewItem!.type).toBe("consistency_mechanical")
+    expect(reviewItem!.severity).toBe("warning")
+    expect(reviewItem!.dimensionId).toBe("timeline_consistency")
+    return reviewItem!
+  }
+
+  it("tuili / mystery / 悬疑题材下，4 类时间线/因果链单条 warning 均触发 P0 升级并进入 collectBlockingIssues", () => {
+    const cases: Array<{ label: string; create: () => NovelReviewResult; expectedDim: "timeline_consistency" | "causal_chain" }> = [
+      { label: "mechanical timeline_drift (toConsistencyReviewResult)", create: makeMechanicalTimelineWarning, expectedDim: "timeline_consistency" },
+      { label: "legacy type='timeline'", create: () => makeFinding("warning", "timeline", "旧别名时间线告警"), expectedDim: "timeline_consistency" },
+      { label: "canonical type='timeline_consistency'", create: () => makeFinding("warning", "timeline_consistency", "规范时间线告警"), expectedDim: "timeline_consistency" },
+      { label: "canonical type='causal_chain'", create: () => makeFinding("warning", "causal_chain", "因果链断裂告警"), expectedDim: "causal_chain" },
+    ]
+
+    for (const genre of ["tuili", "mystery", "悬疑"] as const) {
+      for (const tc of cases) {
+        const finding = tc.create()
+        const gates = buildDecisionGates([finding], 0, false, genre, true)
+        expect(gates.consistency.status, `${genre}/${tc.label}`).toBe("failed")
+        expect(gates.consistency.verdict, `${genre}/${tc.label}`).toBe("fail")
+        expect(gates.consistency.upgraded_warning_dimensions, `${genre}/${tc.label}`).toEqual([tc.expectedDim])
+        expect(gates.overall, `${genre}/${tc.label}`).toBe("fail")
+        expect(isNonBlockingQualityUpgrade(gates), `${genre}/${tc.label}`).toBe(false)
+        expect(decideDraftAdoptionGate(gates, { reviewed: true }), `${genre}/${tc.label}`).toBe("blocked")
+
+        const blocking = collectBlockingIssues(gates)
+        expect(blocking, `${genre}/${tc.label}`).toHaveLength(1)
+        expect(blocking[0]).toBe(finding)
+      }
+    }
+  })
+
+  it("tuili 混杂多类 P0 告警与硬错误时：只收集命显式阈值的 warning 与全部 error，不误收普通 warning", () => {
+    const timelineWarn = makeFinding("warning", "timeline_consistency", "时间线漂移")
+    const charWarn = makeFinding("warning", "character_consistency", "普通人设提示")
+    const genericWarn = makeFinding("warning", "consistency", "宽口径一致性提示")
+    const charError = makeFinding("error", "character_consistency", "人设硬冲突")
+
+    const onlyWarnings = buildDecisionGates([timelineWarn, charWarn, genericWarn], 0, false, "tuili", true)
+    expect(onlyWarnings.consistency.status).toBe("failed")
+    expect(onlyWarnings.consistency.upgraded_warning_dimensions).toEqual(["timeline_consistency"])
+    expect(collectBlockingIssues(onlyWarnings)).toEqual([timelineWarn])
+
+    const mixedWithError = buildDecisionGates([charError, timelineWarn, charWarn], 0, false, "tuili", true)
+    expect(mixedWithError.consistency.status).toBe("failed")
+    expect(mixedWithError.consistency.upgraded_warning_dimensions).toEqual(["timeline_consistency"])
+    expect(collectBlockingIssues(mixedWithError)).toEqual([charError, timelineWarn])
+
+    const manualReview = buildDecisionGates([timelineWarn], 1, true, "tuili", true)
+    expect(manualReview.consistency.verdict).toBe("manual_review")
+    expect(manualReview.consistency.manual_review_required).toBe(true)
+    expect(manualReview.overall).toBe("manual_review")
+  })
+
+  it("xuanhuan / 省略 genre 下，P0/P1 warning（即使 >= 3 条）不触发默认阈值 3 升级且不进入 blocking", () => {
+    const p0Inputs: NovelReviewResult[][] = [
+      [makeMechanicalTimelineWarning()],
+      [makeFinding("warning", "timeline", "t-1")],
+      [
+        makeFinding("warning", "timeline_consistency", "tc-1"),
+        makeFinding("warning", "timeline_consistency", "tc-2"),
+        makeFinding("warning", "timeline_consistency", "tc-3"),
+      ],
+      [
+        makeFinding("warning", "causal_chain", "cc-1"),
+        makeFinding("warning", "causal_chain", "cc-2"),
+        makeFinding("warning", "causal_chain", "cc-3"),
+      ],
+    ]
+    const p1ThreeWarnings: NovelReviewResult[] = [
+      makeFinding("warning", "slop_explanation", "ai-1"),
+      makeFinding("warning", "slop_explanation", "ai-2"),
+      makeFinding("warning", "slop_explanation", "ai-3"),
+    ]
+
+    for (const genre of ["xuanhuan", undefined] as const) {
+      for (const findings of p0Inputs) {
+        const gates = buildDecisionGates(findings, 0, false, genre, true)
+        expect(gates.consistency.status).toBe("passed")
+        expect(gates.consistency.verdict).toBe("warning")
+        expect(gates.consistency.upgraded_warning_dimensions).toBeUndefined()
+        expect(gates.overall).toBe("warning")
+        expect(collectBlockingIssues(gates)).toEqual([])
+      }
+
+      const p1Gates = buildDecisionGates(p1ThreeWarnings, 0, false, genre, true)
+      expect(p1Gates.anti_ai.status).toBe("passed")
+      expect(p1Gates.anti_ai.verdict).toBe("warning")
+      expect(p1Gates.anti_ai.upgraded_warning_dimensions).toBeUndefined()
+      expect(collectBlockingIssues(p1Gates)).toEqual([])
+    }
+  })
+
+  it("P2 quality 3 条 warning 升级在 tuili / xuanhuan 下仍严格保持非阻断（collectBlockingIssues === []）", () => {
+    const threeQualityWarnings: NovelReviewResult[] = [
+      makeFinding("warning", "thrill_density", "q-1"),
+      makeFinding("warning", "pacing_tension", "q-2"),
+      makeFinding("warning", "reading_power", "q-3"),
+    ]
+    for (const genre of ["tuili", "xuanhuan", "悬疑"] as const) {
+      const gates = buildDecisionGates(threeQualityWarnings, 0, false, genre, true)
+      expect(gates.quality.status).toBe("failed")
+      expect(gates.quality.upgraded_warning_dimensions).toBeUndefined()
+      expect(collectBlockingIssues(gates)).toEqual([])
+      expect(isNonBlockingQualityUpgrade(gates)).toBe(true)
+      expect(decideDraftAdoptionGate(gates, { reviewed: true })).toBe("passed")
+    }
+
+    // 防御守卫：即使手工构造带 upgraded_warning_dimensions 的 quality failed 门，collectBlockingIssues 仍严格忽略 P2 warning
+    const forgedQualityGate: DeepChapterDecisionGates = {
+      consistency: makeGate({ status: "passed", verdict: "pass" }),
+      anti_ai: makeGate({ status: "passed", verdict: "pass" }),
+      quality: makeGate({
+        status: "failed",
+        verdict: "fail",
+        findings: threeQualityWarnings,
+        upgraded_warning_dimensions: ["thrill_density"],
+      }),
+      overall: "fail",
+    }
+    expect(collectBlockingIssues(forgedQualityGate)).toEqual([])
+  })
+})
+
+describe("STD-004 collectGateBlockingIssues — 单门阻断项收集单一真源", () => {
+  it("非 failed 门（pending / passed）恒返回空数组，即使含 error 或 upgraded_warning_dimensions", () => {
+    const errFinding = makeFinding("error", "consistency", "一致性硬错")
+    const warnFinding = makeFinding("warning", "timeline_consistency", "时间线告警")
+
+    for (const status of ["pending", "passed"] as const) {
+      const gate = makeGate({
+        status,
+        verdict: status === "pending" ? "pending" : "warning",
+        findings: [errFinding, warnFinding],
+        upgraded_warning_dimensions: ["timeline_consistency"],
+      })
+      expect(collectGateBlockingIssues(gate, "consistency")).toEqual([])
+      expect(collectGateBlockingIssues(gate, "anti_ai")).toEqual([])
+      expect(collectGateBlockingIssues(gate, "quality")).toEqual([])
+    }
+  })
+
+  it("failed 门收集全部 error finding，并过滤普通 warning 与 info", () => {
+    const errA = makeFinding("error", "character_consistency", "人设冲突")
+    const errB = makeFinding("error", "plot_continuity", "剧情断层")
+    const warn = makeFinding("warning", "character_consistency", "轻微语气告警")
+    const info = makeFinding("info", "consistency", "提示信息")
+
+    const consistencyGate = makeGate({
+      status: "failed",
+      verdict: "fail",
+      findings: [errA, warn, info, errB],
+    })
+    expect(collectGateBlockingIssues(consistencyGate, "consistency")).toEqual([errA, errB])
+
+    const qualityErr = makeFinding("error", "quality", "严重结构断裂")
+    const qualityWarn = makeFinding("warning", "pacing_tension", "节奏告警")
+    const qualityGate = makeGate({
+      status: "failed",
+      verdict: "fail",
+      findings: [qualityWarn, qualityErr],
+    })
+    expect(collectGateBlockingIssues(qualityGate, "quality")).toEqual([qualityErr])
+  })
+
+  it("failed P0/P1 门按 upgraded_warning_dimensions 收集升级 warning（兼容规范维与旧别名），不误收未升级 warning", () => {
+    const p0Err = makeFinding("error", "character_consistency", "人设硬错")
+    const p0UpgradedCanonical = makeFinding("warning", "timeline_consistency", "规范时间线告警")
+    const p0UpgradedAlias = makeFinding("warning", "timeline", "旧别名时间线告警")
+    const p0OrdinaryWarn = makeFinding("warning", "character_consistency", "普通人设告警")
+    const p0Info = makeFinding("info", "timeline_consistency", "时间线说明")
+
+    const p0Gate = makeGate({
+      status: "failed",
+      verdict: "fail",
+      findings: [p0Err, p0UpgradedCanonical, p0UpgradedAlias, p0OrdinaryWarn, p0Info],
+      upgraded_warning_dimensions: ["timeline_consistency"],
+    })
+    expect(collectGateBlockingIssues(p0Gate, "consistency")).toEqual([
+      p0Err,
+      p0UpgradedCanonical,
+      p0UpgradedAlias,
+    ])
+
+    const p1Upgraded = makeFinding("warning", "slop_explanation", "解释腔升级告警")
+    const p1Ordinary = makeFinding("warning", "translationese", "普通翻译腔告警")
+    const p1Gate = makeGate({
+      status: "failed",
+      verdict: "fail",
+      findings: [p1Upgraded, p1Ordinary],
+      upgraded_warning_dimensions: ["slop_explanation"],
+    })
+    expect(collectGateBlockingIssues(p1Gate, "anti_ai")).toEqual([p1Upgraded])
+  })
+
+  it("failed P2 quality 门严格排除所有 warning，即使手工传入 upgraded_warning_dimensions 亦不将其计为阻断项", () => {
+    const qualityWarn = makeFinding("warning", "thrill_density", "爽点密度告警")
+    const qualityErr = makeFinding("error", "reading_power", "阅读引力硬错")
+
+    const warnOnlyQuality = makeGate({
+      status: "failed",
+      verdict: "fail",
+      findings: [qualityWarn],
+      upgraded_warning_dimensions: ["thrill_density"],
+    })
+    expect(collectGateBlockingIssues(warnOnlyQuality, "quality")).toEqual([])
+
+    const mixedQuality = makeGate({
+      status: "failed",
+      verdict: "fail",
+      findings: [qualityWarn, qualityErr],
+      upgraded_warning_dimensions: ["thrill_density"],
+    })
+    expect(collectGateBlockingIssues(mixedQuality, "quality")).toEqual([qualityErr])
   })
 })

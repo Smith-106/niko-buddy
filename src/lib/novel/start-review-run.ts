@@ -17,7 +17,7 @@ import {
 import { persistRevisionFeedbackForChapter, pickRevisionFeedbackFromReviewResults } from "@/lib/novel/revision-feedback"
 import { saveGenerationHistoryEntry } from "@/lib/novel/generation-history"
 import { getFileStem } from "@/lib/path-utils"
-import type { NovelWikiStatePort } from "./host-port"
+import { getOptionalWikiState, type NovelWikiStatePort } from "./host-port"
 import { createReviewThinkingPublisher } from "./review-thinking-publisher"
 import { yieldToBrowserFrame } from "./yield-to-browser"
 
@@ -26,6 +26,7 @@ interface StartNovelReviewRunArgs {
   projectPath: string
   selectedFile: string
   t: TFunction
+  genre?: string
   onHistorySaved?: () => Promise<void> | void
   /**
    * ISS-20260709-023 (DC-7) 渐进式 DI: store 状态 API 注入。传入时直接使用,
@@ -72,6 +73,7 @@ export async function startNovelReviewRun({
   projectPath,
   selectedFile,
   t,
+  genre,
   onHistorySaved,
   storeActions,
 }: StartNovelReviewRunArgs): Promise<void> {
@@ -80,6 +82,8 @@ export async function startNovelReviewRun({
 
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
   const { setReviewRun, finishReviewRun, getReviewRun } = resolveReviewRunActions(storeActions)
+  // WARN-06：使用 getOptionalWikiState() 而非会抛错的 getWikiStorePort()，保障仅注入 storeActions 的单测兼容。
+  const resolvedGenre = genre?.trim() || getOptionalWikiState()?.novelConfig?.genre?.trim() || undefined
 
   const target = resolveReviewChapterTarget(fileContent, selectedFile)
   const runId = newReviewRunId()
@@ -96,6 +100,7 @@ export async function startNovelReviewRun({
       onThinking: (thinking) => {
         thinkingPublisher.publish(thinking)
       },
+      ...(resolvedGenre ? { genre: resolvedGenre } : {}),
     })
     thinkingPublisher.flush()
     // 53 号报告 P1-3: critic 防伪完成门 (open-write-studio 模式)。gate 失败

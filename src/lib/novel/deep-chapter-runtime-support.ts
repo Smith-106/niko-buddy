@@ -23,8 +23,6 @@ import type {
   ContextPack,
 } from "./context-engine"
 import {
-} from "./control-kernel"
-import {
   applyCachePrefix,
 } from "./deep-chapter-resolve"
 import {
@@ -67,8 +65,8 @@ import type {
   DeepChapterGenerationDeps,
   DeepChapterGenerationInput,
   DeepChapterGenerationResumeCheckpoint,
-  DeepChapterGenerationResumeStage,
 } from "./deep-chapter-generation"
+import type { DeepChapterGenerationResumeStage } from "./deep-chapter-types"
 
 export const REPEAT_CHECK_MIN_CHARS = 600
 /**
@@ -515,4 +513,94 @@ export async function safeBuildChapterContextPack(
     options?.onThinking?.("上下文包构建失败，已降级为空包并强制转人工复核（禁止静默自动采纳）")
     return createEmptyContextPackWithGap(userRequest, "context_pack_build", "datasource_error")
   }
+}
+
+/** UI 阶段短标签统一出口——checkpoint_stage raw 值 → 中文短标签（未知值标「未知阶段」不隐藏）。
+ * B2 回退说明：曾委托 stage-vocabulary.checkpointStageShortLabel，现就地内联，不依赖 untracked。
+ * 调用方（chat 面板/诊断面）展示恢复阶段时走此函数。 */
+type CanonicalStageInline =
+  | "context"
+  | "scene_breakdown"
+  | "task_brief"
+  | "draft"
+  | "review"
+  | "revision"
+  | "done"
+
+/** after_* → 规范阶段共享表。
+ * B2 说明：曾委托 stage-vocabulary canonic 映射，该模块系他人 P5 untracked（CI 缺失）
+ * 已回退为本文件内联表，行为等价。 */
+const AFTER_STAGE_TO_CANONICAL: Record<DeepChapterGenerationResumeStage, CanonicalStageInline> = {
+  after_context: "context",
+  after_scene_breakdown: "scene_breakdown",
+  after_task_brief: "task_brief",
+  after_draft: "draft",
+  after_review: "review",
+  after_revision: "revision",
+}
+
+const CANONICAL_SHORT_LABELS_INLINE: Record<CanonicalStageInline, string> = {
+  context: "上下文",
+  scene_breakdown: "场景拆解",
+  task_brief: "任务简报",
+  draft: "草稿",
+  review: "审稿",
+  revision: "修订",
+  done: "完成",
+}
+
+function checkpointStageShortLabelInline(stage: string): string {
+  // 显式区分规范阶段、after_* 恢复阶段与 started/completed 端点，并用自有属性检查防止原型链属性误命中。
+  if (Object.prototype.hasOwnProperty.call(CANONICAL_SHORT_LABELS_INLINE, stage)) {
+    return CANONICAL_SHORT_LABELS_INLINE[stage as CanonicalStageInline]
+  }
+  if (Object.prototype.hasOwnProperty.call(AFTER_STAGE_TO_CANONICAL, stage)) {
+    return CANONICAL_SHORT_LABELS_INLINE[AFTER_STAGE_TO_CANONICAL[stage as DeepChapterGenerationResumeStage]]
+  }
+  if (stage === "started") return CANONICAL_SHORT_LABELS_INLINE.context
+  if (stage === "completed") return CANONICAL_SHORT_LABELS_INLINE.done
+  return stage.trim().length > 0 ? `未知阶段(${stage.slice(0, 24)})` : "上下文"
+}
+
+export function stageShortLabelForDisplay(
+  stage: DeepChapterGenerationResumeStage | "started" | "completed" | string | null | undefined,
+): string {
+  if (stage === null || stage === undefined) return "上下文"
+  return checkpointStageShortLabelInline(String(stage))
+}
+
+export interface DeepChapterObservabilitySink {
+  setMetricsFilePath: (path: string) => void
+  setContinuityMetricsFilePath: (path: string) => void
+  getMetricsTraceId: () => string
+  setMetricsTraceId: (id: string) => void
+  getLogTraceId: () => string
+  setLogTraceId: (id: string) => void
+}
+
+/**
+ * 为单次深章生成绑定可观测性输出路径与 runTraceId，并返回幂等 restore 函数。
+ * restore 仅在全局 traceId 仍等于本次 runTraceId 时回退先前值，避免覆盖并发或后续任务的 traceId。
+ */
+export function bindDeepChapterObservability(
+  projectPath: string,
+  chapterNumber: number | undefined,
+  sink: DeepChapterObservabilitySink,
+): { runTraceId: string; restoreTrace: () => void } {
+  const normalizedRoot = projectPath.replace(/\\/g, "/")
+  sink.setMetricsFilePath(`${normalizedRoot}/.novel/metrics.jsonl`)
+  sink.setContinuityMetricsFilePath(`${normalizedRoot}/.novel/continuity-metrics.jsonl`)
+  const prevMetricsTraceId = sink.getMetricsTraceId()
+  const prevLogTraceId = sink.getLogTraceId()
+  const runTraceId = `ch${chapterNumber ?? "?"}`
+  sink.setMetricsTraceId(runTraceId)
+  sink.setLogTraceId(runTraceId)
+  let restored = false
+  const restoreTrace = () => {
+    if (restored) return
+    restored = true
+    if (sink.getMetricsTraceId() === runTraceId) sink.setMetricsTraceId(prevMetricsTraceId)
+    if (sink.getLogTraceId() === runTraceId) sink.setLogTraceId(prevLogTraceId)
+  }
+  return { runTraceId, restoreTrace }
 }

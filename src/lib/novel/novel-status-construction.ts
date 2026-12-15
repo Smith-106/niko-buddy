@@ -84,9 +84,31 @@ function emptyDecisionGates(): NovelSessionStatus["decision_gates"] {
   }
 }
 
+type DecisionGateEntry = NovelSessionStatus["decision_gates"]["consistency"]
+type UpgradedWarningDimension = NonNullable<DecisionGateEntry["upgraded_warning_dimensions"]>[number]
+type SixDimGateStatus = NonNullable<DeepChapterDecisionGates["six_dim_status"]>
+
+const VALID_SIX_DIM_STATUS_MAP: Readonly<Record<SixDimGateStatus, true>> = {
+  complete: true,
+  partial_failed: true,
+  failed: true,
+  skipped: true,
+}
+
+const VALID_SIX_DIM_STATUSES: ReadonlySet<string> = new Set(Object.keys(VALID_SIX_DIM_STATUS_MAP))
+
+function isValidSixDimStatus(value: unknown): value is SixDimGateStatus {
+  return typeof value === "string" && VALID_SIX_DIM_STATUSES.has(value)
+}
+
 function cloneDecisionGateEntry(
-  entry?: Partial<NovelSessionStatus["decision_gates"]["consistency"]>,
-): NovelSessionStatus["decision_gates"]["consistency"] {
+  entry?: Partial<DecisionGateEntry>,
+): DecisionGateEntry {
+  const upgradedWarningDimensions = Array.isArray(entry?.upgraded_warning_dimensions)
+    ? entry.upgraded_warning_dimensions.filter(
+        (dim): dim is UpgradedWarningDimension => typeof dim === "string" && dim.trim().length > 0,
+      )
+    : undefined
   return {
     status: entry?.status ?? "pending",
     verdict: entry?.verdict ?? (entry?.status === "failed" ? "fail" : entry?.status === "passed" ? "pass" : "pending"),
@@ -95,6 +117,9 @@ function cloneDecisionGateEntry(
     retry_count: typeof entry?.retry_count === "number" ? entry.retry_count : 0,
     updated_at: typeof entry?.updated_at === "string" ? entry.updated_at : undefined,
     manual_review_required: entry?.manual_review_required === true ? true : undefined,
+    ...(upgradedWarningDimensions && upgradedWarningDimensions.length > 0
+      ? { upgraded_warning_dimensions: upgradedWarningDimensions }
+      : {}),
   }
 }
 
@@ -114,12 +139,18 @@ export function cloneDecisionGates(
         : consistency.status === "pending" || antiAi.status === "pending" || quality.status === "pending"
           ? "pending"
           : "pass"
+  const rawSixDimStatus: unknown = gates?.six_dim_status
+  const sixDimStatus = isValidSixDimStatus(rawSixDimStatus) ? rawSixDimStatus : undefined
+  const sixDimCoreFailed =
+    typeof gates?.six_dim_core_failed === "boolean" ? gates.six_dim_core_failed : undefined
   return {
     ...base,
     consistency,
     anti_ai: antiAi,
     quality,
     overall,
+    ...(sixDimStatus !== undefined ? { six_dim_status: sixDimStatus } : {}),
+    ...(sixDimCoreFailed !== undefined ? { six_dim_core_failed: sixDimCoreFailed } : {}),
   }
 }
 

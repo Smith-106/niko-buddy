@@ -1029,6 +1029,20 @@ export function getUpgradeThreshold(genre: string | undefined, dimensionId: Audi
 }
 
 /**
+ * 查询显式注册的题材级升级阈值 (纯函数).
+ * 仅命中 GENRE_UPGRADE_THRESHOLDS 表项时返回对应阈值，绝不回退 DEFAULT_UPGRADE_THRESHOLD，
+ * 供 P0/P1 门控按显式零容忍/定制阈值升级使用，避免未注册题材被默认阈值误升 fail。
+ */
+export function getExplicitUpgradeThreshold(
+  genre: string | undefined,
+  dimensionId: AuditDimensionId,
+): number | undefined {
+  const normalized = normalizeAuditGenre(genre)
+  if (!normalized) return undefined
+  return GENRE_UPGRADE_THRESHOLDS[`${normalized}:${dimensionId}`]
+}
+
+/**
  * 查询题材级 repair_scope (纯函数). 未注册返回 DEFAULT_REPAIR_SCOPE.
  */
 export function getRepairScope(genre: string | undefined, dimensionId: AuditDimensionId): RepairScope {

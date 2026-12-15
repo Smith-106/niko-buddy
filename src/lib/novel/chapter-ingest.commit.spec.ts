@@ -94,8 +94,6 @@ const moduleMocks = vi.hoisted(() => ({
   buildEntityLinkIndex: vi.fn(),
   resolveEntityLink: vi.fn(),
   extractEntitySummary: vi.fn(),
-  planAddOpsFromCanonFacts: vi.fn(),
-  applyMemoryOps: vi.fn(),
   embedPage: vi.fn(),
   replayPendingQueue: vi.fn(),
   runCanonDualWriteHook: vi.fn(),
@@ -160,10 +158,6 @@ vi.mock("@/lib/dedup", async (importOriginal) => {
   }
 })
 
-vi.mock("./memory-op", () => ({
-  planAddOpsFromCanonFacts: (...args: unknown[]) => moduleMocks.planAddOpsFromCanonFacts(...args),
-  applyMemoryOps: (...args: unknown[]) => moduleMocks.applyMemoryOps(...args),
-}))
 
 vi.mock("@/lib/embedding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/embedding")>()
@@ -295,8 +289,6 @@ beforeEach(() => {
   moduleMocks.buildEntityLinkIndex.mockReturnValue({})
   moduleMocks.resolveEntityLink.mockReturnValue(null)
   moduleMocks.extractEntitySummary.mockReturnValue(null)
-  moduleMocks.planAddOpsFromCanonFacts.mockReturnValue([])
-  moduleMocks.applyMemoryOps.mockReturnValue([])
   moduleMocks.embedPage.mockResolvedValue(undefined)
   moduleMocks.replayPendingQueue.mockResolvedValue({ queued: 0, remaining: 0, divergences: [] })
   moduleMocks.runCanonDualWriteHook.mockResolvedValue(undefined)
@@ -459,27 +451,6 @@ describe("ingestChapter — 提交后晋升重试队列排空（v2.35 TASK-005�
 })
 
 describe("ingestChapter — 提交阶段 facts-store 非致命降级（拆分边界 3）", () => {
-  it("warns and continues when facts-store plan throws", async () => {
-    moduleMocks.planAddOpsFromCanonFacts.mockImplementation(() => {
-      throw new Error("plan boom")
-    })
-    mockLlmJsonResponse(llmSnapshotJson({ newCanonFacts: ["主角佩剑名为黑剑"] }))
-    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot).not.toBeNull()
-    // 提交点（snapshot 落盘）不被 facts-store 失败阻断
-    expect(fsMocks.writeFilesAtomic).toHaveBeenCalled()
-  })
-
-  it("warns and continues when applyMemoryOps throws", async () => {
-    moduleMocks.planAddOpsFromCanonFacts.mockReturnValue([{ op: "ADD", id: "f1" }])
-    moduleMocks.applyMemoryOps.mockImplementation(() => {
-      throw new Error("apply boom")
-    })
-    mockLlmJsonResponse(llmSnapshotJson({ newCanonFacts: ["主角佩剑名为黑剑"] }))
-    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
-    expect(result.snapshot).not.toBeNull()
-  })
-
   it("runs the canon dual-write hook on the final chapter", async () => {
     // runCanonDualWriteHook 是母模块内部直调（不经 mock 边界），因此断言其可观测后果：
     // 传入 deps 时钩子被执行且不阻断主链（钩子内部有自己的非致命 try/catch）。

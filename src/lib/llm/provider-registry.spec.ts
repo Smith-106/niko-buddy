@@ -36,7 +36,7 @@ import {
   FatalError,
   type ProjectModelConfig,
   type RoleModelMap,
-} from "@/lib/llm/model-resolver"
+} from "@/test-helpers/eval/model-resolver"
 import type { LlmConfig } from "@/stores/wiki-store"
 
 // ============================================================================
@@ -261,8 +261,8 @@ describe("resolveRoleModel (纯函数)", () => {
 
   it("默认态（未配置任何角色字段）全部解析为空串——由调用方回退会话模型", () => {
     // TASK-009 之后「全角色单模型」不再是 resolveRoleModel 的职责：
-    // 所有角色解析为空串 = 「没有项目级覆盖」，调用方（deep-chapter-route-shell /
-    // premium-execution）各自回退到**同一个**会话 / 写作模型，故行为仍等价于旧的全绑单模型。
+    // 所有角色解析为空串 = 「没有项目级覆盖」，调用方（如 premium-execution）
+    // 各自回退到**同一个**会话 / 写作模型，故行为仍等价于旧的全绑单模型。
     const config: ProjectModelConfig = {}
     for (const role of ["writer", "critic", "reviser", "arbiter", "judge"] as const) {
       expect(resolveRoleModel(role, config)).toBe("")
