@@ -10,6 +10,8 @@ export { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOT
 export type { ExplicitSkillRef, PartitionedRuntimeSkills, ResolveRuntimeSkillsInput, ResolveRuntimeSkillsResult, RuntimeSkillStage } from "../runtime-skill-resolver"
 export { BUILT_IN_CRAFT_PRESETS, CUSTOM_CRAFT_PRESETS_FILE, NOVEL_CONFIG_RELATIVE_FILE, PRESET_BACKUPS_DIR, PRESET_JOURNAL_FILE, applyCraftPresetToProject, computeMissingPresetSkills, findCraftPresetById, loadCraftPresetJournal, loadCustomCraftPresets, mergeFencedPresetHint, parseCustomCraftPresetsJson, rollbackLastCraftPreset, saveCustomCraftPresets, stripFencedPresetHint } from "../craft-preset-applier"
 export type { ApplyCraftPresetOptions, ApplyCraftPresetResult, CraftPresetDefinition, CraftPresetJournalEntry, CraftPresetJournalFile, RollbackCraftPresetResult } from "../craft-preset-applier"
+export { OUT_OF_BOX_WRITING_PRESETS, applyOutOfBoxWritingPresetBestEffort, resolveDefaultWritingPresetId } from "../writing-presets"
+export type { ApplyOutOfBoxWritingPresetResult, CuratedWritingPresetId, OutOfBoxWritingPresetId, OutOfBoxWritingPresetOption, WritingPresetWizardTone } from "../writing-presets"
 export { ASSET_LIBRARY_DIRNAME, AssetLibraryStoreError, assetLibraryFilePath, loadAllAssetLibrarySnapshots, loadAssetLibrarySnapshot, saveAssetLibraryArtifact, loadAssetLibraryArtifact } from "../asset-library-store"
 export type { AssetLibrarySnapshot, AssetLibraryStoreDeps } from "../asset-library-store"
 export { PROMPTS } from "../prompt-templates"

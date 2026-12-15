@@ -20,6 +20,8 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { CreateProjectDialog } from "./create-project-dialog"
+import { WELCOME_WIZARD_TONE_KEY } from "./welcome-wizard"
+import type { ApplyOutOfBoxWritingPresetResult, OutOfBoxWritingPresetId } from "@/lib/novel/skills"
 import type { WikiProject } from "@/types/wiki"
 
 const mocks = vi.hoisted(() => {
@@ -54,6 +56,13 @@ const mocks = vi.hoisted(() => {
     isTauri: vi.fn(() => true),
     pickDirectory: vi.fn<(dir?: string) => Promise<string | null>>(async () => null),
     buildDefaultNovelDir: vi.fn<(p: string) => string>((p: string) => (p.startsWith("C:") ? "C:\\QM-BOOK" : "D:\\QM-BOOK")),
+    applyOutOfBoxWritingPresetBestEffort: vi.fn<
+      (projectPath: string, presetId: OutOfBoxWritingPresetId) => Promise<ApplyOutOfBoxWritingPresetResult>
+    >(async (_projectPath, presetId) => ({
+      applied: presetId !== "none",
+      presetId,
+      ...(presetId === "none" ? { skipped: true } : {}),
+    })),
     onCreated: vi.fn(),
     onOpenChange: vi.fn(),
   }
@@ -115,6 +124,15 @@ vi.mock("@/lib/default-paths", () => ({
   buildDefaultNovelDir: mocks.buildDefaultNovelDir,
 }))
 
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
+  return {
+    ...actual,
+    applyOutOfBoxWritingPresetBestEffort: (...args: [string, OutOfBoxWritingPresetId]) =>
+      mocks.applyOutOfBoxWritingPresetBestEffort(...args),
+  }
+})
+
 async function flushAsync(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -154,6 +172,7 @@ afterEach(() => {
 beforeEach(() => {
   setupDomGlobals()
   vi.clearAllMocks()
+  localStorage.removeItem(WELCOME_WIZARD_TONE_KEY)
   mocks.wikiState.novelMode = false
   mocks.wikiState.llmConfig = undefined
   mocks.isTauri.mockReturnValue(true)
@@ -161,6 +180,11 @@ beforeEach(() => {
   mocks.buildDefaultNovelDir.mockImplementation((p: string) =>
     p.startsWith("C:") ? "C:\\QM-BOOK" : "D:\\QM-BOOK",
   )
+  mocks.applyOutOfBoxWritingPresetBestEffort.mockImplementation(async (_projectPath, presetId) => ({
+    applied: presetId !== "none",
+    presetId,
+    ...(presetId === "none" ? { skipped: true } : {}),
+  }))
 })
 
 describe("CreateProjectDialog", () => {
@@ -624,6 +648,137 @@ describe("CreateProjectDialog", () => {
 
     expect(mocks.createProject).toHaveBeenCalledWith("AcpZeroKeyBook", "C:/QM-BOOK")
     expect(mocks.onCreated).toHaveBeenCalledWith(
+      { id: "proj-1", name: "Novel", path: "C:\\books\\novel" },
+      { landingView: "antigravityAcp" },
+    )
+  })
+
+  it("P1-D [UI-observable]：novelMode 关闭时不渲染预设选择器且建项不触发应用；开启时渲染 4 套预设并按向导题材选中默认推荐", async () => {
+    mocks.wikiState.novelMode = false
+    const { rerender } = renderDialog(true)
+    await flushAsync()
+    expect(screen.queryByTestId("create-project-writing-preset-picker")).not.toBeInTheDocument()
+
+    fireEvent.change(nameInput(), { target: { value: "WikiOnlyBook" } })
+    fireEvent.submit(formOf())
+    await flushAsync()
+    expect(mocks.applyOutOfBoxWritingPresetBestEffort).not.toHaveBeenCalled()
+
+    // 开启 novelMode 且向导题材为 mystery → 默认推荐并选中 deathgame-puzzle
+    localStorage.setItem(WELCOME_WIZARD_TONE_KEY, "mystery")
+    mocks.wikiState.novelMode = true
+    rerender(
+      <CreateProjectDialog
+        open={true}
+        onOpenChange={mocks.onOpenChange}
+        onCreated={mocks.onCreated}
+      />,
+    )
+    await flushAsync()
+
+    const picker = screen.getByTestId("create-project-writing-preset-picker")
+    expect(picker).toBeInTheDocument()
+    expect(screen.getByTestId("writing-preset-option-commercial-thrill")).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByTestId("writing-preset-option-deathgame-puzzle")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("writing-preset-recommended-deathgame-puzzle")).toBeInTheDocument()
+    expect(screen.getByTestId("writing-preset-option-cuttlefish-mystery")).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByTestId("writing-preset-option-literary-wuxia-history")).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByTestId("writing-preset-option-none")).toHaveAttribute("aria-pressed", "false")
+
+    // 桌面冒烟选择器守卫：#name、#path 与唯一 [role="dialog"] button[type="submit"] 持续完好
+    expect(document.querySelector("#name")).toBeTruthy()
+    expect(document.querySelector("#path")).toBeTruthy()
+    const submitButtons = document.querySelectorAll('[role="dialog"] button[type="submit"]')
+    expect(submitButtons).toHaveLength(1)
+  })
+
+  it("P1-D [UI-observable]：手动切换预设后尊重用户选择、提交按所选 presetId 应用，并在关闭重开后复位推荐默认", async () => {
+    localStorage.setItem(WELCOME_WIZARD_TONE_KEY, "scifi")
+    mocks.wikiState.novelMode = true
+    const { rerender } = renderDialog(true)
+    await flushAsync()
+
+    expect(screen.getByTestId("writing-preset-option-cuttlefish-mystery")).toHaveAttribute("aria-pressed", "true")
+
+    // 用户手动切换到文学正剧预设
+    fireEvent.click(screen.getByTestId("writing-preset-option-literary-wuxia-history"))
+    expect(screen.getByTestId("writing-preset-option-literary-wuxia-history")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("writing-preset-option-cuttlefish-mystery")).toHaveAttribute("aria-pressed", "false")
+
+    // 向导题材变动时仍尊重已手动选定的预设
+    localStorage.setItem(WELCOME_WIZARD_TONE_KEY, "mystery")
+    rerender(
+      <CreateProjectDialog
+        open={true}
+        onOpenChange={mocks.onOpenChange}
+        onCreated={mocks.onCreated}
+      />,
+    )
+    expect(screen.getByTestId("writing-preset-option-literary-wuxia-history")).toHaveAttribute("aria-pressed", "true")
+
+    // 提交后精确传递用户选择的 presetId
+    fireEvent.change(nameInput(), { target: { value: "HistorySaga" } })
+    fireEvent.submit(formOf())
+    await flushAsync()
+    expect(mocks.applyOutOfBoxWritingPresetBestEffort).toHaveBeenCalledWith(
+      "C:/books/novel",
+      "literary-wuxia-history",
+    )
+    expect(mocks.onCreated).toHaveBeenCalledTimes(1)
+
+    // 关闭并重开后复位为当前向导题材对应的推荐预设（mystery → deathgame-puzzle）
+    fireEvent.click(screen.getByTestId("writing-preset-option-none"))
+    expect(screen.getByTestId("writing-preset-option-none")).toHaveAttribute("aria-pressed", "true")
+    rerender(
+      <CreateProjectDialog
+        open={false}
+        onOpenChange={mocks.onOpenChange}
+        onCreated={mocks.onCreated}
+      />,
+    )
+    rerender(
+      <CreateProjectDialog
+        open={true}
+        onOpenChange={mocks.onOpenChange}
+        onCreated={mocks.onCreated}
+      />,
+    )
+    await flushAsync()
+    expect(screen.getByTestId("writing-preset-option-deathgame-puzzle")).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("P1-D：预设应用失败（best-effort 返回 error）与选择跳过（none）及零 Key ACP 建项均不阻断 onCreated", async () => {
+    mocks.wikiState.novelMode = true
+    mocks.applyOutOfBoxWritingPresetBestEffort.mockResolvedValueOnce({
+      applied: false,
+      presetId: "commercial-thrill",
+      error: "disk write failed",
+    })
+
+    renderDialog(true)
+    await flushAsync()
+
+    // 1. 普通提交且 best-effort 应用失败 → 仍正常回调 onCreated 与关闭弹窗
+    fireEvent.change(nameInput(), { target: { value: "ResilientBook" } })
+    fireEvent.submit(formOf())
+    await flushAsync()
+    expect(mocks.applyOutOfBoxWritingPresetBestEffort).toHaveBeenCalledWith(
+      "C:/books/novel",
+      "commercial-thrill",
+    )
+    expect(mocks.onCreated).toHaveBeenCalledTimes(1)
+    expect(mocks.onOpenChange).toHaveBeenCalledWith(false)
+
+    // 2. 选择「暂不应用预设」并通过零 Key ACP 按钮建项 → 透传 "none" 与 landingView
+    fireEvent.click(screen.getByTestId("writing-preset-option-none"))
+    fireEvent.change(nameInput(), { target: { value: "AcpNoPresetBook" } })
+    fireEvent.click(screen.getByTestId("create-project-open-acp"))
+    await flushAsync()
+    expect(mocks.applyOutOfBoxWritingPresetBestEffort).toHaveBeenLastCalledWith(
+      "C:/books/novel",
+      "none",
+    )
+    expect(mocks.onCreated).toHaveBeenLastCalledWith(
       { id: "proj-1", name: "Novel", path: "C:\\books\\novel" },
       { landingView: "antigravityAcp" },
     )

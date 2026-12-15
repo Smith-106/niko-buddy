@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
@@ -18,6 +18,13 @@ import { isTauri, pickDirectory } from "@/lib/platform"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { buildDefaultNovelDir } from "@/lib/default-paths"
 import { assessLlmHealth } from "@/lib/llm-health"
+import {
+  applyOutOfBoxWritingPresetBestEffort,
+  resolveDefaultWritingPresetId,
+  type OutOfBoxWritingPresetId,
+} from "@/lib/novel/skills"
+import { CreateProjectLlmServiceSection } from "./create-project-llm-service-section"
+import { CreateProjectWritingPresetPicker } from "./create-project-writing-preset-picker"
 import {
   WELCOME_WIZARD_TONE_KEY,
   WRITER_GENRE_TONES,
@@ -78,6 +85,17 @@ async function resolveUntitledName(parentDir: string): Promise<string> {
   return `${base} ${i}`
 }
 
+async function resolveDefaultParentDir(): Promise<string> {
+  let defaultPath = buildDefaultNovelDir("")
+  try {
+    const executableDir = await getExecutableDir()
+    defaultPath = buildDefaultNovelDir(executableDir)
+  } catch {
+    // Keep fallback path.
+  }
+  return defaultPath
+}
+
 export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onConfigureLlm }: CreateProjectDialogProps) {
   const { t } = useTranslation()
   const [name, setName] = useState("")
@@ -91,6 +109,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const defaultTemplateId = novelMode ? "novel-demo" : "general"
   const [selectedTemplateId, setSelectedTemplateId] = useState(defaultTemplateId)
   const templateTouchedRef = useRef(false)
+  const recommendedWritingPresetId = resolveDefaultWritingPresetId(wizardTone)
+  const [selectedWritingPresetId, setSelectedWritingPresetId] = useState<OutOfBoxWritingPresetId>(
+    recommendedWritingPresetId,
+  )
+  const presetTouchedRef = useRef(false)
   const pathTouchedRef = useRef(false)
   const setOutputLanguage = useWikiStore((s) => s.setOutputLanguage)
 
@@ -99,15 +122,21 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       setSelectedTemplateId(defaultTemplateId)
     }
   }, [defaultTemplateId])
+  useEffect(() => {
+    if (!isOpen) {
+      presetTouchedRef.current = false
+      return
+    }
+    if (!presetTouchedRef.current) {
+      setSelectedWritingPresetId(recommendedWritingPresetId)
+    }
+  }, [isOpen, recommendedWritingPresetId])
   // J01-T01 (F-007)：模型服务健康检查——建项时可见 LLM 状态，可展开配置或明示跳过。
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   // 未配 key 时默认展开模型服务（第一小时：配了 key 的老用户保持折叠不打扰）。
   const [llmExpanded, setLlmExpanded] = useState(() => !assessLlmHealth(useWikiStore.getState().llmConfig).canWrite)
-  // PAT-U5（ISS-20260712-006 batch-2）：折叠触发点补 aria-controls + region。
-  const llmPanelId = useId()
   const llmHealth = assessLlmHealth(llmConfig)
-  const llmTone = llmHealth.canWrite ? "text-success-foreground" : "text-warning-foreground"
   const hasName = name.trim().length > 0
   const hasPath = path.trim().length > 0
   const currentStep = !hasName ? 0 : !hasPath ? 1 : llmHealth.canWrite || creating ? 3 : 2
@@ -117,17 +146,6 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
     t("project.stepLlm", { defaultValue: "模型服务" }),
     t("project.stepCreate", { defaultValue: "创建" }),
   ]
-
-  async function resolveDefaultParentDir(): Promise<string> {
-    let defaultPath = buildDefaultNovelDir("")
-    try {
-      const executableDir = await getExecutableDir()
-      defaultPath = buildDefaultNovelDir(executableDir)
-    } catch {
-      // Keep fallback path.
-    }
-    return defaultPath
-  }
 
   useEffect(() => {
     if (!isOpen) {
@@ -216,6 +234,10 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       setOutputLanguage(lang)
       await saveOutputLanguage(lang, project.id)
 
+      if (novelMode) {
+        await applyOutOfBoxWritingPresetBestEffort(pp, selectedWritingPresetId)
+      }
+
       if (landingView) {
         onCreated(project, { landingView })
       } else {
@@ -227,6 +249,8 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       pathTouchedRef.current = false
       templateTouchedRef.current = false
       setSelectedTemplateId(defaultTemplateId)
+      presetTouchedRef.current = false
+      setSelectedWritingPresetId(recommendedWritingPresetId)
     } catch (err) {
       // 本地化引导 + 原始诊断：统一走 formatOperationError，避免 raw String(err) / [object Object]。
       setError(formatOperationError(t, err))
@@ -291,6 +315,17 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
                 </p>
               ) : null}
             </div>
+            {novelMode ? (
+              <CreateProjectWritingPresetPicker
+                selected={selectedWritingPresetId}
+                recommendedId={recommendedWritingPresetId}
+                disabled={creating}
+                onSelect={(id) => {
+                  presetTouchedRef.current = true
+                  setSelectedWritingPresetId(id)
+                }}
+              />
+            ) : null}
             <div className="flex flex-col gap-2">
               <Label htmlFor="path">{t("project.parentDir")}</Label>
               <div className="flex gap-2">
@@ -317,50 +352,19 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
               </div>
             </div>
             {/* J01-T01：模型服务状态——可展开，不阻塞创建，但明示跳过后果 */}
-            <div className="rounded-md border px-3 py-2">
-              <button
-                type="button"
-                className="flex w-full items-center justify-between text-left text-sm"
-                onClick={() => setLlmExpanded((v) => !v)}
-                aria-expanded={llmExpanded}
-                aria-controls={llmPanelId}
-              >
-                <span className="flex items-center gap-2">
-                  <span className={llmTone}>●</span>
-                  <span>{t("project.llmService")}</span>
-                  <span className={`text-xs ${llmTone}`}>{llmHealth.label}</span>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {t(llmExpanded ? "project.llmServiceCollapse" : "project.llmServiceExpand")}
-                </span>
-              </button>
-              {llmExpanded && (
-                <div id={llmPanelId} role="region" aria-label={t("project.llmService")} className="mt-2 flex flex-col gap-2 border-t pt-2 text-xs text-muted-foreground">
-                  {!llmHealth.canWrite && llmHealth.nextStep && (
-                    <p>{llmHealth.nextStep}</p>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        onOpenChange(false)
-                        if (onConfigureLlm) {
-                          onConfigureLlm()
-                        } else {
-                          setActiveView("settings")
-                        }
-                      }}
-                    >
-                      {t("project.llmConfigure")}
-                    </Button>
-                    <span>{t("project.llmSkipHint")}</span>
-                  </div>
-                  <p className="text-muted-foreground">{t("project.llmAntigravityHint")}</p>
-                </div>
-              )}
-            </div>
+            <CreateProjectLlmServiceSection
+              llmHealth={llmHealth}
+              expanded={llmExpanded}
+              onToggleExpanded={() => setLlmExpanded((v) => !v)}
+              onConfigureClick={() => {
+                onOpenChange(false)
+                if (onConfigureLlm) {
+                  onConfigureLlm()
+                } else {
+                  setActiveView("settings")
+                }
+              }}
+            />
             {error && <p className="text-sm text-destructive">{error}</p>}
           </div>
           <DialogFooter className="shrink-0 flex-wrap gap-2 border-t pt-3">
