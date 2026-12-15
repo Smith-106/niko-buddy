@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import zhLocale from "@/i18n/zh.json"
+import enLocale from "@/i18n/en.json"
 import { BUILT_IN_CRAFT_PRESETS } from "./craft-preset-applier"
 import {
   OUT_OF_BOX_WRITING_PRESETS,
@@ -48,12 +50,33 @@ describe("writing-presets (P1-D)", () => {
       "cuttlefish-mystery",
       "literary-wuxia-history",
     ])
+    const zhPresets = zhLocale.project.writingPreset as Record<
+      string,
+      { label: string; description: string; tags: Record<string, string> }
+    >
+    const enPresets = enLocale.project.writingPreset as Record<
+      string,
+      { label: string; description: string; tags: Record<string, string> }
+    >
     for (const preset of OUT_OF_BOX_WRITING_PRESETS) {
       expect(builtInIds.has(preset.id)).toBe(true)
       expect(preset.label.trim().length).toBeGreaterThan(0)
       expect(preset.description.trim().length).toBeGreaterThan(0)
-      expect(preset.genreTags.length).toBeGreaterThan(0)
+      expect(preset.genreTags).toHaveLength(3)
+      expect(preset.genreTagKeys).toHaveLength(preset.genreTags.length)
+      expect(new Set(preset.genreTagKeys).size).toBe(preset.genreTagKeys.length)
       expect(preset.recommendedTones.length).toBeGreaterThan(0)
+
+      const zhTags = zhPresets[preset.id]?.tags
+      const enTags = enPresets[preset.id]?.tags
+      expect(zhTags).toBeDefined()
+      expect(enTags).toBeDefined()
+      preset.genreTagKeys.forEach((tagKey, index) => {
+        expect(tagKey).toMatch(/^[a-z][A-Za-z0-9]+$/)
+        expect(zhTags[tagKey]).toBe(preset.genreTags[index])
+        expect(enTags[tagKey]?.trim().length).toBeGreaterThan(0)
+        expect(enTags[tagKey]).not.toMatch(/[\u4e00-\u9fff]/)
+      })
     }
   })
 

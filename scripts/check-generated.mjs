@@ -16,8 +16,8 @@
  *   6. module-atlas.generated.json     生成器 --out 临时路径重生成 + 字节比对
  *                                      （模块地图必须与源码 import 图一致，禁止手工编辑）
  *   7. internal-eval-set.generated.json 生成器 --check 模式无漂移 + fixture/view builtFrom 对齐
- *   8. anti-ai-calibrated-index.generated.json 不可逆统计索引静态合规（零原文/key<=3/零 unlicensed-ref）
- *                                      + 本地存在 ../../docs/p0/corpus 时生成器 --check 强一致校验
+ *   8. anti-ai-calibrated-index.generated.json 无条件委托生成器 --check（静态合规：150 KB/CJK 2-3gram/
+ *                                      零孤例/punctuation/totals/键排序/零原文 + 有语料时逐字节重算比对）
  *
  * 实现纪律（R11 防御）：所有比较走「临时路径 + 字节比对」，禁止 git diff --exit-code。
  *
@@ -536,145 +536,38 @@ function checkInternalEvalSet() {
 }
 
 // ---------------------------------------------------------------------------
-// 检查 8：anti-ai-calibrated-index.generated.json — 不可逆统计索引合规 + 生成器 --check
+// 检查 8：anti-ai-calibrated-index.generated.json — 无条件委托生成器 --check（静态合规 + 语料一致）
 // ---------------------------------------------------------------------------
-
-const CALIBRATED_INDEX_SCHEMA_VERSION = 1
-const CALIBRATED_INDEX_FORBIDDEN_FIELDS = new Set([
-  "text",
-  "content",
-  "sample",
-  "samples",
-  "excerpt",
-  "excerpts",
-  "passage",
-  "passages",
-  "sentence",
-  "sentences",
-  "body",
-])
-const CALIBRATED_INDEX_MAX_KEY_LEN = 3
-
-function scanCalibratedForbiddenFields(node, prefix = "", out = []) {
-  if (node === null || typeof node !== "object") return out
-  if (Array.isArray(node)) {
-    for (let i = 0; i < node.length; i++) scanCalibratedForbiddenFields(node[i], `${prefix}[${i}]`, out)
-    return out
-  }
-  for (const [k, v] of Object.entries(node)) {
-    const p = prefix ? `${prefix}.${k}` : k
-    if (CALIBRATED_INDEX_FORBIDDEN_FIELDS.has(k.toLowerCase())) out.push(p)
-    if (v !== null && typeof v === "object") scanCalibratedForbiddenFields(v, p, out)
-  }
-  return out
-}
 
 function checkAntiAiCalibratedIndex() {
   const name = "anti-ai-calibrated-index.generated.json"
   const artifactPath = join(ROOT, "src/lib/novel/anti-ai-calibrated-index.generated.json")
   const genScript = join(ROOT, "scripts/generate-anti-ai-calibrated-index.mjs")
-  const hubCorpusRoot = join(ROOT, "..", "docs/p0/corpus")
 
-  const raw = tryRead(artifactPath)
-  if (raw === null) {
+  if (!existsSync(artifactPath)) {
     record(name, false, `artifact missing: ${rel(artifactPath)}`)
     return
   }
-  let data
-  try {
-    data = JSON.parse(raw)
-  } catch (err) {
-    record(name, false, `invalid JSON: ${rel(artifactPath)} (${toAscii(err.message)})`)
-    return
-  }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    record(name, false, `invalid top-level JSON structure: ${rel(artifactPath)}`)
+  if (!existsSync(genScript)) {
+    record(name, false, `generator missing: ${rel(genScript)}`)
     return
   }
 
-  const problems = []
-  if (/unlicensed/i.test(raw)) {
-    problems.push('serialized JSON contains forbidden "unlicensed" substring')
-  }
-  const forbiddenFields = scanCalibratedForbiddenFields(data)
-  if (forbiddenFields.length > 0) {
-    problems.push(`forbidden raw-text fields: ${forbiddenFields.slice(0, 5).join(", ")}`)
-  }
-  if (data.schemaVersion !== CALIBRATED_INDEX_SCHEMA_VERSION) {
-    problems.push(`schemaVersion=${JSON.stringify(data.schemaVersion)} expected ${CALIBRATED_INDEX_SCHEMA_VERSION}`)
-  }
-  if (data.irreversible !== true) {
-    problems.push("irreversible must be true")
-  }
-  if (typeof data.corpusDigest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(data.corpusDigest)) {
-    problems.push("corpusDigest missing or invalid sha256 format")
-  }
-  if (!Array.isArray(data.indexedBatches) || data.indexedBatches.length === 0) {
-    problems.push("indexedBatches must be a non-empty string array")
-  } else if (data.indexedBatches.some((b) => typeof b !== "string" || !b.startsWith("batch-") || /unlicensed/i.test(b))) {
-    problems.push("indexedBatches contains invalid or unlicensed batch id")
-  }
-  if (
-    !data.counts ||
-    typeof data.counts !== "object" ||
-    !(Number.isInteger(data.counts.human) && data.counts.human > 0) ||
-    !(Number.isInteger(data.counts.ai) && data.counts.ai > 0)
-  ) {
-    problems.push("counts.human and counts.ai must be positive integers")
-  }
-  if (!data.totals || typeof data.totals !== "object" || !(Number.isInteger(data.totals.aiNGramTotal) && data.totals.aiNGramTotal > 0)) {
-    problems.push("totals.aiNGramTotal must be a positive integer")
-  }
-  if (!data.ngrams || typeof data.ngrams !== "object") {
-    problems.push("ngrams object missing")
+  // 无条件委托生成器 --check 作为单一校验真源：
+  // 独立 CI 无 ../../docs/p0/corpus 时执行完整静态合规校验并 exit 0；
+  // 存在本地语料库时追加完整字节重算比对。
+  const r = spawnSync(process.execPath, [genScript, "--check"], { encoding: "utf8", timeout: 120000 })
+  const out = toAscii(r.stdout).trim()
+  const err = toAscii(r.stderr).trim()
+  if (r.status === 0) {
+    record(name, true, out || "up to date (generator --check exit 0)")
   } else {
-    for (const [tableName, expectedLen] of [
-      ["ai2", 2],
-      ["ai3", 3],
-      ["human2", 2],
-      ["human3", 3],
-    ]) {
-      const table = data.ngrams[tableName]
-      if (!table || typeof table !== "object" || Array.isArray(table)) {
-        problems.push(`ngrams.${tableName} missing or invalid`)
-        continue
-      }
-      const keys = Object.keys(table)
-      if (keys.length === 0) {
-        problems.push(`ngrams.${tableName} is empty`)
-        continue
-      }
-      const badKey = keys.find((k) => k.length !== expectedLen || k.length > CALIBRATED_INDEX_MAX_KEY_LEN)
-      if (badKey !== undefined) {
-        problems.push(`ngrams.${tableName} key length violation (len=${badKey.length} > ${CALIBRATED_INDEX_MAX_KEY_LEN})`)
-      }
-    }
+    record(
+      name,
+      false,
+      `generator --check failed status=${r.status} stdout=${out.slice(0, 300)} stderr=${err.slice(0, 300)}`,
+    )
   }
-
-  let checkModeNote = "standalone static check (no hub corpus tree)"
-  if (existsSync(hubCorpusRoot)) {
-    if (!existsSync(genScript)) {
-      problems.push(`generator missing: ${rel(genScript)}`)
-    } else {
-      const r = spawnSync(process.execPath, [genScript, "--check"], { encoding: "utf8", timeout: 120000 })
-      const out = toAscii(r.stdout).trim()
-      const err = toAscii(r.stderr).trim()
-      if (r.status !== 0) {
-        problems.push(`generator --check failed status=${r.status} stdout=${out.slice(0, 200)} stderr=${err.slice(0, 200)}`)
-      } else {
-        checkModeNote = out || "generator --check exit 0"
-      }
-    }
-  }
-
-  const byteSize = Buffer.byteLength(raw, "utf8")
-  record(
-    name,
-    problems.length === 0,
-    problems.length === 0
-      ? `valid irreversible index; schemaVersion=${data.schemaVersion} human=${data.counts.human} ai=${data.counts.ai} bytes=${byteSize} (${checkModeNote})`
-      : problems.join(" | "),
-  )
 }
 
 // ---------------------------------------------------------------------------

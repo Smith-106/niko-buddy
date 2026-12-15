@@ -209,19 +209,39 @@
     "writingPreset": {
       "commercial-thrill": {
         "label": "Fast-Paced Commercial Thrill",
-        "description": "Snappy opening hooks, strong anticipation arcs, and high-frequency payoff beats for fantasy cultivation, urban power, and system serials."
+        "description": "Snappy opening hooks, strong anticipation arcs, and high-frequency payoff beats for fantasy cultivation, urban power, and system serials.",
+        "tags": {
+          "fantasyCultivation": "Fantasy Cultivation",
+          "urbanPower": "Urban Power",
+          "systemSerial": "System Serial"
+        }
       },
       "deathgame-puzzle": {
         "label": "Mystery & Mind-Game",
-        "description": "High-stakes rule countdowns, layered clue relays, and fair multi-turn twists for mystery, infinite-flow, and tactical intrigue."
+        "description": "High-stakes rule countdowns, layered clue relays, and fair multi-turn twists for mystery, infinite-flow, and tactical intrigue.",
+        "tags": {
+          "mysteryDeduction": "Mystery & Deduction",
+          "infiniteFlow": "Infinite-Flow",
+          "mindGame": "Tactical Mind-Game"
+        }
       },
       "cuttlefish-mystery": {
         "label": "Hard Worldbuilding Deduction",
-        "description": "Strict world rules with real costs, multi-faction information asymmetry, and meticulous lore for sci-fi, occult fantasy, and hard settings."
+        "description": "Strict world rules with real costs, multi-faction information asymmetry, and meticulous lore for sci-fi, occult fantasy, and hard settings.",
+        "tags": {
+          "sciFiInterstellar": "Interstellar Sci-Fi",
+          "hardWorldbuilding": "Hard Worldbuilding",
+          "factionIntrigue": "Multi-Faction Intrigue"
+        }
       },
       "literary-wuxia-history": {
         "label": "Grounded Ensemble Drama",
-        "description": "Restrained prose, multi-POV ensemble depth, and lived-in texture for realism, historical drama, and classic wuxia."
+        "description": "Restrained prose, multi-POV ensemble depth, and lived-in texture for realism, historical drama, and classic wuxia.",
+        "tags": {
+          "realisticEnsemble": "Realistic Ensemble",
+          "historicalDrama": "Historical Drama",
+          "grittyRealism": "Grounded Realism"
+        }
       }
     },
     "stepName": "Name",

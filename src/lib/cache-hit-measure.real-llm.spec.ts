@@ -21,6 +21,8 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { normalizeEndpoint } from "./endpoint-normalizer"
+import { redactLogText } from "./redact-log-text"
 import { buildChatStablePrefix } from "./stable-prefix"
 
 interface LlmConfig {
@@ -130,15 +132,15 @@ export function cacheHitRate(m: { cachedTokens: number; inputTotalTokens?: numbe
 }
 
 async function sendOnce(llm: LlmConfig, messages: { role: string; content: string }[]) {
-  const base = (llm.customEndpoint ?? "").replace(/\/+$/, "")
-  const url = base.endsWith("/chat/completions") ? base : `${base}/chat/completions`
+  const base = normalizeEndpoint(llm.customEndpoint ?? "", "chat_completions").normalized.replace(/\/+$/, "")
+  const url = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${llm.apiKey}` },
     body: JSON.stringify({ model: llm.model, messages, max_tokens: 16, stream: false }),
   })
   const text = await response.text()
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 300)}`)
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${redactLogText(text.slice(0, 300))}`)
   const json = JSON.parse(text) as { usage?: Record<string, unknown> }
   return { usage: json.usage ?? null }
 }
@@ -182,7 +184,7 @@ describe.skipIf(!enabled)("G4 实测层：真实请求读 usage 缓存字段", (
     if (!warm) return
 
     const report = {
-      measuredFrom: { endpoint: llm.customEndpoint, model: llm.model, at: new Date().toISOString() },
+      measuredFrom: { endpoint: redactLogText(llm.customEndpoint ?? ""), model: llm.model, at: new Date().toISOString() },
       prefixChars: prefix.text.length,
       prefixVersion: prefix.version,
       cold: { ...cold, hitRate: cacheHitRate(cold), usage: first.usage },

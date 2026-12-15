@@ -32,6 +32,7 @@ export interface OutOfBoxWritingPresetOption {
   readonly label: string
   readonly description: string
   readonly genreTags: readonly string[]
+  readonly genreTagKeys: readonly string[]
   readonly recommendedTones: readonly WritingPresetWizardTone[]
 }
 
@@ -49,6 +50,7 @@ export const OUT_OF_BOX_WRITING_PRESETS: readonly OutOfBoxWritingPresetOption[] 
     label: "商业爽文快节奏",
     description: "开篇快钩、强期待感推进与高频爽点兑现，适合玄幻修仙、都市高武与系统连载。",
     genreTags: ["玄幻修仙", "都市高武", "系统连载"],
+    genreTagKeys: ["fantasyCultivation", "urbanPower", "systemSerial"],
     recommendedTones: ["fantasy", "general"],
   },
   {
@@ -56,6 +58,7 @@ export const OUT_OF_BOX_WRITING_PRESETS: readonly OutOfBoxWritingPresetOption[] 
     label: "悬疑智斗博弈",
     description: "高压规则倒计时、伏笔接力与公平多重反转，适合悬疑推理、无限流与都市暗战。",
     genreTags: ["悬疑推理", "无限流", "高智商博弈"],
+    genreTagKeys: ["mysteryDeduction", "infiniteFlow", "mindGame"],
     recommendedTones: ["mystery"],
   },
   {
@@ -63,6 +66,7 @@ export const OUT_OF_BOX_WRITING_PRESETS: readonly OutOfBoxWritingPresetOption[] 
     label: "硬核设定推演",
     description: "强世界观规则代价、多势力信息差与细节考据，适合科幻星际、西幻神秘学与硬核设定。",
     genreTags: ["科幻星际", "硬核设定", "多势力博弈"],
+    genreTagKeys: ["sciFiInterstellar", "hardWorldbuilding", "factionIntrigue"],
     recommendedTones: ["scifi"],
   },
   {
@@ -70,6 +74,7 @@ export const OUT_OF_BOX_WRITING_PRESETS: readonly OutOfBoxWritingPresetOption[] 
     label: "现实群像正剧",
     description: "冷峻克制叙事、多视点群像刻画与扎实生活质感，适合现实情感、历史正剧与传统武侠。",
     genreTags: ["现实群像", "历史正剧", "冷峻写实"],
+    genreTagKeys: ["realisticEnsemble", "historicalDrama", "grittyRealism"],
     recommendedTones: ["realistic"],
   },
 ] as const

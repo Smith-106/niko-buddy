@@ -86,12 +86,15 @@ export function CreateProjectWritingPresetPicker({
               </span>
               <span className="text-xs leading-snug text-muted-foreground">{description}</span>
               <span className="flex flex-wrap gap-1 pt-0.5">
-                {preset.genreTags.map((tag) => (
+                {preset.genreTagKeys.map((tagKey, index) => (
                   <span
-                    key={tag}
+                    key={tagKey}
+                    data-testid={`writing-preset-tag-${preset.id}-${tagKey}`}
                     className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
                   >
-                    {tag}
+                    {t(`project.writingPreset.${preset.id}.tags.${tagKey}`, {
+                      defaultValue: preset.genreTags[index],
+                    })}
                   </span>
                 ))}
               </span>

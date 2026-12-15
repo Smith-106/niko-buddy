@@ -417,7 +417,7 @@ function AcpMcpProfileSelector(props: Pick<
       {isWriterSlot && (
         <label
           htmlFor="acp-writer-allow-full-legacy"
-          className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground"
+          className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground"
         >
           <input
             id="acp-writer-allow-full-legacy"
@@ -426,7 +426,7 @@ function AcpMcpProfileSelector(props: Pick<
             disabled={props.busy || props.prompting}
             onChange={(e) => props.onAllowWriterFullLegacyChange(e.target.checked)}
             data-testid="acp-writer-allow-full-legacy"
-            className="h-3.5 w-3.5 rounded border border-border accent-primary disabled:opacity-60"
+            className="h-4 w-4 shrink-0 rounded border border-border accent-primary disabled:opacity-60"
           />
           <span>{t("antigravityAcp.profiles.writerAllowFullLegacyLabel")}</span>
         </label>

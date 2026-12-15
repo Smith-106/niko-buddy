@@ -604,19 +604,39 @@
     "writingPreset": {
       "commercial-thrill": {
         "label": "商业爽文快节奏",
-        "description": "开篇快钩、强期待感推进与高频爽点兑现，适合玄幻修仙、都市高武与系统连载。"
+        "description": "开篇快钩、强期待感推进与高频爽点兑现，适合玄幻修仙、都市高武与系统连载。",
+        "tags": {
+          "fantasyCultivation": "玄幻修仙",
+          "urbanPower": "都市高武",
+          "systemSerial": "系统连载"
+        }
       },
       "deathgame-puzzle": {
         "label": "悬疑智斗博弈",
-        "description": "高压规则倒计时、伏笔接力与公平多重反转，适合悬疑推理、无限流与都市暗战。"
+        "description": "高压规则倒计时、伏笔接力与公平多重反转，适合悬疑推理、无限流与都市暗战。",
+        "tags": {
+          "mysteryDeduction": "悬疑推理",
+          "infiniteFlow": "无限流",
+          "mindGame": "高智商博弈"
+        }
       },
       "cuttlefish-mystery": {
         "label": "硬核设定推演",
-        "description": "强世界观规则代价、多势力信息差与细节考据，适合科幻星际、西幻神秘学与硬核设定。"
+        "description": "强世界观规则代价、多势力信息差与细节考据，适合科幻星际、西幻神秘学与硬核设定。",
+        "tags": {
+          "sciFiInterstellar": "科幻星际",
+          "hardWorldbuilding": "硬核设定",
+          "factionIntrigue": "多势力博弈"
+        }
       },
       "literary-wuxia-history": {
         "label": "现实群像正剧",
-        "description": "冷峻克制叙事、多视点群像刻画与扎实生活质感，适合现实情感、历史正剧与传统武侠。"
+        "description": "冷峻克制叙事、多视点群像刻画与扎实生活质感，适合现实情感、历史正剧与传统武侠。",
+        "tags": {
+          "realisticEnsemble": "现实群像",
+          "historicalDrama": "历史正剧",
+          "grittyRealism": "冷峻写实"
+        }
       }
     },
     "stepName": "名称",
