@@ -658,13 +658,9 @@ mod tests {
         .unwrap();
 
         let dual_tokens = sample_tokens("dual_abcdef");
-        let res = write_dual_profile_antigravity_mcp_config_to_path(
-            &home,
-            &cfg,
-            45871,
-            &dual_tokens,
-        )
-        .expect("dual profile write should succeed");
+        let res =
+            write_dual_profile_antigravity_mcp_config_to_path(&home, &cfg, 45871, &dual_tokens)
+                .expect("dual profile write should succeed");
         assert_eq!(res.profile, "dual-writer-reviewer");
         assert_eq!(res.server_name, "niko-buddy-writer + niko-buddy-reviewer");
         assert_eq!(

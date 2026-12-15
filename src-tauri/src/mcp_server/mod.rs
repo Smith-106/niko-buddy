@@ -2580,10 +2580,7 @@ mod tests {
         assert_eq!(binding_1.port, port_1);
         assert_eq!(binding_1.scope, session::SessionScope::Read);
         assert_eq!(binding_1.generation, 1);
-        assert_eq!(
-            binding_1.token_fingerprint,
-            tokens_1.combined_fingerprint()
-        );
+        assert_eq!(binding_1.token_fingerprint, tokens_1.combined_fingerprint());
         assert_eq!(binding_1.token_fingerprint.len(), 64);
         for (_, raw_tok) in tokens_1.entries() {
             assert_ne!(binding_1.token_fingerprint, raw_tok);
@@ -4280,14 +4277,14 @@ mod tests {
                     .join("config")
                     .join("mcp_config.json");
                 let lock_tokens = auth::ProfileTokens {
-                    writer_sub:
-                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
-                    reviewer:
-                        "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
-                    architect:
-                        "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
-                    full_legacy:
-                        "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                    writer_sub: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    reviewer: "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    architect: "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    full_legacy: "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
                 };
                 let res = write_antigravity_mcp_config_to_path(
                     &home_w,

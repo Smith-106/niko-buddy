@@ -1003,7 +1003,10 @@ mod tests {
             let auth = plan.mcp_servers[0]["headers"][0]["value"]
                 .as_str()
                 .expect("Authorization header");
-            assert_eq!(auth, format!("Bearer {}", tokens.token_for(expected_profile)));
+            assert_eq!(
+                auth,
+                format!("Bearer {}", tokens.token_for(expected_profile))
+            );
             for (other_profile, other_tok) in tokens.entries() {
                 if other_profile != expected_profile {
                     assert!(

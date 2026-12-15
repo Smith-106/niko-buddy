@@ -153,10 +153,16 @@ pub struct ProfileTokenSlots {
 impl std::fmt::Debug for ProfileTokenSlots {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProfileTokenSlots")
-            .field("writer_sub", &self.writer_sub.as_ref().map(|_| "<redacted>"))
+            .field(
+                "writer_sub",
+                &self.writer_sub.as_ref().map(|_| "<redacted>"),
+            )
             .field("reviewer", &self.reviewer.as_ref().map(|_| "<redacted>"))
             .field("architect", &self.architect.as_ref().map(|_| "<redacted>"))
-            .field("full_legacy", &self.full_legacy.as_ref().map(|_| "<redacted>"))
+            .field(
+                "full_legacy",
+                &self.full_legacy.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -535,10 +541,22 @@ mod tests {
         let snapshot =
             read_profile_tokens_locked_with(|k| Ok(store.lock().unwrap().get(&k).cloned()))
                 .unwrap();
-        assert_eq!(snapshot.writer_sub.as_deref(), Some(rotated.writer_sub.as_str()));
-        assert_eq!(snapshot.reviewer.as_deref(), Some(rotated.reviewer.as_str()));
-        assert_eq!(snapshot.architect.as_deref(), Some(rotated.architect.as_str()));
-        assert_eq!(snapshot.full_legacy.as_deref(), Some(rotated.full_legacy.as_str()));
+        assert_eq!(
+            snapshot.writer_sub.as_deref(),
+            Some(rotated.writer_sub.as_str())
+        );
+        assert_eq!(
+            snapshot.reviewer.as_deref(),
+            Some(rotated.reviewer.as_str())
+        );
+        assert_eq!(
+            snapshot.architect.as_deref(),
+            Some(rotated.architect.as_str())
+        );
+        assert_eq!(
+            snapshot.full_legacy.as_deref(),
+            Some(rotated.full_legacy.as_str())
+        );
     }
 
     #[test]
@@ -561,7 +579,10 @@ mod tests {
         )
         .expect("migration from legacy key should succeed");
 
-        assert!(migrated, "first upgrade off legacy key must signal migration");
+        assert!(
+            migrated,
+            "first upgrade off legacy key must signal migration"
+        );
         assert!(
             !store.borrow().contains_key(LEGACY_TOKEN_VAULT_KEY),
             "legacy shared key must be deleted after migration"
@@ -624,7 +645,8 @@ mod tests {
     }
 
     #[test]
-    fn authenticate_authorization_resolves_all_four_profiles_and_fails_closed_on_duplicates_or_empty() {
+    fn authenticate_authorization_resolves_all_four_profiles_and_fails_closed_on_duplicates_or_empty(
+    ) {
         let tokens = ProfileTokens {
             writer_sub: generate_token(),
             reviewer: generate_token(),
@@ -634,9 +656,15 @@ mod tests {
 
         for (profile, tok) in tokens.entries() {
             let hdr = format!("Bearer {tok}");
-            assert_eq!(authenticate_authorization(Some(&hdr), &tokens), Some(profile));
+            assert_eq!(
+                authenticate_authorization(Some(&hdr), &tokens),
+                Some(profile)
+            );
         }
-        assert_eq!(authenticate_authorization(Some("Bearer wrong"), &tokens), None);
+        assert_eq!(
+            authenticate_authorization(Some("Bearer wrong"), &tokens),
+            None
+        );
         assert_eq!(authenticate_authorization(None, &tokens), None);
 
         // 空 token 必须 fail-closed
@@ -646,7 +674,10 @@ mod tests {
             architect: String::new(),
             full_legacy: String::new(),
         };
-        assert_eq!(authenticate_authorization(Some("Bearer anything"), &empty), None);
+        assert_eq!(
+            authenticate_authorization(Some("Bearer anything"), &empty),
+            None
+        );
 
         // 重复 token 必须 fail-closed 返回 None（绝不静默归属任一档位）
         let dup = generate_token();

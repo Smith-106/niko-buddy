@@ -1582,9 +1582,11 @@ mod tests {
             err.contains("sandbox cannot be disabled"),
             "unexpected err: {err}"
         );
-        assert!(!do_antigravity_subagent_cancel(&state, "run-sandbox-false-1")
-            .await
-            .unwrap());
+        assert!(
+            !do_antigravity_subagent_cancel(&state, "run-sandbox-false-1")
+                .await
+                .unwrap()
+        );
     }
 
     #[test]

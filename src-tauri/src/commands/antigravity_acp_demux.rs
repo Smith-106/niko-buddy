@@ -998,8 +998,10 @@ pub(crate) trait McpAttachmentSource: Sync {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Option<LocalMcpBinding>> + Send + 'a>>;
 
-    fn running_connection_info_with_binding(&self, profile: ToolProfile)
-        -> RunningConnectionFuture<'_>;
+    fn running_connection_info_with_binding(
+        &self,
+        profile: ToolProfile,
+    ) -> RunningConnectionFuture<'_>;
 }
 
 impl McpAttachmentSource for McpServerHandle {
@@ -1009,8 +1011,10 @@ impl McpAttachmentSource for McpServerHandle {
         Box::pin(McpServerHandle::running_binding_fingerprint(self))
     }
 
-    fn running_connection_info_with_binding(&self, profile: ToolProfile)
-        -> RunningConnectionFuture<'_> {
+    fn running_connection_info_with_binding(
+        &self,
+        profile: ToolProfile,
+    ) -> RunningConnectionFuture<'_> {
         Box::pin(McpServerHandle::running_connection_info_with_binding_for_profile(self, profile))
     }
 }

@@ -1300,14 +1300,11 @@ mod w28_coverage_tests {
                 .expect("profile_tokens lock")
                 .as_ref()
                 .map(|tokens| tokens.token_for(profile).to_string());
-            let val = self
-                .conn_info
-                .lock()
-                .expect("info lock")
-                .clone()
-                .map(|(port, fallback_token, binding)| {
+            let val = self.conn_info.lock().expect("info lock").clone().map(
+                |(port, fallback_token, binding)| {
                     (port, scoped_token.unwrap_or(fallback_token), binding)
-                });
+                },
+            );
             Box::pin(async move { val })
         }
     }

@@ -4504,7 +4504,10 @@ mod tests {
                 .slots
                 .get(slot_key)
                 .expect("slot present in status snapshot");
-            assert!(!slot_snap.local_mcp_stale, "slot {slot_key} must not be stale");
+            assert!(
+                !slot_snap.local_mcp_stale,
+                "slot {slot_key} must not be stale"
+            );
             assert_eq!(slot_snap.local_mcp_stale_reason, None);
         }
 

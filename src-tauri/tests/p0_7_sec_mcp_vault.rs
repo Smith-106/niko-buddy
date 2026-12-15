@@ -218,7 +218,10 @@ fn p07_token_status_and_antigravity_config_writer_preserve_zero_plaintext_bounda
         assert!(entry.configured);
         assert_eq!(entry.prefix, expected_prefix);
         assert_eq!(entry.length, 64);
-        assert!(entry.profiles.is_none(), "nested profile entry must not recurse");
+        assert!(
+            entry.profiles.is_none(),
+            "nested profile entry must not recurse"
+        );
     }
 
     let serialized_status = serde_json::to_string(&profile_status).expect("serialize status");
@@ -327,13 +330,9 @@ fn p07_token_status_and_antigravity_config_writer_preserve_zero_plaintext_bounda
 
     // Dual-profile write replaces single `niko-buddy` with distinct `writer-sub` & `reviewer`
     // entries, and rotation sync updates both with their own new per-profile tokens.
-    let dual_res = write_dual_profile_antigravity_mcp_config_to_path(
-        &guard.0,
-        &config_path,
-        45871,
-        &tokens,
-    )
-    .expect("write dual-profile config");
+    let dual_res =
+        write_dual_profile_antigravity_mcp_config_to_path(&guard.0, &config_path, 45871, &tokens)
+            .expect("write dual-profile config");
     let serialized_dual = serde_json::to_string(&dual_res).expect("serialize dual write result");
     for (_, raw) in tokens.entries() {
         assert!(!serialized_dual.contains(raw));
@@ -926,7 +925,9 @@ async fn d2_cross_token_session_isolation_is_anti_oracle_404_and_204() {
 #[test]
 fn d3_profile_tokens_validation_constant_time_auth_and_combined_fingerprint() {
     let tokens = sample_profile_tokens("d3-fp");
-    tokens.validate().expect("4 distinct non-empty tokens validate");
+    tokens
+        .validate()
+        .expect("4 distinct non-empty tokens validate");
 
     // Debug formatting redacts every token.
     let debug_text = format!("{tokens:?}");
@@ -951,7 +952,9 @@ fn d3_profile_tokens_validation_constant_time_auth_and_combined_fingerprint() {
     // Duplicate token defense: fail closed on both validate() and authenticate_authorization().
     let mut dup = tokens.clone();
     dup.full_legacy = dup.writer_sub.clone();
-    let dup_err = dup.validate().expect_err("duplicate tokens must fail validation");
+    let dup_err = dup
+        .validate()
+        .expect_err("duplicate tokens must fail validation");
     assert!(!dup_err.contains(&dup.writer_sub));
     let dup_header = format!("Bearer {}", dup.writer_sub);
     assert_eq!(
