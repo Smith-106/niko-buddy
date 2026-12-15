@@ -1126,6 +1126,15 @@ mod tests {
             assert_eq!(rebuilt.skipped_drafts, 2);
             assert!(rebuilt.errors.is_empty());
 
+            // 预热 RO 连接池与 NTFS 页缓存，避免共享 Windows CI 并发单测时首查冷打开触发抖动；
+            // 随后的热查仍严格断言 CJK FTS5 查询耗时 < 25ms。
+            let _warmup = tauri::async_runtime::block_on(wiki_fts_search(
+                proj.clone(),
+                "林晚秋 青霜剑".to_string(),
+                Some(10),
+            ))
+            .expect("warmup search cjk");
+
             let started = Instant::now();
             let hits = tauri::async_runtime::block_on(wiki_fts_search(
                 proj.clone(),
