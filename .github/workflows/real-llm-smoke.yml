@@ -1,0 +1,84 @@
+# real-llm-smoke.yml - Budget-controlled pre-release real LLM smoke workflow (P1-B)
+#
+# Manual-only (`workflow_dispatch`) smoke verification against a real OpenAI-compatible
+# endpoint using strictly bounded single-spec suites:
+#   - Default: `npm run test:llm:smoke` -> `p44-real-provider.real-llm.spec.ts` (minimal calls)
+#   - Optional (`include_cache_probe=true`): `cache-hit-measure.real-llm.spec.ts` (cold+warm probe)
+#
+# Intentionally isolated from the 60-call A/B calibration suite.
+# When repository secrets/variables are not configured, this workflow skips cleanly
+# with exit code 0 and a `::notice::` annotation. No secret values are ever echoed (CWE-532).
+
+name: Real LLM Smoke (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_cache_probe:
+        description: "Run optional prompt cache hit probe (cache-hit-measure.real-llm.spec.ts)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-llm-smoke
+  cancel-in-progress: false
+
+jobs:
+  real-llm-smoke:
+    name: Real LLM Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check smoke LLM configuration
+        id: check-config
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.SMOKE_LLM_API_KEY != '' }}
+          HAS_BASE: ${{ vars.SMOKE_LLM_BASE_URL != '' }}
+          HAS_MODEL: ${{ vars.SMOKE_LLM_MODEL != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_KEY:-false}" != "true" ] || [ "${HAS_BASE:-false}" != "true" ] || [ "${HAS_MODEL:-false}" != "true" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SMOKE_LLM_API_KEY / SMOKE_LLM_BASE_URL / SMOKE_LLM_MODEL not fully configured; skipping live real-LLM smoke cleanly."
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        if: steps.check-config.outputs.configured == 'true'
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        if: steps.check-config.outputs.configured == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        if: steps.check-config.outputs.configured == 'true'
+        run: npm ci
+
+      - name: Run real LLM smoke (p44-real-provider)
+        if: steps.check-config.outputs.configured == 'true'
+        env:
+          STEP0_REAL_LLM_KEY: ${{ secrets.SMOKE_LLM_API_KEY }}
+          STEP0_REAL_LLM_BASE: ${{ vars.SMOKE_LLM_BASE_URL }}
+          STEP0_REAL_LLM_MODEL: ${{ vars.SMOKE_LLM_MODEL }}
+        run: npm run test:llm:smoke
+
+      - name: Run optional prompt cache hit probe (cache-hit-measure)
+        if: steps.check-config.outputs.configured == 'true' && inputs.include_cache_probe == true
+        env:
+          NIKO_MEASURE_CACHE: "1"
+          NIKO_MEASURE_CACHE_KEY: ${{ secrets.SMOKE_LLM_API_KEY }}
+          NIKO_MEASURE_CACHE_ENDPOINT: ${{ vars.SMOKE_LLM_BASE_URL }}
+          NIKO_MEASURE_CACHE_MODEL: ${{ vars.SMOKE_LLM_MODEL }}
+        run: npx vitest run src/lib/cache-hit-measure.real-llm.spec.ts --no-file-parallelism --testTimeout=120000 --reporter=verbose

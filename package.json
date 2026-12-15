@@ -22,6 +22,7 @@
     "test:mocks": "node scripts/lint-character-aura.mjs && vitest run --exclude='**/*.real-llm.test.ts' --exclude='**/*.real-llm.spec.ts' --exclude='**/*.bench.ts' --exclude='**/archive/**' --exclude='**/.worktrees/**' --exclude='**/.codex-temp/**' --exclude='**/superpowers-main/**' --exclude='**/SKILL/**' --exclude='**/superpowers/**' --exclude='scripts/l9-*' --exclude='**/graph-view.spec.tsx' && vitest run src/components/graph/graph-view.spec.tsx --no-file-parallelism",
     "lint:character-aura": "node scripts/lint-character-aura.mjs",
     "test:llm": "vitest run real-llm --no-file-parallelism --reporter=verbose",
+    "test:llm:smoke": "vitest run src/lib/novel/p44-real-provider.real-llm.spec.ts --no-file-parallelism --testTimeout=120000 --reporter=verbose",
     "test:cargo": "cargo test --manifest-path src-tauri/Cargo.toml --quiet",
     "fmt:rust:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "e2e:serve": "vite build && npm run preview",
