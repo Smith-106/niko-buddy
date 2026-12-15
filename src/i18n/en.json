@@ -202,6 +202,28 @@
     "llmAntigravityHint": "Zero-API-key option: Already have a Google Antigravity subscription? After creating the project, open Antigravity Panel (ACP) in the sidebar to write directly via local agy acp without an API key.",
     "createAndOpenAcp": "Create & Open Antigravity (ACP) without API Key",
     "wizardToneHint": "Using genre tone from setup wizard: {{tone}}",
+    "writingPresetLabel": "Out-of-box Writing Preset",
+    "writingPresetNone": "Skip preset",
+    "writingPresetHint": "Automatically configures genre-tailored craft skills and prompts on creation. You can switch or revert anytime in Settings.",
+    "writingPresetRecommended": "Recommended",
+    "writingPreset": {
+      "commercial-thrill": {
+        "label": "Fast-Paced Commercial Thrill",
+        "description": "Snappy opening hooks, strong anticipation arcs, and high-frequency payoff beats for fantasy cultivation, urban power, and system serials."
+      },
+      "deathgame-puzzle": {
+        "label": "Mystery & Mind-Game",
+        "description": "High-stakes rule countdowns, layered clue relays, and fair multi-turn twists for mystery, infinite-flow, and tactical intrigue."
+      },
+      "cuttlefish-mystery": {
+        "label": "Hard Worldbuilding Deduction",
+        "description": "Strict world rules with real costs, multi-faction information asymmetry, and meticulous lore for sci-fi, occult fantasy, and hard settings."
+      },
+      "literary-wuxia-history": {
+        "label": "Grounded Ensemble Drama",
+        "description": "Restrained prose, multi-POV ensemble depth, and lived-in texture for realism, historical drama, and classic wuxia."
+      }
+    },
     "stepName": "Name",
     "stepPath": "Folder",
     "stepLlm": "Model service",

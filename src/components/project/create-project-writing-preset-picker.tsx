@@ -14,7 +14,7 @@ export interface CreateProjectWritingPresetPickerProps {
   disabled?: boolean
 }
 
-/** P1-D：新建小说项目开箱写作预设选择器（仅 novelMode 开启时渲染，零修改 zh/en.json）。 */
+/** P1-D：新建小说项目开箱写作预设选择器（仅 novelMode 开启时渲染）。 */
 export function CreateProjectWritingPresetPicker({
   selected,
   recommendedId,

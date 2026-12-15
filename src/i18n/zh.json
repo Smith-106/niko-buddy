@@ -597,6 +597,28 @@
     "llmAntigravityHint": "零 API Key 方案：已有 Google Antigravity 订阅？建项后可直接在左侧「Antigravity 面板（ACP）」连接本地 agy acp 写作，无需填写 API Key。",
     "createAndOpenAcp": "零 Key 创建并打开 Antigravity (ACP)",
     "wizardToneHint": "已套用向导选定基调：{{tone}}",
+    "writingPresetLabel": "开箱写作预设",
+    "writingPresetNone": "暂不应用预设",
+    "writingPresetHint": "建项后自动配置对应流派的技法技能与提示词，后续可随时在设置中切换或回滚。",
+    "writingPresetRecommended": "推荐",
+    "writingPreset": {
+      "commercial-thrill": {
+        "label": "商业爽文快节奏",
+        "description": "开篇快钩、强期待感推进与高频爽点兑现，适合玄幻修仙、都市高武与系统连载。"
+      },
+      "deathgame-puzzle": {
+        "label": "悬疑智斗博弈",
+        "description": "高压规则倒计时、伏笔接力与公平多重反转，适合悬疑推理、无限流与都市暗战。"
+      },
+      "cuttlefish-mystery": {
+        "label": "硬核设定推演",
+        "description": "强世界观规则代价、多势力信息差与细节考据，适合科幻星际、西幻神秘学与硬核设定。"
+      },
+      "literary-wuxia-history": {
+        "label": "现实群像正剧",
+        "description": "冷峻克制叙事、多视点群像刻画与扎实生活质感，适合现实情感、历史正剧与传统武侠。"
+      }
+    },
     "stepName": "名称",
     "stepPath": "目录",
     "stepLlm": "模型服务",
