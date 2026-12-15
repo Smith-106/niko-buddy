@@ -1,24 +1,20 @@
 /**
- * quality-six-dim-pack.spec.ts — T24 六维评审规则包 + 有界并发短路运行器单测
+ * quality-six-dim-pack.spec.ts — T24 六维评审规则包单测
  *
  * 蓝图 §6 T24 (TASK-P3-24) 收敛面:
  *   - 包结构: id / 7 规则（6 维 + 结构统计）/ 门归属与 DIM_TO_GATE_TYPE 同口径;
  *   - 投影: status 下限 × issue severity 取 max; 空 issue → info 摘要;
- *   - runSixDimBounded: 有界并发（并发峰值 ≤ limit）/ P0 组 fail 短路 P2 组
- *     （复用 T23 hardShortCircuit 语义）/ Quality fail 永不短路 / skippedKeys 记录;
  *   - 共享特征预计算消费: features 注入产出结构统计 info 规则。
  *
- * 执行纪律: ADR-19 零模型调用——evaluate 为测试注入的受控 stub。
+ * 执行纪律: ADR-19 零模型调用。
  */
 import { describe, expect, it } from "vitest"
 import type { DimensionReviewIssue, DimensionReviewResult } from "../dimension-review-adapter"
 import {
   createQualitySixDimPack,
-  deriveSixDimVerdict,
-  DEFAULT_SIX_DIM_CONCURRENCY,
   QUALITY_SIX_DIM_PACK_ID,
-  runSixDimBounded,
   SIX_DIM_KEY_GATE,
+  type QualitySixDimInputs,
 } from "./quality-six-dim-pack"
 import { precomputeTextFeatures } from "./shared-text-features"
 import { combinePacks, runRuleStack } from "../rule-stack"
@@ -53,24 +49,6 @@ function issue(over: Partial<DimensionReviewIssue> = {}): DimensionReviewIssue {
     suggestion: "",
     ...over,
   }
-}
-
-/** 受控 evaluate：可编程延迟/结果/并发观测。 */
-function makeEvaluator(results: Partial<Record<string, DimensionReviewResult>>) {
-  let inFlight = 0
-  let peak = 0
-  const order: string[] = []
-  const evaluate = async (key: string): Promise<DimensionReviewResult> => {
-    inFlight++
-    peak = Math.max(peak, inFlight)
-    await Promise.resolve()
-    inFlight--
-    order.push(key)
-    const r = results[key]
-    if (!r) throw new Error(`no fixture for ${key}`)
-    return r
-  }
-  return { evaluate, peak: () => peak, order: () => order }
 }
 
 describe("quality-six-dim-pack 包结构", () => {
@@ -139,109 +117,27 @@ describe("六维结果投影", () => {
     const bare = runRuleStack(combinePacks([createQualitySixDimPack({ results: {} })]), { isFinale: false })
     expect(bare.allFindings).toEqual([])
   })
-})
 
-describe("deriveSixDimVerdict (hardShortCircuit 输入口径)", () => {
-  it("status error 或 error 级 issue → fail；否则 pass", () => {
-    expect(deriveSixDimVerdict(dimResult("thrill", { status: "error" }))).toBe("fail")
-    expect(deriveSixDimVerdict(dimResult("thrill", { status: "pass", issues: [issue({ severity: "error" })] }))).toBe("fail")
-    expect(deriveSixDimVerdict(dimResult("thrill", { status: "high", issues: [issue()] }))).toBe("pass")
-    expect(deriveSixDimVerdict(dimResult("thrill"))).toBe("pass")
-  })
-})
-
-describe("runSixDimBounded 有界并发 + 硬短路", () => {
-  it("全 pass：六维全部评估，无 skipped，无短路", async () => {
-    const results = {
-      character: dimResult("character"),
-      consistency: dimResult("consistency"),
-      continuity: dimResult("continuity"),
-      thrill: dimResult("thrill"),
-      pacing: dimResult("pacing"),
-      pull: dimResult("pull"),
-    }
-    const ev = makeEvaluator(results)
-    const out = await runSixDimBounded(
-      ["thrill", "consistency", "pacing", "character", "continuity", "pull"],
-      ev.evaluate,
-    )
-    expect(Object.keys(out.results)).toHaveLength(6)
-    expect(out.skippedKeys).toEqual([])
-    expect(out.shortCircuitGate).toBeNull()
-  })
-
-  it("P0 组 fail → quality 组整组 skipped（复用 hardShortCircuit 语义）", async () => {
-    const results = {
-      character: dimResult("character", { status: "error" }), // consistency 门 fail
-      consistency: dimResult("consistency"),
-      continuity: dimResult("continuity"),
-      thrill: dimResult("thrill"),
-      pacing: dimResult("pacing"),
-      pull: dimResult("pull"),
-    }
-    const ev = makeEvaluator(results)
-    const out = await runSixDimBounded(
-      ["thrill", "consistency", "pacing", "character", "continuity", "pull"],
-      ev.evaluate,
-    )
-    expect(out.shortCircuitGate).toBe("consistency")
-    expect([...out.skippedKeys].sort()).toEqual(["pacing", "pull", "thrill"].sort())
-    expect(out.results["thrill"]).toBeUndefined()
-    expect(out.results["character"]?.status).toBe("error")
-    // P0 三维已评估，quality 三维未评估
-    expect(ev.order()!.sort()).toEqual(["character", "consistency", "continuity"].sort())
-  })
-
-  it("Quality(P2) fail 永不短路（CLAUDE.md 硬约束 3）", async () => {
-    const results = {
-      character: dimResult("character"),
-      consistency: dimResult("consistency"),
-      continuity: dimResult("continuity"),
-      thrill: dimResult("thrill", { status: "error" }),
-      pacing: dimResult("pacing", { status: "error" }),
-      pull: dimResult("pull", { status: "error" }),
-    }
-    const ev = makeEvaluator(results)
-    const out = await runSixDimBounded(
-      ["thrill", "consistency", "pacing", "character", "continuity", "pull"],
-      ev.evaluate,
-    )
-    expect(out.shortCircuitGate).toBeNull()
-    expect(out.skippedKeys).toEqual([])
-    expect(Object.keys(out.results)).toHaveLength(6)
-  })
-
-  it("有界并发：并发峰值 ≤ limit（默认 3 与显式 2 两档）", async () => {
-    const keys = ["thrill", "consistency", "pacing", "character", "continuity", "pull"] as const
-    const mkResults = (): Partial<Record<string, DimensionReviewResult>> => ({
-      character: dimResult("character"),
-      consistency: dimResult("consistency"),
-      continuity: dimResult("continuity"),
-      thrill: dimResult("thrill"),
-      pacing: dimResult("pacing"),
-      pull: dimResult("pull"),
+  it("空 summary 与缺省 results 兜底回退文案及空产出，且模块不再导出 eval 运行器", async () => {
+    const fallbackPack = createQualitySixDimPack({
+      results: {
+        thrill: dimResult("thrill", { status: "error", summary: "" }),
+        continuity: dimResult("continuity", { status: "pass", summary: "" }),
+      },
     })
-    const evDefault = makeEvaluator(mkResults())
-    const outDefault = await runSixDimBounded(keys, evDefault.evaluate)
-    expect(DEFAULT_SIX_DIM_CONCURRENCY).toBe(3)
-    expect(evDefault.peak()).toBeLessThanOrEqual(3)
+    const res = runRuleStack(combinePacks([fallbackPack]), { isFinale: false })
+    const byRule = new Map(res.allFindings.map((f) => [f.ruleId, f]))
+    expect(byRule.get("six-dim.thrill")?.message).toContain("无 issue 明细")
+    expect(byRule.get("six-dim.continuity")?.message).toContain("pass")
 
-    const evTwo = makeEvaluator(mkResults())
-    await runSixDimBounded(keys, evTwo.evaluate, { concurrency: 2 })
-    expect(evTwo.peak()).toBeLessThanOrEqual(2)
-
-    // 全 pass 输出不受并发档位影响（保序语义由 results map 承载）
-    expect(Object.keys(outDefault.results)).toHaveLength(6)
-  })
-
-  it("单门子集运行：只传 quality 键时不触发跨门行为", async () => {
-    const ev = makeEvaluator({
-      thrill: dimResult("thrill", { status: "error" }),
-      pull: dimResult("pull"),
+    const nullishPack = createQualitySixDimPack({
+      results: undefined as unknown as QualitySixDimInputs["results"],
     })
-    const out = await runSixDimBounded(["thrill", "pull"], ev.evaluate)
-    expect(out.shortCircuitGate).toBeNull()
-    expect(out.skippedKeys).toEqual([])
-    expect(out.results["thrill"]?.status).toBe("error")
+    expect(runRuleStack(combinePacks([nullishPack]), { isFinale: false }).allFindings).toEqual([])
+
+    const mod = await import("./quality-six-dim-pack")
+    expect("runSixDimBounded" in mod).toBe(false)
+    expect("deriveSixDimVerdict" in mod).toBe(false)
+    expect("DEFAULT_SIX_DIM_CONCURRENCY" in mod).toBe(false)
   })
 })

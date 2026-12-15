@@ -50,7 +50,7 @@
 
 | 能力 | 锚点 |
 |------|------|
-| 37 维审计注册表 | `src/lib/novel/audit-taxonomy.ts`（T22，AUDIT_TAXONOMY + GATE_MAPPING 三门控 + LITERARY_DIMS 文学提升维，与 inkos 37 维无重叠对照见 decision-log） |
+| 37 维审计注册表 | `src/lib/novel/audit-taxonomy.ts`（T22，AUDIT_TAXONOMY + GATE_MAPPING 三门控；文学提升维 LITERARY_DIMS 已迁至 `src/test-helpers/eval/literary-dims.ts`，与 inkos 37 维无重叠对照见 decision-log） |
 | RuleStack 门控栈 | `src/lib/novel/rule-stack.ts`（T23/F-16/A-04.2，hardShortCircuit P0>P1>P2 硬短路 + gateProjection + craft.finale 终局升格 + combinePacks 规范化冻结组合语义（run 前冻结/run 内禁动态注册），fast-check 属性面见 spec） |
 | craft 类型模型 | `src/lib/novel/craft/canon-craft-fields.ts` + `craft/beat-model.ts`（T26，ArcStage/ConflictCaliber/NarrativeMode/ClosureState 注册表 + Snyder 15-beat + 三段式） |
 | Route 语言裁决 | `docs/p4/route-language-verdict.md`（T29，不触发 Rust 移植：720k 穷举 491ms/5000ms 余量 90.18%，TS 续用 + v2 契约修订注记） |
@@ -70,7 +70,7 @@
 | 技法编译器 | `src/lib/novel/craft/technique-compiler.ts` + `craft/nmem-snapshot.ts`（T27b，nmem space→规则包版本化，8 memory+1 skill 快照入仓含 memory_id+version，离线降级功能不退化） |
 | 角色生死结构化 | chapter-ingest.ts applyCharacterStateChangesToStore 写 isAlive/deathChapter（LE-2，结构化优先+正则 fallback 向后兼容，消除成语假阳性 AC-002.6） |
 | 支线逾期结构化 | chapter-ingest.ts applySubplotChangesToStore 写 targetResolutionChapter/abandoned + detectOverdueThread 接入（LE-3，undefined→data_gap info 降级 IC-02，幂等 fold_rebuildable） |
-| 规则包×4+共享特征 | `src/lib/novel/packs/{continuity,anti-ai-mech,anti-ai-llm,quality-six-dim}-pack.ts` + `shared-text-features.ts`（T24，composeCoreRulePacks 组合入口；六维有界并发 runSixDimBounded 复用 hardShortCircuit；review-adapter resolveReviewGateKey 读 GATE_MAPPING 唯一真源，CORR-108 保留常量） |
+| 规则包×4+共享特征 | `src/lib/novel/packs/{continuity,anti-ai-mech,anti-ai-llm,quality-six-dim}-pack.ts` + `shared-text-features.ts`（T24，composeCoreRulePacks 组合入口；六维有界并发 runSixDimBounded 已迁至 `src/test-helpers/eval/six-dim-bounded.ts` 并复用 hardShortCircuit；review-adapter resolveReviewGateKey 读 GATE_MAPPING 唯一真源，CORR-108 保留常量） |
 | 文学提升规则包 | `src/lib/novel/packs/literary-craft-pack.ts`（T28，14 条规则 quality 门 warning 态）+ `craft/craft-rule-registry.ts`（skill↔rule 桥接表，W12 注入范围含技法块 F-19） |
 | 反AI标定流水线 | `scripts/anti-ai-calibrate.js` + `docs/p2/anti-ai-calibration.md`（T20，warn 档已标定 synthetic-degraded；block 档 pending-real-corpus 待真实语料重跑，A-12.3 可回溯） |
 | anti_ai_mode 三档门控 | `src/lib/novel/control-kernel.ts`（T21 additive，WarnAnnotation/warnAnnotation/blockThresholdApplied/antiAiReason；warn 随 T19 先行，block 随 T20 阈值接线不卡 warn）+ `anti-ai-rewrite-convergence.spec.ts`（检测→改写→检测收敛 + Myers diff） |

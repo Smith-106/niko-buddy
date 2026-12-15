@@ -5,8 +5,6 @@
  *   - 37 维总数守卫 (编译期 + 运行时)
  *   - 各维定义完整性 (id/label/gate/description/detectionMethod/checks)
  *   - GATE_MAPPING 三 gate 配置 (优先级/维度数/门控顺序)
- *   - 文学提升维独立性与完整性
- *   - 37 维与文学维无重叠断言
  *   - 工具函数 (getDimensionsByGate / getAllAuditDimensions / getGateDimensionCounts)
  *   - ADR-19 机械层零模型调用守卫
  *
@@ -18,9 +16,7 @@ import {
   AUDIT_TAXONOMY,
   GATE_MAPPING,
   GATE_PRIORITY_ORDER,
-  LITERARY_DIMS,
   ALL_AUDIT_DIMENSION_IDS,
-  ALL_LITERARY_DIM_IDS,
   ALL_GATE_KEYS,
   getDimensionsByGate,
   getAllAuditDimensions,
@@ -199,59 +195,7 @@ describe("检测方法分布", () => {
 })
 
 // ============================================================================
-// 6. 文学提升维 (LITERARY_DIMS)
-// ============================================================================
-
-describe("文学提升维 LITERARY_DIMS", () => {
-  it("文学维 ≥ 4 个", () => {
-    expect(ALL_LITERARY_DIM_IDS.length).toBeGreaterThanOrEqual(4)
-  })
-
-  it("包含必须的 4 维: payoff_closure/arc_consistency/hook_strength/significant_detail", () => {
-    expect(ALL_LITERARY_DIM_IDS).toContain("payoff_closure")
-    expect(ALL_LITERARY_DIM_IDS).toContain("arc_consistency")
-    expect(ALL_LITERARY_DIM_IDS).toContain("hook_strength")
-    expect(ALL_LITERARY_DIM_IDS).toContain("significant_detail")
-  })
-
-  it("每维都有非空 label/description/checks", () => {
-    for (const [id, dim] of Object.entries(LITERARY_DIMS)) {
-      expect(dim.id).toBe(id)
-      expect(dim.label).toBeTruthy()
-      expect(dim.description).toBeTruthy()
-      expect(dim.checks.length).toBeGreaterThanOrEqual(1)
-    }
-  })
-
-  it("ALL_LITERARY_DIM_IDS 与 Object.keys(LITERARY_DIMS) 一致", () => {
-    expect(ALL_LITERARY_DIM_IDS).toEqual(Object.keys(LITERARY_DIMS))
-  })
-})
-
-// ============================================================================
-// 7. 37 维与文学维无重叠 (命名空间 + 语义)
-// ============================================================================
-
-describe("37 维与文学维无重叠", () => {
-  it("ID 命名空间完全互斥 (无相同字符串 ID)", () => {
-    const auditIds = new Set(ALL_AUDIT_DIMENSION_IDS)
-    for (const litId of ALL_LITERARY_DIM_IDS) {
-      expect(auditIds.has(litId as unknown as AuditDimensionId)).toBe(false)
-    }
-  })
-
-  it("标签无重叠 (中文标签不重复)", () => {
-    const auditLabels = new Set(
-      Object.values(AUDIT_TAXONOMY).map((d) => d.label),
-    )
-    for (const lit of Object.values(LITERARY_DIMS)) {
-      expect(auditLabels.has(lit.label)).toBe(false)
-    }
-  })
-})
-
-// ============================================================================
-// 8. 工具函数
+// 6. 工具函数
 // ============================================================================
 
 describe("工具函数", () => {
@@ -304,16 +248,17 @@ describe("工具函数", () => {
 })
 
 // ============================================================================
-// 9. ADR-19 机械层零模型调用守卫
+// 7. ADR-19 机械层零模型调用守卫
 // ============================================================================
 
 describe("ADR-19 机械层零模型调用守卫", () => {
-  it("导出为纯数据常量（AUDIT_TAXONOMY / GATE_MAPPING / LITERARY_DIMS）", async () => {
-    // 纯数据常量文件不应依赖 LLM 客户端
+  it("导出为纯数据常量（AUDIT_TAXONOMY / GATE_MAPPING），不再导出零消费者 LITERARY_DIMS", async () => {
+    // 纯数据常量文件不应依赖 LLM 客户端；LITERARY_DIMS 已迁至 src/test-helpers/eval/literary-dims.ts
     const mod = await import("./audit-taxonomy")
     expect(mod.AUDIT_TAXONOMY).toBeDefined()
     expect(mod.GATE_MAPPING).toBeDefined()
-    expect(mod.LITERARY_DIMS).toBeDefined()
+    expect("LITERARY_DIMS" in mod).toBe(false)
+    expect("ALL_LITERARY_DIM_IDS" in mod).toBe(false)
     // 验证所有值为纯数据对象
     for (const dim of Object.values(mod.AUDIT_TAXONOMY)) {
       expect(typeof dim.id).toBe("string")
@@ -333,20 +278,13 @@ describe("ADR-19 机械层零模型调用守卫", () => {
 })
 
 // ============================================================================
-// 10. 边界与不变式
+// 8. 边界与不变式
 // ============================================================================
 
 describe("边界与不变式", () => {
   it("37 维 ID 均为合法 AuditDimensionId 格式 (snake_case)", () => {
     const snakeCase = /^[a-z][a-z0-9_]*$/
     for (const id of ALL_AUDIT_DIMENSION_IDS) {
-      expect(id).toMatch(snakeCase)
-    }
-  })
-
-  it("文学维 ID 均为合法 LiteraryDimId 格式 (snake_case)", () => {
-    const snakeCase = /^[a-z][a-z0-9_]*$/
-    for (const id of ALL_LITERARY_DIM_IDS) {
       expect(id).toMatch(snakeCase)
     }
   })

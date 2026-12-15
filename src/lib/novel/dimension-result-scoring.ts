@@ -283,8 +283,9 @@ function parseStrictDimensionScore(value: unknown, rawText: string): number {
 // 档位行为定义（buildDimensionReviewPrompt 校准锚点）的机械镜像：
 //   0-4 → error（硬伤）；5-6 → medium（及格但平淡）；7-8 → low（良级）；
 //   9-10 → pass（可发表）。high 保留作 LLM 过渡态，score 落 5-8 均接受。
-// 模型只打分不判刑：门控裁定（collectBlockingIssues / collectRepairIssues /
-// deriveSixDimVerdict）最终只读 score 派生的 verdict，status 仅作 floor。
+// 模型只打分不判刑：门控裁定（collectBlockingIssues / collectRepairIssues，以及已迁至
+// src/test-helpers/eval/six-dim-bounded.ts 的 eval 辅助 deriveSixDimVerdict）最终只读
+// score 派生的 verdict，status 仅作 floor。
 
 export type ScoreDerivedVerdict = "error" | "warning" | "info"
 
