@@ -187,7 +187,6 @@
     "src/lib/novel/deep-chapter-generation.ts": 2,
     "src/lib/novel/deep-chapter-resolve.ts": 2,
     "src/lib/novel/deep-chapter-review.ts": 2,
-    "src/lib/novel/deep-chapter-route-shell.ts": 2,
     "src/lib/novel/deep-chapter-task-brief.ts": 1,
     "src/lib/novel/delete-source-memory.ts": 2,
     "src/lib/novel/deterministic-continuity-engine.ts": 1,

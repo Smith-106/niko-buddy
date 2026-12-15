@@ -333,7 +333,6 @@
     "src/lib/novel/context-engine-sections.ts": 1,
     "src/lib/novel/craft/technique-compiler.ts": 1,
     "src/lib/novel/de-ai-tiered-table.ts": 2,
-    "src/lib/novel/deep-chapter-route-shell.ts": 1,
     "src/lib/novel/doctor.ts": 2,
     "src/lib/novel/entity-subdir-resolver.ts": 1,
     "src/lib/novel/fanfic-canon-import.ts": 1,

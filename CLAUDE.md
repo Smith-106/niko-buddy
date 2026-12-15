@@ -36,7 +36,7 @@
 | 治理·生命周期 | `src/lib/novel/lifecycle-types.ts`（生命周期类型基线）；原 `archive/unwired/novel/kb-lifecycle.ts` 已归档未接线实现（decayFactorOf / recomputeDecay / markSuperseded / LIFECYCLE_POLICY） |
 | 治理·评测 gate | `src/test-helpers/eval/eval-gate.ts`（E-06 登记：G-1 种子 zod schema / loadGovSeedSet 三态 / computeTripleCriteria / evaluateRetrievalGate PASS\|FAIL\|BLOCKED / renderEvalGateReport；gate 常量在 `src/test-helpers/eval/offline-replay-config.ts` EVAL_GATE，单测 `src/lib/novel/eval-gate.spec.ts`） |
 | 治理·可观测 | `src/lib/novel/kb-observability.ts`（E-06 登记：collectKbMetrics 6 指标 / checkTruthFoldDrift 告警 / 3 健康检查 / classifyKbError + recoveryPlanFor 四类错误分级） |
-| 治理·不变量与坐标 | `src/lib/novel/kb-governance.ts`（E-06 登记：SAFETY_INVARIANTS 三安全不变量 / assertInvariantsNotDisabled / DimensionCoord 27 格 zod schema + coordIndex 双射 + E06_FEATURE_IDS 注册表 / assertBridgeTimeOnlyMove） |
+| 治理·不变量与坐标 | `src/lib/novel/config-invariants.ts`（运行时零依赖安全不变量：`SAFETY_INVARIANTS` / `assertInvariantsNotDisabled`）+ `src/test-helpers/eval/kb-governance-coords.ts`（自原 `src/lib/novel/kb-governance.ts` 迁出的 E-06 测试/评测坐标：`DimensionCoord` 27 格 zod schema / `coordIndex` 双射 / `E06_FEATURE_IDS` / `assertBridgeTimeOnlyMove`） |
 | 确定性连续性引擎 | `src/lib/novel/deterministic-continuity-engine.ts` + `emotion-ledger.ts`（双层挂载：生成预检 + 审查兜底，机械层零 LLM） |
 | Scene Breakdown | `src/lib/novel/scene-breakdown.ts`（阶段 1.5，`novelConfig.sceneBreakdownEnabled` 控制） |
 | 章节摄取/快照 | `src/lib/novel/chapter-ingest-output.ts` + `chapter-snapshot-normalize.ts`（ARCH-1 拆分） |
@@ -44,7 +44,7 @@
 | 大纲多智能体编排 | `src/lib/novel/outline-multi-agent-orchestrator.ts` + `outline-result-protocol.ts` + `outline-agent-context.ts` + `outline-io-contract.ts`（纯逻辑，自 v3 提取模式）+ `outline-multi-agent-adapter.ts`（v2 接线：streamChat / streamChatWithFailover + deep-outline 降级） |
 | 大纲结构化真源（P0） | `src/lib/novel/outline-model.ts` + `outline-model-parse.ts`（P0 登记：类型/校验/digest；md→model 三级识别解析；sidecar JSON 为真源，md 为投影；命名避让 `src-tauri/src/canon/` 三表） |
 | UI 闭环 | `src/components/chat/chat-panel.tsx` + `chat-message.tsx` + `src/lib/chat/resume.ts` + `chat-panel-continue-unfinished.ts` |
-| 公开 Barrel 与依赖边界 | `src/lib/novel/index.ts`（唯一公开顶层 barrel，原 `mod.ts` 已退役；外部层仅经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 21 模块白名单导入）+ `eslint.config.js`（Tier 1 `error` + Tier 2 `error`（`exhaustive-deps` / `no-explicit-any` 已升级，测试与 `test-helpers` 豁免 `no-explicit-any`）+ `reportUnusedDisableDirectives: 'error'` + `eslint-plugin-boundaries` 与 `check-boundaries.mjs` 18 组 fixture（4 组基础导入对照 + C6–C19），锁定 `shared-legacy-store` 1 文件（仅 `composition-root.ts`）、`shared-legacy-novel` 0 文件（已清零）只减不增） |
+| 公开 Barrel 与依赖边界 | `src/lib/novel/index.ts`（唯一公开顶层 barrel，原 `mod.ts` 已退役；外部层仅经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 21 模块白名单导入）+ `eslint.config.js`（Tier 1 `error` + Tier 2 `error`（`exhaustive-deps` / `no-explicit-any` 已升级，测试与 `test-helpers` 豁免 `no-explicit-any`）+ `reportUnusedDisableDirectives: 'error'` + `eslint-plugin-boundaries` 与 `check-boundaries.mjs` 22 组 fixture（4 组基础导入对照 + C6–C23），锁定 `shared-legacy-store` 1 文件（仅 `composition-root.ts`）、`shared-legacy-novel` 0 文件（已清零）只减不增） |
 | 测试脚手架目录 | `src/test-helpers/`（`chat-panel/chat-panel-test-setup.tsx` + `chat-panel/chat-panel-test-fixtures.ts` + `stage-output-journal-test-helpers.ts` + `component-test-utils.tsx`；与生产源码隔离，由 `gen-module-atlas.mjs` 与 `check-consistency.mjs` 自动排除） |
 | 书稿导出中心（P1-04） | `src/lib/novel/export.ts`（TXT/DOCX/EPUB/PDF 全格式导出 + 章节范围/含草稿选项）+ `src/lib/export/pdf-export-gate.ts`（`.novel/export-history.json` 持久导出历史）+ `src/components/novel/export-center-view.tsx` |
 | 批量提取与整本导入（P1-03） | `src/lib/novel/snapshot-scanner.ts`（60 章批量上限 + 起止章区间筛选 + 同号冲突路径定位）+ `src/lib/novel/chapter-import.ts`（整本 TXT 拆章导入，严禁自动触发 `ingestChapter`） |
@@ -170,8 +170,8 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md` 8 处保持单源一致，由 `npm run consistency` 23/23 机械校验）。
-- 近期版本演进（`v2.29.0`–`v2.41.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
+- **当前主干版本**：`v2.46.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md` 8 处保持单源一致，由 `npm run consistency` 23/23 机械校验）。
+- 近期版本演进：`v2.42.0`–`v2.46.0`（世界引擎六大面板、NMem 风格知识图谱、10 波性能与工具调用提速、主控总管家六大工具域、全站 48 视图空态与 `130%` 缩放原语升级）详见 `CHANGELOG.md` 与 `README.md`；`v2.29.0`–`v2.41.0` 与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
 
 ## 验收与证据
 
