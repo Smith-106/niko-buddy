@@ -28,6 +28,7 @@
  */
 
 import seedsBundle from "./anti-ai-seeds.generated.json"
+import calibratedIndexBundle from "./anti-ai-calibrated-index.generated.json"
 import { computeSelfRepetition } from "./self-repetition"
 // T20 标定阈值（scripts/anti-ai-calibrate.js 生成产物，A-12.3 可回溯：docs/p2/anti-ai-thresholds.json）
 import { ANTI_AI_THRESHOLDS, ANTI_AI_COMBINED_FACTORS } from "./anti-ai-thresholds.generated"
@@ -114,6 +115,173 @@ export interface MutationTestResult {
 /** W2-1: 标定/自检 leave-one-out 选项（排除样本自身贡献） */
 export interface AntiAiDetectionOptions {
   excludeSelfLayer?: "ai" | "human"
+}
+
+/** P1-C: 不可逆反 AI 校准统计索引只读元数据（零原文、可观测、供运行时与单测校验） */
+export interface CalibratedIndexMeta {
+  readonly schemaVersion: number
+  readonly kind: string
+  readonly irreversible: boolean
+  readonly corpusDigest: string
+  readonly indexedBatches: readonly string[]
+  readonly counts: { readonly human: number; readonly ai: number }
+  readonly totals: {
+    readonly ai2GramTotal: number
+    readonly ai3GramTotal: number
+    readonly aiNGramTotal: number
+    readonly human2GramTotal: number
+    readonly human3GramTotal: number
+    readonly humanNGramTotal: number
+    readonly aiPunctTotal: number
+    readonly humanPunctTotal: number
+  }
+}
+
+interface ParsedCalibratedIndex {
+  readonly meta: CalibratedIndexMeta
+  readonly aiNGramEntries: ReadonlyArray<readonly [string, number]>
+  readonly humanNGramEntries: ReadonlyArray<readonly [string, number]>
+  readonly aiPunctCounts: Readonly<Record<string, number>>
+  readonly aiPunctuationFingerprint: Readonly<Record<string, number>>
+  readonly humanPunctCounts: Readonly<Record<string, number>>
+  readonly humanPunctuationFingerprint: Readonly<Record<string, number>>
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+}
+
+function collectNGramTableEntries(
+  table: unknown,
+  expectedLen: 2 | 3,
+  out: Array<readonly [string, number]>,
+): boolean {
+  if (!isPlainRecord(table)) return false
+  const entries = Object.entries(table)
+  if (entries.length === 0) return false
+  for (const [key, count] of entries) {
+    if (key.length !== expectedLen || key.length > 3 || !isPositiveInt(count)) {
+      return false
+    }
+    out.push([key, count])
+  }
+  return true
+}
+
+function parsePunctuationLayer(layer: unknown): {
+  total: number
+  counts: Record<string, number>
+  fingerprint: Record<string, number>
+} | null {
+  if (!isPlainRecord(layer) || !isPositiveInt(layer.total)) return null
+  if (!isPlainRecord(layer.counts) || !isPlainRecord(layer.fingerprint)) return null
+  const counts: Record<string, number> = {}
+  const fingerprint: Record<string, number> = {}
+  const keys = Object.keys(layer.counts)
+  if (keys.length === 0) return null
+  for (const ch of keys) {
+    const c = layer.counts[ch]
+    const f = layer.fingerprint[ch]
+    if (ch.length !== 1 || !isPositiveInt(c) || typeof f !== "number" || !(f > 0 && f <= 1)) {
+      return null
+    }
+    counts[ch] = c
+    fingerprint[ch] = f
+  }
+  return { total: layer.total, counts, fingerprint }
+}
+
+function parseCalibratedIndex(raw: unknown): ParsedCalibratedIndex | null {
+  if (!isPlainRecord(raw)) return null
+  if (raw.schemaVersion !== 1 || raw.irreversible !== true) return null
+  if (typeof raw.kind !== "string" || typeof raw.corpusDigest !== "string") return null
+  if (!Array.isArray(raw.indexedBatches) || raw.indexedBatches.length === 0) return null
+  const batches: string[] = []
+  for (const item of raw.indexedBatches) {
+    if (typeof item !== "string" || item.length === 0 || /unlicensed/i.test(item)) return null
+    batches.push(item)
+  }
+  if (!isPlainRecord(raw.counts) || !isPositiveInt(raw.counts.human) || !isPositiveInt(raw.counts.ai)) {
+    return null
+  }
+  if (!isPlainRecord(raw.totals)) return null
+  const t = raw.totals
+  if (
+    !isPositiveInt(t.ai2GramTotal) ||
+    !isPositiveInt(t.ai3GramTotal) ||
+    !isPositiveInt(t.aiNGramTotal) ||
+    !isPositiveInt(t.human2GramTotal) ||
+    !isPositiveInt(t.human3GramTotal) ||
+    !isPositiveInt(t.humanNGramTotal) ||
+    !isPositiveInt(t.aiPunctTotal) ||
+    !isPositiveInt(t.humanPunctTotal)
+  ) {
+    return null
+  }
+  if (!isPlainRecord(raw.punctuation) || !isPlainRecord(raw.ngrams)) return null
+  const aiPunct = parsePunctuationLayer(raw.punctuation.ai)
+  const humanPunct = parsePunctuationLayer(raw.punctuation.human)
+  if (!aiPunct || !humanPunct) return null
+
+  const aiEntries: Array<readonly [string, number]> = []
+  const humanEntries: Array<readonly [string, number]> = []
+  if (
+    !collectNGramTableEntries(raw.ngrams.ai2, 2, aiEntries) ||
+    !collectNGramTableEntries(raw.ngrams.ai3, 3, aiEntries) ||
+    !collectNGramTableEntries(raw.ngrams.human2, 2, humanEntries) ||
+    !collectNGramTableEntries(raw.ngrams.human3, 3, humanEntries)
+  ) {
+    return null
+  }
+
+  const meta: CalibratedIndexMeta = Object.freeze({
+    schemaVersion: raw.schemaVersion,
+    kind: raw.kind,
+    irreversible: raw.irreversible,
+    corpusDigest: raw.corpusDigest,
+    indexedBatches: Object.freeze(batches),
+    counts: Object.freeze({ human: raw.counts.human, ai: raw.counts.ai }),
+    totals: Object.freeze({
+      ai2GramTotal: t.ai2GramTotal,
+      ai3GramTotal: t.ai3GramTotal,
+      aiNGramTotal: t.aiNGramTotal,
+      human2GramTotal: t.human2GramTotal,
+      human3GramTotal: t.human3GramTotal,
+      humanNGramTotal: t.humanNGramTotal,
+      aiPunctTotal: t.aiPunctTotal,
+      humanPunctTotal: t.humanPunctTotal,
+    }),
+  })
+
+  return {
+    meta,
+    aiNGramEntries: aiEntries,
+    humanNGramEntries: humanEntries,
+    aiPunctCounts: aiPunct.counts,
+    aiPunctuationFingerprint: aiPunct.fingerprint,
+    humanPunctCounts: humanPunct.counts,
+    humanPunctuationFingerprint: humanPunct.fingerprint,
+  }
+}
+
+let _cachedCalibratedSource: unknown = undefined
+let _cachedCalibratedParsed: ParsedCalibratedIndex | null = null
+
+function getParsedCalibratedIndex(): ParsedCalibratedIndex | null {
+  if (_cachedCalibratedSource !== calibratedIndexBundle) {
+    _cachedCalibratedSource = calibratedIndexBundle
+    _cachedCalibratedParsed = parseCalibratedIndex(calibratedIndexBundle)
+  }
+  return _cachedCalibratedParsed
+}
+
+/** 导出随包内嵌的不可逆校准统计索引只读元数据（不可用或校验失败时返回 null）。 */
+export function getEmbeddedCalibratedIndexMeta(): CalibratedIndexMeta | null {
+  return getParsedCalibratedIndex()?.meta ?? null
 }
 
 // ============================================================================
@@ -241,6 +409,8 @@ export class AntiAiCandidatePool {
   private humanPunctuationFingerprint: Record<string, number> = {}
   private humanPunctCounts: Record<string, number> = {}
   private humanPunctTotal = 0
+  /** 当前池使用的不可逆校准统计索引只读元数据（FS 扫描或回退态为 null） */
+  private _calibratedIndexMeta: CalibratedIndexMeta | null = null
 
   constructor(corpusRoot?: string, batchIds: string | string[] = "20260821-001", aiBatchIds?: string | string[]) {
     this.corpusRoot = corpusRoot ?? EMBEDDED_ROOT
@@ -260,7 +430,7 @@ export class AntiAiCandidatePool {
 
   /**
    * 加载语料并构建索引。
-   * 默认（未显式传 corpusRoot）：内嵌种子优先（生产打包零 fs）；
+   * 默认（未显式传 corpusRoot）：内嵌 60 条种子 + 不可逆校准统计索引优先（生产打包零 fs）；
    * 种子为空时回退仓库语料树（dev），均不可达则空语料降级。
    * 显式传入 corpusRoot（测试/工具）：维持既有 FS 扫描，行为不变。
    * 注意：FS 扫描路径经动态 import（anti-ai-corpus-fs.ts，Node-only），
@@ -279,7 +449,12 @@ export class AntiAiCandidatePool {
     return embedded // webview 无种子：空语料降级（因子中性，非致命）
   }
 
-  /** 内嵌种子加载（hydrate 为 CorpusSample 形状，与 FS 加载对齐）。 */
+  /** 获取当前池已加载的不可逆校准统计索引只读元数据（FS 扫描或回退态为 null）。 */
+  getCalibratedIndexMeta(): CalibratedIndexMeta | null {
+    return this._calibratedIndexMeta
+  }
+
+  /** 内嵌种子加载（hydrate 为 CorpusSample 形状，与 FS 加载对齐），并叠加 1035/400 不可逆校准统计索引。 */
   private loadEmbeddedCorpus(): CorpusLoadResult {
     const raw = (seedsBundle.samples ?? []) as Array<{
       file: string
@@ -288,7 +463,8 @@ export class AntiAiCandidatePool {
       words: number
       text: string
     }>
-    const batchId = seedsBundle.batchIds?.[0] ?? "20260821-001"
+    const seedBatchIds = Array.isArray(seedsBundle.batchIds) ? seedsBundle.batchIds : []
+    const batchId = seedBatchIds[0] ?? "20260821-001"
     const hydrate = (s: (typeof raw)[number]): CorpusSample => ({
       // FS 加载器存 basename，此处对齐（下游消费者按文件名匹配）
       file: s.file.split("/").pop() ?? s.file,
@@ -302,8 +478,11 @@ export class AntiAiCandidatePool {
     this.humanCorpus = raw.filter((s) => s.layer === "human").map(hydrate)
     this.aiCorpus = raw.filter((s) => s.layer === "ai").map(hydrate)
     this.goldCorpus = []
+    this._calibratedIndexMeta = null
     if (raw.length > 0) {
-      this.buildIndexes()
+      if (!this.applyCalibratedIndex(seedBatchIds)) {
+        this.buildIndexes()
+      }
       this.loaded = true
     }
     return {
@@ -315,8 +494,35 @@ export class AntiAiCandidatePool {
     }
   }
 
+  /** 将不可逆校准统计索引灌入池实例（若索引缺失、非法或与种子批次不兼容则返回 false，交由 buildIndexes 回退）。 */
+  private applyCalibratedIndex(seedBatchIds: readonly string[]): boolean {
+    const parsed = getParsedCalibratedIndex()
+    if (!parsed || seedBatchIds.length === 0) return false
+    const batchSet = new Set(parsed.meta.indexedBatches)
+    for (const rawId of seedBatchIds) {
+      const normalized = rawId.startsWith("batch-") ? rawId : `batch-${rawId}`
+      if (!batchSet.has(normalized)) return false
+    }
+
+    this.ai3GramIndex = new Map(parsed.aiNGramEntries)
+    this.ai3GramTotal = parsed.meta.totals.aiNGramTotal
+    this.human3GramIndex = new Map(parsed.humanNGramEntries)
+    this.human3GramTotal = parsed.meta.totals.humanNGramTotal
+
+    this.aiPunctCounts = { ...parsed.aiPunctCounts }
+    this.aiPunctTotal = parsed.meta.totals.aiPunctTotal
+    this.aiPunctuationFingerprint = { ...parsed.aiPunctuationFingerprint }
+    this.humanPunctCounts = { ...parsed.humanPunctCounts }
+    this.humanPunctTotal = parsed.meta.totals.humanPunctTotal
+    this.humanPunctuationFingerprint = { ...parsed.humanPunctuationFingerprint }
+
+    this._calibratedIndexMeta = parsed.meta
+    return true
+  }
+
   /** 既有 FS 扫描路径（显式 corpusRoot：测试与本地工具）。 */
   private async loadCorpusFromFs(): Promise<CorpusLoadResult> {
+    this._calibratedIndexMeta = null
     // 浏览器（非 Node）环境：node:fs 不可用——空语料降级（内嵌种子路径不受影响）
     if (typeof process === "undefined" || !process.versions?.node) {
       this.loaded = true

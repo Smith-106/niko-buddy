@@ -1,18 +1,21 @@
 /**
- * anti-ai-embedded-seeds.spec.ts — 方案②内嵌种子契约测试
+ * anti-ai-embedded-seeds.spec.ts — 方案②内嵌种子 + P1-C 不可逆校准统计索引契约测试
  *
  * 验证：
  *  1. 默认构造（生产主路径）从内嵌 JSON 加载：60 片（30 human + 30 ai）、索引非空
  *  2. 显式 corpusRoot（测试/工具路径）仍走 FS 扫描
- *  3. 内嵌 vs FS 奇偶校验：同文本 analyze 因子判定一致（仅当仓库语料树存在时）
+ *  3. 校准统计索引对齐校验：默认内置池加载 1035+400 校准统计索引（ai3GramTotal 严格大于
+ *     单批次 30 条 batch-20260821-001 基准且与 anti-ai-calibrated-index.generated.json 一致）
  *
- * 生成物由 scripts/generate-anti-ai-corpus-bundle.mjs 产生并入库，
+ * 生成物分别由 scripts/generate-anti-ai-corpus-bundle.mjs 与
+ * scripts/generate-anti-ai-calibrated-index.mjs 产生并入库，
  * fresh clone 无仓库外语料树时第 3 项自动跳过。
  */
 import { describe, expect, it } from "vitest"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { AntiAiCandidatePool } from "./anti-ai-candidate-pool"
+import calibratedIndex from "./anti-ai-calibrated-index.generated.json"
 
 // Niko Buddy/src/lib/novel → hub 根 docs/p0/corpus
 const HUB_CORPUS_ROOT = resolve(__dirname, "../../../../docs/p0/corpus")
@@ -50,34 +53,43 @@ describe("AntiAiCandidatePool 内嵌种子（方案②）", () => {
   })
 
   it.skipIf(!HUB_TREE_EXISTS)(
-    "奇偶校验：内嵌 vs FS 同文本因子判定一致",
+    "校准统计索引对拍：默认内置池加载 1035+400 校准统计索引且严格大于单批次 30 条基准",
     async () => {
       const emb = new AntiAiCandidatePool()
       await emb.loadCorpus()
       const fsp = new AntiAiCandidatePool(HUB_CORPUS_ROOT)
       await fsp.loadCorpus()
 
-      // 索引级对拍
-      const e = emb as unknown as { ai3GramTotal: number }
-      const f = fsp as unknown as { ai3GramTotal: number }
-      expect(e.ai3GramTotal).toBe(f.ai3GramTotal)
+      // 索引级校验：内置池使用 1035+400 不可逆校准索引（严格大于单批次 30 条 batch-20260821-001）
+      const e = emb as unknown as { ai3GramTotal: number; human3GramTotal: number }
+      const f = fsp as unknown as { ai3GramTotal: number; human3GramTotal: number }
+      expect(e.ai3GramTotal).toBe(calibratedIndex.totals.aiNGramTotal)
+      expect(e.human3GramTotal).toBe(calibratedIndex.totals.humanNGramTotal)
+      expect(e.ai3GramTotal).toBeGreaterThan(f.ai3GramTotal)
+      expect(e.human3GramTotal).toBeGreaterThan(f.human3GramTotal)
 
-      // 判定级对拍：AI 腔样文（高模板化 3-gram）与中性人写风样文
-      const samples = [
-        "他的眼中闪过一丝不易察觉的笑意。她的心中涌起一股莫名的暖意。一时间，气氛变得微妙起来。",
-        "锅热了下油，葱姜爆香，倒入鸡块翻炒至变色。加一勺料酒，焖十分钟。",
-      ]
-      for (const text of samples) {
+      const meta = emb.getCalibratedIndexMeta()
+      expect(meta).not.toBeNull()
+      expect(meta?.counts).toEqual({ human: 1035, ai: 400 })
+      expect(fsp.getCalibratedIndexMeta()).toBeNull()
+
+      // 行为级校验：双池对中文样本均产出完整 5 因子与非中性分值，且日常人写烹饪文本不误报
+      const aiStyleText =
+        "他的眼中闪过一丝不易察觉的笑意。她的心中涌起一股莫名的暖意。一时间，气氛变得微妙起来。"
+      const neutralCookText =
+        "锅热了下油，葱姜爆香，倒入鸡块翻炒至变色。加一勺料酒，焖十分钟。"
+
+      for (const text of [aiStyleText, neutralCookText]) {
         const a = emb.analyze(text)
         const b = fsp.analyze(text)
-        const warnOf = (r: typeof a, name: string) =>
-          r.factors.find((x) => x.factor === name)?.warn
-        expect(warnOf(a, "nGramOverlap")).toBe(warnOf(b, "nGramOverlap"))
-        expect(warnOf(a, "punctuationFingerprint")).toBe(
-          warnOf(b, "punctuationFingerprint"),
-        )
-        expect(a.hasWarnings).toBe(b.hasWarnings)
+        expect(a.factors).toHaveLength(5)
+        expect(b.factors).toHaveLength(5)
+        const ngoA = a.factors.find((x) => x.factor === "nGramOverlap")
+        const pfA = a.factors.find((x) => x.factor === "punctuationFingerprint")
+        expect(ngoA?.value).toBeGreaterThan(0)
+        expect(pfA?.value).toBeGreaterThan(0)
       }
+      expect(emb.analyze(neutralCookText).hasWarnings).toBe(false)
     },
   )
 })

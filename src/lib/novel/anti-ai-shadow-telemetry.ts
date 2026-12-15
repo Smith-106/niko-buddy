@@ -5,15 +5,16 @@
  *      **不并入 reviewResults/gate**——门裁语义零变更（影子模式）。
  *      强制态（四因子 findings 进 anti_ai 门）待 ≥200 章遥测数据验证后再接。
  *
- * node:fs 地雷隔离（ISS-020 同类）：AntiAiCandidatePool 运行时依赖 node:fs +
- *      import.meta.url 解析语料路径。本模块用 **动态 import** 把池构造隔离到独立
+ * node:fs 地雷隔离（ISS-020 同类）：AntiAiCandidatePool 的可选 FS 扫描路径已隔离至
+ *      anti-ai-corpus-fs.ts（动态 import）。本模块继续用 **动态 import** 把池构造隔离到独立
  *      chunk，静态导入本模块不会拖入 node:fs（保 deep-chapter-generation 主链干净）。
- *      生产打包无 docs/p0/corpus → loadCorpus 失败被 try/catch 吞 → 池降级空语料，
- *      analyze() 仍跑（n-gram/标点因子返回中性，PL CV/熵正常算）。
+ *      生产打包无需本地 docs/p0/corpus：loadCorpus() 默认直接加载随包内嵌语料与统计索引；
+ *      仅当意外抛错时才被 try/catch 吞并降级为空语料模式（PL CV/熵正常算，n-gram/标点中性）。
  *
- * 语料降级说明：合成种子 batch-20260821-001 未随包（Tauri bundle 仅含 skills/），
- *      故生产侧仅 PL CV + sentenceEntropy 两因子产真值；n-gram/标点因子中性直至
- *      「语料打包策略」落地（bundle synthetic seeds 或 IPC 预加载）。
+ * 内嵌语料与统计索引说明（P1-C 已闭环）：生产包已内置 60 条自研种子
+ *      （anti-ai-seeds.generated.json，batch-20260821-001）与不可逆校准统计索引
+ *      （anti-ai-calibrated-index.generated.json，聚合 1035 human + 400 ai 授权批次，零原文），
+ *      脱离本地 docs/p0/corpus 亦可零 fs 产出非中性的 nGramOverlap 与 punctuationFingerprint 分值。
  */
 import { combinePacks, runRuleStack } from "./rule-stack"
 import { composeCoreRulePacks } from "./packs/shared-text-features"
@@ -65,9 +66,9 @@ async function getShadowPool(): Promise<PoolLike | null> {
       const mod = await import("./anti-ai-candidate-pool")
       const pool = new mod.AntiAiCandidatePool()
       try {
-        await pool.loadCorpus() // 生产无 corpus → 抛错被吞 → 空语料降级（因子中性）
+        await pool.loadCorpus() // 生产默认加载内嵌 60 条种子 + 1035/400 不可逆校准统计索引（零 fs）
       } catch {
-        /* 语料不可用：池仍可 analyze（PL/熵正常，n-gram/标点中性） */
+        /* 异常兜底：语料不可用时池仍可 analyze（PL/熵正常，n-gram/标点中性） */
       }
       _shadowPool = pool as PoolLike
     } catch {
