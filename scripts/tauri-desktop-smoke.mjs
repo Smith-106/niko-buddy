@@ -2085,15 +2085,38 @@ async function main() {
     const startedPort = await ui.invokeFromWebview("mcp_server_start", { scope: "project" })
     assert.equal(startedPort, MCP_HTTP_PORT, `Expected mcp_server_start port ${MCP_HTTP_PORT}, got ${startedPort}`)
 
-    const antigravityWriteRes = await ui.invokeFromWebview("mcp_server_write_antigravity_config", {
-      profile: "writer-sub",
-    })
-    assert.equal(antigravityWriteRes?.profile, "writer-sub")
     const isolatedMcpConfigPath = path.join(isolatedHome, ".gemini", "config", "mcp_config.json")
-    assert.ok(
-      samePath(antigravityWriteRes?.configPath, isolatedMcpConfigPath) && fs.existsSync(isolatedMcpConfigPath),
-      `Expected Antigravity config inside isolated home (${isolatedMcpConfigPath}), got: ${JSON.stringify(antigravityWriteRes)}`,
+    const readProfileBearerToken = async (profile) => {
+      const writeRes = await ui.invokeFromWebview("mcp_server_write_antigravity_config", {
+        profile,
+      })
+      assert.equal(writeRes?.profile, profile)
+      assert.ok(
+        samePath(writeRes?.configPath, isolatedMcpConfigPath) && fs.existsSync(isolatedMcpConfigPath),
+        `Expected Antigravity config inside isolated home (${isolatedMcpConfigPath}), got: ${JSON.stringify(writeRes)}`,
+      )
+      const parsedCfg = JSON.parse(fs.readFileSync(isolatedMcpConfigPath, "utf8"))
+      const headerVal = parsedCfg?.mcpServers?.["niko-buddy"]?.headers?.Authorization || ""
+      assert.ok(
+        headerVal.startsWith("Bearer "),
+        `Invalid Authorization header for ${profile} in mcp_config.json: ${headerVal}`,
+      )
+      const tok = headerVal.slice("Bearer ".length).trim()
+      assert.ok(tok.length >= 32, `Bearer token for ${profile} unexpectedly short`)
+      return tok
+    }
+
+    const reviewerBearerToken = await readProfileBearerToken("reviewer")
+    const architectBearerToken = await readProfileBearerToken("architect")
+    const fullLegacyBearerToken = await readProfileBearerToken("full-legacy")
+    const bearerToken = await readProfileBearerToken("writer-sub")
+    const allProfileTokens = [bearerToken, reviewerBearerToken, architectBearerToken, fullLegacyBearerToken]
+    assert.equal(
+      new Set(allProfileTokens).size,
+      4,
+      "Expected 4 distinct per-profile MCP bearer tokens (P0-2 D1/D3)",
     )
+
     if (hostAntigravityConfigPath) {
       if (hostConfigSnapshot === null) {
         assert.equal(
@@ -2110,19 +2133,16 @@ async function main() {
       }
     }
 
-    const parsedMcpConfig = JSON.parse(fs.readFileSync(isolatedMcpConfigPath, "utf8"))
-    const authHeaderValue = parsedMcpConfig?.mcpServers?.["niko-buddy"]?.headers?.Authorization || ""
-    assert.ok(authHeaderValue.startsWith("Bearer "), `Invalid Authorization header in mcp_config.json: ${authHeaderValue}`)
-    const bearerToken = authHeaderValue.slice("Bearer ".length).trim()
-    assert.ok(bearerToken.length >= 32, "Bearer token unexpectedly short")
-
     const tokenStatus = await ui.invokeFromWebview("mcp_server_token_status")
     assert.equal(tokenStatus?.configured, true, `Unexpected mcp_server_token_status: ${JSON.stringify(tokenStatus)}`)
-    assert.equal(
-      JSON.stringify(tokenStatus).includes(bearerToken),
-      false,
-      "mcp_server_token_status leaked plaintext bearer token!",
-    )
+    const tokenStatusJson = JSON.stringify(tokenStatus)
+    for (const tok of allProfileTokens) {
+      assert.equal(
+        tokenStatusJson.includes(tok),
+        false,
+        "mcp_server_token_status leaked plaintext bearer token!",
+      )
+    }
 
     // Verify 401 on unauthorized POST /mcp
     const unauthRes = await mcpPost(MCP_ENDPOINT, null, null, {
@@ -2133,14 +2153,43 @@ async function main() {
     })
     assert.equal(unauthRes.status, 401, `Expected HTTP 401 without Bearer token, got ${unauthRes.status}`)
 
-    // Initialize writer-sub & reviewer sessions
+    // Verify P0-2 D1 cross-profile token escalation is blocked with HTTP 403
+    for (const forbiddenProfile of ["reviewer", "full-legacy"]) {
+      const escalationRes = await mcpPost(
+        `${MCP_ENDPOINT}?profile=${encodeURIComponent(forbiddenProfile)}`,
+        bearerToken,
+        null,
+        {
+          jsonrpc: "2.0",
+          id: rpcMsgId++,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "smoke-escalation", version: "1.0.0" },
+          },
+        },
+      )
+      assert.equal(
+        escalationRes.status,
+        403,
+        `Expected HTTP 403 for writer-sub token requesting ${forbiddenProfile}, got ${escalationRes.status}: ${escalationRes.rawText}`,
+      )
+      assert.equal(
+        escalationRes.body?.code,
+        "MCP_PROFILE_ESCALATION_FORBIDDEN",
+        `Expected MCP_PROFILE_ESCALATION_FORBIDDEN, got: ${escalationRes.rawText}`,
+      )
+    }
+
+    // Initialize writer-sub & reviewer sessions with their respective per-profile bearer tokens
     const writerSession = {
       ...(await mcpInitSession("writer-sub", bearerToken, "smoke-writer")),
       token: bearerToken,
     }
     const reviewerSession = {
-      ...(await mcpInitSession("reviewer", bearerToken, "smoke-reviewer")),
-      token: bearerToken,
+      ...(await mcpInitSession("reviewer", reviewerBearerToken, "smoke-reviewer")),
+      token: reviewerBearerToken,
     }
 
     const initialStateCall = await mcpCallTool(writerSession, "project.state")
@@ -2777,12 +2826,12 @@ async function main() {
       token: bearerToken,
     }
     const architectSession = {
-      ...(await mcpInitSession("architect", bearerToken, "smoke-architect")),
-      token: bearerToken,
+      ...(await mcpInitSession("architect", architectBearerToken, "smoke-architect")),
+      token: architectBearerToken,
     }
     const fullLegacySession = {
-      ...(await mcpInitSession("full-legacy", bearerToken, "smoke-full-legacy")),
-      token: bearerToken,
+      ...(await mcpInitSession("full-legacy", fullLegacyBearerToken, "smoke-full-legacy")),
+      token: fullLegacyBearerToken,
     }
 
     const defaultWriterTools = await mcpListTools(defaultWriterSession)

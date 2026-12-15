@@ -444,9 +444,9 @@ function ExternalControlWriterPluginRow({
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        <label className="flex items-center gap-1.5">
+        <label className="flex min-h-6 cursor-pointer items-center gap-1.5">
           <input
-            type="checkbox"
+            type="checkbox" className="h-4 w-4 shrink-0"
             checked={includeClaudeMd}
             disabled={!projectPath || pluginSyncBusy}
             onChange={(e) => onIncludeClaudeMdChange(e.target.checked)}

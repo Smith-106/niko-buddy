@@ -527,12 +527,18 @@ describe("ChapterDraftDock coverage", () => {
 
     onApprove.mockResolvedValueOnce(undefined)
     fireEvent.click(screen.getByTestId("pending-approval-confirm-call-1"))
-    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1))
+    await waitFor(() => {
+      expect(onApprove).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId("pending-approval-confirm-call-1") as HTMLButtonElement).disabled).toBe(false)
+    })
     expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
 
     onApprove.mockResolvedValueOnce({ ok: true })
     fireEvent.click(screen.getByTestId("pending-approval-confirm-call-1"))
-    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      expect(onApprove).toHaveBeenCalledTimes(2)
+      expect((screen.getByTestId("pending-approval-confirm-call-1") as HTMLButtonElement).disabled).toBe(false)
+    })
     expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
 
     onApprove.mockResolvedValueOnce({ ok: false, message: "拒绝写入" })
@@ -541,6 +547,7 @@ describe("ChapterDraftDock coverage", () => {
       const fb = screen.getByTestId("chapter-draft-inline-feedback")
       expect(fb.getAttribute("data-tone")).toBe("warning")
       expect(fb.textContent).toBe("拒绝写入")
+      expect((screen.getByTestId("pending-approval-confirm-call-1") as HTMLButtonElement).disabled).toBe(false)
     })
 
     onApprove.mockRejectedValueOnce(new Error("approve boom"))
@@ -549,12 +556,16 @@ describe("ChapterDraftDock coverage", () => {
       const fb = screen.getByTestId("chapter-draft-inline-feedback")
       expect(fb.getAttribute("data-tone")).toBe("error")
       expect(fb.textContent).toContain("approve boom")
+      expect((screen.getByTestId("pending-approval-confirm-call-1") as HTMLButtonElement).disabled).toBe(false)
     })
 
     // Reject handler: undefined (no message) & throw error
     onReject.mockResolvedValueOnce(undefined)
     fireEvent.click(screen.getByTestId("pending-approval-reject-call-1"))
-    await waitFor(() => expect(onReject).toHaveBeenCalledTimes(1))
+    await waitFor(() => {
+      expect(onReject).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId("pending-approval-reject-call-1") as HTMLButtonElement).disabled).toBe(false)
+    })
 
     onReject.mockRejectedValueOnce(new Error("reject boom"))
     fireEvent.click(screen.getByTestId("pending-approval-reject-call-1"))
@@ -562,6 +573,7 @@ describe("ChapterDraftDock coverage", () => {
       expect(screen.getByTestId("chapter-draft-inline-feedback").textContent).toContain(
         "reject boom",
       )
+      expect((screen.getByTestId("pending-approval-reject-call-1") as HTMLButtonElement).disabled).toBe(false)
     })
 
     // Stale approve reject on unmount
