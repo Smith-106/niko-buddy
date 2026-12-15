@@ -123,12 +123,13 @@ export async function runRebuildSessionWithMcpAction(params: {
   setMcpStatus: Dispatch<SetStateAction<LocalMcpStatus | null>>
   statusActiveSlot: AcpRoleSlotId | undefined
   statusHttpMcpEnabled: boolean | undefined
+  allowFullLegacy?: boolean
   t: TFunction
   transcript: AcpTranscriptItem[]
   workspacePath: string
 }) {
   const {
-    startLocalMcpFirst, activeSlot, applySessionCreated, applyStatusSnapshot,
+    startLocalMcpFirst, activeSlot, allowFullLegacy, applySessionCreated, applyStatusSnapshot,
     busy, clearSavedDraftsForSlot, connected, fetchMcpStatus, mcpBusy, mcpProfile,
     mountedRef, prompting, setAuthRequired, setBusy, setEnableHttpMcp, setError,
     setMcpBusy, setMcpStatus, statusActiveSlot, statusHttpMcpEnabled, t, transcript, workspacePath,
@@ -159,12 +160,12 @@ export async function runRebuildSessionWithMcpAction(params: {
       if (!mountedRef.current) return
       applyStatusSnapshot(nextStatus)
     }
-    const res = await createAntigravityAcpSession(
-      cwd,
-      true,
-      resolveEffectiveSlotProfileArg(targetSlot, mcpProfile),
-      slotArg,
-    )
+    const effectiveAllowFullLegacy =
+      targetSlot === "writer" && Boolean(allowFullLegacy) && mcpProfile === "full-legacy"
+    const profileArg = resolveEffectiveSlotProfileArg(targetSlot, mcpProfile, effectiveAllowFullLegacy)
+    const res = effectiveAllowFullLegacy
+      ? await createAntigravityAcpSession(cwd, true, profileArg, slotArg, true)
+      : await createAntigravityAcpSession(cwd, true, profileArg, slotArg)
     const [latestStatus, latestMcp] = await Promise.all([
       getAntigravityAcpStatus().catch((err: unknown) => {
         console.warn("[antigravity-acp] getAntigravityAcpStatus failed:", err)
@@ -275,6 +276,7 @@ export async function runNewSessionAction(params: {
   statusActiveSlot: AcpRoleSlotId | undefined
   enableHttpMcp: boolean
   mcpProfile: McpToolProfile
+  allowFullLegacy?: boolean
   mountedRef: RefObject<boolean>
   transcript: AcpTranscriptItem[]
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
@@ -293,7 +295,7 @@ export async function runNewSessionAction(params: {
 }) {
   const {
     prompting, workspacePath, activeSlot, statusActiveSlot, enableHttpMcp,
-    mcpProfile, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
+    mcpProfile, allowFullLegacy, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
     applySessionCreated, setAuthRequired, setBusy, setError, setMcpStatus, t,
   } = params
   if (prompting) return
@@ -307,12 +309,12 @@ export async function runNewSessionAction(params: {
   setBusy(true)
   setError(null)
   try {
-    const res = await createAntigravityAcpSession(
-      cwd,
-      enableHttpMcp,
-      resolveEffectiveSlotProfileArg(targetSlot, mcpProfile),
-      slotArg,
-    )
+    const effectiveAllowFullLegacy =
+      targetSlot === "writer" && Boolean(allowFullLegacy) && mcpProfile === "full-legacy"
+    const profileArg = resolveEffectiveSlotProfileArg(targetSlot, mcpProfile, effectiveAllowFullLegacy)
+    const res = effectiveAllowFullLegacy
+      ? await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, true)
+      : await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg)
     const latestMcp = await fetchMcpStatus()
     if (mountedRef.current) {
       if (latestMcp) setMcpStatus(latestMcp)
@@ -340,6 +342,7 @@ export async function runResumeSessionAction(params: {
   statusActiveSlot: AcpRoleSlotId | undefined
   enableHttpMcp: boolean
   mcpProfile: McpToolProfile
+  allowFullLegacy?: boolean
   mountedRef: RefObject<boolean>
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
@@ -357,7 +360,7 @@ export async function runResumeSessionAction(params: {
 }) {
   const {
     prompting, busy, activeSlot, slots, workspacePath, statusActiveSlot,
-    enableHttpMcp, mcpProfile, mountedRef, fetchMcpStatus, applyStatusSnapshot,
+    enableHttpMcp, mcpProfile, allowFullLegacy, mountedRef, fetchMcpStatus, applyStatusSnapshot,
     applySessionCreated, setAuthRequired, setBusy, setError, setMcpStatus, t,
   } = params
   if (prompting || busy) return
@@ -372,14 +375,20 @@ export async function runResumeSessionAction(params: {
   }
   const slotArg = resolveSessionSlotArg(targetSlot, statusActiveSlot)
   const attachMcp = slotState.resumableAttachLocalMcp || enableHttpMcp
+  const requestedProfile = slotState.resumableMcpProfile ?? mcpProfile
+  const effectiveAllowFullLegacy =
+    targetSlot === "writer" && Boolean(allowFullLegacy) && requestedProfile === "full-legacy"
   const profileArg = resolveEffectiveSlotProfileArg(
     targetSlot,
-    slotState.resumableMcpProfile ?? mcpProfile,
+    requestedProfile,
+    effectiveAllowFullLegacy,
   )
   setBusy(true)
   setError(null)
   try {
-    const res = await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg)
+    const res = effectiveAllowFullLegacy
+      ? await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg, true)
+      : await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg)
     const [latestStatus, latestMcp] = await Promise.all([
       getAntigravityAcpStatus().catch((err: unknown) => {
         console.warn("[antigravity-acp] getAntigravityAcpStatus failed:", err)
@@ -629,6 +638,7 @@ export async function runConnectAndStartAction(params: {
   activeSlot: AcpRoleSlotId
   enableHttpMcp: boolean
   mcpProfile: McpToolProfile
+  allowFullLegacy?: boolean
   mountedRef: RefObject<boolean>
   transcript: AcpTranscriptItem[]
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
@@ -647,7 +657,7 @@ export async function runConnectAndStartAction(params: {
   t: TFunction
 }) {
   const {
-    canConnect, prompting, workspacePath, activeSlot, enableHttpMcp, mcpProfile,
+    canConnect, prompting, workspacePath, activeSlot, enableHttpMcp, mcpProfile, allowFullLegacy,
     mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot,
     applySessionCreated, setBusy, setError, setAuthRequired, setMcpStatus, t,
   } = params
@@ -666,12 +676,12 @@ export async function runConnectAndStartAction(params: {
     const next = await connectAntigravityAcp({ cwd, enableHttpMcp })
     applyStatusSnapshot(next)
 
-    const res = await createAntigravityAcpSession(
-      cwd,
-      enableHttpMcp,
-      resolveEffectiveSlotProfileArg(targetSlot, mcpProfile),
-      slotArg,
-    )
+    const effectiveAllowFullLegacy =
+      targetSlot === "writer" && Boolean(allowFullLegacy) && mcpProfile === "full-legacy"
+    const profileArg = resolveEffectiveSlotProfileArg(targetSlot, mcpProfile, effectiveAllowFullLegacy)
+    const res = effectiveAllowFullLegacy
+      ? await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg, true)
+      : await createAntigravityAcpSession(cwd, enableHttpMcp, profileArg, slotArg)
     const latestMcp = await fetchMcpStatus()
     if (mountedRef.current) {
       if (latestMcp) setMcpStatus(latestMcp)

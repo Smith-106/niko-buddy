@@ -299,6 +299,7 @@ pub(crate) fn detect_parent_code_repo_warning(cwd: &Path) -> Option<String> {
 }
 
 /// Validate optional ACP `mcp_profile` argument (`None => WriterSub`; empty/unknown => `Err`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn resolve_acp_mcp_profile(raw: Option<&str>) -> Result<ToolProfile, String> {
     match raw {
         None => Ok(ToolProfile::WriterSub),
@@ -323,13 +324,17 @@ pub(crate) fn resolve_acp_slot(
     }
 }
 
-/// Strictly resolve the MCP `ToolProfile` allowed for a given `AcpRoleSlot`.
+/// Strictly resolve the MCP `ToolProfile` allowed for a given `AcpRoleSlot`,
+/// with explicit `allow_full_legacy` opt-in support for `AcpRoleSlot::Writer`.
 /// - `Reviewer` is hard-locked to `ToolProfile::Reviewer` (fail-closed on any write/unknown profile).
 /// - `Architect` accepts ONLY `None | Some("architect")` returning `ToolProfile::Architect`.
-/// - `Writer` delegates to `resolve_acp_mcp_profile` for 100% single-slot backward compatibility.
-pub(crate) fn resolve_slot_mcp_profile(
+/// - `Writer` defaults and locks to `ToolProfile::WriterSub`; `Some("full-legacy")` is only
+///   permitted when `allow_full_legacy` is explicitly `true`, and cross-slot profiles
+///   (`reviewer`, `architect`) or unknown values are permanently rejected.
+pub(crate) fn resolve_slot_mcp_profile_with_opt_in(
     slot: AcpRoleSlot,
     requested_profile: Option<&str>,
+    allow_full_legacy: bool,
 ) -> Result<ToolProfile, String> {
     match slot {
         AcpRoleSlot::Reviewer => match requested_profile {
@@ -344,8 +349,28 @@ pub(crate) fn resolve_slot_mcp_profile(
                 "ACP slot `architect` only allows `architect` profile (rejected `{other}`)"
             )),
         },
-        AcpRoleSlot::Writer => resolve_acp_mcp_profile(requested_profile),
+        AcpRoleSlot::Writer => match requested_profile {
+            None | Some("writer-sub") => Ok(ToolProfile::WriterSub),
+            Some("full-legacy") if allow_full_legacy => Ok(ToolProfile::FullLegacy),
+            Some("full-legacy") => Err(
+                "Writer 槽位默认锁定 writer-sub 工具集，如需使用 full-legacy 请显式启用 allow_full_legacy 授权"
+                    .to_string(),
+            ),
+            Some(other) => Err(format!(
+                "ACP slot `writer` only allows `writer-sub` (or opted-in `full-legacy`) profile (rejected `{other}`)"
+            )),
+        },
     }
+}
+
+/// Strictly resolve the MCP `ToolProfile` allowed for a given `AcpRoleSlot`
+/// under safe defaults (`allow_full_legacy = false`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn resolve_slot_mcp_profile(
+    slot: AcpRoleSlot,
+    requested_profile: Option<&str>,
+) -> Result<ToolProfile, String> {
+    resolve_slot_mcp_profile_with_opt_in(slot, requested_profile, false)
 }
 
 pub(crate) fn resolve_slot_for_session_in_pool(

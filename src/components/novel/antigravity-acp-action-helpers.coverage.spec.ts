@@ -382,7 +382,7 @@ describe("antigravity-acp-action-helpers branch coverage", () => {
       "prev-12345678",
       "C:/proj",
       true,
-      "architect",
+      undefined,
       undefined,
     )
 
@@ -860,5 +860,179 @@ describe("antigravity-acp-action-helpers branch coverage", () => {
       setError,
     })
     expect(setError).not.toHaveBeenCalled()
+  })
+
+  it("enforces Writer writer-sub default lock and forwards allowFullLegacy: true only on explicit Writer opt-in", async () => {
+    const mountedRef = { current: true }
+    const setAuthRequired = vi.fn()
+    const setBusy = vi.fn()
+    const setError = vi.fn()
+    const setMcpStatus = vi.fn()
+    const setEnableHttpMcp = vi.fn()
+    const applyStatusSnapshot = vi.fn()
+    const applySessionCreated = vi.fn()
+    const clearSavedDraftsForSlot = vi.fn()
+    const fetchMcpStatus = vi.fn(async () => SAMPLE_MCP)
+
+    // 1) runNewSessionAction: Writer full-legacy without opt-in omits mcpProfile & allowFullLegacy
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "s-lock-1" }))
+    await runNewSessionAction({
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      statusActiveSlot: "writer",
+      enableHttpMcp: true,
+      mcpProfile: "full-legacy",
+      mountedRef,
+      transcript: [],
+      fetchMcpStatus,
+      clearSavedDraftsForSlot,
+      applySessionCreated,
+      setAuthRequired,
+      setBusy,
+      setError,
+      setMcpStatus,
+      t: mockT,
+    })
+    expect(mocks.createAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "C:/proj",
+      true,
+      undefined,
+      undefined,
+    )
+
+    // 2) runNewSessionAction: Writer full-legacy WITH opt-in forwards "full-legacy" and true
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "s-opt-1" }))
+    await runNewSessionAction({
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      statusActiveSlot: "writer",
+      enableHttpMcp: true,
+      mcpProfile: "full-legacy",
+      allowFullLegacy: true,
+      mountedRef,
+      transcript: [],
+      fetchMcpStatus,
+      clearSavedDraftsForSlot,
+      applySessionCreated,
+      setAuthRequired,
+      setBusy,
+      setError,
+      setMcpStatus,
+      t: mockT,
+    })
+    expect(mocks.createAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "C:/proj",
+      true,
+      "full-legacy",
+      undefined,
+      true,
+    )
+
+    // 3) runResumeSessionAction: Writer full-legacy WITH opt-in forwards "full-legacy" and true
+    const init = createInitialDataState()
+    init.slots.writer = {
+      ...init.slots.writer,
+      resumableSessionId: "prev-opt-1",
+      resumableCwd: "C:/proj",
+      resumableAttachLocalMcp: true,
+      resumableMcpProfile: "full-legacy",
+    }
+    mocks.loadAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "prev-opt-1" }))
+    mocks.getAntigravityAcpStatus.mockResolvedValueOnce(null)
+    await runResumeSessionAction({
+      prompting: false,
+      busy: false,
+      activeSlot: "writer",
+      slots: init.slots,
+      workspacePath: "C:/proj",
+      statusActiveSlot: "writer",
+      enableHttpMcp: true,
+      mcpProfile: "full-legacy",
+      allowFullLegacy: true,
+      mountedRef,
+      fetchMcpStatus,
+      applyStatusSnapshot,
+      applySessionCreated,
+      setAuthRequired,
+      setBusy,
+      setError,
+      setMcpStatus,
+      t: mockT,
+    })
+    expect(mocks.loadAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "prev-opt-1",
+      "C:/proj",
+      true,
+      "full-legacy",
+      undefined,
+      true,
+    )
+
+    // 4) runRebuildSessionWithMcpAction & runConnectAndStartAction WITH opt-in forward "full-legacy" and true
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "s-reb-1" }))
+    mocks.getAntigravityAcpStatus.mockResolvedValueOnce(null)
+    await runRebuildSessionWithMcpAction({
+      startLocalMcpFirst: false,
+      activeSlot: "writer",
+      applySessionCreated,
+      applyStatusSnapshot,
+      busy: false,
+      clearSavedDraftsForSlot,
+      connected: true,
+      fetchMcpStatus,
+      mcpProfile: "full-legacy",
+      allowFullLegacy: true,
+      mountedRef,
+      prompting: false,
+      setAuthRequired,
+      setBusy,
+      setEnableHttpMcp,
+      setError,
+      setMcpStatus,
+      statusActiveSlot: "writer",
+      statusHttpMcpEnabled: true,
+      t: mockT,
+      transcript: [],
+      workspacePath: "C:/proj",
+    })
+    expect(mocks.createAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "C:/proj",
+      true,
+      "full-legacy",
+      undefined,
+      true,
+    )
+
+    mocks.connectAntigravityAcp.mockResolvedValueOnce(makeStatus())
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "s-cs-1" }))
+    await runConnectAndStartAction({
+      canConnect: true,
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      enableHttpMcp: true,
+      mcpProfile: "full-legacy",
+      allowFullLegacy: true,
+      mountedRef,
+      transcript: [],
+      fetchMcpStatus,
+      clearSavedDraftsForSlot,
+      applyStatusSnapshot,
+      applySessionCreated,
+      setBusy,
+      setError,
+      setAuthRequired,
+      setMcpStatus,
+      t: mockT,
+    })
+    expect(mocks.createAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "C:/proj",
+      true,
+      "full-legacy",
+      undefined,
+      true,
+    )
   })
 })

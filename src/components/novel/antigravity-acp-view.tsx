@@ -197,6 +197,7 @@ function useAcpViewLocalState(initialHttpMcp: boolean, initialCwd: string, proje
   const [draftDrawerOpen, setDraftDrawerOpen] = useState(false)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
   const [opsExpanded, setOpsExpanded] = useState(false)
+  const [allowWriterFullLegacy, setAllowWriterFullLegacy] = useState(false)
   const [snapshotIngestPreset, setSnapshotIngestPreset] = useState<{ rawJson: string; chapterNumber: number | null; autoPreview: boolean } | null>(null)
 
   const mountedRef = useRef(true)
@@ -229,7 +230,7 @@ function useAcpViewLocalState(initialHttpMcp: boolean, initialCwd: string, proje
     savingDraftMsgId, setSavingDraftMsgId, savedDraftMsgMap, setSavedDraftMsgMap,
     submittingPermIds, setSubmittingPermIds, showJumpToLatest, setShowJumpToLatest,
     draftDrawerOpen, setDraftDrawerOpen, snapshotIngestOpen, setSnapshotIngestOpen,
-    opsExpanded, setOpsExpanded, snapshotIngestPreset, setSnapshotIngestPreset,
+    opsExpanded, setOpsExpanded, allowWriterFullLegacy, setAllowWriterFullLegacy, snapshotIngestPreset, setSnapshotIngestPreset,
     mountedRef, projectPathRef, copiedTimerRef, transcriptRef, isNearBottomRef, promptInputRef,
   }
 }
@@ -366,7 +367,7 @@ function useAcpViewActionsFacade(params: {
 }) {
   const { wiki, acp, local, sync, canConnect, connected, chapterContext, t, i18n } = params
   const sessionActions = useAntigravityAcpSessionActions({
-    activeSessionId: acp.activeSessionId, activeSlot: acp.activeSlot, appendSystemMessage: acp.appendSystemMessage,
+    activeSessionId: acp.activeSessionId, activeSlot: acp.activeSlot, allowWriterFullLegacy: local.allowWriterFullLegacy, appendSystemMessage: acp.appendSystemMessage,
     applySessionCreated: acp.applySessionCreated, applyStatusSnapshot: acp.applyStatusSnapshot,
     busy: local.busy, canConnect, connected, enableHttpMcp: local.enableHttpMcp,
     fetchMcpStatus: sync.fetchMcpStatus, fetchWriterPluginStatus: sync.fetchWriterPluginStatus,
@@ -440,6 +441,7 @@ function buildAcpViewPanelProps(params: {
   messageActions: ReturnType<typeof useAcpViewActionsFacade>["messageActions"]
   meta: ReturnType<typeof computeAcpOpsStatusMeta>
   handleMcpProfileChange: (nextProfile: McpToolProfile) => void
+  onAllowWriterFullLegacyChange: (allow: boolean) => void
   onConnectAndStart: () => void
   onToggleOpsExpanded: () => void
   canConnect: boolean
@@ -455,9 +457,9 @@ function buildAcpViewPanelProps(params: {
   authMethods: NonNullable<ReturnType<typeof useAcpStoreSubscriptions>["acp"]["status"]>["authMethods"]
   t: ReturnType<typeof useTranslation>["t"]
 }) {
-  const { wiki, acp, local, sessionActions, messageActions, meta, handleMcpProfileChange, onConnectAndStart, onToggleOpsExpanded, canConnect, connected, inFlight, isCalmDisconnected, acpUnsupported, pendingDraftCount, chapterContext, memoryModeInfo, selectedFileDisplayName, attachedSnippet, authMethods, t } = params
+  const { wiki, acp, local, sessionActions, messageActions, meta, handleMcpProfileChange, onAllowWriterFullLegacyChange, onConnectAndStart, onToggleOpsExpanded, canConnect, connected, inFlight, isCalmDisconnected, acpUnsupported, pendingDraftCount, chapterContext, memoryModeInfo, selectedFileDisplayName, attachedSnippet, authMethods, t } = params
   const opsPanelProps: AcpOpsProps = {
-    acpUnsupported, activeSessionId: acp.activeSessionId, busy: local.busy, connected, detect: local.detect,
+    acpUnsupported, activeSessionId: acp.activeSessionId, allowWriterFullLegacy: local.allowWriterFullLegacy, busy: local.busy, connected, detect: local.detect,
     displayedMcpProfile: meta.displayedMcpProfile, effectiveParentRepoWarning: meta.effectiveParentRepoWarning,
     enableHttpMcp: local.enableHttpMcp,
     globalDisableCommand: local.globalInstallResult?.disableCommand || "agy plugin disable niko-buddy-writer",
@@ -469,7 +471,7 @@ function buildAcpViewPanelProps(params: {
     handleSyncProjectWriterPlugin: sessionActions.handleSyncProjectWriterPlugin, includeClaudeMd: local.includeClaudeMd,
     isArchitectSlot: meta.isArchitectSlot, isProfileLockedSlot: meta.isProfileLockedSlot, isReviewerSlot: meta.isReviewerSlot,
     lastLocalMcpSkipReason: acp.lastLocalMcpSkipReason, localMcpProfile: acp.localMcpProfile, mcpBusy: local.mcpBusy,
-    mcpProfile: acp.mcpProfile, mcpStatus: local.mcpStatus, memoryModeInfo,
+    mcpProfile: acp.mcpProfile, mcpStatus: local.mcpStatus, memoryModeInfo, onAllowWriterFullLegacyChange,
     openExternalControlSettings: messageActions.openExternalControlSettings, openManualSnapshotIngest: messageActions.openManualSnapshotIngest,
     openModelRoutes: messageActions.openModelRoutes,
     openNovelExtractSettings: messageActions.openNovelExtractSettings, opsExpanded: local.opsExpanded,
@@ -554,15 +556,30 @@ export function AntigravityAcpView() {
   const { sessionActions, messageActions } = useAcpViewActionsFacade({ wiki, acp, local, sync, canConnect, connected, chapterContext, t, i18n })
   const meta = computeAcpOpsStatusMeta({
     activeSlot: acp.activeSlot, mcpProfile: acp.mcpProfile, localMcpProfile: acp.localMcpProfile,
+    allowWriterFullLegacy: local.allowWriterFullLegacy,
     activeSessionId: acp.activeSessionId, connected, status: acp.status, detect: local.detect,
     acpUnsupported, pluginError: local.pluginError, mcpStatus: local.mcpStatus,
     parentCodeRepoWarning: acp.parentCodeRepoWarning, writerPluginStatus: local.writerPluginStatus, t,
   })
   const { setMcpProfile, clearTranscript, activeSlot } = acp
-  const { setDraftDrawerOpen, setOpsExpanded } = local
+  const { setAllowWriterFullLegacy, setDraftDrawerOpen, setOpsExpanded } = local
+  const prevConnectedRef = useRef(connected)
+  useEffect(() => {
+    if (prevConnectedRef.current && !connected) {
+      setAllowWriterFullLegacy(false)
+      setMcpProfile("writer-sub", "writer")
+    }
+    prevConnectedRef.current = connected
+  }, [connected, setAllowWriterFullLegacy, setMcpProfile])
+  const handleAllowWriterFullLegacyChange = useCallback((nextAllow: boolean) => {
+    setAllowWriterFullLegacy(nextAllow)
+    if (!nextAllow) setMcpProfile("writer-sub", "writer")
+  }, [setAllowWriterFullLegacy, setMcpProfile])
   const handleMcpProfileChange = useCallback((nextProfile: McpToolProfile) => {
-    if (!meta.isProfileLockedSlot) setMcpProfile(nextProfile)
-  }, [setMcpProfile, meta.isProfileLockedSlot])
+    if (meta.isProfileLockedSlot) return
+    if (nextProfile !== "writer-sub" && !(local.allowWriterFullLegacy && nextProfile === "full-legacy")) return
+    setMcpProfile(nextProfile)
+  }, [local.allowWriterFullLegacy, meta.isProfileLockedSlot, setMcpProfile])
   const handleToggleDraftDrawer = useCallback(() => setDraftDrawerOpen((prev) => !prev), [setDraftDrawerOpen])
   const handleToggleOpsExpanded = useCallback(() => setOpsExpanded((prev) => !prev), [setOpsExpanded])
   const handleClearTranscript = useCallback(() => {
@@ -577,7 +594,11 @@ export function AntigravityAcpView() {
     void sync.refreshState()
     void sync.fetchWriterPluginStatus(false)
   }, [sync])
-  const handleDisconnect = useCallback(() => void sessionActions.handleDisconnect(), [sessionActions])
+  const handleDisconnect = useCallback(() => {
+    setAllowWriterFullLegacy(false)
+    setMcpProfile("writer-sub", "writer")
+    void sessionActions.handleDisconnect()
+  }, [sessionActions, setAllowWriterFullLegacy, setMcpProfile])
   const handleConnect = useCallback(() => void sessionActions.handleConnect(), [sessionActions])
   const handleConnectAndStart = useCallback(() => void sessionActions.handleConnectAndStart(), [sessionActions])
   const handleStartMcpAndRebuild = useCallback(() => void sessionActions.handleStartMcpAndRebuildSession(), [sessionActions])
@@ -585,6 +606,7 @@ export function AntigravityAcpView() {
 
   const { opsPanelProps, transcriptPaneProps } = buildAcpViewPanelProps({
     wiki, acp, local, sessionActions, messageActions, meta, handleMcpProfileChange,
+    onAllowWriterFullLegacyChange: handleAllowWriterFullLegacyChange,
     onConnectAndStart: handleConnectAndStart, onToggleOpsExpanded: handleToggleOpsExpanded,
     canConnect, connected, inFlight, isCalmDisconnected, acpUnsupported, pendingDraftCount, chapterContext, memoryModeInfo,
     selectedFileDisplayName, attachedSnippet, authMethods, t,

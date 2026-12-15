@@ -1296,6 +1296,7 @@ mod tests {
                 local_mcp_scope: None,
                 effective_mcp_scope: None,
                 local_mcp_profile: None,
+                allow_full_legacy: false,
                 attached_mcp_binding: None,
                 parent_code_repo_warning: None,
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),

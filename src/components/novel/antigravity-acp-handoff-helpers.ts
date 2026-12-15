@@ -39,10 +39,11 @@ export function resolveSessionSlotArg(
 export function resolveEffectiveSlotProfileArg(
   activeSlot: AcpRoleSlotId,
   profile: McpToolProfile,
+  allowFullLegacy = false,
 ): McpToolProfile | undefined {
   if (activeSlot === "reviewer") return "reviewer"
   if (activeSlot === "architect") return "architect"
-  return profile === "writer-sub" ? undefined : profile
+  return profile === "full-legacy" && allowFullLegacy === true ? "full-legacy" : undefined
 }
 
 /** Remove saved-draft badges belonging ONLY to messages in a reset/cleared slot. */

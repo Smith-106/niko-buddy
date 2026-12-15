@@ -443,18 +443,23 @@ export async function createAntigravityAcpSession(
   attachLocalMcp = false,
   mcpProfile?: McpToolProfile | null,
   slot?: AcpRoleSlotId,
+  allowFullLegacy?: boolean,
 ): Promise<AcpSessionResult> {
   const payload: {
     cwd: string
     attachLocalMcp: boolean
     mcpProfile?: McpToolProfile | null
     slot?: AcpRoleSlotId
+    allowFullLegacy?: boolean
   } = { cwd, attachLocalMcp }
   if (mcpProfile !== undefined) {
     payload.mcpProfile = mcpProfile
   }
   if (slot !== undefined) {
     payload.slot = slot
+  }
+  if (allowFullLegacy === true) {
+    payload.allowFullLegacy = true
   }
   return invoke<AcpSessionResult>("antigravity_acp_new_session", payload)
 }
@@ -465,6 +470,7 @@ export async function loadAntigravityAcpSession(
   attachLocalMcp = false,
   mcpProfile?: McpToolProfile | null,
   slot?: AcpRoleSlotId,
+  allowFullLegacy?: boolean,
 ): Promise<AcpSessionResult> {
   const payload: {
     sessionId: string
@@ -472,12 +478,16 @@ export async function loadAntigravityAcpSession(
     attachLocalMcp: boolean
     mcpProfile?: McpToolProfile | null
     slot?: AcpRoleSlotId
+    allowFullLegacy?: boolean
   } = { sessionId, cwd, attachLocalMcp }
   if (mcpProfile !== undefined) {
     payload.mcpProfile = mcpProfile
   }
   if (slot !== undefined) {
     payload.slot = slot
+  }
+  if (allowFullLegacy === true) {
+    payload.allowFullLegacy = true
   }
   return invoke<AcpSessionResult>("antigravity_acp_load_session", payload)
 }

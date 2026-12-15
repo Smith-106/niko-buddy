@@ -340,6 +340,7 @@ function AcpMcpStatusBanners(props: AcpMcpStatusBannersProps) {
 }
 
 export interface AcpMcpReadinessStripProps extends AcpMcpStatusBannersProps {
+  allowWriterFullLegacy: boolean
   displayedMcpProfile: McpToolProfile
   handleMcpProfileChange: (nextProfile: McpToolProfile) => void
   isArchitectSlot: boolean
@@ -347,6 +348,7 @@ export interface AcpMcpReadinessStripProps extends AcpMcpStatusBannersProps {
   isReviewerSlot: boolean
   localMcpProfile: McpToolProfile | null
   mcpProfile: McpToolProfile
+  onAllowWriterFullLegacyChange: (allow: boolean) => void
   profileChangePending: boolean
 }
 
@@ -354,6 +356,7 @@ export interface AcpMcpReadinessStripProps extends AcpMcpStatusBannersProps {
 function AcpMcpProfileSelector(props: Pick<
   AcpMcpReadinessStripProps,
   | "activeSessionId"
+  | "allowWriterFullLegacy"
   | "busy"
   | "connected"
   | "displayedMcpProfile"
@@ -363,11 +366,19 @@ function AcpMcpProfileSelector(props: Pick<
   | "isReviewerSlot"
   | "localMcpProfile"
   | "mcpProfile"
+  | "onAllowWriterFullLegacyChange"
   | "profileChangePending"
   | "prompting"
   | "t"
 >) {
   const { t } = props
+  const isWriterSlot = !props.isReviewerSlot && !props.isArchitectSlot
+  const isSelectLocked = props.isProfileLockedSlot || (isWriterSlot && !props.allowWriterFullLegacy)
+  const selectableProfiles = MCP_TOOL_PROFILES.filter((profile) => {
+    if (props.isReviewerSlot) return profile === "reviewer"
+    if (props.isArchitectSlot) return profile === "architect"
+    return profile === "writer-sub" || (props.allowWriterFullLegacy && profile === "full-legacy")
+  })
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-1.5">
       <label htmlFor="acp-mcp-profile-select" className="font-medium text-muted-foreground">
@@ -376,13 +387,13 @@ function AcpMcpProfileSelector(props: Pick<
       <select
         id="acp-mcp-profile-select"
         value={props.displayedMcpProfile}
-        disabled={props.busy || props.prompting || props.isProfileLockedSlot}
-        aria-disabled={props.isProfileLockedSlot || undefined}
+        disabled={props.busy || props.prompting || isSelectLocked}
+        aria-disabled={isSelectLocked || undefined}
         onChange={(e) => props.handleMcpProfileChange(e.target.value as McpToolProfile)}
         data-testid="acp-mcp-profile-select"
         className="rounded border border-border bg-background px-2 py-0.5 text-xs disabled:opacity-60"
       >
-        {MCP_TOOL_PROFILES.map((profile) => (
+        {selectableProfiles.map((profile) => (
           <option key={profile} value={profile}>
             {t(`antigravityAcp.profiles.${profile}`)}
           </option>
@@ -398,6 +409,33 @@ function AcpMcpProfileSelector(props: Pick<
           {t("antigravityAcp.slots.architectLockedHint")}
         </span>
       )}
+      {isWriterSlot && !props.allowWriterFullLegacy && (
+        <span data-testid="acp-writer-profile-locked-hint" className="text-[11px] font-medium text-muted-foreground">
+          {t("antigravityAcp.profiles.writerLockedHint")}
+        </span>
+      )}
+      {isWriterSlot && (
+        <label
+          htmlFor="acp-writer-allow-full-legacy"
+          className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground"
+        >
+          <input
+            id="acp-writer-allow-full-legacy"
+            type="checkbox"
+            checked={props.allowWriterFullLegacy}
+            disabled={props.busy || props.prompting}
+            onChange={(e) => props.onAllowWriterFullLegacyChange(e.target.checked)}
+            data-testid="acp-writer-allow-full-legacy"
+            className="h-3.5 w-3.5 rounded border border-border accent-primary disabled:opacity-60"
+          />
+          <span>{t("antigravityAcp.profiles.writerAllowFullLegacyLabel")}</span>
+        </label>
+      )}
+      {isWriterSlot && props.allowWriterFullLegacy && (
+        <span role="note" data-testid="acp-writer-full-legacy-warning" className="text-[11px] font-medium text-warning-foreground">
+          {t("antigravityAcp.profiles.writerAllowFullLegacyWarning")}
+        </span>
+      )}
       {props.connected && props.activeSessionId && props.localMcpProfile && (
         <span data-testid="acp-active-profile-badge" className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
           {t("antigravityAcp.profiles.activeBadge", {
@@ -409,7 +447,7 @@ function AcpMcpProfileSelector(props: Pick<
       {props.profileChangePending && props.localMcpProfile && (
         <span role="status" aria-live="polite" data-testid="acp-profile-pending-hint" className="text-[11px] text-warning-foreground">
           {t("antigravityAcp.profiles.pendingHint", {
-            selected: t(`antigravityAcp.profiles.short.${props.mcpProfile}`),
+            selected: t(`antigravityAcp.profiles.short.${props.displayedMcpProfile}`),
             active: t(`antigravityAcp.profiles.short.${props.localMcpProfile}`),
           })}
         </span>
@@ -481,6 +519,7 @@ export function AcpMcpReadinessStrip(props: AcpMcpReadinessStripProps) {
 
       <AcpMcpProfileSelector
         activeSessionId={props.activeSessionId}
+        allowWriterFullLegacy={props.allowWriterFullLegacy}
         busy={props.busy}
         connected={props.connected}
         displayedMcpProfile={props.displayedMcpProfile}
@@ -490,6 +529,7 @@ export function AcpMcpReadinessStrip(props: AcpMcpReadinessStripProps) {
         isReviewerSlot={props.isReviewerSlot}
         localMcpProfile={props.localMcpProfile}
         mcpProfile={props.mcpProfile}
+        onAllowWriterFullLegacyChange={props.onAllowWriterFullLegacyChange}
         profileChangePending={props.profileChangePending}
         prompting={props.prompting}
         t={t}

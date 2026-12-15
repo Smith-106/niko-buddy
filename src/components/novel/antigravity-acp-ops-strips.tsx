@@ -22,6 +22,7 @@ import {
 
 export interface AntigravityAcpOpsPanelProps {
   acpUnsupported: boolean
+  allowWriterFullLegacy: boolean
   busy: boolean
   connected: boolean
   detect: DetectResult | null
@@ -49,6 +50,7 @@ export interface AntigravityAcpOpsPanelProps {
   mcpProfile: McpToolProfile
   mcpStatus: LocalMcpStatus | null
   memoryModeInfo: AntigravityMemoryModeInfo
+  onAllowWriterFullLegacyChange: (allow: boolean) => void
   openExternalControlSettings: () => void
   openManualSnapshotIngest: () => void
   openModelRoutes: () => void
@@ -102,6 +104,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
 
       <AcpMcpReadinessStrip
         activeSessionId={props.activeSessionId}
+        allowWriterFullLegacy={props.allowWriterFullLegacy}
         busy={props.busy}
         connected={props.connected}
         displayedMcpProfile={props.displayedMcpProfile}
@@ -117,6 +120,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
         mcpBusy={props.mcpBusy}
         mcpProfile={props.mcpProfile}
         mcpStatus={props.mcpStatus}
+        onAllowWriterFullLegacyChange={props.onAllowWriterFullLegacyChange}
         openExternalControlSettings={props.openExternalControlSettings}
         profileChangePending={props.profileChangePending}
         prompting={props.prompting}

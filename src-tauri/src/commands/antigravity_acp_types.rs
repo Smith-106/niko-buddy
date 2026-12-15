@@ -337,6 +337,7 @@ pub(crate) struct AcpSlotSession {
     pub(crate) local_mcp_scope: Option<String>,
     pub(crate) effective_mcp_scope: Option<String>,
     pub(crate) local_mcp_profile: Option<String>,
+    pub(crate) allow_full_legacy: bool,
     pub(crate) attached_mcp_binding: Option<LocalMcpBinding>,
     pub(crate) parent_code_repo_warning: Option<String>,
     pub(crate) in_flight_prompt: Arc<AtomicBool>,

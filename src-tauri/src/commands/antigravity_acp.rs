@@ -35,7 +35,7 @@ use super::antigravity_acp_protocol::{
     build_permission_resolved_event, build_permission_response_result,
     detect_parent_code_repo_warning as proto_detect_parent_code_repo_warning,
     drain_session_permissions, resolve_acp_slot, resolve_live_slot_for_command,
-    resolve_slot_mcp_profile, resolve_spawn_cwd, rollback_permission_if_epoch,
+    resolve_slot_mcp_profile_with_opt_in, resolve_spawn_cwd, rollback_permission_if_epoch,
     validate_prompt_inputs, write_jsonrpc_line,
 };
 use super::antigravity_acp_resilience::LogicalConnectConfig;
@@ -258,6 +258,7 @@ pub async fn antigravity_acp_authenticate(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn antigravity_acp_new_session(
     app: AppHandle,
@@ -267,13 +268,19 @@ pub async fn antigravity_acp_new_session(
     attach_local_mcp: Option<bool>,
     mcp_profile: Option<String>,
     slot: Option<String>,
+    allow_full_legacy: Option<bool>,
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_new_session", async move {
         crate::app_lock::require_unlocked_async().await?;
         // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
         let target_slot =
             resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
-        let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
+        let allow_full_legacy = allow_full_legacy.unwrap_or(false);
+        let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
+            target_slot,
+            mcp_profile.as_deref(),
+            allow_full_legacy,
+        )?;
 
         let (trimmed_cwd, parent_code_repo_warning) = {
             #[cfg(test)]
@@ -312,6 +319,7 @@ pub async fn antigravity_acp_new_session(
             trimmed_cwd,
             attach_local_mcp,
             resolved_profile,
+            allow_full_legacy,
             parent_code_repo_warning,
         )
         .await
@@ -330,12 +338,18 @@ pub async fn antigravity_acp_load_session(
     attach_local_mcp: Option<bool>,
     mcp_profile: Option<String>,
     slot: Option<String>,
+    allow_full_legacy: Option<bool>,
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_load_session", async move {
         crate::app_lock::require_unlocked_async().await?;
         let target_slot =
             resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
-        let _ = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
+        let allow_full_legacy = allow_full_legacy.unwrap_or(false);
+        let _ = resolve_slot_mcp_profile_with_opt_in(
+            target_slot,
+            mcp_profile.as_deref(),
+            allow_full_legacy,
+        )?;
         let trimmed_sid = session_id.trim().to_string();
         if trimmed_sid.is_empty() {
             return Err("ACP sessionId cannot be empty".to_string());
@@ -367,6 +381,7 @@ pub async fn antigravity_acp_load_session(
             trimmed_cwd,
             attach_local_mcp,
             mcp_profile,
+            allow_full_legacy,
         )
         .await
     })
@@ -2392,18 +2407,55 @@ mod tests {
             );
         }
 
-        // Writer slot remains 100% backward-compatible with resolve_acp_mcp_profile.
+        // Writer slot defaults and locks to writer-sub; full-legacy requires explicit opt-in;
+        // cross-slot profiles (reviewer/architect) and invalid strings are permanently rejected.
         assert_eq!(
             resolve_slot_mcp_profile(AcpRoleSlot::Writer, None),
             Ok(ToolProfile::WriterSub)
         );
-        for profile in ToolProfile::ALL {
-            assert_eq!(
-                resolve_slot_mcp_profile(AcpRoleSlot::Writer, Some(profile.as_str())),
-                Ok(profile)
+        assert_eq!(
+            resolve_slot_mcp_profile(AcpRoleSlot::Writer, Some("writer-sub")),
+            Ok(ToolProfile::WriterSub)
+        );
+        assert_eq!(
+            resolve_slot_mcp_profile_with_opt_in(AcpRoleSlot::Writer, Some("writer-sub"), true),
+            Ok(ToolProfile::WriterSub)
+        );
+        let legacy_denied = resolve_slot_mcp_profile(AcpRoleSlot::Writer, Some("full-legacy"))
+            .expect_err("writer full-legacy without opt-in must fail closed");
+        assert!(
+            legacy_denied.contains("allow_full_legacy"),
+            "{legacy_denied}"
+        );
+        assert_eq!(
+            resolve_slot_mcp_profile_with_opt_in(AcpRoleSlot::Writer, Some("full-legacy"), true),
+            Ok(ToolProfile::FullLegacy)
+        );
+        for forbidden in ["reviewer", "architect", "", "WRITER-SUB", "bogus"] {
+            assert!(
+                resolve_slot_mcp_profile_with_opt_in(AcpRoleSlot::Writer, Some(forbidden), false)
+                    .is_err(),
+                "writer slot without opt-in must reject `{forbidden}`"
+            );
+            assert!(
+                resolve_slot_mcp_profile_with_opt_in(AcpRoleSlot::Writer, Some(forbidden), true)
+                    .is_err(),
+                "writer slot even WITH allow_full_legacy must permanently reject `{forbidden}`"
             );
         }
-        assert!(resolve_slot_mcp_profile(AcpRoleSlot::Writer, Some("bogus")).is_err());
+        // Reviewer/Architect remain hard-locked even if allow_full_legacy is true.
+        assert!(resolve_slot_mcp_profile_with_opt_in(
+            AcpRoleSlot::Reviewer,
+            Some("full-legacy"),
+            true
+        )
+        .is_err());
+        assert!(resolve_slot_mcp_profile_with_opt_in(
+            AcpRoleSlot::Architect,
+            Some("full-legacy"),
+            true
+        )
+        .is_err());
 
         // End-to-end attachment plan for Reviewer under a Project-scoped MCP server.
         let binding = LocalMcpBinding {
@@ -2460,6 +2512,7 @@ mod tests {
                 local_mcp_scope: Some("project".to_string()),
                 effective_mcp_scope: Some("project".to_string()),
                 local_mcp_profile: Some("writer-sub".to_string()),
+                allow_full_legacy: false,
                 attached_mcp_binding: Some(binding.clone()),
                 parent_code_repo_warning: None,
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),
@@ -2476,6 +2529,7 @@ mod tests {
                 local_mcp_scope: Some("project".to_string()),
                 effective_mcp_scope: Some("project".to_string()),
                 local_mcp_profile: Some("reviewer".to_string()),
+                allow_full_legacy: false,
                 attached_mcp_binding: Some(binding.clone()),
                 parent_code_repo_warning: Some("parent repo".to_string()),
                 in_flight_prompt: Arc::new(AtomicBool::new(true)),
@@ -2939,6 +2993,7 @@ mod tests {
             local_mcp_scope: None,
             effective_mcp_scope: None,
             local_mcp_profile: None,
+            allow_full_legacy: false,
             attached_mcp_binding: None,
             parent_code_repo_warning: None,
             in_flight_prompt: Arc::new(AtomicBool::new(false)),
@@ -3416,6 +3471,7 @@ mod tests {
                     .as_ref()
                     .map(|b| slot.effective_scope(b.scope).as_str().to_string()),
                 local_mcp_profile: Some(slot.default_profile().as_str().to_string()),
+                allow_full_legacy: false,
                 attached_mcp_binding: attached_binding,
                 parent_code_repo_warning: None,
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),
@@ -3791,6 +3847,7 @@ mod tests {
             cwd_str.clone(),
             Some(true),
             Some("reviewer".to_string()),
+            false,
         )
         .await
         .expect_err("unsupported loadSession must fail closed");
@@ -3826,6 +3883,7 @@ mod tests {
             cwd_str.clone(),
             Some(true),
             Some("writer-sub".to_string()),
+            false,
         )
         .await
         .expect_err("reviewer profile lock must fail closed");
@@ -3894,6 +3952,7 @@ mod tests {
             temp_dir.to_string_lossy().to_string(),
             Some(true),
             Some("architect".to_string()),
+            false,
         )
         .await
         .expect("session/load must succeed");
@@ -4420,6 +4479,7 @@ mod tests {
                 "/novel".to_string(),
                 Some(true),
                 resolved_profile,
+                false,
                 None,
             )
             .await

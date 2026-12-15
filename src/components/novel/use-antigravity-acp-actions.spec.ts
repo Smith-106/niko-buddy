@@ -493,7 +493,7 @@ describe("useAntigravityAcpSessionActions — 全分支覆盖", () => {
       "old-sid-9999",
       "C:/resumed-proj",
       true,
-      "full-legacy",
+      undefined,
       undefined,
     )
     expect(pResumeOk.applySessionCreated).toHaveBeenCalledWith(
@@ -501,6 +501,41 @@ describe("useAntigravityAcpSessionActions — 全分支覆盖", () => {
       expect.stringContaining("sessionResumed"),
       "writer",
       { preserveTranscript: true },
+    )
+
+    // 显式 allowWriterFullLegacy=true 时才向 Writer 新建与恢复会话透传 full-legacy 与 true
+    mocks.loadAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "old-sid-9999", localMcpProfile: "full-legacy" }),
+    )
+    mocks.getAntigravityAcpStatus.mockResolvedValueOnce(null)
+    const pResumeOptIn = createSessionParams({
+      slots: initSlots,
+      enableHttpMcp: true,
+      mcpProfile: "full-legacy",
+      allowWriterFullLegacy: true,
+      fetchMcpStatus: vi.fn(async () => null),
+    })
+    const hResumeOptIn = renderHook(() => useAntigravityAcpSessionActions(pResumeOptIn))
+    await act(async () => hResumeOptIn.result.current.handleResumeSession())
+    expect(mocks.loadAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "old-sid-9999",
+      "C:/resumed-proj",
+      true,
+      "full-legacy",
+      undefined,
+      true,
+    )
+
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "new-legacy-1", localMcpProfile: "full-legacy" }),
+    )
+    await act(async () => hResumeOptIn.result.current.handleNewSession())
+    expect(mocks.createAntigravityAcpSession).toHaveBeenLastCalledWith(
+      "C:/proj",
+      true,
+      "full-legacy",
+      undefined,
+      true,
     )
 
     mocks.loadAntigravityAcpSession.mockRejectedValueOnce(new Error("ACP error -32000: expired"))

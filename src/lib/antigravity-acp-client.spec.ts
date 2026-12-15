@@ -882,4 +882,57 @@ describe("antigravity-acp-client", () => {
     expect(completed.ok).toBe(true)
     expect(cleanRemoveSpy).toHaveBeenCalledTimes(1)
   })
+
+  it("omits allowFullLegacy by default/false and forwards allowFullLegacy: true on session create/load", async () => {
+    invokeMock.mockResolvedValue({})
+
+    await createAntigravityAcpSession("/book", true)
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_new_session", {
+      cwd: "/book",
+      attachLocalMcp: true,
+    })
+
+    await createAntigravityAcpSession("/book", true, "full-legacy", "writer", false)
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_new_session", {
+      cwd: "/book",
+      attachLocalMcp: true,
+      mcpProfile: "full-legacy",
+      slot: "writer",
+    })
+
+    await createAntigravityAcpSession("/book", true, "full-legacy", "writer", true)
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_new_session", {
+      cwd: "/book",
+      attachLocalMcp: true,
+      mcpProfile: "full-legacy",
+      slot: "writer",
+      allowFullLegacy: true,
+    })
+
+    await loadAntigravityAcpSession("sess-1", "/book", true)
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_load_session", {
+      sessionId: "sess-1",
+      cwd: "/book",
+      attachLocalMcp: true,
+    })
+
+    await loadAntigravityAcpSession("sess-1", "/book", true, "full-legacy", "writer", false)
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_load_session", {
+      sessionId: "sess-1",
+      cwd: "/book",
+      attachLocalMcp: true,
+      mcpProfile: "full-legacy",
+      slot: "writer",
+    })
+
+    await loadAntigravityAcpSession("sess-1", "/book", true, "full-legacy", "writer", true)
+    expect(invokeMock).toHaveBeenLastCalledWith("antigravity_acp_load_session", {
+      sessionId: "sess-1",
+      cwd: "/book",
+      attachLocalMcp: true,
+      mcpProfile: "full-legacy",
+      slot: "writer",
+      allowFullLegacy: true,
+    })
+  })
 })

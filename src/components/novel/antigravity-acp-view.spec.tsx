@@ -1363,17 +1363,34 @@ describe("AntigravityAcpView", () => {
     expect(repoBanner).toHaveTextContent("Detected .git in C:\\books")
     expect(screen.getByTestId("acp-mcp-readiness-strip")).not.toHaveAttribute("role", "status")
 
-    // Changing profile mid-session surfaces pending hint and passes explicit mcpProfile on New Session
+    // Writer slot defaults locked to writer-sub (never exposes reviewer/architect); checking opt-in unlocks full-legacy
     const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
     expect(profileSelect.value).toBe("writer-sub")
-    const optionMap = Object.fromEntries(
+    expect(profileSelect).toBeDisabled()
+    expect(screen.getByTestId("acp-writer-profile-locked-hint")).toBeInTheDocument()
+    const defaultOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["writer-sub"]).toContain("41")
-    expect(optionMap.reviewer).toContain("28")
-    expect(optionMap.architect).toContain("34")
-    expect(optionMap["full-legacy"]).toContain("56")
-    fireEvent.change(profileSelect, { target: { value: "architect" } })
+    expect(defaultOptionMap["writer-sub"]).toContain("41")
+    expect(defaultOptionMap.reviewer).toBeUndefined()
+    expect(defaultOptionMap.architect).toBeUndefined()
+    expect(defaultOptionMap["full-legacy"]).toBeUndefined()
+
+    const optInCheckbox = screen.getByTestId("acp-writer-allow-full-legacy") as HTMLInputElement
+    expect(optInCheckbox.checked).toBe(false)
+    fireEvent.click(optInCheckbox)
+    expect(optInCheckbox.checked).toBe(true)
+    expect(profileSelect).not.toBeDisabled()
+    expect(screen.getByTestId("acp-writer-full-legacy-warning")).toBeInTheDocument()
+    const unlockedOptionMap = Object.fromEntries(
+      Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
+    )
+    expect(unlockedOptionMap["writer-sub"]).toContain("41")
+    expect(unlockedOptionMap["full-legacy"]).toContain("56")
+    expect(unlockedOptionMap.reviewer).toBeUndefined()
+    expect(unlockedOptionMap.architect).toBeUndefined()
+
+    fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
     expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("acp-new-session-btn"))
@@ -1381,10 +1398,11 @@ describe("AntigravityAcpView", () => {
       expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_new_session", {
         cwd: "C:\\books\\demo",
         attachLocalMcp: true,
-        mcpProfile: "architect",
+        mcpProfile: "full-legacy",
+        allowFullLegacy: true,
       })
     })
-    expect(screen.getByTestId("acp-active-profile-badge")).toHaveTextContent("architect")
+    expect(screen.getByTestId("acp-active-profile-badge")).toHaveTextContent("full-legacy")
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
 
     // Populate writer composer input & transcript, then click non-destructive Hand off to Reviewer Slot
@@ -1444,7 +1462,7 @@ describe("AntigravityAcpView", () => {
     expect(screen.getByTestId("acp-slot-tab-writer")).toHaveAttribute("aria-selected", "true")
     expect((screen.getByTestId("acp-prompt-input") as HTMLTextAreaElement).value).toBe("Unsent writer note")
     expect(screen.getByTestId("acp-transcript").textContent).toContain("prep-ch03-77")
-    expect(profileSelect.value).toBe("architect")
+    expect(profileSelect.value).toBe("full-legacy")
     expect(useAntigravityAcpStore.getState().slots.writer.sessionId).toBe("sess-arch-2")
 
     // Clicking Hand off again while reviewer slot already has a non-stale session REUSES it via switch_slot (no new_session!)
@@ -1524,7 +1542,7 @@ describe("AntigravityAcpView", () => {
             activeSessionId: "sess-writer-keep",
             attachedLocalMcp: true,
             localMcpScope: "project",
-            localMcpProfile: "architect",
+            localMcpProfile: "writer-sub",
           }
         case "antigravity_acp_new_session":
           throw new Error("RPC timeout while creating reviewer session")
@@ -1559,11 +1577,11 @@ describe("AntigravityAcpView", () => {
       expect(saveBtn).toHaveTextContent(/已存入草稿|Saved to drafts/)
     })
 
-    // Type an unsent prompt and verify current profile is architect.
+    // Type an unsent prompt and verify current profile is writer-sub (locked default).
     const promptInput = screen.getByTestId("acp-prompt-input") as HTMLTextAreaElement
     const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
     fireEvent.change(promptInput, { target: { value: "Unsent ch04 revision note" } })
-    expect(profileSelect.value).toBe("architect")
+    expect(profileSelect.value).toBe("writer-sub")
 
     // Click handoff to reviewer slot -> RPC fails -> writer composer input, savedDraftMsgMap, and mcpProfile remain 100% intact!
     fireEvent.click(screen.getByTestId("acp-handoff-reviewer-slot-btn"))
@@ -1573,9 +1591,9 @@ describe("AntigravityAcpView", () => {
       )
     })
     expect(promptInput.value).toBe("Unsent ch04 revision note")
-    expect(profileSelect.value).toBe("architect")
+    expect(profileSelect.value).toBe("writer-sub")
     expect(useAntigravityAcpStore.getState().activeSlot).toBe("writer")
-    expect(useAntigravityAcpStore.getState().mcpProfile).toBe("architect")
+    expect(useAntigravityAcpStore.getState().mcpProfile).toBe("writer-sub")
     expect(saveBtn).toHaveTextContent(/已存入草稿|Saved to drafts/)
     expect(mocks.invoke).not.toHaveBeenCalledWith("antigravity_acp_prompt", expect.anything())
   })
@@ -2587,16 +2605,32 @@ describe("AntigravityAcpView", () => {
     const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
     await screen.findByTestId("acp-active-profile-badge")
 
-    // Verify 56 / 41 / 34 / 28 tool counts and unlocked writer switching.
-    const optionMap = Object.fromEntries(
+    // Verify Writer slot defaults locked to writer-sub (41 tools) and never exposes reviewer/architect.
+    const defaultOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["full-legacy"]).toContain("56")
-    expect(optionMap["writer-sub"]).toContain("41")
-    expect(optionMap.architect).toContain("34")
-    expect(optionMap.reviewer).toContain("28")
-    expect(profileSelect).not.toBeDisabled()
+    expect(defaultOptionMap["writer-sub"]).toContain("41")
+    expect(defaultOptionMap["full-legacy"]).toBeUndefined()
+    expect(defaultOptionMap.architect).toBeUndefined()
+    expect(defaultOptionMap.reviewer).toBeUndefined()
+    expect(profileSelect).toBeDisabled()
+    expect(profileSelect).toHaveAttribute("aria-disabled", "true")
     expect(profileSelect.value).toBe("writer-sub")
+    expect(screen.getByTestId("acp-writer-profile-locked-hint")).toBeInTheDocument()
+
+    // Explicit opt-in checkbox unlocks full-legacy (56 tools) while still hiding cross-slot profiles.
+    const optInCheckbox = screen.getByTestId("acp-writer-allow-full-legacy") as HTMLInputElement
+    expect(optInCheckbox.checked).toBe(false)
+    fireEvent.click(optInCheckbox)
+    expect(optInCheckbox.checked).toBe(true)
+    const writerUnlockedMap = Object.fromEntries(
+      Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
+    )
+    expect(writerUnlockedMap["writer-sub"]).toContain("41")
+    expect(writerUnlockedMap["full-legacy"]).toContain("56")
+    expect(writerUnlockedMap.architect).toBeUndefined()
+    expect(writerUnlockedMap.reviewer).toBeUndefined()
+    expect(profileSelect).not.toBeDisabled()
     fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
     expect(profileSelect.value).toBe("full-legacy")
     expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
@@ -2606,7 +2640,7 @@ describe("AntigravityAcpView", () => {
       useAntigravityAcpStore.getState().setMcpProfile("writer-sub", "architect")
     })
 
-    // Switch to Architect slot -> locked to architect, pending hint suppressed, mutations blocked.
+    // Switch to Architect slot -> locked to architect (34 tools), pending hint & writer opt-in suppressed, mutations blocked.
     fireEvent.click(screen.getByTestId("acp-slot-tab-architect"))
     await waitFor(() => {
       expect(screen.getByTestId("acp-slot-tab-architect")).toHaveAttribute("aria-selected", "true")
@@ -2614,10 +2648,12 @@ describe("AntigravityAcpView", () => {
     expect(profileSelect).toBeDisabled()
     expect(profileSelect).toHaveAttribute("aria-disabled", "true")
     expect(profileSelect.value).toBe("architect")
+    expect(profileSelect.options[0]?.textContent).toContain("34")
     const archHint = screen.getByTestId("acp-architect-profile-locked-hint")
     expect(archHint).toBeInTheDocument()
     expect(archHint).toHaveAttribute("id", "acp-architect-profile-locked-hint")
     expect(screen.queryByTestId("acp-reviewer-profile-locked-hint")).toBeNull()
+    expect(screen.queryByTestId("acp-writer-allow-full-legacy")).toBeNull()
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
 
     // Direct change event on disabled select must NOT mutate store or surface profileChangePending.
@@ -2626,17 +2662,19 @@ describe("AntigravityAcpView", () => {
     expect(useAntigravityAcpStore.getState().slots.architect.mcpProfile).toBe("writer-sub")
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
 
-    // Reviewer slot locking remains intact.
+    // Reviewer slot locking (28 tools) remains intact.
     fireEvent.click(screen.getByTestId("acp-slot-tab-reviewer"))
     await waitFor(() => {
       expect(screen.getByTestId("acp-slot-tab-reviewer")).toHaveAttribute("aria-selected", "true")
     })
     expect(profileSelect).toBeDisabled()
     expect(profileSelect.value).toBe("reviewer")
+    expect(profileSelect.options[0]?.textContent).toContain("28")
     expect(screen.getByTestId("acp-reviewer-profile-locked-hint")).toBeInTheDocument()
     expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
+    expect(screen.queryByTestId("acp-writer-allow-full-legacy")).toBeNull()
 
-    // Switching back to Writer restores unlocked profile switching and preserves writer's prior choice.
+    // Switching back to Writer preserves opted-in full-legacy, and unchecking opt-in resets immediately to writer-sub!
     fireEvent.click(screen.getByTestId("acp-slot-tab-writer"))
     await waitFor(() => {
       expect(screen.getByTestId("acp-slot-tab-writer")).toHaveAttribute("aria-selected", "true")
@@ -2646,8 +2684,10 @@ describe("AntigravityAcpView", () => {
     expect(profileSelect.value).toBe("full-legacy")
     expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
     expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
-    fireEvent.change(profileSelect, { target: { value: "writer-sub" } })
+    fireEvent.click(screen.getByTestId("acp-writer-allow-full-legacy"))
+    expect((screen.getByTestId("acp-writer-allow-full-legacy") as HTMLInputElement).checked).toBe(false)
     expect(profileSelect.value).toBe("writer-sub")
+    expect(profileSelect).toBeDisabled()
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
   })
 
@@ -2717,15 +2757,24 @@ describe("AntigravityAcpView", () => {
     render(<AntigravityAcpView />)
     expect(await screen.findByTestId("acp-draft-handoff-strip")).toBeInTheDocument()
 
-    // 确认 MCP Tool Profile 仍保持 56 / 41 / 34 / 28
+    // 确认 Writer 槽位默认锁定 writer-sub (41)，开启 opt-in 后可解锁 full-legacy (56)，绝不暴露 reviewer/architect
     const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
-    const optionMap = Object.fromEntries(
+    const defaultOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["full-legacy"]).toContain("56")
-    expect(optionMap["writer-sub"]).toContain("41")
-    expect(optionMap.architect).toContain("34")
-    expect(optionMap.reviewer).toContain("28")
+    expect(defaultOptionMap["writer-sub"]).toContain("41")
+    expect(defaultOptionMap["full-legacy"]).toBeUndefined()
+    expect(defaultOptionMap.architect).toBeUndefined()
+    expect(defaultOptionMap.reviewer).toBeUndefined()
+    fireEvent.click(screen.getByTestId("acp-writer-allow-full-legacy"))
+    const unlockedOptionMap = Object.fromEntries(
+      Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
+    )
+    expect(unlockedOptionMap["full-legacy"]).toContain("56")
+    expect(unlockedOptionMap["writer-sub"]).toContain("41")
+    expect(unlockedOptionMap.architect).toBeUndefined()
+    expect(unlockedOptionMap.reviewer).toBeUndefined()
+    fireEvent.click(screen.getByTestId("acp-writer-allow-full-legacy"))
 
     fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
     expect(await screen.findByTestId("acp-draft-drawer")).toBeInTheDocument()
@@ -2964,5 +3013,95 @@ describe("AntigravityAcpView", () => {
       resolveListB([{ name: "stale-b.md", path: "C:/books/other/stale-b.md", is_dir: false }])
     })
     expect(setFileTreeSpy).not.toHaveBeenCalled()
+  })
+
+  it("P1-A: Writer full-legacy opt-in forwards allowFullLegacy: true on resume and resets to safe writer-sub default on disconnect", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return {
+            ...CONNECTED_STATUS,
+            httpMcpEnabled: true,
+            supportsLoadSession: true,
+            activeSessionId: "sess-w-1",
+            attachedLocalMcp: true,
+            localMcpScope: "project",
+            localMcpProfile: "writer-sub",
+          }
+        case "antigravity_acp_load_session":
+          return {
+            sessionId: (args?.sessionId as string) ?? "sess-resumed-leg",
+            cwd: (args?.cwd as string) ?? "C:\\books\\demo",
+            attachedLocalMcp: true,
+            localMcpScope: "project",
+            localMcpProfile: (args?.mcpProfile as string) ?? "writer-sub",
+            configOptions: [],
+            rawResult: {},
+          }
+        case "antigravity_acp_disconnect":
+          return undefined
+        default:
+          return undefined
+      }
+    })
+
+    render(<AntigravityAcpView />)
+    const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
+    await screen.findByTestId("acp-active-profile-badge")
+
+    // 启用显式 full-legacy opt-in 并在断开重连/恢复场景验证透传与复位
+    const optIn = screen.getByTestId("acp-writer-allow-full-legacy") as HTMLInputElement
+    expect(optIn.checked).toBe(false)
+    expect(profileSelect).toBeDisabled()
+    expect(Array.from(profileSelect.options).map((o) => o.value)).toEqual(["writer-sub"])
+
+    fireEvent.click(optIn)
+    expect(optIn.checked).toBe(true)
+    expect(Array.from(profileSelect.options).map((o) => o.value)).toEqual(["writer-sub", "full-legacy"])
+    fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
+    expect(profileSelect.value).toBe("full-legacy")
+
+    // 注入 resumable metadata（清空当前活跃 sessionId 使恢复横幅呈现）并点击恢复会话 -> 必须携带 allowFullLegacy: true
+    act(() => {
+      const prev = useAntigravityAcpStore.getState()
+      useAntigravityAcpStore.setState({
+        activeSessionId: null,
+        resumableSessionId: "sess-resumed-leg",
+        resumableCwd: "C:\\books\\demo",
+        slots: {
+          ...prev.slots,
+          writer: {
+            ...prev.slots.writer,
+            sessionId: null,
+            resumableSessionId: "sess-resumed-leg",
+            resumableCwd: "C:\\books\\demo",
+            resumableAttachLocalMcp: true,
+            resumableMcpProfile: "full-legacy",
+          },
+        },
+      })
+    })
+    fireEvent.click(await screen.findByTestId("acp-resume-session-btn"))
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_load_session", {
+        sessionId: "sess-resumed-leg",
+        cwd: "C:\\books\\demo",
+        attachLocalMcp: true,
+        mcpProfile: "full-legacy",
+        allowFullLegacy: true,
+      })
+    })
+
+    // 断开连接后，安全默认值自动复位：opt-in 取消勾选且选择器锁定回 writer-sub
+    fireEvent.click(screen.getByTestId("acp-disconnect-btn"))
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_disconnect")
+    })
+    expect((screen.getByTestId("acp-writer-allow-full-legacy") as HTMLInputElement).checked).toBe(false)
+    expect(profileSelect.value).toBe("writer-sub")
+    expect(profileSelect).toBeDisabled()
+    expect(Array.from(profileSelect.options).map((o) => o.value)).toEqual(["writer-sub"])
   })
 })

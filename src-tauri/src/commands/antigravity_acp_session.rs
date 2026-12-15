@@ -27,7 +27,7 @@ use super::antigravity_acp_protocol::{
     compute_local_mcp_staleness, detect_parent_code_repo_warning, drain_session_permissions,
     drain_unmapped_session_permissions, merge_loopback_no_proxy, parse_agent_capabilities,
     parse_prompt_result, plan_local_mcp_attachment, resolve_acp_slot,
-    resolve_live_slot_for_command, resolve_slot_mcp_profile, resolve_spawn_cwd,
+    resolve_live_slot_for_command, resolve_slot_mcp_profile_with_opt_in, resolve_spawn_cwd,
     suppress_windows_console, LocalMcpAttachmentPlan,
 };
 use super::antigravity_acp_resilience::{
@@ -608,6 +608,7 @@ async fn commit_slot_session_and_drain(
     config_options: Vec<Value>,
     plan: LocalMcpAttachmentPlan,
     effective_mcp_scope: Option<String>,
+    allow_full_legacy: bool,
     read_only: bool,
     parent_code_repo_warning: Option<String>,
     sanitized_raw_result: Value,
@@ -628,6 +629,7 @@ async fn commit_slot_session_and_drain(
                         local_mcp_scope: plan.local_mcp_scope.clone(),
                         effective_mcp_scope: effective_mcp_scope.clone(),
                         local_mcp_profile: plan.local_mcp_profile.clone(),
+                        allow_full_legacy: target_slot == AcpRoleSlot::Writer && allow_full_legacy,
                         attached_mcp_binding: plan.attached_mcp_binding.clone(),
                         parent_code_repo_warning: parent_code_repo_warning.clone(),
                         in_flight_prompt: Arc::new(AtomicBool::new(false)),
@@ -689,6 +691,7 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
     trimmed_cwd: String,
     attach_local_mcp: Option<bool>,
     resolved_profile: crate::mcp_server::ToolProfile,
+    allow_full_legacy: bool,
     parent_code_repo_warning: Option<String>,
 ) -> Result<AcpSessionResult, String> {
     let target_slot = container.slot;
@@ -753,6 +756,7 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
         config_options,
         plan,
         effective_mcp_scope,
+        allow_full_legacy,
         read_only,
         parent_code_repo_warning,
         sanitized_raw_result,
@@ -811,9 +815,14 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
     cwd: String,
     attach_local_mcp: Option<bool>,
     mcp_profile: Option<String>,
+    allow_full_legacy: bool,
 ) -> Result<AcpSessionResult, String> {
     let target_slot = container.slot;
-    let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
+    let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
+        target_slot,
+        mcp_profile.as_deref(),
+        allow_full_legacy,
+    )?;
     let trimmed_sid = session_id.trim().to_string();
     if trimmed_sid.is_empty() {
         return Err("ACP sessionId cannot be empty".to_string());
@@ -885,6 +894,7 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
         config_options,
         plan,
         effective_mcp_scope,
+        allow_full_legacy,
         read_only,
         parent_code_repo_warning,
         sanitized_raw_result,
@@ -919,6 +929,7 @@ struct PromptExecutionContext {
     supports_http_mcp: Option<bool>,
     slot_cwd: String,
     slot_profile: Option<String>,
+    slot_allow_full_legacy: bool,
     _in_flight_guard: InFlightPromptGuard,
 }
 
@@ -950,6 +961,7 @@ async fn acquire_prompt_context(
         supports_http_mcp: conn.supports_http_mcp,
         slot_cwd: slot_sess.cwd.clone(),
         slot_profile: slot_sess.local_mcp_profile.clone(),
+        slot_allow_full_legacy: slot_sess.allow_full_legacy,
         _in_flight_guard: prompt_guard,
     })
 }
@@ -995,7 +1007,11 @@ async fn refresh_stale_mcp_binding_if_needed<M: McpAttachmentSource>(
         return Err(msg);
     }
 
-    let resolved_profile = resolve_slot_mcp_profile(target_slot, ctx.slot_profile.as_deref())?;
+    let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
+        target_slot,
+        ctx.slot_profile.as_deref(),
+        ctx.slot_allow_full_legacy,
+    )?;
     let running_info = mcp_source
         .running_connection_info_with_binding(resolved_profile)
         .await;
@@ -1156,6 +1172,7 @@ pub(crate) async fn prompt_on_container<M: McpAttachmentSource>(
 #[cfg(test)]
 mod w28_coverage_tests {
     use super::super::antigravity_acp_demux::RunningConnectionFuture;
+    use super::super::antigravity_acp_protocol::resolve_slot_mcp_profile;
     use super::super::antigravity_acp_types::{
         AcpPendingPermission, AcpRpcError, PendingPermissionEntry,
     };
@@ -1350,6 +1367,7 @@ mod w28_coverage_tests {
                         .as_ref()
                         .map(|b| slot.effective_scope(b.scope).as_str().to_string()),
                     local_mcp_profile: Some(slot.default_profile().as_str().to_string()),
+                    allow_full_legacy: false,
                     attached_mcp_binding: binding,
                     parent_code_repo_warning: None,
                     in_flight_prompt: Arc::new(AtomicBool::new(false)),
@@ -1692,6 +1710,7 @@ mod w28_coverage_tests {
             cwd.clone(),
             Some(true),
             ToolProfile::WriterSub,
+            false,
             Some("parent repo warning".to_string()),
         )
         .await
@@ -1714,6 +1733,7 @@ mod w28_coverage_tests {
             cwd.clone(),
             Some(false),
             ToolProfile::WriterSub,
+            false,
             None,
         )
         .await
@@ -1729,6 +1749,7 @@ mod w28_coverage_tests {
             cwd.clone(),
             Some(false),
             ToolProfile::WriterSub,
+            false,
             None,
         )
         .await
@@ -1760,6 +1781,7 @@ mod w28_coverage_tests {
             p_off,
             None,
             false,
+            false,
             None,
             json!({}),
             "superseded!",
@@ -1788,6 +1810,7 @@ mod w28_coverage_tests {
             cwd.clone(),
             None,
             None,
+            false,
         )
         .await
         .expect_err("empty sid")
@@ -1802,6 +1825,7 @@ mod w28_coverage_tests {
             tmp.path.join("no-dir").to_string_lossy().to_string(),
             None,
             None,
+            false,
         )
         .await
         .expect_err("bad cwd")
@@ -1858,6 +1882,7 @@ mod w28_coverage_tests {
             cwd.clone(),
             Some(true),
             None,
+            false,
         )
         .await
         .expect("load session ok");
@@ -2242,5 +2267,118 @@ mod w28_coverage_tests {
         assert!(!load_auth.contains(&tokens_v2.writer_sub));
         assert!(!load_auth.contains(&tokens_v2.architect));
         assert!(!load_auth.contains(&tokens_v2.full_legacy));
+    }
+
+    #[tokio::test]
+    async fn writer_opted_in_full_legacy_persists_across_stale_mcp_refresh_and_unopted_fails_closed(
+    ) {
+        let tokens_v1 = ProfileTokens {
+            writer_sub: "tok-writer-opt-v1".to_string(),
+            reviewer: "tok-reviewer-opt-v1".to_string(),
+            architect: "tok-architect-opt-v1".to_string(),
+            full_legacy: "tok-full-legacy-opt-v1".to_string(),
+        };
+        let tokens_v2 = ProfileTokens {
+            writer_sub: "tok-writer-opt-v2".to_string(),
+            reviewer: "tok-reviewer-opt-v2".to_string(),
+            architect: "tok-architect-opt-v2".to_string(),
+            full_legacy: "tok-full-legacy-opt-v2".to_string(),
+        };
+        let mcp_v1 = ScriptedMcpSource::with_profile_tokens(
+            7461,
+            tokens_v1.clone(),
+            SessionScope::Project,
+            1,
+        );
+        let mcp_v2 = ScriptedMcpSource::with_profile_tokens(
+            7461,
+            tokens_v2.clone(),
+            SessionScope::Project,
+            2,
+        );
+
+        let tmp = TempDirGuard::new("writer-optin-refresh");
+        let cwd = tmp.path.to_string_lossy().to_string();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+        let state = AntigravityAcpState::default();
+
+        // Un-opted-in load_session_on_container for full-legacy fails closed before RPC.
+        let denied = load_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_v1,
+            &event_target,
+            "sess-writer-denied".to_string(),
+            cwd.clone(),
+            Some(true),
+            Some("full-legacy".to_string()),
+            false,
+        )
+        .await
+        .expect_err("unopted full-legacy must fail closed");
+        assert!(denied.contains("allow_full_legacy"), "{denied}");
+
+        // Opted-in new_session_on_container persists allow_full_legacy = true on AcpSlotSession.
+        let (stdin_r, pending_rpc, _, _ep) = install_conn(
+            &state,
+            AcpRoleSlot::Writer,
+            None,
+            true,
+            Some(true),
+            Some(true),
+        )
+        .await;
+        let responder = spawn_rpc_responder(
+            stdin_r,
+            pending_rpc,
+            vec![
+                Ok(json!({ "sessionId": "sess-writer-legacy" })),
+                Ok(json!({ "sessionId": "sess-writer-legacy" })),
+                Ok(json!({ "stopReason": "end_turn" })),
+            ],
+        );
+
+        let created = new_session_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_v1,
+            &event_target,
+            cwd.clone(),
+            Some(true),
+            ToolProfile::FullLegacy,
+            true,
+            None,
+        )
+        .await
+        .expect("opted-in writer full-legacy session must succeed");
+        assert_eq!(created.local_mcp_profile.as_deref(), Some("full-legacy"));
+
+        // Rotate MCP token and send prompt -> stale refresh must preserve FullLegacy via persisted opt-in.
+        let prompt_res = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Writer),
+            &mcp_v2,
+            &event_target,
+            "sess-writer-legacy".to_string(),
+            "continue draft".to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect("opted-in writer prompt after rotated refresh");
+        assert_eq!(prompt_res.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(mcp_v2.requested_profiles(), vec![ToolProfile::FullLegacy]);
+
+        let captured = responder.await.expect("responder join");
+        let load_req = captured
+            .iter()
+            .find(|req| req["method"] == "session/load")
+            .expect("session/load captured during stale refresh");
+        let load_auth = load_req["params"]["mcpServers"][0]["headers"][0]["value"]
+            .as_str()
+            .expect("session/load Authorization");
+        assert_eq!(load_auth, format!("Bearer {}", tokens_v2.full_legacy));
+        assert!(!load_auth.contains(&tokens_v2.writer_sub));
     }
 }

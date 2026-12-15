@@ -154,9 +154,17 @@ describe("antigravity-acp-handoff-helpers", () => {
     expect(resolveSessionSlotArg("architect", "writer")).toBe("architect")
 
     expect(resolveEffectiveSlotProfileArg("writer", "writer-sub")).toBeUndefined()
-    expect(resolveEffectiveSlotProfileArg("writer", "architect")).toBe("architect")
+    expect(resolveEffectiveSlotProfileArg("writer", "architect")).toBeUndefined()
+    expect(resolveEffectiveSlotProfileArg("writer", "reviewer")).toBeUndefined()
+    expect(resolveEffectiveSlotProfileArg("writer", "architect", true)).toBeUndefined()
+    expect(resolveEffectiveSlotProfileArg("writer", "reviewer", true)).toBeUndefined()
+    expect(resolveEffectiveSlotProfileArg("writer", "full-legacy")).toBeUndefined()
+    expect(resolveEffectiveSlotProfileArg("writer", "full-legacy", false)).toBeUndefined()
+    expect(resolveEffectiveSlotProfileArg("writer", "full-legacy", true)).toBe("full-legacy")
     expect(resolveEffectiveSlotProfileArg("reviewer", "writer-sub")).toBe("reviewer")
+    expect(resolveEffectiveSlotProfileArg("reviewer", "full-legacy", true)).toBe("reviewer")
     expect(resolveEffectiveSlotProfileArg("architect", "writer-sub")).toBe("architect")
+    expect(resolveEffectiveSlotProfileArg("architect", "full-legacy", true)).toBe("architect")
 
     const map = { "msg-w1": "ch01", "msg-r1": "ch02" }
     expect(pruneSavedDraftMapForTranscript(map, [{ id: "msg-r1" }])).toEqual({ "msg-w1": "ch01" })

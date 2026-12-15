@@ -76,6 +76,7 @@ export function computeAcpOpsStatusMeta(params: {
   activeSlot: AcpTranscriptProps["activeSlot"]
   mcpProfile: McpToolProfile
   localMcpProfile: McpToolProfile | null
+  allowWriterFullLegacy?: boolean
   activeSessionId: string | null
   connected: boolean
   status: AcpTranscriptProps["status"]
@@ -88,7 +89,7 @@ export function computeAcpOpsStatusMeta(params: {
   t: AcpTranslate
 }) {
   const {
-    activeSlot, mcpProfile, localMcpProfile, activeSessionId, connected, status,
+    activeSlot, mcpProfile, localMcpProfile, allowWriterFullLegacy = false, activeSessionId, connected, status,
     detect, acpUnsupported, pluginError, mcpStatus, parentCodeRepoWarning, writerPluginStatus, t,
   } = params
   const effectiveParentRepoWarning = activeSessionId
@@ -97,9 +98,15 @@ export function computeAcpOpsStatusMeta(params: {
   const isReviewerSlot = activeSlot === "reviewer"
   const isArchitectSlot = activeSlot === "architect"
   const isProfileLockedSlot = isReviewerSlot || isArchitectSlot
-  const displayedMcpProfile: McpToolProfile = isReviewerSlot ? "reviewer" : isArchitectSlot ? "architect" : mcpProfile
+  const displayedMcpProfile: McpToolProfile = isReviewerSlot
+    ? "reviewer"
+    : isArchitectSlot
+      ? "architect"
+      : allowWriterFullLegacy && mcpProfile === "full-legacy"
+        ? "full-legacy"
+        : "writer-sub"
   const profileChangePending =
-    !isProfileLockedSlot && connected && Boolean(activeSessionId) && Boolean(localMcpProfile) && mcpProfile !== localMcpProfile
+    !isProfileLockedSlot && connected && Boolean(activeSessionId) && Boolean(localMcpProfile) && displayedMcpProfile !== localMcpProfile
   const mcpStale = Boolean(connected && activeSessionId && status?.localMcpStale)
   const opsAttentionCount = [
     mcpStale,
