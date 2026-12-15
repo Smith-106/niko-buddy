@@ -250,4 +250,63 @@ describe("state-bridge-bootstrap", () => {
     expect(leafSource).not.toMatch(/\bimport\s*\(/)
     expect(leafSource).not.toMatch(/\brequire\s*\(/)
   })
+
+  it("覆盖快路径缺 id、空项目、未注册宿主端口异常、无 expectedProjectPath 与非 Error 异常脱敏", async () => {
+    await installStateBridge()
+
+    // 1. 缺失或空 id（含 null payload 兜底）
+    await listener!({ payload: { id: "", op: "project" } })
+    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+      id: "",
+      ok: false,
+      value: null,
+      error: "请求缺少 id",
+    })
+    await listener!({ payload: null as unknown as StateRequestPayload })
+    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+      id: "",
+      ok: false,
+      value: null,
+      error: "请求缺少 id",
+    })
+
+    // 2. 宿主端口未注册：op=project 与漂移校验均进入 catch 并脱敏返回
+    await listener!({ payload: { id: "req-no-port-proj", op: "project" } })
+    expect(mocks.invoke).toHaveBeenLastCalledWith(
+      "mcp_state_respond",
+      expect.objectContaining({ id: "req-no-port-proj", ok: false, value: null }),
+    )
+    await listener!({
+      payload: { id: "req-no-port-drift", op: "chapter-list", expectedProjectPath: "D:/BookA" },
+    })
+    expect(mocks.invoke).toHaveBeenLastCalledWith(
+      "mcp_state_respond",
+      expect.objectContaining({ id: "req-no-port-drift", ok: false, value: null }),
+    )
+
+    // 3. op=project 但未打开项目（project 为 null）
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({ project: null }),
+        setState: vi.fn(),
+      } as never,
+    })
+    await listener!({ payload: { id: "req-empty-proj", op: "project" } })
+    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+      id: "req-empty-proj",
+      ok: false,
+      value: null,
+      error: "未打开项目：请先在应用中打开一个项目",
+    })
+
+    // 4. 非快路径且未传 expectedProjectPath → 委派 handleStateRequest；非 Error 拒绝时脱敏输出
+    mocks.handleStateRequest.mockRejectedValueOnce("raw failure Bearer secret-non-err-1")
+    await listener!({ payload: { id: "req-non-err", op: "chapter-list" } })
+    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+      id: "req-non-err",
+      ok: false,
+      value: null,
+      error: "raw failure Bearer ***",
+    })
+  })
 })

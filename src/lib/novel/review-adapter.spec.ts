@@ -2681,4 +2681,22 @@ describe("S1-A: 37 维审稿提示词清单、严格 JSON Schema 枚举与 resol
       ).toBeUndefined()
     }
   })
+
+  it("buildCanonModalityContext 覆盖空 object 兜底与三类非 Assertive 模态，并注入 buildReviewPrompt", () => {
+    const facts: TemporalFact[] = [
+      { id: "f1", subject: "林晚", predicate: "怀疑", object: "", validFrom: 1, source: "ch1", modality: "belief" },
+      { id: "f2", subject: "林晚", predicate: "推断", object: "族谱被换", validFrom: 2, source: "ch2", modality: "hypothesis" },
+      { id: "f3", subject: "祠堂钥匙", predicate: "原位于", object: "正厅", validFrom: 3, source: "ch3", modality: "retconned" },
+      { id: "f4", subject: "旧钥匙", predicate: "归属", object: "林晚", validFrom: 4, source: "ch4", modality: "assertive" },
+    ]
+    const modalityBlock = buildCanonModalityContext(facts)
+    expect(modalityBlock).toContain("# canon 图事实（模态区分）")
+    expect(modalityBlock).toContain("- [角色认知·belief] 林晚（角色所信，非客观事实，审稿勿视为矛盾）")
+    expect(modalityBlock).toContain("- [角色认知·hypothesis] 林晚 推断 族谱被换")
+    expect(modalityBlock).toContain("- [回溯改写] 祠堂钥匙 原位于 正厅")
+    expect(modalityBlock).not.toContain("旧钥匙")
+
+    const promptWithModality = buildReviewPrompt({ ...contextPack, temporalFacts: facts }, "测试正文")
+    expect(promptWithModality).toContain("# canon 图事实（模态区分）")
+  })
 })

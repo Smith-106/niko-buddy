@@ -216,6 +216,10 @@ describe("ISS-20260709-019 structured logger", () => {
     for (const sample of paritySamples) {
       expect(redactLogText(sample)).toBe(leafRedactLogText(sample))
     }
+    expect(redactLogText("")).toBe("")
+    expect(redactLogText('authorization: "Bearer tok-unquoted"')).toBe('authorization: "Bearer ***"')
+    expect(redactLogText('x-api-key: "raw-unquoted-key"')).toBe('x-api-key: "***"')
+    expect(redactLogText('{"authorization":"   "}')).toBe('{"authorization":"   "}')
   })
 })
 

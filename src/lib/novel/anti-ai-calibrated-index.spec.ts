@@ -67,6 +67,7 @@ function collectForbiddenKeys(node: unknown, prefix = "", out: string[] = []): s
 afterEach(() => {
   vi.doUnmock("./anti-ai-corpus-fs")
   vi.doUnmock("./anti-ai-calibrated-index.generated.json")
+  vi.doUnmock("./anti-ai-seeds.generated.json")
   vi.resetModules()
 })
 
@@ -158,6 +159,130 @@ describe("P1-C 脱离本地语料目录的生产回归（无 docs/p0/corpus）",
     const report = pool.analyze("雨停在傍晚七点，地铁口还在滴水。林晚把折伞甩了两下，没甩干，索性夹在腋下。")
     expect(report.factors).toHaveLength(5)
     expect(report.factors.find((f) => f.factor === "punctuationFingerprint")!.value).toBeGreaterThan(0)
+  })
+
+  it("parseCalibratedIndex 拒绝所有非法字段形态并保持回退安全，applyCalibratedIndex 覆盖批次前缀与不匹配回退", async () => {
+    const makeValid = (): Record<string, unknown> => ({
+      schemaVersion: 1,
+      kind: "anti-ai-calibrated-statistical-index",
+      irreversible: true,
+      corpusDigest: "sha256:" + "a".repeat(64),
+      indexedBatches: ["batch-20260821-001"],
+      counts: { human: 10, ai: 10 },
+      totals: {
+        ai2GramTotal: 10,
+        ai3GramTotal: 10,
+        aiNGramTotal: 20,
+        human2GramTotal: 10,
+        human3GramTotal: 10,
+        humanNGramTotal: 20,
+        aiPunctTotal: 10,
+        humanPunctTotal: 10,
+      },
+      punctuation: {
+        ai: { total: 10, counts: { "，": 10 }, fingerprint: { "，": 1 } },
+        human: { total: 10, counts: { "。": 10 }, fingerprint: { "。": 1 } },
+      },
+      ngrams: {
+        ai2: { 阳光: 5 },
+        ai3: { 阳光透: 5 },
+        human2: { 巷口: 5 },
+        human3: { 巷口老: 5 },
+      },
+    })
+
+    const mutate = (fn: (obj: Record<string, unknown>) => void): Record<string, unknown> => {
+      const copy = structuredClone(makeValid())
+      fn(copy)
+      return copy
+    }
+
+    const invalidCases: Array<[string, unknown]> = [
+      ["null payload", null],
+      ["array payload", []],
+      ["irreversible false", mutate((o) => { o.irreversible = false })],
+      ["non-string kind", mutate((o) => { o.kind = 123 })],
+      ["non-string digest", mutate((o) => { o.corpusDigest = null })],
+      ["empty indexedBatches", mutate((o) => { o.indexedBatches = [] })],
+      ["non-array indexedBatches", mutate((o) => { o.indexedBatches = "batch-1" })],
+      ["empty batch item", mutate((o) => { o.indexedBatches = [""] })],
+      ["unlicensed batch item", mutate((o) => { o.indexedBatches = ["batch-unlicensed-ref"] })],
+      ["non-record counts", mutate((o) => { o.counts = null })],
+      ["non-positive human count", mutate((o) => { (o.counts as Record<string, unknown>).human = 0 })],
+      ["float ai count", mutate((o) => { (o.counts as Record<string, unknown>).ai = 1.5 })],
+      ["non-record totals", mutate((o) => { o.totals = null })],
+      ["bad ai2GramTotal", mutate((o) => { (o.totals as Record<string, unknown>).ai2GramTotal = 0 })],
+      ["bad ai3GramTotal", mutate((o) => { (o.totals as Record<string, unknown>).ai3GramTotal = 0 })],
+      ["bad aiNGramTotal", mutate((o) => { (o.totals as Record<string, unknown>).aiNGramTotal = 0 })],
+      ["bad human2GramTotal", mutate((o) => { (o.totals as Record<string, unknown>).human2GramTotal = 0 })],
+      ["bad human3GramTotal", mutate((o) => { (o.totals as Record<string, unknown>).human3GramTotal = 0 })],
+      ["bad humanNGramTotal", mutate((o) => { (o.totals as Record<string, unknown>).humanNGramTotal = 0 })],
+      ["bad aiPunctTotal", mutate((o) => { (o.totals as Record<string, unknown>).aiPunctTotal = 0 })],
+      ["bad humanPunctTotal", mutate((o) => { (o.totals as Record<string, unknown>).humanPunctTotal = 0 })],
+      ["non-record punctuation", mutate((o) => { o.punctuation = null })],
+      ["non-record ngrams", mutate((o) => { o.ngrams = null })],
+      ["non-record ai punct layer", mutate((o) => { (o.punctuation as Record<string, unknown>).ai = null })],
+      ["bad ai punct total", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).total = 0 })],
+      ["bad ai punct counts map", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).counts = null })],
+      ["bad ai punct fingerprint map", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).fingerprint = null })],
+      ["empty ai punct counts", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).counts = {} })],
+      ["multi-char punct key", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).counts = { "，，": 2 } })],
+      ["non-positive punct count", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).counts = { "，": 0 } })],
+      ["non-number punct freq", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).fingerprint = { "，": "1" } })],
+      ["out-of-range punct freq > 1", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).fingerprint = { "，": 1.2 } })],
+      ["out-of-range punct freq <= 0", mutate((o) => { ((o.punctuation as Record<string, unknown>).ai as Record<string, unknown>).fingerprint = { "，": 0 } })],
+      ["bad human punct layer", mutate((o) => { (o.punctuation as Record<string, unknown>).human = null })],
+      ["non-record ngram table", mutate((o) => { (o.ngrams as Record<string, unknown>).ai2 = null })],
+      ["empty ngram table", mutate((o) => { (o.ngrams as Record<string, unknown>).ai2 = {} })],
+      ["wrong ngram key length", mutate((o) => { (o.ngrams as Record<string, unknown>).ai2 = { 阳光透: 5 } })],
+      ["ngram key length > 3", mutate((o) => { (o.ngrams as Record<string, unknown>).ai3 = { 阳光透过: 5 } })],
+      ["non-positive ngram count", mutate((o) => { (o.ngrams as Record<string, unknown>).ai3 = { 阳光透: 0 } })],
+      ["bad human2 table", mutate((o) => { (o.ngrams as Record<string, unknown>).human2 = {} })],
+      ["bad human3 table", mutate((o) => { (o.ngrams as Record<string, unknown>).human3 = {} })],
+    ]
+
+    for (const [label, payload] of invalidCases) {
+      vi.resetModules()
+      vi.doMock("./anti-ai-calibrated-index.generated.json", () => ({ default: payload }))
+      const mod = await import("./anti-ai-candidate-pool")
+      expect(mod.getEmbeddedCalibratedIndexMeta(), label).toBeNull()
+    }
+
+    // 有效校准索引但 indexedBatches 不包含种子批次 → applyCalibratedIndex 返回 false 并回退 buildIndexes()
+    vi.resetModules()
+    vi.doMock("./anti-ai-calibrated-index.generated.json", () => ({
+      default: mutate((o) => { o.indexedBatches = ["batch-20990101-999"] }),
+    }))
+    vi.doMock("./anti-ai-corpus-fs", () => ({
+      resolveDefaultCorpusRoot: () => null,
+      loadCorpusLayer: () => [],
+    }))
+    const mismatchMod = await import("./anti-ai-candidate-pool")
+    expect(mismatchMod.getEmbeddedCalibratedIndexMeta()).not.toBeNull()
+    const mismatchPool = new mismatchMod.AntiAiCandidatePool()
+    await mismatchPool.loadCorpus()
+    expect(mismatchPool.getCalibratedIndexMeta()).toBeNull()
+
+    // 种子 batchIds 已自带 "batch-" 前缀 → 直接命中校准索引；空 batchIds → 回退 buildIndexes()
+    vi.resetModules()
+    vi.doMock("./anti-ai-calibrated-index.generated.json", () => ({ default: makeValid() }))
+    vi.doMock("./anti-ai-seeds.generated.json", () => ({
+      default: { ...seedsBundle, batchIds: ["batch-20260821-001"] },
+    }))
+    const prefixedMod = await import("./anti-ai-candidate-pool")
+    const prefixedPool = new prefixedMod.AntiAiCandidatePool()
+    await prefixedPool.loadCorpus()
+    expect(prefixedPool.getCalibratedIndexMeta()?.indexedBatches).toEqual(["batch-20260821-001"])
+
+    vi.resetModules()
+    vi.doMock("./anti-ai-calibrated-index.generated.json", () => ({ default: makeValid() }))
+    vi.doMock("./anti-ai-seeds.generated.json", () => ({
+      default: { ...seedsBundle, batchIds: [] },
+    }))
+    const emptyBatchMod = await import("./anti-ai-candidate-pool")
+    const emptyBatchPool = new emptyBatchMod.AntiAiCandidatePool()
+    await emptyBatchPool.loadCorpus()
+    expect(emptyBatchPool.getCalibratedIndexMeta()).toBeNull()
   })
 })
 

@@ -13,6 +13,7 @@ import {
   resolveSessionSlotArg,
   summarizeDraftGateStatus,
 } from "./antigravity-acp-handoff-helpers"
+import { resolveStopReasonBadge } from "./antigravity-acp-view-sections"
 
 const FORBIDDEN_WRITE_AND_LEGACY_TOOLS = [
   "chapter.write",
@@ -193,5 +194,89 @@ describe("antigravity-acp-handoff-helpers", () => {
     expect(ctx.chapterName).toBe("第3章")
     expect(ctx.prepareId).toBe("prep-33")
     expect(ctx.mechanicalGateSummary).toContain("manual_review")
+  })
+
+  it("covers edge branches for pruning, draft sorting/empty state, long/empty prepareId extraction, unknown gate status, empty handoff context, and stop-reason badges", () => {
+    const map = { "msg-w1": "ch01" }
+    expect(pruneSavedDraftMapForTranscript(map, [{ id: "msg-other" }])).toBe(map)
+
+    const emptyCtx = buildReviewerHandoffContextFromDrafts([], [], true, "zh")
+    expect(emptyCtx).toEqual({
+      draftId: null,
+      chapterName: null,
+      prepareId: null,
+      mechanicalGateSummary: null,
+      attachedLocalMcp: true,
+    })
+
+    const undatedDrafts = [
+      { id: "d-a", chapterName: "第1章", content: "a", status: "draft" },
+      { id: "d-b", chapterName: "第2章", content: "b", status: "draft" },
+    ] as unknown as ChapterDraft[]
+    const undatedCtx = buildReviewerHandoffContextFromDrafts(undatedDrafts, [], true, "en")
+    expect(undatedCtx.draftId).toBe("d-a")
+
+    expect(extractLatestPrepareId(null as unknown as AcpTranscriptItem[])).toBeNull()
+    expect(
+      extractLatestPrepareId([
+        { id: "u1", role: "user", text: "prepareId: ignored-user" },
+        { id: "a-empty", role: "assistant", text: "" },
+        {
+          id: "a-tool-empty",
+          role: "assistant",
+          text: "",
+          tools: [{ id: "t1", title: undefined as unknown as string, status: "completed" }],
+        },
+      ]),
+    ).toBeNull()
+    const longText = `${"a".repeat(20_500)} prepareId: prep-tail-20k`
+    expect(extractLatestPrepareId([{ id: "a-long", role: "assistant", text: longText }])).toBe("prep-tail-20k")
+
+    const unknownStatusDraft = {
+      adoptionGate: { status: "unexpected_status" as never },
+      partial: false,
+      revisionRound: 0,
+    }
+    expect(summarizeDraftGateStatus(unknownStatusDraft, "zh")).toContain("unassessed")
+    expect(summarizeDraftGateStatus(unknownStatusDraft, "en")).toContain("unassessed")
+    expect(
+      summarizeDraftGateStatus(
+        { adoptionGate: { status: "partial" as const }, partial: true, revisionRound: 0 },
+        "zh",
+      ),
+    ).toBe("部分通过/截断稿 (partial)")
+
+    const emptyZhPrompt = buildReviewerHandoffPrompt({}, "zh")
+    expect(emptyZhPrompt).toContain("draft.list")
+    expect(emptyZhPrompt).not.toContain("目标章节")
+    const emptyEnPrompt = buildReviewerHandoffPrompt({}, "en")
+    expect(emptyEnPrompt).toContain("draft.list")
+    expect(emptyEnPrompt).not.toContain("Target chapter")
+
+    const t = ((key: string, opts?: Record<string, unknown>) =>
+      opts ? `${key}:${String(opts.reason ?? "")}` : key) as unknown as Parameters<
+      typeof resolveStopReasonBadge
+    >[1]
+    expect(resolveStopReasonBadge(null, t)).toEqual({ label: null, highlighted: false })
+    expect(resolveStopReasonBadge("end_turn", t)).toEqual({
+      label: "antigravityAcp.stopReason.end_turn",
+      highlighted: false,
+    })
+    expect(resolveStopReasonBadge("max_tokens", t)).toEqual({
+      label: "antigravityAcp.stopReason.max_tokens",
+      highlighted: true,
+    })
+    expect(resolveStopReasonBadge("refusal", t)).toEqual({
+      label: "antigravityAcp.stopReason.refusal",
+      highlighted: true,
+    })
+    expect(resolveStopReasonBadge("cancelled", t)).toEqual({
+      label: "antigravityAcp.stopReason.cancelled",
+      highlighted: true,
+    })
+    expect(resolveStopReasonBadge("tool_limit", t)).toEqual({
+      label: "antigravityAcp.stopReason.label:tool_limit",
+      highlighted: false,
+    })
   })
 })

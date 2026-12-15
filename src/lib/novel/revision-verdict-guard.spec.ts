@@ -205,4 +205,77 @@ describe("evaluateRevisionVerdictGuard (P0 > P1 > P2)", () => {
     )
     expect(countGateBlockingIssues(qualityUpgraded.gates.quality, "quality")).toBe(0)
   })
+
+  it("P1 守卫细化：failed->failed 误差增加、升级告警阻断增加与 failed->passed 净改善豁免 P2 新增", () => {
+    // 1. P1 failed -> failed 且 error 计数 1 -> 2
+    const before1 = makeSnapshot([finding("anti_ai", "error", "套话-1")])
+    const after2 = makeSnapshot([
+      finding("anti_ai", "error", "套话-1"),
+      finding("anti_ai", "error", "套话-2"),
+    ])
+    const errIncRes = evaluateRevisionVerdictGuard(before1, after2)
+    expect(errIncRes.worsened).toBe(true)
+    expect(errIncRes.violatedTier).toBe("P1_anti_ai")
+    expect(errIncRes.reason).toContain("error 计数增加")
+
+    // 2. P1 failed -> failed 且 0 error 但升级告警阻断计数 1 -> 2
+    const baseClean = makeSnapshot([])
+    const beforeWarnBlocking: RevisionVerdictSnapshot = {
+      gates: {
+        ...baseClean.gates,
+        anti_ai: {
+          status: "failed",
+          verdict: "fail",
+          findings: [finding("de_ai_residual", "warning", "AI 残留-1")],
+          repair_suggestions: [],
+          retry_count: 0,
+          upgraded_warning_dimensions: ["de_ai_residual"],
+        },
+        overall: "fail",
+      },
+      blockingCount: 1,
+    }
+    const afterWarnBlocking: RevisionVerdictSnapshot = {
+      gates: {
+        ...baseClean.gates,
+        anti_ai: {
+          status: "failed",
+          verdict: "fail",
+          findings: [
+            finding("de_ai_residual", "warning", "AI 残留-1"),
+            finding("de_ai_residual", "warning", "AI 残留-2"),
+          ],
+          repair_suggestions: [],
+          retry_count: 0,
+          upgraded_warning_dimensions: ["de_ai_residual"],
+        },
+        overall: "fail",
+      },
+      blockingCount: 2,
+    }
+    const blockIncRes = evaluateRevisionVerdictGuard(beforeWarnBlocking, afterWarnBlocking)
+    expect(blockIncRes.worsened).toBe(true)
+    expect(blockIncRes.violatedTier).toBe("P1_anti_ai")
+    expect(blockIncRes.reason).toContain("阻断项计数增加")
+
+    // 3. P1 零 error/零阻断但状态 failed -> passed（净改善），允许保留而不被 P2 quality error 回退
+    const beforeP1FailedStatus: RevisionVerdictSnapshot = {
+      gates: {
+        ...baseClean.gates,
+        anti_ai: {
+          status: "failed",
+          verdict: "fail",
+          findings: [],
+          repair_suggestions: [],
+          retry_count: 0,
+        },
+        overall: "fail",
+      },
+      blockingCount: 0,
+    }
+    const afterP1PassedWithP2Error = makeSnapshot([finding("quality", "error", "P2 节奏问题")])
+    const p1ImprovedRes = evaluateRevisionVerdictGuard(beforeP1FailedStatus, afterP1PassedWithP2Error)
+    expect(p1ImprovedRes.worsened).toBe(false)
+    expect(p1ImprovedRes.violatedTier).toBeNull()
+  })
 })
