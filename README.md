@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.46.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.47.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.46.0（2026-12-13 发布，当前主干版本）
+## v2.47.0（2026-12-15 发布，当前主干版本）
 
-**当前主干版本（2026-12-13 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.46.0_windows_X64.exe`、便携版 `niko-buddy_2.46.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-15 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.47.0_windows_X64.exe`、便携版 `niko-buddy_2.47.0_windows_X64_portable.zip`）。
 
-- 全面盘点全站 62 个视图并系统修复 48 个存在横向大块留白或纵向底部空置的界面，同时严格保留 10 个正文读写与排版正常视图的 65-75ch 舒适阅读行宽不受影响。
-- 新增共享纸面空态原语 EditorialEmptyState（全站 47 个组件接入），统一提供纵向撑满居中、异步按钮防双击加载守卫与语义化 h1/h2 标题级别支持，恢复 4 个整页空态视图的页面主标题地标。
-- 针对 130% 全局字体缩放重构 EditorialStudioShell、EditorialOverviewGrid、EditorialStudioBody 与 ReportSection：桌面端容器查询统一改为像素断点，三栏侧栏轨宽采用 clamp 上界锁定以确保主工作区始终占据 50% 以上宽度，消除同元素容器自查询并打通嵌套 Flex 纵向填充。
-- 扩充 Playwright 桌面布局回归审计，覆盖 130% 字体缩放、多列网格轨数断言与三栏主区占比校验（16 组桌面样本全部 0px 水平溢出、18 视图乘 4 套主题 WCAG AA 零违规），全量单测与覆盖率棘轮均高于基线通过。
+- 深化 MCP 与 Antigravity ACP 安全纵深防线：加固鉴权、沙箱与全局日志凭据脱敏（redactLogText），并将 Writer 槽位默认锁定为最小权限 writer-sub，仅在显式勾选授权开关时解锁 full-legacy 且在取消勾选或断开连接后自动复位，永久阻断跨槽 reviewer/architect 越权。
+- 内置离线不可逆反 AI 校准统计索引（严格仅源自 6 个授权已索引批次的 1035 篇人工与 400 篇 AI 样本，零原文片段、零未授权语料、体积低于 150 KB），脱离本地语料目录即可开箱产出非中性 n-gram 重叠与标点指纹校准分值，并纳入第 8 项生成产物一致性门禁。
+- 新建小说项目对话框接入开箱写作预设选择器：联动欢迎向导题材自动推荐 4 套内置工艺预设（commercial-thrill、deathgame-puzzle、cuttlefish-mystery、literary-wuxia-history），支持手动切换或暂不应用并以 best-effort 非阻断落盘，同时严守组件体积棘轮上限与桌面烟测选择器。
+- 完成半接线死代码清债与评估辅助彻底解耦：移除废弃路由壳与未使用路径，将零生产消费者的评估辅助（model-resolver、LITERARY_DIMS 与 runSixDimBounded）迁出生产主链至 src/test-helpers/eval/，并收紧 silent-catch 与 v8-ignore 工程棘轮基线。
+- 新增预算受控的发版前真实 LLM 冒烟工作流（real-llm-smoke.yml，仅手动 workflow_dispatch 触发、5 分钟超时且零密钥回显）与 npm run test:llm:smoke 脚本，冻结 v2.47.0 安全与清债基线并通过全量本地及云端 TS/Rust/覆盖率棘轮/生成产物门禁。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

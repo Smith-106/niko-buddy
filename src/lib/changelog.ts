@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.47.0（2026-12-15）：安全加固与架构清债收敛冻结基线（完成 P0-2/P0-3/P0-4 与 P1-A..P1-E：MCP/ACP 鉴权脱敏与 Writer 默认锁定 writer-sub、不可逆反 AI 校准索引、开箱写作预设选择器、半接线与 eval 辅助剥离、预算受控真实 LLM Smoke CI）。
+    version: "2.47.0",
+    date: "2026-12-15",
+    highlights: {
+      en: [
+        "Hardened MCP and Antigravity ACP security boundaries: enforced authentication, sandbox guards, and sensitive credential log redaction (redactLogText), and locked AcpRoleSlot::Writer to writer-sub by default with an explicit opt-in full-legacy flow that resets safely on unchecked toggle or disconnect while permanently blocking cross-slot reviewer/architect escalation.",
+        "Shipped an offline irreversible anti-AI calibrated statistical index built strictly from 6 licensed indexed batches (1,035 human and 400 AI samples, zero raw prose or unlicensed sources, under 150 KB) into the embedded corpus pool, delivering non-neutral n-gram overlap and punctuation fingerprint calibration out of the box without requiring local hub corpus directories.",
+        "Integrated an out-of-box Writing Preset picker directly into the New Novel Project dialog: maps Welcome Wizard tones to four curated built-in craft presets (commercial-thrill, deathgame-puzzle, cuttlefish-mystery, literary-wuxia-history) with an optional skip path and best-effort non-blocking application while preserving desktop smoke selectors and size-ratchet limits.",
+        "Completed half-wired dead-code cleanup and evaluation helper separation: removed obsolete route-shell and memory-op dead paths, migrated zero-production-consumer evaluation helpers (model-resolver, LITERARY_DIMS, runSixDimBounded) into src/test-helpers/eval/, and tightened silent-catch and v8-ignore ratchet baselines.",
+        "Added a budget-capped pre-release Real LLM Smoke CI workflow (real-llm-smoke.yml, manual workflow_dispatch only, 5-minute timeout, zero-secret log echo) paired with npm run test:llm:smoke, and froze the v2.47.0 convergence baseline with all local and GitHub Actions TS, Rust, coverage-ratchet, and generated-artifact gates green.",
+      ],
+      zh: [
+        "深化 MCP 与 Antigravity ACP 安全纵深防线：加固鉴权、沙箱与全局日志凭据脱敏（redactLogText），并将 Writer 槽位默认锁定为最小权限 writer-sub，仅在显式勾选授权开关时解锁 full-legacy 且在取消勾选或断开连接后自动复位，永久阻断跨槽 reviewer/architect 越权。",
+        "内置离线不可逆反 AI 校准统计索引（严格仅源自 6 个授权已索引批次的 1035 篇人工与 400 篇 AI 样本，零原文片段、零未授权语料、体积低于 150 KB），脱离本地语料目录即可开箱产出非中性 n-gram 重叠与标点指纹校准分值，并纳入第 8 项生成产物一致性门禁。",
+        "新建小说项目对话框接入开箱写作预设选择器：联动欢迎向导题材自动推荐 4 套内置工艺预设（commercial-thrill、deathgame-puzzle、cuttlefish-mystery、literary-wuxia-history），支持手动切换或暂不应用并以 best-effort 非阻断落盘，同时严守组件体积棘轮上限与桌面烟测选择器。",
+        "完成半接线死代码清债与评估辅助彻底解耦：移除废弃路由壳与未使用路径，将零生产消费者的评估辅助（model-resolver、LITERARY_DIMS 与 runSixDimBounded）迁出生产主链至 src/test-helpers/eval/，并收紧 silent-catch 与 v8-ignore 工程棘轮基线。",
+        "新增预算受控的发版前真实 LLM 冒烟工作流（real-llm-smoke.yml，仅手动 workflow_dispatch 触发、5 分钟超时且零密钥回显）与 npm run test:llm:smoke 脚本，冻结 v2.47.0 安全与清债基线并通过全量本地及云端 TS/Rust/覆盖率棘轮/生成产物门禁。",
+      ],
+    },
+  },
+  {
     // 2.46.0（2026-12-13）：全站空置与留白 UI 全面升级正式版（新增 EditorialEmptyState 与 EditorialStudioBody 共享原语，完成 48 个桌面视图的 130% 缩放自适应流式布局与纵向填充修复）。
     version: "2.46.0",
     date: "2026-12-13",

@@ -8,19 +8,20 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.46.0**（2026-12-13 发布 —— **当前版本，GitHub Releases**）
+**v2.47.0**（2026-12-15 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.46.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.46.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.46.0_windows_X64.exe`（配签名 `niko-buddy_2.46.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.46.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.47.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.47.0) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.47.0_windows_X64.exe`（配签名 `niko-buddy_2.47.0_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.47.0_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.46.0 更新要点
+### v2.47.0 更新要点
 
-- 全面盘点全站 62 个视图并系统修复 48 个存在横向大块留白或纵向底部空置的界面，同时严格保留 10 个正文读写与排版正常视图的 65-75ch 舒适阅读行宽不受影响。
-- 新增共享纸面空态原语 EditorialEmptyState（全站 47 个组件接入），统一提供纵向撑满居中、异步按钮防双击加载守卫与语义化 h1/h2 标题级别支持，恢复 4 个整页空态视图的页面主标题地标。
-- 针对 130% 全局字体缩放重构 EditorialStudioShell、EditorialOverviewGrid、EditorialStudioBody 与 ReportSection：桌面端容器查询统一改为像素断点，三栏侧栏轨宽采用 clamp 上界锁定以确保主工作区始终占据 50% 以上宽度，消除同元素容器自查询并打通嵌套 Flex 纵向填充。
-- 扩充 Playwright 桌面布局回归审计，覆盖 130% 字体缩放、多列网格轨数断言与三栏主区占比校验（16 组桌面样本全部 0px 水平溢出、18 视图乘 4 套主题 WCAG AA 零违规），全量单测与覆盖率棘轮均高于基线通过。
+- 深化 MCP 与 Antigravity ACP 安全纵深防线：加固鉴权、沙箱与全局日志凭据脱敏（redactLogText），并将 Writer 槽位默认锁定为最小权限 writer-sub，仅在显式勾选授权开关时解锁 full-legacy 且在取消勾选或断开连接后自动复位，永久阻断跨槽 reviewer/architect 越权。
+- 内置离线不可逆反 AI 校准统计索引（严格仅源自 6 个授权已索引批次的 1035 篇人工与 400 篇 AI 样本，零原文片段、零未授权语料、体积低于 150 KB），脱离本地语料目录即可开箱产出非中性 n-gram 重叠与标点指纹校准分值，并纳入第 8 项生成产物一致性门禁。
+- 新建小说项目对话框接入开箱写作预设选择器：联动欢迎向导题材自动推荐 4 套内置工艺预设（commercial-thrill、deathgame-puzzle、cuttlefish-mystery、literary-wuxia-history），支持手动切换或暂不应用并以 best-effort 非阻断落盘，同时严守组件体积棘轮上限与桌面烟测选择器。
+- 完成半接线死代码清债与评估辅助彻底解耦：移除废弃路由壳与未使用路径，将零生产消费者的评估辅助（model-resolver、LITERARY_DIMS 与 runSixDimBounded）迁出生产主链至 src/test-helpers/eval/，并收紧 silent-catch 与 v8-ignore 工程棘轮基线。
+- 新增预算受控的发版前真实 LLM 冒烟工作流（real-llm-smoke.yml，仅手动 workflow_dispatch 触发、5 分钟超时且零密钥回显）与 npm run test:llm:smoke 脚本，冻结 v2.47.0 安全与清债基线并通过全量本地及云端 TS/Rust/覆盖率棘轮/生成产物门禁。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -484,13 +485,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.46.0**（2026-12-13 发布）。
+当前版本为 **v2.47.0**（2026-12-15 发布）。
 
-下载 [`niko-buddy_2.46.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.46.0/niko-buddy_2.46.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.47.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.47.0/niko-buddy_2.47.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.46.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.46.0/niko-buddy_2.46.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.47.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.47.0/niko-buddy_2.47.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求
