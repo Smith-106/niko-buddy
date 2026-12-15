@@ -3,7 +3,10 @@
 use serde_json::{json, Value};
 use std::path::Path;
 
-use super::{acl, build_token_status, session, AntigravityMcpConfigWriteResult};
+use super::{
+    acl, auth, build_profile_tokens_status, build_token_status, session,
+    AntigravityMcpConfigWriteResult,
+};
 
 const MANAGED_MCP_SERVER_NAMES: [&str; 3] =
     ["niko-buddy", "niko-buddy-writer", "niko-buddy-reviewer"];
@@ -30,12 +33,9 @@ fn write_antigravity_mcp_entries_to_path(
     port: u16,
     entries: &[(&str, session::ToolProfile)],
     remove_server_names: &[&str],
-    token: &str,
+    tokens: &auth::ProfileTokens,
 ) -> Result<(String, String), String> {
-    let trimmed_token = token.trim();
-    if trimmed_token.is_empty() {
-        return Err("MCP bearer token is empty; refusing to write Antigravity config".to_string());
-    }
+    tokens.validate()?;
 
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
     if let Some(parent) = config_path.parent() {
@@ -72,7 +72,8 @@ fn write_antigravity_mcp_entries_to_path(
 
     let mut primary_endpoint = String::new();
     for (server_name, profile) in entries {
-        let (endpoint, entry) = build_antigravity_server_entry(port, *profile, trimmed_token);
+        let profile_token = tokens.token_for(*profile).trim();
+        let (endpoint, entry) = build_antigravity_server_entry(port, *profile, profile_token);
         if primary_endpoint.is_empty() {
             primary_endpoint = endpoint;
         }
@@ -93,41 +94,43 @@ fn write_antigravity_mcp_entries_to_path(
     Ok((clean_path, primary_endpoint))
 }
 
-/// 原子更新 Antigravity `mcp_config.json`（单配置模式：移除旧双配置受管条目，保留其余 top-level 键与其它第三方 `mcpServers`）。
+/// 原子更新 Antigravity `mcp_config.json`（单配置模式：注入匹配 `profile` 的独立 Bearer token，
+/// 移除旧双配置受管条目，保留其余 top-level 键与其它第三方 `mcpServers`）。
 pub fn write_antigravity_mcp_config_to_path(
     home_root: &Path,
     config_path: &Path,
     port: u16,
     profile: session::ToolProfile,
-    token: &str,
+    tokens: &auth::ProfileTokens,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
-    let trimmed_token = token.trim();
     let (clean_path, endpoint) = write_antigravity_mcp_entries_to_path(
         home_root,
         config_path,
         port,
         &[("niko-buddy", profile)],
         &["niko-buddy-writer", "niko-buddy-reviewer"],
-        trimmed_token,
+        tokens,
     )?;
+    let mut token_status = build_token_status(Some(tokens.token_for(profile).trim()));
+    token_status.profiles = build_profile_tokens_status(tokens).profiles;
     Ok(AntigravityMcpConfigWriteResult {
         config_path: clean_path,
         server_name: "niko-buddy".to_string(),
         endpoint,
         profile: profile.as_str().to_string(),
-        token_status: build_token_status(Some(trimmed_token)),
+        token_status,
     })
 }
 
-/// 原子写入推荐双 Profile 配置：`niko-buddy-writer`（writer-sub）+ `niko-buddy-reviewer`（reviewer），
-/// 同时清理既有单配置受管条目 `niko-buddy` 以保证写作/审校角色隔离与后续 Token 轮换无冲突。
+/// 原子写入推荐双 Profile 配置：`niko-buddy-writer`（`writer-sub` 独立 token）+
+/// `niko-buddy-reviewer`（`reviewer` 独立 token），同时清理既有单配置受管条目 `niko-buddy`
+/// 以保证写作/审校角色强隔离与后续 Token 轮换无冲突。
 pub fn write_dual_profile_antigravity_mcp_config_to_path(
     home_root: &Path,
     config_path: &Path,
     port: u16,
-    token: &str,
+    tokens: &auth::ProfileTokens,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
-    let trimmed_token = token.trim();
     let (clean_path, endpoint) = write_antigravity_mcp_entries_to_path(
         home_root,
         config_path,
@@ -137,24 +140,24 @@ pub fn write_dual_profile_antigravity_mcp_config_to_path(
             ("niko-buddy-reviewer", session::ToolProfile::Reviewer),
         ],
         &["niko-buddy"],
-        trimmed_token,
+        tokens,
     )?;
     Ok(AntigravityMcpConfigWriteResult {
         config_path: clean_path,
         server_name: "niko-buddy-writer + niko-buddy-reviewer".to_string(),
         endpoint,
         profile: "dual-writer-reviewer".to_string(),
-        token_status: build_token_status(Some(trimmed_token)),
+        token_status: build_profile_tokens_status(tokens),
     })
 }
 
 /// 若已存在受管 Niko Buddy MCP 条目（`niko-buddy` / `niko-buddy-writer` / `niko-buddy-reviewer`），
-/// 按新 token 原位同步并严格保留各条目既有 profile（任一条目 profile 非法时 fail-closed 不落盘）。
+/// 按各条目既有 profile 注入对应档位的新 token 原位同步（任一条目 profile 非法时 fail-closed 不落盘）。
 pub fn sync_existing_mcp_config_token(
     home_root: &Path,
     config_path: &Path,
     port: u16,
-    token: &str,
+    tokens: &auth::ProfileTokens,
 ) -> Result<bool, String> {
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
     match std::fs::symlink_metadata(config_path) {
@@ -197,15 +200,15 @@ pub fn sync_existing_mcp_config_token(
         return Ok(false);
     }
 
-    write_antigravity_mcp_entries_to_path(home_root, config_path, port, &to_sync, &[], token)?;
+    write_antigravity_mcp_entries_to_path(home_root, config_path, port, &to_sync, &[], tokens)?;
     Ok(true)
 }
 
-/// 供 `mcp_server_rotate_token` 在异步任务中同步用户默认 Antigravity `mcp_config.json`。
+/// 供 `mcp_server_rotate_token` / 首次遗留迁移在异步任务中同步用户默认 Antigravity `mcp_config.json`。
 /// 失败时返回 `Err` 供调用方向上透传告警，避免静默吞错导致 IDE 仍持有旧 Token（DEF-W2-076）。
 pub(super) async fn sync_default_antigravity_mcp_config_after_rotation(
     port: u16,
-    token: String,
+    tokens: auth::ProfileTokens,
 ) -> Result<bool, String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_mcp_config_after_rotation", || {
@@ -214,7 +217,7 @@ pub(super) async fn sync_default_antigravity_mcp_config_after_rotation(
                     .to_string()
             })?;
             let config_path = home.join(".gemini").join("config").join("mcp_config.json");
-            sync_existing_mcp_config_token(&home, &config_path, port, &token)
+            sync_existing_mcp_config_token(&home, &config_path, port, &tokens)
         })
     })
     .await;
@@ -398,12 +401,22 @@ mod tests {
         dir
     }
 
+    fn sample_tokens(prefix: &str) -> auth::ProfileTokens {
+        auth::ProfileTokens {
+            writer_sub: format!("{prefix}_writer_sub_0123456789"),
+            reviewer: format!("{prefix}_reviewer_0123456789"),
+            architect: format!("{prefix}_architect_0123456789"),
+            full_legacy: format!("{prefix}_full_legacy_0123456789"),
+        }
+    }
+
     #[test]
     fn sync_existing_mcp_config_token_skips_when_file_missing() {
         let home = new_temp_home("missing");
         let cfg = home.join(".gemini").join("config").join("mcp_config.json");
+        let tokens = sample_tokens("new_tok");
 
-        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, "new_tok_123456")
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens)
             .expect("missing file should not error");
         assert!(!synced);
         assert!(!cfg.exists());
@@ -418,8 +431,9 @@ mod tests {
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         let initial = r#"{"mcpServers":{"other":{"command":"npx"}}}"#;
         std::fs::write(&cfg, initial).unwrap();
+        let tokens = sample_tokens("new_tok");
 
-        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, "new_tok_123456")
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens)
             .expect("missing entry should return Ok(false)");
         assert!(!synced);
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), initial);
@@ -449,7 +463,8 @@ mod tests {
         )
         .unwrap();
 
-        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, "rotated_tok_987654")
+        let tokens = sample_tokens("rotated_987654");
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens)
             .expect("sync should update existing entry");
         assert!(synced);
 
@@ -462,7 +477,11 @@ mod tests {
         );
         assert_eq!(
             disk["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
-            "Bearer rotated_tok_987654"
+            format!("Bearer {}", tokens.reviewer)
+        );
+        assert_ne!(
+            disk["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {}", tokens.writer_sub)
         );
 
         let _ = std::fs::remove_dir_all(&home);
@@ -492,13 +511,18 @@ mod tests {
         )
         .unwrap();
 
-        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, "new_tok_111111")
+        let tokens_1 = sample_tokens("new_111111");
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens_1)
             .expect("header-only reviewer profile should sync without escalation");
         assert!(synced);
         let disk: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(
             disk["mcpServers"]["niko-buddy"]["serverUrl"],
             "http://127.0.0.1:45871/mcp?profile=reviewer"
+        );
+        assert_eq!(
+            disk["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {}", tokens_1.reviewer)
         );
 
         // 场景 2：serverUrl 带 #fragment 时剥离 fragment 后解析 reviewer，不回落 writer-sub
@@ -516,13 +540,18 @@ mod tests {
         )
         .unwrap();
 
-        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, "new_tok_222222")
+        let tokens_2 = sample_tokens("new_222222");
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens_2)
             .expect("fragment-bearing reviewer URL should parse cleanly");
         assert!(synced);
         let disk: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(
             disk["mcpServers"]["niko-buddy"]["serverUrl"],
             "http://127.0.0.1:45871/mcp?profile=reviewer"
+        );
+        assert_eq!(
+            disk["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {}", tokens_2.reviewer)
         );
 
         let _ = std::fs::remove_dir_all(&home);
@@ -533,6 +562,7 @@ mod tests {
         let home = new_temp_home("def-w2-006-fail-closed");
         let cfg = home.join(".gemini").join("config").join("mcp_config.json");
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        let tokens = sample_tokens("rotated_secret_xyz");
 
         let cases = [
             // 缺失 profile
@@ -579,12 +609,14 @@ mod tests {
         for doc in cases {
             let serialized = serde_json::to_string_pretty(&doc).unwrap();
             std::fs::write(&cfg, &serialized).unwrap();
-            let err = sync_existing_mcp_config_token(&home, &cfg, 45871, "rotated_secret_xyz")
+            let err = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens)
                 .expect_err("ambiguous or invalid profile must fail closed");
-            assert!(
-                !err.contains("rotated_secret_xyz"),
-                "error message must never leak bearer token"
-            );
+            for (_, tok) in tokens.entries() {
+                assert!(
+                    !err.contains(tok),
+                    "error message must never leak bearer token"
+                );
+            }
             assert_eq!(
                 std::fs::read_to_string(&cfg).unwrap(),
                 serialized,
@@ -601,17 +633,20 @@ mod tests {
         let cfg = home.join(".gemini").join("config").join("mcp_config.json");
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         std::fs::write(&cfg, "{corrupt json").unwrap();
+        let tokens = sample_tokens("super_secret_token_999");
 
-        let err = sync_existing_mcp_config_token(&home, &cfg, 45871, "super_secret_token_999")
+        let err = sync_existing_mcp_config_token(&home, &cfg, 45871, &tokens)
             .expect_err("malformed mcp_config.json must return Err");
         assert!(err.contains("malformed JSON"));
-        assert!(!err.contains("super_secret_token_999"));
+        for (_, tok) in tokens.entries() {
+            assert!(!err.contains(tok));
+        }
 
         let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn write_dual_profile_antigravity_mcp_config_writes_writer_and_reviewer_and_preserves_other_servers(
+    fn write_dual_profile_antigravity_mcp_config_writes_distinct_writer_and_reviewer_tokens_and_preserves_other_servers(
     ) {
         let home = new_temp_home("dual-profile-write");
         let cfg = home.join(".gemini").join("config").join("mcp_config.json");
@@ -622,11 +657,12 @@ mod tests {
         )
         .unwrap();
 
+        let dual_tokens = sample_tokens("dual_abcdef");
         let res = write_dual_profile_antigravity_mcp_config_to_path(
             &home,
             &cfg,
             45871,
-            "dual_tok_abcdef123456",
+            &dual_tokens,
         )
         .expect("dual profile write should succeed");
         assert_eq!(res.profile, "dual-writer-reviewer");
@@ -635,10 +671,12 @@ mod tests {
             res.endpoint,
             "http://127.0.0.1:45871/mcp?profile=writer-sub"
         );
-        // 绝不在序列化返回体中泄露明文 Token
-        assert!(!serde_json::to_string(&res)
-            .unwrap()
-            .contains("dual_tok_abcdef123456"));
+        // 绝不在序列化返回体中泄露任何一档明文 Token
+        let res_json = serde_json::to_string(&res).unwrap();
+        for (_, tok) in dual_tokens.entries() {
+            assert!(!res_json.contains(tok));
+        }
+        assert!(res.token_status.profiles.is_some());
 
         let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(parsed["theme"], "dark");
@@ -655,20 +693,26 @@ mod tests {
         );
         assert_eq!(
             parsed["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
-            "Bearer dual_tok_abcdef123456"
+            format!("Bearer {}", dual_tokens.writer_sub)
         );
         assert_eq!(
             parsed["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
-            "Bearer dual_tok_abcdef123456"
+            format!("Bearer {}", dual_tokens.reviewer)
+        );
+        assert_ne!(
+            parsed["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
+            parsed["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
+            "writer and reviewer configs MUST receive distinct per-profile tokens"
         );
 
-        // 切回单配置时应自动清理双配置条目，并继续保留第三方服务
+        // 切回单配置时应自动清理双配置条目、写入对应 profile 独立 token，并继续保留第三方服务
+        let single_tokens = sample_tokens("single_xyz987");
         write_antigravity_mcp_config_to_path(
             &home,
             &cfg,
             45871,
             session::ToolProfile::Reviewer,
-            "single_tok_xyz987654",
+            &single_tokens,
         )
         .expect("switch back to single profile should succeed");
         let switched: Value =
@@ -679,6 +723,10 @@ mod tests {
         assert_eq!(
             switched["mcpServers"]["niko-buddy"]["serverUrl"],
             "http://127.0.0.1:45871/mcp?profile=reviewer"
+        );
+        assert_eq!(
+            switched["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {}", single_tokens.reviewer)
         );
 
         let _ = std::fs::remove_dir_all(&home);
@@ -702,11 +750,14 @@ mod tests {
   }
 }"#;
         std::fs::write(&cfg, original).unwrap();
+        let tokens_1 = sample_tokens("secret_new_tok_777");
 
-        let err = sync_existing_mcp_config_token(&home, &cfg, 45872, "secret_new_tok_777")
+        let err = sync_existing_mcp_config_token(&home, &cfg, 45872, &tokens_1)
             .expect_err("missing profile on reviewer entry must fail closed");
         assert!(err.contains("mcpServers.niko-buddy-reviewer"));
-        assert!(!err.contains("secret_new_tok_777"));
+        for (_, tok) in tokens_1.entries() {
+            assert!(!err.contains(tok));
+        }
         // 整文件原子 fail-closed：未发生部分写入
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), original);
 
@@ -720,23 +771,27 @@ mod tests {
   }
 }"#;
         std::fs::write(&cfg, non_obj).unwrap();
-        let err2 = sync_existing_mcp_config_token(&home, &cfg, 45872, "secret_new_tok_888")
+        let tokens_2 = sample_tokens("secret_new_tok_888");
+        let err2 = sync_existing_mcp_config_token(&home, &cfg, 45872, &tokens_2)
             .expect_err("non-object reviewer entry must fail closed");
         assert!(err2.contains("mcpServers.niko-buddy-reviewer"));
-        assert!(!err2.contains("secret_new_tok_888"));
+        for (_, tok) in tokens_2.entries() {
+            assert!(!err2.contains(tok));
+        }
         assert_eq!(std::fs::read_to_string(&cfg).unwrap(), non_obj);
 
         let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn sync_existing_mcp_config_token_rotates_dual_profile_entries_in_place() {
+    fn sync_existing_mcp_config_token_rotates_dual_profile_entries_in_place_with_distinct_tokens() {
         let home = new_temp_home("dual-profile-rotate");
         let cfg = home.join(".gemini").join("config").join("mcp_config.json");
-        write_dual_profile_antigravity_mcp_config_to_path(&home, &cfg, 45871, "old_dual_tok_000")
-            .unwrap();
+        let old_tokens = sample_tokens("old_dual_000");
+        write_dual_profile_antigravity_mcp_config_to_path(&home, &cfg, 45871, &old_tokens).unwrap();
 
-        let synced = sync_existing_mcp_config_token(&home, &cfg, 45872, "new_dual_tok_999")
+        let new_tokens = sample_tokens("new_dual_999");
+        let synced = sync_existing_mcp_config_token(&home, &cfg, 45872, &new_tokens)
             .expect("dual profile token rotation sync should succeed");
         assert!(synced);
 
@@ -751,11 +806,15 @@ mod tests {
         );
         assert_eq!(
             parsed["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
-            "Bearer new_dual_tok_999"
+            format!("Bearer {}", new_tokens.writer_sub)
         );
         assert_eq!(
             parsed["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"],
-            "Bearer new_dual_tok_999"
+            format!("Bearer {}", new_tokens.reviewer)
+        );
+        assert_ne!(
+            parsed["mcpServers"]["niko-buddy-writer"]["headers"]["Authorization"],
+            parsed["mcpServers"]["niko-buddy-reviewer"]["headers"]["Authorization"]
         );
 
         let _ = std::fs::remove_dir_all(&home);

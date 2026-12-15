@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { redactLogText } from "./redact-log-text"
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -168,19 +169,7 @@ const SENSITIVE_CONTEXT_KEY_RE = /(api[_-]?key|secret|password|passphrase|author
 const NON_SECRET_TOKEN_COUNTER_RE =
   /^(?:max|min|total|prompt|completion|input|output|cached|estimated|budget|used|limit|window|context|remaining|target)+tokens?(?:count|limit|used|budget|cap|size)?$|^tokens?(?:count|limit|used|budget|cap|size)$/i
 
-/**
- * Redacts credentials, Bearer tokens, provider API keys, URL userinfo, and
- * sensitive query parameters from diagnostic strings before logging or display.
- */
-export function redactLogText(raw: string): string {
-  if (!raw) return raw
-  return raw
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1***")
-    .replace(/\b(sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{16,})/g, "***")
-    .replace(/(https?:\/\/)([^/\s@]+)@/gi, "$1***@")
-    .replace(/([?&](?:api_?key|key|token|access_token|secret|password|auth)=)[^&#\s]+/gi, "$1***")
-    .replace(/((?:x-api-key|authorization)\s*:\s*(?:Bearer\s+)?)[^\r\n\s,;]+/gi, "$1***")
-}
+export { redactLogText }
 
 function isSensitiveContextKey(key: string): boolean {
   if (SENSITIVE_CONTEXT_KEY_RE.test(key)) return true

@@ -2,8 +2,8 @@
 //!
 //! 设计要点：
 //! * 口令**不以明文入任何存储**。v2 写入随机 16 字节盐 + 设备绑定 PBKDF2-HMAC-SHA256
-//!   派生值（`v2$<iters>$<32-hex-salt>$<64-hex-dk>`，生产默认 200,000 轮），
-//!   同时兼容只读校验旧 v1（64-hex SHA-256）并在首次验证通过后静默升级至 v2。
+//!   派生值（`v2$<iters>$<32-hex-salt>$<64-hex-dk>`，生产默认 600,000 轮），
+//!   同时兼容只读校验旧 v1（64-hex SHA-256）及低于当前生产轮次的旧 v2，并在验证通过后静默升级至当前 v2。
 //! * 派生值存进 `credential_vault`（OS 凭据库），因此**不在** `.novel` / `QM` 数据区。
 //! * 本模块 MUST NOT 加密 `.novel/status.json` 或 `.novel` 可重建区——状态真源与
 //!   只读投影必须保持可被外部工具读取。
@@ -57,7 +57,7 @@ pub const VERIFY_LOCKOUT_SECS: u64 = 30;
 pub const VERIFY_LOCKOUT_MAX_SECS: u64 = 900;
 
 /// v2 PBKDF2-HMAC-SHA256 生产默认迭代次数（OWASP 推荐量级）。
-pub const PBKDF2_ITERATIONS: u32 = 200_000;
+pub const PBKDF2_ITERATIONS: u32 = 600_000;
 
 /// v2 验证可接受的最小迭代次数（防止降级篡改）。
 const PBKDF2_MIN_VERIFY_ITERATIONS: u32 = 100_000;
@@ -74,7 +74,7 @@ const PBKDF2_SALT_BYTES: usize = 16;
 /// PBKDF2-HMAC-SHA256 派生输出长度（32 字节 = 256 bit）。
 const PBKDF2_DK_BYTES: usize = 32;
 
-/// 仅测试可覆盖的迭代次数：常规状态机单测用 1_000 轮提速，另有专门用例实测 200_000 轮。
+/// 仅测试可覆盖的迭代次数：常规状态机单测用 1_000 轮提速，另有专门用例实测 600_000 轮。
 #[cfg(test)]
 static TEST_PBKDF2_ITERATIONS: AtomicU32 = AtomicU32::new(PBKDF2_ITERATIONS);
 
@@ -594,10 +594,11 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     constant_time_eq_bytes(a.as_bytes(), b.as_bytes())
 }
 
-/// 校验口令，返回 `(是否匹配, 是否命中旧 v1 需静默升级)`。
+/// 校验口令，返回 `(是否匹配, 是否需静默升级至当前 v2)`。
+/// 当命中旧 v1 或 v2 迭代次数低于 `active_pbkdf2_iterations()` 时触发静默升级。
 fn verify_against_stored(passphrase: &str, stored: &str) -> Result<(bool, bool), String> {
     check_verify_rate_limit()?;
-    let (ok, is_v1) = match parse_stored_verifier(stored) {
+    let (ok, needs_upgrade) = match parse_stored_verifier(stored) {
         StoredVerifierKind::V2 {
             iterations,
             salt,
@@ -605,7 +606,10 @@ fn verify_against_stored(passphrase: &str, stored: &str) -> Result<(bool, bool),
         } => {
             let input = device_bound_passphrase(passphrase);
             let candidate = pbkdf2_hmac_sha256_32(input.as_bytes(), &salt, iterations);
-            (constant_time_eq_bytes(&candidate, &expected_dk), false)
+            (
+                constant_time_eq_bytes(&candidate, &expected_dk),
+                iterations < active_pbkdf2_iterations(),
+            )
         }
         StoredVerifierKind::V1Hex => {
             let candidate = derive_verifier_v1(passphrase);
@@ -614,7 +618,7 @@ fn verify_against_stored(passphrase: &str, stored: &str) -> Result<(bool, bool),
         StoredVerifierKind::Invalid => (false, false),
     };
     record_verify_outcome(ok);
-    Ok((ok, ok && is_v1))
+    Ok((ok, ok && needs_upgrade))
 }
 
 /// 已有口令派生值时返回它（`None` = 未配置）。
@@ -669,12 +673,15 @@ pub fn app_lock_verify(passphrase: String) -> Result<bool, String> {
     let Some(stored) = stored_verifier()? else {
         return Err("[app_lock] no passphrase configured".to_string());
     };
-    let (ok, should_upgrade_v1) = verify_against_stored(&passphrase, &stored)?;
+    let (ok, should_upgrade) = verify_against_stored(&passphrase, &stored)?;
     if ok {
-        if should_upgrade_v1 {
+        if should_upgrade {
             let upgraded = derive_verifier_v2(&passphrase);
             if let Err(e) = vault_put_secret(APP_LOCK_KEY.to_string(), upgraded) {
-                log::warn!("[app_lock] failed to silently upgrade v1 verifier to v2: {e}");
+                log::warn!(
+                    "[app_lock] failed to silently upgrade legacy verifier to v2 ({} iters): {e}",
+                    active_pbkdf2_iterations()
+                );
             }
         }
         UNLOCKED.store(true, Ordering::SeqCst);
@@ -950,18 +957,56 @@ mod applock {
     }
 
     #[test]
-    fn production_200k_iterations_roundtrip_and_random_salt() {
+    fn production_600k_iterations_roundtrip_and_random_salt() {
         let _guard = Guard::new_production();
         assert_eq!(active_pbkdf2_iterations(), PBKDF2_ITERATIONS);
-        assert_eq!(PBKDF2_ITERATIONS, 200_000);
+        assert_eq!(PBKDF2_ITERATIONS, 600_000);
 
-        let v1 = derive_verifier_v2("prod-passphrase");
-        assert!(v1.starts_with("v2$200000$"), "got: {v1}");
-        vault_put_secret(APP_LOCK_KEY.to_string(), v1.clone()).unwrap();
+        let v2 = derive_verifier_v2("prod-passphrase");
+        assert!(v2.starts_with("v2$600000$"), "got: {v2}");
+        vault_put_secret(APP_LOCK_KEY.to_string(), v2).unwrap();
 
         assert!(!app_lock_verify("wrong-passphrase".into()).unwrap());
         assert!(app_lock_verify("prod-passphrase".into()).unwrap());
         assert_eq!(app_lock_state(), LockState::Unlocked);
+    }
+
+    #[test]
+    fn legacy_200k_v2_verifier_verifies_and_silently_upgrades_to_600k() {
+        let _guard = Guard::new_production();
+        assert_eq!(active_pbkdf2_iterations(), 600_000);
+
+        let salt = *uuid::Uuid::new_v4().as_bytes();
+        let legacy_200k = derive_verifier_v2_with_salt("legacy-200k-horse", &salt, 200_000);
+        assert!(legacy_200k.starts_with("v2$200000$"), "got: {legacy_200k}");
+        vault_put_secret(APP_LOCK_KEY.to_string(), legacy_200k.clone()).unwrap();
+        assert_eq!(app_lock_state(), LockState::Locked);
+
+        // 错误口令不得触发静默升级。
+        assert!(!app_lock_verify("wrong-horse".into()).unwrap());
+        assert_eq!(
+            stored_verifier().unwrap().as_deref(),
+            Some(legacy_200k.as_str())
+        );
+        assert_eq!(app_lock_state(), LockState::Locked);
+
+        // 正确口令验证通过后立即静默升级至 600k 迭代的 v2 verifier。
+        assert!(app_lock_verify("legacy-200k-horse".into()).unwrap());
+        assert_eq!(app_lock_state(), LockState::Unlocked);
+        let upgraded = stored_verifier().unwrap().expect("upgraded verifier");
+        assert!(
+            upgraded.starts_with("v2$600000$"),
+            "应静默升级为 v2$600000$: {upgraded}"
+        );
+        assert_ne!(upgraded, legacy_200k);
+
+        // 再次上锁后按新 600k v2 verifier 验证应继续通过，且不会重复派生改写。
+        UNLOCKED.store(false, Ordering::SeqCst);
+        assert!(app_lock_verify("legacy-200k-horse".into()).unwrap());
+        assert_eq!(
+            stored_verifier().unwrap().as_deref(),
+            Some(upgraded.as_str())
+        );
     }
 
     #[test]

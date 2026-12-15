@@ -3304,6 +3304,7 @@ mod tests {
 
     struct MockMcpAttachmentSource {
         state: std::sync::Mutex<Option<(u16, String, LocalMcpBinding)>>,
+        profile_tokens: std::sync::Mutex<Option<crate::mcp_server::ProfileTokens>>,
         on_query_fingerprint: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
@@ -3311,6 +3312,26 @@ mod tests {
         fn with_running(port: u16, token: &str, binding: LocalMcpBinding) -> Self {
             Self {
                 state: std::sync::Mutex::new(Some((port, token.to_string(), binding))),
+                profile_tokens: std::sync::Mutex::new(None),
+                on_query_fingerprint: None,
+            }
+        }
+
+        fn with_profile_tokens(
+            port: u16,
+            tokens: crate::mcp_server::ProfileTokens,
+            scope: SessionScope,
+            generation: u64,
+        ) -> Self {
+            let binding = LocalMcpBinding {
+                port,
+                scope,
+                token_fingerprint: tokens.combined_fingerprint(),
+                generation,
+            };
+            Self {
+                state: std::sync::Mutex::new(Some((port, String::new(), binding))),
+                profile_tokens: std::sync::Mutex::new(Some(tokens)),
                 on_query_fingerprint: None,
             }
         }
@@ -3336,8 +3357,25 @@ mod tests {
             })
         }
 
-        fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
-            Box::pin(async move { self.state.lock().unwrap().clone() })
+        fn running_connection_info_with_binding(
+            &self,
+            profile: ToolProfile,
+        ) -> RunningConnectionFuture<'_> {
+            Box::pin(async move {
+                let scoped = self
+                    .profile_tokens
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|tokens| tokens.token_for(profile).to_string());
+                self.state
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .map(|(port, fallback_token, binding)| {
+                        (port, scoped.unwrap_or(fallback_token), binding)
+                    })
+            })
         }
     }
 
@@ -4051,7 +4089,10 @@ mod tests {
                 })
             }
 
-            fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
+            fn running_connection_info_with_binding(
+                &self,
+                _profile: ToolProfile,
+            ) -> RunningConnectionFuture<'_> {
                 Box::pin(async move {
                     Some((
                         7402,
@@ -4246,5 +4287,174 @@ mod tests {
         assert_eq!(k_raw, "n:99");
         assert_eq!(e_raw.rpc_id, json!(99));
         assert!(pending.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn per_profile_acp_slots_receive_isolated_tokens_and_shared_four_token_binding_without_false_staleness(
+    ) {
+        use crate::mcp_server::ProfileTokens;
+
+        let tokens = ProfileTokens {
+            writer_sub: "acp-tok-writer-sub-001".to_string(),
+            reviewer: "acp-tok-reviewer-002".to_string(),
+            architect: "acp-tok-architect-003".to_string(),
+            full_legacy: "acp-tok-full-legacy-004".to_string(),
+        };
+        let mcp = MockMcpAttachmentSource::with_profile_tokens(
+            7405,
+            tokens.clone(),
+            SessionScope::Project,
+            1,
+        );
+
+        let fp_binding = mcp
+            .running_binding_fingerprint()
+            .await
+            .expect("canonical 4-token binding fingerprint");
+        assert_eq!(fp_binding.token_fingerprint, tokens.combined_fingerprint());
+        for profile in ToolProfile::ALL {
+            let (port, tok, binding) = mcp
+                .running_connection_info_with_binding(profile)
+                .await
+                .expect("profile connection info");
+            assert_eq!(port, 7405);
+            assert_eq!(tok, tokens.token_for(profile));
+            assert_eq!(binding, fp_binding);
+            assert_eq!(
+                compute_local_mcp_staleness(Some(&binding), Some(&fp_binding)),
+                (false, None),
+                "running_binding_fingerprint must match running_connection_info_with_binding({profile:?}).2"
+            );
+        }
+
+        let state = AntigravityAcpState::default();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+
+        let slot_cases = [
+            (AcpRoleSlot::Writer, ToolProfile::WriterSub, "sess-slot-w"),
+            (AcpRoleSlot::Reviewer, ToolProfile::Reviewer, "sess-slot-r"),
+            (
+                AcpRoleSlot::Architect,
+                ToolProfile::Architect,
+                "sess-slot-a",
+            ),
+        ];
+
+        let mut demux_tasks = Vec::new();
+        let mut responders = Vec::new();
+
+        for (slot, expected_profile, expected_sid) in slot_cases {
+            let (in_rx, mut out_tx, demux_task) = install_test_slot_connection(
+                &state,
+                slot,
+                "sess-initial",
+                "/novel",
+                Some(true),
+                None,
+                Arc::clone(&events),
+            )
+            .await;
+            let tokens_clone = tokens.clone();
+            let sid_owned = expected_sid.to_string();
+            let responder = tokio::spawn(async move {
+                let mut reader = BufReader::new(in_rx);
+                let mut line = String::new();
+                let mut handled = false;
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(req["method"], json!("session/new"));
+                    let server = &req["params"]["mcpServers"][0];
+                    assert_eq!(
+                        server["url"],
+                        format!(
+                            "http://127.0.0.1:7405/mcp?profile={}",
+                            expected_profile.as_str()
+                        )
+                    );
+                    let auth = server["headers"][0]["value"]
+                        .as_str()
+                        .expect("Authorization header");
+                    assert_eq!(
+                        auth,
+                        format!("Bearer {}", tokens_clone.token_for(expected_profile))
+                    );
+                    for (other_profile, other_tok) in tokens_clone.entries() {
+                        if other_profile != expected_profile {
+                            assert!(
+                                !auth.contains(other_tok),
+                                "slot `{}` must not receive `{}` token",
+                                slot.as_str(),
+                                other_profile.as_str()
+                            );
+                        }
+                    }
+                    assert_eq!(
+                        server["headers"][1],
+                        json!({ "name": "X-Niko-Profile", "value": expected_profile.as_str() })
+                    );
+                    let resp = format!(
+                        "{}\n",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": { "sessionId": sid_owned }
+                        })
+                    );
+                    out_tx.write_all(resp.as_bytes()).await.unwrap();
+                    out_tx.flush().await.unwrap();
+                    handled = true;
+                    line.clear();
+                }
+                assert!(handled, "responder must observe session/new RPC");
+            });
+
+            let resolved_profile =
+                resolve_slot_mcp_profile(slot, None).expect("default slot profile");
+            assert_eq!(resolved_profile, expected_profile);
+            let res = new_session_on_container(
+                &state,
+                state.slot_container(slot),
+                &mcp,
+                &event_target,
+                "/novel".to_string(),
+                Some(true),
+                resolved_profile,
+                None,
+            )
+            .await
+            .expect("new_session_on_container must succeed");
+            assert_eq!(res.session_id, expected_sid);
+            assert!(res.attached_local_mcp);
+            assert_eq!(
+                res.local_mcp_profile.as_deref(),
+                Some(expected_profile.as_str())
+            );
+
+            demux_tasks.push(demux_task);
+            responders.push(responder);
+        }
+
+        // All 3 slots share the canonical 4-token binding fingerprint -> ZERO false-positive staleness.
+        let snap = status_snapshot_from_state(&state, Some(&fp_binding)).await;
+        assert!(!snap.local_mcp_stale);
+        assert_eq!(snap.local_mcp_stale_reason, None);
+        for slot_key in ["writer", "reviewer", "architect"] {
+            let slot_snap = snap
+                .slots
+                .get(slot_key)
+                .expect("slot present in status snapshot");
+            assert!(!slot_snap.local_mcp_stale, "slot {slot_key} must not be stale");
+            assert_eq!(slot_snap.local_mcp_stale_reason, None);
+        }
+
+        state.stop_sync();
+        for task in demux_tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        for responder in responders {
+            responder.await.unwrap();
+        }
     }
 }

@@ -14,6 +14,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { getWikiStorePort } from "@/lib/novel/host-port"
+import { redactLogText } from "@/lib/redact-log-text"
 
 import {
   PROJECT_DRIFT_EXEMPT_OPS,
@@ -36,8 +37,10 @@ function loadStateBridgeModule(): Promise<typeof import("./state-bridge")> {
   return stateBridgeModulePromise
 }
 
+/** 格式化并脱敏引导期异常：复用零依赖叶子脱敏器，维持冷启动隔离（AUD-P01 / CWE-532）。 */
 function formatBootstrapError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  const message = error instanceof Error ? error.message : String(error)
+  return redactLogText(message)
 }
 
 function tryHandleFastPath(payload: StateRequestPayload): StateResponse | null {
@@ -100,7 +103,7 @@ export async function installStateBridge(): Promise<UnlistenFn> {
         error: response.error ?? null,
       })
     } catch (error) {
-      console.error("[mcp-state-bridge] 回传响应失败", error)
+      console.error("[mcp-state-bridge] 回传响应失败", formatBootstrapError(error))
     }
   })
 }

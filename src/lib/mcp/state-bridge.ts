@@ -16,7 +16,7 @@ import { readFile } from "@/commands/fs"
 import { listChapterDrafts, readChapterDraftById } from "@/lib/novel/chapter"
 import { listScopeFiles } from "@/lib/novel/tools"
 import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
-import { toErrorMessage } from "@/lib/utils"
+import { redactLogText, toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 
 import { resolveFormalPath, writeChapterDraft } from "./draft-actions"
@@ -152,7 +152,7 @@ export async function installStateBridge(): Promise<UnlistenFn> {
         error: response.error ?? null,
       })
     } catch (error) {
-      console.error("[mcp-state-bridge] 回传响应失败", error)
+      console.error("[mcp-state-bridge] 回传响应失败", redactLogText(toErrorMessage(error)))
     }
   })
 }

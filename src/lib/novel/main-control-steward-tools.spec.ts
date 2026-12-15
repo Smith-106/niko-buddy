@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ToolRegistry } from "@/lib/agent/registry"
 import type { AgentConfig, AgentRunCallbacks, AgentRunRecord } from "@/lib/agent/types"
+import type { AntigravitySubagentResult } from "@/lib/antigravity-acp-client"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import type { LlmConfig } from "@/types/app-config"
 import { MAIN_CONTROL_TOOLS, resolveMainControlToolMask, runMainControlAgent } from "./main-control"
@@ -450,7 +451,23 @@ describe("main-control-steward-tools 四大永久硬红线与权限矩阵", () =
     const bookshelfEnabled = await opsEnabledAgy.execute({ action: "inspect_bookshelf" })
     expect(bookshelfEnabled).toContain('"projectLifecycleEnabled":true')
 
+    expect(opsEnabledAgy.parameters).not.toHaveProperty("sandbox")
     expect(opsEnabledAgy.resolvePermission?.({ action: "delegate_antigravity_subagent" })).toBe("confirm")
+    await expect(
+      opsEnabledAgy.generatePreview?.({
+        action: "delegate_antigravity_subagent",
+        task: "审校第 5 章伏笔衔接",
+        sandbox: false,
+      }),
+    ).rejects.toThrow("禁止关闭沙箱")
+    const blockedSandbox = await opsEnabledAgy.execute({
+      action: "delegate_antigravity_subagent",
+      task: "审校第 5 章伏笔衔接",
+      sandbox: false,
+    })
+    expect(blockedSandbox).toContain("禁止关闭沙箱")
+    expect(runSubagentMock).not.toHaveBeenCalled()
+
     const agyPreview = await opsEnabledAgy.generatePreview?.({
       action: "delegate_antigravity_subagent",
       task: "审校第 5 章伏笔衔接",
@@ -520,6 +537,97 @@ describe("main-control-steward-tools 四大永久硬红线与权限矩阵", () =
         params: { action: "export_book" },
       }),
     ).toBeNull()
+  })
+
+  it("STD-001: maintenance_ops_studio 桥接 delegate_antigravity_subagent 的 sandbox 参数 fail-closed 对齐（非布尔/false/true/null/缺省）", async () => {
+    const runSubagentMock = vi.fn(
+      async (): Promise<AntigravitySubagentResult> => ({
+        ok: true,
+        role: "reviewer",
+        sandbox: true,
+        workspacePath: "/proj",
+        binaryPath: "/bin/agy",
+        status: "completed",
+        conversationId: "conv-agy-std001",
+        response: "沙箱一致性校验通过。",
+        error: null,
+        stderrSummary: null,
+        durationSeconds: 1.5,
+        numTurns: 1,
+        usage: null,
+        exitCode: 0,
+      }),
+    )
+
+    const opsEnabledAgy = createMaintenanceOpsStudioTool("/proj", {
+      autonomyMode: "high_autonomy",
+      llmConfig: TEST_LLM,
+      enableAntigravitySubagentTool: true,
+      antigravitySubagentDeps: {
+        isDesktop: () => true,
+        runSubagent: runSubagentMock,
+      },
+    })
+
+    // 1. 非布尔 sandbox 值在预览与执行阶段均 fail-closed，且绝不触发底层执行
+    for (const invalidSandbox of ["false", "yes", 0, {}] as const) {
+      await expect(
+        opsEnabledAgy.generatePreview?.({
+          action: "delegate_antigravity_subagent",
+          task: "审校第 5 章伏笔衔接",
+          sandbox: invalidSandbox,
+        }),
+      ).rejects.toThrow("sandbox 参数必须为布尔值")
+
+      const invalidOut = await opsEnabledAgy.execute({
+        action: "delegate_antigravity_subagent",
+        task: "审校第 5 章伏笔衔接",
+        sandbox: invalidSandbox,
+      })
+      expect(invalidOut).toBe("错误：delegate_antigravity_subagent 执行失败 - sandbox 参数必须为布尔值")
+      expect(runSubagentMock).not.toHaveBeenCalled()
+    }
+
+    // 2. 显式 sandbox: false 在预览与执行阶段均被安全锁定拦截，且绝不触发底层执行
+    await expect(
+      opsEnabledAgy.generatePreview?.({
+        action: "delegate_antigravity_subagent",
+        task: "审校第 5 章伏笔衔接",
+        sandbox: false,
+      }),
+    ).rejects.toThrow("禁止关闭沙箱")
+
+    const falseOut = await opsEnabledAgy.execute({
+      action: "delegate_antigravity_subagent",
+      task: "审校第 5 章伏笔衔接",
+      sandbox: false,
+    })
+    expect(falseOut).toBe(
+      "错误：delegate_antigravity_subagent 执行失败 - 安全锁定：受控 Antigravity 子智能体强制开启 --sandbox，禁止关闭沙箱",
+    )
+    expect(runSubagentMock).not.toHaveBeenCalled()
+
+    // 3. sandbox 为 true / null / undefined / 缺省时均放行，且底层始终强制以 sandbox: true 执行
+    const allowedCases: Array<Record<string, unknown>> = [
+      { action: "delegate_antigravity_subagent", task: "审校第 5 章伏笔衔接", role: "reviewer", sandbox: true },
+      { action: "delegate_antigravity_subagent", task: "审校第 5 章伏笔衔接", role: "reviewer", sandbox: null },
+      { action: "delegate_antigravity_subagent", task: "审校第 5 章伏笔衔接", role: "reviewer", sandbox: undefined },
+      { action: "delegate_antigravity_subagent", task: "审校第 5 章伏笔衔接", role: "reviewer" },
+    ]
+    for (const params of allowedCases) {
+      runSubagentMock.mockClear()
+      const preview = await opsEnabledAgy.generatePreview?.(params)
+      expect(preview).toContain("--sandbox")
+      expect(preview).toContain("Draft-first")
+
+      const out = await opsEnabledAgy.execute(params)
+      expect(runSubagentMock).toHaveBeenCalledTimes(1)
+      expect(runSubagentMock).toHaveBeenCalledWith(
+        expect.objectContaining({ role: "reviewer", sandbox: true, workspacePath: "/proj" }),
+        expect.any(Object),
+      )
+      expect(out).toContain("沙箱一致性校验通过")
+    }
   })
 
   it("P1-2 / P1-5 / P2-2: toggle_mcp_server 防提权、restore_backup 双重编码拦截、update_model_route 预览与连续配置写入合并", async () => {

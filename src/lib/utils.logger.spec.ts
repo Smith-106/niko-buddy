@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { redactLogText as leafRedactLogText } from "./redact-log-text"
 import {
   logger,
   setLogTraceId,
@@ -138,6 +139,83 @@ describe("ISS-20260709-019 structured logger", () => {
     expect(buffered).toHaveLength(1)
     expect(buffered[0]?.context?.apiKey).toBe("***")
     expect(buffered[0]?.context?.maxTokens).toBe(4096)
+  })
+
+  it("AUD-O02: redacts Authorization: Basic credentials and preserves JSON delimiters", () => {
+    const plain = "Authorization: Basic dXNlcjpwYXNz Proxy-Authorization: Basic YWRtaW46c2VjcmV0=="
+    const cleanPlain = redactLogText(plain)
+    expect(cleanPlain).toBe("Authorization: Basic *** Proxy-Authorization: Basic ***")
+    expect(cleanPlain).not.toContain("dXNlcjpwYXNz")
+    expect(cleanPlain).not.toContain("YWRtaW46c2VjcmV0")
+
+    const jsonInput =
+      '{"authorization":"Basic dXNlcjpwYXNz","x-api-key":"my-secret-key","url":"https://alice:pw@api.example.com/v1?api_key=abc123&ok=1","email":"u@example.com"}'
+    const cleanJson = redactLogText(jsonInput)
+    expect(cleanJson).toBe(
+      '{"authorization":"Basic ***","x-api-key":"***","url":"https://***@api.example.com/v1?api_key=***&ok=1","email":"u@example.com"}',
+    )
+    expect(JSON.parse(cleanJson)).toEqual({
+      authorization: "Basic ***",
+      "x-api-key": "***",
+      url: "https://***@api.example.com/v1?api_key=***&ok=1",
+      email: "u@example.com",
+    })
+
+    const escapedJson = 'body="{\\"authorization\\":\\"Basic dXNlcjpwYXNz\\",\\"x-api-key\\":\\"k-secret\\"}"'
+    expect(redactLogText(escapedJson)).toBe(
+      'body="{\\"authorization\\":\\"Basic ***\\",\\"x-api-key\\":\\"***\\"}"',
+    )
+
+    const bracketed = "[Authorization: Basic dXNlcjpwYXNz], {x-api-key: raw-key}; (Authorization: Bearer tok-1)"
+    expect(redactLogText(bracketed)).toBe("[Authorization: Basic ***], {x-api-key: ***}; (Authorization: Bearer ***)")
+  })
+
+  it("AUD-O02: preserves [REDACTED] placeholders and keeps redactLogText strictly idempotent", () => {
+    const preservedInputs = [
+      "Authorization: [REDACTED]",
+      "Authorization: Basic [REDACTED]",
+      "Authorization: Bearer [REDACTED]",
+      "x-api-key: [REDACTED]",
+      "Bearer [REDACTED]",
+      '{"authorization":"Basic [REDACTED]","x-api-key":"[REDACTED]"}',
+      '{"authorization":"Bearer [REDACTED]"}',
+      '{"url":"https://[REDACTED]@api.example.com/v1?api_key=[REDACTED]&ok=1"}',
+      'body="{\\"authorization\\":\\"Basic [REDACTED]\\"}"',
+      "[Authorization: Basic [REDACTED]]",
+    ]
+    for (const input of preservedInputs) {
+      expect(redactLogText(input)).toBe(input)
+    }
+
+    const idempotentSamples = [
+      ...preservedInputs,
+      "Authorization: Basic dXNlcjpwYXNz",
+      "Authorization: Bearer tok-1\r\nAuthorization: Basic dXNlcjpwYXNz\r\nx-api-key: raw-secret",
+      '{"authorization":"Basic dXNlcjpwYXNz","backup":"Bearer secret-2","x-api-key":"k-9"}',
+      '{"url":"https://example.com","email":"user@example.com"}',
+      '{"url":"https://user:pw@api.example.com/v1?token=secret123&ok=1"}',
+      "Authorization: Basic\nContent-Type: application/json",
+      "failed with Bearer super-secret-xyz and sk-ant-1234567890abcd",
+    ]
+    for (const sample of idempotentSamples) {
+      const once = redactLogText(sample)
+      const twice = redactLogText(once)
+      expect(twice).toBe(once)
+    }
+  })
+
+  it("STD-002: utils.redactLogText 与零依赖叶子 redact-log-text 共享同一实现且输出完全一致", () => {
+    expect(redactLogText).toBe(leafRedactLogText)
+    const paritySamples = [
+      "Authorization: Bearer secret-tok-123",
+      "Authorization: Basic dXNlcjpwYXNz Proxy-Authorization: Basic YWRtaW46c2VjcmV0==",
+      '{"authorization":"Basic dXNlcjpwYXNz","x-api-key":"my-secret-key"}',
+      "https://alice:pw@api.example.com/v1?api_key=abc123&token=zzz&ok=1",
+      '{"authorization":"Basic [REDACTED]","x-api-key":"[REDACTED]"}',
+    ]
+    for (const sample of paritySamples) {
+      expect(redactLogText(sample)).toBe(leafRedactLogText(sample))
+    }
   })
 })
 

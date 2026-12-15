@@ -54,6 +54,8 @@ export interface McpTokenStatus {
   maskedPreview: string
   fingerprint: string
   length: number
+  /** 按 ToolProfile 拆分的脱敏状态映射（可选，单层结构，绝不含明文 token）。 */
+  profiles?: Record<string, McpTokenStatus>
 }
 
 export interface AntigravityMcpConfigWriteResult {
@@ -64,16 +66,34 @@ export interface AntigravityMcpConfigWriteResult {
   tokenStatus: McpTokenStatus
 }
 
-export function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
-  if (!value || typeof value !== "object") return false
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function isMcpTokenStatusInternal(value: unknown, allowProfiles: boolean): value is McpTokenStatus {
+  if (!isPlainRecord(value)) return false
   const obj = value as Partial<McpTokenStatus>
-  return (
-    typeof obj.configured === "boolean" &&
-    typeof obj.prefix === "string" &&
-    typeof obj.maskedPreview === "string" &&
-    typeof obj.fingerprint === "string" &&
-    typeof obj.length === "number"
-  )
+  if (
+    typeof obj.configured !== "boolean" ||
+    typeof obj.prefix !== "string" ||
+    typeof obj.maskedPreview !== "string" ||
+    typeof obj.fingerprint !== "string" ||
+    typeof obj.length !== "number"
+  ) {
+    return false
+  }
+  if (obj.profiles === undefined) return true
+  if (!allowProfiles || !isPlainRecord(obj.profiles)) return false
+  for (const [key, entry] of Object.entries(obj.profiles)) {
+    if (!key.trim() || !isMcpTokenStatusInternal(entry, false)) return false
+  }
+  return true
+}
+
+export function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
+  return isMcpTokenStatusInternal(value, true)
 }
 
 /** 查询当前 MCP 服务运行态与已连接会话。 */

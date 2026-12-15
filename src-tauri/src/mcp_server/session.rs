@@ -188,6 +188,22 @@ impl ToolProfile {
             Self::FullLegacy => "full-legacy",
         }
     }
+
+    /// 按 D1 强隔离策略校验已鉴权 Token 归属档位（`self`）是否允许本次请求的 `requested` Profile：
+    /// - `WriterSub` / `Reviewer` / `Architect` 严格 1:1 封顶：缺省（`None`）回落自身，显式请求仅允许自身；
+    /// - `FullLegacy` 作为兼容超集：缺省（`None`）维持最小权限默认收敛为 `WriterSub`，显式请求允许全部 4 档。
+    pub fn permits_requested_profile(
+        self,
+        requested: Option<ToolProfile>,
+    ) -> Result<ToolProfile, ToolProfile> {
+        match (self, requested) {
+            (Self::FullLegacy, None) => Ok(Self::WriterSub),
+            (Self::FullLegacy, Some(target)) => Ok(target),
+            (token_profile, None) => Ok(token_profile),
+            (token_profile, Some(target)) if target == token_profile => Ok(token_profile),
+            (_, Some(forbidden)) => Err(forbidden),
+        }
+    }
 }
 
 /// 一条活跃会话。
@@ -198,6 +214,9 @@ pub struct SessionInfo {
     pub scope: SessionScope,
     /// 该会话在 `initialize` 时冻结的工具曝光 Profile（后续请求不可切换或提权）。
     pub profile: ToolProfile,
+    /// 签发该会话的 Bearer Token 归属 Profile（D2 会话隔离边界，不参与序列化以保持前端 JSON 兼容）。
+    #[serde(skip)]
+    pub token_profile: ToolProfile,
     /// 建立连接的时间（unix 毫秒）。
     pub connected_at: u64,
     /// 最近一次调用的时间（unix 毫秒）。
@@ -292,7 +311,7 @@ impl SessionRegistry {
         )
     }
 
-    /// 新建带客户端身份元数据与冻结 `ToolProfile` 的会话，返回会话 id。
+    /// 新建带客户端身份元数据与冻结 `ToolProfile` 的会话（归属 Token 档位默认同 `profile`），返回会话 id。
     pub fn create_with_client_and_profile(
         &self,
         scope: SessionScope,
@@ -300,12 +319,32 @@ impl SessionRegistry {
         client_version: Option<String>,
         profile: ToolProfile,
     ) -> String {
-        self.create_at_with_client_and_profile(
+        self.create_at_with_client_profile_and_token(
             scope,
             now_ms(),
             client_name,
             client_version,
             profile,
+            profile,
+        )
+    }
+
+    /// 新建带客户端身份元数据、冻结 `ToolProfile` 与签发 Token 档位的会话，返回会话 id。
+    pub fn create_with_client_profile_and_token(
+        &self,
+        scope: SessionScope,
+        client_name: Option<String>,
+        client_version: Option<String>,
+        profile: ToolProfile,
+        token_profile: ToolProfile,
+    ) -> String {
+        self.create_at_with_client_profile_and_token(
+            scope,
+            now_ms(),
+            client_name,
+            client_version,
+            profile,
+            token_profile,
         )
     }
 
@@ -345,7 +384,7 @@ impl SessionRegistry {
         )
     }
 
-    /// 指定时间戳新建带客户端身份元数据与冻结 `ToolProfile` 的会话：
+    /// 指定时间戳新建带客户端身份元数据与冻结 `ToolProfile` 的会话（归属 Token 档位默认同 `profile`）：
     /// 先淘汰超过 [`SESSION_IDLE_TTL_MS`] 的空闲会话，若仍达到 [`MAX_SESSIONS`] 则淘汰最久未活跃项。
     pub fn create_at_with_client_and_profile(
         &self,
@@ -354,6 +393,27 @@ impl SessionRegistry {
         client_name: Option<String>,
         client_version: Option<String>,
         profile: ToolProfile,
+    ) -> String {
+        self.create_at_with_client_profile_and_token(
+            scope,
+            now,
+            client_name,
+            client_version,
+            profile,
+            profile,
+        )
+    }
+
+    /// 指定时间戳新建带客户端身份元数据、冻结 `ToolProfile` 与签发 Token 档位的会话：
+    /// 先淘汰超过 [`SESSION_IDLE_TTL_MS`] 的空闲会话，若仍达到 [`MAX_SESSIONS`] 则淘汰最久未活跃项。
+    pub fn create_at_with_client_profile_and_token(
+        &self,
+        scope: SessionScope,
+        now: u64,
+        client_name: Option<String>,
+        client_version: Option<String>,
+        profile: ToolProfile,
+        token_profile: ToolProfile,
     ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let mut guard = self.lock();
@@ -381,6 +441,7 @@ impl SessionRegistry {
                 id: id.clone(),
                 scope,
                 profile,
+                token_profile,
                 connected_at: now,
                 last_call_at: now,
                 calls: 0,
@@ -398,19 +459,21 @@ impl SessionRegistry {
     }
 
     /// 单次加锁完成会话存在性校验、单条 O(1) TTL 检查、30s 摊还全表过期驱逐、
-    /// 冻结 `ToolProfile` 比对与活跃时间/计数刷新。
+    /// Token 归属校验（D2 反预言机隔离）、冻结 `ToolProfile` 比对与活跃时间/计数刷新。
     pub fn validate_and_touch(
         &self,
         id: &str,
+        caller_token_profile: ToolProfile,
         requested_profile: Option<ToolProfile>,
     ) -> ValidateSessionOutcome {
-        self.validate_and_touch_at(id, requested_profile, now_ms())
+        self.validate_and_touch_at(id, caller_token_profile, requested_profile, now_ms())
     }
 
     /// 指定时间戳执行单锁会话校验与刷新（测试与确定性时钟用）。
     pub fn validate_and_touch_at(
         &self,
         id: &str,
+        caller_token_profile: ToolProfile,
         requested_profile: Option<ToolProfile>,
         now: u64,
     ) -> ValidateSessionOutcome {
@@ -434,6 +497,11 @@ impl SessionRegistry {
         let Some(session) = guard.entries.get_mut(id) else {
             return ValidateSessionOutcome::UnknownOrExpired;
         };
+        // D2 反存在性预言机：跨 Token 携带他人 Mcp-Session-Id 必须返回与未知会话完全一致的 UnknownOrExpired，
+        // 且不得修改 calls / last_call_at，也不得泄露目标会话冻结的 profile。
+        if session.token_profile != caller_token_profile {
+            return ValidateSessionOutcome::UnknownOrExpired;
+        }
         if let Some(req_prof) = requested_profile {
             if req_prof != session.profile {
                 return ValidateSessionOutcome::ProfileMismatch {
@@ -481,6 +549,11 @@ impl SessionRegistry {
     /// 取某会话在 `initialize` 时冻结的工具 Profile。未知 id 返回 `None`。
     pub fn profile_of(&self, id: &str) -> Option<ToolProfile> {
         self.lock().entries.get(id).map(|s| s.profile)
+    }
+
+    /// 取某会话创建时绑定的 Bearer Token 归属档位。未知 id 返回 `None`。
+    pub fn token_profile_of(&self, id: &str) -> Option<ToolProfile> {
+        self.lock().entries.get(id).map(|s| s.token_profile)
     }
 
     /// 某会话**实际生效**的权限域：普通 scope 叠加逐会话 `full` / `auto` 授权。
@@ -706,9 +779,26 @@ impl SessionRegistry {
         self.len() == 0
     }
 
-    /// 主动移除指定会话（MCP Streamable HTTP `DELETE /mcp` 使用）。返回是否存在并已移除。
+    /// 主动移除指定会话。返回是否存在并已移除。
     pub fn remove(&self, id: &str) -> bool {
         self.lock().entries.remove(id).is_some()
+    }
+
+    /// 按签发 Token 归属档位移除指定会话（MCP Streamable HTTP `DELETE /mcp` 使用，D2 反预言机隔离）。
+    ///
+    /// 仅当 `session.token_profile == caller_token_profile` 时才移除并返回 `true`；
+    /// 跨 Token 或未知会话均静默无操作返回 `false`，绝不终止或探测他人活跃会话。
+    pub fn remove_for_token(&self, id: &str, caller_token_profile: ToolProfile) -> bool {
+        let mut guard = self.lock();
+        if guard
+            .entries
+            .get(id)
+            .is_some_and(|session| session.token_profile == caller_token_profile)
+        {
+            guard.entries.remove(id).is_some()
+        } else {
+            false
+        }
     }
 
     /// 清空（停止服务时调用：监听一停，握手过期的会话就不该继续显示为"连着"）。
@@ -1280,7 +1370,12 @@ mod tests {
         reg.grant_auto(&active);
 
         // 1. 合法请求：单锁更新 calls 与 last_call_at，并返回有效 scope 与冻结 profile。
-        let ok = reg.validate_and_touch_at(&active, Some(ToolProfile::Architect), 20_000);
+        let ok = reg.validate_and_touch_at(
+            &active,
+            ToolProfile::Architect,
+            Some(ToolProfile::Architect),
+            20_000,
+        );
         assert_eq!(
             ok,
             ValidateSessionOutcome::Valid {
@@ -1293,7 +1388,12 @@ mod tests {
         assert_eq!(active_info.last_call_at, 20_000);
 
         // 2. profile 失配：绝不刷新 calls 或 last_call_at。
-        let mismatch = reg.validate_and_touch_at(&active, Some(ToolProfile::FullLegacy), 25_000);
+        let mismatch = reg.validate_and_touch_at(
+            &active,
+            ToolProfile::Architect,
+            Some(ToolProfile::FullLegacy),
+            25_000,
+        );
         assert_eq!(
             mismatch,
             ValidateSessionOutcome::ProfileMismatch {
@@ -1307,7 +1407,7 @@ mod tests {
         // 3. 在 30s 摊还窗口内访问已过期的 stale：单条 O(1) TTL 检查仍立即拦截并驱逐。
         let near_expire = 10_000 + SESSION_IDLE_TTL_MS - 5_000;
         assert_eq!(
-            reg.validate_and_touch_at(&active, None, near_expire),
+            reg.validate_and_touch_at(&active, ToolProfile::Architect, None, near_expire),
             ValidateSessionOutcome::Valid {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
@@ -1315,7 +1415,7 @@ mod tests {
         );
         let just_expired = 10_000 + SESSION_IDLE_TTL_MS;
         assert_eq!(
-            reg.validate_and_touch_at(&stale, None, just_expired),
+            reg.validate_and_touch_at(&stale, ToolProfile::WriterSub, None, just_expired),
             ValidateSessionOutcome::UnknownOrExpired
         );
         assert_eq!(reg.scope_of(&stale), None);
@@ -1328,13 +1428,127 @@ mod tests {
             just_expired + SESSION_IDLE_TTL_MS + SESSION_FULL_EVICTION_INTERVAL_MS;
         assert!(reg.touch_at(&active, after_other_ttl - 1_000));
         assert_eq!(
-            reg.validate_and_touch_at(&active, None, after_other_ttl),
+            reg.validate_and_touch_at(&active, ToolProfile::Architect, None, after_other_ttl),
             ValidateSessionOutcome::Valid {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
             }
         );
         assert_eq!(reg.scope_of(&idle_other), None);
+    }
+
+    #[test]
+    fn d1_permits_requested_profile_enforces_strict_one_to_one_and_full_legacy_superset() {
+        for scoped in [
+            ToolProfile::WriterSub,
+            ToolProfile::Reviewer,
+            ToolProfile::Architect,
+        ] {
+            assert_eq!(scoped.permits_requested_profile(None), Ok(scoped));
+            assert_eq!(scoped.permits_requested_profile(Some(scoped)), Ok(scoped));
+            for other in ToolProfile::ALL {
+                if other != scoped {
+                    assert_eq!(
+                        scoped.permits_requested_profile(Some(other)),
+                        Err(other),
+                        "{scoped:?} must reject {other:?}"
+                    );
+                }
+            }
+        }
+
+        // FullLegacy 缺省回落最小权限 WriterSub，显式请求放行全部 4 档。
+        assert_eq!(
+            ToolProfile::FullLegacy.permits_requested_profile(None),
+            Ok(ToolProfile::WriterSub)
+        );
+        for target in ToolProfile::ALL {
+            assert_eq!(
+                ToolProfile::FullLegacy.permits_requested_profile(Some(target)),
+                Ok(target)
+            );
+        }
+    }
+
+    #[test]
+    fn d2_session_isolation_blocks_cross_token_validate_and_delete_without_oracle() {
+        let reg = SessionRegistry::new();
+        let writer_sid = reg.create_at_with_client_profile_and_token(
+            SessionScope::Project,
+            10_000,
+            Some("writer-agent".to_string()),
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::WriterSub,
+        );
+        let legacy_writer_sid = reg.create_at_with_client_profile_and_token(
+            SessionScope::Project,
+            10_000,
+            Some("legacy-agent".to_string()),
+            None,
+            ToolProfile::WriterSub,
+            ToolProfile::FullLegacy,
+        );
+
+        // SessionInfo 序列化保持向后兼容（不泄漏内部 token_profile 字段）。
+        let info = reg
+            .list()
+            .into_iter()
+            .find(|s| s.id == writer_sid)
+            .expect("writer session");
+        let serialized = serde_json::to_value(&info).unwrap();
+        assert!(serialized.get("token_profile").is_none());
+
+        // 跨 Token 校验返回与未知会话完全一致的 UnknownOrExpired，且不刷新 calls/last_call_at。
+        assert_eq!(
+            reg.validate_and_touch_at(&writer_sid, ToolProfile::Reviewer, None, 20_000),
+            ValidateSessionOutcome::UnknownOrExpired
+        );
+        assert_eq!(
+            reg.validate_and_touch_at(
+                &writer_sid,
+                ToolProfile::FullLegacy,
+                Some(ToolProfile::WriterSub),
+                20_000
+            ),
+            ValidateSessionOutcome::UnknownOrExpired
+        );
+        // 即使会话冻结 profile 是 WriterSub，签发 Token 为 FullLegacy 时也不允许 WriterSub Token 冒用。
+        assert_eq!(
+            reg.validate_and_touch_at(
+                &legacy_writer_sid,
+                ToolProfile::WriterSub,
+                Some(ToolProfile::WriterSub),
+                20_000
+            ),
+            ValidateSessionOutcome::UnknownOrExpired
+        );
+
+        // 跨 Token 删除静默返回 false 且原会话保持完好。
+        assert!(!reg.remove_for_token(&writer_sid, ToolProfile::Reviewer));
+        assert!(!reg.remove_for_token(&writer_sid, ToolProfile::FullLegacy));
+        assert!(!reg.remove_for_token(&legacy_writer_sid, ToolProfile::WriterSub));
+        assert_eq!(reg.len(), 2);
+
+        // 归属 Token 校验与删除均正常生效。
+        assert_eq!(
+            reg.validate_and_touch_at(&writer_sid, ToolProfile::WriterSub, None, 25_000),
+            ValidateSessionOutcome::Valid {
+                scope: SessionScope::Project,
+                profile: ToolProfile::WriterSub,
+            }
+        );
+        let owner_info = reg
+            .list()
+            .into_iter()
+            .find(|s| s.id == writer_sid)
+            .expect("writer session intact");
+        assert_eq!(owner_info.calls, 1);
+        assert_eq!(owner_info.last_call_at, 25_000);
+        assert!(reg.remove_for_token(&writer_sid, ToolProfile::WriterSub));
+        assert_eq!(reg.token_profile_of(&writer_sid), None);
+        assert!(reg.remove_for_token(&legacy_writer_sid, ToolProfile::FullLegacy));
+        assert!(reg.is_empty());
     }
 
     #[test]

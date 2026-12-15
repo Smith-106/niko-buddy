@@ -115,6 +115,18 @@ function assertCompliancePermitted(): void {
   }
 }
 
+/** 强制校验受控 Antigravity 子智能体 `sandbox` 参数：仅允许缺省/null/true，禁止非布尔值或显式关闭。 */
+export function assertAntigravitySandboxParam(params: Record<string, unknown>): void {
+  if (params.sandbox !== undefined && params.sandbox !== null) {
+    if (typeof params.sandbox !== "boolean") {
+      throw new Error("sandbox 参数必须为布尔值")
+    }
+    if (params.sandbox === false) {
+      throw new Error("安全锁定：受控 Antigravity 子智能体强制开启 --sandbox，禁止关闭沙箱")
+    }
+  }
+}
+
 function validateSubagentParams(params: Record<string, unknown>): ValidatedSubagentArgs {
   assertCompliancePermitted()
 
@@ -198,13 +210,8 @@ function validateSubagentParams(params: Record<string, unknown>): ValidatedSubag
     }
   }
 
-  let sandbox = true
-  if (params.sandbox !== undefined && params.sandbox !== null) {
-    if (typeof params.sandbox !== "boolean") {
-      throw new Error("sandbox 参数必须为布尔值")
-    }
-    sandbox = params.sandbox
-  }
+  assertAntigravitySandboxParam(params)
+  const sandbox = true
 
   let timeoutSecs = DEFAULT_TIMEOUT_SECS
   if (params.timeoutSecs !== undefined && params.timeoutSecs !== null) {
@@ -286,10 +293,6 @@ export function createMainControlAntigravitySubagentTools(
         description: "可选思考强度等级",
         enum: [...ANTIGRAVITY_SUBAGENT_EFFORTS],
       },
-      sandbox: {
-        type: "boolean",
-        description: "是否启用官方 `--sandbox` 沙箱（默认 true）",
-      },
       timeoutSecs: {
         type: "integer",
         description: "子任务超时秒数（范围 15–300，默认 120）",
@@ -300,7 +303,7 @@ export function createMainControlAntigravitySubagentTools(
       const lines = [
         `委派受控 Antigravity 子智能体（需要用户确认后执行）`,
         `角色：${validated.role}（${ROLE_LABELS[validated.role]}）`,
-        `沙箱隔离：${validated.sandbox ? "开启（--sandbox）" : "关闭（显式 opt-out）"}`,
+        `沙箱隔离：开启（--sandbox）（强制安全锁定）`,
         `超时上限：${validated.timeoutSecs}s`,
         `目标工作区：${cleanWorkspace ?? "应用专用 cli-workspace（只读隔离）"}`,
         ...(validated.model ? [`模型：${validated.model}`] : []),

@@ -3,6 +3,8 @@
 
 //! MCP Server 托管句柄、运行态与脱敏 Token 状态——自 `mcp_server/mod.rs` 剥离（M9 收敛拆分）。
 
+use std::collections::BTreeMap;
+
 use super::{auth, session, writes, LocalMcpBinding, RunningServer, ServerState, DEFAULT_PORT};
 
 /// 托管的服务端句柄。
@@ -37,18 +39,34 @@ impl McpServerHandle {
         guard.as_ref().map(RunningServer::binding)
     }
 
-    /// 供同进程官方 ACP 会话（`antigravity_acp_new_session`）读取当前运行中的本地回环端口、
-    /// Bearer token 与脱敏绑定指纹。仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 或日志泄露明文 token。
+    /// 供同进程官方 ACP 会话按角色档位读取当前运行中的本地回环端口、
+    /// 对应 `ToolProfile` 的 Bearer token 与共享脱敏绑定指纹。
+    /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 或日志泄露明文 token。
+    pub(crate) async fn running_connection_info_with_binding_for_profile(
+        &self,
+        profile: session::ToolProfile,
+    ) -> Option<(u16, String, LocalMcpBinding)> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|server| {
+            (
+                server.port,
+                server.state.tokens.token_for(profile).to_string(),
+                server.binding(),
+            )
+        })
+    }
+
+    /// 仅限单测使用的默认 `WriterSub` 便捷包装；生产 ACP 调用方必须显式调用
+    /// [`Self::running_connection_info_with_binding_for_profile`]。
+    #[cfg(test)]
     pub(crate) async fn running_connection_info_with_binding(
         &self,
     ) -> Option<(u16, String, LocalMcpBinding)> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|server| (server.port, server.state.token.clone(), server.binding()))
+        self.running_connection_info_with_binding_for_profile(session::ToolProfile::WriterSub)
+            .await
     }
 
-    /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口、Bearer token 与授予权限域。
+    /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口、`WriterSub` Bearer token 与授予权限域。
     /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
     #[allow(dead_code)]
     pub(crate) fn running_connection_info_with_scope(
@@ -58,7 +76,11 @@ impl McpServerHandle {
         guard.as_ref().map(|server| {
             (
                 server.port,
-                server.state.token.clone(),
+                server
+                    .state
+                    .tokens
+                    .token_for(session::ToolProfile::WriterSub)
+                    .to_string(),
                 server.state.granted_scope,
             )
         })
@@ -143,6 +165,8 @@ pub struct McpTokenStatus {
     pub masked_preview: String,
     pub fingerprint: String,
     pub length: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<BTreeMap<String, McpTokenStatus>>,
 }
 
 /// 服务端直写 Antigravity `mcp_config.json` 的结果摘要（不含明文 token）。
@@ -166,6 +190,7 @@ pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
             masked_preview: String::new(),
             fingerprint: String::new(),
             length: 0,
+            profiles: None,
         };
     };
     let len = tok.chars().count();
@@ -187,13 +212,34 @@ pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
         masked_preview,
         fingerprint,
         length: len,
+        profiles: None,
     }
 }
 
-/// 同步读取 OS Vault 中 MCP Bearer Token 的非明文脱敏状态。
+/// 从 4 档 per-profile token 槽位构建聚合非明文脱敏状态：
+/// 顶层 5 字段按 `writer-sub` 填充保持前端完全向后兼容，`profiles` 含全部 4 档子摘要（各自 `profiles: None`、零明文）。
+pub fn build_profile_token_statuses(slots: &auth::ProfileTokenSlots) -> McpTokenStatus {
+    let mut profiles = BTreeMap::new();
+    for profile in session::ToolProfile::ALL {
+        profiles.insert(
+            profile.as_str().to_string(),
+            build_token_status(slots.token_for(profile)),
+        );
+    }
+    let mut summary = build_token_status(slots.token_for(session::ToolProfile::WriterSub));
+    summary.profiles = Some(profiles);
+    summary
+}
+
+/// 从已就绪的 [`auth::ProfileTokens`] 构建聚合非明文脱敏状态。
+pub fn build_profile_tokens_status(tokens: &auth::ProfileTokens) -> McpTokenStatus {
+    build_profile_token_statuses(&tokens.to_slots())
+}
+
+/// 同步读取 OS Vault 中 4 档 MCP Bearer Token 的非明文脱敏状态。
 pub fn token_status_sync() -> Result<McpTokenStatus, String> {
-    let existing = auth::read_token_locked()?;
-    Ok(build_token_status(existing.as_deref()))
+    let slots = auth::read_profile_tokens_locked()?;
+    Ok(build_profile_token_statuses(&slots))
 }
 
 pub(super) async fn write_antigravity_config_with_handle<F>(

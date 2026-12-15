@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { act, render, screen, fireEvent, waitFor } from "@/test-helpers/component-test-utils"
 import { ExternalControlSection } from "./external-control-section"
+import type { McpTokenStatus } from "@/commands/mcp-server"
 import { useWikiStore } from "@/stores/wiki-store"
 import zhLocale from "@/i18n/zh.json"
 import enLocale from "@/i18n/en.json"
@@ -54,12 +55,40 @@ const TOKEN_STATUS_ROTATED = {
   length: 64,
 }
 
-const TOKEN_STATUS_UNCONFIGURED = {
+const TOKEN_STATUS_UNCONFIGURED: McpTokenStatus = {
   configured: false,
   prefix: "",
   maskedPreview: "",
   fingerprint: "",
   length: 0,
+}
+
+const TOKEN_STATUS_WITH_PROFILES: McpTokenStatus = {
+  ...TOKEN_STATUS_CONFIGURED,
+  profiles: {
+    "writer-sub": { ...TOKEN_STATUS_CONFIGURED },
+    reviewer: {
+      configured: true,
+      prefix: "rev1",
+      maskedPreview: "rev1••••••••",
+      fingerprint: "11223344",
+      length: 64,
+    },
+    architect: {
+      configured: true,
+      prefix: "arc2",
+      maskedPreview: "arc2••••••••",
+      fingerprint: "55667788",
+      length: 64,
+    },
+    "full-legacy": {
+      configured: true,
+      prefix: "leg3",
+      maskedPreview: "leg3••••••••",
+      fingerprint: "99aabbcc",
+      length: 64,
+    },
+  },
 }
 
 beforeEach(() => {
@@ -184,6 +213,52 @@ describe("ExternalControlSection", () => {
     expect(screen.queryByTestId("external-control-reveal")).toBeNull()
     expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token")
     expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token", expect.anything())
+  })
+
+  it("按档位返回可选 profiles 脱敏映射时正常渲染且零明文泄露，非法 profiles 载荷自动拒绝", async () => {
+    const forbiddenPlaintexts = [
+      "abcd_secret_writer_sub_plaintext_token_0001",
+      "rev1_secret_reviewer_plaintext_token_0002",
+      "arc2_secret_architect_plaintext_token_0003",
+      "leg3_secret_full_legacy_plaintext_token_0004",
+    ]
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_WITH_PROFILES)
+      return Promise.resolve(RUNNING_STATUS)
+    })
+    const validView = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent("abcd••••••••")
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("deadbeef")
+    })
+    const renderedText = validView.container.textContent ?? ""
+    for (const rawSecret of forbiddenPlaintexts) {
+      expect(renderedText).not.toContain(rawSecret)
+    }
+    expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
+      "Bearer <YOUR_BEARER_TOKEN>",
+    )
+    expect(screen.queryByTestId("external-control-reveal")).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token")
+    validView.unmount()
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") {
+        return Promise.resolve({
+          ...TOKEN_STATUS_CONFIGURED,
+          profiles: { reviewer: { bad: true } },
+        })
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+    render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent("45871")
+    })
+    expect(screen.queryByTestId("external-control-token-status")).toBeNull()
+    expect(screen.getByTestId("external-control-token")).toHaveTextContent(
+      "••••••••••••••••••••••••••••••••",
+    )
   })
 
   it("重新生成 token 调用 rotate 并更新脱敏状态（不暴露明文）", async () => {

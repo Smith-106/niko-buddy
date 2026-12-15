@@ -573,7 +573,9 @@ async fn resolve_session_mcp_plan<M: McpAttachmentSource>(
 ) -> (LocalMcpAttachmentPlan, Option<String>, bool) {
     let running_info =
         if attach_local_mcp == Some(true) && http_mcp_enabled && supports_http_mcp != Some(false) {
-            mcp_source.running_connection_info_with_binding().await
+            mcp_source
+                .running_connection_info_with_binding(resolved_profile)
+                .await
         } else {
             None
         };
@@ -994,7 +996,9 @@ async fn refresh_stale_mcp_binding_if_needed<M: McpAttachmentSource>(
     }
 
     let resolved_profile = resolve_slot_mcp_profile(target_slot, ctx.slot_profile.as_deref())?;
-    let running_info = mcp_source.running_connection_info_with_binding().await;
+    let running_info = mcp_source
+        .running_connection_info_with_binding(resolved_profile)
+        .await;
     let plan = plan_local_mcp_attachment(
         Some(true),
         ctx.http_mcp_enabled,
@@ -1157,7 +1161,7 @@ mod w28_coverage_tests {
     };
     use super::*;
     use crate::mcp_server::session::SessionScope;
-    use crate::mcp_server::{LocalMcpBinding, ToolProfile};
+    use crate::mcp_server::{LocalMcpBinding, ProfileTokens, ToolProfile};
     use std::future::Future;
     use std::path::PathBuf;
     use std::pin::Pin;
@@ -1189,6 +1193,8 @@ mod w28_coverage_tests {
     struct ScriptedMcpSource {
         fingerprints: std::sync::Mutex<VecDeque<Option<LocalMcpBinding>>>,
         conn_info: std::sync::Mutex<Option<(u16, String, LocalMcpBinding)>>,
+        profile_tokens: std::sync::Mutex<Option<ProfileTokens>>,
+        requested_profiles: std::sync::Mutex<Vec<ToolProfile>>,
     }
 
     impl ScriptedMcpSource {
@@ -1201,6 +1207,8 @@ mod w28_coverage_tests {
             Self {
                 fingerprints: std::sync::Mutex::new(q),
                 conn_info: std::sync::Mutex::new(info),
+                profile_tokens: std::sync::Mutex::new(None),
+                requested_profiles: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -1211,7 +1219,38 @@ mod w28_coverage_tests {
             Self {
                 fingerprints: std::sync::Mutex::new(fps.into()),
                 conn_info: std::sync::Mutex::new(info),
+                profile_tokens: std::sync::Mutex::new(None),
+                requested_profiles: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_profile_tokens(
+            port: u16,
+            tokens: ProfileTokens,
+            scope: SessionScope,
+            generation: u64,
+        ) -> Self {
+            let binding = LocalMcpBinding {
+                port,
+                scope,
+                token_fingerprint: tokens.combined_fingerprint(),
+                generation,
+            };
+            let mut q = VecDeque::new();
+            q.push_back(Some(binding.clone()));
+            Self {
+                fingerprints: std::sync::Mutex::new(q),
+                conn_info: std::sync::Mutex::new(Some((port, String::new(), binding))),
+                profile_tokens: std::sync::Mutex::new(Some(tokens)),
+                requested_profiles: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn requested_profiles(&self) -> Vec<ToolProfile> {
+            self.requested_profiles
+                .lock()
+                .expect("requested_profiles lock")
+                .clone()
         }
     }
 
@@ -1230,8 +1269,28 @@ mod w28_coverage_tests {
             Box::pin(async move { next })
         }
 
-        fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
-            let val = self.conn_info.lock().expect("info lock").clone();
+        fn running_connection_info_with_binding(
+            &self,
+            profile: ToolProfile,
+        ) -> RunningConnectionFuture<'_> {
+            self.requested_profiles
+                .lock()
+                .expect("requested_profiles lock")
+                .push(profile);
+            let scoped_token = self
+                .profile_tokens
+                .lock()
+                .expect("profile_tokens lock")
+                .as_ref()
+                .map(|tokens| tokens.token_for(profile).to_string());
+            let val = self
+                .conn_info
+                .lock()
+                .expect("info lock")
+                .clone()
+                .map(|(port, fallback_token, binding)| {
+                    (port, scoped_token.unwrap_or(fallback_token), binding)
+                });
             Box::pin(async move { val })
         }
     }
@@ -2026,5 +2085,162 @@ mod w28_coverage_tests {
         let missing_field = parse_init_auth_methods(&json!({ "authMethods": [{ "id": "oauth" }] }))
             .expect_err("incomplete authMethod object must fail");
         assert!(missing_field.contains("authMethods"), "{missing_field}");
+    }
+
+    #[tokio::test]
+    async fn per_profile_slot_attachment_and_reviewer_refresh_isolate_tokens_with_shared_binding() {
+        let tokens_v1 = ProfileTokens {
+            writer_sub: "tok-writer-v1-aaaa".to_string(),
+            reviewer: "tok-reviewer-v1-bbbb".to_string(),
+            architect: "tok-architect-v1-cccc".to_string(),
+            full_legacy: "tok-full-legacy-v1-dddd".to_string(),
+        };
+        let mcp_v1 = ScriptedMcpSource::with_profile_tokens(
+            7460,
+            tokens_v1.clone(),
+            SessionScope::Project,
+            1,
+        );
+        let shared_binding_v1 = mcp_v1
+            .running_binding_fingerprint()
+            .await
+            .expect("v1 binding");
+        assert_eq!(
+            shared_binding_v1.token_fingerprint,
+            tokens_v1.combined_fingerprint()
+        );
+
+        let slot_expectations = [
+            (AcpRoleSlot::Writer, ToolProfile::WriterSub),
+            (AcpRoleSlot::Reviewer, ToolProfile::Reviewer),
+            (AcpRoleSlot::Architect, ToolProfile::Architect),
+        ];
+        for (slot, expected_profile) in slot_expectations {
+            let resolved_profile =
+                resolve_slot_mcp_profile(slot, None).expect("default slot profile");
+            assert_eq!(resolved_profile, expected_profile);
+            let (plan, _, _) = resolve_session_mcp_plan(
+                &mcp_v1,
+                slot,
+                Some(true),
+                true,
+                Some(true),
+                resolved_profile,
+            )
+            .await;
+            assert!(plan.attached_local_mcp);
+            assert_eq!(
+                plan.local_mcp_profile.as_deref(),
+                Some(expected_profile.as_str())
+            );
+            assert_eq!(plan.attached_mcp_binding, Some(shared_binding_v1.clone()));
+            assert_eq!(
+                compute_local_mcp_staleness(
+                    plan.attached_mcp_binding.as_ref(),
+                    Some(&shared_binding_v1)
+                ),
+                (false, None),
+                "shared 4-token binding must never trigger false-positive token_rotated"
+            );
+
+            let auth_header = plan.mcp_servers[0]["headers"][0]["value"]
+                .as_str()
+                .expect("Authorization header");
+            assert_eq!(
+                auth_header,
+                format!("Bearer {}", tokens_v1.token_for(expected_profile))
+            );
+            for (other_profile, other_tok) in tokens_v1.entries() {
+                if other_profile != expected_profile {
+                    assert!(
+                        !auth_header.contains(other_tok),
+                        "slot `{}` must not receive `{}` token",
+                        slot.as_str(),
+                        other_profile.as_str()
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            mcp_v1.requested_profiles(),
+            vec![
+                ToolProfile::WriterSub,
+                ToolProfile::Reviewer,
+                ToolProfile::Architect,
+            ]
+        );
+
+        // Rotate tokens and confirm Reviewer stale refresh requests ONLY ToolProfile::Reviewer.
+        let tokens_v2 = ProfileTokens {
+            writer_sub: "tok-writer-v2-eeee".to_string(),
+            reviewer: "tok-reviewer-v2-ffff".to_string(),
+            architect: "tok-architect-v2-gggg".to_string(),
+            full_legacy: "tok-full-legacy-v2-hhhh".to_string(),
+        };
+        let mcp_v2 = ScriptedMcpSource::with_profile_tokens(
+            7460,
+            tokens_v2.clone(),
+            SessionScope::Project,
+            2,
+        );
+        let shared_binding_v2 = mcp_v2
+            .running_binding_fingerprint()
+            .await
+            .expect("v2 binding");
+        assert_ne!(
+            shared_binding_v2.token_fingerprint,
+            shared_binding_v1.token_fingerprint
+        );
+
+        let tmp = TempDirGuard::new("reviewer-refresh");
+        let cwd = tmp.path.to_string_lossy().to_string();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+        let state = AntigravityAcpState::default();
+        let (stdin_r, pending_rpc, _, _ep) = install_conn(
+            &state,
+            AcpRoleSlot::Reviewer,
+            Some(("sess-rev", &cwd, Some(shared_binding_v1))),
+            true,
+            Some(true),
+            Some(true),
+        )
+        .await;
+        let responder = spawn_rpc_responder(
+            stdin_r,
+            pending_rpc,
+            vec![
+                Ok(json!({ "sessionId": "sess-rev" })),
+                Ok(json!({ "stopReason": "end_turn" })),
+            ],
+        );
+
+        let prompt_res = prompt_on_container(
+            &state,
+            state.slot_container(AcpRoleSlot::Reviewer),
+            &mcp_v2,
+            &event_target,
+            "sess-rev".to_string(),
+            "audit chapter 1".to_string(),
+            None,
+            None,
+        )
+        .await
+        .expect("reviewer prompt after rotated refresh");
+        assert_eq!(prompt_res.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(mcp_v2.requested_profiles(), vec![ToolProfile::Reviewer]);
+
+        let captured = responder.await.expect("responder join");
+        let load_req = captured
+            .iter()
+            .find(|req| req["method"] == "session/load")
+            .expect("session/load captured");
+        let load_auth = load_req["params"]["mcpServers"][0]["headers"][0]["value"]
+            .as_str()
+            .expect("session/load Authorization");
+        assert_eq!(load_auth, format!("Bearer {}", tokens_v2.reviewer));
+        assert!(!load_auth.contains(&tokens_v2.writer_sub));
+        assert!(!load_auth.contains(&tokens_v2.architect));
+        assert!(!load_auth.contains(&tokens_v2.full_legacy));
     }
 }

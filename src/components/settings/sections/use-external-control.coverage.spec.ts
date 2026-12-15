@@ -9,10 +9,11 @@ import type {
   WriterPluginStatus,
   WriterPluginSyncResult,
 } from "@/lib/antigravity-acp-client"
-import type {
-  AntigravityMcpConfigWriteResult,
-  McpServerStatus,
-  McpTokenStatus,
+import {
+  isMcpTokenStatus,
+  type AntigravityMcpConfigWriteResult,
+  type McpServerStatus,
+  type McpTokenStatus,
 } from "@/commands/mcp-server"
 import {
   buildProfiledEndpoint,
@@ -99,6 +100,34 @@ const VALID_TOKEN_STATUS: McpTokenStatus = {
   length: 64,
 }
 
+const VALID_TOKEN_STATUS_WITH_PROFILES: McpTokenStatus = {
+  ...VALID_TOKEN_STATUS,
+  profiles: {
+    "writer-sub": { ...VALID_TOKEN_STATUS },
+    reviewer: {
+      configured: true,
+      prefix: "rev1",
+      maskedPreview: "rev1••••",
+      fingerprint: "11223344",
+      length: 64,
+    },
+    architect: {
+      configured: true,
+      prefix: "arc2",
+      maskedPreview: "arc2••••",
+      fingerprint: "55667788",
+      length: 64,
+    },
+    "full-legacy": {
+      configured: true,
+      prefix: "leg3",
+      maskedPreview: "leg3••••",
+      fingerprint: "99aabbcc",
+      length: 64,
+    },
+  },
+}
+
 const VALID_PLUGIN_STATUS: WriterPluginStatus = {
   pluginName: "niko-buddy-writer",
   pluginVersion: "1.0.0",
@@ -147,6 +176,64 @@ describe("buildProfiledEndpoint", () => {
   })
 })
 
+describe("isMcpTokenStatus", () => {
+  it("accepts legacy 5-field payloads and valid single-level optional profiles maps", () => {
+    expect(isMcpTokenStatus(VALID_TOKEN_STATUS)).toBe(true)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: undefined })).toBe(true)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: {} })).toBe(true)
+    expect(isMcpTokenStatus(VALID_TOKEN_STATUS_WITH_PROFILES)).toBe(true)
+
+    const nullProtoProfiles = Object.assign(Object.create(null) as Record<string, McpTokenStatus>, {
+      reviewer: { ...VALID_TOKEN_STATUS, prefix: "rev9", maskedPreview: "rev9••••" },
+    })
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: nullProtoProfiles })).toBe(true)
+  })
+
+  it("rejects non-plain values, invalid profiles maps, nested profiles, and cyclic objects", () => {
+    expect(isMcpTokenStatus(null)).toBe(false)
+    expect(isMcpTokenStatus(undefined)).toBe(false)
+    expect(isMcpTokenStatus([])).toBe(false)
+    expect(isMcpTokenStatus(new Date())).toBe(false)
+    expect(isMcpTokenStatus({ configured: true })).toBe(false)
+
+    // Invalid profiles container types
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: null })).toBe(false)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: [] })).toBe(false)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: "writer-sub" })).toBe(false)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: 123 })).toBe(false)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: new Date() })).toBe(false)
+
+    // Invalid entry key or value inside profiles
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: { "": VALID_TOKEN_STATUS } })).toBe(
+      false,
+    )
+    expect(
+      isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: { "   ": VALID_TOKEN_STATUS } }),
+    ).toBe(false)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: { reviewer: null } })).toBe(false)
+    expect(isMcpTokenStatus({ ...VALID_TOKEN_STATUS, profiles: { reviewer: { bad: true } } })).toBe(
+      false,
+    )
+
+    // Nested profiles and cyclic references must be rejected without deep recursion
+    expect(
+      isMcpTokenStatus({
+        ...VALID_TOKEN_STATUS,
+        profiles: {
+          reviewer: {
+            ...VALID_TOKEN_STATUS,
+            profiles: {},
+          },
+        },
+      }),
+    ).toBe(false)
+
+    const cyclic: Record<string, unknown> = { ...VALID_TOKEN_STATUS }
+    cyclic.profiles = { self: cyclic }
+    expect(isMcpTokenStatus(cyclic)).toBe(false)
+  })
+})
+
 describe("useExternalControlServer coverage", () => {
   it("handles non-object initial/refresh status, token catch, invalid rotated token, and unmount guards", async () => {
     mocks.getMcpServerStatus.mockResolvedValueOnce(null as unknown as McpServerStatus)
@@ -165,6 +252,28 @@ describe("useExternalControlServer coverage", () => {
     expect(result.current.status).toBeNull()
     expect(result.current.error).toBeNull()
 
+    // rotateToken: returns valid per-profile payload -> updates tokenStatus without plaintext fields
+    mocks.rotateMcpServerToken.mockResolvedValueOnce(VALID_TOKEN_STATUS_WITH_PROFILES)
+    mocks.getMcpServerStatus.mockResolvedValueOnce(VALID_SERVER_STATUS)
+    mocks.getMcpServerTokenStatus.mockResolvedValueOnce(VALID_TOKEN_STATUS_WITH_PROFILES)
+    await act(async () => {
+      await result.current.rotateToken()
+    })
+    expect(result.current.tokenStatus).toEqual(VALID_TOKEN_STATUS_WITH_PROFILES)
+
+    // rotateToken: returns invalid nested/malformed profiles payload -> skips setTokenStatus
+    const malformedProfilesPayload = {
+      ...VALID_TOKEN_STATUS,
+      profiles: { reviewer: { ...VALID_TOKEN_STATUS, profiles: {} } },
+    } as unknown as McpTokenStatus
+    mocks.rotateMcpServerToken.mockResolvedValueOnce(malformedProfilesPayload)
+    mocks.getMcpServerStatus.mockResolvedValueOnce(VALID_SERVER_STATUS)
+    mocks.getMcpServerTokenStatus.mockResolvedValueOnce(malformedProfilesPayload)
+    await act(async () => {
+      await result.current.rotateToken()
+    })
+    expect(result.current.tokenStatus).toEqual(VALID_TOKEN_STATUS_WITH_PROFILES)
+
     // rotateToken: returns invalid token payload -> skips setTokenStatus
     mocks.rotateMcpServerToken.mockResolvedValueOnce({ bad: true } as unknown as McpTokenStatus)
     mocks.getMcpServerStatus.mockResolvedValueOnce(VALID_SERVER_STATUS)
@@ -172,7 +281,7 @@ describe("useExternalControlServer coverage", () => {
     await act(async () => {
       await result.current.rotateToken()
     })
-    expect(result.current.tokenStatus).toEqual(VALID_TOKEN_STATUS)
+    expect(result.current.tokenStatus).toEqual(VALID_TOKEN_STATUS_WITH_PROFILES)
 
     // refresh resolves after unmount -> L187 guard
     const refreshOk = createDeferred<McpServerStatus>()

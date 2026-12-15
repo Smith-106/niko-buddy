@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { registerNovelHostPorts, resetNovelHostPortsForTest } from "@/lib/novel/host-port"
 import type { StateRequestPayload } from "./state-bridge-types"
@@ -192,5 +194,60 @@ describe("state-bridge-bootstrap", () => {
       value: null,
       error: "__MCP_BRIDGE_PROJECT_DRIFT__:D:/BookB",
     })
+  })
+
+  it("CWE-532: installStateBridge 回传失败时仅输出脱敏字符串，不透传原始 Error 或凭据", async () => {
+    registerNovelHostPorts({
+      wikiStore: {
+        getState: () => ({ project: { path: "D:/BookOne" } }),
+        setState: vi.fn(),
+      } as never,
+    })
+    mocks.invoke.mockRejectedValueOnce(
+      new Error(
+        'ipc failed Authorization: Basic dXNlcjpwYXNz Bearer secret-tok-999 https://alice:pw@host.local/v1?api_key=k123&ok=1 {"authorization":"Basic [REDACTED]","x-api-key":"raw-key"}',
+      ),
+    )
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      await installStateBridge()
+      await listener!({ payload: { id: "req-err", op: "project" } })
+      expect(errSpy).toHaveBeenCalledTimes(1)
+      const [prefix, detail] = errSpy.mock.calls[0] ?? []
+      expect(prefix).toBe("[mcp-state-bridge] 回传响应失败")
+      expect(typeof detail).toBe("string")
+      expect(detail).not.toBeInstanceOf(Error)
+      expect(detail).not.toContain("dXNlcjpwYXNz")
+      expect(detail).not.toContain("secret-tok-999")
+      expect(detail).not.toContain("alice:pw")
+      expect(detail).not.toContain("k123")
+      expect(detail).not.toContain("raw-key")
+      expect(detail).toContain("Authorization: Basic ***")
+      expect(detail).toContain("Bearer ***")
+      expect(detail).toContain("https://***@host.local/v1?api_key=***&ok=1")
+      expect(detail).toContain('{"authorization":"Basic [REDACTED]","x-api-key":"***"}')
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  it("AUD-P01: state-bridge-bootstrap 保持零静态 @/lib/utils 依赖", () => {
+    const source = readFileSync(resolve(__dirname, "state-bridge-bootstrap.ts"), "utf8")
+    expect(source).not.toContain("@/lib/utils")
+    expect(source).not.toMatch(/from\s+["'][^"']*\/utils["']/)
+  })
+
+  it("STD-002 / AUD-P01: state-bridge-bootstrap 复用零依赖叶子 redact-log-text 且不再内联重复脱敏管线", () => {
+    const bootstrapSource = readFileSync(resolve(__dirname, "state-bridge-bootstrap.ts"), "utf8")
+    expect(bootstrapSource).toMatch(/from\s+["']@\/lib\/redact-log-text["']/)
+    expect(bootstrapSource).not.toContain("redactBootstrapText")
+    expect(bootstrapSource).not.toContain("BOOTSTRAP_REDACTED_PLACEHOLDER_RE")
+    expect(bootstrapSource).not.toContain("BOOTSTRAP_AUTH_SCHEME_RE")
+    expect(bootstrapSource).not.toContain("redactBootstrapHeaderValue")
+
+    const leafSource = readFileSync(resolve(__dirname, "../redact-log-text.ts"), "utf8")
+    expect(leafSource).not.toMatch(/^\s*import\b/m)
+    expect(leafSource).not.toMatch(/\bimport\s*\(/)
+    expect(leafSource).not.toMatch(/\brequire\s*\(/)
   })
 })

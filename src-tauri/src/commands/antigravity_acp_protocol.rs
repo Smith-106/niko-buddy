@@ -427,6 +427,15 @@ pub(crate) struct LocalMcpAttachmentPlan {
     pub attached_mcp_binding: Option<LocalMcpBinding>,
 }
 
+/// Build the ACP `mcpServers` attachment plan for a slot's resolved `ToolProfile`.
+///
+/// Per-profile token isolation contract (D1/D3):
+/// - `running_info` MUST come from `McpAttachmentSource::running_connection_info_with_binding(mcp_profile)`
+///   so `token` is strictly the Bearer token issued for `mcp_profile` (never mixed across
+///   `writer-sub`, `reviewer`, `architect`, or `full-legacy` slots).
+/// - `binding` carries the canonical 4-token `LocalMcpBinding.token_fingerprint` shared across
+///   all slots so staleness checks match `running_binding_fingerprint()` identically with zero
+///   false-positive `token_rotated` events while still detecting rotation of any profile token.
 pub(crate) fn plan_local_mcp_attachment(
     attach_local_mcp: Option<bool>,
     http_mcp_enabled: bool,
@@ -907,5 +916,97 @@ mod tests {
         assert_ne!(rpc_id_key(&json!(true)), rpc_id_key(&json!("true")));
         assert_eq!(rpc_id_key(&Value::Null), "j:null");
         assert_ne!(rpc_id_key(&Value::Null), rpc_id_key(&json!("null")));
+    }
+
+    #[test]
+    fn plan_local_mcp_attachment_binds_per_profile_token_and_shared_binding_without_cross_slot_mixing(
+    ) {
+        use crate::mcp_server::{session::SessionScope, ProfileTokens};
+
+        let tokens = ProfileTokens {
+            writer_sub: "proto-tok-writer-sub".to_string(),
+            reviewer: "proto-tok-reviewer".to_string(),
+            architect: "proto-tok-architect".to_string(),
+            full_legacy: "proto-tok-full-legacy".to_string(),
+        };
+        let shared_binding = LocalMcpBinding {
+            port: 45871,
+            scope: SessionScope::Project,
+            token_fingerprint: tokens.combined_fingerprint(),
+            generation: 1,
+        };
+
+        for (slot, expected_profile) in [
+            (AcpRoleSlot::Writer, ToolProfile::WriterSub),
+            (AcpRoleSlot::Reviewer, ToolProfile::Reviewer),
+            (AcpRoleSlot::Architect, ToolProfile::Architect),
+        ] {
+            let resolved = resolve_slot_mcp_profile(slot, None).expect("resolved slot profile");
+            assert_eq!(resolved, expected_profile);
+
+            let plan = plan_local_mcp_attachment(
+                Some(true),
+                true,
+                Some(true),
+                Some((
+                    45871,
+                    tokens.token_for(resolved).to_string(),
+                    shared_binding.clone(),
+                )),
+                resolved,
+            );
+            assert!(plan.attached_local_mcp);
+            assert_eq!(
+                plan.local_mcp_profile.as_deref(),
+                Some(expected_profile.as_str())
+            );
+            assert_eq!(plan.attached_mcp_binding, Some(shared_binding.clone()));
+            assert_eq!(
+                compute_local_mcp_staleness(
+                    plan.attached_mcp_binding.as_ref(),
+                    Some(&shared_binding)
+                ),
+                (false, None)
+            );
+            assert_eq!(
+                plan.mcp_servers[0]["url"],
+                format!(
+                    "http://127.0.0.1:45871/mcp?profile={}",
+                    expected_profile.as_str()
+                )
+            );
+            let auth = plan.mcp_servers[0]["headers"][0]["value"]
+                .as_str()
+                .expect("Authorization header");
+            assert_eq!(auth, format!("Bearer {}", tokens.token_for(expected_profile)));
+            for (other_profile, other_tok) in tokens.entries() {
+                if other_profile != expected_profile {
+                    assert!(
+                        !auth.contains(other_tok),
+                        "slot `{}` must not carry `{}` token",
+                        slot.as_str(),
+                        other_profile.as_str()
+                    );
+                }
+            }
+            assert_eq!(
+                plan.mcp_servers[0]["headers"][1],
+                json!({ "name": "X-Niko-Profile", "value": expected_profile.as_str() })
+            );
+        }
+
+        // Rotating any single profile token changes the shared 4-token fingerprint -> token_rotated.
+        let mut rotated_tokens = tokens;
+        rotated_tokens.reviewer = "proto-tok-reviewer-rotated".to_string();
+        let rotated_binding = LocalMcpBinding {
+            port: 45871,
+            scope: SessionScope::Project,
+            token_fingerprint: rotated_tokens.combined_fingerprint(),
+            generation: 1,
+        };
+        assert_eq!(
+            compute_local_mcp_staleness(Some(&shared_binding), Some(&rotated_binding)),
+            (true, Some("token_rotated"))
+        );
     }
 }

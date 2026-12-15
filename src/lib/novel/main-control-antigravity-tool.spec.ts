@@ -48,6 +48,7 @@ describe("main-control-antigravity-tool (受控未修改 agy 子智能体委托)
     expect(tool.category).toBe("action")
     expect(tool.permission).toBe("confirm")
     expect(tool.executeTimeoutMs).toBe(0)
+    expect(tool.parameters).not.toHaveProperty("sandbox")
 
     const preview = await tool.generatePreview!({ task: "核对第 12 章与前文设定的冲突" })
     expect(preview).toContain("reviewer")
@@ -79,10 +80,17 @@ describe("main-control-antigravity-tool (受控未修改 agy 子智能体委托)
     await expect(
       tool.generatePreview!({ task: "check", contextExcerpt: "b".repeat(32_001) }),
     ).rejects.toThrow("contextExcerpt 参数过长")
+    await expect(
+      tool.generatePreview!({ task: "check", sandbox: false }),
+    ).rejects.toThrow("禁止关闭沙箱")
 
     const execErr = await tool.execute({ task: "check", model: "--yolo" })
     expect(execErr).toContain("错误：delegate_antigravity_subagent 执行失败")
     expect(execErr).toContain("不允许以 `-` 开头")
+
+    const sandboxLockErr = await tool.execute({ task: "check", sandbox: false })
+    expect(sandboxLockErr).toContain("安全锁定")
+    expect(sandboxLockErr).toContain("禁止关闭沙箱")
     expect(runSubagent).not.toHaveBeenCalled()
   })
 

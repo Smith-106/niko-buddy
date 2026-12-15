@@ -14,7 +14,7 @@
 //!      a bounded role-scoped subagent delegation prompt with Draft-first boundaries.
 //!   2. Launches only the unmodified official `agy` binary via `find_agy_command()`.
 //!   3. Never passes `--dangerously-skip-permissions`, `--override_user_agent_name`, or `--yolo`.
-//!   4. Enables `--sandbox` by default unless explicitly opted out by the confirmed user call.
+//!   4. Always enforces `--sandbox` (fail-closed rejection if `sandbox: Some(false)`).
 //!   5. Enforces fail-closed workspace path validation, Windows JobObject `ProcessTree` cleanup,
 //!      `kill_on_drop(true)`, bounded stdout/stderr draining, and credential redaction.
 
@@ -863,7 +863,10 @@ pub async fn do_antigravity_subagent_run(
     let clean_model = normalize_subagent_model(input.model.as_deref())?;
     let clean_effort = normalize_subagent_effort(input.effort.as_deref())?;
     let clean_run_id = normalize_run_id(input.run_id.as_deref())?;
-    let use_sandbox = input.sandbox.unwrap_or(true);
+    if input.sandbox == Some(false) {
+        return Err("[antigravity_subagent] sandbox cannot be disabled".to_string());
+    }
+    let use_sandbox = true;
     let effective_timeout_secs = clamp_timeout_secs(input.timeout_secs);
     let mut registration = clean_run_id
         .map(|id| input.state.register(id))
@@ -1545,6 +1548,41 @@ mod tests {
 
         assert!(err.starts_with("WORKSPACE_UNTRUSTED:"), "{err}");
         assert!(!do_antigravity_subagent_cancel(&state, "run-untrusted-1")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn do_antigravity_subagent_run_rejects_sandbox_false_fail_closed() {
+        let state = AntigravitySubagentState::default();
+        let store = Arc::new(TrustedWorkspacesStore::in_memory());
+        let trusted_dir = TempTestDir::new("sandbox-lock");
+        store
+            .add_root(&trusted_dir.path().to_string_lossy())
+            .expect("trust dir");
+
+        let err = do_antigravity_subagent_run(AntigravitySubagentRunInput {
+            task: "Audit continuity".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: Some(trusted_dir.path().to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(false),
+            timeout_secs: Some(30),
+            run_id: Some("run-sandbox-false-1".to_string()),
+            state: &state,
+            trusted_workspaces: Some(Arc::clone(&store)),
+            active_project_root: Some(trusted_dir.path()),
+        })
+        .await
+        .expect_err("sandbox: Some(false) must fail closed before spawning agy");
+
+        assert!(
+            err.contains("sandbox cannot be disabled"),
+            "unexpected err: {err}"
+        );
+        assert!(!do_antigravity_subagent_cancel(&state, "run-sandbox-false-1")
             .await
             .unwrap());
     }

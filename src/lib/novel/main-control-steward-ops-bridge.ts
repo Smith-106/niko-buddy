@@ -16,6 +16,7 @@ import type { LlmConfig } from "@/types/app-config"
 import { DATA_DOMAINS } from "./data-domain-registry"
 import { listTrash, restoreDomainFromTrash } from "./data-manager"
 import {
+  assertAntigravitySandboxParam,
   createMainControlAntigravitySubagentTools,
   type MainControlAntigravitySubagentToolDeps,
 } from "./main-control-antigravity-tool"
@@ -52,7 +53,6 @@ const SUBAGENT_PARAM_KEYS = [
   "contextExcerpt",
   "model",
   "effort",
-  "sandbox",
   "timeoutSecs",
 ] as const
 
@@ -189,6 +189,7 @@ export async function previewBridgedMaintenanceOpsAction(
     if (options.enableAntigravitySubagentTool !== true) {
       throw new Error(ANTIGRAVITY_OPT_IN_REQUIRED_MSG)
     }
+    assertAntigravitySandboxParam(params)
     const tool = resolveAntigravitySubagentTool(pp, options)
     const forwarded = pickDefinedParams(params, SUBAGENT_PARAM_KEYS)
     return tool.generatePreview
@@ -236,6 +237,11 @@ export async function executeBridgedMaintenanceOpsAction(
   if (action === "delegate_antigravity_subagent") {
     if (options.enableAntigravitySubagentTool !== true) {
       return ANTIGRAVITY_OPT_IN_REQUIRED_MSG
+    }
+    try {
+      assertAntigravitySandboxParam(params)
+    } catch (err) {
+      return `错误：delegate_antigravity_subagent 执行失败 - ${toErrorMessage(err)}`
     }
     const tool = resolveAntigravitySubagentTool(pp, options)
     const forwarded = pickDefinedParams(params, SUBAGENT_PARAM_KEYS)

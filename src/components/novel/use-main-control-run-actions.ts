@@ -5,7 +5,7 @@ import type { AgentActivityEvent } from "@/lib/agent/types"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { buildMaxRoundsContinuationGoal, buildStageJournalRuntime, buildTraceEntries, buildTraceSnapshot, clampMainControlMaxRounds, createMainControlQualityDeps, loadConfirmedPlanRecord, loadTraceSnapshot, normalizeMainControlAutonomyMode, resolveCanonicalProjectLifecycleAction, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent, saveTraceSnapshot } from "@/lib/novel"
 import type { ConfirmedPlanRecord, MainControlResult, MainControlStep, TraceEntry } from "@/lib/novel/control-plane"
-import { toErrorMessage } from "@/lib/utils"
+import { redactLogText, toErrorMessage } from "@/lib/utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import type { WikiState } from "@/stores/wiki-store"
 import {
@@ -111,7 +111,7 @@ async function loadOptionalPlanRecord(
   } catch (err) {
     console.warn(
       `[main-control-view] Failed to load saved plan for chapter ${planChapterNumber}; continuing without plan`,
-      err,
+      redactLogText(toErrorMessage(err)),
     )
     return undefined
   }

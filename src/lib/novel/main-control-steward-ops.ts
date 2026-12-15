@@ -890,7 +890,6 @@ const MAINTENANCE_OPS_PARAMETERS: Tool["parameters"] = {
     enum: ["low", "medium", "high"],
     description: "子智能体思考强度（delegate_antigravity_subagent 可选）",
   },
-  sandbox: { type: "boolean", description: "是否启用官方 --sandbox 沙箱（delegate_antigravity_subagent，默认 true）" },
   timeoutSecs: { type: "integer", description: "子智能体超时秒数 15–300（delegate_antigravity_subagent，默认 120）" },
   stamp: {
     type: "string",

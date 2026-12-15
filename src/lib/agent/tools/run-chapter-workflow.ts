@@ -4,7 +4,7 @@ import { decideDraftAdoptionGate, writeDraft as defaultWriteDraft, type DeepChap
 import { saveConfirmedPlan, type DraftGateStatus } from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
 import { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, type ConsensusTrace, type StageJournalRuntime } from "@/lib/novel/pipeline"
-import { logger, toErrorMessage } from "@/lib/utils"
+import { logger, redactLogText, toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
 
@@ -277,7 +277,10 @@ async function resolveWorkflowExecutionSetup(
     planBlueprint && planChapterNumber !== undefined
       ? // source 缺省 "model"：本工具写入的永远是模型自拟文本，不得升格成用户确认。
         saveConfirmedPlan(options.projectPath, planChapterNumber, planBlueprint).catch((error) => {
-          console.warn("[run-chapter-workflow] 计划持久化失败（非致命，不阻断生成）:", error)
+          console.warn(
+            "[run-chapter-workflow] 计划持久化失败（非致命，不阻断生成）:",
+            redactLogText(toErrorMessage(error)),
+          )
         })
       : Promise.resolve()
   const workflowConfigPromise = options.projectPath

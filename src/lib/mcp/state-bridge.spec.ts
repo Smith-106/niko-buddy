@@ -1495,7 +1495,28 @@ describe("installStateBridge", () => {
     try {
       await installStateBridge()
       await captured({ payload: { id: "r1", op: "schema" } })
-      expect(err).toHaveBeenCalledWith("[mcp-state-bridge] 回传响应失败", expect.any(Error))
+      expect(err).toHaveBeenCalledWith("[mcp-state-bridge] 回传响应失败", "rust gone")
+      expect(err.mock.calls[0]?.[1]).not.toBeInstanceOf(Error)
+    } finally {
+      err.mockRestore()
+    }
+  })
+
+  it("回传失败时对错误文本中的 Bearer/Basic 凭据脱敏且仅输出字符串", async () => {
+    tauriInvoke.mockRejectedValue(
+      new Error("ipc failed Authorization: Bearer secret-tok-123 Proxy-Authorization: Basic dXNlcjpwYXNz"),
+    )
+    const err = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      await installStateBridge()
+      await captured({ payload: { id: "r1", op: "schema" } })
+      expect(err).toHaveBeenCalledTimes(1)
+      const [prefix, detail] = err.mock.calls[0] ?? []
+      expect(prefix).toBe("[mcp-state-bridge] 回传响应失败")
+      expect(typeof detail).toBe("string")
+      expect(detail).toBe("ipc failed Authorization: Bearer *** Proxy-Authorization: Basic ***")
+      expect(detail).not.toContain("secret-tok-123")
+      expect(detail).not.toContain("dXNlcjpwYXNz")
     } finally {
       err.mockRestore()
     }

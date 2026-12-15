@@ -35,7 +35,7 @@ use super::antigravity_acp_types::{
     AcpSlotStatusSnapshot, AcpStatusSnapshot, AcpStdinWriter, ActiveAcpConnection,
     AntigravityAcpState, PendingPermissionEntry, PendingPermissionMap, PendingRpcMap,
 };
-use crate::mcp_server::{LocalMcpBinding, McpServerHandle};
+use crate::mcp_server::{LocalMcpBinding, McpServerHandle, ToolProfile};
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -998,7 +998,8 @@ pub(crate) trait McpAttachmentSource: Sync {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Option<LocalMcpBinding>> + Send + 'a>>;
 
-    fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a>;
+    fn running_connection_info_with_binding(&self, profile: ToolProfile)
+        -> RunningConnectionFuture<'_>;
 }
 
 impl McpAttachmentSource for McpServerHandle {
@@ -1008,8 +1009,9 @@ impl McpAttachmentSource for McpServerHandle {
         Box::pin(McpServerHandle::running_binding_fingerprint(self))
     }
 
-    fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
-        Box::pin(McpServerHandle::running_connection_info_with_binding(self))
+    fn running_connection_info_with_binding(&self, profile: ToolProfile)
+        -> RunningConnectionFuture<'_> {
+        Box::pin(McpServerHandle::running_connection_info_with_binding_for_profile(self, profile))
     }
 }
 

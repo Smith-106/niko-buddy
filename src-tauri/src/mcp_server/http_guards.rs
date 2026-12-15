@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use super::protocol::JsonRpcRequest;
 use super::{auth, session, ServerState};
 
 /// 滑动窗口限流时长（秒）与窗口内最大请求数。
@@ -271,32 +272,33 @@ pub(super) fn log_mcp_dispatch_audit(
 }
 
 /// 共享 HTTP 安全与鉴权闸门（`POST /mcp` 与 `DELETE /mcp` 同源复用，零绕过）：
-/// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、限流/退避与 Bearer Token。
+/// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、限流/退避与 4 档 per-profile Bearer Token。
+/// 通过时返回已鉴权 Token 归属的 [`session::ToolProfile`]；
 /// AUD-O04：所有拒绝与鉴权失败均写入结构化 `log::warn!`，绝不记录 Bearer Token 原文。
 pub(super) fn verify_mcp_http_guards_traced(
     state: &ServerState,
     headers: &HeaderMap,
     req_id: u64,
-) -> Option<Response> {
+) -> Result<session::ToolProfile, Box<Response>> {
     if !is_allowed_host(headers, state.port) {
         log::warn!("[mcp_server] req_id={req_id} outcome=reject_host status=403");
-        return Some(
+        return Err(Box::new(
             (
                 StatusCode::FORBIDDEN,
                 axum::Json(json!({ "error": "forbidden host header" })),
             )
                 .into_response(),
-        );
+        ));
     }
     if !is_allowed_origin(headers) {
         log::warn!("[mcp_server] req_id={req_id} outcome=reject_origin status=403");
-        return Some(
+        return Err(Box::new(
             (
                 StatusCode::FORBIDDEN,
                 axum::Json(json!({ "error": "forbidden origin header" })),
             )
                 .into_response(),
-        );
+        ));
     }
 
     let now = Instant::now();
@@ -304,7 +306,10 @@ pub(super) fn verify_mcp_http_guards_traced(
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=rate_limited status=429 retry_after={retry_after}"
         );
-        return Some(rate_limited_response("rate limit exceeded", retry_after));
+        return Err(Box::new(rate_limited_response(
+            "rate limit exceeded",
+            retry_after,
+        )));
     }
 
     let auth_header = headers
@@ -312,39 +317,39 @@ pub(super) fn verify_mcp_http_guards_traced(
         .and_then(|v| v.to_str().ok());
     if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
         log::warn!("[mcp_server] req_id={req_id} outcome=auth_revoked status=401");
-        return Some(
+        return Err(Box::new(
             (
                 StatusCode::UNAUTHORIZED,
                 axum::Json(json!({ "error": "missing or invalid bearer token" })),
             )
                 .into_response(),
-        );
+        ));
     }
-    if !auth::verify_authorization(auth_header, &state.token) {
+    let Some(token_profile) = auth::authenticate_authorization(auth_header, &state.tokens) else {
         let backoff = state.rate_limiter.record_auth_failure(now);
         if let Some(retry_after) = backoff {
             log::warn!(
                 "[mcp_server] req_id={req_id} outcome=auth_backoff status=429 retry_after={retry_after}"
             );
-            return Some(rate_limited_response(
+            return Err(Box::new(rate_limited_response(
                 "too many authentication failures",
                 retry_after,
-            ));
+            )));
         }
         log::warn!(
             "[mcp_server] req_id={req_id} outcome=auth_failed status=401 auth_header_present={}",
             auth_header.is_some()
         );
-        return Some(
+        return Err(Box::new(
             (
                 StatusCode::UNAUTHORIZED,
                 axum::Json(json!({ "error": "missing or invalid bearer token" })),
             )
                 .into_response(),
-        );
-    }
+        ));
+    };
     state.rate_limiter.record_auth_success();
-    None
+    Ok(token_profile)
 }
 
 pub(super) const MAX_CLIENT_INFO_NAME_CHARS: usize = 128;
@@ -431,6 +436,174 @@ pub(super) fn resolve_requested_profile(
         (Some(q), _) => Ok(Some(q)),
         (None, Some(h)) => Ok(Some(h)),
         (None, None) => Ok(None),
+    }
+}
+
+pub(super) enum McpSessionOutcome {
+    Ready {
+        issued_session_id: Option<String>,
+        active_session_id: Option<String>,
+        caller_scope: session::SessionScope,
+        caller_profile: session::ToolProfile,
+    },
+    Reject(Response),
+}
+
+pub(super) fn profile_escalation_forbidden_response(
+    token_profile: session::ToolProfile,
+    requested_profile: session::ToolProfile,
+) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(json!({
+            "code": "MCP_PROFILE_ESCALATION_FORBIDDEN",
+            "error": format!(
+                "MCP_PROFILE_ESCALATION_FORBIDDEN: token profile `{}` is not permitted to request profile `{}`",
+                token_profile.as_str(),
+                requested_profile.as_str()
+            ),
+            "tokenProfile": token_profile.as_str(),
+            "requestedProfile": requested_profile.as_str(),
+        })),
+    )
+        .into_response()
+}
+
+/// 联合校验 HTTP 守卫、Profile 语法与 D1 跨档提权上限（`POST /mcp` 与 `DELETE /mcp` 共享）。
+pub(super) fn verify_mcp_guards_and_profile(
+    state: &ServerState,
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+    req_id: u64,
+) -> Result<(session::ToolProfile, Option<session::ToolProfile>), Box<Response>> {
+    let caller_token_profile = verify_mcp_http_guards_traced(state, headers, req_id)?;
+    let requested_profile = match resolve_requested_profile(raw_query, headers) {
+        Ok(p) => p,
+        Err(msg) => {
+            log::warn!("[mcp_server] req_id={req_id} outcome=invalid_profile status=400");
+            return Err(Box::new(
+                (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response(),
+            ));
+        }
+    };
+    if let Err(forbidden) = caller_token_profile.permits_requested_profile(requested_profile) {
+        log::warn!(
+            "[mcp_server] req_id={req_id} outcome=profile_escalation_forbidden status=403 token_profile={} requested_profile={}",
+            caller_token_profile.as_str(),
+            forbidden.as_str()
+        );
+        return Err(Box::new(profile_escalation_forbidden_response(
+            caller_token_profile,
+            forbidden,
+        )));
+    }
+    Ok((caller_token_profile, requested_profile))
+}
+
+/// 解析 MCP 请求的会话上下文（`initialize` 校验 D1 profile 上限后新建并冻结 profile 与 token 归属；
+/// 其余请求按 `Mcp-Session-Id` + `caller_token_profile` 校验，跨 Token 统一返回 404 防存在性预言机）。
+pub(super) fn resolve_mcp_session_context(
+    state: &ServerState,
+    headers: &HeaderMap,
+    req: &JsonRpcRequest,
+    caller_token_profile: session::ToolProfile,
+    requested_profile: Option<session::ToolProfile>,
+) -> McpSessionOutcome {
+    let effective_profile = match caller_token_profile.permits_requested_profile(requested_profile)
+    {
+        Ok(profile) => profile,
+        Err(forbidden) => {
+            return McpSessionOutcome::Reject(profile_escalation_forbidden_response(
+                caller_token_profile,
+                forbidden,
+            ));
+        }
+    };
+
+    if req.method == "initialize" {
+        let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
+        let client_name = sanitize_client_info_field(
+            client_info
+                .and_then(|ci| ci.get("name"))
+                .and_then(|v| v.as_str()),
+            MAX_CLIENT_INFO_NAME_CHARS,
+        );
+        let client_version = sanitize_client_info_field(
+            client_info
+                .and_then(|ci| ci.get("version"))
+                .and_then(|v| v.as_str()),
+            MAX_CLIENT_INFO_VERSION_CHARS,
+        );
+        let frozen_profile = effective_profile;
+        let new_session_id = state.sessions.create_with_client_profile_and_token(
+            state.granted_scope,
+            client_name,
+            client_version,
+            frozen_profile,
+            caller_token_profile,
+        );
+        McpSessionOutcome::Ready {
+            issued_session_id: Some(new_session_id.clone()),
+            active_session_id: Some(new_session_id),
+            caller_scope: state.granted_scope,
+            caller_profile: frozen_profile,
+        }
+    } else {
+        let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+        let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id,
+            None => {
+                return McpSessionOutcome::Reject(
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({
+                            "error": "missing Mcp-Session-Id header; call initialize first"
+                        })),
+                    )
+                        .into_response(),
+                );
+            }
+        };
+        // 单次加锁完成过期检查、Token 归属校验（D2）、冻结 profile 校验、活跃刷新与有效 scope 读取；
+        // 跨 Token 或 profile 失配时绝不刷新活跃时间。
+        match state
+            .sessions
+            .validate_and_touch(id, caller_token_profile, requested_profile)
+        {
+            session::ValidateSessionOutcome::Valid { scope, profile } => McpSessionOutcome::Ready {
+                issued_session_id: None,
+                active_session_id: Some(id.to_string()),
+                caller_scope: scope,
+                caller_profile: profile,
+            },
+            session::ValidateSessionOutcome::UnknownOrExpired => McpSessionOutcome::Reject(
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({
+                        "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                    })),
+                )
+                    .into_response(),
+            ),
+            session::ValidateSessionOutcome::ProfileMismatch { frozen } => {
+                let requested_str = requested_profile
+                    .map(session::ToolProfile::as_str)
+                    .unwrap_or("unknown");
+                McpSessionOutcome::Reject(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "error": format!(
+                                "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
+                                requested_str,
+                                frozen.as_str()
+                            )
+                        })),
+                    )
+                        .into_response(),
+                )
+            }
+        }
     }
 }
 

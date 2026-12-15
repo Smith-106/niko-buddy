@@ -63,6 +63,7 @@ describe("main-control-antigravity-tool coverage", () => {
       [{ task: "ok", model: "bad model!" }, "非法 model 参数"],
       [{ task: "ok", effort: 42 }, "effort 参数必须为字符串"],
       [{ task: "ok", sandbox: "yes" }, "sandbox 参数必须为布尔值"],
+      [{ task: "ok", sandbox: false }, "禁止关闭沙箱"],
       [{ task: "ok", timeoutSecs: "30" }, "timeoutSecs 参数必须为有限数值"],
       [{ task: "ok", timeoutSecs: Number.NaN }, "timeoutSecs 参数必须为有限数值"],
     ]
@@ -81,16 +82,27 @@ describe("main-control-antigravity-tool coverage", () => {
     })
 
     const longTask = `${"甲".repeat(210)}\n结尾`
+    await expect(
+      tool.generatePreview?.({
+        task: longTask,
+        role: "architect",
+        contextExcerpt: "设定摘录",
+        model: "gemini-2.5-pro",
+        effort: "high",
+        sandbox: false,
+        timeoutSecs: 60,
+      }),
+    ).rejects.toThrow("禁止关闭沙箱")
+
     const preview = await tool.generatePreview?.({
       task: longTask,
       role: "architect",
       contextExcerpt: "设定摘录",
       model: "gemini-2.5-pro",
       effort: "high",
-      sandbox: false,
       timeoutSecs: 60,
     })
-    expect(preview).toContain("关闭（显式 opt-out）")
+    expect(preview).toContain("开启（--sandbox）")
     expect(preview).toContain("应用专用 cli-workspace（只读隔离）")
     expect(preview).toContain("模型：gemini-2.5-pro")
     expect(preview).toContain("思考强度：high")

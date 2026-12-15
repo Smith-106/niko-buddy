@@ -36,17 +36,21 @@ pub use antigravity_config::{
     sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path,
     write_dual_profile_antigravity_mcp_config_to_path,
 };
+pub use auth::ProfileTokens;
 use handle::write_antigravity_config_with_handle;
 pub use handle::{
-    build_token_status, token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle,
-    McpServerStatus, McpTokenStatus,
+    build_profile_token_statuses, build_profile_tokens_status, build_token_status,
+    token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle, McpServerStatus,
+    McpTokenStatus,
 };
 #[cfg(test)]
-use http_guards::is_allowed_host;
 use http_guards::{
-    log_mcp_dispatch_audit, next_mcp_request_id, resolve_requested_profile,
-    sanitize_client_info_field, verify_mcp_http_guards_traced, RateLimiter,
-    MAX_CLIENT_INFO_NAME_CHARS, MAX_CLIENT_INFO_VERSION_CHARS,
+    is_allowed_host, resolve_requested_profile, MAX_CLIENT_INFO_NAME_CHARS,
+    MAX_CLIENT_INFO_VERSION_CHARS,
+};
+use http_guards::{
+    log_mcp_dispatch_audit, next_mcp_request_id, resolve_mcp_session_context,
+    verify_mcp_guards_and_profile, McpSessionOutcome, RateLimiter,
 };
 pub use http_guards::{
     AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
@@ -84,8 +88,8 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// 服务端运行态。
 pub struct ServerState {
-    /// 当前有效 token。轮换后由上层替换整个 `ServerState`，不做原地变更。
-    pub token: String,
+    /// 当前有效的 4 档 per-profile Bearer token。轮换后由上层替换整个 `ServerState`，不做原地变更。
+    pub tokens: auth::ProfileTokens,
     pub port: u16,
     pub registry: Arc<ToolRegistry>,
     /// 工具执行上下文（状态桥句柄 + 可选 AppHandle）。
@@ -154,12 +158,12 @@ impl RunningServer {
         self.state.sessions.list()
     }
 
-    /// 构造当前运行实例的脱敏绑定指纹（SHA-256 摘要，不含明文 token）。
+    /// 构造当前运行实例的脱敏绑定指纹（全部 4 档 token 的规范联合 SHA-256 摘要，不含明文 token）。
     fn binding(&self) -> LocalMcpBinding {
         LocalMcpBinding {
             port: self.port,
             scope: self.state.granted_scope,
-            token_fingerprint: writes::sha256_hex(self.state.token.as_bytes()),
+            token_fingerprint: self.state.tokens.combined_fingerprint(),
             generation: self.generation,
         }
     }
@@ -305,106 +309,6 @@ async fn handle_tools_call(
     }
 }
 
-enum McpSessionOutcome {
-    Ready {
-        issued_session_id: Option<String>,
-        active_session_id: Option<String>,
-        caller_scope: session::SessionScope,
-        caller_profile: session::ToolProfile,
-    },
-    Reject(Response),
-}
-
-/// 解析 MCP 请求的会话上下文（`initialize` 新建并冻结 profile；其余请求按 `Mcp-Session-Id` 校验）。
-fn resolve_mcp_session_context(
-    state: &ServerState,
-    headers: &HeaderMap,
-    req: &JsonRpcRequest,
-    requested_profile: Option<session::ToolProfile>,
-) -> McpSessionOutcome {
-    if req.method == "initialize" {
-        let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
-        let client_name = sanitize_client_info_field(
-            client_info
-                .and_then(|ci| ci.get("name"))
-                .and_then(|v| v.as_str()),
-            MAX_CLIENT_INFO_NAME_CHARS,
-        );
-        let client_version = sanitize_client_info_field(
-            client_info
-                .and_then(|ci| ci.get("version"))
-                .and_then(|v| v.as_str()),
-            MAX_CLIENT_INFO_VERSION_CHARS,
-        );
-        let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::WriterSub);
-        let new_session_id = state.sessions.create_with_client_and_profile(
-            state.granted_scope,
-            client_name,
-            client_version,
-            frozen_profile,
-        );
-        McpSessionOutcome::Ready {
-            issued_session_id: Some(new_session_id.clone()),
-            active_session_id: Some(new_session_id),
-            caller_scope: state.granted_scope,
-            caller_profile: frozen_profile,
-        }
-    } else {
-        let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
-        let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => id,
-            None => {
-                return McpSessionOutcome::Reject(
-                    (
-                        StatusCode::UNAUTHORIZED,
-                        axum::Json(json!({
-                            "error": "missing Mcp-Session-Id header; call initialize first"
-                        })),
-                    )
-                        .into_response(),
-                );
-            }
-        };
-        // 单次加锁完成过期检查、冻结 profile 校验、活跃刷新与有效 scope 读取；
-        // profile 失配时绝不刷新活跃时间，防止被 400 拒绝的提权尝试给会话续命。
-        match state.sessions.validate_and_touch(id, requested_profile) {
-            session::ValidateSessionOutcome::Valid { scope, profile } => McpSessionOutcome::Ready {
-                issued_session_id: None,
-                active_session_id: Some(id.to_string()),
-                caller_scope: scope,
-                caller_profile: profile,
-            },
-            session::ValidateSessionOutcome::UnknownOrExpired => McpSessionOutcome::Reject(
-                (
-                    StatusCode::NOT_FOUND,
-                    axum::Json(json!({
-                        "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                    })),
-                )
-                    .into_response(),
-            ),
-            session::ValidateSessionOutcome::ProfileMismatch { frozen } => {
-                let requested_str = requested_profile
-                    .map(session::ToolProfile::as_str)
-                    .unwrap_or("unknown");
-                McpSessionOutcome::Reject(
-                    (
-                        StatusCode::BAD_REQUEST,
-                        axum::Json(json!({
-                            "error": format!(
-                                "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
-                                requested_str,
-                                frozen.as_str()
-                            )
-                        })),
-                    )
-                        .into_response(),
-                )
-            }
-        }
-    }
-}
-
 /// HTTP 入口（MCP Streamable HTTP `POST /mcp`）。
 async fn handle_mcp(
     State(state): State<Arc<ServerState>>,
@@ -425,17 +329,11 @@ async fn handle_mcp(
         )
             .into_response();
     }
-    if let Some(resp) = verify_mcp_http_guards_traced(&state, &headers, req_id) {
-        return resp;
-    }
-
-    let requested_profile = match resolve_requested_profile(raw_query.as_deref(), &headers) {
-        Ok(p) => p,
-        Err(msg) => {
-            log::warn!("[mcp_server] req_id={req_id} outcome=invalid_profile status=400");
-            return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response();
-        }
-    };
+    let (caller_token_profile, requested_profile) =
+        match verify_mcp_guards_and_profile(&state, raw_query.as_deref(), &headers, req_id) {
+            Ok(pair) => pair,
+            Err(resp) => return *resp,
+        };
 
     let req: JsonRpcRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -470,12 +368,18 @@ async fn handle_mcp(
             .into_response();
     }
 
-    // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile），
-    // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed）：
+    // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile 与签发 Token 档位），
+    // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed + D2 反预言机）：
     // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
-    // - 未知 / 已过期 / 已吊销一律 404 Not Found（严禁降级到 Read 或隐式建会话）。
+    // - 未知 / 已过期 / 已吊销 / 跨 Token 均返回同一 404 Not Found（严禁降级到 Read 或隐式建会话）。
     let (issued_session_id, active_session_id, caller_scope, caller_profile) =
-        match resolve_mcp_session_context(&state, &headers, &req, requested_profile) {
+        match resolve_mcp_session_context(
+            &state,
+            &headers,
+            &req,
+            caller_token_profile,
+            requested_profile,
+        ) {
             McpSessionOutcome::Ready {
                 issued_session_id,
                 active_session_id,
@@ -548,16 +452,27 @@ async fn handle_mcp(
     resp
 }
 
-/// MCP Streamable HTTP 会话终止入口（`DELETE /mcp`）：校验同一套安全/鉴权闸门后移除对应 `Mcp-Session-Id`。
-async fn handle_mcp_delete(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
+/// MCP Streamable HTTP 会话终止入口（`DELETE /mcp`）：校验同一套安全/鉴权与 D1 Profile 上限闸门后，
+/// 仅在 `session.token_profile == caller_token_profile` 时移除对应 `Mcp-Session-Id`（D2 跨 Token 静默返回 204，不终止他人会话）。
+async fn handle_mcp_delete(
+    State(state): State<Arc<ServerState>>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     let req_id = next_mcp_request_id();
     let started = std::time::Instant::now();
-    if let Some(resp) = verify_mcp_http_guards_traced(&state, &headers, req_id) {
-        return resp;
-    }
-    let sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+    let (caller_token_profile, _requested_profile) =
+        match verify_mcp_guards_and_profile(&state, raw_query.as_deref(), &headers, req_id) {
+            Ok(pair) => pair,
+            Err(resp) => return *resp,
+        };
+    let sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if let Some(sid) = sid {
-        state.sessions.remove(sid);
+        state.sessions.remove_for_token(sid, caller_token_profile);
     }
     log_mcp_dispatch_audit(
         req_id,
@@ -582,9 +497,7 @@ pub fn router(state: Arc<ServerState>) -> Router {
 
 /// 绑定端口并启动监听（不持有 AppHandle，供测试与生产共用）。
 async fn serve(state: ServerState, port: u16) -> Result<RunningServer, String> {
-    if state.token.is_empty() {
-        return Err("[mcp_server] refusing to start without a bearer token".to_string());
-    }
+    state.tokens.validate()?;
     // 换 scope / 轮换 token 都是「先停旧监听再起新监听」。旧监听是 `abort` 掉的，
     // 内核释放端口比 abort 返回稍晚，紧接着重绑会撞 `10048 端口占用`。
     // 这里做有界重试：端口最终一定会释放，但第一次 bind 常常抢不过内核。
@@ -646,12 +559,12 @@ pub async fn start(
     bridge: state_bridge::StateBridgeState,
     trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
     port: u16,
-    token: String,
+    tokens: auth::ProfileTokens,
     granted_scope: session::SessionScope,
 ) -> Result<RunningServer, String> {
     let sessions = Arc::new(session::SessionRegistry::new());
     let state = ServerState {
-        token,
+        tokens,
         port,
         registry: Arc::new(tools::build_registry()),
         ctx: Arc::new(ToolContext {
@@ -678,13 +591,13 @@ pub async fn start(
 /// 仅供集成测试的无头回环启动入口（不暴露任何明文 token IPC）。
 #[doc(hidden)]
 pub async fn start_headless_for_test(
-    token: String,
+    tokens: auth::ProfileTokens,
     granted_scope: session::SessionScope,
 ) -> Result<RunningServer, String> {
     let sessions = Arc::new(session::SessionRegistry::new());
     let trusted_workspaces = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
     let state = ServerState {
-        token,
+        tokens,
         port: 0,
         registry: Arc::new(tools::build_registry()),
         ctx: Arc::new(ToolContext {
@@ -780,21 +693,47 @@ pub async fn mcp_server_start(
             log::info!("[mcp_server] scope changed to {granted:?}, restarting");
         }
 
-        let token = tokio::task::spawn_blocking(auth::ensure_token)
-            .await
-            .map_err(|e| format!("mcp_server_start ensure_token task join error: {e}"))??;
+        let (tokens, migrated_from_legacy) =
+            tokio::task::spawn_blocking(auth::ensure_profile_tokens)
+                .await
+                .map_err(|e| format!("mcp_server_start ensure_profile_tokens task join error: {e}"))??;
+        let tokens_for_sync = migrated_from_legacy.then(|| tokens.clone());
         // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
         let server = start(
             app,
             bridge.inner().clone(),
             trusted_workspaces.inner().clone(),
             DEFAULT_PORT,
-            token,
+            tokens,
             granted,
         )
         .await?;
         let port = server.port;
         handle.replace(Some(server));
+        if let Some(sync_tokens) = tokens_for_sync {
+            match antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
+                port,
+                sync_tokens,
+            )
+            .await
+            {
+                Ok(true) => {
+                    log::info!(
+                        "[mcp_server] retired legacy bearer token and synced Antigravity mcp_config.json with per-profile tokens"
+                    );
+                }
+                Ok(false) => {
+                    log::info!(
+                        "[mcp_server] retired legacy bearer token to per-profile tokens (no existing Antigravity mcp_config.json entries to sync)"
+                    );
+                }
+                Err(err) => {
+                    log::warn!(
+                        "[mcp_server] retired legacy bearer token, but best-effort Antigravity mcp_config.json sync failed: {err}"
+                    );
+                }
+            }
+        }
         log::info!("[mcp_server] listening on 127.0.0.1:{port} (scope={granted:?})");
         Ok(port)
     })
@@ -971,13 +910,13 @@ pub async fn mcp_server_write_antigravity_config(
                 let home = crate::commands::local_cli_config::resolve_home_dir()
                     .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
                 let config_path = home.join(".gemini").join("config").join("mcp_config.json");
-                let token = auth::ensure_token()?;
+                let (tokens, _migrated) = auth::ensure_profile_tokens()?;
                 if write_dual {
                     write_dual_profile_antigravity_mcp_config_to_path(
                         &home,
                         &config_path,
                         port,
-                        &token,
+                        &tokens,
                     )
                 } else {
                     write_antigravity_mcp_config_to_path(
@@ -985,7 +924,7 @@ pub async fn mcp_server_write_antigravity_config(
                         &config_path,
                         port,
                         parsed_profile,
-                        &token,
+                        &tokens,
                     )
                 }
             })
@@ -1041,18 +980,18 @@ pub async fn mcp_server_rotate_token(
         let port = handle.port().unwrap_or(DEFAULT_PORT);
         let previous_scope = handle.scope();
         handle.replace(None);
-        let token = tokio::task::spawn_blocking(auth::rotate_token)
+        let tokens = tokio::task::spawn_blocking(auth::rotate_profile_tokens)
             .await
             .map_err(|e| format!("mcp_server_rotate_token task join error: {e}"))??;
-        let status = build_token_status(Some(&token));
-        let token_for_sync = token.clone();
+        let status = build_profile_tokens_status(&tokens);
+        let tokens_for_sync = tokens.clone();
         if let Some(granted) = previous_scope {
             let server = start(
                 app,
                 bridge.inner().clone(),
                 trusted_workspaces.inner().clone(),
                 DEFAULT_PORT,
-                token,
+                tokens,
                 granted,
             )
             .await?;
@@ -1060,7 +999,7 @@ pub async fn mcp_server_rotate_token(
         }
         let sync_result = antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
             port,
-            token_for_sync,
+            tokens_for_sync,
         )
         .await;
         Ok(build_rotate_token_result(status, sync_result))
@@ -1162,9 +1101,22 @@ pub async fn trusted_workspace_is_trusted(
 mod tests {
     use super::*;
 
+    fn test_tokens_with_writer(writer: &str) -> auth::ProfileTokens {
+        auth::ProfileTokens {
+            writer_sub: writer.to_string(),
+            reviewer: format!("{writer}-reviewer"),
+            architect: format!("{writer}-architect"),
+            full_legacy: format!("{writer}-full-legacy"),
+        }
+    }
+
+    fn test_tokens() -> auth::ProfileTokens {
+        test_tokens_with_writer("secret-token")
+    }
+
     fn state(token: &str) -> Arc<ServerState> {
         Arc::new(ServerState {
-            token: token.to_string(),
+            tokens: test_tokens_with_writer(token),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -1809,7 +1761,7 @@ mod tests {
 
     async fn start_test_server() -> RunningServer {
         let state = ServerState {
-            token: "secret-token".into(),
+            tokens: test_tokens(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -2322,7 +2274,7 @@ mod tests {
 
         // 2) 滑动窗口限流触发 429 + Retry-After
         let tight_state = ServerState {
-            token: "secret-token".into(),
+            tokens: test_tokens(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -2548,7 +2500,7 @@ mod tests {
         assert_eq!(handle.running_connection_info(), None);
 
         let project_state = ServerState {
-            token: "scoped-secret".into(),
+            tokens: test_tokens_with_writer("scoped-secret"),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -2605,9 +2557,9 @@ mod tests {
         assert_eq!(handle.running_binding_fingerprint().await, None);
         assert_eq!(handle.running_connection_info_with_binding().await, None);
 
-        let raw_token_1 = "super-secret-bearer-token-v1";
+        let tokens_1 = test_tokens_with_writer("super-secret-bearer-token-v1");
         let state_1 = ServerState {
-            token: raw_token_1.into(),
+            tokens: tokens_1.clone(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -2630,15 +2582,19 @@ mod tests {
         assert_eq!(binding_1.generation, 1);
         assert_eq!(
             binding_1.token_fingerprint,
-            writes::sha256_hex(raw_token_1.as_bytes())
+            tokens_1.combined_fingerprint()
         );
         assert_eq!(binding_1.token_fingerprint.len(), 64);
-        assert_ne!(binding_1.token_fingerprint, raw_token_1);
+        for (_, raw_tok) in tokens_1.entries() {
+            assert_ne!(binding_1.token_fingerprint, raw_tok);
+        }
 
-        // Debug 输出必须脱敏：严禁泄露明文 token 或完整 SHA-256 指纹。
+        // Debug 输出必须脱敏：严禁泄露任何明文 token 或完整 SHA-256 指纹。
         let debug_str = format!("{binding_1:?}");
         assert!(debug_str.contains("<redacted>"), "{debug_str}");
-        assert!(!debug_str.contains(raw_token_1), "{debug_str}");
+        for (_, raw_tok) in tokens_1.entries() {
+            assert!(!debug_str.contains(raw_tok), "{debug_str}");
+        }
         assert!(
             !debug_str.contains(&binding_1.token_fingerprint),
             "{debug_str}"
@@ -2648,11 +2604,28 @@ mod tests {
             .running_connection_info_with_binding()
             .await
             .expect("conn info 1");
-        assert_eq!(conn_1, (port_1, raw_token_1.to_string(), binding_1.clone()));
+        assert_eq!(
+            conn_1,
+            (port_1, tokens_1.writer_sub.clone(), binding_1.clone())
+        );
+        for profile in ToolProfile::ALL {
+            let scoped_conn = handle
+                .running_connection_info_with_binding_for_profile(profile)
+                .await
+                .expect("scoped conn info");
+            assert_eq!(
+                scoped_conn,
+                (
+                    port_1,
+                    tokens_1.token_for(profile).to_string(),
+                    binding_1.clone()
+                )
+            );
+        }
 
         // 重启（即使 token 与 scope 相同）必须单调递增 generation。
         let state_2 = ServerState {
-            token: raw_token_1.into(),
+            tokens: tokens_1.clone(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -2671,13 +2644,14 @@ mod tests {
         assert_eq!(binding_2.generation, 2);
         assert_ne!(binding_1, binding_2);
 
-        // 停服后返回 None；再次启动继续单调递增至 3，且轮换 token 会改变 token_fingerprint。
+        // 停服后返回 None；再次启动继续单调递增至 3，且仅变更单个 profile token 也会改变 combined token_fingerprint。
         handle.stop();
         assert_eq!(handle.running_binding_fingerprint().await, None);
 
-        let raw_token_3 = "rotated-secret-bearer-token-v3";
+        let mut tokens_3 = tokens_1.clone();
+        tokens_3.reviewer = "rotated-reviewer-bearer-token-v3".to_string();
         let state_3 = ServerState {
-            token: raw_token_3.into(),
+            tokens: tokens_3,
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -2850,16 +2824,17 @@ mod tests {
         }
     }
 
-    async fn http_call_tool(
+    async fn http_call_tool_with_token(
         client: &reqwest::Client,
         url: &str,
+        token: &str,
         sid: &str,
         name: &str,
         arguments: Value,
     ) -> Value {
         let resp = client
             .post(url)
-            .bearer_auth("secret-token")
+            .bearer_auth(token)
             .header("mcp-session-id", sid)
             .body(
                 json!({
@@ -2875,6 +2850,16 @@ mod tests {
             .expect("http tools/call");
         assert_eq!(resp.status(), 200);
         resp.json().await.expect("json response")
+    }
+
+    async fn http_call_tool(
+        client: &reqwest::Client,
+        url: &str,
+        sid: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Value {
+        http_call_tool_with_token(client, url, "secret-token", sid, name, arguments).await
     }
 
     /// 真实 HTTP `POST /mcp` 集成测试：覆盖全部 6 个零 LLM 只读工具与 `outline.write`
@@ -2970,7 +2955,7 @@ mod tests {
 
         // 2) Project 会话：`outline.write` 在 HTTP 层严格拦截所有危险文件名/超大正文，合法入参到达状态桥。
         let project_state = ServerState {
-            token: "secret-token".into(),
+            tokens: test_tokens(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -3103,8 +3088,9 @@ mod tests {
 
     #[tokio::test]
     async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
+        let tokens = test_tokens();
         let project_state = ServerState {
-            token: "secret-token".into(),
+            tokens: tokens.clone(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -3220,7 +3206,8 @@ mod tests {
         assert_eq!(status_payload["profile"], json!("writer-sub"));
         assert_eq!(status_payload["scope"], json!("project"));
 
-        // 4) 尝试带不同 profile 提权必须 fail-closed 返回 HTTP 400，且不得刷新会话 calls 计数。
+        // 4) WriterSub Token 尝试带不同 profile 提权必须触发 D1 强隔离返回 HTTP 403 MCP_PROFILE_ESCALATION_FORBIDDEN，
+        //    且不得刷新会话 calls 计数；FullLegacy Token 携带已冻结为 writer-sub 的会话尝试切换 profile 返回 HTTP 400。
         let calls_before_escalation = server
             .sessions()
             .into_iter()
@@ -3229,24 +3216,34 @@ mod tests {
             .calls;
         let escalate_q = client
             .post(format!("{base_url}?profile=full-legacy"))
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.writer_sub)
             .header("mcp-session-id", &sid)
             .body(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)
             .send()
             .await
             .expect("escalate query");
-        assert_eq!(escalate_q.status(), 400);
+        assert_eq!(escalate_q.status(), 403);
+        let escalate_q_body: Value = escalate_q.json().await.expect("403 json");
+        assert_eq!(
+            escalate_q_body["code"],
+            json!("MCP_PROFILE_ESCALATION_FORBIDDEN")
+        );
 
         let escalate_h = client
             .post(&base_url)
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.writer_sub)
             .header("mcp-session-id", &sid)
             .header("X-Niko-Profile", "architect")
             .body(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#)
             .send()
             .await
             .expect("escalate header");
-        assert_eq!(escalate_h.status(), 400);
+        assert_eq!(escalate_h.status(), 403);
+        let escalate_h_body: Value = escalate_h.json().await.expect("403 json");
+        assert_eq!(
+            escalate_h_body["code"],
+            json!("MCP_PROFILE_ESCALATION_FORBIDDEN")
+        );
 
         let calls_after_escalation = server
             .sessions()
@@ -3256,7 +3253,51 @@ mod tests {
             .calls;
         assert_eq!(
             calls_after_escalation, calls_before_escalation,
-            "被 400 拒绝的 profile 提权请求不得增加会话 calls 计数"
+            "被 403 拒绝的 profile 提权请求不得增加会话 calls 计数"
+        );
+
+        // FullLegacy Token 建一个冻结为 writer-sub 的会话，再尝试用同一 Token 切换为 full-legacy/architect -> HTTP 400（冻结不变量）。
+        let legacy_w_init = client
+            .post(format!("{base_url}?profile=writer-sub"))
+            .bearer_auth(&tokens.full_legacy)
+            .body(r#"{"jsonrpc":"2.0","id":40,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .expect("init legacy writer-sub");
+        assert_eq!(legacy_w_init.status(), 200);
+        let legacy_w_sid = legacy_w_init
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("legacy writer sid")
+            .to_string();
+        let legacy_freeze_q = client
+            .post(format!("{base_url}?profile=full-legacy"))
+            .bearer_auth(&tokens.full_legacy)
+            .header("mcp-session-id", &legacy_w_sid)
+            .body(r#"{"jsonrpc":"2.0","id":41,"method":"tools/list"}"#)
+            .send()
+            .await
+            .expect("legacy freeze query");
+        assert_eq!(legacy_freeze_q.status(), 400);
+        let legacy_freeze_h = client
+            .post(&base_url)
+            .bearer_auth(&tokens.full_legacy)
+            .header("mcp-session-id", &legacy_w_sid)
+            .header("X-Niko-Profile", "architect")
+            .body(r#"{"jsonrpc":"2.0","id":42,"method":"tools/list"}"#)
+            .send()
+            .await
+            .expect("legacy freeze header");
+        assert_eq!(legacy_freeze_h.status(), 400);
+        assert_eq!(
+            server
+                .sessions()
+                .into_iter()
+                .find(|s| s.id == legacy_w_sid)
+                .expect("legacy writer session")
+                .calls,
+            0
         );
 
         // 带匹配的 profile 仍放行 200 并正常计数。
@@ -3357,7 +3398,7 @@ mod tests {
         // 6) `reviewer` 会话在 Project 服务端下可见 28 个工具（27 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
         let rev_init = client
             .post(format!("{base_url}?profile=reviewer"))
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.reviewer)
             .body(r#"{"jsonrpc":"2.0","id":6,"method":"initialize","params":{}}"#)
             .send()
             .await
@@ -3371,7 +3412,7 @@ mod tests {
             .to_string();
         let rev_list: Value = client
             .post(&base_url)
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.reviewer)
             .header("mcp-session-id", &rev_sid)
             .body(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#)
             .send()
@@ -3419,8 +3460,15 @@ mod tests {
             "project.switch",
         ] {
             assert!(!rev_names.contains(&hidden_in_reviewer));
-            let rev_hidden =
-                http_call_tool(&client, &base_url, &rev_sid, hidden_in_reviewer, json!({})).await;
+            let rev_hidden = http_call_tool_with_token(
+                &client,
+                &base_url,
+                &tokens.reviewer,
+                &rev_sid,
+                hidden_in_reviewer,
+                json!({}),
+            )
+            .await;
             let rev_hidden_json: Value = serde_json::from_str(
                 rev_hidden["result"]["content"][0]["text"]
                     .as_str()
@@ -3435,7 +3483,7 @@ mod tests {
         // 7) `architect` 会话可见 34 个工具，放行 audit.longform_health、6 项新只读工具、workflow.settle_arc 与 3 项项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
         let arch_init = client
             .post(format!("{base_url}?profile=architect"))
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.architect)
             .body(r#"{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}"#)
             .send()
             .await
@@ -3449,7 +3497,7 @@ mod tests {
             .to_string();
         let arch_list: Value = client
             .post(&base_url)
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.architect)
             .header("mcp-session-id", &arch_sid)
             .body(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#)
             .send()
@@ -3504,9 +3552,10 @@ mod tests {
             "style.exemplars",
             "draft.diff",
         ] {
-            let arch_hidden = http_call_tool(
+            let arch_hidden = http_call_tool_with_token(
                 &client,
                 &base_url,
+                &tokens.architect,
                 &arch_sid,
                 hidden_in_architect,
                 json!({}),
@@ -3536,7 +3585,7 @@ mod tests {
 
         // 8) 核对 Full scope 下：裸端点 initialize 默认收敛为 WriterSub (41 工具)，显式 ?profile=full-legacy 才返回全量 56 工具。
         let full_state = ServerState {
-            token: "secret-token".into(),
+            tokens: tokens.clone(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -3555,7 +3604,7 @@ mod tests {
         );
         let bare_list: Value = client
             .post(&bare_full_url)
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.writer_sub)
             .header("mcp-session-id", &bare_sid)
             .body(r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#)
             .send()
@@ -3588,7 +3637,7 @@ mod tests {
         );
         let full_init = client
             .post(&full_url)
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.full_legacy)
             .body(r#"{"jsonrpc":"2.0","id":10,"method":"initialize","params":{}}"#)
             .send()
             .await
@@ -3606,7 +3655,7 @@ mod tests {
         );
         let full_list: Value = client
             .post(&bare_full_url)
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.full_legacy)
             .header("mcp-session-id", &full_sid)
             .body(r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#)
             .send()
@@ -3638,9 +3687,10 @@ mod tests {
         }
 
         // 验证 deduction.read 在 HTTP 路由下直接于协议层拦截 SEC-4 越狱，而合法 deduction.list 可进入桥接调用
-        let bad_deduction_read = http_call_tool(
+        let bad_deduction_read = http_call_tool_with_token(
             &client,
             &base_url,
+            &tokens.reviewer,
             &rev_sid,
             "deduction.read",
             json!({ "relativePath": "../secret.json" }),
@@ -3650,9 +3700,10 @@ mod tests {
             bad_deduction_read["error"]["code"],
             json!(crate::mcp_server::protocol::INVALID_PARAMS)
         );
-        let ok_deduction_list = http_call_tool(
+        let ok_deduction_list = http_call_tool_with_token(
             &client,
             &base_url,
+            &tokens.reviewer,
             &rev_sid,
             "deduction.list",
             json!({ "category": "frameworks" }),
@@ -3681,11 +3732,12 @@ mod tests {
 
         // 1) Read 会话：6 个 Phase 2 只读工具 + prepareId/page 过闸到达状态桥；
         //    draft.patch 与 draft.record_review 在 Read 下被权限闸门拦截。
+        let tokens = test_tokens();
         let read_server = start_test_server().await;
         let read_url = format!("http://127.0.0.1:{}/mcp", read_server.port);
         let read_init = client
             .post(format!("{read_url}?profile=full-legacy"))
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.full_legacy)
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
             .send()
             .await
@@ -3723,7 +3775,15 @@ mod tests {
             ),
         ];
         for (name, args) in valid_read_calls {
-            let body = http_call_tool(&client, &read_url, &read_sid, name, args).await;
+            let body = http_call_tool_with_token(
+                &client,
+                &read_url,
+                &tokens.full_legacy,
+                &read_sid,
+                name,
+                args,
+            )
+            .await;
             assert!(
                 body["error"].is_null(),
                 "{name} 合法参数不应触发协议层 error: {body}"
@@ -3752,7 +3812,15 @@ mod tests {
             ),
             ("foreshadowing.list", json!({ "status": "invalid_status" })),
         ] {
-            let body = http_call_tool(&client, &read_url, &read_sid, name, bad_args).await;
+            let body = http_call_tool_with_token(
+                &client,
+                &read_url,
+                &tokens.full_legacy,
+                &read_sid,
+                name,
+                bad_args,
+            )
+            .await;
             assert_eq!(
                 body["error"]["code"],
                 json!(protocol::INVALID_PARAMS),
@@ -3779,7 +3847,15 @@ mod tests {
                 }),
             ),
         ] {
-            let denied = http_call_tool(&client, &read_url, &read_sid, name, args).await;
+            let denied = http_call_tool_with_token(
+                &client,
+                &read_url,
+                &tokens.full_legacy,
+                &read_sid,
+                name,
+                args,
+            )
+            .await;
             assert_eq!(denied["result"]["isError"], json!(true));
             let text = denied["result"]["content"][0]["text"]
                 .as_str()
@@ -3793,7 +3869,7 @@ mod tests {
 
         // 2) Project 会话：draft.patch 与 draft.record_review 非法参数报 INVALID_PARAMS，合法入参到达状态桥。
         let project_state = ServerState {
-            token: "secret-token".into(),
+            tokens: tokens.clone(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
@@ -3807,7 +3883,7 @@ mod tests {
         let project_url = format!("http://127.0.0.1:{}/mcp", project_server.port);
         let project_init = client
             .post(format!("{project_url}?profile=full-legacy"))
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.full_legacy)
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
             .send()
             .await
@@ -3846,7 +3922,15 @@ mod tests {
                 }),
             ),
         ] {
-            let body = http_call_tool(&client, &project_url, &project_sid, name, bad_args).await;
+            let body = http_call_tool_with_token(
+                &client,
+                &project_url,
+                &tokens.full_legacy,
+                &project_sid,
+                name,
+                bad_args,
+            )
+            .await;
             assert_eq!(
                 body["error"]["code"],
                 json!(protocol::INVALID_PARAMS),
@@ -3875,7 +3959,15 @@ mod tests {
                 }),
             ),
         ] {
-            let body = http_call_tool(&client, &project_url, &project_sid, name, valid_args).await;
+            let body = http_call_tool_with_token(
+                &client,
+                &project_url,
+                &tokens.full_legacy,
+                &project_sid,
+                name,
+                valid_args,
+            )
+            .await;
             assert!(
                 body["error"].is_null(),
                 "{name} 合法参数不应报协议错误: {body}"
@@ -3976,9 +4068,10 @@ mod tests {
         }
 
         // 3) `architect` Profile 会话：放行 `audit.longform_health` 至状态桥，隐藏 `draft.diff` 并返回 Architect 允许的替代工具。
+        let tokens = test_tokens();
         let arch_init = client
             .post(format!("{read_url}?profile=architect"))
-            .bearer_auth("secret-token")
+            .bearer_auth(&tokens.architect)
             .body(r#"{"jsonrpc":"2.0","id":101,"method":"initialize","params":{}}"#)
             .send()
             .await
@@ -3991,9 +4084,10 @@ mod tests {
             .expect("arch sid")
             .to_string();
 
-        let arch_health = http_call_tool(
+        let arch_health = http_call_tool_with_token(
             &client,
             &read_url,
+            &tokens.architect,
             &arch_sid,
             "audit.longform_health",
             json!({ "volume": 1, "sections": ["foreshadowing", "canonRisk"] }),
@@ -4008,9 +4102,10 @@ mod tests {
             "architect 调用 audit.longform_health 应放行至状态桥: {arch_health_text}"
         );
 
-        let arch_diff = http_call_tool(
+        let arch_diff = http_call_tool_with_token(
             &client,
             &read_url,
+            &tokens.architect,
             &arch_sid,
             "draft.diff",
             json!({ "draftId": "d1" }),
@@ -4053,14 +4148,32 @@ mod tests {
         assert_eq!(short.masked_preview, "••••••••");
         assert_eq!(short.length, 6);
 
-        let token = "9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210";
-        let status = build_token_status(Some(token));
+        let tokens = auth::ProfileTokens {
+            writer_sub: "9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210".into(),
+            reviewer: "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081".into(),
+            architect: "2b3c4d5e6f7081922b3c4d5e6f7081922b3c4d5e6f7081922b3c4d5e6f708192".into(),
+            full_legacy: "3c4d5e6f708192a33c4d5e6f708192a33c4d5e6f708192a33c4d5e6f708192a3".into(),
+        };
+        let status = build_profile_tokens_status(&tokens);
         assert!(status.configured);
         assert_eq!(status.prefix, "9f8e");
         assert_eq!(status.masked_preview, "9f8e••••••••");
         assert_eq!(status.fingerprint.len(), 8);
         assert_eq!(status.length, 64);
-        assert!(!serde_json::to_string(&status).unwrap().contains(token));
+        let profiles_map = status.profiles.as_ref().expect("profiles map");
+        assert_eq!(profiles_map.len(), 4);
+        for profile in ToolProfile::ALL {
+            let entry = profiles_map
+                .get(profile.as_str())
+                .expect("profile status entry");
+            assert!(entry.configured);
+            assert!(entry.profiles.is_none());
+            assert_eq!(entry.length, 64);
+        }
+        let status_json = serde_json::to_string(&status).unwrap();
+        for (_, tok) in tokens.entries() {
+            assert!(!status_json.contains(tok));
+        }
 
         let temp_home = std::env::temp_dir().join(format!(
             "nb-mcp-agy-cfg-{}-{}",
@@ -4084,7 +4197,7 @@ mod tests {
             &cfg_path,
             45871,
             session::ToolProfile::WriterSub,
-            token,
+            &tokens,
         )
         .expect("write config");
         assert_eq!(written.server_name, "niko-buddy");
@@ -4093,7 +4206,10 @@ mod tests {
             "http://127.0.0.1:45871/mcp?profile=writer-sub"
         );
         assert_eq!(written.profile, "writer-sub");
-        assert!(!serde_json::to_string(&written).unwrap().contains(token));
+        let written_json = serde_json::to_string(&written).unwrap();
+        for (_, tok) in tokens.entries() {
+            assert!(!written_json.contains(tok));
+        }
 
         let disk_json: Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
@@ -4101,7 +4217,7 @@ mod tests {
         assert_eq!(disk_json["mcpServers"]["other"]["command"], "npx");
         assert_eq!(
             disk_json["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
-            format!("Bearer {token}")
+            format!("Bearer {}", tokens.writer_sub)
         );
 
         let legacy_written = write_antigravity_mcp_config_to_path(
@@ -4109,7 +4225,7 @@ mod tests {
             &cfg_path,
             45871,
             session::ToolProfile::FullLegacy,
-            token,
+            &tokens,
         )
         .expect("write full-legacy config");
         assert_eq!(
@@ -4122,6 +4238,10 @@ mod tests {
         assert_eq!(
             legacy_disk_json["mcpServers"]["niko-buddy"]["serverUrl"],
             "http://127.0.0.1:45871/mcp?profile=full-legacy"
+        );
+        assert_eq!(
+            legacy_disk_json["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {}", tokens.full_legacy)
         );
 
         let _ = std::fs::remove_dir_all(&temp_home);
@@ -4159,12 +4279,22 @@ mod tests {
                     .join(".gemini")
                     .join("config")
                     .join("mcp_config.json");
+                let lock_tokens = auth::ProfileTokens {
+                    writer_sub:
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                    reviewer:
+                        "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                    architect:
+                        "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                    full_legacy:
+                        "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                };
                 let res = write_antigravity_mcp_config_to_path(
                     &home_w,
                     &cfg,
                     port,
                     profile,
-                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    &lock_tokens,
                 );
                 e1.lock().unwrap().push("writer-end");
                 res
@@ -4269,7 +4399,7 @@ mod tests {
         probe_registry.register(Arc::new(SessionContextProbeTool));
         let sessions = Arc::new(session::SessionRegistry::new());
         let state = ServerState {
-            token: "secret-token".into(),
+            tokens: test_tokens(),
             port: 0,
             registry: Arc::new(probe_registry),
             ctx: Arc::new(ToolContext::for_test()),
@@ -4419,5 +4549,203 @@ mod tests {
             .expect("ideSyncWarning must be present on sync failure");
         assert!(warning.contains("permission denied on mcp_config.json"));
         assert!(!warning.contains("nb_rotated_token_secret_1234"));
+    }
+
+    #[tokio::test]
+    async fn d1_d2_http_strict_profile_cap_and_anti_oracle_session_isolation() {
+        let tokens = test_tokens();
+        let state = ServerState {
+            tokens: tokens.clone(),
+            port: 0,
+            registry: Arc::new(tools::build_registry()),
+            ctx: Arc::new(ToolContext::for_test()),
+            sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
+            granted_scope: session::SessionScope::Full,
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            rate_limiter: RateLimiter::default_policy(),
+        };
+        let server = serve(state, 0).await.expect("start server");
+        assert_eq!(
+            server.binding().token_fingerprint,
+            tokens.combined_fingerprint(),
+            "RunningServer::binding must expose combined_fingerprint across all 4 tokens"
+        );
+        let base_url = format!("http://127.0.0.1:{}/mcp", server.port);
+        let client = reqwest::Client::new();
+
+        // D1：所有受限档位跨档 initialize 均在建会话前返回 HTTP 403 MCP_PROFILE_ESCALATION_FORBIDDEN 且 0 会话创建。
+        for (caller_profile, forbidden_targets) in [
+            (
+                ToolProfile::Reviewer,
+                [
+                    ToolProfile::WriterSub,
+                    ToolProfile::Architect,
+                    ToolProfile::FullLegacy,
+                ],
+            ),
+            (
+                ToolProfile::WriterSub,
+                [
+                    ToolProfile::Reviewer,
+                    ToolProfile::Architect,
+                    ToolProfile::FullLegacy,
+                ],
+            ),
+            (
+                ToolProfile::Architect,
+                [
+                    ToolProfile::WriterSub,
+                    ToolProfile::Reviewer,
+                    ToolProfile::FullLegacy,
+                ],
+            ),
+        ] {
+            let caller_tok = tokens.token_for(caller_profile);
+            for target in forbidden_targets {
+                let resp = client
+                    .post(format!("{base_url}?profile={}", target.as_str()))
+                    .bearer_auth(caller_tok)
+                    .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+                    .send()
+                    .await
+                    .expect("escalate init");
+                assert_eq!(
+                    resp.status(),
+                    403,
+                    "{caller_profile:?} -> {target:?} must 403"
+                );
+                let body: Value = resp.json().await.expect("403 body");
+                assert_eq!(body["code"], json!("MCP_PROFILE_ESCALATION_FORBIDDEN"));
+                assert_eq!(body["tokenProfile"], json!(caller_profile.as_str()));
+                assert_eq!(body["requestedProfile"], json!(target.as_str()));
+
+                let del_resp = client
+                    .delete(format!("{base_url}?profile={}", target.as_str()))
+                    .bearer_auth(caller_tok)
+                    .send()
+                    .await
+                    .expect("escalate delete");
+                assert_eq!(del_resp.status(), 403);
+                let del_body: Value = del_resp.json().await.expect("403 delete body");
+                assert_eq!(del_body["code"], json!("MCP_PROFILE_ESCALATION_FORBIDDEN"));
+            }
+        }
+        assert!(
+            server.sessions().is_empty(),
+            "rejected cross-profile initialize calls must create 0 sessions"
+        );
+
+        // FullLegacy 缺省 profile 回落 WriterSub（41 工具），且支持显式初始化全部 4 档。
+        let legacy_bare_init = client
+            .post(&base_url)
+            .bearer_auth(&tokens.full_legacy)
+            .body(r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .expect("legacy bare init");
+        assert_eq!(legacy_bare_init.status(), 200);
+        let legacy_bare_sid = legacy_bare_init
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("legacy bare sid")
+            .to_string();
+        assert_eq!(
+            server.state.sessions.profile_of(&legacy_bare_sid),
+            Some(ToolProfile::WriterSub)
+        );
+        assert_eq!(
+            server.state.sessions.token_profile_of(&legacy_bare_sid),
+            Some(ToolProfile::FullLegacy)
+        );
+
+        // WriterSub Token 创建合法会话，然后验证 D2 跨 Token 反存在性预言机隔离（404 POST / 204 静默 DELETE）。
+        let writer_init = client
+            .post(&base_url)
+            .bearer_auth(&tokens.writer_sub)
+            .body(r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .expect("writer init");
+        assert_eq!(writer_init.status(), 200);
+        let writer_sid = writer_init
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("writer sid")
+            .to_string();
+
+        let unknown_post = client
+            .post(&base_url)
+            .bearer_auth(&tokens.reviewer)
+            .header("mcp-session-id", "totally-non-existent-session")
+            .body(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("unknown sid post");
+        assert_eq!(unknown_post.status(), 404);
+        let unknown_body = unknown_post.text().await.expect("unknown body");
+
+        let cross_post = client
+            .post(&base_url)
+            .bearer_auth(&tokens.reviewer)
+            .header("mcp-session-id", &writer_sid)
+            .body(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("cross-token post");
+        assert_eq!(cross_post.status(), 404);
+        let cross_body = cross_post.text().await.expect("cross body");
+        assert_eq!(
+            cross_body, unknown_body,
+            "cross-token POST 404 payload must be byte-for-byte identical to unknown session"
+        );
+
+        // 跨 Token DELETE 返回静默 204，但受害者会话仍存活且可继续使用。
+        let cross_del = client
+            .delete(&base_url)
+            .bearer_auth(&tokens.reviewer)
+            .header("mcp-session-id", &writer_sid)
+            .send()
+            .await
+            .expect("cross-token delete");
+        assert_eq!(cross_del.status(), 204);
+
+        let owner_ping = client
+            .post(&base_url)
+            .bearer_auth(&tokens.writer_sub)
+            .header("mcp-session-id", &writer_sid)
+            .body(r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("owner ping");
+        assert_eq!(
+            owner_ping.status(),
+            200,
+            "victim session must remain usable after cross-token DELETE"
+        );
+
+        // 归属 Token DELETE 才真正删除会话。
+        let owner_del = client
+            .delete(&base_url)
+            .bearer_auth(&tokens.writer_sub)
+            .header("mcp-session-id", &writer_sid)
+            .send()
+            .await
+            .expect("owner delete");
+        assert_eq!(owner_del.status(), 204);
+
+        let owner_after_del = client
+            .post(&base_url)
+            .bearer_auth(&tokens.writer_sub)
+            .header("mcp-session-id", &writer_sid)
+            .body(r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("owner ping after delete");
+        assert_eq!(owner_after_del.status(), 404);
+
+        server.stop();
     }
 }
