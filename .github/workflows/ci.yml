@@ -100,13 +100,16 @@ jobs:
           workspaces: src-tauri
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Verify platform Tauri config
+      - name: Verify platform Tauri config and prepare CI pdfium check stub
         shell: bash
         run: |
+          mkdir -p src-tauri/pdfium
           if [ "$RUNNER_OS" = "Linux" ]; then
             test -f src-tauri/tauri.linux.conf.json
+            test -f src-tauri/pdfium/libpdfium.so || touch src-tauri/pdfium/libpdfium.so
           else
             test -f src-tauri/tauri.macos.conf.json
+            test -f src-tauri/pdfium/libpdfium.dylib || touch src-tauri/pdfium/libpdfium.dylib
           fi
 
       - name: Run Rust check and lib tests (${{ matrix.os }})

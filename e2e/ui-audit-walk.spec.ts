@@ -21,6 +21,7 @@ import {
   resetModerateAxeSummary,
 } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -166,18 +167,7 @@ const DESKTOP_130_VIEWS: ReadonlyArray<{
 ]
 
 async function waitForLayoutSettle(page: Page): Promise<void> {
-  await page.evaluate(
-    async () => {
-      if (document.fonts?.ready) {
-        await document.fonts.ready.catch(() => {})
-      }
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => resolve())
-        })
-      })
-    },
-  )
+  await waitForUiSettled(page, 2)
 }
 
 async function setDesktopTheme(page: Page, theme: "paper-ink" | "dark"): Promise<void> {
@@ -435,6 +425,18 @@ test.describe("UI 审计走查", () => {
       await expect(btn).toBeVisible()
       await btn.click()
       await expect(page.locator(`[data-view="${view}"].qm-selected`)).toBeVisible()
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(() => {
+              const main = document.querySelector("main") ?? document.querySelector("#root")
+              const text = (main?.innerText ?? "").trim()
+              const loadingCount = main?.querySelectorAll('[data-testid$="-loading"]').length ?? 0
+              return text.length >= 40 && loadingCount === 0 && !/^加载中|^loading/i.test(text)
+            }),
+          { timeout: 10_000, message: `view "${view}" should finish rendering content` },
+        )
+        .toBe(true)
       await waitForLayoutSettle(page)
       metrics.push(await measureView(page, view))
       await page.screenshot({ path: path.join(SHOT_DIR, `${view}.png`), fullPage: false })

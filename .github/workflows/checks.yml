@@ -238,6 +238,11 @@ jobs:
           node-version: ${{ inputs.node-version }}
           cache: npm
 
+      - name: Install frontend & worker dependencies
+        run: |
+          npm ci
+          npm --prefix analytics-worker ci
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
