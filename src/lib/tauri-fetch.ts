@@ -334,6 +334,12 @@ export function assertSafeUrl(raw: string | URL | Request): void {
 
 const MAX_REDIRECT_HOPS = 5
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
+/** 跨源 3xx 重定向时必须剥离的凭据头（防跨站令牌/会话泄露，ADR-005 DEC-R4 回流） */
+const CROSS_ORIGIN_STRIPPED_HEADERS = [
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+] as const
 
 function isLocalHttpUrl(url: URL): boolean {
   return url.protocol === "http:" && isLocalHttpHostname(url.hostname)
@@ -349,6 +355,7 @@ function buildNextRedirectInit(
   status: number,
   currentInput: RequestInfo | URL,
   currentInit: RequestInit | undefined,
+  isCrossOrigin: boolean,
 ): RequestInit | undefined {
   const prevMethod = (
     currentInit?.method ??
@@ -356,18 +363,49 @@ function buildNextRedirectInit(
   ).toUpperCase()
   const shouldDowngradeToGet =
     status === 303 || ((status === 301 || status === 302) && prevMethod === "POST")
+
+  const sourceHeaders =
+    currentInit?.headers ??
+    (currentInput instanceof Request ? currentInput.headers : undefined)
+  let cleanedHeaders: Headers | undefined
+  if (sourceHeaders) {
+    const candidate = new Headers(sourceHeaders)
+    let hasAnyHeader = false
+    candidate.forEach(() => {
+      hasAnyHeader = true
+    })
+    if (hasAnyHeader) {
+      if (isCrossOrigin) {
+        for (const headerName of CROSS_ORIGIN_STRIPPED_HEADERS) {
+          candidate.delete(headerName)
+        }
+      }
+      if (shouldDowngradeToGet) {
+        candidate.delete("content-type")
+        candidate.delete("content-length")
+      }
+      cleanedHeaders = candidate
+    }
+  }
+
   if (!shouldDowngradeToGet) {
-    if (currentInit) return { ...currentInit, method: prevMethod }
-    return currentInput instanceof Request ? { method: prevMethod } : undefined
+    if (currentInit) {
+      const nextInit: RequestInit = { ...currentInit, method: prevMethod }
+      if (cleanedHeaders) nextInit.headers = cleanedHeaders
+      return nextInit
+    }
+    if (currentInput instanceof Request) {
+      return cleanedHeaders
+        ? { method: prevMethod, headers: cleanedHeaders }
+        : { method: prevMethod }
+    }
+    return undefined
   }
 
   const nextInit: RequestInit = { ...(currentInit ?? {}), method: "GET" }
   delete nextInit.body
-  if (nextInit.headers) {
-    const cleaned = new Headers(nextInit.headers)
-    cleaned.delete("content-type")
-    cleaned.delete("content-length")
-    nextInit.headers = cleaned
+  if (cleanedHeaders) {
+    nextInit.headers = cleanedHeaders
   }
   return nextInit
 }
@@ -416,7 +454,8 @@ async function fetchWithSafeRedirects(
       )
     }
 
-    currentInit = buildNextRedirectInit(res.status, currentInput, currentInit)
+    const isCrossOrigin = nextUrl.origin !== currentUrl.origin
+    currentInit = buildNextRedirectInit(res.status, currentInput, currentInit, isCrossOrigin)
     currentInput = nextUrl.href
     currentUrl = nextUrl
   }

@@ -611,4 +611,96 @@ describe("manual 3xx redirect SSRF guard", () => {
     expect(await browserRes.text()).toBe("browser")
     expect(browserSpy).toHaveBeenCalledTimes(1)
   })
+
+  it("ADR-005 DEC-R4: 跨源 3xx 重定向自动剥离 Authorization / Proxy-Authorization / Cookie，同源保留", async () => {
+    // 1. 跨源 307 重定向（init.headers）：必须剥离敏感凭据头并保留普通头，且不污染调用方 init
+    const fetchCross = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: "https://cdn.other-origin.example/v2/chat" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("cross-ok", { status: 200 }))
+    vi.stubGlobal("fetch", fetchCross)
+    resetHttpFetchForTests()
+
+    const httpFetch = await getHttpFetch()
+    const origHeaders = new Headers({
+      Authorization: "Bearer secret-token",
+      "Proxy-Authorization": "Basic cHJveHk6c2VjcmV0",
+      Cookie: "session=abc123",
+      "X-Trace": "trace-keep",
+    })
+    const resCross = await httpFetch("https://api.example.com/v1/chat", {
+      method: "POST",
+      body: '{"ok":true}',
+      headers: origHeaders,
+    })
+    expect(await resCross.text()).toBe("cross-ok")
+    expect(fetchCross).toHaveBeenCalledTimes(2)
+    const hop2Headers = new Headers(fetchCross.mock.calls[1]?.[1]?.headers)
+    expect(hop2Headers.has("authorization")).toBe(false)
+    expect(hop2Headers.has("proxy-authorization")).toBe(false)
+    expect(hop2Headers.has("cookie")).toBe(false)
+    expect(hop2Headers.get("x-trace")).toBe("trace-keep")
+    // 调用方传入的 Headers 对象不可被原地篡改
+    expect(origHeaders.get("authorization")).toBe("Bearer secret-token")
+
+    // 2. 跨源 302 重定向（Request 对象携带敏感头，init 省略）
+    const fetchCrossReq = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://cdn.other-origin.example/file" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("req-ok", { status: 200 }))
+    vi.stubGlobal("fetch", fetchCrossReq)
+    resetHttpFetchForTests()
+
+    const httpFetchReq = await getHttpFetch()
+    const req = new Request("https://api.example.com/download", {
+      method: "GET",
+      headers: {
+        Authorization: "Bearer req-secret",
+        Cookie: "sid=xyz",
+        "X-Request-Id": "req-1",
+      },
+    })
+    const resReq = await httpFetchReq(req)
+    expect(await resReq.text()).toBe("req-ok")
+    const reqHop2Headers = new Headers(fetchCrossReq.mock.calls[1]?.[1]?.headers)
+    expect(reqHop2Headers.has("authorization")).toBe(false)
+    expect(reqHop2Headers.has("cookie")).toBe(false)
+    expect(reqHop2Headers.get("x-request-id")).toBe("req-1")
+
+    // 3. 同源 307 重定向保留 Authorization 与 Cookie
+    const fetchSame = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: "https://api.example.com/v2/chat" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("same-ok", { status: 200 }))
+    vi.stubGlobal("fetch", fetchSame)
+    resetHttpFetchForTests()
+
+    const httpFetchSame = await getHttpFetch()
+    const resSame = await httpFetchSame("https://api.example.com/v1/chat", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer keep-same-origin",
+        Cookie: "sid=keep",
+      },
+    })
+    expect(await resSame.text()).toBe("same-ok")
+    const sameHop2Headers = new Headers(fetchSame.mock.calls[1]?.[1]?.headers)
+    expect(sameHop2Headers.get("authorization")).toBe("Bearer keep-same-origin")
+    expect(sameHop2Headers.get("cookie")).toBe("sid=keep")
+  })
 })

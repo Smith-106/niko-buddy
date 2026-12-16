@@ -2,6 +2,7 @@
   "name": "niko-buddy",
   "private": true,
   "version": "2.47.0",
+  "license": "GPL-3.0-only",
   "type": "module",
   "engines": {
     "node": ">=23.6"
@@ -51,7 +52,9 @@
     "eval:multi-scorer": "node scripts/eval/multi-scorer.mjs",
     "bench:startup": "vitest run src/test-helpers/startup.bench.ts",
     "test:coverage": "node scripts/run-coverage.mjs",
-    "test:coverage:ratchet": "node scripts/run-coverage.mjs --baseline scripts/coverage-baseline.json"
+    "test:coverage:ratchet": "node scripts/run-coverage.mjs --baseline scripts/coverage-baseline.json",
+    "sca:licenses": "node scripts/audit-licenses.mjs",
+    "sca:cargo-deny": "cargo deny --manifest-path src-tauri/Cargo.toml check licenses sources"
   },
   "overrides": {
     "handlebars": "^4.7.10",

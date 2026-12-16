@@ -17,7 +17,7 @@
   </a>
   <img src="https://img.shields.io/badge/version-2.47.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
+  <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
@@ -917,7 +917,7 @@ npm run build:github-release
 
 ## 许可证
 
-本项目采用 [MIT License](LICENSE) 开源许可证。
+本项目整体采用 [GNU General Public License v3.0 (`GPL-3.0-only`)](LICENSE) 自由开源许可证分发，完整保留上游分叉版权归属（[QMAI](https://github.com/Mochocyang/QMAI) · Mochocyang，[LLM Wiki](https://github.com/nashsu/llm_wiki) · Yong Su）。分叉点 `1fcac3ac` 之后由 `Smith-106` 独立编写、带有 `SPDX-License-Identifier: MIT` 文件头的原创源码单向兼容并入整体 `GPL-3.0-only` 作品分发。详见 [docs/legal/UPSTREAM-PROVENANCE-GPL3.md](docs/legal/UPSTREAM-PROVENANCE-GPL3.md)。
 
 ---
 

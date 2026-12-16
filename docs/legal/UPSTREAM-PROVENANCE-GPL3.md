@@ -1,6 +1,6 @@
 # 上游 GPL-3.0 溯源台账与重许可 / 净室边界说明（MOD-08）
 
-> **用途**：为 `Niko Buddy`（`Smith-106/niko-buddy`）建立可审计的上游许可证溯源记录，明确 `nashsu/llm_wiki` → `Mochocyang/QMAI (GPL-3.0)` → `Smith-106/niko-buddy (MIT)` 的真实 Git 分叉链、可复现全仓文件溯源统计、安全配置审计结论、当前书面存证边界及对外商业分发前置门禁。  
+> **用途**：为 `Niko Buddy`（`Smith-106/niko-buddy`）建立可审计的上游许可证溯源与 GPL-3.0 正式开源闭环记录，完整记载 `nashsu/llm_wiki` → `Mochocyang/QMAI (GPL-3.0)` → `Smith-106/niko-buddy`（`e3c8c080` 历史 MIT 声明 → 2026-12-16 `ADR-005` 正式回归 `GPL-3.0-only`）的真实 Git 分叉链、可复现全仓文件溯源统计、安全配置审计结论与全栈传递依赖兼容门禁。  
 > **关联文件**：[LICENSE](../../LICENSE)、[CLAUDE.md](../../CLAUDE.md)、[2026-09-07-adr46-recentwindow-repo-copy.md](../decision-log/2026-09-07-adr46-recentwindow-repo-copy.md)、[tauri.conf.json](../../src-tauri/tauri.conf.json)、[default.json](../../src-tauri/capabilities/default.json)。
 
 ---
@@ -18,6 +18,7 @@
 | **移除 LGPL 传递依赖** | `25e1b017083a005f1611e871ea4480a486739993` | 2026-08-02 | 移除 `package.json` 中的 `opencc-js@1.3.1`（`LGPL-2.1`），并在 `src/lib/novel/character-aura-utils.ts` 中改用原生 MIT 繁简映射实现。 |
 | **品牌独立与更新源隔离** | `src/lib/changelog.ts`（v2.4.2 / v2.4.3） | 2026-07-25 ~ 07-31 | 更名为 `niko-buddy`（Niko Buddy），Tauri updater 与 release 链接从 `Mochocyang/QMAI` 切换至 `Smith-106/niko-hub` / `Smith-106/niko-buddy`。 |
 | **v3.x 分叉后零回流裁决** | `CLAUDE.md`、`docs/decision-log/2026-09-07-adr46-recentwindow-repo-copy.md` | 2026-08-23 ~ 09-07 | `origin`（`Mochocyang/QMAI`）保持只读对照；v3.x（`cb42dc4f` / `v3.2.6`）为 smith off-master side-tag，禁止 track/merge；`1fcac3ac` 之后未合入任何上游 `GPL-3.0` 代码。 |
+| **正式回归 `GPL-3.0-only` 开源闭环** | `LICENSE`、`package.json`、`src-tauri/Cargo.toml`、`../docs/decisions/ADR-005-return-to-qmai-gpl3-open-source.md` | 2026-12-16 | 项目所有者确认 Niko Buddy 面向免费开源分发、无闭源商业重许可诉求，正式拍板路线 A（`ADR-005`）：将 `LICENSE`、`package.json`、`Cargo.toml` 与 `README.md` 诚实对齐为 `GPL-3.0-only`，完整保留三层版权归属（`Smith-106` / `Mochocyang` / `Yong Su`），彻底闭合 `e3c8c080` 历史许可证冲突。 |
 
 ---
 
@@ -53,23 +54,23 @@
 
 ---
 
-## 4. 合规现状与诚实边界声明
+## 4. 合规现状与 `GPL-3.0-only` 开源闭环声明（2026-12-16 `ADR-005` 更新）
 
-1. **已有声明依据**：提交 `e3c8c080` 记录了项目所有者对上游授权链（`nashsu/llm_wiki` → `Mochocyang/QMAI` → `smith`）的确认，且分叉点 `1fcac3ac`（2026-06-26）之后已有 **3,022** 个独立新增文件由 `Smith-106/niko-buddy` 演化并消除了已知 `LGPL-2.1` 依赖（`25e1b017`）。
-2. **当前仓内书面存证缺口（不伪造、如实登记）**：截至本台账更新日，**仓库内部仍未归档 `Yong Su`（`nashsu/llm_wiki`）或 `Mochocyang`（`Mochocyang/QMAI`）签署的书面 MIT 重许可 / 双协议豁免文件原件**。仅依赖 `e3c8c080` 提交日志中的单方备注，在正式对外商业分发或第三方尽职调查时仍存在举证风险；**绝不伪造书面授权，也不对 `1fcac3ac` 历史文件做无授权净室清洗宣称**。
-3. **非商业 / 内部研发边界**：在完成第 5 节 Path A 书面授权归档前，本仓库的 `MIT` 声明仅适用于 `1fcac3ac` 之后独立新增代码及在「上游已授权」前提下的内部/源码合规审计；对外商业发布须先通过 Path A 外部法律门禁。
+1. **历史 MIT 声明冲突已正式闭环**：提交 `e3c8c080`（2026-07-24）曾将根目录 `LICENSE` 声明为 `MIT`，但仓内始终未归档 `Yong Su`（`nashsu/llm_wiki`）或 `Mochocyang`（`Mochocyang/QMAI`）签署的书面 MIT 重许可原件。2026-12-16 项目所有者经 `ADR-005` 明确本产品面向免费开源分发，正式将 `LICENSE`、`package.json`、`src-tauri/Cargo.toml` 与 `README.md` 诚实回归为 **`GNU General Public License v3.0`（`GPL-3.0-only`）**，在根目录 `LICENSE` 顶部完整保留三层版权归属（`Smith-106` / `Mochocyang` / `Yong Su`），彻底消除许可证冲突且不伪造任何上游书面豁免。
+2. **分叉后原创 `MIT` 源码头的单向兼容性**：`1fcac3ac`（2026-06-26）之后由 `Smith-106` 独立新增、带有 `SPDX-License-Identifier: MIT` 文件头的源码（及按 `ADR-005 DEC-R4` 从洁净室单向回流的原创 MIT 工程改进）均为宽松许可，单向兼容并入整体 `GPL-3.0-only` 发行作品，保留原文件头无任何法律冲突。
+3. **全栈第三方传递依赖 GPL-3.0 兼容性**：`QMAI/` 接入 `scripts/audit-licenses.mjs`（`npm run sca:licenses`）与 `src-tauri/deny.toml`（`npm run sca:cargo-deny`），对前端 `package-lock.json`、`analytics-worker/package-lock.json` 与 `src-tauri/Cargo.lock` 全量传递依赖执行自动化 GPL-3.0 兼容性门禁，确保零 GPL-3.0 不兼容依赖。
 
 ---
 
-## 5. 对外商业分发前必过门禁（MOD-08 Path A 外部法律门禁 + 恒常纪律）
+## 5. 未来若变更为闭源商业分发的前置边界与恒常纪律
 
-### 5.1 MOD-08 Path A 历史继承模块书面重许可门禁（保留为外部硬阻断门）
+### 5.1 历史归档条款（仅在未来改变开源定位时适用）
 
-- **路径 A（书面重许可 / 双协议豁免存证 — 强制保留）**：必须从 **`Yong Su`**（针对 `nashsu/llm_wiki` 继承部分）与 **`Mochocyang`**（针对 `Mochocyang/QMAI` `1fcac3ac` 前继承代码，涉及 1,015 基线中仍在仓的 944 同路径 + 3 重命名文件）取得书面 MIT 重许可或商业双许可豁免凭证（正式邮件 / Signed Agreement / 原仓库公开 LICENSE 修订存证），归档至 `docs/legal/` 并更新本台账，方可视为通过对外商业分发门禁。
-- **路径 B 边界声明（不越权执行）**：在未获得项目法律负责人正式批复前，不得对 `1fcac3ac` 历史文件宣称或执行“净室重写替代书面授权”。
+- **当前免费开源分发（`GPL-3.0-only`）无外部法务阻断**：在遵守 `GPL-3.0-only` 完整源码公开、版权与修改声明保留义务的前提下，本仓库可合法免费公开发布。
+- **若未来重新启用闭源商业重许可**：仍须二选一满足：(a) 取得 **`Yong Su`** 与 **`Mochocyang`** 对 `1fcac3ac` 历史继承文件的书面重许可/双协议授权原件并归档至 `docs/legal/`；或 (b) 启用已冷归档的独立洁净室仓（`ADR-004`）并在完成功能对齐与外部法律审阅后切换许可。绝不伪造书面授权，也不对 `1fcac3ac` 历史文件做无授权清洗宣称。
 
 ### 5.2 恒常工程红线（持续执行）
 
-1. **禁止逆向合入上游代码**：`origin`（`Mochocyang/QMAI`）与 `reference/QMAI-upstream`（`GPL-3.0`）永久保持只读对照；严禁 `git pull origin`、cherry-pick 或复制 v3.x 源码进 `niko-buddy`。
-2. **唯一推送目标**：所有研发与发布推送仅走 `smith`（`Smith-106/niko-buddy`）。
-3. **第三方依赖与架构硬门禁**：每次新增依赖同步更新工作区 `THIRD-PARTY-NOTICES` §1，严禁引入 GPL/LGPL/AGPL 强传染包，并严守 `MOD-20` 零 Node Gateway 架构边界。
+1. **禁止未经审计逆向合入上游代码**：`origin`（`Mochocyang/QMAI`）与 `reference/QMAI-upstream`（`GPL-3.0`）保持只读对照；v3.x 侧支保持不 track/merge。
+2. **唯一推送目标**：所有研发与发布推送仅走 `smith`（`Smith-106/niko-buddy`），禁止误推 `origin`。
+3. **第三方依赖与架构硬门禁**：每次新增依赖同步更新工作区 `THIRD-PARTY-NOTICES` §1 并通过 `npm run sca:licenses` / `npm run sca:cargo-deny`，严禁引入与 `GPL-3.0-only` 不兼容或专有/限制商用依赖（AGPL/CC-BY-NC/BSL/SSPL/CUSTOM/NONE/PROPRIETARY），并严守 `MOD-20` 零 Node Gateway 架构边界。

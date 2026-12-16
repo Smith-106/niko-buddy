@@ -3,6 +3,7 @@ name = "niko-buddy"
 version = "2.47.0"
 description = "Niko Buddy - A memory-based AI writing desktop system for long-form novels"
 authors = ["Smith-106"]
+license = "GPL-3.0-only"
 edition = "2021"
 default-run = "niko-buddy"
 
@@ -32,6 +33,8 @@ tauri-plugin-store = "2.4.2"
 # unsafe-headers: required by src/lib/settings-model-list.ts COMPAT_HEADERS (User-Agent) & provider custom Origin headers
 tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
 zip = "9"
+# 纯 Rust PDF 1.4 兜底解析器的 /FlateDecode 流解压（已由 zip/png 锁定同版 1.1.9，ADR-005 DEC-R4）
+flate2 = "1"
 calamine = "0.39.0"
 docx-rs = "0.4.20"
 cfb = "0.7.3"

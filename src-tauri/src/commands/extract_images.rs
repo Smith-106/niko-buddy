@@ -123,7 +123,21 @@ pub fn extract_pdf_markdown(
     }
 
     let _guard = crate::commands::fs::lock_pdfium();
-    let pdfium = crate::commands::fs::pdfium()?;
+    let pdfium = match crate::commands::fs::pdfium() {
+        Ok(instance) => instance,
+        Err(pdfium_err) => {
+            drop(_guard);
+            log::warn!(
+                "[extract_pdf_markdown] PDFium unavailable ({pdfium_err}); falling back to pure-Rust PDF 1.4 extractor for '{path}'"
+            );
+            return crate::commands::fs_pdf::extract_pdf_markdown_pure_rust(
+                path,
+                media_dest_dir,
+                media_url_prefix,
+                options,
+            );
+        }
+    };
     let doc = pdfium.load_pdf_from_file(path, None).map_err(|e| match e {
         PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
             format!("PDF is password-protected and cannot be read: '{path}'")
@@ -432,7 +446,7 @@ pub struct SavedImage {
     pub sha256: String,
 }
 
-fn save_one_image(
+pub(crate) fn save_one_image(
     bytes: &[u8],
     dest_dir: &Path,
     dest_dir_relative_to: &Path,
