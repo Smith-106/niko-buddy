@@ -100,17 +100,31 @@ jobs:
           workspaces: src-tauri
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Verify platform Tauri config and prepare CI pdfium check stub
+      - name: Verify platform Tauri config and install PDFium binary
         shell: bash
         run: |
-          mkdir -p src-tauri/pdfium
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pdfium" src-tauri/pdfium
           if [ "$RUNNER_OS" = "Linux" ]; then
             test -f src-tauri/tauri.linux.conf.json
-            test -f src-tauri/pdfium/libpdfium.so || touch src-tauri/pdfium/libpdfium.so
+            PDFIUM_ASSET="pdfium-linux-x64.tgz"
+            PDFIUM_LIB="libpdfium.so"
           else
             test -f src-tauri/tauri.macos.conf.json
-            test -f src-tauri/pdfium/libpdfium.dylib || touch src-tauri/pdfium/libpdfium.dylib
+            ARCH="$(uname -m)"
+            if [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ]; then
+              PDFIUM_ASSET="pdfium-mac-arm64.tgz"
+            else
+              PDFIUM_ASSET="pdfium-mac-x64.tgz"
+            fi
+            PDFIUM_LIB="libpdfium.dylib"
           fi
+          curl -L --fail --retry 5 --retry-delay 2 \
+            -o "$RUNNER_TEMP/pdfium.tgz" \
+            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${PDFIUM_ASSET}"
+          tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
+          cp "$RUNNER_TEMP/pdfium/lib/${PDFIUM_LIB}" "src-tauri/pdfium/${PDFIUM_LIB}"
+          ls -la src-tauri/pdfium
 
       - name: Run Rust check and lib tests (${{ matrix.os }})
         working-directory: src-tauri
