@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test"
 import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
 import { MOCK_INIT } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 
 // 批次二·8：低频工具收进「更多工具」，点击前先展开（已展开则不动）。
 async function openMoreTools(page: import("@playwright/test").Page) {
@@ -81,8 +82,7 @@ test.describe("面板滚动与布局回归", () => {
 
     await view.hover()
     await page.mouse.wheel(0, 600)
-    await page.waitForTimeout(300)
-    expect(await view.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+    await expect.poll(() => view.evaluate((node) => node.scrollTop), { timeout: 5_000 }).toBeGreaterThan(0)
     // 滚动必须落在视图自身，不能落到 document（那正是"泄露"的症状）
     expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
 
@@ -126,8 +126,7 @@ test.describe("面板滚动与布局回归", () => {
 
     await main.hover()
     await page.mouse.wheel(0, 600)
-    await page.waitForTimeout(300)
-    expect(await main.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+    await expect.poll(() => main.evaluate((node) => node.scrollTop), { timeout: 5_000 }).toBeGreaterThan(0)
   })
 
   test("外壳无整页泄露：图标侧栏内部消化溢出，底部组仍在视口内", async ({ page }) => {
@@ -242,7 +241,8 @@ test.describe("面板滚动与布局回归", () => {
     const leaks: string[] = []
     for (const view of SIDEBAR_VIEWS) {
       await page.click(`[data-view="${view}"]`)
-      await page.waitForTimeout(200)
+      await expect(page.locator(`[data-view="${view}"].qm-selected`)).toBeVisible({ timeout: 5_000 })
+      await waitForUiSettled(page)
       const geo = await page.evaluate(() => ({
         scrollH: document.documentElement.scrollHeight,
         vh: window.innerHeight,

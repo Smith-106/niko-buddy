@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, Link2 } from "lucide-react"
+import { findRelatedWikiPages } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { loadBacklinksForPage, type PageBacklinksResult } from "@/lib/wikilink-index"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -26,10 +27,17 @@ export interface BacklinksPanelProps {
 
 const BACKLINKS_REFRESH_DEBOUNCE_MS = 300
 
+function extractPageStem(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/")
+  const name = normalized.slice(normalized.lastIndexOf("/") + 1)
+  return name.replace(/\.[^.]+$/, "")
+}
+
 function usePageBacklinks(projectPath: string, filePath: string | null, enabled: boolean) {
   // 折叠态不订阅 dataVersion，避免每次正文保存引发面板重渲染或图谱扫描。
   const dataVersion = useWikiStore((s) => (enabled ? (s?.dataVersion ?? 0) : 0))
   const [result, setResult] = useState<PageBacklinksResult | null>(null)
+  const [relatedPages, setRelatedPages] = useState<string[]>([])
   const [loading, setLoading] = useState(false)
   const lastLoadedTargetRef = useRef<string | null>(null)
 
@@ -40,6 +48,7 @@ function usePageBacklinks(projectPath: string, filePath: string | null, enabled:
       if (!targetKey || lastLoadedTargetRef.current !== targetKey) {
         lastLoadedTargetRef.current = null
         setResult(null)
+        setRelatedPages([])
       }
       return
     }
@@ -48,16 +57,40 @@ function usePageBacklinks(projectPath: string, filePath: string | null, enabled:
     const runFetch = () => {
       lastLoadedTargetRef.current = targetKey
       setLoading(true)
-      void loadBacklinksForPage(projectPath, filePath, dataVersion)
-        .then((next) => {
-          if (!cancelled) setResult(next)
-        })
-        .catch((err: unknown) => {
+      const stem = extractPageStem(filePath)
+      const relatedPromise = stem
+        ? Promise.resolve()
+            .then(() => findRelatedWikiPages(projectPath, stem))
+            .catch((err: unknown) => {
+              logger.warn("BacklinksPanel", "failed to query related wiki pages", {
+                stem,
+                error: toErrorMessage(err),
+              })
+              return [] as string[]
+            })
+        : Promise.resolve([] as string[])
+      void Promise.all([
+        loadBacklinksForPage(projectPath, filePath, dataVersion).catch((err: unknown) => {
           logger.warn("BacklinksPanel", "failed to load backlinks", {
             filePath,
             error: toErrorMessage(err),
           })
-          if (!cancelled) setResult({ currentId: null, outLinks: [], inLinks: [] })
+          return { currentId: null, outLinks: [], inLinks: [] } as PageBacklinksResult
+        }),
+        relatedPromise,
+      ])
+        .then(([next, related]) => {
+          if (cancelled) return
+          setResult(next)
+          const knownPaths = new Set([
+            filePath,
+            ...next.inLinks.map((item) => item.path),
+            ...next.outLinks.map((item) => item.path),
+          ])
+          const deduped = (Array.isArray(related) ? related : []).filter(
+            (p) => typeof p === "string" && p.length > 0 && !knownPaths.has(p),
+          )
+          setRelatedPages(deduped.slice(0, 8))
         })
         .finally(() => {
           if (!cancelled) setLoading(false)
@@ -78,15 +111,17 @@ function usePageBacklinks(projectPath: string, filePath: string | null, enabled:
     }
   }, [enabled, projectPath, filePath, dataVersion])
 
-  return { result, loading }
+  return { result, relatedPages, loading }
 }
 
 function BacklinksBody({
   result,
+  relatedPages,
   loading,
   onOpenPath,
 }: {
   readonly result: PageBacklinksResult | null
+  readonly relatedPages: readonly string[]
   readonly loading: boolean
   readonly onOpenPath: (path: string) => void
 }) {
@@ -101,7 +136,7 @@ function BacklinksBody({
 
   const inLinks = result?.inLinks ?? []
   const outLinks = result?.outLinks ?? []
-  if (inLinks.length === 0 && outLinks.length === 0) {
+  if (inLinks.length === 0 && outLinks.length === 0 && relatedPages.length === 0) {
     return (
       <p data-testid="backlinks-empty" className="py-2 text-xs leading-relaxed text-muted-foreground">
         {t("editor.wikilink.backlinksEmpty")}
@@ -170,6 +205,28 @@ function BacklinksBody({
           </div>
         </div>
       ) : null}
+      {relatedPages.length > 0 ? (
+        <div className="space-y-1.5" data-testid="backlinks-related-section">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+            <Link2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+            <span>{t("editor.wikilink.relatedHeading")}</span>
+            <span className="tabular-nums">({relatedPages.length})</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {relatedPages.map((relPath) => (
+              <button
+                key={`rel-${relPath}`}
+                type="button"
+                data-testid={`backlink-related-${extractPageStem(relPath)}`}
+                onClick={() => onOpenPath(relPath)}
+                className="inline-flex items-center gap-1 rounded-full border border-border/75 bg-background/80 px-2.5 py-1 text-xs text-foreground transition-colors hover:border-primary/50 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="max-w-[11rem] truncate">{extractPageStem(relPath)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -186,7 +243,7 @@ export function BacklinksPanel({
   const setActiveView = useWikiStore((s) => s?.setActiveView)
   const [expanded, setExpanded] = useState(defaultExpanded ?? variant !== "inline")
   const isExpanded = variant === "drawer" || expanded
-  const { result, loading } = usePageBacklinks(projectPath, filePath, isExpanded)
+  const { result, relatedPages, loading } = usePageBacklinks(projectPath, filePath, isExpanded)
 
   const handleOpenPath = (targetPath: string) => {
     if (onNavigate) {
@@ -225,7 +282,7 @@ export function BacklinksPanel({
             {t("editor.wikilink.countSummary", { incoming: inCount, outgoing: outCount })}
           </span>
         </div>
-        <BacklinksBody result={result} loading={loading} onOpenPath={handleOpenPath} />
+        <BacklinksBody result={result} relatedPages={relatedPages} loading={loading} onOpenPath={handleOpenPath} />
       </section>
     )
   }
@@ -256,7 +313,7 @@ export function BacklinksPanel({
       </button>
       {expanded ? (
         <div className="mt-3 border-t border-border/60 pt-3">
-          <BacklinksBody result={result} loading={loading} onOpenPath={handleOpenPath} />
+          <BacklinksBody result={result} relatedPages={relatedPages} loading={loading} onOpenPath={handleOpenPath} />
         </div>
       ) : null}
     </section>

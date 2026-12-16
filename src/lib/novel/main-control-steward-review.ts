@@ -62,6 +62,13 @@ import {
 } from "./main-control-job-hub"
 import { formatMainControlMcpOutput } from "./main-control-mcp-tools-shared"
 import {
+  handleSurgicalDiffDraft,
+  handleSurgicalListDrafts,
+  handleSurgicalPatchDraft,
+  handleSurgicalReadDraft,
+  type SurgicalDraftDeps,
+} from "./main-control-draft-surgical"
+import {
   resolveStewardActionPermission,
   stewardCatchFallback,
   tryStewardBumpDataVersion,
@@ -92,6 +99,10 @@ export const REVIEW_IMPACT_STUDIO_ACTION_TIERS: Readonly<Record<string, StewardR
     list_anti_ai_rules: "read",
     update_anti_ai_rule: "routine_write",
     delete_anti_ai_rule: "hard_confirm",
+    list_drafts: "read",
+    read_draft: "read",
+    diff_draft: "read",
+    patch_draft: "routine_write",
   })
 
 export interface ReviewImpactStudioOptions {
@@ -101,6 +112,7 @@ export interface ReviewImpactStudioOptions {
   bumpDataVersion?: () => void
   runOptimization?: typeof runBookOptimization
   runPreflight?: typeof runBookOptimizationPreflight
+  surgicalDraftDeps?: SurgicalDraftDeps
 }
 
 const LOG_SCOPE = "steward-review"
@@ -640,6 +652,17 @@ async function dispatchReviewImpactAction(
       return handleUpdateAntiAiRule(pp, params, options)
     case "delete_anti_ai_rule":
       return handleDeleteAntiAiRule(pp, params, options)
+    case "list_drafts":
+      return handleSurgicalListDrafts(pp, params, options.surgicalDraftDeps)
+    case "read_draft":
+      return handleSurgicalReadDraft(pp, params, options.surgicalDraftDeps)
+    case "diff_draft":
+      return handleSurgicalDiffDraft(pp, params, options.surgicalDraftDeps)
+    case "patch_draft": {
+      const output = await handleSurgicalPatchDraft(pp, params, options.surgicalDraftDeps)
+      tryStewardBumpDataVersion(LOG_SCOPE, options.bumpDataVersion)
+      return output
+    }
     default:
       return `错误：review_impact_studio 不支持的 action「${action || "(空)"}」。`
   }
@@ -705,10 +728,19 @@ export function createReviewImpactStudioTool(
       description: { type: "string", description: "去 AI 味技能描述" },
       content: { type: "string", description: "去 AI 味技能规则正文" },
       enabled: { type: "boolean", description: "启用/停用标志" },
+      draftId: { type: "string", description: "草稿 ID（read_draft / diff_draft / patch_draft 必填）" },
+      againstDraftId: { type: "string", description: "可选对照草稿 ID（diff_draft，省略时与正式章比对）" },
+      expectedSha256: { type: "string", description: "64 位草稿正文 SHA-256（patch_draft 并发校验必填）" },
+      edits: { type: "array", description: "局部修订数组（patch_draft，每项为 find/replace 或 startLine/endLine/replacement）" },
+      note: { type: "string", description: "可选修订备注（patch_draft）" },
+      status: { type: "string", description: "草稿状态筛选（list_drafts：all / draft / accepted / discarded）" },
+      offset: { type: "integer", description: "分页或起始行偏移（list_drafts / read_draft）" },
+      limit: { type: "integer", description: "返回条数或行数上限（list_drafts / read_draft）" },
     },
     generatePreview: async (params) => {
       const action = typeof params.action === "string" ? params.action : "unknown"
       const target =
+        asString(params.draftId) ??
         asString(params.skillId) ??
         asString(params.jobId) ??
         (asNumber(params.chapterNumber) !== undefined

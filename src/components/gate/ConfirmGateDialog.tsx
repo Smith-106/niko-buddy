@@ -4,13 +4,14 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 
 import {
   GATE_TIMEOUT_MS,
+  classifyGate,
   confirmGate,
   isExpired,
   rejectGate,
   remainingWindowMs,
 } from "@/lib/novel/kernel"
 import type { GateOutcome, PendingGate } from "@/lib/novel/kernel"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
 
@@ -112,6 +113,57 @@ function isDangerousGate(pending: PendingGate, safeHits: readonly string[]): boo
 // （Maximum update depth exceeded，全量并发负载下稳定复现）。
 const defaultClock = (): number => Date.now();
 
+/** 从后端或测试 stub 返回值中安全提取策略判定字符串。 */
+function normalizePolicyDecision(raw: unknown): string | null {
+  if (typeof raw === "string" && raw.length > 0) return raw
+  if (raw && typeof raw === "object" && "decision" in raw) {
+    const inner = (raw as { decision?: unknown }).decision
+    if (typeof inner === "string" && inner.length > 0) return inner
+  }
+  return null
+}
+
+/** 只读查询后端确认门策略判定（非阻断诊断芯片）。 */
+function useGatePolicyDecision(pending: PendingGate | null): string | null {
+  const [policyDecision, setPolicyDecision] = useState<string | null>(null)
+  useEffect(() => {
+    if (!pending) {
+      setPolicyDecision(null)
+      return
+    }
+    let cancelled = false
+    void Promise.resolve()
+      .then(() => classifyGate(pending.op, pending.target))
+      .then((decision) => {
+        if (!cancelled) setPolicyDecision(normalizePolicyDecision(decision))
+      })
+      .catch((err: unknown) => {
+        logger.warn("ConfirmGateDialog", "classifyGate unavailable for policy chip", {
+          op: pending.op,
+          error: toErrorMessage(err),
+        })
+        if (!cancelled) setPolicyDecision(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [pending])
+  return policyDecision
+}
+
+/** 渲染后端确认门策略判定标签芯片。 */
+function GatePolicyDecisionChip({ decision }: { decision: string | null }) {
+  if (!decision) return null
+  return (
+    <span
+      data-testid="confirm-gate-policy-decision"
+      className="ml-2 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+    >
+      {decision}
+    </span>
+  )
+}
+
 export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDialogProps) {
   const { t } = useTranslation();
   const clock = nowMs ?? defaultClock;
@@ -120,6 +172,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
   // C3：裁决 IPC 失败必须给可修复反馈（错误态 + 重试），不允许静默无响应。
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastAttempt, setLastAttempt] = useState<boolean | null>(null);
+  const policyDecision = useGatePolicyDecision(pending);
   // 自动超时裁决去重：按 request_id 记录，同一请求只自动发起一次；
   // 失败后交给用户重试，不因果主轮询导致 pending 对象身份变化被反复重发（重试风暴）。
   const autoSettledRequestIdRef = useRef<string | null>(null);
@@ -242,6 +295,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
             <dt className="w-20 shrink-0 text-muted-foreground">{t("gate.confirm.classLabel")}</dt>
             <dd data-testid="confirm-gate-class" className={dangerous ? "font-medium text-destructive" : undefined}>
               {classLabelKey ? t(classLabelKey) : String(pending.class ?? "")}
+              <GatePolicyDecisionChip decision={policyDecision} />
             </dd>
           </div>
           <div className="flex gap-2">

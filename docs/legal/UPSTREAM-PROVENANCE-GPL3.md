@@ -36,8 +36,8 @@
 | **分叉后已删除基线文件（`D`）** | `git diff --name-only --diff-filter=D 1fcac3ac 02a3ddc4` | **68** | 已从当前树移除 |
 | **分叉后重命名基线文件（`R`）** | `git diff --name-only --diff-filter=R 1fcac3ac 02a3ddc4` | **3** | 路径迁移留存 |
 | **分叉前同路径留存文件合计** | `1,015 - 68 - 3`（`547` 未改 + `397` 已改） | **944** | 恒等校验：`944 + 3 (R) + 3,022 (A) = 3,969` |
-| **Rust 源码 SPDX 声明覆盖** | `src-tauri/src/**/*.rs` 扫描 `SPDX-License-Identifier: MIT` | **59 / 108**（Track B 新增 `pdf_subset.rs` 后为 **60 / 109**） | 54.63%（基线）/ 55.05%（含 `pdf_subset.rs`），其余受根目录 `LICENSE`（MIT）统辖 |
-| **前端源码 SPDX 声明覆盖** | `src/**/*.{ts,tsx,mts}` 扫描 `SPDX-License-Identifier` | **289 / 2,425**（Track B 新增 `skill-md-exporter.ts` 后为 **290 / 2,426**） | 11.92%（基线），其余受根目录 `LICENSE`（MIT）统辖 |
+| **Rust 源码 SPDX 声明覆盖** | `src-tauri/src/**/*.rs` 扫描 `SPDX-License-Identifier: MIT` | **59 / 108**（Track B 新增 `pdf_subset.rs` 后为 **60 / 109**） | 54.63%（基线）/ 55.05%（含 `pdf_subset.rs`），其余受根目录 `LICENSE`（`GPL-3.0-only`，ADR-005）统辖 |
+| **前端源码 SPDX 声明覆盖** | `src/**/*.{ts,tsx,mts}` 扫描 `SPDX-License-Identifier` | **289 / 2,425**（Track B 新增 `skill-md-exporter.ts` 后为 **290 / 2,426**） | 11.92%（基线），其余受根目录 `LICENSE`（`GPL-3.0-only`，ADR-005）统辖 |
 
 > **说明**：`git diff` 按路径标识跟踪；上述 **944** 个同路径继承文件（含 **547** 个未改动文件）及 **3** 个重命名文件共同构成 **路径 A** 外部书面授权或后续逐文件溯源核查的目标全集；严禁未经核查将分叉前历史文件伪称为「已重许可」或事后篡改历史提交作者信息。
 

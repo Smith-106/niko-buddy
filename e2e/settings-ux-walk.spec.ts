@@ -15,6 +15,7 @@ import {
   resetModerateAxeSummary,
 } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -50,7 +51,7 @@ test("设置页逐分类度量 + 截图", async ({ page }, testInfo) => {
     const btn = nav.locator("button").nth(i)
     const name = ((await btn.textContent()) ?? "").trim()
     await btn.click()
-    await page.waitForTimeout(400)
+    await waitForUiSettled(page, 3)
     const m = await page.evaluate(evaluateScopeA11yInBrowser, "settings-main" as const)
     allSwitchNoRole.push(...m.switchNoRole.map((d) => `${name}: ${d}`))
     allSmall.push(...m.small.map((d) => `${name}: ${d}`))

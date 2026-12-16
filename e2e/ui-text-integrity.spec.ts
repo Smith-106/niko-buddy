@@ -3,6 +3,7 @@ import { expandNavGroups } from "./nav"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MOCK_INIT } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 
 /**
  * 界面文本完整性回归（三模型审计 round-1 的收敛判据）。
@@ -117,7 +118,8 @@ test.describe("界面文本完整性（i18n 与机器码不外泄）", () => {
     test(`侧栏视图 ${view} 的可见文本不含占位符/原始键`, async ({ page }) => {
       await boot(page)
       await page.click(`[data-view="${view}"]`)
-      await page.waitForTimeout(600)
+      await expect(page.locator(`[data-view="${view}"].qm-selected`)).toBeVisible({ timeout: 10_000 })
+      await waitForUiSettled(page, 3)
       expectClean(await scan(page), `视图 ${view}`)
     })
   }

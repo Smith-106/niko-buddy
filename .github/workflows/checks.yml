@@ -65,6 +65,10 @@ jobs:
         # 无修复版 advisory 永久红灯，改用显式例外 + 自动复查（braces 发新版即失效）。
         run: node scripts/audit-gate.mjs
 
+      - name: SPDX license compliance gate (npm)
+        # ADR-005 DEC-R3：全量 npm 传递依赖（含 analytics-worker）GPL-3.0-only 兼容性硬门禁。
+        run: node scripts/audit-licenses.mjs --skip-cargo
+
       - name: Typecheck (tsc, force)
         # ADR-47 回归防线：--force 禁增量缓存假绿（e2522af6 教训）
         run: npm run typecheck:force
@@ -219,6 +223,33 @@ jobs:
         working-directory: src-tauri
         run: cargo audit
 
+  sca-licenses:
+    # ADR-005 DEC-R3：全栈（npm + analytics-worker + Cargo.lock）GPL-3.0-only 传递依赖许可证与来源供应链硬门禁。
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: Run full-stack SPDX license audit (npm + Cargo)
+        run: npm run sca:licenses
+
+      - name: Run Cargo deny licenses & sources gate
+        run: npm run sca:cargo-deny
+
   coverage-gate:
     # R-P1-5 覆盖率棘轮门禁（硬门禁，无 continue-on-error）：
     #   - vite.config.ts 目标阈值（99.9 / 97 / 99.5 / 99.9）保持一字不降；
@@ -324,7 +355,7 @@ jobs:
 
       - name: Upload Rust coverage summary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rust-coverage-summary
           path: rust-coverage-summary.json

@@ -155,6 +155,10 @@ export const MOCK_INIT = `
               model_exists: false,
               manifest_exists: false,
               backend: "rust_sliding_window_lexical",
+              onnx_runtime_available: false,
+              note: (args && args.modelPath)
+                ? "ONNX runtime is not compiled in this build; using pure Rust sliding-window lexical reranking."
+                : null,
             },
           };
         }

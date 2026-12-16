@@ -45,6 +45,39 @@ export type {
 export { clearOpenKbLinterCache } from "../openkb-linter"
 export { flushClosureTelemetry } from "../main-control-closure-tools"
 export { analyzeEditImpact, buildBoundedReplanDraft } from "../edit-impact-analyzer"
+export {
+  L9_CONSISTENCY_FLOOR,
+  L9_DIMENSIONS,
+  L9_MAX_DIM_DELTA,
+  L9_MAX_PAIRWISE_DELTA_MEDIAN,
+  L9_MIN_DISTINCT_JUDGES,
+  L9_MIN_KENDALL_TAU,
+  L9_MIN_SAMPLES_PER_CHAPTER,
+  L9_OVERALL_TARGET,
+  applyJudgeCalibration,
+  computeCrossJudgeAgreement,
+  computeKendallTau,
+  computeMedian,
+  computePairwiseWinRates,
+  estimateJudgeCalibrationOffsets,
+  evaluateTrackL9Readiness,
+  resolveSampleOverall,
+} from "../l9-pairwise-calibrator"
+export type {
+  L9ChapterEvaluation,
+  L9ChapterMechanicalGate,
+  L9CrossJudgeAgreementReport,
+  L9DimensionKey,
+  L9DimensionScores,
+  L9JudgeCalibrationOffset,
+  L9JudgePairAgreement,
+  L9JudgeScoreSample,
+  L9PairwiseComparison,
+  L9PairwiseRankingEntry,
+  L9ReadinessInput,
+  L9ReadinessReport,
+  L9Thresholds,
+} from "../l9-pairwise-calibrator"
 export type {
   AffectedEntity,
   BoundedReplanDraft,

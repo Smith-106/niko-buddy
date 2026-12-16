@@ -270,8 +270,8 @@ afterEach(() => {
 })
 
 describe("main-control-steward-review 基础契约、权限与预览", () => {
-  it("暴露 12 个动作风险分层、默认参数校验、预览优先级与顶层异常捕获", async () => {
-    expect(Object.keys(REVIEW_IMPACT_STUDIO_ACTION_TIERS)).toHaveLength(12)
+  it("暴露 16 个动作风险分层、默认参数校验、预览优先级与顶层异常捕获", async () => {
+    expect(Object.keys(REVIEW_IMPACT_STUDIO_ACTION_TIERS)).toHaveLength(16)
 
     const defaultTool = createReviewImpactStudioTool("/proj")
     expect(defaultTool.name).toBe("review_impact_studio")
@@ -1022,6 +1022,88 @@ describe("list_anti_ai_rules / update_anti_ai_rule / delete_anti_ai_rule", () =>
     expect(json.ok).toBe(true)
     expect(json.deletedSkillId).toBe("project:custom-1")
     expect(json.remainingProjectSkills).toBe(0)
+    expect(bumpDataVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it("list_drafts / read_draft / diff_draft / patch_draft 走微创草稿闭环且 patch_draft 刷新 dataVersion", async () => {
+    const bumpDataVersion = vi.fn()
+    const runDraftDiff = vi.fn().mockResolvedValue({
+      draftId: "d-1",
+      targetKind: "formal_chapter",
+      hunks: [],
+      addedLines: 1,
+      removedLines: 0,
+      truncated: false,
+    })
+    const runDraftPatch = vi.fn().mockResolvedValue({
+      draftId: "d-2",
+      parentDraftId: "d-1",
+      chapterName: "第1章",
+      chapterNumber: 1,
+      path: "/proj/.qm-drafts/d-2.md",
+      revisionRound: 1,
+      hardFuseLimit: 5,
+      remainingRounds: 4,
+      bodySha256: "b".repeat(64),
+      parentBodySha256: "a".repeat(64),
+      chars: 20,
+      deltaChars: 4,
+      editsApplied: 1,
+      note: null,
+      workflowHint: "ok",
+    })
+    const tool = createReviewImpactStudioTool("/proj", {
+      bumpDataVersion,
+      surgicalDraftDeps: {
+        listDrafts: vi.fn().mockResolvedValue([
+          {
+            id: "d-1",
+            chapterName: "第1章",
+            content: "第一行\n第二行",
+            status: "draft",
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ]),
+        readDraft: vi.fn().mockResolvedValue({
+          id: "d-1",
+          chapterName: "第1章",
+          content: "第一行\n第二行",
+          status: "draft",
+          createdAt: "2026-01-01T00:00:00Z",
+        }),
+        runDraftDiff,
+        runDraftPatch,
+      },
+    })
+
+    expect(await tool.generatePreview?.({ action: "patch_draft", draftId: "d-1" })).toContain("(d-1)")
+
+    const listed = JSON.parse(await tool.execute({ action: "list_drafts" })) as { ok: boolean; total: number }
+    expect(listed.ok).toBe(true)
+    expect(listed.total).toBe(1)
+
+    const read = JSON.parse(await tool.execute({ action: "read_draft", draftId: "d-1" })) as {
+      ok: boolean
+      bodySha256: string
+    }
+    expect(read.ok).toBe(true)
+    expect(read.bodySha256).toHaveLength(64)
+
+    const diffed = JSON.parse(await tool.execute({ action: "diff_draft", draftId: "d-1" })) as { ok: boolean }
+    expect(diffed.ok).toBe(true)
+
+    const patched = JSON.parse(
+      await tool.execute({
+        action: "patch_draft",
+        draftId: "d-1",
+        expectedSha256: "a".repeat(64),
+        edits: [{ find: "第一行", replace: "新第一行" }],
+      }),
+    ) as { ok: boolean; draftId: string; draftOnly: boolean; manualAdoptRequired: boolean }
+    expect(patched.ok).toBe(true)
+    expect(patched.draftId).toBe("d-2")
+    expect(patched.draftOnly).toBe(true)
+    expect(patched.manualAdoptRequired).toBe(true)
     expect(bumpDataVersion).toHaveBeenCalledTimes(1)
   })
 })

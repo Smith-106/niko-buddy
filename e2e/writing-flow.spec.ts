@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test"
 import { expandNavGroups } from "./nav"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 
 // 写作全流程实操检验（波 3 执行资产）
 // 覆盖：新建项目对话框 → 主界面；打开章节 → AI 会话展开 → 写作对话（发送指令 → mock 流式回复渲染）；
@@ -40,7 +41,7 @@ test("备份导出：backupExport 视图 → 导出备份包 → 成功反馈", 
 
   await openMockProject(page)
   await page.click('[data-view="backupExport"]')
-  await page.waitForTimeout(400)
+  await expect(page.locator('[data-view="backupExport"].qm-selected')).toBeVisible({ timeout: 10000 })
 
   // 导出备份包按钮（mock fs_pick_save + export_backup）
   const exportBtn = page.getByRole("button", { name: /导出备份包/ })
@@ -87,7 +88,7 @@ test("写作对话：打开章节 → 展开 AI 会话 → 发送指令 → 回�
 
   // mock 回放（claude_cli_spawn → token → assistant 消息渲染）
   await expect(page.getByText("第一章 初见").first()).toBeVisible({ timeout: 20000 })
-  await page.waitForTimeout(500)
+  await waitForUiSettled(page, 3)
 
   expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
 })

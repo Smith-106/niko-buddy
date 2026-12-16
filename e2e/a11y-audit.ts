@@ -3,6 +3,7 @@
 
 import AxeBuilder from "@axe-core/playwright"
 import { expect, type Page } from "@playwright/test"
+import { waitForUiSettled } from "./wait-helpers"
 
 export interface AxeAuditOptions {
   include?: string[]
@@ -98,7 +99,22 @@ export async function setAuditTheme(page: Page, theme: AuditTheme): Promise<void
     if (targetTheme !== "light") html.classList.add(targetTheme)
     window.dispatchEvent(new CustomEvent("qmai:sync-theme", { detail: targetTheme }))
   }, theme)
-  await page.waitForTimeout(200)
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          (targetTheme) =>
+            targetTheme === "light"
+              ? !document.documentElement.classList.contains("dark") &&
+                !document.documentElement.classList.contains("deep-blue") &&
+                !document.documentElement.classList.contains("eye-care")
+              : document.documentElement.classList.contains(targetTheme),
+          theme,
+        ),
+      { timeout: 5_000 },
+    )
+    .toBe(true)
+  await waitForUiSettled(page)
 }
 
 export async function collectSeriousAxeAcrossThemes(

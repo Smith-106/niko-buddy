@@ -12,6 +12,8 @@ export { BUILT_IN_CRAFT_PRESETS, CUSTOM_CRAFT_PRESETS_FILE, NOVEL_CONFIG_RELATIV
 export type { ApplyCraftPresetOptions, ApplyCraftPresetResult, CraftPresetDefinition, CraftPresetJournalEntry, CraftPresetJournalFile, RollbackCraftPresetResult } from "../craft-preset-applier"
 export { OUT_OF_BOX_WRITING_PRESETS, applyOutOfBoxWritingPresetBestEffort, resolveDefaultWritingPresetId } from "../writing-presets"
 export type { ApplyOutOfBoxWritingPresetResult, CuratedWritingPresetId, OutOfBoxWritingPresetId, OutOfBoxWritingPresetOption, WritingPresetWizardTone } from "../writing-presets"
+export { WRITER_CORE_CAPABILITY_KEYS, WRITER_DEPTH_PROFILES, assessWriterCapabilityReadiness, buildWriterDepthProfilePatch, detectActiveWriterDepthProfile, getWriterDepthProfile } from "../writer-depth-profiles"
+export type { WriterCapabilityKey, WriterCapabilityReadiness, WriterDepthProfileDefinition, WriterDepthProfileId } from "../writer-depth-profiles"
 export { ASSET_LIBRARY_DIRNAME, AssetLibraryStoreError, assetLibraryFilePath, loadAllAssetLibrarySnapshots, loadAssetLibrarySnapshot, saveAssetLibraryArtifact, loadAssetLibraryArtifact } from "../asset-library-store"
 export type { AssetLibrarySnapshot, AssetLibraryStoreDeps } from "../asset-library-store"
 export { PROMPTS } from "../prompt-templates"

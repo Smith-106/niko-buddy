@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! MOD-04：Rust 同进程本地重排引擎（纯 Rust 滑窗词法交叉打分 + 严格离线模型探针）。
+//! MOD-04：Rust 同进程本地重排引擎（纯 Rust 滑窗词法交叉打分 + 严格离线路径诊断）。
 //!
 //! 特性：
 //! - `512-token`（安全字符/词边界切片、`overlap = 80`）滑窗 `max-pooling`：
 //!   确保超长文本末尾关键线索与跨窗短语均不丢失；
-//! - `local_files_only` 严格离线探针：仅检查本地权重/manifest 文件存在性，绝对零网络请求；
+//! - 诚实后端声明：当前构建仅包含纯 Rust 滑窗词法重排（未内置 ONNX Runtime 依赖），
+//!   `probe_local_model` 仅作离线只读路径/manifest 诊断并显式回报 `onnx_runtime_available = false`、
+//!   `model_exists = false`，绝不将本地 `.onnx` 文件误报为已启用神经推理；
 //! - 超时部分重排降级：超时后已打分候选按分数降序排前，未及打分候选保留原输入（RRF）尾序，
 //!   完整保留全部候选集并显式返回 `partial` / `scored_count` / `provider`。
 
@@ -78,14 +80,21 @@ pub struct LocalRerankCandidate {
     pub path: Option<String>,
 }
 
-/// 本地模型/权重文件离线探针结果（零网络请求）。
+/// 本地重排离线路径诊断结果（零网络请求；当前构建未编译 ONNX Runtime，仅执行纯 Rust 词法重排）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModelProbeStatus {
     pub local_files_only: bool,
     pub model_path: Option<String>,
+    /// 当前构建未内置 ONNX 推理后端，恒为 `false`，避免将本地 `.onnx` 误报为可用神经重排模型。
     pub model_exists: bool,
     pub manifest_exists: bool,
     pub backend: String,
+    /// 当前构建是否编译并启用了本地 ONNX Runtime（本构建恒为 `false`）。
+    #[serde(default)]
+    pub onnx_runtime_available: bool,
+    /// 当调用方传入 `model_path` 时的诚实诊断说明（明确告知仍使用词法滑窗而非 ONNX 推理）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 单条候选的本地重排打分明细。
@@ -331,23 +340,12 @@ fn has_manifest_in_dir(dir: &Path) -> bool {
         .any(|name| dir.join(name).is_file())
 }
 
-fn has_onnx_in_dir(dir: &Path) -> bool {
-    if dir.join("model.onnx").is_file() || dir.join("reranker.onnx").is_file() {
-        return true;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let p = entry.path();
-        p.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
-    })
-}
+/// 未内置 ONNX 推理运行时且调用方传入路径时的诚实诊断提示。
+pub const LOCAL_RERANK_NO_ONNX_NOTE: &str =
+    "ONNX runtime is not compiled in this build; using pure Rust sliding-window lexical reranking.";
 
-/// 严格离线本地模型路径/manifest 探针：绝对零 HTTP/HEAD 网络探测。
+/// 严格离线本地路径/manifest 诊断：绝对零 HTTP/HEAD 网络探测；
+/// 当前构建未包含 ONNX Runtime，始终诚实回报 `onnx_runtime_available = false` 与 `model_exists = false`。
 pub fn probe_local_model(
     model_path: Option<&str>,
     local_files_only: bool,
@@ -360,6 +358,8 @@ pub fn probe_local_model(
             model_exists: false,
             manifest_exists: false,
             backend: LOCAL_RERANK_BACKEND.to_string(),
+            onnx_runtime_available: false,
+            note: None,
         };
     };
 
@@ -371,28 +371,35 @@ pub fn probe_local_model(
             model_exists: false,
             manifest_exists: false,
             backend: LOCAL_RERANK_BACKEND.to_string(),
+            onnx_runtime_available: false,
+            note: Some(
+                "Rejected path containing parent traversal; using pure Rust lexical reranking."
+                    .to_string(),
+            ),
         };
     }
 
-    let (model_exists, manifest_exists) = if p.is_file() {
+    let manifest_exists = if p.is_file() {
         let parent_has_manifest = p.parent().is_some_and(has_manifest_in_dir);
         let is_manifest_file = p
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| matches!(n, "manifest.json" | "config.json" | "tokenizer.json"));
-        (true, parent_has_manifest || is_manifest_file)
+        parent_has_manifest || is_manifest_file
     } else if p.is_dir() {
-        (has_onnx_in_dir(p), has_manifest_in_dir(p))
+        has_manifest_in_dir(p)
     } else {
-        (false, false)
+        false
     };
 
     LocalModelProbeStatus {
         local_files_only,
         model_path: Some(raw_path.to_string()),
-        model_exists,
+        model_exists: false,
         manifest_exists,
         backend: LOCAL_RERANK_BACKEND.to_string(),
+        onnx_runtime_available: false,
+        note: Some(LOCAL_RERANK_NO_ONNX_NOTE.to_string()),
     }
 }
 
@@ -613,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_local_model_checks_filesystem_strictly_offline() {
+    fn probe_local_model_reports_lexical_only_and_never_claims_onnx_runtime() {
         let dir = std::env::temp_dir().join(format!(
             "qmai-rerank-probe-{}",
             std::time::SystemTime::now()
@@ -627,23 +634,44 @@ mod tests {
         std::fs::write(&model_file, b"onnx-stub").unwrap();
         std::fs::write(&manifest_file, br#"{"name":"local-reranker"}"#).unwrap();
 
+        let empty_probe = probe_local_model(None, true);
+        assert!(!empty_probe.onnx_runtime_available);
+        assert!(!empty_probe.model_exists);
+        assert!(!empty_probe.manifest_exists);
+        assert!(empty_probe.note.is_none());
+
         let dir_probe = probe_local_model(Some(&dir.to_string_lossy()), true);
         assert!(dir_probe.local_files_only);
-        assert!(dir_probe.model_exists);
+        assert!(!dir_probe.onnx_runtime_available);
+        assert!(!dir_probe.model_exists);
         assert!(dir_probe.manifest_exists);
+        assert_eq!(dir_probe.backend, LOCAL_RERANK_BACKEND);
+        assert_eq!(dir_probe.note.as_deref(), Some(LOCAL_RERANK_NO_ONNX_NOTE));
 
         let file_probe = probe_local_model(Some(&model_file.to_string_lossy()), true);
-        assert!(file_probe.model_exists);
+        assert!(!file_probe.onnx_runtime_available);
+        assert!(!file_probe.model_exists);
         assert!(file_probe.manifest_exists);
+        assert_eq!(file_probe.note.as_deref(), Some(LOCAL_RERANK_NO_ONNX_NOTE));
 
         let missing_probe = probe_local_model(Some("/nonexistent/local/rerank/model.onnx"), true);
         assert!(missing_probe.local_files_only);
+        assert!(!missing_probe.onnx_runtime_available);
         assert!(!missing_probe.model_exists);
         assert!(!missing_probe.manifest_exists);
+        assert_eq!(
+            missing_probe.note.as_deref(),
+            Some(LOCAL_RERANK_NO_ONNX_NOTE)
+        );
 
         let traversal_probe = probe_local_model(Some("../secret/model.onnx"), true);
+        assert!(!traversal_probe.onnx_runtime_available);
         assert!(!traversal_probe.model_exists);
         assert!(!traversal_probe.manifest_exists);
+        assert!(traversal_probe
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("parent traversal")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

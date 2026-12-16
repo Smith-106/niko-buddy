@@ -165,15 +165,18 @@ const DESKTOP_130_VIEWS: ReadonlyArray<{
   { view: "marketRadar", navView: "marketRadar", screenshot: "desktop-1440-130-marketRadar.png" },
 ]
 
-async function waitForLayoutSettle(page: Page, delayMs = 250): Promise<void> {
-  await page.waitForTimeout(delayMs)
+async function waitForLayoutSettle(page: Page): Promise<void> {
   await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
+    async () => {
+      if (document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {})
+      }
+      await new Promise<void>((resolve) => {
         requestAnimationFrame(() => {
           requestAnimationFrame(() => resolve())
         })
-      }),
+      })
+    },
   )
 }
 
@@ -187,7 +190,7 @@ async function setDesktopTheme(page: Page, theme: "paper-ink" | "dark"): Promise
       { timeout: 5_000, message: `html should have theme class "${theme}"` },
     )
     .toBe(true)
-  await waitForLayoutSettle(page, 200)
+  await waitForLayoutSettle(page)
 }
 
 async function setUiFontScaleViaTitleBar(page: Page, targetPercent: 100 | 130): Promise<void> {
@@ -207,7 +210,7 @@ async function setUiFontScaleViaTitleBar(page: Page, targetPercent: 100 | 130): 
       { timeout: 5_000, message: `documentElement fontSize should be ${targetCss}` },
     )
     .toBe(targetCss)
-  await waitForLayoutSettle(page, 250)
+  await waitForLayoutSettle(page)
 }
 
 async function openDesktopAuditView(page: Page, navView: string): Promise<void> {
@@ -228,7 +231,7 @@ async function openDesktopAuditView(page: Page, navView: string): Promise<void> 
       { timeout: 10_000, message: `view "${navView}" should finish loading` },
     )
     .toBe(true)
-  await waitForLayoutSettle(page, 300)
+  await waitForLayoutSettle(page)
 }
 
 async function measureDesktopLayout(
@@ -367,7 +370,7 @@ test.describe("UI 审计走查", () => {
     await page.waitForSelector("#root", { state: "attached" })
     await page.getByRole("button", { name: "小说目录" }).click()
     await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
-    await page.waitForTimeout(600)
+    await waitForLayoutSettle(page)
     await assertUsageGuideClearOfSettings(page)
 
     // ① 未选章：编辑部空态
@@ -386,7 +389,7 @@ test.describe("UI 审计走查", () => {
     await expect(chapterNode).toBeVisible({ timeout: 30_000 })
     await chapterNode.click()
     await expect(page.getByText("夜色沉静", { exact: false }).first()).toBeVisible({ timeout: 30_000 })
-    await page.waitForTimeout(600)
+    await waitForLayoutSettle(page)
     await page.screenshot({ path: path.join(SHOT_DIR, "writing-with-chapter.png") })
     const toolbar = await page.evaluate(() => {
       const header = document.querySelector("[data-testid='chapter-editor-header']") ??
@@ -432,7 +435,7 @@ test.describe("UI 审计走查", () => {
       await expect(btn).toBeVisible()
       await btn.click()
       await expect(page.locator(`[data-view="${view}"].qm-selected`)).toBeVisible()
-      await page.waitForTimeout(400)
+      await waitForLayoutSettle(page)
       metrics.push(await measureView(page, view))
       await page.screenshot({ path: path.join(SHOT_DIR, `${view}.png`), fullPage: false })
       axeFailures.push(...(await collectSeriousAxeAcrossThemes(page, `view:${view}`)))

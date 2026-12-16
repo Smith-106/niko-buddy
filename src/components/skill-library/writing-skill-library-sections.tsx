@@ -415,6 +415,7 @@ interface WritingSkillPackSectionProps {
   labels: WritingSkillLibraryLabels
   t: TFunction
   onOpenBundleImport: () => void
+  onExportSkillBundle?: () => void
   onPackImported: (result: ImportResult) => void
 }
 
@@ -428,6 +429,7 @@ export function WritingSkillPackSection({
   labels,
   t,
   onOpenBundleImport,
+  onExportSkillBundle,
   onPackImported,
 }: WritingSkillPackSectionProps) {
   return (
@@ -441,14 +443,26 @@ export function WritingSkillPackSection({
             <div className="text-sm font-medium">{t("skillLibrary.importPack")}</div>
             <div className="truncate text-xs text-muted-foreground">{labels.bundleDestHint}</div>
           </div>
-          <button
-            type="button"
-            data-testid="skill-bundle-import-open"
-            className="shrink-0 rounded border px-3 py-1.5 text-sm"
-            onClick={onOpenBundleImport}
-          >
-            {labels.chooseBundleBtn}
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {onExportSkillBundle ? (
+              <button
+                type="button"
+                data-testid="skill-bundle-export-open"
+                className="shrink-0 rounded border px-3 py-1.5 text-sm hover:bg-accent"
+                onClick={onExportSkillBundle}
+              >
+                {t("skillLibrary.exportBundleBtn")}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              data-testid="skill-bundle-import-open"
+              className="shrink-0 rounded border px-3 py-1.5 text-sm"
+              onClick={onOpenBundleImport}
+            >
+              {labels.chooseBundleBtn}
+            </button>
+          </div>
         </div>
         <div className="rounded-md border">
           <SkillPackPanel

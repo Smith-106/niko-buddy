@@ -25,6 +25,7 @@ import {
   NovelSettingTooltip,
   NovelSwitchRow,
 } from "./novel-section-panels"
+import { WriterDepthProfileCard } from "./writer-depth-profile-card"
 
 // 兼容旧导入路径：NovelToggle / NovelSettingTooltip 现在实现于 novel-section-panels。
 export { NovelSettingTooltip, NovelToggle } from "./novel-section-panels"
@@ -445,6 +446,11 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
 
   return (
     <>
+          <WriterDepthProfileCard
+            novelConfig={draft.novelConfig}
+            onApplyProfile={(patch) => updateNovelConfig(patch)}
+          />
+
           <NovelNumberField
             label={t("novel.settings.recentSummaryWindow")}
             tipKey="recentSummaryWindowHint"

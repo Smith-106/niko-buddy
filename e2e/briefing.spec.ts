@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { test, expect, type Page } from "@playwright/test"
 import { MOCK_INIT } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 
 /**
  * F-003 续写简报的 e2e（TASK-003 verify 项二）。
@@ -47,7 +48,7 @@ test.describe("F-003 续写简报 / 只读边界", () => {
     await boot(page)
     // 触发一次渲染往返，确保初始化链路确实跑过。
     await page.waitForSelector("#root", { state: "attached" })
-    await page.waitForTimeout(300)
+    await waitForUiSettled(page, 3)
 
     const calls = await page.evaluate(
       () => (window as unknown as { __MOCK_CALLS__?: string[] }).__MOCK_CALLS__ || [],

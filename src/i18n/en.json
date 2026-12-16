@@ -2478,7 +2478,9 @@
           "currentRequiredError": "Current passphrase is required when rotating from locked state",
           "saveSuccess": "App lock passphrase updated",
           "saveFailed": "Failed to update passphrase: {{message}}",
-          "desktopOnly": "App lock is only enforced in the desktop runtime."
+          "desktopOnly": "App lock is only enforced in the desktop runtime.",
+          "vaultProtected": "Vault protects stored API key",
+          "vaultEmpty": "No API key stored in vault yet"
         }
       },
       "changelog": {
@@ -3233,6 +3235,25 @@
     "settings": {
       "title": "Novel Writing Settings",
       "genre": "Genre",
+      "writerDepthProfileTitle": "Out-of-Box Writing Depth Profile",
+      "writerDepthProfileHint": "Activate scene breakdown, deep previous-chapter analysis, post-gate literary polish, and temporal fact memory in one click.",
+      "writerDepthReadiness": "Depth capabilities active: {{active}}/{{total}} ({{score}}%)",
+      "writerDepthRecommended": "Recommended",
+      "writerDepthCustomNote": "Currently using a custom toggle mix. Click any profile above to align settings in one click.",
+      "writerDepthProfiles": {
+        "fast_serial": {
+          "label": "Fast Serial · Daily Speed",
+          "desc": "Keeps consistency and temporal memory gates active while skipping heavy polish passes for fast daily updates."
+        },
+        "balanced_pro": {
+          "label": "Balanced Pro · Deep Serial",
+          "desc": "Enables scene breakdown, deep previous-chapter analysis, literary polish, and community summaries."
+        },
+        "deep_craft": {
+          "label": "Deep Craft · Full Quality",
+          "desc": "Activates exemplar & related-chapter retrieval, state-delta hard gate, and high-effort review reasoning."
+        }
+      },
       "genreHint": "Sets the novel genre (stable English code). The genre is injected into the final-polish de-AI prompt (low-severity rules only; critical/high hard rules and gate behavior are unchanged). Unset = generic baseline.",
       "genreUnset": "Unset (Generic)",
       "recentSummaryWindow": "Recent Chapter Text Window",
@@ -7080,7 +7101,9 @@
       "dataManager": "Project Cleanup & Reset",
       "dataManagerDesc": "Data domains isolation/clear/trash/reset",
       "exportCenter": "Export Center",
-      "exportCenterDesc": "Unified export of all formats & scenes"
+      "exportCenterDesc": "Unified export of all formats & scenes",
+      "statusDashboard": "Status Dashboard",
+      "statusDashboardDesc": "Overview of entity graph, foreshadowing swimlanes, and project health metrics"
     },
     "plannedView": {
       "hint": "This module is not implemented yet; this is a placeholder page.",
@@ -7118,6 +7141,7 @@
     "tagPlaceholder": "Type a tag and press Enter to add",
     "refPath": "Reference path:",
     "importPack": "Import skill pack (.zip)",
+    "exportBundleBtn": "Export skill bundle (.zip)",
     "exportSkillMd": "Export SKILL.md",
     "importSkillMd": "Import SKILL.md",
     "copySkillMd": "Copy SKILL.md",
@@ -7727,6 +7751,7 @@
       "expandHint": "Click to expand",
       "incomingHeading": "Backlinks (linking to this page)",
       "outgoingHeading": "Outlinks (referenced here)",
+      "relatedHeading": "Related Wiki Pages",
       "backlinksEmpty": "No backlinks or outlinks yet. Type [[ Page Name ]] in prose to connect pages.",
       "selectPageFirst": "Open a chapter or entity page to inspect bidirectional links.",
       "hoverPreviewAria": "Wikilink page preview",

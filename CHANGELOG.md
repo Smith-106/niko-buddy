@@ -7,9 +7,13 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
-## [2.47.0] - 2026-12-15
+## [2.47.0] - 2026-12-16
 
-> 安全加固与架构清债收敛冻结基线（自 `v2.46.0` 起）：完整收口 P0-2 / P0-3 / P0-4 与 P1-A..P1-E，涵盖 MCP/ACP 鉴权脱敏、Writer 槽位默认锁定 `writer-sub`、内置离线不可逆反 AI 校准统计索引、新建小说项目开箱写作预设选择器、半接线死代码与 `eval` 辅助迁移，以及预算受控的发版前真实 LLM Smoke CI 工作流。
+> 开源合规收口（ADR-005 `GPL-3.0-only`）、安全加固与全维度工程交付正式版（自 `v2.46.0` 起）：在原有 P0-2..P1-E 安全清债基线上，补录提交 `940d1d90`（ADR-005 单仓开源合规与 4 项洁净室回流），并完成主控手术刀草稿对齐、开箱深度能力激活、Rust 异步调度与 PDF TTF 字体子集化、前端 2-hop IPC 闭环、跨平台 Rust CI 矩阵、Track L9 Pairwise 校准引擎、SCA 许可证门禁接线与 E2E 硬等待归零。
+
+### Legal & Compliance
+
+- **ADR-005 `GPL-3.0-only` 开源收口与 4 项洁净室回流（`940d1d90`）**：确立 `QMAI/` 为唯一公开开源主干并统一 `LICENSE` 与上游溯源声明（`docs/legal/UPSTREAM-PROVENANCE-GPL3.md`、`README.md`、`WORKSPACE-MAP.md`、`.workflow/project.md` 四处同步对齐）；完成 4 项洁净室机制回流；将 `npm run sca:licenses` 与 `npm run sca:cargo-deny` 正式接入 `.github/workflows/checks.yml` 独立 `sca-licenses` 门禁作业。
 
 ### Security
 
@@ -18,17 +22,25 @@
 
 ### Added
 
+- **主控手术刀草稿工具对齐 MCP `writer-sub`**：新增 `src/lib/novel/main-control-draft-surgical.ts`，在 `review_impact_studio` 域接入 `list_drafts` / `read_draft` / `diff_draft` / `patch_draft` 四项手术刀草稿原语（携带 `bodySha256` 乐观并发校验与 5 次硬熔断），严守 Draft-first 边界且零暴露 `draft.accept`，维持 `MAIN_CONTROL_TOOLS` 22 工具与 `main-control.ts` 体积上限不变。
+- **普通作者开箱深度能力激活方案（Writer Depth Profiles）**：新增 `src/lib/novel/writer-depth-profiles.ts` 与 `src/components/settings/sections/writer-depth-profile-card.tsx`（挂入基础设置页顶部），提供「快节奏连载 / 均衡进阶 / 深度精修」三档透明能力方案与 6 项核心能力就绪度自检，严格不改写 `DEFAULT_NOVEL_CONFIG` 与 ADR-48 锁定开关。
+- **Track L9 跨模型判官校准与 Pairwise 胜率引擎**：新增 `src/lib/novel/l9-pairwise-calibrator.ts` 与 `scripts/track-l9-calibrate.mjs`，支持按锚点或跨模型共识剥离单模型家族系统性偏置、计算 pairwise Δ 中位 / `maxDimDelta` / Kendall's τ 与 Bradley-Terry 胜率排序，并严格贯彻 `Consistency(P0) > Anti-AI(P1) > Quality(P2)` 硬红线与 SHA-256 测量指纹。
+- **跨平台 Rust CI 编译与测试矩阵**：在 `.github/workflows/ci.yml` 恢复 `ubuntu-22.04` 与 `macos-latest` 跨平台 Rust 编译与单测验证（`cross-platform-rust-check`），同时保持 Windows 签名发布流水线与防缓存污染门禁不变。
+- **前端 2-hop IPC 与工作台完整闭环**：在 `WorkbenchView` 补齐 6 个独立工作室直达入口卡片；在 `AppLockSection` 接线 `vault_has_secret`、在 `BacklinksPanel` 接线 `find_related_wiki_pages`、在 `WritingSkillLibraryView` 接线 `skill_bundle_export`、在 `ConfirmGateDialog` 接线只读 `confirm_gate_classify` 策略判定芯片。
 - **离线不可逆反 AI 校准统计索引（P1-C）**：新增 `scripts/generate-anti-ai-calibrated-index.mjs` 与 `src/lib/novel/anti-ai-calibrated-index.generated.json`（严格仅提取 6 个授权 `indexed` 批次 1035 篇人工 + 400 篇 AI 样本的聚合标点指纹与 2/3-gram 高频统计，零原文、零 `unlicensed-ref`、体积 `< 150 KB`），接入 `anti-ai-candidate-pool.ts` 并注册为 `scripts/check-generated.mjs` 第 8 项门禁，同时 100% 保持既有 60 样本 `anti-ai-seeds.generated.json` 契约不动。
 - **新建小说项目开箱写作预设选择器（P1-D）**：新增 `src/lib/novel/writing-presets.ts`、`src/components/project/create-project-writing-preset-picker.tsx` 与 `src/components/project/create-project-llm-service-section.tsx`，在 `CreateProjectDialog` 中联动欢迎向导题材自动推荐 4 套内置工艺预设（`commercial-thrill` / `deathgame-puzzle` / `cuttlefish-mystery` / `literary-wuxia-history`），支持切换或跳过并以 best-effort 非阻断应用，组件函数保持 `295` 行低于 `311` 行棘轮上限。
 - **预算受控真实 LLM Smoke CI（P1-B）**：新增仅支持手动 `workflow_dispatch` 触发的 `.github/workflows/real-llm-smoke.yml`（`timeout-minutes: 5`、`include_cache_probe` 默认 `false`、缺失密钥安全退出 0 且 CWE-532 零密钥回显）及 `package.json` `test:llm:smoke` 脚本。
 
 ### Changed
 
+- **本地重排诚实语义清理（`rerank_local.rs`）**：移除误导性的 `.onnx` 磁盘探测语义，在 `LocalModelProbeStatus` 显式返回 `onnx_runtime_available: false` 与纯 Rust 词法重排说明，并同步至前端 `src/commands/canon.ts` 与 `e2e/tauri-mock.ts`。
+- **Rust 后端异步调度与 PDF 字体子集化加固**：将 `sync_scheduler.rs` 定时循环中的阻塞磁盘配置与跳过日志读写迁入 `tokio::task::spawn_blocking`；`pdf_export.rs` 优先解析 `.ttf` CJK 字体解锁真子集化并在回退 `.otf` 时记录明确诊断日志。
 - **半接线死代码清理与 `eval` 辅助彻底剥离（P0-3 / P0-4 / P1-E）**：清理 `deep-chapter-route-shell.ts`、`memory-op.ts` 等废弃或半接线死路径，将零生产消费者的 `model-resolver`、`LITERARY_DIMS` 与 `runSixDimBounded` 迁出生产主链至 `src/test-helpers/eval/`，同步更新历史锚点与开发文档，并收紧 `silent-catch` / `v8-ignore` 棘轮基线。
+- **GitHub Actions 运行时同步升级**：`checks.yml` 升级至 `actions/upload-artifact@v6`，`deploy-analytics-worker.yml` 升级至 Node 24。
 
 ### Tests
 
-- 补齐 P0-2 / P0-3 / P1-A / P1-C / P1-D / P1-E 对应 TS 与 Rust 确定性单元测试及反 AI 语料隔离/防泄露回归测试，刷新 `module-atlas.generated.json`（1379 模块、`unwired=0`、`specOnly=0`）与 `tauri-commands-reference.md`（181 命令、`dead=0`），全量本地 TS / Rust / 覆盖率棘轮 / 生成物门禁与云端 GitHub Actions CI 全绿通过。
+- 清除 `e2e/` 下全部 `21` 处 `page.waitForTimeout(...)` 硬等待并替换为渲染帧与目标态确定性断言（`e2e/wait-helpers.ts`）；补齐手术刀草稿、开箱能力方案、Track L9 校准、前端 2-hop IPC、Rust `rerank_local` / `sync_scheduler` / `pdf_export` 与 CI 矩阵回归单测，全量本地 TS / Rust / SCA / 覆盖率棘轮 / 生成产物门禁与云端 CI 全绿通过。
 
 ## [2.46.0] - 2026-12-13
 

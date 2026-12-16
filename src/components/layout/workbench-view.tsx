@@ -102,6 +102,12 @@ const MODULE_CARDS: ModuleCard[] = [
   { view: "bookshelf", icon: BookMarked, labelKey: "wb.card.bookshelf", descKey: "wb.card.bookshelfDesc", group: "production" },
   { view: "creativeHub", icon: PenTool, labelKey: "wb.card.creativeHub", descKey: "wb.card.creativeHubDesc", group: "production" },
   { view: "foreshadowingMap", icon: GitFork, labelKey: "visualStudio.foreshadowingStudio.title", descKey: "visualStudio.foreshadowingStudio.subtitle", group: "production" },
+  { view: "statusDashboard", icon: LayoutDashboard, labelKey: "wb.card.statusDashboard", descKey: "wb.card.statusDashboardDesc", group: "production" },
+  { view: "stateLedger", icon: ListChecks, labelKey: "wb.craft.stateLedger", descKey: "wb.craft.stateLedgerDesc", group: "production" },
+  { view: "sceneBeats", icon: ScrollText, labelKey: "wb.craft.sceneBeats", descKey: "wb.craft.sceneBeatsDesc", group: "production" },
+  { view: "revisionImpact", icon: Activity, labelKey: "wb.craft.revisionImpact", descKey: "wb.craft.revisionImpactDesc", group: "production" },
+  { view: "storylineStudio", icon: Workflow, labelKey: "wb.craft.storylineStudio", descKey: "wb.craft.storylineStudioDesc", group: "production" },
+  { view: "storyChronicle", icon: BookOpen, labelKey: "wb.craft.storyChronicle", descKey: "wb.craft.storyChronicleDesc", group: "production" },
   { view: "antigravityAcp", icon: Bot, labelKey: "wb.card.antigravityAcp", descKey: "wb.card.antigravityAcpDesc", group: "production" },
   // 资产库
   { view: "skillLibrary", icon: Sparkles, labelKey: "wb.card.skillLibrary", descKey: "wb.card.skillLibraryDesc", group: "assets" },

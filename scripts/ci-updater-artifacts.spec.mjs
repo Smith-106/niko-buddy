@@ -308,16 +308,17 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(findBuildStep("Rust cache")?.with?.["save-if"]).toBe(false)
   })
 
-  it("keeps desktop target checks Windows-only with zero macOS runners", () => {
+  it("keeps signed release Windows-only while verifying Linux & macOS Rust targets in CI", () => {
     const checks = load(readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8"))
-    const ciRaw = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")
     const checksRaw = readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8")
-    expect(ciRaw).not.toContain("macos-latest")
     expect(checksRaw).not.toContain("macos-latest")
     expect(allText).not.toContain("macos-latest")
     expect(ci.jobs.check["runs-on"]).toBe("windows-latest")
     expect(ci.jobs.e2e["runs-on"]).toBe("windows-latest")
     expect(checks.jobs["rust-clippy"]["runs-on"]).toBe("windows-latest")
+    const crossJob = ci.jobs["cross-platform-rust-check"]
+    expect(crossJob).toBeTruthy()
+    expect(crossJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
   })
 })
 

@@ -31,6 +31,7 @@ export {
 } from "../config-invariants"
 export {
   GATE_TIMEOUT_MS,
+  classifyGate,
   confirmGate,
   fetchLoopState,
   isExpired,
@@ -39,7 +40,7 @@ export {
   remainingWindowMs,
   resumeAfterHalt,
 } from "../confirm-gate-entry"
-export type { GateOutcome, LoopState, PendingGate } from "../confirm-gate-entry"
+export type { GateDecision, GateOutcome, LoopState, PendingGate } from "../confirm-gate-entry"
 export { computeCheckpointDigest } from "../checkpoint-digest"
 export {
   OUTLINE_FIND_CHAPTER_INTENTS,

@@ -1883,7 +1883,9 @@
           "currentRequiredError": "当前处于锁定状态，必须先输入当前口令",
           "saveSuccess": "应用锁口令已更新",
           "saveFailed": "设置失败：{{message}}",
-          "desktopOnly": "应用锁仅在桌面端运行时生效。"
+          "desktopOnly": "应用锁仅在桌面端运行时生效。",
+          "vaultProtected": "密钥库已加密托管 API Key",
+          "vaultEmpty": "密钥库尚未存储 API Key"
         }
       },
       "changelog": {
@@ -2830,6 +2832,25 @@
     "settings": {
       "title": "小说写作设置",
       "genre": "题材",
+      "writerDepthProfileTitle": "开箱深度能力档位",
+      "writerDepthProfileHint": "一键激活场景拆分、深度前文分析、门控后文学润色与时态事实记忆，无需逐项手动翻找开关。",
+      "writerDepthReadiness": "深度能力已激活 {{active}}/{{total}}（{{score}}%）",
+      "writerDepthRecommended": "推荐",
+      "writerDepthCustomNote": "当前为自定义开关组合，点击上方任意档位可一键对齐预设配置。",
+      "writerDepthProfiles": {
+        "fast_serial": {
+          "label": "日更连载 · 极速出稿",
+          "desc": "保留一致性与时态记忆硬门，精简高耗时深度润色，适合高频日更。"
+        },
+        "balanced_pro": {
+          "label": "口碑连载 · 深度平衡",
+          "desc": "全开场景拆解、前文深度分析、文学润色与社区摘要，兼顾品质与速度。"
+        },
+        "deep_craft": {
+          "label": "精品冲击 · 全维打磨",
+          "desc": "激活范文参照、关联章检索、状态增量硬门与高强度推理审查。"
+        }
+      },
       "genreHint": "设置小说题材（英文稳定码）。题材会注入终稿去 AI 味提示词（仅低严重度规则微调，不改变 critical/high 硬规则与门控行为）。未设置 = 通用基线。",
       "genreUnset": "未设置（通用）",
       "recentSummaryWindow": "最近章节正文窗口",
@@ -7080,7 +7101,9 @@
       "dataManager": "项目清理与重置",
       "dataManagerDesc": "数据域隔离/清空/回收站/重置",
       "exportCenter": "导出中心",
-      "exportCenterDesc": "统一导出全部格式与场景"
+      "exportCenterDesc": "统一导出全部格式与场景",
+      "statusDashboard": "状态总览",
+      "statusDashboardDesc": "一屏聚合实体图谱、伏笔泳道与项目健康度指标"
     },
     "plannedView": {
       "hint": "该模块尚未实现，当前仅为占位页面。",
@@ -7118,6 +7141,7 @@
     "tagPlaceholder": "输入标签后按回车添加",
     "refPath": "引用路径：",
     "importPack": "导入技能包（.zip）",
+    "exportBundleBtn": "导出技能包（.zip）",
     "exportSkillMd": "导出 SKILL.md",
     "importSkillMd": "导入 SKILL.md",
     "copySkillMd": "复制 SKILL.md",
@@ -7727,6 +7751,7 @@
       "expandHint": "点击展开",
       "incomingHeading": "反向链接（引用了当前页）",
       "outgoingHeading": "出站链接（当前页引用）",
+      "relatedHeading": "关联推荐（同源百科词条）",
       "backlinksEmpty": "暂无反向或出站双链。在正文中输入 [[ 页面名 ]] 即可建立双向关联。",
       "selectPageFirst": "打开任意章节或设定页以查看双向链接。",
       "hoverPreviewAria": "双链页面预览",

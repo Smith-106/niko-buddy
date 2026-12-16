@@ -14,6 +14,7 @@ import { ConfirmGateDialog, GateHaltBanner } from "./ConfirmGateDialog";
 import type { GateOutcome, PendingGate } from "@/lib/novel/kernel"
 
 const mocks = vi.hoisted(() => ({
+  classifyGate: vi.fn(),
   confirmGate: vi.fn(),
   rejectGate: vi.fn(),
   t: vi.fn((key: string, opts?: Record<string, unknown>) => {
@@ -44,6 +45,7 @@ vi.mock("@/lib/novel/kernel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/kernel")>();
   return {
     ...actual,
+    classifyGate: mocks.classifyGate,
     confirmGate: mocks.confirmGate,
     rejectGate: mocks.rejectGate,
   };
@@ -351,5 +353,14 @@ describe("GateHaltBanner — 熔断横幅", () => {
     rerender(<ConfirmGateDialog pending={pending} nowMs={() => now} />);
     await waitFor(() => expect(accept.disabled).toBe(true));
     expect(mocks.rejectGate).not.toHaveBeenCalled();
+  });
+
+  it("挂载待裁决项时调用 classifyGate 展示后端策略判定芯片", async () => {
+    mocks.classifyGate.mockResolvedValueOnce("needs_confirm");
+    render(<ConfirmGateDialog pending={makePending()} nowMs={nowMs} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("confirm-gate-policy-decision")).toHaveTextContent("needs_confirm");
+    });
+    expect(mocks.classifyGate).toHaveBeenCalledWith("write_file", "wiki/chapters/c01.md");
   });
 });

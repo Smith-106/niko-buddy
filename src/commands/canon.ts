@@ -217,13 +217,15 @@ export interface CanonRerankLocalCandidateDto {
   path?: string | null
 }
 
-/** `canon_rerank_local` 本地模型探针 Wire DTO（`model_path: string | null`）。 */
+/** `canon_rerank_local` 本地重排离线诊断 Wire DTO（纯 Rust 词法后端，不含 ONNX Runtime）。 */
 export interface CanonRerankLocalModelProbeDto {
   local_files_only: boolean
   model_path?: string | null
   model_exists: boolean
   manifest_exists: boolean
   backend: string
+  onnx_runtime_available?: boolean
+  note?: string | null
 }
 
 /** `canon_rerank_local` 单条候选打分明细 Wire DTO。 */
@@ -257,6 +259,8 @@ export interface CanonRerankLocalResult {
     model_exists: boolean
     manifest_exists: boolean
     backend: string
+    onnx_runtime_available: boolean
+    note?: string
   }
 }
 
@@ -284,6 +288,8 @@ export function normalizeCanonRerankLocalResponse(
       model_exists: Boolean(probe?.model_exists),
       manifest_exists: Boolean(probe?.manifest_exists),
       backend: probe?.backend ?? "rust_sliding_window_lexical",
+      onnx_runtime_available: Boolean(probe?.onnx_runtime_available),
+      note: probe?.note == null ? undefined : probe.note,
     },
   }
 }

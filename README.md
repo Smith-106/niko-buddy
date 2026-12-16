@@ -23,15 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.47.0（2026-12-15 发布，当前主干版本）
+## v2.47.0（2026-12-16 发布，当前主干版本）
 
-**当前主干版本（2026-12-15 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.47.0_windows_X64.exe`、便携版 `niko-buddy_2.47.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-16 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.47.0_windows_X64.exe`、便携版 `niko-buddy_2.47.0_windows_X64_portable.zip`）。
 
-- 深化 MCP 与 Antigravity ACP 安全纵深防线：加固鉴权、沙箱与全局日志凭据脱敏（redactLogText），并将 Writer 槽位默认锁定为最小权限 writer-sub，仅在显式勾选授权开关时解锁 full-legacy 且在取消勾选或断开连接后自动复位，永久阻断跨槽 reviewer/architect 越权。
-- 内置离线不可逆反 AI 校准统计索引（严格仅源自 6 个授权已索引批次的 1035 篇人工与 400 篇 AI 样本，零原文片段、零未授权语料、体积低于 150 KB），脱离本地语料目录即可开箱产出非中性 n-gram 重叠与标点指纹校准分值，并纳入第 8 项生成产物一致性门禁。
-- 新建小说项目对话框接入开箱写作预设选择器：联动欢迎向导题材自动推荐 4 套内置工艺预设（commercial-thrill、deathgame-puzzle、cuttlefish-mystery、literary-wuxia-history），支持手动切换或暂不应用并以 best-effort 非阻断落盘，同时严守组件体积棘轮上限与桌面烟测选择器。
-- 完成半接线死代码清债与评估辅助彻底解耦：移除废弃路由壳与未使用路径，将零生产消费者的评估辅助（model-resolver、LITERARY_DIMS 与 runSixDimBounded）迁出生产主链至 src/test-helpers/eval/，并收紧 silent-catch 与 v8-ignore 工程棘轮基线。
-- 新增预算受控的发版前真实 LLM 冒烟工作流（real-llm-smoke.yml，仅手动 workflow_dispatch 触发、5 分钟超时且零密钥回显）与 npm run test:llm:smoke 脚本，冻结 v2.47.0 安全与清债基线并通过全量本地及云端 TS/Rust/覆盖率棘轮/生成产物门禁。
+- 完成 ADR-005 GPL-3.0-only 单仓开源合规收口与 4 项洁净室回流（提交 940d1d90），同步双仓许可证与上游溯源口径，并将 npm run sca:licenses 与 npm run sca:cargo-deny 正式接入 checks.yml 门禁。
+- 在主控 review_impact_studio 补齐 list_drafts / read_draft / diff_draft / patch_draft 手术刀草稿能力（带 SHA-256 并发校验与 5 次硬熔断、严守 Draft-first），并在基础设置页推出「快节奏连载 / 均衡进阶 / 深度精修」三档开箱深度能力激活方案与 6 项就绪度自检。
+- 加固 Rust 后端与本地重排诚实语义：移除 rerank_local.rs 误导性 ONNX 探测并显式上报纯词法状态，将 sync_scheduler 阻塞磁盘读写迁入 spawn_blocking，并在 pdf_export 优先启用 TTF 字体真子集化。
+- 闭合前端 2-hop IPC 与工作台入口：补齐 WorkbenchView 全部 6 张独立工作室卡片，并在桌面端接线 vault_has_secret、find_related_wiki_pages、skill_bundle_export 与只读 confirm_gate_classify 策略判定芯片。
+- 恢复 Linux 与 macOS 跨平台 Rust CI 矩阵，交付严格贯彻 Consistency(P0) > Anti-AI(P1) > Quality(P2) 的 Track L9 跨模型判官校准与 Pairwise 胜率引擎，清零 Playwright E2E 全部 21 处硬等待，并整合 P0-2..P1-E 安全加固成果。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

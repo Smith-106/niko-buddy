@@ -25,7 +25,12 @@ import {
   upsertWritingSkills,
 } from "@/lib/novel"
 import type { ImportResult } from "@/lib/novel/export-kit"
-import type { SkillBundleImportResult, UserSkill, UserSkillConfig } from "@/lib/novel/skills"
+import {
+  exportSkillBundle,
+  type SkillBundleImportResult,
+  type UserSkill,
+  type UserSkillConfig,
+} from "@/lib/novel/skills"
 import { SkillBundleImportDialog } from "@/components/skills/SkillBundleImportDialog"
 import { confirmDiscardSkillLibraryDraft, useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -375,7 +380,30 @@ function createSkillBundleImportActions(params: Pick<
     }
   }
 
-  return { handleOpenBundleImport, handlePackImported, handleBundleImported }
+  async function handleExportSkillBundle(activeProject: NonNullable<WikiState["project"]>, activeConfig: UserSkillConfig) {
+    const targetIds = selectedSkillId ? [selectedSkillId] : activeConfig.skills.map((s) => s.id)
+    if (targetIds.length === 0) {
+      setMessage("暂无可导出的技能")
+      return
+    }
+    try {
+      const outZip = await pickSave({
+        defaultPath: `${selectedSkillId ?? "skills"}.nbskill.zip`,
+        filters: [{ name: "技能包 (.zip)", extensions: ["zip"] }],
+      })
+      if (!outZip) return
+      const sourceRoot = bundleDestRoot ?? `${activeProject.path.replace(/[\\/]+$/, "")}/.niko-buddy/skills`
+      const exported = await exportSkillBundle(targetIds, sourceRoot, outZip)
+      setMessage(`已导出技能包（${exported.file_count} 个文件，${exported.total_bytes} B）`)
+    } catch (err) {
+      logger.warn("WritingSkillLibrary", "Failed to export skill bundle", {
+        error: toErrorMessage(err),
+      })
+      setMessage(`导出技能包失败：${toErrorMessage(err)}`)
+    }
+  }
+
+  return { handleOpenBundleImport, handleExportSkillBundle, handlePackImported, handleBundleImported }
 }
 
 /** 封装写作技能的保存、启停、克隆、删除、导出与外链重载动作。 */
@@ -643,6 +671,7 @@ export function WritingSkillLibraryView() {
           bundleDestRoot={bundleDestRoot} projectPath={project.path} bundleRefreshToken={bundleRefreshToken}
           labels={WRITING_SKILL_LABELS} t={t}
           onOpenBundleImport={() => void crud.handleOpenBundleImport()}
+          onExportSkillBundle={() => void crud.handleExportSkillBundle(project, config)}
           onPackImported={(result) => void crud.handlePackImported(result)}
         />
       ) : null}

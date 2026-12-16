@@ -14,8 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-/// 内嵌中文字体文件名（本仓库自带资产）。
+/// 内嵌中文字体文件名（本仓库自带 CFF OpenType 资产）。
 pub const CJK_FONT_FILE: &str = "NotoSerifCJKsc-Regular.otf";
+/// 可选 TrueType 字体资产文件名（存在时优先选用以启用真字体子集化，缩小 PDF 体积）。
+pub const CJK_FONT_TTF_FILE: &str = "NotoSerifCJKsc-Regular.ttf";
 /// 字体资产相对项目根的位置。
 pub const FONT_ASSET_DIR: &str = "src-tauri/assets/fonts";
 /// 正文行距倍数（硬约定，不随调用方变化）。
@@ -488,7 +490,7 @@ pub fn assert_export_path_outside_data_sections(
     Ok(resolved)
 }
 
-/// 解析内嵌字体：显式覆盖 → 项目资产 → 可执行文件旁的资产。
+/// 解析内嵌字体：显式覆盖 → 项目资产（优先 `.ttf` 真子集化，回退 `.otf`）→ 可执行文件旁的资产。
 pub fn resolve_cjk_font(
     project_root: &Path,
     override_path: Option<&Path>,
@@ -497,22 +499,27 @@ pub fn resolve_cjk_font(
     if let Some(explicit) = override_path {
         candidates.push(explicit.to_path_buf());
     }
-    candidates.push(project_root.join(FONT_ASSET_DIR).join(CJK_FONT_FILE));
+    let font_names = [CJK_FONT_TTF_FILE, CJK_FONT_FILE];
+    for font_name in font_names {
+        candidates.push(project_root.join(FONT_ASSET_DIR).join(font_name));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("assets").join("fonts").join(CJK_FONT_FILE));
-            candidates.push(
-                dir.join("..")
-                    .join("..")
-                    .join("..")
-                    .join(FONT_ASSET_DIR)
-                    .join(CJK_FONT_FILE),
-            );
+            for font_name in font_names {
+                candidates.push(dir.join("assets").join("fonts").join(font_name));
+                candidates.push(
+                    dir.join("..")
+                        .join("..")
+                        .join("..")
+                        .join(FONT_ASSET_DIR)
+                        .join(font_name),
+                );
+            }
         }
     }
     candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
         PdfExportError::FontMissing(format!(
-            "embedded font {CJK_FONT_FILE} not found under {FONT_ASSET_DIR}"
+            "embedded font {CJK_FONT_TTF_FILE} or {CJK_FONT_FILE} not found under {FONT_ASSET_DIR}"
         ))
     })
 }
@@ -662,7 +669,17 @@ fn prepare_subset_font(
                 None
             }
         },
-        None => None,
+        None => {
+            if let Some(report) = font_subset.as_ref() {
+                log::info!(
+                    "[pdf_export] font '{}' subset skipped (outline={}, reason={:?}); embedding original font",
+                    font_path.display(),
+                    report.outline_format,
+                    report.fallback_reason
+                );
+            }
+            None
+        }
     };
     (font_subset, guard)
 }
@@ -803,11 +820,17 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
             .map_err(|e| PdfExportError::Io(e.to_string()))?
     };
 
+    let resolved_font_name = font_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(CJK_FONT_FILE)
+        .to_string();
+
     Ok(PdfExportReport {
         target: normalized(&target),
         pages,
         paragraphs: request.paragraphs.len(),
-        font: CJK_FONT_FILE.to_string(),
+        font: resolved_font_name,
         line_height_ratio: LINE_HEIGHT_RATIO,
         bytes_written,
         font_subset,
@@ -1736,6 +1759,26 @@ mod pdfexport {
             );
             let _ = std::fs::remove_dir(&link_novel);
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_cjk_font_prefers_ttf_for_subsetting_before_otf_fallback() {
+        let base = std::env::temp_dir().join(format!("nb-pdf-font-pref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let fonts_dir = base.join(FONT_ASSET_DIR);
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        let otf_path = fonts_dir.join(CJK_FONT_FILE);
+        std::fs::write(&otf_path, b"OTTO").unwrap();
+
+        let only_otf = resolve_cjk_font(&base, None).expect("falls back to otf");
+        assert_eq!(only_otf, otf_path);
+
+        let ttf_path = fonts_dir.join(CJK_FONT_TTF_FILE);
+        std::fs::write(&ttf_path, b"\x00\x01\x00\x00").unwrap();
+        let prefers_ttf = resolve_cjk_font(&base, None).expect("prefers ttf when present");
+        assert_eq!(prefers_ttf, ttf_path);
 
         let _ = std::fs::remove_dir_all(&base);
     }

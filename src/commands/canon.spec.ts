@@ -309,6 +309,8 @@ describe("src/commands/canon IPC 包装层", () => {
         model_exists: false,
         manifest_exists: false,
         backend: "rust_sliding_window_lexical",
+        onnx_runtime_available: false,
+        note: null,
       },
     })
 
@@ -335,6 +337,8 @@ describe("src/commands/canon IPC 包装层", () => {
     expect(res.ordered_ids).toEqual(["b", "a"])
     expect(res.provider).toBe("local_lexical")
     expect(res.model_probe.model_path).toBeUndefined()
+    expect(res.model_probe.onnx_runtime_available).toBe(false)
+    expect(res.model_probe.note).toBeUndefined()
   })
 
   it("canonSearch 支持可选 queryEmbedding 透传至 Rust canon_search 向量 RRF 通道", async () => {

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   isTauri: vi.fn(),
   lockState: vi.fn(),
   setPassphrase: vi.fn(),
+  vaultHasSecret: vi.fn(),
   t: vi.fn((key: string) => key),
 }))
 
@@ -31,6 +32,7 @@ vi.mock("@/lib/app-lock/lock-client", async (importOriginal) => {
     lockState: () => mocks.lockState(),
     setPassphrase: (passphrase: string, currentPassphrase?: string) =>
       mocks.setPassphrase(passphrase, currentPassphrase),
+    vaultHasSecret: (key: string) => mocks.vaultHasSecret(key),
   }
 })
 
@@ -39,6 +41,7 @@ beforeEach(() => {
   mocks.isTauri.mockReturnValue(true)
   mocks.lockState.mockResolvedValue("not_configured")
   mocks.setPassphrase.mockResolvedValue("unlocked")
+  mocks.vaultHasSecret.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -131,5 +134,32 @@ describe("AppLockSection", () => {
     await waitFor(() => {
       expect(screen.getByTestId("app-lock-section-feedback")).toHaveAttribute("data-status", "error")
     })
+  })
+
+  it("解锁态查询 vaultHasSecret 并展示密钥库托管状态（含空态与异常降级）", async () => {
+    mocks.lockState.mockResolvedValueOnce("unlocked")
+    mocks.vaultHasSecret.mockResolvedValueOnce(true)
+    const { unmount } = render(<AppLockSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-vault-status")).toHaveTextContent("vaultProtected")
+    })
+    expect(mocks.vaultHasSecret).toHaveBeenCalledWith("llm_api_key")
+    unmount()
+
+    mocks.lockState.mockResolvedValueOnce("unlocked")
+    mocks.vaultHasSecret.mockResolvedValueOnce(false)
+    const second = render(<AppLockSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-vault-status")).toHaveTextContent("vaultEmpty")
+    })
+    second.unmount()
+
+    mocks.lockState.mockResolvedValueOnce("unlocked")
+    mocks.vaultHasSecret.mockRejectedValueOnce(new Error("vault unavailable"))
+    render(<AppLockSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-section-status")).toHaveTextContent("statusUnlocked")
+    })
+    expect(screen.queryByTestId("app-lock-vault-status")).toBeNull()
   })
 })

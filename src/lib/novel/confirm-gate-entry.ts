@@ -7,8 +7,9 @@
  * 避免壳层确认门组件经由 `@/lib/novel` 总 barrel 拉入重型小说引擎。
  */
 export { GATE_TIMEOUT_MS } from "./confirm-gate/gate-classify"
-export type { GateOutcome, LoopState, PendingGate } from "./confirm-gate/gate-classify"
+export type { GateDecision, GateOutcome, LoopState, PendingGate } from "./confirm-gate/gate-classify"
 export {
+  classifyGate,
   confirmGate,
   fetchLoopState,
   isExpired,

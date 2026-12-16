@@ -392,6 +392,17 @@
         "weekly-stable",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.47.0",
+      "reason": "用户于 2026-12-16 在 /goal 任务中明确指令补录 940d1d90（ADR-005 GPL-3.0-only 开源收口 + 4 项回流）并在 release-cadence-exemptions.json 登记后打 v2.47.0 正式 Tag 发布及跑通 Windows NSIS/Portable 真包冒烟。本版本同时整合主控手术刀草稿工具、开箱深度能力激活方案、Rust 异步调度与 PDF TTF 子集化、前端 2-hop IPC 闭环、跨平台 Rust CI 矩阵、Track L9 判官校准引擎、SCA 许可证门禁与 E2E 硬等待归零。规则事实（UTC 2026-12-16）：上一已发布正式版 v2.46.0 发布于 UTC 2026-12-13（ISO 周 2026-12-07），近 30 天内历史高频发布使 thirty-day-stable 超限，并防御性覆盖 weekly-stable / same-day-duplicate 时区边界；未移动或删除任何已发布 tag，全部本地与远端工程门禁照常执行并通过。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-16",
+      "scope": [
+        "weekly-stable",
+        "same-day-duplicate",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

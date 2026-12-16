@@ -8,12 +8,13 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { isTauri } from "@/lib/platform"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import {
   MIN_PASSPHRASE_LEN,
   isPassphraseAcceptable,
   lockState,
   setPassphrase,
+  vaultHasSecret,
   type LockState,
 } from "@/lib/app-lock/lock-client"
 
@@ -147,6 +148,63 @@ function AppLockPassphraseForm({
   )
 }
 
+/** 探测 vault 中是否已存有主 API 密钥（仅 unlocked 状态调用，失败安全降级为 null）。 */
+async function probeVaultApiKeyPresence(): Promise<boolean | null> {
+  try {
+    return await vaultHasSecret("llm_api_key")
+  } catch (err) {
+    logger.warn("AppLockSection", "vaultHasSecret check failed", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+/** 渲染解锁态下密钥库托管状态徽标。 */
+function AppLockVaultStatusBadge({
+  visible,
+  stored,
+  protectedText,
+  emptyText,
+}: {
+  visible: boolean
+  stored: boolean | null
+  protectedText: string
+  emptyText: string
+}) {
+  if (!visible || stored === null) return null
+  return (
+    <span
+      data-testid="app-lock-vault-status"
+      className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground"
+    >
+      {stored ? protectedText : emptyText}
+    </span>
+  )
+}
+
+/** 校验口令表单输入并返回错误文案（无错返回 null）。 */
+function validatePassphraseInputs(
+  state: UiLockState,
+  currentPhrase: string,
+  nextPhrase: string,
+  confirmPhrase: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string | null {
+  if (state === "locked" && !currentPhrase.trim()) {
+    return t("settings.sections.dataManagement.appLock.currentRequiredError")
+  }
+  if (!isPassphraseAcceptable(nextPhrase)) {
+    return t("settings.sections.dataManagement.appLock.tooShortError", {
+      min: MIN_PASSPHRASE_LEN,
+    })
+  }
+  if (nextPhrase !== confirmPhrase) {
+    return t("settings.sections.dataManagement.appLock.mismatchError")
+  }
+  return null
+}
+
 /**
  * 应用锁设置区：在「数据管理」设置页中查看锁状态，并在配置/轮换口令时传递 currentPassphrase。
  */
@@ -161,6 +219,7 @@ export function AppLockSection() {
   const [confirmPhrase, setConfirmPhrase] = useState("")
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<FeedbackState | null>(null)
+  const [vaultSecretStored, setVaultSecretStored] = useState<boolean | null>(null)
 
   const refreshState = useCallback(async () => {
     if (!desktopRuntime) return
@@ -168,8 +227,14 @@ export function AppLockSection() {
     try {
       const next = await lockState()
       setState(next)
+      if (next === "unlocked") {
+        setVaultSecretStored(await probeVaultApiKeyPresence())
+      } else {
+        setVaultSecretStored(null)
+      }
     } catch {
       setState("unavailable")
+      setVaultSecretStored(null)
     }
   }, [desktopRuntime])
 
@@ -184,27 +249,9 @@ export function AppLockSection() {
     if (!desktopRuntime || saving) return
 
     setFeedback(null)
-    if (state === "locked" && !currentPhrase.trim()) {
-      setFeedback({
-        kind: "error",
-        text: t("settings.sections.dataManagement.appLock.currentRequiredError"),
-      })
-      return
-    }
-    if (!isPassphraseAcceptable(nextPhrase)) {
-      setFeedback({
-        kind: "error",
-        text: t("settings.sections.dataManagement.appLock.tooShortError", {
-          min: MIN_PASSPHRASE_LEN,
-        }),
-      })
-      return
-    }
-    if (nextPhrase !== confirmPhrase) {
-      setFeedback({
-        kind: "error",
-        text: t("settings.sections.dataManagement.appLock.mismatchError"),
-      })
+    const validationError = validatePassphraseInputs(state, currentPhrase, nextPhrase, confirmPhrase, t)
+    if (validationError) {
+      setFeedback({ kind: "error", text: validationError })
       return
     }
 
@@ -213,6 +260,9 @@ export function AppLockSection() {
       const currentArg = currentPhrase.trim() ? currentPhrase : undefined
       const updated = await setPassphrase(nextPhrase, currentArg)
       setState(updated)
+      if (updated === "unlocked") {
+        setVaultSecretStored(await probeVaultApiKeyPresence())
+      }
       setCurrentPhrase("")
       setNextPhrase("")
       setConfirmPhrase("")
@@ -261,6 +311,12 @@ export function AppLockSection() {
                   ? t("settings.sections.dataManagement.appLock.statusUnavailable")
                   : t(STATUS_KEY[state])}
             </span>
+            <AppLockVaultStatusBadge
+              visible={state === "unlocked"}
+              stored={vaultSecretStored}
+              protectedText={t("settings.sections.dataManagement.appLock.vaultProtected")}
+              emptyText={t("settings.sections.dataManagement.appLock.vaultEmpty")}
+            />
             {state === "unavailable" ? (
               <Button
                 type="button"

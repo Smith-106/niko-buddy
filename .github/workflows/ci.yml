@@ -37,7 +37,7 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --check
   check:
-    # Windows-only 目标（用户仅使用 Windows，移除 macOS / Linux 桌面目标矩阵以节省 runner 额度与 ~3 GB 缓存；需恢复时可从 git 历史找回）
+    # Windows 主发版目标全量 Rust 测试与构建
     runs-on: windows-latest
 
     steps:
@@ -65,6 +65,55 @@ jobs:
       - name: Check Rust build
         working-directory: src-tauri
         run: cargo build
+
+  cross-platform-rust-check:
+    # 跨平台 Rust 编译与核心单测矩阵（Linux + macOS），确保全平台后端零平台回归；
+    # 签名发布资产仍由 build.yml 在 Windows 独立构建与签名。
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri & protoc dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf protobuf-compiler
+
+      - name: Install macOS protoc dependency
+        if: runner.os == 'macOS'
+        run: brew install protobuf
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Verify platform Tauri config
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            test -f src-tauri/tauri.linux.conf.json
+          else
+            test -f src-tauri/tauri.macos.conf.json
+          fi
+
+      - name: Run Rust check and lib tests (${{ matrix.os }})
+        working-directory: src-tauri
+        run: |
+          cargo check --all-targets
+          cargo test --lib --features test-vault-stub
 
   e2e:
     # E2E 为 web 层测试（vite preview 预构建产物 + Tauri mock，详见 vite.config.ts:121）；

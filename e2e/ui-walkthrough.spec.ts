@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test"
 import { expandNavGroups } from "./nav"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
+import { waitForUiSettled } from "./wait-helpers"
 
 // 20 activeView（18 sidebar + 2 页内 tab）全 UI 实操检验（波 3 执行资产）
 // 断言：① 侧栏导航可进入每个视图；② 视图容器渲染出关键元素；③ 全程无 console error / pageerror。
@@ -46,7 +47,7 @@ test("18 sidebar 视图导航 + 渲染 + 无 console error", async ({ page }) =>
     await btn.click()
     // 选中态切换
     await expect(page.locator(`[data-view="${view}"].qm-selected`)).toBeVisible()
-    await page.waitForTimeout(250)
+    await waitForUiSettled(page)
   }
 
   expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
@@ -56,7 +57,8 @@ test("skillLibrary 页内 tab（去AI味技能/写作 Skill/收藏）可切换",
   const errors = collectErrors(page)
 
   await page.click('[data-view="skillLibrary"]')
-  await page.waitForTimeout(400)
+  await expect(page.locator('[data-view="skillLibrary"].qm-selected')).toBeVisible()
+  await waitForUiSettled(page)
   // 页内 tab 按钮（aria-pressed 限定，避免与技能条目的收藏按钮同名歧义）
   const tabBtns = page.locator("button[aria-pressed]")
   const deAiTab = tabBtns.filter({ hasText: "去AI味技能" })
@@ -72,11 +74,11 @@ test("skillLibrary 页内 tab（去AI味技能/写作 Skill/收藏）可切换",
   await writingTab.click()
   await expect(writingTab).toHaveAttribute("aria-pressed", "true")
   await expect(deAiTab).toHaveAttribute("aria-pressed", "false")
-  await page.waitForTimeout(250)
+  await waitForUiSettled(page)
   // 切到 收藏
   await favTab.click()
   await expect(favTab).toHaveAttribute("aria-pressed", "true")
-  await page.waitForTimeout(250)
+  await waitForUiSettled(page)
   // 切回 去AI味技能
   await deAiTab.click()
   await expect(deAiTab).toHaveAttribute("aria-pressed", "true")

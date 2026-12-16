@@ -15,23 +15,33 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
-    // 2.47.0（2026-12-15）：安全加固与架构清债收敛冻结基线（完成 P0-2/P0-3/P0-4 与 P1-A..P1-E：MCP/ACP 鉴权脱敏与 Writer 默认锁定 writer-sub、不可逆反 AI 校准索引、开箱写作预设选择器、半接线与 eval 辅助剥离、预算受控真实 LLM Smoke CI）。
+    // 2.47.0（2026-12-16）：ADR-005 GPL-3.0-only 开源收口、4 项洁净室回流与全维度工程交付正式版（整合 P0-2..P1-E 安全清债基线、主控手术刀草稿、开箱深度能力方案、Rust 异步调度与 PDF TTF 子集化、前端 2-hop IPC 闭环、跨平台 CI 矩阵、Track L9 校准引擎、SCA 门禁接线与 E2E 硬等待归零）。
     version: "2.47.0",
-    date: "2026-12-15",
+    date: "2026-12-16",
     highlights: {
       en: [
+        "Finalized ADR-005 GPL-3.0-only open-source closure with 4 cleanroom backports (commit 940d1d90), synced all provenance and license metadata across both repositories, and wired npm run sca:licenses and npm run sca:cargo-deny into checks.yml.",
+        "Added surgical draft primitives (list_drafts, read_draft, diff_draft, patch_draft with SHA-256 optimistic concurrency and hard fuse) to MainControl review_impact_studio with strict Draft-first isolation, plus three out-of-box Writer Depth Profiles and a 6-capability readiness card in Novel Base Settings.",
+        "Hardened the Rust backend and local reranker: removed misleading ONNX probe semantics in rerank_local.rs in favor of honest lexical-only diagnostics, moved sync_scheduler blocking file I/O into spawn_blocking, and enabled TTF preference for CJK PDF font subsetting with explicit OTF fallback diagnostics.",
+        "Closed all remaining 2-hop IPC and workbench links: registered all 6 studios on WorkbenchView and wired vault_has_secret, find_related_wiki_pages, skill_bundle_export, and read-only confirm_gate_classify chips into the desktop UI.",
+        "Restored Linux and macOS cross-platform Rust CI matrix checks, shipped the Track L9 cross-model judge calibrator and Bradley-Terry pairwise engine enforcing Consistency(P0) > Anti-AI(P1) > Quality(P2), and eliminated all 21 hardcoded waitForTimeout calls across Playwright E2E specs.",
         "Hardened MCP and Antigravity ACP security boundaries: enforced authentication, sandbox guards, and sensitive credential log redaction (redactLogText), and locked AcpRoleSlot::Writer to writer-sub by default with an explicit opt-in full-legacy flow that resets safely on unchecked toggle or disconnect while permanently blocking cross-slot reviewer/architect escalation.",
-        "Shipped an offline irreversible anti-AI calibrated statistical index built strictly from 6 licensed indexed batches (1,035 human and 400 AI samples, zero raw prose or unlicensed sources, under 150 KB) into the embedded corpus pool, delivering non-neutral n-gram overlap and punctuation fingerprint calibration out of the box without requiring local hub corpus directories.",
-        "Integrated an out-of-box Writing Preset picker directly into the New Novel Project dialog: maps Welcome Wizard tones to four curated built-in craft presets (commercial-thrill, deathgame-puzzle, cuttlefish-mystery, literary-wuxia-history) with an optional skip path and best-effort non-blocking application while preserving desktop smoke selectors and size-ratchet limits.",
+        "Shipped an offline irreversible anti-AI calibrated statistical index built strictly from 6 licensed indexed batches (1,035 human and 400 AI samples, zero raw prose or unlicensed sources, under 150 KB) into the embedded corpus pool, delivering non-neutral n-gram overlap and punctuation fingerprint calibration out of the box.",
+        "Integrated an out-of-box Writing Preset picker directly into the New Novel Project dialog: maps Welcome Wizard tones to four curated built-in craft presets (commercial-thrill, deathgame-puzzle, cuttlefish-mystery, literary-wuxia-history) with an optional skip path and best-effort non-blocking application.",
         "Completed half-wired dead-code cleanup and evaluation helper separation: removed obsolete route-shell and memory-op dead paths, migrated zero-production-consumer evaluation helpers (model-resolver, LITERARY_DIMS, runSixDimBounded) into src/test-helpers/eval/, and tightened silent-catch and v8-ignore ratchet baselines.",
-        "Added a budget-capped pre-release Real LLM Smoke CI workflow (real-llm-smoke.yml, manual workflow_dispatch only, 5-minute timeout, zero-secret log echo) paired with npm run test:llm:smoke, and froze the v2.47.0 convergence baseline with all local and GitHub Actions TS, Rust, coverage-ratchet, and generated-artifact gates green.",
+        "Added a budget-capped pre-release Real LLM Smoke CI workflow (real-llm-smoke.yml, manual workflow_dispatch only, 5-minute timeout, zero-secret log echo) paired with npm run test:llm:smoke.",
       ],
       zh: [
+        "完成 ADR-005 GPL-3.0-only 单仓开源合规收口与 4 项洁净室回流（提交 940d1d90），同步双仓许可证与上游溯源口径，并将 npm run sca:licenses 与 npm run sca:cargo-deny 正式接入 checks.yml 门禁。",
+        "在主控 review_impact_studio 补齐 list_drafts / read_draft / diff_draft / patch_draft 手术刀草稿能力（带 SHA-256 并发校验与 5 次硬熔断、严守 Draft-first），并在基础设置页推出「快节奏连载 / 均衡进阶 / 深度精修」三档开箱深度能力激活方案与 6 项就绪度自检。",
+        "加固 Rust 后端与本地重排诚实语义：移除 rerank_local.rs 误导性 ONNX 探测并显式上报纯词法状态，将 sync_scheduler 阻塞磁盘读写迁入 spawn_blocking，并在 pdf_export 优先启用 TTF 字体真子集化。",
+        "闭合前端 2-hop IPC 与工作台入口：补齐 WorkbenchView 全部 6 张独立工作室卡片，并在桌面端接线 vault_has_secret、find_related_wiki_pages、skill_bundle_export 与只读 confirm_gate_classify 策略判定芯片。",
+        "恢复 Linux 与 macOS 跨平台 Rust CI 矩阵，交付严格贯彻 Consistency(P0) > Anti-AI(P1) > Quality(P2) 的 Track L9 跨模型判官校准与 Pairwise 胜率引擎，并清零 Playwright E2E 全部 21 处硬等待。",
         "深化 MCP 与 Antigravity ACP 安全纵深防线：加固鉴权、沙箱与全局日志凭据脱敏（redactLogText），并将 Writer 槽位默认锁定为最小权限 writer-sub，仅在显式勾选授权开关时解锁 full-legacy 且在取消勾选或断开连接后自动复位，永久阻断跨槽 reviewer/architect 越权。",
-        "内置离线不可逆反 AI 校准统计索引（严格仅源自 6 个授权已索引批次的 1035 篇人工与 400 篇 AI 样本，零原文片段、零未授权语料、体积低于 150 KB），脱离本地语料目录即可开箱产出非中性 n-gram 重叠与标点指纹校准分值，并纳入第 8 项生成产物一致性门禁。",
-        "新建小说项目对话框接入开箱写作预设选择器：联动欢迎向导题材自动推荐 4 套内置工艺预设（commercial-thrill、deathgame-puzzle、cuttlefish-mystery、literary-wuxia-history），支持手动切换或暂不应用并以 best-effort 非阻断落盘，同时严守组件体积棘轮上限与桌面烟测选择器。",
+        "内置离线不可逆反 AI 校准统计索引（严格仅源自 6 个授权已索引批次的 1035 篇人工与 400 篇 AI 样本，零原文片段、零未授权语料、体积低于 150 KB），脱离本地语料目录即可开箱产出非中性 n-gram 重叠与标点指纹校准分值。",
+        "新建小说项目对话框接入开箱写作预设选择器：联动欢迎向导题材自动推荐 4 套内置工艺预设（commercial-thrill、deathgame-puzzle、cuttlefish-mystery、literary-wuxia-history），支持手动切换或暂不应用并以 best-effort 非阻断落盘。",
         "完成半接线死代码清债与评估辅助彻底解耦：移除废弃路由壳与未使用路径，将零生产消费者的评估辅助（model-resolver、LITERARY_DIMS 与 runSixDimBounded）迁出生产主链至 src/test-helpers/eval/，并收紧 silent-catch 与 v8-ignore 工程棘轮基线。",
-        "新增预算受控的发版前真实 LLM 冒烟工作流（real-llm-smoke.yml，仅手动 workflow_dispatch 触发、5 分钟超时且零密钥回显）与 npm run test:llm:smoke 脚本，冻结 v2.47.0 安全与清债基线并通过全量本地及云端 TS/Rust/覆盖率棘轮/生成产物门禁。",
+        "新增预算受控的发版前真实 LLM 冒烟工作流（real-llm-smoke.yml，仅手动 workflow_dispatch 触发、5 分钟超时且零密钥回显）与 npm run test:llm:smoke 脚本。",
       ],
     },
   },

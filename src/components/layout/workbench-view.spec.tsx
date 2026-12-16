@@ -135,4 +135,23 @@ describe("WorkbenchView 工作台总览", () => {
     fireEvent.click(card!)
     expect(setActiveView).toHaveBeenCalledWith("foreshadowingMap")
   })
+
+  it("MODULE_CARDS 注册 6 项新增工坊卡片并支持点击跳转", () => {
+    render(<WorkbenchView />)
+    const studioViews = [
+      "statusDashboard",
+      "stateLedger",
+      "sceneBeats",
+      "revisionImpact",
+      "storylineStudio",
+      "storyChronicle",
+    ] as const
+    for (const view of studioViews) {
+      const card = document.querySelector(`[data-workbench-card="${view}"]`) as HTMLButtonElement | null
+      expect(card).toBeTruthy()
+      expect(card?.disabled).toBe(false)
+      fireEvent.click(card!)
+      expect(setActiveView).toHaveBeenCalledWith(view)
+    }
+  })
 })

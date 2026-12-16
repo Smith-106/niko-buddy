@@ -514,14 +514,28 @@ async fn scheduler_loop(
         let sleeping = elapsed > interval_secs + SLEEP_DRIFT_TOLERANCE_SECS;
         last_tick = now;
 
-        let file = match load_config_file(&project_path) {
-            Ok(cfg) => cfg,
-            Err(err) => {
+        let cfg_project = project_path.clone();
+        let file = match tauri::async_runtime::spawn_blocking(move || {
+            load_config_file(&cfg_project)
+        })
+        .await
+        {
+            Ok(Ok(cfg)) => cfg,
+            Ok(Err(err)) => {
                 log::warn!(
                     "[sync_scheduler] transient config read error (keeping scheduler alive): {err}"
                 );
                 let mut inner = state.lock();
                 inner.last_outcome = Some(format!("error:config_read:{err}"));
+                inner.next_run_at = Some(now_plus_minutes(interval_minutes));
+                continue;
+            }
+            Err(join_err) => {
+                log::warn!(
+                    "[sync_scheduler] blocking config task failed (keeping scheduler alive): {join_err}"
+                );
+                let mut inner = state.lock();
+                inner.last_outcome = Some(format!("error:config_read:{join_err}"));
                 inner.next_run_at = Some(now_plus_minutes(interval_minutes));
                 continue;
             }
@@ -546,7 +560,11 @@ async fn scheduler_loop(
 
         match evaluate_gate(&environment) {
             Err(reason) => {
-                let _ = append_skip_journal(&project_path, reason);
+                let journal_project = project_path.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    append_skip_journal(&journal_project, reason)
+                })
+                .await;
                 let mut inner = state.lock();
                 inner.last_outcome = Some(format!("skip:{}", reason.as_str()));
                 if reason == SkipReason::Disabled {
