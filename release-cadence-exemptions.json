@@ -408,6 +408,17 @@
         "same-day-duplicate",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.47.1",
+      "reason": "用户于 2026-12-17 明确指令「打包发布最新的正式版」并在核验 Draft 资产与门禁结果后明确批准登记 v2.47.1 节奏豁免以晋升为 Latest 正式版。版本内容：全维度工程完备性收口与安全/体验补丁版（根治窗口关闭 ACL 与双弹窗冲突 DEF-01 并补齐桌面烟测 Check #13、内置 TrueType NotoSerifCJKsc-Regular.ttf 启用默认 PDF 真子集化、建项/欢迎向导三档深度方案与 6 大工作室默认抽屉、编辑器 Slash 命令与内联 Hunk Diff、审查中心 L9 只读报告视图、paper-ink 五主题 WCAG 2.1 AA 零违例、升级 vite 清零高危漏洞 GHSA-p4f5-76q4-ffq7、补强 Rust 覆盖率至基线之上，并将全仓 TS 覆盖率双双推破 97.0%/99.5% 终态目标）。规则事实（UTC 2026-12-17）：因 patchFastTrack 策略自 v2.48.0 起生效，且同日（2026-12-17，ISO 周 2026-12-14）已有不同 tag 的 v2.47.0 发布及近 30 天历史高频发布，故触发 weekly-stable / same-day-duplicate / thirty-day-stable；未移动或删除任何已发布 tag。提交 4097ba8a 上远端 Release CI（49992366130，18/18 Release CI Gate + Build signed Windows x64 + stage-release-draft）、主干 CI（49992351494）与文档站部署（49992351528）三线全绿，4/4 Windows 签名资产完整并已于本机实测升级至 2.47.1。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-17",
+      "scope": [
+        "weekly-stable",
+        "same-day-duplicate",
+        "thirty-day-stable"
+      ]
     }
   ]
 }
