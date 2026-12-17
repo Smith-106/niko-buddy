@@ -1078,6 +1078,11 @@ describe("list_anti_ai_rules / update_anti_ai_rule / delete_anti_ai_rule", () =>
 
     expect(await tool.generatePreview?.({ action: "patch_draft", draftId: "d-1" })).toContain("(d-1)")
 
+    expect(tool.parameters.status.enum).toEqual(["all", "draft", "confirming", "saving", "saved", "failed"])
+    expect(tool.parameters.status.description).toContain("confirming / saving / saved / failed")
+    expect(tool.parameters.status.description).not.toContain("accepted")
+    expect(tool.parameters.status.description).not.toContain("discarded")
+
     const listed = JSON.parse(await tool.execute({ action: "list_drafts" })) as { ok: boolean; total: number }
     expect(listed.ok).toBe(true)
     expect(listed.total).toBe(1)

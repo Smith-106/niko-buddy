@@ -22,7 +22,15 @@ const DEFAULT_DRAFT_LIST_LIMIT = 30
 const MAX_DRAFT_LIST_LIMIT = 100
 const DEFAULT_DRAFT_READ_LINES = 200
 const MAX_DRAFT_READ_LINES = 500
-const DRAFT_STATUS_FILTERS = new Set(["all", "draft", "confirming", "saving", "saved", "failed"])
+export const DRAFT_STATUS_FILTER_VALUES = [
+  "all",
+  "draft",
+  "confirming",
+  "saving",
+  "saved",
+  "failed",
+] as const
+export const DRAFT_STATUS_FILTERS = new Set<string>(DRAFT_STATUS_FILTER_VALUES)
 
 export interface SurgicalDraftDeps {
   listDrafts?: (projectPath: string) => Promise<ChapterDraft[]>
@@ -54,7 +62,7 @@ export async function handleSurgicalListDrafts(
 ): Promise<string> {
   const rawStatus = asNonEmptyStr(params.status) ?? "draft"
   if (!DRAFT_STATUS_FILTERS.has(rawStatus)) {
-    return `错误：list_drafts 的 status 仅支持 all / draft / confirming / saving / saved / failed，收到「${rawStatus}」。`
+    return `错误：list_drafts 的 status 仅支持 ${DRAFT_STATUS_FILTER_VALUES.join(" / ")}，收到「${rawStatus}」。`
   }
   const offset = asClampedInt(params.offset, 0, 0, 10_000)
   const limit = asClampedInt(params.limit, DEFAULT_DRAFT_LIST_LIMIT, 1, MAX_DRAFT_LIST_LIMIT)

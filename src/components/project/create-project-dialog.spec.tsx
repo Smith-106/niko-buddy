@@ -21,7 +21,12 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { CreateProjectDialog } from "./create-project-dialog"
 import { WELCOME_WIZARD_TONE_KEY } from "./welcome-wizard"
-import type { ApplyOutOfBoxWritingPresetResult, OutOfBoxWritingPresetId } from "@/lib/novel/skills"
+import type {
+  ApplyOutOfBoxWritingPresetResult,
+  ApplyWriterDepthProfileResult,
+  OutOfBoxWritingPresetId,
+  WriterDepthProfileId,
+} from "@/lib/novel/skills"
 import type { WikiProject } from "@/types/wiki"
 
 const mocks = vi.hoisted(() => {
@@ -62,6 +67,13 @@ const mocks = vi.hoisted(() => {
       applied: presetId !== "none",
       presetId,
       ...(presetId === "none" ? { skipped: true } : {}),
+    })),
+    applyWriterDepthProfileBestEffort: vi.fn<
+      (projectPath: string, profileId: WriterDepthProfileId) => Promise<ApplyWriterDepthProfileResult>
+    >(async (_projectPath, profileId) => ({
+      applied: true,
+      profileId,
+      readinessScore: 100,
     })),
     onCreated: vi.fn(),
     onOpenChange: vi.fn(),
@@ -130,6 +142,8 @@ vi.mock("@/lib/novel/skills", async (importOriginal) => {
     ...actual,
     applyOutOfBoxWritingPresetBestEffort: (...args: [string, OutOfBoxWritingPresetId]) =>
       mocks.applyOutOfBoxWritingPresetBestEffort(...args),
+    applyWriterDepthProfileBestEffort: (...args: [string, WriterDepthProfileId]) =>
+      mocks.applyWriterDepthProfileBestEffort(...args),
   }
 })
 
@@ -184,6 +198,11 @@ beforeEach(() => {
     applied: presetId !== "none",
     presetId,
     ...(presetId === "none" ? { skipped: true } : {}),
+  }))
+  mocks.applyWriterDepthProfileBestEffort.mockImplementation(async (_projectPath, profileId) => ({
+    applied: true,
+    profileId,
+    readinessScore: 100,
   }))
 })
 
@@ -781,6 +800,41 @@ describe("CreateProjectDialog", () => {
     expect(mocks.onCreated).toHaveBeenLastCalledWith(
       { id: "proj-1", name: "Novel", path: "C:\\books\\novel" },
       { landingView: "antigravityAcp" },
+    )
+    expect(mocks.applyWriterDepthProfileBestEffort).toHaveBeenCalledWith(
+      "proj-1",
+      "C:/books/novel",
+      "balanced_pro",
+      expect.any(Object),
+    )
+  })
+
+  it("DEF-08：长篇深度档位默认选中 6/6 就绪档位，手动切换后随建项持久化", async () => {
+    mocks.wikiState.novelMode = true
+    renderDialog(true)
+    await flushAsync()
+
+    expect(screen.getByTestId("create-project-depth-profile-picker")).toBeInTheDocument()
+    expect(screen.getByTestId("depth-profile-option-balanced_pro")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("create-project-depth-readiness-badge")).toBeInTheDocument()
+    expect(mocks.t).toHaveBeenCalledWith("novel.settings.writerDepthReadiness", {
+      active: 6,
+      total: 6,
+      score: 100,
+    })
+
+    fireEvent.click(screen.getByTestId("depth-profile-option-deep_craft"))
+    expect(screen.getByTestId("depth-profile-option-deep_craft")).toHaveAttribute("aria-pressed", "true")
+
+    fireEvent.change(nameInput(), { target: { value: "DeepCraftBook" } })
+    fireEvent.submit(formOf())
+    await flushAsync()
+
+    expect(mocks.applyWriterDepthProfileBestEffort).toHaveBeenLastCalledWith(
+      "proj-1",
+      "C:/books/novel",
+      "deep_craft",
+      expect.any(Object),
     )
   })
 })

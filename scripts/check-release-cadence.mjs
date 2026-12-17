@@ -27,6 +27,56 @@ const DEFAULT_REPO = "Smith-106/niko-buddy"
 const EXEMPTIONS_PATH = join(ROOT, "release-cadence-exemptions.json")
 const DAY_MS = 24 * 60 * 60 * 1000
 const THIRTY_DAY_LIMIT = 4
+const PATCH_THIRTY_DAY_LIMIT = 8
+
+/**
+ * 解析 SemVer 版本层级，用于分级发布节奏治理（避免 patch 热修复触发手动豁免膨胀）：
+ * - prerelease: 含连字符预发布标签（如 v2.48.0-rc.1）
+ * - major: X.0.0
+ * - minor: X.Y.0 (Y > 0)
+ * - patch: X.Y.Z (Z > 0)
+ */
+export function classifySemverRelease(tagName) {
+  const m = String(tagName ?? "").match(/^v(\d+)\.(\d+)\.(\d+)(?:-([\w.]+))?$/)
+  if (!m) return "unknown"
+  if (m[4]) return "prerelease"
+  const minor = Number(m[2])
+  const patch = Number(m[3])
+  if (patch > 0) return "patch"
+  if (minor > 0) return "minor"
+  return "major"
+}
+
+export function compareSemverTags(a, b) {
+  const pa = String(a ?? "").match(/^v(\d+)\.(\d+)\.(\d+)/)
+  const pb = String(b ?? "").match(/^v(\d+)\.(\d+)\.(\d+)/)
+  if (!pa || !pb) return 0
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number(pa[i]) - Number(pb[i])
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+/** 审计豁免登记表的历史体量与按规则分布（可见性治理，不静默隐藏）。 */
+export function auditExemptions(exemptions = [], releases = []) {
+  const stables = stableReleases(releases)
+  const byRule = {}
+  for (const ex of exemptions) {
+    const scopes = Array.isArray(ex?.scope) && ex.scope.length > 0 ? ex.scope : ["all"]
+    for (const rule of scopes) {
+      byRule[rule] = (byRule[rule] ?? 0) + 1
+    }
+  }
+  const uniqueTags = new Set(exemptions.map((e) => e?.tag).filter(Boolean))
+  return {
+    totalEntries: exemptions.length,
+    uniqueExemptedTags: uniqueTags.size,
+    stableTotal: stables.length,
+    exemptionRatio: stables.length > 0 ? Number((uniqueTags.size / stables.length).toFixed(4)) : 0,
+    byRule,
+  }
+}
 
 /** UTC 时区下的 YYYY-MM-DD（消除本机时区漂移）。 */
 export function localDay(iso) {
@@ -55,41 +105,66 @@ export function stableReleases(releases) {
 }
 
 export function readExemptions(path = EXEMPTIONS_PATH) {
-  if (!existsSync(path)) return { exemptions: [] }
+  if (!existsSync(path)) return { exemptions: [], policy: null }
   const parsed = JSON.parse(readFileSync(path, "utf8"))
-  return { exemptions: Array.isArray(parsed.exemptions) ? parsed.exemptions : [] }
+  return {
+    exemptions: Array.isArray(parsed.exemptions) ? parsed.exemptions : [],
+    policy: parsed.policy && typeof parsed.policy === "object" ? parsed.policy : null,
+  }
 }
 
 export function exemptionFor(exemptions, tag, rule) {
   return exemptions.find((e) => e && e.tag === tag && (!e.scope || e.scope.includes(rule)))
 }
 
+function shouldUsePatchFastTrack(targetTag, options = {}) {
+  if (classifySemverRelease(targetTag) !== "patch") return false
+  if (options.semverTiers === true) return true
+  const policy = options.policy
+  if (!policy || policy.patchFastTrack !== true) return false
+  if (typeof policy.semverTiersFrom === "string" && compareSemverTags(targetTag, policy.semverTiersFrom) < 0) {
+    return false
+  }
+  return true
+}
+
 /**
  * 纯函数：只判定被审版本 targetTag 自身是否违反节奏。
- * @returns {{tag: string, rules: Array<{rule:string,detail:string,exempted?:boolean,reason?:string,approvedAt?:string}>}}
+ * 当启用 SemVer 分级策略（`options.semverTiers` 或 `policy.patchFastTrack` 且达到生效版本）时：
+ * - major / minor 严格执行 weekly ≤ 1 / same-day = 0 / 30d ≤ 4；
+ * - patch 补丁修复免除 weekly/same-day 豁免膨胀，受独立 30 天 patch 窗口上限（默认 8）约束。
+ * @returns {{tag: string, tier?: string, patchFastTrack?: boolean, rules: Array<{rule:string,detail:string,exempted?:boolean,reason?:string,approvedAt?:string}>}}
  */
-export function evaluateTarget(releases, targetTag, exemptions = []) {
+export function evaluateTarget(releases, targetTag, exemptions = [], options = {}) {
   const stables = stableReleases(releases)
   const target = stables.find((r) => r.tagName === targetTag)
   if (!target) return { tag: targetTag, rules: [], missing: true }
 
   const at = new Date(target.publishedAt)
+  const tier = classifySemverRelease(targetTag)
+  const patchFastTrack = shouldUsePatchFastTrack(targetTag, options)
+  const patchThirtyDayLimit =
+    typeof options.policy?.patchThirtyDayLimit === "number" && options.policy.patchThirtyDayLimit > 0
+      ? options.policy.patchThirtyDayLimit
+      : PATCH_THIRTY_DAY_LIMIT
   const rules = []
   const push = (rule, detail) => {
     const ex = exemptionFor(exemptions, targetTag, rule)
     rules.push(ex ? { rule, detail, exempted: true, reason: ex.reason, approvedAt: ex.approvedAt } : { rule, detail })
   }
 
-  const week = isoWeekKey(target.publishedAt)
-  const sameWeek = stables.filter((r) => isoWeekKey(r.publishedAt) === week)
-  if (sameWeek.length > 1) {
-    push("weekly-stable", `ISO 周 ${week} 有 ${sameWeek.length} 个 stable：${sameWeek.map((r) => r.tagName).join(", ")}`)
-  }
+  if (!patchFastTrack) {
+    const week = isoWeekKey(target.publishedAt)
+    const sameWeek = stables.filter((r) => isoWeekKey(r.publishedAt) === week)
+    if (sameWeek.length > 1) {
+      push("weekly-stable", `ISO 周 ${week} 有 ${sameWeek.length} 个 stable：${sameWeek.map((r) => r.tagName).join(", ")}`)
+    }
 
-  const day = localDay(target.publishedAt)
-  const sameDay = stables.filter((r) => localDay(r.publishedAt) === day)
-  if (sameDay.length > 1) {
-    push("same-day-duplicate", `${day} 有 ${sameDay.length} 个 stable：${sameDay.map((r) => r.tagName).join(", ")}`)
+    const day = localDay(target.publishedAt)
+    const sameDay = stables.filter((r) => localDay(r.publishedAt) === day)
+    if (sameDay.length > 1) {
+      push("same-day-duplicate", `${day} 有 ${sameDay.length} 个 stable：${sameDay.map((r) => r.tagName).join(", ")}`)
+    }
   }
 
   const windowStart = new Date(at.getTime() - 30 * DAY_MS)
@@ -97,11 +172,19 @@ export function evaluateTarget(releases, targetTag, exemptions = []) {
     const t = new Date(r.publishedAt)
     return t >= windowStart && t <= at
   })
-  if (inWindow.length > THIRTY_DAY_LIMIT) {
+  if (patchFastTrack) {
+    const patchInWindow = inWindow.filter((r) => classifySemverRelease(r.tagName) === "patch")
+    if (patchInWindow.length > patchThirtyDayLimit) {
+      push(
+        "thirty-day-patch",
+        `发布前 30 天 patch stable ${patchInWindow.length} 个（上限 ${patchThirtyDayLimit}）：${patchInWindow.map((r) => r.tagName).join(", ")}`,
+      )
+    }
+  } else if (inWindow.length > THIRTY_DAY_LIMIT) {
     push("thirty-day-stable", `发布前 30 天 stable ${inWindow.length} 个（上限 ${THIRTY_DAY_LIMIT}）：${inWindow.map((r) => r.tagName).join(", ")}`)
   }
 
-  return { tag: targetTag, rules }
+  return { tag: targetTag, tier, ...(patchFastTrack ? { patchFastTrack: true } : {}), rules }
 }
 
 /** 全体历史审计（INFO，不影响退出码）。 */
@@ -250,7 +333,14 @@ export function readDraftAssetPages(pages) {
 }
 
 /** 模拟晋升未发布的 stable 草稿，不修改发行列表。 */
-export function evaluateDraftPromotion(releases, targetTag, assetNames, publishedAt, exemptions = []) {
+export function evaluateDraftPromotion(
+  releases,
+  targetTag,
+  assetNames,
+  publishedAt,
+  exemptions = [],
+  options = {},
+) {
   const candidates = releases.filter((r) => r.tagName === targetTag)
   const target = candidates[0]
   if (candidates.length !== 1 || !target?.isDraft || target.isPrerelease || target.publishedAt || target.isLatest) {
@@ -266,7 +356,7 @@ export function evaluateDraftPromotion(releases, targetTag, assetNames, publishe
   const assetProblems = expected.filter((name) => !names.includes(name)).map((name) => `Missing ${name}`)
   if (names.length !== expected.length && assetProblems.length === 0) assetProblems.push("Unexpected draft asset set")
   const projected = releases.map((r) => (r === target ? { ...r, isDraft: false, publishedAt } : r))
-  return { gate: evaluateTarget(projected, targetTag, exemptions), assetProblems }
+  return { gate: evaluateTarget(projected, targetTag, exemptions, options), assetProblems }
 }
 
 /** 被审 tag 不占 Latest 槽位时，prerelease 标记不算资产问题。 */
@@ -461,22 +551,22 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
       draftPromotion,
     })
   }
-  const { exemptions } = readExemptions()
-  let gate = evaluateTarget(releases, targetTag, exemptions)
+  const { exemptions, policy } = readExemptions()
+  let gate = evaluateTarget(releases, targetTag, exemptions, { policy })
   const history = auditHistory(releases)
 
   let assetProblems = []
   if (draftPromotion) {
     const promotionTime = new Date().toISOString()
     // No asset lookup by draft tag; bind the asset read to the unpublished release ID.
-    const candidate = evaluateDraftPromotion(releases, targetTag, [], promotionTime, exemptions)
+    const candidate = evaluateDraftPromotion(releases, targetTag, [], promotionTime, exemptions, { policy })
     gate = candidate.gate
     if (gate.missing) {
       assetProblems = candidate.assetProblems
     } else {
       try {
         const names = readDraftAssetPages(JSON.parse(run("gh", ["api", "--paginate", "--slurp", `repos/${repo}/releases/${target.id}/assets?per_page=100`])))
-        ;({ gate, assetProblems } = evaluateDraftPromotion(releases, targetTag, names, promotionTime, exemptions))
+        ;({ gate, assetProblems } = evaluateDraftPromotion(releases, targetTag, names, promotionTime, exemptions, { policy }))
       } catch (err) {
         assetProblems = [`资产读取失败：${err.message}`]
       }

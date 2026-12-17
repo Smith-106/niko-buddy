@@ -49,6 +49,7 @@
     "eval:gov": "node scripts/eval-gov-gate.mjs",
     "eval:gov:gate": "node scripts/eval-gov-gate.mjs --report-dir .tmp/eval-gov --verify-adapter",
     "eval:gov:gate:raw": "node scripts/eval-gov-gate.mjs --raw --report-dir .tmp/eval-gov --verify-adapter --baseline docs/p0/gov-seed/eval-gov-baseline.json",
+    "eval:l9:self-check": "node scripts/track-l9-calibrate.mjs --self-check",
     "eval:multi-scorer": "node scripts/eval/multi-scorer.mjs",
     "bench:startup": "vitest run src/test-helpers/startup.bench.ts",
     "test:coverage": "node scripts/run-coverage.mjs",

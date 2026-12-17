@@ -304,7 +304,22 @@
       "thrillDashboard": "爽点仪表盘",
       "techniquePanel": "技法面板",
       "wishDrive": "卡文引导",
-      "styleRadar": "风格节奏雷达"
+      "styleRadar": "风格节奏雷达",
+      "l9Calibration": "L9 判官校准"
+    },
+    "l9Calibration": {
+      "title": "Track L9 跨模型判官校准报告",
+      "subtitle": "只读离线校验（零 LLM）：导入或粘贴 L9 JSON 样本，核验 P0 一致性 > P1 去 AI 味 > P2 质量门禁与跨评委一致性。",
+      "loadDemo": "载入离线演示样本",
+      "inputLabel": "L9 校准样本 JSON",
+      "inputPlaceholder": "{\"samples\": [...], \"mechanicalGates\": [...]}",
+      "emptyHint": "尚未载入 L9 样本 JSON。请粘贴真实多厂商评委导出结果，或点击右上角载入离线演示样本。",
+      "demoNotice": "当前展示为离线合成演示样本，仅用于核验校准算法与视图，不代表真实书稿 LLM 评分。",
+      "bookMedian": "全书中位",
+      "rawAgreement": "校准前跨评委一致性",
+      "calibratedAgreement": "校准后跨评委一致性",
+      "chaptersTitle": "分章门禁与校准分",
+      "pairwiseTitle": "Bradley-Terry 胜率排序"
     },
     "closeCraft": "关闭技法面板",
     "bookOptimizationTab": "整书优化",
@@ -510,6 +525,7 @@
       "toneScifi": "科幻星际",
       "toneRealistic": "现实情感 / 群像",
       "toneGeneral": "自由创作 / 未定",
+      "depthLabel": "开箱深度档位（默认 100% 激活）",
       "createAction": "新建小说项目",
       "openAction": "打开已有目录",
       "step2Title": "模型配置或零 API Key 官方 ACP 就绪",
@@ -600,6 +616,8 @@
     "writingPresetLabel": "开箱写作预设",
     "writingPresetNone": "暂不应用预设",
     "writingPresetHint": "建项后自动配置对应流派的技法技能与提示词，后续可随时在设置中切换或回滚。",
+    "depthProfileLabel": "开箱深度能力档位",
+    "depthProfileHint": "默认推荐「口碑连载」一键激活 6/6 核心深度写作能力（100% 就绪），不改动高级实验开关。",
     "writingPresetRecommended": "推荐",
     "writingPreset": {
       "commercial-thrill": {
@@ -2666,6 +2684,8 @@
       "groupMaint": "维护",
       "groupReview": "审改",
       "groupTools": "创作工具",
+      "writerStudiosDrawer": "创作工作室",
+      "writerStudiosHint": "展开工作台与 6 大独立创作工作室（2 步直达）",
       "fanficMerge": "同人正典合并",
       "dataManager": "项目清理与重置",
       "workbench": "工作台",
@@ -6796,6 +6816,20 @@
     "draftDiffNewFileHint": "目标正式章尚不存在，采纳后将新建该文件。",
     "draftDiffNoChanges": "草稿内容与目标正式章完全一致，无差异行。",
     "draftDiffChangedLines": "共 {{count}} 处行差异",
+    "draftDiffViewToggleAria": "切换差异对比视图",
+    "draftDiffViewFull": "全文对比",
+    "draftDiffViewHunk": "逐块审阅",
+    "draftHunkLabel": "变更块 #{{index}}（约第 {{line}} 行）",
+    "draftHunkAccept": "接受此块",
+    "draftHunkReject": "保留原稿",
+    "draftHunkSummary": "共 {{total}} 个变更块 · 已接受 {{accepted}} · 保留原稿 {{rejected}}",
+    "draftHunkAcceptAll": "全部接受",
+    "draftHunkRejectAll": "全部保留原稿",
+    "draftHunkCopyMerged": "复制合并稿",
+    "draftHunkSaveMerged": "存为新草稿",
+    "draftHunkSavedAsDraft": "已按逐块选择生成新修订草稿，请审阅并确认采纳",
+    "draftHunkSaveFailed": "保存逐块合并草稿失败：{{message}}",
+    "draftHunkCopied": "已复制逐块合并正文到剪贴板",
     "draftDiffBefore": "原正式章",
     "draftDiffAfter": "新草稿",
     "draftDiffLoadFailed": "读取既有正式章失败：{{message}}",
@@ -7739,6 +7773,43 @@
     "selectionToolbar": {
       "polish": "AI润色",
       "deAi": "去AI味"
+    },
+    "slash": {
+      "menuAriaLabel": "写作斜杠命令菜单",
+      "heading": "斜杠写作命令",
+      "noMatches": "没有匹配的写作命令",
+      "keyboardHint": "↑↓ 选择 · Enter 执行 · Esc 关闭",
+      "draftFirstHint": "Draft-first 安全通道",
+      "cmd": {
+        "scene": {
+          "label": "插入场景转场",
+          "desc": "插入场景分隔线与新场景标题占位"
+        },
+        "dialogue": {
+          "label": "插入人物对话块",
+          "desc": "插入双引号对话段落框架"
+        },
+        "foreshadow": {
+          "label": "埋设伏笔标注",
+          "desc": "插入仅作者可见的 HTML 注释伏笔标记"
+        },
+        "beat": {
+          "label": "插入冲突节拍卡",
+          "desc": "标注本段目标、阻力与情绪转折"
+        },
+        "sensory": {
+          "label": "插入感官细节锚点",
+          "desc": "提示补足视觉、听觉、气味与触感细节"
+        },
+        "polish": {
+          "label": "AI 润色当前段落",
+          "desc": "走 Draft-first 通道润色当前所在段落"
+        },
+        "deai": {
+          "label": "去 AI 味改写当前段",
+          "desc": "走 Draft-first 通道消除当前段落的机械感"
+        }
+      }
     },
     "wikilink": {
       "autocompleteLabel": "双链页面联想候选",

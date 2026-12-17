@@ -31,6 +31,9 @@ vi.mock("@/components/novel/wish-drive", () => ({
 vi.mock("@/components/novel/style-radar-panel", () => ({
   StyleRadarPanel: () => <div data-testid="drawer-style-radar" />,
 }))
+vi.mock("./l9-calibration-report-panel", () => ({
+  L9CalibrationReportPanel: () => <div data-testid="drawer-l9-calibration" />,
+}))
 
 import { ReviewCenterDrawers, type CraftTab, type StoryboardTab } from "./review-center-drawers"
 
@@ -119,9 +122,9 @@ describe("ReviewCenterDrawers · REV2-030 WAI-ARIA tablist/tabpanel 契约", () 
     const tablist = screen.getByRole("tablist")
     expect(tablist.getAttribute("aria-label")).toBeTruthy()
     const tabs = screen.getAllByRole("tab")
-    expect(tabs).toHaveLength(5)
+    expect(tabs).toHaveLength(6)
 
-    const [arcTab, thrillTab, , , styleTab] = tabs
+    const [arcTab, thrillTab, , , styleTab, l9Tab] = tabs
     const panel = screen.getByRole("tabpanel")
     expect(arcTab).toHaveAttribute("aria-selected", "true")
     expect(arcTab).toHaveAttribute("tabindex", "0")
@@ -137,13 +140,14 @@ describe("ReviewCenterDrawers · REV2-030 WAI-ARIA tablist/tabpanel 契约", () 
     expect(screen.getByTestId("drawer-thrill-dashboard")).toBeInTheDocument()
 
     fireEvent.keyDown(thrillTab, { key: "End" })
+    expect(onCraftChange).toHaveBeenLastCalledWith("l9-calibration")
+    expect(document.activeElement).toBe(l9Tab)
+    expect(screen.getByTestId("drawer-l9-calibration")).toBeInTheDocument()
+
+    fireEvent.keyDown(l9Tab, { key: "ArrowLeft" })
     expect(onCraftChange).toHaveBeenLastCalledWith("style-radar")
     expect(document.activeElement).toBe(styleTab)
     expect(screen.getByTestId("drawer-style-radar")).toBeInTheDocument()
-
-    fireEvent.keyDown(styleTab, { key: "ArrowLeft" })
-    expect(onCraftChange).toHaveBeenLastCalledWith("wish-drive")
-    expect(screen.getByTestId("drawer-wish-drive")).toBeInTheDocument()
 
     fireEvent.keyDown(window, { key: "Escape" })
     expect(onClose).toHaveBeenCalledTimes(1)

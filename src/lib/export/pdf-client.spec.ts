@@ -8,7 +8,7 @@ const invokeMock = vi.hoisted(() => vi.fn(async (_cmd: string, _args: unknown) =
   target: "exports/book.pdf",
   pages: 3,
   paragraphs: 2,
-  font: "NotoSerifCJKsc-Regular.otf",
+  font: "NotoSerifCJKsc-Regular.ttf",
   line_height_ratio: 1.5,
   bytes_written: 1024,
 })))

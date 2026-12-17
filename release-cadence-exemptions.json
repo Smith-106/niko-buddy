@@ -1,5 +1,10 @@
 {
-  "$comment": "RELEASING 节奏硬检豁免登记表。每条豁免必须有用户明确批准 + 理由 + 生效范围（scope 取 weekly-stable / same-day-duplicate / thirty-day-stable / trunk）；未登记或 scope 未覆盖的违规一律判 FAIL。",
+  "$comment": "RELEASING 节奏硬检豁免登记表。历史已批准的 40 条豁免作为只读审计档案保留；自 v2.48.0 起启用 SemVer 分级节奏策略（patchFastTrack=true，patch 补丁受独立 30 天上限 8 约束，不再引发豁免表膨胀；minor/major 仍严格受周/日/30 天硬门约束）。",
+  "policy": {
+    "semverTiersFrom": "v2.48.0",
+    "patchFastTrack": true,
+    "patchThirtyDayLimit": 8
+  },
   "exemptions": [
     {
       "tag": "v2.17.1",

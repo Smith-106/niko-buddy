@@ -13,8 +13,8 @@ import { toErrorMessage } from "@/lib/utils";
 export const DATA_SECTIONS = [".novel", "QM", ".niko-buddy", "backups"] as const;
 /** 行距倍数（与 Rust 侧 `LINE_HEIGHT_RATIO` 一致）。 */
 export const LINE_HEIGHT_RATIO = 1.5;
-/** 内嵌中文字体文件名。 */
-export const CJK_FONT_FILE = "NotoSerifCJKsc-Regular.otf";
+/** 内嵌中文字体文件名（TrueType 轮廓，默认触发 PDF 真实字体子集化）。 */
+export const CJK_FONT_FILE = "NotoSerifCJKsc-Regular.ttf";
 /** 后端路径越界错误前缀。 */
 export const PATH_INSIDE_DATA_SECTION_PREFIX = "PDF_EXPORT_PATH_INSIDE_DATA_SECTION";
 

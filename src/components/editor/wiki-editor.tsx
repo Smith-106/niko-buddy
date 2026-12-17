@@ -10,7 +10,8 @@ import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { BacklinksPanel } from "@/components/editor/backlinks-panel"
 import { WikilinkAutocompletePopover } from "@/components/editor/wikilink-autocomplete"
-import { useWritingWikilinkAutocomplete } from "@/components/editor/use-writing-wikilink-autocomplete"
+import { SlashCommandMenu } from "@/components/editor/slash-command-menu"
+import { useWritingAutocompleteOverlays } from "@/components/editor/use-editor-slash-commands"
 import { normalizePath } from "@/lib/path-utils"
 import { ChapterGatingProgress } from "./wiki-gating-progress"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -432,7 +433,7 @@ function WritingTextareaOverlays({
   selectionActionDisabled,
   onSelectionAction,
   onTriggerSelectionAction,
-  wikilink,
+  overlays,
 }: {
   selection: ChapterBodySelection | null
   toolbarPosition: FloatingToolbarPosition | null
@@ -443,8 +444,9 @@ function WritingTextareaOverlays({
     activeSelection: ChapterBodySelection,
     handler: (action: ChapterSelectionAction, selection: ChapterBodySelection) => void,
   ) => void
-  wikilink: ReturnType<typeof useWritingWikilinkAutocomplete>
+  overlays: ReturnType<typeof useWritingAutocompleteOverlays>
 }) {
+  const { wikilink, slash } = overlays
   return (
     <>
       {selection && toolbarPosition && onSelectionAction ? (
@@ -466,6 +468,17 @@ function WritingTextareaOverlays({
           onSelect={wikilink.insertCandidate}
           onHoverIndex={wikilink.setActiveIndex}
           onDismiss={wikilink.dismiss}
+        />
+      ) : null}
+      {!wikilink.isOpen && slash.isOpen && slash.position ? (
+        <SlashCommandMenu
+          commands={slash.commands}
+          activeIndex={slash.activeIndex}
+          query={slash.query}
+          position={slash.position}
+          onSelect={slash.executeCommand}
+          onHoverIndex={slash.setActiveIndex}
+          onDismiss={slash.dismiss}
         />
       ) : null}
     </>
@@ -712,7 +725,7 @@ function WritingTextarea({
     scrollWritingTextareaToLine(textarea, start, end, Math.max(0, hint.line - 1), refreshSelection)
   }, [refreshSelection])
 
-  const wikilink = useWritingWikilinkAutocomplete({
+  const overlays = useWritingAutocompleteOverlays({
     value,
     heading,
     textareaRef,
@@ -721,6 +734,8 @@ function WritingTextarea({
     rebuild,
     scheduleRaf,
     resize,
+    onSelectionAction,
+    selectionActionDisabled,
   })
 
   return (
@@ -732,7 +747,7 @@ function WritingTextarea({
         selectionActionDisabled={selectionActionDisabled}
         onSelectionAction={onSelectionAction}
         onTriggerSelectionAction={triggerSelectionAction}
-        wikilink={wikilink}
+        overlays={overlays}
       />
       <textarea
         ref={textareaRef}
@@ -745,27 +760,27 @@ function WritingTextarea({
           setToolbarPosition(null)
           markDirty()
           rebuild(heading, next)
-          wikilink.syncFromTextarea(next, e.currentTarget)
+          overlays.syncFromTextarea(next, e.currentTarget)
         }}
         onSelect={refreshSelection}
         onMouseUp={(e) => {
           refreshSelection()
-          wikilink.handleCtrlClick(e)
+          overlays.wikilink.handleCtrlClick(e)
         }}
         onKeyUp={refreshSelection}
         onBlur={() => {
           scheduleBlurClear(() => {
             const active = document.activeElement
-            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true'], [data-wikilink-autocomplete='true']")) {
+            if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true'], [data-wikilink-autocomplete='true'], [data-slash-command-menu='true']")) {
               return
             }
             setSelection(null)
             setToolbarPosition(null)
-            wikilink.dismiss()
+            overlays.dismissAll()
           })
         }}
         onKeyDown={(event) => {
-          if (wikilink.handleKeyDown(event)) return
+          if (overlays.handleKeyDown(event)) return
           insertIndentedNewlineOnEnter({
             event,
             value,
@@ -779,11 +794,7 @@ function WritingTextarea({
           })
         }}
         className="w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[1.0625rem] leading-[1.95] tracking-[0.015em] text-foreground outline-none focus-visible:shadow-none"
-        style={{ 
-          fontFamily: "inherit",
-          minHeight: "100%",
-          height: "auto"
-        }}
+        style={{ fontFamily: "inherit", minHeight: "100%", height: "auto" }}
         spellCheck={false}
       />
     </div>

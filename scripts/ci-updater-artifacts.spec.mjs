@@ -319,6 +319,23 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     const crossJob = ci.jobs["cross-platform-rust-check"]
     expect(crossJob).toBeTruthy()
     expect(crossJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
+    const crossRustRun = (crossJob.steps ?? []).map((s) => s.run ?? "").join("\n")
+    expect(crossRustRun).toContain("cargo test --lib --tests --features test-vault-stub")
+
+    const crossE2eJob = ci.jobs["cross-platform-e2e"]
+    expect(crossE2eJob).toBeTruthy()
+    expect(crossE2eJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
+    expect(crossE2eJob["runs-on"]).toBe("${{ matrix.os }}")
+
+    const unsignedCrossRaw = readFileSync(
+      new URL("../.github/workflows/cross-platform-unsigned.yml", import.meta.url),
+      "utf8",
+    )
+    const unsignedCross = load(unsignedCrossRaw)
+    expect(Object.keys(unsignedCross.on ?? {})).toEqual(["workflow_dispatch"])
+    expect(unsignedCrossRaw).not.toContain("secrets.")
+    const unsignedInclude = unsignedCross.jobs?.["build-unsigned-cross-platform"]?.strategy?.matrix?.include ?? []
+    expect(unsignedInclude.map((item) => item.platform)).toEqual(expect.arrayContaining(["macos", "linux"]))
   })
 })
 

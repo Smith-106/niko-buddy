@@ -553,6 +553,7 @@ export {
   CALIBRATED_SEVERITY_DEDUCTION, scoreReviewResults, persistRevisionFeedbackForChapter,
   pickRevisionFeedbackFromLintResults, startNovelReviewRun, startSixDimensionReviewRun,
   detectArcProgression, MAX_FILES_PER_BATCH, assessSafety, changedFilesOnly, diffLines, summarize,
+  applyHunkDecisions, buildDiffHunks, summarizeHunkDecisions,
   BATCH_REPLACE_OP, applyBatchReplace, buildEdgesFromPlan, isGateDenied, isGateRequireConfirm,
   isPlanBlockedByCanonGate, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace,
   loadProjectChaptersForFactCheck, numericFindingsToReviewResults, runFactCheckMechanicalPreflight,

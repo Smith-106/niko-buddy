@@ -329,7 +329,7 @@ export const MOCK_INIT = `
             return Promise.reject(new Error("PDF_EXPORT_PATH_INSIDE_DATA_SECTION: target '" + target + "' is inside a data section"));
           }
           F[target] = "pdf-bytes";
-          return { target: target, pages: 1, paragraphs: ((args && args.paragraphs) || []).length, font: "NotoSerifCJKsc-Regular.otf", line_height_ratio: 1.5, bytes_written: 20480 };
+          return { target: target, pages: 1, paragraphs: ((args && args.paragraphs) || []).length, font: "NotoSerifCJKsc-Regular.ttf", line_height_ratio: 1.5, bytes_written: 20480 };
         }
         case "batch_replace_preview":
           window.__MOCK_BATCH_REPLACE__ = { cmd: cmd, args: args };

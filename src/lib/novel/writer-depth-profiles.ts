@@ -13,7 +13,9 @@
 
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { logger, redactLogText, toErrorMessage } from "@/lib/utils"
 import type { NovelConfig } from "@/types/app-config"
+import { persistNovelConfigPatch } from "./novel-config-persist"
 
 export type WriterDepthProfileId = "fast_serial" | "balanced_pro" | "deep_craft"
 
@@ -199,5 +201,69 @@ export function assessWriterCapabilityReadiness(
     tier,
     activeKeys,
     inactiveKeys,
+  }
+}
+
+export interface ApplyWriterDepthProfileResult {
+  applied: boolean
+  profileId: WriterDepthProfileId
+  readinessScore: number
+  error?: string
+}
+
+export interface ApplyWriterDepthProfileDeps {
+  prev?: NovelConfig
+  apply?: (patch: Partial<NovelConfig>) => void
+  persist?: typeof persistNovelConfigPatch
+}
+
+/** 根据开箱写作流派预设推荐最匹配的深度能力档位（默认 balanced_pro：6/6 核心深度能力 100% 激活）。 */
+export function resolveRecommendedDepthProfileId(
+  presetId?: string | null,
+): WriterDepthProfileId {
+  switch (presetId) {
+    case "cuttlefish-mystery":
+    case "literary-wuxia-history":
+      return "deep_craft"
+    case "commercial-thrill":
+    case "deathgame-puzzle":
+    case "none":
+    default:
+      return "balanced_pro"
+  }
+}
+
+/**
+ * 以 best-effort 方式将选定深度写作档位持久化写入新建项目配置（走 persistNovelConfigPatch 单一写入口）：
+ * - 绝不触碰 DEFAULT_NOVEL_CONFIG 与 ADR-48 锁死项（dualKbRoutingEnabled / usefulnessRerankEnabled）；
+ * - 失败经 redactLogText 脱敏记 warn，永不阻断建项流程。
+ */
+export async function applyWriterDepthProfileBestEffort(
+  projectId: string,
+  projectPath: string,
+  profileId: WriterDepthProfileId,
+  deps: ApplyWriterDepthProfileDeps = {},
+): Promise<ApplyWriterDepthProfileResult> {
+  const patch = buildWriterDepthProfilePatch(profileId)
+  const prev = deps.prev ?? { ...DEFAULT_NOVEL_CONFIG }
+  const readiness = assessWriterCapabilityReadiness({ ...prev, ...patch })
+  const persistFn = deps.persist ?? persistNovelConfigPatch
+  const applyFn = deps.apply ?? (() => {})
+  try {
+    await persistFn({
+      patch,
+      prev,
+      projectId,
+      projectPath,
+      apply: applyFn,
+    })
+    return { applied: true, profileId, readinessScore: readiness.score }
+  } catch (err) {
+    const safeError = redactLogText(toErrorMessage(err))
+    logger.warn("writer-depth-profiles", "Out-of-box writer depth profile apply failed (best-effort)", {
+      profileId,
+      error: safeError,
+    })
+    return { applied: false, profileId, readinessScore: readiness.score, error: safeError }
   }
 }

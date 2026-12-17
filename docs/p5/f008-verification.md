@@ -9,7 +9,7 @@
 |---|---|
 | 样本 PDF | `QMAI/docs/p5/f008-sample.pdf`（**生成物，不入库**：内嵌完整 CJK 字体后约 20 MB，已加入 `.gitignore`） |
 | 生成命令 | `cd QMAI/src-tauri && cargo test --lib pdfexport::exports_cjk_sample_with_embedded_font` |
-| 字体资产 | `QMAI/src-tauri/assets/fonts/NotoSerifCJKsc-Regular.otf`（24,543,080 bytes；**入库**，产品资产） |
+| 字体资产 | `QMAI/src-tauri/assets/fonts/NotoSerifCJKsc-Regular.ttf`（TrueType 资产，支持真字体子集化，3,000 字单章导出 `< 1.5 MB`；取代原 `24,543,080` bytes CFF/OTF 资产，仍保留 `.otf` 常量向下兼容） |
 | pdfium 运行时 | `QMAI/src-tauri/pdfium/pdfium.dll`（既有跟踪资产；测试靠 `pdfium_candidate_paths()` 的源码树候选自动发现，不注入环境变量） |
 
 > 体积归因（实测）：样本 1 页、仅 2 段正文，但 `/FontFile` 流内嵌**完整**字体 → 约 20 MB。入库价值为零（一条命令可再生），且会把仓库推高 20 MB，故不入库；

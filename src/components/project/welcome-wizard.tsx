@@ -2,10 +2,12 @@ import { useState } from "react"
 import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, KeyRound, Plus, ShieldCheck, Sparkles } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
+import { WRITER_DEPTH_PROFILES, type WriterDepthProfileId } from "@/lib/novel/skills"
 
 export const WELCOME_WIZARD_STEP_KEY = "niko-buddy-welcome-wizard-step"
 export const WELCOME_WIZARD_DISMISSED_KEY = "niko-buddy-welcome-wizard-dismissed"
 export const WELCOME_WIZARD_TONE_KEY = "niko-buddy-welcome-wizard-tone"
+export const WELCOME_WIZARD_DEPTH_PROFILE_KEY = "niko-buddy-welcome-wizard-depth-profile"
 
 export const WRITER_GENRE_TONES = [
   "fantasy",
@@ -45,26 +47,39 @@ function readStoredTone(): WriterGenreTone {
     : "fantasy"
 }
 
+function readStoredDepthProfile(): WriterDepthProfileId {
+  if (typeof localStorage === "undefined") return "balanced_pro"
+  const raw = localStorage.getItem(WELCOME_WIZARD_DEPTH_PROFILE_KEY)
+  return WRITER_DEPTH_PROFILES.some((p) => p.id === raw)
+    ? (raw as WriterDepthProfileId)
+    : "balanced_pro"
+}
+
 /** 清理向导本地持久化偏好（供单测与重置入口使用）。 */
 export function resetWelcomeWizardStorage(): void {
   if (typeof localStorage === "undefined") return
   localStorage.removeItem(WELCOME_WIZARD_STEP_KEY)
   localStorage.removeItem(WELCOME_WIZARD_DISMISSED_KEY)
   localStorage.removeItem(WELCOME_WIZARD_TONE_KEY)
+  localStorage.removeItem(WELCOME_WIZARD_DEPTH_PROFILE_KEY)
 }
 
 function WizardStep1Panel({
   novelMode,
   selectedTone,
+  selectedDepthProfile,
   onModeSelect,
   onToneSelect,
+  onDepthProfileSelect,
   onCreateProject,
   onOpenProject,
 }: {
   novelMode: boolean
   selectedTone: WriterGenreTone
+  selectedDepthProfile: WriterDepthProfileId
   onModeSelect: (mode: boolean) => void
   onToneSelect: (tone: WriterGenreTone) => void
+  onDepthProfileSelect: (profileId: WriterDepthProfileId) => void
   onCreateProject: () => void
   onOpenProject: () => void
 }) {
@@ -141,6 +156,31 @@ function WizardStep1Panel({
           ))}
         </div>
       </div>
+      {novelMode ? (
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">
+            {t("welcome.wizard.depthLabel", { defaultValue: "开箱深度档位（默认 100% 激活）" })}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {WRITER_DEPTH_PROFILES.map((profile) => (
+              <button
+                key={profile.id}
+                type="button"
+                data-testid={`welcome-wizard-depth-${profile.id}`}
+                aria-pressed={selectedDepthProfile === profile.id}
+                onClick={() => onDepthProfileSelect(profile.id)}
+                className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                  selectedDepthProfile === profile.id
+                    ? "border-primary bg-primary/15 font-medium text-foreground"
+                    : "border-border text-muted-foreground hover:bg-accent"
+                }`}
+              >
+                {t(`novel.settings.writerDepthProfiles.${profile.id}.label`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2 pt-1">
         <button
           type="button"
@@ -415,6 +455,9 @@ export function WelcomeWizard({
   const [dismissed, setDismissed] = useState<boolean>(readStoredDismissed)
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   const [selectedTone, setSelectedTone] = useState<WriterGenreTone>(readStoredTone)
+  const [selectedDepthProfile, setSelectedDepthProfile] = useState<WriterDepthProfileId>(
+    readStoredDepthProfile,
+  )
 
   const novelMode = setStoreNovelMode ? storeNovelMode : localNovelMode
   const isExpanded = manualExpanded ?? (!dismissed && !hasRecentProjects)
@@ -433,6 +476,13 @@ export function WelcomeWizard({
       localStorage.setItem(WELCOME_WIZARD_TONE_KEY, tone)
     }
     onToneChange?.(tone)
+  }
+
+  const handleDepthProfileSelect = (profileId: WriterDepthProfileId) => {
+    setSelectedDepthProfile(profileId)
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(WELCOME_WIZARD_DEPTH_PROFILE_KEY, profileId)
+    }
   }
 
   const handleModeSelect = (mode: boolean) => {
@@ -514,8 +564,10 @@ export function WelcomeWizard({
           <WizardStep1Panel
             novelMode={novelMode}
             selectedTone={selectedTone}
+            selectedDepthProfile={selectedDepthProfile}
             onModeSelect={handleModeSelect}
             onToneSelect={handleToneSelect}
+            onDepthProfileSelect={handleDepthProfileSelect}
             onCreateProject={onCreateProject}
             onOpenProject={onOpenProject}
           />

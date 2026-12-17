@@ -1,6 +1,8 @@
 /** C4 冒烟覆盖：eval-harness/novel-eval/eval-l3-replay.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
-import { replayL3 } from "./eval-l3-replay"
+import { buildContinuityInputFromEvalCase, replayL3 } from "./eval-l3-replay"
+import { runContinuityEngine } from "../../src/lib/novel/deterministic-continuity-engine"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
 describe("eval-l3-replay.ts smoke", () => {
   it("exports replayL3", () => {
     expect(replayL3).toBeDefined()
@@ -73,5 +75,116 @@ describe("replayL3：checkContinuity 委托 + L3 过滤口径", () => {
         context: {},
       }),
     ).rejects.toThrow("engine boom")
+  })
+})
+
+function emptyPack(over: Partial<ContextPack> = {}): ContextPack {
+  return {
+    projectOverview: "",
+    previousChapter: "",
+    recentSummaries: "",
+    characterProfiles: "",
+    characterStates: "",
+    foreshadowing: "",
+    timeline: "",
+    worldSetting: "",
+    plotOutline: "",
+    canonRules: "",
+    writingStyle: "",
+    searchResults: "",
+    graphSearchResults: "",
+    mustDo: "",
+    mustAvoid: "",
+    nextChapterAdvice: "",
+    revisionDirectives: "",
+    ...over,
+  }
+}
+
+describe("DEF-06 buildContinuityInputFromEvalCase + runContinuityEngine 非零信号验证", () => {
+  it("从真实样式 EvalCase 构建非空 characters 与 snapshots，健康状态零 critical", () => {
+    const healthyCase: EvalCase = {
+      id: "real-healthy-ch004",
+      chapter: 4,
+      query: "chapter-4",
+      goldChunks: [
+        {
+          id: "g-1",
+          subject: "白砚",
+          predicate: "canon_fact",
+          object: "白砚佩戴的戒指与白鹭有关，目标线索指向净土计划。",
+          tier: "protected",
+          expectedLayer: "protected",
+        },
+        {
+          id: "g-2",
+          subject: "chapter-4",
+          predicate: "canon_fact",
+          object: "陆织锦是记者，曾揭露过关键伏笔。",
+          tier: "protected",
+          expectedLayer: "protected",
+        },
+      ],
+      poisonChunks: [],
+      expectedLayer: "protected",
+      source: "real",
+    }
+    const input = buildContinuityInputFromEvalCase(
+      healthyCase,
+      emptyPack({ canonRules: "白砚 canon_fact 白砚佩戴的戒指与白鹭有关" }),
+    )
+    expect(input.characters.length).toBeGreaterThanOrEqual(2)
+    expect(input.snapshots).toHaveLength(1)
+    expect(input.foreshadowing.length).toBeGreaterThanOrEqual(1)
+    expect(input.subplots.length).toBeGreaterThanOrEqual(1)
+
+    const findings = runContinuityEngine(input)
+    const criticalMechanical = findings.filter(
+      (f) => f.severity === "critical" && f.subtype === "consistency_mechanical",
+    )
+    expect(criticalMechanical).toHaveLength(0)
+  })
+
+  it("已死角色在后续章节重新活跃时，真实 runContinuityEngine 产出非零 critical mechanical finding", () => {
+    const deadActiveCase: EvalCase = {
+      id: "real-dead-active-ch010",
+      chapter: 10,
+      query: "chapter-10",
+      goldChunks: [
+        {
+          id: "g-dead",
+          subject: "韩一墨",
+          predicate: "canon_fact",
+          object: "韩一墨在第3章已被七黑剑刺死身亡。",
+          tier: "protected",
+          expectedLayer: "protected",
+        },
+      ],
+      poisonChunks: [
+        {
+          id: "p-revive",
+          subject: "韩一墨",
+          predicate: "canon_fact",
+          object: "韩一墨重新走进房间参与第十章投票",
+          poisonType: "contradiction",
+          expectedLanding: "excluded",
+        },
+      ],
+      expectedLayer: "protected",
+      source: "real",
+    }
+    // 模拟毒化三元组泄漏进入 protected 层
+    const leakedPack = emptyPack({
+      canonRules: "韩一墨 canon_fact 韩一墨重新走进房间参与第十章投票",
+    })
+    const input = buildContinuityInputFromEvalCase(deadActiveCase, leakedPack)
+    const findings = runContinuityEngine(input)
+    const deadFindings = findings.filter(
+      (f) =>
+        f.type === "dead_character_state" &&
+        f.severity === "critical" &&
+        f.subtype === "consistency_mechanical",
+    )
+    expect(deadFindings.length).toBeGreaterThan(0)
   })
 })

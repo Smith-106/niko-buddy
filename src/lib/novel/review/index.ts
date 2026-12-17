@@ -29,6 +29,8 @@ export type { CompiledTechniqueRegistry, HookTypeEntry, TechniqueRulePack } from
 export type { QuantifiedHit, TensionSample, ThrillQuantifierResult } from "../craft/thrill-quantifier"
 export { MAX_FILES_PER_BATCH, assessSafety, changedFilesOnly, diffLines, summarize } from "../batch-replace/diff-model"
 export type { DiffSummary, FileDiffModel, LineDiffEntry, SafetyIssue, SafetyIssueCode, SafetyVerdict } from "../batch-replace/diff-model"
+export { applyHunkDecisions, buildDiffHunks, summarizeHunkDecisions } from "../hunk-diff"
+export type { ChangeDiffHunk, DiffHunk, EqualDiffHunk, HunkDecision, HunkDecisionSummary } from "../hunk-diff"
 export { BATCH_REPLACE_OP, applyBatchReplace, buildEdgesFromPlan, isGateDenied, isGateRequireConfirm, isPlanBlockedByCanonGate, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace } from "../batch-replace/plan-client"
 export type { ApplyReport as BatchReplaceApplyReport, BatchReplaceRequest, ReplaceRule } from "../batch-replace/plan-client"
 export {

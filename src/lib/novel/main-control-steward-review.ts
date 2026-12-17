@@ -62,6 +62,7 @@ import {
 } from "./main-control-job-hub"
 import { formatMainControlMcpOutput } from "./main-control-mcp-tools-shared"
 import {
+  DRAFT_STATUS_FILTER_VALUES,
   handleSurgicalDiffDraft,
   handleSurgicalListDrafts,
   handleSurgicalPatchDraft,
@@ -733,7 +734,11 @@ export function createReviewImpactStudioTool(
       expectedSha256: { type: "string", description: "64 位草稿正文 SHA-256（patch_draft 并发校验必填）" },
       edits: { type: "array", description: "局部修订数组（patch_draft，每项为 find/replace 或 startLine/endLine/replacement）" },
       note: { type: "string", description: "可选修订备注（patch_draft）" },
-      status: { type: "string", description: "草稿状态筛选（list_drafts：all / draft / accepted / discarded）" },
+      status: {
+        type: "string",
+        enum: [...DRAFT_STATUS_FILTER_VALUES],
+        description: `草稿状态筛选（list_drafts：${DRAFT_STATUS_FILTER_VALUES.join(" / ")}）`,
+      },
       offset: { type: "integer", description: "分页或起始行偏移（list_drafts / read_draft）" },
       limit: { type: "integer", description: "返回条数或行数上限（list_drafts / read_draft）" },
     },

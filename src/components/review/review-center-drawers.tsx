@@ -13,12 +13,19 @@ import { ThrillDashboard } from "@/components/novel/craft/thrill-dashboard"
 import { StyleRadarPanel } from "@/components/novel/style-radar-panel"
 import { TechniquePanel } from "@/components/novel/craft/technique-panel"
 import { WishDrive, type WishDriveProfile } from "@/components/novel/wish-drive"
+import { L9CalibrationReportPanel } from "./l9-calibration-report-panel"
 import { loadStyleRadarInput } from "@/lib/novel/de-ai"
 import type { SixReviewDimensionKey } from "@/lib/novel/review"
 import type { ReviewCenterActiveDrawer } from "./review-center-header"
 
 export type StoryboardTab = "corkboard" | "plotgrid" | "timeline"
-export type CraftTab = "arc-workbench" | "thrill-dashboard" | "technique-panel" | "wish-drive" | "style-radar"
+export type CraftTab =
+  | "arc-workbench"
+  | "thrill-dashboard"
+  | "technique-panel"
+  | "wish-drive"
+  | "style-radar"
+  | "l9-calibration"
 
 const STORYBOARD_TABS: Array<{ key: StoryboardTab; labelKey: string }> = [
   { key: "corkboard", labelKey: "reviewCenter.storyboard.corkboard" },
@@ -34,6 +41,7 @@ const CRAFT_TABS: Array<{ key: CraftTab; labelKey: string }> = [
   { key: "technique-panel", labelKey: "reviewCenter.craftTabs.techniquePanel" },
   { key: "wish-drive", labelKey: "reviewCenter.craftTabs.wishDrive" },
   { key: "style-radar", labelKey: "reviewCenter.craftTabs.styleRadar" },
+  { key: "l9-calibration", labelKey: "reviewCenter.craftTabs.l9Calibration" },
 ]
 
 const CRAFT_TAB_IDS: readonly CraftTab[] = CRAFT_TABS.map((tab) => tab.key)
@@ -254,6 +262,7 @@ function CraftDrawer({
             loader={() => (projectPath ? loadStyleRadarInput(projectPath) : Promise.resolve(null))}
           />
         )}
+        {craftTab === "l9-calibration" && <L9CalibrationReportPanel />}
       </div>
     </aside>
   )

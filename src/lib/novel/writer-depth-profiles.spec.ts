@@ -2,15 +2,17 @@
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import {
   WRITER_CORE_CAPABILITY_KEYS,
   WRITER_DEPTH_PROFILES,
+  applyWriterDepthProfileBestEffort,
   assessWriterCapabilityReadiness,
   buildWriterDepthProfilePatch,
   detectActiveWriterDepthProfile,
   getWriterDepthProfile,
+  resolveRecommendedDepthProfileId,
 } from "./writer-depth-profiles"
 
 describe("writer-depth-profiles", () => {
@@ -75,5 +77,33 @@ describe("writer-depth-profiles", () => {
     expect(full.tier).toBe("full")
     expect(full.score).toBe(100)
     expect(full.inactiveKeys).toEqual([])
+  })
+
+  it("resolveRecommendedDepthProfileId 与 applyWriterDepthProfileBestEffort 正确联动且失败不阻断", async () => {
+    expect(resolveRecommendedDepthProfileId("commercial-thrill")).toBe("balanced_pro")
+    expect(resolveRecommendedDepthProfileId("deathgame-puzzle")).toBe("balanced_pro")
+    expect(resolveRecommendedDepthProfileId("cuttlefish-mystery")).toBe("deep_craft")
+    expect(resolveRecommendedDepthProfileId("literary-wuxia-history")).toBe("deep_craft")
+    expect(resolveRecommendedDepthProfileId("none")).toBe("balanced_pro")
+
+    const apply = vi.fn()
+    const persist = vi.fn().mockResolvedValue({ next: DEFAULT_NOVEL_CONFIG })
+    const okRes = await applyWriterDepthProfileBestEffort("p-1", "/proj", "balanced_pro", {
+      prev: DEFAULT_NOVEL_CONFIG,
+      apply,
+      persist,
+    })
+    expect(okRes).toEqual({ applied: true, profileId: "balanced_pro", readinessScore: 100 })
+    expect(persist).toHaveBeenCalledTimes(1)
+
+    const failPersist = vi.fn().mockRejectedValue(new Error("disk full"))
+    const failRes = await applyWriterDepthProfileBestEffort("p-1", "/proj", "deep_craft", {
+      prev: DEFAULT_NOVEL_CONFIG,
+      apply,
+      persist: failPersist,
+    })
+    expect(failRes.applied).toBe(false)
+    expect(failRes.readinessScore).toBe(100)
+    expect(failRes.error).toContain("disk full")
   })
 })

@@ -139,10 +139,52 @@ export const WRITER_CORE_VIEWS: readonly NavView[] = [
   "backupExport",
 ] as const
 
+/**
+ * 作家模式「创作工作室」快捷折叠抽屉（P1-1）：
+ * 保留 6 项核心主入口整洁的同时，让作者最多 2 步直达工作台与 6 大独立创作工作室。
+ */
+export const WRITER_STUDIO_VIEWS: readonly NavView[] = [
+  "workbench",
+  "sceneBeats",
+  "foreshadowingMap",
+  "storylineStudio",
+  "storyChronicle",
+  "stateLedger",
+  "revisionImpact",
+] as const
+
+export const WRITER_STUDIOS_DRAWER_KEY = "niko-buddy-writer-studios-open"
+
 const WRITER_CORE_SET: ReadonlySet<NavView> = new Set(WRITER_CORE_VIEWS)
+const WRITER_STUDIO_SET: ReadonlySet<NavView> = new Set(WRITER_STUDIO_VIEWS)
 
 export function isWriterCoreView(view: NavView): boolean {
   return WRITER_CORE_SET.has(view)
+}
+
+export function isWriterStudioView(view: NavView): boolean {
+  return WRITER_STUDIO_SET.has(view)
+}
+
+export function readWriterStudiosOpen(): boolean {
+  if (typeof localStorage === "undefined") return false
+  try {
+    return localStorage.getItem(WRITER_STUDIOS_DRAWER_KEY) === "1"
+  } catch (err) {
+    logger.warn("NavItems", "readWriterStudiosOpen failed", { error: toErrorMessage(err) })
+    return false
+  }
+}
+
+export function writeWriterStudiosOpen(open: boolean): boolean {
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(WRITER_STUDIOS_DRAWER_KEY, open ? "1" : "0")
+    } catch (err) {
+      logger.warn("NavItems", "writeWriterStudiosOpen failed", { error: toErrorMessage(err) })
+    }
+  }
+  return open
 }
 
 export function readNavExperienceMode(): NavExperienceMode {

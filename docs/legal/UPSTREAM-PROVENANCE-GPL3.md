@@ -48,7 +48,7 @@
 | 检查项 | 依据文件与字段 | 审计结论 |
 |---|---|---|
 | **全局 Tauri 对象隔离** | `src-tauri/tauri.conf.json` → `app.withGlobalTauri` | **PASS**：生产配置显式设为 `false`（`scripts/tauri.mcp-test.conf.json` 中的 `withGlobalTauri: true` 仅用于 `mcp-test` 受控测试叠层，不进入发布包） |
-| **内容安全策略（CSP）与代码执行面** | `src-tauri/tauri.conf.json` → `app.security.csp` 与全仓 `src/`、`src-tauri/` 扫描 | **PASS**：CSP 为 `default-src 'self'; connect-src 'self' https: http:; img-src 'self' asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'; worker-src 'self' blob: data:`；全仓 `src-tauri/*.json` 与 `src/` 含 **0** 处 `'unsafe-eval'`、**0** 处生产 `eval(` 或 `new Function(` |
+| **内容安全策略（CSP）与代码执行面** | `src-tauri/tauri.conf.json` → `app.security.csp` 与全仓 `src/`、`src-tauri/` 扫描 | **PASS**：CSP 为 `default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https: http:; img-src 'self' asset: https://asset.localhost; media-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`；全仓 `src-tauri/*.json` 与 `src/` 含 **0** 处 `'unsafe-eval'`、**0** 处生产 `eval(` 或 `new Function(` |
 | **Capabilities 最小权限边界** | `src-tauri/capabilities/default.json` | **PASS**：仅绑定 `windows: ["main"]` 窗口，显式声明 `core`/`opener`/`dialog`/`store`/`updater`/`http`（HTTPS 与本地回环白名单） |
 | **双源 OTA 更新与签名校验** | `src-tauri/tauri.conf.json` → `plugins.updater` | **PASS**：配置主源 GitHub Releases 与镜像备用双端点，并强制通过内置 Minisign `pubkey` 验签 |
 

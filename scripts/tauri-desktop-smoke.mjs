@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real Windows Tauri WebView2 + Rust IPC smoke E2E driver (Checks #1-#12 + DESKTOP-E2E-12 Wave 4 Studios).
+ * Real Windows Tauri WebView2 + Rust IPC smoke E2E driver (Checks #1-#13 + DESKTOP-E2E-12 Wave 4 Studios).
  *
  * Uses the `mcp-test` Cargo feature (`tauri-plugin-mcp-bridge` WebSocket 9223)
  * with a test-only Tauri config overlay (`scripts/tauri.mcp-test.conf.json`,
@@ -1723,7 +1723,7 @@ async function main() {
   childEnv.USERPROFILE = isolatedHome
   childEnv.HOME = isolatedHome
 
-  const childState = { exited: false, code: null, signal: null, logs: "" }
+  const childState = { exited: false, expectedExit: false, code: null, signal: null, logs: "" }
   let child = null
   let ws = null
   let abortPendingRpcs = null
@@ -1747,9 +1747,11 @@ async function main() {
       childState.code = code
       childState.signal = signal
       const tail = childState.logs.slice(-1500)
-      abortPendingRpcs?.(
-        `Tauri process exited unexpectedly (code=${code}, signal=${signal})${tail ? `\nRecent logs:\n${tail}` : ""}`,
-      )
+      if (!childState.expectedExit) {
+        abortPendingRpcs?.(
+          `Tauri process exited unexpectedly (code=${code}, signal=${signal})${tail ? `\nRecent logs:\n${tail}` : ""}`,
+        )
+      }
       try {
         if (ws && ws.readyState < 2) ws.close()
       } catch {
@@ -3012,9 +3014,120 @@ async function main() {
     await runModuleHeatmapSmoke(ui)
 
     log(
-      `[PASS] 12/12 deduction.{list,read} + default-writer(41)/full-legacy(52->56)/profiles(41/34/28) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
+      `[PASS] 12/13 deduction.{list,read} + default-writer(41)/full-legacy(52->56)/profiles(41/34/28) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
     )
-    log("RESULT: 12/12 + DESKTOP-E2E-12 Wave 4 Studios real Windows WebView2 + Rust IPC smoke checks passed")
+
+    // 13. DEF-01 Window Close ACL (core:window:allow-destroy) + Single i18n Unsaved-Guard Dialog (no native double-dialog)
+    await ui.navigateToView("wiki", 15000)
+    await waitUntil(
+      () =>
+        ui.evalJs(`
+          const node = document.querySelector('[title*="chapter-001.md"]') || document.querySelector('[title$=".md"]');
+          if (!node) return false;
+          node.click();
+          return true;
+        `),
+      "Check #13 select chapter markdown in wiki tree",
+      15000,
+    )
+    const textareaReady = await waitUntil(
+      () =>
+        ui.evalJs(`
+          const ta = document.querySelector("main textarea");
+          if (ta && !ta.disabled) return true;
+          const editBtn = Array.from(document.querySelectorAll("main button")).find((b) =>
+            /^(编辑|Edit)$/i.test((b.textContent || "").trim()),
+          );
+          if (editBtn) editBtn.click();
+          return false;
+        `),
+      "Check #13 writing textarea ready",
+      15000,
+    )
+    assert.equal(textareaReady, true, "Check #13 failed to focus writing textarea")
+
+    await ui.evalJs(`
+      const ta = document.querySelector("main textarea");
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter.call(ta, (ta.value || "") + "\\n[smoke-close-guard-dirty]");
+      if (ta._valueTracker && typeof ta._valueTracker.setValue === "function") {
+        ta._valueTracker.setValue("");
+      }
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      ta.dispatchEvent(new Event("change", { bubbles: true }));
+      return ta.value.includes("[smoke-close-guard-dirty]");
+    `)
+    await waitUntil(
+      () => ui.evalJs('document.body?.dataset?.unsavedChanges === "true"'),
+      "Check #13 document.body.dataset.unsavedChanges === true",
+      15000,
+    )
+
+    const closeBtnSelector =
+      '[data-testid="title-bar"] button[aria-label="关闭"], [data-testid="title-bar"] button[aria-label="Close"]'
+    await ui.clickSelector(closeBtnSelector, "Check #13a title-bar close button (dirty)")
+    const guardDialogCount = await waitUntil(
+      () =>
+        ui.evalJs(`
+          const dialogs = document.querySelectorAll('[data-testid="unsaved-close-guard-dialog"]');
+          return dialogs.length > 0 ? dialogs.length : 0;
+        `),
+      "Check #13a single in-app unsaved-close-guard-dialog visible",
+      15000,
+    )
+    assert.equal(guardDialogCount, 1, `Expected exactly 1 unsaved-close-guard-dialog, got ${guardDialogCount}`)
+    assert.equal(childState.exited, false, "Check #13a app must NOT exit while unsaved close guard is open")
+    await ui.assertNoSmokeErrors("Check #13a unsaved close guard shown")
+
+    await ui.clickSelector('[data-testid="unsaved-close-guard-stay"]', "Check #13a stay button")
+    await waitUntil(
+      () => ui.evalJs('!document.querySelector(\'[data-testid="unsaved-close-guard-dialog"]\')'),
+      "Check #13a unsaved-close-guard-dialog dismissed on stay",
+      15000,
+    )
+    assert.equal(childState.exited, false, "Check #13a app must remain alive after clicking stay")
+    await ui.assertNoSmokeErrors("Check #13a after stay")
+
+    // Now re-trigger close and confirm exit: must pass Tauri core:window:allow-destroy ACL cleanly without errors
+    await ui.clickSelector(closeBtnSelector, "Check #13b title-bar close button (confirm exit)")
+    await waitUntil(
+      () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="unsaved-close-guard-confirm"]\'))'),
+      "Check #13b unsaved-close-guard-confirm visible",
+      15000,
+    )
+    childState.expectedExit = true
+    try {
+      await ui.evalJs(`
+        const btn = document.querySelector('[data-testid="unsaved-close-guard-confirm"]');
+        if (!btn) throw new Error("missing unsaved-close-guard-confirm");
+        btn.click();
+        return true;
+      `)
+    } catch {
+      // WebView2 may close the bridge socket immediately once destroy() succeeds
+    }
+
+    await waitUntil(
+      () => childState.exited,
+      "Check #13b Tauri process cleanly exited via core:window:allow-destroy",
+      15000,
+      100,
+    )
+    assert.equal(
+      childState.code,
+      0,
+      `Check #13b expected clean process exit code 0, got code=${childState.code}, signal=${childState.signal}\nLogs:\n${childState.logs.slice(-1500)}`,
+    )
+    assert.doesNotMatch(
+      childState.logs,
+      /allow-destroy|not allowed on window|Command destroy not allowed/i,
+      `Check #13b detected Tauri window close ACL error in process logs:\n${childState.logs.slice(-1500)}`,
+    )
+
+    log(
+      "[PASS] 13/13 DEF-01 window close guard single i18n dialog (stay keeps alive) + confirmed close exits code=0 via core:window:allow-destroy with zero ACL errors",
+    )
+    log("RESULT: 13/13 + DESKTOP-E2E-12 Wave 4 Studios real Windows WebView2 + Rust IPC smoke checks passed")
   } finally {
     try {
       ws?.close()

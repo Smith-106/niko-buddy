@@ -597,4 +597,34 @@ describe("作家模式 / 高级模式 视图分层（S3-PR1）", () => {
     })
     expect(document.querySelectorAll('[data-writer-core="true"]')).toHaveLength(6)
   })
+
+  it("P1-1：作家模式提供「创作工作室」折叠抽屉，2 步直达工作台与 6 大独立工作室", () => {
+    localStorage.clear()
+    mocks.wikiState.activeView = "wiki"
+    renderSidebar()
+
+    const drawerToggle = screen.getByTestId("writer-studios-drawer-toggle")
+    expect(drawerToggle.getAttribute("aria-expanded")).toBe("false")
+    expect(document.querySelector('[data-view="workbench"]')).toBeNull()
+
+    // 第 1 步：展开「创作工作室」抽屉
+    fireEvent.click(drawerToggle)
+    expect(drawerToggle.getAttribute("aria-expanded")).toBe("true")
+    expect(localStorage.getItem("niko-buddy-writer-studios-open")).toBe("1")
+    for (const view of [
+      "workbench",
+      "sceneBeats",
+      "foreshadowingMap",
+      "storylineStudio",
+      "storyChronicle",
+      "stateLedger",
+      "revisionImpact",
+    ]) {
+      expect(document.querySelector(`[data-view="${view}"][data-writer-studio="true"]`), view).toBeTruthy()
+    }
+
+    // 第 2 步：点击直达目标工作室
+    fireEvent.click(document.querySelector('[data-view="foreshadowingMap"]')!)
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("foreshadowingMap")
+  })
 })

@@ -1459,20 +1459,30 @@ export function main(argv = process.argv.slice(2)) {
     const capabilities = JSON.parse(readFileSync(join(ROOT, "src-tauri/capabilities/default.json"), "utf8"))
     const declared = capabilities.permissions.map((p) => (typeof p === "string" ? p : p.identifier))
     const usedPlugins = new Set()
+    let usesOnCloseRequested = false
     for (const file of tsFiles) {
       if (isTestOrHelper(rel(file))) continue
       const code = readFileSync(file, "utf8")
       for (const m of code.matchAll(/["']@tauri-apps\/plugin-([a-z-]+)["']/g)) usedPlugins.add(m[1])
+      if (/\bonCloseRequested\s*\(/.test(code)) usesOnCloseRequested = true
     }
     const missing = [...usedPlugins].filter(
       (plugin) => !declared.some((perm) => perm === `${plugin}:default` || perm.startsWith(`${plugin}:`)),
     )
+    const issues = missing.map((p) => `使用了 @tauri-apps/plugin-${p} 但 capabilities/default.json 未授权 ${p}:*`)
+    if (usesOnCloseRequested && !declared.includes("core:window:allow-destroy")) {
+      issues.push("前端注册了 onCloseRequested 但 capabilities/default.json 缺少 core:window:allow-destroy（Tauri v2 放行关闭会触发 ACL 拒识）")
+    }
+    const libRs = readFileSync(join(ROOT, "src-tauri/src/lib.rs"), "utf8")
+    if (/EXIT_CONFIRM_OPEN|确定要退出小说写作助手吗/.test(libRs)) {
+      issues.push("src-tauri/src/lib.rs 仍残留硬编码原生退出确认弹窗，与前端 useUnsavedCloseGuard 单真源冲突")
+    }
     record(
       "caps/plugin-permission",
-      missing.length === 0,
-      missing.length === 0
-        ? [`${usedPlugins.size} 个前端插件权限均在 capabilities 内`]
-        : missing.map((p) => `使用了 @tauri-apps/plugin-${p} 但 capabilities/default.json 未授权 ${p}:*`),
+      issues.length === 0,
+      issues.length === 0
+        ? [`${usedPlugins.size} 个前端插件权限与窗口关闭 ACL 均在 capabilities 内（单一 i18n 关闭确认真源）`]
+        : issues,
     )
   }
 

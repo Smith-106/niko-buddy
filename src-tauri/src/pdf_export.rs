@@ -3,7 +3,7 @@
 //! 三条不变量：
 //! 1. 导出目标 MUST 落在数据区之外（`.novel/`、`QM/`、`.niko-buddy/`、`backups/` 一律拒绝）——
 //!    导出产物是可再生的读物，绝不允许写回正文、记忆或投影目录；
-//! 2. 中文必须**内嵌字体**（`NotoSerifCJKsc-Regular.otf`），不依赖读者机器上的字体；
+//! 2. 中文必须**内嵌字体**（优先 TrueType `NotoSerifCJKsc-Regular.ttf` 以启用真字体子集化，向下兼容 `NotoSerifCJKsc-Regular.otf`），不依赖读者机器上的字体；
 //! 3. 行距固定 1.5 倍，页面尺寸 A4，正文来自调用方传入的只读文本切片。
 //!
 //! pdfium 只用于**生成与渲染校验**，绑定生命周期复用既有全局单例
@@ -598,14 +598,26 @@ struct SubsetFontTempGuard {
     path: PathBuf,
 }
 
+fn subset_temp_thread_prefix() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::thread::current().id().hash(&mut hasher);
+    format!(
+        ".nb-pdf-subset-{}-{:x}-",
+        std::process::id(),
+        hasher.finish()
+    )
+}
+
 impl SubsetFontTempGuard {
     fn new_in(dir: &Path, bytes: &[u8]) -> Result<Self, String> {
         use std::io::Write;
         static FONT_SEQ: AtomicU64 = AtomicU64::new(0);
         std::fs::create_dir_all(dir).map_err(|e| format!("create subset temp dir: {e}"))?;
+        let prefix = subset_temp_thread_prefix();
         for _ in 0..1024 {
             let seq = FONT_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = dir.join(format!(".nb-pdf-subset-{}-{seq}.ttf", std::process::id()));
+            let tmp = dir.join(format!("{prefix}{seq}.ttf"));
             match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -1095,7 +1107,7 @@ mod pdfexport {
         let font = resolve_cjk_font(&repo_root(), None).expect("字体资产必须存在");
         let size = std::fs::metadata(&font).expect("font metadata").len();
         assert!(size > 1_000_000, "字体资产过小：{size} bytes");
-        assert!(font.to_string_lossy().contains(CJK_FONT_FILE));
+        assert!(font.to_string_lossy().contains(CJK_FONT_TTF_FILE));
     }
 
     /// pdfium 动态库可用性：CI 极简环境可能没有（见 commands::fs::pdfium_dynamic_library_present），
@@ -1148,8 +1160,24 @@ mod pdfexport {
             report.bytes_written
         );
         assert!(report.pages >= 1);
-        assert_eq!(report.font, CJK_FONT_FILE);
+        assert_eq!(report.font, CJK_FONT_TTF_FILE);
         assert_eq!(report.line_height_ratio, 1.5);
+        assert!(
+            report.bytes_written < 1_500_000,
+            "TrueType 子集化后单章样本 PDF 应小于 1.5 MB，实际：{} bytes",
+            report.bytes_written
+        );
+        let sub = report
+            .font_subset
+            .as_ref()
+            .expect("bundled TrueType font must emit subset report");
+        assert_eq!(sub.outline_format, "truetype_glyf");
+        assert!(
+            sub.subset_applied,
+            "bundled TrueType font must apply real subsetting, got fallback: {:?}",
+            sub.fallback_reason
+        );
+        assert!(sub.bytes_saved > 20_000_000);
 
         let bytes = std::fs::read(&target).expect("read pdf");
         let text = String::from_utf8_lossy(&bytes);
@@ -1472,19 +1500,64 @@ mod pdfexport {
         let decoded: PdfExportReport = serde_json::from_value(legacy_json).expect("legacy serde");
         assert!(decoded.font_subset.is_none());
 
+        // DEF-05: 仓库默认内嵌字体已切换为 TrueType (glyf) 版本，默认中文导出真实触发子集化
         let root = repo_root();
-        let font = resolve_cjk_font(&root, None).expect("embedded NotoSerifCJKsc-Regular.otf");
+        let font = resolve_cjk_font(&root, None).expect("embedded NotoSerifCJKsc-Regular.ttf");
         let report = crate::pdf_subset::inspect_or_subset_font_file(
             &font,
             &["第一章 林舟推开门", "夜色从窗缝里渗进来"],
         )
-        .expect("OTF telemetry from embedded CJK font");
-        assert_eq!(report.outline_format, "cff_otf");
-        assert!(!report.subset_applied);
+        .expect("TrueType subsetting telemetry from embedded CJK font");
+        assert_eq!(report.outline_format, "truetype_glyf");
+        assert!(report.subset_applied);
         assert!(report.original_bytes > 1_000_000);
+        assert!(report.bytes_saved > 20_000_000);
         assert!(report.unique_codepoints >= 10);
         assert!(report.mapped_glyphs >= 10);
         assert!(report.total_glyphs > 10_000);
+    }
+
+    #[test]
+    fn exports_3000_char_cjk_chapter_under_1_5_mb_with_ttf_subsetting() {
+        if !pdfium_available() {
+            eprintln!("skip: pdfium 动态库不可用，跳过 3000 字章节导出体积回归用例");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("nb-pdf-3k-chapter-{}", uuid::Uuid::new_v4()));
+        let exports_dir = base.join("exports");
+        std::fs::create_dir_all(&exports_dir).expect("mkdir exports");
+        let target = exports_dir.join("ch-3000.pdf");
+
+        let seed = "林舟推开老宅沉重的木门，雨丝顺着瓦檐滴落在青石板上。屋里的油灯微微晃动，桌案上摊着三年前留下的残页与铜钥匙，窗外远处隐约传来钟声。苏未晞低声提醒他留意墙壁上的刻痕，白砚则蹲下身检查地板缝隙里的灰烬，确认刚才有人匆忙穿过走廊却没有带走信封。";
+        let paragraphs: Vec<String> = (1..=26).map(|i| format!("第{i}段：{seed}")).collect();
+        let total_chars: usize = paragraphs.iter().map(|p| p.chars().count()).sum();
+        assert!(
+            total_chars >= 3_000,
+            "sample chars too small: {total_chars}"
+        );
+
+        let root = repo_root();
+        let font = resolve_cjk_font(&root, None).expect("bundled TrueType font");
+        let report = export_pdf(&PdfExportRequest {
+            project_root: base.clone(),
+            target: target.to_string_lossy().to_string(),
+            title: "第三章 夜雨老宅".to_string(),
+            paragraphs,
+            font_path: Some(font),
+        })
+        .expect("3000-char chapter export must succeed");
+
+        assert!(
+            report.bytes_written < 1_500_000,
+            "3000 字中文单章 PDF 导出体积必须 < 1.5 MB，实际：{} bytes",
+            report.bytes_written
+        );
+        let sub = report.font_subset.expect("font_subset present");
+        assert_eq!(sub.outline_format, "truetype_glyf");
+        assert!(sub.subset_applied);
+        assert!(sub.bytes_saved > 20_000_000);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn build_valid_minimal_ttf_for_export() -> Vec<u8> {
@@ -1681,9 +1754,9 @@ mod pdfexport {
             leaked_path.display()
         );
 
-        // 3) 若 pdfium 可用，验证真实 export_pdf 消费 .ttf 子集（或诚实回退）后临时 .ttf 零残留
+        // 3) 若 pdfium 可用，验证真实 export_pdf 消费 .ttf 子集（或诚实回退）后本线程临时 .ttf 零残留
         if pdfium_available() {
-            let prefix = format!(".nb-pdf-subset-{}-", std::process::id());
+            let prefix = subset_temp_thread_prefix();
             let before_count = std::fs::read_dir(std::env::temp_dir())
                 .unwrap()
                 .filter_map(Result::ok)

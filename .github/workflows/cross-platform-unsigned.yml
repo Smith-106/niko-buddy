@@ -1,0 +1,133 @@
+name: Cross-Platform Unsigned Package Smoke
+
+# 手动 opt-in 跨平台未签名安装包构建流（macOS Apple Silicon / Linux x64）。
+# 正式签名发布流仍在 build.yml（Windows-only signed + draft-only），本工作流：
+# 1. 仅支持 workflow_dispatch 手动触发，不响应 tag push，不创建/修改 GitHub Release；
+# 2. 零签名密钥、零 environment、零 secrets 引用，仅上传 14 天测试 artifact；
+# 3. 与 ci.yml 的 cross-platform-rust-check 形成「静态编译测试 + 安装包产物验证」闭环。
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Target unsigned cross-platform test package"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - linux
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-platform-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unsigned-cross-platform:
+    if: github.event_name == 'workflow_dispatch'
+    name: Build unsigned ${{ matrix.display_label }} test package
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            label: macos-arm64
+            display_label: macOS Apple Silicon
+            runner: macos-latest
+            tauri_args: "--bundles dmg,app --config src-tauri/tauri.macos.conf.json"
+            pdfium_asset: "pdfium-mac-arm64.tgz"
+            pdfium_library: "libpdfium.dylib"
+            artifact_path: |
+              src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/release/bundle/macos/*.app
+          - platform: linux
+            label: linux-x64
+            display_label: Linux x64
+            runner: ubuntu-22.04
+            tauri_args: "--bundles appimage,deb --config src-tauri/tauri.linux.conf.json"
+            pdfium_asset: "pdfium-linux-x64.tgz"
+            pdfium_library: "libpdfium.so"
+            artifact_path: |
+              src-tauri/target/release/bundle/appimage/*.AppImage
+              src-tauri/target/release/bundle/deb/*.deb
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+    steps:
+      - name: Skip unselected platform
+        if: inputs.platform != 'all' && inputs.platform != matrix.platform
+        run: echo "Skipping ${{ matrix.label }} for requested platform=${{ inputs.platform }}"
+
+      - uses: actions/checkout@v5
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        with:
+          workspaces: src-tauri
+          save-if: false
+
+      - name: Install Linux dependencies
+        if: (inputs.platform == 'all' || inputs.platform == matrix.platform) && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl file libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev \
+            patchelf protobuf-compiler wget xdg-utils
+
+      - name: Install macOS dependencies
+        if: (inputs.platform == 'all' || inputs.platform == matrix.platform) && runner.os == 'macOS'
+        run: brew install protobuf
+
+      - name: Verify protoc
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        shell: bash
+        run: protoc --version
+
+      - name: Install PDFium binary
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pdfium" src-tauri/pdfium
+          curl -L --fail --retry 5 --retry-delay 2 \
+            -o "$RUNNER_TEMP/pdfium.tgz" \
+            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_asset }}"
+          tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
+          cp "$RUNNER_TEMP/pdfium/lib/${{ matrix.pdfium_library }}" "src-tauri/pdfium/${{ matrix.pdfium_library }}"
+          ls -la src-tauri/pdfium
+
+      - uses: actions/setup-node@v5
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        run: npm ci
+
+      - name: Build unsigned Tauri app
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        run: npx tauri build ${{ matrix.tauri_args }}
+
+      - name: Upload unsigned cross-platform artifacts
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        uses: actions/upload-artifact@v6
+        with:
+          name: niko-buddy-${{ matrix.label }}-unsigned
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
+          retention-days: 14

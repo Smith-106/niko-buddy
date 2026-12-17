@@ -205,6 +205,8 @@
     "writingPresetLabel": "Out-of-box Writing Preset",
     "writingPresetNone": "Skip preset",
     "writingPresetHint": "Automatically configures genre-tailored craft skills and prompts on creation. You can switch or revert anytime in Settings.",
+    "depthProfileLabel": "Out-of-Box Writing Depth Profile",
+    "depthProfileHint": "Recommends Balanced Pro by default to activate all 6/6 core writing capabilities (100% ready) without altering experimental flags.",
     "writingPresetRecommended": "Recommended",
     "writingPreset": {
       "commercial-thrill": {
@@ -497,7 +499,22 @@
       "thrillDashboard": "Thrill dashboard",
       "techniquePanel": "Technique panel",
       "wishDrive": "Unblock guide",
-      "styleRadar": "Style & rhythm radar"
+      "styleRadar": "Style & rhythm radar",
+      "l9Calibration": "L9 Calibration"
+    },
+    "l9Calibration": {
+      "title": "Track L9 Cross-Judge Calibration Report",
+      "subtitle": "Read-only offline verifier (zero LLM): paste L9 JSON samples to inspect P0 Consistency > P1 Anti-AI > P2 Quality readiness and cross-judge agreement.",
+      "loadDemo": "Load offline demo sample",
+      "inputLabel": "L9 calibration payload JSON",
+      "inputPlaceholder": "{\"samples\": [...], \"mechanicalGates\": [...]}",
+      "emptyHint": "No L9 payload loaded yet. Paste real multi-vendor judge results or load the offline demo sample.",
+      "demoNotice": "Showing synthetic offline demo data to verify calibration logic and UI only — not real manuscript LLM scores.",
+      "bookMedian": "Book median",
+      "rawAgreement": "Pre-calibration agreement",
+      "calibratedAgreement": "Post-calibration agreement",
+      "chaptersTitle": "Chapter gates & calibrated medians",
+      "pairwiseTitle": "Bradley-Terry pairwise ranking"
     },
     "closeCraft": "Close craft panel",
     "bookOptimizationTab": "Book Optimization",
@@ -1064,6 +1081,7 @@
       "toneScifi": "Sci-Fi / Space",
       "toneRealistic": "Realistic / Drama",
       "toneGeneral": "Freeform / Custom",
+      "depthLabel": "Out-of-box Depth Profile (100% ready by default)",
       "createAction": "New Novel Project",
       "openAction": "Open Existing Folder",
       "step2Title": "Choose API Key or Zero-Key Official ACP",
@@ -3058,6 +3076,8 @@
       "groupMaint": "Maintenance",
       "groupReview": "Review",
       "groupTools": "Writing tools",
+      "writerStudiosDrawer": "Writing Studios",
+      "writerStudiosHint": "Expand Workbench & 6 dedicated writing studios (2 clicks away)",
       "fanficMerge": "Fanfic Canon Merge",
       "dataManager": "Project Cleanup & Reset",
       "workbench": "Workbench",
@@ -6796,6 +6816,20 @@
     "draftDiffNewFileHint": "Target chapter file does not exist yet; adopting will create a new file.",
     "draftDiffNoChanges": "Draft content matches the existing chapter with no line differences.",
     "draftDiffChangedLines": "{{count}} changed line(s)",
+    "draftDiffViewToggleAria": "Switch diff comparison view",
+    "draftDiffViewFull": "Full Diff",
+    "draftDiffViewHunk": "Hunk Review",
+    "draftHunkLabel": "Hunk #{{index}} (around line {{line}})",
+    "draftHunkAccept": "Accept Hunk",
+    "draftHunkReject": "Keep Original",
+    "draftHunkSummary": "{{total}} hunk(s) · {{accepted}} accepted · {{rejected}} kept original",
+    "draftHunkAcceptAll": "Accept All",
+    "draftHunkRejectAll": "Keep All Original",
+    "draftHunkCopyMerged": "Copy Merged",
+    "draftHunkSaveMerged": "Save as New Draft",
+    "draftHunkSavedAsDraft": "Saved hunk-merged content as a new revision draft for review",
+    "draftHunkSaveFailed": "Failed to save hunk-merged draft: {{message}}",
+    "draftHunkCopied": "Copied hunk-merged text to clipboard",
     "draftDiffBefore": "Current Chapter",
     "draftDiffAfter": "New Draft",
     "draftDiffLoadFailed": "Failed to load existing chapter: {{message}}",
@@ -7739,6 +7773,43 @@
     "selectionToolbar": {
       "polish": "AI Polish",
       "deAi": "De-AI"
+    },
+    "slash": {
+      "menuAriaLabel": "Writing slash command menu",
+      "heading": "Slash Commands",
+      "noMatches": "No matching slash commands",
+      "keyboardHint": "↑↓ Select · Enter Run · Esc Close",
+      "draftFirstHint": "Draft-first safe flow",
+      "cmd": {
+        "scene": {
+          "label": "Insert Scene Break",
+          "desc": "Insert a scene divider and heading stub"
+        },
+        "dialogue": {
+          "label": "Insert Dialogue Block",
+          "desc": "Insert a two-turn dialogue beat template"
+        },
+        "foreshadow": {
+          "label": "Insert Foreshadowing Note",
+          "desc": "Insert an author-only HTML comment foreshadow marker"
+        },
+        "beat": {
+          "label": "Insert Conflict Beat",
+          "desc": "Insert a goal / obstacle / turn beat reminder"
+        },
+        "sensory": {
+          "label": "Insert Sensory Anchor",
+          "desc": "Insert a sight / sound / scent / touch detail cue"
+        },
+        "polish": {
+          "label": "AI Polish Paragraph",
+          "desc": "Run Draft-first polish on the current paragraph"
+        },
+        "deai": {
+          "label": "De-AI Current Paragraph",
+          "desc": "Run Draft-first de-AI rewrite on the current paragraph"
+        }
+      }
     },
     "wikilink": {
       "autocompleteLabel": "Wikilink page suggestions",

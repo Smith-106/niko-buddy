@@ -126,11 +126,11 @@ jobs:
           cp "$RUNNER_TEMP/pdfium/lib/${PDFIUM_LIB}" "src-tauri/pdfium/${PDFIUM_LIB}"
           ls -la src-tauri/pdfium
 
-      - name: Run Rust check and lib tests (${{ matrix.os }})
+      - name: Run Rust check, lib and integration tests (${{ matrix.os }})
         working-directory: src-tauri
         run: |
           cargo check --all-targets
-          cargo test --lib --features test-vault-stub
+          cargo test --lib --tests --features test-vault-stub
 
   e2e:
     # E2E 为 web 层测试（vite preview 预构建产物 + Tauri mock，详见 vite.config.ts:121）；
@@ -161,6 +161,40 @@ jobs:
 
       - name: Run E2E tests (shard ${{ matrix.shard }}/2)
         run: npx playwright test --shard=${{ matrix.shard }}/2
+
+  cross-platform-e2e:
+    # 跨平台 web E2E 矩阵（Linux + macOS）：确保 Chromium Playwright 端到端链路与主题/布局/i18n 在非 Windows 同样零回归。
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install Playwright browsers (Linux)
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright browsers (macOS)
+        if: runner.os == 'macOS'
+        run: npx playwright install chromium
+
+      - name: Run cross-platform E2E tests (${{ matrix.os }})
+        run: npx playwright test
 
   desktop-smoke-windows:
     # Real Tauri WebView2 + Rust IPC smoke E2E (mcp-test feature on Windows runner).

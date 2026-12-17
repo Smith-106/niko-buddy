@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   allowsPrerelease,
+  auditExemptions,
   auditHistory,
+  classifySemverRelease,
   evaluateDraftPromotion,
   evaluateLatestAssets,
   evaluateTarget,
@@ -173,6 +175,49 @@ describe("release cadence gate", () => {
         "niko-buddy_2.37.0_windows_X64_portable.exe",
       ]),
     ).toContain("缺便携版资产 niko-buddy_2.37.0_windows_X64_portable.zip")
+  })
+
+  it("DEF-09 SemVer 分级策略：patch 补丁走快速通道避免豁免膨胀，minor 仍严守周/日/30 天硬门，且审计可统计豁免比", () => {
+    expect(classifySemverRelease("v2.48.0")).toBe("minor")
+    expect(classifySemverRelease("v2.48.1")).toBe("patch")
+    expect(classifySemverRelease("v3.0.0")).toBe("major")
+    expect(classifySemverRelease("v2.48.0-rc.1")).toBe("prerelease")
+
+    const policy = { semverTiersFrom: "v2.48.0", patchFastTrack: true, patchThirtyDayLimit: 2 }
+    const sameDayPatch = [
+      rel("v2.48.0", "2026-12-17T01:00:00Z"),
+      rel("v2.48.1", "2026-12-17T06:00:00Z"),
+    ]
+    // patch 在 SemVer 分级下同日补丁无需豁免即可通过
+    const patchGate = evaluateTarget(sameDayPatch, "v2.48.1", [], { policy })
+    expect(patchGate.patchFastTrack).toBe(true)
+    expect(patchGate.rules).toEqual([])
+
+    // minor 仍严格执行 weekly / same-day 门禁
+    const sameDayMinor = [
+      rel("v2.48.0", "2026-12-17T01:00:00Z"),
+      rel("v2.49.0", "2026-12-17T06:00:00Z"),
+    ]
+    const minorGate = evaluateTarget(sameDayMinor, "v2.49.0", [], { policy })
+    expect(minorGate.rules.map((r) => r.rule)).toContain("same-day-duplicate")
+
+    // patch 超过独立 30 天上限（patchThirtyDayLimit=2）仍会被拦截
+    const tooManyPatches = [
+      rel("v2.48.1", "2026-12-01T00:00:00Z"),
+      rel("v2.48.2", "2026-12-05T00:00:00Z"),
+      rel("v2.48.3", "2026-12-10T00:00:00Z"),
+    ]
+    const patchLimitGate = evaluateTarget(tooManyPatches, "v2.48.3", [], { policy })
+    expect(patchLimitGate.rules.map((r) => r.rule)).toEqual(["thirty-day-patch"])
+
+    // auditExemptions 如实统计豁免分布
+    const summary = auditExemptions(
+      [{ tag: "v2.47.0", scope: ["weekly-stable", "thirty-day-stable"] }],
+      sameDayPatch,
+    )
+    expect(summary.totalEntries).toBe(1)
+    expect(summary.byRule["weekly-stable"]).toBe(1)
+    expect(summary.exemptionRatio).toBe(0.5)
   })
 })
 
@@ -606,5 +651,48 @@ describe("paginated published releases & base-ref resolution", () => {
     expect(lookupSingleReleaseByTag(repo, "v9.9.9", { run, sleep })).toBeNull()
     expect(run).toHaveBeenCalledTimes(3)
     expect(sleep.mock.calls.map((c) => c[0])).toEqual([2000, 4000, 8000])
+  })
+
+  it("propagates SemVer patchFastTrack policy in --draft-promotion main() execution", () => {
+    const sha = "a".repeat(40)
+    const tag = "v2.48.1"
+    const patchAssets = [
+      "latest.json",
+      "niko-buddy_2.48.1_windows_X64.exe",
+      "niko-buddy_2.48.1_windows_X64.exe.sig",
+      "niko-buddy_2.48.1_windows_X64_portable.zip",
+    ]
+    const nowIso = new Date().toISOString()
+    const run = vi.fn((cmd, args) => {
+      if (cmd === "git") return args[0] === "merge-base" ? "" : sha
+      if (args.includes(`repos/${repo}/releases?per_page=100`)) {
+        return JSON.stringify([
+          [
+            { id: 480, tag_name: "v2.48.0", draft: false, prerelease: false, published_at: nowIso },
+            { id: 481, tag_name: tag, draft: true, prerelease: false, published_at: null },
+          ],
+        ])
+      }
+      if (args.includes(`repos/${repo}/releases/481/assets?per_page=100`)) {
+        return JSON.stringify([
+          patchAssets.map((name) => ({ name, state: "uploaded", size: 10, digest: "sha256:" + "d".repeat(64) })),
+        ])
+      }
+      if (args.includes(`repos/${repo}/git/ref/tags/${tag}`)) {
+        return JSON.stringify({ ref: `refs/tags/${tag}`, object: { sha } })
+      }
+      throw new Error(`unexpected: ${cmd} ${args.join(" ")}`)
+    })
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {})
+    try {
+      expect(main(["--tag", tag, "--draft-promotion", "--json"], run)).toBe(0)
+      const parsed = JSON.parse(logSpy.mock.calls.at(-1)[0])
+      expect(parsed.ok).toBe(true)
+      expect(parsed.gate.patchFastTrack).toBe(true)
+      expect(parsed.gate.rules).toEqual([])
+    } finally {
+      logSpy.mockRestore()
+    }
   })
 })

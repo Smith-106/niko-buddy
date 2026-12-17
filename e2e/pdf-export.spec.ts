@@ -91,15 +91,15 @@ test.describe("F-008 PDF 导出", () => {
   })
 
   test("内嵌字体资产与真产物证据齐备", () => {
-    const font = resolve(REPO, "src-tauri/assets/fonts/NotoSerifCJKsc-Regular.otf")
-    expect(existsSync(font), "字体资产缺失").toBe(true)
+    const font = resolve(REPO, "src-tauri/assets/fonts/NotoSerifCJKsc-Regular.ttf")
+    expect(existsSync(font), "TrueType 字体资产缺失").toBe(true)
     expect(statSync(font).size).toBeGreaterThan(1_000_000)
-    // 读取 OpenType CFF 魔数 (`OTTO`) 与验证记录，避免无条件 skip（sample PDF 为 .gitignore 产物）
+    // 读取 TrueType SFNT 魔数 (`0x00010000`) 与验证记录，确保默认走真实子集化路径
     const fd = openSync(font, "r")
     try {
       const header = Buffer.alloc(4)
       readSync(fd, header, 0, 4, 0)
-      expect(header.toString("ascii")).toBe("OTTO")
+      expect(header.equals(Buffer.from([0x00, 0x01, 0x00, 0x00]))).toBe(true)
     } finally {
       closeSync(fd)
     }

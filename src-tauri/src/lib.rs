@@ -410,22 +410,6 @@ fn assert_startup_hard_rules() {
         .unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
 }
 
-#[cfg(not(target_os = "macos"))]
-static EXIT_CONFIRM_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(not(target_os = "macos"))]
-fn try_acquire_exit_confirm() -> bool {
-    use std::sync::atomic::Ordering;
-    EXIT_CONFIRM_OPEN
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn release_exit_confirm() {
-    EXIT_CONFIRM_OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
-}
-
 fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         #[cfg(target_os = "macos")]
@@ -433,27 +417,11 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             let _ = window.hide();
             api.prevent_close();
         }
-
+        // 非 macOS 平台（Windows / Linux）关闭确认统一交由前端 useUnsavedCloseGuard 单一 i18n 真源接管，
+        // 避免 Rust 原生硬编码弹窗与前端未保存确认框竞争或绕过 runLifecycleFlushes()。
         #[cfg(not(target_os = "macos"))]
         {
-            use tauri::Manager;
-            use tauri_plugin_dialog::DialogExt;
-            api.prevent_close();
-            if !try_acquire_exit_confirm() {
-                return;
-            }
-            let win = window.clone();
-            let app = window.app_handle().clone();
-            app.dialog()
-                .message("确定要退出小说写作助手吗？")
-                .title("确认退出")
-                .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
-                .show(move |confirmed| {
-                    release_exit_confirm();
-                    if confirmed {
-                        let _ = win.destroy();
-                    }
-                });
+            let _ = (window, api);
         }
     }
 }
@@ -709,19 +677,9 @@ pub fn run() {
         .run(handle_run_event);
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
-mod exit_confirm_tests {
-    use super::{parse_log_level_filter, release_exit_confirm, try_acquire_exit_confirm};
-
-    #[test]
-    fn exit_confirm_guard_blocks_reentrant_close_and_resets_after_release() {
-        release_exit_confirm();
-        assert!(try_acquire_exit_confirm());
-        assert!(!try_acquire_exit_confirm());
-        release_exit_confirm();
-        assert!(try_acquire_exit_confirm());
-        release_exit_confirm();
-    }
+#[cfg(test)]
+mod log_filter_tests {
+    use super::parse_log_level_filter;
 
     #[test]
     fn aud_o03_parse_log_level_filter_handles_bare_and_directive_strings() {

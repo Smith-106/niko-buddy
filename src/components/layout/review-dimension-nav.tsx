@@ -47,7 +47,7 @@ function DimensionRowButton({
         selected
           ? "qm-selected"
           : muted
-            ? "text-muted-foreground/85 qm-hover"
+            ? "font-normal text-muted-foreground qm-hover"
             : "text-muted-foreground qm-hover"
       }`}
     >

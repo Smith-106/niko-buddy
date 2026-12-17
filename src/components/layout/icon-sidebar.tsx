@@ -11,6 +11,7 @@ import { useReviewStore } from "@/stores/review-store"
 import { useTranslation } from "react-i18next"
 import logoImg from "@/assets/niko-buddy-logo.png"
 import { ThemePickerPopover } from "./theme-picker-popover"
+import { WriterStudiosDrawer } from "./writer-studios-drawer"
 import {
   NAV_COLLAPSED_GROUPS_KEY,
   NAV_EXPERIENCE_MODE_EVENT,
@@ -22,6 +23,7 @@ import {
   initialCollapsedGroups,
   isNavPrimaryTier,
   isWriterCoreView,
+  isWriterStudioView,
   readNavExperienceMode,
   writeNavExperienceMode,
   type NavExperienceMode,
@@ -206,7 +208,9 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onNavigate, onSwit
                   </button>
                 )
               })}
+              <WriterStudiosDrawer activeView={activeView} onSelectView={handleNavClick} />
               {!isWriterCoreView(activeView) &&
+                !isWriterStudioView(activeView) &&
                 activeView !== "search" &&
                 activeView !== "settings" &&
                 activeView !== "trash" && (() => {

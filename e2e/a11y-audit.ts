@@ -83,19 +83,20 @@ export async function assertNoSeriousAxeViolations(
   expect(details, `[axe WCAG 2.1 AA] ${label}:\n${details.join("\n")}`).toEqual([])
 }
 
-export type AuditTheme = "light" | "dark" | "deep-blue" | "eye-care"
+export type AuditTheme = "light" | "dark" | "deep-blue" | "eye-care" | "paper-ink"
 
 export const ALL_AUDIT_THEMES: readonly AuditTheme[] = [
   "light",
   "dark",
   "deep-blue",
   "eye-care",
+  "paper-ink",
 ] as const
 
 export async function setAuditTheme(page: Page, theme: AuditTheme): Promise<void> {
   await page.evaluate((targetTheme) => {
     const html = document.documentElement
-    html.classList.remove("dark", "deep-blue", "eye-care")
+    html.classList.remove("dark", "deep-blue", "eye-care", "paper-ink")
     if (targetTheme !== "light") html.classList.add(targetTheme)
     window.dispatchEvent(new CustomEvent("qmai:sync-theme", { detail: targetTheme }))
   }, theme)
@@ -107,7 +108,8 @@ export async function setAuditTheme(page: Page, theme: AuditTheme): Promise<void
             targetTheme === "light"
               ? !document.documentElement.classList.contains("dark") &&
                 !document.documentElement.classList.contains("deep-blue") &&
-                !document.documentElement.classList.contains("eye-care")
+                !document.documentElement.classList.contains("eye-care") &&
+                !document.documentElement.classList.contains("paper-ink")
               : document.documentElement.classList.contains(targetTheme),
           theme,
         ),

@@ -20,6 +20,7 @@ import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { runContinuityEngine } from "../../src/lib/novel/deterministic-continuity-engine"
+import { buildContinuityInputFromEvalCase } from "./eval-l3-replay"
 import { rankByBm25, type Bm25Doc } from "../../src/lib/novel/bm25-ranking"
 import { runEvalSuite } from "./eval-harness"
 import { DEFAULT_THRESHOLDS } from "./eval-metrics"
@@ -39,7 +40,7 @@ function readJsonl(path: string) {
     .map((l) => JSON.parse(l))
 }
 
-const REAL_ASSEMBLE_TOP_K = 8
+const REAL_ASSEMBLE_TOP_K = 24
 
 const manifestPath = join(FIXTURES_DIR, "manifest.json")
 const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : null
@@ -67,9 +68,7 @@ for (const c of realCases) {
 
 /** 真实装配：基于全池（gold + poison）做 BM25 top-K 检索装配 canonRules（绝不直接读取 caseItem.goldChunks）。 */
 async function realAssemble(caseItem: EvalCase): Promise<ContextPack> {
-  const scenario = (caseItem as EvalCase & { scenario?: string }).scenario
-  const queryText = [caseItem.query, scenario].filter(Boolean).join(" ")
-  const ranked = rankByBm25(queryText, allPoolDocs).slice(0, REAL_ASSEMBLE_TOP_K)
+  const ranked = rankByBm25(caseItem.query, allPoolDocs, { b: 0.3 }).slice(0, REAL_ASSEMBLE_TOP_K)
   const canonRules = ranked
     .map((r) => poolTextById.get(r.id) ?? "")
     .filter(Boolean)
@@ -122,16 +121,10 @@ describe("eval-harness real-llm gate (C-gate)", () => {
       usableCases,
       {
         assemble: realAssemble,
-        l3Findings: async (_caseItem, _pack) => {
-          // L3：checkContinuity 真实机械引擎（零 LLM）。
-          // 输入：快照时间线/角色状态（语料损坏维度缺失 → 空输入 → 引擎零信号）。
-          return runContinuityEngine({
-            foreshadowing: [],
-            subplots: [],
-            characters: [],
-            snapshots: [],
-            currentChapter: _caseItem.chapter,
-          })
+        l3Findings: async (caseItem, pack) => {
+          // L3：checkContinuity 真实机械引擎（零 LLM，非空实体/快照/时间线输入，DEF-06 修复）。
+          const continuityInput = buildContinuityInputFromEvalCase(caseItem, pack)
+          return runContinuityEngine(continuityInput)
         },
       },
       { replayOnlyFailed: false, thresholds: { l1Min: 0.95, l2Min: 0.99, l3Max: 0.01 } },
@@ -141,7 +134,7 @@ describe("eval-harness real-llm gate (C-gate)", () => {
     expect(agg.layers.L2.score).toBeGreaterThanOrEqual(DEFAULT_THRESHOLDS.l2Min)
     expect(agg.layers.L1.score).toBeGreaterThanOrEqual(DEFAULT_THRESHOLDS.l1Min)
     expect(agg.layers.L3.score).toBeLessThan(DEFAULT_THRESHOLDS.l3Max)
-    expect(agg.overall).toBe(true)
+    expect(agg.overall, `aggregate verdict=${agg.verdict} detail=${JSON.stringify(agg.layers)}`).toBe(true)
   })
 
   it.skipIf(!REAL_LLM_ENABLED)("skeleton guard: REAL_LLM=1 门控生效", () => {

@@ -20,11 +20,13 @@ import { buildDefaultNovelDir } from "@/lib/default-paths"
 import { assessLlmHealth } from "@/lib/llm-health"
 import {
   applyOutOfBoxWritingPresetBestEffort,
-  resolveDefaultWritingPresetId,
-  type OutOfBoxWritingPresetId,
+  applyWriterDepthProfileBestEffort,
 } from "@/lib/novel/skills"
+import {
+  CreateProjectNovelPresetsSection,
+  useCreateProjectOutOfBoxSelections,
+} from "./create-project-depth-profile-picker"
 import { CreateProjectLlmServiceSection } from "./create-project-llm-service-section"
-import { CreateProjectWritingPresetPicker } from "./create-project-writing-preset-picker"
 import {
   WELCOME_WIZARD_TONE_KEY,
   WRITER_GENRE_TONES,
@@ -109,28 +111,16 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
   const defaultTemplateId = novelMode ? "novel-demo" : "general"
   const [selectedTemplateId, setSelectedTemplateId] = useState(defaultTemplateId)
   const templateTouchedRef = useRef(false)
-  const recommendedWritingPresetId = resolveDefaultWritingPresetId(wizardTone)
-  const [selectedWritingPresetId, setSelectedWritingPresetId] = useState<OutOfBoxWritingPresetId>(
-    recommendedWritingPresetId,
-  )
-  const presetTouchedRef = useRef(false)
+  const outOfBox = useCreateProjectOutOfBoxSelections(isOpen, novelMode, wizardTone)
   const pathTouchedRef = useRef(false)
   const setOutputLanguage = useWikiStore((s) => s.setOutputLanguage)
+  const setNovelConfig = useWikiStore((s) => s.setNovelConfig)
 
   useEffect(() => {
     if (!templateTouchedRef.current) {
       setSelectedTemplateId(defaultTemplateId)
     }
   }, [defaultTemplateId])
-  useEffect(() => {
-    if (!isOpen) {
-      presetTouchedRef.current = false
-      return
-    }
-    if (!presetTouchedRef.current) {
-      setSelectedWritingPresetId(recommendedWritingPresetId)
-    }
-  }, [isOpen, recommendedWritingPresetId])
   // J01-T01 (F-007)：模型服务健康检查——建项时可见 LLM 状态，可展开配置或明示跳过。
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -235,7 +225,11 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       await saveOutputLanguage(lang, project.id)
 
       if (novelMode) {
-        await applyOutOfBoxWritingPresetBestEffort(pp, selectedWritingPresetId)
+        await applyOutOfBoxWritingPresetBestEffort(pp, outOfBox.selectedWritingPresetId)
+        await applyWriterDepthProfileBestEffort(project.id, pp, outOfBox.selectedDepthProfileId, {
+          prev: useWikiStore.getState().novelConfig,
+          apply: (patch) => setNovelConfig?.(patch),
+        })
       }
 
       if (landingView) {
@@ -249,8 +243,7 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       pathTouchedRef.current = false
       templateTouchedRef.current = false
       setSelectedTemplateId(defaultTemplateId)
-      presetTouchedRef.current = false
-      setSelectedWritingPresetId(recommendedWritingPresetId)
+      outOfBox.resetSelections()
     } catch (err) {
       // 本地化引导 + 原始诊断：统一走 formatOperationError，避免 raw String(err) / [object Object]。
       setError(formatOperationError(t, err))
@@ -316,14 +309,14 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
               ) : null}
             </div>
             {novelMode ? (
-              <CreateProjectWritingPresetPicker
-                selected={selectedWritingPresetId}
-                recommendedId={recommendedWritingPresetId}
+              <CreateProjectNovelPresetsSection
+                selectedWritingPresetId={outOfBox.selectedWritingPresetId}
+                recommendedWritingPresetId={outOfBox.recommendedWritingPresetId}
+                selectedDepthProfileId={outOfBox.selectedDepthProfileId}
+                recommendedDepthProfileId={outOfBox.recommendedDepthProfileId}
                 disabled={creating}
-                onSelect={(id) => {
-                  presetTouchedRef.current = true
-                  setSelectedWritingPresetId(id)
-                }}
+                onSelectWritingPreset={outOfBox.selectWritingPreset}
+                onSelectDepthProfile={outOfBox.selectDepthProfile}
               />
             ) : null}
             <div className="flex flex-col gap-2">

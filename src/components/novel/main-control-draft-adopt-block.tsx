@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
-import { DRAFTS_DIR, adoptMainControlDraft, buildIngestActivity, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, listChapterDrafts, resolveChapterDraftAdoptionTarget } from "@/lib/novel"
+import { DRAFTS_DIR, adoptMainControlDraft, buildIngestActivity, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, listChapterDrafts, resolveChapterDraftAdoptionTarget, writeDraft } from "@/lib/novel"
 import type { ChapterDraft, DraftGateStatus } from "@/lib/novel/control-plane"
 import type { AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
 import { formatDraftAdoptNote } from "@/lib/novel"
@@ -40,6 +40,20 @@ function formatDraftCreatedAt(ts: number): string {
   const date = new Date(ts)
   if (Number.isNaN(date.getTime())) return ""
   return date.toLocaleString("zh-CN", { hour12: false })
+}
+
+async function saveMergedHunkDraftRevision(
+  projectPath: string,
+  sourceDraft: ChapterDraft,
+  mergedContent: string,
+  onSaved: () => void,
+): Promise<void> {
+  await writeDraft(projectPath, sourceDraft.chapterName, mergedContent, {
+    parentDraftId: sourceDraft.id,
+    revisionRound: (sourceDraft.revisionRound ?? 0) + 1,
+    sourceConversationId: sourceDraft.sourceConversationId,
+  })
+  onSaved()
 }
 
 /**
@@ -601,16 +615,14 @@ export function MainControlDraftAdoptBlock({
 
       <DraftPreviewDiffDialog
         open={dialogState.open}
-        onOpenChange={(open) => {
-          if (!open) diffGuardRef.current.invalidate()
-          setDialogState((prev) => ({ ...prev, open, loading: open ? prev.loading : false }))
-        }}
+        onOpenChange={(open) => { if (!open) diffGuardRef.current.invalidate(); setDialogState((prev) => ({ ...prev, open, loading: open ? prev.loading : false })) }}
         mode={dialogState.mode}
         draft={dialogState.draft}
         targetPath={dialogState.targetPath}
         existingContent={dialogState.existingContent}
         loading={dialogState.loading}
         error={dialogState.error}
+        onSaveMergedDraft={projectPath ? (source, merged) => saveMergedHunkDraftRevision(projectPath, source, merged, () => { setReloadKey((k) => k + 1); bumpDataVersion?.() }) : undefined}
       />
     </div>
   )
