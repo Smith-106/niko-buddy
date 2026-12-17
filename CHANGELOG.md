@@ -7,6 +7,30 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.47.1] - 2026-12-17
+
+> 全维度工程完备性收口与开箱体验修复补丁版（自 `v2.47.0` 起）：全面清零 Swarm 审计实锤的 9 类仓内工程缺陷（DEF-01 ~ DEF-09），根治窗口关闭 ACL 与双弹窗冲突、默认 PDF 导出切换 TrueType 真子集化、打通建项深度激活与 6 大工作室入口、上线编辑器 Slash 命令与行内 Hunk Diff、清零 `vite` 高危依赖漏洞，并推动全仓 TS 分支/函数覆盖率双双突破 `97.0% / 99.5%` 终态目标。
+
+### Fixed
+
+- **窗口关闭 ACL 与双确认弹窗冲突根治（DEF-01）**：在 `src-tauri/capabilities/default.json` 补齐 `core:window:allow-destroy`，移除 `src-tauri/src/lib.rs` 硬编码中文原生退出确认框，收敛为单一 i18n 应用内防丢弹窗并完整保留 `runLifecycleFlushes()`；在 `check-consistency.mjs` 与真机桌面烟测 Check #13 补齐静态与运行时双守护。
+- **主控 `list_drafts` Schema 枚举对齐与 L3 真实状态注入（DEF-02 / DEF-06）**：由 `main-control-draft-surgical.ts` 导出共享 `DRAFT_STATUS_FILTERS` 对齐工具描述与运行时白名单；`eval-l3-replay.ts` 与 `eval-harness.real-llm.spec.ts` 注入真实快照/角色/伏笔状态消除零信号。
+- **默认 PDF 导出 TrueType 真子集化（DEF-05）**：随包字体由 `24.54 MB` CFF/OTF 替换为 TrueType `NotoSerifCJKsc-Regular.ttf`，3,000 字章节默认导出即命中 `subset_applied=true`、单章 `< 1.5 MB`、节省超 `20 MB`。
+- **`paper-ink` 五主题 WCAG 2.1 AA 零违例（DEF-07）**：将旗舰宣纸主题 `paper-ink` 纳入 `e2e/a11y-audit.ts` 自动扫描，并修复 `review-dimension-nav.tsx` 侧栏在 `#eae4da` 底色下的对比度违例（`4.21 → >= 4.5`）。
+- **依赖安全漏洞清零**：升级 `vite` 与相关传递依赖修复上游通告 `GHSA-p4f5-76q4-ffq7`（`npm audit` 与 `audit-gate.mjs` 0 漏洞通过）。
+- **发布节奏策略修复**：在 `check-release-cadence.mjs` 引入 SemVer `patch` 快速通道并修复 `--draft-promotion` 二次评估透传 `{ policy }` 的缺陷。
+
+### Added
+
+- **建项深度激活与 6 大工作室快捷抽屉（DEF-08）**：不触动 `DEFAULT_NOVEL_CONFIG` 与 ADR-48 锁死默认值的前提下，在新建项目与欢迎向导接入三档深度方案单选（默认推荐 `balanced_pro` 达成 `6/6 = 100%` 能力激活，联动 `cuttlefish-mystery → deep_craft`）；在默认 `writer` 导航提供「创作工作室」抽屉 `<= 2` 步直达工作台与全部 6 大工作室。
+- **编辑器 `/` Slash 命令与 Draft-first 正文内联 Hunk Diff 局部采纳（P2-3）**：新增 `editor-slash-commands.ts`、`slash-command-menu.tsx`、`hunk-diff.ts` 与 `draft-hunk-diff-panel.tsx`，支持零破坏局部采纳草稿修改块。
+- **Track L9 校准报告只读视图与 PAT-G2 CLI 重构（DEF-04）**：审查中心技法抽屉新增 `L9CalibrationReportPanel` 只读 JSON 校准可视化视图；`scripts/track-l9-calibrate.mjs` 直引 `l9-pairwise-calibrator.ts` 并接入 `checks.yml` 离线门禁。
+- **跨平台 E2E、未签名构建与 Rust 单体拆分（DEF-09）**：`ci.yml` 新增 Ubuntu/macOS `cross-platform-e2e` 与跨平台 `cargo test --lib --tests`；新增 `.github/workflows/cross-platform-unsigned.yml`；`rust-perf-gate` 改用真实 `libpdfium.so`；拆分 `mcp_server/mod.rs` 与 `canon/store.rs` 超大单体。
+
+### Tests
+
+- 新增 23 个精准单测文件与 `e2e/writer-completeness.spec.ts`（零生产代码妥协、零 `v8 ignore` 新增），全仓 TS 覆盖率实测提升至 `S=99.23% / B=97.08% / F=99.59% / L=99.55%`（`branches` 与 `functions` 双双突破 `97.0% / 99.5%` 终态目标），`coverage-baseline.json` 收紧至 `99.20 / 97.05 / 99.55 / 99.52`，`v8-ignore` 基线收紧至 `473`、`silent-catch` 基线收紧至 `297`；补充 Rust `pdf_export` / `store_cache` / `mcp_server` 高密度单测，全量 Playwright E2E（102/102）与真机 Windows WebView2 桌面烟测（13/13 + Wave 4 Studios）全绿通过。
+
 ## [2.47.0] - 2026-12-16
 
 > 开源合规收口（ADR-005 `GPL-3.0-only`）、安全加固与全维度工程交付正式版（自 `v2.46.0` 起）：在原有 P0-2..P1-E 安全清债基线上，补录提交 `940d1d90`（ADR-005 单仓开源合规与 4 项洁净室回流），并完成主控手术刀草稿对齐、开箱深度能力激活、Rust 异步调度与 PDF TTF 字体子集化、前端 2-hop IPC 闭环、跨平台 Rust CI 矩阵、Track L9 Pairwise 校准引擎、SCA 许可证门禁接线与 E2E 硬等待归零。

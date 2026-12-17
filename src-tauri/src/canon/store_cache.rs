@@ -260,4 +260,22 @@ mod tests {
         record_cold_open_for_test(&project);
         assert_eq!(cold_open_count_for_test(&project), before_opens + 1);
     }
+
+    #[test]
+    fn pending_backfill_marker_parent_file_conflict_and_dir_clear_paths() {
+        let dir = TempTestDir::new("conflict");
+        // 父路径是一个普通文件，触发 create_dir_all 错误分支
+        let blocking_file = dir.path().join("not-a-dir");
+        std::fs::write(&blocking_file, b"x").expect("write blocking file");
+        let bad_marker = blocking_file.join(".canon-backfill-pending");
+        let err = write_pending_backfill_marker(&bad_marker)
+            .expect_err("parent being a file must fail create_dir_all");
+        assert!(err.contains("failed to create parent dir"));
+
+        // 尝试清理一个非空目录，触发非 NotFound 的 remove_file 告警分支（不 panic）
+        let subdir = dir.path().join("subdir-as-marker");
+        std::fs::create_dir_all(&subdir).expect("mkdir subdir");
+        clear_pending_backfill_marker(&subdir);
+        assert!(subdir.exists());
+    }
 }

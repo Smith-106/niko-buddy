@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.47.1（2026-12-17）：全维度工程完备性收口与开箱体验修复补丁版（根治窗口关闭 ACL 与双弹窗冲突、内置 TrueType CJK 字体启用默认 PDF 真子集化、建项默认 balanced_pro 与 6 大工作室抽屉、编辑器 Slash 命令与行内 Hunk Diff、审查中心 L9 只读报告视图、paper-ink 五主题 WCAG 2.1 AA 零违例、升级 vite 清零高危漏洞，并将 TS 分支/函数覆盖率双双推破 97.0%/99.5% 终态目标）。
+    version: "2.47.1",
+    date: "2026-12-17",
+    highlights: {
+      en: [
+        "Fixed window-close ACL and dual-dialog conflict (DEF-01): added core:window:allow-destroy to Tauri capabilities, removed the hardcoded Chinese native exit prompt in Rust, and added both static consistency and real Windows WebView2 desktop smoke Check #13 regression guards.",
+        "Replaced the bundled 24.54 MB CFF/OTF font with TrueType NotoSerifCJKsc-Regular.ttf so default Chinese PDF exports apply real glyph subsetting out of the box (under 1.5 MB per 3,000-character chapter, saving over 20 MB).",
+        "Upgraded out-of-box writer activation and editing UX: added a three-tier depth profile picker in the New Project and Welcome wizards (recommending balanced_pro at 6/6 capability readiness with genre preset linkage), surfaced all 6 creative studios in a default writer-nav drawer, and shipped editor Slash commands plus Draft-first inline Hunk Diff partial adoption.",
+        "Closed L9 calibrator and review/eval gaps: refactored track-l9-calibrate.mjs to import the TypeScript engine directly in CI, added a read-only L9 calibration report viewer in Review Center, fixed main-control list_drafts status schema drift, and wired real state fixtures into L3 continuity evaluation.",
+        "Expanded accessibility, security, and cross-platform CI coverage: added paper-ink to the 5-theme WCAG 2.1 AA audit and fixed its sidebar contrast violation (0 violations across all 5 themes), upgraded vite/dependencies to clear GHSA-p4f5-76q4-ffq7 (0 npm vulnerabilities), added Ubuntu/macOS Playwright E2E and unsigned cross-platform build workflows, and raised repo-wide TS coverage past both branch (97.08%) and function (99.59%) target thresholds.",
+      ],
+      zh: [
+        "根治窗口关闭 ACL 缺失与 Rust/JS 双确认弹窗冲突（DEF-01）：补齐 core:window:allow-destroy 权限、移除 Rust 侧硬编码中文原生退框，并在一致性检查与真机 Windows WebView2 桌面烟测（Check #13）补齐端到端守护。",
+        "内置字体切换为 TrueType NotoSerifCJKsc-Regular.ttf，默认中文 PDF 导出开箱即命中真字体子集化（3,000 字单章体积降至 1.5 MB 以内，较原 24.54 MB OTF 节省超 20 MB）。",
+        "全面升级普通作者开箱激活与写作微交互：建项与欢迎向导接入三档深度方案单选（默认推荐 balanced_pro 达成 6/6 能力 100% 就绪并与流派预设联动），默认 writer 导航提供「创作工作室」抽屉 <= 2 步直达 6 大工作室，并上线编辑器 `/` Slash 命令菜单与 Draft-first 正文内联 Hunk Diff 局部采纳。",
+        "闭合引擎与评估接线缺口：按 PAT-G2 重构 track-l9-calibrate.mjs 直引 TS 内核入 CI，在审查中心技法抽屉新增 L9 校准报告只读可视化视图，统一主控 list_drafts 状态枚举 schema，并为 L3 连续性评估注入真实快照与伏笔状态。",
+        "加固无障碍、供应链安全与双栈测试网：将宣纸主题 paper-ink 纳入 5 主题 WCAG 2.1 AA 自动审计并修复侧栏对比度违例（5 主题 0 违例），升级 vite 及依赖清零 GHSA-p4f5-76q4-ffq7（0 漏洞），新增跨平台 Playwright E2E 与未签名构建工作流，全仓 TS 覆盖率实测达 99.23%/97.08%/99.59%/99.55%（分支与函数双破终态目标）。",
+      ],
+    },
+  },
+  {
     // 2.47.0（2026-12-16）：ADR-005 GPL-3.0-only 开源收口、4 项洁净室回流与全维度工程交付正式版（整合 P0-2..P1-E 安全清债基线、主控手术刀草稿、开箱深度能力方案、Rust 异步调度与 PDF TTF 子集化、前端 2-hop IPC 闭环、跨平台 CI 矩阵、Track L9 校准引擎、SCA 门禁接线与 E2E 硬等待归零）。
     version: "2.47.0",
     date: "2026-12-16",

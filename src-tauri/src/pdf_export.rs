@@ -1855,4 +1855,70 @@ mod pdfexport {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn pdf_export_error_display_and_subset_fallback_helpers_cover_all_branches() {
+        assert!(PdfExportError::Io("disk full".into())
+            .to_string()
+            .contains("PDF_EXPORT_IO: disk full"));
+        assert!(PdfExportError::Render("bad glyph".into())
+            .to_string()
+            .contains("PDF_EXPORT_RENDER: bad glyph"));
+        assert!(PdfExportError::FontMissing("no font".into())
+            .to_string()
+            .contains("PDF_EXPORT_FONT_MISSING: no font"));
+
+        let mut report = crate::pdf_subset::PdfFontSubsetReport {
+            outline_format: "truetype".into(),
+            subset_applied: true,
+            original_bytes: 1000,
+            subset_bytes: 200,
+            bytes_saved: 800,
+            reduction_ratio: 0.8,
+            unique_codepoints: 10,
+            mapped_glyphs: 10,
+            retained_glyphs: 11,
+            total_glyphs: 500,
+            fallback_reason: None,
+        };
+        demote_font_subset_report(&mut report, "simulated fallback".into());
+        assert!(!report.subset_applied);
+        assert_eq!(report.subset_bytes, 1000);
+        assert_eq!(report.bytes_saved, 0);
+        assert_eq!(report.retained_glyphs, 500);
+        assert_eq!(
+            report.fallback_reason.as_deref(),
+            Some("simulated fallback")
+        );
+
+        let dir = temp_dir("subset-helpers");
+        // 1) 缺失字体文件走 inspect Err 分支
+        let (rep_missing, guard_missing) = prepare_subset_font(&dir.join("missing.ttf"), &["测试"]);
+        assert!(rep_missing.is_none());
+        assert!(guard_missing.is_none());
+
+        // 2) 非 TrueType 最小 CFF/OTTO 文件走 None 分支（跳过子集化）
+        let otf_stub = dir.join("stub.otf");
+        let mut otf_bytes = vec![0u8; 64];
+        otf_bytes[0..4].copy_from_slice(b"OTTO");
+        std::fs::write(&otf_stub, &otf_bytes).expect("write otf stub");
+        let (rep_otf, guard_otf) = prepare_subset_font(&otf_stub, &["测试"]);
+        assert!(guard_otf.is_none());
+        if let Some(r) = rep_otf {
+            assert!(!r.subset_applied);
+        }
+
+        // 3) SubsetFontTempGuard::new_in 在父路径被普通文件占据时返回错误，正常目录创建并在 drop 时自动清理
+        let file_as_dir = dir.join("file-blocks-dir");
+        std::fs::write(&file_as_dir, b"x").expect("write blocking file");
+        assert!(SubsetFontTempGuard::new_in(&file_as_dir, b"abc").is_err());
+        let created_path = {
+            let guard = SubsetFontTempGuard::new_in(&dir, b"ttf-bytes").expect("create guard");
+            assert!(guard.path.exists());
+            guard.path.clone()
+        };
+        assert!(!created_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

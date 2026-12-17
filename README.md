@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.47.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.47.1-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,16 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.47.0（2026-12-16 发布，当前主干版本）
+## v2.47.1（2026-12-17 发布，当前主干版本）
 
-**当前主干版本（2026-12-16 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.47.0_windows_X64.exe`、便携版 `niko-buddy_2.47.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-17 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.47.1_windows_X64.exe`、便携版 `niko-buddy_2.47.1_windows_X64_portable.zip`）。
 
-- 完成 ADR-005 GPL-3.0-only 单仓开源合规收口与 4 项洁净室回流（提交 940d1d90），同步双仓许可证与上游溯源口径，并将 npm run sca:licenses 与 npm run sca:cargo-deny 正式接入 checks.yml 门禁。
-- 在主控 review_impact_studio 补齐 list_drafts / read_draft / diff_draft / patch_draft 手术刀草稿能力（带 SHA-256 并发校验与 5 次硬熔断、严守 Draft-first），并在基础设置页推出「快节奏连载 / 均衡进阶 / 深度精修」三档开箱深度能力激活方案与 6 项就绪度自检。
-- 加固 Rust 后端与本地重排诚实语义：移除 rerank_local.rs 误导性 ONNX 探测并显式上报纯词法状态，将 sync_scheduler 阻塞磁盘读写迁入 spawn_blocking，并在 pdf_export 优先启用 TTF 字体真子集化。
-- 闭合前端 2-hop IPC 与工作台入口：补齐 WorkbenchView 全部 6 张独立工作室卡片，并在桌面端接线 vault_has_secret、find_related_wiki_pages、skill_bundle_export 与只读 confirm_gate_classify 策略判定芯片。
-- 恢复 Linux 与 macOS 跨平台 Rust CI 矩阵，交付严格贯彻 Consistency(P0) > Anti-AI(P1) > Quality(P2) 的 Track L9 跨模型判官校准与 Pairwise 胜率引擎，并清零 Playwright E2E 全部 21 处硬等待。
-- 深化 MCP 与 Antigravity ACP 安全纵深防线：加固鉴权、沙箱与全局日志凭据脱敏（redactLogText），并将 Writer 槽位默认锁定为最小权限 writer-sub，仅在显式勾选授权开关时解锁 full-legacy 且在取消勾选或断开连接后自动复位，永久阻断跨槽 reviewer/architect 越权。
+- 根治窗口关闭 ACL 缺失与 Rust/JS 双确认弹窗冲突（DEF-01）：补齐 core:window:allow-destroy 权限、移除 Rust 侧硬编码中文原生退框，并在一致性检查与真机 Windows WebView2 桌面烟测（Check #13）补齐端到端守护。
+- 内置字体切换为 TrueType NotoSerifCJKsc-Regular.ttf，默认中文 PDF 导出开箱即命中真字体子集化（3,000 字单章体积降至 1.5 MB 以内，较原 24.54 MB OTF 节省超 20 MB）。
+- 全面升级普通作者开箱激活与写作微交互：建项与欢迎向导接入三档深度方案单选（默认推荐 balanced_pro 达成 6/6 能力 100% 就绪并与流派预设联动），默认 writer 导航提供「创作工作室」抽屉 <= 2 步直达 6 大工作室，并上线编辑器 `/` Slash 命令菜单与 Draft-first 正文内联 Hunk Diff 局部采纳。
+- 闭合引擎与评估接线缺口：按 PAT-G2 重构 track-l9-calibrate.mjs 直引 TS 内核入 CI，在审查中心技法抽屉新增 L9 校准报告只读可视化视图，统一主控 list_drafts 状态枚举 schema，并为 L3 连续性评估注入真实快照与伏笔状态。
+- 加固无障碍、供应链安全与双栈测试网：将宣纸主题 paper-ink 纳入 5 主题 WCAG 2.1 AA 自动审计并修复侧栏对比度违例（5 主题 0 违例），升级 vite 及依赖清零 GHSA-p4f5-76q4-ffq7（0 漏洞），新增跨平台 Playwright E2E 与未签名构建工作流，全仓 TS 覆盖率实测达 99.23%/97.08%/99.59%/99.55%（分支与函数双破终态目标）。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

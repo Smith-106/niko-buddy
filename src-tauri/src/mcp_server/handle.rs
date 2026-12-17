@@ -263,3 +263,62 @@ where
         .await
         .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
 }
+
+#[cfg(test)]
+mod handle_ratchet_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn idle_handle_accessors_token_masking_and_config_writer_validation() {
+        let handle = McpServerHandle::default();
+        assert_eq!(handle.port(), None);
+        assert_eq!(handle.scope(), None);
+        assert!(handle.sessions().is_empty());
+        assert!(handle.with_state(|_| 1u8).is_none());
+        assert!(handle.running_binding_fingerprint().await.is_none());
+        assert!(handle.running_connection_info().is_none());
+        assert!(handle.running_connection_info_with_scope().is_none());
+        handle.stop();
+
+        let empty = build_token_status(None);
+        assert!(!empty.configured);
+        assert_eq!(empty.length, 0);
+
+        let blank = build_token_status(Some("   "));
+        assert!(!blank.configured);
+
+        let short = build_token_status(Some("abc123"));
+        assert!(short.configured);
+        assert_eq!(short.prefix, "");
+        assert_eq!(short.masked_preview, "••••••••");
+        assert_eq!(short.fingerprint.len(), 8);
+
+        let long = build_token_status(Some("nb_secret_token_12345"));
+        assert!(long.configured);
+        assert_eq!(long.prefix, "nb_s");
+        assert_eq!(long.masked_preview, "nb_s••••••••");
+
+        let bad = write_antigravity_config_with_handle(
+            &handle,
+            Some("unknown-profile".into()),
+            |_, _| unreachable!(),
+        )
+        .await
+        .expect_err("unknown profile must fail");
+        assert!(bad.contains("Unknown MCP tool profile"));
+
+        let ok = write_antigravity_config_with_handle(&handle, None, |port, profile| {
+            Ok(AntigravityMcpConfigWriteResult {
+                config_path: "/tmp/mcp_config.json".into(),
+                server_name: "niko-buddy".into(),
+                endpoint: format!("http://127.0.0.1:{port}/mcp"),
+                profile: profile.as_str().into(),
+                token_status: build_token_status(Some("nb_secret_token_12345")),
+            })
+        })
+        .await
+        .expect("default profile succeeds");
+        assert_eq!(ok.profile, "writer-sub");
+        assert!(ok.endpoint.contains(&DEFAULT_PORT.to_string()));
+    }
+}
