@@ -15,6 +15,29 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.48.0（2026-12-18）：Antigravity ACP 驾驶舱 10 维工程加固与多工作区上下文隔离 × 高 Prompt Cache 命中率协同架构正式版（5 轮独立红队清零、MCP Steward 全域对等、K-01~K-07 缓存修复、热池 B 共享正典与 6 项 CI 防回退棘轮）。
+    version: "2.48.0",
+    date: "2026-12-18",
+    highlights: {
+      en: [
+        "Completed 10-dimension Antigravity ACP cockpit hardening cleared across 5 independent red-team audits: added dual Rust/TS Draft-first path guards backed by 22 shared cross-language adversarial vectors, project-scoped non-sensitive session persistence with zero-loss fallback recovery, single-turn context window fill metering, a slash /compact command bar, opt-in external MCP bridging (read-only enforced on Reviewer), keyboard shortcuts, and one-click sanitized handoff to native AGY with /swarm and PreToolUse hook templates.",
+        "Closed the three-branch review loop and MCP Steward parity: embedded a three-track review scorecard (Consistency P0 > Anti-AI P1 > Quality P2 and Track L9 median) in the ACP draft drawer with parallel Reviewer and Architect merge-back to Writer, added the zero-LLM MainControlZeroKeyStewardBar and embedded ACP view in Main Control, and shipped full Rust/TS Steward MCP tools alongside K-11 isolated read-only reference pack search.",
+        "Resolved all seven Prompt Cache busting gaps (K-01 to K-07) with dual hot-pool prefix sharing: added per-block Anthropic TTL with dynamic extended-cache-ttl-2025-04-11 headers (locking rolling tail BP4 to 5m), fixed breakpoint clamping priority, shifted single-turn chat intent out of the stable prefix, unified Pool B ProjectCanonPool across writing, 6-dim 1+5 warmup review, consensus debate, revision, Stage 5/5.7/6 polish, and isolated review under a shared pool_b OpenAI cache key, plus OpenAI 24h retention and automatic 1h Anthropic keepalive for long-running Main Control tools.",
+        "Enforced multi-workspace context isolation and blind review boundaries (C-04 to C-12): switched Main Control run_chapter_workflow to zero-prose handle receipts (<= 400 tokens) with draftId/SHA-256 disk-backed scoring and revision, added assertBlindReviewIsolation, free-text continuation gateIntent locking, scoped task breakpoints, cross-project handoff and outline conversation clearing, zero-prose W2 Director draft summaries, story simulation staleness signatures, external import firewall sanitization, and draft-manager baseSnapshotId optimistic locking.",
+        "Expanded workspace cache diagnostics and CI anti-regression ratchets: raised request cache trace retention to 128 entries with 6 automatic drift causes, added per-workspace cache breakdown and Pool B cross-model split warnings in Settings, and enforced 6 Byte-Exact Prefix Ratchet guards plus a multi-chapter time-aware cost-weighted harness (80.85% single-chapter 14-request reuse and 88.63% 3-chapter 1h steady-state reuse).",
+        "Hardened full-stack credential redaction and concurrency safety: synchronized Rust and TS secret scrubbing across Bearer, Basic, x-api-key, ya29., JSON quotes, and sensitive query parameters, added concurrent subagent session status merging, and passed all TypeScript (25,847 tests), Rust (1,488 unit + 13 security integration tests), consistency (23/23), generated artifact (8/8), lint, clippy, and SCA gates.",
+      ],
+      zh: [
+        "完成经 5 轮独立红队清零的 Antigravity ACP 驾驶舱 10 维定向加固：落地 Rust 与 TS 双端 Draft-first 路径硬守卫与 22 条跨语言共享对抗向量、项目级非敏感会话持久化与无损回退续聊、单轮上下文填充仪表与 /compact 命令栏、外部 MCP 按需桥接（Reviewer 自动剥离写服务）、快捷键操作，以及一键脱敏交接原生 AGY（含 /swarm 与 PreToolUse 硬拦截钩子模板）。",
+        "闭合三权审校与 MCP Steward 全域工具对等：草稿抽屉内嵌三轨审校记分卡（严格展示 Consistency P0 > Anti-AI P1 > Quality P2 与 Track L9 中位分）并支持 Reviewer 与 Architect 双审合流返修；主控新增零 LLM 本地管家条 MainControlZeroKeyStewardBar 与内嵌 ACP 视图，并补齐规划/世界/角色/审改/运维全套 Steward MCP 工具与 K-11 只读参考包隔离检索。",
+        "修复七大 Prompt Cache 击穿漏洞（K-01 至 K-07）并落地双热池分层前缀：支持 Anthropic 块级 TTL 与 extended-cache-ttl-2025-04-11 动态请求头（滚动尾 BP4 锁 5m 防溢价）、修正断点裁剪优先级、下沉聊天单轮意图至动态区、打通热池 B 共享正典块 ProjectCanonPool（覆盖写手、六维 1+5 预热审校、共识辩论、改稿、Stage 5/5.7/6 精修与孤立复审）与统一 pool_b 路由键，并新增 OpenAI 24h retention 与主控长耗时工具 Anthropic 直连 1h 自动保活。",
+        "落地多工作区上下文物理隔离与盲审硬守卫（C-04 至 C-12）：主控 run_chapter_workflow 默认返回 400 tokens 以内零正文句柄回执，score_chapter 与 revise_chapter 按 draftId 与 SHA-256 读盘严守 Draft-first；新增 assertBlindReviewIsolation 盲审守卫、自由文本续跑 gateIntent 锁定、按 scope 分片断点、跨项目 handoff 与大纲对话隔离清空、W2 Director 零正文摘要视图、故事模拟框架签名防陈旧、外部拆文/市场雷达防火墙清洗及 draft-manager 乐观锁 baseSnapshotId。",
+        "上线分工作区缓存诊断看板与 6 项 CI 防回退棘轮：请求级缓存追踪容量扩至 128 条并支持 6 类自动漂移归因，设置页新增分工作区诊断面板与热池 B 跨模型分裂警告条；落地 6 项 CI Byte-Exact Prefix Ratchet 守卫与多章时间感知成本加权 Harness（单章 14 请求闭环复用 80.85%、3 章双 1h 稳态命中率 88.63%）。",
+        "深化全栈凭据脱敏与并发状态安全：同步 Rust 与前端对 Bearer、Basic、x-api-key、ya29.、JSON 引号及敏感查询参数的脱敏规则，补齐子智能体 Session Status 并发安全合并；全量 TypeScript（25,847 项单测）、Rust（1,488 项单测与 13 项安全集成）、一致性（23/23）、生成产物（8/8）、零告警 Lint/Clippy 与 SCA 门禁全部通过。",
+      ],
+    },
+  },
+  {
     // 2.47.1（2026-12-17）：全维度工程完备性收口与开箱体验修复补丁版（根治窗口关闭 ACL 与双弹窗冲突、内置 TrueType CJK 字体启用默认 PDF 真子集化、建项默认 balanced_pro 与 6 大工作室抽屉、编辑器 Slash 命令与行内 Hunk Diff、审查中心 L9 只读报告视图、paper-ink 五主题 WCAG 2.1 AA 零违例、升级 vite 清零高危漏洞，并将 TS 分支/函数覆盖率双双推破 97.0%/99.5% 终态目标）。
     version: "2.47.1",
     date: "2026-12-17",

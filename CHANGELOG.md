@@ -7,6 +7,36 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.48.0] - 2026-12-18
+
+> Antigravity ACP 驾驶舱 10 维工程加固与多工作区上下文隔离 × 高 Prompt Cache 命中率协同架构正式版（自 `v2.47.1` 起）：完成 5 轮独立红队清零的 ACP 10 维定向加固与 MCP Steward 全域工具对等，同时全面落地七大 Prompt Cache 击穿漏洞修复（K-01 ~ K-07）、双热池分层前缀（`ProjectCanonPool`）、零正文句柄主控编排、盲审物理隔离与 6 项 CI 防回退棘轮（Phase 1–3）。
+
+### Added
+
+- **Antigravity ACP 驾驶舱 10 维定向加固与双轨协同**：
+  - 落地 Rust + TS 双端 Draft-first 路径硬守卫（`antigravity_acp_guard.rs` / `antigravity-acp-permission-helpers.ts`），配置 22 条跨语言共享对抗向量（`antigravity-acp-guard-vectors.json`）与四桶防饿死隔离，正式正文 / `.novel/**` / `wiki/**` / `qm/**` 高危写盘永久禁用 `allow_always`，一击放行强制二步破窗确认。
+  - 新增项目级非敏感会话持久化（`antigravity-acp-session-persistence.ts`）、断线重连与 `session/load` 失效时的零丢失回退续聊预填。
+  - 新增单轮上下文窗口填充仪表、`/compact` 斜杠命令栏（`antigravity-acp-commands-bar.tsx`）、上下文侧栏（`antigravity-acp-context-sidebar.tsx`）、外部 MCP opt-in 透传卡片（最多 8 个，Reviewer `[RO]` 自动剥离非只读服务）及快捷键（`Alt+1/2/3`、`Ctrl+Shift+D/B`）。
+  - 新增草稿抽屉三轨审校记分卡（`antigravity-acp-review-scorecard.tsx`）、`reviewer[RO]` + `architect` 并行双审合流返修、以及一键脱敏交接原生 AGY（附 `/swarm` 策略与 `PreToolUse` 硬拦截钩子片段）。
+- **零 Key 本地管家条、主控内嵌 ACP 与 MCP Steward 全域工具对等**：
+  - 主控缺模型横幅下新增零 LLM 本地管家条 `MainControlZeroKeyStewardBar` 与内嵌 ACP 视图 `main-control-acp-embedded.tsx`；Rust MCP 后端新增 `steward_planning.rs`、`steward_world_character.rs`、`steward_review_creative.rs`、`steward_ops_nav.rs`、`reference_pack_read.rs` 与前端 `steward-bridge.ts`，达成全套 Steward 工具与 K-11 参考包隔离只读检索对等。
+- **双热池分层前缀与多工作区缓存协同（K-01 ~ K-07 / Phase 1–3）**：
+  - 落地热池 B 共享正典块 `ProjectCanonPool`（`relocateCanonPoolToSystem` 搬迁不复制），统一覆盖写手、六维 1+5 预热审校、共识辩论、改稿、Stage 5 / 5.7 / 6 精修与孤立复审；引入热池 B 统一路由键 `buildPoolBCacheKey`（`niko:pool_b:<hash>`）。
+  - 支持 Anthropic Per-block TTL 与动态 `anthropic-beta: extended-cache-ttl-2025-04-11` 头（滚动尾 BP4 锁 `5m`）、OpenAI `prompt_cache_retention: "24h"` 与主控挂载长耗时工具时的 Anthropic 直连 `1h` 自动保活。
+  - 扩展 `llm-request-trace.ts` 缓冲至 128 条并新增 6 类自动漂移归因与 `llm-cache-workspace-diagnostics.ts` 分工作区诊断引擎，在设置页缓存卡片新增分工作区面板与热池 B 跨模型分裂警告条。
+- **多工作区物理隔离与盲审硬守卫（C-04 ~ C-12）**：
+  - 主控 `run_chapter_workflow` 默认切换 `returnMode: "receipt_only"` 返回 `<= 400` tokens 零正文句柄回执，`score_chapter` / `revise_chapter` 支持按 `draftId + expectedSha256` 读盘并派生新草稿。
+  - 新增 `blind-review-isolation.ts`（`assertBlindReviewIsolation`）、`novel-session-status-merge.ts`（子智能体状态并发安全合并）、`.qm/breakpoints/<scope>.json` 分片、`draft-manager` `baseSnapshotId` 乐观锁、W2 Director 零正文草稿摘要视图、`main-control-handoff` 与大纲对话跨项目清空隔离、以及故事模拟框架签名防陈旧与外部拆文/市场雷达防火墙清洗。
+
+### Fixed
+
+- **Anthropic 缓存断点裁剪与上下文裁剪保活（K-02 / K-03 / K-05）**：修正 `clampAnthropicCacheBreakpoints` 优先级以必保滚动尾 BP4；泛化 `trimMessagePreservingCachedBlocks` 保护全部 `cacheControl: true` 区块；聊天前缀 v4 下沉单轮意图并启用滞后窗口；主控自由文本超轮续跑锁定首轮 `resolvedIntent` 与工具掩码。
+- **门控账本防遮蔽与凭据脱敏加固（C-06 / Dim 2）**：隔离 `DRAFT_RECORD_REVIEW_INTENT` 防止空组遮蔽三门控证据，校验 `draft_id` / `chapter_number` 阻断跨草稿 findings 串读；Rust 与前端同步补全 `Bearer` / `Basic` / `x-api-key` / `ya29.` / JSON 引号与敏感 query 参数脱敏并封禁 `niko-buddy` 保留外部 MCP 名称。
+
+### Tests
+
+- 新增 6 项 CI Byte-Exact Prefix Ratchet 守卫（`prompt-cache-ratchet.spec.ts`）、多章时间感知成本加权 Harness（`cache-hit-harness-multichapter.spec.ts`，单章 14 请求闭环实测复用 `80.85%`、3 章双 `1h` 跨章稳态命中率 `88.63%`）及 ACP 10 维加固/Steward 对等全套双栈单测；全量 `typecheck:force`、`lint`、`consistency`（23/23）、`gen:check`（8/8）、`sca`、`cargo clippy -D warnings`、`cargo test`（1,488 单元 + 13 安全集成）与 `test:mocks`（25,847 项单测）全部通过。
+
 ## [2.47.1] - 2026-12-17
 
 > 全维度工程完备性收口与开箱体验修复补丁版（自 `v2.47.0` 起）：全面清零 Swarm 审计实锤的 9 类仓内工程缺陷（DEF-01 ~ DEF-09），根治窗口关闭 ACL 与双弹窗冲突、默认 PDF 导出切换 TrueType 真子集化、打通建项深度激活与 6 大工作室入口、上线编辑器 Slash 命令与行内 Hunk Diff、清零 `vite` 高危依赖漏洞，并推动全仓 TS 分支/函数覆盖率双双突破 `97.0% / 99.5%` 终态目标。
