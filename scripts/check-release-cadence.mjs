@@ -365,7 +365,12 @@ export function allowsPrerelease(releases, targetTag) {
 }
 
 function sh(cmd, args) {
-  return execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  return execFileSync(cmd, args, {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim()
 }
 
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
