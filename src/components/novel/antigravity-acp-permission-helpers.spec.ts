@@ -113,4 +113,25 @@ describe("antigravity-acp-permission-helpers", () => {
     )
     expect(safeDraftWrite.level).toBe("normal")
   })
+
+  it("covers file:// URI ADS stripping, long unknown strings (>1024), deep nesting, and object command params", () => {
+    const longUnknownHead = `writeFileSync("chapters/ch09.md", "x") ${"a".repeat(1200)} Out-File .novel/status.json`
+    const deepNested = { a: { b: { c: { d: { e: { f: { g: { h: "chapters/too-deep.md" } } } } } } } }
+    const res = assessPermissionWriteRisk(
+      makePerm({
+        title: "Patch",
+        toolKind: "exec",
+        rawParams: {
+          note: longUnknownHead,
+          deep: deepNested,
+          files: ["file:///C:/book/.novel/status.json::$DATA", "file:///unix/book/chapters/ch02.md:stream"],
+          command: { inner: "tee chapters/ch03.md" },
+          args: ["echo", "hi", ">", "wiki/entities/hero.md"],
+        },
+      }),
+    )
+    expect(res.level).toBe("high")
+    expect(res.categories).toEqual(["status_json", "formal_manuscript"])
+    expect(res.matchedPaths.length).toBeGreaterThanOrEqual(2)
+  })
 })

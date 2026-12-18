@@ -111,4 +111,57 @@ describe("formatToolResultForModel", () => {
     expect(out).toContain("## 结尾片段")
     expect(out).toContain(`原始长度：${body.length} 字。`)
   })
+
+  it("覆盖 buildDraftHandleReceipt 边界：无草稿ID原样返回、空段/杂行/已有draftId提示、超长 mustKeep 裁剪与 token 缩减、write_chapter 超长收敛", () => {
+    // 无草稿ID 原样返回
+    expect(buildDraftHandleReceipt("普通文本无句柄")).toBe("普通文本无句柄")
+
+    // 无「最终正文：」且包含改稿轮次/来源草稿/普通杂行/空 section/已含 draftId
+    const withSections = [
+      "已生成章节草稿「第8章」，等待确认保存。",
+      "草稿ID: draft_008",
+      "sha256: abcdef1234567890",
+      "字数：3000字",
+      "改稿轮次：2/5",
+      "来源草稿：draft_007",
+      "任务书：",
+      "执行报告：首行内容",
+      "执行报告续行",
+      "未分组普通杂行".repeat(15),
+      "如需调用请传 draftId。",
+    ].join("\n")
+    const outSections = buildDraftHandleReceipt(withSections)
+    expect(outSections).toContain("草稿ID: draft_008")
+    expect(outSections).toContain("改稿轮次：2/5")
+    expect(outSections).toContain("来源草稿：draft_007")
+    // 已有 draftId 时不重复追加默认提示
+    expect(outSections.match(/draftId/g)?.length).toBe(1)
+
+    // 超 380 字符且 mustKeep 本身超 400 tokens → 触发 mustKeep 过滤 + while 缩减循环
+    const hugeMustKeep = [
+      `章节工作流完成：${"超长标题信息".repeat(120)}`,
+      "草稿ID: draft_huge_001",
+      "sha256: 0123456789abcdef",
+      `字数：${"9".repeat(400)}字`,
+      "是否返修：是",
+      `任务书：${"甲乙丙丁".repeat(80)}`,
+    ].join("\n")
+    const trimmedHuge = buildDraftHandleReceipt(hugeMustKeep)
+    expect(estimateTokens(trimmedHuge)).toBeLessThanOrEqual(400)
+    expect(trimmedHuge.endsWith("…")).toBe(true)
+
+    // write_chapter 超 380 字符且含草稿ID → 走 buildDraftHandleReceipt
+    const longWriteChapter = [
+      "已生成章节草稿「第9章」",
+      "草稿ID: draft_009",
+      "sha256: 1234567890abcdef",
+      "字数：3500字",
+      "",
+      "最终正文：",
+      "这是很长的正文段落。".repeat(60),
+    ].join("\n")
+    const writeOut = formatToolResultForModel("write_chapter", longWriteChapter)
+    expect(writeOut).toContain("草稿ID: draft_009")
+    expect(writeOut).not.toContain("最终正文：")
+  })
 })

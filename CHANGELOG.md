@@ -7,6 +7,19 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.48.1] - 2026-12-18
+
+> `v2.48.0` 完整交付与云端发布门禁修复补丁版（自 `v2.48.0` 起）：完整承载 `v2.48.0` 的 Antigravity ACP 驾驶舱 10 维定向加固、MCP Steward 全域工具对等与多工作区高 Prompt Cache 命中率协同架构，并修复 `v2.48.0` 云端发布门禁中的测试辅助文件忽略遗漏与双栈覆盖率棘轮阻断。
+
+### Fixed
+
+- **多章缓存测试辅助入库跟踪（修复云端 `node-gates` / `desktop-smoke-windows` / `coverage-gate` 阻断）**：在 `.gitignore` 新增 `!src/test-helpers/cache-hit-harness-multichapter.ts` 例外规则并纳入版本控制，消除云端检出缺失 `cache-hit-harness-multichapter.ts` 导致的测试加载失败。
+
+### Tests
+
+- **Rust MCP Steward 全域分支覆盖率补强**：在 `src-tauri/src/mcp_server/tools/tests/steward_parity.rs` 补充覆盖规划、世界观、角色、审改、运维及 K-11 参考包只读域全部 42 项工具的正常/完整可选字段与非法参数分支测试，通过 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 与全量 `cargo test`，恢复 Rust 区域覆盖率至基线之上。
+- **TypeScript 双栈覆盖率棘轮加固**：围绕 ACP Steward 回执条、主控续推助手、盲审隔离、分工作区缓存诊断、Anthropic 提供商与草稿管理等核心模块新增/扩充 13 个测试文件，实测全仓 TS 覆盖率达 `S=99.22% / B=97.08% / F=99.61% / L=99.56%`，四项指标全面超越棘轮基线（`99.20 / 97.05 / 99.55 / 99.52`）。
+
 ## [2.48.0] - 2026-12-18
 
 > Antigravity ACP 驾驶舱 10 维工程加固与多工作区上下文隔离 × 高 Prompt Cache 命中率协同架构正式版（自 `v2.47.1` 起）：完成 5 轮独立红队清零的 ACP 10 维定向加固与 MCP Steward 全域工具对等，同时全面落地七大 Prompt Cache 击穿漏洞修复（K-01 ~ K-07）、双热池分层前缀（`ProjectCanonPool`）、零正文句柄主控编排、盲审物理隔离与 6 项 CI 防回退棘轮（Phase 1–3）。

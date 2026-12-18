@@ -3,8 +3,10 @@ import { estimateChatMessagesTokens } from "@/lib/chat-request-budget"
 import {
   buildLlmRequestCacheTrace,
   buildLlmRequestPrefixDescriptor,
+  classifyPrefixDrift,
   isLlmRequestCacheTrace,
   LlmRequestTraceCollector,
+  PROMPT_CACHE_TTL_5M_MS,
   serializeLlmRequestPayload,
   summarizeLlmCacheHits,
 } from "./llm-request-trace"
@@ -201,5 +203,95 @@ describe("llm-request-trace branch coverage", () => {
     expect(stats.misses).toBe(1)
     expect(stats.savedTokens).toBe(500)
     expect(stats.cachedInputTokens).toBe(500)
+  })
+
+  it("classifyPrefixDrift 覆盖命中忽略、key_collision、pool_b 共享豁免、tools_changed、ttl_expired、compaction_reset、dynamic_leak 与同指纹未命中", () => {
+    const base = {
+      ...traceAt(10_000, 11_000, "f".repeat(64)),
+      workspaceRole: "main_control",
+      promptCacheKey: "k1",
+      toolMaskHash: "tm1",
+      prefixEstimatedTokens: 4_000,
+    }
+    // cacheHit !== false → undefined
+    expect(classifyPrefixDrift({ ...base, cacheHit: true }, [])).toBeUndefined()
+    // 无历史 → cold_start
+    expect(classifyPrefixDrift({ ...base, cacheHit: false }, [])).toBe("cold_start")
+    // 不同 role 共享非 pool_b key → key_collision
+    expect(
+      classifyPrefixDrift(
+        { ...base, startedAt: 20_000, finishedAt: 21_000, cacheHit: false },
+        [{ ...base, workspaceRole: "chat", startedAt: 5_000, finishedAt: 6_000 }],
+      ),
+    ).toBe("key_collision")
+    // pool_b 同 key 不同 role 豁免 key_collision → cold_start
+    expect(
+      classifyPrefixDrift(
+        { ...base, workspaceRole: "review", poolId: "pool_b", startedAt: 20_000, finishedAt: 21_000, cacheHit: false },
+        [{ ...base, workspaceRole: "writing", poolId: "pool_b", startedAt: 5_000, finishedAt: 6_000 }],
+      ),
+    ).toBe("cold_start")
+    // toolMaskHash 变化 → tools_changed
+    expect(
+      classifyPrefixDrift(
+        { ...base, startedAt: 20_000, finishedAt: 21_000, toolMaskHash: "tm2", cacheHit: false },
+        [base],
+      ),
+    ).toBe("tools_changed")
+    // 超过 TTL → ttl_expired
+    expect(
+      classifyPrefixDrift(
+        {
+          ...base,
+          startedAt: 11_000 + PROMPT_CACHE_TTL_5M_MS + 1_000,
+          finishedAt: 11_000 + PROMPT_CACHE_TTL_5M_MS + 2_000,
+          cacheHit: false,
+        },
+        [base],
+      ),
+    ).toBe("ttl_expired")
+    // 指纹变化且 tokens 锐减超 50% → compaction_reset
+    expect(
+      classifyPrefixDrift(
+        {
+          ...base,
+          startedAt: 20_000,
+          finishedAt: 21_000,
+          prefixFingerprint: "e".repeat(64),
+          prefixEstimatedTokens: 1_500,
+          cacheHit: false,
+        },
+        [base],
+      ),
+    ).toBe("compaction_reset")
+    // 指纹变化但 tokens 未锐减 → dynamic_leak
+    expect(
+      classifyPrefixDrift(
+        {
+          ...base,
+          startedAt: 20_000,
+          finishedAt: 21_000,
+          prefixFingerprint: "e".repeat(64),
+          prefixEstimatedTokens: 3_800,
+          cacheHit: false,
+        },
+        [base],
+      ),
+    ).toBe("dynamic_leak")
+    // 指纹未变但未命中（上游驱逐）→ undefined
+    expect(
+      classifyPrefixDrift(
+        { ...base, startedAt: 20_000, finishedAt: 21_000, cacheHit: false },
+        [base, { ...base, startedAt: 30_000, finishedAt: 31_000 }],
+      ),
+    ).toBeUndefined()
+
+    // LlmRequestTraceCollector maxTraces 非法值与 Infinity 构造分支
+    const cInf = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+    cInf.record(traceAt(1, 2))
+    expect(cInf.snapshot().requests).toHaveLength(1)
+    const cFallback = new LlmRequestTraceCollector({ maxTraces: 0 })
+    cFallback.record(traceAt(1, 2))
+    expect(cFallback.snapshot().requests).toHaveLength(1)
   })
 })

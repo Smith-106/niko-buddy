@@ -104,4 +104,38 @@ describe("assertBlindReviewIsolation", () => {
     ]
     expect(() => assertBlindReviewIsolation(messages, { canonPoolText: pool.text })).not.toThrow()
   })
+
+  it("覆盖字符串 system、无 text 块（纯图片/非数组）与 user 非 text 块跳过分支", () => {
+    // 字符串 system 匹配 canonPoolText
+    const stringSystemOk: ChatMessage[] = [
+      { role: "system", content: `${pool.text}\n审稿规则` },
+      {
+        role: "user",
+        content: [
+          { type: "image", mediaType: "image/png", dataBase64: "AAAA" },
+          { type: "text", text: "正常正文" },
+        ],
+      },
+    ]
+    expect(() => assertBlindReviewIsolation(stringSystemOk, { canonPoolText: pool.text })).not.toThrow()
+
+    // system 数组不含 text 块 → extractFirstTextFromContent 返回 "" → 触发 ProjectCanonPool 校验失败
+    const imageOnlySystem: ChatMessage[] = [
+      { role: "system", content: [{ type: "image", mediaType: "image/png", dataBase64: "AAAA" }] },
+      { role: "user", content: "正文" },
+    ]
+    expect(() => assertBlindReviewIsolation(imageOnlySystem, { canonPoolText: pool.text })).toThrow(
+      /ProjectCanonPool/,
+    )
+
+    // 非字符串非数组 content（极端防御分支）
+    const weirdContent: ChatMessage[] = [
+      { role: "system", content: null as unknown as string },
+      { role: "user", content: null as unknown as string },
+    ]
+    expect(() => assertBlindReviewIsolation(weirdContent, { canonPoolText: pool.text })).toThrow(
+      /ProjectCanonPool/,
+    )
+    expect(() => assertBlindReviewIsolation(weirdContent)).not.toThrow()
+  })
 })

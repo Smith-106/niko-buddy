@@ -87,4 +87,38 @@ describe("AUD-P08 wiki-link-resolver", () => {
     expect(third).toBeNull()
     expect(mocks.fileExists.mock.calls.length).toBeGreaterThan(callsAfterFirst)
   })
+
+  it("covers Tauri fileExists errors, non-Tauri readFile fallback & non-ENOENT warn, inflight deduplication, and 500-entry LRU eviction", async () => {
+    // 1) Tauri fileExists throws → caught and returns null; concurrent calls deduplicate via inflightProbes
+    mocks.fileExists.mockRejectedValue(new Error("permission denied"))
+    const [p1, p2] = await Promise.all([
+      resolveWikiLinkPathCached("/proj", "受损", 10, [{ name: "empty", path: "/proj/empty", is_dir: true }]),
+      resolveWikiLinkPathCached("/proj", "受损", 10, []),
+    ])
+    expect(p1).toBeNull()
+    expect(p2).toBeNull()
+    expect(mocks.fileExists).toHaveBeenCalledTimes(12)
+
+    // 2) Non-Tauri path: readFile misses with ENOENT & non-ENOENT, then succeeds on a later candidate
+    mocks.isTauri.mockReturnValue(false)
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === "/proj/wiki/entities/林渊.md") throw new Error("ENOENT: no such file")
+      if (p === "/proj/wiki/entities/characters/林渊.md") throw new Error("EACCES: locked")
+      if (p === "/proj/wiki/林渊.md") return "# 林渊"
+      throw new Error("ENOENT: missing")
+    })
+    expect(await resolveWikiLinkPathCached("/proj", "林渊", 11, [])).toBe("/proj/wiki/林渊.md")
+
+    // Non-Tauri total miss returns null
+    mocks.readFile.mockRejectedValue(new Error("ENOENT"))
+    expect(await resolveWikiLinkPathCached("/proj", "不存在", 11, [])).toBeNull()
+
+    // 3) Evict oldest cache entry once > 500 keys are cached
+    mocks.isTauri.mockReturnValue(true)
+    mocks.fileExists.mockResolvedValue(false)
+    for (let i = 0; i < 502; i += 1) {
+      await resolveWikiLinkPathCached("/proj", `page-${i}`, 12, [])
+    }
+    expect(await resolveWikiLinkPathCached("/proj", "page-501", 12, [])).toBeNull()
+  })
 })

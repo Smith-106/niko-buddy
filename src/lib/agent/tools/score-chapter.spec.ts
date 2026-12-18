@@ -237,5 +237,41 @@ describe("revise_chapter · 行为", () => {
 
     // 超过 5 轮触发熔断
     expect(await reviseTool.execute({ draftId: "draft_v5", brief: "再改" })).toContain("改稿轮次已达上限（5）")
+
+    // draftId 未找到草稿（score_chapter 与 revise_chapter）
+    expect(await scoreTool.execute({ draftId: "draft_missing" })).toBe("错误：找不到草稿 draft_missing")
+    expect(await reviseTool.execute({ draftId: "draft_missing", brief: "改" })).toBe("错误：找不到草稿 draft_missing")
+
+    // revise_chapter 传 draftId 但 brief 为空 / expectedSha256 不匹配
+    expect(await reviseTool.execute({ draftId: "draft_v1", brief: "  " })).toBe("错误：brief 为空")
+    expect(await reviseTool.execute({ draftId: "draft_v1", expectedSha256: "bad00000", brief: "改" })).toBe(
+      "错误：草稿已变更（expectedSha256 不匹配）",
+    )
+
+    // score_chapter 完整 sha256 精确匹配
+    const exactSha = await scoreTool.execute({ draftId: "draft_v1", expectedSha256: "ABCDEF0123456789FEDCBA9876543210" })
+    expect(JSON.parse(exactSha).draftId).toBe("draft_v1")
+
+    // 未注入 loadDraft / saveRevisedDraft 时的保护分支
+    const bareScore = createScoreChapterTool(deps())
+    expect(await bareScore.execute({ draftId: "draft_v1" })).toBe("错误：当前上下文未启用按 draftId 读盘能力")
+    const bareRevise = createReviseChapterTool(deps({ loadDraft }))
+    expect(await bareRevise.execute({ draftId: "draft_v1", brief: "改" })).toBe(
+      "错误：当前上下文未启用按 draftId 派生草稿能力",
+    )
+
+    // loadDraft 抛错与 revisionRound 缺省（0→1）及 saveRevisedDraft 抛错
+    const failingLoad = createScoreChapterTool(
+      deps({ loadDraft: async () => { throw new Error("磁盘只读") } }),
+    )
+    expect(await failingLoad.execute({ draftId: "draft_v1" })).toBe("错误：读取草稿失败 — 磁盘只读")
+
+    const noRoundRevise = createReviseChapterTool(
+      deps({
+        loadDraft: async () => ({ id: "d0", chapterName: "第1章", content: "原文", sha256: "aaaa1111bbbb2222" }),
+        saveRevisedDraft: async () => { throw new Error("写盘失败") },
+      }),
+    )
+    expect(await noRoundRevise.execute({ draftId: "d0", brief: "提速" })).toBe("错误：重写失败 — 写盘失败")
   })
 })

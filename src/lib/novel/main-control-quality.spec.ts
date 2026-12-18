@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const runSixDimensionReview = vi.fn()
 const streamChat = vi.fn()
 const reviewChapterDimension = vi.fn()
+const readChapterDraftById = vi.fn()
+const writeDraft = vi.fn()
 
 // 增补：原 mock 仅导出 runSixDimensionReview；为覆盖 contextPack 逐维路径，
 // 加出 reviewChapterDimension + SIX_REVIEW_DIMENSIONS（既有导出行为不变）。
@@ -21,6 +23,10 @@ vi.mock("./dimension-review-adapter", () => ({
 vi.mock("@/lib/llm-client", () => ({ streamChat: (...args: unknown[]) => streamChat(...args) }))
 vi.mock("./deep-chapter-generation", () => ({ runDeepChapterGeneration: vi.fn(async () => ({ ok: true, via: "single" })) }))
 vi.mock("./consensus-writing", () => ({ runDeepChapterGenerationConsensus: vi.fn(async () => ({ ok: true, via: "consensus" })) }))
+vi.mock("./draft-manager", () => ({
+  readChapterDraftById: (...args: unknown[]) => readChapterDraftById(...args),
+  writeDraft: (...args: unknown[]) => writeDraft(...args),
+}))
 
 const { buildReviseMessages, createMainControlQualityDeps, resolveDeepChapterRunner, stripCodeFence } = await import("./main-control-quality")
 
@@ -272,6 +278,54 @@ describe("createMainControlQualityDeps scoreChapter contextPack 逐维路径", (
     expect(userBlocks[0]!.text).toContain("待改正文A")
     expect(userBlocks[1]!.cacheControl).toBeUndefined()
     expect(userBlocks[1]!.text).toContain("压缩第二段")
+  })
+
+  it("loadDraft 与 saveRevisedDraft 正确衔接 draft-manager 并计算 sha256 与 revisionRound 回退", async () => {
+    readChapterDraftById.mockReset()
+    writeDraft.mockReset()
+    const deps = createMainControlQualityDeps({ projectPath: "/proj", llmConfig: LLM })
+
+    readChapterDraftById.mockResolvedValueOnce(null)
+    await expect(deps.loadDraft!("missing")).resolves.toBeNull()
+
+    readChapterDraftById.mockResolvedValueOnce({
+      id: "draft_1",
+      chapterName: "第1章",
+      content: "测试正文内容",
+      revisionRound: 2,
+    })
+    const loaded = await deps.loadDraft!("draft_1")
+    expect(loaded).toMatchObject({
+      id: "draft_1",
+      chapterName: "第1章",
+      content: "测试正文内容",
+      revisionRound: 2,
+    })
+    expect(loaded!.sha256).toMatch(/^[a-f0-9]{64}$/)
+
+    writeDraft.mockResolvedValueOnce({
+      id: "draft_2",
+      chapterName: "第1章",
+      content: "改写后的正文",
+    })
+    const saved = await deps.saveRevisedDraft!({
+      parentDraftId: "draft_1",
+      chapterName: "第1章",
+      content: "改写后的正文",
+      revisionRound: 3,
+    })
+    expect(writeDraft).toHaveBeenCalledWith("/proj", "第1章", "改写后的正文", {
+      parentDraftId: "draft_1",
+      revisionRound: 3,
+      sourceConversationId: "main-control:revise_chapter",
+    })
+    expect(saved).toMatchObject({
+      id: "draft_2",
+      chapterName: "第1章",
+      words: 6,
+      revisionRound: 3,
+    })
+    expect(saved.sha256).toMatch(/^[a-f0-9]{64}$/)
   })
 })
 

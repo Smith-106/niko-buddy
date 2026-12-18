@@ -8,21 +8,19 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.48.0**（2026-12-18 发布 —— **当前版本，GitHub Releases**）
+**v2.48.1**（2026-12-18 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.48.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.48.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.48.0_windows_X64.exe`（配签名 `niko-buddy_2.48.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.48.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.48.1](https://github.com/Smith-106/niko-buddy/releases/tag/v2.48.1) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.48.1_windows_X64.exe`（配签名 `niko-buddy_2.48.1_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.48.1_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.48.0 更新要点
+### v2.48.1 更新要点
 
-- 完成经 5 轮独立红队清零的 Antigravity ACP 驾驶舱 10 维定向加固：落地 Rust 与 TS 双端 Draft-first 路径硬守卫与 22 条跨语言共享对抗向量、项目级非敏感会话持久化与无损回退续聊、单轮上下文填充仪表与 /compact 命令栏、外部 MCP 按需桥接（Reviewer 自动剥离写服务）、快捷键操作，以及一键脱敏交接原生 AGY（含 /swarm 与 PreToolUse 硬拦截钩子模板）。
-- 闭合三权审校与 MCP Steward 全域工具对等：草稿抽屉内嵌三轨审校记分卡（严格展示 Consistency P0 > Anti-AI P1 > Quality P2 与 Track L9 中位分）并支持 Reviewer 与 Architect 双审合流返修；主控新增零 LLM 本地管家条 MainControlZeroKeyStewardBar 与内嵌 ACP 视图，并补齐规划/世界/角色/审改/运维全套 Steward MCP 工具与 K-11 只读参考包隔离检索。
-- 修复七大 Prompt Cache 击穿漏洞（K-01 至 K-07）并落地双热池分层前缀：支持 Anthropic 块级 TTL 与 extended-cache-ttl-2025-04-11 动态请求头（滚动尾 BP4 锁 5m 防溢价）、修正断点裁剪优先级、下沉聊天单轮意图至动态区、打通热池 B 共享正典块 ProjectCanonPool（覆盖写手、六维 1+5 预热审校、共识辩论、改稿、Stage 5/5.7/6 精修与孤立复审）与统一 pool_b 路由键，并新增 OpenAI 24h retention 与主控长耗时工具 Anthropic 直连 1h 自动保活。
-- 落地多工作区上下文物理隔离与盲审硬守卫（C-04 至 C-12）：主控 run_chapter_workflow 默认返回 400 tokens 以内零正文句柄回执，score_chapter 与 revise_chapter 按 draftId 与 SHA-256 读盘严守 Draft-first；新增 assertBlindReviewIsolation 盲审守卫、自由文本续跑 gateIntent 锁定、按 scope 分片断点、跨项目 handoff 与大纲对话隔离清空、W2 Director 零正文摘要视图、故事模拟框架签名防陈旧、外部拆文/市场雷达防火墙清洗及 draft-manager 乐观锁 baseSnapshotId。
-- 上线分工作区缓存诊断看板与 6 项 CI 防回退棘轮：请求级缓存追踪容量扩至 128 条并支持 6 类自动漂移归因，设置页新增分工作区诊断面板与热池 B 跨模型分裂警告条；落地 6 项 CI Byte-Exact Prefix Ratchet 守卫与多章时间感知成本加权 Harness（单章 14 请求闭环复用 80.85%、3 章双 1h 稳态命中率 88.63%）。
-- 深化全栈凭据脱敏与并发状态安全：同步 Rust 与前端对 Bearer、Basic、x-api-key、ya29.、JSON 引号及敏感查询参数的脱敏规则，补齐子智能体 Session Status 并发安全合并；全量 TypeScript（25,847 项单测）、Rust（1,488 项单测与 13 项安全集成）、一致性（23/23）、生成产物（8/8）、零告警 Lint/Clippy 与 SCA 门禁全部通过。
+- 完整承载 v2.48.0 里程碑全部特性交付（Antigravity ACP 驾驶舱 10 维定向加固、Rust/TS MCP Steward 全域工具对等、K-01 至 K-07 七大 Prompt Cache 修复与热池 B 共享正典、多工作区盲审隔离），并修复 v2.48.0 云端发布门禁阻断以产出完整签名 Windows 安装包。
+- 在 .gitignore 增补例外规则并将多章缓存测试辅助文件 src/test-helpers/cache-hit-harness-multichapter.ts 纳入版本控制，修复云端 node-gates、desktop-smoke-windows 与 coverage-gate 的模块加载失败。
+- 扩充 Rust 侧 MCP Steward 对等测试，覆盖规划、世界观、角色、审改、运维与 K-11 参考包只读域全部 42 项工具的正常路径、完整可选字段及非法参数校验分支，将 Rust 区域覆盖率恢复至 85.48% 基线之上。
+- 新增并扩充 13 个 TypeScript 核心单测套件（涵盖 ACP Steward 回执跳转、主控续推助手、盲审隔离、分工作区缓存诊断、Anthropic 缓存提供商与草稿管理），全仓 TS 覆盖率实测达 99.22% 语句、97.08% 分支、99.61% 函数与 99.56% 行覆盖，四项指标全面通过棘轮门禁。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -486,13 +484,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.48.0**（2026-12-18 发布）。
+当前版本为 **v2.48.1**（2026-12-18 发布）。
 
-下载 [`niko-buddy_2.48.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.48.0/niko-buddy_2.48.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.48.1_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.48.1/niko-buddy_2.48.1_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.48.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.48.0/niko-buddy_2.48.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.48.1_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.48.1/niko-buddy_2.48.1_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

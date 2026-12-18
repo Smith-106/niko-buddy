@@ -1601,4 +1601,30 @@ describe("P2: baseSnapshotId 乐观锁防陈旧草稿覆写", () => {
     expect(blank.contentLength).toBe(0)
     expect(JSON.stringify(summaries)).not.toContain("SECRET_DRAFT_PROSE_MUST_NOT_LEAK_TO_DIRECTOR")
   })
+
+  it("readChapterDraftById 覆盖非法 ID、不存在、普通读错降级与缺 byte-exact 抛错", async () => {
+    const { files, deps } = memoryDeps()
+    files.set(DRAFT_PATH, STORED)
+
+    await expect(readChapterDraftById("C:/book", "../bad", deps)).resolves.toBeNull()
+    await expect(readChapterDraftById("C:/book", "missing_draft", deps)).resolves.toBeNull()
+    const ok = await readChapterDraftById("C:/book", "draft_1", deps)
+    expect(ok?.id).toBe("draft_1")
+
+    // 普通读盘异常 → 记录警告并返回 null
+    await expect(
+      readChapterDraftById("C:/book", "draft_1", {
+        ...deps,
+        readFileAsBase64: async () => {
+          throw new Error("EIO disk error")
+        },
+      }),
+    ).resolves.toBeNull()
+
+    // 缺少 readFileAsBase64 → fail-loud 向上抛出 Draft storage requires byte-exact reads
+    const { readFileAsBase64: _omitted, ...noExact } = deps
+    await expect(readChapterDraftById("C:/book", "draft_1", noExact)).rejects.toThrow(
+      "Draft storage requires byte-exact reads",
+    )
+  })
 })

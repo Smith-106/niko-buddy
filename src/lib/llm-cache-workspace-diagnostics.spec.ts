@@ -189,4 +189,86 @@ describe("summarizeCacheByWorkspace", () => {
       "openai/gpt-4o": ["review"],
     })
   })
+
+  it("覆盖写浪费 warn、tools_changed/双次异常漂移 critical、无指纹桶匹配、savedTokens 回退及热池 B 空白模型/同模多角色排序", () => {
+    // 1) writeWaste warn (25% 在 (15%, 35%])、无 prefixFingerprint 走兜底桶比较、savedTokens 回退
+    const warnTraces: LlmRequestCacheTrace[] = [
+      mkTrace({
+        workspaceRole: "custom_role",
+        poolId: "pool_b",
+        prefixFingerprint: undefined,
+        startedAt: 1_000,
+        finishedAt: 2_000,
+        inputTokens: 4_000,
+        cacheWriteTokens: 3_000,
+        cacheHit: false,
+      }),
+      mkTrace({
+        workspaceRole: "custom_role",
+        poolId: "pool_b",
+        prefixFingerprint: undefined,
+        startedAt: 5_000,
+        finishedAt: 6_000,
+        inputTokens: 4_000,
+        savedTokens: 3_600,
+        cacheWriteTokens: 1_000,
+        cacheHit: true,
+      }),
+      // 无 prefixDriftReason 且无 cacheHit 的样本 + 空模型（应跳过 poolBCrossModel）
+      mkTrace({
+        workspaceRole: "custom_role",
+        poolId: "pool_b",
+        model: "   ",
+        prefixFingerprint: undefined,
+        startedAt: 7_000,
+        finishedAt: 8_000,
+      }),
+    ]
+    const warnSum = summarizeCacheByWorkspace(warnTraces)
+    const custom = warnSum.byWorkspace.custom_role!
+    expect(custom.poolId).toBe("pool_b")
+    expect(custom.cacheReadTokens).toBe(3_600)
+    expect(custom.cacheWriteWasteRate).toBeCloseTo(25, 4)
+    expect(custom.health.writeWaste).toBe("warn")
+
+    // 2) tools_changed 立即 critical、2 次 compaction_reset 触发 critical、同模型多角色去重排序与无 workspaceRole 归 unattributed
+    const driftTraces: LlmRequestCacheTrace[] = [
+      mkTrace({
+        workspaceRole: "writing",
+        startedAt: 1_000,
+        finishedAt: 2_000,
+        cacheHit: false,
+        prefixDriftReason: "tools_changed",
+      }),
+      mkTrace({
+        workspaceRole: "revise",
+        startedAt: 3_000,
+        finishedAt: 4_000,
+        cacheHit: false,
+        prefixDriftReason: "compaction_reset",
+      }),
+      mkTrace({
+        workspaceRole: "revise",
+        startedAt: 5_000,
+        finishedAt: 6_000,
+        cacheHit: false,
+        prefixDriftReason: "compaction_reset",
+      }),
+      mkTrace({
+        workspaceRole: "   ",
+        poolId: "pool_b",
+        startedAt: 7_000,
+        finishedAt: 8_000,
+      }),
+    ]
+    const driftSum = summarizeCacheByWorkspace(driftTraces)
+    expect(driftSum.byWorkspace.writing!.health.drift).toBe("critical")
+    expect(driftSum.byWorkspace.revise!.health.drift).toBe("critical")
+    expect(driftSum.poolBCrossModel.detected).toBe(false)
+    expect(driftSum.poolBCrossModel.rolesByModel["anthropic/claude-sonnet-4-5"]).toEqual([
+      "revise",
+      "unattributed",
+      "writing",
+    ])
+  })
 })

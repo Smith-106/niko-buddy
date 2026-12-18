@@ -215,4 +215,32 @@ describe("antigravity-acp-session-persistence", () => {
     expect(beta.slots.reviewer).toBeUndefined()
     expect(beta.slots.architect).toBeUndefined()
   })
+
+  it("handles inaccessible localStorage getter gracefully without throwing", () => {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() {
+        throw new Error("SecurityError: storage blocked")
+      },
+    })
+    try {
+      expect(loadPersistedAcpSlotSessions("C:\\Books\\Blocked")).toEqual({
+        slots: {},
+        history: { writer: [], reviewer: [], architect: [] },
+      })
+      expect(() =>
+        savePersistedAcpSlotSession("C:\\Books\\Blocked", {
+          slot: "writer",
+          sessionId: "s-1",
+          cwd: "C:\\Books\\Blocked",
+          attachLocalMcp: true,
+          mcpProfile: "writer-sub",
+        }),
+      ).not.toThrow()
+      expect(() => clearPersistedAcpSlotSessions()).not.toThrow()
+    } finally {
+      if (desc) Object.defineProperty(globalThis, "localStorage", desc)
+    }
+  })
 })

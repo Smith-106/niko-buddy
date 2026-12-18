@@ -7,6 +7,7 @@ import type { LlmConfig } from "@/types/app-config"
 import type { ChatMessage } from "./llm-providers-shared"
 import {
   ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
+  anthropicBodyUsesExtendedTtl,
   buildAnthropicBodyWithReasoning,
   buildAnthropicHeaders,
   resolveAnthropicCacheTtl,
@@ -354,5 +355,33 @@ describe("llm-providers-anthropic coverage", () => {
     expect(orderedBody.system?.[0]?.cache_control).toEqual({ type: "ephemeral" })
     expect(orderedBody.messages?.[0]?.content?.[0]?.cache_control).toEqual({ type: "ephemeral" })
     expect(provider.buildHeaders?.(orderedBody)?.["anthropic-beta"]).toBeUndefined()
+  })
+
+  it("anthropicBodyUsesExtendedTtl 覆盖非对象、tools/system/messages 命中与非命中分支", () => {
+    expect(anthropicBodyUsesExtendedTtl(null)).toBe(false)
+    expect(anthropicBodyUsesExtendedTtl("raw")).toBe(false)
+    expect(anthropicBodyUsesExtendedTtl({})).toBe(false)
+    expect(
+      anthropicBodyUsesExtendedTtl({ tools: [null, { name: "t", cache_control: { type: "ephemeral", ttl: "1h" } }] }),
+    ).toBe(true)
+    expect(
+      anthropicBodyUsesExtendedTtl({ system: [{ type: "text", text: "s", cache_control: { type: "ephemeral", ttl: "1h" } }] }),
+    ).toBe(true)
+    expect(
+      anthropicBodyUsesExtendedTtl({
+        messages: [
+          null,
+          { role: "user", content: "plain" },
+          { role: "user", content: [{ type: "text", text: "m", cache_control: { type: "ephemeral", ttl: "1h" } }] },
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      anthropicBodyUsesExtendedTtl({
+        tools: [{ name: "t", cache_control: { type: "ephemeral" } }],
+        system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }],
+        messages: [{ role: "user", content: [{ type: "text", text: "m" }] }],
+      }),
+    ).toBe(false)
   })
 })

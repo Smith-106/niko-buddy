@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.48.1（2026-12-18）：v2.48.0 完整交付与云端发布门禁修复补丁版（纳入多章缓存测试辅助跟踪，补强 Rust MCP Steward 全域 42 工具分支单测与 TypeScript 13 个核心测试套件覆盖率）。
+    version: "2.48.1",
+    date: "2026-12-18",
+    highlights: {
+      en: [
+        "Ships the complete v2.48.0 milestone delivery (10-dimension Antigravity ACP cockpit hardening, full Rust/TS MCP Steward tool parity, seven Prompt Cache K-01 to K-07 fixes with dual hot-pool ProjectCanonPool sharing, and multi-workspace blind review isolation) with signed Windows release installers after fixing v2.48.0 cloud CI blockers.",
+        "Fixed cloud CI module resolution in node-gates, desktop-smoke-windows, and coverage-gate by tracking src/test-helpers/cache-hit-harness-multichapter.ts via an explicit .gitignore allowlist rule.",
+        "Expanded Rust Steward parity tests across all 42 planning, world, character, review, ops, and K-11 reference pack read-only tools (happy paths, optional fields, and invalid parameter validation) to recover Rust region coverage above the 85.48% ratchet baseline.",
+        "Added and expanded 13 TypeScript unit test suites covering ACP Steward receipt jumps, Main Control continuation helpers, blind review isolation, workspace cache diagnostics, Anthropic provider caching, and draft management, passing the full TS coverage ratchet at 99.22% statements, 97.08% branches, 99.61% functions, and 99.56% lines.",
+      ],
+      zh: [
+        "完整承载 v2.48.0 里程碑全部特性交付（Antigravity ACP 驾驶舱 10 维定向加固、Rust/TS MCP Steward 全域工具对等、K-01 至 K-07 七大 Prompt Cache 修复与热池 B 共享正典、多工作区盲审隔离），并修复 v2.48.0 云端发布门禁阻断以产出完整签名 Windows 安装包。",
+        "在 .gitignore 增补例外规则并将多章缓存测试辅助文件 src/test-helpers/cache-hit-harness-multichapter.ts 纳入版本控制，修复云端 node-gates、desktop-smoke-windows 与 coverage-gate 的模块加载失败。",
+        "扩充 Rust 侧 MCP Steward 对等测试，覆盖规划、世界观、角色、审改、运维与 K-11 参考包只读域全部 42 项工具的正常路径、完整可选字段及非法参数校验分支，将 Rust 区域覆盖率恢复至 85.48% 基线之上。",
+        "新增并扩充 13 个 TypeScript 核心单测套件（涵盖 ACP Steward 回执跳转、主控续推助手、盲审隔离、分工作区缓存诊断、Anthropic 缓存提供商与草稿管理），全仓 TS 覆盖率实测达 99.22% 语句、97.08% 分支、99.61% 函数与 99.56% 行覆盖，四项指标全面通过棘轮门禁。",
+      ],
+    },
+  },
+  {
     // 2.48.0（2026-12-18）：Antigravity ACP 驾驶舱 10 维工程加固与多工作区上下文隔离 × 高 Prompt Cache 命中率协同架构正式版（5 轮独立红队清零、MCP Steward 全域对等、K-01~K-07 缓存修复、热池 B 共享正典与 6 项 CI 防回退棘轮）。
     version: "2.48.0",
     date: "2026-12-18",

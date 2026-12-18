@@ -36,6 +36,7 @@ src/test-helpers/*
 !src/test-helpers/chat-panel/chat-panel-test-fixtures.ts
 !src/test-helpers/stage-output-journal-test-helpers.ts
 !src/test-helpers/cache-hit-harness.ts
+!src/test-helpers/cache-hit-harness-multichapter.ts
 !src/test-helpers/full-window-drift-gate.ts
 !src/test-helpers/ann/
 !src/test-helpers/ann/**
