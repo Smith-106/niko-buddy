@@ -8,7 +8,7 @@ describe("changelog", () => {
 
     // 上限已放开：头部是当前最新发布链，不再冻结在 2.6.3
     expect(versions.slice(0, 10)).toEqual([
-      "2.48.1", "2.48.0", "2.47.1", "2.47.0", "2.46.0", "2.45.0", "2.44.0", "2.43.0", "2.42.4", "2.42.3",
+      "2.48.2", "2.48.1", "2.48.0", "2.47.1", "2.47.0", "2.46.0", "2.45.0", "2.44.0", "2.43.0", "2.42.4",
     ])
     // 2.6.3 发布后整体后移的中段链保持可见
     expect(versions).toEqual(expect.arrayContaining([
@@ -641,6 +641,25 @@ describe("changelog", () => {
     expect(zh).toContain("v2.48.0")
     expect(zh).toContain("cache-hit-harness-multichapter.ts")
     expect(zh).toContain("Steward")
+    expect(en).not.toContain("`")
+    expect(zh).not.toContain("`")
+  })
+
+  it("returns the 2.48.2 changelog entry with balanced zh/en highlights and zero backticks", () => {
+    const entries = currentVersionChangelog("2.48.2")
+    expect(entries).toHaveLength(1)
+
+    const release = entries[0]!
+    expect(release.version).toBe("2.48.2")
+    expect(release.highlights.en.length).toBeGreaterThanOrEqual(3)
+    expect(release.highlights.zh.length).toBe(release.highlights.en.length)
+
+    const en = release.highlights.en.join("\n")
+    const zh = release.highlights.zh.join("\n")
+    expect(en).toContain("1.6.0")
+    expect(en).toContain("AbortSignal")
+    expect(zh).toContain("1.6.0")
+    expect(zh).toContain("AbortSignal")
     expect(en).not.toContain("`")
     expect(zh).not.toContain("`")
   })

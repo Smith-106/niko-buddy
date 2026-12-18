@@ -2041,9 +2041,8 @@ describe("PreviewPanel 一键排版与去AI味", () => {
   it("批量去AI味：中止 → abort 控制器", async () => {
     chapterSetup()
     mocks.runDeAiBatch.mockImplementation(async (_p: string, options: DeAiBatchOptions) => {
-      options.signal?.addEventListener("abort", () => {})
       return new Promise<DeAiBatchSummary>((resolve) => {
-        setTimeout(() => {
+        options.signal?.addEventListener("abort", () => {
           resolve({
             schemaVersion: "de-ai-batch/1.0",
             batchId: "de-ai-1",
@@ -2056,7 +2055,7 @@ describe("PreviewPanel 一键排版与去AI味", () => {
             startedAt: "2026-08-19T00:00:00.000Z",
             finishedAt: "2026-08-19T00:00:00.500Z",
           })
-        }, 50)
+        })
       })
     })
     const { cleanup } = await renderPanel()

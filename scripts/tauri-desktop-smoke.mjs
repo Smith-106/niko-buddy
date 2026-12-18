@@ -2500,8 +2500,8 @@ async function main() {
     })
     assert.equal(
       writerPluginStatus?.pluginVersion,
-      "1.4.1",
-      `Expected writer_plugin_status.pluginVersion === "1.4.1", got: ${JSON.stringify(writerPluginStatus)}`,
+      "1.6.0",
+      `Expected writer_plugin_status.pluginVersion === "1.6.0", got: ${JSON.stringify(writerPluginStatus)}`,
     )
     assert.equal(
       writerPluginStatus?.declarativeOnly,
@@ -2770,7 +2770,7 @@ async function main() {
     // DESKTOP-E2E-12 Wave 4 Studios under zero LLM key on active project bookBPath (before Check #12 full view sweep & cleanup)
     await runWave4StudiosSmoke(ui, bookBPath)
 
-    // 12. HTTP MCP deduction.{list,read} + default WriterSub(41) + explicit full-legacy(52->56) + unregistered mcp_stdio_spawn + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
+    // 12. HTTP MCP deduction.{list,read} + default WriterSub(83) + explicit full-legacy(94->98) + unregistered mcp_stdio_spawn + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
     const simFrameworksDir = path.join(bookBPath, ".niko-buddy", "simulations", "frameworks")
     const simResultsDir = path.join(bookBPath, ".niko-buddy", "simulations", "results")
     fs.mkdirSync(simFrameworksDir, { recursive: true })
@@ -2822,7 +2822,7 @@ async function main() {
       `deduction.read traversal rejection message mismatch: ${dedTraversalCall.textContent}`,
     )
 
-    // Profile tool count matrix: default(no ?profile=)=WriterSub(41), WriterSub=41, Architect=34, Reviewer=28, FullLegacy(?profile=full-legacy)=52->56
+    // Profile tool count matrix: default(no ?profile=)=WriterSub(83), WriterSub=83, Architect=74, Reviewer=59, FullLegacy(?profile=full-legacy)=94->98
     const defaultWriterSession = {
       ...(await mcpInitSession(null, bearerToken, "smoke-default-writer")),
       token: bearerToken,
@@ -2844,8 +2844,8 @@ async function main() {
 
     assert.equal(
       defaultWriterTools.length,
-      41,
-      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 41 tools, got ${defaultWriterTools.length}`,
+      83,
+      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 83 tools, got ${defaultWriterTools.length}`,
     )
     const defaultWriterToolNames = defaultWriterTools.map((tool) => tool?.name).filter(Boolean)
     assert.equal(
@@ -2861,7 +2861,7 @@ async function main() {
       `Expected default session app.status profile === "writer-sub", got: ${defaultWriterStatus.textContent}`,
     )
 
-    assert.equal(writerTools.length, 41, `Expected WriterSub tool count 41, got ${writerTools.length}`)
+    assert.equal(writerTools.length, 83, `Expected WriterSub tool count 83, got ${writerTools.length}`)
     const writerToolNames = writerTools.map((tool) => tool?.name).filter(Boolean)
     assert.equal(
       writerToolNames.includes("draft.record_review"),
@@ -2876,12 +2876,12 @@ async function main() {
       `Expected TOOL_HIDDEN_BY_PROFILE for writer-sub draft.record_review, got: ${writerHiddenReview.textContent}`,
     )
     assert.match(writerHiddenReview.textContent, /TOOL_HIDDEN_BY_PROFILE/)
-    assert.equal(architectTools.length, 34, `Expected Architect tool count 34, got ${architectTools.length}`)
-    assert.equal(reviewerTools.length, 28, `Expected Reviewer tool count 28, got ${reviewerTools.length}`)
+    assert.equal(architectTools.length, 74, `Expected Architect tool count 74, got ${architectTools.length}`)
+    assert.equal(reviewerTools.length, 59, `Expected Reviewer tool count 59, got ${reviewerTools.length}`)
     assert.equal(
       fullProjectScopeTools.length,
-      52,
-      `Expected FullLegacy (Project scope) tool count 52 before grant, got ${fullProjectScopeTools.length}`,
+      94,
+      `Expected FullLegacy (Project scope) tool count 94 before grant, got ${fullProjectScopeTools.length}`,
     )
     const fullLegacyStatus = await mcpCallTool(fullLegacySession, "app.status", {})
     assert.ok(!fullLegacyStatus.result.isError, `full-legacy app.status failed: ${fullLegacyStatus.textContent}`)
@@ -2893,7 +2893,7 @@ async function main() {
 
     await ui.invokeFromWebview("mcp_session_grant_full", { sessionId: fullLegacySession.sessionId })
     const fullGrantedTools = await mcpListTools(fullLegacySession)
-    assert.equal(fullGrantedTools.length, 56, `Expected FullLegacy (Full scope) tool count 56, got ${fullGrantedTools.length}`)
+    assert.equal(fullGrantedTools.length, 98, `Expected FullLegacy (Full scope) tool count 98, got ${fullGrantedTools.length}`)
 
     // Unregistered mcp_stdio_spawn must fail closed with MCP_STDIO_NOT_REGISTERED (never triggers register dialog)
     let unregisteredStdioErr = null
@@ -3014,7 +3014,7 @@ async function main() {
     await runModuleHeatmapSmoke(ui)
 
     log(
-      `[PASS] 12/13 deduction.{list,read} + default-writer(41)/full-legacy(52->56)/profiles(41/34/28) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
+      `[PASS] 12/13 deduction.{list,read} + default-writer(83)/full-legacy(94->98)/profiles(83/74/59) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
     )
 
     // 13. DEF-01 Window Close ACL (core:window:allow-destroy) + Single i18n Unsaved-Guard Dialog (no native double-dialog)

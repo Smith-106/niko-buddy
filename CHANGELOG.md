@@ -7,6 +7,15 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.48.2] - 2026-12-18
+
+> `v2.48.0` 完整交付与云端真机烟测/单测稳定性收口补丁版（自 `v2.48.1` 起）：完整承载 `v2.48.0`（Antigravity ACP 驾驶舱 10 维定向加固、MCP Steward 全域工具对等与多工作区高 Prompt Cache 命中率协同架构）及 `v2.48.1`（双栈覆盖率补强与多章缓存测试辅助跟踪）的全部内容，并修复 `v2.48.1` 云端门禁中真机桌面烟测的过期断言与批量去 AI 味取消单测在高负载下的时序竞态。
+
+### Fixed
+
+- **Windows 真机桌面烟测断言对齐（修复云端 `desktop-smoke-windows` 阻断）**：将 `scripts/tauri-desktop-smoke.mjs` 中的 `writer_plugin_status.pluginVersion` 预期值由 `1.4.1` 对齐至当前 Rust 真源 `1.6.0`，并将 Check #12 的 MCP Profile 工具总数矩阵断言同步更新至 `WriterSub(83) / Architect(74) / Reviewer(59) / FullLegacy(94 -> 98)`，本地真机 Windows WebView2 全量 13/13 + Wave 4 Studios 6/6 实测通过。
+- **消除批量去 AI 味中止单测的 50ms 时序竞态（修复云端 `coverage-gate` 偶发抖动）**：将 `src/components/layout/preview-panel.spec.tsx` 中「批量去AI味：中止 → abort 控制器」用例的 `setTimeout(..., 50)` 替换为监听 `AbortSignal` 的确定性 Promise，消除覆盖率高并发负载下提前 resolve 导致的假失败。
+
 ## [2.48.1] - 2026-12-18
 
 > `v2.48.0` 完整交付与云端发布门禁修复补丁版（自 `v2.48.0` 起）：完整承载 `v2.48.0` 的 Antigravity ACP 驾驶舱 10 维定向加固、MCP Steward 全域工具对等与多工作区高 Prompt Cache 命中率协同架构，并修复 `v2.48.0` 云端发布门禁中的测试辅助文件忽略遗漏与双栈覆盖率棘轮阻断。

@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.48.2（2026-12-18）：v2.48.0/v2.48.1 完整交付与云端桌面烟测/单测稳定性收口补丁版（对齐桌面烟测 writer_plugin 1.6.0 与 MCP Profile 工具矩阵，消除批量去AI味中止单测 50ms 时序竞态）。
+    version: "2.48.2",
+    date: "2026-12-18",
+    highlights: {
+      en: [
+        "Delivers the complete signed Windows release for the v2.48.x milestone (10-dimension Antigravity ACP cockpit hardening, full Rust/TS MCP Steward tool parity, seven Prompt Cache K-01 to K-07 fixes with dual hot-pool ProjectCanonPool sharing, multi-workspace blind review isolation, and full dual-stack coverage recovery).",
+        "Aligned Windows desktop smoke E2E assertions in scripts/tauri-desktop-smoke.mjs with the current Rust writer_plugin version (1.6.0) and expanded MCP profile tool counts (WriterSub 83, Architect 74, Reviewer 59, FullLegacy 94 to 98), verified 13/13 plus Wave 4 Studios on real Windows WebView2.",
+        "Removed a 50ms timer race in the preview-panel batch de-AI cancellation unit test by resolving deterministically on AbortSignal abort, eliminating flaky coverage-gate failures under heavy CI load.",
+      ],
+      zh: [
+        "完整交付 v2.48.x 里程碑全部特性与签名 Windows 安装包（涵盖 Antigravity ACP 驾驶舱 10 维定向加固、Rust/TS MCP Steward 全域工具对等、K-01 至 K-07 七大 Prompt Cache 修复与热池 B 共享正典、多工作区盲审隔离及双栈覆盖率补强）。",
+        "将 Windows 真机桌面烟测脚本 scripts/tauri-desktop-smoke.mjs 中的 writer_plugin 版本预期对齐至 1.6.0，并同步 MCP Profile 工具总数矩阵至 WriterSub(83)、Architect(74)、Reviewer(59) 与 FullLegacy(94 至 98)，已在真机 Windows WebView2 实测 13/13 与 Wave 4 Studios 全绿通过。",
+        "修复 preview-panel 批量去AI味中止单测中的 50ms 定时器竞态，改为监听 AbortSignal 中止事件确定性结束，彻底消除云端覆盖率门禁在高负载下的偶发失败。",
+      ],
+    },
+  },
+  {
     // 2.48.1（2026-12-18）：v2.48.0 完整交付与云端发布门禁修复补丁版（纳入多章缓存测试辅助跟踪，补强 Rust MCP Steward 全域 42 工具分支单测与 TypeScript 13 个核心测试套件覆盖率）。
     version: "2.48.1",
     date: "2026-12-18",
