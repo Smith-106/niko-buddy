@@ -43,6 +43,16 @@ function makeSlot(
     resumableCwd: null,
     resumableAttachLocalMcp: false,
     resumableMcpProfile: null,
+    resumableSource: null,
+    stderrLogs: [],
+    planEntries: [],
+    currentMode: null,
+    availableCommands: [],
+    lastUsage: null,
+    cumulativeUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    sessionHistory: [],
+    attachContextMode: "none",
+    savedDraftMsgMap: {},
     ...overrides,
   }
 }
@@ -212,5 +222,67 @@ describe("AntigravityAcpSlotBar", () => {
       />,
     )
     expect(screen.getByTestId("acp-handoff-reviewer-slot-btn")).toBeDisabled()
+  })
+
+  it("renders context-aware Reviewer->Writer and Architect->Writer handoff buttons and respects writer prompting guard", () => {
+    const onSwitchSlot = vi.fn()
+    const onHandOffToReviewer = vi.fn()
+    const onHandOffReviewerToWriter = vi.fn()
+    const onHandOffArchitectToWriter = vi.fn()
+
+    const { rerender } = render(
+      <AntigravityAcpSlotBar
+        activeSlot="reviewer"
+        slots={makeSlots({ reviewer: { sessionId: "sess-r1" } })}
+        connected={true}
+        busy={false}
+        workspaceReady={true}
+        hasRecentDraftWrite={false}
+        onSwitchSlot={onSwitchSlot}
+        onHandOffToReviewer={onHandOffToReviewer}
+        onHandOffReviewerToWriter={onHandOffReviewerToWriter}
+        onHandOffArchitectToWriter={onHandOffArchitectToWriter}
+      />,
+    )
+    const revToWriterBtn = screen.getByTestId("acp-handoff-writer-revision-btn")
+    expect(revToWriterBtn).not.toBeDisabled()
+    fireEvent.click(revToWriterBtn)
+    expect(onHandOffReviewerToWriter).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <AntigravityAcpSlotBar
+        activeSlot="architect"
+        slots={makeSlots({ architect: { sessionId: "sess-a1" } })}
+        connected={true}
+        busy={false}
+        workspaceReady={true}
+        hasRecentDraftWrite={false}
+        onSwitchSlot={onSwitchSlot}
+        onHandOffToReviewer={onHandOffToReviewer}
+        onHandOffReviewerToWriter={onHandOffReviewerToWriter}
+        onHandOffArchitectToWriter={onHandOffArchitectToWriter}
+      />,
+    )
+    const archToWriterBtn = screen.getByTestId("acp-handoff-architect-to-writer-btn")
+    expect(archToWriterBtn).not.toBeDisabled()
+    fireEvent.click(archToWriterBtn)
+    expect(onHandOffArchitectToWriter).toHaveBeenCalledTimes(1)
+
+    // When writer is actively prompting, handoff back to writer is disabled
+    rerender(
+      <AntigravityAcpSlotBar
+        activeSlot="architect"
+        slots={makeSlots({ writer: { sessionId: "sess-w1", prompting: true } })}
+        connected={true}
+        busy={false}
+        workspaceReady={true}
+        hasRecentDraftWrite={false}
+        onSwitchSlot={onSwitchSlot}
+        onHandOffToReviewer={onHandOffToReviewer}
+        onHandOffReviewerToWriter={onHandOffReviewerToWriter}
+        onHandOffArchitectToWriter={onHandOffArchitectToWriter}
+      />,
+    )
+    expect(screen.getByTestId("acp-handoff-architect-to-writer-btn")).toBeDisabled()
   })
 })

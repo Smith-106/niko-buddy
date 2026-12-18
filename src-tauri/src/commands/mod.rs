@@ -1,5 +1,7 @@
 pub(crate) mod antigravity_acp;
 pub(crate) mod antigravity_acp_demux;
+pub(crate) mod antigravity_acp_guard;
+pub(crate) mod antigravity_acp_prompt;
 pub(crate) mod antigravity_acp_protocol;
 pub(crate) mod antigravity_acp_resilience;
 pub(crate) mod antigravity_acp_sanitize;

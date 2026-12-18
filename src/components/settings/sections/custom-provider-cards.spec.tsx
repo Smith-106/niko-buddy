@@ -1000,4 +1000,26 @@ describe("HTTP 超时编辑", () => {
       expect(cfg.httpConnectTimeoutMs).toBe(12000)
     })
   })
+
+  it("仅在 Anthropic 兼容模式下显示 Prompt 缓存 TTL 切换并持久化 1h", async () => {
+    mocks.state.providerConfigs = {
+      "custom-ant": {
+        label: "Claude Proxy",
+        apiMode: "anthropic_messages",
+        enabled: true,
+        baseUrl: "https://proxy.example.com",
+        apiKey: "sk-x",
+        savedModels: [{ id: "s1", name: "claude-sonnet-4-5", model: "claude-sonnet-4-5", createdAt: 1 }],
+      },
+    }
+    render(<CustomProviderCards />)
+    const card = cardByLabel("Claude Proxy")
+    expandCard(card)
+    expect(within(card).getByTestId("prompt-cache-ttl-control")).toBeInTheDocument()
+    const btn1h = within(card).getByTestId("prompt-cache-ttl-1h")
+    fireEvent.click(btn1h)
+    await waitFor(() => {
+      expect(mocks.state.providerConfigs["custom-ant"]?.promptCacheTtl).toBe("1h")
+    })
+  })
 })

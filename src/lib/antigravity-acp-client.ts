@@ -158,6 +158,16 @@ export interface AcpStatusSnapshot {
   parentCodeRepoWarning?: string | null
 }
 
+export interface AcpExtraMcpServerSpec {
+  name: string
+  transport: "http" | "sse" | "stdio"
+  url?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  readOnly?: boolean
+}
+
 export interface AcpSessionResult {
   slot?: AcpRoleSlotId
   sessionId: string
@@ -171,6 +181,7 @@ export interface AcpSessionResult {
   localMcpSkipReason?: "http_mcp_disabled" | "agent_unsupported" | "mcp_server_not_running" | null
   readOnly?: boolean
   parentCodeRepoWarning?: string | null
+  attachedExtraMcpNames?: string[]
 }
 
 export interface AcpPromptResult {
@@ -178,6 +189,26 @@ export interface AcpPromptResult {
   usage?: Record<string, unknown> | null
   rawResult?: unknown
 }
+
+export interface AcpUsageStats {
+  inputTokens: number
+  outputTokens: number
+  cachedTokens?: number
+  totalTokens: number
+}
+
+export interface AcpPlanEntry {
+  content: string
+  status: string
+  priority?: string | null
+}
+
+export interface AcpAvailableCommand {
+  name: string
+  description?: string | null
+}
+
+export type AcpContextAttachMode = "none" | "selected_file" | "latest_draft"
 
 export interface AcpConfigChoice {
   value: string
@@ -230,8 +261,20 @@ export type AcpEventPayload =
 export type ParsedSessionUpdate =
   | { type: "agent_message_chunk"; text: string }
   | { type: "agent_thought_chunk"; text: string }
-  | { type: "tool_call"; toolCallId: string; title: string | null; status: string }
+  | {
+      type: "tool_call"
+      toolCallId: string
+      title: string | null
+      status: string
+      kind?: string | null
+      rawInput?: string | null
+      rawOutput?: string | null
+      locations?: string[]
+    }
   | { type: "config_option_update"; configOptions: AcpConfigOption[] }
+  | { type: "plan"; entries: AcpPlanEntry[] }
+  | { type: "current_mode_update"; modeId: string }
+  | { type: "available_commands_update"; commands: AcpAvailableCommand[] }
   | { type: "other"; sessionUpdate: string }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -326,6 +369,117 @@ function extractTextFromContent(content: unknown): string {
   return ""
 }
 
+const TOOL_PREVIEW_MAX_CHARS = 1200
+const TOOL_LOCATIONS_MAX = 8
+const PLAN_ENTRIES_MAX = 30
+const AVAILABLE_COMMANDS_MAX = 40
+const SECRET_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}\b/gi
+const SECRET_KEY_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,})\b/g
+
+function redactToolPreview(raw: string, maxChars = TOOL_PREVIEW_MAX_CHARS): string {
+  const redacted = raw
+    .replace(SECRET_BEARER_RE, "Bearer [REDACTED]")
+    .replace(SECRET_KEY_RE, "[REDACTED]")
+    .trim()
+  if (redacted.length <= maxChars) return redacted
+  return `${redacted.slice(0, maxChars)}…`
+}
+
+function summarizeToolPayload(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === "string") {
+    const cleaned = redactToolPreview(value)
+    return cleaned || null
+  }
+  const textFromContent = extractTextFromContent(value)
+  if (textFromContent.trim()) {
+    return redactToolPreview(textFromContent)
+  }
+  try {
+    const serialized = JSON.stringify(value)
+    if (!serialized || serialized === "{}" || serialized === "[]") return null
+    return redactToolPreview(serialized)
+  } catch (err) {
+    logger.warn("antigravity-acp", "summarizeToolPayload serialization failed", {
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+function extractToolLocations(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: string[] = []
+  for (const item of raw) {
+    if (out.length >= TOOL_LOCATIONS_MAX) break
+    if (typeof item === "string" && item.trim()) {
+      out.push(item.trim())
+      continue
+    }
+    const rec = asRecord(item)
+    if (!rec) continue
+    const path =
+      typeof rec.path === "string"
+        ? rec.path.trim()
+        : typeof rec.uri === "string"
+          ? rec.uri.trim()
+          : ""
+    if (!path) continue
+    const line =
+      typeof rec.line === "number" && Number.isFinite(rec.line) && rec.line > 0
+        ? `:${Math.floor(rec.line)}`
+        : ""
+    out.push(`${path}${line}`)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function readFiniteNonNegativeNumber(rec: Record<string, unknown>, keys: readonly string[]): number | null {
+  for (const key of keys) {
+    const val = rec[key]
+    if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+      return Math.floor(val)
+    }
+  }
+  return null
+}
+
+/** Normalize ACP `session/prompt` `usage` telemetry across camelCase and snake_case variants. */
+export function parseAcpUsage(raw: unknown): AcpUsageStats | null {
+  const rec = asRecord(raw)
+  if (!rec) return null
+  const input = readFiniteNonNegativeNumber(rec, ["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"])
+  const output = readFiniteNonNegativeNumber(rec, [
+    "outputTokens",
+    "output_tokens",
+    "completionTokens",
+    "completion_tokens",
+  ])
+  const cached = readFiniteNonNegativeNumber(rec, [
+    "cachedTokens",
+    "cached_tokens",
+    "cachedInputTokens",
+    "cached_input_tokens",
+    "cachedReadTokens",
+    "cacheReadTokens",
+    "cache_read_tokens",
+    "cache_read_input_tokens",
+  ])
+  const total = readFiniteNonNegativeNumber(rec, ["totalTokens", "total_tokens"])
+  if (input === null && output === null && total === null && cached === null) {
+    return null
+  }
+  const inputTokens = input ?? 0
+  const outputTokens = output ?? 0
+  const totalTokens = total ?? inputTokens + outputTokens
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cached !== null && cached > 0 ? { cachedTokens: cached } : {}),
+    totalTokens,
+  }
+}
+
 /** Parse one ACP `session/update` notification payload into a normalized UI event. */
 export function parseAcpSessionUpdate(params: Record<string, unknown>): ParsedSessionUpdate | null {
   const update = asRecord(params.update)
@@ -360,13 +514,68 @@ export function parseAcpSessionUpdate(params: Record<string, unknown>): ParsedSe
           ? update.name
           : null
     const status = typeof update.status === "string" ? update.status : "in_progress"
-    return { type: "tool_call", toolCallId, title, status }
+    const toolKind =
+      typeof update.kind === "string" && update.kind.trim() ? update.kind.trim() : undefined
+    const rawInput = summarizeToolPayload(update.rawInput) ?? undefined
+    const rawOutput = summarizeToolPayload(update.rawOutput ?? update.content) ?? undefined
+    const locations = extractToolLocations(update.locations)
+    return {
+      type: "tool_call",
+      toolCallId,
+      title,
+      status,
+      ...(toolKind !== undefined ? { kind: toolKind } : {}),
+      ...(rawInput !== undefined ? { rawInput } : {}),
+      ...(rawOutput !== undefined ? { rawOutput } : {}),
+      ...(locations !== undefined ? { locations } : {}),
+    }
   }
   if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
     return {
       type: "config_option_update",
       configOptions: parseAcpConfigOptions(update.configOptions),
     }
+  }
+  if (kind === "plan" && Array.isArray(update.entries)) {
+    const entries: AcpPlanEntry[] = []
+    for (const rawEntry of update.entries) {
+      if (entries.length >= PLAN_ENTRIES_MAX) break
+      const rec = asRecord(rawEntry)
+      if (!rec) continue
+      const content = typeof rec.content === "string" ? rec.content.trim() : ""
+      if (!content) continue
+      const status =
+        typeof rec.status === "string" && rec.status.trim() ? rec.status.trim() : "pending"
+      const priority =
+        typeof rec.priority === "string" && rec.priority.trim() ? rec.priority.trim() : null
+      entries.push({ content, status, priority })
+    }
+    return { type: "plan", entries }
+  }
+  if (kind === "current_mode_update") {
+    const modeId =
+      typeof update.currentModeId === "string" && update.currentModeId.trim()
+        ? update.currentModeId.trim()
+        : typeof update.modeId === "string" && update.modeId.trim()
+          ? update.modeId.trim()
+          : ""
+    return modeId ? { type: "current_mode_update", modeId } : null
+  }
+  if (kind === "available_commands_update" && Array.isArray(update.availableCommands)) {
+    const commands: AcpAvailableCommand[] = []
+    for (const rawCmd of update.availableCommands) {
+      if (commands.length >= AVAILABLE_COMMANDS_MAX) break
+      const rec = asRecord(rawCmd)
+      if (!rec) continue
+      const name = typeof rec.name === "string" ? rec.name.trim() : ""
+      if (!name) continue
+      const description =
+        typeof rec.description === "string" && rec.description.trim()
+          ? rec.description.trim()
+          : null
+      commands.push({ name, description })
+    }
+    return { type: "available_commands_update", commands }
   }
   return { type: "other", sessionUpdate: kind }
 }
@@ -444,6 +653,7 @@ export async function createAntigravityAcpSession(
   mcpProfile?: McpToolProfile | null,
   slot?: AcpRoleSlotId,
   allowFullLegacy?: boolean,
+  extraMcpServers?: AcpExtraMcpServerSpec[],
 ): Promise<AcpSessionResult> {
   const payload: {
     cwd: string
@@ -451,6 +661,7 @@ export async function createAntigravityAcpSession(
     mcpProfile?: McpToolProfile | null
     slot?: AcpRoleSlotId
     allowFullLegacy?: boolean
+    extraMcpServers?: AcpExtraMcpServerSpec[]
   } = { cwd, attachLocalMcp }
   if (mcpProfile !== undefined) {
     payload.mcpProfile = mcpProfile
@@ -460,6 +671,9 @@ export async function createAntigravityAcpSession(
   }
   if (allowFullLegacy === true) {
     payload.allowFullLegacy = true
+  }
+  if (extraMcpServers && extraMcpServers.length > 0) {
+    payload.extraMcpServers = extraMcpServers
   }
   return invoke<AcpSessionResult>("antigravity_acp_new_session", payload)
 }
@@ -471,6 +685,7 @@ export async function loadAntigravityAcpSession(
   mcpProfile?: McpToolProfile | null,
   slot?: AcpRoleSlotId,
   allowFullLegacy?: boolean,
+  extraMcpServers?: AcpExtraMcpServerSpec[],
 ): Promise<AcpSessionResult> {
   const payload: {
     sessionId: string
@@ -479,6 +694,7 @@ export async function loadAntigravityAcpSession(
     mcpProfile?: McpToolProfile | null
     slot?: AcpRoleSlotId
     allowFullLegacy?: boolean
+    extraMcpServers?: AcpExtraMcpServerSpec[]
   } = { sessionId, cwd, attachLocalMcp }
   if (mcpProfile !== undefined) {
     payload.mcpProfile = mcpProfile
@@ -488,6 +704,9 @@ export async function loadAntigravityAcpSession(
   }
   if (allowFullLegacy === true) {
     payload.allowFullLegacy = true
+  }
+  if (extraMcpServers && extraMcpServers.length > 0) {
+    payload.extraMcpServers = extraMcpServers
   }
   return invoke<AcpSessionResult>("antigravity_acp_load_session", payload)
 }
@@ -584,7 +803,16 @@ export async function setAntigravityAcpConfigOption(
 export async function respondAntigravityAcpPermission(
   requestId: string,
   optionId: string | null,
+  confirmHighRiskOverride?: boolean,
 ): Promise<void> {
+  if (confirmHighRiskOverride) {
+    await invoke("antigravity_acp_respond_permission", {
+      requestId,
+      optionId,
+      confirmHighRiskOverride: true,
+    })
+    return
+  }
   await invoke("antigravity_acp_respond_permission", {
     requestId,
     optionId,

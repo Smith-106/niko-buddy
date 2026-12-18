@@ -7,10 +7,13 @@ import type { AcpRoleSlotState, AcpTranscriptItem } from "@/stores/antigravity-a
 import type { WikiState } from "@/stores/wiki-store"
 import type {
   AcpConfigOption,
+  AcpContextAttachMode,
   AcpEventPayload,
+  AcpExtraMcpServerSpec,
   AcpRoleSlotId,
   AcpSessionResult,
   AcpStatusSnapshot,
+  AcpUsageStats,
   McpToolProfile,
   WriterPluginGlobalResult,
   WriterPluginStatus,
@@ -28,8 +31,12 @@ import {
   runConnectAndStartAction,
   runCopyMessageAction,
   runDisconnectAcpAction,
+  runHandOffArchitectToWriterAction,
+  runHandOffReviewerToWriterAction,
   runHandOffToReviewerAction,
+  runPrepareParallelAuditAction,
   runInstallGlobalWriterPluginAction,
+  runLoadHistorySessionAction,
   runNewSessionAction,
   runPermissionDecisionAction,
   runPickWorkspaceAction,
@@ -56,8 +63,10 @@ export interface UseAntigravityAcpSessionActionsParams {
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
   busy: boolean
   canConnect: boolean
+  chapterNextChapter?: number
   connected: boolean
   enableHttpMcp: boolean
+  extraMcpServers?: AcpExtraMcpServerSpec[]
   fetchMcpStatus: () => Promise<LocalMcpStatus | null>
   fetchWriterPluginStatus: (syncClaudeMdDefault?: boolean) => Promise<void>
   handleAcpEvent: (evt: AcpEventPayload) => void
@@ -65,6 +74,7 @@ export interface UseAntigravityAcpSessionActionsParams {
   includeClaudeMd: boolean
   mcpBusy: boolean
   mcpProfile: McpToolProfile
+  mcpStatus?: LocalMcpStatus | null
   mountedRef: RefObject<boolean>
   pluginGlobalBusy: boolean
   pluginSyncBusy: boolean
@@ -87,7 +97,7 @@ export interface UseAntigravityAcpSessionActionsParams {
   setPluginFeedback: Dispatch<SetStateAction<string | null>>
   setPluginGlobalBusy: Dispatch<SetStateAction<boolean>>
   setPluginSyncBusy: Dispatch<SetStateAction<boolean>>
-  setSavedDraftMsgMap: Dispatch<SetStateAction<Record<string, string>>>
+  setSavedDraftMsgMap?: Dispatch<SetStateAction<Record<string, string>>>
   setSlotComposerText: (slot: AcpRoleSlotId, text: string) => void
   setWorkspacePath: Dispatch<SetStateAction<string>>
   setWriterPluginStatus: Dispatch<SetStateAction<WriterPluginStatus | null>>
@@ -100,8 +110,8 @@ export interface UseAntigravityAcpSessionActionsParams {
 
 function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsParams) {
   const {
-    activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected,
-    fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
+    activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected,
+    extraMcpServers, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
     setBusy, setEnableHttpMcp, setError, setMcpBusy, setMcpStatus, setSavedDraftMsgMap,
     status, t, transcript, workspacePath,
   } = params
@@ -117,41 +127,45 @@ function useAntigravityAcpMcpHandlers(params: UseAntigravityAcpSessionActionsPar
 
   const clearSavedDraftsForSlot = useCallback(
     (slotTranscript: readonly { id: string }[]) =>
-      setSavedDraftMsgMap((prev) => pruneSavedDraftMapForTranscript(prev, slotTranscript)),
+      setSavedDraftMsgMap?.((prev) => pruneSavedDraftMapForTranscript(prev, slotTranscript)),
     [setSavedDraftMsgMap],
   )
 
   const handleRebuildSessionWithMcp = useCallback(
     () =>
       runRebuildSessionWithMcpAction({
-        startLocalMcpFirst: false, activeSlot, allowFullLegacy: allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot,
+        startLocalMcpFirst: false, activeSlot, activeSessionId,
+        supportsLoadSession: status?.supportsLoadSession,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, applySessionCreated, applyStatusSnapshot,
         busy, clearSavedDraftsForSlot, connected, fetchMcpStatus, mcpProfile,
         mountedRef, prompting, setAuthRequired, setBusy, setEnableHttpMcp, setError,
         setMcpStatus, statusActiveSlot: status?.activeSlot,
         statusHttpMcpEnabled: status?.httpMcpEnabled, t, transcript, workspacePath,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
-      connected, fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired,
+      activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
+      connected, extraMcpServers, fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired,
       setBusy, setEnableHttpMcp, setError, setMcpStatus, status?.activeSlot,
-      status?.httpMcpEnabled, t, transcript, workspacePath,
+      status?.httpMcpEnabled, status?.supportsLoadSession, t, transcript, workspacePath,
     ],
   )
 
   const handleStartMcpAndRebuildSession = useCallback(
     () =>
       runRebuildSessionWithMcpAction({
-        startLocalMcpFirst: true, activeSlot, allowFullLegacy: allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot,
+        startLocalMcpFirst: true, activeSlot, activeSessionId,
+        supportsLoadSession: status?.supportsLoadSession,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, applySessionCreated, applyStatusSnapshot,
         busy, clearSavedDraftsForSlot, connected, fetchMcpStatus, mcpBusy, mcpProfile,
         mountedRef, prompting, setAuthRequired, setBusy, setEnableHttpMcp, setError,
         setMcpBusy, setMcpStatus, statusActiveSlot: status?.activeSlot,
         statusHttpMcpEnabled: status?.httpMcpEnabled, t, transcript, workspacePath,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
-      connected, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
+      activeSessionId, activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, clearSavedDraftsForSlot,
+      connected, extraMcpServers, fetchMcpStatus, mcpBusy, mcpProfile, mountedRef, prompting, setAuthRequired,
       setBusy, setEnableHttpMcp, setError, setMcpBusy, setMcpStatus, status?.activeSlot,
-      status?.httpMcpEnabled, t, transcript, workspacePath,
+      status?.httpMcpEnabled, status?.supportsLoadSession, t, transcript, workspacePath,
     ],
   )
 
@@ -169,8 +183,8 @@ function useAntigravityAcpConnectionHandlers(
 ) {
   const {
     activeSlot, allowWriterFullLegacy, appendSystemMessage, applySessionCreated, applyStatusSnapshot,
-    busy, canConnect, enableHttpMcp, fetchMcpStatus, handleAcpEvent,
-    mcpProfile, mountedRef, prompting, setAuthRequired, setBusy, setError,
+    busy, canConnect, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus, handleAcpEvent,
+    mcpProfile, mcpStatus, mountedRef, prompting, setAuthRequired, setBusy, setError,
     setMcpStatus, slots, status, t, transcript, workspacePath,
   } = params
 
@@ -200,13 +214,13 @@ function useAntigravityAcpConnectionHandlers(
     () =>
       runNewSessionAction({
         prompting, workspacePath, activeSlot, statusActiveSlot: status?.activeSlot,
-        enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, mountedRef, transcript, fetchMcpStatus,
+        enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, extraMcpServers, mountedRef, transcript, fetchMcpStatus,
         clearSavedDraftsForSlot, applySessionCreated, setAuthRequired, setBusy,
         setError, setMcpStatus, t,
       }),
     [
       activeSlot, allowWriterFullLegacy, applySessionCreated, clearSavedDraftsForSlot, enableHttpMcp,
-      fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired,
+      extraMcpServers, fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired,
       setBusy, setError, setMcpStatus, status?.activeSlot, t, transcript, workspacePath,
     ],
   )
@@ -214,14 +228,14 @@ function useAntigravityAcpConnectionHandlers(
   const handleResumeSession = useCallback(
     () =>
       runResumeSessionAction({
-        prompting, busy, activeSlot, slots, workspacePath,
-        statusActiveSlot: status?.activeSlot, enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, mountedRef,
+        prompting, busy, connected, mcpRunning: mcpStatus?.running, activeSlot, slots, workspacePath,
+        statusActiveSlot: status?.activeSlot, enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy, extraMcpServers, mountedRef,
         fetchMcpStatus, applyStatusSnapshot, applySessionCreated, setAuthRequired,
         setBusy, setError, setMcpStatus, t,
       }),
     [
-      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, enableHttpMcp,
-      fetchMcpStatus, mcpProfile, mountedRef, prompting, setAuthRequired, setBusy,
+      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected, enableHttpMcp,
+      extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running, mountedRef, prompting, setAuthRequired, setBusy,
       setError, setMcpStatus, slots, status?.activeSlot, t, workspacePath,
     ],
   )
@@ -229,16 +243,32 @@ function useAntigravityAcpConnectionHandlers(
   const handleConnectAndStart = useCallback(
     () =>
       runConnectAndStartAction({
-        canConnect, prompting, workspacePath, activeSlot, enableHttpMcp, mcpProfile, allowFullLegacy: allowWriterFullLegacy,
-        mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
+        canConnect, prompting, workspacePath, activeSlot, enableHttpMcp, mcpRunning: mcpStatus?.running, mcpProfile, allowFullLegacy: allowWriterFullLegacy,
+        extraMcpServers, mountedRef, transcript, fetchMcpStatus, clearSavedDraftsForSlot,
         applyStatusSnapshot, applySessionCreated, setBusy, setError, setAuthRequired,
         setMcpStatus, t,
       }),
     [
       activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, canConnect,
-      clearSavedDraftsForSlot, enableHttpMcp, fetchMcpStatus, mcpProfile,
+      clearSavedDraftsForSlot, enableHttpMcp, extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running,
       mountedRef, prompting, setAuthRequired, setBusy, setError, setMcpStatus,
       t, transcript, workspacePath,
+    ],
+  )
+
+  const handleLoadHistorySession = useCallback(
+    (sessionId: string, sessionCwd?: string | null) =>
+      runLoadHistorySessionAction({
+        sessionId, sessionCwd, prompting, busy, connected, mcpRunning: mcpStatus?.running, activeSlot, workspacePath,
+        statusActiveSlot: status?.activeSlot, enableHttpMcp, mcpProfile,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, mountedRef, fetchMcpStatus,
+        applyStatusSnapshot, applySessionCreated, setAuthRequired, setBusy,
+        setError, setMcpStatus, t,
+      }),
+    [
+      activeSlot, allowWriterFullLegacy, applySessionCreated, applyStatusSnapshot, busy, connected, enableHttpMcp,
+      extraMcpServers, fetchMcpStatus, mcpProfile, mcpStatus?.running, mountedRef, prompting, setAuthRequired, setBusy,
+      setError, setMcpStatus, status?.activeSlot, t, workspacePath,
     ],
   )
 
@@ -248,52 +278,18 @@ function useAntigravityAcpConnectionHandlers(
     handleAuthenticate,
     handleNewSession,
     handleResumeSession,
+    handleLoadHistorySession,
     handleConnectAndStart,
   }
 }
 
-function useAntigravityAcpSlotAndPluginHandlers(
-  params: UseAntigravityAcpSessionActionsParams,
-  clearSavedDraftsForSlot: (slotTranscript: readonly { id: string }[]) => void,
-) {
+function useAntigravityAcpPluginAndConfigHandlers(params: UseAntigravityAcpSessionActionsParams) {
   const {
-    activeSessionId, activeSlot, appendSystemMessage, applySessionCreated,
-    applyStatusSnapshot, busy, connected, enableHttpMcp, fetchMcpStatus,
-    fetchWriterPluginStatus, i18n, includeClaudeMd, mountedRef, pluginGlobalBusy,
-    pluginSyncBusy, project, promptInputRef, setActiveSlot, setAuthRequired,
-    setBusy, setConfigOptions, setError, setGlobalInstallResult, setMcpStatus,
-    setPluginError, setPluginFeedback, setPluginGlobalBusy, setPluginSyncBusy,
-    setSlotComposerText, setWorkspacePath, setWriterPluginStatus, slots,
-    status, t, workspacePath,
+    activeSessionId, activeSlot, fetchWriterPluginStatus, includeClaudeMd, mountedRef,
+    pluginGlobalBusy, pluginSyncBusy, project, setConfigOptions, setError,
+    setGlobalInstallResult, setPluginError, setPluginFeedback, setPluginGlobalBusy,
+    setPluginSyncBusy, setWorkspacePath, setWriterPluginStatus, status, t,
   } = params
-
-  const handleSwitchSlot = useCallback(
-    (targetSlot: AcpRoleSlotId) =>
-      runSwitchSlotAction({
-        targetSlot, busy, activeSlot, connected, mountedRef,
-        applyStatusSnapshot, setActiveSlot, setBusy, setError,
-      }),
-    [activeSlot, applyStatusSnapshot, busy, connected, mountedRef, setActiveSlot, setBusy, setError],
-  )
-
-  const handleHandOffToReviewerSlot = useCallback(
-    () =>
-      runHandOffToReviewerAction({
-        connected, busy, reviewerPrompting: slots.reviewer.prompting, workspacePath,
-        projectPath: project?.path, statusHttpMcpEnabled: status?.httpMcpEnabled,
-        enableHttpMcp, language: i18n.language, mountedRef, promptInputRef,
-        fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot, applySessionCreated,
-        appendSystemMessage, setActiveSlot, setAuthRequired, setBusy, setError,
-        setMcpStatus, setSlotComposerText, t,
-      }),
-    [
-      appendSystemMessage, applySessionCreated, applyStatusSnapshot, busy,
-      clearSavedDraftsForSlot, connected, enableHttpMcp, fetchMcpStatus,
-      i18n.language, mountedRef, project?.path, promptInputRef, setActiveSlot,
-      setAuthRequired, setBusy, setError, setMcpStatus, setSlotComposerText,
-      slots.reviewer.prompting, status?.httpMcpEnabled, t, workspacePath,
-    ],
-  )
 
   const handleSyncProjectWriterPlugin = useCallback(
     () =>
@@ -329,12 +325,123 @@ function useAntigravityAcpSlotAndPluginHandlers(
   )
 
   return {
-    handleSwitchSlot,
-    handleHandOffToReviewerSlot,
     handleSyncProjectWriterPlugin,
     handleInstallGlobalWriterPlugin,
     handlePickWorkspace,
     handleConfigChange,
+  }
+}
+
+function useAntigravityAcpSlotAndPluginHandlers(
+  params: UseAntigravityAcpSessionActionsParams,
+  clearSavedDraftsForSlot: (slotTranscript: readonly { id: string }[]) => void,
+) {
+  const {
+    activeSlot, allowWriterFullLegacy, appendSystemMessage, applySessionCreated,
+    applyStatusSnapshot, busy, chapterNextChapter, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus,
+    i18n, mountedRef, project, promptInputRef, setActiveSlot, setAuthRequired,
+    setBusy, setError, setMcpStatus, setSlotComposerText, slots, status, t, workspacePath,
+  } = params
+  const pluginAndConfig = useAntigravityAcpPluginAndConfigHandlers(params)
+
+  const handleSwitchSlot = useCallback(
+    (targetSlot: AcpRoleSlotId) =>
+      runSwitchSlotAction({
+        targetSlot, busy, activeSlot, connected, mountedRef,
+        applyStatusSnapshot, setActiveSlot, setBusy, setError,
+      }),
+    [activeSlot, applyStatusSnapshot, busy, connected, mountedRef, setActiveSlot, setBusy, setError],
+  )
+
+  const handleHandOffToReviewerSlot = useCallback(
+    () =>
+      runHandOffToReviewerAction({
+        connected, busy, reviewerPrompting: slots.reviewer.prompting, workspacePath,
+        projectPath: project?.path, statusHttpMcpEnabled: status?.httpMcpEnabled,
+        supportsLoadSession: status?.supportsLoadSession,
+        enableHttpMcp, extraMcpServers, language: i18n.language, mountedRef, promptInputRef,
+        fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot, applySessionCreated,
+        appendSystemMessage, setActiveSlot, setAuthRequired, setBusy, setError,
+        setMcpStatus, setSlotComposerText, t,
+      }),
+    [
+      appendSystemMessage, applySessionCreated, applyStatusSnapshot, busy,
+      clearSavedDraftsForSlot, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus,
+      i18n.language, mountedRef, project?.path, promptInputRef, setActiveSlot,
+      setAuthRequired, setBusy, setError, setMcpStatus, setSlotComposerText,
+      slots.reviewer.prompting, status?.httpMcpEnabled, status?.supportsLoadSession, t, workspacePath,
+    ],
+  )
+
+  const handleHandOffReviewerToWriterSlot = useCallback(
+    () =>
+      runHandOffReviewerToWriterAction({
+        connected, busy, writerPrompting: slots.writer.prompting, workspacePath,
+        projectPath: project?.path, statusHttpMcpEnabled: status?.httpMcpEnabled,
+        supportsLoadSession: status?.supportsLoadSession, enableHttpMcp,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, language: i18n.language, mountedRef,
+        promptInputRef, fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot,
+        applySessionCreated, appendSystemMessage, setActiveSlot, setAuthRequired,
+        setBusy, setError, setMcpStatus, setSlotComposerText, t,
+      }),
+    [
+      allowWriterFullLegacy, appendSystemMessage, applySessionCreated, applyStatusSnapshot, busy,
+      clearSavedDraftsForSlot, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus,
+      i18n.language, mountedRef, project?.path, promptInputRef, setActiveSlot,
+      setAuthRequired, setBusy, setError, setMcpStatus, setSlotComposerText,
+      slots.writer.prompting, status?.httpMcpEnabled, status?.supportsLoadSession, t, workspacePath,
+    ],
+  )
+
+  const handleHandOffArchitectToWriterSlot = useCallback(
+    () =>
+      runHandOffArchitectToWriterAction({
+        connected, busy, writerPrompting: slots.writer.prompting, workspacePath,
+        chapterNextChapter: chapterNextChapter ?? 1,
+        statusHttpMcpEnabled: status?.httpMcpEnabled,
+        supportsLoadSession: status?.supportsLoadSession, enableHttpMcp,
+        allowFullLegacy: allowWriterFullLegacy, extraMcpServers, language: i18n.language, mountedRef,
+        promptInputRef, fetchMcpStatus, clearSavedDraftsForSlot, applyStatusSnapshot,
+        applySessionCreated, appendSystemMessage, setActiveSlot, setAuthRequired,
+        setBusy, setError, setMcpStatus, setSlotComposerText, t,
+      }),
+    [
+      allowWriterFullLegacy, appendSystemMessage, applySessionCreated, applyStatusSnapshot, busy,
+      chapterNextChapter, clearSavedDraftsForSlot, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus,
+      i18n.language, mountedRef, promptInputRef, setActiveSlot,
+      setAuthRequired, setBusy, setError, setMcpStatus, setSlotComposerText,
+      slots.writer.prompting, status?.httpMcpEnabled, status?.supportsLoadSession, t, workspacePath,
+    ],
+  )
+
+  const handlePrepareParallelAudit = useCallback(
+    () =>
+      runPrepareParallelAuditAction({
+        connected, busy, reviewerPrompting: slots.reviewer.prompting, workspacePath,
+        projectPath: project?.path, chapterNextChapter: chapterNextChapter ?? 1,
+        statusHttpMcpEnabled: status?.httpMcpEnabled,
+        supportsLoadSession: status?.supportsLoadSession, enableHttpMcp, extraMcpServers,
+        language: i18n.language, mountedRef, promptInputRef, fetchMcpStatus,
+        clearSavedDraftsForSlot, applyStatusSnapshot, applySessionCreated,
+        appendSystemMessage, setActiveSlot, setAuthRequired, setBusy, setError,
+        setMcpStatus, setSlotComposerText, t,
+      }),
+    [
+      appendSystemMessage, applySessionCreated, applyStatusSnapshot, busy, chapterNextChapter,
+      clearSavedDraftsForSlot, connected, enableHttpMcp, extraMcpServers, fetchMcpStatus, i18n.language, mountedRef,
+      project?.path, promptInputRef, setActiveSlot, setAuthRequired, setBusy, setError, setMcpStatus,
+      setSlotComposerText, slots.reviewer.prompting, status?.httpMcpEnabled,
+      status?.supportsLoadSession, t, workspacePath,
+    ],
+  )
+
+  return {
+    handleSwitchSlot,
+    handleHandOffToReviewerSlot,
+    handleHandOffReviewerToWriterSlot,
+    handleHandOffArchitectToWriterSlot,
+    handlePrepareParallelAudit,
+    ...pluginAndConfig,
   }
 }
 
@@ -354,14 +461,20 @@ export interface UseAntigravityAcpMessageActionsParams {
   activeSessionId: string | null
   activeSlot: AcpRoleSlotId
   attachContext: boolean
+  attachContextMode?: AcpContextAttachMode
   beginPromptTurn: (userText: string, slot?: AcpRoleSlotId) => void
   bumpDataVersion: () => void
   chapterContext: InferredChapterContext
   composerText: string
   copiedTimerRef: RefObject<ReturnType<typeof setTimeout> | null>
   dismissDraftWriteBanner: (slot?: AcpRoleSlotId) => void
+  dismissAllDraftWriteBanners?: () => void
   fileContent: string
-  finishPromptTurn: (stopReason?: string | null, slot?: AcpRoleSlotId) => void
+  finishPromptTurn: (
+    stopReason?: string | null,
+    slot?: AcpRoleSlotId,
+    usage?: AcpUsageStats | null,
+  ) => void
   isNearBottomRef: RefObject<boolean>
   markRecentDraftWrite: (summary?: string, slot?: AcpRoleSlotId) => void
   mountedRef: RefObject<boolean>
@@ -369,6 +482,7 @@ export interface UseAntigravityAcpMessageActionsParams {
   projectPathRef: RefObject<string>
   promptInputRef: RefObject<HTMLTextAreaElement | null>
   prompting: boolean
+  recordSavedDraftForMessage?: (messageId: string, summary: string, slot?: AcpRoleSlotId) => void
   savingDraftMsgId: string | null
   selectedFile: string | null
   setActiveSettingsCategory: WikiState["setActiveSettingsCategory"]
@@ -378,7 +492,7 @@ export interface UseAntigravityAcpMessageActionsParams {
   setCopiedMsgId: Dispatch<SetStateAction<string | null>>
   setError: (error: string | null) => void
   setFileTree: WikiState["setFileTree"]
-  setSavedDraftMsgMap: Dispatch<SetStateAction<Record<string, string>>>
+  setSavedDraftMsgMap?: Dispatch<SetStateAction<Record<string, string>>>
   setSavingDraftMsgId: Dispatch<SetStateAction<string | null>>
   setSelectedFile: (path: string | null) => void
   setShowJumpToLatest: Dispatch<SetStateAction<boolean>>
@@ -396,10 +510,10 @@ export interface UseAntigravityAcpMessageActionsParams {
 
 function useAntigravityAcpPromptHandlers(params: UseAntigravityAcpMessageActionsParams) {
   const {
-    activeSessionId, activeSlot, attachContext, beginPromptTurn, bumpDataVersion,
+    activeSessionId, activeSlot, attachContext, attachContextMode, beginPromptTurn, bumpDataVersion,
     chapterContext, composerText, copiedTimerRef, fileContent, finishPromptTurn,
     markRecentDraftWrite, mountedRef, project, promptInputRef, prompting,
-    savingDraftMsgId, selectedFile, setAuthRequired, setComposerText, setCopiedMsgId,
+    recordSavedDraftForMessage, savingDraftMsgId, selectedFile, setAuthRequired, setComposerText, setCopiedMsgId,
     setError, setSavedDraftMsgMap, setSavingDraftMsgId, setSlotComposerText,
     setSubmittingPermIds, status, t,
   } = params
@@ -408,13 +522,14 @@ function useAntigravityAcpPromptHandlers(params: UseAntigravityAcpMessageActions
     () =>
       runSendAcpPromptAction({
         activeSlot, activeSessionId, composerText, prompting,
-        statusActiveSlot: status?.activeSlot, attachContext, selectedFile,
+        statusActiveSlot: status?.activeSlot, attachContext, attachContextMode,
+        projectPath: project?.path, selectedFile,
         fileContent, setSlotComposerText, beginPromptTurn, finishPromptTurn,
         setAuthRequired, setError,
       }),
     [
-      activeSessionId, activeSlot, attachContext, beginPromptTurn, composerText,
-      fileContent, finishPromptTurn, prompting, selectedFile, setAuthRequired,
+      activeSessionId, activeSlot, attachContext, attachContextMode, beginPromptTurn, composerText,
+      fileContent, finishPromptTurn, project?.path, prompting, selectedFile, setAuthRequired,
       setError, setSlotComposerText, status?.activeSlot,
     ],
   )
@@ -428,8 +543,15 @@ function useAntigravityAcpPromptHandlers(params: UseAntigravityAcpMessageActions
   )
 
   const handlePermissionDecision = useCallback(
-    (requestId: string, optionId: string | null) =>
-      runPermissionDecisionAction({ requestId, optionId, mountedRef, setError, setSubmittingPermIds }),
+    (requestId: string, optionId: string | null, confirmHighRiskOverride?: boolean) =>
+      runPermissionDecisionAction({
+        requestId,
+        optionId,
+        confirmHighRiskOverride,
+        mountedRef,
+        setError,
+        setSubmittingPermIds,
+      }),
     [mountedRef, setError, setSubmittingPermIds],
   )
 
@@ -442,16 +564,16 @@ function useAntigravityAcpPromptHandlers(params: UseAntigravityAcpMessageActions
   )
 
   const handleSaveMessageAsDraft = useCallback(
-    (msgId: string, text: string) =>
+    (msgId: string, text: string, customChapterNumber?: number | null) =>
       runSaveMessageAsDraftAction({
         msgId, text, projectPath: project?.path, savingDraftMsgId, activeSlot,
-        activeSessionId, chapterNextChapter: chapterContext.nextChapter, mountedRef,
+        activeSessionId, chapterNextChapter: chapterContext.nextChapter, customChapterNumber, mountedRef,
         bumpDataVersion, markRecentDraftWrite, setSavingDraftMsgId, setError,
-        setSavedDraftMsgMap, t,
+        setSavedDraftMsgMap, recordSavedDraftForMessage, t,
       }),
     [
       activeSessionId, activeSlot, bumpDataVersion, chapterContext.nextChapter,
-      markRecentDraftWrite, mountedRef, project?.path, savingDraftMsgId,
+      markRecentDraftWrite, mountedRef, project?.path, recordSavedDraftForMessage, savingDraftMsgId,
       setError, setSavedDraftMsgMap, setSavingDraftMsgId, t,
     ],
   )
@@ -474,7 +596,7 @@ function useAntigravityAcpPromptHandlers(params: UseAntigravityAcpMessageActions
 
 function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageActionsParams) {
   const {
-    activeSlot, bumpDataVersion, dismissDraftWriteBanner, isNearBottomRef,
+    activeSlot, bumpDataVersion, dismissAllDraftWriteBanners, dismissDraftWriteBanner, isNearBottomRef,
     mountedRef, projectPathRef, setActiveSettingsCategory, setActiveView,
     setFileTree, setSelectedFile, setShowJumpToLatest, setSnapshotIngestOpen,
     setSnapshotIngestPreset, transcript, transcriptRef,
@@ -512,14 +634,14 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
   }, [setActiveView])
 
   const openMainControlDrafts = useCallback(() => {
-    setMainControlTabHandoff("drafts")
+    setMainControlTabHandoff("drafts", projectPathRef.current)
     setActiveView("mainControl")
-  }, [setActiveView])
+  }, [projectPathRef, setActiveView])
 
   const openMainControlGateRerun = useCallback(() => {
-    setMainControlTabHandoff("live")
+    setMainControlTabHandoff("live", projectPathRef.current)
     setActiveView("mainControl")
-  }, [setActiveView])
+  }, [projectPathRef, setActiveView])
 
   const openMemoryCenter = useCallback(() => setActiveView("lint"), [setActiveView])
   const openReviewCenter = useCallback(() => setActiveView("reviewCenter"), [setActiveView])
@@ -549,9 +671,9 @@ function useAntigravityAcpNavigationHandlers(params: UseAntigravityAcpMessageAct
     (formalChapterPath: string) =>
       runAdoptDraftChapterAction({
         formalChapterPath, activeSlot, mountedRef, projectPathRef,
-        setSelectedFile, bumpDataVersion, dismissDraftWriteBanner, setFileTree,
+        setSelectedFile, bumpDataVersion, dismissDraftWriteBanner, dismissAllDraftWriteBanners, setFileTree,
       }),
-    [activeSlot, bumpDataVersion, dismissDraftWriteBanner, mountedRef, projectPathRef, setFileTree, setSelectedFile],
+    [activeSlot, bumpDataVersion, dismissAllDraftWriteBanners, dismissDraftWriteBanner, mountedRef, projectPathRef, setFileTree, setSelectedFile],
   )
 
   return {

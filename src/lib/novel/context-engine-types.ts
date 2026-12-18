@@ -374,6 +374,8 @@ export interface TrimResult {
   removed: Array<{ kind: string; label: string; chars: number }>
   remainingChars: number
   prompt?: string
+  /** Pass 2 四级压缩实际生效时产出的恢复包（任务 + 大纲锚点 + 章节目标 + 角色快照首行），防止压缩后失忆。 */
+  restorePack?: string
   originalChars?: number
   finalChars?: number
   trimmedChars?: number

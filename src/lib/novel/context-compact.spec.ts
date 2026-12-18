@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { RESERVED_CANON_RULES_CHARS } from "@/lib/context-budget"
+import { estimateTokens } from "@/lib/token-estimator"
 import {
   CANON_RULES_BUDGET_EXCEEDED_KEY,
   CANON_RULES_BUDGET_EXCEEDED_TEXT,
@@ -48,11 +49,13 @@ function bigSections(): Record<string, string> {
   }
 }
 
-describe("estimateCompactTokens CJK 口径", () => {
-  it("中文 ≈1.5 字符/token（与 contextPackToPrompt 同源）", () => {
-    expect(estimateCompactTokens("状".repeat(150))).toBe(100)
+describe("estimateCompactTokens 统一校准口径", () => {
+  it("直接委托给 token-estimator 单一真源（CJK 1.0 / ASCII 0.25 / 空串 0）", () => {
+    expect(estimateCompactTokens("状".repeat(150))).toBe(150)
     expect(estimateCompactTokens("abcd")).toBe(1)
     expect(estimateCompactTokens("")).toBe(0)
+    const mixed = "林渊拔剑，Hello world! 🚀"
+    expect(estimateCompactTokens(mixed)).toBe(estimateTokens(mixed))
   })
 })
 

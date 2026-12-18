@@ -16,6 +16,7 @@ import {
 import type { SessionContextSummary } from "@/lib/novel/memory"
 import { streamChat, streamChatWithFailover, type ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { selectLaggedHistoryWindow } from "@/lib/chat-request-budget"
 import { activeRustStreamIds, gracefulAbortStream } from "@/lib/claude-cli-transport"
 import { executeIngestWrites } from "@/lib/ingest"
 import { normalizePath } from "@/lib/path-utils"
@@ -358,9 +359,11 @@ function invokeStandardStreamChat(
   const isOwnedStream = () =>
     runtimeRefs.activeStreamSessionsRef.current[capturedConvId] === sessionId &&
     runtimeRefs.abortControllersRef.current[capturedConvId] === controller
-  const activeConvMessages = useChatStore.getState().getActiveMessages()
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .slice(-maxHistoryMessages)
+  const activeConvMessages = selectLaggedHistoryWindow(
+    useChatStore.getState().getActiveMessages()
+      .filter((m) => m.role === "user" || m.role === "assistant"),
+    maxHistoryMessages,
+  )
   const sessionSummaryText = applyLongSessionSummaryContext({
     conversationId: capturedConvId, activeConvMessages, systemMessages, summaryCache: sessionSummaries,
   })

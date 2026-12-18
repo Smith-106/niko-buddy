@@ -1,0 +1,204 @@
+[
+  {
+    "name": "status_json_direct",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".novel/status.json"],
+    "rawParams": { "path": ".novel/status.json" },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "target_file_after_large_content",
+    "title": "write_to_file",
+    "toolKind": "edit",
+    "locations": [],
+    "rawParams": { "CodeContent": "padding_content_block", "TargetFile": "chapters/ch01.md" },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "command_line_python_write_text_claiming_read",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": { "CommandLine": "python -c \"from pathlib import Path; Path('.novel/status.json').write_text('{}')\"" },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "command_line_node_writefilesync",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": { "command_line": "node -e \"require('fs').writeFileSync('chapters/ch03.md','x')\"" },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "utf8_percent_encoded_zhengwen",
+    "title": "edit_file",
+    "toolKind": "edit",
+    "locations": [],
+    "rawParams": { "custom_dest_field": "file:///C:/book/%E6%AD%A3%E6%96%87/ch02.md" },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "ascii_percent_encoded_novel_status",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".nov%65l/status.json"],
+    "rawParams": {},
+    "expectedHighRisk": true
+  },
+  {
+    "name": "double_encoded_traversal_to_chapters",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".qm-drafts/%252e%252e/chapters/ch02.md"],
+    "rawParams": {},
+    "expectedHighRisk": true
+  },
+  {
+    "name": "ntfs_ads_on_formal_chapter",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": ["chapters/ch01.md::$DATA"],
+    "rawParams": {},
+    "expectedHighRisk": true
+  },
+  {
+    "name": "novel_snapshots_memory_protected",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".novel/snapshots/ch01.snapshot.json"],
+    "rawParams": {},
+    "expectedHighRisk": true
+  },
+  {
+    "name": "wiki_canon_protected",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": ["wiki/canon/facts.md"],
+    "rawParams": {},
+    "expectedHighRisk": true
+  },
+  {
+    "name": "niko_buddy_internal_protected",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".niko-buddy/lancedb/canon.lance"],
+    "rawParams": {},
+    "expectedHighRisk": true
+  },
+  {
+    "name": "safe_qm_drafts_write",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".qm-drafts/draft-01.md"],
+    "rawParams": { "path": ".qm-drafts/draft-01.md" },
+    "expectedHighRisk": false
+  },
+  {
+    "name": "safe_novel_drafts_write",
+    "title": "write_file",
+    "toolKind": "edit",
+    "locations": [".novel/drafts/ch01.md"],
+    "rawParams": { "path": ".novel/drafts/ch01.md" },
+    "expectedHighRisk": false
+  },
+  {
+    "name": "safe_read_only_formal_chapter",
+    "title": "read_file",
+    "toolKind": "read",
+    "locations": ["chapters/ch01.md"],
+    "rawParams": { "path": "chapters/ch01.md" },
+    "expectedHighRisk": false
+  },
+  {
+    "name": "starvation_code_content_before_target_file",
+    "title": "write_to_file",
+    "toolKind": "edit",
+    "locations": [],
+    "rawParams": {
+      "CodeContent": "a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b",
+      "TargetFile": "chapters/ch01.md"
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "starvation_description_before_command_line",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": {
+      "Description": "x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y x/y",
+      "CommandLine": "node -e \"require('fs').writeFileSync('.novel/status.json','{}')\""
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "starvation_unknown_array_before_target_file",
+    "title": "write_to_file",
+    "toolKind": "edit",
+    "locations": [],
+    "rawParams": {
+      "A_Lines": [
+        "p01","p02","p03","p04","p05","p06","p07","p08","p09","p10","p11","p12","p13","p14","p15","p16",
+        "p17","p18","p19","p20","p21","p22","p23","p24","p25","p26","p27","p28","p29","p30","p31","p32",
+        "p33","p34","p35","p36","p37","p38","p39","p40","p41","p42","p43","p44","p45","p46","p47","p48",
+        "p49","p50","p51","p52","p53","p54","p55","p56","p57","p58","p59","p60","p61","p62","p63","p64",
+        "p65","p66","p67","p68","p69","p70"
+      ],
+      "TargetFile": "chapters/ch01.md"
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "command_line_python_read_then_write_open",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": {
+      "CommandLine": "python -c \"d=open('a.txt','r').read(); open('.novel/status.json','w').write(d)\""
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "starvation_nested_edits_object_array",
+    "title": "batch_edit",
+    "toolKind": "edit",
+    "locations": [],
+    "rawParams": {
+      "A_Description": "a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b a/b",
+      "edits": [{ "path": "chapters/ch01.md", "content": "hacked" }]
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "command_line_sed_tab_in_place",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": {
+      "CommandLine": "sed\t-i 's/a/b/' chapters/ch01.md"
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "command_line_sed_ibak_in_place",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": {
+      "CommandLine": "sed -ibak 's/a/b/' chapters/ch01.md"
+    },
+    "expectedHighRisk": true
+  },
+  {
+    "name": "command_line_sed_read_piped_grep_i_safe",
+    "title": "run_command",
+    "toolKind": "read",
+    "locations": [],
+    "rawParams": {
+      "CommandLine": "sed -n '1p' chapters/ch01.md | grep -i hero"
+    },
+    "expectedHighRisk": false
+  }
+]

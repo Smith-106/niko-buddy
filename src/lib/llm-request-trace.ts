@@ -1,10 +1,33 @@
 import { estimateChatMessagesTokens } from "@/lib/chat-request-budget"
 import { sha256Text } from "@/lib/context-hub/fingerprint"
-import { resolvePromptCacheStrategy, type ChatMessage, type RequestOverrides } from "@/lib/llm-providers"
+import {
+  resolveAnthropicCacheTtl,
+  resolvePromptCacheStrategy,
+  type ChatMessage,
+  type RequestOverrides,
+} from "@/lib/llm-providers"
 import type { LlmUsage } from "@/lib/llm-usage"
+import { hashToolMask } from "@/lib/prompt-cache-key"
 import type { LlmConfig } from "@/stores/wiki-store"
 
-export const MAX_LLM_REQUEST_CACHE_TRACES = 32
+export const MAX_LLM_REQUEST_CACHE_TRACES = 128
+export const PROMPT_CACHE_TTL_5M_MS = 5 * 60 * 1000
+export const PROMPT_CACHE_TTL_1H_MS = 60 * 60 * 1000
+export const PROMPT_CACHE_TTL_24H_MS = 24 * 60 * 60 * 1000
+
+/** 解析当前配置对应的 Prompt Cache 期望有效期（毫秒）。 */
+export function resolvePromptCacheTtlMs(
+  config: Pick<LlmConfig, "provider" | "apiMode" | "promptCacheTtl" | "customEndpoint">,
+  overrides?: Pick<RequestOverrides, "promptCacheTtl">,
+): number {
+  const configuredTtl = overrides?.promptCacheTtl ?? config.promptCacheTtl
+  if (config.provider === "openai" && configuredTtl === "1h") {
+    return PROMPT_CACHE_TTL_24H_MS
+  }
+  return resolveAnthropicCacheTtl(config, undefined, overrides) === "1h"
+    ? PROMPT_CACHE_TTL_1H_MS
+    : PROMPT_CACHE_TTL_5M_MS
+}
 const LLM_REQUEST_TRACE_PROVIDERS = new Set<LlmConfig["provider"]>([
   "openai",
   "anthropic",
@@ -19,6 +42,82 @@ const LLM_REQUEST_TRACE_PROVIDERS = new Set<LlmConfig["provider"]>([
 ])
 
 export type LlmRequestTraceStatus = "success" | "error" | "cancelled" | "network_error"
+
+export type LlmCachePoolId = "pool_a" | "pool_b"
+
+export type LlmPrefixDriftReason =
+  | "cold_start"
+  | "ttl_expired"
+  | "tools_changed"
+  | "dynamic_leak"
+  | "key_collision"
+  | "compaction_reset"
+
+const LLM_PREFIX_DRIFT_REASONS = new Set<LlmPrefixDriftReason>([
+  "cold_start",
+  "ttl_expired",
+  "tools_changed",
+  "dynamic_leak",
+  "key_collision",
+  "compaction_reset",
+])
+
+const CACHE_KEY_SCOPE_TO_WORKSPACE_ROLE: Record<string, string> = {
+  main_control: "main_control",
+  review_6dim: "review",
+  review_chapter: "review",
+  isolated_review: "review",
+  review: "review",
+  revise: "revise",
+  deep_chapter: "writing",
+  writing: "writing",
+  deep_outline: "outline",
+  outline_generate: "outline",
+  outline_refine: "outline",
+  outline: "outline",
+  chat: "chat",
+  chat_continue: "chat",
+  chat_edit: "chat",
+}
+
+/** 从确定性 `niko:<scope>:...` 路由键推导工作区角色。 */
+export function inferWorkspaceRoleFromCacheKey(key?: string): string | undefined {
+  if (typeof key !== "string") return undefined
+  const match = /^niko:([^:]+):/i.exec(key.trim())
+  if (!match) return undefined
+  return CACHE_KEY_SCOPE_TO_WORKSPACE_ROLE[match[1].toLowerCase()]
+}
+
+/** 从 `niko:<scope>:...` 路由键推导热池（目前仅识别统一热池 B 作用域）。 */
+export function inferPoolIdFromCacheKey(key?: string): LlmCachePoolId | undefined {
+  if (typeof key !== "string") return undefined
+  const match = /^niko:([^:]+):/i.exec(key.trim())
+  return match && match[1].toLowerCase() === "pool_b" ? "pool_b" : undefined
+}
+
+/** 按双热池架构映射工作区所属缓存热池（Pool A 编排 / Pool B 只读正典）。 */
+export function resolveCachePoolId(role?: string): LlmCachePoolId | undefined {
+  if (!role) return undefined
+  if (role === "main_control" || role === "outline") return "pool_a"
+  if (role === "writing" || role === "review" || role === "revise") return "pool_b"
+  return undefined
+}
+
+function extractToolMaskHash(tools?: readonly unknown[]): string | undefined {
+  if (!Array.isArray(tools) || tools.length === 0) return undefined
+  const names: string[] = []
+  for (const item of tools) {
+    if (!item || typeof item !== "object") continue
+    const rec = item as { function?: { name?: unknown }; name?: unknown }
+    const candidate = typeof rec.function?.name === "string"
+      ? rec.function.name
+      : typeof rec.name === "string"
+        ? rec.name
+        : ""
+    if (candidate.trim().length > 0) names.push(candidate.trim())
+  }
+  return names.length > 0 ? hashToolMask(names) : undefined
+}
 
 /**
  * G4b: 稳定前缀（TASK-005 的 stable-prefix.ts）落到 trace 的三个既有占位值。
@@ -43,6 +142,18 @@ export interface LlmRequestCacheTrace {
   apiMode: string
   /** 关联的生成 run ID，仅用于进程内请求归因与订阅过滤；绝不进入上游 HTTP body 或前缀指纹。 */
   traceRunId?: string
+  /** 工作区角色归因（main_control / outline / writing / review / revise / chat）。 */
+  workspaceRole?: string
+  /** 双热池归因（pool_a 编排热池 / pool_b 只读正典热池）。 */
+  poolId?: LlmCachePoolId
+  /** 本次请求工具集合的顺序无关短哈希。 */
+  toolMaskHash?: string
+  /** 本次请求的路由分区键（`niko:<scope>:...`）。 */
+  promptCacheKey?: string
+  /** 本次请求对应的有效缓存 TTL（毫秒）。 */
+  effectiveTtlMs?: number
+  /** 未命中时的自动根因归类。 */
+  prefixDriftReason?: LlmPrefixDriftReason
   prefixFingerprint?: string
   prefixEstimatedTokens?: number
   /** G4b: 稳定前缀版本（TASK-005 占位）。版本已折进指纹，这里显式落盘便于按版本统计。 */
@@ -173,6 +284,7 @@ export async function buildLlmRequestPrefixDescriptor(
     textBlocksThroughLastBreakpoint(messages) ?? extractImplicitPrefixMessages(config, messages)
   if (!prefixMessages) return {}
 
+  const effectiveTtl = resolveAnthropicCacheTtl(config, undefined, overrides)
   const canonical = JSON.stringify({
     provider: config.provider,
     model: config.model,
@@ -180,6 +292,7 @@ export async function buildLlmRequestPrefixDescriptor(
     tools: overrides?.tools ?? [],
     toolChoice: overrides?.toolChoice,
     reasoning: overrides?.reasoning ?? config.reasoning ?? { mode: "auto" },
+    ...(effectiveTtl === "1h" ? { promptCacheTtl: "1h" } : {}),
     messages: prefixMessages.map(canonicalMessage),
   })
   return {
@@ -191,6 +304,7 @@ export async function buildLlmRequestPrefixDescriptor(
 export function buildLlmRequestCacheTrace(input: {
   config: LlmConfig
   traceRunId?: string
+  overrides?: RequestOverrides
   prefixFingerprint?: string
   prefixEstimatedTokens?: number
   /** G4b: TASK-005 稳定前缀占位（版本 + 哈希 + token 估算）。 */
@@ -207,11 +321,24 @@ export function buildLlmRequestCacheTrace(input: {
   const prefixEstimatedTokens = input.prefixEstimatedTokens
     ?? input.stablePrefix?.prefixEstimatedTokens
   const cachedInputTokens = input.usage?.cachedInputTokens
+  const overrides = input.overrides
+  const rawKey = typeof overrides?.promptCacheKey === "string" ? overrides.promptCacheKey.trim() : ""
+  const promptCacheKey = rawKey.length > 0 ? rawKey : undefined
+  const rawRole = typeof overrides?.workspaceRole === "string" ? overrides.workspaceRole.trim() : ""
+  const workspaceRole = rawRole.length > 0 ? rawRole : inferWorkspaceRoleFromCacheKey(promptCacheKey)
+  const poolId = resolveCachePoolId(workspaceRole) ?? inferPoolIdFromCacheKey(promptCacheKey)
+  const toolMaskHash = extractToolMaskHash(overrides?.tools)
+  const effectiveTtlMs = overrides !== undefined ? resolvePromptCacheTtlMs(input.config, overrides) : undefined
   return {
     provider: input.config.provider,
     model: input.config.model,
     apiMode: resolveLlmRequestApiMode(input.config),
     ...(input.traceRunId ? { traceRunId: input.traceRunId } : {}),
+    ...(workspaceRole ? { workspaceRole } : {}),
+    ...(poolId ? { poolId } : {}),
+    ...(toolMaskHash ? { toolMaskHash } : {}),
+    ...(promptCacheKey ? { promptCacheKey } : {}),
+    ...(effectiveTtlMs !== undefined ? { effectiveTtlMs } : {}),
     ...(prefixFingerprint ? { prefixFingerprint } : {}),
     ...(prefixEstimatedTokens !== undefined ? { prefixEstimatedTokens } : {}),
     ...(input.stablePrefix ? { stablePrefixVersion: input.stablePrefix.version } : {}),
@@ -234,9 +361,71 @@ export function buildLlmRequestCacheTrace(input: {
   }
 }
 
-function requestKey(trace: LlmRequestCacheTrace): string | null {
+export function buildLlmTraceRequestKey(
+  trace: Pick<LlmRequestCacheTrace, "provider" | "model" | "apiMode" | "prefixFingerprint" | "workspaceRole" | "promptCacheKey">,
+): string | null {
   if (!trace.prefixFingerprint) return null
-  return [trace.provider, trace.model, trace.apiMode, trace.prefixFingerprint].join("\u0000")
+  return [
+    trace.provider,
+    trace.model,
+    trace.apiMode,
+    trace.workspaceRole ?? "",
+    trace.promptCacheKey ?? "",
+    trace.prefixFingerprint,
+  ].join("\u0000")
+}
+
+function requestKey(trace: LlmRequestCacheTrace): string | null {
+  return buildLlmTraceRequestKey(trace)
+}
+
+/** 对未命中请求（`cacheHit === false`）按历史轨迹执行自动根因归类。 */
+export function classifyPrefixDrift(
+  trace: LlmRequestCacheTrace,
+  history: readonly LlmRequestCacheTrace[],
+): LlmPrefixDriftReason | undefined {
+  if (trace.cacheHit !== false) return undefined
+  const role = trace.workspaceRole ?? ""
+  const key = trace.promptCacheKey ?? ""
+  let prev: LlmRequestCacheTrace | undefined
+  let hasKeyCollision = false
+  for (const candidate of history) {
+    if (candidate === trace || candidate.startedAt > trace.startedAt) continue
+    const candRole = candidate.workspaceRole ?? ""
+    const candKey = candidate.promptCacheKey ?? ""
+    if (candRole === role && candKey === key) {
+      if (!prev || candidate.startedAt > prev.startedAt) prev = candidate
+    } else if (key.length > 0 && candKey === key && candRole !== role && !(trace.poolId === "pool_b" && candidate.poolId === "pool_b")) {
+      hasKeyCollision = true
+    }
+  }
+  if (!prev) {
+    return hasKeyCollision ? "key_collision" : "cold_start"
+  }
+  if (trace.toolMaskHash !== prev.toolMaskHash) {
+    return "tools_changed"
+  }
+  const idleGapMs = Math.max(0, trace.startedAt - prev.finishedAt)
+  const effectiveTtlMs = trace.effectiveTtlMs ?? PROMPT_CACHE_TTL_5M_MS
+  if (idleGapMs > effectiveTtlMs) {
+    return "ttl_expired"
+  }
+  if (
+    trace.prefixFingerprint !== undefined
+    && prev.prefixFingerprint !== undefined
+    && trace.prefixFingerprint !== prev.prefixFingerprint
+  ) {
+    if (
+      trace.prefixEstimatedTokens !== undefined
+      && prev.prefixEstimatedTokens !== undefined
+      && prev.prefixEstimatedTokens > 0
+      && trace.prefixEstimatedTokens < prev.prefixEstimatedTokens * 0.5
+    ) {
+      return "compaction_reset"
+    }
+    return "dynamic_leak"
+  }
+  return undefined
 }
 
 export class LlmRequestTraceCollector {
@@ -270,6 +459,10 @@ export class LlmRequestTraceCollector {
     if (previous) {
       stored.startGapMs = Math.max(0, trace.startedAt - previous.startedAt)
       stored.idleGapMs = Math.max(0, trace.startedAt - previous.finishedAt)
+    }
+    const driftReason = stored.prefixDriftReason ?? classifyPrefixDrift(stored, this.traces)
+    if (driftReason) {
+      stored.prefixDriftReason = driftReason
     }
     this.traces.push(stored)
     this.traces.sort((left, right) => left.startedAt - right.startedAt)
@@ -320,6 +513,12 @@ export function copyLlmRequestCacheTrace(trace: LlmRequestCacheTrace): LlmReques
     model: trace.model,
     apiMode: trace.apiMode,
     ...(trace.traceRunId !== undefined ? { traceRunId: trace.traceRunId } : {}),
+    ...(trace.workspaceRole !== undefined ? { workspaceRole: trace.workspaceRole } : {}),
+    ...(trace.poolId !== undefined ? { poolId: trace.poolId } : {}),
+    ...(trace.toolMaskHash !== undefined ? { toolMaskHash: trace.toolMaskHash } : {}),
+    ...(trace.promptCacheKey !== undefined ? { promptCacheKey: trace.promptCacheKey } : {}),
+    ...(trace.effectiveTtlMs !== undefined ? { effectiveTtlMs: trace.effectiveTtlMs } : {}),
+    ...(trace.prefixDriftReason !== undefined ? { prefixDriftReason: trace.prefixDriftReason } : {}),
     ...(trace.prefixFingerprint !== undefined ? { prefixFingerprint: trace.prefixFingerprint } : {}),
     ...(trace.prefixEstimatedTokens !== undefined ? { prefixEstimatedTokens: trace.prefixEstimatedTokens } : {}),
     ...(trace.stablePrefixVersion !== undefined ? { stablePrefixVersion: trace.stablePrefixVersion } : {}),
@@ -344,13 +543,22 @@ export function isLlmRequestCacheTrace(value: unknown): value is LlmRequestCache
   const source = value as Record<string, unknown>
   const optionalNumber = (key: string) => source[key] === undefined
     || (typeof source[key] === "number" && Number.isFinite(source[key]) && source[key] >= 0)
+  const optionalNonEmptyString = (key: string) => source[key] === undefined
+    || (typeof source[key] === "string" && source[key].length > 0)
   return typeof source.provider === "string"
     && LLM_REQUEST_TRACE_PROVIDERS.has(source.provider as LlmConfig["provider"])
     && typeof source.model === "string"
     && typeof source.apiMode === "string"
     && source.apiMode.length > 0
-    && (source.traceRunId === undefined
-      || (typeof source.traceRunId === "string" && source.traceRunId.length > 0))
+    && optionalNonEmptyString("traceRunId")
+    && optionalNonEmptyString("workspaceRole")
+    && (source.poolId === undefined || source.poolId === "pool_a" || source.poolId === "pool_b")
+    && optionalNonEmptyString("toolMaskHash")
+    && optionalNonEmptyString("promptCacheKey")
+    && optionalNumber("effectiveTtlMs")
+    && (source.prefixDriftReason === undefined
+      || (typeof source.prefixDriftReason === "string"
+        && LLM_PREFIX_DRIFT_REASONS.has(source.prefixDriftReason as LlmPrefixDriftReason)))
     && (source.prefixFingerprint === undefined
       || (typeof source.prefixFingerprint === "string" && /^[a-f0-9]{64}$/.test(source.prefixFingerprint)))
     && typeof source.startedAt === "number"

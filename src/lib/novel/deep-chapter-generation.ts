@@ -240,6 +240,7 @@ interface ContextPreparationResult {
   contextPrompt: string
   stageContextPrompt: string
   cachePrefix: string | undefined
+  canonPoolText: string
   contextPackLoadFailed: boolean
   manualReviewReasons: string[]
   thrilSoftGateReviewResults: NovelReviewResult[]
@@ -273,7 +274,7 @@ async function prepareContextAndScenesPhase(params: {
   const ctx1 = await assembleContext(
     trackedDeps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
   )
-  const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix } = ctx1
+  const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix, canonPoolText } = ctx1
   pipelineGuard.mark("context")
   const contextPackLoadFailed = hasContextPackLoadFailure(contextPack)
   await emitPipelineStageEvent({ projectPath: input.projectPath, kind: "retrieval", actor: "system", chapterId: input.chapterNumber, modulePath: "src/lib/novel/context-engine.ts", ok: !contextPackLoadFailed, detail: "章节上下文装配" })
@@ -322,6 +323,7 @@ async function prepareContextAndScenesPhase(params: {
     contextPrompt,
     stageContextPrompt,
     cachePrefix,
+    canonPoolText,
     contextPackLoadFailed,
     manualReviewReasons,
     thrilSoftGateReviewResults,
@@ -360,7 +362,7 @@ async function runDraftAndDeltaPhase(params: {
   const taskBrief = await generateTaskBrief(
     input, plannerConfig, trackedDeps, signal, callbacks,
     prep.outlinePrompt, prep.stageContextPrompt, lengthSpec, resumeCheckpoint, prep.contextPack, prep.cachePrefix,
-    watchdog,
+    watchdog, prep.canonPoolText,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   pipelineGuard.mark("task_brief")
@@ -376,7 +378,7 @@ async function runDraftAndDeltaPhase(params: {
     prep.outlinePrompt, prep.stageContextPrompt, taskBrief, lengthSpec, resumeCheckpoint, prep.cachePrefix,
     draftNotePartial, clearPartial, watchdog,
     // F07: 用户确认的章节计划原文（原样透传；缺省 undefined → 提示词逐字节不变）。
-    input.planBlueprint,
+    input.planBlueprint, prep.canonPoolText,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   // 编排层成功点：draft 阶段零 partial + 内容完整 ⇒ 清除早期 partial（真正完整成功；降级/兜底不调）。
@@ -458,6 +460,7 @@ async function runPolishAndTitlePhase(params: {
     prep.cachePrefix,
     notePartial,
     watchdog,
+    prep.canonPoolText,
   )
   callbacks.onThinking?.(formatStageThinking(
     "阶段7：完成",
@@ -642,7 +645,7 @@ export async function runDeepChapterGeneration(
       runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
     const stage45 = await runReviewAndRepair({
       generation: { input, novelConfig, writingConfig, contextPack: prep.contextPack, draftContent, resumeCheckpoint },
-      prompts: { outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief, lengthSpec, cachePrefix: prep.cachePrefix },
+      prompts: { outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief, lengthSpec, cachePrefix: prep.cachePrefix, canonPoolText: prep.canonPoolText },
       runtime: { deps: trackedDeps, signal, notePartial, watchdog, traceRunId: llmTraceRunId },
       callbacks,
       stateDelta: { initialResults: stateDeltaReviewResults, recheck: recheckStateDelta },
@@ -803,6 +806,7 @@ async function finalPolishChapter(
   cachePrefix?: string,
   onPartial?: (reason: string) => void,
   watchdog?: WatchdogState,
+  canonPoolText?: string,
 ): Promise<string> {
   const result = await executeStage6SpanPolish({
     writingConfig,
@@ -819,6 +823,7 @@ async function finalPolishChapter(
     userMemoryStore,
     lengthSpec,
     cachePrefix,
+    canonPoolText,
     onPartial,
     watchdog,
   })

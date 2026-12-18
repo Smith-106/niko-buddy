@@ -65,6 +65,20 @@ export type StateOp =
   | "deduction-list"
   | "deduction-read"
   | "workflow-settle-arc"
+  | "steward-planning-read"
+  | "steward-planning-write"
+  | "steward-world-read"
+  | "steward-world-write"
+  | "steward-character-read"
+  | "steward-character-write"
+  | "steward-review-read"
+  | "steward-review-write"
+  | "steward-creative-read"
+  | "steward-ops-read"
+  | "steward-ops-write"
+  | "steward-ui-navigate"
+  | "reference-pack-inspect"
+  | "reference-pack-search"
 
 export interface StateRequestPayload {
   id: string
@@ -285,6 +299,12 @@ export interface StateBridgeDeps {
   deductionList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   deductionRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** 总管家 7 大域零 LLM / 受控桥接处理器（未注入时默认动态加载 `./steward-bridge`）。 */
+  runStewardOp?: (
+    op: StateOp,
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<unknown>
   activateProject?: (params: {
     path: string
     name?: string

@@ -87,7 +87,7 @@ export function extractGoogleUsage(line: string, preParsed?: unknown): StreamUsa
     return {
       input: parsed.usageMetadata.promptTokenCount ?? 0,
       output: (parsed.usageMetadata.candidatesTokenCount ?? 0) + (parsed.usageMetadata.thoughtsTokenCount ?? 0),
-      ...(typeof cached === "number" && cached > 0 ? { cachedInput: cached } : {}),
+      ...(typeof cached === "number" && Number.isFinite(cached) && cached >= 0 ? { cachedInput: cached } : {}),
     }
   }
   return null

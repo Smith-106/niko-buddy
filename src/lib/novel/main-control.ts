@@ -34,7 +34,7 @@ import {
   normalizeMainControlAutonomyMode,
 } from "@/lib/novel-config-defaults"
 import { getOutlineChatStorePort } from "./host-port"
-import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { MAIN_CONTROL_PREFIX_VERSION, buildPromptCacheKey, hashToolMask } from "@/lib/prompt-cache-key"
 import type { BuildContextOptions } from "./context-engine-types"
 import type { StageJournalRuntime } from "./stage-output-journal"
 import {
@@ -51,8 +51,11 @@ import {
 } from "./main-control-confirm"
 import {
   MAIN_CONTROL_SYSTEM_PROMPT,
+  applyWorkflowFallbackToRegistry,
   buildMainControlContinuationHandler,
   buildMainControlFinalResult,
+  buildMainControlProviderGapActivity,
+  resolveMainControlCacheTtlOverride,
   resolveMainControlEnabledToolNames,
   resolveMainControlFallbackContext,
 } from "./main-control-helpers"
@@ -358,6 +361,8 @@ export interface MainControlResult {
   maxRounds?: number
   /** 是否因触及调用轮次上限而提前结束（UI 可据此呈现一键续推按钮）。 */
   hitMaxRounds?: boolean
+  /** 本次运行生效的意图（显式 gateIntent 优先，否则为 routeTask 推导值），供超轮续跑锁死 toolMask。 */
+  resolvedIntent?: NovelTaskIntent
   error?: string
   /** 确认等待态的 confirm 类工具调用批准通道（底层复用 approveConfirmedToolCall）。 */
   approveToolCall?: (callId: string, signal?: AbortSignal) => Promise<MainControlConfirmOutcome>
@@ -513,19 +518,19 @@ export function parseDraftReceipts(texts: readonly string[]): MainControlDraft[]
 /**
  * F08：`read_outline_history` 的真实数据源——大纲对话 store
  * （`outline-chat-panel` 同一份状态，落盘在 `<project>/.niko-buddy/outline-chats.json`）。
- *
- * 存储路径由 store 自己从「当前打开的项目」解析（与应用内其它调用方同源），因此这里不另收
- * projectPath 参数，避免造一个「传了也没用」的形参。面板未打开过时 store 还没 hydrate
- * （`loaded === false`），这里补一次读盘：语义与面板挂载时的 `loadFromDisk` 完全一致
- * （无项目 / 文件缺失 / JSON 损坏一律留空，不伪造会话）。
+ * 面板未打开过时补一次 `loadFromDisk`；传入 `expectedProjectPath` 时若已加载另一项目则返回空（C-07 防串书）。
  */
-export async function loadOutlineConversations(): Promise<
-  { id: string; title: string; messages: { role: string; content: string }[] }[]
-> {
-  if (!getOutlineChatStorePort().getState().loaded) {
-    await getOutlineChatStorePort().getState().loadFromDisk()
-  }
-  return getOutlineChatStorePort().getState().conversations.map((conv) => ({
+export async function loadOutlineConversations(
+  expectedProjectPath?: string,
+): Promise<{ id: string; title: string; messages: { role: string; content: string }[] }[]> {
+  const norm = (p?: string | null) => (p ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "")
+  const storePort = getOutlineChatStorePort()
+  if (!storePort.getState().loaded) await storePort.getState().loadFromDisk()
+  const state = storePort.getState()
+  const expected = norm(expectedProjectPath)
+  const loaded = norm(state.loadedProjectPath)
+  if (expected && loaded && loaded !== expected) return []
+  return state.conversations.map((conv) => ({
     id: conv.id,
     title: conv.title,
     messages: conv.messages.map((message) => ({ role: message.role, content: message.content })),
@@ -838,27 +843,6 @@ async function loadOptInUserMcpTools(
   return { names, tools, dispose: runtime.dispose }
 }
 
-function applyWorkflowFallbackToRegistry(
-  registry: ToolRegistry,
-  config: AgentConfig,
-  resolveFallbackContext: () => RunChapterWorkflowFallbackContext,
-): void {
-  const fallbackTool = registry.get("run_chapter_workflow")
-  const buildFallbackParams = fallbackTool?.buildRequiredToolFallbackParams as
-    | ((input: { taskGoal: string }, context?: RunChapterWorkflowFallbackContext) => Record<string, unknown>)
-    | undefined
-  if (!fallbackTool || !buildFallbackParams) return
-  const withFallbackContext = {
-    ...fallbackTool,
-    buildRequiredToolFallbackParams: (input: { taskGoal: string }) =>
-      buildFallbackParams(input, resolveFallbackContext()),
-  }
-  registry.register(withFallbackContext)
-  config.tools = config.tools.map((tool) =>
-    tool.name === "run_chapter_workflow" ? withFallbackContext : tool,
-  )
-}
-
 async function preloadMainControlRuntimeInputs(
   options: RunMainControlOptions,
   taskRoute: ReturnType<typeof routeTask>,
@@ -871,7 +855,7 @@ async function preloadMainControlRuntimeInputs(
 }> {
   const [outlineConversations, preloadedSkillConfig, preloadedUserSkills, preloadedSelectedSkillsPrompt] =
     await Promise.all([
-      loadOutlineConversations(),
+      loadOutlineConversations(options.projectPath),
       options.getSkillConfig
         ? Promise.resolve<DeAiSkillConfig | null>(null)
         : loadDeAiSkillConfig(options.projectPath).catch((err) => {
@@ -958,6 +942,7 @@ function prepareMainControlAgentSetup(params: {
       wikiPath: options.wikiPath,
       projectPath: options.projectPath,
       draftMode: true,
+      chapterWorkflowReturnMode: "receipt_only",
       sourceConversationId: "main-control:write_chapter",
       qualityIteration: options.quality,
       runDeepChapterGeneration: options.runDeepChapterGeneration,
@@ -999,11 +984,13 @@ function prepareMainControlAgentSetup(params: {
     })
   }
   config.tools = [...config.tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  config.breakpointScope = "main_control"
   config.requestOverrides = {
-    ...config.requestOverrides,
+    ...config.requestOverrides, ...resolveMainControlCacheTtlOverride(options.llmConfig, config.tools),
     promptCacheKey: buildPromptCacheKey({
       projectPath: options.projectPath,
       scope: "main_control",
+      subKey: `v${MAIN_CONTROL_PREFIX_VERSION}:${hashToolMask(config.tools.map((t) => t.name))}:${autonomyMode}`,
     }),
   }
 
@@ -1012,11 +999,8 @@ function prepareMainControlAgentSetup(params: {
 
   const selectedSkillsPrompt = getSelectedSkillsPrompt()?.trim()
   const messages: AgentMessage[] = [
-    { role: "system", content: MAIN_CONTROL_SYSTEM_PROMPT },
-    {
-      role: "user",
-      content: selectedSkillsPrompt ? `${selectedSkillsPrompt}\n\n${goal}` : goal,
-    },
+    { role: "system", content: [{ type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cacheControl: true }] },
+    { role: "user", content: selectedSkillsPrompt ? `${selectedSkillsPrompt}\n\n${goal}` : goal },
   ]
   return { config, messages }
 }
@@ -1120,6 +1104,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
         parseDraftReceipts,
         onApprovalRequired: (pendingCall) => confirmController.registerPendingCall(pendingCall),
         getExecutionContext: () => ({ runConfig, runMessages }),
+        updateRunMessages: (nextMessages) => {
+          runMessages = nextMessages
+        },
         createRunCollector: createMainControlRunCollector,
       }),
       onSettled: resourceGuard.cleanup,
@@ -1130,6 +1117,8 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       onStep: options.onStep,
       onApprovalRequired: (call) => confirmController.registerPendingCall(call),
     })
+    const gapActivity = buildMainControlProviderGapActivity(options.llmConfig, now)
+    if (gapActivity) initialCollector.activities.push(gapActivity)
     const pureReadGoal = isPureReadMainControlGoal(goal, options.gateIntent ?? taskRoute.intent)
     const enabledToolNames = resolveMainControlEnabledToolNames(
       options,
@@ -1165,6 +1154,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     } catch (err) {
       initialCollector.markError(err)
     }
+    if (record?.finalWorkingMessages && record.finalWorkingMessages.length > 0) {
+      runMessages = record.finalWorkingMessages
+    }
 
     const finalized = initialCollector.finalize(record, options.signal)
     const drafts = parseDraftReceipts(
@@ -1175,6 +1167,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       finalized,
       drafts,
       maxRounds: config.maxRounds,
+      resolvedIntent: options.gateIntent ?? taskRoute.intent,
       signal: options.signal,
       confirmController,
     })

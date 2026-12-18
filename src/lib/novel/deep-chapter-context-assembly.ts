@@ -11,7 +11,7 @@ import {
 import {
   normalizePath,
 } from "@/lib/path-utils"
-import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
 import {
   formatStageThinking,
 } from "./chapter-utils"
@@ -119,6 +119,7 @@ interface AssembledContext {
   communitySummaryInjection: string
   contextPrompt: string
   cachePrefix: string
+  canonPoolText: string
 }
 
 /**
@@ -378,7 +379,7 @@ export async function assembleContext(
   }
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 
-  return { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, communitySummaryInjection, contextPrompt, cachePrefix }
+  return { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, communitySummaryInjection, contextPrompt, cachePrefix, canonPoolText: stableCanonPrefix }
 }
 
 // 阶段1.5：Scene Breakdown（ADR-30 / EPIC-002 / TASK-012）。
@@ -552,6 +553,7 @@ async function resolveInitialTaskBrief(params: {
   writingTaskExtra: string
   briefTemplateOverride: string | undefined
   watchdog?: WatchdogState
+  canonPoolText?: string
 }): Promise<string> {
   const {
     input,
@@ -567,6 +569,7 @@ async function resolveInitialTaskBrief(params: {
     writingTaskExtra,
     briefTemplateOverride,
     watchdog,
+    canonPoolText,
   } = params
   const briefMessages = [{
     role: "user" as const,
@@ -594,16 +597,13 @@ async function resolveInitialTaskBrief(params: {
     (partial) => callbacks.onThinking?.(formatStageThinking("阶段2：写作任务书", partial)),
     {
       temperature: getNovelRoleTemperature("planner"),
-      promptCacheKey: buildPromptCacheKey({
-        projectPath: input.projectPath,
-        scope: "deep_chapter",
-        chapterNumber: input.chapterNumber,
-      }),
+      promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
     },
     stageBudget.cachePrefix,
     undefined,
     undefined,
     watchdog,
+    canonPoolText,
   )
 
   let taskBrief: string
@@ -633,6 +633,10 @@ async function resolveInitialTaskBrief(params: {
       goldenThreeChapter: input.goldenThreeChapter ?? null,
       ...(stagePlanBlueprint ? { planBlueprint: stagePlanBlueprint } : {}),
       ...(briefTemplateOverride ? { promptOverride: briefTemplateOverride } : {}),
+      ...(writingConfig.provider ? { provider: writingConfig.provider } : {}),
+      ...(writingConfig.model ? { model: writingConfig.model } : {}),
+      ...(writingConfig.reasoning?.mode ? { reasoningMode: writingConfig.reasoning.mode } : {}),
+      ...(input.draftId ? { draftId: input.draftId } : {}),
       lengthSpec,
       writingTaskExtra,
     })
@@ -670,6 +674,7 @@ async function repairOrFallbackTaskBrief(params: {
   resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined
   contextPack: ContextPack
   watchdog?: WatchdogState
+  canonPoolText?: string
 }): Promise<string> {
   const {
     initialTaskBrief,
@@ -685,6 +690,7 @@ async function repairOrFallbackTaskBrief(params: {
     resumeCheckpoint,
     contextPack,
     watchdog,
+    canonPoolText,
   } = params
   let taskBrief = initialTaskBrief
   const needsDeterministicFallback =
@@ -731,16 +737,13 @@ async function repairOrFallbackTaskBrief(params: {
       (partial) => callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", partial)),
       {
         temperature: getNovelRoleTemperature("planner"),
-        promptCacheKey: buildPromptCacheKey({
-          projectPath: input.projectPath,
-          scope: "deep_chapter",
-          chapterNumber: input.chapterNumber,
-        }),
+        promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
       },
       stageCachePrefix,
       undefined,
       undefined,
       watchdog,
+      canonPoolText,
     )
     assertNotAborted(signal, USER_ABORT_MESSAGE)
     callbacks.onThinking?.(formatStageThinking("阶段2.5：任务书纠偏", taskBrief))
@@ -844,6 +847,7 @@ export async function generateTaskBrief(
   contextPack: ContextPack,
   cachePrefix: string | undefined,
   watchdog?: WatchdogState,
+  canonPoolText?: string,
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   const promptOverrides = await loadPromptOverridesStore(input.projectPath)
@@ -883,6 +887,7 @@ export async function generateTaskBrief(
       writingTaskExtra,
       briefTemplateOverride,
       watchdog,
+      canonPoolText,
     })
   }
   taskBrief = await repairOrFallbackTaskBrief({
@@ -899,6 +904,7 @@ export async function generateTaskBrief(
     resumeCheckpoint,
     contextPack,
     watchdog,
+    canonPoolText,
   })
   return enrichTaskBriefWithPlansAndContract(taskBrief, input, resumeCheckpoint, callbacks)
 }
@@ -926,7 +932,7 @@ export async function generateDraft(
    * 与 watchdog 同构：input 已有该字段，显式参数让数据流可读可测）。
    * 缺省 undefined → 阶段3提示词逐字节不变。
    */
-  planBlueprint?: string,
+  planBlueprint?: string, canonPoolText?: string,
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   const promptOverrides = await loadPromptOverridesStore(input.projectPath)
@@ -978,18 +984,14 @@ export async function generateDraft(
       {
         max_tokens: lengthSpec.maxOutputTokens,
         temperature: getNovelRoleTemperature("writing"),
-        promptCacheKey: buildPromptCacheKey({
-          projectPath: input.projectPath,
-          scope: "deep_chapter",
-          chapterNumber: input.chapterNumber,
-        }),
+        promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
       },
       stageCachePrefix,
       notePartial,
       // CORR-107: 初稿完整成功（无 partial-preserve）时清除早期 partial（first-wins + 成功清除；
       // 仅完整成功清，降级/兜底不在此；partial-preserve 时 collectModelText 内部 tookPartialPreserve 守卫不调 clear）。
       clearPartial,
-      watchdog,
+      watchdog, canonPoolText,
     )
     assertNotAborted(signal, USER_ABORT_MESSAGE)
     if (countChapterChars(draftContent) < lengthSpec.minChars) {
@@ -1017,16 +1019,12 @@ export async function generateDraft(
         {
           max_tokens: lengthSpec.maxOutputTokens,
           temperature: getNovelRoleTemperature("writing"),
-          promptCacheKey: buildPromptCacheKey({
-            projectPath: input.projectPath,
-            scope: "deep_chapter",
-            chapterNumber: input.chapterNumber,
-          }),
+          promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
         },
         stageCachePrefix,
         notePartial,
         clearPartial,
-        watchdog,
+        watchdog, canonPoolText,
       )
       assertNotAborted(signal, USER_ABORT_MESSAGE)
     }
@@ -1063,17 +1061,13 @@ export async function generateDraft(
       {
         max_tokens: lengthSpec.maxOutputTokens,
         temperature: getNovelRoleTemperature("writing"),
-        promptCacheKey: buildPromptCacheKey({
-          projectPath: input.projectPath,
-          scope: "deep_chapter",
-          chapterNumber: input.chapterNumber,
-        }),
+        promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
       },
       stageCachePrefix,
       notePartial,
       // CORR-107: 纠偏重写完整成功时清除早期 partial（同上；兜底 fallback/空回退不调 clear）。
       clearPartial,
-      watchdog,
+      watchdog, canonPoolText,
     )
     assertNotAborted(signal, USER_ABORT_MESSAGE)
     if (countChapterChars(draftContent) < lengthSpec.minChars) {
@@ -1101,16 +1095,12 @@ export async function generateDraft(
         {
           max_tokens: lengthSpec.maxOutputTokens,
           temperature: getNovelRoleTemperature("writing"),
-          promptCacheKey: buildPromptCacheKey({
-            projectPath: input.projectPath,
-            scope: "deep_chapter",
-            chapterNumber: input.chapterNumber,
-          }),
+          promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
         },
         stageCachePrefix,
         notePartial,
         clearPartial,
-        watchdog,
+        watchdog, canonPoolText,
       )
       assertNotAborted(signal, USER_ABORT_MESSAGE)
     }

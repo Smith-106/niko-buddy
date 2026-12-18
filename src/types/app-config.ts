@@ -43,6 +43,7 @@ export type SettingsCategoryId =
 export type CustomApiMode = "chat_completions" | "responses" | "anthropic_messages"
 export type AzureModelFamily = "auto" | "gpt5"
 export type ReasoningMode = "auto" | "off" | "low" | "medium" | "high" | "max" | "custom"
+export type PromptCacheTtl = "5m" | "1h"
 
 export interface ReasoningConfig {
   mode: ReasoningMode
@@ -78,6 +79,8 @@ export interface LlmConfig {
   maxConcurrency?: number
   apiMode?: CustomApiMode
   reasoning?: ReasoningConfig
+  /** Anthropic Prompt Caching 扩展 TTL：默认 5m，可选 1h（仅 Anthropic 兼容直连生效，非兼容端点自动降级回 5m）。 */
+  promptCacheTtl?: PromptCacheTtl
   localCliIsolation?: boolean
   codexCliTimeoutMinutes?: number
   /** 生成最大 token 数（UI 可调，可选 additive）。 */
@@ -374,6 +377,7 @@ export interface ProviderOverride {
   apiMode?: CustomApiMode
   maxContextSize?: number
   reasoning?: ReasoningConfig
+  promptCacheTtl?: PromptCacheTtl
   localCliIsolation?: boolean
   codexCliTimeoutMinutes?: number
   maxOutputTokens?: number

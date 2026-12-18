@@ -44,9 +44,28 @@ vi.mock("@/lib/novel/chapter", () => ({
   },
 }))
 
+const mockLocks = new Map<string, Promise<unknown>>()
+async function mockWithProjectLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = mockLocks.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const next = prev.then(() => gate)
+  mockLocks.set(key, next)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (mockLocks.get(key) === next) mockLocks.delete(key)
+  }
+}
+
 vi.mock("@/lib/novel/control-plane", () => ({
   loadNovelSessionStatus,
   syncExternalDraftToSessionStatus,
+  withProjectLock: mockWithProjectLock,
   HARD_FUSE_LIMIT: 5,
   // 故意给一个和 `.novel/drafts` 不同的值：如果实现里手拼路径，下面就会挂。
   DRAFTS_DIR: ".qm-drafts",
@@ -209,6 +228,32 @@ describe("writeChapterDraft", () => {
     await expect(
       writeChapterDraft("/proj", { chapterName: "第一章", content: "正文" }),
     ).rejects.toThrow(/HARD_FUSE_STATUS_SYNC_FAILED/)
+  })
+
+  it("多 Subagent 同章并发写盘按 draft-target 锁串行，防止并发绕过 HARD_FUSE_LIMIT", async () => {
+    let persistedRound = 4
+    loadNovelSessionStatus.mockImplementation(async () => ({
+      external_draft_revisions: { "chapter:1": persistedRound },
+    }))
+    writeDraft.mockImplementation(async (_pp, chapterName, content) => {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      return { id: `draft_r_${persistedRound + 1}`, chapterName, content }
+    })
+    syncExternalDraftToSessionStatus.mockImplementation(async () => {
+      persistedRound += 1
+      return null
+    })
+
+    const results = await Promise.allSettled([
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "Subagent A" }),
+      writeChapterDraft("/proj", { chapterName: "第一章", content: "Subagent B" }),
+    ])
+
+    const fulfilled = results.filter((r) => r.status === "fulfilled")
+    const rejected = results.filter((r) => r.status === "rejected")
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/HARD_FUSE_LIMIT_EXCEEDED/)
   })
 })
 

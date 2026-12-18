@@ -2291,8 +2291,9 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
         temperature: 0.15,
         reasoning: { mode: "low" },
         utilityRole: "review",
+        workspaceRole: "review",
         jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
-        promptCacheKey: expect.stringMatching(/^niko:review_6dim:ch8:/),
+        promptCacheKey: expect.stringMatching(/^niko:pool_b:/),
       })
     }
     mocks.resolveNovelModelMock.mockImplementation((cfg: LlmConfig) => cfg)
@@ -2418,5 +2419,181 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it("P0-3: 六维审稿按「1 路预热 + 5 路并发」执行以消除 5× 写溢价，且保序输出", async () => {
+    const started: string[] = []
+    const finished: string[] = []
+    let inFlight = 0
+    let maxConcurrency = 0
+    let maxConcurrencyDuringWarmup = 0
+    const releaseByDim = new Map<string, () => void>()
+    let warmupStarted!: () => void
+    const warmupReady = new Promise<void>((resolve) => { warmupStarted = resolve })
+    let wave2ReadyResolve!: () => void
+    const wave2Ready = new Promise<void>((resolve) => { wave2ReadyResolve = resolve })
+    let wave2Count = 0
+
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      const prompt = messagesToPrompt(messages)
+      const dimension = SIX_REVIEW_DIMENSION_ORDER.find((key) => prompt.includes(SIX_REVIEW_DIMENSIONS[key].label))
+      if (!dimension) throw new Error("missing dimension")
+      started.push(dimension)
+      inFlight += 1
+      if (inFlight > maxConcurrency) maxConcurrency = inFlight
+      if (finished.length === 0 && inFlight > maxConcurrencyDuringWarmup) {
+        maxConcurrencyDuringWarmup = inFlight
+      }
+
+      if (started.length === 1) {
+        warmupStarted()
+      } else {
+        wave2Count += 1
+        if (wave2Count === 5) wave2ReadyResolve()
+      }
+
+      await new Promise<void>((resolve) => {
+        releaseByDim.set(dimension, resolve)
+      })
+      inFlight -= 1
+      finished.push(dimension)
+
+      callbacks.onToken(JSON.stringify({
+        score: 9.0,
+        status: "pass",
+        summary: `${SIX_REVIEW_DIMENSIONS[dimension].label}通过`,
+        issues: [],
+      }))
+      callbacks.onDone()
+    })
+
+    const runPromise = runSixDimensionReview({
+      projectPath: "E:/Novel",
+      chapterContent: "章节正文",
+      chapterNumber: 8,
+      llmConfig,
+      novelMode: true,
+    })
+
+    // 1. 仅首路（thrill）启动，且在未完成前其余 5 路绝不提前发车
+    await warmupReady
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(started).toEqual(["thrill"])
+    expect(maxConcurrencyDuringWarmup).toBe(1)
+
+    // 2. 放行预热维度，随后其余 5 路并发启动
+    releaseByDim.get("thrill")?.()
+    await wave2Ready
+    expect(started).toHaveLength(6)
+    expect(started[0]).toBe("thrill")
+    expect(finished).toEqual(["thrill"])
+    expect(maxConcurrency).toBe(5)
+
+    // 3. 乱序放行其余 5 路，验证最终键序严格保持 SIX_REVIEW_DIMENSION_ORDER
+    for (const key of [...SIX_REVIEW_DIMENSION_ORDER.slice(1)].reverse()) {
+      releaseByDim.get(key)?.()
+    }
+
+    const results = await runPromise
+    expect(Object.keys(results)).toEqual(SIX_REVIEW_DIMENSION_ORDER)
+    expect(streamChatMock).toHaveBeenCalledTimes(6)
+  })
+
+  it("P0-3: 预热选路跳过机械短路与异构 canonAuditModel 维度，且预热失败不阻塞后续并发维度", async () => {
+    const started: string[] = []
+    let warmupFailedDone = false
+
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      const prompt = messagesToPrompt(messages)
+      const dimension = SIX_REVIEW_DIMENSION_ORDER.find((key) => prompt.includes(SIX_REVIEW_DIMENSIONS[key].label))
+      if (!dimension) throw new Error("missing dimension")
+      started.push(dimension)
+      if (dimension === "thrill") {
+        warmupFailedDone = true
+        throw new Error("预热路临时超时")
+      }
+      // 其余 LLM 维度必须在预热路结束后才发起
+      expect(warmupFailedDone).toBe(true)
+      callbacks.onToken(JSON.stringify({
+        score: 8.8,
+        status: "pass",
+        summary: `${SIX_REVIEW_DIMENSIONS[dimension].label}通过`,
+        issues: [],
+      }))
+      callbacks.onDone()
+    })
+
+    const results = await runSixDimensionReview({
+      projectPath: "E:/Novel",
+      chapterContent: "章节正文",
+      chapterNumber: 8,
+      llmConfig,
+      novelMode: true,
+      dimensionKeys: ["continuity", "thrill", "pacing", "pull"],
+      priorReviewResults: [{
+        severity: "info",
+        type: "consistency_mechanical",
+        message: "mechanical precheck",
+        evidence: "",
+        relatedMemory: "",
+        suggestion: "",
+      }],
+    })
+
+    // continuity 走机械短路不占预热位；thrill 作为首个主模型 LLM 维度先行预热并失败，但不阻断 pacing/pull
+    expect(started[0]).toBe("thrill")
+    expect(started.slice(1).sort()).toEqual(["pacing", "pull"])
+    expect(Object.keys(results)).toEqual(["continuity", "thrill", "pacing", "pull"])
+    expect(results.continuity?.model).toBe(MECHANICAL_SCORER_LABEL)
+    expect(results.thrill?.status).toBe("error")
+    expect(results.pacing?.status).toBe("pass")
+    expect(results.pull?.status).toBe("pass")
+  })
+
+  it("P0-3: 首个维度配置了异构 canonAuditModel 时，优先选同主模型维度作为预热路", async () => {
+    const started: string[] = []
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      const prompt = messagesToPrompt(messages)
+      const dimension = SIX_REVIEW_DIMENSION_ORDER.find((key) => prompt.includes(SIX_REVIEW_DIMENSIONS[key].label))
+      if (!dimension) throw new Error("missing dimension")
+      started.push(dimension)
+      callbacks.onToken(JSON.stringify({
+        score: 8.9,
+        status: "pass",
+        summary: "ok",
+        issues: [],
+      }))
+      callbacks.onDone()
+    })
+
+    const results = await runSixDimensionReview({
+      projectPath: "E:/Novel",
+      chapterContent: "章节正文",
+      chapterNumber: 8,
+      llmConfig,
+      novelMode: true,
+      dimensionKeys: ["continuity", "thrill", "pacing"],
+      novelConfig: {
+        canonAuditModel: "canon-dedicated",
+        consensusEnabled: false,
+        consensusReviewModels: {},
+      } as never,
+    })
+
+    expect(started[0]).toBe("thrill")
+    expect(Object.keys(results)).toEqual(["continuity", "thrill", "pacing"])
   })
 })

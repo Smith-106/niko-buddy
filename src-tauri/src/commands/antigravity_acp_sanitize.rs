@@ -224,12 +224,15 @@ pub(crate) fn redact_basic_auth_tokens_cow(input: &str) -> Cow<'_, str> {
 }
 
 fn is_api_key_body_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
 }
 
 fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
     if input.len() < 11
-        || !(input.contains("sk-") || input.contains("AIza") || input.contains("gh"))
+        || !(input.contains("sk-")
+            || input.contains("AIza")
+            || input.contains("gh")
+            || input.contains("ya29."))
     {
         return Cow::Borrowed(input);
     }
@@ -237,6 +240,7 @@ fn redact_provider_api_keys_cow(input: &str) -> Cow<'_, str> {
         ("sk-ant-", 8),
         ("sk-", 8),
         ("AIza", 16),
+        ("ya29.", 12),
         ("ghp_", 16),
         ("gho_", 16),
         ("ghu_", 16),
@@ -318,8 +322,66 @@ fn redact_embedded_url_userinfo_cow(input: &str) -> Cow<'_, str> {
     }
 }
 
+fn redact_x_api_key_header_cow(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    if len < 11 {
+        return Cow::Borrowed(input);
+    }
+    let mut out: Option<String> = None;
+    let mut last_copied = 0usize;
+    let mut i = 0usize;
+    while i + 9 < len {
+        if bytes[i..i + 9].eq_ignore_ascii_case(b"x-api-key")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let mut sep = i + 9;
+            while sep < len && matches!(bytes[sep], b' ' | b'\t' | b'"' | b'\'') {
+                sep += 1;
+            }
+            if sep < len && matches!(bytes[sep], b':' | b'=') {
+                let mut val_start = sep + 1;
+                while val_start < len && matches!(bytes[val_start], b' ' | b'\t' | b'"' | b'\'') {
+                    val_start += 1;
+                }
+                if val_start < len && !input[val_start..].starts_with("[REDACTED]") {
+                    let mut tok_len = 0usize;
+                    for ch in input[val_start..].chars() {
+                        if ch.is_whitespace()
+                            || ch.is_control()
+                            || matches!(ch, '"' | '\'' | '`' | ',' | ';' | '}' | ']' | ')')
+                        {
+                            break;
+                        }
+                        tok_len += ch.len_utf8();
+                    }
+                    if tok_len >= 6 {
+                        let buf = out.get_or_insert_with(|| String::with_capacity(len));
+                        buf.push_str(&input[last_copied..val_start]);
+                        buf.push_str("[REDACTED]");
+                        i = val_start + tok_len;
+                        last_copied = i;
+                        continue;
+                    }
+                }
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        i += ch.len_utf8();
+    }
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[last_copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
+}
+
 /// Zero-alloc fast-path sensitive text redaction across Bearer, Basic auth, provider API keys,
-/// and embedded URL userinfo credentials.
+/// x-api-key headers, and embedded URL userinfo credentials.
 pub(crate) fn redact_sensitive_text_cow(input: &str) -> Cow<'_, str> {
     let mut current = redact_bearer_tokens_cow(input);
     let next = match redact_basic_auth_tokens_cow(current.as_ref()) {
@@ -330,6 +392,13 @@ pub(crate) fn redact_sensitive_text_cow(input: &str) -> Cow<'_, str> {
         current = Cow::Owned(o);
     }
     let next = match redact_provider_api_keys_cow(current.as_ref()) {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(o) => Some(o),
+    };
+    if let Some(o) = next {
+        current = Cow::Owned(o);
+    }
+    let next = match redact_x_api_key_header_cow(current.as_ref()) {
         Cow::Borrowed(_) => None,
         Cow::Owned(o) => Some(o),
     };
@@ -693,7 +762,14 @@ pub(crate) fn sanitize_session_update_params(mut params: Value) -> Value {
             .and_then(Value::as_str);
         matches!(
             kind,
-            Some("tool_call" | "tool_call_update" | "config_option_update")
+            Some(
+                "tool_call"
+                    | "tool_call_update"
+                    | "config_option_update"
+                    | "plan"
+                    | "current_mode_update"
+                    | "available_commands_update"
+            )
         ) || u.get("configOptions").is_some()
     });
 
@@ -711,6 +787,7 @@ pub(crate) fn sanitize_session_update_params(mut params: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn redact_basic_auth_handles_json_single_quoted_and_proxy_authorization() {
@@ -741,6 +818,62 @@ mod tests {
         let prose = "The authorization policy was basic and clear.";
         assert!(matches!(
             redact_basic_auth_tokens_cow(prose),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn sanitize_session_update_redacts_plan_and_mode_updates_without_touching_prose() {
+        let plan_params = json!({
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "plan",
+                "entries": [
+                    { "content": "Call API with Bearer secret-token-12345678", "status": "in_progress" }
+                ]
+            }
+        });
+        let sanitized_plan = sanitize_session_update_params(plan_params);
+        let entry_text = sanitized_plan["update"]["entries"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(entry_text.contains("Bearer [REDACTED]"));
+        assert!(!entry_text.contains("secret-token-12345678"));
+
+        let prose_params = json!({
+            "sessionId": "s-1",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Bearer of the ancient sword stood tall." }
+            }
+        });
+        let untouched = sanitize_session_update_params(prose_params.clone());
+        assert_eq!(untouched, prose_params);
+    }
+
+    #[test]
+    fn redact_x_api_key_handles_json_quoted_and_key_value_forms() {
+        let json_header = r#"{"x-api-key": "my_secret_123456"}"#;
+        assert_eq!(
+            redact_sensitive_text_cow(json_header).as_ref(),
+            r#"{"x-api-key": "[REDACTED]"}"#
+        );
+
+        let eq_quoted = r#"x-api-key="my_secret_123456""#;
+        assert_eq!(
+            redact_sensitive_text_cow(eq_quoted).as_ref(),
+            r#"x-api-key="[REDACTED]""#
+        );
+
+        let single_quoted = "'X-API-Key': 'secret_value_98765'";
+        assert_eq!(
+            redact_sensitive_text_cow(single_quoted).as_ref(),
+            "'X-API-Key': '[REDACTED]'"
+        );
+
+        let already_redacted = r#"{"x-api-key": "[REDACTED]"}"#;
+        assert!(matches!(
+            redact_x_api_key_header_cow(already_redacted),
             Cow::Borrowed(_)
         ));
     }

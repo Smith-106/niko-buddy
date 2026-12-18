@@ -3,7 +3,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { buildTraceEntries, invalidateChapterCache, persistNovelConfigPatch } from "@/lib/novel"
-import type { MainControlResult, MainControlStep, MainControlTraceActivity, TraceEntry } from "@/lib/novel/control-plane"
+import { resolveMainControlProviderCapabilityGap, type MainControlResult, type MainControlStep, type MainControlTraceActivity, type TraceEntry } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
@@ -34,12 +34,19 @@ import {
   MainControlGoalEditor,
   MainControlHeaderAndTabs,
   MainControlOptInToggles,
+  MainControlProviderGapBanner,
   MainControlStatusNotices,
 } from "./main-control-run-controls"
 import { useMainControlRunActions } from "./use-main-control-run-actions"
 import { useMainControlDeepOutput } from "./use-main-control-deep-output"
 import { MainControlDeepOutputCard } from "./main-control-deep-output-card"
 import { MainControlRunPanels } from "./main-control-run-panels"
+import {
+  MainControlAcpEmbeddedPane,
+  loadMainControlEngineMode,
+  saveMainControlEngineMode,
+  type MainControlEngineMode,
+} from "./main-control-acp-embedded"
 
 export interface MainControlViewProps {
   /** 项目 id（与其它视图签名一致；路径取 store 里的 project.path）。 */
@@ -222,7 +229,7 @@ function useMainControlStoreBindings(props: MainControlViewProps) {
   }
 }
 
-function useMainControlLocalState() {
+function useMainControlLocalState(projectPath: string) {
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
   const [deepSavingDraft, setDeepSavingDraft] = useState(false)
   const [deepSaveNote, setDeepSaveNote] = useState<{ text: string; isError: boolean } | null>(null)
@@ -232,7 +239,7 @@ function useMainControlLocalState() {
   // 将 goal 文本输入状态隔离在子组件内，仅保留 ref + 同步回调，打字不重渲染步骤列表与拓扑图。
   const goalInitRef = useRef<string | null>(null)
   if (goalInitRef.current === null) {
-    goalInitRef.current = peekMainControlGoalHandoff() ?? ""
+    goalInitRef.current = peekMainControlGoalHandoff(projectPath) ?? ""
   }
   const goalRef = useRef<string>(goalInitRef.current)
   const goalSyncRef = useRef<((value: string) => void) | null>(null)
@@ -265,7 +272,7 @@ function useMainControlLocalState() {
   const [cancelledAt, setCancelledAt] = useState<number | null>(null)
   // 页内分层（IA：跑流程 / 收草稿 / 本章上下文分开，不再上下堆一屏；只切换展示，不碰执行语义）。
   // 批次三·12：AI 实况并入主控，作为第四个页签（独立页路由保留给旧深链）。
-  const [tab, setTab] = useState<MainControlTab>(() => peekMainControlTabHandoff() ?? "run")
+  const [tab, setTab] = useState<MainControlTab>(() => peekMainControlTabHandoff(projectPath) ?? "run")
   // 管线动态：默认展开实况拓扑，开始运行自动展开，无需等磁盘轮询。
   const [motionOpen, setMotionOpen] = useState(true)
   // 运行起点（已运行秒数与卡住检测在顶部控制卡子组件内按 10s 心跳独立刷新，不重渲染步骤列表）。
@@ -348,9 +355,9 @@ function useMainControlLifecycleSync(
   }, [abortRef, mountedRef])
 
   useEffect(() => {
-    clearMainControlGoalHandoff()
-    clearMainControlTabHandoff()
-  }, [])
+    clearMainControlGoalHandoff(projectPathRef.current)
+    clearMainControlTabHandoff(projectPathRef.current)
+  }, [projectPathRef])
 
   useEffect(() => {
     const switchedProject = prevProjectPathRef.current !== projectPath
@@ -666,7 +673,18 @@ function useMainControlActionsBundle(params: {
 export function MainControlView(props: MainControlViewProps = {}) {
   const { t } = useTranslation()
   const store = useMainControlStoreBindings(props)
-  const local = useMainControlLocalState()
+  const local = useMainControlLocalState(store.projectPath)
+  const [engineMode, setEngineMode] = useState<MainControlEngineMode>(loadMainControlEngineMode)
+  const handleEngineModeChange = useCallback(
+    (next: MainControlEngineMode) => {
+      setEngineMode(next)
+      saveMainControlEngineMode(next)
+      if (next === "acp") {
+        local.setTab("run")
+      }
+    },
+    [local],
+  )
   const mountedRef = useRef(true)
   const projectPathRef = useRef(store.projectPath)
   const activeApprovalToolRef = useRef<string | null>(null)
@@ -697,13 +715,21 @@ export function MainControlView(props: MainControlViewProps = {}) {
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" data-testid="main-control-view">
-      <MainControlHeaderAndTabs tab={local.tab} setTab={local.setTab} t={t} />
+      <MainControlHeaderAndTabs
+        tab={local.tab}
+        setTab={local.setTab}
+        engineMode={engineMode}
+        onEngineModeChange={handleEngineModeChange}
+        t={t}
+      />
       <MainControlPanelBody
         store={store}
         local={local}
         metrics={metrics}
         actions={actions}
         motionPanelId={motionPanelId}
+        engineMode={engineMode}
+        onEngineModeChange={handleEngineModeChange}
         t={t}
       />
       <AntigravitySnapshotIngestDialog
@@ -731,6 +757,8 @@ function MainControlPanelBody({
   metrics,
   actions,
   motionPanelId,
+  engineMode,
+  onEngineModeChange,
   t,
 }: {
   store: ReturnType<typeof useMainControlStoreBindings>
@@ -738,8 +766,14 @@ function MainControlPanelBody({
   metrics: MainControlMetrics
   actions: ReturnType<typeof useMainControlActionsBundle>
   motionPanelId: string
+  engineMode: MainControlEngineMode
+  onEngineModeChange: (next: MainControlEngineMode) => void
   t: TFunction
 }) {
+  const handleOpenDraftsTab = useCallback(() => local.setTab("drafts"), [local])
+  const handleOpenStandaloneAcp = useCallback(() => store.setActiveView("antigravityAcp"), [store])
+  const handleUseInlineAcp = useCallback(() => onEngineModeChange("acp"), [onEngineModeChange])
+
   return (
     <div
       role="tabpanel"
@@ -747,7 +781,15 @@ function MainControlPanelBody({
       aria-labelledby={`main-control-tab-${local.tab}`}
       className="@container/mc flex flex-col gap-3"
     >
-      {local.tab === "run" && (
+      {local.tab === "run" && engineMode === "acp" ? (
+        <MainControlAcpEmbeddedPane
+          goalText={local.goalRef.current}
+          onOpenDraftsTab={handleOpenDraftsTab}
+          onOpenStandaloneAcp={handleOpenStandaloneAcp}
+          t={t}
+        />
+      ) : null}
+      {local.tab === "run" && engineMode === "builtin" && (
         <MainControlRunTabSection
           store={store}
           local={local}
@@ -761,6 +803,7 @@ function MainControlPanelBody({
           startDeepChapter={actions.startDeepChapter}
           handleApproveStep={actions.handleApproveStep}
           handleRejectStep={actions.handleRejectStep}
+          onUseInlineAcp={handleUseInlineAcp}
           t={t}
         />
       )}
@@ -1021,11 +1064,12 @@ function MainControlRunTabSection(props: {
   startDeepChapter: () => Promise<void>
   handleApproveStep: (callId: string) => Promise<void>
   handleRejectStep: (callId: string) => void
+  onUseInlineAcp: () => void
   t: TFunction
 }) {
   const {
     store, local, metrics, liveActivities, liveTrace, motionPanelId,
-    start, continueFromMaxRounds, stop, startDeepChapter, handleApproveStep, handleRejectStep, t,
+    start, continueFromMaxRounds, stop, startDeepChapter, handleApproveStep, handleRejectStep, onUseInlineAcp, t,
   } = props
   const activeTrace = useMemo(
     () => (local.steps.length > 0 ? liveTrace : local.trace),
@@ -1041,10 +1085,25 @@ function MainControlRunTabSection(props: {
     },
     [handleApproveStep],
   )
-  const { setActiveView } = store
+  const { setActiveView, setActiveSettingsCategory } = store
   const { setMotionOpen } = local
+  const providerGap = useMemo(() => resolveMainControlProviderCapabilityGap(store.llmConfig), [store.llmConfig])
   const handleOpenHeatmap = useCallback(() => {
     setActiveView("moduleHeatmap")
+  }, [setActiveView])
+  const handleOpenAntigravityAcp = useCallback(() => {
+    setActiveView("antigravityAcp")
+  }, [setActiveView])
+  const handleOpenLlmSettings = useCallback(() => {
+    setActiveSettingsCategory("llm")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
+  const handleOpenExternalControl = useCallback(() => {
+    setActiveSettingsCategory("external-control")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
+  const handleOpenModelRoutes = useCallback(() => {
+    setActiveView("modelRoutes")
   }, [setActiveView])
   const handleToggleMotion = useCallback(() => {
     setMotionOpen((v) => !v)
@@ -1052,6 +1111,19 @@ function MainControlRunTabSection(props: {
 
   return (
     <>
+      {providerGap ? (
+        <MainControlProviderGapBanner
+          gap={providerGap}
+          hasProject={Boolean(store.projectPath.trim())}
+          projectPath={store.projectPath}
+          onUseInlineAcp={onUseInlineAcp}
+          onOpenAntigravityAcp={handleOpenAntigravityAcp}
+          onOpenLlmSettings={handleOpenLlmSettings}
+          onOpenExternalControl={handleOpenExternalControl}
+          onOpenModelRoutes={handleOpenModelRoutes}
+          t={t}
+        />
+      ) : null}
       <div className="grid grid-cols-1 items-start gap-3 @[1024px]/mc:grid-cols-[minmax(0,1.2fr)_minmax(0,0.9fr)]">
         <MainControlRunControlsCard
           goalRef={local.goalRef}

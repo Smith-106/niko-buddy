@@ -474,7 +474,14 @@ describe("开书导演阶段生成器 · 校验分支补齐", () => {
   it("journal 命中旧 schema 记录时重新生成并覆盖", async () => {
     const instruction = { idea: { title: "身体都是租的", genre: "都市异能", coreConflict: "活下去" } }
     const prompt = buildStagePrompt("outline", instruction)
-    const digest = await computeInstructionDigest({ stage: "outline", prompt, instruction })
+    const digest = await computeInstructionDigest({
+      stage: "outline",
+      prompt,
+      instruction,
+      ...(LLM.provider ? { provider: LLM.provider } : {}),
+      ...(LLM.model ? { model: LLM.model } : {}),
+      ...(LLM.reasoning?.mode ? { reasoningMode: LLM.reasoning.mode } : {}),
+    })
     const journalKey = directorStageJournalKey("outline")
     const stale = serializeRecord(buildStageRecord(digest, journalKey, { framework: "old" }, 1, 60_000))
 
@@ -504,5 +511,39 @@ describe("开书导演阶段生成器 · 校验分支补齐", () => {
     expect(calls).toBe(1)
     expect(written).toContain(digest)
     expect(written).toContain("第二卷 违约")
+  })
+
+  it("P1: StageJournal 摘要纳入 provider / model / reasoningMode / draftId，切换任一项即隔离缓存", async () => {
+    const journal = memoryJournal()
+    const instruction = { idea: { title: "身体都是租的", genre: "都市异能", coreConflict: "活下去" } }
+    const complete = vi.fn(async () => IDEA_JSON)
+
+    const a = await generateDirectorStage("idea", instruction, {
+      llmConfig: { ...LLM, provider: "anthropic", model: "claude-sonnet-4-5", reasoning: { mode: "high" } },
+      journal: journal.runtime,
+      complete,
+    })
+    const b = await generateDirectorStage("idea", instruction, {
+      llmConfig: { ...LLM, provider: "anthropic", model: "claude-opus-4-5", reasoning: { mode: "high" } },
+      journal: journal.runtime,
+      complete,
+    })
+    const c = await generateDirectorStage("idea", instruction, {
+      llmConfig: { ...LLM, provider: "anthropic", model: "claude-sonnet-4-5", reasoning: { mode: "low" } },
+      journal: journal.runtime,
+      complete,
+    })
+    const d = await generateDirectorStage(
+      "idea",
+      { ...instruction, draftId: "draft_01" },
+      {
+        llmConfig: { ...LLM, provider: "anthropic", model: "claude-sonnet-4-5", reasoning: { mode: "high" } },
+        journal: journal.runtime,
+        complete,
+      },
+    )
+
+    expect(new Set([a.digest, b.digest, c.digest, d.digest]).size).toBe(4)
+    expect(complete).toHaveBeenCalledTimes(4)
   })
 })

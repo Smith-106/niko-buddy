@@ -43,11 +43,17 @@ export const GATE_RUN_INTENT_REF_PREFIX = "intent:"
 /** 主控「重跑门控」意图：草稿复核，不是正式章运行，不参与权威口径。 */
 export const MAIN_CONTROL_RERUN_INTENT = "main-control-rerun"
 
+/** 独立草稿审阅写回（`draft_record_review`）意图：与三门重跑分域，不参与权威口径且不遮蔽三门回读。 */
+export const DRAFT_RECORD_REVIEW_INTENT = "draft-record-review"
+
 /**
  * 非权威 gate-run 意图注册表（唯一扩展点）：命中的事件仍留在账本（可审计/可回读），
  * 但不参与任何权威结论派生（首页三门/列表健康列/阻塞队列/证据卡归因/闭环率/重试差分）。
  */
-export const NON_AUTHORITATIVE_GATE_RUN_INTENTS: readonly string[] = [MAIN_CONTROL_RERUN_INTENT]
+export const NON_AUTHORITATIVE_GATE_RUN_INTENTS: readonly string[] = [
+  MAIN_CONTROL_RERUN_INTENT,
+  DRAFT_RECORD_REVIEW_INTENT,
+]
 
 /** 权威口径选项（`excludeIntents` 传入时**替换**默认注册表，便于诊断视图显式收窄）。 */
 export interface GateRunAuthorityOptions {

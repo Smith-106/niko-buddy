@@ -4,9 +4,13 @@
 import { memo, type ComponentProps } from "react"
 import { useTranslation } from "react-i18next"
 import {
+  BookOpen,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
+  Download,
+  ExternalLink,
   FileText,
   Loader2,
   Plug,
@@ -15,7 +19,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { McpToolProfile, WriterPluginStatus } from "@/lib/antigravity-acp-client"
+import type { McpToolProfile, WriterPluginProjectState, WriterPluginStatus } from "@/lib/antigravity-acp-client"
 import { extractSnapshotJsonCandidate, type SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import type { AntigravityAcpOpsPanel } from "./antigravity-acp-ops-strips"
 import type { AntigravityAcpTranscriptPane } from "./antigravity-acp-transcript-pane"
@@ -147,6 +151,9 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
   stopReasonIsHighlighted,
   pendingDraftCount,
   draftDrawerOpen,
+  contextSidebarOpen = false,
+  transcriptExported = false,
+  nativeHandoffCopied = false,
   projectHasPath,
   transcriptEmpty,
   prompting,
@@ -156,6 +163,9 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
   workspacePath,
   onOpenMainControlDrafts,
   onToggleDraftDrawer,
+  onToggleContextSidebar,
+  onExportTranscript,
+  onCopyNativeHandoff,
   onOpenExternalSettings,
   onClearTranscript,
   onRefresh,
@@ -172,6 +182,9 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
   stopReasonIsHighlighted: boolean
   pendingDraftCount: number | null
   draftDrawerOpen: boolean
+  contextSidebarOpen?: boolean
+  transcriptExported?: boolean
+  nativeHandoffCopied?: boolean
   projectHasPath: boolean
   transcriptEmpty: boolean
   prompting: boolean
@@ -181,6 +194,9 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
   workspacePath: string
   onOpenMainControlDrafts: () => void
   onToggleDraftDrawer: () => void
+  onToggleContextSidebar?: () => void
+  onExportTranscript?: () => void
+  onCopyNativeHandoff?: () => void
   onOpenExternalSettings: () => void
   onClearTranscript: () => void
   onRefresh: () => void
@@ -235,6 +251,60 @@ export const AntigravityAcpHeader = memo(function AntigravityAcpHeader({
           <FileText className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
           {draftDrawerOpen ? t("antigravityAcp.draftDrawer.hideBtn") : pendingDraftCount !== null && pendingDraftCount > 0 ? t("antigravityAcp.draftDrawer.showBtnWithCount", { count: pendingDraftCount }) : t("antigravityAcp.draftDrawer.showBtn")}
         </Button>
+        {onToggleContextSidebar && (
+          <Button
+            type="button"
+            variant={contextSidebarOpen ? "secondary" : "outline"}
+            size="sm"
+            disabled={!projectHasPath}
+            aria-pressed={contextSidebarOpen}
+            hidden={isCalmDisconnected && !contextSidebarOpen}
+            className={isCalmDisconnected && !contextSidebarOpen ? "hidden" : undefined}
+            onClick={onToggleContextSidebar}
+            data-testid="acp-toggle-context-sidebar-btn"
+          >
+            <BookOpen className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            {t("antigravityAcp.contextSidebar.toggleBtn")}
+          </Button>
+        )}
+        {onExportTranscript && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            hidden={isCalmDisconnected}
+            className={isCalmDisconnected ? "hidden" : undefined}
+            disabled={transcriptEmpty}
+            onClick={onExportTranscript}
+            data-testid="acp-export-transcript-btn"
+          >
+            {transcriptExported ? (
+              <Check className="mr-1 h-3.5 w-3.5 text-success-foreground" aria-hidden="true" />
+            ) : (
+              <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {transcriptExported ? t("antigravityAcp.exportTranscriptCopied") : t("antigravityAcp.exportTranscript")}
+          </Button>
+        )}
+        {onCopyNativeHandoff && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            hidden={isCalmDisconnected}
+            className={isCalmDisconnected ? "hidden" : undefined}
+            disabled={!workspacePath.trim()}
+            onClick={onCopyNativeHandoff}
+            data-testid="acp-copy-native-handoff-btn"
+          >
+            {nativeHandoffCopied ? (
+              <Check className="mr-1 h-3.5 w-3.5 text-success-foreground" aria-hidden="true" />
+            ) : (
+              <ExternalLink className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {nativeHandoffCopied ? t("antigravityAcp.nativeHandoffCopied") : t("antigravityAcp.nativeHandoffBtn")}
+          </Button>
+        )}
         <Button type="button" variant="outline" size="sm" onClick={onOpenExternalSettings} data-testid="acp-open-mcp-settings">
           {t("antigravityAcp.openMcpSettings")}
         </Button>
@@ -285,6 +355,9 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
   mcpStale,
   busy,
   mcpBusy,
+  pluginSyncBusy = false,
+  projectHasPath = false,
+  writerPluginProjectState,
   prompting,
   workspacePath,
   localMcpStaleReason,
@@ -292,6 +365,7 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
   opsExpanded,
   onStartMcpAndRebuild,
   onRebuildSession,
+  onSyncProjectWriterPlugin,
   onToggleOpsExpanded,
 }: {
   t: AcpTranslate
@@ -301,6 +375,9 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
   mcpStale: boolean
   busy: boolean
   mcpBusy: boolean
+  pluginSyncBusy?: boolean
+  projectHasPath?: boolean
+  writerPluginProjectState?: WriterPluginProjectState | null
   prompting: boolean
   workspacePath: string
   localMcpStaleReason?: string | null
@@ -308,8 +385,15 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
   opsExpanded: boolean
   onStartMcpAndRebuild: () => void
   onRebuildSession: () => void
+  onSyncProjectWriterPlugin?: () => void
   onToggleOpsExpanded: () => void
 }) {
+  const showPluginQuickSync =
+    projectHasPath &&
+    Boolean(onSyncProjectWriterPlugin) &&
+    writerPluginProjectState !== undefined &&
+    writerPluginProjectState !== null &&
+    writerPluginProjectState !== "synced"
   return (
     <div data-testid="acp-status-capsule" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -322,6 +406,20 @@ export const AntigravityAcpStatusCapsule = memo(function AntigravityAcpStatusCap
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
+        {showPluginQuickSync && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 border-primary/40 px-2 text-[11px] text-primary"
+            disabled={pluginSyncBusy || busy}
+            onClick={onSyncProjectWriterPlugin}
+            data-testid="acp-capsule-sync-plugin-btn"
+          >
+            {pluginSyncBusy && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />}
+            {t("antigravityAcp.statusCapsule.syncPluginBtn")}
+          </Button>
+        )}
         {mcpStale && (
           <Button
             type="button"

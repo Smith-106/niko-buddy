@@ -5,7 +5,13 @@
 import { describe, expect, it } from "vitest"
 import type { LlmConfig } from "@/types/app-config"
 import type { ChatMessage } from "./llm-providers-shared"
-import { buildAnthropicBodyWithReasoning } from "./llm-providers-anthropic"
+import {
+  ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
+  buildAnthropicBodyWithReasoning,
+  buildAnthropicHeaders,
+  resolveAnthropicCacheTtl,
+} from "./llm-providers-anthropic"
+import { getProviderConfig } from "./llm-providers"
 
 function makeAnthropicConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
   return {
@@ -191,5 +197,162 @@ describe("llm-providers-anthropic coverage", () => {
         { type: "text", text: "array answer", cache_control: { type: "ephemeral" } },
       ],
     })
+  })
+
+  it("emits 1h TTL cache_control + extended-cache-ttl beta header for official Anthropic & compatible custom endpoints", () => {
+    const officialCfg = makeAnthropicConfig({ promptCacheTtl: "1h", reasoning: { mode: "off" } })
+    const provider = getProviderConfig(officialCfg)
+    expect(provider.headers["anthropic-beta"]).toBe(ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
+
+    const body = provider.buildBody(
+      [
+        { role: "system", content: [{ type: "text", text: "stable-sys", cacheControl: true }] },
+        { role: "user", content: [{ type: "text", text: "stable-user", cacheControl: true }] },
+        {
+          role: "assistant",
+          content: "run",
+          tool_calls: [{ id: "tc-1", function: { name: "lookup", arguments: "{}" } }],
+        },
+        {
+          role: "tool",
+          tool_call_id: "tc-1",
+          content: [{ type: "text", text: "tool-out", cacheControl: true }],
+        },
+      ],
+      {
+        tools: [{ type: "function", function: { name: "lookup" } }],
+      },
+    ) as Record<string, unknown>
+
+    expect(body.system).toEqual([
+      { type: "text", text: "stable-sys", cache_control: { type: "ephemeral", ttl: "1h" } },
+    ])
+    expect(body.tools).toEqual([
+      {
+        name: "lookup",
+        input_schema: { type: "object", properties: {} },
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ])
+    const msgs = body.messages as Array<{ role: string; content: unknown }>
+    expect(msgs[0]).toEqual({
+      role: "user",
+      content: [{ type: "text", text: "stable-user", cache_control: { type: "ephemeral", ttl: "1h" } }],
+    })
+    expect(msgs[2]).toEqual({
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "tc-1",
+          content: "tool-out",
+          cache_control: { type: "ephemeral", ttl: "1h" },
+        },
+      ],
+    })
+
+    // 自定义兼容直连端点（非 Bearer 网关）同样启用 1h
+    const customDirect = getProviderConfig({
+      ...officialCfg,
+      provider: "custom",
+      apiMode: "anthropic_messages",
+      customEndpoint: "https://proxy.example.com",
+    })
+    expect(customDirect.headers["anthropic-beta"]).toBe(ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
+  })
+
+  it("keeps default 5m wire shape untouched and safely downgrades bearer-compat gateways (MiniMax / DashScope) to 5m", () => {
+    const defaultCfg = makeAnthropicConfig({ reasoning: { mode: "off" } })
+    const defaultProvider = getProviderConfig(defaultCfg)
+    expect(defaultProvider.headers["anthropic-beta"]).toBeUndefined()
+    expect(resolveAnthropicCacheTtl(defaultCfg)).toBe("5m")
+
+    const minimaxCfg = makeAnthropicConfig({
+      provider: "minimax",
+      promptCacheTtl: "1h",
+      customEndpoint: "https://api.minimax.io/anthropic",
+    })
+    expect(resolveAnthropicCacheTtl(minimaxCfg)).toBe("5m")
+    const minimaxProvider = getProviderConfig(minimaxCfg)
+    expect(minimaxProvider.headers["anthropic-beta"]).toBeUndefined()
+    const minimaxBody = minimaxProvider.buildBody([
+      { role: "system", content: [{ type: "text", text: "sys", cacheControl: true }] },
+      { role: "user", content: "hi" },
+    ]) as Record<string, unknown>
+    expect(minimaxBody.system).toEqual([
+      { type: "text", text: "sys", cache_control: { type: "ephemeral" } },
+    ])
+
+    const dashscopeCfg = makeAnthropicConfig({
+      provider: "custom",
+      apiMode: "anthropic_messages",
+      promptCacheTtl: "1h",
+      customEndpoint: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+    })
+    expect(resolveAnthropicCacheTtl(dashscopeCfg)).toBe("5m")
+    expect(
+      buildAnthropicHeaders("sk-test", "https://coding.dashscope.aliyuncs.com/apps/anthropic/v1/messages", {
+        promptCacheTtl: "1h",
+      })["anthropic-beta"],
+    ).toBeUndefined()
+  })
+
+  it("K-01: dynamically emits anthropic-beta via buildHeaders on per-request 1h override and enforces per-block TTL ordering", () => {
+    const default5mCfg = makeAnthropicConfig({ promptCacheTtl: "5m", reasoning: { mode: "off" } })
+    const provider = getProviderConfig(default5mCfg)
+    // 静态 headers 仍无 beta（5m 零漂移）
+    expect(provider.headers["anthropic-beta"]).toBeUndefined()
+
+    // 请求级 override 升级至 1h，且尾部滚动块显式降级 5m
+    const overrideBody = provider.buildBody(
+      [
+        { role: "system", content: [{ type: "text", text: "sys-canon", cacheControl: true }] },
+        { role: "user", content: [{ type: "text", text: "tail-bp4", cacheControl: true, cacheTtl: "5m" }] },
+      ],
+      {
+        promptCacheTtl: "1h",
+        workspaceRole: "main_control",
+        tools: [{ type: "function", function: { name: "lookup" } }],
+      },
+    ) as Record<string, unknown>
+
+    // workspaceRole 绝不进入 wire payload
+    expect(JSON.stringify(overrideBody)).not.toContain("workspaceRole")
+    expect(overrideBody.tools).toEqual([
+      {
+        name: "lookup",
+        input_schema: { type: "object", properties: {} },
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ])
+    expect(overrideBody.system).toEqual([
+      { type: "text", text: "sys-canon", cache_control: { type: "ephemeral", ttl: "1h" } },
+    ])
+    expect((overrideBody.messages as Array<{ content: unknown }>)[0]?.content).toEqual([
+      { type: "text", text: "tail-bp4", cache_control: { type: "ephemeral" } },
+    ])
+
+    // 动态 headers 必须自动附带 extended-cache-ttl beta
+    const dynamicHeaders = provider.buildHeaders?.(overrideBody, { promptCacheTtl: "1h" })
+    expect(dynamicHeaders?.["anthropic-beta"]).toBe(ANTHROPIC_EXTENDED_CACHE_TTL_BETA)
+
+    // 当默认 5m 请求无 1h 块时，buildHeaders 不带 beta
+    const plain5mBody = provider.buildBody([
+      { role: "system", content: [{ type: "text", text: "sys", cacheControl: true }] },
+      { role: "user", content: "hi" },
+    ])
+    expect(provider.buildHeaders?.(plain5mBody)?.["anthropic-beta"]).toBeUndefined()
+
+    // 长 TTL 在前、短 TTL 在后：若 system 显式 5m，后面的 1h message 自动降级为 5m
+    const orderedBody = provider.buildBody(
+      [
+        { role: "system", content: [{ type: "text", text: "short-sys", cacheControl: true, cacheTtl: "5m" }] },
+        { role: "user", content: [{ type: "text", text: "late-1h", cacheControl: true, cacheTtl: "1h" }] },
+      ],
+      { promptCacheTtl: "1h" },
+    ) as { system?: Array<{ cache_control?: unknown }>; messages?: Array<{ content: Array<{ cache_control?: unknown }> }> }
+    expect(orderedBody.system?.[0]?.cache_control).toEqual({ type: "ephemeral" })
+    expect(orderedBody.messages?.[0]?.content?.[0]?.cache_control).toEqual({ type: "ephemeral" })
+    expect(provider.buildHeaders?.(orderedBody)?.["anthropic-beta"]).toBeUndefined()
   })
 })

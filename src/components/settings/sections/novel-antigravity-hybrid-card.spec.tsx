@@ -14,6 +14,7 @@ import {
   countEnabledSavedModels,
   openAntigravityAcpReviewerSlot,
   resolveFirstSavedModelKey,
+  resolveRecommendedHybridModelKey,
 } from "./novel-antigravity-hybrid-card"
 
 const EMPTY_LLM: LlmConfig = {
@@ -429,5 +430,93 @@ describe("NovelModelRoutesSummaryCard", () => {
     expect(screen.getByTestId("novel-model-routes-summary-primary").textContent).toContain(
       "openai/gpt-4o-default",
     )
+  })
+})
+
+describe("resolveRecommendedHybridModelKey & 一键启用黄金混合", () => {
+  it("优先推荐本地 Ollama，其次轻量模型（flash/mini/haiku/deepseek-chat），并跳过 CLI-only 服务商", () => {
+    expect(
+      resolveRecommendedHybridModelKey({
+        "claude-code": { enabled: true, savedModels: [{ id: "c", name: "claude", model: "claude-sonnet", createdAt: 1 }] },
+        openai: {
+          enabled: true,
+          savedModels: [
+            { id: "m1", name: "gpt-4o", model: "gpt-4o", createdAt: 1 },
+            { id: "m2", name: "gpt-4o-mini", model: "gpt-4o-mini", createdAt: 2 },
+          ],
+        },
+        ollama: {
+          enabled: true,
+          savedModels: [{ id: "o1", name: "qwen", model: "qwen2.5:7b", createdAt: 3 }],
+        },
+      }),
+    ).toBe("ollama/qwen2.5:7b")
+
+    expect(
+      resolveRecommendedHybridModelKey({
+        openai: {
+          enabled: true,
+          savedModels: [
+            { id: "m1", name: "gpt-4o", model: "gpt-4o", createdAt: 1 },
+            { id: "m2", name: "gpt-4o-mini", model: "gpt-4o-mini", createdAt: 2 },
+          ],
+        },
+      }),
+    ).toBe("openai/gpt-4o-mini")
+
+    expect(
+      resolveRecommendedHybridModelKey({
+        "claude-code": { enabled: true, savedModels: [{ id: "c", name: "c", model: "sonnet", createdAt: 1 }] },
+      }),
+    ).toBeNull()
+  })
+
+  it("存在推荐轻量模型且未配齐时渲染一键启用横幅，点击仅补全空槽并开启 autoIngestOnSave", () => {
+    const onUpdateNovelConfig = vi.fn()
+    const providerConfigs: ProviderConfigs = {
+      openai: {
+        enabled: true,
+        apiKey: "sk-lite",
+        savedModels: [{ id: "m1", name: "mini", model: "gpt-4o-mini", createdAt: 1 }],
+      },
+    }
+    const { rerender } = render(
+      <NovelAntigravityHybridCard
+        llmConfig={EMPTY_LLM}
+        novelConfig={{ ...BASE_NOVEL_CONFIG, extractModel: "custom/my-ext", summaryModel: "", autoIngestOnSave: false }}
+        providerConfigs={providerConfigs}
+        hasProject
+        onUpdateNovelConfig={onUpdateNovelConfig}
+        onOpenSettingsCategory={vi.fn()}
+        onOpenAntigravityReviewer={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId("hybrid-one-click-banner")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("hybrid-one-click-enable"))
+    expect(onUpdateNovelConfig).toHaveBeenCalledWith({
+      extractModel: "custom/my-ext",
+      summaryModel: "openai/gpt-4o-mini",
+      autoIngestOnSave: true,
+    })
+
+    // 双全且 autoIngestOnSave=true 时自动隐藏一键启用横幅
+    rerender(
+      <NovelAntigravityHybridCard
+        llmConfig={EMPTY_LLM}
+        novelConfig={{
+          ...BASE_NOVEL_CONFIG,
+          extractModel: "openai/gpt-4o-mini",
+          summaryModel: "openai/gpt-4o-mini",
+          autoIngestOnSave: true,
+        }}
+        providerConfigs={providerConfigs}
+        hasProject
+        onUpdateNovelConfig={onUpdateNovelConfig}
+        onOpenSettingsCategory={vi.fn()}
+        onOpenAntigravityReviewer={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId("hybrid-one-click-banner")).toBeNull()
   })
 })

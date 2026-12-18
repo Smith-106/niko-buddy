@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, beforeAll } from "vitest"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "@/lib/llm-context-limits"
+import { estimateTokens } from "@/lib/token-estimator"
 import { logger } from "@/lib/utils"
 import {
   contextPackToPrompt,
@@ -2677,16 +2678,13 @@ describe("contextPackToPrompt 补充分支", () => {
     const full = contextPackToPrompt(pack)
     const trimmed = contextPackToPrompt(pack, 140)
     expect(trimmed).toContain("[...上下文已按优先级裁剪低优分段:")
-    // P0 保护段完整保留，低优非保护段被整段剔除
+    // P0 保护段完整保留，低优非保护段被整段剔除，P1 保护段 characterStates 按预算尾截断留存而非整段丢弃
     expect(trimmed).toContain("核心大纲规则必须保留")
     expect(trimmed).toContain("正史铁律：主角不可瞬移")
     expect(trimmed).not.toContain("R".repeat(200))
-    expect(trimmed).not.toContain("C".repeat(200))
-    const est = (t: string) => {
-      const cjk = (t.match(/[一-鿿]/g) ?? []).length
-      return Math.ceil((t.length - cjk) / 4 + cjk / 1.5)
-    }
-    expect(est(trimmed)).toBeLessThanOrEqual(140)
+    expect(trimmed).toContain("当前人物状态")
+    expect(trimmed).not.toContain("C".repeat(600))
+    expect(estimateTokens(trimmed)).toBeLessThanOrEqual(140)
     expect(trimmed.length).toBeLessThan(full.length)
   })
 

@@ -230,9 +230,13 @@ export function buildSharedDimensionReviewPrefix(
   options?: {
     hardInjectEnabled?: boolean
     contextTokenBudget?: number
+    excludeCanonRulesBase?: boolean
   },
 ): string {
-  return `${contextPackToPrompt(pack, options?.contextTokenBudget, { hardInjectEnabled: options?.hardInjectEnabled })}
+  return `${contextPackToPrompt(pack, options?.contextTokenBudget, {
+    hardInjectEnabled: options?.hardInjectEnabled,
+    ...(options?.excludeCanonRulesBase ? { excludeCanonRulesBase: true } : {}),
+  })}
 
 ${REVIEW_INTEGRITY_BLOCK}
 

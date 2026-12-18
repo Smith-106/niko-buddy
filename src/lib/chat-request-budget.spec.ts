@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest"
 import type { ChatMessage } from "./llm-client"
 import type { ContentBlock } from "./llm-providers"
 import {
+  COMPACT_HIGH_WATERMARK_RATIO,
+  COMPACT_LOW_WATERMARK_RATIO,
+  compactMessagesWithHysteresis,
   estimateChatMessagesTokens,
   estimateRequestScaffoldTokens,
+  resolveHysteresisCompactionPlan,
+  selectLaggedHistoryWindow,
   trimChatMessagesToBudget,
   trimChatMessagesToTokenBudget,
 } from "./chat-request-budget"
@@ -408,5 +413,166 @@ describe("trimChatMessagesToTokenBudget：token 语义（P0 回归）", () => {
     expect(trimmed[trimmed.length - 1]).toBe(messages[messages.length - 1])
     expect(totalTextLength(trimmed)).toBeLessThanOrEqual(1_500)
     expect(trimmed.length).toBeLessThan(messages.length)
+  })
+})
+
+describe("P1 82%→55% 双水位滞后压缩协同（Hysteresis Compaction）", () => {
+  it("默认水位常量为 82% 高水位 / 55% 低水位，未超 82% 时原样返回同一引用（零前缀改动）", () => {
+    expect(COMPACT_HIGH_WATERMARK_RATIO).toBe(0.82)
+    expect(COMPACT_LOW_WATERMARK_RATIO).toBe(0.55)
+
+    // maxContextTokens = 1000 → trigger = 820, target = 550
+    const messages: ChatMessage[] = [
+      { role: "system", content: [{ type: "text", text: "规".repeat(100), cacheControl: true }] },
+      { role: "user", content: "问".repeat(250) },
+      { role: "assistant", content: "答".repeat(250) },
+      { role: "user", content: "续".repeat(120) },
+    ]
+    const tokens = estimateChatMessagesTokens(messages)
+    expect(tokens).toBeGreaterThan(550)
+    expect(tokens).toBeLessThanOrEqual(820)
+
+    const result = compactMessagesWithHysteresis(messages, { maxContextTokens: 1000 })
+    expect(result.compacted).toBe(false)
+    expect(result.messages).toBe(messages)
+    expect(result.triggerTokens).toBe(820)
+    expect(result.targetTokens).toBe(550)
+  })
+
+  it("超过 82% 高水位时一次性压缩至 <= 55% 低水位，后续多轮追加落在 55%–82% 缓冲带内不再改动前缀", () => {
+    const systemMsg: ChatMessage = {
+      role: "system",
+      content: [{ type: "text", text: "正史规则：不可违背。".repeat(8), cacheControl: true }],
+    }
+    const messages: ChatMessage[] = [
+      systemMsg,
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `第${idx}轮记录：${"甲".repeat(85)}`,
+      })),
+      { role: "user", content: "当前指令：推进主线" },
+    ]
+    const beforeTokens = estimateChatMessagesTokens(messages)
+    expect(beforeTokens).toBeGreaterThan(820)
+
+    const compacted = compactMessagesWithHysteresis(messages, { maxContextTokens: 1000 })
+    expect(compacted.compacted).toBe(true)
+    expect(compacted.tokensAfter).toBeLessThanOrEqual(550)
+    // 稳定前缀 system 缓存块原样保留
+    expect(compacted.messages[0]).toBe(systemMsg)
+
+    // 后续追加新一轮（落入 55%–82% 缓冲带）→ 不触发压缩，前缀字节级稳定
+    const roundNext: ChatMessage[] = [
+      ...compacted.messages,
+      { role: "assistant", content: "乙".repeat(80) },
+      { role: "user", content: "丙".repeat(80) },
+    ]
+    const nextTokens = estimateChatMessagesTokens(roundNext)
+    expect(nextTokens).toBeGreaterThan(550)
+    expect(nextTokens).toBeLessThanOrEqual(820)
+    const afterNext = compactMessagesWithHysteresis(roundNext, { maxContextTokens: 1000 })
+    expect(afterNext.compacted).toBe(false)
+    expect(afterNext.messages).toBe(roundNext)
+  })
+
+  it("计入工具脚手架 token 并在超大脚手架下安全兜底（不归零也不死循环）", () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "甲".repeat(500) },
+      { role: "user", content: "当前请求" },
+    ]
+    // maxContext=1000, scaffold=400 → trigger=820 (msgBudget=420), target=550 (msgBudget=150)
+    const plan = resolveHysteresisCompactionPlan(messages, {
+      maxContextTokens: 1000,
+      scaffoldTokens: 400,
+    })
+    expect(plan.shouldCompact).toBe(true)
+    expect(plan.messageTriggerBudget).toBe(420)
+    expect(plan.messageTargetBudget).toBe(150)
+
+    // 极端脚手架 >= targetTokens(550) 时按比例兜底为正数
+    const extremePlan = resolveHysteresisCompactionPlan(messages, {
+      maxContextTokens: 1000,
+      scaffoldTokens: 700,
+    })
+    expect(extremePlan.messageTriggerBudget).toBe(120)
+    expect(extremePlan.messageTargetBudget).toBeGreaterThan(0)
+    expect(extremePlan.messageTargetBudget).toBeLessThanOrEqual(extremePlan.messageTriggerBudget)
+
+    // 非法 maxContextTokens → 安全不触发
+    const zeroPlan = resolveHysteresisCompactionPlan(messages, { maxContextTokens: 0 })
+    expect(zeroPlan.shouldCompact).toBe(false)
+    expect(zeroPlan.effectiveMessageBudget).toBe(0)
+  })
+
+  it("工具调用对原子保护：丢弃旧 assistant(tool_calls) 时同步清理其孤儿 tool 结果，且保护尾部活跃工具轮次", () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "开始任务" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "tc-old", type: "function", function: { name: "read_file", arguments: "{\"p\":\"a\"}" } }],
+      },
+      { role: "tool", tool_call_id: "tc-old", content: "旧工具结果".repeat(120) },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "tc-cur-1", type: "function", function: { name: "read_file", arguments: "{\"p\":\"b\"}" } },
+          { id: "tc-cur-2", type: "function", function: { name: "read_file", arguments: "{\"p\":\"c\"}" } },
+        ],
+      },
+      { role: "tool", tool_call_id: "tc-cur-1", content: "最新结果一" },
+      { role: "tool", tool_call_id: "tc-cur-2", content: "最新结果二" },
+    ]
+
+    const trimmed = trimChatMessagesToTokenBudget(messages, 160)
+    // 不得出现无前驱 assistant(tool_calls) 的孤儿 tool（旧 tc-old 必须成对移除）
+    expect(trimmed.some((m) => m.tool_call_id === "tc-old")).toBe(false)
+    // 尾部活跃工具轮次（assistant + tc-cur-1 + tc-cur-2）完整成对保留
+    const assistantIdx = trimmed.findIndex((m) => m.role === "assistant" && m.tool_calls?.some((c) => c.id === "tc-cur-1"))
+    expect(assistantIdx).toBeGreaterThan(0)
+    expect(trimmed[assistantIdx + 1]?.tool_call_id).toBe("tc-cur-1")
+    expect(trimmed[assistantIdx + 2]?.tool_call_id).toBe("tc-cur-2")
+  })
+
+  it("K-03: Pass 1/2 完整保护非 system 消息中的 cacheControl 块（如 user[0] BP3），仅压动态块", () => {
+    const bp3Static = "只读章节快照锚点BP3_".repeat(12)
+    const messages: ChatMessage[] = [
+      { role: "system", content: [{ type: "text", text: "系统稳定段", cacheControl: true }] },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: bp3Static, cacheControl: true },
+          { type: "text", text: "动态可压增量".repeat(80) },
+        ],
+      },
+      { role: "assistant", content: "中间闲聊".repeat(60) },
+      { role: "user", content: "最新用户指令" },
+    ]
+
+    const trimmed = trimChatMessagesToBudget(messages, 450)
+    const user0 = trimmed.find((m) => m.role === "user" && Array.isArray(m.content))
+    expect(user0).toBeDefined()
+    const blocks = user0!.content as Array<{ type: string; text?: string; cacheControl?: boolean }>
+    expect(blocks[0]).toEqual({ type: "text", text: bp3Static, cacheControl: true })
+  })
+
+  it("K-05: selectLaggedHistoryWindow 结果长度 <= max、起点仅按 step 跳变、max <= 0 返回空", () => {
+    expect(selectLaggedHistoryWindow([1, 2, 3], 0)).toEqual([])
+    expect(selectLaggedHistoryWindow([1, 2, 3], -5)).toEqual([])
+    expect(selectLaggedHistoryWindow([1, 2, 3], 4)).toEqual([1, 2, 3])
+
+    // max=6, 默认 step=3：len=7..9 时 drop=3（起点恒为索引 3）；len=10 时 drop=6（起点前移 step=3）
+    const starts: number[] = []
+    for (let len = 7; len <= 12; len += 1) {
+      const history = Array.from({ length: len }, (_, i) => i)
+      const win = selectLaggedHistoryWindow(history, 6)
+      expect(win.length).toBeLessThanOrEqual(6)
+      expect(win[win.length - 1]).toBe(len - 1)
+      starts.push(win[0]!)
+    }
+    expect(starts).toEqual([3, 3, 3, 6, 6, 6])
   })
 })

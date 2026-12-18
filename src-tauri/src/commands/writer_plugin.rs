@@ -1011,8 +1011,8 @@ mod tests {
         assert!(RULES_AGENTS_MD.contains("SessionScope::Read"));
         assert!(RULES_AGENTS_MD.contains("Consistency(P0) > Anti-AI(P1) > Quality(P2)"));
 
-        // Phase 2/3/v1.4.1 canonical tools and interactive ChapterSnapshot ingest prep must be taught.
-        assert_eq!(WRITER_PLUGIN_VERSION, "1.4.1");
+        // Phase 2/3/v1.6.0 canonical + 7-domain steward tools, Swarm sharding, and interactive ChapterSnapshot ingest prep must be taught.
+        assert_eq!(WRITER_PLUGIN_VERSION, "1.6.0");
         for needle in [
             "workflow.next",
             "prepareId",
@@ -1039,6 +1039,11 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "planning.list_scene_beats",
+            "world.inspect",
+            "character.list_auras",
+            "review.analyze_impact",
+            "ui.navigate",
         ] {
             assert!(
                 RULES_AGENTS_MD.contains(needle),
@@ -1084,6 +1089,17 @@ mod tests {
                 "settings.set",
                 "memory.write",
                 "undo_last",
+                "planning.upsert_scene_beat",
+                "planning.upsert_storyline",
+                "planning.upsert_chronicle",
+                "planning.upsert_character_state",
+                "world.upsert_section",
+                "world.set_genre",
+                "character.upsert_aura",
+                "character.set_aura_binding",
+                "review.update_anti_ai_rule",
+                "ops.export_book",
+                "ui.navigate",
             ] {
                 assert!(
                     !ro_agent.1.contains(write_tool),
@@ -1120,11 +1136,37 @@ mod tests {
         assert!(AGENT_NOVEL_ARCHITECT.contains("audit.longform_health"));
         assert!(SKILL_STORY_OPS.contains("ChapterSnapshot"));
         assert!(SKILL_STORY_OPS.contains("commitPreparedChapterIngest"));
-        assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.4.1"));
-        assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.4.1"));
+        assert!(SKILL_CHAPTER_DRAFT.contains("review.analyze_impact"));
+        assert!(SKILL_CHAPTER_DRAFT.contains("planning.list_scene_beats"));
+        assert!(SKILL_CHAPTER_DRAFT.contains("character.list_auras"));
+        assert!(SKILL_CHAPTER_DRAFT.contains("ui.navigate"));
+        assert!(SKILL_BOOK_ARCHITECT.contains("planning.upsert_scene_beat"));
+        assert!(SKILL_BOOK_ARCHITECT.contains("world.upsert_section"));
+        assert!(SKILL_BOOK_ARCHITECT.contains("character.set_aura_binding"));
+        assert!(SKILL_DE_AI_POLISH.contains("review.list_anti_ai_rules"));
+        assert!(SKILL_DE_AI_POLISH.contains("review.update_anti_ai_rule"));
+        assert!(SKILL_STORY_OPS.contains("ops.export_readiness"));
+        assert!(SKILL_STORY_OPS.contains("ops.export_book"));
+        assert!(SKILL_STORY_OPS.contains("ui.navigate"));
+        assert!(AGENT_NOVEL_WRITER.contains("review.analyze_impact"));
+        assert!(AGENT_NOVEL_WRITER.contains("ui.navigate"));
+        assert!(AGENT_CANON_AUDITOR.contains("review.analyze_impact"));
+        assert!(AGENT_CANON_AUDITOR.contains("review.memory_lint"));
+        assert!(AGENT_LITERARY_CRITIC.contains("creative.inspect_style_engine"));
+        assert!(SKILL_BOOK_ARCHITECT.contains("reference.inspect_pack"));
+        assert!(SKILL_CHAPTER_DRAFT.contains("reference.search_pack"));
+        assert!(SKILL_STORY_OPS.contains("reference.inspect_pack"));
+        assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.6.0"));
+        assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.6.0"));
+        assert!(RULES_AGENTS_MD.contains("Swarm Sharding"));
+        assert!(RULES_AGENTS_MD.contains("mcp(niko-buddy-reviewer/*)"));
+        assert!(SKILL_CHAPTER_DRAFT.contains("Parallel Swarm Sharding"));
+        assert!(SKILL_SIX_DIM_REVIEW.contains("Parallel Review Fan-Out"));
         for ro_playbook in [AGENT_CANON_AUDITOR, AGENT_LITERARY_CRITIC] {
             assert!(!ro_playbook.contains("25 read-only tools"));
-            assert!(ro_playbook.contains("27 read-only tools"));
+            assert!(!ro_playbook.contains("27 read-only tools"));
+            assert!(!ro_playbook.contains("56 read-only tools"));
+            assert!(ro_playbook.contains("58 read-only tools"));
         }
         for handoff_doc in [
             RULES_AGENTS_MD,

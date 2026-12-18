@@ -360,6 +360,8 @@ export interface FrameworkBinding {
   targetChapterCount: number
   chapterAllocation: ChapterAllocation[]
   boundAt: string
+  /** 绑定时的框架内容签名（additive-optional），供 detectBindingStaleness 检测框架修改后的过期绑定。 */
+  frameworkSignature?: string
 }
 
 // ── 64 号实施（63 号共识 §6 缺口 14）：分支正史绑定 + stale 半环 ──

@@ -5,7 +5,7 @@ import type { FileNode } from "@/types/wiki"
 import { acceptDraftAndIngest } from "./accept-draft-with-ingest"
 import { ingestChapter } from "./chapter-ingest"
 import { computeCheckpointDigest } from "./checkpoint-digest"
-import { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "./draft-manager"
+import { acceptChapterDraft, computeBaseSnapshotId, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, listChapterDraftSummaries, markChapterDraftSaved, readChapterDraftById, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "./draft-manager"
 
 vi.mock("./chapter-ingest", () => ({ ingestChapter: vi.fn() }))
 
@@ -1468,5 +1468,137 @@ describe("draft revision chain metadata (P2-B1)", () => {
     )
     expect(maxInFlight).toBeGreaterThan(1)
     expect(maxInFlight).toBeLessThanOrEqual(16)
+  })
+})
+
+describe("P2: baseSnapshotId 乐观锁防陈旧草稿覆写", () => {
+  it("writeDraft 写入合法 baseSnapshotId 可经 frontmatter 无损往返，非法值自动忽略", async () => {
+    fsState.files.clear()
+    fsState.dirs.clear()
+    const baseText = "---\ntype: chapter\nchapter_number: 5\nchapter_status: final\n---\n\n旧正式正文。"
+    const baseHash = await computeBaseSnapshotId(baseText)
+    expect(baseHash).toMatch(/^[a-f0-9]{64}$/)
+
+    const created = await writeDraft("C:/book", "第05章", "新修订正文。", {
+      sourceConversationId: "manual",
+      baseSnapshotId: baseHash,
+    })
+    const draftPath = `C:/book/.qm-drafts/${created.id}.md`
+    const raw = fsState.files.get(draftPath) ?? ""
+    expect(raw).toContain(`base_snapshot_id: ${baseHash}`)
+
+    const { files, deps } = memoryDeps()
+    files.set(draftPath, raw)
+    const listed = await listChapterDrafts("C:/book", deps)
+    expect(listed[0]?.baseSnapshotId).toBe(baseHash)
+
+    const invalid = await writeDraft("C:/book", "第05章", "忽略非法哈希。", {
+      sourceConversationId: "manual",
+      baseSnapshotId: "not-a-sha256",
+    })
+    expect(invalid.baseSnapshotId).toBeUndefined()
+    expect(fsState.files.get(`C:/book/.qm-drafts/${invalid.id}.md`)).not.toContain("base_snapshot_id:")
+  })
+
+  it("正式章被修改或缺失时拒收，force=true 放行，哈希一致放行，无 baseSnapshotId 旧草稿兼容", async () => {
+    const formalPath = "C:/book/wiki/chapters/第01章.md"
+    const initialFormal = "---\ntype: chapter\nchapter_number: 1\nchapter_status: final\n---\n\n初始正式正文。"
+    const mutatedFormal = "---\ntype: chapter\nchapter_number: 1\nchapter_status: final\n---\n\n已被他人修改的正文。"
+    const baseHash = await computeBaseSnapshotId(initialFormal)
+
+    const makeDraftText = (id: string, snap?: string) => [
+      "---",
+      `draft_id: ${id}`,
+      'chapter_name: "第01章"',
+      "status: draft",
+      "created_at: 100",
+      "source_conversation_id: manual",
+      ...(snap ? [`base_snapshot_id: ${snap}`] : []),
+      "---",
+      "",
+      "草稿新正文。",
+    ].join("\n")
+
+    // 1) 哈希不一致 → 拒收
+    {
+      const { files, deps } = memoryDeps()
+      files.set(formalPath, mutatedFormal)
+      files.set("C:/book/.qm-drafts/draft_stale.md", makeDraftText("draft_stale", baseHash))
+      await expect(
+        acceptChapterDraft({ projectPath: "C:/book", draftId: "draft_stale", formalChapterPath: formalPath, confirmed: true }, deps),
+      ).rejects.toThrow("草稿基底已过期")
+      expect(files.get(formalPath)).toBe(mutatedFormal)
+    }
+
+    // 2) 正式章缺失但草稿声明了 baseSnapshotId → 同样拒收
+    {
+      const { files, deps } = memoryDeps()
+      files.set("C:/book/.qm-drafts/draft_missing_base.md", makeDraftText("draft_missing_base", baseHash))
+      await expect(
+        acceptChapterDraft({ projectPath: "C:/book", draftId: "draft_missing_base", formalChapterPath: formalPath, confirmed: true }, deps),
+      ).rejects.toThrow("草稿基底已过期")
+    }
+
+    // 3) force: true → 放行覆写
+    {
+      const { files, deps } = memoryDeps()
+      files.set(formalPath, mutatedFormal)
+      files.set("C:/book/.qm-drafts/draft_force.md", makeDraftText("draft_force", baseHash))
+      await acceptChapterDraft(
+        { projectPath: "C:/book", draftId: "draft_force", formalChapterPath: formalPath, confirmed: true, force: true },
+        deps,
+      )
+      expect(files.get(formalPath)).toContain("草稿新正文。")
+    }
+
+    // 4) 哈希一致 → 放行覆写
+    {
+      const { files, deps } = memoryDeps()
+      files.set(formalPath, initialFormal)
+      files.set("C:/book/.qm-drafts/draft_fresh.md", makeDraftText("draft_fresh", baseHash))
+      await acceptChapterDraft(
+        { projectPath: "C:/book", draftId: "draft_fresh", formalChapterPath: formalPath, confirmed: true },
+        deps,
+      )
+      expect(files.get(formalPath)).toContain("草稿新正文。")
+    }
+
+    // 5) 无 baseSnapshotId 的旧草稿 → 保持完全兼容
+    {
+      const { files, deps } = memoryDeps()
+      files.set(formalPath, mutatedFormal)
+      files.set("C:/book/.qm-drafts/draft_legacy.md", makeDraftText("draft_legacy"))
+      await acceptChapterDraft(
+        { projectPath: "C:/book", draftId: "draft_legacy", formalChapterPath: formalPath, confirmed: true },
+        deps,
+      )
+      expect(files.get(formalPath)).toContain("草稿新正文。")
+    }
+  })
+
+  it("C-12: listChapterDraftSummaries 剥离正文 content 仅暴露 hasContent 与 contentLength 元数据", async () => {
+    const { files, deps } = memoryDeps()
+    const secretBody = "# 第01章\n\nSECRET_DRAFT_PROSE_MUST_NOT_LEAK_TO_DIRECTOR"
+    files.set(
+      "C:/book/.qm-drafts/draft_with_body.md",
+      `---\ndraft_id: draft_with_body\nchapter_name: 第01章\nstatus: draft\ncreated_at: 200\n---\n\n${secretBody}`,
+    )
+    files.set(
+      "C:/book/.qm-drafts/draft_blank.md",
+      "---\ndraft_id: draft_blank\nchapter_name: 第02章\nstatus: draft\ncreated_at: 100\n---\n\n   \n",
+    )
+
+    const summaries = await listChapterDraftSummaries("C:/book", deps)
+    expect(summaries).toHaveLength(2)
+    const withBody = summaries.find((s) => s.id === "draft_with_body")!
+    const blank = summaries.find((s) => s.id === "draft_blank")!
+
+    expect("content" in withBody).toBe(false)
+    expect("content" in blank).toBe(false)
+    expect(withBody.hasContent).toBe(true)
+    expect(withBody.contentLength).toBe(secretBody.length)
+    expect(blank.hasContent).toBe(false)
+    expect(blank.contentLength).toBe(0)
+    expect(JSON.stringify(summaries)).not.toContain("SECRET_DRAFT_PROSE_MUST_NOT_LEAK_TO_DIRECTOR")
   })
 })

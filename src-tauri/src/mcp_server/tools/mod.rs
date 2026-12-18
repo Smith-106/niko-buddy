@@ -28,8 +28,13 @@ mod drafts;
 mod pipeline_write;
 mod planning_read;
 mod read_novel;
+mod reference_pack_read;
 mod shared;
 mod skills_deduction;
+mod steward_ops_nav;
+mod steward_planning;
+mod steward_review_creative;
+mod steward_world_character;
 mod world_mutations_lore;
 mod world_mutations_outline;
 
@@ -56,8 +61,30 @@ pub use read_novel::{
     AuditLongformHealthTool, ChapterListTool, ChapterReadTool, ChapterSearchTool,
     ContextInspectTool, ProjectStateTool,
 };
+pub use reference_pack_read::{ReferenceInspectPackTool, ReferenceSearchPackTool};
 pub use shared::{ToolContext, ToolFuture};
 pub use skills_deduction::{DeductionListTool, DeductionReadTool, SkillsGetTool, SkillsListTool};
+pub use steward_ops_nav::{
+    OpsDiagnosticsTool, OpsExportBookTool, OpsExportReadinessTool, OpsListBackupsTool,
+    OpsStatusDashboardTool, OpsWorkbenchOverviewTool, UiListViewsTool, UiNavigateTool,
+};
+pub use steward_planning::{
+    PlanningInspectStateLedgerTool, PlanningListChronicleTool, PlanningListSceneBeatsTool,
+    PlanningListStorylinesTool, PlanningUpsertCharacterStateTool, PlanningUpsertChronicleTool,
+    PlanningUpsertSceneBeatTool, PlanningUpsertStorylineTool,
+};
+pub use steward_review_creative::{
+    CreativeGetSimulationDetailTool, CreativeInspectBookAnalysisTool, CreativeInspectHubTool,
+    CreativeInspectMarketRadarTool, CreativeInspectStyleEngineTool, CreativeListBookAnalysesTool,
+    CreativeListSimulationsTool, ReviewAnalyzeImpactTool, ReviewFollowUpQueueTool,
+    ReviewListAntiAiRulesTool, ReviewMemoryLintTool, ReviewUpdateAntiAiRuleTool,
+};
+pub use steward_world_character::{
+    CharacterGetAuraTool, CharacterInspectStatesTool, CharacterListAurasTool,
+    CharacterSetAuraBindingTool, CharacterUpsertAuraTool, WorldInspectTool, WorldListAssetsTool,
+    WorldListGenresTool, WorldListSourcesTool, WorldReadSourceTool, WorldSetGenreTool,
+    WorldUpsertSectionTool,
+};
 pub use world_mutations_lore::{
     CompassUpdateTool, ForeshadowingUpsertTool, RulesUpsertBookRulesTool, SubplotUpsertTool,
     WorkflowSettleArcTool,
@@ -126,6 +153,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(super::project_lifecycle_tools::ProjectCreateTool));
     r.register(Arc::new(super::project_lifecycle_tools::ProjectOpenTool));
     r.register(Arc::new(super::project_lifecycle_tools::ProjectSwitchTool));
+    register_steward_tools(&mut r);
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。
@@ -168,10 +196,72 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "project.create",
             "project.open",
             "project.switch",
+            "planning.upsert_scene_beat",
+            "planning.upsert_storyline",
+            "planning.upsert_chronicle",
+            "planning.upsert_character_state",
+            "world.upsert_section",
+            "world.set_genre",
+            "character.upsert_aura",
+            "character.set_aura_binding",
+            "review.update_anti_ai_rule",
+            "ops.export_book",
+            "ui.navigate",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
     r
+}
+
+/// 注册 ACP 总管家 7 大域零 LLM 工具（29 Read + 11 Project）。
+fn register_steward_tools(r: &mut super::registry::ToolRegistry) {
+    // 域 1：规划与长篇台账域
+    r.register(Arc::new(PlanningListSceneBeatsTool));
+    r.register(Arc::new(PlanningUpsertSceneBeatTool));
+    r.register(Arc::new(PlanningListStorylinesTool));
+    r.register(Arc::new(PlanningUpsertStorylineTool));
+    r.register(Arc::new(PlanningListChronicleTool));
+    r.register(Arc::new(PlanningUpsertChronicleTool));
+    r.register(Arc::new(PlanningInspectStateLedgerTool));
+    r.register(Arc::new(PlanningUpsertCharacterStateTool));
+    // 域 2 & 3：世界与资料域 + 角色灵魂域
+    r.register(Arc::new(WorldInspectTool));
+    r.register(Arc::new(WorldUpsertSectionTool));
+    r.register(Arc::new(WorldListAssetsTool));
+    r.register(Arc::new(WorldListSourcesTool));
+    r.register(Arc::new(WorldReadSourceTool));
+    r.register(Arc::new(WorldListGenresTool));
+    r.register(Arc::new(WorldSetGenreTool));
+    r.register(Arc::new(CharacterListAurasTool));
+    r.register(Arc::new(CharacterGetAuraTool));
+    r.register(Arc::new(CharacterInspectStatesTool));
+    r.register(Arc::new(CharacterUpsertAuraTool));
+    r.register(Arc::new(CharacterSetAuraBindingTool));
+    // 域 4 & 5：审改影响/反 AI 域 + 创作调研域
+    r.register(Arc::new(ReviewAnalyzeImpactTool));
+    r.register(Arc::new(ReviewFollowUpQueueTool));
+    r.register(Arc::new(ReviewMemoryLintTool));
+    r.register(Arc::new(ReviewListAntiAiRulesTool));
+    r.register(Arc::new(ReviewUpdateAntiAiRuleTool));
+    r.register(Arc::new(CreativeListBookAnalysesTool));
+    r.register(Arc::new(CreativeInspectBookAnalysisTool));
+    r.register(Arc::new(CreativeListSimulationsTool));
+    r.register(Arc::new(CreativeGetSimulationDetailTool));
+    r.register(Arc::new(CreativeInspectHubTool));
+    r.register(Arc::new(CreativeInspectStyleEngineTool));
+    r.register(Arc::new(CreativeInspectMarketRadarTool));
+    // 域 6 & 7：运维视图、沙箱导出与安全应用内导航域
+    r.register(Arc::new(OpsWorkbenchOverviewTool));
+    r.register(Arc::new(OpsStatusDashboardTool));
+    r.register(Arc::new(OpsExportReadinessTool));
+    r.register(Arc::new(OpsDiagnosticsTool));
+    r.register(Arc::new(OpsListBackupsTool));
+    r.register(Arc::new(OpsExportBookTool));
+    r.register(Arc::new(UiListViewsTool));
+    r.register(Arc::new(UiNavigateTool));
+    // 域 8：离线参考包零 LLM 只读检索域（2 Read，K-11 隔离）
+    r.register(Arc::new(ReferenceInspectPackTool));
+    r.register(Arc::new(ReferenceSearchPackTool));
 }
 
 /// 缓存静态 MCP 工具名清单，供 `mcp_server_status` 等高频状态轮询复用，避免每次重新构建完整注册表。

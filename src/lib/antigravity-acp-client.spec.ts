@@ -29,6 +29,7 @@ import {
   loadAntigravityAcpSession,
   parseAcpConfigOptions,
   parseAcpSessionUpdate,
+  parseAcpUsage,
   respondAntigravityAcpPermission,
   runAntigravitySubagent,
   sendAntigravityAcpPrompt,
@@ -934,5 +935,100 @@ describe("antigravity-acp-client", () => {
       slot: "writer",
       allowFullLegacy: true,
     })
+  })
+
+  it("parses camelCase and snake_case ACP usage telemetry and rich session_update frames (plan, mode, commands, redacted tool details)", () => {
+    expect(parseAcpUsage(null)).toBeNull()
+    expect(parseAcpUsage({})).toBeNull()
+    expect(
+      parseAcpUsage({
+        inputTokens: 1200,
+        outputTokens: 350,
+        cachedInputTokens: 400,
+      }),
+    ).toEqual({
+      inputTokens: 1200,
+      outputTokens: 350,
+      totalTokens: 1550,
+      cachedTokens: 400,
+    })
+    expect(
+      parseAcpUsage({
+        prompt_tokens: 800,
+        completion_tokens: 200,
+        total_tokens: 1000,
+        cache_read_input_tokens: 500,
+      }),
+    ).toEqual({
+      inputTokens: 800,
+      outputTokens: 200,
+      totalTokens: 1000,
+      cachedTokens: 500,
+    })
+
+    expect(
+      parseAcpSessionUpdate({
+        sessionId: "sess-plan",
+        update: {
+          sessionUpdate: "plan",
+          entries: [
+            { content: "Inspect canon facts", status: "completed", priority: "high" },
+            { content: "Draft chapter 5", status: "in_progress" },
+          ],
+        },
+      }),
+    ).toEqual({
+      type: "plan",
+      entries: [
+        { content: "Inspect canon facts", status: "completed", priority: "high" },
+        { content: "Draft chapter 5", status: "in_progress", priority: null },
+      ],
+    })
+
+    expect(
+      parseAcpSessionUpdate({
+        sessionId: "sess-mode",
+        update: { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+      }),
+    ).toEqual({
+      type: "current_mode_update",
+      modeId: "plan",
+    })
+
+    expect(
+      parseAcpSessionUpdate({
+        sessionId: "sess-cmd",
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "compact", description: "Compact context" }],
+        },
+      }),
+    ).toEqual({
+      type: "available_commands_update",
+      commands: [{ name: "compact", description: "Compact context" }],
+    })
+
+    const toolParsed = parseAcpSessionUpdate({
+      sessionId: "sess-tool",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-99",
+        title: "reference.search_pack",
+        kind: "read",
+        status: "completed",
+        locations: [{ path: "wiki/chapters/ch05.md", line: 12 }],
+        rawInput: { auth: "Bearer superSecretToken12345", query: "剑气" },
+        rawOutput: "Authorization: Bearer anotherSecretToken67890 ok",
+      },
+    })
+    expect(toolParsed?.type).toBe("tool_call")
+    if (toolParsed?.type === "tool_call") {
+      expect(toolParsed.kind).toBe("read")
+      expect(toolParsed.locations).toEqual(["wiki/chapters/ch05.md:12"])
+      expect(toolParsed.rawInput).not.toContain("superSecretToken12345")
+      expect(toolParsed.rawInput).toContain("Bearer [REDACTED]")
+      expect(toolParsed.rawOutput).not.toContain("anotherSecretToken67890")
+      expect(toolParsed.rawOutput).toContain("Bearer [REDACTED]")
+    }
   })
 })

@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest"
 import { appendRunEvents, createRunEventLedger, type RunEventInput } from "./run-event-ledger"
 import {
+  DRAFT_RECORD_REVIEW_INTENT,
   GATE_RUN_INTENT_REF_PREFIX,
   MAIN_CONTROL_RERUN_INTENT,
   NON_AUTHORITATIVE_GATE_RUN_INTENTS,
@@ -67,8 +68,15 @@ describe("isAuthoritativeGateRun（唯一判据）", () => {
     expect(isAuthoritativeGateRun(ledger.events[0]!, [])).toBe(true)
     expect(isAuthoritativeGateRun(ledger.events[0]!, ["some-other-draft"])).toBe(true)
     expect(isAuthoritativeGateRun(ledger.events[1]!, ["some-other-draft"])).toBe(false)
-    // 默认注册表只含草稿复核意图
-    expect(NON_AUTHORITATIVE_GATE_RUN_INTENTS).toEqual([MAIN_CONTROL_RERUN_INTENT])
+    // 默认注册表包含草稿复核与独立草稿审阅意图
+    expect(NON_AUTHORITATIVE_GATE_RUN_INTENTS).toEqual([
+      MAIN_CONTROL_RERUN_INTENT,
+      DRAFT_RECORD_REVIEW_INTENT,
+    ])
+    const draftReviewEvt = appendRunEvents(createRunEventLedger(), [
+      gateRun(0, "draft-record-review", "fail", { evidenceRefs: [`intent:${DRAFT_RECORD_REVIEW_INTENT}`] }),
+    ]).events[0]!
+    expect(isAuthoritativeGateRun(draftReviewEvt)).toBe(false)
   })
 })
 

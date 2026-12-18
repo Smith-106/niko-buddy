@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button"
 import { isTauri } from "@/lib/platform"
 import {
   MCP_TOOL_PROFILES,
+  type AcpExtraMcpServerSpec,
   type AcpStatusSnapshot,
   type McpToolProfile,
   type WriterPluginGlobalResult,
@@ -817,6 +818,116 @@ export function AcpWriterPluginCard(props: AcpWriterPluginCardProps) {
           {props.pluginError}
         </div>
       )}
+    </div>
+  )
+}
+
+interface AcpExternalMcpBridgeCardProps {
+  busy: boolean
+  candidates: AcpExtraMcpServerSpec[]
+  enabledNames: readonly string[]
+  hasActiveSession?: boolean
+  isReviewerSlot: boolean
+  onRebuildSession?: () => void
+  onToggleServer: (name: string, enabled: boolean) => void
+  prompting: boolean
+  t: TFunction
+  workspaceReady?: boolean
+}
+
+/** 渲染外部生态 MCP（WeKnora / 知识图谱等）opt-in 透传桥接卡片。 */
+export function AcpExternalMcpBridgeCard({
+  busy,
+  candidates,
+  enabledNames,
+  hasActiveSession = false,
+  isReviewerSlot,
+  onRebuildSession,
+  onToggleServer,
+  prompting,
+  t,
+  workspaceReady = true,
+}: AcpExternalMcpBridgeCardProps) {
+  if (candidates.length === 0) return null
+  const enabledSet = new Set(enabledNames)
+  const eligibleCandidates = isReviewerSlot
+    ? candidates.filter((server) => server.readOnly)
+    : candidates
+  const effectiveEnabledCount = eligibleCandidates.filter((server) =>
+    enabledSet.has(server.name),
+  ).length
+
+  return (
+    <div
+      data-testid="acp-external-mcp-bridge-card"
+      className="space-y-1.5 rounded-lg border border-border/60 bg-muted/15 px-3 py-2 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium">{t("antigravityAcp.externalMcp.title")}</span>
+        <span className="text-[11px] text-muted-foreground" data-testid="acp-external-mcp-selected-count">
+          {t("antigravityAcp.externalMcp.selectedCount", {
+            count: effectiveEnabledCount,
+            total: eligibleCandidates.length,
+          })}
+        </span>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {isReviewerSlot
+          ? t("antigravityAcp.externalMcp.reviewerHint")
+          : t("antigravityAcp.externalMcp.hint")}
+      </p>
+      {hasActiveSession && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-warning-foreground"
+          data-testid="acp-external-mcp-pending-hint"
+        >
+          <span>{t("antigravityAcp.externalMcp.pendingRebuildHint")}</span>
+          {onRebuildSession && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              disabled={busy || prompting || !workspaceReady}
+              onClick={onRebuildSession}
+              data-testid="acp-external-mcp-rebuild-btn"
+            >
+              {busy ? <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+              {t("antigravityAcp.externalMcp.applyRebuildBtn")}
+            </Button>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {candidates.map((server) => {
+          const blockedOnReviewer = isReviewerSlot && !server.readOnly
+          const checked = enabledSet.has(server.name) && !blockedOnReviewer
+          return (
+            <label
+              key={server.name}
+              className={`inline-flex items-center gap-1.5 rounded border border-border/60 bg-background/80 px-2 py-1 text-[11px] ${
+                blockedOnReviewer ? "opacity-55" : "cursor-pointer"
+              }`}
+              data-testid={`acp-external-mcp-item-${server.name}`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={busy || prompting || blockedOnReviewer}
+                onChange={(e) => onToggleServer(server.name, e.target.checked)}
+                data-testid={`acp-external-mcp-toggle-${server.name}`}
+              />
+              <span className="font-mono">{server.name}</span>
+              <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                {server.transport}
+              </span>
+              <span className="rounded bg-primary/10 px-1 text-[10px] text-primary">
+                {server.readOnly ? "RO" : "RW"}
+              </span>
+            </label>
+          )
+        })}
+      </div>
     </div>
   )
 }

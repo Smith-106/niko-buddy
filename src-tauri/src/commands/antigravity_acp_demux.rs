@@ -1303,6 +1303,7 @@ mod tests {
                 allow_full_legacy: false,
                 attached_mcp_binding: None,
                 parent_code_repo_warning: None,
+                extra_mcp_servers: Vec::new(),
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),
             },
         );

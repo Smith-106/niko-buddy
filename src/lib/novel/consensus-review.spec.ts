@@ -1,18 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { reviewChapterDimensionMock, streamChatMock, buildPromptMock } = vi.hoisted(() => ({
+const { reviewChapterDimensionMock, streamChatMock } = vi.hoisted(() => ({
   reviewChapterDimensionMock: vi.fn(),
   streamChatMock: vi.fn(),
-  buildPromptMock: vi.fn(),
 }))
 
-// reviewChapterDimension/buildDimensionReviewPrompt mock；parseDimensionReviewResult 保持真实实现
 vi.mock("./dimension-review-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./dimension-review-adapter")>()
   return {
     ...actual,
     reviewChapterDimension: reviewChapterDimensionMock,
-    buildDimensionReviewPrompt: buildPromptMock.mockReturnValue("BASE-PROMPT"),
   }
 })
 vi.mock("@/lib/llm-client", async (importOriginal) => {
@@ -20,18 +17,12 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   return {
     ...actual,
     streamChat: streamChatMock,
-    combineAbortSignals: (...signals: (AbortSignal | undefined)[]) => {
-      const list = signals.filter((s): s is AbortSignal => Boolean(s))
-      if (list.length === 0) return undefined
-      const controller = new AbortController()
-      for (const s of list) s.addEventListener("abort", () => controller.abort(), { once: true })
-      return controller.signal
-    },
   }
 })
 
 import { runDimensionConsensus } from "./consensus-review"
-import { DIMENSION_REVIEW_JSON_SCHEMA, SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
+import { SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
+import { buildProjectCanonPool } from "@/lib/stable-prefix"
 import { DEFAULT_NOVEL_CONFIG, type LlmConfig } from "@/stores/wiki-store"
 
 function cfg(model: string): LlmConfig {
@@ -47,13 +38,19 @@ function cfg(model: string): LlmConfig {
 
 const dimension = SIX_REVIEW_DIMENSIONS.thrill
 
-function chapterJson(score: number, summary: string): string {
-  return JSON.stringify({ score, status: "pass", summary, issues: [] })
-}
-
 beforeEach(() => {
   vi.clearAllMocks()
-  reviewChapterDimensionMock.mockImplementation(async ({ llmConfig }) => {
+  reviewChapterDimensionMock.mockImplementation(async ({ llmConfig, debateSuffix }) => {
+    if (debateSuffix) {
+      return {
+        dimensionKey: "thrill",
+        score: 7.5,
+        status: "pass",
+        summary: "debated",
+        thinking: "",
+        issues: [],
+      }
+    }
     const score = Number(llmConfig.model.replace(/[^\d.]/g, "")) || 5
     return {
       dimensionKey: "thrill",
@@ -67,28 +64,28 @@ beforeEach(() => {
 })
 
 describe("runDimensionConsensus", () => {
-  it("runs N parallel first-round reviews then debate per seat", async () => {
-    // streamChat 真实契约：经 callbacks.onToken 流式输出（debateCall 靠 onToken 累积）
-    streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks) => {
-      callbacks.onToken?.(chapterJson(7.5, "debated"))
-    })
+  it("runs N parallel first-round reviews then debate per seat via reviewChapterDimension (zero streamChat bypass)", async () => {
+    const canonPool = buildProjectCanonPool({ canonRulesBase: "## 基线\n规则A" })
     const out = await runDimensionConsensus({
       models: [cfg("m6"), cfg("m8"), cfg("m9")],
       dimension,
       contextPack: {} as never,
       chapterContent: "章",
       debateRounds: 1,
+      canonPool,
     })
-    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(3)
-    // 每席位一次辩论调用 = 3 次 streamChat
-    expect(streamChatMock).toHaveBeenCalledTimes(3)
-    // 辩论后全部 7.5 → 中位 7.5，无分歧
+    // 3 席首轮 + 3 席辩论 = 6 次 reviewChapterDimension，不再直接旁路调用 streamChat
+    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(6)
+    expect(streamChatMock).not.toHaveBeenCalled()
     expect(out.result.score).toBe(7.5)
     expect(out.result.summary).toContain("debated")
     expect(out.disputed).toBe(false)
-    // 辩论轮锁定审稿温度 0.15
-    for (const call of streamChatMock.mock.calls) {
-      expect(call[4]).toMatchObject({ temperature: 0.15 })
+
+    const debateCalls = reviewChapterDimensionMock.mock.calls.slice(3)
+    for (const [args] of debateCalls) {
+      expect(args.canonPool).toBe(canonPool)
+      expect(args.skipJsonRepair).toBe(true)
+      expect(args.debateSuffix).toContain("【多模型共识辩论】")
     }
   })
 
@@ -106,16 +103,18 @@ describe("runDimensionConsensus", () => {
   })
 
   it("debate parse failure keeps the seat's previous ballot", async () => {
-    reviewChapterDimensionMock.mockImplementation(async ({ llmConfig }) => ({
-      dimensionKey: "thrill",
-      score: llmConfig.model === "mA" ? 6 : 9,
-      status: "pass",
-      summary: `init-${llmConfig.model}`,
-      thinking: "",
-      issues: [],
-    }))
-    streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks) => {
-      callbacks.onToken?.("这不是 JSON") // 辩论轮全部解析失败
+    reviewChapterDimensionMock.mockImplementation(async ({ llmConfig, debateSuffix }) => {
+      if (debateSuffix) {
+        throw new SyntaxError("Unexpected token 这 in JSON")
+      }
+      return {
+        dimensionKey: "thrill",
+        score: llmConfig.model === "mA" ? 6 : 9,
+        status: "pass",
+        summary: `init-${llmConfig.model}`,
+        thinking: "",
+        issues: [],
+      }
     })
     const out = await runDimensionConsensus({
       models: [cfg("mA"), cfg("mB")],
@@ -124,7 +123,7 @@ describe("runDimensionConsensus", () => {
       chapterContent: "章",
       debateRounds: 1,
     })
-    // 席位沿用第一轮票 [6,9]
+    // 席位沿用第一轮票 [6, 9]
     expect(out.result.score).toBe(7.5)
     expect(out.disputed).toBe(true)
   })
@@ -157,11 +156,20 @@ describe("runDimensionConsensus", () => {
 })
 
 describe("辩论席位流中断与 R2-REV-004 强化", () => {
-  it("streamChat 触发 onError → 拒绝解析残片、降级沿用上轮票并记 warn（不中断整体）", async () => {
-    streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks) => {
-      // 即便已流出半截有效 JSON，只要 onError 触发也必须抛出并走降级（不采信残流）
-      callbacks.onToken?.(chapterJson(1, "corrupted"))
-      callbacks.onError?.(new Error("stream broken"))
+  it("辩论轮流中断抛出非取消错误 → 降级沿用上轮票并记 warn（不中断整体）", async () => {
+    reviewChapterDimensionMock.mockImplementation(async ({ llmConfig, debateSuffix }) => {
+      if (debateSuffix) {
+        throw new Error("stream broken")
+      }
+      const score = Number(llmConfig.model.replace(/[^\d.]/g, "")) || 5
+      return {
+        dimensionKey: "thrill",
+        score,
+        status: "pass",
+        summary: `initial-${llmConfig.model}`,
+        thinking: "",
+        issues: [],
+      }
     })
     const out = await runDimensionConsensus({
       models: [cfg("m6"), cfg("m8"), cfg("m9")],
@@ -170,17 +178,19 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
       chapterContent: "章",
       debateRounds: 1,
     })
-    // 辩论流中断 → 沿用首轮票（6/8/9 → 中位 8），不被残流 1 分污染
+    // 辩论流中断 → 沿用首轮票（6/8/9 → 中位 8）
     expect(out.result.score).toBe(8)
   })
 
-  it("透传 skillHookPromptFragments 到首轮与辩论轮，并附加 review taskExtraPrompt", async () => {
-    const capturedSysPrompts: string[] = []
-    streamChatMock.mockImplementation(async (_cfg, msgs, callbacks) => {
-      const sys = (msgs as Array<{ role: string; content: string }>)[0]!.content
-      capturedSysPrompts.push(sys)
-      callbacks.onToken?.(chapterJson(8.5, "aligned"))
-    })
+  it("透传 skillHookPromptFragments 与 novelConfig 到首轮与辩论轮", async () => {
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => ({
+      dimensionKey: "thrill",
+      score: debateSuffix ? 8.5 : 7.5,
+      status: "pass",
+      summary: debateSuffix ? "aligned" : "init",
+      thinking: "",
+      issues: [],
+    }))
     const novelConfig = {
       ...DEFAULT_NOVEL_CONFIG,
       taskPrompts: {
@@ -198,19 +208,13 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
       skillHookPromptFragments: ["HOOK-FRAG-1"],
     })
     expect(out.result.score).toBe(8.5)
-    expect(capturedSysPrompts).toHaveLength(2)
-    for (const sys of capturedSysPrompts) {
-      expect(sys).toContain("自定义审查红线：严查人物动机断层")
+    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(4)
+    for (const [args] of reviewChapterDimensionMock.mock.calls) {
+      expect(args).toMatchObject({
+        skillHookPromptFragments: ["HOOK-FRAG-1"],
+        novelConfig,
+      })
     }
-    expect(reviewChapterDimensionMock).toHaveBeenCalledWith(
-      expect.objectContaining({ skillHookPromptFragments: ["HOOK-FRAG-1"] }),
-    )
-    expect(buildPromptMock).toHaveBeenCalledWith(
-      expect.anything(),
-      "章",
-      dimension,
-      expect.objectContaining({ skillHookPromptFragments: ["HOOK-FRAG-1"] }),
-    )
   })
 
   it("AbortSignal 取消时立即中止共识并向上抛错（绝不吞掉取消信号继续烧下一轮）", async () => {
@@ -228,13 +232,23 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
     ).rejects.toThrow("已停止生成")
     expect(reviewChapterDimensionMock).not.toHaveBeenCalled()
 
-    // 辩论中途取消：立即抛出并停止第 2 轮
+    // 辩论中途取消：立即抛出并停止第 2 轮，总调用 = 首轮 2 + 首席辩论 1 = 3
     const midController = new AbortController()
-    streamChatMock.mockImplementation(async () => {
-      midController.abort()
-      const abortErr = new Error("Request cancelled")
-      abortErr.name = "AbortError"
-      throw abortErr
+    reviewChapterDimensionMock.mockImplementation(async ({ llmConfig, debateSuffix }) => {
+      if (debateSuffix) {
+        midController.abort()
+        const abortErr = new Error("Request cancelled")
+        abortErr.name = "AbortError"
+        throw abortErr
+      }
+      return {
+        dimensionKey: "thrill",
+        score: Number(llmConfig.model.replace(/[^\d.]/g, "")) || 5,
+        status: "pass",
+        summary: "init",
+        thinking: "",
+        issues: [],
+      }
     })
     await expect(
       runDimensionConsensus({
@@ -246,13 +260,18 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
         signal: midController.signal,
       }),
     ).rejects.toThrow()
-    expect(streamChatMock).toHaveBeenCalledTimes(1) // 首席触发取消后其余席位与后续轮次立即中止，不再继续调用 LLM
+    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(3)
 
-    // 辩论非 Error onError 降级 + 无 signal 下抛 AbortError 仍立即上抛
-    streamChatMock.mockImplementationOnce(async (_c, _m, callbacks) => {
-      callbacks.onError?.("raw-debate-error" as unknown as Error)
-    }).mockImplementationOnce(async (_c, _m, callbacks) => {
-      callbacks.onToken?.(chapterJson(8, "ok"))
+    // 辩论非 Error 异常降级 + 无 signal 下抛 AbortError 仍立即上抛
+    reviewChapterDimensionMock.mockReset()
+    let debateAttempt = 0
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => {
+      if (debateSuffix) {
+        debateAttempt += 1
+        if (debateAttempt === 1) throw "raw-debate-error"
+        return { dimensionKey: "thrill", score: 8, status: "pass", summary: "ok", thinking: "", issues: [] }
+      }
+      return { dimensionKey: "thrill", score: 7, status: "pass", summary: "init", thinking: "", issues: [] }
     })
     const nonErrOut = await runDimensionConsensus({
       models: [cfg("m6"), cfg("m8")],
@@ -265,7 +284,11 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
 
     const cancelNoSignal = new Error("Request cancelled")
     cancelNoSignal.name = "AbortError"
-    streamChatMock.mockRejectedValueOnce(cancelNoSignal)
+    reviewChapterDimensionMock.mockReset()
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => {
+      if (debateSuffix) throw cancelNoSignal
+      return { dimensionKey: "thrill", score: 7, status: "pass", summary: "init", thinking: "", issues: [] }
+    })
     await expect(
       runDimensionConsensus({
         models: [cfg("m6"), cfg("m8")],
@@ -277,12 +300,18 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
     ).rejects.toThrow("Request cancelled")
   })
 
-  it("P3-B2: 辩论轮注入有界正典摘要并锁定 canon_audit 温度 0.15", async () => {
-    const capturedUserPrompts: string[] = []
-    streamChatMock.mockImplementation(async (_cfg, msgs, callbacks) => {
-      const userMsg = (msgs as Array<{ role: string; content: string }>).find((m) => m.role === "user")?.content ?? ""
-      capturedUserPrompts.push(userMsg)
-      callbacks.onToken?.(chapterJson(8.0, "aligned"))
+  it("P3-B2: 辩论轮在 debateSuffix 注入有界正典摘要", async () => {
+    const capturedDebateSuffixes: string[] = []
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => {
+      if (debateSuffix) capturedDebateSuffixes.push(debateSuffix)
+      return {
+        dimensionKey: "consistency",
+        score: debateSuffix ? 8.0 : 7.5,
+        status: "pass",
+        summary: debateSuffix ? "aligned" : "init",
+        thinking: "",
+        issues: [],
+      }
     })
 
     await runDimensionConsensus({
@@ -297,21 +326,23 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
       debateRounds: 1,
     })
 
-    expect(capturedUserPrompts).toHaveLength(2)
-    for (const p of capturedUserPrompts) {
-      expect(p).toContain("【正典约束摘要（互评对齐基线）】")
-      expect(p).toContain("灵气枯竭时代严禁瞬移法术")
-      expect(p).toContain("不可提前揭露小晴身份")
-    }
-    for (const call of streamChatMock.mock.calls) {
-      expect(call[4]).toMatchObject({ temperature: 0.15 })
+    expect(capturedDebateSuffixes).toHaveLength(2)
+    for (const suffix of capturedDebateSuffixes) {
+      expect(suffix).toContain("【正典约束摘要（互评对齐基线）】")
+      expect(suffix).toContain("灵气枯竭时代严禁瞬移法术")
+      expect(suffix).toContain("不可提前揭露小晴身份")
     }
   })
 
-  it("STD-W2-03: traceRunId 同步透传至首轮评审与全部辩论轮 streamChat", async () => {
-    streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks) => {
-      callbacks.onToken?.(chapterJson(8.5, "consensus-ok"))
-    })
+  it("STD-W2-03: traceRunId 同步透传至首轮评审与全部辩论轮 reviewChapterDimension", async () => {
+    reviewChapterDimensionMock.mockImplementation(async ({ debateSuffix }) => ({
+      dimensionKey: "consistency",
+      score: 8.5,
+      status: "pass",
+      summary: debateSuffix ? "consensus-ok" : "init",
+      thinking: "",
+      issues: [],
+    }))
 
     await runDimensionConsensus({
       models: [cfg("m7"), cfg("m8")],
@@ -322,18 +353,9 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
       traceRunId: "run-consensus-trace",
     })
 
-    // 2 席位首轮 reviewChapterDimension + 2 席位辩论轮 streamChat，全部携带 traceRunId
-    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(2)
-    for (const call of reviewChapterDimensionMock.mock.calls) {
-      expect(call[0]).toMatchObject({ traceRunId: "run-consensus-trace" })
-    }
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
-    for (const call of streamChatMock.mock.calls) {
-      expect(call[4]).toMatchObject({
-        traceRunId: "run-consensus-trace",
-        utilityRole: "review",
-        jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
-      })
+    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(4)
+    for (const [args] of reviewChapterDimensionMock.mock.calls) {
+      expect(args).toMatchObject({ traceRunId: "run-consensus-trace" })
     }
   })
 })

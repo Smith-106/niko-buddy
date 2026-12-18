@@ -785,6 +785,11 @@ describe("runCanonDualWriteHook（单点双写钩子）", () => {
     fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
       writtenFiles.set(String(path), String(content))
     })
+    fsMocks.writeFilesAtomic.mockImplementation(async (files: Array<[string, string]>) => {
+      for (const [path, content] of files) {
+        writtenFiles.set(String(path), String(content))
+      }
+    })
     fsMocks.readFile.mockImplementation(async (path: string) => {
       const p = String(path)
       if (writtenFiles.has(p)) return writtenFiles.get(p)!

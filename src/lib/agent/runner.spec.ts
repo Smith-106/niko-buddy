@@ -2596,4 +2596,56 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
     // 第二轮仍收到了追加的 nudge 提示
     expect(sentMessages.length).toBeGreaterThanOrEqual(2)
   })
+
+  it("P1 82%→55% 双水位滞后压缩：多轮工具循环在 55%–82% 缓冲带保持前缀稳定，仅超 82% 时压回 55%", async () => {
+    const sentMessages = scriptStream([
+      { toolCalls: [toolCallDelta("read_chapter", { n: 1 }, "tc_h1")] },
+      { toolCalls: [toolCallDelta("read_chapter", { n: 2 }, "tc_h2")] },
+      { text: "双水位压缩后完成" },
+    ])
+    let callNum = 0
+    const readTool: Tool = {
+      name: "read_chapter",
+      description: "读取章节",
+      category: "read",
+      permission: "auto",
+      parameters: {},
+      execute: async () => {
+        callNum += 1
+        // 第 1 次返回足够多中文把上下文推过 82%（maxContextSize=2000 → trigger=1640, target=1100）
+        return callNum === 1 ? "甲".repeat(1400) : "乙".repeat(80)
+      },
+    }
+    const initialHistory: AgentMessage[] = [
+      { role: "user", content: "旧历史一：".concat("旧".repeat(250)) },
+      { role: "assistant", content: "旧回复一：".concat("复".repeat(250)) },
+      { role: "user", content: "当前任务：读取章节并总结" },
+    ]
+
+    const { record, errors } = await runAgent(
+      createConfig([readTool], {
+        llmConfig: { ...llmConfig, maxContextSize: 2000 },
+        maxRounds: 5,
+      }),
+      [readTool],
+      initialHistory,
+    )
+    expect(errors).toEqual([])
+    expect(record.finalText).toBe("双水位压缩后完成")
+    expect(sentMessages.length).toBe(3)
+    // Round 0 低于 82% → 保留旧历史一
+    expect(sentMessages[0]?.some((m) => typeof m.content === "string" && m.content.includes("旧历史一"))).toBe(true)
+    // Round 1 超过 82% → 触发压缩至 55%，旧历史被淘汰且当前 tc_h1 工具对成对保留
+    expect(sentMessages[1]?.some((m) => typeof m.content === "string" && m.content.includes("旧历史一"))).toBe(false)
+    expect(sentMessages[1]?.some((m) => m.role === "tool" && m.tool_call_id === "tc_h1")).toBe(true)
+    // Round 2 落在 55%–82% 缓冲带 → 保持 Round 1 前缀（含 tc_h1）不变，仅追加 tc_h2
+    expect(sentMessages[2]?.some((m) => m.role === "tool" && m.tool_call_id === "tc_h1")).toBe(true)
+    expect(sentMessages[2]?.some((m) => m.role === "tool" && m.tool_call_id === "tc_h2")).toBe(true)
+    // K-03: record.finalWorkingMessages 必须存在且不含 wire-only BP4 cacheControl 副本
+    expect(record.finalWorkingMessages?.length).toBeGreaterThanOrEqual(4)
+    const nonSystemHasBp4 = (record.finalWorkingMessages ?? [])
+      .filter((m) => m.role !== "system")
+      .some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "text" && b.cacheControl === true))
+    expect(nonSystemHasBp4).toBe(false)
+  })
 })

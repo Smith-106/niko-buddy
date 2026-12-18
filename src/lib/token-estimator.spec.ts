@@ -13,6 +13,9 @@ import {
   estimateMessageTokens,
   estimateMessagesTokens,
   estimateScaffoldTokens,
+  estimateTextCharsPerToken,
+  charsForTextTokenBudget,
+  isCjkCodePoint,
   tokensToCharBudget,
   buildAnthropicCountTokensRequest,
   buildGoogleCountTokensRequest,
@@ -337,26 +340,63 @@ describe("缓存指标解析：厂商语义差异", () => {
     expect(usage?.cachedInput).toBeUndefined()
   })
 
-  it("三家缓存字段都为 0 时不产生缓存明细（避免报表出现 0 命中噪声）", () => {
-    const anthropic = extractAnthropicUsage(
+  it("三家显式上报 0 缓存命中时保留 cachedInput=0（确保未命中计入统计分母），缺省缓存字段才省略", () => {
+    const anthropicZero = extractAnthropicUsage(
       sse({
         type: "message_start",
         message: { usage: { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
       }),
     )
-    expect(anthropic?.cachedInput).toBeUndefined()
-    expect(anthropic?.cacheWriteInput).toBeUndefined()
+    expect(anthropicZero?.cachedInput).toBe(0)
+    expect(anthropicZero?.cacheWriteInput).toBeUndefined()
 
-    const openai = extractOpenAiUsage(
+    const anthropicAbsent = extractAnthropicUsage(
+      sse({
+        type: "message_start",
+        message: { usage: { input_tokens: 10, output_tokens: 1 } },
+      }),
+    )
+    expect(anthropicAbsent?.cachedInput).toBeUndefined()
+    expect(anthropicAbsent?.cacheWriteInput).toBeUndefined()
+
+    const openaiZero = extractOpenAiUsage(
       sse({ usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 0 } } }),
     )
-    expect(openai?.cachedInput).toBeUndefined()
+    expect(openaiZero?.cachedInput).toBe(0)
+
+    const openaiAbsent = extractOpenAiUsage(
+      sse({ usage: { prompt_tokens: 10, completion_tokens: 1 } }),
+    )
+    expect(openaiAbsent?.cachedInput).toBeUndefined()
   })
 })
 
 describe("tokensToCharBudget 空消息", () => {
   it("消息为空 → token 估算为 0 → 直接返回 maxTokens 上限", () => {
     expect(tokensToCharBudget([], 4321)).toBe(4321)
+  })
+})
+
+describe("统一校准辅助函数：isCjkCodePoint / estimateTextCharsPerToken / charsForTextTokenBudget", () => {
+  it("isCjkCodePoint 准确区分 CJK 与 ASCII", () => {
+    expect(isCjkCodePoint("中".codePointAt(0)!)).toBe(true)
+    expect(isCjkCodePoint("。".codePointAt(0)!)).toBe(true)
+    expect(isCjkCodePoint("あ".codePointAt(0)!)).toBe(true)
+    expect(isCjkCodePoint("A".codePointAt(0)!)).toBe(false)
+  })
+
+  it("estimateTextCharsPerToken 空文本回落 4，纯中文≈1，纯英文≈4", () => {
+    expect(estimateTextCharsPerToken("")).toBe(4)
+    expect(estimateTextCharsPerToken("测".repeat(100))).toBeCloseTo(1, 5)
+    expect(estimateTextCharsPerToken("a".repeat(100))).toBeCloseTo(4, 5)
+  })
+
+  it("charsForTextTokenBudget 非正预算归零，正预算按统一口径换算", () => {
+    expect(charsForTextTokenBudget("测".repeat(100), 0)).toBe(0)
+    expect(charsForTextTokenBudget("测".repeat(100), -5)).toBe(0)
+    expect(charsForTextTokenBudget("测".repeat(100), Number.NaN)).toBe(0)
+    expect(charsForTextTokenBudget("测".repeat(100), 50)).toBe(50)
+    expect(charsForTextTokenBudget("a".repeat(100), 50)).toBe(200)
   })
 })
 

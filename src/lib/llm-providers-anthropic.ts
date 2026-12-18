@@ -1,4 +1,4 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig, PromptCacheTtl } from "@/stores/wiki-store"
 import { normalizeStandardJsonSchema } from "./llm-schema-adapter"
 import type { CachedToolConversion, ChatMessage, ContentBlock, RequestOverrides } from "./llm-providers-shared"
 import {
@@ -9,7 +9,53 @@ import {
   tryJoinTextBlocks,
 } from "./llm-providers-shared"
 
-function toAnthropicContent(content: string | ContentBlock[]): unknown {
+/** Anthropic 1h Prompt Caching 扩展 TTL 所需的 beta 协议头值。 */
+export const ANTHROPIC_EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11"
+
+interface AnthropicCacheControl {
+  type: "ephemeral"
+  ttl?: "1h"
+}
+
+/**
+ * 解析当前 Anthropic 通道实际生效的 Prompt Cache TTL。
+ *
+ * 仅官方 `anthropic` 与 `custom + anthropic_messages` 在非 Bearer 兼容端点上启用 `"1h"`；
+ * MiniMax / DashScope 等 Bearer 兼容网关尚未普遍支持 `ttl: "1h"`，一律安全降级为 `"5m"`。
+ */
+export function resolveAnthropicCacheTtl(
+  config: Pick<LlmConfig, "provider" | "apiMode" | "promptCacheTtl" | "customEndpoint">,
+  url?: string,
+  overrides?: Pick<RequestOverrides, "promptCacheTtl">,
+): PromptCacheTtl {
+  const requested = overrides?.promptCacheTtl ?? config.promptCacheTtl ?? "5m"
+  if (requested !== "1h") return "5m"
+  if (config.provider === "minimax") return "5m"
+  const isAnthropicWire =
+    config.provider === "anthropic" ||
+    (config.provider === "custom" && config.apiMode === "anthropic_messages")
+  if (!isAnthropicWire) return "5m"
+  const effectiveUrl = url ?? (config.provider === "custom" ? config.customEndpoint : "")
+  if (effectiveUrl && requiresBearerAuth(effectiveUrl)) return "5m"
+  return "1h"
+}
+
+function buildAnthropicCacheControl(ttl: PromptCacheTtl): AnthropicCacheControl {
+  return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" }
+}
+
+function resolveBlockCacheTtl(
+  channelTtl: PromptCacheTtl,
+  blockTtl?: PromptCacheTtl,
+): PromptCacheTtl {
+  if (channelTtl !== "1h") return "5m"
+  return blockTtl ?? channelTtl
+}
+
+function toAnthropicContent(
+  content: string | ContentBlock[],
+  channelTtl: PromptCacheTtl,
+): unknown {
   if (typeof content === "string") return content
   const hasCacheControl = content.some((b) => b.type === "text" && b.cacheControl)
   if (!hasCacheControl) {
@@ -19,7 +65,11 @@ function toAnthropicContent(content: string | ContentBlock[]): unknown {
   return content.map((b) => {
     if (b.type === "text") {
       return b.cacheControl
-        ? { type: "text", text: b.text, cache_control: { type: "ephemeral" } }
+        ? {
+            type: "text",
+            text: b.text,
+            cache_control: buildAnthropicCacheControl(resolveBlockCacheTtl(channelTtl, b.cacheTtl)),
+          }
         : { type: "text", text: b.text }
     }
     return {
@@ -52,17 +102,26 @@ function flattenAnthropicSystem(content: string | ContentBlock[]): string {
  */
 function toAnthropicSystem(
   systemMessages: ChatMessage[],
+  channelTtl: PromptCacheTtl,
 ): string | Array<Record<string, unknown>> | undefined {
   if (systemMessages.length === 0) return undefined
 
-  type Segment = { text: string; cacheControl: boolean }
+  type Segment = { text: string; cacheControl: boolean; ttl?: PromptCacheTtl }
   const segments: Segment[] = []
   for (const message of systemMessages) {
     const pieces: Segment[] = typeof message.content === "string"
       ? [{ text: message.content, cacheControl: false }]
       : message.content.flatMap((block) =>
           block.type === "text"
-            ? [{ text: block.text, cacheControl: Boolean(block.cacheControl) }]
+            ? [
+                {
+                  text: block.text,
+                  cacheControl: Boolean(block.cacheControl),
+                  ...(block.cacheControl
+                    ? { ttl: resolveBlockCacheTtl(channelTtl, block.cacheTtl) }
+                    : {}),
+                },
+              ]
             : [],
         )
     if (pieces.length === 0) continue
@@ -76,18 +135,26 @@ function toAnthropicSystem(
   if (!flattened) return undefined
   if (!segments.some((segment) => segment.cacheControl)) return flattened
 
-  // 相邻且 cacheControl 标志相同的段合并成一个块：块边界就是缓存断点，不能多也不能少。
+  // 相邻且 cacheControl 标志与有效 TTL 都相同的段合并成一个块：块边界就是缓存断点，不能多也不能少。
   const blocks: Array<Record<string, unknown>> = []
   for (const segment of segments) {
-    const last = blocks[blocks.length - 1] as { text?: string; cache_control?: unknown } | undefined
-    if (last && Boolean(last.cache_control) === segment.cacheControl) {
+    const last = blocks[blocks.length - 1] as
+      | { text?: string; cache_control?: AnthropicCacheControl }
+      | undefined
+    const lastCached = Boolean(last?.cache_control)
+    const lastTtl: PromptCacheTtl | undefined = last?.cache_control
+      ? (last.cache_control.ttl ?? "5m")
+      : undefined
+    if (last && lastCached === segment.cacheControl && lastTtl === segment.ttl) {
       last.text = `${last.text ?? ""}${segment.text}`
       continue
     }
     blocks.push({
       type: "text",
       text: segment.text,
-      ...(segment.cacheControl ? { cache_control: { type: "ephemeral" } } : {}),
+      ...(segment.cacheControl
+        ? { cache_control: buildAnthropicCacheControl(segment.ttl ?? "5m") }
+        : {}),
     })
   }
   return blocks
@@ -122,7 +189,10 @@ const anthropicToolsCache = new WeakMap<
   CachedToolConversion<Record<string, unknown>>
 >()
 
-function toAnthropicTools(tools: unknown[]): Array<Record<string, unknown>> {
+function toAnthropicTools(
+  tools: unknown[],
+  cacheControl: AnthropicCacheControl,
+): Array<Record<string, unknown>> {
   const base = getCachedConvertedTools(anthropicToolsCache, tools, (items) => {
     const built: Array<Record<string, unknown>> = []
     for (const raw of items) {
@@ -141,58 +211,141 @@ function toAnthropicTools(tools: unknown[]): Array<Record<string, unknown>> {
   if (base.length === 0) return []
   // 浅拷贝外壳并复制末尾元素，确保 clampAnthropicCacheBreakpoints 删除 cache_control 时不污染缓存
   const out = base.slice()
-  out[out.length - 1] = { ...out[out.length - 1], cache_control: { type: "ephemeral" } }
+  out[out.length - 1] = { ...out[out.length - 1], cache_control: { ...cacheControl } }
   return out
 }
 
 const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4
 
 /**
- * Anthropic 硬限制每次请求最多 4 个 `cache_control` 断点（跨 `system` / `tools` / `messages` 累计）。
+ * Anthropic 硬限制每次请求最多 4 个 `cache_control` 断点（跨 `tools` / `system` / `messages` 累计）。
  *
- * 保留优先级（从高到低）：
- *   1. `system` 前缀块（按从早到晚顺序）；
- *   2. `tools` 末尾工具断点；
- *   3. `messages` 历史块（按从早到晚顺序，优先保住稳定前缀断点，裁掉尾部超出预算的断点）。
+ * 保留优先级（对齐 Anthropic wire 评估顺序 `tools -> system -> messages`）：
+ *   1. `tools` 末尾工具断点（BP1）；
+ *   2. `system` 前缀块（BP2，按从早到晚顺序）；
+ *   3. `messages` 保留最早锚点（BP3）与最新滚动尾断点（BP4），超额时优先裁中间陈旧断点。
  */
 function clampAnthropicCacheBreakpoints(
   system: string | Array<Record<string, unknown>> | undefined,
   tools: Array<Record<string, unknown>>,
   messages: Array<{ role: "user" | "assistant"; content: unknown }>,
 ): void {
-  let remaining = ANTHROPIC_MAX_CACHE_BREAKPOINTS
-  const consumeOrStrip = (block: Record<string, unknown>): void => {
-    if (!("cache_control" in block) || block.cache_control === undefined) return
-    if (remaining > 0) {
-      remaining -= 1
-      return
-    }
-    delete block.cache_control
+  const hasCacheControl = (block: unknown): block is Record<string, unknown> =>
+    Boolean(block && typeof block === "object" && "cache_control" in block && (block as Record<string, unknown>).cache_control !== undefined)
+
+  const toolBreakpoints: Record<string, unknown>[] = []
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    if (hasCacheControl(tools[i])) toolBreakpoints.push(tools[i]!)
   }
 
+  const systemBreakpoints: Record<string, unknown>[] = []
   if (Array.isArray(system)) {
     for (const block of system) {
-      if (block && typeof block === "object") {
-        consumeOrStrip(block)
-      }
+      if (hasCacheControl(block)) systemBreakpoints.push(block)
     }
   }
 
-  for (let i = tools.length - 1; i >= 0; i -= 1) {
-    const tool = tools[i]
-    if (tool && typeof tool === "object") {
-      consumeOrStrip(tool)
-    }
-  }
-
+  const messageBreakpoints: Record<string, unknown>[] = []
   for (const message of messages) {
     if (!Array.isArray(message.content)) continue
     for (const block of message.content) {
-      if (block && typeof block === "object") {
-        consumeOrStrip(block as Record<string, unknown>)
-      }
+      if (hasCacheControl(block)) messageBreakpoints.push(block)
     }
   }
+
+  const total = toolBreakpoints.length + systemBreakpoints.length + messageBreakpoints.length
+  if (total <= ANTHROPIC_MAX_CACHE_BREAKPOINTS) return
+
+  const kept = new Set<Record<string, unknown>>()
+  let remaining = ANTHROPIC_MAX_CACHE_BREAKPOINTS
+
+  // 若存在消息级断点，最后一个断点（滚动尾 BP4）必留
+  const tailMessageBp = messageBreakpoints.length > 0
+    ? messageBreakpoints[messageBreakpoints.length - 1]!
+    : undefined
+  if (tailMessageBp) {
+    kept.add(tailMessageBp)
+    remaining -= 1
+  }
+
+  const headCandidates = [
+    ...toolBreakpoints,
+    ...systemBreakpoints,
+    ...(tailMessageBp ? messageBreakpoints.slice(0, -1) : []),
+  ]
+  for (const candidate of headCandidates) {
+    if (remaining <= 0) break
+    kept.add(candidate)
+    remaining -= 1
+  }
+
+  for (const block of [...toolBreakpoints, ...systemBreakpoints, ...messageBreakpoints]) {
+    if (!kept.has(block)) {
+      delete block.cache_control
+    }
+  }
+}
+
+/**
+ * Anthropic 要求同一请求内长 TTL（1h）块必须严格排在短 TTL（5m）块之前。
+ * 按 wire 评估顺序 `tools -> system -> messages` 扫描：遇到首个 5m 断点后，
+ * 后续任何 1h 断点自动降级为 5m，避免触发上游 400 协议错误。
+ */
+function enforceAnthropicTtlOrdering(
+  system: string | Array<Record<string, unknown>> | undefined,
+  tools: Array<Record<string, unknown>>,
+  messages: Array<{ role: "user" | "assistant"; content: unknown }>,
+): void {
+  let seenShortTtl = false
+  const visit = (block: unknown): void => {
+    if (!block || typeof block !== "object") return
+    const record = block as { cache_control?: AnthropicCacheControl }
+    if (!record.cache_control) return
+    if (record.cache_control.ttl !== "1h") {
+      seenShortTtl = true
+      return
+    }
+    if (seenShortTtl) {
+      record.cache_control = { type: "ephemeral" }
+    }
+  }
+
+  for (const tool of tools) visit(tool)
+  if (Array.isArray(system)) {
+    for (const block of system) visit(block)
+  }
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) continue
+    for (const block of message.content) visit(block)
+  }
+}
+
+/**
+ * 检测已构建的 Anthropic 请求体中是否实际包含任一 `ttl: "1h"` 缓存断点。
+ * 用于动态决定是否附加 `anthropic-beta: extended-cache-ttl-2025-04-11` 头。
+ */
+export function anthropicBodyUsesExtendedTtl(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false
+  const record = body as {
+    tools?: unknown
+    system?: unknown
+    messages?: unknown
+  }
+  const has1h = (block: unknown): boolean => {
+    if (!block || typeof block !== "object") return false
+    const cc = (block as { cache_control?: { ttl?: unknown } }).cache_control
+    return Boolean(cc && cc.ttl === "1h")
+  }
+  if (Array.isArray(record.tools) && record.tools.some(has1h)) return true
+  if (Array.isArray(record.system) && record.system.some(has1h)) return true
+  if (Array.isArray(record.messages)) {
+    for (const msg of record.messages) {
+      if (!msg || typeof msg !== "object") continue
+      const content = (msg as { content?: unknown }).content
+      if (Array.isArray(content) && content.some(has1h)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -214,24 +367,32 @@ function toAnthropicToolInput(rawArgs: string): Record<string, unknown> {
  * 把一条 tool 结果消息转成 Anthropic 的 tool_result block。
  * Anthropic 要求 tool_result 放在 **user** 回合里，且用 tool_use_id 关联。
  */
-function toAnthropicToolResultBlock(message: ChatMessage): Record<string, unknown> {
-  const hasCacheControl =
-    Array.isArray(message.content) && message.content.some((b) => b.type === "text" && b.cacheControl)
+function toAnthropicToolResultBlock(
+  message: ChatMessage,
+  channelTtl: PromptCacheTtl,
+): Record<string, unknown> {
+  const cachedBlock = Array.isArray(message.content)
+    ? [...message.content].reverse().find((b) => b.type === "text" && b.cacheControl)
+    : undefined
   return {
     type: "tool_result",
     tool_use_id: message.tool_call_id ?? "",
     content: typeof message.content === "string" ? message.content : flattenAnthropicSystem(message.content),
-    ...(hasCacheControl ? { cache_control: { type: "ephemeral" } } : {}),
+    ...(cachedBlock && cachedBlock.type === "text"
+      ? { cache_control: buildAnthropicCacheControl(resolveBlockCacheTtl(channelTtl, cachedBlock.cacheTtl)) }
+      : {}),
   }
 }
 
 function buildAnthropicBody(
   messages: ChatMessage[],
   overrides?: RequestOverrides,
-  options?: { includeThinking?: boolean },
+  options?: { includeThinking?: boolean; promptCacheTtl?: PromptCacheTtl },
 ): Record<string, unknown> {
+  const channelTtl: PromptCacheTtl = options?.promptCacheTtl ?? "5m"
+  const cacheControl = buildAnthropicCacheControl(channelTtl)
   const systemMessages = messages.filter((m) => m.role === "system")
-  const anthropicTools = overrides?.tools?.length ? toAnthropicTools(overrides.tools) : []
+  const anthropicTools = overrides?.tools?.length ? toAnthropicTools(overrides.tools, cacheControl) : []
 
   const conversationMessages: Array<{ role: "user" | "assistant"; content: unknown }> = []
   // 待并入下一条 user 回合的 tool_result blocks（Anthropic 要求它们在 user 回合内）
@@ -242,7 +403,7 @@ function buildAnthropicBody(
 
     // tool 结果 → 收集成 tool_result，等 flush 到 user 回合
     if (message.role === "tool" || message.tool_call_id) {
-      pendingToolResults.push(toAnthropicToolResultBlock(message))
+      pendingToolResults.push(toAnthropicToolResultBlock(message, channelTtl))
       continue
     }
 
@@ -257,7 +418,7 @@ function buildAnthropicBody(
       pendingToolResults = []
     }
 
-    const content = toAnthropicContent(message.content)
+    const content = toAnthropicContent(message.content, channelTtl)
     const toolUseBlocks =
       message.role === "assistant" && message.tool_calls?.length
         ? message.tool_calls.map((call) => ({
@@ -325,8 +486,9 @@ function buildAnthropicBody(
     }
   }
 
-  const system = toAnthropicSystem(systemMessages)
+  const system = toAnthropicSystem(systemMessages, channelTtl)
   clampAnthropicCacheBreakpoints(system, anthropicTools, conversationMessages)
+  enforceAnthropicTtlOrdering(system, anthropicTools, conversationMessages)
 
   return {
     messages: conversationMessages,
@@ -356,12 +518,17 @@ export function buildAnthropicBodyWithReasoning(
   config: LlmConfig,
   messages: ChatMessage[],
   overrides?: RequestOverrides,
+  url?: string,
 ): Record<string, unknown> {
   const reasoning = effectiveReasoning(config, overrides)
   const thinkingEnabled = reasoning.mode !== "auto" && reasoning.mode !== "off"
+  const effectiveTtl = resolveAnthropicCacheTtl(config, url, overrides)
   // 回放思考块必须与「本次真的开 thinking」一致：没开 thinking 却带思考块，
   // 反而会被 Anthropic 拒。
-  const body = buildAnthropicBody(messages, overrides, { includeThinking: thinkingEnabled })
+  const body = buildAnthropicBody(messages, overrides, {
+    includeThinking: thinkingEnabled,
+    promptCacheTtl: effectiveTtl,
+  })
   if (!thinkingEnabled) return body
 
   const budget =
@@ -402,7 +569,11 @@ export function buildAnthropicUrl(base: string): string {
   return `${trimmed}/v1/messages`
 }
 
-export function buildAnthropicHeaders(apiKey: string, url: string): Record<string, string> {
+export function buildAnthropicHeaders(
+  apiKey: string,
+  url: string,
+  options?: { promptCacheTtl?: PromptCacheTtl },
+): Record<string, string> {
   const base: Record<string, string> = {
     "Content-Type": JSON_CONTENT_TYPE,
   }
@@ -412,6 +583,27 @@ export function buildAnthropicHeaders(apiKey: string, url: string): Record<strin
     base["x-api-key"] = apiKey
     base["anthropic-version"] = "2023-06-01"
     base["anthropic-dangerous-direct-browser-access"] = "true"
+    if (options?.promptCacheTtl === "1h") {
+      base["anthropic-beta"] = ANTHROPIC_EXTENDED_CACHE_TTL_BETA
+    }
   }
   return base
+}
+
+/**
+ * 基于实际序列化后的 Anthropic body 动态校准请求头：
+ * 非 Bearer 网关且 body 含任一 `ttl: "1h"` 断点时附带 `anthropic-beta`；否则移除，确保 Header/Body 协议严格一致。
+ */
+export function resolveAnthropicRequestHeaders(
+  baseHeaders: Record<string, string>,
+  url: string,
+  body: unknown,
+): Record<string, string> {
+  const next = { ...baseHeaders }
+  if (!requiresBearerAuth(url) && anthropicBodyUsesExtendedTtl(body)) {
+    next["anthropic-beta"] = ANTHROPIC_EXTENDED_CACHE_TTL_BETA
+  } else {
+    delete next["anthropic-beta"]
+  }
+  return next
 }

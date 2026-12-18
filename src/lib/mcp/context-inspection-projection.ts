@@ -278,6 +278,7 @@ function projectLlmConfig(llm: LlmConfig): PublicConfigProjection["llm"] {
     "localCliIsolation",
     "explicitProviderSelection",
     "apiMode",
+    "promptCacheTtl",
     "azureApiVersion",
     "azureModelFamily",
   ] as const) {

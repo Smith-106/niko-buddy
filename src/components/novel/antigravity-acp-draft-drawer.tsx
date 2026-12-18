@@ -13,17 +13,32 @@
  *   and bumping `dataVersion`.
  */
 
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { ExternalLink, FileText, X } from "lucide-react"
+import { Database, ExternalLink, FileText, Loader2, ShieldCheck, Wrench, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   ChapterDraftDock,
   type ChapterDraftDockAdoptAndIngest,
 } from "@/components/layout/chapter-draft-dock"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
-import { acceptDraftAndIngest, createMainControlAcceptSeam, readDraftChapterNumber } from "@/lib/novel"
+import {
+  runMechanicalGateForMcp,
+  type MechanicalGateCompactReport,
+} from "@/lib/mcp/mechanical-gate"
+import {
+  acceptDraftAndIngest,
+  createMainControlAcceptSeam,
+  listChapterDrafts,
+  readDraftChapterNumber,
+} from "@/lib/novel"
+import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
+import {
+  buildMechanicalGateFixPrompt,
+  buildZeroKeySnapshotExtractionPrompt,
+} from "./antigravity-acp-handoff-helpers"
+import { AcpDraftDrawerReviewScorecard } from "./antigravity-acp-review-scorecard"
 
 export interface AntigravityAcpDraftDrawerProps {
   open: boolean
@@ -35,7 +50,258 @@ export interface AntigravityAcpDraftDrawerProps {
   onOpenMemory?: () => void
   onOpenExtractSettings?: () => void
   onOpenSnapshotIngest?: () => void
+  onPrefillFixPrompt?: (prompt: string) => void
   onAdopted?: (formalChapterPath: string) => void
+}
+
+function AcpDraftDrawerMechanicalGatePanel({
+  projectPath,
+  onPrefillFixPrompt,
+}: {
+  projectPath: string
+  onPrefillFixPrompt?: (prompt: string) => void
+}) {
+  const { t, i18n } = useTranslation()
+  const [gateBusy, setGateBusy] = useState(false)
+  const [gateError, setGateError] = useState<string | null>(null)
+  const [gateResult, setGateResult] = useState<{
+    draftId: string
+    chapterName: string
+    report: MechanicalGateCompactReport
+  } | null>(null)
+
+  const handleRunMechanicalGate = useCallback(async () => {
+    const trimmed = projectPath.trim()
+    if (!trimmed || gateBusy) return
+    setGateBusy(true)
+    setGateError(null)
+    try {
+      const drafts = await listChapterDrafts(trimmed)
+      const latestPending = drafts
+        .filter((d) => d.status !== "saved" && d.status !== "failed" && d.content?.trim())
+        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]
+      if (!latestPending) {
+        setGateResult(null)
+        setGateError(t("antigravityAcp.draftDrawer.noPendingDraftForGate"))
+        return
+      }
+      const chapterNumber = readDraftChapterNumber(latestPending.chapterName) ?? undefined
+      const report = await runMechanicalGateForMcp({
+        projectPath: trimmed,
+        text: latestPending.content,
+        chapterNumber,
+        detailLevel: "compact",
+      })
+      setGateResult({
+        draftId: latestPending.id,
+        chapterName: latestPending.chapterName,
+        report,
+      })
+    } catch (e) {
+      setGateError(toErrorMessage(e))
+    } finally {
+      setGateBusy(false)
+    }
+  }, [gateBusy, projectPath, t])
+
+  const handlePrefillGateFix = useCallback(() => {
+    if (!gateResult || !onPrefillFixPrompt) return
+    const prompt = buildMechanicalGateFixPrompt({
+      draftId: gateResult.draftId,
+      chapterName: gateResult.chapterName,
+      report: gateResult.report,
+      lang: i18n.language || "zh",
+    })
+    onPrefillFixPrompt(prompt)
+  }, [gateResult, i18n.language, onPrefillFixPrompt])
+
+  return (
+    <div className="border-b border-border/50 bg-muted/20 px-3 py-2 text-xs" data-testid="acp-draft-drawer-gate-panel">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <span className="inline-flex items-center gap-1 font-medium text-foreground">
+          <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+          {t("antigravityAcp.draftDrawer.zeroLlmGateTitle")}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-6 px-2 text-[11px]"
+          disabled={gateBusy || !projectPath.trim()}
+          onClick={() => void handleRunMechanicalGate()}
+          data-testid="acp-draft-drawer-run-gate-btn"
+        >
+          {gateBusy ? (
+            <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="mr-1 h-3 w-3" aria-hidden="true" />
+          )}
+          {t("antigravityAcp.draftDrawer.runGateBtn")}
+        </Button>
+      </div>
+      {gateError && (
+        <p className="mt-1.5 text-[11px] text-destructive" data-testid="acp-draft-drawer-gate-error">
+          {gateError}
+        </p>
+      )}
+      {gateResult && (
+        <div className="mt-2 space-y-1.5 rounded border border-border/60 bg-background/80 p-2" data-testid="acp-draft-drawer-gate-result">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="truncate font-medium text-foreground">{gateResult.chapterName}</span>
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                gateResult.report.verdict === "fail"
+                  ? "bg-destructive/15 text-destructive"
+                  : gateResult.report.verdict === "warning"
+                    ? "bg-warning/20 text-warning-foreground"
+                    : "bg-success/15 text-success-foreground"
+              }`}
+            >
+              {gateResult.report.verdict}
+            </span>
+          </div>
+          <div className="text-[11px] text-muted-foreground">
+            P0: {gateResult.report.summary.p0ErrorCount}E/{gateResult.report.summary.p0WarningCount}W · P1:{" "}
+            {gateResult.report.summary.p1ErrorCount}E/{gateResult.report.summary.p1WarningCount}W · Slop:{" "}
+            {gateResult.report.metricsSummary.slopClassification}
+          </div>
+          {gateResult.report.issues.length > 0 && (
+            <ul className="space-y-0.5 text-[11px] text-foreground">
+              {gateResult.report.issues.slice(0, 4).map((issue, idx) => (
+                <li key={`${issue.type}-${idx}`} className="truncate">
+                  <span className="font-mono text-[10px] text-primary">[{issue.priority}]</span>{" "}
+                  {issue.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {onPrefillFixPrompt && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="h-6 w-full text-[11px]"
+              onClick={handlePrefillGateFix}
+              data-testid="acp-draft-drawer-prefill-fix-btn"
+            >
+              <Wrench className="mr-1 h-3 w-3" aria-hidden="true" />
+              {t("antigravityAcp.draftDrawer.prefillFixBtn")}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AcpDraftDrawerHeader({
+  onOpenMainControlDrafts,
+  onClose,
+}: {
+  onOpenMainControlDrafts?: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex items-start justify-between gap-2 border-b border-border/60 px-3 py-2.5">
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <span className="truncate">{t("antigravityAcp.draftDrawer.title")}</span>
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          {t("antigravityAcp.draftDrawer.subtitle")}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        {onOpenMainControlDrafts && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-1.5 text-[11px] text-muted-foreground"
+            onClick={onOpenMainControlDrafts}
+            title={t("antigravityAcp.draftDrawer.openMainControl")}
+            aria-label={t("antigravityAcp.draftDrawer.openMainControl")}
+            data-testid="acp-draft-drawer-open-main-control"
+          >
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 w-6 p-0 text-muted-foreground"
+          onClick={onClose}
+          aria-label={t("antigravityAcp.draftDrawer.close")}
+          data-testid="acp-draft-drawer-close"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function AcpZeroKeyMemoryClosureBanner({
+  formalChapterPath,
+  chapterNumber,
+  language,
+  onPrefillFixPrompt,
+  onDismiss,
+}: {
+  formalChapterPath: string
+  chapterNumber: number | null
+  language: string
+  onPrefillFixPrompt: (prompt: string) => void
+  onDismiss: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      className="border-b border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+      data-testid="acp-draft-drawer-zero-key-memory-closure"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-warning-foreground">
+          {t("antigravityAcp.draftDrawer.zeroKeyMemoryTitle")}
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-5 w-5 p-0 text-muted-foreground"
+          onClick={onDismiss}
+          aria-label={t("antigravityAcp.draftDrawer.close")}
+        >
+          <X className="h-3 w-3" aria-hidden="true" />
+        </Button>
+      </div>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        {t("antigravityAcp.draftDrawer.zeroKeyMemoryDesc")}
+      </p>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="mt-1.5 h-6 w-full text-[11px]"
+        data-testid="acp-draft-drawer-zero-key-snapshot-btn"
+        onClick={() =>
+          onPrefillFixPrompt(
+            buildZeroKeySnapshotExtractionPrompt({
+              formalChapterPath,
+              chapterNumber,
+              lang: language || "zh",
+            }),
+          )
+        }
+      >
+        <Database className="mr-1 h-3 w-3" aria-hidden="true" />
+        {t("antigravityAcp.draftDrawer.zeroKeySnapshotBtn")}
+      </Button>
+    </div>
+  )
 }
 
 export function AntigravityAcpDraftDrawer({
@@ -48,16 +314,25 @@ export function AntigravityAcpDraftDrawer({
   onOpenMemory,
   onOpenExtractSettings,
   onOpenSnapshotIngest,
+  onPrefillFixPrompt,
   onAdopted,
 }: AntigravityAcpDraftDrawerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const [zeroKeyAdopted, setZeroKeyAdopted] = useState<{
+    formalChapterPath: string
+    chapterNumber: number | null
+  } | null>(null)
 
   const adoptionOwnerRef = useRef<object>({})
   const adoptionCoordinator = getChapterWriteCoordinator()
+
+  useEffect(() => {
+    setZeroKeyAdopted(null)
+  }, [projectPath])
 
   useEffect(() => {
     const owner = adoptionOwnerRef.current
@@ -73,7 +348,7 @@ export function AntigravityAcpDraftDrawer({
       const resolvedChapterNumber =
         input.chapterNumber
         ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined)
-      return acceptDraftAndIngest({
+      const outcome = await acceptDraftAndIngest({
         projectPath: input.projectPath,
         formalChapterPath: input.formalChapterPath,
         draftId: input.draftId,
@@ -109,6 +384,15 @@ export function AntigravityAcpDraftDrawer({
         novelConfig,
         llmConfig,
       })
+      if (outcome.ingest === "skipped-no-model") {
+        setZeroKeyAdopted({
+          formalChapterPath: outcome.formalChapterPath,
+          chapterNumber: resolvedChapterNumber ?? null,
+        })
+      } else {
+        setZeroKeyAdopted(null)
+      }
+      return outcome
     },
     [adoptionCoordinator, llmConfig, novelConfig, t],
   )
@@ -131,44 +415,27 @@ export function AntigravityAcpDraftDrawer({
       data-testid="acp-draft-drawer"
       className="flex h-full w-80 shrink-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-card/95 lg:w-96"
     >
-      <div className="flex items-start justify-between gap-2 border-b border-border/60 px-3 py-2.5">
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <FileText className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-            <span className="truncate">{t("antigravityAcp.draftDrawer.title")}</span>
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            {t("antigravityAcp.draftDrawer.subtitle")}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {onOpenMainControlDrafts && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-6 px-1.5 text-[11px] text-muted-foreground"
-              onClick={onOpenMainControlDrafts}
-              title={t("antigravityAcp.draftDrawer.openMainControl")}
-              aria-label={t("antigravityAcp.draftDrawer.openMainControl")}
-              data-testid="acp-draft-drawer-open-main-control"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 w-6 p-0 text-muted-foreground"
-            onClick={onClose}
-            aria-label={t("antigravityAcp.draftDrawer.close")}
-            data-testid="acp-draft-drawer-close"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </div>
-      </div>
+      <AcpDraftDrawerHeader onOpenMainControlDrafts={onOpenMainControlDrafts} onClose={onClose} />
+
+      <AcpDraftDrawerMechanicalGatePanel
+        projectPath={projectPath}
+        onPrefillFixPrompt={onPrefillFixPrompt}
+      />
+
+      <AcpDraftDrawerReviewScorecard
+        projectPath={projectPath}
+        onPrefillFixPrompt={onPrefillFixPrompt}
+      />
+
+      {zeroKeyAdopted && onPrefillFixPrompt && (
+        <AcpZeroKeyMemoryClosureBanner
+          formalChapterPath={zeroKeyAdopted.formalChapterPath}
+          chapterNumber={zeroKeyAdopted.chapterNumber}
+          language={i18n.language || "zh"}
+          onPrefillFixPrompt={onPrefillFixPrompt}
+          onDismiss={() => setZeroKeyAdopted(null)}
+        />
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-1">
         <ChapterDraftDock

@@ -31,7 +31,7 @@ import {
 } from "./wiki-store-config"
 export type { AppActiveView }
 export type {
-  ChatDockPosition, SettingsCategoryId, CustomApiMode, AzureModelFamily, ReasoningMode, ReasoningConfig,
+  ChatDockPosition, SettingsCategoryId, CustomApiMode, AzureModelFamily, ReasoningMode, ReasoningConfig, PromptCacheTtl,
   SearchProvider, SerpApiEngine, SearXngCategory, SearchProviderOverride, SearchProviderConfigs, RerankConfig, SearchRecipeId,
   TaskPromptKey, NovelConfig, RevisionFeedbackWindowConfig, SavedModel, ProviderOverride, ProviderConfigs,
   FinalChapterSavePhase, FinalChapterSaveState, LintRunState, ReviewRunState, PendingEditorHighlight,

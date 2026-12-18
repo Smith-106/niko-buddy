@@ -202,6 +202,9 @@ export function buildResponsesBody(
   if (promptCacheKey && supportsOpenAiPromptCacheKey(config)) {
     body.prompt_cache_key = promptCacheKey
   }
+  if (shouldSendOpenAiPromptCacheRetention(config, overrides)) {
+    body.prompt_cache_retention = "24h"
+  }
   applyJsonSchemaOverride("responses", body, overrides?.jsonSchema)
 
   return body
@@ -247,6 +250,15 @@ function supportsOpenAiPromptCacheKey(config: LlmConfig): boolean {
     return false
   }
   return true
+}
+
+/** 仅官方 OpenAI 通道且显式开启 1h 长缓存时启用 `prompt_cache_retention: "24h"`，默认 5m 零漂移。 */
+export function shouldSendOpenAiPromptCacheRetention(
+  config: Pick<LlmConfig, "provider" | "promptCacheTtl">,
+  overrides?: Pick<RequestOverrides, "promptCacheTtl">,
+): boolean {
+  if (config.provider !== "openai") return false
+  return (overrides?.promptCacheTtl ?? config.promptCacheTtl) === "1h"
 }
 
 function isDeepSeekEndpoint(config: LlmConfig): boolean {
@@ -330,6 +342,9 @@ export function buildOpenAiCompatibleBody(
   const promptCacheKey = normalizePromptCacheKey(overrides?.promptCacheKey)
   if (promptCacheKey && supportsOpenAiPromptCacheKey(config)) {
     body.prompt_cache_key = promptCacheKey
+  }
+  if (shouldSendOpenAiPromptCacheRetention(config, overrides)) {
+    body.prompt_cache_retention = "24h"
   }
   adaptOpenAiStrictCompletionBody(config, body)
   adaptKimiBody(config, body)

@@ -1,11 +1,17 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
+import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Copy, Download, Loader2, RefreshCw } from "lucide-react"
+import { Check, Copy, Download, Loader2, RefreshCw, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { McpToolProfile, WriterPluginStatus } from "@/lib/antigravity-acp-client"
 import type { AntigravityMcpConfigWriteResult } from "@/commands/mcp-server"
+import {
+  SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET,
+  SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET,
+} from "@/components/novel/antigravity-acp-ecosystem-helpers"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { ANTIGRAVITY_PROFILE_META } from "./use-external-control"
 
 function AntigravityStatusBanners({
@@ -109,22 +115,22 @@ function AntigravitySingleProfileControls({
         >
           <option value="full-legacy">
             {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-              defaultValue: "Full legacy (56 tools · ?profile=full-legacy)",
+              defaultValue: "Full legacy (98 tools · ?profile=full-legacy)",
             })}
           </option>
           <option value="writer-sub">
             {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-              defaultValue: "Recommended: Writer compact (41 tools · ?profile=writer-sub)",
+              defaultValue: "Recommended: Writer compact (83 tools · ?profile=writer-sub)",
             })}
           </option>
           <option value="reviewer">
             {t("settings.sections.externalControl.antigravityProfileReviewer", {
-              defaultValue: "Reviewer (28 tools · ?profile=reviewer)",
+              defaultValue: "Reviewer (59 tools · ?profile=reviewer)",
             })}
           </option>
           <option value="architect">
             {t("settings.sections.externalControl.antigravityProfileArchitect", {
-              defaultValue: "Architect / outline (34 tools · ?profile=architect)",
+              defaultValue: "Architect / outline (74 tools · ?profile=architect)",
             })}
           </option>
         </select>
@@ -220,7 +226,7 @@ function AntigravityProfileSnippetSection({
         >
           <span className="inline-flex shrink-0 items-center rounded bg-background px-1.5 py-0.5 font-medium text-foreground ring-1 ring-border">
             {t("settings.sections.externalControl.antigravityDualBadge", {
-              defaultValue: "writer-sub (41) + reviewer (28)",
+              defaultValue: "writer-sub (83) + reviewer (59)",
             })}
           </span>
           <span className="min-w-0 flex-1 leading-relaxed">
@@ -469,6 +475,111 @@ function ExternalControlWriterPluginRow({
   )
 }
 
+function AntigravitySchemeBHardeningSection() {
+  const { t } = useTranslation()
+  const [copiedKey, setCopiedKey] = useState<"allowlist" | "hook" | null>(null)
+
+  const handleCopySnippet = useCallback((kind: "allowlist" | "hook", text: string) => {
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedKey(kind)
+        window.setTimeout(() => {
+          setCopiedKey((prev) => (prev === kind ? null : prev))
+        }, 1800)
+      })
+      .catch((err) => {
+        logger.warn("ExternalControlAntigravityCard", "copy Scheme B snippet failed", {
+          error: toErrorMessage(err),
+        })
+        setCopiedKey(null)
+      })
+  }, [])
+
+  return (
+    <details
+      data-testid="external-control-antigravity-hardening-card"
+      className="rounded-md border border-border/60 bg-background/60 px-3 py-2 text-xs"
+    >
+      <summary className="flex cursor-pointer items-center gap-1.5 font-medium text-foreground">
+        <ShieldCheck className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+        <span>
+          {t("settings.sections.externalControl.schemeBHardeningTitle", {
+            defaultValue:
+              "Scheme B Hardening: Read-only Reviewer Allowlist & Optional Draft-First PreToolUse Guard",
+          })}
+        </span>
+      </summary>
+      <div className="mt-2 space-y-2.5 text-[11px] text-muted-foreground">
+        <p>
+          {t("settings.sections.externalControl.schemeBHardeningHint", {
+            defaultValue:
+              "The niko-buddy-writer plugin stays 100% pure-declarative (.json/.md, zero scripts). If you run native Antigravity CLI/IDE (Scheme B) directly, you may optionally copy the read-only reviewer allowlist or filesystem PreToolUse guard below into your local .agents/ settings.",
+          })}
+        </p>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">
+              {t("settings.sections.externalControl.schemeBAllowlistLabel", {
+                defaultValue: "1. Zero-prompt read-only reviewer allowlist (mcp(niko-buddy-reviewer/*))",
+              })}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => handleCopySnippet("allowlist", SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET)}
+              data-testid="external-control-copy-scheme-b-allowlist"
+            >
+              {copiedKey === "allowlist" ? (
+                <Check className="mr-1 h-3 w-3 text-success-foreground" aria-hidden="true" />
+              ) : (
+                <Copy className="mr-1 h-3 w-3" aria-hidden="true" />
+              )}
+              {copiedKey === "allowlist"
+                ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
+                : t("settings.sections.externalControl.schemeBCopySnippet", { defaultValue: "Copy" })}
+            </Button>
+          </div>
+          <pre className="overflow-x-auto rounded bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+            {SCHEME_B_REVIEWER_ALLOWLIST_SNIPPET}
+          </pre>
+        </div>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground">
+              {t("settings.sections.externalControl.schemeBPreToolHookLabel", {
+                defaultValue: "2. Optional .agents/hooks.json PreToolUse Draft-first mechanical guard",
+              })}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => handleCopySnippet("hook", SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET)}
+              data-testid="external-control-copy-scheme-b-hook"
+            >
+              {copiedKey === "hook" ? (
+                <Check className="mr-1 h-3 w-3 text-success-foreground" aria-hidden="true" />
+              ) : (
+                <Copy className="mr-1 h-3 w-3" aria-hidden="true" />
+              )}
+              {copiedKey === "hook"
+                ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
+                : t("settings.sections.externalControl.schemeBCopySnippet", { defaultValue: "Copy" })}
+            </Button>
+          </div>
+          <pre className="overflow-x-auto rounded bg-muted px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+            {SCHEME_B_DRAFT_FIRST_PRETOOL_HOOK_SNIPPET}
+          </pre>
+        </div>
+      </div>
+    </details>
+  )
+}
+
 export interface ExternalControlAntigravityCardProps {
   hasProject: boolean
   projectPath: string | null
@@ -641,6 +752,7 @@ export function ExternalControlAntigravityCard({
         onSyncProjectWriterPlugin={onSyncProjectWriterPlugin}
         onInstallGlobalWriterPlugin={onInstallGlobalWriterPlugin}
       />
+      <AntigravitySchemeBHardeningSection />
     </div>
   )
 }

@@ -6,14 +6,25 @@
  * - 真实调用需要 novelMode / provider 配置 / 上下文包，属于应用侧装配职责；
  * - 单测与真实联调可分别注入。
  *
- * Draft-first 不受影响：score_chapter 只读、revise_chapter 只返回文本不落盘、
- * run_chapter_workflow 的正文也只回到调用方，持久化仍需 write_chapter + 用户确认。
+ * Draft-first 不受影响：score_chapter 只读；revise_chapter 在 content 模式下只返回文本不落盘，
+ * 在 draftId 模式下派生新的 pending 草稿（仍需用户确认后才采纳写入正式章）；
+ * run_chapter_workflow 的草稿同样只落 pending，不直写正式章节与正式记忆。
  */
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { LlmConfig } from "@/types/app-config"
+import { sha256Text } from "@/lib/context-hub/fingerprint"
+import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
+import {
+  buildCanonPoolSystemBlock,
+  buildProjectCanonPool,
+  type ProjectCanonPool,
+} from "@/lib/stable-prefix"
+import type { ChatMessage } from "@/lib/llm-providers"
 import { runSixDimensionReview, reviewChapterDimension, SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
+import { readChapterDraftById, writeDraft } from "./draft-manager"
 import type { ContextPack } from "./context-engine"
+import { renderCanonRulesBaseForStablePrefix } from "./context-engine-prompt"
 import { streamChatManaged } from "@/lib/llm-stream"
 
 export interface MainControlQualityOptions {
@@ -85,16 +96,47 @@ async function realSixDimScore(options: MainControlQualityOptions, content: stri
   return dims
 }
 
+function buildCanonPoolFromPack(contextPack?: ContextPack): ProjectCanonPool | undefined {
+  if (!contextPack) return undefined
+  const canonRulesBase = renderCanonRulesBaseForStablePrefix(contextPack)
+  return canonRulesBase ? buildProjectCanonPool({ canonRulesBase }) : undefined
+}
+
+/**
+ * 构造热池 B 定向改稿消息：
+ * - 若有 ProjectCanonPool，将其作为 system[0] BP1 缓存块（与写作/审校逐字节共享）；
+ * - 待改正文前置为 user[0]（cacheControl: true），修改要求 brief 后置为非缓存块 user[1]。
+ */
+export function buildReviseMessages(
+  content: string,
+  brief: string,
+  canonPool?: ProjectCanonPool,
+): ChatMessage[] {
+  const canonBlock = buildCanonPoolSystemBlock(canonPool)
+  const systemContent: ChatMessage["content"] = canonBlock
+    ? [canonBlock, { type: "text", text: REVISE_SYSTEM_PROMPT }]
+    : REVISE_SYSTEM_PROMPT
+  return [
+    { role: "system", content: systemContent },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: `待改正文：\n${content}\n\n`, cacheControl: true },
+        { type: "text", text: `修改要求（brief）：\n${brief}` },
+      ],
+    },
+  ]
+}
+
 /** 真实定向重写：一次非流式聚合的聊天调用，只返回文本。 */
 async function realRevise(options: MainControlQualityOptions, content: string, brief: string): Promise<string> {
   let text = ""
   let failure: Error | undefined
+  const canonPool = buildCanonPoolFromPack(options.contextPack)
+  const messages = buildReviseMessages(content, brief, canonPool)
   await streamChatManaged(
     options.llmConfig,
-    [
-      { role: "system", content: REVISE_SYSTEM_PROMPT },
-      { role: "user", content: `修改要求（brief）：\n${brief}\n\n待改正文：\n${content}` },
-    ],
+    messages,
     {
       onToken: (token) => {
         text += token
@@ -105,7 +147,9 @@ async function realRevise(options: MainControlQualityOptions, content: string, b
       },
     },
     options.signal,
-    undefined,
+    {
+      promptCacheKey: buildPoolBCacheKey(options.projectPath), workspaceRole: "revise",
+    },
     { source: "MainControlQuality" },
   )
   if (failure) throw failure
@@ -115,36 +159,47 @@ async function realRevise(options: MainControlQualityOptions, content: string, b
 }
 
 /**
- * 逐维真实评分（给定上下文包）：不重建上下文包，每维一次两阶段 LLM 评审。
- * 一维失败不影响其它维；全部失败时与全链路径一致地报错，不静默造分。
+ * 逐维真实评分（给定上下文包）：不重建上下文包，先单路预热第 1 维写入共享前缀缓存，
+ * 再以 2 并发 worker 执行剩余 5 维；一维失败不影响其它维，全部失败时如实报错。
  */
 async function scoreWithContextPack(
   options: MainControlQualityOptions & { contextPack: ContextPack },
   content: string,
 ): Promise<Record<string, number>> {
   const dimensions = Object.values(SIX_REVIEW_DIMENSIONS)
-  // 限流 2 并发：每维是一次两阶段真实评审，六维齐发会打满网关连接
-  // （实测触发「超过 20 秒无响应」的假超时）。
+  const canonPool = buildCanonPoolFromPack(options.contextPack)
+  const reviewCacheKey = buildPoolBCacheKey(options.projectPath)
   const outcomes: PromiseSettledResult<{ score: number; executionFailed?: boolean }>[] = new Array(dimensions.length)
-  let cursor = 0
+  const runAt = async (index: number) => {
+    try {
+      const result = await reviewChapterDimension({
+        llmConfig: options.llmConfig,
+        contextPack: options.contextPack,
+        chapterContent: content,
+        dimension: dimensions[index],
+        signal: options.signal,
+        ...(canonPool ? { canonPool } : {}),
+        promptCacheKey: reviewCacheKey,
+      })
+      outcomes[index] = { status: "fulfilled", value: result }
+    } catch (reason) {
+      outcomes[index] = { status: "rejected", reason }
+    }
+  }
+  // 1 路预热写入缓存，再 2 并发限流跑剩余维度
+  if (dimensions.length > 0) {
+    await runAt(0)
+  }
+  let cursor = 1
   const worker = async () => {
     while (cursor < dimensions.length) {
       const index = cursor++
-      try {
-        const result = await reviewChapterDimension({
-          llmConfig: options.llmConfig,
-          contextPack: options.contextPack,
-          chapterContent: content,
-          dimension: dimensions[index],
-          signal: options.signal,
-        })
-        outcomes[index] = { status: "fulfilled", value: result }
-      } catch (reason) {
-        outcomes[index] = { status: "rejected", reason }
-      }
+      await runAt(index)
     }
   }
-  await Promise.all([worker(), worker()])
+  if (dimensions.length > 1) {
+    await Promise.all([worker(), worker()])
+  }
   const dims: Record<string, number> = {}
   const failedKeys: string[] = []
   const failures: string[] = []
@@ -193,6 +248,31 @@ export function createMainControlQualityDeps(options: MainControlQualityOptions)
     },
     reviseChapter: (content, brief) =>
       options.rewrite ? options.rewrite(content, brief) : realRevise(options, content, brief),
+    loadDraft: async (draftId) => {
+      const draft = await readChapterDraftById(options.projectPath, draftId)
+      if (!draft) return null
+      return {
+        id: draft.id,
+        chapterName: draft.chapterName,
+        content: draft.content,
+        sha256: await sha256Text(draft.content),
+        revisionRound: draft.revisionRound,
+      }
+    },
+    saveRevisedDraft: async ({ parentDraftId, chapterName, content, revisionRound }) => {
+      const saved = await writeDraft(options.projectPath, chapterName, content, {
+        parentDraftId,
+        revisionRound,
+        sourceConversationId: "main-control:revise_chapter",
+      })
+      return {
+        id: saved.id,
+        chapterName: saved.chapterName,
+        sha256: await sha256Text(saved.content),
+        words: saved.content.length,
+        revisionRound: saved.revisionRound ?? revisionRound,
+      }
+    },
   }
 }
 

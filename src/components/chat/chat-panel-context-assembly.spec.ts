@@ -265,4 +265,37 @@ describe("assembleChatContext", () => {
       }),
     )
   })
+
+  it("K-05: 同一项目先问设定(qa)再写章(write_chapter)，两轮 system[0] base 缓存块逐字节一致", async () => {
+    mocks.buildContextPack.mockResolvedValue({ characterAuras: "" })
+    mocks.renderCanonRulesBaseForStablePrefix.mockReturnValue("## 世界规则基线\n正史铁律不可违背")
+
+    const qaRes = await assembleChatContext(
+      makeParams({
+        text: "请解释一下青石镇的历史设定",
+        novelMode: true,
+        effectiveTaskRoute: { intent: "general_qa" as never, confidence: 1, extractedParams: {} },
+      }).params,
+    )
+    const writeRes = await assembleChatContext(
+      makeParams({
+        text: "请写第3章正文",
+        novelMode: true,
+        effectiveTaskRoute: { chapterNumber: 3, intent: "write_chapter", confidence: 1, extractedParams: {} },
+      }).params,
+    )
+
+    expect(qaRes.cancelled).toBe(false)
+    expect(writeRes.cancelled).toBe(false)
+    if (qaRes.cancelled || writeRes.cancelled) return
+    const qaBlocks = qaRes.systemMessages[0]!.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+    const writeBlocks = writeRes.systemMessages[0]!.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+    expect(Array.isArray(qaBlocks)).toBe(true)
+    expect(Array.isArray(writeBlocks)).toBe(true)
+    expect(qaBlocks[0]).toEqual(writeBlocks[0])
+    expect(qaBlocks[0]!.cacheControl).toBe(true)
+    expect(writeBlocks.length).toBeGreaterThanOrEqual(3)
+    expect(writeBlocks[1]!.cacheControl).toBe(true)
+    expect(writeBlocks[writeBlocks.length - 1]!.cacheControl).toBeUndefined()
+  })
 })

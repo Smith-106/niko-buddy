@@ -1,8 +1,13 @@
 import type { TFunction } from "i18next"
-import { CircleAlert, Flame, Loader2, Play, Sparkles, Square, Wand2 } from "lucide-react"
-import type { MainControlStep } from "@/lib/novel/control-plane"
+import { Bot, CircleAlert, Flame, Loader2, Play, Route, Settings2, Sparkles, Square, Wand2 } from "lucide-react"
+import type { MainControlProviderGap, MainControlStep } from "@/lib/novel/control-plane"
 import { cn } from "@/lib/utils"
 import { MainControlAutonomyBar } from "./main-control-autonomy-bar"
+import {
+  MainControlEngineSwitcher,
+  type MainControlEngineMode,
+} from "./main-control-acp-embedded"
+import { MainControlZeroKeyStewardBar } from "./main-control-zero-key-steward-bar"
 import type { MainControlTab } from "./main-control-handoff"
 import {
   PLAN_BLUEPRINT_NOTICE_KEYS,
@@ -15,10 +20,14 @@ import {
 export function MainControlHeaderAndTabs({
   tab,
   setTab,
+  engineMode,
+  onEngineModeChange,
   t,
 }: {
   tab: MainControlTab
   setTab: (next: MainControlTab) => void
+  engineMode?: MainControlEngineMode
+  onEngineModeChange?: (next: MainControlEngineMode) => void
   t: TFunction
 }) {
   return (
@@ -31,12 +40,13 @@ export function MainControlHeaderAndTabs({
         </div>
         <MainControlAutonomyBar />
       </div>
-      <div
-        className="flex items-center gap-1"
-        role="tablist"
-        aria-label={t("mainControl.tabsLabel")}
-        data-testid="main-control-tabs"
-      >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex items-center gap-1"
+          role="tablist"
+          aria-label={t("mainControl.tabsLabel")}
+          data-testid="main-control-tabs"
+        >
         {(
           [
             { key: "run", labelKey: "mainControl.tabRun" },
@@ -77,6 +87,14 @@ export function MainControlHeaderAndTabs({
             {t(item.labelKey)}
           </button>
         ))}
+        </div>
+        {engineMode && onEngineModeChange ? (
+          <MainControlEngineSwitcher
+            engineMode={engineMode}
+            onChange={onEngineModeChange}
+            t={t}
+          />
+        ) : null}
       </div>
     </>
   )
@@ -357,6 +375,125 @@ export function MainControlStatusNotices(props: {
         </p>
       ) : null}
     </>
+  )
+}
+
+export function MainControlProviderGapBanner(props: {
+  gap: MainControlProviderGap
+  hasProject: boolean
+  projectPath?: string
+  onUseInlineAcp?: () => void
+  onOpenAntigravityAcp: () => void
+  onOpenLlmSettings: () => void
+  onOpenExternalControl: () => void
+  onOpenModelRoutes: () => void
+  t: TFunction
+}) {
+  const {
+    gap,
+    hasProject,
+    projectPath = "",
+    onUseInlineAcp,
+    onOpenAntigravityAcp,
+    onOpenLlmSettings,
+    onOpenExternalControl,
+    onOpenModelRoutes,
+    t,
+  } = props
+  const modelLabel = gap.model || t("settings.sections.llm.emptyValue")
+  const isRetiredAgy = gap.kind === "antigravity_cli_retired"
+  const isCliNoTools = gap.kind === "cli_no_tools"
+  const isNoUsableLlm = gap.kind === "no_usable_llm"
+
+  return (
+    <div
+      role="status"
+      data-testid="main-control-provider-gap-banner"
+      data-gap-kind={gap.kind}
+      className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-warning/50 bg-warning/10 px-3 py-2.5 text-xs"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning-foreground" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="font-medium text-warning-foreground">
+            {t(`mainControl.providerGap.${gap.kind}.title`, { provider: gap.provider, model: modelLabel })}
+          </div>
+          <p className="leading-relaxed text-muted-foreground">
+            {t(`mainControl.providerGap.${gap.kind}.desc`, { provider: gap.provider, model: modelLabel })}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {onUseInlineAcp ? (
+          <button
+            type="button"
+            onClick={onUseInlineAcp}
+            disabled={!hasProject}
+            title={!hasProject ? t("mainControl.providerGap.openAcpNoProjectTitle") : undefined}
+            data-testid="main-control-gap-use-inline-acp"
+            className="flex h-7 items-center gap-1 rounded-md border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("mainControl.providerGap.useInlineAcpBtn")}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={onOpenAntigravityAcp}
+          disabled={!hasProject}
+          title={!hasProject ? t("mainControl.providerGap.openAcpNoProjectTitle") : undefined}
+          data-testid="main-control-gap-open-acp"
+          className={cn(
+            "flex h-7 items-center gap-1 rounded-md border px-2 text-xs disabled:cursor-not-allowed disabled:opacity-50",
+            isRetiredAgy
+              ? "border-primary bg-primary font-medium text-primary-foreground hover:bg-primary/90"
+              : "border-border bg-background hover:bg-accent",
+          )}
+        >
+          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t("mainControl.providerGap.openAcpBtn")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenLlmSettings}
+          data-testid="main-control-gap-open-llm"
+          className={cn(
+            "flex h-7 items-center gap-1 rounded-md border px-2 text-xs",
+            !isRetiredAgy
+              ? "border-primary bg-primary font-medium text-primary-foreground hover:bg-primary/90"
+              : "border-border bg-background hover:bg-accent",
+          )}
+        >
+          <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t("mainControl.providerGap.openLlmSettingsBtn")}</span>
+        </button>
+        {isCliNoTools ? (
+          <button
+            type="button"
+            onClick={onOpenExternalControl}
+            data-testid="main-control-gap-open-external-control"
+            className="flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs hover:bg-accent"
+          >
+            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("mainControl.providerGap.openExternalControlBtn")}</span>
+          </button>
+        ) : null}
+        {isNoUsableLlm ? (
+          <button
+            type="button"
+            onClick={onOpenModelRoutes}
+            data-testid="main-control-gap-open-model-routes"
+            className="flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs hover:bg-accent"
+          >
+            <Route className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("mainControl.providerGap.openModelRoutesBtn")}</span>
+          </button>
+        ) : null}
+      </div>
+      {hasProject && projectPath.trim() && (isNoUsableLlm || isRetiredAgy || isCliNoTools) ? (
+        <MainControlZeroKeyStewardBar projectPath={projectPath} t={t} />
+      ) : null}
+    </div>
   )
 }
 

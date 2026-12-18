@@ -266,6 +266,30 @@ describe("MCP 工具回路", () => {
     expect(result.failedAgents).toEqual([])
     expect(result.successfulAgents).toEqual(["a1", "a2"])
   })
+
+  it("C-12: 自动过滤 write/action/confirm 类 MCP 工具，W2 大纲子智能体绝不拿到写权限", async () => {
+    const { runMcpToolLoop } = await import("@/lib/mcp/agent-consumer")
+    vi.mocked(runMcpToolLoop).mockClear()
+
+    await runOutlineMultiAgentGeneration({
+      llmConfig: { provider: "mock" } as never,
+      userRequest: "生成第一卷大纲",
+      contextPack: makePack(),
+      plan: makePlan(),
+      maxConcurrency: 1,
+      onStatusChange: () => {},
+      mcpTools: [
+        { name: "read_lore", description: "read", category: "read", permission: "auto" },
+        { name: "write_chapter", description: "write", category: "write", permission: "confirm" },
+        { name: "steward_mutate", description: "action", category: "action", permission: "auto" },
+        { name: "confirm_tool", description: "confirm", category: "read", permission: "confirm" },
+      ] as never,
+    })
+
+    expect(vi.mocked(runMcpToolLoop)).toHaveBeenCalled()
+    const passedTools = vi.mocked(runMcpToolLoop).mock.calls[0]?.[0]?.mcpTools ?? []
+    expect(passedTools.map((t) => t.name)).toEqual(["read_lore"])
+  })
 })
 
 describe("failover 与错误透传", () => {

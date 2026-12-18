@@ -1,6 +1,7 @@
 import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { isFileNotFoundError, toErrorMessage } from "@/lib/utils"
+import { sanitizeContextWithFirewall } from "./context-firewall"
 
 export type DismantlingChapterStatus = "pending" | "running" | "done" | "failed"
 
@@ -391,9 +392,22 @@ export function buildDismantlingReferenceDirective(input: {
   structureMemory: string[]
 }): string {
   if (input.structureMemory.length === 0) return ""
+  const safeTitle = sanitizeContextWithFirewall(input.title, {
+    sourceType: "external_import",
+    trustGrade: "reference_only",
+  }).sanitizedText.trim() || "外部参考作品"
+  const safeItems = input.structureMemory
+    .map((item) =>
+      sanitizeContextWithFirewall(item, {
+        sourceType: "external_import",
+        trustGrade: "reference_only",
+      }).sanitizedText.trim(),
+    )
+    .filter(Boolean)
+  if (safeItems.length === 0) return ""
   return [
     "## 参考拆文结构",
-    `当前用户选择参考拆文作品：${input.title}`,
+    `当前用户选择参考拆文作品：${safeTitle}`,
     "",
     "使用规则：",
     "- 只学习节奏、冲突推进、爽点安排和章节钩子。",
@@ -401,7 +415,7 @@ export function buildDismantlingReferenceDirective(input: {
     "- 拆文结构不是当前小说记忆，不得把它当成当前小说已经发生的事实。",
     "",
     "可参考的结构记忆：",
-    ...input.structureMemory.map((item) => `- ${item}`),
+    ...safeItems.map((item) => `- ${item}`),
   ].join("\n")
 }
 

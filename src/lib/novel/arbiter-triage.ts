@@ -1,3 +1,5 @@
+import { estimateTokens } from "@/lib/token-estimator"
+
 /**
  * arbiter-triage.ts — MOD-09 Arbiter 干预分诊器、零 LLM 历史压缩与高精度 CJK Token 估算。
  *
@@ -103,11 +105,9 @@ const HOT_FIX_TEXT_RE =
   /局部|热修|hot_fix|hotfix|这一段|该段|这句|第\s*\d+\s*段|措辞|用词|错别字|标点|微调|细节瑕疵|顺一下|润色|去AI味|小瑕疵|替换/i
 
 /**
- * 高精度 CJK token 估算：
- * - 汉字（CJK 统一表意文字）：约 1.5 字/token（≈0.67 token/字）
- * - 全角/中文标点：约 2 符号/token
- * - ASCII 字母数字/符号：约 4 字符/token
- * - 连续空白折叠后按 8 字符/token 计
+ * 统一 CJK token 估算明细：
+ * 保留字符分类计数（汉字 / 全角标点 / ASCII / 空白）供诊断观察，
+ * `estimatedTokens` 统一委托给 `@/lib/token-estimator` 单一校准真源，消除多口径漂移。
  */
 export function estimateCjkTokensBreakdown(text: string): CjkTokenBreakdown {
   if (!text) {
@@ -123,19 +123,18 @@ export function estimateCjkTokensBreakdown(text: string): CjkTokenBreakdown {
   const cjkPunctuation = (text.match(/[\u3000-\u303f\uff00-\uffef]/g) ?? []).length
   const whitespaceChars = (text.match(/\s/g) ?? []).length
   const asciiChars = Math.max(0, text.length - cjkIdeographs - cjkPunctuation - whitespaceChars)
-  const raw = cjkIdeographs / 1.5 + cjkPunctuation / 2 + asciiChars / 4 + whitespaceChars / 8
   return {
     cjkIdeographs,
     cjkPunctuation,
     asciiChars,
     whitespaceChars,
-    estimatedTokens: Math.max(1, Math.ceil(raw)),
+    estimatedTokens: estimateTokens(text),
   }
 }
 
-/** 返回高精度 CJK token 估算整数（空串返回 0）。 */
+/** 返回统一校准口径的 token 估算整数（空串返回 0）。 */
 export function estimateCjkTokens(text: string): number {
-  return estimateCjkTokensBreakdown(text).estimatedTokens
+  return estimateTokens(text)
 }
 
 function formatEntryOneLine(entry: CompactableStoreEntry, highFidelity: boolean): string {

@@ -128,6 +128,7 @@ export interface NovelOutlineChatConversationPort {
 
 export interface NovelOutlineChatStatePort {
   loaded: boolean
+  loadedProjectPath?: string | null
   loadFromDisk: () => Promise<void>
   conversations: NovelOutlineChatConversationPort[]
 }

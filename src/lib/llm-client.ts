@@ -220,7 +220,7 @@ export function clampMaxConcurrency(value: unknown): number | undefined {
 }
 
 /**
- * 进程内 prompt 缓存诊断环形缓冲（上限 32 条）。
+ * 进程内 prompt 缓存诊断环形缓冲（上限 128 条）。
  *
  * 它存在的意义不是存历史，而是算 startGapMs / idleGapMs：只有持有同前缀的
  * 上一次请求，才能判断本次「本该命中缓存」还是「缓存已过期」。这两个值随
@@ -253,7 +253,7 @@ export function __resetRequestTraceCollectorForTest(): void {
 }
 
 /**
- * 返回进程内请求缓存追踪缓冲的只读深拷贝快照（最多保留最近 32 条）。
+ * 返回进程内请求缓存追踪缓冲的只读深拷贝快照（最多保留最近 128 条）。
  */
 export function getLlmRequestTraceSnapshot(): LlmRequestTraceSnapshot {
   return llmRequestTraceCollector.snapshot()
@@ -838,8 +838,8 @@ async function streamChatHeld(
   let metricsErrorKind: string | undefined
   let metricsInputTokens = 0
   let metricsOutputTokens = 0
-  let metricsCachedInputTokens = 0
-  let metricsCacheWriteInputTokens = 0
+  let metricsCachedInputTokens: number | undefined
+  let metricsCacheWriteInputTokens: number | undefined
   let metricsFirstResponseAt: number | undefined
 
   // Prompt 缓存前缀指纹：异步发起、不阻塞上游 HTTP fetch/stream，流结束后在 recordMetric 中汇合落盘。
@@ -862,7 +862,7 @@ async function streamChatHeld(
     try {
       const trace = buildLlmRequestCacheTrace({
         config: resolvedLocal,
-        ...(requestOverrides?.traceRunId ? { traceRunId: requestOverrides.traceRunId } : {}),
+        ...(requestOverrides?.traceRunId ? { traceRunId: requestOverrides.traceRunId } : {}), ...(requestOverrides ? { overrides: requestOverrides } : {}),
         ...cachePrefix,
         startedAt: metricsStart,
         finishedAt,
@@ -870,8 +870,8 @@ async function streamChatHeld(
         usage: {
           ...(metricsInputTokens > 0 ? { inputTokens: metricsInputTokens } : {}),
           ...(metricsOutputTokens > 0 ? { outputTokens: metricsOutputTokens } : {}),
-          ...(metricsCachedInputTokens > 0 ? { cachedInputTokens: metricsCachedInputTokens } : {}),
-          ...(metricsCacheWriteInputTokens > 0 ? { cacheWriteInputTokens: metricsCacheWriteInputTokens } : {}),
+          ...(metricsCachedInputTokens !== undefined ? { cachedInputTokens: metricsCachedInputTokens } : {}),
+          ...(metricsCacheWriteInputTokens !== undefined ? { cacheWriteInputTokens: metricsCacheWriteInputTokens } : {}),
         },
         status: metricsErrorKind === undefined
           ? "success"
@@ -919,8 +919,8 @@ async function streamChatHeld(
         ? { inputTokens: metricsInputTokens, outputTokens: metricsOutputTokens }
         : {}),
       // 缓存 token 保持顶层（metrics.jsonl 新旧同构）；cache.* 只放新增诊断
-      ...(metricsCachedInputTokens > 0 ? { cachedInputTokens: metricsCachedInputTokens } : {}),
-      ...(metricsCacheWriteInputTokens > 0 ? { cacheWriteInputTokens: metricsCacheWriteInputTokens } : {}),
+      ...(metricsCachedInputTokens !== undefined ? { cachedInputTokens: metricsCachedInputTokens } : {}),
+      ...(metricsCacheWriteInputTokens !== undefined ? { cacheWriteInputTokens: metricsCacheWriteInputTokens } : {}),
       ...(cacheDiagnostics ? { cache: cacheDiagnostics } : {}),
     })
   }
@@ -945,8 +945,18 @@ async function streamChatHeld(
       (usage) => {
         if (usage.input > 0) metricsInputTokens = usage.input
         if (usage.output > 0) metricsOutputTokens = usage.output
-        if (usage.cachedInput !== undefined && usage.cachedInput > 0) metricsCachedInputTokens = usage.cachedInput
-        if (usage.cacheWriteInput !== undefined && usage.cacheWriteInput > 0) metricsCacheWriteInputTokens = usage.cacheWriteInput
+        if (typeof usage.cachedInput === "number" && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
+          metricsCachedInputTokens =
+            metricsCachedInputTokens === undefined
+              ? usage.cachedInput
+              : Math.max(metricsCachedInputTokens, usage.cachedInput)
+        }
+        if (typeof usage.cacheWriteInput === "number" && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput > 0) {
+          metricsCacheWriteInputTokens =
+            metricsCacheWriteInputTokens === undefined
+              ? usage.cacheWriteInput
+              : Math.max(metricsCacheWriteInputTokens, usage.cacheWriteInput)
+        }
       },
     )
     try {
@@ -1018,12 +1028,18 @@ async function streamChatHeld(
   const slotHandle: SlotHandle = { release: null }
 
   try {
-    const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => ({
-      method: "POST",
-      headers: providerConfig.headers,
-      body: JSON.stringify(providerConfig.buildBody(nextMessages, wireOverrides)),
-      signal: combinedSignal,
-    })
+    const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => {
+      const payload = providerConfig.buildBody(nextMessages, wireOverrides)
+      const headers = providerConfig.buildHeaders
+        ? providerConfig.buildHeaders(payload, wireOverrides)
+        : providerConfig.headers
+      return {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: combinedSignal,
+      }
+    }
 
     const sendRequest = (requestInit: RequestInit): Promise<Response> =>
       sendRequestWithRetries(
@@ -1091,12 +1107,18 @@ async function streamChatHeld(
       if (!usage) return
       if (usage.input > 0) metricsInputTokens = usage.input
       if (usage.output > 0) metricsOutputTokens = usage.output
-      // 缓存指标可能为 0（未命中），需用 >0 判定避免把已有的非零值覆盖掉
-      if (usage.cachedInput !== undefined && usage.cachedInput > 0) {
-        metricsCachedInputTokens = usage.cachedInput
+      // 缓存指标可能为 0（未命中）：既要保留 0 供命中率统计计入 miss，又要避免后续帧的 0 覆盖已有非零值
+      if (typeof usage.cachedInput === "number" && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
+        metricsCachedInputTokens =
+          metricsCachedInputTokens === undefined
+            ? usage.cachedInput
+            : Math.max(metricsCachedInputTokens, usage.cachedInput)
       }
-      if (usage.cacheWriteInput !== undefined && usage.cacheWriteInput > 0) {
-        metricsCacheWriteInputTokens = usage.cacheWriteInput
+      if (typeof usage.cacheWriteInput === "number" && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput > 0) {
+        metricsCacheWriteInputTokens =
+          metricsCacheWriteInputTokens === undefined
+            ? usage.cacheWriteInput
+            : Math.max(metricsCacheWriteInputTokens, usage.cacheWriteInput)
       }
       callbacks.onUsage?.(usage)
     }

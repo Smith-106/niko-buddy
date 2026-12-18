@@ -470,8 +470,11 @@ describe("G2 多章闭环 E2E（Stub LLM + 真实磁盘文件系统）", () => {
       const lastCallMsgs = isolatedReviewerCalls[isolatedReviewerCalls.length - 1]
       expect(lastCallMsgs).toHaveLength(2)
       expect(lastCallMsgs.map((m) => m.role)).toEqual(["system", "user"])
-      expect(lastCallMsgs[1].content).toContain(chapterBodies[ch])
-      expect(lastCallMsgs[1].content).not.toContain("请带入之前写手历史")
+      const reviewUserText = Array.isArray(lastCallMsgs[1].content)
+        ? lastCallMsgs[1].content.map((b) => (b.type === "text" ? b.text : "")).join("\n")
+        : String(lastCallMsgs[1].content)
+      expect(reviewUserText).toContain(chapterBodies[ch])
+      expect(reviewUserText).not.toContain("请带入之前写手历史")
 
       // 人工确认采纳进入正式章节目录（autoIngestOnSave: false）
       const adoptRes = await adoptMainControlDraft({

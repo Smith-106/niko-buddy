@@ -34,6 +34,7 @@ import {
   getExternalDraftRevisionCount,
   loadNovelSessionStatus,
   syncExternalDraftToSessionStatus,
+  withProjectLock,
   type ChapterDraft,
   type DraftGateStatus,
 } from "@/lib/novel/control-plane"
@@ -119,64 +120,68 @@ export async function writeChapterDraft(
   const content = requireText(params.content, "content")
 
   // 章节级持久硬熔断检查（HARD_FUSE_LIMIT = 5）：仅 ENOENT 视作 0 轮，读异常/损坏 fail-closed 拒写（DEF-W2-014）。
+  // 同一 targetKey 加项目级 FIFO 互斥锁，避免多 Subagent 并发写同章绕过 HARD_FUSE_LIMIT；
+  // 不同章节保持并行，由 `.novel/status.json` CAS 重试环原子合流。
   const targetKey = externalDraftTargetKey(projectPath, chapterName)
-  const existingStatus = await loadStatusStrictForFuseCheck(projectPath)
-  const persistedCount = getExternalDraftRevisionCount(existingStatus, targetKey)
-  const hasPriorRevisionRecord = Boolean(
-    existingStatus?.external_draft_revisions
-    && Object.prototype.hasOwnProperty.call(existingStatus.external_draft_revisions, targetKey),
-  )
-  if (persistedCount >= HARD_FUSE_LIMIT) {
-    throw new Error(
-      `HARD_FUSE_LIMIT_EXCEEDED: 章节「${chapterName}」（${targetKey}）已达最大修订轮次（${persistedCount}/${HARD_FUSE_LIMIT}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
+  return withProjectLock(`draft-target:${normalizePath(projectPath)}:${targetKey}`, async () => {
+    const existingStatus = await loadStatusStrictForFuseCheck(projectPath)
+    const persistedCount = getExternalDraftRevisionCount(existingStatus, targetKey)
+    const hasPriorRevisionRecord = Boolean(
+      existingStatus?.external_draft_revisions
+      && Object.prototype.hasOwnProperty.call(existingStatus.external_draft_revisions, targetKey),
     )
-  }
+    if (persistedCount >= HARD_FUSE_LIMIT) {
+      throw new Error(
+        `HARD_FUSE_LIMIT_EXCEEDED: 章节「${chapterName}」（${targetKey}）已达最大修订轮次（${persistedCount}/${HARD_FUSE_LIMIT}），禁止通过 chapter.write 重置熔断，必须暂停自动修订并交由人工仲裁`,
+      )
+    }
 
-  const nextRevisionRound = hasPriorRevisionRecord ? persistedCount + 1 : 0
-  const sourceConversationId = trustedAdoptionGate ? "mcp:deep-chapter" : "mcp:chapter.write"
+    const nextRevisionRound = hasPriorRevisionRecord ? persistedCount + 1 : 0
+    const sourceConversationId = trustedAdoptionGate ? "mcp:deep-chapter" : "mcp:chapter.write"
 
-  const draft: ChapterDraft = await writeDraft(projectPath, chapterName, content, {
-    sourceConversationId,
-    ...(trustedAdoptionGate && { adoptionGate: trustedAdoptionGate }),
-    ...(params.partial === true ? { partial: true } : {}),
-    ...(nextRevisionRound >= 1 ? { revisionRound: nextRevisionRound } : {}),
-  })
-
-  // 路径必须与写入器同一个常量：手拼字符串会和真实落点漂移（`.qm-drafts` vs
-  // `.novel/drafts`），调用方拿到一个不存在的路径却以为写成功了。
-  const draftPath = `${normalizePath(projectPath)}/${DRAFTS_DIR}/${draft.id}.md`
-
-  // 桥接至 `.novel/status.json` 唯一真源（绝不覆盖运行中 Chat `.novel/drafts/` 会话）；
-  // 同步失败时 fail-closed 报错，严禁返回未计数的孤儿 draftId 绕过 5 轮熔断（DEF-W2-014）。
-  try {
-    await syncExternalDraftToSessionStatus({
-      projectPath,
-      draftId: draft.id,
-      draftPath,
-      chapterName: draft.chapterName,
-      chapterNumber: readDraftChapterNumber(draft.chapterName),
-      targetKey,
-      revisionRound: nextRevisionRound,
+    const draft: ChapterDraft = await writeDraft(projectPath, chapterName, content, {
       sourceConversationId,
+      ...(trustedAdoptionGate && { adoptionGate: trustedAdoptionGate }),
+      ...(params.partial === true ? { partial: true } : {}),
+      ...(nextRevisionRound >= 1 ? { revisionRound: nextRevisionRound } : {}),
     })
-  } catch (syncError) {
-    const detail = toErrorMessage(syncError)
-    logger.error(
-      "mcp:draft-actions",
-      `chapter.write status.json sync failed (fail-closed, draft ${draft.id}): ${detail}`,
-    )
-    throw new Error(
-      `HARD_FUSE_STATUS_SYNC_FAILED: 草稿 ${draft.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
-    )
-  }
 
-  return {
-    draftId: draft.id,
-    chapterName: draft.chapterName,
-    path: draftPath,
-    chars: content.length,
-    note: "已写入草稿区，尚未进入正式章节。需在应用内确认后才会回填正式正文。",
-  }
+    // 路径必须与写入器同一个常量：手拼字符串会和真实落点漂移（`.qm-drafts` vs
+    // `.novel/drafts`），调用方拿到一个不存在的路径却以为写成功了。
+    const draftPath = `${normalizePath(projectPath)}/${DRAFTS_DIR}/${draft.id}.md`
+
+    // 桥接至 `.novel/status.json` 唯一真源（绝不覆盖运行中 Chat `.novel/drafts/` 会话）；
+    // 同步失败时 fail-closed 报错，严禁返回未计数的孤儿 draftId 绕过 5 轮熔断（DEF-W2-014）。
+    try {
+      await syncExternalDraftToSessionStatus({
+        projectPath,
+        draftId: draft.id,
+        draftPath,
+        chapterName: draft.chapterName,
+        chapterNumber: readDraftChapterNumber(draft.chapterName),
+        targetKey,
+        revisionRound: nextRevisionRound,
+        sourceConversationId,
+      })
+    } catch (syncError) {
+      const detail = toErrorMessage(syncError)
+      logger.error(
+        "mcp:draft-actions",
+        `chapter.write status.json sync failed (fail-closed, draft ${draft.id}): ${detail}`,
+      )
+      throw new Error(
+        `HARD_FUSE_STATUS_SYNC_FAILED: 草稿 ${draft.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
+      )
+    }
+
+    return {
+      draftId: draft.id,
+      chapterName: draft.chapterName,
+      path: draftPath,
+      chars: content.length,
+      note: "已写入草稿区，尚未进入正式章节。需在应用内确认后才会回填正式正文。",
+    }
+  })
 }
 
 /**

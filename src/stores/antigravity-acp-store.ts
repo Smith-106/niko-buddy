@@ -29,39 +29,47 @@ import {
   buildReassessmentIssue,
   checkTosTriggers,
 } from "@/lib/tos-trigger-monitor"
+import { savePersistedExtraMcpNames } from "./antigravity-acp-session-persistence"
 import {
+  accumulateUsage,
   appendStderrLine,
+  applyPendingTextDeltasToState,
   buildUnexpectedDisconnectResumable,
   clearSlotConnectionState,
+  createEmptyUsage,
   createInitialDataState,
+  dismissAllSlotsDraftWriteState,
   hasAnyLiveSlotSession,
+  hydrateSlotsWithPersistedSessions,
   isDraftChapterWriteTool,
   isStoreDisconnected,
   makeItemId,
   mergeServerSlotSnapshot,
   projectActiveSlot,
+  recordSessionHistory,
   resolveEventTargetSlot,
+  resolveSnapshotResumableOverride,
+  upsertTranscriptItem,
+  type AcpResumableSource,
   type AcpRoleSlotState,
-  type AcpTranscriptItem,
   type AcpTranscriptTool,
   type AntigravityAcpStoreState,
+  type PendingSlotTextDelta,
 } from "./antigravity-acp-store-helpers"
 
 export {
   isDraftChapterWriteTool,
+  SESSION_HISTORY_LIMIT,
   STDERR_LOG_LIMIT,
+  type AcpResumableSource,
   type AcpRoleSlotState,
+  type AcpSessionHistoryEntry,
   type AcpTranscriptItem,
   type AcpTranscriptTool,
   type AntigravityAcpStoreState,
 } from "./antigravity-acp-store-helpers"
 
 const ACP_STREAM_BATCH_MS = 24
-
-interface PendingSlotTextDelta {
-  text: string
-  thought: string
-}
 
 let pendingTextDeltas: Partial<Record<AcpRoleSlotId, PendingSlotTextDelta>> = {}
 let hasPendingTextDeltas = false
@@ -85,56 +93,6 @@ function clearPendingTextDeltas(): void {
   pendingTextDeltas = {}
   hasPendingTextDeltas = false
   lastDeltaFlushedAt = null
-}
-
-/** O(1) 尾部优先定位并浅拷单条 transcript，避免每 token 全量 findIndex + .map。 */
-function upsertTranscriptItem(
-  transcript: AcpTranscriptItem[],
-  targetId: string,
-  updater: (base: AcpTranscriptItem) => AcpTranscriptItem,
-): AcpTranscriptItem[] {
-  const lastIdx = transcript.length - 1
-  const idx =
-    lastIdx >= 0 && transcript[lastIdx]!.id === targetId
-      ? lastIdx
-      : transcript.findIndex((item) => item.id === targetId)
-  const base: AcpTranscriptItem =
-    idx >= 0 ? transcript[idx]! : { id: targetId, role: "assistant", text: "" }
-  const nextItem = updater(base)
-  if (idx >= 0) {
-    const nextTranscript = transcript.slice()
-    nextTranscript[idx] = nextItem
-    return nextTranscript
-  }
-  return [...transcript, nextItem]
-}
-
-function applyPendingTextDeltasToState(
-  state: AntigravityAcpStoreState,
-  batch: Partial<Record<AcpRoleSlotId, PendingSlotTextDelta>>,
-): Partial<AntigravityAcpStoreState> | AntigravityAcpStoreState {
-  if (isStoreDisconnected(state)) return state
-  let changed = false
-  const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...state.slots }
-  for (const slot of ACP_ROLE_SLOTS) {
-    const delta = batch[slot]
-    if (!delta || (!delta.text && !delta.thought)) continue
-    const prevSlot = state.slots[slot]
-    const targetId = prevSlot.activeAssistantId ?? makeItemId("asst")
-    const nextTranscript = upsertTranscriptItem(prevSlot.transcript, targetId, (base) => ({
-      ...base,
-      text: delta.text ? base.text + delta.text : base.text,
-      ...(delta.thought ? { thought: (base.thought ?? "") + delta.thought } : {}),
-    }))
-    nextSlots[slot] = {
-      ...prevSlot,
-      activeAssistantId: targetId,
-      transcript: nextTranscript,
-    }
-    changed = true
-  }
-  if (!changed) return state
-  return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
 }
 
 /** 立即将已缓冲的流式文本 delta 合并写入 store（供控制事件、状态切换及测试调用）。 */
@@ -227,6 +185,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           return {
             ...projectActiveSlot(nextSlots, state.activeSlot, nextStatus, true),
             ...(anyOtherLive ? {} : { authRequired: false }),
+            ...(targetSlot === "writer" ? { allowWriterFullLegacy: false } : {}),
           }
         }
 
@@ -271,6 +230,7 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
         return {
           ...projectActiveSlot(nextSlots, "writer", nextStatus, false),
           authRequired: false,
+          allowWriterFullLegacy: false,
         }
       })
       return
@@ -305,9 +265,18 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
       flushAcpPendingTextDeltas()
       const cleaned = evt.message.replace(/\r?\n$/, "")
       if (!cleaned.trim()) return
-      set((state) => ({
-        stderrLogs: appendStderrLine(state.stderrLogs, cleaned),
-      }))
+      set((state) => {
+        const targetSlot = isAcpRoleSlotId(evt.slot) ? evt.slot : state.activeSlot
+        const prevSlot = state.slots[targetSlot]
+        const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+          ...state.slots,
+          [targetSlot]: {
+            ...prevSlot,
+            stderrLogs: appendStderrLine(prevSlot.stderrLogs, cleaned),
+          },
+        }
+        return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+      })
       return
     }
 
@@ -316,9 +285,18 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
       const preview = evt.preview?.trim()
       const previewSuffix = preview ? ` | preview: ${preview}` : ""
       const formatted = `[protocol_warning:${evt.code}] ${evt.message} (${evt.bytes}/${evt.limitBytes} bytes)${previewSuffix}`
-      set((state) => ({
-        stderrLogs: appendStderrLine(state.stderrLogs, formatted),
-      }))
+      set((state) => {
+        const targetSlot = state.activeSlot
+        const prevSlot = state.slots[targetSlot]
+        const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+          ...state.slots,
+          [targetSlot]: {
+            ...prevSlot,
+            stderrLogs: appendStderrLine(prevSlot.stderrLogs, formatted),
+          },
+        }
+        return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+      })
       return
     }
 
@@ -425,20 +403,61 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
         }
 
+        if (parsed.type === "plan") {
+          const nextSlots = {
+            ...state.slots,
+            [resolvedSlot]: {
+              ...prevSlot,
+              planEntries: parsed.entries,
+            },
+          }
+          return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+        }
+
+        if (parsed.type === "current_mode_update") {
+          const nextSlots = {
+            ...state.slots,
+            [resolvedSlot]: {
+              ...prevSlot,
+              currentMode: parsed.modeId,
+            },
+          }
+          return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+        }
+
+        if (parsed.type === "available_commands_update") {
+          const nextSlots = {
+            ...state.slots,
+            [resolvedSlot]: {
+              ...prevSlot,
+              availableCommands: parsed.commands,
+            },
+          }
+          return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+        }
+
         const targetId = prevSlot.activeAssistantId ?? makeItemId("asst")
         let nextHasRecentDraftWrite = prevSlot.hasRecentDraftWrite
         let nextRecentDraftWriteSummary = prevSlot.recentDraftWriteSummary
         const nextTranscript = upsertTranscriptItem(prevSlot.transcript, targetId, (base) => {
           const tools = [...(base.tools ?? [])]
           const tIdx = tools.findIndex((item) => item.id === parsed.toolCallId)
-          // Merge existing tool title BEFORE inspecting completion, since ACP
-          // `tool_call_update` frames with `status: "completed"` frequently omit `title`.
-          const existingTitle = tIdx >= 0 ? tools[tIdx]!.title : null
-          const resolvedTitle = parsed.title ?? existingTitle ?? parsed.toolCallId
+          // Merge existing tool metadata BEFORE inspecting completion, since ACP
+          // `tool_call_update` frames with `status: "completed"` frequently omit `title` or `rawInput`.
+          const existing = tIdx >= 0 ? tools[tIdx]! : null
+          const resolvedTitle = parsed.title ?? existing?.title ?? parsed.toolCallId
+          const mergedKind = parsed.kind ?? existing?.kind
+          const mergedRawInput = parsed.rawInput ?? existing?.rawInput
+          const mergedRawOutput = parsed.rawOutput ?? existing?.rawOutput
+          const mergedLocations = parsed.locations ?? existing?.locations
           const entry: AcpTranscriptTool = {
             id: parsed.toolCallId,
             title: resolvedTitle,
             status: parsed.status,
+            ...(mergedKind !== undefined ? { kind: mergedKind } : {}),
+            ...(mergedRawInput !== undefined ? { rawInput: mergedRawInput } : {}),
+            ...(mergedRawOutput !== undefined ? { rawOutput: mergedRawOutput } : {}),
+            ...(mergedLocations !== undefined ? { locations: mergedLocations } : {}),
           }
           if (tIdx >= 0) tools[tIdx] = entry
           else tools.push(entry)
@@ -474,49 +493,23 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
         ? st.activeSlot
         : state.activeSlot
 
+      const hasResumableField = "resumableSlots" in st
       if (!st.connected) {
         const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
           writer: clearSlotConnectionState(
             state.slots.writer,
             false,
-            st.resumableSlots?.writer
-              ? {
-                  sessionId: st.resumableSlots.writer.sessionId,
-                  cwd: st.resumableSlots.writer.cwd,
-                  attachLocalMcp: st.resumableSlots.writer.attachLocalMcp,
-                  mcpProfile: st.resumableSlots.writer.mcpProfile ?? null,
-                }
-              : "resumableSlots" in st
-                ? null
-                : undefined,
+            resolveSnapshotResumableOverride(state.slots.writer, st.resumableSlots?.writer, hasResumableField),
           ),
           reviewer: clearSlotConnectionState(
             state.slots.reviewer,
             false,
-            st.resumableSlots?.reviewer
-              ? {
-                  sessionId: st.resumableSlots.reviewer.sessionId,
-                  cwd: st.resumableSlots.reviewer.cwd,
-                  attachLocalMcp: st.resumableSlots.reviewer.attachLocalMcp,
-                  mcpProfile: st.resumableSlots.reviewer.mcpProfile ?? null,
-                }
-              : "resumableSlots" in st
-                ? null
-                : undefined,
+            resolveSnapshotResumableOverride(state.slots.reviewer, st.resumableSlots?.reviewer, hasResumableField),
           ),
           architect: clearSlotConnectionState(
             state.slots.architect,
             false,
-            st.resumableSlots?.architect
-              ? {
-                  sessionId: st.resumableSlots.architect.sessionId,
-                  cwd: st.resumableSlots.architect.cwd,
-                  attachLocalMcp: st.resumableSlots.architect.attachLocalMcp,
-                  mcpProfile: st.resumableSlots.architect.mcpProfile ?? null,
-                }
-              : "resumableSlots" in st
-                ? null
-                : undefined,
+            resolveSnapshotResumableOverride(state.slots.architect, st.resumableSlots?.architect, hasResumableField),
           ),
         }
         return projectActiveSlot(nextSlots, nextActiveSlot, st, false)
@@ -530,17 +523,11 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           if (srv) {
             nextSlots[slot] = mergeServerSlotSnapshot(prev, srv)
           } else {
-            const srvResumable = st.resumableSlots?.[slot]
-            const resumableOverride = srvResumable
-              ? {
-                  sessionId: srvResumable.sessionId,
-                  cwd: srvResumable.cwd,
-                  attachLocalMcp: srvResumable.attachLocalMcp,
-                  mcpProfile: srvResumable.mcpProfile ?? null,
-                }
-              : "resumableSlots" in st
-                ? null
-                : undefined
+            const resumableOverride = resolveSnapshotResumableOverride(
+              prev,
+              st.resumableSlots?.[slot],
+              hasResumableField,
+            )
             const cleared = clearSlotConnectionState(prev, false, resumableOverride)
             nextSlots[slot] = {
               ...cleared,
@@ -552,7 +539,12 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
             }
           }
         }
-        return projectActiveSlot(nextSlots, nextActiveSlot, st, false)
+        return {
+          ...projectActiveSlot(nextSlots, nextActiveSlot, st, false),
+          ...(nextSlots.writer.localMcpProfile === "full-legacy"
+            ? { allowWriterFullLegacy: true }
+            : {}),
+        }
       }
 
       // Legacy single-slot snapshot mode (when `st.slots` is omitted)
@@ -574,33 +566,32 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
             ? nextLocalMcpProfile
             : prev.mcpProfile
 
-      const srvResumable = st.resumableSlots?.[nextActiveSlot]
-      const nextResumable = st.activeSessionId
-        ? {
-            resumableSessionId: null,
-            resumableCwd: null,
-            resumableAttachLocalMcp: false,
-            resumableMcpProfile: null,
-          }
-        : srvResumable
+      const legacyResumable = st.activeSessionId
+        ? null
+        : resolveSnapshotResumableOverride(prev, st.resumableSlots?.[nextActiveSlot], hasResumableField)
+      const nextResumable =
+        legacyResumable === null
           ? {
-              resumableSessionId: srvResumable.sessionId,
-              resumableCwd: srvResumable.cwd,
-              resumableAttachLocalMcp: srvResumable.attachLocalMcp,
-              resumableMcpProfile: srvResumable.mcpProfile ?? null,
+              resumableSessionId: null,
+              resumableCwd: null,
+              resumableAttachLocalMcp: false,
+              resumableMcpProfile: null,
+              resumableSource: null as AcpResumableSource | null,
             }
-          : "resumableSlots" in st
+          : legacyResumable !== undefined
             ? {
-                resumableSessionId: null,
-                resumableCwd: null,
-                resumableAttachLocalMcp: false,
-                resumableMcpProfile: null,
+                resumableSessionId: legacyResumable.sessionId,
+                resumableCwd: legacyResumable.cwd,
+                resumableAttachLocalMcp: legacyResumable.attachLocalMcp,
+                resumableMcpProfile: legacyResumable.mcpProfile,
+                resumableSource: (legacyResumable.source ?? "disconnect") as AcpResumableSource | null,
               }
             : {
                 resumableSessionId: prev.resumableSessionId,
                 resumableCwd: prev.resumableCwd,
                 resumableAttachLocalMcp: prev.resumableAttachLocalMcp,
                 resumableMcpProfile: prev.resumableMcpProfile,
+                resumableSource: prev.resumableSource,
               }
 
       const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
@@ -625,7 +616,12 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           ...nextResumable,
         },
       }
-      return projectActiveSlot(nextSlots, nextActiveSlot, st, false)
+      return {
+        ...projectActiveSlot(nextSlots, nextActiveSlot, st, false),
+        ...(nextSlots.writer.localMcpProfile === "full-legacy"
+          ? { allowWriterFullLegacy: true }
+          : {}),
+      }
     })
   },
 
@@ -654,6 +650,14 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           ? [{ id: makeItemId("sys"), role: "system" as const, text: systemMessage }]
           : []
 
+      const nextHistory = recordSessionHistory(prev.sessionHistory, {
+        sessionId: res.sessionId,
+        cwd: res.cwd,
+        attachedLocalMcp: res.attachedLocalMcp,
+        mcpProfile: nextLocalMcpProfile,
+        createdAt: Date.now(),
+      })
+
       const nextSlotState: AcpRoleSlotState = {
         ...prev,
         sessionId: res.sessionId,
@@ -678,9 +682,19 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
         resumableCwd: null,
         resumableAttachLocalMcp: false,
         resumableMcpProfile: null,
+        resumableSource: null,
         pendingPermissions: nextPendingPermissions,
         configOptions: parseAcpConfigOptions(res.configOptions ?? []),
         transcript: nextTranscript,
+        sessionHistory: nextHistory,
+        ...(options?.preserveTranscript
+          ? {}
+          : {
+              planEntries: [],
+              savedDraftMsgMap: {},
+              lastUsage: null,
+              cumulativeUsage: createEmptyUsage(),
+            }),
       }
 
       const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
@@ -732,6 +746,9 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
       return {
         ...projectActiveSlot(nextSlots, targetSlot, nextStatus, false),
         authRequired: false,
+        ...(targetSlot === "writer" && nextLocalMcpProfile === "full-legacy"
+          ? { allowWriterFullLegacy: true }
+          : {}),
       }
     })
   },
@@ -761,18 +778,41 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
     })
   },
 
-  finishPromptTurn: (stopReason, slotOverride) => {
+  finishPromptTurn: (stopReason, slotOverride, usage) => {
     flushAcpPendingTextDeltas()
     set((state) => {
       const targetSlot = slotOverride ?? state.activeSlot
       const prev = state.slots[targetSlot]
+      const resolvedStopReason = stopReason !== undefined ? stopReason : prev.lastStopReason
+      let nextTranscript = prev.transcript
+      if (usage || resolvedStopReason) {
+        const targetAssistantId =
+          prev.activeAssistantId ??
+          (prev.transcript.length > 0 && prev.transcript[prev.transcript.length - 1]!.role === "assistant"
+            ? prev.transcript[prev.transcript.length - 1]!.id
+            : null)
+        if (targetAssistantId) {
+          nextTranscript = upsertTranscriptItem(prev.transcript, targetAssistantId, (base) => ({
+            ...base,
+            ...(usage ? { usage } : {}),
+            ...(resolvedStopReason ? { stopReason: resolvedStopReason } : {}),
+          }))
+        }
+      }
       const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
         ...state.slots,
         [targetSlot]: {
           ...prev,
           prompting: false,
           activeAssistantId: null,
-          lastStopReason: stopReason !== undefined ? stopReason : prev.lastStopReason,
+          lastStopReason: resolvedStopReason,
+          transcript: nextTranscript,
+          ...(usage
+            ? {
+                lastUsage: usage,
+                cumulativeUsage: accumulateUsage(prev.cumulativeUsage, usage),
+              }
+            : {}),
         },
       }
       return projectActiveSlot(nextSlots, state.activeSlot, state.status, true)
@@ -853,6 +893,71 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
     })
   },
 
+  setAllowWriterFullLegacy: (allow) => {
+    set({ allowWriterFullLegacy: allow })
+  },
+
+  toggleEnabledExtraMcpName: (name, enabled) => {
+    set((state) => {
+      const next = enabled
+        ? state.enabledExtraMcpNames.includes(name)
+          ? state.enabledExtraMcpNames
+          : [...state.enabledExtraMcpNames, name]
+        : state.enabledExtraMcpNames.filter((item) => item !== name)
+      savePersistedExtraMcpNames(next)
+      return { enabledExtraMcpNames: next }
+    })
+  },
+
+  hydrateEnabledExtraMcpNames: (names) => {
+    set({ enabledExtraMcpNames: [...names] })
+  },
+
+  setDraftDrawerOpen: (open) => {
+    set((state) => ({
+      draftDrawerOpen: open,
+      contextSidebarOpen: open ? false : state.contextSidebarOpen,
+    }))
+  },
+
+  setContextSidebarOpen: (open) => {
+    set((state) => ({
+      contextSidebarOpen: open,
+      draftDrawerOpen: open ? false : state.draftDrawerOpen,
+    }))
+  },
+
+  setAttachContextMode: (mode, slotOverride) => {
+    set((state) => {
+      const targetSlot = slotOverride ?? state.activeSlot
+      const prev = state.slots[targetSlot]
+      if (prev.attachContextMode === mode) return state
+      const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+        ...state.slots,
+        [targetSlot]: { ...prev, attachContextMode: mode },
+      }
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
+  },
+
+  recordSavedDraftForMessage: (messageId, summary, slotOverride) => {
+    set((state) => {
+      const targetSlot = slotOverride ?? state.activeSlot
+      const prev = state.slots[targetSlot]
+      const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+        ...state.slots,
+        [targetSlot]: {
+          ...prev,
+          savedDraftMsgMap: {
+            ...prev.savedDraftMsgMap,
+            [messageId]: summary,
+          },
+        },
+      }
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
+  },
+
   setAuthRequired: (required) => {
     set({ authRequired: required })
   },
@@ -887,14 +992,28 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
           lastStopReason: null,
           hasRecentDraftWrite: false,
           recentDraftWriteSummary: null,
+          planEntries: [],
+          savedDraftMsgMap: {},
         },
       }
       return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
     })
   },
 
-  clearStderr: () => {
-    set({ stderrLogs: [] })
+  clearStderr: (slotOverride) => {
+    set((state) => {
+      const targetSlot = slotOverride ?? state.activeSlot
+      const prev = state.slots[targetSlot]
+      if (prev.stderrLogs.length === 0) return state
+      const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+        ...state.slots,
+        [targetSlot]: {
+          ...prev,
+          stderrLogs: [],
+        },
+      }
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
   },
 
   dismissDraftWriteBanner: (slotOverride) => {
@@ -911,6 +1030,12 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
       }
       return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
     })
+  },
+
+  dismissAllDraftWriteBanners: () => {
+    set((state) =>
+      projectActiveSlot(dismissAllSlotsDraftWriteState(state.slots), state.activeSlot, state.status, false),
+    )
   },
 
   markRecentDraftWrite: (summary, slotOverride) => {
@@ -939,6 +1064,33 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set, get
         [targetSlot]: {
           ...prev,
           transcript: [...prev.transcript, { id: makeItemId("sys"), role: "system", text }],
+        },
+      }
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
+  },
+
+  hydratePersistedSlotSessions: (records) => {
+    set((state) => {
+      const nextSlots = hydrateSlotsWithPersistedSessions(state.slots, records)
+      return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+    })
+  },
+
+  clearPersistedSlotResume: (slotOverride) => {
+    set((state) => {
+      const targetSlot = slotOverride ?? state.activeSlot
+      const prev = state.slots[targetSlot]
+      if (!prev.resumableSessionId) return state
+      const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+        ...state.slots,
+        [targetSlot]: {
+          ...prev,
+          resumableSessionId: null,
+          resumableCwd: null,
+          resumableAttachLocalMcp: false,
+          resumableMcpProfile: null,
+          resumableSource: null,
         },
       }
       return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)

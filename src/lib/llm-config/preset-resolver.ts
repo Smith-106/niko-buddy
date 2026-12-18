@@ -1,8 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import type { LlmConfig } from "@/stores/wiki-store"
-import type { ProviderOverride } from "@/stores/wiki-store"
+import type { LlmConfig, PromptCacheTtl, ProviderOverride } from "@/stores/wiki-store"
 import { isNonEmptyString } from "@/lib/string-guards"
 import { AZURE_OPENAI_API_VERSION } from "@/lib/azure-openai"
 import { DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
@@ -30,6 +29,22 @@ export function clampHttpTimeoutMs(
   return typeof value === "number" && Number.isFinite(value) && value > 0
     ? Math.max(min, Math.min(max, Math.floor(value)))
     : undefined
+}
+
+function resolvePromptCacheTtlPatch(
+  preset: LlmPreset,
+  ov: ProviderOverride,
+  fallback: LlmConfig,
+): { promptCacheTtl?: PromptCacheTtl } {
+  const apiMode = ov.apiMode ?? preset.apiMode ?? "chat_completions"
+  const supportsTtl =
+    preset.provider === "anthropic" ||
+    (preset.provider === "custom" && apiMode === "anthropic_messages")
+  if (!supportsTtl) return {}
+  const candidate =
+    ov.promptCacheTtl ??
+    (fallback.provider === preset.provider ? fallback.promptCacheTtl : undefined)
+  return candidate === "1h" || candidate === "5m" ? { promptCacheTtl: candidate } : {}
 }
 
 /**
@@ -70,6 +85,7 @@ export function resolveConfig(
   const failoverPatch = fallback.claudeCliFailoverEnabled !== undefined
     ? { claudeCliFailoverEnabled: fallback.claudeCliFailoverEnabled }
     : {}
+  const promptCacheTtlPatch = resolvePromptCacheTtlPatch(preset, ov, fallback)
 
   if (preset.provider === "custom") {
     return {
@@ -86,6 +102,7 @@ export function resolveConfig(
       httpConnectTimeoutMs,
       httpHeaderTimeoutMs,
       httpStreamIdleMs,
+      ...promptCacheTtlPatch,
       ...failoverPatch,
     }
   }
@@ -170,6 +187,7 @@ export function resolveConfig(
     httpConnectTimeoutMs,
     httpHeaderTimeoutMs,
     httpStreamIdleMs,
+    ...promptCacheTtlPatch,
     ...failoverPatch,
   }
 }

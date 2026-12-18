@@ -79,6 +79,7 @@ import {
   saveUserSkillConfig,
   setWritingSkillEnabled,
   updateWritingSkill,
+  type UserSkillConfig,
 } from "./user-skill-store"
 import {
   createWritingStylePreset,
@@ -120,6 +121,8 @@ export interface ResearchCreativeStudioOptions {
   novelConfig?: NovelConfig
   bumpDataVersion?: () => void
   persistConfigPatch?: typeof persistNovelConfigPatch
+  /** 可选只读技能加载器注入（供 MCP 零写盘只读查询复用，避免触发惰性迁移写盘）。 */
+  loadUserSkillConfig?: (projectPath: string) => Promise<UserSkillConfig>
 }
 
 const LOG_SCOPE = "steward-creative"
@@ -540,8 +543,12 @@ async function handleGenerateTitles(
   })
 }
 
-async function handleInspectCreativeHub(pp: string): Promise<string> {
+async function handleInspectCreativeHub(
+  pp: string,
+  options?: ResearchCreativeStudioOptions,
+): Promise<string> {
   const emptyStyleStore: WritingStyleStore = { version: 1, enabledStyleId: null, styles: [] }
+  const loadSkills = options?.loadUserSkillConfig ?? loadUserSkillConfig
   const [chapterStats, drafts, styleStore, radarStore, frameworks, bookState, skillConfig] =
     await Promise.all([
       stewardCatchFallback(LOG_SCOPE, "检查可导出章节", inspectExportableChapters(pp), null),
@@ -550,7 +557,7 @@ async function handleInspectCreativeHub(pp: string): Promise<string> {
       stewardCatchFallback(LOG_SCOPE, "读取市场雷达", loadMarketRadarStore(pp), null),
       stewardCatchFallback(LOG_SCOPE, "读取故事推演框架", loadFrameworks(pp), []),
       stewardCatchFallback(LOG_SCOPE, "读取拆文库状态", loadBookAnalysisLibraryState(pp), null),
-      stewardCatchFallback(LOG_SCOPE, "读取自定义写作技能", loadUserSkillConfig(pp), null),
+      stewardCatchFallback(LOG_SCOPE, "读取自定义写作技能", loadSkills(pp), null),
     ])
   const chapterCount = chapterStats?.finalCount ?? 0
   const enabledStyle = styleStore.styles.find((s) => s.id === styleStore.enabledStyleId) ?? null
@@ -873,7 +880,7 @@ async function dispatchResearchCreativeAction(
     case "generate_titles":
       return handleGenerateTitles(pp, params, options)
     case "inspect_creative_hub":
-      return handleInspectCreativeHub(pp)
+      return handleInspectCreativeHub(pp, options)
     case "inspect_style_engine":
       return handleInspectStyleEngine(pp, options)
     case "update_style_config":

@@ -10,13 +10,18 @@ import {
   ACP_ROLE_SLOTS,
   isAcpRoleSlotId,
   parseAcpConfigOptions,
+  type AcpAvailableCommand,
   type AcpConfigOption,
+  type AcpContextAttachMode,
   type AcpEventPayload,
   type AcpPendingPermission,
+  type AcpPlanEntry,
+  type AcpResumableSlotInfo,
   type AcpRoleSlotId,
   type AcpSessionResult,
   type AcpSlotStatusSnapshot,
   type AcpStatusSnapshot,
+  type AcpUsageStats,
   type LocalMcpStaleReason,
   type McpToolProfile,
 } from "@/lib/antigravity-acp-client"
@@ -28,13 +33,29 @@ import {
   type TosTriggerCondition,
   type TosTriggerMonitorResult,
 } from "@/lib/tos-trigger-monitor"
+import type { HydratedWorkspaceAcpSessions } from "./antigravity-acp-session-persistence"
+
+export type AcpResumableSource = "disconnect" | "persisted"
 
 export const STDERR_LOG_LIMIT = 100
+export const SESSION_HISTORY_LIMIT = 12
+
+export interface AcpSessionHistoryEntry {
+  sessionId: string
+  cwd: string
+  attachedLocalMcp: boolean
+  mcpProfile: McpToolProfile | null
+  createdAt: number
+}
 
 export interface AcpTranscriptTool {
   id: string
   title: string
   status: string
+  kind?: string | null
+  rawInput?: string | null
+  rawOutput?: string | null
+  locations?: string[]
 }
 
 export interface AcpTranscriptItem {
@@ -43,6 +64,9 @@ export interface AcpTranscriptItem {
   text: string
   thought?: string
   tools?: AcpTranscriptTool[]
+  usage?: AcpUsageStats | null
+  stopReason?: string | null
+  createdAt?: number
 }
 
 const CHAPTER_WRITE_RE =
@@ -89,6 +113,16 @@ export interface AcpRoleSlotState {
   resumableCwd: string | null
   resumableAttachLocalMcp: boolean
   resumableMcpProfile: McpToolProfile | null
+  resumableSource: AcpResumableSource | null
+  stderrLogs: string[]
+  planEntries: AcpPlanEntry[]
+  currentMode: string | null
+  availableCommands: AcpAvailableCommand[]
+  lastUsage: AcpUsageStats | null
+  cumulativeUsage: AcpUsageStats
+  sessionHistory: AcpSessionHistoryEntry[]
+  attachContextMode: AcpContextAttachMode
+  savedDraftMsgMap: Record<string, string>
 }
 
 export interface AntigravityAcpStoreState {
@@ -116,6 +150,19 @@ export interface AntigravityAcpStoreState {
   parentCodeRepoWarning: string | null
   resumableSessionId: string | null
   resumableCwd: string | null
+  resumableSource: AcpResumableSource | null
+  planEntries: AcpPlanEntry[]
+  currentMode: string | null
+  availableCommands: AcpAvailableCommand[]
+  lastUsage: AcpUsageStats | null
+  cumulativeUsage: AcpUsageStats
+  sessionHistory: AcpSessionHistoryEntry[]
+  attachContextMode: AcpContextAttachMode
+  savedDraftMsgMap: Record<string, string>
+  allowWriterFullLegacy: boolean
+  enabledExtraMcpNames: string[]
+  draftDrawerOpen: boolean
+  contextSidebarOpen: boolean
   tosCompliance: TosTriggerMonitorResult
   tosReassessmentIssues: TosReassessmentIssue[]
   googleAntigravityPolicy: GoogleAntigravityTosPolicy
@@ -129,7 +176,11 @@ export interface AntigravityAcpStoreState {
     options?: { preserveTranscript?: boolean },
   ) => void
   beginPromptTurn: (userText: string, slot?: AcpRoleSlotId) => void
-  finishPromptTurn: (stopReason?: string | null, slot?: AcpRoleSlotId) => void
+  finishPromptTurn: (
+    stopReason?: string | null,
+    slot?: AcpRoleSlotId,
+    usage?: AcpUsageStats | null,
+  ) => void
   setActiveSlot: (slot: AcpRoleSlotId) => void
   requestSlotHandoff: (slot: AcpRoleSlotId) => void
   consumeSlotHandoff: () => AcpRoleSlotId | null
@@ -140,14 +191,28 @@ export interface AntigravityAcpStoreState {
     slot?: AcpRoleSlotId,
   ) => void
   setMcpProfile: (profile: McpToolProfile, slot?: AcpRoleSlotId) => void
+  setAllowWriterFullLegacy: (allow: boolean) => void
+  toggleEnabledExtraMcpName: (name: string, enabled: boolean) => void
+  hydrateEnabledExtraMcpNames: (names: string[]) => void
+  setDraftDrawerOpen: (open: boolean) => void
+  setContextSidebarOpen: (open: boolean) => void
+  setAttachContextMode: (mode: AcpContextAttachMode, slot?: AcpRoleSlotId) => void
+  recordSavedDraftForMessage: (
+    messageId: string,
+    summary: string,
+    slot?: AcpRoleSlotId,
+  ) => void
   setAuthRequired: (required: boolean) => void
   setError: (error: string | null) => void
   setPrompting: (prompting: boolean, slot?: AcpRoleSlotId) => void
   clearTranscript: (slot?: AcpRoleSlotId) => void
-  clearStderr: () => void
+  clearStderr: (slot?: AcpRoleSlotId) => void
   dismissDraftWriteBanner: (slot?: AcpRoleSlotId) => void
+  dismissAllDraftWriteBanners: () => void
   markRecentDraftWrite: (summary?: string, slot?: AcpRoleSlotId) => void
   appendSystemMessage: (text: string, slot?: AcpRoleSlotId) => void
+  hydratePersistedSlotSessions: (records: HydratedWorkspaceAcpSessions) => void
+  clearPersistedSlotResume: (slot?: AcpRoleSlotId) => void
   evaluateTosTriggers: (conditions?: TosTriggerCondition[]) => TosReassessmentIssue[]
   reset: () => void
 }
@@ -177,10 +242,46 @@ export type AntigravityAcpDataState = Pick<
   | "parentCodeRepoWarning"
   | "resumableSessionId"
   | "resumableCwd"
+  | "resumableSource"
+  | "planEntries"
+  | "currentMode"
+  | "availableCommands"
+  | "lastUsage"
+  | "cumulativeUsage"
+  | "sessionHistory"
+  | "attachContextMode"
+  | "savedDraftMsgMap"
+  | "allowWriterFullLegacy"
+  | "enabledExtraMcpNames"
+  | "draftDrawerOpen"
+  | "contextSidebarOpen"
   | "tosCompliance"
   | "tosReassessmentIssues"
   | "googleAntigravityPolicy"
 >
+
+export function createEmptyUsage(): AcpUsageStats {
+  return { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0 }
+}
+
+export function accumulateUsage(base: AcpUsageStats, delta: AcpUsageStats): AcpUsageStats {
+  const cached = (base.cachedTokens ?? 0) + (delta.cachedTokens ?? 0)
+  return {
+    inputTokens: base.inputTokens + delta.inputTokens,
+    outputTokens: base.outputTokens + delta.outputTokens,
+    ...(cached > 0 ? { cachedTokens: cached } : {}),
+    totalTokens: base.totalTokens + delta.totalTokens,
+  }
+}
+
+export function recordSessionHistory(
+  history: AcpSessionHistoryEntry[],
+  entry: AcpSessionHistoryEntry,
+): AcpSessionHistoryEntry[] {
+  const filtered = history.filter((item) => item.sessionId !== entry.sessionId)
+  const next = [entry, ...filtered]
+  return next.length > SESSION_HISTORY_LIMIT ? next.slice(0, SESSION_HISTORY_LIMIT) : next
+}
 
 function defaultSlotProfile(slot: AcpRoleSlotId): McpToolProfile {
   if (slot === "reviewer") return "reviewer"
@@ -216,6 +317,16 @@ function createInitialSlotState(slot: AcpRoleSlotId): AcpRoleSlotState {
     resumableCwd: null,
     resumableAttachLocalMcp: false,
     resumableMcpProfile: null,
+    resumableSource: null,
+    stderrLogs: [],
+    planEntries: [],
+    currentMode: null,
+    availableCommands: [],
+    lastUsage: null,
+    cumulativeUsage: createEmptyUsage(),
+    sessionHistory: [],
+    attachContextMode: "none",
+    savedDraftMsgMap: {},
   }
 }
 
@@ -241,6 +352,7 @@ export function projectActiveSlot(
   | "transcript"
   | "composerText"
   | "prompting"
+  | "stderrLogs"
   | "pendingPermissions"
   | "configOptions"
   | "lastStopReason"
@@ -253,6 +365,15 @@ export function projectActiveSlot(
   | "parentCodeRepoWarning"
   | "resumableSessionId"
   | "resumableCwd"
+  | "resumableSource"
+  | "planEntries"
+  | "currentMode"
+  | "availableCommands"
+  | "lastUsage"
+  | "cumulativeUsage"
+  | "sessionHistory"
+  | "attachContextMode"
+  | "savedDraftMsgMap"
 > {
   const active = slots[activeSlot]
   let nextStatus = status
@@ -280,6 +401,7 @@ export function projectActiveSlot(
     transcript: active.transcript,
     composerText: active.composerText,
     prompting: active.prompting,
+    stderrLogs: active.stderrLogs,
     pendingPermissions: active.pendingPermissions,
     configOptions: active.configOptions,
     lastStopReason: active.lastStopReason,
@@ -292,6 +414,15 @@ export function projectActiveSlot(
     parentCodeRepoWarning: active.parentCodeRepoWarning,
     resumableSessionId: active.resumableSessionId,
     resumableCwd: active.resumableCwd,
+    resumableSource: active.resumableSource,
+    planEntries: active.planEntries,
+    currentMode: active.currentMode,
+    availableCommands: active.availableCommands,
+    lastUsage: active.lastUsage,
+    cumulativeUsage: active.cumulativeUsage,
+    sessionHistory: active.sessionHistory,
+    attachContextMode: active.attachContextMode,
+    savedDraftMsgMap: active.savedDraftMsgMap,
   }
 }
 
@@ -301,9 +432,12 @@ export function createInitialDataState(): AntigravityAcpDataState {
   return {
     ...projected,
     pendingSlotHandoff: null,
-    stderrLogs: [],
     authRequired: false,
     error: null,
+    allowWriterFullLegacy: false,
+    enabledExtraMcpNames: [],
+    draftDrawerOpen: false,
+    contextSidebarOpen: false,
     tosCompliance: checkTosTriggers(),
     tosReassessmentIssues: [],
     googleAntigravityPolicy: GOOGLE_ANTIGRAVITY_TOS_POLICY,
@@ -354,6 +488,7 @@ export interface SlotResumableDraft {
   cwd: string | null
   attachLocalMcp: boolean
   mcpProfile: McpToolProfile | null
+  source?: AcpResumableSource | null
 }
 
 export function clearSlotConnectionState(
@@ -368,6 +503,7 @@ export function clearSlotConnectionState(
           cwd: null,
           attachLocalMcp: false,
           mcpProfile: null,
+          source: null,
         }
       : resumableOverride !== undefined
         ? resumableOverride
@@ -376,6 +512,7 @@ export function clearSlotConnectionState(
             cwd: prev.resumableCwd,
             attachLocalMcp: prev.resumableAttachLocalMcp,
             mcpProfile: prev.resumableMcpProfile,
+            source: prev.resumableSource,
           }
 
   return {
@@ -404,7 +541,87 @@ export function clearSlotConnectionState(
     resumableCwd: nextResumable.cwd,
     resumableAttachLocalMcp: nextResumable.attachLocalMcp,
     resumableMcpProfile: nextResumable.mcpProfile,
+    resumableSource: nextResumable.sessionId ? (nextResumable.source ?? "disconnect") : null,
+    planEntries: [],
+    currentMode: null,
+    availableCommands: [],
   }
+}
+
+export function resolveSnapshotResumableOverride(
+  prev: AcpRoleSlotState,
+  srvResumable: AcpResumableSlotInfo | undefined,
+  hasResumableSlotsField: boolean,
+): SlotResumableDraft | null | undefined {
+  if (srvResumable) {
+    return {
+      sessionId: srvResumable.sessionId,
+      cwd: srvResumable.cwd,
+      attachLocalMcp: srvResumable.attachLocalMcp,
+      mcpProfile: srvResumable.mcpProfile ?? null,
+      source: "disconnect",
+    }
+  }
+  if (hasResumableSlotsField) {
+    // 保留冷启动期间由客户端持久化恢复的槽位指针，避免空服务端快照覆盖。
+    if (prev.resumableSource === "persisted" && prev.resumableSessionId) {
+      return undefined
+    }
+    return null
+  }
+  return undefined
+}
+
+export function hydrateSlotsWithPersistedSessions(
+  slots: Record<AcpRoleSlotId, AcpRoleSlotState>,
+  records: HydratedWorkspaceAcpSessions,
+): Record<AcpRoleSlotId, AcpRoleSlotState> {
+  const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...slots }
+  for (const slot of ACP_ROLE_SLOTS) {
+    const prev = slots[slot]
+    const persisted = records.slots[slot]
+    const persistedHistory = records.history[slot] ?? []
+
+    let nextHistory = prev.sessionHistory
+    if (persistedHistory.length > 0) {
+      const seen = new Set(prev.sessionHistory.map((item) => item.sessionId))
+      const merged = [...prev.sessionHistory]
+      for (const item of persistedHistory) {
+        if (seen.has(item.sessionId)) continue
+        seen.add(item.sessionId)
+        merged.push({
+          sessionId: item.sessionId,
+          cwd: item.cwd,
+          attachedLocalMcp: item.attachLocalMcp,
+          mcpProfile: item.mcpProfile,
+          createdAt: item.updatedAt,
+        })
+      }
+      nextHistory = merged
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, SESSION_HISTORY_LIMIT)
+    }
+
+    const canHydrateResumable =
+      Boolean(persisted) &&
+      !prev.sessionId &&
+      prev.resumableSource !== "disconnect"
+
+    nextSlots[slot] = {
+      ...prev,
+      sessionHistory: nextHistory,
+      ...(canHydrateResumable && persisted
+        ? {
+            resumableSessionId: persisted.sessionId,
+            resumableCwd: persisted.cwd,
+            resumableAttachLocalMcp: persisted.attachLocalMcp,
+            resumableMcpProfile: persisted.mcpProfile,
+            resumableSource: "persisted" as const,
+          }
+        : {}),
+    }
+  }
+  return nextSlots
 }
 
 export function buildUnexpectedDisconnectResumable(
@@ -419,6 +636,7 @@ export function buildUnexpectedDisconnectResumable(
     cwd: overrideCwd?.trim() || prev.cwd || prev.resumableCwd || null,
     attachLocalMcp: prev.attachedLocalMcp || prev.resumableAttachLocalMcp,
     mcpProfile: prev.localMcpProfile ?? prev.resumableMcpProfile ?? prev.mcpProfile,
+    source: "disconnect",
   }
 }
 
@@ -458,6 +676,7 @@ export function mergeServerSlotSnapshot(
     resumableCwd: null,
     resumableAttachLocalMcp: false,
     resumableMcpProfile: null,
+    resumableSource: null,
   }
 }
 
@@ -468,4 +687,69 @@ export function appendStderrLine(logs: string[], line: string): string[] {
 
 export function makeItemId(prefix: "usr" | "asst" | "sys"): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+export interface PendingSlotTextDelta {
+  text: string
+  thought: string
+}
+
+/** O(1) 尾部优先定位并浅拷单条 transcript，避免每 token 全量 findIndex + .map。 */
+export function upsertTranscriptItem(
+  transcript: AcpTranscriptItem[],
+  targetId: string,
+  updater: (base: AcpTranscriptItem) => AcpTranscriptItem,
+): AcpTranscriptItem[] {
+  const lastIdx = transcript.length - 1
+  const idx =
+    lastIdx >= 0 && transcript[lastIdx]!.id === targetId
+      ? lastIdx
+      : transcript.findIndex((item) => item.id === targetId)
+  const base: AcpTranscriptItem =
+    idx >= 0 ? transcript[idx]! : { id: targetId, role: "assistant", text: "" }
+  const nextItem = updater(base)
+  if (idx >= 0) {
+    const nextTranscript = transcript.slice()
+    nextTranscript[idx] = nextItem
+    return nextTranscript
+  }
+  return [...transcript, nextItem]
+}
+
+export function applyPendingTextDeltasToState(
+  state: AntigravityAcpStoreState,
+  batch: Partial<Record<AcpRoleSlotId, PendingSlotTextDelta>>,
+): Partial<AntigravityAcpStoreState> | AntigravityAcpStoreState {
+  if (isStoreDisconnected(state)) return state
+  let changed = false
+  const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = { ...state.slots }
+  for (const slot of ACP_ROLE_SLOTS) {
+    const delta = batch[slot]
+    if (!delta || (!delta.text && !delta.thought)) continue
+    const prevSlot = state.slots[slot]
+    const targetId = prevSlot.activeAssistantId ?? makeItemId("asst")
+    const nextTranscript = upsertTranscriptItem(prevSlot.transcript, targetId, (base) => ({
+      ...base,
+      text: delta.text ? base.text + delta.text : base.text,
+      ...(delta.thought ? { thought: (base.thought ?? "") + delta.thought } : {}),
+    }))
+    nextSlots[slot] = {
+      ...prevSlot,
+      activeAssistantId: targetId,
+      transcript: nextTranscript,
+    }
+    changed = true
+  }
+  if (!changed) return state
+  return projectActiveSlot(nextSlots, state.activeSlot, state.status, false)
+}
+
+export function dismissAllSlotsDraftWriteState(
+  slots: Record<AcpRoleSlotId, AcpRoleSlotState>,
+): Record<AcpRoleSlotId, AcpRoleSlotState> {
+  return {
+    writer: { ...slots.writer, hasRecentDraftWrite: false, recentDraftWriteSummary: null },
+    reviewer: { ...slots.reviewer, hasRecentDraftWrite: false, recentDraftWriteSummary: null },
+    architect: { ...slots.architect, hasRecentDraftWrite: false, recentDraftWriteSummary: null },
+  }
 }

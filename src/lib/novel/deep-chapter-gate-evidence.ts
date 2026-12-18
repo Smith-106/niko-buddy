@@ -47,6 +47,7 @@ import { toErrorMessage } from "@/lib/utils"
 // 此处转出以保证既有调用方（dashboard-evidence / main-control-gate-rerun / barrel）
 // 与既有 spec 无需改 import 路径，同时保证「只有一个过滤器」不会分叉。
 export {
+  DRAFT_RECORD_REVIEW_INTENT,
   GATE_RUN_INTENT_REF_PREFIX,
   MAIN_CONTROL_RERUN_INTENT,
   NON_AUTHORITATIVE_GATE_RUN_INTENTS,
@@ -190,7 +191,8 @@ export function readLatestGateRunGroup(
   let anchor: { readonly ts: string; readonly intent: string | undefined } | null = null
   for (let i = ledger.events.length - 1; i >= 0; i -= 1) {
     const event = ledger.events[i] as RunEvent
-    if (readGateRunPayload(event) === null) continue
+    const payload = readGateRunPayload(event)
+    if (payload === null || !GATE_ORDER.includes(payload.gate)) continue
     const intent = readGateRunIntent(event)
     if (filter.intent !== undefined && intent !== filter.intent) continue
     anchor = { ts: event.ts, intent }

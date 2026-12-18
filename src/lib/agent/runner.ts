@@ -18,7 +18,12 @@ import {
 import { getEffectiveMaxContextSize, type ChatMessage, type ToolCall as LlmToolCall } from "../llm-providers"
 import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "../reasoning-retry"
 import { addLlmUsage, mergeLlmUsageSnapshot, type LlmUsage } from "../llm-usage"
-import { trimChatMessagesToTokenBudget } from "../chat-request-budget"
+import {
+  estimateChatMessagesTokens,
+  estimateRequestScaffoldTokens,
+  resolveHysteresisCompactionPlan,
+  trimChatMessagesToTokenBudget,
+} from "../chat-request-budget"
 import { logReasoningReplay, shouldLogReasoningReplay } from "../reasoning-replay-debug"
 import { normalizePath } from "@/lib/path-utils"
 import { ToolEvidenceLedger } from "./tool-evidence-ledger"
@@ -72,7 +77,7 @@ function attachTailBreakpoint(message: AgentMessage): AgentMessage | null {
     if (!message.content && message.role !== "tool") return null
     return {
       ...message,
-      content: [{ type: "text", text: message.content, cacheControl: true }],
+      content: [{ type: "text", text: message.content, cacheControl: true, cacheTtl: "5m" }],
     }
   }
   const lastTextIndex = (() => {
@@ -85,7 +90,7 @@ function attachTailBreakpoint(message: AgentMessage): AgentMessage | null {
   const block = message.content[lastTextIndex]
   if (!block || block.type !== "text") return null
   const cloned = message.content.slice()
-  cloned[lastTextIndex] = { ...block, cacheControl: true }
+  cloned[lastTextIndex] = { ...block, cacheControl: true, cacheTtl: "5m" }
   return { ...message, content: cloned }
 }
 
@@ -221,7 +226,12 @@ function getOrCreateBreakpointWriter(key: string): BreakpointWriterState {
   return writer
 }
 
-function drainBreakpointWriter(key: string, projectPath: string, writer: BreakpointWriterState): void {
+function drainBreakpointWriter(
+  key: string,
+  projectPath: string,
+  scope: string | undefined,
+  writer: BreakpointWriterState,
+): void {
   if (writer.inFlight) return
   const loop = async () => {
     try {
@@ -230,7 +240,7 @@ function drainBreakpointWriter(key: string, projectPath: string, writer: Breakpo
           writer.pendingClear = false
           const waiters = writer.clearWaiters.splice(0, writer.clearWaiters.length)
           try {
-            await clearTaskBreakpoint(projectPath)
+            await clearTaskBreakpoint(projectPath, scope)
           } catch (err) {
             // clearTaskBreakpoint 内部已吞掉错误，这里保持双保险
             logger.warn("agent-runner", "failed to clear persisted task breakpoint (non-fatal)", {
@@ -244,7 +254,7 @@ function drainBreakpointWriter(key: string, projectPath: string, writer: Breakpo
         writer.pendingSave = null
         if (!snapshot) break
         try {
-          await saveTaskBreakpoint(projectPath, snapshot)
+          await saveTaskBreakpoint(projectPath, snapshot, scope)
         } catch (err) {
           // 断点保存失败不应中断当前 AI 会话
           logger.warn("agent-runner", "failed to persist task breakpoint (non-fatal)", {
@@ -257,7 +267,7 @@ function drainBreakpointWriter(key: string, projectPath: string, writer: Breakpo
       if (!writer.pendingClear && !writer.pendingSave && writer.clearWaiters.length === 0) {
         breakpointWriters.delete(key)
       } else {
-        drainBreakpointWriter(key, projectPath, writer)
+        drainBreakpointWriter(key, projectPath, scope, writer)
       }
     }
   }
@@ -267,24 +277,28 @@ function drainBreakpointWriter(key: string, projectPath: string, writer: Breakpo
 function persistTaskBreakpointSafely(
   projectPath: string | undefined,
   taskBreakpoint: TaskBreakpoint | null,
+  scope?: string,
 ): void {
   if (!projectPath || !taskBreakpoint) return
-  const key = normalizePath(projectPath)
+  const key = `${normalizePath(projectPath)}::${scope ?? ""}`
   const writer = getOrCreateBreakpointWriter(key)
   writer.pendingSave = taskBreakpoint
-  drainBreakpointWriter(key, projectPath, writer)
+  drainBreakpointWriter(key, projectPath, scope, writer)
 }
 
-async function clearPersistedBreakpointSafely(projectPath: string | undefined): Promise<void> {
+async function clearPersistedBreakpointSafely(
+  projectPath: string | undefined,
+  scope?: string,
+): Promise<void> {
   if (!projectPath) return
-  const key = normalizePath(projectPath)
+  const key = `${normalizePath(projectPath)}::${scope ?? ""}`
   const writer = getOrCreateBreakpointWriter(key)
   // 取消队列中尚未落盘的陈旧快照，并保证在途保存结束后再执行清理
   writer.pendingSave = null
   writer.pendingClear = true
   await new Promise<void>((resolve) => {
     writer.clearWaiters.push(resolve)
-    drainBreakpointWriter(key, projectPath, writer)
+    drainBreakpointWriter(key, projectPath, scope, writer)
   })
 }
 
@@ -357,7 +371,7 @@ async function attemptRequiredToolFallbackForRun(
       diagnostics.fallbackError = fallback.error.message
     }
     refreshRequiredToolDiagnostics(ctx)
-    await clearPersistedBreakpointSafely(ctx.projectPath)
+    await clearPersistedBreakpointSafely(ctx.projectPath, ctx.config.breakpointScope)
     ctx.callbacks.onError(fallback.error)
     return "error"
   }
@@ -368,7 +382,7 @@ async function attemptRequiredToolFallbackForRun(
   if (fallback.finalContent) {
     ctx.finalText = fallback.finalContent
     ctx.record.finalText = ctx.finalText
-    await clearPersistedBreakpointSafely(ctx.projectPath)
+    await clearPersistedBreakpointSafely(ctx.projectPath, ctx.config.breakpointScope)
     ctx.callbacks.onDone()
     return "success"
   }
@@ -502,7 +516,7 @@ function buildRoundStreamCallbacks(
         inputTokens: usage.input,
         outputTokens: usage.output,
         totalTokens: usage.input + usage.output,
-        ...(usage.cachedInput !== undefined && usage.cachedInput > 0
+        ...(typeof usage.cachedInput === "number" && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0
           ? { cachedInputTokens: usage.cachedInput }
           : {}),
         ...(usage.cacheWriteInput !== undefined && usage.cacheWriteInput > 0
@@ -543,15 +557,23 @@ async function invokeStreamRoundOnce(
   streamCallbacks: StreamCallbacks,
   requestOverrides: AgentConfig["requestOverrides"],
 ): Promise<void> {
-  // maxContextSize is already a token count; the remaining quarter of the
-  // window covers the response and prompt scaffolding.
+  // P1 缓存×压缩协同：82%→55% 双水位滞后压缩（含工具脚手架预算）。
+  // 未触及 82% 高水位时保持消息前缀原样不动（零截断，护住前缀缓存）；
+  // 超过 82% 时一次性压回 55% 低水位，为后续多轮工具循环留出稳定追加缓冲带。
   const effectiveContext = getEffectiveMaxContextSize(ctx.config.llmConfig)
-  const internalBudget = Math.max(1, Math.floor(effectiveContext * 0.75))
+  const scaffoldTokens = estimateRequestScaffoldTokens(requestOverrides?.tools)
+  const hysteresisPlan = resolveHysteresisCompactionPlan(
+    ctx.workingMessages as ChatMessage[],
+    {
+      maxContextTokens: effectiveContext,
+      scaffoldTokens,
+    },
+  )
   let compacted: AgentMessage[]
   try {
     compacted = trimChatMessagesToTokenBudget(
       ctx.workingMessages as ChatMessage[],
-      internalBudget,
+      hysteresisPlan.effectiveMessageBudget,
     ) as AgentMessage[]
   } catch {
     // streamChat retries with a 512-token output floor before giving up;
@@ -560,7 +582,18 @@ async function invokeStreamRoundOnce(
       "模型上下文不足：当前对话即使压缩后仍放不下系统提示与最新请求。请缩短输入，或在设置中调高该模型的上下文窗口。",
     )
   }
-  ctx.workingMessages.splice(0, ctx.workingMessages.length, ...compacted)
+  if (hysteresisPlan.shouldCompact) {
+    logger.info("AgentRunner", "Hysteresis compaction triggered (82% -> 55%)", {
+      round,
+      tokensBefore: hysteresisPlan.totalEstimatedTokens,
+      tokensAfter: estimateChatMessagesTokens(compacted as ChatMessage[]) + hysteresisPlan.scaffoldTokens,
+      triggerTokens: hysteresisPlan.triggerTokens,
+      targetTokens: hysteresisPlan.targetTokens,
+    })
+  }
+  if (compacted !== ctx.workingMessages) {
+    ctx.workingMessages.splice(0, ctx.workingMessages.length, ...compacted)
+  }
   // Wave 1.2: 多轮工具调用在发送副本上挂滚动尾断点（BP4），不污染 workingMessages 历史状态。
   const messagesForWire = applyRollingTailCacheBreakpoint(ctx.workingMessages, round)
   await streamChatManaged(
@@ -727,7 +760,7 @@ async function handleNoToolCallsRound(
     if (isLastRound || nudgeBudgetExhausted) {
       const fallbackOutcome = await attemptRequiredToolFallbackForRun(ctx)
       if (fallbackOutcome === "success" || fallbackOutcome === "error") return ctx.record
-      await clearPersistedBreakpointSafely(ctx.projectPath)
+      await clearPersistedBreakpointSafely(ctx.projectPath, ctx.config.breakpointScope)
       ctx.callbacks.onError(new RequiredToolsNotCalledError(missingRequired))
       return ctx.record
     }
@@ -760,7 +793,7 @@ async function handleNoToolCallsRound(
   ctx.finalText = state.roundText
   ctx.record.finalText = ctx.finalText
   if (state.roundText) ctx.callbacks.onText(state.roundText)
-  await clearPersistedBreakpointSafely(ctx.projectPath)
+  await clearPersistedBreakpointSafely(ctx.projectPath, ctx.config.breakpointScope)
   ctx.callbacks.onDone()
   return ctx.record
 }
@@ -936,7 +969,7 @@ async function executePreparedToolCalls(
 
   // 每轮最多异步落盘一次（single-flight 合并，不阻塞下一轮 LLM 请求发起）
   if (breakpointDirty && ctx.taskBreakpoint) {
-    persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint)
+    persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint, ctx.config.breakpointScope)
   }
 
   return deliveredFinalContent
@@ -961,9 +994,22 @@ export class AgentRunner {
     signal?: AbortSignal,
   ): Promise<AgentRunRecord> {
     const ctx = initAgentRunContext(config, registry, messages, callbacks, signal)
+    let returnedRecord: AgentRunRecord = ctx.record
+    try {
+      returnedRecord = await this.executeRunHeld(ctx)
+      return returnedRecord
+    } finally {
+      const snapshot = ctx.workingMessages.slice()
+      ctx.record.finalWorkingMessages = snapshot
+      if (returnedRecord !== ctx.record) {
+        returnedRecord.finalWorkingMessages = snapshot
+      }
+    }
+  }
 
+  private async executeRunHeld(ctx: AgentRunContext): Promise<AgentRunRecord> {
     if (ctx.taskBreakpoint) {
-      persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint)
+      persistTaskBreakpointSafely(ctx.projectPath, ctx.taskBreakpoint, ctx.config.breakpointScope)
     }
 
     if (ctx.config.forceRequiredToolsImmediately && ctx.requiredTools.length > 0) {
@@ -1006,7 +1052,7 @@ export class AgentRunner {
       if (deliveredFinalContent) {
         ctx.finalText = deliveredFinalContent
         ctx.record.finalText = ctx.finalText
-        await clearPersistedBreakpointSafely(ctx.projectPath)
+        await clearPersistedBreakpointSafely(ctx.projectPath, ctx.config.breakpointScope)
         ctx.callbacks.onDone()
         return ctx.record
       }
@@ -1019,7 +1065,7 @@ export class AgentRunner {
     if (missingAtLimit.length > 0) {
       const fallbackOutcome = await attemptRequiredToolFallbackForRun(ctx)
       if (fallbackOutcome === "success" || fallbackOutcome === "error") return ctx.record
-      await clearPersistedBreakpointSafely(ctx.projectPath)
+      await clearPersistedBreakpointSafely(ctx.projectPath, ctx.config.breakpointScope)
       ctx.callbacks.onError(new RequiredToolsNotCalledError(missingAtLimit))
       return ctx.record
     }

@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest"
 import { RESERVED_CANON_RULES_CHARS } from "@/lib/context-budget"
+import { estimateTokens } from "@/lib/token-estimator"
 import {
   PROTECTED_COMPACT_FIELDS,
   createCompactBreaker,
+  recordCompactFailure,
   type BudgetExceededRecord,
 } from "./context-compact"
 import { trimContextPack, contextPackToPrompt } from "./context-engine"
 import type { ContextPack } from "./context-engine"
+import { PROTECTED_TRIM_FIELDS } from "./context-engine-gaps"
+
+function estimatePromptTokensLocal(text: string): number {
+  return estimateTokens(text)
+}
 
 // R4 共识（deepseek+qwen 命中 context-engine.ts:2816）：
 // 原实现把 dropped 又拼回数组（`[value[0], ...dropped]`），"数组截断"是空操作，
@@ -86,13 +93,8 @@ describe("trimContextPack — 数组截断必须是真截断（R4 回归）", ()
 })
 
 // R4 共识（deepseek+glm 命中 context-engine.ts:2696）：
-// 裁剪目标原先固定 `tokenBudget * 4` 字符，与同一函数内刚用过的 CJK 加权估算
-// （≈1.5 字符/token）自相矛盾：中文正文裁完仍远超预算（trim 对中文几乎无效）。
-// 断言改为「裁后按同一估算器重新估值不超预算」，而不是只看裁剪动作是否发生。
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[一-鿿]/g) ?? []).length
-  return Math.ceil((text.length - cjk) / 4 + cjk / 1.5)
-}
+// 裁剪目标原先固定 `tokenBudget * 4` 字符，与估算口径自相矛盾：中文正文裁完仍远超预算。
+// 断言改为「裁后按统一 token-estimator 重新估值不超预算」，而不是只看裁剪动作是否发生。
 
 function packWithText(text: string): ContextPack {
   return {
@@ -574,5 +576,81 @@ describe("STD-W4-13: 必填字段类型守恒、字符量纲统一与 contextPac
     expect(prompt).toContain("MATCH_SEARCH_RESULT_SHOULD_SURVIVE")
     expect(prompt).toContain("MATCH_RELATED_CHAPTER_SHOULD_SURVIVE")
     expect(prompt).not.toContain("RawBodyNotRendered_")
+  })
+
+  it("P0-2: characterStates 受 PROTECTED_TRIM_FIELDS 保护，紧预算裁剪时不丢弃角色当前状态", () => {
+    expect(PROTECTED_TRIM_FIELDS.has("characterStates")).toBe(true)
+
+    const pack = {
+      task: "推进第12章决战",
+      outline: "大纲锚点_KEEP",
+      canonRules: "正史铁律_KEEP",
+      characterStates: "主角林渊：左臂重伤、真气耗尽、持有断剑（STATE_MUST_SURVIVE）",
+      relatedChapters: "RelatedBulk_".repeat(120),
+      searchResults: "SearchBulk_".repeat(120),
+      recentChapterContents: ["OldChapterBulk_".repeat(120)],
+    } as unknown as ContextPack
+
+    const prompt = contextPackToPrompt(pack, 220, { layeredRecall: "full" })
+    expect(prompt).toContain("STATE_MUST_SURVIVE")
+    expect(prompt).not.toContain("RelatedBulk_")
+  })
+
+  it("P0-2: Pass 2 触发压缩时 trimContextPack 返回 restorePack，且 contextPackToPrompt 在预算内接线恢复包", () => {
+    const ch1 = "ChapterOneBody_".repeat(120)
+    const ch2 = "ChapterTwoBody_".repeat(120)
+    const pack = {
+      task: "推进第25章主线冲突",
+      outline: "全书大纲：破除宗门黑幕",
+      canonRules: "正史铁律：不可越级秒杀",
+      chapterGoal: "本章目标：林渊识破长老阴谋",
+      characterStates: "林渊：重伤潜伏；苏清：掌握账簿",
+      relatedChapters: "RelatedFiller_".repeat(80),
+      recentChapterContents: [ch1, ch2],
+      recentSummaries: ["第24章摘要：拿到半页残卷"],
+    } as unknown as ContextPack
+
+    // 未超预算不产生 restorePack
+    const noTrim = trimContextPack(pack, 100_000)
+    expect(noTrim.restorePack).toBeUndefined()
+
+    // 触发 Pass 2 压缩时产出 restorePack，且保持 finalChars === JSON.stringify(pack).length
+    const trimmed = trimContextPack(pack, 900)
+    expect(trimmed.restorePack).toBeDefined()
+    expect(trimmed.restorePack).toContain("推进第25章主线冲突")
+    expect(trimmed.finalChars).toBe(JSON.stringify(trimmed.pack).length)
+
+    // 熔断跳过时不伪造 restorePack
+    const breaker = createCompactBreaker({ failureThreshold: 1, skipHalfOpenRounds: 3 })
+    recordCompactFailure(breaker)
+    const skipped = trimContextPack(pack, 900, { breaker })
+    expect(skipped.restorePack).toBeUndefined()
+
+    // contextPackToPrompt 在充足余量预算下完整附加「## 压缩恢复包」且不超 tokenBudget
+    const promptWithRestore = contextPackToPrompt(pack, 560, { layeredRecall: "full" })
+    expect(promptWithRestore).toContain("## 压缩恢复包")
+    expect(promptWithRestore).toContain("推进第25章主线冲突")
+    expect(estimatePromptTokensLocal(promptWithRestore)).toBeLessThanOrEqual(560)
+
+    // 紧预算但仍有少量余量时按前缀裁剪附加恢复包（带省略号）且仍严格 <= tokenBudget
+    const longRestorePack = {
+      ...pack,
+      outline: "全书大纲主线推进与伏笔回收细节".repeat(12),
+      characterStates: "林渊重伤潜伏、苏清掌握账簿、长老暗中布局".repeat(12),
+    } as unknown as ContextPack
+    const baseWithoutRestore = contextPackToPrompt(
+      { ...longRestorePack, recentChapterContents: [], relatedChapters: "" } as unknown as ContextPack,
+      10_000,
+      { layeredRecall: "full" },
+    )
+    const mediumBudget = estimatePromptTokensLocal(baseWithoutRestore) + 65
+    const compactPrompt = contextPackToPrompt(longRestorePack, mediumBudget, { layeredRecall: "full" })
+    expect(compactPrompt).toContain("## 压缩恢复包")
+    expect(estimatePromptTokensLocal(compactPrompt)).toBeLessThanOrEqual(mediumBudget)
+
+    // 余量不足以塞入恢复包时优雅跳过（不抛错、不超预算）
+    const veryTightBudget = Math.max(80, estimatePromptTokensLocal(baseWithoutRestore) - 10)
+    const tightPrompt = contextPackToPrompt(longRestorePack, veryTightBudget, { layeredRecall: "full" })
+    expect(estimatePromptTokensLocal(tightPrompt)).toBeLessThanOrEqual(veryTightBudget)
   })
 })

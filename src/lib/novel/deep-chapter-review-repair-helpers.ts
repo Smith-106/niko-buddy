@@ -4,7 +4,7 @@
  * 从 deep-chapter-review-repair.ts 拆分出阶段子过程与参数契约，使主入口函数保持在
  * 150 行阈值以内（A-22）。
  */
-import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
 import { isRequestCancelledError } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
@@ -103,6 +103,7 @@ export interface ReviewAndRepairPromptBundle {
   taskBrief: string
   lengthSpec: ChapterLengthSpec
   cachePrefix?: string
+  canonPoolText?: string
 }
 
 export interface ReviewAndRepairRuntimeContext {
@@ -678,7 +679,7 @@ export async function generateAndSelectRevision(
 ): Promise<{ revisionSnapshot: RevisionSnapshot; revisionAdopted: boolean; plateauEligible: boolean }> {
   const { generation, prompts, runtime, callbacks } = ctx.params
   const { input, draftContent } = generation
-  const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix } = prompts
+  const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, canonPoolText } = prompts
   const { deps, signal, notePartial, watchdog } = runtime
   const nextRetryCount = state.retryCount + 1
   const repairIssues = collectRepairIssues(state.decisionGates, ctx.effectiveGenre)
@@ -701,8 +702,8 @@ export async function generateAndSelectRevision(
   const revisedContent = await collectModelText(
     ctx.polishConfig, [{ role: "user", content: stage5Triage.prompt }], deps, signal,
     (partial) => callbacks.onThinking?.(formatStageThinking(stage5Triage.stageLabel, partial)),
-    { max_tokens: lengthSpec.maxOutputTokens, temperature: getNovelRoleTemperature("polish"), promptCacheKey: buildPromptCacheKey({ projectPath: input.projectPath, scope: "deep_chapter", chapterNumber: input.chapterNumber }) },
-    cachePrefix, notePartial, undefined, watchdog,
+    { max_tokens: lengthSpec.maxOutputTokens, temperature: getNovelRoleTemperature("polish"), promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing" },
+    cachePrefix, notePartial, undefined, watchdog, canonPoolText,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   await emitPipelineStageEvent({
@@ -958,7 +959,7 @@ export async function runTrackBLiteraryPolish(
 ): Promise<void> {
   const { generation, prompts, runtime, callbacks } = ctx.params
   const { input, novelConfig } = generation
-  const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix } = prompts
+  const { outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, canonPoolText } = prompts
   const { deps, signal, notePartial, watchdog } = runtime
   const residualOptIn = hasResidualOptIn(input)
   if (!novelConfig.deepChapterReview || (!novelConfig.literaryPolishAfterGate && !residualOptIn) || state.manualReviewRequired || collectBlockingIssues(state.decisionGates).length > 0) {
@@ -993,8 +994,8 @@ export async function runTrackBLiteraryPolish(
   const polishedContent = await collectModelText(
     ctx.polishConfig, [{ role: "user", content: stage57ThrillPacing ? `${stage57Prompt}\n\n${stage57ThrillPacing}` : stage57Prompt }],
     deps, signal, (partial) => callbacks.onThinking?.(formatStageThinking("阶段5.7：Track B 文学抛光", partial)),
-    { max_tokens: lengthSpec.maxOutputTokens, temperature: getNovelRoleTemperature("polish"), promptCacheKey: buildPromptCacheKey({ projectPath: input.projectPath, scope: "deep_chapter", chapterNumber: input.chapterNumber }) },
-    cachePrefix, notePartial, undefined, watchdog,
+    { max_tokens: lengthSpec.maxOutputTokens, temperature: getNovelRoleTemperature("polish"), promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing" },
+    cachePrefix, notePartial, undefined, watchdog, canonPoolText,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   if (!polishedContent.trim()) return

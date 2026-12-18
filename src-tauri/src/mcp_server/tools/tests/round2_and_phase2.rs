@@ -454,8 +454,8 @@ async fn context_prepare_write_supports_prepare_id_page_and_offset_mutual_exclus
 #[test]
 fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
     let r = build_registry();
-    assert_eq!(r.len(), 56);
-    assert_eq!(r.privileged_tools().len(), 26);
+    assert_eq!(r.len(), 98);
+    assert_eq!(r.privileged_tools().len(), 37);
     assert!(!r.names().contains(&"draft.accept"));
 
     for read_name in [

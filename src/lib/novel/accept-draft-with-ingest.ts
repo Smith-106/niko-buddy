@@ -424,23 +424,52 @@ function toAgreementFindingInput(raw: unknown): AgreementFindingInput | null {
   }
 }
 
+function collectGateFindings(
+  gates: Record<string, { findings?: unknown[] } | undefined> | undefined,
+): unknown[] {
+  if (!gates || typeof gates !== "object") return []
+  const list: unknown[] = []
+  for (const key of ["consistency", "anti_ai", "quality"]) {
+    const gate = gates[key]
+    if (Array.isArray(gate?.findings)) list.push(...gate.findings)
+  }
+  return list
+}
+
 async function hydrateReviewFindings(
   projectPath: string,
   provided?: readonly AgreementFindingInput[],
+  draftId?: string,
+  chapterNumber?: number,
 ): Promise<readonly AgreementFindingInput[]> {
   if (provided !== undefined) return provided
   const pp = normalizePath(projectPath)
   const status = await safeReadJson<{
+    draft?: { draft_id?: string }
+    current_task?: { chapter_number?: number }
     review_results?: unknown[]
     decision_gates?: Record<string, { findings?: unknown[] } | undefined>
+    external_draft_states?: Record<
+      string,
+      { draft_id?: string; chapter_number?: number; decision_gates?: Record<string, { findings?: unknown[] } | undefined> } | undefined
+    >
   }>(`${pp}/.novel/status.json`)
   if (!status || typeof status !== "object") return []
   const rawList: unknown[] = []
-  if (Array.isArray(status.review_results)) rawList.push(...status.review_results)
-  if (status.decision_gates && typeof status.decision_gates === "object") {
-    for (const key of ["consistency", "anti_ai", "quality"]) {
-      const gate = status.decision_gates[key]
-      if (Array.isArray(gate?.findings)) rawList.push(...gate.findings)
+  const extState = draftId ? status.external_draft_states?.[draftId] : undefined
+  if (extState && typeof extState === "object") {
+    rawList.push(...collectGateFindings(extState.decision_gates))
+  } else {
+    const statusDraftId = typeof status.draft?.draft_id === "string" ? status.draft.draft_id.trim() : ""
+    const statusChapterNum = status.current_task?.chapter_number
+    const draftMismatch = Boolean(draftId && statusDraftId && statusDraftId !== draftId)
+    const chapterMismatch =
+      chapterNumber !== undefined
+      && typeof statusChapterNum === "number"
+      && statusChapterNum !== chapterNumber
+    if (!draftMismatch && !chapterMismatch) {
+      if (Array.isArray(status.review_results)) rawList.push(...status.review_results)
+      rawList.push(...collectGateFindings(status.decision_gates))
     }
   }
   const seen = new Set<string>()
@@ -612,7 +641,7 @@ async function runPostAcceptAnalysis(
 
   const [hydratedStores, hydratedFindings] = await Promise.all([
     hydrateEditImpactStores(input.projectPath, input.editImpactStores),
-    hydrateReviewFindings(input.projectPath, input.reviewFindings),
+    hydrateReviewFindings(input.projectPath, input.reviewFindings, input.draftId, chapterNumber),
   ])
   const analysis: PostAcceptAnalysisPayload = buildPostAcceptDraftAnalysis(
     {

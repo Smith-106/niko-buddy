@@ -16,129 +16,189 @@ use super::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
 use super::session::{SessionScope, ToolProfile};
 use super::tools::{ToolContext, ToolFuture};
 
+const STEWARD_READ_TOOLS: &[&str] = &[
+    "planning.list_scene_beats",
+    "planning.list_storylines",
+    "planning.list_chronicle",
+    "planning.inspect_state_ledger",
+    "world.inspect",
+    "world.list_assets",
+    "world.list_sources",
+    "world.read_source",
+    "world.list_genres",
+    "character.list_auras",
+    "character.get_aura",
+    "character.inspect_states",
+    "review.analyze_impact",
+    "review.follow_up_queue",
+    "review.memory_lint",
+    "review.list_anti_ai_rules",
+    "creative.list_book_analyses",
+    "creative.inspect_book_analysis",
+    "creative.list_simulations",
+    "creative.get_simulation_detail",
+    "creative.inspect_hub",
+    "creative.inspect_style_engine",
+    "creative.inspect_market_radar",
+    "ops.workbench_overview",
+    "ops.status_dashboard",
+    "ops.export_readiness",
+    "ops.diagnostics",
+    "ops.list_backups",
+    "ui.list_views",
+    "reference.inspect_pack",
+    "reference.search_pack",
+];
+
+const STEWARD_ARCHITECT_WRITES: &[&str] = &[
+    "planning.upsert_scene_beat",
+    "planning.upsert_storyline",
+    "planning.upsert_chronicle",
+    "planning.upsert_character_state",
+    "world.upsert_section",
+    "world.set_genre",
+    "character.upsert_aura",
+    "character.set_aura_binding",
+    "ui.navigate",
+];
+
+const STEWARD_WRITER_ONLY_WRITES: &[&str] = &["review.update_anti_ai_rule", "ops.export_book"];
+
 impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 56 个已注册工具；
-    /// - `WriterSub`（41 个）：零 LLM 读写原语 + Draft-first 写工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 7 个零 LLM 规划/治理与结算写工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（28 个）：27 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写、accept 与项目切换）；
-    /// - `Architect`（34 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
+    /// - `FullLegacy`：全部 98 个已注册工具；
+    /// - `WriterSub`（83 个）：零 LLM 读写原语 + Draft-first 写工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 规划/治理与结算写工具 + 总管家 7 大域零 LLM 读写/导航/沙箱导出工具 + 离线参考包只读工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `Reviewer`（59 个）：58 个全只读工具（含总管家 7 大域 29 个只读工具与离线参考包 2 个只读工具） + `draft.record_review`（仅记录审校门控，禁止任何写操作、删除、导航切换与导出）；
+    /// - `Architect`（74 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线/场景细纲/年表/灵魂/调研/改稿影响分析/离线参考包与安全视图导航，不含正文写入、草稿修审、去 AI 规则写入、整书导出与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
-            Self::WriterSub => matches!(
-                tool_name,
-                "app.ping"
-                    | "app.status"
-                    | "project.state"
-                    | "chapter.list"
-                    | "chapter.read"
-                    | "context.inspect"
-                    | "canon.query"
-                    | "canon.facts_known_by"
-                    | "canon.episodes"
-                    | "draft.list"
-                    | "draft.read"
-                    | "rules.get"
-                    | "gate.check_mechanical"
-                    | "context.prepare_write"
-                    | "director.check"
-                    | "workflow.next"
-                    | "foreshadowing.list"
-                    | "character.read"
-                    | "outline.read"
-                    | "style.exemplars"
-                    | "chapter.search"
-                    | "draft.diff"
-                    | "audit.longform_health"
-                    | "skills.list"
-                    | "skills.get"
-                    | "deduction.list"
-                    | "deduction.read"
-                    | "chapter.write"
-                    | "draft.patch"
-                    | "outline.write"
-                    | "character.upsert"
-                    | "director.upsert_world"
-                    | "director.commit_phase"
-                    | "rules.upsert_book_rules"
-                    | "compass.update"
-                    | "foreshadowing.upsert"
-                    | "subplot.upsert"
-                    | "workflow.settle_arc"
-                    | "project.create"
-                    | "project.open"
-                    | "project.switch"
-            ),
-            Self::Reviewer => matches!(
-                tool_name,
-                "app.ping"
-                    | "app.status"
-                    | "project.state"
-                    | "chapter.list"
-                    | "chapter.read"
-                    | "context.inspect"
-                    | "canon.query"
-                    | "canon.facts_known_by"
-                    | "canon.episodes"
-                    | "draft.list"
-                    | "draft.read"
-                    | "rules.get"
-                    | "gate.check_mechanical"
-                    | "context.prepare_write"
-                    | "director.check"
-                    | "workflow.next"
-                    | "foreshadowing.list"
-                    | "character.read"
-                    | "outline.read"
-                    | "style.exemplars"
-                    | "chapter.search"
-                    | "draft.diff"
-                    | "draft.record_review"
-                    | "audit.longform_health"
-                    | "skills.list"
-                    | "skills.get"
-                    | "deduction.list"
-                    | "deduction.read"
-            ),
-            Self::Architect => matches!(
-                tool_name,
-                "app.ping"
-                    | "app.status"
-                    | "project.state"
-                    | "chapter.list"
-                    | "chapter.read"
-                    | "canon.query"
-                    | "canon.facts_known_by"
-                    | "canon.episodes"
-                    | "draft.list"
-                    | "rules.get"
-                    | "context.prepare_write"
-                    | "director.check"
-                    | "workflow.next"
-                    | "foreshadowing.list"
-                    | "character.read"
-                    | "outline.read"
-                    | "chapter.search"
-                    | "audit.longform_health"
-                    | "skills.list"
-                    | "skills.get"
-                    | "deduction.list"
-                    | "deduction.read"
-                    | "outline.write"
-                    | "character.upsert"
-                    | "director.upsert_world"
-                    | "director.commit_phase"
-                    | "rules.upsert_book_rules"
-                    | "compass.update"
-                    | "foreshadowing.upsert"
-                    | "subplot.upsert"
-                    | "workflow.settle_arc"
-                    | "project.create"
-                    | "project.open"
-                    | "project.switch"
-            ),
+            Self::WriterSub => {
+                STEWARD_READ_TOOLS.contains(&tool_name)
+                    || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
+                    || STEWARD_WRITER_ONLY_WRITES.contains(&tool_name)
+                    || matches!(
+                        tool_name,
+                        "app.ping"
+                            | "app.status"
+                            | "project.state"
+                            | "chapter.list"
+                            | "chapter.read"
+                            | "context.inspect"
+                            | "canon.query"
+                            | "canon.facts_known_by"
+                            | "canon.episodes"
+                            | "draft.list"
+                            | "draft.read"
+                            | "rules.get"
+                            | "gate.check_mechanical"
+                            | "context.prepare_write"
+                            | "director.check"
+                            | "workflow.next"
+                            | "foreshadowing.list"
+                            | "character.read"
+                            | "outline.read"
+                            | "style.exemplars"
+                            | "chapter.search"
+                            | "draft.diff"
+                            | "audit.longform_health"
+                            | "skills.list"
+                            | "skills.get"
+                            | "deduction.list"
+                            | "deduction.read"
+                            | "chapter.write"
+                            | "draft.patch"
+                            | "outline.write"
+                            | "character.upsert"
+                            | "director.upsert_world"
+                            | "director.commit_phase"
+                            | "rules.upsert_book_rules"
+                            | "compass.update"
+                            | "foreshadowing.upsert"
+                            | "subplot.upsert"
+                            | "workflow.settle_arc"
+                            | "project.create"
+                            | "project.open"
+                            | "project.switch"
+                    )
+            }
+            Self::Reviewer => {
+                STEWARD_READ_TOOLS.contains(&tool_name)
+                    || matches!(
+                        tool_name,
+                        "app.ping"
+                            | "app.status"
+                            | "project.state"
+                            | "chapter.list"
+                            | "chapter.read"
+                            | "context.inspect"
+                            | "canon.query"
+                            | "canon.facts_known_by"
+                            | "canon.episodes"
+                            | "draft.list"
+                            | "draft.read"
+                            | "rules.get"
+                            | "gate.check_mechanical"
+                            | "context.prepare_write"
+                            | "director.check"
+                            | "workflow.next"
+                            | "foreshadowing.list"
+                            | "character.read"
+                            | "outline.read"
+                            | "style.exemplars"
+                            | "chapter.search"
+                            | "draft.diff"
+                            | "draft.record_review"
+                            | "audit.longform_health"
+                            | "skills.list"
+                            | "skills.get"
+                            | "deduction.list"
+                            | "deduction.read"
+                    )
+            }
+            Self::Architect => {
+                STEWARD_READ_TOOLS.contains(&tool_name)
+                    || STEWARD_ARCHITECT_WRITES.contains(&tool_name)
+                    || matches!(
+                        tool_name,
+                        "app.ping"
+                            | "app.status"
+                            | "project.state"
+                            | "chapter.list"
+                            | "chapter.read"
+                            | "canon.query"
+                            | "canon.facts_known_by"
+                            | "canon.episodes"
+                            | "draft.list"
+                            | "rules.get"
+                            | "context.prepare_write"
+                            | "director.check"
+                            | "workflow.next"
+                            | "foreshadowing.list"
+                            | "character.read"
+                            | "outline.read"
+                            | "chapter.search"
+                            | "audit.longform_health"
+                            | "skills.list"
+                            | "skills.get"
+                            | "deduction.list"
+                            | "deduction.read"
+                            | "outline.write"
+                            | "character.upsert"
+                            | "director.upsert_world"
+                            | "director.commit_phase"
+                            | "rules.upsert_book_rules"
+                            | "compass.update"
+                            | "foreshadowing.upsert"
+                            | "subplot.upsert"
+                            | "workflow.settle_arc"
+                            | "project.create"
+                            | "project.open"
+                            | "project.switch"
+                    )
+            }
         }
     }
 
@@ -386,11 +446,79 @@ impl ToolProfile {
         }
     }
 
+    fn blocked_steward_guidance(
+        self,
+        tool_name: &str,
+    ) -> Option<(&'static [&'static str], &'static str)> {
+        match tool_name {
+            "planning.upsert_scene_beat"
+            | "planning.upsert_storyline"
+            | "planning.upsert_chronicle"
+            | "planning.upsert_character_state" => Some((
+                &[
+                    "planning.list_scene_beats",
+                    "planning.list_storylines",
+                    "planning.list_chronicle",
+                    "planning.inspect_state_ledger",
+                ],
+                "Planning steward writes are disabled in the read-only reviewer profile. Inspect beats, storylines, chronicle, and state ledger via read-only planning.* tools, or switch to architect/writer-sub.",
+            )),
+            "world.upsert_section" | "world.set_genre" => Some((
+                &["world.inspect", "world.list_genres", "world.list_assets"],
+                "World steward writes are disabled in the read-only reviewer profile. Inspect world blueprint and genres via world.inspect/world.list_genres, or switch to architect/writer-sub.",
+            )),
+            "character.upsert_aura" | "character.set_aura_binding" => Some((
+                &[
+                    "character.list_auras",
+                    "character.get_aura",
+                    "character.inspect_states",
+                ],
+                "Character soul writes are disabled in the read-only reviewer profile. Inspect auras and character states via character.list_auras/character.inspect_states, or switch to architect/writer-sub.",
+            )),
+            "review.update_anti_ai_rule" => Some(match self {
+                Self::Reviewer => (
+                    &["review.list_anti_ai_rules", "rules.get", "gate.check_mechanical"],
+                    "De-AI rule writes are disabled in the read-only reviewer profile. Inspect rules via review.list_anti_ai_rules/rules.get and audit via gate.check_mechanical, or hand off to writer-sub.",
+                ),
+                Self::Architect => (
+                    &["review.list_anti_ai_rules", "rules.get", "review.analyze_impact"],
+                    "De-AI rule writes are hidden in the architect profile. Inspect active De-AI rules via review.list_anti_ai_rules/rules.get or switch to writer-sub.",
+                ),
+                _ => (
+                    &["review.list_anti_ai_rules"],
+                    "review.update_anti_ai_rule is hidden by the active tool profile.",
+                ),
+            }),
+            "ui.navigate" => Some((
+                &["ui.list_views", "ops.workbench_overview"],
+                "In-app UI navigation is disabled in the read-only reviewer profile to prevent view disruption. Inspect views via ui.list_views or switch to writer-sub/architect.",
+            )),
+            "ops.export_book" => Some(match self {
+                Self::Reviewer => (
+                    &["ops.export_readiness", "ops.status_dashboard"],
+                    "Book export is disabled in the read-only reviewer profile. Check readiness via ops.export_readiness or switch to writer-sub.",
+                ),
+                Self::Architect => (
+                    &["ops.export_readiness", "ops.status_dashboard"],
+                    "Book export is hidden in the architect profile. Check readiness via ops.export_readiness or switch to writer-sub.",
+                ),
+                _ => (
+                    &["ops.export_readiness"],
+                    "ops.export_book is hidden by the active tool profile.",
+                ),
+            }),
+            _ => None,
+        }
+    }
+
     pub fn blocked_guidance(self, tool_name: &str) -> (&'static [&'static str], &'static str) {
         if let Some(hit) = self.blocked_pipeline_guidance(tool_name) {
             return hit;
         }
         if let Some(hit) = self.blocked_workflow_guidance(tool_name) {
+            return hit;
+        }
+        if let Some(hit) = self.blocked_steward_guidance(tool_name) {
             return hit;
         }
         (
@@ -494,7 +622,7 @@ fn list_cache_slot(scope: SessionScope, profile: ToolProfile) -> usize {
 ///
 /// 注册顺序即 `tools/list` 的顺序，保持稳定输出便于客户端 diff。
 /// 同时维护 `HashMap<&'static str, usize>` O(1) 名称索引与按 `(SessionScope, ToolProfile)`
-/// 惰性预缓存的 `tools/list` 载荷，消除 56 工具线性扫描与重复 JSON Schema 构造。
+/// 惰性预缓存的 `tools/list` 载荷，消除 98 工具线性扫描与重复 JSON Schema 构造。
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn McpTool>>,
     index_by_name: HashMap<&'static str, usize>,
@@ -719,7 +847,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 56, "全量注册表应保持 56 个工具");
+        assert_eq!(reg.len(), 98, "全量注册表应保持 98 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -728,18 +856,18 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 30);
-        assert_eq!(full_settings.len(), 31);
-        assert_eq!(full_project.len(), 52);
-        assert_eq!(full_auto.len(), 53);
-        assert_eq!(full_all.len(), 56);
+        assert_eq!(full_read.len(), 61);
+        assert_eq!(full_settings.len(), 62);
+        assert_eq!(full_project.len(), 94);
+        assert_eq!(full_auto.len(), 95);
+        assert_eq!(full_all.len(), 98);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 27);
-        assert_eq!(writer_full.len(), 41);
+        assert_eq!(writer_read.len(), 58);
+        assert_eq!(writer_full.len(), 83);
         assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
         assert!(!writer_full.contains(&"draft.record_review"));
         assert_eq!(
@@ -751,14 +879,17 @@ mod tests {
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
         let reviewer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
-        assert_eq!(reviewer_read.len(), 27);
-        assert_eq!(reviewer_full.len(), 28);
+        assert_eq!(reviewer_read.len(), 58);
+        assert_eq!(reviewer_full.len(), 59);
         assert!(reviewer_proj.contains(&"draft.record_review"));
         assert!(!reviewer_proj.contains(&"chapter.write"));
         assert!(!reviewer_proj.contains(&"draft.patch"));
+        assert!(!reviewer_proj.contains(&"ui.navigate"));
+        assert!(!reviewer_proj.contains(&"ops.export_book"));
+        assert!(!reviewer_proj.contains(&"review.update_anti_ai_rule"));
         assert_eq!(
             reviewer_full, reviewer_proj,
-            "Reviewer 在 Project/Full 下开放 27 个只读工具 + draft.record_review，严禁暴露 Full 专属工具"
+            "Reviewer 在 Project/Full 下开放 58 个只读工具 + draft.record_review，严禁暴露 Full 专属或写/导航工具"
         );
         for name in &reviewer_read {
             assert_eq!(
@@ -781,8 +912,12 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 22);
-        assert_eq!(architect_full.len(), 34);
+        assert_eq!(architect_read.len(), 53);
+        assert_eq!(architect_full.len(), 74);
+        assert!(architect_proj.contains(&"ui.navigate"));
+        assert!(architect_proj.contains(&"review.analyze_impact"));
+        assert!(!architect_proj.contains(&"review.update_anti_ai_rule"));
+        assert!(!architect_proj.contains(&"ops.export_book"));
         assert_eq!(architect_full, architect_proj);
 
         // 单调子集不变量：任意 (scope, profile) 必为 names_visible_to(scope) 子集，且 list_for 与 names_visible_to_profile 1:1 对齐。

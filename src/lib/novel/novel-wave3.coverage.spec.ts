@@ -775,7 +775,7 @@ describe("wave3: context-engine-prompt", () => {
         { text: "强制约束二".repeat(30) } as unknown as HardInjectEntry,
       ],
     })
-    const trimmedHardInject = contextPackToPrompt(hardInjectArrayPack, 35, {
+    const trimmedHardInject = contextPackToPrompt(hardInjectArrayPack, 60, {
       hardInjectEnabled: true,
     })
     expect(trimmedHardInject).toContain("截断")

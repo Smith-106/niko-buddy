@@ -40,6 +40,7 @@ import {
   MAX_MECHANICAL_GATE_TEXT_CHARS,
   areProjectPathsEqual,
   type StateBridgeDeps,
+  type StateOp,
   type StateRequestPayload,
   type StateResponse,
 } from "./state-bridge-types"
@@ -968,6 +969,60 @@ async function handlePlanningWriteOp(
   }
 }
 
+const STEWARD_WRITE_OPS: ReadonlySet<StateOp> = new Set([
+  "steward-planning-write",
+  "steward-world-write",
+  "steward-character-write",
+  "steward-review-write",
+  "steward-ops-write",
+])
+
+async function handleStewardOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const params = payload.params ?? {}
+  const value = deps.runStewardOp
+    ? await deps.runStewardOp(payload.op, projectPath, params)
+    : await (await import("./steward-bridge")).runStewardBridgeRequest(
+        payload.op as import("./steward-bridge").StewardStateOp,
+        projectPath,
+        params,
+      )
+  if (STEWARD_WRITE_OPS.has(payload.op)) {
+    deps.onDraftWritten?.()
+  }
+  return { ok: true, value }
+}
+
+async function handleReferencePackOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const params = payload.params ?? {}
+  const { createMainControlReferenceTools } = await import("@/lib/novel/control-plane")
+  const toolName =
+    payload.op === "reference-pack-inspect" ? "inspect_reference_pack" : "search_reference_pack"
+  const tool = createMainControlReferenceTools(projectPath).find((t) => t.name === toolName)
+  if (!tool) {
+    return { ok: false, error: `内部参考包工具 ${toolName} 未就绪` }
+  }
+  const raw = await tool.execute(params)
+  if (raw.startsWith("错误：")) {
+    return { ok: false, error: raw }
+  }
+  try {
+    return { ok: true, value: JSON.parse(raw) }
+  } catch (err) {
+    logger.warn("mcp:state-bridge", "reference pack output is non-JSON; returning raw text", {
+      error: toErrorMessage(err),
+    })
+    return { ok: true, value: { text: raw } }
+  }
+}
+
 export async function dispatchStateRequest(
   payload: StateRequestPayload,
   deps: StateBridgeDeps,
@@ -1032,6 +1087,22 @@ export async function dispatchStateRequest(
     case "subplot-upsert":
     case "workflow-settle-arc":
       return handlePlanningWriteOp(payload, deps)
+    case "steward-planning-read":
+    case "steward-planning-write":
+    case "steward-world-read":
+    case "steward-world-write":
+    case "steward-character-read":
+    case "steward-character-write":
+    case "steward-review-read":
+    case "steward-review-write":
+    case "steward-creative-read":
+    case "steward-ops-read":
+    case "steward-ops-write":
+    case "steward-ui-navigate":
+      return handleStewardOp(payload, deps)
+    case "reference-pack-inspect":
+    case "reference-pack-search":
+      return handleReferencePackOp(payload, deps)
     default:
       return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
   }

@@ -41,10 +41,24 @@
 
 import {
   buildChatStablePrefix,
+  buildProjectCanonPool,
   buildStablePrefixTraceFields,
   composeStableSystemBlocks,
   type StablePrefix,
 } from "@/lib/stable-prefix"
+import { buildDraftHandleReceipt } from "@/lib/agent/tool-result"
+import { MAIN_CONTROL_SYSTEM_PROMPT } from "@/lib/novel/main-control-helpers"
+import {
+  SIX_REVIEW_DIMENSIONS,
+  SIX_REVIEW_DIMENSION_ORDER,
+  buildDimensionReviewMessages,
+  buildDimensionSpecificPromptSuffix,
+  buildSharedDimensionReviewPrefix,
+} from "@/lib/novel/dimension-review-adapter"
+import { buildReviseMessages } from "@/lib/novel/main-control-quality"
+import { buildStableContextPrefix } from "@/lib/novel/deep-chapter-prompts"
+import { applyCachePrefix, relocateCanonPoolToSystem } from "@/lib/novel/deep-chapter-resolve"
+import type { ContextPack } from "@/lib/novel/context-engine"
 import {
   LlmRequestTraceCollector,
   buildLlmRequestCacheTrace,
@@ -61,6 +75,24 @@ import type { LlmConfig } from "@/stores/wiki-store"
 export const CACHE_HIT_TARGET_MAIN_CHAT_PCT = 99.6
 /** 场景二的目标回归线（token 级命中率，%）。 */
 export const CACHE_HIT_TARGET_REVIEW_REUSE_PCT = 99.3
+/** P1 单章 14 请求闭环目标回归线（token 级命中率，%）。 */
+export const CACHE_HIT_TARGET_SINGLE_CHAPTER_14REQ_PCT = 80
+
+/** P1 单章 14 请求闭环体量参数（对照 report.md 第 85 行量化模型，固定可复现）。 */
+export const SINGLE_CHAPTER_14REQ_INPUT = {
+  /** 热池 B 共享只读正典 P（tokens）。 */
+  canonPoolTokens: 18_000,
+  /** 章节只读上下文快照 S（tokens）。 */
+  chapterSnapshotTokens: 6_000,
+  /** 单章草稿正文 D（tokens）。 */
+  draftTokens: 4_000,
+  /** 写手后缀指令（tokens）。 */
+  writerInstructionTokens: 1_000,
+  /** 改稿审校聚合 brief（tokens）。 */
+  reviseBriefTokens: 1_000,
+  /** 主控调度轮数（热池 A）。 */
+  mainControlRounds: 6,
+} as const
 
 /**
  * harness 用的固定 provider/model 配置。
@@ -489,7 +521,7 @@ export async function runCacheHitHarness(): Promise<CacheHitHarnessReport> {
   // 绝不拿上面两层数字顶替（那是自证）。
   if (report.liveMeasured) {
     const { cold, warm, measuredFrom, basis } = report.liveMeasured
-    const pct = (v: number | null) => (v === null ? "n/a" : `${(v * 100).toFixed(2)}%`)
+    const pct = (v: number | null) => (v === null ? "n/a" : `${v.toFixed(2)}%`)
     lines.push(
       `线上实测层（${basis}，${measuredFrom.model ?? "?"} @ ${measuredFrom.at}）: `
       + `冷 ${cold.cachedTokens}/${cold.inputTotalTokens ?? "?"} tokens（${pct(cold.hitRatePct)}，键 ${cold.usageKey}），`
@@ -531,5 +563,241 @@ export function buildLiveMeasuredSummary(input: {
     cold: normalize(input.cold),
     warm: normalize(input.warm),
     basis: "upstream-usage",
+  }
+}
+
+function cjkTextForTokens(targetTokens: number, unit: string): string {
+  let lo = 1
+  let hi = Math.max(64, targetTokens * 3)
+  while (estimateTokens(cjkText(hi, unit)) < targetTokens) {
+    hi *= 2
+  }
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (estimateTokens(cjkText(mid, unit)) < targetTokens) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return cjkText(lo, unit)
+}
+
+export interface SingleChapter14RequestItem {
+  index: number
+  label: string
+  workspaceRole: "main_control" | "writing" | "review" | "revise"
+  reusedTokens: number
+  currentTokens: number
+  hitRatePct: number
+}
+
+export interface SingleChapter14RequestReport {
+  id: "single-chapter-14req-closed-loop"
+  name: string
+  targetHitRatePct: number
+  hitRatePct: number
+  gapPct: number
+  meetsTarget: boolean
+  requests: number
+  countedRequests: number
+  reusedTokens: number
+  currentTokens: number
+  basis: "byte-lcp"
+  items: SingleChapter14RequestItem[]
+}
+
+export function build14RequestMainControlSequence(
+  draftBody: string,
+  chapterVariant?: number,
+): Array<{
+  label: string
+  workspaceRole: "main_control"
+  messages: ChatMessage[]
+}> {
+  const receipt = buildDraftHandleReceipt([
+    "章节工作流完成：第8章 祠堂旧钥",
+    "草稿ID: draft_ch08_harness",
+    "sha256: 0123456789abcdef",
+    `字数: ${draftBody.length}`,
+    "状态: passed",
+    "是否返修: 否",
+    "",
+    "## 正文",
+    draftBody,
+  ].join("\n"))
+  const goalSuffix = chapterVariant !== undefined ? `（第${chapterVariant}章）` : ""
+  const rolling: ChatMessage[] = [
+    { role: "system", content: [{ type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cacheControl: true }] },
+    { role: "user", content: `按主控工作流完成第8章起草、六维审校与定向改稿，仅返回句柄摘要。${goalSuffix}` },
+  ]
+  const steps: Array<{ label: string; workspaceRole: "main_control"; messages: ChatMessage[] }> = []
+  const toolActions = [
+    { name: "read_outline", arg: "{\"chapter\":8}", result: "第8章章纲摘要：夜探祠堂，核对缺页族谱。" },
+    { name: "run_chapter_workflow", arg: "{\"chapterNumber\":8,\"returnMode\":\"receipt_only\"}", result: receipt },
+    { name: "score_chapter", arg: "{\"draftId\":\"draft_ch08_harness\",\"expectedSha256\":\"0123456789abcdef\"}", result: "{\"overall\":8.4,\"weakest\":\"pacing\"}" },
+    { name: "revise_chapter", arg: "{\"draftId\":\"draft_ch08_harness\",\"expectedSha256\":\"0123456789abcdef\"}", result: "{\"draftId\":\"draft_ch08_rev1\",\"sha256\":\"fedcba9876543210\",\"words\":4200}" },
+    { name: "draft_record_review", arg: "{\"draftId\":\"draft_ch08_rev1\"}", result: "{\"ready\":true,\"requiresHumanAccept\":true}" },
+  ]
+  for (let round = 0; round < SINGLE_CHAPTER_14REQ_INPUT.mainControlRounds; round += 1) {
+    steps.push({
+      label: `main_control#${round + 1}`,
+      workspaceRole: "main_control",
+      messages: rolling.map((m) => ({ ...m })),
+    })
+    const action = toolActions[round]
+    if (action) {
+      rolling.push({
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: `tc_${round + 1}`, type: "function", function: { name: action.name, arguments: action.arg } }],
+      })
+      rolling.push({
+        role: "tool",
+        tool_call_id: `tc_${round + 1}`,
+        name: action.name,
+        content: action.result,
+      })
+    }
+  }
+  return steps
+}
+
+export function build14RequestPoolBSequence(chapterVariant?: number): Array<{
+  label: string
+  workspaceRole: "writing" | "review" | "revise"
+  messages: ChatMessage[]
+  draftBody?: string
+}> {
+  const chapterPrefix = chapterVariant !== undefined ? `第${chapterVariant}章·` : ""
+  const canonText = `## 世界规则基线\n${cjkTextForTokens(
+    SINGLE_CHAPTER_14REQ_INPUT.canonPoolTokens,
+    "世界铁律：青石镇灵气枯竭不可违背，时间线与道具归属必须前后一致，不得无代价开挂。",
+  )}`
+  const canonPool = buildProjectCanonPool({ canonRulesBase: canonText })
+  const snapshotText = cjkTextForTokens(
+    SINGLE_CHAPTER_14REQ_INPUT.chapterSnapshotTokens,
+    `${chapterPrefix}${OUTLINE_UNIT}`,
+  )
+  const draftBody = cjkTextForTokens(SINGLE_CHAPTER_14REQ_INPUT.draftTokens, `${chapterPrefix}${DRAFT_UNIT}`)
+  const writerInstruction = cjkTextForTokens(
+    SINGLE_CHAPTER_14REQ_INPUT.writerInstructionTokens,
+    `${chapterPrefix}写作任务书与章节计划：承接前章门缝冷光，推进祠堂族谱缺页线索，结尾留高张力钩子。`,
+  )
+  const reviseBrief = cjkTextForTokens(
+    SINGLE_CHAPTER_14REQ_INPUT.reviseBriefTokens,
+    `${chapterPrefix}定向返修要求：压缩中段心理独白，强化主角发现缺页时的动作细节与压迫升级。`,
+  )
+
+  const outlinePrompt = `总大纲：\n第8章夜探祠堂。\n\n${canonPool.text}`
+  const writerCachePrefix = buildStableContextPrefix(outlinePrompt, snapshotText)
+  const writerRawMessages: ChatMessage[] = [
+    { role: "user", content: `${writerCachePrefix}\n\n${writerInstruction}` },
+  ]
+  const relocated = relocateCanonPoolToSystem(writerRawMessages, writerCachePrefix, canonPool.text)
+  const writerMessages = applyCachePrefix(relocated.messages, relocated.cachePrefix)
+
+  const reviewPack: ContextPack = {
+    task: "审查第8章",
+    chapterGoal: "夜探祠堂核对族谱",
+    outline: snapshotText,
+    recentSummaries: [],
+    previousChapterEnding: "祠堂门缝透出一线冷光。",
+    characterStates: "主角谨慎克制。",
+    soulDoc: "",
+    characterAuras: "",
+    cognitionStates: "",
+    foreshadowingStates: "",
+    timeline: "雨夜子时。",
+    relatedSettings: "",
+    canonRules: canonText,
+    canonRulesBase: canonText,
+    writingStyle: "短句克制。",
+    searchResults: "",
+    graphSearchResults: "",
+    mustDo: "承接门缝冷光。",
+    mustAvoid: "禁止上帝视角剧透。",
+    nextChapterAdvice: "追查缺页下落。",
+    revisionDirectives: "",
+  }
+  const sharedReviewPrefix = buildSharedDimensionReviewPrefix(reviewPack, draftBody, {
+    excludeCanonRulesBase: true,
+    contextTokenBudget: 24_000,
+  })
+  const reviewSteps = SIX_REVIEW_DIMENSION_ORDER.map((key) => {
+    const suffix = buildDimensionSpecificPromptSuffix(SIX_REVIEW_DIMENSIONS[key])
+    const messages = buildDimensionReviewMessages({
+      canonPool,
+      userPrompt: [
+        { type: "text", text: `${sharedReviewPrefix}\n\n`, cacheControl: true, cacheTtl: "5m" },
+        { type: "text", text: suffix },
+      ],
+    })
+    return { label: `review:${key}`, workspaceRole: "review" as const, messages }
+  })
+
+  const reviseMessages = buildReviseMessages(draftBody, reviseBrief, canonPool)
+
+  return [
+    { label: "writing#1", workspaceRole: "writing", messages: writerMessages, draftBody },
+    ...reviewSteps,
+    { label: "revise#1", workspaceRole: "revise", messages: reviseMessages },
+  ]
+}
+
+/**
+ * P1 14 请求单章完整闭环 byte-LCP 实测 harness（主控 6 + 写 1 + 审 6 + 改 1）。
+ * 口径：第 i 个请求复用量 = 与此前所有请求序列化载荷的最大 LCP 换算 token，
+ * 剔除全局第 1 个冷请求，命中率 = Σ复用 / Σ当前。
+ */
+export function runSingleChapter14RequestHarness(): SingleChapter14RequestReport {
+  const poolB = build14RequestPoolBSequence()
+  const draftBody = poolB[0]!.draftBody ?? ""
+  const poolA = build14RequestMainControlSequence(draftBody)
+  const sequence = [...poolA, ...poolB]
+  const payloads = sequence.map((step) => serializeLlmRequestPayload(step.messages))
+
+  const items: SingleChapter14RequestItem[] = []
+  let totalReusedTokens = 0
+  let totalCurrentTokens = 0
+
+  for (let i = 0; i < sequence.length; i += 1) {
+    const current = payloads[i]!
+    const currentTokens = estimateTokens(current)
+    let bestReusedChars = 0
+    for (let j = 0; j < i; j += 1) {
+      const lcp = longestCommonPrefixLength(payloads[j]!, current)
+      if (lcp > bestReusedChars) bestReusedChars = lcp
+    }
+    const reusedTokens = i === 0 ? 0 : estimateTokens(current.slice(0, bestReusedChars))
+    if (i > 0) {
+      totalReusedTokens += reusedTokens
+      totalCurrentTokens += currentTokens
+    }
+    items.push({
+      index: i,
+      label: sequence[i]!.label,
+      workspaceRole: sequence[i]!.workspaceRole,
+      reusedTokens,
+      currentTokens,
+      hitRatePct: currentTokens > 0 ? (reusedTokens / currentTokens) * 100 : 0,
+    })
+  }
+
+  const hitRatePct = totalCurrentTokens > 0 ? (totalReusedTokens / totalCurrentTokens) * 100 : 0
+  const gapPct = hitRatePct - CACHE_HIT_TARGET_SINGLE_CHAPTER_14REQ_PCT
+  return {
+    id: "single-chapter-14req-closed-loop",
+    name: "P1 单章 14 请求闭环（主控6 + 写1 + 审6 + 改1）",
+    targetHitRatePct: CACHE_HIT_TARGET_SINGLE_CHAPTER_14REQ_PCT,
+    hitRatePct,
+    gapPct,
+    meetsTarget: gapPct >= 0,
+    requests: sequence.length,
+    countedRequests: Math.max(0, sequence.length - 1),
+    reusedTokens: totalReusedTokens,
+    currentTokens: totalCurrentTokens,
+    basis: "byte-lcp",
+    items,
   }
 }

@@ -81,6 +81,8 @@ export interface ToolFactoryOptions {
   chapterWritingLlmConfig?: LlmConfig
   aiWorkflowMode?: AiWorkflowMode
   runDeepChapterGeneration?: RunDeepChapterGeneration
+  /** K-04: 主控场景传 "receipt_only"，草稿回执附带 sha256 供 score_chapter/revise_chapter 按 draftId 读盘。 */
+  chapterWorkflowReturnMode?: "full" | "receipt_only"
   /** 质量闭环注入：提供后注册 score_chapter / revise_chapter（否则不注册）。 */
   qualityIteration?: QualityToolDeps
   onToolEvent?: (event: AgentToolEvent) => void
@@ -251,6 +253,7 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
           aiWorkflowMode: options.aiWorkflowMode,
           runDeepChapterGeneration: options.runDeepChapterGeneration,
           draftMode: options.draftMode,
+          ...(options.chapterWorkflowReturnMode ? { returnMode: options.chapterWorkflowReturnMode } : {}),
           sourceConversationId:
             !options.sourceConversationId || options.sourceConversationId === "main-control:write_chapter"
               ? "main-control:run_chapter_workflow"

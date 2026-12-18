@@ -42,6 +42,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: acpMocks.invoke }))
 vi.mock("@/lib/platform", () => ({ isTauri: () => acpMocks.isTauri() }))
 
 vi.mock("@/lib/antigravity-acp-client", () => ({
+  ACP_ROLE_SLOTS: ["writer", "reviewer", "architect"],
   getAntigravityAcpStatus: () => acpMocks.getAntigravityAcpStatus(),
   getWriterPluginStatus: () => acpMocks.getWriterPluginStatus(),
   isWriterPluginStatus: (raw: unknown) => acpMocks.isWriterPluginStatus(raw),
@@ -63,7 +64,11 @@ vi.mock("@/stores/antigravity-acp-store", () => {
   const storeState = {
     status: null,
     activeSlot: "writer",
-    slots: { writer: { hasRecentDraftWrite: false } },
+    slots: {
+      writer: { hasRecentDraftWrite: false, pendingPermissions: [] },
+      reviewer: { hasRecentDraftWrite: false, pendingPermissions: [] },
+      architect: { hasRecentDraftWrite: false, pendingPermissions: [] },
+    },
     transcript: [],
     composerText: "",
     prompting: false,
@@ -83,6 +88,8 @@ vi.mock("@/stores/antigravity-acp-store", () => {
     parentCodeRepoWarning: null,
     resumableSessionId: null,
     resumableCwd: null,
+    resumableSource: null,
+    availableCommands: [],
     applyStatusSnapshot: acpMocks.applyStatusSnapshot,
     applySessionCreated: vi.fn(),
     beginPromptTurn: vi.fn(),
@@ -99,6 +106,8 @@ vi.mock("@/stores/antigravity-acp-store", () => {
     dismissDraftWriteBanner: vi.fn(),
     markRecentDraftWrite: vi.fn(),
     appendSystemMessage: vi.fn(),
+    hydratePersistedSlotSessions: vi.fn(),
+    clearPersistedSlotResume: vi.fn(),
     handleAcpEvent: vi.fn(),
   }
   return {

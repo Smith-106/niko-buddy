@@ -3,6 +3,7 @@ import {
   consumeSseStreamLine,
   createResponsesToolDeltaParser,
   createSseStreamTracker,
+  extractAnthropicUsage,
   extractOpenAiUsage,
   extractResponsesUsage,
   extractSseErrorEvent,
@@ -149,7 +150,7 @@ describe("TASK-002: extractOpenAiUsage / extractResponsesUsage 缓存字段回�
     ).toEqual({ input: 640, output: 30, cachedInput: 512 })
   })
 
-  it("prompt_tokens_details.cached_tokens 为 0 时可回退正数 prompt_cache_hit_tokens；全 0 时省略 cachedInput", () => {
+  it("prompt_tokens_details.cached_tokens 为 0 时可回退正数 prompt_cache_hit_tokens；全 0 显式透出 cachedInput=0；均缺失才省略", () => {
     expect(
       extractOpenAiUsage(
         sse({
@@ -174,7 +175,62 @@ describe("TASK-002: extractOpenAiUsage / extractResponsesUsage 缓存字段回�
           },
         }),
       ),
+    ).toEqual({ input: 500, output: 10, cachedInput: 0 })
+
+    expect(
+      extractOpenAiUsage(
+        sse({
+          usage: {
+            prompt_tokens: 500,
+            completion_tokens: 10,
+          },
+        }),
+      ),
     ).toEqual({ input: 500, output: 10 })
+  })
+
+  it("extractAnthropicUsage 在冷写或 cache_read=0 时透出 cachedInput=0，完全无缓存字段时才省略", () => {
+    expect(
+      extractAnthropicUsage(
+        sse({
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: 120,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 800,
+            },
+          },
+        }),
+      ),
+    ).toEqual({ input: 920, output: 0, cachedInput: 0, cacheWriteInput: 800 })
+
+    expect(
+      extractAnthropicUsage(
+        sse({
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: 120,
+              cache_creation_input_tokens: 500,
+            },
+          },
+        }),
+      ),
+    ).toEqual({ input: 620, output: 0, cachedInput: 0, cacheWriteInput: 500 })
+
+    expect(
+      extractAnthropicUsage(
+        sse({
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: 120,
+            },
+          },
+        }),
+      ),
+    ).toEqual({ input: 120, output: 0 })
   })
 
   it("extractResponsesUsage 也支持 prompt_cache_hit_tokens 兜底", () => {

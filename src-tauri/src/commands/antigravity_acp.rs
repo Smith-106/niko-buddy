@@ -31,6 +31,7 @@ use tauri::{AppHandle, State};
 use super::antigravity_acp_demux::{
     any_slot_connected, disconnect_inner, send_rpc_request, status_snapshot_from_state,
 };
+use super::antigravity_acp_guard::validate_permission_decision_against_draft_first;
 use super::antigravity_acp_protocol::{
     build_permission_resolved_event, build_permission_response_result,
     detect_parent_code_repo_warning as proto_detect_parent_code_repo_warning,
@@ -42,13 +43,15 @@ use super::antigravity_acp_resilience::LogicalConnectConfig;
 use super::antigravity_acp_sanitize::{append_stderr_tail, sanitize_rpc_payload};
 use super::antigravity_acp_session::{
     ensure_slot_connected_for_session, find_container_for_session_or_slot,
-    load_session_on_container, new_session_on_container, prompt_on_container,
-    resolve_explicit_writer_slot, spawn_and_initialize_slot_connection,
+    load_session_on_container_with_extra_mcp, new_session_on_container_with_extra_mcp,
+    prompt_on_container, resolve_explicit_writer_slot, spawn_and_initialize_slot_connection,
     validate_session_workspace_cwd,
 };
+#[cfg(test)]
+use super::antigravity_acp_session::{load_session_on_container, new_session_on_container};
 use super::antigravity_acp_types::{
-    emit_acp_event, AcpEventTarget, PendingPermissionEntry, PendingPermissionMap,
-    AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
+    emit_acp_event, AcpEventTarget, AcpExtraMcpServerSpec, PendingPermissionEntry,
+    PendingPermissionMap, AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
 };
 use crate::mcp_server::McpServerHandle;
 
@@ -269,6 +272,7 @@ pub async fn antigravity_acp_new_session(
     mcp_profile: Option<String>,
     slot: Option<String>,
     allow_full_legacy: Option<bool>,
+    extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_new_session", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -311,7 +315,7 @@ pub async fn antigravity_acp_new_session(
         let container = state.slot_container(target_slot);
         let event_target = AcpEventTarget::App(app);
 
-        new_session_on_container(
+        new_session_on_container_with_extra_mcp(
             &state,
             container,
             &*mcp_handle,
@@ -321,6 +325,7 @@ pub async fn antigravity_acp_new_session(
             resolved_profile,
             allow_full_legacy,
             parent_code_repo_warning,
+            extra_mcp_servers,
         )
         .await
     })
@@ -339,6 +344,7 @@ pub async fn antigravity_acp_load_session(
     mcp_profile: Option<String>,
     slot: Option<String>,
     allow_full_legacy: Option<bool>,
+    extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_load_session", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -372,7 +378,7 @@ pub async fn antigravity_acp_load_session(
         let container = state.slot_container(target_slot);
         let event_target = AcpEventTarget::App(app);
 
-        load_session_on_container(
+        load_session_on_container_with_extra_mcp(
             &state,
             container,
             &*mcp_handle,
@@ -382,6 +388,7 @@ pub async fn antigravity_acp_load_session(
             attach_local_mcp,
             mcp_profile,
             allow_full_legacy,
+            extra_mcp_servers,
         )
         .await
     })
@@ -467,7 +474,6 @@ pub async fn antigravity_acp_cancel(
                 }
             }
             let mut matched = None;
-            let mut fallback = None;
             for s in order {
                 let guard = state.slot_container(s).conn.lock().await;
                 if let Some(conn) = guard.as_ref() {
@@ -479,16 +485,14 @@ pub async fn antigravity_acp_cancel(
                         ));
                         break;
                     }
-                    if fallback.is_none() {
-                        fallback = Some((
-                            Arc::clone(&conn.stdin),
-                            Arc::clone(&conn.pending_permissions),
-                            None,
-                        ));
-                    }
                 }
             }
-            matched.or(fallback)
+            if matched.is_none() {
+                log::warn!(
+                    "[antigravity-acp] cancel ignored: session `{sid}` does not match any live slot"
+                );
+            }
+            matched
         };
 
         let Some((stdin, pending_perms, resolved_slot_name)) = target_tuple else {
@@ -627,6 +631,7 @@ pub async fn antigravity_acp_respond_permission(
     state: State<'_, AntigravityAcpState>,
     request_id: String,
     option_id: Option<String>,
+    confirm_high_risk_override: Option<bool>,
 ) -> Result<(), String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_respond_permission", async move {
         crate::app_lock::require_unlocked_async().await?;
@@ -663,6 +668,24 @@ pub async fn antigravity_acp_respond_permission(
                 "No pending ACP permission request with id `{display_id}`"
             ));
         };
+
+        // Rust-side Draft-first hard guard: never allow `allow_always` on protected formal paths
+        // or `.novel/status.json`, and require explicit two-step override for one-shot Allow.
+        if let Err(guard_err) = validate_permission_decision_against_draft_first(
+            &entry.info,
+            option_id.as_deref(),
+            confirm_high_risk_override.unwrap_or(false),
+        ) {
+            rollback_permission_if_epoch(
+                &container.conn_epoch,
+                &pending_perms,
+                my_epoch,
+                req_key,
+                entry,
+            )
+            .await;
+            return Err(guard_err);
+        }
 
         let resolved_session_id = entry.info.session_id.clone();
         let mut resolved_slot = entry.info.slot.clone();
@@ -2231,6 +2254,7 @@ mod tests {
             local_mcp_skip_reason: None,
             read_only: true,
             parent_code_repo_warning: Some("repo above".to_string()),
+            attached_extra_mcp_names: Vec::new(),
             raw_result: json!({}),
         };
         let sess_json = serde_json::to_value(session_res).unwrap();
@@ -2252,6 +2276,7 @@ mod tests {
             local_mcp_skip_reason: None,
             read_only: false,
             parent_code_repo_warning: None,
+            attached_extra_mcp_names: Vec::new(),
             raw_result: json!({}),
         };
         let unattached_json = serde_json::to_value(unattached_res).unwrap();
@@ -2515,6 +2540,7 @@ mod tests {
                 allow_full_legacy: false,
                 attached_mcp_binding: Some(binding.clone()),
                 parent_code_repo_warning: None,
+                extra_mcp_servers: Vec::new(),
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),
             },
         );
@@ -2532,6 +2558,7 @@ mod tests {
                 allow_full_legacy: false,
                 attached_mcp_binding: Some(binding.clone()),
                 parent_code_repo_warning: Some("parent repo".to_string()),
+                extra_mcp_servers: Vec::new(),
                 in_flight_prompt: Arc::new(AtomicBool::new(true)),
             },
         );
@@ -2996,6 +3023,7 @@ mod tests {
             allow_full_legacy: false,
             attached_mcp_binding: None,
             parent_code_repo_warning: None,
+            extra_mcp_servers: Vec::new(),
             in_flight_prompt: Arc::new(AtomicBool::new(false)),
         };
 
@@ -3474,6 +3502,7 @@ mod tests {
                 allow_full_legacy: false,
                 attached_mcp_binding: attached_binding,
                 parent_code_repo_warning: None,
+                extra_mcp_servers: Vec::new(),
                 in_flight_prompt: Arc::new(AtomicBool::new(false)),
             },
         );

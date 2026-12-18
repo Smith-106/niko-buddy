@@ -18,9 +18,10 @@ use super::antigravity_acp_sanitize::{
     redact_sensitive_text, sanitize_session_raw_result, truncate_chars,
 };
 use super::antigravity_acp_types::{
-    AcpPendingPermission, AcpPermissionOption, AcpPromptResult, AcpRoleSlot, AcpSlotSession,
-    AcpStdinWriter, PendingPermissionEntry, PendingPermissionMap, MAX_CONTEXT_TEXT_BYTES,
-    MAX_PERMISSION_LOCATIONS, MAX_PROMPT_TEXT_BYTES, MAX_RAW_INPUT_SUMMARY_CHARS,
+    AcpExtraMcpServerSpec, AcpPendingPermission, AcpPermissionOption, AcpPromptResult, AcpRoleSlot,
+    AcpSlotSession, AcpStdinWriter, PendingPermissionEntry, PendingPermissionMap,
+    MAX_CONTEXT_TEXT_BYTES, MAX_PERMISSION_LOCATIONS, MAX_PROMPT_TEXT_BYTES,
+    MAX_RAW_INPUT_SUMMARY_CHARS,
 };
 use super::local_cli_config::ensure_cli_workspace_dir;
 use crate::mcp_server::{LocalMcpBinding, ToolProfile};
@@ -530,6 +531,220 @@ pub(crate) fn plan_local_mcp_attachment(
     }
 }
 
+const MAX_EXTRA_MCP_SERVERS: usize = 8;
+const MAX_EXTRA_MCP_ARGS: usize = 32;
+const MAX_EXTRA_MCP_ENV: usize = 32;
+fn is_reserved_local_mcp_name(lower_name: &str) -> bool {
+    lower_name == "niko-buddy"
+        || lower_name.starts_with("niko-buddy-")
+        || lower_name.starts_with("niko-buddy_")
+}
+
+fn has_sensitive_url_query_param(url: &str) -> bool {
+    let Some((_, query_part)) = url.split_once('?') else {
+        return false;
+    };
+    let query = query_part.split('#').next().unwrap_or(query_part);
+    const SENSITIVE_KEYS: &[&str] = &[
+        "token",
+        "access_token",
+        "api_key",
+        "apikey",
+        "key",
+        "secret",
+        "auth",
+        "password",
+        "passwd",
+        "bearer",
+    ];
+    query.split('&').any(|pair| {
+        let key = pair
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        SENSITIVE_KEYS.contains(&key.as_str())
+    })
+}
+
+fn is_valid_extra_mcp_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn contains_shell_metachar_or_control(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() || matches!(c, '&' | '|' | ';' | '<' | '>' | '`' | '$'))
+}
+
+fn validate_extra_mcp_http_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("External MCP HTTP/SSE URL must use http:// or https://".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(
+            "External MCP URL must not contain whitespace or control characters".to_string(),
+        );
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(
+            "External MCP URL must include a valid host and must not embed userinfo credentials"
+                .to_string(),
+        );
+    }
+    if has_sensitive_url_query_param(trimmed) {
+        return Err(
+            "External MCP URL must not embed token/secret/api_key credentials in query parameters"
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 校验并构造可透传给 `agy acp` `session/new` / `session/load` 的外部生态 MCP 服务器列表。
+///
+/// 安全不变量：
+/// 1. 禁止冒用内置保留名 (`niko-buddy*`) 或重名覆盖；
+/// 2. `Reviewer` (`[RO]`) 槽位强制忽略所有 `read_only == false` 的外部服务；
+/// 3. 禁止 URL 内联凭据 (`user:pass@host`)、控制字符与 shell 串联元字符，且错误消息绝不回显 env 值。
+pub(crate) fn build_validated_extra_mcp_servers(
+    specs: Option<&[AcpExtraMcpServerSpec]>,
+    slot: AcpRoleSlot,
+    http_mcp_enabled: bool,
+    supports_http_mcp: Option<bool>,
+) -> Result<(Vec<Value>, Vec<String>), String> {
+    let Some(list) = specs else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    if list.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if list.len() > MAX_EXTRA_MCP_SERVERS {
+        return Err(format!(
+            "Too many external MCP servers (max {MAX_EXTRA_MCP_SERVERS})"
+        ));
+    }
+
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut built: Vec<Value> = Vec::new();
+    let mut attached_names: Vec<String> = Vec::new();
+
+    for spec in list {
+        let name = spec.name.trim();
+        if !is_valid_extra_mcp_name(name) {
+            return Err(
+                "External MCP server name must be 1..=64 ASCII alphanumeric, '-', '_', or '.' characters"
+                    .to_string(),
+            );
+        }
+        let lower_name = name.to_ascii_lowercase();
+        if is_reserved_local_mcp_name(&lower_name) {
+            return Err(format!(
+                "External MCP server name `{name}` is reserved for Niko Buddy local MCP"
+            ));
+        }
+        if !seen_names.insert(lower_name) {
+            return Err(format!("Duplicate external MCP server name `{name}`"));
+        }
+        if slot.is_read_only() && !spec.read_only {
+            continue;
+        }
+
+        let transport = spec.transport.trim().to_ascii_lowercase();
+        match transport.as_str() {
+            "http" | "sse" => {
+                if !http_mcp_enabled || supports_http_mcp == Some(false) {
+                    continue;
+                }
+                let raw_url = spec.url.as_deref().ok_or_else(|| {
+                    format!("External MCP server `{name}` ({transport}) requires a URL")
+                })?;
+                let safe_url = validate_extra_mcp_http_url(raw_url)?;
+                built.push(json!({
+                    "type": transport,
+                    "name": name,
+                    "url": safe_url,
+                }));
+                attached_names.push(name.to_string());
+            }
+            "stdio" => {
+                let cmd = spec.command.as_deref().map(str::trim).unwrap_or("");
+                if cmd.is_empty() || contains_shell_metachar_or_control(cmd) {
+                    return Err(format!(
+                        "External stdio MCP server `{name}` has an empty or unsafe command"
+                    ));
+                }
+                let args = spec.args.as_deref().unwrap_or(&[]);
+                if args.len() > MAX_EXTRA_MCP_ARGS {
+                    return Err(format!(
+                        "External stdio MCP server `{name}` exceeds max args ({MAX_EXTRA_MCP_ARGS})"
+                    ));
+                }
+                for arg in args {
+                    if arg.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+                        return Err(format!(
+                            "External stdio MCP server `{name}` args must not contain control newlines or NUL"
+                        ));
+                    }
+                }
+                let mut env_entries: Vec<Value> = Vec::new();
+                if let Some(env_map) = spec.env.as_ref() {
+                    if env_map.len() > MAX_EXTRA_MCP_ENV {
+                        return Err(format!(
+                            "External stdio MCP server `{name}` exceeds max env vars ({MAX_EXTRA_MCP_ENV})"
+                        ));
+                    }
+                    let mut sorted_keys: Vec<&String> = env_map.keys().collect();
+                    sorted_keys.sort();
+                    for key in sorted_keys {
+                        if key.is_empty()
+                            || key.len() > 128
+                            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            return Err(format!(
+                                "External stdio MCP server `{name}` has an invalid env var key"
+                            ));
+                        }
+                        let val = &env_map[key];
+                        if val.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+                            return Err(format!(
+                                "External stdio MCP server `{name}` env var `{key}` contains invalid control characters"
+                            ));
+                        }
+                        env_entries.push(json!({ "name": key, "value": val }));
+                    }
+                }
+                built.push(json!({
+                    "type": "stdio",
+                    "name": name,
+                    "command": cmd,
+                    "args": args,
+                    "env": env_entries,
+                }));
+                attached_names.push(name.to_string());
+            }
+            _ => {
+                return Err(format!(
+                    "Unsupported external MCP transport for `{name}` (expected http, sse, or stdio)"
+                ));
+            }
+        }
+    }
+
+    Ok((built, attached_names))
+}
+
 pub(crate) fn validate_prompt_inputs(
     session_id: &str,
     text: &str,
@@ -1036,5 +1251,127 @@ mod tests {
             compute_local_mcp_staleness(Some(&shared_binding), Some(&rotated_binding)),
             (true, Some("token_rotated"))
         );
+    }
+
+    #[test]
+    fn build_validated_extra_mcp_servers_enforces_reviewer_ro_isolation_and_input_hygiene() {
+        let mut env = HashMap::new();
+        env.insert("WEKNORA_MODE".to_string(), "readonly".to_string());
+        let specs = vec![
+            AcpExtraMcpServerSpec {
+                name: "weknora-kb".to_string(),
+                transport: "http".to_string(),
+                url: Some("http://127.0.0.1:8080/mcp".to_string()),
+                command: None,
+                args: None,
+                env: None,
+                read_only: true,
+            },
+            AcpExtraMcpServerSpec {
+                name: "graph-writer".to_string(),
+                transport: "stdio".to_string(),
+                url: None,
+                command: Some("node".to_string()),
+                args: Some(vec!["server.js".to_string()]),
+                env: Some(env),
+                read_only: false,
+            },
+        ];
+
+        let (writer_vals, writer_names) =
+            build_validated_extra_mcp_servers(Some(&specs), AcpRoleSlot::Writer, true, Some(true))
+                .expect("writer specs valid");
+        assert_eq!(writer_names, vec!["weknora-kb", "graph-writer"]);
+        assert_eq!(writer_vals.len(), 2);
+        assert_eq!(writer_vals[0]["type"], json!("http"));
+        assert_eq!(writer_vals[1]["type"], json!("stdio"));
+        assert_eq!(
+            writer_vals[1]["env"][0],
+            json!({ "name": "WEKNORA_MODE", "value": "readonly" })
+        );
+
+        let (no_http_vals, no_http_names) =
+            build_validated_extra_mcp_servers(Some(&specs), AcpRoleSlot::Writer, false, Some(true))
+                .expect("http disabled skips http/sse cleanly");
+        assert_eq!(no_http_names, vec!["graph-writer"]);
+        assert_eq!(no_http_vals.len(), 1);
+
+        let (rev_vals, rev_names) = build_validated_extra_mcp_servers(
+            Some(&specs),
+            AcpRoleSlot::Reviewer,
+            true,
+            Some(true),
+        )
+        .expect("reviewer specs valid");
+        assert_eq!(rev_names, vec!["weknora-kb"]);
+        assert_eq!(rev_vals.len(), 1);
+
+        let reserved = vec![AcpExtraMcpServerSpec {
+            name: "niko-buddy-architect".to_string(),
+            transport: "http".to_string(),
+            url: Some("http://127.0.0.1:9000/mcp".to_string()),
+            command: None,
+            args: None,
+            env: None,
+            read_only: true,
+        }];
+        assert!(build_validated_extra_mcp_servers(
+            Some(&reserved),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true)
+        )
+        .is_err());
+
+        let cred_url = vec![AcpExtraMcpServerSpec {
+            name: "bad-cred".to_string(),
+            transport: "http".to_string(),
+            url: Some("https://user:secret@example.com/mcp".to_string()),
+            command: None,
+            args: None,
+            env: None,
+            read_only: true,
+        }];
+        assert!(build_validated_extra_mcp_servers(
+            Some(&cred_url),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true)
+        )
+        .is_err());
+
+        let query_cred = vec![AcpExtraMcpServerSpec {
+            name: "bad-query-token".to_string(),
+            transport: "http".to_string(),
+            url: Some("https://example.com/mcp?api_key=supersecret".to_string()),
+            command: None,
+            args: None,
+            env: None,
+            read_only: true,
+        }];
+        assert!(build_validated_extra_mcp_servers(
+            Some(&query_cred),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true)
+        )
+        .is_err());
+
+        let shell_cmd = vec![AcpExtraMcpServerSpec {
+            name: "bad-shell".to_string(),
+            transport: "stdio".to_string(),
+            url: None,
+            command: Some("node;rm -rf /".to_string()),
+            args: None,
+            env: None,
+            read_only: false,
+        }];
+        assert!(build_validated_extra_mcp_servers(
+            Some(&shell_cmd),
+            AcpRoleSlot::Writer,
+            true,
+            Some(true)
+        )
+        .is_err());
     }
 }

@@ -42,7 +42,7 @@ import { estimateTokens } from "@/lib/token-estimator"
  * 见 llm-request-trace.ts 的 LlmRequestCacheTrace）：版本折进哈希，所以同一段文本在不同
  * 版本下哈希必然不同 —— 不需要给 trace 加字段（trace 结构归 TASK-006）。
  */
-export const STABLE_PREFIX_VERSION = 3
+export const STABLE_PREFIX_VERSION = 4
 
 /**
  * 稳定字段白名单 + 渲染顺序（唯一真源）。
@@ -87,6 +87,28 @@ export const CONTINUE_UNFINISHED_FIELD_ORDER = [
   "chapterOutputRules",
   "answerRules",
   "formatHint",
+] as const satisfies readonly StablePrefixFieldName[]
+
+/**
+ * K-05 聊天分层前缀（意图无关基线段）：
+ * 只依赖 novelMode 与项目级世界基线，跨轮切换意图（如 qa -> write_chapter）时逐字节不变。
+ */
+export const CHAT_BASE_FIELD_ORDER = [
+  "roleDirective",
+  "canonRulesBase",
+  "chapterOutputRules",
+  "answerRules",
+  "formatHint",
+] as const satisfies readonly StablePrefixFieldName[]
+
+/**
+ * K-05 聊天分层前缀（意图/技能段）：
+ * 承载随单轮意图或 scene-bundle 切换的去 AI 技能与运行时技能，独立断点挂在基线段之后，
+ * 意图切换仅令第二块失效而不击穿第一块项目基线缓存。
+ */
+export const CHAT_INTENT_FIELD_ORDER = [
+  "skillPrompt",
+  "runtimeSkills",
 ] as const satisfies readonly StablePrefixFieldName[]
 
 export interface StablePrefix {
@@ -190,6 +212,25 @@ export function buildChatStablePrefix(input: {
 }
 
 /**
+ * K-05 聊天分层稳定前缀：拆分为意图无关的 base 段与随意图/场景切换的 intent 段，
+ * 避免同一会话中从问答切换至写章时击穿项目基线缓存。
+ */
+export function buildLayeredChatStablePrefix(input: {
+  novelMode: boolean
+  skillPrompt: string
+  /** G6：世界规则项目级基线（跨章字节一致）→ 进缓存段。 */
+  canonRulesBase?: string
+  /** Phase 1：运行时任务自定义技能独立槽位。 */
+  runtimeSkills?: string
+}): { base: StablePrefix; intent: StablePrefix } {
+  const fields = buildChatStablePrefixFields(input)
+  return {
+    base: buildStablePrefix(fields, CHAT_BASE_FIELD_ORDER),
+    intent: buildStablePrefix(fields, CHAT_INTENT_FIELD_ORDER),
+  }
+}
+
+/**
  * 「继续未完成」组装点（chat-panel-continue-unfinished.ts）的稳定字段。
  *
  * 与 chat 主组装点同源同版本：它只是换了 roleDirective、不产出章节输出规则 /
@@ -254,6 +295,16 @@ export const STABLE_PREFIX_TEXT_BASELINE: Readonly<Record<number, Readonly<Recor
   },
   // v3：Phase 1 新增 runtimeSkills 独立缓存槽位（常量文本未变，digest 与 v2 一致）。
   3: {
+    "answerRules:novel": "b9d9710465b9f668b6fe57e29780d2bb9da6d214f12d65d8f29a160ed55c5172",
+    "answerRules:wiki": "c0ac72901ef2246e9e9caf700e567cdf84243fed35ac7a69a2d1cba3e107849b",
+    "chapterOutputRules:novel": "c7e2414f72b4a651d60be40f68b3d6cbcaf63bfd5997a60b901cf5efa045010b",
+    "continueUnfinished:roleDirective": "f36629854f68dc7581d364e38e1004c8446bdeab0cecf03f2b3c0e5eb467c586",
+    "formatHint": "4e6222dfa8393107ca6913007615dd6ebff43fc88d45b4b117d6f67784a4a372",
+    "roleDirective:novel": "922274b404e157d4dbf67e3717d9bf368bfad6fa8c369ccfcac7da962dba1892",
+    "roleDirective:wiki": "9f05a6e733d0e2f64a9300906931a848517ea1e4e24e231d62daad275034e5fb",
+  },
+  // v4：K-05 聊天分层（意图无关基线段 / 意图段）+ P1 ProjectCanonPool（常量文本未变，digest 与 v3 一致）。
+  4: {
     "answerRules:novel": "b9d9710465b9f668b6fe57e29780d2bb9da6d214f12d65d8f29a160ed55c5172",
     "answerRules:wiki": "c0ac72901ef2246e9e9caf700e567cdf84243fed35ac7a69a2d1cba3e107849b",
     "chapterOutputRules:novel": "c7e2414f72b4a651d60be40f68b3d6cbcaf63bfd5997a60b901cf5efa045010b",
@@ -370,4 +421,123 @@ export function composeStableSystemBlocks(
     blocks.push({ type: "text", text: dynamicText })
   }
   return blocks
+}
+
+/**
+ * 把分层稳定段（base + intent）与动态段拼成 system 块序列：
+ * - base 块带 cacheControl（意图无关的项目基线，排在最前）；
+ * - intent 块非空时带 cacheControl（随意图/场景切换的技能段）；
+ * - dynamic 块永不缓存。
+ * 所有块文本拼接后严格等于 `[base.text, intent.text, dynamicText].filter(Boolean).join("\n")`。
+ */
+export function composeLayeredStableSystemBlocks(
+  base: StablePrefix,
+  intent: StablePrefix,
+  dynamicParts: string[],
+): Array<{ type: "text"; text: string; cacheControl?: boolean }> {
+  const dynamicText = dynamicParts.filter((part) => part.length > 0).join("\n")
+  const segments: Array<{ text: string; cacheControl?: boolean }> = []
+  if (base.text.length > 0) {
+    segments.push({ text: base.text, cacheControl: true })
+  }
+  if (intent.text.length > 0) {
+    segments.push({ text: intent.text, cacheControl: true })
+  }
+  if (dynamicText.length > 0) {
+    segments.push({ text: dynamicText })
+  }
+  return segments.map((seg, idx) => ({
+    type: "text" as const,
+    text: idx < segments.length - 1 ? `${seg.text}\n` : seg.text,
+    ...(seg.cacheControl ? { cacheControl: true } : {}),
+  }))
+}
+
+/**
+ * 热池 B（writing / review / revise）共享只读正典字段白名单与顺序（唯一真源）。
+ *
+ * 严格排除任何写手思考链、任务书（taskBrief）、章节计划（planBlueprint）、动态任务（pack.task）
+ * 与时间戳，确保 writing / review / revise 共享同一份 BP1 且绝不破坏盲审隔离。
+ */
+export const PROJECT_CANON_POOL_FIELD_ORDER = [
+  "canonRulesBase",
+  "worldConstitution",
+  "styleBaseline",
+  "coreKernel",
+] as const
+
+export type ProjectCanonPoolFieldName = (typeof PROJECT_CANON_POOL_FIELD_ORDER)[number]
+export type ProjectCanonPoolFields = Record<ProjectCanonPoolFieldName, string>
+export type ProjectCanonPoolFieldInput = Partial<Record<ProjectCanonPoolFieldName, string>> & {
+  [key: string]: unknown
+}
+
+export interface ProjectCanonPool {
+  version: number
+  order: readonly ProjectCanonPoolFieldName[]
+  fields: ProjectCanonPoolFields
+  parts: string[]
+  text: string
+}
+
+/**
+ * 装配项目级只读正典热池（BP1）：严格按 PROJECT_CANON_POOL_FIELD_ORDER 白名单过滤，
+ * 静默丢弃所有未知键（如 pack.task / taskBrief / planBlueprint），非空字段以 `\n\n` 连接，
+ * 不附加任何额外常量标题。
+ */
+export function buildProjectCanonPool(input: ProjectCanonPoolFieldInput = {}): ProjectCanonPool {
+  const fields = {} as ProjectCanonPoolFields
+  const parts: string[] = []
+  for (const name of PROJECT_CANON_POOL_FIELD_ORDER) {
+    const raw = input[name]
+    const value = typeof raw === "string" ? raw : ""
+    fields[name] = value
+    if (value.length > 0) parts.push(value)
+  }
+  return {
+    version: STABLE_PREFIX_VERSION,
+    order: PROJECT_CANON_POOL_FIELD_ORDER,
+    fields,
+    parts,
+    text: parts.join("\n\n"),
+  }
+}
+
+function isProjectCanonPool(value: ProjectCanonPool | ProjectCanonPoolFieldInput): value is ProjectCanonPool {
+  return (
+    typeof (value as ProjectCanonPool).version === "number"
+    && typeof (value as ProjectCanonPool).text === "string"
+    && Array.isArray((value as ProjectCanonPool).order)
+    && typeof (value as ProjectCanonPool).fields === "object"
+    && (value as ProjectCanonPool).fields !== null
+  )
+}
+
+/** 计算 ProjectCanonPool 规范哈希（version + 按序字段键值对）。 */
+export async function hashProjectCanonPool(
+  input: ProjectCanonPool | ProjectCanonPoolFieldInput,
+): Promise<string> {
+  const pool = isProjectCanonPool(input) ? input : buildProjectCanonPool(input)
+  return sha256Text(
+    JSON.stringify({
+      version: pool.version,
+      fields: pool.order.map((name) => [name, pool.fields[name] ?? ""]),
+    }),
+  )
+}
+
+/**
+ * 构造热池 B 写/审/改共用的 system[0] BP1 缓存块（三方必须共用此 helper 保证逐字节一致）。
+ * 不设置 block 级 cacheTtl，使其随请求 channel TTL 走（5m 默认零漂移，1h 频道自动升级为 1h）。
+ */
+export function buildCanonPoolSystemBlock(
+  pool: ProjectCanonPool | string | null | undefined,
+): { type: "text"; text: string; cacheControl: true } | null {
+  const text = typeof pool === "string" ? pool : pool?.text ?? ""
+  if (!text) return null
+  return {
+    type: "text",
+    text: `${text}\n`,
+    cacheControl: true,
+  }
 }

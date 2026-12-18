@@ -216,6 +216,14 @@ function buildMergePrompt(payload: string): string {
   ].join("\n")
 }
 
+/** C-12：W2 大纲规划子智能体只允许只读 MCP 工具，剥离任何 write/action/confirm 写工具。 */
+export function filterReadOnlyOutlineMcpTools(mcpTools?: readonly McpToolLike[]): McpToolLike[] {
+  if (!mcpTools || mcpTools.length === 0) return []
+  return mcpTools.filter(
+    (tool) => tool.category !== "write" && tool.category !== "action" && tool.permission !== "confirm",
+  )
+}
+
 export async function runOutlineMultiAgentGeneration(
   input: OutlineMultiAgentAdapterInput,
 ): Promise<OutlineMultiAgentAdapterResult> {
@@ -239,12 +247,13 @@ export async function runOutlineMultiAgentGeneration(
       maxSkillCharsPerAgent,
       maxCharsPerSkill,
     })
-    if (mcpTools && mcpTools.length > 0) {
-      // MCP 消费：子智能体可调用外部工具，结果回填后生成该维度内容
+    const readOnlyMcpTools = filterReadOnlyOutlineMcpTools(mcpTools)
+    if (readOnlyMcpTools.length > 0) {
+      // MCP 消费：子智能体仅可调用只读外部工具，结果回填后生成该维度内容
       const loopResult = await runMcpToolLoop({
         llmConfig,
         prompt,
-        mcpTools,
+        mcpTools: readOnlyMcpTools,
         signal,
         maxTurns: 4,
       })

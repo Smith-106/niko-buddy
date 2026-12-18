@@ -6,11 +6,13 @@
  * FIELD_CONFIGS / FORMER_FACTS_CAP / contextPackToPrompt。
  */
 import i18n from "@/i18n"
+import { charsForTextTokenBudget, estimateTokens } from "@/lib/token-estimator"
 import { trimContextPack, type ContextPack, type ContextEntity } from "./context-engine"
 import type { HardInjectItem } from "./search-adapter"
 import type { TemporalFact } from "./temporal-memory"
 import type { StyleExemplar } from "./style-exemplars-loader"
 import { applySectionCharBudget } from "./context-pack-format-helpers"
+import { PROTECTED_COMPACT_FIELDS } from "./context-compact"
 import { PROTECTED_TRIM_FIELDS, SECTION_PRIORITY_BY_FIELD } from "./context-engine-gaps"
 
 /** Layered recall mode (Tencent L0–L3 inspired; default = scenario+persona). */
@@ -322,16 +324,11 @@ interface RenderedFieldSection {
 }
 
 function estimatePromptTokens(text: string): number {
-  const cjkCount = (text.match(/[㐀-鿿]/g) ?? []).length
-  const nonCjk = text.length - cjkCount
-  return Math.ceil(nonCjk / 4 + cjkCount / 1.5)
+  return estimateTokens(text)
 }
 
 function charsForTokenBudget(text: string, tokenBudget: number): number {
-  const cjkCount = (text.match(/[㐀-鿿]/g) ?? []).length
-  const cjkRatio = text.length > 0 ? cjkCount / text.length : 0
-  const charsPerToken = 1 / (cjkRatio / 1.5 + (1 - cjkRatio) / 4)
-  return Math.max(1, Math.floor(tokenBudget * charsPerToken))
+  return charsForTextTokenBudget(text, tokenBudget)
 }
 
 function renderSectionsPrompt(
@@ -386,7 +383,7 @@ function buildRenderedSections(
       // 稳定段已占用了同名标题；增量段加后缀区分，避免 prompt 里出现两个
       // 完全相同的「## 禁止违背」，同时保留该段的可识别性。
       // 注意口径变化（MINOR-2）：sectionCharBudget 现在只作用在 delta 上，
-      // 所以该段上限 = base(≤2000，走稳定段) + sectionCharBudget。
+      // 所以该段上限 = base（零截断走稳定段） + sectionCharBudget。
       if (split.stable) titleSuffix = i18n.t("novel.contextPack.canonRulesTemporalSuffix")
     }
     const serialized = config.serialize ? config.serialize(raw, targetPack, flags) : raw
@@ -445,7 +442,7 @@ export function contextPackToPrompt(
     if (estimatePromptTokens(fullPrompt) <= tokenBudget) return fullPrompt
 
     // STD-W4-13：先接入 trimContextPack 执行预算感知四级压缩（微压缩→dropOrder→摘要占位→收口），
-    // 并还原 PROTECTED_TRIM_FIELDS 守卫 P0/P1 保护段（outline/canonRules/soulDoc/chapterGoal/mustDo/mustAvoid/hardInject）。
+    // 并还原 PROTECTED_TRIM_FIELDS 守卫 P0/P1 保护段（outline/canonRules/soulDoc/chapterGoal/mustDo/mustAvoid/characterStates/hardInject）。
     // 扣除 headerLines、PROTECTED_TRIM_FIELDS（除 trimContextPack 已计入的 task/canonRules）及非保护段标题所占 token，
     // 让 trimContextPack 与最终完整 prompt 的渲染预算处于同一真实剩余空间内。
     const protectedSections = fieldSections.filter((s) => PROTECTED_TRIM_FIELDS.has(s.fieldKey))
@@ -523,52 +520,117 @@ export function contextPackToPrompt(
     }
 
     // 极端保底：全部非保护段已剔除（或仅剩最后 1 段）仍超预算时，对最长分段做 CJK 加权尾段截断（保 P0 前缀不断）
-    const tailNotice = "\n[...该分段尾部已按Token预算截断...]"
-    const trimmedProtected = new Set<keyof ContextPack>()
-    while (estimatePromptTokens(currentPrompt) > tokenBudget) {
-      let longestIdx = -1
-      let longestLen = 0
-      for (let i = 0; i < keptSections.length; i += 1) {
-        const s = keptSections[i]!
-        if (trimmedProtected.has(s.fieldKey)) continue
-        const body = Array.isArray(s.content) ? s.content.join("\n") : s.content
-        if (body.length > longestLen) {
-          longestLen = body.length
-          longestIdx = i
-        }
-      }
-      if (longestIdx < 0) {
-        return currentPrompt.slice(0, charsForTokenBudget(currentPrompt, tokenBudget))
-      }
-      const target = keptSections[longestIdx]!
-      const body = Array.isArray(target.content) ? target.content.join("\n") : target.content
-      const targetChars = charsForTokenBudget(currentPrompt, tokenBudget)
-      const excess = Math.max(1, currentPrompt.length - targetChars)
-      // 从估算上限起步；若截断提示引入更高 CJK 密度导致 token 仍超预算，则二分收缩 keepLen 保住完整截断提示与最长 P0 前缀
-      const initialKeep = Math.max(0, body.length - excess - tailNotice.length)
-      const renderWithKeep = (len: number) => {
-        target.content = len > 0 ? body.slice(0, len) + tailNotice : tailNotice.trim()
-        return renderSectionsPrompt(headerLines, keptSections, droppedLabels)
-      }
-      currentPrompt = renderWithKeep(initialKeep)
-      if (initialKeep > 0 && estimatePromptTokens(currentPrompt) > tokenBudget) {
-        let lo = 0
-        let hi = initialKeep
-        while (lo < hi) {
-          const mid = Math.ceil((lo + hi) / 2)
-          if (estimatePromptTokens(renderWithKeep(mid)) <= tokenBudget) {
-            lo = mid
-          } else {
-            hi = mid - 1
-          }
-        }
-        currentPrompt = renderWithKeep(lo)
-      }
-      trimmedProtected.add(target.fieldKey)
+    currentPrompt = truncateLongestSectionsWithinBudget(
+      currentPrompt,
+      headerLines,
+      keptSections,
+      droppedLabels,
+      tokenBudget,
+    )
+
+    // P0 恢复包接线：Pass 2 四级压缩实际生效时，在严格不超 tokenBudget 且不挤占已保留段落的前提下追加恢复包，防止压缩后失忆。
+    if (trimResult.restorePack) {
+      currentPrompt = appendRestorePackWithinBudget(currentPrompt, trimResult.restorePack, tokenBudget)
     }
 
     return currentPrompt
   }
 
   return fullPrompt
+}
+
+function truncateLongestSectionsWithinBudget(
+  initialPrompt: string,
+  headerLines: readonly string[],
+  keptSections: RenderedFieldSection[],
+  droppedLabels: readonly string[],
+  tokenBudget: number,
+): string {
+  let currentPrompt = initialPrompt
+  const tailNotice = "\n[...该分段尾部已按Token预算截断...]"
+  const trimmedProtected = new Set<keyof ContextPack>()
+  while (estimatePromptTokens(currentPrompt) > tokenBudget) {
+    // 极端预算保底时严格维持 P0 > P1 优先级：先收缩非 P0 保护段（如 characterStates/foreshadowingStates），
+    // 最后才动 P0 规则段（PROTECTED_COMPACT_FIELDS：canonRules/outline/mustAvoid/hardInject 等），防止 P1 反压抹除 P0 前缀。
+    let longestIdx = -1
+    let longestIsP0 = true
+    let longestLen = 0
+    for (let i = 0; i < keptSections.length; i += 1) {
+      const s = keptSections[i]!
+      if (trimmedProtected.has(s.fieldKey)) continue
+      const body = Array.isArray(s.content) ? s.content.join("\n") : s.content
+      const isP0 = PROTECTED_COMPACT_FIELDS.has(s.fieldKey as string)
+      if (
+        longestIdx < 0 ||
+        (!isP0 && longestIsP0) ||
+        (isP0 === longestIsP0 && body.length > longestLen)
+      ) {
+        longestIsP0 = isP0
+        longestLen = body.length
+        longestIdx = i
+      }
+    }
+    if (longestIdx < 0) {
+      return currentPrompt.slice(0, charsForTokenBudget(currentPrompt, tokenBudget))
+    }
+    const target = keptSections[longestIdx]!
+    const body = Array.isArray(target.content) ? target.content.join("\n") : target.content
+    const targetChars = charsForTokenBudget(currentPrompt, tokenBudget)
+    const excess = Math.max(1, currentPrompt.length - targetChars)
+    // 从估算上限起步；若截断提示引入更高 CJK 密度导致 token 仍超预算，则二分收缩 keepLen 保住完整截断提示与最长 P0 前缀
+    const initialKeep = Math.max(0, body.length - excess - tailNotice.length)
+    const renderWithKeep = (len: number) => {
+      target.content = len > 0 ? body.slice(0, len) + tailNotice : tailNotice.trim()
+      return renderSectionsPrompt(headerLines, keptSections, droppedLabels)
+    }
+    currentPrompt = renderWithKeep(initialKeep)
+    if (initialKeep > 0 && estimatePromptTokens(currentPrompt) > tokenBudget) {
+      let lo = 0
+      let hi = initialKeep
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2)
+        if (estimatePromptTokens(renderWithKeep(mid)) <= tokenBudget) {
+          lo = mid
+        } else {
+          hi = mid - 1
+        }
+      }
+      currentPrompt = renderWithKeep(lo)
+    }
+    trimmedProtected.add(target.fieldKey)
+  }
+  return currentPrompt
+}
+
+function appendRestorePackWithinBudget(
+  currentPrompt: string,
+  restorePack: string,
+  tokenBudget: number,
+): string {
+  const trimmedRestore = restorePack.trim()
+  if (!trimmedRestore) return currentPrompt
+  const prefix = currentPrompt.endsWith("\n") ? "## 压缩恢复包\n" : "\n## 压缩恢复包\n"
+  const fullCandidate = `${currentPrompt}${prefix}${trimmedRestore}`
+  if (estimatePromptTokens(fullCandidate) <= tokenBudget) {
+    return fullCandidate
+  }
+  const baseWithPrefix = `${currentPrompt}${prefix}`
+  const remainingTokens = tokenBudget - estimatePromptTokens(baseWithPrefix) - 1
+  if (remainingTokens < 12) {
+    return currentPrompt
+  }
+  const estimatedChars = Math.min(trimmedRestore.length, charsForTokenBudget(trimmedRestore, remainingTokens))
+  let lo = 0
+  let hi = Math.max(0, estimatedChars)
+  const renderCandidate = (len: number) => `${baseWithPrefix}${trimmedRestore.slice(0, len).trimEnd()}…`
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (estimatePromptTokens(renderCandidate(mid)) <= tokenBudget) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  if (lo <= 0) return currentPrompt
+  return renderCandidate(lo)
 }

@@ -22,6 +22,7 @@ import {
   runMainControlAgent,
 } from "./main-control"
 import { toWorkflowToolCalls } from "./main-control-trace"
+import { resolveMainControlCacheTtlOverride } from "./main-control-helpers"
 import { createMainControlConfirmController } from "./main-control-confirm"
 import { approveConfirmedToolCall, resetApprovedToolCalls } from "@/lib/agent/tool-executor"
 import {
@@ -533,6 +534,29 @@ describe("装配层：taskRoute 注入（F04）与大纲历史数据源（F08）
     })
     const tool = registry.get("read_outline_history")
     await expect(tool!.execute({ conversationId: "missing" })).resolves.toContain("未找到大纲会话")
+  })
+
+  it("C-07：loadOutlineConversations 拒绝跨项目泄漏，路径归一化一致时正常返回", async () => {
+    useOutlineChatStore.setState({
+      conversations: [
+        {
+          id: "oc-other",
+          title: "另一本书的大纲",
+          createdAt: 1,
+          messages: [{ id: "m1", role: "user", content: "机密跨书大纲内容" }],
+        },
+      ],
+      activeConversationId: "oc-other",
+      loaded: true,
+      loadedProjectPath: "C:\\books\\book-a\\",
+    })
+
+    // 不同项目必须返回空数组，防止串书
+    await expect(loadOutlineConversations("C:/books/book-b")).resolves.toEqual([])
+    // 同一项目（斜杠与尾部斜杠归一化一致）正常返回
+    const matched = await loadOutlineConversations("C:/books/book-a")
+    expect(matched).toHaveLength(1)
+    expect(matched[0]?.id).toBe("oc-other")
   })
 })
 
@@ -1625,7 +1649,7 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
 
     expect(capturedMessages[0]?.[0]).toEqual({
       role: "system",
-      content: MAIN_CONTROL_SYSTEM_PROMPT,
+      content: [{ type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cacheControl: true }],
     })
     expect(capturedMessages[0]?.[1]).toEqual({
       role: "user",
@@ -1679,7 +1703,7 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
 
     expect(capturedMessages[1]?.[0]).toEqual({
       role: "system",
-      content: MAIN_CONTROL_SYSTEM_PROMPT,
+      content: [{ type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cacheControl: true }],
     })
     expect(capturedMessages[1]?.[1]?.content).toContain("潜行描写")
     expect(capturedMessages[1]?.[1]?.content).toContain("环境细节优先于心理独白。")
@@ -2229,7 +2253,7 @@ describe("TASK-W3-06：MainControl 使用 DEFAULT_NOVEL_CONFIG 自动注入默�
     const writingUserMsg = String(capturedMessages[0]?.[1]?.content ?? "")
     expect(capturedMessages[0]?.[0]).toEqual({
       role: "system",
-      content: MAIN_CONTROL_SYSTEM_PROMPT,
+      content: [{ type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cacheControl: true }],
     })
     expect(writingUserMsg).toContain("## 任务自定义技能（用户配置）")
     expect(writingUserMsg).toContain("### 章节承接")
@@ -2739,6 +2763,238 @@ describe("MOD-15: main-control execution lease & finally release", () => {
     expect(pureReadMask).not.toContain("workflow_settle_arc")
     expect(pureReadMask).not.toContain("export_book")
     expect(pureReadMask).not.toContain("draft_record_review")
+  })
+
+  it("P0-3: MainControl system 消息携带 cacheControl 断点并在 Anthropic 请求体序列化为 ephemeral", async () => {
+    const { buildAnthropicBodyWithReasoning } = await import("@/lib/llm-providers-anthropic")
+    const capturedMessages: AgentMessage[][] = []
+    const capturingRunner = {
+      async run(_cfg: AgentConfig, _reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) {
+        capturedMessages.push(messages)
+        callbacks.onText("收到。")
+        callbacks.onDone()
+        return { toolCalls: [], roundsUsed: 1, finalText: "收到。" }
+      },
+    }
+
+    await runMainControlAgent({
+      projectPath: "/proj-cache-bp",
+      wikiPath: "/proj-cache-bp/wiki",
+      goal: "查询第 1 章状态",
+      llmConfig: LLM,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const sysMsg = capturedMessages[0]?.[0]
+    expect(sysMsg).toEqual({
+      role: "system",
+      content: [{ type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cacheControl: true }],
+    })
+
+    const body = buildAnthropicBodyWithReasoning(
+      { ...LLM, provider: "anthropic", model: "claude-sonnet-4-6" },
+      capturedMessages[0] as never,
+    )
+    expect(Array.isArray(body.system)).toBe(true)
+    expect(body.system).toEqual([
+      { type: "text", text: MAIN_CONTROL_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
+    ])
+  })
+
+  it("在 claude-code / antigravity-cli 等无工具通道下发出显式 CLI 工具断层诊断活动（不静默零工具调用）", async () => {
+    const { resolveMainControlProviderCapabilityGap } = await import("./main-control-helpers")
+    expect(resolveMainControlProviderCapabilityGap(LLM)).toBeNull()
+    expect(
+      resolveMainControlProviderCapabilityGap({ ...LLM, provider: "claude-code", apiKey: "", model: "" })?.kind,
+    ).toBe("cli_no_tools")
+    expect(
+      resolveMainControlProviderCapabilityGap({ ...LLM, provider: "codex-cli", apiKey: "", model: "" })?.kind,
+    ).toBe("cli_no_tools")
+    expect(
+      resolveMainControlProviderCapabilityGap({ ...LLM, provider: "antigravity-cli", apiKey: "", model: "" })?.kind,
+    ).toBe("antigravity_cli_retired")
+
+    const result = await runMainControlAgent({
+      projectPath: "/proj-cli-gap",
+      wikiPath: "/proj-cli-gap/wiki",
+      goal: "检查第 1 章状态",
+      llmConfig: { ...LLM, provider: "claude-code", apiKey: "", model: "" },
+      deps: { runner: fakeRunner([], "纯文本回复"), registry: new ToolRegistry() },
+    })
+    expect(result.activities?.some((a) => a.title === "CLI 工具通道断层提示" && a.content.includes("claude-code"))).toBe(
+      true,
+    )
+  })
+
+  it("K-03: 批准后原位续推复用首轮 finalWorkingMessages 前缀，且自动补齐悬空 tool_calls 配对", async () => {
+    const receivedByCall: Array<{ messages: unknown[]; promptCacheKey?: string }> = []
+    let runCount = 0
+    const args = { task: "审校第 1 章节奏", role: "reviewer" }
+    const mockRunner = {
+      run: vi.fn(async (cfg: AgentConfig, _reg: ToolRegistry, msgs: AgentMessage[], cbs: AgentRunCallbacks) => {
+        runCount += 1
+        receivedByCall.push({
+          messages: msgs.map((m) => ({ ...m })),
+          promptCacheKey: cfg.requestOverrides?.promptCacheKey,
+        })
+        if (runCount === 1) {
+          cbs.onToolCall({ id: "call-confirm-1", name: "delegate_antigravity_subagent", arguments: args })
+          cbs.onToolEvent?.({
+            type: "approval_required",
+            callId: "call-confirm-1",
+            name: "delegate_antigravity_subagent",
+            params: args,
+            preview: "委派预览",
+            result: "委派预览",
+            timestamp: 1,
+          })
+          const working: AgentMessage[] = [
+            ...msgs,
+            {
+              role: "assistant",
+              content: "准备委派分析",
+              tool_calls: [
+                { id: "call-confirm-1", type: "function", function: { name: "delegate_antigravity_subagent", arguments: JSON.stringify(args) } },
+              ],
+            },
+          ]
+          return {
+            toolCalls: [{ id: "call-confirm-1", name: "delegate_antigravity_subagent", params: args, result: "委派预览", preview: "委派预览", status: "approval_required" as const, startedAt: 1, finishedAt: 2 }],
+            roundsUsed: 1,
+            finalText: "",
+            finalWorkingMessages: working,
+          }
+        }
+        cbs.onText("续推综合答复完成")
+        cbs.onDone()
+        return { toolCalls: [], roundsUsed: 1, finalText: "续推综合答复完成", finalWorkingMessages: [...msgs, { role: "assistant", content: "续推综合答复完成" }] }
+      }),
+    }
+    const registry = new ToolRegistry()
+    const res = await runMainControlAgent({
+      projectPath: "/proj-k03-cont",
+      wikiPath: "/proj-k03-cont/wiki",
+      goal: "委派分析第 1 章",
+      llmConfig: LLM,
+      enableAntigravitySubagentTool: true,
+      continueAfterApproval: true,
+      deps: {
+        runner: mockRunner as never,
+        registry,
+        antigravitySubagentDeps: {
+          isDesktop: () => true,
+          runSubagent: vi.fn(async () => ({
+            ok: true,
+            role: "reviewer",
+            sandbox: true,
+            workspacePath: "/proj-k03-cont",
+            binaryPath: "agy",
+            status: "SUCCESS",
+            conversationId: "conv-k03",
+            response: "分析结论：节奏紧凑",
+            error: null,
+            stderrSummary: null,
+            durationSeconds: 1.0,
+            numTurns: 1,
+            usage: null,
+            exitCode: 0,
+          })),
+        },
+      },
+    })
+    expect(res.approveToolCall).toBeDefined()
+    const approvalOutcome = await res.approveToolCall!("call-confirm-1")
+    expect(approvalOutcome.ok).toBe(true)
+    expect(receivedByCall).toHaveLength(2)
+    // 续推请求保持同一 promptCacheKey，且前缀逐条对齐首轮 finalWorkingMessages
+    expect(receivedByCall[1]!.promptCacheKey).toBe(receivedByCall[0]!.promptCacheKey)
+    const contMsgs = receivedByCall[1]!.messages as AgentMessage[]
+    expect(contMsgs[0]).toEqual(receivedByCall[0]!.messages[0])
+    expect(contMsgs[1]).toEqual(receivedByCall[0]!.messages[1])
+    // 悬空 assistant(tool_calls) 已补齐对应 role:"tool" 消息，协议合法
+    const assistantIdx = contMsgs.findIndex((m) => m.role === "assistant" && m.tool_calls?.length)
+    expect(assistantIdx).toBeGreaterThan(0)
+    expect(contMsgs[assistantIdx + 1]?.role).toBe("tool")
+    expect(contMsgs[assistantIdx + 1]?.tool_call_id).toBe("call-confirm-1")
+  })
+
+  it("Phase2: resolveMainControlCacheTtlOverride 仅在 Anthropic 直连 + 含 run_chapter_workflow + 未显式配置 TTL 时启用 1h", async () => {
+    const baseAnthropic: LlmConfig = {
+      provider: "anthropic",
+      apiKey: "sk-ant-test",
+      model: "claude-sonnet-4-5",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 200_000,
+    }
+    const toolsWithWorkflow = [{ name: "read_chapter" }, { name: "run_chapter_workflow" }]
+    const toolsReadOnly = [{ name: "read_chapter" }, { name: "list_outlines" }]
+
+    expect(resolveMainControlCacheTtlOverride(baseAnthropic, toolsWithWorkflow)).toEqual({ promptCacheTtl: "1h" })
+    expect(resolveMainControlCacheTtlOverride({ ...baseAnthropic, promptCacheTtl: "5m" }, toolsWithWorkflow)).toEqual({})
+    expect(resolveMainControlCacheTtlOverride({ ...baseAnthropic, promptCacheTtl: "1h" }, toolsWithWorkflow)).toEqual({})
+    expect(resolveMainControlCacheTtlOverride({ ...baseAnthropic, provider: "openai", model: "gpt-4.1" }, toolsWithWorkflow)).toEqual({})
+    expect(resolveMainControlCacheTtlOverride({ ...baseAnthropic, provider: "minimax", model: "MiniMax-M2" }, toolsWithWorkflow)).toEqual({})
+    expect(
+      resolveMainControlCacheTtlOverride(
+        {
+          ...baseAnthropic,
+          provider: "custom",
+          apiMode: "anthropic_messages",
+          customEndpoint: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
+        },
+        toolsWithWorkflow,
+      ),
+    ).toEqual({})
+    expect(resolveMainControlCacheTtlOverride(baseAnthropic, toolsReadOnly)).toEqual({})
+
+    // 集成路径：runMainControlAgent 对 Anthropic 直连且含 run_chapter_workflow 自动下发 promptCacheTtl: "1h"
+    let capturedOverrides: AgentConfig["requestOverrides"]
+    await runMainControlAgent({
+      projectPath: "/proj-p2-ttl",
+      wikiPath: "/proj-p2-ttl/wiki",
+      goal: "按写作工作流起草第 3 章",
+      llmConfig: baseAnthropic,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration: vi.fn() as never,
+      deps: {
+        registry: new ToolRegistry(),
+        runner: {
+          run: vi.fn(async (cfg: AgentConfig) => {
+            capturedOverrides = cfg.requestOverrides
+            return { toolCalls: [], roundsUsed: 1, finalText: "ok" }
+          }),
+        } as never,
+      },
+    })
+    expect(capturedOverrides?.promptCacheTtl).toBe("1h")
+  })
+
+  it("Phase 3：自由文本目标返回 resolvedIntent，且显式 gateIntent 优先锁死供续跑复用", async () => {
+    const freeTextResult = await runMainControlAgent({
+      projectPath: "/proj-p3-intent",
+      wikiPath: "/proj-p3-intent/wiki",
+      goal: "帮我检查第 5 章有没有设定冲突",
+      llmConfig: LLM,
+      deps: {
+        registry: new ToolRegistry(),
+        runner: fakeRunner([]),
+      },
+    })
+    expect(freeTextResult.resolvedIntent).toBe("setting_query")
+
+    const lockedResult = await runMainControlAgent({
+      projectPath: "/proj-p3-intent",
+      wikiPath: "/proj-p3-intent/wiki",
+      goal: "继续执行刚才的章节审查",
+      gateIntent: "review_chapter",
+      llmConfig: LLM,
+      deps: {
+        registry: new ToolRegistry(),
+        runner: fakeRunner([]),
+      },
+    })
+    expect(lockedResult.resolvedIntent).toBe("review_chapter")
   })
 })
 

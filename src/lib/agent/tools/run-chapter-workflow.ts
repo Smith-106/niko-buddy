@@ -1,5 +1,6 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { sha256Text } from "@/lib/context-hub/fingerprint"
 import { decideDraftAdoptionGate, writeDraft as defaultWriteDraft, type DeepChapterGenerationCallbacks, type DeepChapterGenerationDeps, type DeepChapterGenerationInput, type DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { saveConfirmedPlan, type DraftGateStatus } from "@/lib/novel/control-plane"
 import { getWikiStorePort } from "@/lib/novel/host-port"
@@ -107,6 +108,11 @@ interface RunChapterWorkflowToolOptions {
    * 本轮已选定的写作 Skill 提示。不作为工具参数，避免模型漏传。
    */
   getSelectedSkillsPrompt?: () => string | undefined
+  /**
+   * K-04: 控制草稿回执形态。"receipt_only" 会在草稿回执中附加 `sha256` 校验摘要（供主控按 draftId 调度审校/改稿）；
+   * 默认 "full" 保持向后兼容。
+   */
+  returnMode?: "full" | "receipt_only"
   /**
    * ISS-20260709-033: novelConfig 显式注入通道。提供时优先使用，
    * 缺省回退惰性读 UI store（向后兼容，行为等价）。
@@ -406,7 +412,11 @@ async function persistDraftIfApplicable(params: {
       sourceConversationId: options.sourceConversationId ?? "main-control:run_chapter_workflow",
       ...(options.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
     })
-    draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
+    const hashLine =
+      options.returnMode === "receipt_only"
+        ? `\nsha256: ${(await sha256Text(result.finalContent)).slice(0, 16)}`
+        : ""
+    draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}${hashLine}\n字数：${result.finalContent.length}字`
   } catch (draftError) {
     throw Object.assign(
       new Error(`草稿写入失败：${toErrorMessage(draftError)}`),

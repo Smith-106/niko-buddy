@@ -22,27 +22,27 @@ use super::antigravity_acp_demux::{
     disconnect_slot_container, run_stdout_demux_loop, send_rpc_request,
     sync_slot_session_route_cache, McpAttachmentSource, ProductionDemuxSink,
 };
+pub(crate) use super::antigravity_acp_prompt::prompt_on_container;
 use super::antigravity_acp_protocol::{
     build_acp_args, build_initialize_params, build_permission_resolved_event,
-    compute_local_mcp_staleness, detect_parent_code_repo_warning, drain_session_permissions,
+    build_validated_extra_mcp_servers, detect_parent_code_repo_warning, drain_session_permissions,
     drain_unmapped_session_permissions, merge_loopback_no_proxy, parse_agent_capabilities,
-    parse_prompt_result, plan_local_mcp_attachment, resolve_acp_slot,
-    resolve_live_slot_for_command, resolve_slot_mcp_profile_with_opt_in, resolve_spawn_cwd,
-    suppress_windows_console, LocalMcpAttachmentPlan,
+    plan_local_mcp_attachment, resolve_acp_slot, resolve_live_slot_for_command,
+    resolve_slot_mcp_profile_with_opt_in, resolve_spawn_cwd, suppress_windows_console,
+    LocalMcpAttachmentPlan,
 };
 use super::antigravity_acp_resilience::{
     clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch, LogicalConnectConfig,
     SlotConnectionContainer,
 };
 use super::antigravity_acp_sanitize::{
-    append_stderr_tail, read_bounded_line, redact_sensitive_text, sanitize_context_title,
-    sanitize_session_raw_result,
+    append_stderr_tail, read_bounded_line, redact_sensitive_text, sanitize_session_raw_result,
 };
 use super::antigravity_acp_types::{
-    emit_acp_event, AcpAuthMethod, AcpEventTarget, AcpPromptResult, AcpRoleSlot, AcpSessionResult,
-    AcpSlotSession, AcpStdinWriter, ActiveAcpConnection, AntigravityAcpState, InFlightPromptGuard,
+    emit_acp_event, AcpAuthMethod, AcpEventTarget, AcpExtraMcpServerSpec, AcpRoleSlot,
+    AcpSessionResult, AcpSlotSession, AcpStdinWriter, ActiveAcpConnection, AntigravityAcpState,
     PendingPermissionMap, PendingRpcMap, SlotResetGuard, StderrRing, INITIALIZE_TIMEOUT_SECS,
-    MAX_ACP_STDOUT_LINE_BYTES, MAX_STDERR_LINE_BYTES, PROMPT_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
+    MAX_ACP_STDOUT_LINE_BYTES, MAX_STDERR_LINE_BYTES, SESSION_OP_TIMEOUT_SECS,
     STDERR_RING_CAPACITY,
 };
 use super::antigravity_cli::find_agy_command;
@@ -611,6 +611,8 @@ async fn commit_slot_session_and_drain(
     allow_full_legacy: bool,
     read_only: bool,
     parent_code_repo_warning: Option<String>,
+    extra_mcp_servers: Vec<AcpExtraMcpServerSpec>,
+    attached_extra_mcp_names: Vec<String>,
     sanitized_raw_result: Value,
     superseded_error: &str,
 ) -> Result<AcpSessionResult, String> {
@@ -632,6 +634,7 @@ async fn commit_slot_session_and_drain(
                         allow_full_legacy: target_slot == AcpRoleSlot::Writer && allow_full_legacy,
                         attached_mcp_binding: plan.attached_mcp_binding.clone(),
                         parent_code_repo_warning: parent_code_repo_warning.clone(),
+                        extra_mcp_servers,
                         in_flight_prompt: Arc::new(AtomicBool::new(false)),
                     },
                 );
@@ -678,10 +681,12 @@ async fn commit_slot_session_and_drain(
         local_mcp_skip_reason: plan.local_mcp_skip_reason,
         read_only,
         parent_code_repo_warning,
+        attached_extra_mcp_names,
         raw_result: sanitized_raw_result,
     })
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
     state: &AntigravityAcpState,
@@ -694,6 +699,34 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
     allow_full_legacy: bool,
     parent_code_repo_warning: Option<String>,
 ) -> Result<AcpSessionResult, String> {
+    new_session_on_container_with_extra_mcp(
+        state,
+        container,
+        mcp_source,
+        event_target,
+        trimmed_cwd,
+        attach_local_mcp,
+        resolved_profile,
+        allow_full_legacy,
+        parent_code_repo_warning,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn new_session_on_container_with_extra_mcp<M: McpAttachmentSource>(
+    state: &AntigravityAcpState,
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    mcp_source: &M,
+    event_target: &AcpEventTarget,
+    trimmed_cwd: String,
+    attach_local_mcp: Option<bool>,
+    resolved_profile: crate::mcp_server::ToolProfile,
+    allow_full_legacy: bool,
+    parent_code_repo_warning: Option<String>,
+    extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
+) -> Result<AcpSessionResult, String> {
     let target_slot = container.slot;
     let prepared = prepare_slot_session_reset(
         container,
@@ -704,7 +737,7 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
     )
     .await?;
 
-    let (plan, effective_mcp_scope, read_only) = resolve_session_mcp_plan(
+    let (mut plan, effective_mcp_scope, read_only) = resolve_session_mcp_plan(
         mcp_source,
         target_slot,
         attach_local_mcp,
@@ -713,6 +746,15 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
         resolved_profile,
     )
     .await;
+
+    let extra_specs = extra_mcp_servers.unwrap_or_default();
+    let (extra_values, attached_extra_mcp_names) = build_validated_extra_mcp_servers(
+        Some(&extra_specs),
+        target_slot,
+        prepared.http_mcp_enabled,
+        prepared.supports_http_mcp,
+    )?;
+    plan.mcp_servers.extend(extra_values);
 
     let raw_result = send_rpc_request(
         &prepared.stdin,
@@ -759,6 +801,8 @@ pub(crate) async fn new_session_on_container<M: McpAttachmentSource>(
         allow_full_legacy,
         read_only,
         parent_code_repo_warning,
+        extra_specs,
+        attached_extra_mcp_names,
         sanitized_raw_result,
         "ACP connection superseded or closed during session/new",
     )
@@ -805,6 +849,7 @@ pub(crate) async fn perform_session_load_rpc(
     Ok((effective_session_id, config_options, sanitized_raw_result))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
     state: &AntigravityAcpState,
@@ -816,6 +861,34 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
     attach_local_mcp: Option<bool>,
     mcp_profile: Option<String>,
     allow_full_legacy: bool,
+) -> Result<AcpSessionResult, String> {
+    load_session_on_container_with_extra_mcp(
+        state,
+        container,
+        mcp_source,
+        event_target,
+        session_id,
+        cwd,
+        attach_local_mcp,
+        mcp_profile,
+        allow_full_legacy,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn load_session_on_container_with_extra_mcp<M: McpAttachmentSource>(
+    state: &AntigravityAcpState,
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    mcp_source: &M,
+    event_target: &AcpEventTarget,
+    session_id: String,
+    cwd: String,
+    attach_local_mcp: Option<bool>,
+    mcp_profile: Option<String>,
+    allow_full_legacy: bool,
+    extra_mcp_servers: Option<Vec<AcpExtraMcpServerSpec>>,
 ) -> Result<AcpSessionResult, String> {
     let target_slot = container.slot;
     let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
@@ -861,7 +934,7 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
     )
     .await?;
 
-    let (plan, effective_mcp_scope, read_only) = resolve_session_mcp_plan(
+    let (mut plan, effective_mcp_scope, read_only) = resolve_session_mcp_plan(
         mcp_source,
         target_slot,
         attach_local_mcp,
@@ -870,6 +943,15 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
         resolved_profile,
     )
     .await;
+
+    let extra_specs = extra_mcp_servers.unwrap_or_default();
+    let (extra_values, attached_extra_mcp_names) = build_validated_extra_mcp_servers(
+        Some(&extra_specs),
+        target_slot,
+        prepared.http_mcp_enabled,
+        prepared.supports_http_mcp,
+    )?;
+    plan.mcp_servers.extend(extra_values);
 
     let (effective_session_id, config_options, sanitized_raw_result) = perform_session_load_rpc(
         &prepared.stdin,
@@ -897,282 +979,24 @@ pub(crate) async fn load_session_on_container<M: McpAttachmentSource>(
         allow_full_legacy,
         read_only,
         parent_code_repo_warning,
+        extra_specs,
+        attached_extra_mcp_names,
         sanitized_raw_result,
         "ACP connection superseded or closed during session/load",
     )
     .await
 }
 
-pub(crate) fn emit_local_mcp_stale_event(
-    event_target: &AcpEventTarget,
-    slot: AcpRoleSlot,
-    session_id: &str,
-    reason: &str,
-    message: &str,
-) {
-    event_target.emit(json!({
-        "kind": "local_mcp_stale",
-        "slot": slot.as_str(),
-        "sessionId": session_id,
-        "reason": reason,
-        "message": message,
-    }));
-}
-
-struct PromptExecutionContext {
-    my_epoch: u64,
-    stdin: AcpStdinWriter,
-    pending_rpc: PendingRpcMap,
-    attached_binding: Option<crate::mcp_server::LocalMcpBinding>,
-    supports_load_session: Option<bool>,
-    http_mcp_enabled: bool,
-    supports_http_mcp: Option<bool>,
-    slot_cwd: String,
-    slot_profile: Option<String>,
-    slot_allow_full_legacy: bool,
-    _in_flight_guard: InFlightPromptGuard,
-}
-
-async fn acquire_prompt_context(
-    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    target_slot: AcpRoleSlot,
-    sid: &str,
-) -> Result<PromptExecutionContext, String> {
-    let guard = container.conn.lock().await;
-    let conn = guard
-        .as_ref()
-        .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
-    let slot_sess =
-        resolve_live_slot_for_command(&conn.slots, target_slot, sid, Some(target_slot.as_str()))?;
-    if SlotResetGuard::is_resetting(&conn.resetting_slots, target_slot) {
-        return Err(format!(
-            "Cannot send prompt while ACP slot `{}` is resetting its session; wait for completion first",
-            target_slot.as_str()
-        ));
-    }
-    let prompt_guard = InFlightPromptGuard::try_acquire(Arc::clone(&slot_sess.in_flight_prompt))?;
-    Ok(PromptExecutionContext {
-        my_epoch: conn.epoch,
-        stdin: Arc::clone(&conn.stdin),
-        pending_rpc: Arc::clone(&conn.pending_rpc),
-        attached_binding: slot_sess.attached_mcp_binding.clone(),
-        supports_load_session: conn.supports_load_session,
-        http_mcp_enabled: conn.http_mcp_enabled,
-        supports_http_mcp: conn.supports_http_mcp,
-        slot_cwd: slot_sess.cwd.clone(),
-        slot_profile: slot_sess.local_mcp_profile.clone(),
-        slot_allow_full_legacy: slot_sess.allow_full_legacy,
-        _in_flight_guard: prompt_guard,
-    })
-}
-
-async fn refresh_stale_mcp_binding_if_needed<M: McpAttachmentSource>(
-    state: &AntigravityAcpState,
-    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
-    event_target: &AcpEventTarget,
-    sid: &str,
-    ctx: &PromptExecutionContext,
-) -> Result<(), String> {
-    let Some(attached_binding) = ctx.attached_binding.as_ref() else {
-        return Ok(());
-    };
-    let target_slot = container.slot;
-    let current_binding = mcp_source.running_binding_fingerprint().await;
-    let (stale, reason_opt) =
-        compute_local_mcp_staleness(Some(attached_binding), current_binding.as_ref());
-    if !stale {
-        return Ok(());
-    }
-
-    let reason = reason_opt.unwrap_or("server_restarted");
-    if current_binding.is_none() || reason == "mcp_server_stopped" {
-        let msg = "Local MCP server stopped; restart local MCP server and resume or recreate this session before prompting.";
-        emit_local_mcp_stale_event(event_target, target_slot, sid, reason, msg);
-        return Err(msg.to_string());
-    }
-    if ctx.supports_load_session != Some(true) {
-        let msg = format!(
-            "Local MCP binding is stale ({reason}) and ACP agent does not advertise loadSession refresh; start a new session."
-        );
-        emit_local_mcp_stale_event(event_target, target_slot, sid, reason, &msg);
-        return Err(msg);
-    }
-    if let Err(remaining) = state.pool.refresh_cooldown.try_acquire(target_slot) {
-        let msg = format!(
-            "Local MCP binding is stale ({reason}); automatic session/load refresh is in cooldown ({:.1}s remaining).",
-            remaining.as_secs_f64()
-        );
-        emit_local_mcp_stale_event(event_target, target_slot, sid, reason, &msg);
-        return Err(msg);
-    }
-
-    let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
-        target_slot,
-        ctx.slot_profile.as_deref(),
-        ctx.slot_allow_full_legacy,
-    )?;
-    let running_info = mcp_source
-        .running_connection_info_with_binding(resolved_profile)
-        .await;
-    let plan = plan_local_mcp_attachment(
-        Some(true),
-        ctx.http_mcp_enabled,
-        ctx.supports_http_mcp,
-        running_info,
-        resolved_profile,
-    );
-    if !plan.attached_local_mcp || plan.attached_mcp_binding.is_none() {
-        let skip = plan
-            .local_mcp_skip_reason
-            .as_deref()
-            .unwrap_or("mcp_server_not_running");
-        let msg = format!(
-            "Failed to build refreshed local MCP attachment for `{}` ({skip}); aborting prompt.",
-            target_slot.as_str()
-        );
-        emit_local_mcp_stale_event(event_target, target_slot, sid, reason, &msg);
-        return Err(msg);
-    }
-
-    let refresh_rpc_id = {
-        let guard = container.conn.lock().await;
-        let conn = guard
-            .as_ref()
-            .filter(|c| c.epoch == ctx.my_epoch)
-            .ok_or_else(|| "Antigravity ACP connection closed during MCP refresh".to_string())?;
-        conn.next_id.fetch_add(1, Ordering::Relaxed)
-    };
-
-    let (_loaded_sid, refreshed_opts, _) = match perform_session_load_rpc(
-        &ctx.stdin,
-        &ctx.pending_rpc,
-        refresh_rpc_id,
-        sid,
-        &ctx.slot_cwd,
-        plan.mcp_servers,
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(err) => {
-            let msg = format!("Automatic ACP session/load refresh failed ({reason}): {err}");
-            emit_local_mcp_stale_event(event_target, target_slot, sid, reason, &msg);
-            return Err(msg);
-        }
-    };
-
-    let effective_mcp_scope = plan
-        .attached_mcp_binding
-        .as_ref()
-        .map(|b| target_slot.effective_scope(b.scope).as_str().to_string());
-    {
-        let mut guard = container.conn.lock().await;
-        if let Some(active) = guard.as_mut().filter(|c| c.epoch == ctx.my_epoch) {
-            if let Some(slot_sess) = active.slots.get_mut(&target_slot) {
-                if slot_sess.session_id == sid {
-                    slot_sess.attached_local_mcp = plan.attached_local_mcp;
-                    slot_sess.local_mcp_scope = plan.local_mcp_scope.clone();
-                    slot_sess.effective_mcp_scope = effective_mcp_scope;
-                    slot_sess.local_mcp_profile = plan.local_mcp_profile.clone();
-                    slot_sess.attached_mcp_binding = plan.attached_mcp_binding.clone();
-                    if !refreshed_opts.is_empty() {
-                        slot_sess.config_options = refreshed_opts;
-                    }
-                }
-            }
-        }
-    }
-
-    let recheck_binding = mcp_source.running_binding_fingerprint().await;
-    let (still_stale, still_reason) =
-        compute_local_mcp_staleness(plan.attached_mcp_binding.as_ref(), recheck_binding.as_ref());
-    if still_stale {
-        let effective_reason = still_reason.unwrap_or(reason);
-        let msg = format!(
-            "Local MCP remained stale after session/load refresh ({effective_reason}); aborting prompt."
-        );
-        emit_local_mcp_stale_event(event_target, target_slot, sid, effective_reason, &msg);
-        return Err(msg);
-    }
-
-    Ok(())
-}
-
-fn build_prompt_blocks(
-    context_title: Option<String>,
-    context_text: Option<String>,
-    prompt_text: String,
-) -> Vec<Value> {
-    let mut prompt_blocks: Vec<Value> = Vec::new();
-    if let Some(ctx) = context_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let label = sanitize_context_title(context_title.as_deref());
-        prompt_blocks.push(json!({
-            "type": "text",
-            "text": format!("[Attached context: {label}]\n{ctx}"),
-        }));
-    }
-    prompt_blocks.push(json!({
-        "type": "text",
-        "text": prompt_text,
-    }));
-    prompt_blocks
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn prompt_on_container<M: McpAttachmentSource>(
-    state: &AntigravityAcpState,
-    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
-    event_target: &AcpEventTarget,
-    sid: String,
-    prompt_text: String,
-    context_title: Option<String>,
-    context_text: Option<String>,
-) -> Result<AcpPromptResult, String> {
-    let ctx = acquire_prompt_context(container, container.slot, &sid).await?;
-
-    // Guardrail G-A3 + NB-05 fail-closed preflight before sending `session/prompt`:
-    // If local MCP binding became stale, attempt at most one `session/load` refresh under
-    // `RefreshCooldown` and re-verify before sending the prompt; otherwise fail closed.
-    refresh_stale_mcp_binding_if_needed(state, container, mcp_source, event_target, &sid, &ctx)
-        .await?;
-
-    let prompt_rpc_id = {
-        let guard = container.conn.lock().await;
-        let conn = guard
-            .as_ref()
-            .filter(|c| c.epoch == ctx.my_epoch)
-            .ok_or_else(|| "Antigravity ACP connection closed before sending prompt".to_string())?;
-        conn.next_id.fetch_add(1, Ordering::Relaxed)
-    };
-
-    let prompt_blocks = build_prompt_blocks(context_title, context_text, prompt_text);
-    let raw_result = send_rpc_request(
-        &ctx.stdin,
-        &ctx.pending_rpc,
-        prompt_rpc_id,
-        "session/prompt",
-        json!({
-            "sessionId": sid,
-            "prompt": prompt_blocks,
-        }),
-        Duration::from_secs(PROMPT_TIMEOUT_SECS),
-    )
-    .await
-    .map_err(|e| redact_sensitive_text(&e.into_string()))?;
-
-    Ok(parse_prompt_result(raw_result))
-}
-
 #[cfg(test)]
 mod w28_coverage_tests {
     use super::super::antigravity_acp_demux::RunningConnectionFuture;
-    use super::super::antigravity_acp_protocol::resolve_slot_mcp_profile;
+    use super::super::antigravity_acp_prompt::{
+        acquire_prompt_context, build_prompt_blocks, emit_local_mcp_stale_event,
+        refresh_stale_mcp_binding_if_needed,
+    };
+    use super::super::antigravity_acp_protocol::{
+        compute_local_mcp_staleness, resolve_slot_mcp_profile,
+    };
     use super::super::antigravity_acp_types::{
         AcpPendingPermission, AcpRpcError, PendingPermissionEntry,
     };
@@ -1367,6 +1191,7 @@ mod w28_coverage_tests {
                     allow_full_legacy: false,
                     attached_mcp_binding: binding,
                     parent_code_repo_warning: None,
+                    extra_mcp_servers: Vec::new(),
                     in_flight_prompt: Arc::new(AtomicBool::new(false)),
                 },
             );
@@ -1780,6 +1605,8 @@ mod w28_coverage_tests {
             false,
             false,
             None,
+            Vec::new(),
+            Vec::new(),
             json!({}),
             "superseded!",
         )

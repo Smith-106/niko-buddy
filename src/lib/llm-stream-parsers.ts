@@ -426,7 +426,7 @@ export function parseOpenAiToolDelta(line: string, preParsed?: unknown): StreamT
   }))
 }
 
-function pickPositiveCachedTokens(usage: {
+function pickCachedTokens(usage: {
   prompt_tokens_details?: { cached_tokens?: number }
   input_tokens_details?: { cached_tokens?: number }
   prompt_cache_hit_tokens?: number
@@ -443,12 +443,14 @@ function pickPositiveCachedTokens(usage: {
           usage.input_tokens_details?.cached_tokens,
           usage.prompt_cache_hit_tokens,
         ]
+  let sawZero = false
   for (const value of candidates) {
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-      return value
+    if (typeof value === "number" && Number.isFinite(value)) {
+      if (value > 0) return value
+      if (value === 0) sawZero = true
     }
   }
-  return undefined
+  return sawZero ? 0 : undefined
 }
 
 export function extractOpenAiUsage(line: string, preParsed?: unknown): StreamUsage | null {
@@ -469,7 +471,7 @@ export function extractOpenAiUsage(line: string, preParsed?: unknown): StreamUsa
   } | null
   if (!parsed?.usage) return null
   const u = parsed.usage
-  const cached = pickPositiveCachedTokens(u, "chat")
+  const cached = pickCachedTokens(u, "chat")
   const input =
     u.prompt_tokens ??
     u.input_tokens ??
@@ -659,7 +661,7 @@ export function extractResponsesUsage(line: string, preParsed?: unknown): Stream
   } | null
   if (parsed?.type === "response.completed" && parsed.response?.usage) {
     const u = parsed.response.usage
-    const cached = pickPositiveCachedTokens(u, "responses")
+    const cached = pickCachedTokens(u, "responses")
     return {
       input: u.input_tokens ?? 0,
       output: u.output_tokens ?? 0,
@@ -694,13 +696,24 @@ export function extractAnthropicUsage(line: string, preParsed?: unknown): Stream
     const u = parsed.message.usage
     // Anthropic 的 input_tokens 不包含缓存部分，总量需相加；
     // 但明细要单独保留，否则无法统计缓存命中率。
-    const cacheRead = u.cache_read_input_tokens ?? 0
-    const cacheWrite = u.cache_creation_input_tokens ?? 0
+    const hasCacheRead =
+      typeof u.cache_read_input_tokens === "number"
+      && Number.isFinite(u.cache_read_input_tokens)
+      && u.cache_read_input_tokens >= 0
+    const hasCacheWrite =
+      typeof u.cache_creation_input_tokens === "number"
+      && Number.isFinite(u.cache_creation_input_tokens)
+      && u.cache_creation_input_tokens >= 0
+    const cacheRead = hasCacheRead ? u.cache_read_input_tokens : 0
+    const cacheWrite = hasCacheWrite ? u.cache_creation_input_tokens : 0
     const input = (u.input_tokens ?? 0) + cacheRead + cacheWrite
+    // 上游显式回传 cache_read_input_tokens（含 0）或 cache_creation_input_tokens（冷写入读命中为 0）时，
+    // 均须保留 cachedInput（含 0）以便命中率统计如实计入未命中请求。
+    const hasCacheSignal = hasCacheRead || hasCacheWrite
     return {
       input,
       output: u.output_tokens ?? 0,
-      ...(cacheRead > 0 ? { cachedInput: cacheRead } : {}),
+      ...(hasCacheSignal ? { cachedInput: cacheRead } : {}),
       ...(cacheWrite > 0 ? { cacheWriteInput: cacheWrite } : {}),
     }
   }

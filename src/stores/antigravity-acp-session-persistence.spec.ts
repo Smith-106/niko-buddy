@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+// Copyright (c) 2026 Niko Buddy Contributors. MIT License.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import {
+  ACP_SLOT_SESSIONS_STORAGE_KEY,
+  clearPersistedAcpSlotSessions,
+  loadPersistedAcpSlotSessions,
+  normalizePersistedWorkspaceKey,
+  removePersistedAcpSlotSession,
+  savePersistedAcpSlotSession,
+} from "./antigravity-acp-session-persistence"
+
+describe("antigravity-acp-session-persistence", () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    localStorage.clear()
+  })
+
+  it("normalizes Windows and POSIX workspace paths consistently", () => {
+    expect(normalizePersistedWorkspaceKey("C:\\Books\\Demo\\")).toBe("c:/books/demo")
+    expect(normalizePersistedWorkspaceKey("c:/books/demo")).toBe("c:/books/demo")
+  })
+
+  it("persists and isolates writer/reviewer/architect slots per workspace", () => {
+    const now = 1_750_000_000_000
+    savePersistedAcpSlotSession("C:\\Books\\Demo", {
+      slot: "writer",
+      sessionId: "sess-writer-1",
+      cwd: "C:\\Books\\Demo",
+      attachLocalMcp: true,
+      mcpProfile: "writer-sub",
+      updatedAt: now,
+    })
+    savePersistedAcpSlotSession("c:/books/demo/", {
+      slot: "reviewer",
+      sessionId: "sess-rev-1",
+      cwd: "C:\\Books\\Demo",
+      attachLocalMcp: true,
+      mcpProfile: "full-legacy", // reviewer must be locked to "reviewer"
+      updatedAt: now + 100,
+    })
+    savePersistedAcpSlotSession("C:\\Books\\Other", {
+      slot: "architect",
+      sessionId: "sess-arch-other",
+      cwd: "C:\\Books\\Other",
+      attachLocalMcp: false,
+      mcpProfile: "writer-sub", // architect must be locked to "architect"
+      updatedAt: now + 200,
+    })
+
+    const demo = loadPersistedAcpSlotSessions("c:/books/demo", now + 500)
+    expect(demo.slots.writer?.sessionId).toBe("sess-writer-1")
+    expect(demo.slots.writer?.mcpProfile).toBe("writer-sub")
+    expect(demo.slots.reviewer?.sessionId).toBe("sess-rev-1")
+    expect(demo.slots.reviewer?.mcpProfile).toBe("reviewer")
+    expect(demo.slots.architect).toBeUndefined()
+    expect(demo.history.writer.map((x) => x.sessionId)).toEqual(["sess-writer-1"])
+
+    const other = loadPersistedAcpSlotSessions("C:\\Books\\Other", now + 500)
+    expect(other.slots.architect?.sessionId).toBe("sess-arch-other")
+    expect(other.slots.architect?.mcpProfile).toBe("architect")
+    expect(other.slots.writer).toBeUndefined()
+  })
+
+  it("clamps writer full-legacy privilege back to writer-sub and rejects Bearer/control-char sessionIds", () => {
+    const now = 1_750_000_000_000
+    savePersistedAcpSlotSession("C:\\Books\\Demo", {
+      slot: "writer",
+      sessionId: "sess-safe-1",
+      cwd: "C:\\Books\\Demo",
+      attachLocalMcp: true,
+      mcpProfile: "full-legacy",
+      updatedAt: now,
+    })
+    savePersistedAcpSlotSession("C:\\Books\\Demo", {
+      slot: "reviewer",
+      sessionId: "Bearer secret-token-123",
+      cwd: "C:\\Books\\Demo",
+      attachLocalMcp: true,
+      mcpProfile: "reviewer",
+      updatedAt: now + 10,
+    })
+    savePersistedAcpSlotSession("C:\\Books\\Demo", {
+      slot: "architect",
+      sessionId: "bad\nsession",
+      cwd: "C:\\Books\\Demo",
+      attachLocalMcp: false,
+      mcpProfile: "architect",
+      updatedAt: now + 20,
+    })
+
+    const loaded = loadPersistedAcpSlotSessions("C:\\Books\\Demo", now + 50)
+    expect(loaded.slots.writer?.mcpProfile).toBe("writer-sub")
+    expect(loaded.slots.reviewer).toBeUndefined()
+    expect(loaded.slots.architect).toBeUndefined()
+
+    const rawJson = localStorage.getItem(ACP_SLOT_SESSIONS_STORAGE_KEY) ?? ""
+    expect(rawJson).not.toContain("Bearer")
+    expect(rawJson).not.toContain("full-legacy")
+  })
+
+  it("deduplicates history, caps per-slot history to 8, and expires entries beyond 30-day TTL", () => {
+    const base = 1_750_000_000_000
+    for (let i = 1; i <= 10; i += 1) {
+      savePersistedAcpSlotSession("C:\\Books\\Demo", {
+        slot: "writer",
+        sessionId: `sess-w-${i}`,
+        cwd: "C:\\Books\\Demo",
+        attachLocalMcp: true,
+        mcpProfile: "writer-sub",
+        updatedAt: base + i * 1000,
+      })
+    }
+    const fresh = loadPersistedAcpSlotSessions("C:\\Books\\Demo", base + 20_000)
+    expect(fresh.slots.writer?.sessionId).toBe("sess-w-10")
+    expect(fresh.history.writer).toHaveLength(8)
+    expect(fresh.history.writer[0]?.sessionId).toBe("sess-w-10")
+    expect(fresh.history.writer[7]?.sessionId).toBe("sess-w-3")
+
+    const after31Days = base + 31 * 24 * 60 * 60 * 1000
+    const expired = loadPersistedAcpSlotSessions("C:\\Books\\Demo", after31Days)
+    expect(expired.slots.writer).toBeUndefined()
+    expect(expired.history.writer).toEqual([])
+  })
+
+  it("prunes oldest workspaces beyond 20-workspace LRU cap and tolerates corrupted JSON", () => {
+    const base = 1_750_000_000_000
+    for (let i = 1; i <= 23; i += 1) {
+      savePersistedAcpSlotSession(`C:\\Books\\Ws${i}`, {
+        slot: "writer",
+        sessionId: `sess-${i}`,
+        cwd: `C:\\Books\\Ws${i}`,
+        attachLocalMcp: true,
+        mcpProfile: "writer-sub",
+        updatedAt: base + i * 1000,
+      })
+    }
+    expect(loadPersistedAcpSlotSessions("C:\\Books\\Ws1", base + 30_000).slots.writer).toBeUndefined()
+    expect(loadPersistedAcpSlotSessions("C:\\Books\\Ws3", base + 30_000).slots.writer).toBeUndefined()
+    expect(loadPersistedAcpSlotSessions("C:\\Books\\Ws4", base + 30_000).slots.writer?.sessionId).toBe("sess-4")
+    expect(loadPersistedAcpSlotSessions("C:\\Books\\Ws23", base + 30_000).slots.writer?.sessionId).toBe("sess-23")
+
+    localStorage.setItem(ACP_SLOT_SESSIONS_STORAGE_KEY, "{broken-json")
+    expect(loadPersistedAcpSlotSessions("C:\\Books\\Ws23")).toEqual({
+      slots: {},
+      history: { writer: [], reviewer: [], architect: [] },
+    })
+  })
+
+  it("supports removing a single slot pointer while keeping history and clearing a workspace", () => {
+    const now = Date.now()
+    savePersistedAcpSlotSession("C:\\Books\\Demo", {
+      slot: "writer",
+      sessionId: "sess-w-1",
+      cwd: "C:\\Books\\Demo",
+      attachLocalMcp: true,
+      mcpProfile: "writer-sub",
+      updatedAt: now,
+    })
+    removePersistedAcpSlotSession("C:\\Books\\Demo", "writer")
+    const afterRemove = loadPersistedAcpSlotSessions("C:\\Books\\Demo", now + 100)
+    expect(afterRemove.slots.writer).toBeUndefined()
+    expect(afterRemove.history.writer.map((x) => x.sessionId)).toEqual(["sess-w-1"])
+
+    clearPersistedAcpSlotSessions("C:\\Books\\Demo")
+    expect(loadPersistedAcpSlotSessions("C:\\Books\\Demo", now + 100).history.writer).toEqual([])
+  })
+
+  it("P2: 两个不同 workspace 的相同槽位互不覆盖，同一 workspace 的三槽位独立池化", () => {
+    const now = 1_750_000_000_000
+    savePersistedAcpSlotSession("C:\\Books\\Alpha", {
+      slot: "writer",
+      sessionId: "sess-alpha-writer",
+      cwd: "C:\\Books\\Alpha",
+      attachLocalMcp: true,
+      mcpProfile: "writer-sub",
+      updatedAt: now,
+    })
+    savePersistedAcpSlotSession("C:\\Books\\Beta", {
+      slot: "writer",
+      sessionId: "sess-beta-writer",
+      cwd: "C:\\Books\\Beta",
+      attachLocalMcp: true,
+      mcpProfile: "writer-sub",
+      updatedAt: now + 10,
+    })
+    savePersistedAcpSlotSession("C:\\Books\\Alpha", {
+      slot: "reviewer",
+      sessionId: "sess-alpha-reviewer",
+      cwd: "C:\\Books\\Alpha",
+      attachLocalMcp: true,
+      mcpProfile: "reviewer",
+      updatedAt: now + 20,
+    })
+    savePersistedAcpSlotSession("C:\\Books\\Alpha", {
+      slot: "architect",
+      sessionId: "sess-alpha-architect",
+      cwd: "C:\\Books\\Alpha",
+      attachLocalMcp: true,
+      mcpProfile: "architect",
+      updatedAt: now + 30,
+    })
+
+    const alpha = loadPersistedAcpSlotSessions("C:\\Books\\Alpha", now + 100)
+    const beta = loadPersistedAcpSlotSessions("C:\\Books\\Beta", now + 100)
+    expect(alpha.slots.writer?.sessionId).toBe("sess-alpha-writer")
+    expect(alpha.slots.reviewer?.sessionId).toBe("sess-alpha-reviewer")
+    expect(alpha.slots.architect?.sessionId).toBe("sess-alpha-architect")
+    expect(beta.slots.writer?.sessionId).toBe("sess-beta-writer")
+    expect(beta.slots.reviewer).toBeUndefined()
+    expect(beta.slots.architect).toBeUndefined()
+  })
+})

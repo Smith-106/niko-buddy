@@ -332,6 +332,38 @@ describe("AntigravityAcpQuickActions", () => {
       expect(draft).toContain("skills.get")
       expect(review).toContain("skills.list")
       expect(review).toContain("skills.get")
+
+      const arcPlan = buildWriterQuickActionPrompt("arc_plan", SAMPLE_CTX, lang)
+      expect(arcPlan).toContain("planning.list_scene_beats")
+      expect(arcPlan).toContain("planning.list_storylines")
+      expect(arcPlan).toContain("reference.search_pack")
+      expect(arcPlan).not.toContain("draft.accept")
+
+      const snap = buildWriterQuickActionPrompt("extract_snapshot", SAMPLE_CTX, lang)
+      expect(snap).toContain("chapter.read")
+      expect(snap).toContain("ChapterSnapshot")
+      expect(snap).not.toContain("draft.accept")
     }
+  })
+
+  it("allows overriding target chapter number inline for quick action pre-fill without auto-sending", () => {
+    const onSelectPrompt = vi.fn()
+    render(
+      <AntigravityAcpQuickActions
+        chapterContext={{ ...SAMPLE_CTX, nextChapter: 4 }}
+        disabled={false}
+        onSelectPrompt={onSelectPrompt}
+      />,
+    )
+    const chapterInput = screen.getByTestId("acp-quick-action-chapter-input") as HTMLInputElement
+    fireEvent.change(chapterInput, { target: { value: "12" } })
+    fireEvent.click(screen.getByTestId("acp-quick-action-draft_next"))
+    expect(onSelectPrompt).toHaveBeenCalledTimes(1)
+    expect(onSelectPrompt.mock.calls[0]![0]).toContain("12")
+
+    fireEvent.click(screen.getByTestId("acp-quick-action-arc_plan"))
+    fireEvent.click(screen.getByTestId("acp-quick-action-extract_snapshot"))
+    expect(onSelectPrompt).toHaveBeenCalledTimes(3)
+    expect(onSelectPrompt.mock.calls[2]![0]).toContain("12")
   })
 })

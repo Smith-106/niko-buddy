@@ -4,7 +4,14 @@ import { ChevronDown, ChevronRight, AlertCircle, CheckCircle2 } from "lucide-rea
 import { useTranslation } from "react-i18next"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { useWikiStore, type ProviderOverride, type ReasoningConfig, type ReasoningMode, type SavedModel } from "@/stores/wiki-store"
+import {
+  useWikiStore,
+  type PromptCacheTtl,
+  type ProviderOverride,
+  type ReasoningConfig,
+  type ReasoningMode,
+  type SavedModel,
+} from "@/stores/wiki-store"
 import { selectLlmSlice } from "@/stores/store-config-slices"
 import { type LlmPreset } from "@/lib/llm-config/llm-presets"
 import { ContextSizeSelector } from "../context-size-selector"
@@ -694,6 +701,9 @@ export function PresetRow({
             />
           )}
           <ReasoningControls value={reasoning} onChange={(next) => onChange({ reasoning: next })} />
+          {(preset.provider === "anthropic" || (preset.provider === "custom" && apiMode === "anthropic_messages")) && (
+            <PromptCacheTtlControl value={ov.promptCacheTtl} onChange={(promptCacheTtl) => onChange({ promptCacheTtl })} />
+          )}
         </div>
       )}
     </div>
@@ -998,6 +1008,55 @@ export function ReasoningControls({
       <p className="text-xs text-muted-foreground">
         {t("settings.sections.llm.reasoning.hint")}
       </p>
+    </div>
+  )
+}
+
+/**
+ * Anthropic Prompt Caching TTL 切换（5m 默认 / 1h 扩展）。
+ * PresetRow（Anthropic / custom+anthropic_messages）与 CustomProviderCard 共用。
+ */
+export function PromptCacheTtlControl({
+  value,
+  onChange,
+}: {
+  value: PromptCacheTtl | undefined
+  onChange: (next: PromptCacheTtl) => void
+}) {
+  const { t } = useTranslation()
+  const labelId = useId()
+  const current: PromptCacheTtl = value === "1h" ? "1h" : "5m"
+  const options: { value: PromptCacheTtl; label: string }[] = [
+    { value: "5m", label: t("settings.sections.llm.promptCacheTtl5m") },
+    { value: "1h", label: t("settings.sections.llm.promptCacheTtl1h") },
+  ]
+  return (
+    <div className="space-y-1.5" data-testid="prompt-cache-ttl-control">
+      <span id={labelId} className="block text-sm font-medium leading-none">
+        {t("settings.sections.llm.promptCacheTtl")}
+      </span>
+      <div role="group" aria-labelledby={labelId} className="flex flex-wrap gap-1.5">
+        {options.map((option) => {
+          const active = current === option.value
+          return (
+            <button
+              key={option.value}
+              type="button"
+              data-testid={`prompt-cache-ttl-${option.value}`}
+              onClick={() => onChange(option.value)}
+              aria-pressed={active}
+              className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-background hover:bg-accent"
+              }`}
+            >
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground">{t("settings.sections.llm.promptCacheTtlHint")}</p>
     </div>
   )
 }

@@ -4,13 +4,19 @@ import { Plus, Trash2, ChevronDown, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { useWikiStore, type ProviderOverride, type SavedModel, type ReasoningConfig } from "@/stores/wiki-store"
+import {
+  useWikiStore,
+  type PromptCacheTtl,
+  type ProviderOverride,
+  type SavedModel,
+  type ReasoningConfig,
+} from "@/stores/wiki-store"
 import { ContextSizeSelector } from "../context-size-selector"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { fetchLlmModelList } from "@/lib/settings-model-list"
 import { useBatchModelTest } from "../hooks/use-batch-model-test"
 import { useTranslation } from "react-i18next"
-import { HttpTimeoutControls, ReasoningControls } from "./llm-provider-widgets"
+import { HttpTimeoutControls, PromptCacheTtlControl, ReasoningControls } from "./llm-provider-widgets"
 import { saveActivePresetId, saveLlmConfig, saveProviderConfigs } from "@/lib/project-store"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -27,6 +33,7 @@ interface CustomProviderCard {
   model: string
   maxContextSize?: number
   reasoning?: ReasoningConfig
+  promptCacheTtl?: PromptCacheTtl
   /** HTTP 三档超时 (毫秒, 可选)。undefined = 沿用各档硬编码默认。 */
   httpConnectTimeoutMs?: number
   httpHeaderTimeoutMs?: number
@@ -102,6 +109,7 @@ export function CustomProviderCards() {
         model: config.model || "",
         maxContextSize: config.maxContextSize,
         reasoning: config.reasoning,
+        promptCacheTtl: config.promptCacheTtl,
         httpConnectTimeoutMs: config.httpConnectTimeoutMs,
         httpHeaderTimeoutMs: config.httpHeaderTimeoutMs,
         httpStreamIdleMs: config.httpStreamIdleMs,
@@ -249,6 +257,7 @@ function buildUpdatedCustomProviderOverride(
     httpHeaderTimeoutMs: "httpHeaderTimeoutMs" in updates ? updates.httpHeaderTimeoutMs : prev.httpHeaderTimeoutMs,
     httpStreamIdleMs: "httpStreamIdleMs" in updates ? updates.httpStreamIdleMs : prev.httpStreamIdleMs,
     reasoning: updates.reasoning ?? prev.reasoning,
+    promptCacheTtl: "promptCacheTtl" in updates ? updates.promptCacheTtl : prev.promptCacheTtl,
     enabled: updates.enabled ?? prev.enabled ?? true,
     savedModels: updates.savedModels ?? prev.savedModels,
   }
@@ -362,6 +371,7 @@ function resolveCustomCardConfig(
       baseUrl: card.baseUrl,
       apiMode: card.apiMode,
       maxContextSize: card.maxContextSize,
+      promptCacheTtl: card.promptCacheTtl,
       httpConnectTimeoutMs: card.httpConnectTimeoutMs,
       httpHeaderTimeoutMs: card.httpHeaderTimeoutMs,
       httpStreamIdleMs: card.httpStreamIdleMs,
@@ -937,6 +947,9 @@ function CustomProviderCardBody(props: {
       </div>
 
       <ReasoningControls value={card.reasoning ?? { mode: "auto" }} onChange={(reasoning) => onUpdate({ reasoning })} />
+      {card.apiMode === "anthropic_messages" && (
+        <PromptCacheTtlControl value={card.promptCacheTtl} onChange={(promptCacheTtl) => onUpdate({ promptCacheTtl })} />
+      )}
 
       {/* HTTP transport timeouts (UI 可调秒数, 存毫秒)。留空 = 默认。 */}
       <HttpTimeoutControls

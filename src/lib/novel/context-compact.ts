@@ -1,4 +1,5 @@
 import { RESERVED_CANON_RULES_CHARS } from "@/lib/context-budget"
+import { estimateTokens } from "@/lib/token-estimator"
 import { createWatchdog, feedToken, pollWatchdog, type WatchdogState } from "./watchdog"
 
 /**
@@ -36,17 +37,14 @@ import { createWatchdog, feedToken, pollWatchdog, type WatchdogState } from "./w
  */
 
 // ============================================================================
-// CJK token 估算（与 contextPackToPrompt 同源：中文 ≈1.5 字符/token）
+// 统一 Token 估算（委托给 @/lib/token-estimator 单一校准真源）
 // ============================================================================
 
-/** 中文字符按 1.5 字符/token 估算（runes×1.5 口径的上界取整）。 */
+/** @deprecated 兼容保留的历史常量；实际估算统一委托给 token-estimator.ts（CJK 1.0 / ASCII 0.25 / 标点 0.5）。 */
 export const CJK_CHARS_PER_TOKEN_EST = 1.5
 
 export function estimateCompactTokens(text: string): number {
-  if (!text) return 0
-  const cjk = (text.match(/[㐀-鿿]/g) ?? []).length
-  const ascii = text.length - cjk
-  return Math.ceil(ascii / 4 + cjk / CJK_CHARS_PER_TOKEN_EST)
+  return estimateTokens(text)
 }
 
 // ============================================================================
@@ -521,7 +519,7 @@ export function compactContextSections(
   // budgetExceeded 告警记账（缺口字符数），不靠裁字止损。
   for (const key of ["mustAvoid", "outline"]) {
     const text = sections[key]
-    if (text && totalTokens(sections) > budget) {
+    if (text && text.length > 500 && totalTokens(sections) > budget) {
       const keepLen = Math.max(500, Math.floor(text.length / 2))
       gaps.push({ type: "compressed", ref: key, reason: "budget_exceeded", originalLength: text.length, retainedLength: keepLen })
       sections[key] = text.slice(0, keepLen) + "…"

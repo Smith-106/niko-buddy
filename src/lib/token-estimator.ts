@@ -45,7 +45,7 @@ export const PER_MESSAGE_TOKEN_OVERHEAD = 4
  *   U+3000–U+303F   CJK 标点（含「」『』、。等）
  *   U+FF00–U+FFEF   全角字符
  */
-function isCjkCodePoint(cp: number): boolean {
+export function isCjkCodePoint(cp: number): boolean {
   return (
     (cp >= 0x3400 && cp <= 0x4dbf) ||
     (cp >= 0x4e00 && cp <= 0x9fff) ||
@@ -309,6 +309,29 @@ export function tokensToCharBudget(
 
   const charsPerToken = chars / tokens
   return Math.max(1, Math.floor(maxTokens * charsPerToken))
+}
+
+/**
+ * 基于统一校准估算器推导文本的字符/token 换算比率（chars / token）。
+ *
+ * 空文本或退化结果回落纯 ASCII 口径（4 chars/token），避免 0/0 产生 NaN。
+ */
+export function estimateTextCharsPerToken(text: string): number {
+  if (!text) return 4
+  const tokens = estimateTokens(text)
+  if (tokens <= 0) return 4
+  const ratio = text.length / tokens
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 4
+}
+
+/**
+ * 按样本文本的统一校准比率把 token 预算折算为字符预算。
+ *
+ * 非正/非有限预算返回 0；其余至少保留 1 字符避免下溢。
+ */
+export function charsForTextTokenBudget(text: string, tokenBudget: number): number {
+  if (!Number.isFinite(tokenBudget) || tokenBudget <= 0) return 0
+  return Math.max(1, Math.floor(tokenBudget * estimateTextCharsPerToken(text)))
 }
 
 /**

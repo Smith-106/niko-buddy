@@ -1035,8 +1035,8 @@ export function WritingWorkspace() {
     onReloadDrafts: handleReloadDrafts, onChapterAdopted: handleChapterAdopted, onResetProjectUi: handleResetProjectUi,
   })
   const pendingDraftCount = usePendingDraftCount(projectPath, `${dataVersion}:${draftReloadKey}`)
-  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : "")); setActiveView("mainControl") }, [getCurrentChapterTitle, selectedFile, setActiveView])
-  const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live"); setActiveView("mainControl") }, [setActiveView])
+  const openMainControlForDraft = useCallback(() => { setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? getCurrentChapterTitle() : ""), projectPath); setActiveView("mainControl") }, [getCurrentChapterTitle, projectPath, selectedFile, setActiveView])
+  const openMainControlGateRerun = useCallback(() => { setMainControlTabHandoff("live", projectPath); setActiveView("mainControl") }, [projectPath, setActiveView])
   const openNovelExtractSettings = useCallback(() => { setActiveSettingsCategory?.("novel"); setActiveView("settings") }, [setActiveSettingsCategory, setActiveView])
   const openManualSnapshotIngest = useCallback(() => { setSnapshotIngestOpen(true) }, [])
   const handleCloseStoryboard = useCallback(() => { setStoryboardOpen(false) }, [])

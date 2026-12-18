@@ -8,7 +8,7 @@
  *  3. 不因 slopPenalty=0 短路 LLM，始终执行 collectModelText；
  *  4. 双轨解析（轨道 A span_edits 原子写回防半应用 / 轨道 B plain_text_compat 向后兼容）+ 零 LLM P0 硬阻断门。
  */
-import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig } from "@/types/app-config"
@@ -81,6 +81,7 @@ export interface ExecuteStage6SpanPolishParams {
   readonly userMemoryStore?: UserMemoryStore
   readonly lengthSpec: ChapterLengthSpec
   readonly cachePrefix?: string
+  readonly canonPoolText?: string
   readonly onPartial?: (reason: string) => void
   readonly watchdog?: WatchdogState
 }
@@ -373,6 +374,7 @@ export async function executeStage6SpanPolish(
     userMemoryStore,
     lengthSpec,
     cachePrefix,
+    canonPoolText,
     onPartial,
     watchdog,
   } = params
@@ -423,16 +425,13 @@ export async function executeStage6SpanPolish(
     {
       max_tokens: lengthSpec.maxOutputTokens,
       temperature: getNovelRoleTemperature("polish"),
-      promptCacheKey: buildPromptCacheKey({
-        projectPath: input.projectPath,
-        scope: "deep_chapter",
-        chapterNumber: input.chapterNumber,
-      }),
+      promptCacheKey: buildPoolBCacheKey(input.projectPath), workspaceRole: "writing",
     },
     cachePrefix,
     onPartial,
     undefined,
     watchdog,
+    canonPoolText,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 

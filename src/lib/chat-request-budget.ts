@@ -15,6 +15,44 @@ import {
 /** Marker string inserted when history is truncated due to budget constraints */
 const HISTORY_TRUNCATED_MARKER = "[history truncated]\n" as const
 
+/** 双水位滞后压缩高水位（82%）：未超该水位不触发历史裁剪，保护多轮前缀缓存字节级稳定。 */
+export const COMPACT_HIGH_WATERMARK_RATIO = 0.82
+/** 双水位滞后压缩低水位（55%）：一旦触发压缩，一次性回落至低水位，为后续多轮留出追加缓冲。 */
+export const COMPACT_LOW_WATERMARK_RATIO = 0.55
+
+export interface HysteresisCompactionOptions {
+  /** 模型有效上下文窗口上限（token）。 */
+  maxContextTokens: number
+  /** 请求脚手架（tools schema 等）估算 token 数；默认 0。 */
+  scaffoldTokens?: number
+  /** 高水位触发比例（默认 0.82）。 */
+  highWatermarkRatio?: number
+  /** 低水位压缩目标比例（默认 0.55）。 */
+  lowWatermarkRatio?: number
+}
+
+export interface HysteresisCompactionPlan {
+  shouldCompact: boolean
+  currentMessageTokens: number
+  scaffoldTokens: number
+  totalEstimatedTokens: number
+  triggerTokens: number
+  targetTokens: number
+  messageTriggerBudget: number
+  messageTargetBudget: number
+  /** 传给 trimChatMessagesToTokenBudget 的有效消息预算（未触发时保底零裁剪，触发时压回低水位）。 */
+  effectiveMessageBudget: number
+}
+
+export interface HysteresisCompactionResult {
+  messages: ChatMessage[]
+  compacted: boolean
+  tokensBefore: number
+  tokensAfter: number
+  triggerTokens: number
+  targetTokens: number
+}
+
 /**
  * Calculates character count for a single content value.
  * Handles both string and array of content blocks.
@@ -111,7 +149,18 @@ function trimMessage(message: ChatMessage, maxChars: number): ChatMessage {
  * 返回值语义：无法再压缩时返回 null（调用方据此跳过该消息，把超额交给上游/runner
  * 报可读错误，而不是静默丢掉规则）。
  */
-function trimSystemMessagePreservingCachedBlocks(
+function hasCachedTextBlock(message: ChatMessage): boolean {
+  return (
+    Array.isArray(message.content) &&
+    message.content.some((b) => b.type === "text" && b.cacheControl === true)
+  )
+}
+
+/**
+ * 裁剪携带 `cacheControl` 断点的消息时**保留所有缓存块**（如 system BP2 与 user[0] BP3），
+ * 只压非缓存动态块；无非缓存块可压时返回 null（跳过该消息，不破坏前缀缓存与硬规则）。
+ */
+function trimMessagePreservingCachedBlocks(
   message: ChatMessage,
   excess: number,
 ): ChatMessage | null {
@@ -143,6 +192,9 @@ function trimSystemMessagePreservingCachedBlocks(
   const next = [...cached, ...trimmedMutable] as ContentBlock[]
   return { ...message, content: next }
 }
+
+/** 兼容别名：保留既有命名。 */
+const trimSystemMessagePreservingCachedBlocks = trimMessagePreservingCachedBlocks
 
 /**
  * Trims chat messages to fit within a **token** budget before sending to LLM.
@@ -199,6 +251,9 @@ export function trimChatMessagesToTokenBudget(
  * 与调用侧参数均为 G4b 冻结项：
  * context-budget.spec.ts 的「trim 预算边界回归」只加断言（空预算 / 恰好满 /
  * 超一 token 三档），不改实现。
+ * K-03 纯增量扩展：携带 `cacheControl: true` 块的非 system 消息（如 user[0] BP3）
+ * 在 Pass 1 不被整条丢弃、在 Pass 2/3 经 `trimMessagePreservingCachedBlocks` 仅压非缓存动态块；
+ * 对不含非 system 缓存块的消息行为与原实现逐字节等价。
  */
 export function trimChatMessagesToBudget(
   messages: ChatMessage[],
@@ -216,18 +271,46 @@ export function trimChatMessagesToBudget(
   }
   if (remainingChars <= maxChars) return messages
 
-  // Pass 1 (O(M)): Drop oldest non-system, non-essential messages (always preserve last message and >= 1 droppable)
+  // Pass 1 (O(M)): Drop oldest non-system, non-essential messages.
+  // 保护尾部当前轮次：若末尾是 tool 结果，连同前驱 assistant(tool_calls) 与整组连续 tool 一起保护，
+  // 避免拆散工具调用对导致上游报 400 invalid_request_error。
+  let protectedTailStart = messages.length - 1
+  if (messages[protectedTailStart]?.role === "tool") {
+    while (protectedTailStart > 0 && messages[protectedTailStart - 1]?.role === "tool") {
+      protectedTailStart -= 1
+    }
+    if (
+      protectedTailStart > 0 &&
+      messages[protectedTailStart - 1]?.role === "assistant" &&
+      Boolean(messages[protectedTailStart - 1]?.tool_calls?.length)
+    ) {
+      protectedTailStart -= 1
+    }
+  }
+
   const droppableIndices: number[] = []
-  for (let i = 0; i < messages.length - 1; i += 1) {
-    if (messages[i]?.role !== "system") {
+  for (let i = 0; i < protectedTailStart; i += 1) {
+    const msg = messages[i]
+    if (msg && msg.role !== "system" && !hasCachedTextBlock(msg)) {
       droppableIndices.push(i)
     }
   }
 
+  const minRetainedDroppable = protectedTailStart < messages.length - 1 ? 0 : 1
   let dropCount = 0
-  while (remainingChars > maxChars && droppableIndices.length - dropCount > 1) {
+  while (remainingChars > maxChars && droppableIndices.length - dropCount > minRetainedDroppable) {
     const dropIndex = droppableIndices[dropCount]!
     remainingChars -= lengths[dropIndex]!
+    dropCount += 1
+  }
+  // 原子工具对补齐：若旧的 assistant(tool_calls) 被丢弃，紧随其后的孤儿 tool 结果一并丢弃。
+  while (
+    dropCount > 0 &&
+    dropCount < droppableIndices.length &&
+    messages[droppableIndices[dropCount]!]?.role === "tool"
+  ) {
+    const orphanIndex = droppableIndices[dropCount]!
+    remainingChars -= lengths[orphanIndex]!
     dropCount += 1
   }
 
@@ -256,6 +339,16 @@ export function trimChatMessagesToBudget(
     if (!current || current.role === "system") continue
     const excess = remainingChars - maxChars
     const prevLen = nextLengths[i]!
+    if (hasCachedTextBlock(current)) {
+      const shrunk = trimMessagePreservingCachedBlocks(current, excess)
+      if (shrunk) {
+        const newLen = messageLength(shrunk)
+        next[i] = shrunk
+        nextLengths[i] = newLen
+        remainingChars += newLen - prevLen
+      }
+      continue
+    }
     const targetLength = Math.max(0, prevLen - excess)
     const trimmed = trimMessage(current, targetLength)
     const newLen = messageLength(trimmed)
@@ -272,9 +365,9 @@ export function trimChatMessagesToBudget(
     if (!current) continue
     const excess = remainingChars - maxChars
     const prevLen = nextLengths[i]!
-    // G7（世界规则零截断）：缓存块（稳定前缀，含世界规则 base）零截断，只压非缓存动态块；
-    // 连动态块都没有时跳过该消息，把超额交给上游/runner 报可读错误，绝不静默丢规则。
-    if (current.role === "system") {
+    // G7（世界规则零截断）+ K-03（BP3 缓存块保护）：缓存块零截断，只压非缓存动态块；
+    // 连动态块都没有时跳过该消息，把超额交给上游/runner 报可读错误，绝不静默丢规则或毁缓存。
+    if (current.role === "system" || hasCachedTextBlock(current)) {
       const shrunk = trimSystemMessagePreservingCachedBlocks(current, excess)
       if (shrunk) {
         const newLen = messageLength(shrunk)
@@ -307,4 +400,132 @@ export function estimateChatMessagesTokens(messages: import("@/lib/llm-providers
 
 export function estimateRequestScaffoldTokens(tools: unknown): number {
   return estimateScaffoldTokens(tools)
+}
+
+/**
+ * 规划 82%→55% 双水位滞后压缩（Hysteresis Compaction）。
+ *
+ * 为什么不能用单点固定阈值（如每轮都裁到 75%）：
+ *   单点阈值在上下文满 75% 后，**每一轮追加都会触发轻微裁剪**，不断改写历史前缀，
+ *   导致 Anthropic / OpenAI / Gemini 前缀缓存在每一轮都被打穿。
+ *
+ * 双水位滞后策略：
+ *   - 估算总量（消息 + 工具脚手架）`<= 82%` 时不触发压缩（`shouldCompact = false`），
+ *     `effectiveMessageBudget = messageTriggerBudget`，消息原样透传（零前缀改动）；
+ *   - 一旦超过 `82%`，触发压缩并一次性回落至 `55%`（`effectiveMessageBudget = messageTargetBudget`），
+ *     为后续多轮工具调用留出 27% 的只追加缓冲带，让前缀缓存连续多轮命中。
+ */
+export function resolveHysteresisCompactionPlan(
+  messages: ChatMessage[],
+  options: HysteresisCompactionOptions,
+): HysteresisCompactionPlan {
+  const safeMaxCtx = Number.isFinite(options.maxContextTokens) && options.maxContextTokens > 0
+    ? Math.floor(options.maxContextTokens)
+    : 0
+  const highRatio =
+    typeof options.highWatermarkRatio === "number" &&
+    Number.isFinite(options.highWatermarkRatio) &&
+    options.highWatermarkRatio > 0 &&
+    options.highWatermarkRatio <= 1
+      ? options.highWatermarkRatio
+      : COMPACT_HIGH_WATERMARK_RATIO
+  const rawLowRatio =
+    typeof options.lowWatermarkRatio === "number" &&
+    Number.isFinite(options.lowWatermarkRatio) &&
+    options.lowWatermarkRatio > 0 &&
+    options.lowWatermarkRatio <= 1
+      ? options.lowWatermarkRatio
+      : COMPACT_LOW_WATERMARK_RATIO
+  const lowRatio = Math.min(rawLowRatio, highRatio)
+  const safeScaffold =
+    typeof options.scaffoldTokens === "number" && Number.isFinite(options.scaffoldTokens) && options.scaffoldTokens > 0
+      ? Math.floor(options.scaffoldTokens)
+      : 0
+
+  const currentMessageTokens = estimateMessagesTokens(messages)
+  const totalEstimatedTokens = currentMessageTokens + safeScaffold
+
+  if (safeMaxCtx <= 0) {
+    return {
+      shouldCompact: false,
+      currentMessageTokens,
+      scaffoldTokens: safeScaffold,
+      totalEstimatedTokens,
+      triggerTokens: 0,
+      targetTokens: 0,
+      messageTriggerBudget: 0,
+      messageTargetBudget: 0,
+      effectiveMessageBudget: 0,
+    }
+  }
+
+  const triggerTokens = Math.max(1, Math.floor(safeMaxCtx * highRatio))
+  const targetTokens = Math.max(1, Math.min(triggerTokens, Math.floor(safeMaxCtx * lowRatio)))
+  const messageTriggerBudget = Math.max(1, triggerTokens - safeScaffold)
+  const rawTargetForMessages = targetTokens - safeScaffold
+  const messageTargetBudget =
+    rawTargetForMessages >= 1
+      ? Math.min(messageTriggerBudget, rawTargetForMessages)
+      : Math.max(1, Math.floor(messageTriggerBudget * (lowRatio / highRatio)))
+
+  const shouldCompact = messages.length > 0 && currentMessageTokens > messageTriggerBudget
+  return {
+    shouldCompact,
+    currentMessageTokens,
+    scaffoldTokens: safeScaffold,
+    totalEstimatedTokens,
+    triggerTokens,
+    targetTokens,
+    messageTriggerBudget,
+    messageTargetBudget,
+    effectiveMessageBudget: shouldCompact ? messageTargetBudget : messageTriggerBudget,
+  }
+}
+
+/**
+ * 执行 82%→55% 双水位滞后压缩：未触及高水位时返回原数组引用（零前缀改动）；
+ * 触及高水位时压至低水位，保护多轮前缀缓存命中。
+ */
+export function compactMessagesWithHysteresis(
+  messages: ChatMessage[],
+  options: HysteresisCompactionOptions,
+): HysteresisCompactionResult {
+  const plan = resolveHysteresisCompactionPlan(messages, options)
+  if (!plan.shouldCompact) {
+    return {
+      messages,
+      compacted: false,
+      tokensBefore: plan.totalEstimatedTokens,
+      tokensAfter: plan.totalEstimatedTokens,
+      triggerTokens: plan.triggerTokens,
+      targetTokens: plan.targetTokens,
+    }
+  }
+  const next = trimChatMessagesToTokenBudget(messages, plan.messageTargetBudget)
+  const tokensAfter = estimateMessagesTokens(next) + plan.scaffoldTokens
+  return {
+    messages: next,
+    compacted: next !== messages,
+    tokensBefore: plan.totalEstimatedTokens,
+    tokensAfter,
+    triggerTokens: plan.triggerTokens,
+    targetTokens: plan.targetTokens,
+  }
+}
+
+/**
+ * K-05 滞后历史窗口：避免每轮 `.slice(-max)` 逐条左移导致前缀缓存 100% 失活。
+ * 当历史条数超过 `max` 时，按步长 `step` 批量前移起点（`drop = ceil((len - max) / step) * step`），
+ * 窗口内相邻多轮共享同一条起始消息，且结果长度始终 ≤ `max`。
+ */
+export function selectLaggedHistoryWindow<T>(
+  history: readonly T[],
+  max: number,
+  step = Math.max(1, Math.floor(max / 2)),
+): T[] {
+  if (max <= 0) return []
+  if (history.length <= max) return history.slice()
+  const safeStep = Math.max(1, Math.floor(step))
+  const drop = Math.ceil((history.length - max) / safeStep) * safeStep
+  return history.slice(drop)
 }

@@ -28,6 +28,8 @@ import {
   buildAnthropicBodyWithReasoning,
   buildAnthropicHeaders,
   buildAnthropicUrl,
+  resolveAnthropicCacheTtl,
+  resolveAnthropicRequestHeaders,
 } from "./llm-providers-anthropic"
 import { buildGoogleBody, extractGoogleUsage, parseGoogleLine } from "./llm-providers-google"
 
@@ -49,7 +51,12 @@ export {
   resolvePromptCacheStrategy,
   withCustomOriginHeader,
 } from "./llm-providers-shared"
-export { buildAnthropicUrl } from "./llm-providers-anthropic"
+export {
+  ANTHROPIC_EXTENDED_CACHE_TTL_BETA,
+  anthropicBodyUsesExtendedTtl,
+  buildAnthropicUrl,
+  resolveAnthropicCacheTtl,
+} from "./llm-providers-anthropic"
 export { extractGoogleUsage, parseGoogleLine } from "./llm-providers-google"
 
 function buildOpenAiChatProviderConfig(
@@ -78,12 +85,15 @@ function buildAnthropicProviderConfig(
   addCustomOrigin: boolean,
 ): ProviderConfig {
   const url = buildAnthropicUrl(rawBase)
-  const baseHeaders = buildAnthropicHeaders(config.apiKey, url)
+  const effectiveTtl = resolveAnthropicCacheTtl(config, url)
+  const baseHeaders = buildAnthropicHeaders(config.apiKey, url, { promptCacheTtl: effectiveTtl })
+  const staticHeaders = addCustomOrigin ? withCustomOriginHeader(baseHeaders, url) : baseHeaders
   return {
     url,
-    headers: addCustomOrigin ? withCustomOriginHeader(baseHeaders, url) : baseHeaders,
+    headers: staticHeaders,
+    buildHeaders: (body) => resolveAnthropicRequestHeaders(staticHeaders, url, body),
     buildBody: (messages, overrides) => ({
-      ...buildAnthropicBodyWithReasoning(config, messages, overrides),
+      ...buildAnthropicBodyWithReasoning(config, messages, overrides, url),
       model: config.model,
     }),
     parseStream: parseAnthropicLine,

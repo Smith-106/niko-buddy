@@ -197,4 +197,26 @@ describe("save/load/clearTaskBreakpoint", () => {
     writeFileAtomicMock.mockRejectedValueOnce(new Error("io"))
     await expect(clearTaskBreakpoint("/proj")).resolves.toBeUndefined()
   })
+
+  it("按 scope 分片读写 .qm/breakpoints/<sanitized>.json，且找不到时不回退全局 breakpoint.json", async () => {
+    const bp = baseBreakpoint({ taskId: "scoped-1" })
+    await saveTaskBreakpoint("C:\\proj\\book", bp, "main_control:ch/1")
+    expect(writeFileAtomicMock).toHaveBeenCalledWith(
+      "C:/proj/book/.qm/breakpoints/main_control-ch-1.json",
+      JSON.stringify(bp, null, 2),
+    )
+
+    // 仅全局文件存在，但带 scope 查询必须返回 null（绝不串台回退）
+    fileExistsMock.mockImplementation(async (p: string) => p === "/proj/.qm/breakpoint.json")
+    readFileMock.mockResolvedValue(JSON.stringify(baseBreakpoint({ taskId: "global-only" })))
+    await expect(loadTaskBreakpoint("/proj", "main_control")).resolves.toBeNull()
+    expect(fileExistsMock).toHaveBeenCalledWith("/proj/.qm/breakpoints/main_control.json")
+    expect(readFileMock).not.toHaveBeenCalled()
+
+    await clearTaskBreakpoint("/proj", "main_control")
+    expect(writeFileAtomicMock).toHaveBeenCalledWith(
+      "/proj/.qm/breakpoints/main_control.json",
+      JSON.stringify(null),
+    )
+  })
 })

@@ -185,4 +185,57 @@ describe("revise_chapter · 行为", () => {
       "错误：重写失败 — 上游 502",
     )
   })
+
+  it("K-04: score_chapter / revise_chapter 支持按 draftId + expectedSha256 读盘并派生新草稿回执（<=5 轮熔断）", async () => {
+    const loadDraft = vi.fn(async (id: string) => {
+      if (id === "draft_v1") {
+        return { id: "draft_v1", chapterName: "第5章", content: "原始正文全文", sha256: "abcdef0123456789fedcba9876543210", revisionRound: 1 }
+      }
+      if (id === "draft_v5") {
+        return { id: "draft_v5", chapterName: "第5章", content: "第五轮正文", sha256: "11112222333344445555666677778888", revisionRound: 5 }
+      }
+      return null
+    })
+    const saveRevisedDraft = vi.fn(async (input: { parentDraftId: string; chapterName: string; content: string; revisionRound: number }) => ({
+      id: "draft_v2",
+      chapterName: input.chapterName,
+      sha256: "99998888777766665555444433332222",
+      words: input.content.length,
+      revisionRound: input.revisionRound,
+    }))
+    const scoreChapter = vi.fn(async () => ({ thrill: 8, pacing: 9 }))
+    const reviseChapter = vi.fn(async (content: string, brief: string) => `已改稿:${brief}:${content}`)
+
+    const sharedDeps = deps({ scoreChapter, reviseChapter, loadDraft, saveRevisedDraft })
+    const scoreTool = createScoreChapterTool(sharedDeps)
+    const reviseTool = createReviseChapterTool(sharedDeps)
+
+    expect(scoreTool.parameters.content?.required).toBe(false)
+    expect(reviseTool.parameters.content?.required).toBe(false)
+
+    // sha 不匹配被拒
+    expect(await scoreTool.execute({ draftId: "draft_v1", expectedSha256: "deadbeef0000" })).toContain("草稿已变更")
+    expect(scoreChapter).not.toHaveBeenCalled()
+
+    // sha 前 16 位匹配 → 按草稿读盘评分
+    const scoreOut = await scoreTool.execute({ draftId: "draft_v1", expectedSha256: "abcdef0123456789" })
+    expect(JSON.parse(scoreOut)).toEqual({ draftId: "draft_v1", dims: { thrill: 8, pacing: 9 }, median: 8.5 })
+    expect(scoreChapter).toHaveBeenCalledWith("原始正文全文")
+
+    // revise_chapter 走 draftId 派生新 pending 草稿且仅返回紧凑回执（不含正文）
+    const reviseOut = await reviseTool.execute({ draftId: "draft_v1", expectedSha256: "abcdef0123456789", brief: "提速节奏" })
+    expect(reviseOut).toContain("草稿ID: draft_v2")
+    expect(reviseOut).toContain("sha256: 9999888877776666")
+    expect(reviseOut).toContain("改稿轮次：2/5")
+    expect(reviseOut).not.toContain("已改稿:")
+    expect(saveRevisedDraft).toHaveBeenCalledWith({
+      parentDraftId: "draft_v1",
+      chapterName: "第5章",
+      content: "已改稿:提速节奏:原始正文全文",
+      revisionRound: 2,
+    })
+
+    // 超过 5 轮触发熔断
+    expect(await reviseTool.execute({ draftId: "draft_v5", brief: "再改" })).toContain("改稿轮次已达上限（5）")
+  })
 })

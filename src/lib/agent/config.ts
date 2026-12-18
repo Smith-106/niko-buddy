@@ -26,11 +26,16 @@ const TOOL_UNSUPPORTED_MODEL_PREFIXES: string[] = [
  * 旧名单写的是 claude-code + cursor-cli，恰好把两者搞反：cursor-cli 被误禁而
  * codex-cli / antigravity-cli 被漏禁。
  */
-const TOOL_UNSUPPORTED_PROVIDERS = new Set<LlmConfig["provider"]>([
+export const TOOL_UNSUPPORTED_PROVIDERS: ReadonlySet<LlmConfig["provider"]> = new Set<LlmConfig["provider"]>([
   "claude-code",
   "codex-cli",
   "antigravity-cli",
 ])
+
+/** 该 provider 是否因走子进程 CLI 通道而完全无法调用原生/文本工具。 */
+export function isToolUnsupportedProvider(provider: LlmConfig["provider"]): boolean {
+  return TOOL_UNSUPPORTED_PROVIDERS.has(provider)
+}
 
 /** cursor-api-proxy 无法返回原生 tool_calls delta，需从文本中解析工具调用。 */
 export function providerUsesTextToolCalls(provider: LlmConfig["provider"]): boolean {

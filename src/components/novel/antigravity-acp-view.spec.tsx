@@ -25,6 +25,7 @@ import {
   disposeAcpEventListener,
   useAntigravityAcpStore,
 } from "@/stores/antigravity-acp-store"
+import { clearPersistedAcpSlotSessions } from "@/stores/antigravity-acp-session-persistence"
 import type { AcpEventPayload } from "@/lib/antigravity-acp-client"
 import type { FileNode } from "@/types/wiki"
 
@@ -36,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   setActiveView: vi.fn(),
   setSelectedFile: vi.fn(),
   setActiveSettingsCategory: vi.fn(),
+  setNovelConfig: vi.fn(),
   bumpDataVersion: vi.fn(),
   invalidateChapterCache: vi.fn(),
   writeDraft: vi.fn(),
@@ -129,6 +131,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     setActiveView: mocks.setActiveView,
     setSelectedFile: mocks.setSelectedFile,
     setActiveSettingsCategory: mocks.setActiveSettingsCategory,
+    setNovelConfig: mocks.setNovelConfig,
     bumpDataVersion: mocks.bumpDataVersion,
     ...(mocks.customSetFileTree ? { setFileTree: mocks.customSetFileTree } : {}),
   })
@@ -243,7 +246,8 @@ describe("AntigravityAcpView", () => {
     emitEvent = null
     disposeAcpEventListener()
     useAntigravityAcpStore.getState().reset()
-    clearMainControlTabHandoff()
+    clearPersistedAcpSlotSessions()
+    clearMainControlTabHandoff("C:\\books\\demo")
     mocks.invoke.mockReset()
     mocks.listen.mockReset()
     mocks.pickDirectory.mockReset()
@@ -297,7 +301,8 @@ describe("AntigravityAcpView", () => {
     cleanup()
     disposeAcpEventListener()
     useAntigravityAcpStore.getState().reset()
-    clearMainControlTabHandoff()
+    clearPersistedAcpSlotSessions()
+    clearMainControlTabHandoff("C:\\books\\demo")
     try {
       delete (navigator as unknown as Record<string, unknown>).clipboard
     } catch {
@@ -897,7 +902,7 @@ describe("AntigravityAcpView", () => {
 
     // Click Main Control Drafts handoff button
     fireEvent.click(screen.getByTestId("acp-handoff-main-control-drafts"))
-    expect(peekMainControlTabHandoff()).toBe("drafts")
+    expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
     expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
 
     // Click Review Center handoff button
@@ -944,7 +949,7 @@ describe("AntigravityAcpView", () => {
     const pendingBadge = screen.getByTestId("acp-pending-drafts-badge")
     expect(pendingBadge).toHaveTextContent("2")
     fireEvent.click(pendingBadge)
-    expect(peekMainControlTabHandoff()).toBe("drafts")
+    expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
     expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
 
     // Assistant Markdown prose renders headings and escapes raw HTML safely
@@ -1371,7 +1376,7 @@ describe("AntigravityAcpView", () => {
     const defaultOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(defaultOptionMap["writer-sub"]).toContain("41")
+    expect(defaultOptionMap["writer-sub"]).toContain("83")
     expect(defaultOptionMap.reviewer).toBeUndefined()
     expect(defaultOptionMap.architect).toBeUndefined()
     expect(defaultOptionMap["full-legacy"]).toBeUndefined()
@@ -1385,8 +1390,8 @@ describe("AntigravityAcpView", () => {
     const unlockedOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(unlockedOptionMap["writer-sub"]).toContain("41")
-    expect(unlockedOptionMap["full-legacy"]).toContain("56")
+    expect(unlockedOptionMap["writer-sub"]).toContain("83")
+    expect(unlockedOptionMap["full-legacy"]).toContain("98")
     expect(unlockedOptionMap.reviewer).toBeUndefined()
     expect(unlockedOptionMap.architect).toBeUndefined()
 
@@ -1966,7 +1971,7 @@ describe("AntigravityAcpView", () => {
     // Existing pending badge & Main Control handoff remain intact
     expect(screen.getByTestId("acp-pending-drafts-badge")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("acp-handoff-main-control-drafts"))
-    expect(peekMainControlTabHandoff()).toBe("drafts")
+    expect(peekMainControlTabHandoff("C:\\books\\demo")).toBe("drafts")
     expect(mocks.setActiveView).toHaveBeenCalledWith("mainControl")
   })
 
@@ -2605,11 +2610,11 @@ describe("AntigravityAcpView", () => {
     const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
     await screen.findByTestId("acp-active-profile-badge")
 
-    // Verify Writer slot defaults locked to writer-sub (41 tools) and never exposes reviewer/architect.
+    // Verify Writer slot defaults locked to writer-sub (83 tools) and never exposes reviewer/architect.
     const defaultOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(defaultOptionMap["writer-sub"]).toContain("41")
+    expect(defaultOptionMap["writer-sub"]).toContain("83")
     expect(defaultOptionMap["full-legacy"]).toBeUndefined()
     expect(defaultOptionMap.architect).toBeUndefined()
     expect(defaultOptionMap.reviewer).toBeUndefined()
@@ -2618,7 +2623,7 @@ describe("AntigravityAcpView", () => {
     expect(profileSelect.value).toBe("writer-sub")
     expect(screen.getByTestId("acp-writer-profile-locked-hint")).toBeInTheDocument()
 
-    // Explicit opt-in checkbox unlocks full-legacy (56 tools) while still hiding cross-slot profiles.
+    // Explicit opt-in checkbox unlocks full-legacy (98 tools) while still hiding cross-slot profiles.
     const optInCheckbox = screen.getByTestId("acp-writer-allow-full-legacy") as HTMLInputElement
     expect(optInCheckbox.checked).toBe(false)
     fireEvent.click(optInCheckbox)
@@ -2626,8 +2631,8 @@ describe("AntigravityAcpView", () => {
     const writerUnlockedMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(writerUnlockedMap["writer-sub"]).toContain("41")
-    expect(writerUnlockedMap["full-legacy"]).toContain("56")
+    expect(writerUnlockedMap["writer-sub"]).toContain("83")
+    expect(writerUnlockedMap["full-legacy"]).toContain("98")
     expect(writerUnlockedMap.architect).toBeUndefined()
     expect(writerUnlockedMap.reviewer).toBeUndefined()
     expect(profileSelect).not.toBeDisabled()
@@ -2640,7 +2645,7 @@ describe("AntigravityAcpView", () => {
       useAntigravityAcpStore.getState().setMcpProfile("writer-sub", "architect")
     })
 
-    // Switch to Architect slot -> locked to architect (34 tools), pending hint & writer opt-in suppressed, mutations blocked.
+    // Switch to Architect slot -> locked to architect (74 tools), pending hint & writer opt-in suppressed, mutations blocked.
     fireEvent.click(screen.getByTestId("acp-slot-tab-architect"))
     await waitFor(() => {
       expect(screen.getByTestId("acp-slot-tab-architect")).toHaveAttribute("aria-selected", "true")
@@ -2648,7 +2653,7 @@ describe("AntigravityAcpView", () => {
     expect(profileSelect).toBeDisabled()
     expect(profileSelect).toHaveAttribute("aria-disabled", "true")
     expect(profileSelect.value).toBe("architect")
-    expect(profileSelect.options[0]?.textContent).toContain("34")
+    expect(profileSelect.options[0]?.textContent).toContain("74")
     const archHint = screen.getByTestId("acp-architect-profile-locked-hint")
     expect(archHint).toBeInTheDocument()
     expect(archHint).toHaveAttribute("id", "acp-architect-profile-locked-hint")
@@ -2662,14 +2667,14 @@ describe("AntigravityAcpView", () => {
     expect(useAntigravityAcpStore.getState().slots.architect.mcpProfile).toBe("writer-sub")
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
 
-    // Reviewer slot locking (28 tools) remains intact.
+    // Reviewer slot locking (59 tools) remains intact.
     fireEvent.click(screen.getByTestId("acp-slot-tab-reviewer"))
     await waitFor(() => {
       expect(screen.getByTestId("acp-slot-tab-reviewer")).toHaveAttribute("aria-selected", "true")
     })
     expect(profileSelect).toBeDisabled()
     expect(profileSelect.value).toBe("reviewer")
-    expect(profileSelect.options[0]?.textContent).toContain("28")
+    expect(profileSelect.options[0]?.textContent).toContain("59")
     expect(screen.getByTestId("acp-reviewer-profile-locked-hint")).toBeInTheDocument()
     expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
     expect(screen.queryByTestId("acp-writer-allow-full-legacy")).toBeNull()
@@ -2757,12 +2762,12 @@ describe("AntigravityAcpView", () => {
     render(<AntigravityAcpView />)
     expect(await screen.findByTestId("acp-draft-handoff-strip")).toBeInTheDocument()
 
-    // 确认 Writer 槽位默认锁定 writer-sub (41)，开启 opt-in 后可解锁 full-legacy (56)，绝不暴露 reviewer/architect
+    // 确认 Writer 槽位默认锁定 writer-sub (83)，开启 opt-in 后可解锁 full-legacy (98)，绝不暴露 reviewer/architect
     const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
     const defaultOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(defaultOptionMap["writer-sub"]).toContain("41")
+    expect(defaultOptionMap["writer-sub"]).toContain("83")
     expect(defaultOptionMap["full-legacy"]).toBeUndefined()
     expect(defaultOptionMap.architect).toBeUndefined()
     expect(defaultOptionMap.reviewer).toBeUndefined()
@@ -2770,8 +2775,8 @@ describe("AntigravityAcpView", () => {
     const unlockedOptionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(unlockedOptionMap["full-legacy"]).toContain("56")
-    expect(unlockedOptionMap["writer-sub"]).toContain("41")
+    expect(unlockedOptionMap["full-legacy"]).toContain("98")
+    expect(unlockedOptionMap["writer-sub"]).toContain("83")
     expect(unlockedOptionMap.architect).toBeUndefined()
     expect(unlockedOptionMap.reviewer).toBeUndefined()
     fireEvent.click(screen.getByTestId("acp-writer-allow-full-legacy"))
@@ -3103,5 +3108,72 @@ describe("AntigravityAcpView", () => {
     expect(profileSelect.value).toBe("writer-sub")
     expect(profileSelect).toBeDisabled()
     expect(Array.from(profileSelect.options).map((o) => o.value)).toEqual(["writer-sub"])
+  })
+
+  it("未连接首屏引导卡展示黄金混合记忆模式条，有轻量模型时支持一键升级且无模型时提供配置入口", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "antigravity_cli_detect") {
+        return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+      }
+      if (cmd === "antigravity_acp_status") {
+        return { ...INITIAL_STATUS, connected: false, httpMcpEnabled: false }
+      }
+      if (cmd === "mcp_server_status") {
+        return { running: false, port: 0, scope: "project", toolCount: 0 }
+      }
+      return undefined
+    })
+
+    // 1) 无轻量模型：pure_subscription + 展示“配置轻量模型（可选）”入口
+    mocks.setNovelConfig.mockReset()
+    mocks.setNovelConfig.mockImplementation((patch: Record<string, unknown>) => {
+      mocks.storeState.novelConfig = { ...(mocks.storeState.novelConfig ?? {}), ...patch }
+    })
+    mocks.storeState.llmConfig = {
+      provider: "openai",
+      apiKey: "",
+      model: "",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 128000,
+    }
+    mocks.storeState.novelConfig = {
+      extractModel: "",
+      summaryModel: "",
+      autoIngestOnSave: false,
+    }
+    mocks.storeState.providerConfigs = {}
+
+    const { rerender } = render(<AntigravityAcpView />)
+    const strip = await screen.findByTestId("acp-onboarding-memory-strip")
+    expect(strip).toHaveAttribute("data-memory-mode", "pure_subscription")
+    expect(screen.getByTestId("acp-onboarding-setup-hybrid-btn")).toBeInTheDocument()
+
+    // 2) 配置了本地 Ollama 轻量模型后：展示一键开启黄金混合按钮，点击立即写入 novelConfig
+    mocks.storeState.providerConfigs = {
+      ollama: {
+        enabled: true,
+        baseUrl: "http://127.0.0.1:11434",
+        savedModels: [{ id: "m1", name: "qwen", model: "qwen2.5:7b", createdAt: 1 }],
+      },
+    }
+    rerender(<AntigravityAcpView />)
+
+    const enableBtn = await screen.findByTestId("acp-onboarding-enable-hybrid-btn")
+    expect(enableBtn.textContent).toContain("ollama/qwen2.5:7b")
+    fireEvent.click(enableBtn)
+
+    await waitFor(() => {
+      expect(mocks.setNovelConfig).toHaveBeenCalledWith({
+        extractModel: "ollama/qwen2.5:7b",
+        summaryModel: "ollama/qwen2.5:7b",
+        autoIngestOnSave: true,
+      })
+    })
+    rerender(<AntigravityAcpView />)
+    expect(screen.getByTestId("acp-onboarding-memory-strip")).toHaveAttribute(
+      "data-memory-mode",
+      "golden_hybrid",
+    )
   })
 })

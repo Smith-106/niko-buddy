@@ -563,7 +563,7 @@ describe("wave3 coverage: llm-providers-google.ts", () => {
       }),
     ).toBe("answer")
 
-    // extractGoogleUsage: preParsed (L71-72), cached > 0 (L90 true) & cached === 0 (L90 binary false)
+    // extractGoogleUsage: preParsed (L71-72), cached > 0 / cached === 0 均透出，缺省字段才省略
     expect(
       extractGoogleUsage("", {
         usageMetadata: {
@@ -581,6 +581,15 @@ describe("wave3 coverage: llm-providers-google.ts", () => {
           promptTokenCount: 100,
           candidatesTokenCount: 20,
           cachedContentTokenCount: 0,
+        },
+      }),
+    ).toEqual({ input: 100, output: 20, cachedInput: 0 })
+
+    expect(
+      extractGoogleUsage("", {
+        usageMetadata: {
+          promptTokenCount: 100,
+          candidatesTokenCount: 20,
         },
       }),
     ).toEqual({ input: 100, output: 20 })

@@ -42,6 +42,8 @@ export interface DeepChapterGenerationInput {
   projectPath: string
   userRequest: string
   chapterNumber?: number
+  /** P1：可选草稿标识，非空时纳入 StageJournal 摘要以隔离不同草稿版本的阶段缓存。 */
+  draftId?: string
   /**
    * F07（R04=a）：用户在会话层已确认的章节计划原文。
    *

@@ -1027,8 +1027,11 @@ export function trimContextPack(
   const result: ContextPack = { ...pack }
   const pass1 = applyPass1FieldTruncation(result, dump.length, budget, removed)
   let total = pass1.total
+  let restorePack: string | undefined
   if (total > budget && budget > 0) {
-    total = applyPass2CompactFallback(pack, result, pass1.pass1Targets, budget, total, excludeOutline, options)
+    const pass2 = applyPass2CompactFallback(pack, result, pass1.pass1Targets, budget, total, excludeOutline, options)
+    total = pass2.total
+    restorePack = pass2.restorePack
   }
   const finalDump = JSON.stringify(result)
   return {
@@ -1036,6 +1039,7 @@ export function trimContextPack(
     removed,
     remainingChars: Math.max(0, total),
     prompt: [result.task, ...(excludeOutline ? [] : [result.outline]), result.soulDoc].filter(Boolean).join("\n\n"),
+    ...(restorePack ? { restorePack } : {}),
     originalChars: dump.length,
     finalChars: finalDump.length,
     trimmedChars: Math.max(0, dump.length - finalDump.length),

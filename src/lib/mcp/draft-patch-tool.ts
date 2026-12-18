@@ -318,46 +318,49 @@ async function loadStatusStrictForPatchFuse(
   }
 }
 
-async function loadPatchParentAndFuse(
+async function loadPatchParentDraft(
   projectPath: string,
   draftId: string,
-  expectedSha256: string,
   deps: {
     listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
     readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
-    loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>
   },
-) {
-  const [parentOutcome, existingStatusOutcome] = await Promise.allSettled([
-    deps.readDraft
-      ? deps.readDraft(projectPath, draftId)
-      : deps.listDrafts(projectPath).then((drafts) => drafts.find((d) => d.id === draftId) ?? null),
-    loadStatusStrictForPatchFuse(projectPath, deps.loadStatus),
-  ])
-  if (parentOutcome.status === "rejected") throw parentOutcome.reason
-  const parent = parentOutcome.value
+): Promise<{ parent: ChapterDraft; targetKey: string }> {
+  const parent = deps.readDraft
+    ? await deps.readDraft(projectPath, draftId)
+    : (await deps.listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
   if (!parent) throw new Error(`找不到草稿：${draftId}`)
   if (parent.status !== "draft") {
     throw new Error(
       `draft.patch 拒绝：草稿 ${draftId} 当前状态为 ${parent.status}，仅允许对 status="draft" 的草稿执行局部修订`,
     )
   }
-  if (existingStatusOutcome.status === "rejected") throw existingStatusOutcome.reason
   const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
-  const persistedRound = getExternalDraftRevisionCount(existingStatusOutcome.value, targetKey)
+  return { parent, targetKey }
+}
+
+async function verifyPatchFuseAndChecksum(
+  projectPath: string,
+  parent: ChapterDraft,
+  targetKey: string,
+  expectedSha256: string,
+  loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>,
+) {
+  const existingStatus = await loadStatusStrictForPatchFuse(projectPath, loadStatus)
+  const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
   const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
   if (prevRound >= HARD_FUSE_LIMIT) {
     throw new Error(
-      `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${draftId}（${targetKey}）已达最大修订轮次（${prevRound}/${HARD_FUSE_LIMIT}），必须暂停自动修订并交由人工仲裁`,
+      `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${parent.id}（${targetKey}）已达最大修订轮次（${prevRound}/${HARD_FUSE_LIMIT}），必须暂停自动修订并交由人工仲裁`,
     )
   }
   const parentBodySha256 = await computeCheckpointDigest(parent.content)
   if (parentBodySha256 !== expectedSha256) {
     throw new Error(
-      `DRAFT_SHA256_MISMATCH: 草稿 ${draftId} 正文校验和不匹配（期望 ${expectedSha256}，实际 ${parentBodySha256}），请重新调用 draft.read`,
+      `DRAFT_SHA256_MISMATCH: 草稿 ${parent.id} 正文校验和不匹配（期望 ${expectedSha256}，实际 ${parentBodySha256}），请重新调用 draft.read`,
     )
   }
-  return { parent, targetKey, prevRound, parentBodySha256 }
+  return { prevRound, parentBodySha256 }
 }
 
 export async function runDraftPatch(
@@ -408,73 +411,79 @@ export async function runDraftPatch(
   }
 
   // 与 draft-manager（acceptChapterDraft / discardChapterDraft / recordDraftAdoptionGate）共用同一草稿锁键，
-  // 确保草稿局部修订与采纳/丢弃/门控落盘严格串行，消除并发竞态。
+  // 并在内层获取章节目标锁 draft-target（严格顺序 draft -> draft-target -> session-status，无死锁），
+  // 确保多 Subagent 并发调用 chapter.write 与 draft.patch 时修订轮次计数与硬熔断严格串行。
   return withProjectLock(`draft:${pp}/${DRAFTS_DIR}/${draftId}.md`, async () => {
-    // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
-    // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值。
-    const { parent, targetKey, prevRound, parentBodySha256 } = await loadPatchParentAndFuse(
-      projectPath,
-      draftId,
-      expectedSha256,
-      deps,
-    )
+    const { parent, targetKey } = await loadPatchParentDraft(projectPath, draftId, deps)
 
-    const nextContent = applyDeterministicDraftPatch(parent.content, edits)
-    const nextRound = prevRound + 1
-    const nextSourceConversationId =
-      typeof parent.sourceConversationId === "string" && parent.sourceConversationId.startsWith("acp:")
-        ? parent.sourceConversationId
-        : "mcp:draft.patch"
-
-    // 不传 adoptionGate：由 draft.patch 派生的外部修订稿重置为 unassessed，必须重新复核并经 draft.record_review 通过后方可采纳。
-    const created = await deps.writeDraft(projectPath, parent.chapterName, nextContent, {
-      sourceConversationId: nextSourceConversationId,
-      parentDraftId: parent.id,
-      revisionRound: nextRound,
-    })
-
-    const draftPath = `${pp}/${DRAFTS_DIR}/${created.id}.md`
-    try {
-      await deps.syncExternalDraft({
+    return withProjectLock(`draft-target:${pp}:${targetKey}`, async () => {
+      // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
+      // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值。
+      const { prevRound, parentBodySha256 } = await verifyPatchFuseAndChecksum(
         projectPath,
-        draftId: created.id,
-        draftPath,
-        chapterName: created.chapterName,
-        chapterNumber: readDraftChapterNumber(created.chapterName),
+        parent,
         targetKey,
-        revisionRound: nextRound,
+        expectedSha256,
+        deps.loadStatus,
+      )
+
+      const nextContent = applyDeterministicDraftPatch(parent.content, edits)
+      const nextRound = prevRound + 1
+      const nextSourceConversationId =
+        typeof parent.sourceConversationId === "string" && parent.sourceConversationId.startsWith("acp:")
+          ? parent.sourceConversationId
+          : "mcp:draft.patch"
+
+      // 不传 adoptionGate：由 draft.patch 派生的外部修订稿重置为 unassessed，必须重新复核并经 draft.record_review 通过后方可采纳。
+      const created = await deps.writeDraft(projectPath, parent.chapterName, nextContent, {
         sourceConversationId: nextSourceConversationId,
+        parentDraftId: parent.id,
+        revisionRound: nextRound,
       })
-    } catch (syncError) {
-      const detail = toErrorMessage(syncError)
-      logger.error(
-        "workflow-draft-tools",
-        `draft.patch status.json sync failed (fail-closed, draft ${created.id}): ${detail}`,
-      )
-      throw new Error(
-        `HARD_FUSE_STATUS_SYNC_FAILED: 修订稿 ${created.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
-      )
-    }
 
-    const bodySha256 = await computeCheckpointDigest(nextContent)
-    const remainingRounds = Math.max(0, HARD_FUSE_LIMIT - nextRound)
+      const draftPath = `${pp}/${DRAFTS_DIR}/${created.id}.md`
+      try {
+        await deps.syncExternalDraft({
+          projectPath,
+          draftId: created.id,
+          draftPath,
+          chapterName: created.chapterName,
+          chapterNumber: readDraftChapterNumber(created.chapterName),
+          targetKey,
+          revisionRound: nextRound,
+          sourceConversationId: nextSourceConversationId,
+        })
+      } catch (syncError) {
+        const detail = toErrorMessage(syncError)
+        logger.error(
+          "workflow-draft-tools",
+          `draft.patch status.json sync failed (fail-closed, draft ${created.id}): ${detail}`,
+        )
+        throw new Error(
+          `HARD_FUSE_STATUS_SYNC_FAILED: 修订稿 ${created.id} 已写入但同步修订计数至 .novel/status.json 失败，拒绝返回成功 draftId 以防绕过 HARD_FUSE_LIMIT (${HARD_FUSE_LIMIT}): ${detail}`,
+        )
+      }
 
-    return {
-      draftId: created.id,
-      parentDraftId: parent.id,
-      chapterName: created.chapterName,
-      chapterNumber: readDraftChapterNumber(created.chapterName) ?? null,
-      path: draftPath,
-      revisionRound: nextRound,
-      hardFuseLimit: HARD_FUSE_LIMIT,
-      remainingRounds,
-      bodySha256,
-      parentBodySha256,
-      chars: nextContent.length,
-      deltaChars: nextContent.length - parent.content.length,
-      editsApplied: edits.length,
-      note,
-      workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${HARD_FUSE_LIMIT} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。`,
-    }
+      const bodySha256 = await computeCheckpointDigest(nextContent)
+      const remainingRounds = Math.max(0, HARD_FUSE_LIMIT - nextRound)
+
+      return {
+        draftId: created.id,
+        parentDraftId: parent.id,
+        chapterName: created.chapterName,
+        chapterNumber: readDraftChapterNumber(created.chapterName) ?? null,
+        path: draftPath,
+        revisionRound: nextRound,
+        hardFuseLimit: HARD_FUSE_LIMIT,
+        remainingRounds,
+        bodySha256,
+        parentBodySha256,
+        chars: nextContent.length,
+        deltaChars: nextContent.length - parent.content.length,
+        editsApplied: edits.length,
+        note,
+        workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${HARD_FUSE_LIMIT} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。`,
+      }
+    })
   })
 }

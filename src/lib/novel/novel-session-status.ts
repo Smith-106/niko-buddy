@@ -90,6 +90,11 @@ import {
   buildPausedOrBlockedOverrides, buildRejectOverrides, resolveAcceptedChaseDebt,
   validateManagedAcceptPreconditions,
 } from "./novel-session-status-lifecycle-helpers"
+import {
+  computeStatusCasRetryDelayMs, isStatusCasConflictError, MAX_STATUS_CAS_RETRIES,
+  mergeConcurrentStatusUpdates,
+} from "./novel-session-status-merge"
+export { isStatusCasConflictError, MAX_STATUS_CAS_RETRIES, mergeConcurrentStatusUpdates }
 
 export interface NovelSessionStatus {
   schema_version: "1"
@@ -613,24 +618,42 @@ function withSessionStatusLock<T>(projectPath: string, fn: () => Promise<T>): Pr
   return withProjectLock(sessionStatusLockKey(projectPath), fn)
 }
 
+function canUseNativeStatusCasWrite(): boolean {
+  if (typeof writeFilesAtomic !== "function") return false
+  if (isTauri()) return true
+  const writeSingleMocked = typeof writeFileAtomic === "function" && "mock" in writeFileAtomic
+  const writeBatchMocked = "mock" in writeFilesAtomic
+  if (writeSingleMocked && !writeBatchMocked && writeFilesAtomic.name === "writeFilesAtomic") {
+    return false
+  }
+  return true
+}
+
+function verifyStatusShape(status: NovelSessionStatus): (parsed: unknown) => boolean {
+  return (parsed) => {
+    const candidate = parsed as Partial<NovelSessionStatus> | null
+    return candidate?.session_id === status.session_id
+      && candidate?.current_task?.conversation_id === status.current_task.conversation_id
+      && candidate?.status === status.status
+      && candidate?.draft?.draft_status === status.draft.draft_status
+  }
+}
+
 async function writeNovelSessionStatusUnlocked(
   projectPath: string,
   status: NovelSessionStatus,
+  expectedRaw?: string | null,
 ): Promise<void> {
   await ensureNovelSessionDirs(projectPath)
   const statusPath = novelSessionStatusPath(projectPath)
-  await writeVerifiedJson(
-    statusPath,
-    status,
-    "小说会话状态文件",
-    (parsed) => {
-      const candidate = parsed as Partial<NovelSessionStatus> | null
-      return candidate?.session_id === status.session_id
-        && candidate?.current_task?.conversation_id === status.current_task.conversation_id
-        && candidate?.status === status.status
-        && candidate?.draft?.draft_status === status.draft.draft_status
-    },
-  )
+  const verifier = verifyStatusShape(status)
+  if (expectedRaw !== undefined && canUseNativeStatusCasWrite()) {
+    const serialized = JSON.stringify(status, null, 2)
+    await writeFilesAtomic([[statusPath, serialized]], [expectedRaw])
+    await verifyJsonReadback(statusPath, "小说会话状态文件", verifier, (p) => readFile(p))
+    return
+  }
+  await writeVerifiedJson(statusPath, status, "小说会话状态文件", verifier)
 }
 
 export async function saveNovelSessionStatus(
@@ -645,12 +668,44 @@ export async function updateNovelSessionStatus(
   mutator: NovelSessionStatusMutator,
 ): Promise<NovelSessionStatus | null> {
   return withSessionStatusLock(projectPath, async () => {
-    const loaded = await loadNovelSessionStatusForWrite(projectPath, "update")
-    const next = await mutator(loaded.status)
-    if (!next) return null
-    await writeNovelSessionStatusUnlocked(projectPath, next)
-    return next
+    for (let attempt = 0; attempt <= MAX_STATUS_CAS_RETRIES; attempt += 1) {
+      const loaded = await loadNovelSessionStatusForWrite(projectPath, "update")
+      const next = await mutator(loaded.status)
+      if (!next) return null
+      try {
+        await writeNovelSessionStatusUnlocked(projectPath, next, loaded.raw ?? null)
+        return next
+      } catch (err) {
+        if (!isStatusCasConflictError(err) || attempt >= MAX_STATUS_CAS_RETRIES) {
+          if (isStatusCasConflictError(err)) {
+            throw new Error(
+              `STATUS_CAS_CONFLICT_EXHAUSTED: .novel/status.json 并发写入 CAS 重试 ${MAX_STATUS_CAS_RETRIES} 次后仍冲突（${novelSessionStatusPath(projectPath)}）: ${toErrorMessage(err)}`,
+            )
+          }
+          throw err
+        }
+        const delayMs = computeStatusCasRetryDelayMs(attempt)
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+      }
+    }
+    return null
   })
+}
+
+/**
+ * 多 Subagent 快照写盘原子合流入口：在会话锁 + 字节级 CAS 重试环内，
+ * 将基于 `baseStatus` 产出的 `localStatus` 与磁盘最新真源三方合流落盘。
+ */
+export async function mergeNovelSessionStatusAtomically(
+  projectPath: string,
+  baseStatus: NovelSessionStatus | null,
+  localStatus: NovelSessionStatus,
+): Promise<NovelSessionStatus> {
+  const merged = await updateNovelSessionStatus(projectPath, (latest) => {
+    if (!latest) return localStatus
+    return mergeConcurrentStatusUpdates(baseStatus, localStatus, latest)
+  })
+  return merged ?? localStatus
 }
 
 export async function startDeepChapterSession(

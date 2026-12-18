@@ -19,10 +19,9 @@ import { logger, toErrorMessage } from "@/lib/utils"
 import { recordModuleHit } from "./module-heat"
 import { listSnapshots } from "./chapter-ingest"
 import { isDraftChapterFile } from "./chapter-utils"
-import { listChapterDrafts } from "./draft-manager"
+import { listChapterDraftSummaries, type ChapterDraftSummary } from "./draft-manager"
 import { listEntityFiles } from "./entity-subdir-resolver"
 import { isDefaultMissingFileError } from "./projection-store"
-import type { ChapterDraft } from "./lifecycle-types"
 
 const DIRECTOR_STATE_FILE = "director-pipeline.json"
 
@@ -69,9 +68,9 @@ export async function collectProjectSnapshot(
       return [] as Array<{ name: string; path: string; is_dir: boolean }>
     }),
     listSnapshots(projectPath).catch((err: unknown) => { logger.warn("Director", `listSnapshots failed; degrading to empty: ${toErrorMessage(err)}`); return [] as number[] }),
-    listChapterDrafts(projectPath).catch((err: unknown) => {
-      logger.warn("Director", `listChapterDrafts failed; degrading to empty: ${toErrorMessage(err)}`)
-      return [] as ChapterDraft[]
+    listChapterDraftSummaries(projectPath).catch((err: unknown) => {
+      logger.warn("Director", `listChapterDraftSummaries failed; degrading to empty: ${toErrorMessage(err)}`)
+      return [] as ChapterDraftSummary[]
     }),
   ])
 
@@ -100,7 +99,7 @@ export async function collectProjectSnapshot(
       d.status !== "failed"
       && d.partial !== true
       && d.adoptionGate?.status !== "partial"
-      && d.content.trim().length > 0,
+      && d.hasContent,
   )
   const seenChapterPaths = new Set<string>()
   const mergedChapterFiles = [...wikiChapterFiles, ...qmChapterFiles].filter((f) => {

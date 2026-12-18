@@ -11,6 +11,7 @@
 // context-engine 经 re-export 保持既有 import 面不变（trim/droporder/
 // budget/wiring 等 spec 不动）。
 
+import { estimateTextCharsPerToken } from "@/lib/token-estimator"
 import type { ContextPack } from "./context-engine"
 import type { NarrativeStateStore } from "./narrative-state"
 
@@ -75,10 +76,6 @@ export function applySectionCharBudget(
 
 export function charsPerTokenOfPack(pack: ContextPack): number {
   const text = JSON.stringify(pack)
-  if (text.length === 0) return 4
-  const cjkCount = (text.match(/[\u3400-\u9FFF]/g) ?? []).length
-  const cjkRatio = cjkCount / text.length
-  const ratio = 1 / (cjkRatio / 1.5 + (1 - cjkRatio) / 4)
-  // RV-014：退化输入兜底 — 非有限/非正比率回退纯 ASCII 口径（4），杜绝 NaN 归一化。
-  return Number.isFinite(ratio) && ratio > 0 ? ratio : 4
+  // 统一委托 token-estimator 校准口径；空串/退化输入回退纯 ASCII 口径（4），杜绝 NaN。
+  return estimateTextCharsPerToken(text)
 }

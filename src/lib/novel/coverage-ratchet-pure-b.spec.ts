@@ -700,8 +700,8 @@ describe("coverage-ratchet-pure-b: context-engine-sections", () => {
       { key: "timeline", isArray: false, entry: { kind: "string-truncate", label: "时间线", chars: 0 } },
       { key: "worldBlueprint", isArray: false, entry: { kind: "string-truncate", label: "世界骨架", chars: 0 } },
     ]
-    const totalA = applyPass2CompactFallback(packA, resultA, targetsA, 1200, 1820, true)
-    expect(totalA).toBeLessThan(1820)
+    const resA = applyPass2CompactFallback(packA, resultA, targetsA, 1200, 1820, true)
+    expect(resA.total).toBeLessThan(1820)
     expect(resultA.recentChapterContents).toHaveLength(1)
     expect(resultA.recentChapterContents?.[0]?.length).toBeLessThan(900)
     expect(resultA.timeline.length).toBeLessThan(900)
@@ -725,8 +725,9 @@ describe("coverage-ratchet-pure-b: context-engine-sections", () => {
       { key: "recentChapterContents", isArray: true, entry: { kind: "array-truncate", label: "章节正文", chars: 0 } },
       { key: "timeline", isArray: false, entry: { kind: "string-truncate", label: "时间线", chars: 0 } },
     ]
-    const totalB = applyPass2CompactFallback(packB, resultB, targetsB, 1, 50, false)
-    expect(totalB).toBeLessThan(50)
+    const resB = applyPass2CompactFallback(packB, resultB, targetsB, 1, 50, false)
+    expect(resB.total).toBeLessThan(50)
+    expect(resB.restorePack).toContain("续写第2章")
     expect(resultB.recentChapterContents).toEqual([])
     expect(resultB.timeline).toBe("")
 
@@ -745,7 +746,8 @@ describe("coverage-ratchet-pure-b: context-engine-sections", () => {
       { key: "recentChapterContents", isArray: true, entry: { kind: "array-truncate", label: "章节正文", chars: 0 } },
       { key: "timeline", isArray: false, entry: { kind: "string-truncate", label: "时间线", chars: 0 } },
     ]
-    const totalC = applyPass2CompactFallback(packC, resultC, targetsC, 50_000, 10, false)
-    expect(totalC).toBe(10)
+    const resC = applyPass2CompactFallback(packC, resultC, targetsC, 50_000, 10, false)
+    expect(resC.total).toBe(10)
+    expect(resC.restorePack).toBeUndefined()
   })
 })

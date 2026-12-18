@@ -139,4 +139,19 @@ describe("resolveConfig 传输层配置回退", () => {
     const resolved = resolveConfig(preset("custom"), { apiKey: "k", httpHeaderTimeoutMs: 45_000 }, globalConfig)
     expect(resolved.httpHeaderTimeoutMs).toBe(45_000)
   })
+
+  it("Anthropic 与 custom+anthropic_messages 正确透传 promptCacheTtl，OpenAI 预设忽略", () => {
+    const anthropicResolved = resolveConfig(preset("anthropic"), { apiKey: "k", promptCacheTtl: "1h" }, fallback)
+    expect(anthropicResolved.promptCacheTtl).toBe("1h")
+
+    const customAnthropic = resolveConfig(
+      preset("custom"),
+      { apiKey: "k", apiMode: "anthropic_messages", baseUrl: "https://proxy.example.com", promptCacheTtl: "1h" },
+      fallback,
+    )
+    expect(customAnthropic.promptCacheTtl).toBe("1h")
+
+    const openaiResolved = resolveConfig(preset("openai"), { apiKey: "k", promptCacheTtl: "1h" }, fallback)
+    expect(openaiResolved.promptCacheTtl).toBeUndefined()
+  })
 })

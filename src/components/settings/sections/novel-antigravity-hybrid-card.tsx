@@ -20,6 +20,7 @@ import {
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { detectAntigravityMemoryMode } from "@/lib/novel/memory"
@@ -57,6 +58,49 @@ export function resolveFirstSavedModelKey(
     if (first) return `${key}/${first.model.trim()}`
   }
   return null
+}
+
+const HYBRID_SKIPPED_CLI_PROVIDERS = new Set(["claude-code", "codex-cli", "antigravity-cli"])
+const HYBRID_LIGHTWEIGHT_MODEL_RE =
+  /(^|[-_/:.])(flash|mini|haiku|lite|nano|small|7b|8b|14b|turbo|deepseek-chat|glm-4-flash|qwen-turbo|qwen-plus)/i
+
+/**
+ * 推荐适合黄金混合后台摘要/记忆提取的已保存模型键（`providerId/modelId`）。
+ *
+ * 优先级：
+ *   1. 已启用的本地 Ollama 模型（零边际 API 成本）；
+ *   2. 轻量/低成本模型（flash/mini/haiku/lite/7b/8b/14b/turbo/deepseek-chat 等）；
+ *   3. 其余已启用服务商的首个非 CLI 已保存模型。
+ */
+export function resolveRecommendedHybridModelKey(
+  providerConfigs?: ProviderConfigs | null,
+): string | null {
+  if (!providerConfigs) return null
+  const candidates: Array<{ providerId: string; key: string; model: string }> = []
+  const keys = Object.keys(providerConfigs)
+  const ordered = [
+    ...keys.filter((k) => !k.startsWith("custom-")),
+    ...keys.filter((k) => k.startsWith("custom-")),
+  ]
+  for (const key of ordered) {
+    if (HYBRID_SKIPPED_CLI_PROVIDERS.has(key)) continue
+    const cfg = providerConfigs[key]
+    if (!cfg) continue
+    const isCustom = key.startsWith("custom-")
+    if (!isCustom && cfg.enabled !== true) continue
+    if (isCustom && cfg.enabled === false) continue
+    for (const saved of cfg.savedModels ?? []) {
+      const model = saved.model?.trim()
+      if (!model) continue
+      candidates.push({ providerId: key, key: `${key}/${model}`, model })
+    }
+  }
+  if (candidates.length === 0) return null
+  const ollamaPick = candidates.find((c) => c.providerId === "ollama")
+  if (ollamaPick) return ollamaPick.key
+  const lightPick = candidates.find((c) => HYBRID_LIGHTWEIGHT_MODEL_RE.test(c.model))
+  if (lightPick) return lightPick.key
+  return candidates[0]!.key
 }
 
 /** 统计已启用服务商下的已保存模型总数（过滤未启用内置源与空 model 项）。 */
@@ -427,12 +471,18 @@ export function NovelAntigravityHybridCard({
     () => countEnabledSavedModels(providerConfigs),
     [providerConfigs],
   )
+  const recommendedModelKey = useMemo(
+    () => resolveRecommendedHybridModelKey(providerConfigs),
+    [providerConfigs],
+  )
   const extractModel = novelConfig.extractModel?.trim() ?? ""
   const summaryModel = novelConfig.summaryModel?.trim() ?? ""
   const autoIngestOnSave = novelConfig.autoIngestOnSave !== false
   const embeddingEnabled = Boolean(embeddingConfig?.enabled)
   const isPureSubscription = memoryModeInfo.mode === "pure_subscription"
   const isGoldenHybrid = memoryModeInfo.mode === "golden_hybrid"
+  const canOneClickEnableHybrid =
+    Boolean(recommendedModelKey) && (!extractModel || !summaryModel || !autoIngestOnSave)
 
   return (
     <section
@@ -455,6 +505,48 @@ export function NovelAntigravityHybridCard({
         onOpenAntigravityReviewer={onOpenAntigravityReviewer}
         onOpenSettingsCategory={onOpenSettingsCategory}
       />
+      {canOneClickEnableHybrid && recommendedModelKey ? (
+        <div
+          data-testid="hybrid-one-click-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs"
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span>
+                {t("novel.hybridCard.oneClickTitle", {
+                  model: recommendedModelKey,
+                  defaultValue: `Lightweight model detected: ${recommendedModelKey}`,
+                })}
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t("novel.hybridCard.oneClickHint", {
+                defaultValue:
+                  "Bind empty extraction & summary slots to this lightweight model and turn on auto-extract on save in one click. Existing explicit overrides are preserved.",
+              })}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 shrink-0 px-2.5 text-xs"
+            data-testid="hybrid-one-click-enable"
+            onClick={() =>
+              onUpdateNovelConfig({
+                extractModel: extractModel || recommendedModelKey,
+                summaryModel: summaryModel || recommendedModelKey,
+                autoIngestOnSave: true,
+              })
+            }
+          >
+            <Sparkles className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            {t("novel.hybridCard.oneClickEnableBtn", {
+              defaultValue: "Enable Golden Hybrid",
+            })}
+          </Button>
+        </div>
+      ) : null}
       <HybridChecklistGrid
         savedModelCount={savedModelCount}
         extractModel={extractModel}

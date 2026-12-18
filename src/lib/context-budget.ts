@@ -1,3 +1,5 @@
+import { isCjkCodePoint } from "./token-estimator"
+
 /**
  * Pure budget allocator for chat context assembly.
  *
@@ -184,23 +186,10 @@ export const CJK_CHARS_PER_TOKEN = 1.5
 export const NON_CJK_CHARS_PER_TOKEN = 1.0
 
 /**
- * CJK 码点判定（与 token-estimator.ts 的 isCjkCodePoint 同范围）。
- *
- * 刻意在本文件重写而不 import：token-estimator 没有导出该判定，而本任务的
- * 改动边界不含 token-estimator。范围若变动，两处必须同步（各自有 spec 兜底）。
+ * CJK 码点判定：统一复用 token-estimator.ts 的 isCjkCodePoint（消除双份码点表漂移）。
  */
 function isCjkChar(char: string): boolean {
-  const cp = char.codePointAt(0) ?? 0
-  return (
-    (cp >= 0x3400 && cp <= 0x4dbf) ||
-    (cp >= 0x4e00 && cp <= 0x9fff) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0x3040 && cp <= 0x30ff) ||
-    (cp >= 0xac00 && cp <= 0xd7af) ||
-    (cp >= 0x1100 && cp <= 0x11ff) ||
-    (cp >= 0x3000 && cp <= 0x303f) ||
-    (cp >= 0xff00 && cp <= 0xffef)
-  )
+  return isCjkCodePoint(char.codePointAt(0) ?? 0)
 }
 
 /**

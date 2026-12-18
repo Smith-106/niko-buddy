@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+  CACHE_HIT_TARGET_SINGLE_CHAPTER_14REQ_PCT,
   buildLiveMeasuredSummary,
   formatCacheHitReport,
   runCacheHitHarness,
+  runSingleChapter14RequestHarness,
 } from "@/test-helpers/cache-hit-harness"
 
 /**
@@ -67,13 +69,26 @@ describe("formatCacheHitReport 线上实测层渲染", () => {
       }),
     })
     expect(text).toContain("upstream-usage")
-    // 注：渲染把已是百分比的 hitRatePct 又乘了 100（0.01→"100.00%"），
-    // 疑似 format 与 buildLiveMeasuredSummary 之间的双重缩放；生产语义不动，
-    // 本用例只钉住当前行为，见报告 notes。
-    expect(text).toContain("冷 10/1000 tokens（100.00%")
-    expect(text).toContain("热 990/1000 tokens（9900.00%")
+    // buildLiveMeasuredSummary 已将比例换算为 0~100 百分比，formatCacheHitReport 不得再次乘 100
+    expect(text).toContain("冷 10/1000 tokens（1.00%")
+    expect(text).toContain("热 990/1000 tokens（99.00%")
     // 实测层数字不得污染另外两层的自证纪律行
     expect(text).not.toContain("未测")
+  })
+
+  it("0% 与 100% 边界命中率正确格式化，不出现 0*100 或 10000.00% 双重缩放", async () => {
+    const report = await runCacheHitHarness()
+    const text = formatCacheHitReport({
+      ...report,
+      liveMeasured: buildLiveMeasuredSummary({
+        measuredFrom: { model: "m1", at: "2026-01-01T00:00:00Z" },
+        cold: { cachedTokens: 0, inputTotalTokens: 1000, hitRate: 0, usageKey: "usage.cached_tokens" },
+        warm: { cachedTokens: 1000, inputTotalTokens: 1000, hitRate: 1, usageKey: "usage.cached_tokens" },
+      }),
+    })
+    expect(text).toContain("冷 0/1000 tokens（0.00%")
+    expect(text).toContain("热 1000/1000 tokens（100.00%")
+    expect(text).not.toContain("10000.00%")
   })
 
   it("缺字段回退：无 model 显示 ?、无 inputTotal 显示 ?、null 命中率显示 n/a", async () => {
@@ -89,5 +104,20 @@ describe("formatCacheHitReport 线上实测层渲染", () => {
     expect(text).toContain("? @ 2026-01-01T00:00:00Z")
     expect(text).toContain("冷 0/? tokens（n/a")
     expect(text).toContain("热 5/? tokens（n/a")
+  })
+})
+
+describe("P1 单章 14 请求闭环 byte-LCP 实测（目标 ≥ 80%）", () => {
+  it("双热池 + 零正文回执 14 请求完整闭环实测 byte-LCP 命中率 ≥ 80%", () => {
+    const report = runSingleChapter14RequestHarness()
+    console.log(
+      `[P1-14REQ] ${report.hitRatePct.toFixed(2)}%（目标 ≥ ${CACHE_HIT_TARGET_SINGLE_CHAPTER_14REQ_PCT}%，`
+      + `复用 ${report.reusedTokens}/${report.currentTokens} tokens，计入 ${report.countedRequests}/${report.requests} 请求）`,
+    )
+    expect(report.requests).toBe(14)
+    expect(report.countedRequests).toBe(13)
+    expect(report.basis).toBe("byte-lcp")
+    expect(report.meetsTarget).toBe(true)
+    expect(report.hitRatePct).toBeGreaterThanOrEqual(80)
   })
 })

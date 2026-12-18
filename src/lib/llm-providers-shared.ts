@@ -1,4 +1,4 @@
-import type { LlmConfig, ReasoningConfig } from "@/stores/wiki-store"
+import type { LlmConfig, PromptCacheTtl, ReasoningConfig } from "@/stores/wiki-store"
 import type {
   AnthropicThinkingBlock,
   StreamThinkingDelta,
@@ -14,7 +14,7 @@ export type {
 } from "@/lib/llm-stream-parsers"
 
 export type ContentBlock =
-  | { type: "text"; text: string; cacheControl?: boolean }
+  | { type: "text"; text: string; cacheControl?: boolean; cacheTtl?: PromptCacheTtl }
   | { type: "image"; mediaType: string; dataBase64: string }
 
 export interface ChatMessage {
@@ -52,8 +52,12 @@ export interface RequestOverrides {
   toolChoice?: unknown
   /** Optional OpenAI Prompt Caching routing key (mapped to `prompt_cache_key`). */
   promptCacheKey?: string
+  /** Optional Anthropic Prompt Caching TTL override ("5m" | "1h"); compat endpoints safely downgrade to "5m". */
+  promptCacheTtl?: PromptCacheTtl
   /** Optional run-scoped telemetry attribution ID; never serialized to provider wire payloads. */
   traceRunId?: string
+  /** Optional workspace role attribution (e.g. main_control/writing/review/revise/outline/chat); never serialized to wire payloads. */
+  workspaceRole?: string
 }
 
 export interface StreamCallbacks {
@@ -132,6 +136,8 @@ export function promptCacheTraceLabel(
 export interface ProviderConfig {
   url: string
   headers: Record<string, string>
+  /** Optional per-request dynamic header builder (e.g. Anthropic 1h extended-cache-ttl beta header). */
+  buildHeaders?: (body: unknown, overrides?: RequestOverrides) => Record<string, string>
   buildBody: (messages: ChatMessage[], overrides?: RequestOverrides) => unknown
   parseStream: (line: string, preParsed?: unknown) => string | null
   extractUsage?: (line: string, preParsed?: unknown) => StreamUsage | null

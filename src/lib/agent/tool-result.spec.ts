@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
+import { estimateTokens } from "@/lib/token-estimator"
 import {
+  buildDraftHandleReceipt,
   DEFAULT_TOOL_RESULT_CONTEXT_LIMIT,
   formatToolResultForModel,
   isToolErrorResult,
@@ -48,9 +50,36 @@ describe("formatToolResultForModel", () => {
     expect(DEFAULT_TOOL_RESULT_CONTEXT_LIMIT).toBe(10000)
   })
 
-  it("章节终稿超长也原样返回", () => {
+  it("非 draftMode 章节终稿（无草稿ID）超长仍原样返回", () => {
     const long = `正文${"啊".repeat(20000)}结尾`
     expect(formatToolResultForModel("run_chapter_workflow", long)).toBe(long)
+  })
+
+  it("K-04: draftMode 章节工作流结果（含草稿ID）自动收敛为 <=400 token 句柄回执且剥离整章正文", () => {
+    const bodyMarker = "独一无二的整章正文敏感段落_K04_MARKER_"
+    const raw = [
+      "章节工作流完成。",
+      "已生成章节草稿「第7章」，等待确认保存。",
+      "草稿ID: draft_1734500000_ab12cd",
+      "sha256: 0123456789abcdef",
+      "字数：4200字",
+      "是否返修：否",
+      `任务书：${"任务详情".repeat(80)}`,
+      `执行报告：\n${"执行步骤".repeat(80)}`,
+      `计划履约度：\n${"履约细节".repeat(80)}`,
+      "",
+      "最终正文：",
+      bodyMarker.repeat(120),
+    ].join("\n")
+
+    const formatted = formatToolResultForModel("run_chapter_workflow", raw)
+    expect(formatted).toBe(buildDraftHandleReceipt(raw))
+    expect(formatted).toContain("草稿ID: draft_1734500000_ab12cd")
+    expect(formatted).toContain("sha256: 0123456789abcdef")
+    expect(formatted).toContain("draftId")
+    expect(formatted).not.toContain(bodyMarker)
+    expect(formatted).not.toContain("最终正文：")
+    expect(estimateTokens(formatted)).toBeLessThanOrEqual(400)
   })
 
   it("短文本原样返回", () => {

@@ -1,21 +1,34 @@
 // Copyright (c) 2026 Niko Buddy Contributors. MIT License.
 // SPDX-License-Identifier: MIT
 
-import { memo, useCallback, useEffect, useMemo, type Dispatch, type RefObject, type SetStateAction } from "react"
+import { memo, useCallback, useEffect, useMemo, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
 import type { TFunction } from "i18next"
-import { ArrowDown } from "lucide-react"
+import { ArrowDown, Loader2, PlugZap, Plus, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type {
   AcpAuthMethod,
+  AcpAvailableCommand,
   AcpConfigOption,
+  AcpContextAttachMode,
   AcpPendingPermission,
+  AcpPlanEntry,
   AcpRoleSlotId,
   AcpStatusSnapshot,
+  AcpUsageStats,
   McpToolProfile,
 } from "@/lib/antigravity-acp-client"
-import { useAntigravityAcpStore, type AcpTranscriptItem } from "@/stores/antigravity-acp-store"
+import type { AntigravityMemoryModeInfo } from "@/lib/novel/memory"
+import {
+  useAntigravityAcpStore,
+  type AcpResumableSource,
+  type AcpSessionHistoryEntry,
+  type AcpTranscriptItem,
+} from "@/stores/antigravity-acp-store"
 import type { WikiState } from "@/stores/wiki-store"
+import type { FileNode } from "@/types/wiki"
+import { AntigravityAcpContextSidebar } from "./antigravity-acp-context-sidebar"
 import { AntigravityAcpDraftDrawer } from "./antigravity-acp-draft-drawer"
+import { AcpStewardReceiptStrip } from "./antigravity-acp-steward-strip"
 import type { InferredChapterContext } from "./antigravity-acp-quick-actions"
 import type { SnapshotJsonCandidate } from "./antigravity-acp-snapshot-helpers"
 import { collectSnapshotCandidates } from "./antigravity-acp-view-sections"
@@ -34,9 +47,12 @@ export interface AntigravityAcpTranscriptPaneProps {
   activeSessionId: string | null
   activeSlot: AcpRoleSlotId
   attachContext: boolean
+  attachContextMode?: AcpContextAttachMode
   attachedSnippet: { text: string; truncated: boolean } | null
   authMethods: AcpAuthMethod[]
   authRequired: boolean
+  availableCommands?: readonly AcpAvailableCommand[]
+  backgroundPermissionSlots?: Array<{ slot: AcpRoleSlotId; count: number }>
   busy: boolean
   canConnect: boolean
   chapterContext: InferredChapterContext
@@ -44,20 +60,36 @@ export interface AntigravityAcpTranscriptPaneProps {
   composerText?: string
   configOptions: AcpConfigOption[]
   connected: boolean
+  contextSidebarOpen?: boolean
   copiedMsgId: string | null
+  cumulativeUsage?: AcpUsageStats | null
+  lastUsage?: AcpUsageStats | null
+  currentMode?: string | null
   dismissDraftWriteBanner: (slot?: AcpRoleSlotId) => void
   displayedMcpProfile: McpToolProfile
   draftDrawerOpen: boolean
   error: string | null
   fileContent: string
+  fileTree?: readonly FileNode[]
   handleAuthenticate: (methodId: string) => Promise<void>
   handleCancel: () => Promise<void>
   handleConfigChange: (configId: string, value: string) => Promise<void>
   handleCopyMessage: (msgId: string, text: string) => Promise<void>
   handleDraftAdopted: (formalChapterPath: string) => void
-  handlePermissionDecision: (requestId: string, optionId: string | null) => Promise<void>
+  handleLoadHistorySession?: (sessionId: string, cwd?: string | null) => Promise<void>
+  handleNewSession?: () => Promise<void>
+  handlePermissionDecision: (
+    requestId: string,
+    optionId: string | null,
+    confirmHighRiskOverride?: boolean,
+  ) => Promise<void>
+  handleRebuildSessionWithMcp?: () => Promise<void>
   handleResumeSession: () => Promise<void>
-  handleSaveMessageAsDraft: (msgId: string, text: string) => Promise<void>
+  handleSaveMessageAsDraft: (
+    msgId: string,
+    text: string,
+    customChapterNumber?: number | null,
+  ) => Promise<void>
   handleSelectQuickActionPrompt: (prompt: string) => void
   handleSend: (textOverride?: string) => Promise<void>
   handleTranscriptScroll: () => void
@@ -68,7 +100,15 @@ export interface AntigravityAcpTranscriptPaneProps {
   isProfileLockedSlot: boolean
   jumpToLatest: () => void
   localMcpProfile: McpToolProfile | null
+  memoryModeInfo?: AntigravityMemoryModeInfo
   onConnectAndStart: () => void
+  onDismissError?: () => void
+  onDismissResumableSession?: () => void
+  onFallbackContinueSession?: () => void
+  onOneClickEnableHybrid?: (modelKey: string) => void
+  onPrefillFixPrompt?: (prompt: string) => void
+  onSelectChapterFile?: (path: string) => void
+  onSwitchSlot?: (slot: AcpRoleSlotId) => void
   onToggleOpsExpanded: () => void
   opsExpanded: boolean
   openMainControlDrafts: () => void
@@ -76,22 +116,29 @@ export interface AntigravityAcpTranscriptPaneProps {
   openManualSnapshotIngest: () => void
   openMemoryCenter: () => void
   openMessageSnapshotPreview: (rawJson: string, chapterNumber: number | null) => void
+  openModelRoutes?: () => void
   openNovelExtractSettings: () => void
   openReviewCenter: () => void
   pendingDraftCount: number | null
   pendingPermissions: AcpPendingPermission[]
+  planEntries?: readonly AcpPlanEntry[]
   project: WikiState["project"]
   promptInputRef: RefObject<HTMLTextAreaElement | null>
   prompting: boolean
   recentDraftWriteSummary: string | null
+  recommendedHybridModelKey?: string | null
   resumableCwd: string | null
   resumableSessionId: string | null
+  resumableSource?: AcpResumableSource | null
   savedDraftMsgMap: Record<string, string>
   savingDraftMsgId: string | null
   selectedFile: string | null
   selectedFileDisplayName: string
+  sessionHistory?: readonly AcpSessionHistoryEntry[]
   setAttachContext: Dispatch<SetStateAction<boolean>>
+  setAttachContextMode?: (mode: AcpContextAttachMode) => void
   setComposerText: (text: string) => void
+  setContextSidebarOpen?: (open: boolean) => void
   setDraftDrawerOpen: Dispatch<SetStateAction<boolean>>
   showJumpToLatest: boolean
   snapshotCandidateByItemId?: Map<string, SnapshotJsonCandidate>
@@ -110,20 +157,32 @@ const EMPTY_TRANSCRIPT: AcpTranscriptItem[] = []
 const AcpTranscriptList = memo(function AcpTranscriptList({
   activeAssistantId: activeAssistantIdProp,
   activeSessionId,
+  activeSlot,
   busy,
   canConnect,
+  chapterOverrideNumber,
   connected,
   copiedMsgId,
   handleCopyMessage,
+  handleNewSession,
+  handleRebuildSessionWithMcp,
+  handleResumeSession,
   handleSaveMessageAsDraft,
   handleTranscriptScroll,
   inFlight,
   isNearBottomRef,
+  memoryModeInfo,
   onConnectAndStart,
+  onOneClickEnableHybrid,
+  onOpenModelRoutes,
+  onRefillToComposer,
   onToggleOpsExpanded,
   openMessageSnapshotPreview,
   projectPath,
   prompting: promptingProp,
+  recommendedHybridModelKey,
+  resumableCwd,
+  resumableSessionId,
   savedDraftMsgMap,
   savingDraftMsgId,
   snapshotCandidateByItemId: snapshotCandidatesProp,
@@ -134,20 +193,36 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
 }: {
   activeAssistantId: string | null
   activeSessionId: string | null
+  activeSlot: AcpRoleSlotId
   busy: boolean
   canConnect: boolean
+  chapterOverrideNumber?: number | null
   connected: boolean
   copiedMsgId: string | null
   handleCopyMessage: (msgId: string, text: string) => Promise<void>
-  handleSaveMessageAsDraft: (msgId: string, text: string) => Promise<void>
+  handleNewSession?: () => Promise<void>
+  handleRebuildSessionWithMcp?: () => Promise<void>
+  handleResumeSession?: () => Promise<void>
+  handleSaveMessageAsDraft: (
+    msgId: string,
+    text: string,
+    customChapterNumber?: number | null,
+  ) => Promise<void>
   handleTranscriptScroll: () => void
   inFlight: boolean
   isNearBottomRef: RefObject<boolean>
+  memoryModeInfo?: AntigravityMemoryModeInfo
   onConnectAndStart: () => void
+  onOneClickEnableHybrid?: (modelKey: string) => void
+  onOpenModelRoutes?: () => void
+  onRefillToComposer?: (text: string) => void
   onToggleOpsExpanded: () => void
   openMessageSnapshotPreview: (rawJson: string, chapterNumber: number | null) => void
   projectPath: string | undefined
   prompting: boolean
+  recommendedHybridModelKey?: string | null
+  resumableCwd?: string | null
+  resumableSessionId?: string | null
   savedDraftMsgMap: Record<string, string>
   savingDraftMsgId: string | null
   snapshotCandidateByItemId?: Map<string, SnapshotJsonCandidate>
@@ -196,14 +271,80 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
     >
       {transcript.length === 0 ? (
         connected ? (
-          <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
-            {activeSessionId ? t("antigravityAcp.emptyReady") : t("antigravityAcp.emptyCreateSession")}
-          </div>
+          activeSessionId ? (
+            <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
+              {t("antigravityAcp.emptyReady")}
+            </div>
+          ) : (
+            <div
+              data-testid="acp-empty-create-session-card"
+              className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-xs text-muted-foreground"
+            >
+              <p className="max-w-md text-foreground">{t("antigravityAcp.emptyCreateSession")}</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {resumableSessionId && handleResumeSession && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || prompting || !(resumableCwd || workspacePath.trim())}
+                    onClick={() => void handleResumeSession()}
+                    data-testid="acp-empty-resume-session-btn"
+                  >
+                    {busy ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {t("antigravityAcp.onboarding.resumeLastSessionBtn", {
+                      sessionId: resumableSessionId.slice(0, 8),
+                    })}
+                  </Button>
+                )}
+                {handleNewSession && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || prompting || !workspacePath.trim()}
+                    onClick={() => void handleNewSession()}
+                    data-testid="acp-empty-create-session-btn"
+                  >
+                    {busy ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {t("antigravityAcp.createSlotSessionBtn", {
+                      slot: t(`antigravityAcp.slots.${activeSlot}`),
+                    })}
+                  </Button>
+                )}
+                {handleRebuildSessionWithMcp && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || prompting || !workspacePath.trim()}
+                    onClick={() => void handleRebuildSessionWithMcp()}
+                    data-testid="acp-empty-create-session-mcp-btn"
+                  >
+                    <PlugZap className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    {t("antigravityAcp.createSlotSessionWithMcpBtn")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )
         ) : (
           <div className="flex h-full items-center justify-center p-2">
             <AcpDisconnectedOnboardingCard
-              busy={busy} canConnect={canConnect} prompting={prompting}
+              busy={busy} canConnect={canConnect} memoryModeInfo={memoryModeInfo} prompting={prompting}
+              recommendedHybridModelKey={recommendedHybridModelKey}
+              resumableCwd={resumableCwd}
+              resumableSessionId={resumableSessionId}
               workspacePath={workspacePath} onConnectAndStart={onConnectAndStart}
+              onOneClickEnableHybrid={onOneClickEnableHybrid} onOpenModelRoutes={onOpenModelRoutes}
+              onResumeSession={handleResumeSession ? () => void handleResumeSession() : undefined}
               onToggleOpsExpanded={onToggleOpsExpanded} t={t}
             />
           </div>
@@ -214,11 +355,13 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
             key={item.id}
             item={item}
             isCopied={copiedMsgId === item.id}
+            chapterOverrideNumber={chapterOverrideNumber ?? null}
             hasProjectPath={Boolean(projectPath)}
             isStreamingMessage={prompting && activeAssistantId === item.id}
             snapshotCandidate={computedSnapshotCandidates.get(item.id) ?? null}
             isSavingDraft={savingDraftMsgId === item.id}
             savedDraftChapter={savedDraftMsgMap[item.id]}
+            onRefillToComposer={onRefillToComposer}
             openMessageSnapshotPreview={openMessageSnapshotPreview}
             handleSaveMessageAsDraft={handleSaveMessageAsDraft}
             handleCopyMessage={handleCopyMessage}
@@ -232,27 +375,47 @@ const AcpTranscriptList = memo(function AcpTranscriptList({
 
 /** ACP 会话槽位主面板：组合状态横幅、审批卡、对话流、草稿抽屉、stderr 诊断与输入区。 */
 export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscriptPane(props: AntigravityAcpTranscriptPaneProps) {
-  const { t, setDraftDrawerOpen } = props
+  const { t, setDraftDrawerOpen, setContextSidebarOpen } = props
+  const [chapterOverrideRaw, setChapterOverrideRaw] = useState("")
+  useEffect(() => {
+    setChapterOverrideRaw("")
+  }, [props.project?.path])
+  const parsedChapterOverride = Number.parseInt(chapterOverrideRaw.trim(), 10)
+  const chapterOverrideNumber =
+    Number.isSafeInteger(parsedChapterOverride) && parsedChapterOverride >= 1
+      ? parsedChapterOverride
+      : null
   const hasProjectPath = Boolean(props.project?.path?.trim())
   const activeProfile = props.isProfileLockedSlot ? props.displayedMcpProfile : (props.localMcpProfile ?? props.displayedMcpProfile)
   const hideStderrDrawer = props.stderrLogs.length === 0 && !props.opsExpanded
   const handleCloseDraftDrawer = useCallback(() => setDraftDrawerOpen(false), [setDraftDrawerOpen])
+  const handleCloseContextSidebar = useCallback(() => setContextSidebarOpen?.(false), [setContextSidebarOpen])
+  const handleOpenDraftDrawerFromSidebar = useCallback(() => setDraftDrawerOpen(true), [setDraftDrawerOpen])
   return (
     <div id="acp-slot-tabpanel" role="tabpanel" aria-labelledby={`acp-slot-tab-${props.activeSlot}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <AcpSessionHeaderBanners
         activeSessionId={props.activeSessionId}
         authMethods={props.authMethods}
         authRequired={props.authRequired}
+        backgroundPermissionSlots={props.backgroundPermissionSlots}
         busy={props.busy}
         configOptions={props.configOptions}
         connected={props.connected}
+        cumulativeUsage={props.cumulativeUsage}
+        currentMode={props.currentMode}
         error={props.error}
         handleAuthenticate={props.handleAuthenticate}
         handleConfigChange={props.handleConfigChange}
         handleResumeSession={props.handleResumeSession}
+        onDismissError={props.onDismissError}
+        onDismissResumableSession={props.onDismissResumableSession}
+        onFallbackContinueSession={props.onFallbackContinueSession}
+        onSwitchSlot={props.onSwitchSlot}
+        planEntries={props.planEntries}
         prompting={props.prompting}
         resumableCwd={props.resumableCwd}
         resumableSessionId={props.resumableSessionId}
+        resumableSource={props.resumableSource}
         status={props.status}
         t={t}
         workspacePath={props.workspacePath}
@@ -271,6 +434,8 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
         />
       )}
 
+      <AcpStewardReceiptStrip activeSlot={props.activeSlot} t={t} />
+
       {props.pendingPermissions.length > 0 && (
         <AcpPermissionApprovalList
           pendingPermissions={props.pendingPermissions}
@@ -285,20 +450,32 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
           <AcpTranscriptList
             activeAssistantId={props.activeAssistantId}
             activeSessionId={props.activeSessionId}
+            activeSlot={props.activeSlot}
             busy={props.busy}
             canConnect={props.canConnect}
+            chapterOverrideNumber={chapterOverrideNumber}
             connected={props.connected}
             copiedMsgId={props.copiedMsgId}
             handleCopyMessage={props.handleCopyMessage}
+            handleNewSession={props.handleNewSession}
+            handleRebuildSessionWithMcp={props.handleRebuildSessionWithMcp}
+            handleResumeSession={props.handleResumeSession}
             handleSaveMessageAsDraft={props.handleSaveMessageAsDraft}
             handleTranscriptScroll={props.handleTranscriptScroll}
             inFlight={props.inFlight}
             isNearBottomRef={props.isNearBottomRef}
+            memoryModeInfo={props.memoryModeInfo}
             onConnectAndStart={props.onConnectAndStart}
+            onOneClickEnableHybrid={props.onOneClickEnableHybrid}
+            onOpenModelRoutes={props.openModelRoutes}
+            onRefillToComposer={props.handleSelectQuickActionPrompt}
             onToggleOpsExpanded={props.onToggleOpsExpanded}
             openMessageSnapshotPreview={props.openMessageSnapshotPreview}
             projectPath={props.project?.path}
             prompting={props.prompting}
+            recommendedHybridModelKey={props.recommendedHybridModelKey}
+            resumableCwd={props.resumableCwd}
+            resumableSessionId={props.resumableSessionId}
             savedDraftMsgMap={props.savedDraftMsgMap}
             savingDraftMsgId={props.savingDraftMsgId}
             snapshotCandidateByItemId={props.snapshotCandidateByItemId}
@@ -332,18 +509,47 @@ export const AntigravityAcpTranscriptPane = memo(function AntigravityAcpTranscri
           onOpenMemory={props.openMemoryCenter}
           onOpenExtractSettings={props.openNovelExtractSettings}
           onOpenSnapshotIngest={props.openManualSnapshotIngest}
+          onPrefillFixPrompt={props.onPrefillFixPrompt ?? props.handleSelectQuickActionPrompt}
           onAdopted={props.handleDraftAdopted}
+        />
+        <AntigravityAcpContextSidebar
+          open={Boolean(props.contextSidebarOpen) && hasProjectPath}
+          onClose={handleCloseContextSidebar}
+          projectPath={props.project?.path ?? ""}
+          fileTree={props.fileTree ?? []}
+          selectedFile={props.selectedFile}
+          fileContentLength={props.fileContent.length}
+          nextChapterNumber={props.chapterContext.nextChapter}
+          activeSlot={props.activeSlot}
+          activeSessionId={props.activeSessionId}
+          sessionHistory={props.sessionHistory ?? []}
+          supportsLoadSession={props.status?.supportsLoadSession}
+          busy={props.busy}
+          prompting={props.prompting}
+          onSelectChapterFile={(path) => props.onSelectChapterFile?.(path)}
+          onOpenDraftDrawer={handleOpenDraftDrawerFromSidebar}
+          onPrefillPrompt={props.handleSelectQuickActionPrompt}
+          onLoadHistorySession={
+            props.handleLoadHistorySession
+              ? (sid, cwd) => void props.handleLoadHistorySession?.(sid, cwd)
+              : undefined
+          }
         />
       </div>
 
       <AcpStderrDiagnosticsDrawer clearStderr={props.clearStderr} hidden={hideStderrDrawer} stderrLogs={props.stderrLogs} t={t} />
       <AcpPromptComposer
         activeProfile={activeProfile} activeSessionId={props.activeSessionId} attachContext={props.attachContext}
-        attachedSnippet={props.attachedSnippet} chapterContext={props.chapterContext} composerText={props.composerText}
+        attachContextMode={props.attachContextMode}
+        attachedSnippet={props.attachedSnippet} availableCommands={props.availableCommands}
+        lastUsage={props.lastUsage} cumulativeUsage={props.cumulativeUsage} busy={props.busy}
+        chapterContext={props.chapterContext} chapterOverrideRaw={chapterOverrideRaw}
+        onChapterOverrideChange={setChapterOverrideRaw} composerText={props.composerText}
         fileContent={props.fileContent} handleCancel={props.handleCancel} handleSelectQuickActionPrompt={props.handleSelectQuickActionPrompt}
         handleSend={props.handleSend} hidden={props.isCalmDisconnected} pendingDraftCount={props.pendingDraftCount}
         promptInputRef={props.promptInputRef} prompting={props.prompting} selectedFile={props.selectedFile}
         selectedFileDisplayName={props.selectedFileDisplayName} setAttachContext={props.setAttachContext}
+        setAttachContextMode={props.setAttachContextMode}
         setComposerText={props.setComposerText} t={t}
       />
     </div>

@@ -95,6 +95,8 @@ export interface DirectorStageInstruction {
   upstream?: Partial<DirectorStageOutputMap>
   /** 目标卷数/章数（outline/chapters 用，缺省 3 卷）。 */
   targetVolumes?: number
+  /** P1：可选草稿标识，非空时纳入 StageJournal 摘要隔离不同草稿版本。 */
+  draftId?: string
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -405,7 +407,15 @@ export async function generateDirectorStage<K extends DirectorStageKey>(
     return { output: value as DirectorStageOutputMap[K], cached: false, digest: "" }
   }
 
-  const digest = await computeInstructionDigest({ stage, prompt, instruction })
+  const digest = await computeInstructionDigest({
+    stage,
+    prompt,
+    instruction,
+    ...(deps.llmConfig.provider ? { provider: deps.llmConfig.provider } : {}),
+    ...(deps.llmConfig.model ? { model: deps.llmConfig.model } : {}),
+    ...(deps.llmConfig.reasoning?.mode ? { reasoningMode: deps.llmConfig.reasoning.mode } : {}),
+    ...(instruction.draftId ? { draftId: instruction.draftId } : {}),
+  })
   const lookup = await resolveStageOutput(
     deps.journal.deps,
     deps.journal.projectId,

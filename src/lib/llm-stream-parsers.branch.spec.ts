@@ -138,8 +138,8 @@ describe("llm-stream-parsers branch coverage", () => {
     expect(extractResponsesUsage(line)).toMatchObject({ input: 1000, cachedInput: 800 })
   })
 
-  it("responses usage cached 为 0 时不透出（305 假支）", () => {
-    const line = sse({
+  it("responses usage cached 为 0 时透出 cachedInput=0（显式未命中），缺失缓存字段时省略", () => {
+    const zeroLine = sse({
       type: "response.completed",
       response: {
         usage: {
@@ -149,9 +149,22 @@ describe("llm-stream-parsers branch coverage", () => {
         },
       },
     })
-    const usage = extractResponsesUsage(line)
-    expect(usage?.cachedInput).toBeUndefined()
-    expect(usage?.input).toBe(1000)
+    const zeroUsage = extractResponsesUsage(zeroLine)
+    expect(zeroUsage?.cachedInput).toBe(0)
+    expect(zeroUsage?.input).toBe(1000)
+
+    const absentLine = sse({
+      type: "response.completed",
+      response: {
+        usage: {
+          input_tokens: 1000,
+          output_tokens: 50,
+        },
+      },
+    })
+    const absentUsage = extractResponsesUsage(absentLine)
+    expect(absentUsage?.cachedInput).toBeUndefined()
+    expect(absentUsage?.input).toBe(1000)
   })
 
   it("anthropic tool start 缺 index 回 0（393 右支）", () => {

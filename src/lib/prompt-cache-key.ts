@@ -16,6 +16,9 @@ export interface PromptCacheKeyParts {
 
 const MAX_CACHE_KEY_LEN = 64
 
+/** 主控 Agent 系统前缀版本号（K-05：参与 promptCacheKey 分区，防止跨版本误路由）。 */
+export const MAIN_CONTROL_PREFIX_VERSION = 1
+
 function sanitizeSegment(value: string): string {
   return value
     .trim()
@@ -42,6 +45,17 @@ export function hashStableCacheInput(input: string): string {
   return `${part1}${part2}`
 }
 
+/**
+ * 计算工具掩码的稳定短哈希（去重、字典序排序后取前 8 位十六进制）。
+ * 工具顺序抖动不影响哈希，集合变化则自动拆分缓存分区。
+ */
+export function hashToolMask(toolNames: readonly string[]): string {
+  const canonical = Array.from(new Set(toolNames.map((name) => name.trim()).filter(Boolean)))
+    .sort()
+    .join(",")
+  return hashStableCacheInput(canonical).slice(0, 8)
+}
+
 export function buildPromptCacheKey(parts: PromptCacheKeyParts): string {
   const normalizedPath = parts.projectPath
     ? parts.projectPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
@@ -60,4 +74,15 @@ export function buildPromptCacheKey(parts: PromptCacheKeyParts): string {
   const raw = `niko:${scope}${readableChapter}:${digest}`
   if (raw.length <= MAX_CACHE_KEY_LEN) return raw
   return `niko:${scope.slice(0, 24)}:${digest}`
+}
+
+/** 热池 B（写/审/改/抛光共享只读正典）统一路由作用域。 */
+export const POOL_B_CACHE_SCOPE = "pool_b"
+
+/**
+ * 热池 B 统一 OpenAI `prompt_cache_key`：仅按项目分区，不含角色与章号，
+ * 使写手/六维审校/改稿与跨章请求路由到同一缓存节点，复用共享正典前缀。
+ */
+export function buildPoolBCacheKey(projectPath?: string, projectId?: string): string {
+  return buildPromptCacheKey({ projectPath, projectId, scope: POOL_B_CACHE_SCOPE })
 }

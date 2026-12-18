@@ -13,8 +13,11 @@ import {
   runConnectAndStartAction,
   runCopyMessageAction,
   runDisconnectAcpAction,
+  runHandOffArchitectToWriterAction,
+  runHandOffReviewerToWriterAction,
   runHandOffToReviewerAction,
   runInstallGlobalWriterPluginAction,
+  runLoadHistorySessionAction,
   runNewSessionAction,
   runPermissionDecisionAction,
   runPickWorkspaceAction,
@@ -48,8 +51,8 @@ const mocks = vi.hoisted(() => ({
   cancelAntigravityAcpTurn: vi.fn(),
   respondAntigravityAcpPermission: vi.fn(),
   storeState: {
-    activeSlot: "writer" as "writer" | "reviewer",
-    slots: {} as Record<"writer" | "reviewer", AcpRoleSlotState>,
+    activeSlot: "writer" as "writer" | "reviewer" | "architect",
+    slots: {} as Record<"writer" | "reviewer" | "architect", AcpRoleSlotState>,
   },
 }))
 
@@ -1034,5 +1037,522 @@ describe("antigravity-acp-action-helpers branch coverage", () => {
       undefined,
       true,
     )
+  })
+
+  it("runConnectAndStartAction 在 enableHttpMcp 且本地 MCP 未运行时按需以 project 范围拉起（失败不阻断连接）", async () => {
+    const mountedRef = { current: true }
+    const fetchMcpStatus = vi.fn(async () => SAMPLE_MCP)
+    const clearSavedDraftsForSlot = vi.fn()
+    const applyStatusSnapshot = vi.fn()
+    const applySessionCreated = vi.fn()
+    const setBusy = vi.fn()
+    const setError = vi.fn()
+    const setAuthRequired = vi.fn()
+    const setMcpStatus = vi.fn()
+
+    mocks.invoke.mockClear()
+    mocks.invoke.mockResolvedValueOnce(17321)
+    mocks.connectAntigravityAcp.mockResolvedValueOnce(makeStatus())
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "s-auto-mcp-1", attachedLocalMcp: true }))
+
+    await runConnectAndStartAction({
+      canConnect: true,
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      enableHttpMcp: true,
+      mcpRunning: false,
+      mcpProfile: "writer-sub",
+      mountedRef,
+      transcript: [],
+      fetchMcpStatus,
+      clearSavedDraftsForSlot,
+      applyStatusSnapshot,
+      applySessionCreated,
+      setBusy,
+      setError,
+      setAuthRequired,
+      setMcpStatus,
+      t: mockT,
+    })
+
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_server_start", { scope: "project" })
+    expect(applySessionCreated).toHaveBeenCalled()
+
+    // MCP 启动失败时 fail-soft：继续建立 ACP 连接而不报错中断
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.invoke.mockRejectedValueOnce(new Error("port busy"))
+    mocks.connectAntigravityAcp.mockResolvedValueOnce(makeStatus())
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(makeSessionResult({ sessionId: "s-auto-mcp-2" }))
+
+    await runConnectAndStartAction({
+      canConnect: true,
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      enableHttpMcp: true,
+      mcpRunning: false,
+      mcpProfile: "writer-sub",
+      mountedRef,
+      transcript: [],
+      fetchMcpStatus,
+      clearSavedDraftsForSlot,
+      applyStatusSnapshot,
+      applySessionCreated,
+      setBusy,
+      setError,
+      setAuthRequired,
+      setMcpStatus,
+      t: mockT,
+    })
+    expect(setError).not.toHaveBeenCalledWith("port busy")
+    expect(warnSpy).toHaveBeenCalled()
+    warnSpy.mockRestore()
+  })
+
+  it("supports lossless rebuild via session/load (with fallback to newSession), history session loading, Reviewer->Writer & Architect->Writer handoffs, and latest_draft context attachment + usage forwarding", async () => {
+    const applySessionCreated = vi.fn()
+    const applyStatusSnapshot = vi.fn()
+    const appendSystemMessage = vi.fn()
+    const setSlotComposerText = vi.fn()
+    const clearSavedDraftsForSlot = vi.fn()
+    const finishPromptTurn = vi.fn()
+    const setError = vi.fn()
+
+    // 1. Lossless rebuild succeeds via loadAntigravityAcpSession -> preserveTranscript: true
+    mocks.loadAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sess-lossless-1", attachedLocalMcp: true }),
+    )
+    await runRebuildSessionWithMcpAction({
+      startLocalMcpFirst: false,
+      connected: true,
+      statusHttpMcpEnabled: true,
+      busy: false,
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      statusActiveSlot: "writer",
+      activeSessionId: "sess-lossless-1",
+      supportsLoadSession: true,
+      mcpProfile: "writer-sub",
+      mountedRef: { current: true },
+      transcript: [{ id: "u1", role: "user", text: "hi" }],
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot,
+      applyStatusSnapshot,
+      applySessionCreated,
+      setBusy: vi.fn(),
+      setError,
+      setAuthRequired: vi.fn(),
+      setEnableHttpMcp: vi.fn(),
+      setMcpStatus: vi.fn(),
+      t: mockT,
+    })
+    expect(mocks.loadAntigravityAcpSession).toHaveBeenCalledWith("sess-lossless-1", "C:/proj", true, undefined, undefined)
+    expect(applySessionCreated).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "sess-lossless-1" }),
+      expect.stringContaining("sessionRefreshedLossless"),
+      "writer",
+      { preserveTranscript: true },
+    )
+    expect(clearSavedDraftsForSlot).not.toHaveBeenCalled()
+
+    // 2. Lossless rebuild falls back cleanly to createAntigravityAcpSession if loadSession rejects
+    mocks.loadAntigravityAcpSession.mockRejectedValueOnce(new Error("expired"))
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sess-fresh-2", attachedLocalMcp: true }),
+    )
+    await runRebuildSessionWithMcpAction({
+      startLocalMcpFirst: false,
+      connected: true,
+      statusHttpMcpEnabled: true,
+      busy: false,
+      prompting: false,
+      workspacePath: "C:/proj",
+      activeSlot: "writer",
+      statusActiveSlot: "writer",
+      activeSessionId: "sess-expired-1",
+      supportsLoadSession: true,
+      mcpProfile: "writer-sub",
+      mountedRef: { current: true },
+      transcript: [],
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot,
+      applyStatusSnapshot,
+      applySessionCreated,
+      setBusy: vi.fn(),
+      setError,
+      setAuthRequired: vi.fn(),
+      setEnableHttpMcp: vi.fn(),
+      setMcpStatus: vi.fn(),
+      t: mockT,
+    })
+    expect(mocks.createAntigravityAcpSession).toHaveBeenCalled()
+    expect(applySessionCreated).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "sess-fresh-2" }),
+      expect.stringContaining("sessionStartedWithMcp"),
+      "writer",
+    )
+
+    // 3. History session loading via runLoadHistorySessionAction
+    mocks.loadAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sess-hist-9", attachedLocalMcp: true }),
+    )
+    await runLoadHistorySessionAction({
+      sessionId: "sess-hist-9",
+      sessionCwd: "C:/proj",
+      workspacePath: "C:/proj",
+      busy: false,
+      prompting: false,
+      activeSlot: "writer",
+      statusActiveSlot: "writer",
+      enableHttpMcp: true,
+      mcpProfile: "writer-sub",
+      mountedRef: { current: true },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      applyStatusSnapshot,
+      applySessionCreated,
+      setBusy: vi.fn(),
+      setError,
+      setAuthRequired: vi.fn(),
+      setMcpStatus: vi.fn(),
+      t: mockT,
+    })
+    expect(mocks.loadAntigravityAcpSession).toHaveBeenLastCalledWith("sess-hist-9", "C:/proj", true, undefined, undefined)
+
+    // 4. Reviewer -> Writer revision handoff (reuses healthy writer slot, strictly pre-fill only)
+    mocks.storeState.slots.writer = {
+      ...mocks.storeState.slots.writer,
+      sessionId: "sess-w-live",
+      localMcpStale: false,
+      attachedLocalMcp: true,
+    }
+    mocks.storeState.slots.reviewer = {
+      ...mocks.storeState.slots.reviewer,
+      transcript: [{ id: "r1", role: "assistant", text: "P0 连续性冲突：雨夜时间倒流。" }],
+    }
+    mocks.listChapterDrafts.mockResolvedValueOnce([
+      { id: "draft-r1", chapterName: "第5章", content: "正文内容", createdAt: 1000, status: "draft" },
+    ])
+    mocks.switchAntigravityAcpSlot.mockResolvedValueOnce(makeStatus({ activeSlot: "writer" }))
+    await runHandOffReviewerToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "C:/proj",
+      projectPath: "C:/proj",
+      statusHttpMcpEnabled: true,
+      enableHttpMcp: true,
+      language: "zh-CN",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired: vi.fn(),
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(setSlotComposerText).toHaveBeenCalledWith(
+      "writer",
+      expect.stringContaining("draft.patch"),
+    )
+
+    // 5. Architect -> Writer drafting handoff
+    mocks.storeState.slots.architect = {
+      ...mocks.storeState.slots.architect,
+      transcript: [{ id: "a1", role: "assistant", text: "第 6 章分场景细纲：决战前夜。" }],
+    }
+    mocks.switchAntigravityAcpSlot.mockResolvedValueOnce(makeStatus({ activeSlot: "writer" }))
+    await runHandOffArchitectToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "C:/proj",
+      chapterNextChapter: 6,
+      statusHttpMcpEnabled: true,
+      enableHttpMcp: true,
+      language: "zh-CN",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired: vi.fn(),
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(setSlotComposerText).toHaveBeenCalledWith(
+      "writer",
+      expect.stringContaining("context.prepare_write"),
+    )
+
+    // 6. Send prompt with attachContextMode: "latest_draft" + usage telemetry forwarding
+    mocks.listChapterDrafts.mockResolvedValueOnce([
+      { id: "draft-send", chapterName: "第5章", content: "最新待审草稿正文。", createdAt: 2000, status: "draft" },
+    ])
+    mocks.sendAntigravityAcpPrompt.mockResolvedValueOnce({
+      stopReason: "end_turn",
+      usage: { inputTokens: 600, outputTokens: 200, totalTokens: 800 },
+      rawResult: {},
+    })
+    await runSendAcpPromptAction({
+      activeSessionId: "sess-w-live",
+      activeSlot: "writer",
+      composerText: "请优化对话节奏",
+      prompting: false,
+      statusActiveSlot: "writer",
+      attachContext: false,
+      attachContextMode: "latest_draft",
+      projectPath: "C:/proj",
+      selectedFile: null,
+      fileContent: "",
+      setSlotComposerText: vi.fn(),
+      beginPromptTurn: vi.fn(),
+      finishPromptTurn,
+      setError,
+      setAuthRequired: vi.fn(),
+    })
+    expect(mocks.sendAntigravityAcpPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-w-live",
+        contextTitle: "[Draft] 第5章",
+        contextText: "最新待审草稿正文。",
+      }),
+    )
+    expect(finishPromptTurn).toHaveBeenCalledWith(
+      "end_turn",
+      "writer",
+      expect.objectContaining({ inputTokens: 600, outputTokens: 200, totalTokens: 800 }),
+    )
+  })
+
+  it("covers stale lossless load, fallback session creation, empty cwd, and error paths in handoff actions", async () => {
+    const applySessionCreated = vi.fn()
+    const applyStatusSnapshot = vi.fn()
+    const appendSystemMessage = vi.fn()
+    const setSlotComposerText = vi.fn()
+    const setAuthRequired = vi.fn()
+    const setError = vi.fn()
+
+    // 1. Reviewer handoff: stale reviewer slot succeeds via lossless loadAntigravityAcpSession
+    mocks.storeState.slots.reviewer = {
+      ...mocks.storeState.slots.reviewer,
+      sessionId: "sess-rev-stale",
+      localMcpStale: true,
+      attachedLocalMcp: false,
+    }
+    mocks.loadAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sess-rev-stale", attachedLocalMcp: true }),
+    )
+    await runHandOffToReviewerAction({
+      connected: true,
+      busy: false,
+      reviewerPrompting: false,
+      workspacePath: "C:/proj",
+      projectPath: "C:/proj",
+      statusHttpMcpEnabled: true,
+      supportsLoadSession: true,
+      enableHttpMcp: true,
+      language: "en",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired,
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(applySessionCreated).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "sess-rev-stale" }),
+      expect.stringContaining("sessionRefreshedLossless"),
+      "reviewer",
+      { preserveTranscript: true },
+    )
+
+    // 2. Reviewer -> Writer handoff: empty cwd + stale writer slot lossless load failure -> fallback create + listChapterDrafts error
+    await runHandOffReviewerToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "   ",
+      projectPath: "C:/proj",
+      statusHttpMcpEnabled: true,
+      enableHttpMcp: true,
+      language: "en",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired,
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(setError).toHaveBeenCalledWith("antigravityAcp.workspaceRequired")
+
+    mocks.storeState.slots.writer = {
+      ...mocks.storeState.slots.writer,
+      sessionId: "sess-w-stale",
+      localMcpStale: true,
+      mcpProfile: "full-legacy",
+    }
+    mocks.listChapterDrafts.mockRejectedValueOnce(new Error("disk err"))
+    mocks.loadAntigravityAcpSession.mockRejectedValueOnce(new Error("stale expired"))
+    mocks.createAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sess-w-recreated", attachedLocalMcp: true }),
+    )
+    await runHandOffReviewerToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "C:/proj",
+      projectPath: "C:/proj",
+      statusHttpMcpEnabled: true,
+      supportsLoadSession: true,
+      enableHttpMcp: true,
+      allowFullLegacy: true,
+      language: "en",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired,
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(mocks.createAntigravityAcpSession).toHaveBeenLastCalledWith("C:/proj", true, "full-legacy", "writer", true)
+
+    // 3. Architect -> Writer handoff: empty cwd + auth-required error path + lossless load success
+    await runHandOffArchitectToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "",
+      chapterNextChapter: 7,
+      statusHttpMcpEnabled: true,
+      enableHttpMcp: true,
+      language: "en",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired,
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(setError).toHaveBeenCalledWith("antigravityAcp.workspaceRequired")
+
+    mocks.storeState.slots.writer = {
+      ...mocks.storeState.slots.writer,
+      sessionId: "sess-w-auth",
+      localMcpStale: true,
+      mcpProfile: "writer-sub",
+    }
+    mocks.loadAntigravityAcpSession.mockResolvedValueOnce(
+      makeSessionResult({ sessionId: "sess-w-auth", attachedLocalMcp: true }),
+    )
+    await runHandOffArchitectToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "C:/proj",
+      chapterNextChapter: 7,
+      statusHttpMcpEnabled: true,
+      supportsLoadSession: true,
+      enableHttpMcp: true,
+      language: "en",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired,
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(applySessionCreated).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sessionId: "sess-w-auth" }),
+      expect.stringContaining("sessionRefreshedLossless"),
+      "writer",
+      { preserveTranscript: true },
+    )
+
+    mocks.storeState.slots.writer = {
+      ...mocks.storeState.slots.writer,
+      sessionId: null,
+      localMcpStale: false,
+    }
+    mocks.createAntigravityAcpSession.mockRejectedValueOnce(new Error("RPC error -32000: auth required"))
+    await runHandOffArchitectToWriterAction({
+      connected: true,
+      busy: false,
+      writerPrompting: false,
+      workspacePath: "C:/proj",
+      chapterNextChapter: 7,
+      statusHttpMcpEnabled: true,
+      enableHttpMcp: true,
+      language: "en",
+      mountedRef: { current: true },
+      promptInputRef: { current: null },
+      fetchMcpStatus: vi.fn(async () => SAMPLE_MCP),
+      clearSavedDraftsForSlot: vi.fn(),
+      applyStatusSnapshot,
+      applySessionCreated,
+      appendSystemMessage,
+      setActiveSlot: vi.fn(),
+      setAuthRequired,
+      setBusy: vi.fn(),
+      setError,
+      setMcpStatus: vi.fn(),
+      setSlotComposerText,
+      t: mockT,
+    })
+    expect(setAuthRequired).toHaveBeenCalledWith(true)
   })
 })

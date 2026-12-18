@@ -496,4 +496,53 @@ describe("useMainControlRunActions branch coverage", () => {
     expect(mocks.abortDeepRun).toHaveBeenCalled()
     expect(paramsStopRes.setResult).toHaveBeenCalled()
   })
+
+  it("K-03: 超轮续跑 continueFromMaxRounds 锁定首次启动的 gateIntent，不清空导致 toolMask 漂移", async () => {
+    const capturedGateIntents: Array<string | undefined> = []
+    mocks.runMainControlAgent.mockImplementation(async (opts: { gateIntent?: string }) => {
+      capturedGateIntents.push(opts.gateIntent)
+      return makeResult({ ok: false, hitMaxRounds: true, steps: [makeStep({ callId: "s1", status: "done" })] })
+    })
+    const params = makeParams({
+      goalSource: "chapter-draft-handoff",
+      goal: "为第 3 章生成草稿",
+      runGoalRef: { current: "为第 3 章生成草稿" },
+      stepsRef: { current: [makeStep({ callId: "s1", status: "done" })] },
+    })
+    const { result } = renderHook(() => useMainControlRunActions(params))
+    await act(async () => {
+      await result.current.start()
+    })
+    await act(async () => {
+      await result.current.continueFromMaxRounds()
+    })
+    expect(capturedGateIntents).toEqual(["write_chapter", "write_chapter"])
+  })
+
+  it("Phase3: 自由文本无显式 gateIntent 启动后，超轮续跑自动锁死首轮 resolvedIntent 防止 toolMask 漂移", async () => {
+    const capturedGateIntents: Array<string | undefined> = []
+    mocks.runMainControlAgent.mockImplementation(async (opts: { gateIntent?: string }) => {
+      capturedGateIntents.push(opts.gateIntent)
+      return makeResult({
+        ok: false,
+        hitMaxRounds: true,
+        resolvedIntent: opts.gateIntent === undefined ? "review_chapter" : (opts.gateIntent as never),
+        steps: [makeStep({ callId: "s-free", status: "done" })],
+      })
+    })
+    const params = makeParams({
+      goalSource: undefined,
+      goal: "帮我检查最近三章的人物一致性",
+      runGoalRef: { current: "帮我检查最近三章的人物一致性" },
+      stepsRef: { current: [makeStep({ callId: "s-free", status: "done" })] },
+    })
+    const { result } = renderHook(() => useMainControlRunActions(params))
+    await act(async () => {
+      await result.current.start()
+    })
+    await act(async () => {
+      await result.current.continueFromMaxRounds()
+    })
+    expect(capturedGateIntents).toEqual([undefined, "review_chapter"])
+  })
 })

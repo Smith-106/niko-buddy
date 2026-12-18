@@ -65,9 +65,14 @@ vi.mock("./context-retrieval", () => ({
   searchRelevantContentUnified: mocks.searchRelevantContentUnified,
   searchGraphRelevantContent: mocks.searchGraphRelevantContent,
 }))
-vi.mock("./story-simulation/framework-binding", () => ({
-  loadBinding: mocks.loadBinding,
-}))
+vi.mock("./story-simulation/framework-binding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./story-simulation/framework-binding")>()
+  return {
+    ...actual,
+    loadBinding: mocks.loadBinding,
+    loadBranchCanonBindings: vi.fn(async () => []),
+  }
+})
 vi.mock("./story-simulation/framework-store", () => ({
   loadFrameworks: mocks.loadFrameworks,
 }))

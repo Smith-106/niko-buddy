@@ -23,6 +23,7 @@ import {
 import { formatTimelineFileForContext, type TimelineFile } from "./timeline"
 import { loadNarrativeState } from "./narrative-state"
 import { loadMarketRadarStore, formatMarketRadarContext } from "./market-radar-store"
+import { sanitizeContextWithFirewall } from "./context-firewall"
 import * as foreshadowingTracker from "./foreshadowing-tracker"
 import type { ForeshadowingStore } from "./foreshadowing-tracker"
 import { bookRulesToPromptFragment, normalizeBookRules } from "./book-rules"
@@ -303,9 +304,17 @@ export async function resolveDerivedStoreSections(
       recordGap?.("narrativeVisibility", "datasource_error")
       return undefined
     }),
-    loadMarketRadarStore(projectPath).then(
-      (store) => formatMarketRadarContext(store) || undefined,
-    ).catch((error) => {
+    loadMarketRadarStore(projectPath).then((store) => {
+      const formatted = formatMarketRadarContext(store)
+      if (!formatted) return undefined
+      const firewalled = sanitizeContextWithFirewall(formatted, {
+        sourceType: "external_import",
+        trustGrade: "reference_only",
+      })
+      return firewalled.allowed && firewalled.sanitizedText.trim()
+        ? firewalled.sanitizedText
+        : undefined
+    }).catch((error) => {
       logDegradation("market radar load failed, skipping", error, { sourceFailed: true })
       recordGap?.("marketRadar", "datasource_error")
       return undefined
@@ -406,8 +415,9 @@ export function applyPass2CompactFallback(
   initialTotal: number,
   excludeOutline: boolean,
   options?: Pass2CompactOptions,
-): number {
+): { total: number; restorePack?: string } {
   let total = initialTotal
+  let restorePack: string | undefined
   const compactInput: Record<string, string | undefined> = {}
   if (typeof result.task === "string" && result.task.length > 0) {
     compactInput.task = result.task
@@ -442,10 +452,10 @@ export function applyPass2CompactFallback(
     tokenBudget,
     chapterSummaries: hasChapterSummaries ? pack.recentSummaries : undefined,
     restore: {
-      task: result.task ?? "",
-      outline: excludeOutline ? undefined : result.outline,
-      characterStates: result.characterStates,
-      chapterGoal: result.chapterGoal,
+      task: pack.task ?? result.task ?? "",
+      outline: excludeOutline ? undefined : (pack.outline ?? result.outline),
+      characterStates: pack.characterStates ?? result.characterStates,
+      chapterGoal: pack.chapterGoal ?? result.chapterGoal,
     },
     breaker: options?.breaker,
     canonRulesReserveChars: options?.canonRulesReserveChars,
@@ -466,6 +476,10 @@ export function applyPass2CompactFallback(
       total -= delta
       entry.chars += delta
     }
+    const trimmedRestore = compactResult.restorePack.trim()
+    if (trimmedRestore) {
+      restorePack = trimmedRestore
+    }
   }
-  return total
+  return { total, ...(restorePack ? { restorePack } : {}) }
 }

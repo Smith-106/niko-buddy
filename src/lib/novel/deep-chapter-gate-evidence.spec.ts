@@ -395,6 +395,38 @@ describe("readLatestGateRunGroup 覆盖增补：混写账本的降级路径", ()
     expect(read?.chapterId).toBe(6)
     expect(read?.bookId).toBe("book-z")
   })
+
+  it("C-06: 后续写入非三门事件（如 draft-record-review）绝不遮蔽历史三门组返回 rows=[]", () => {
+    const earlierRerun = buildChapterGateRunEvents({
+      projectPath: "/p",
+      decisionGates: gates({ consistency: gate("passed"), anti_ai: gate("passed"), quality: gate("passed") }),
+      chapterNumber: 4,
+      intent: MAIN_CONTROL_RERUN_INTENT,
+    })
+    let ledger = appendGateGroup(createRunEventLedger(), earlierRerun, "2026-10-18T00:10:00.000Z")
+    // 较晚时间写入非三门 gate-run（无论带何种 intent）都不应把历史三门组遮成 rows=[]
+    ledger = appendRunEvent(ledger, {
+      seq: ledger.events.length,
+      eventId: "gate-run:draft-review",
+      ts: "2026-10-18T00:20:00.000Z",
+      kind: "gate-run",
+      actor: "judge",
+      chapterId: 4,
+      evidenceRefs: [`intent:${MAIN_CONTROL_RERUN_INTENT}`],
+      payload: { gate: "draft-record-review", status: "fail" },
+    })
+
+    const readFiltered = readLatestGateRunGroup(ledger, { intent: MAIN_CONTROL_RERUN_INTENT })
+    expect(readFiltered?.ts).toBe("2026-10-18T00:10:00.000Z")
+    expect(readFiltered?.rows.map((row) => [row.gate, row.status])).toEqual([
+      ["consistency", "pass"],
+      ["anti_ai", "pass"],
+      ["quality", "pass"],
+    ])
+    const readAny = readLatestGateRunGroup(ledger)
+    expect(readAny?.ts).toBe("2026-10-18T00:10:00.000Z")
+    expect(readAny?.rows).toHaveLength(3)
+  })
 })
 
 describe("buildChapterGateRunEvents 覆盖增补：gate 缺 findings 字段", () => {

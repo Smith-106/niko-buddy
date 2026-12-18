@@ -115,4 +115,127 @@ describe("LlmCacheStatsCard", () => {
     expect(screen.getByTestId("llm-cache-hit-rate").textContent).toBe("100.0%")
     expect(screen.getByTestId("llm-cache-saved-tokens").textContent).toBe("300")
   })
+
+  it("P2: 按工作区展示热池、命中率、写浪费率与健康徽标（healthy / critical）", () => {
+    render(
+      <LlmCacheStatsCard
+        snapshot={{
+          omittedRequestCount: 5,
+          requests: [
+            {
+              provider: "anthropic",
+              model: "claude-sonnet-4-5",
+              apiMode: "anthropic_messages",
+              workspaceRole: "main_control",
+              poolId: "pool_a",
+              promptCacheKey: "niko:main_control:1111111111111111",
+              prefixFingerprint: "a".repeat(64),
+              startedAt: 1_000,
+              finishedAt: 2_000,
+              durationMs: 1_000,
+              inputTokens: 10_000,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 8_000,
+              cacheHit: false,
+              prefixDriftReason: "cold_start",
+              status: "success",
+            },
+            {
+              provider: "anthropic",
+              model: "claude-sonnet-4-5",
+              apiMode: "anthropic_messages",
+              workspaceRole: "main_control",
+              poolId: "pool_a",
+              promptCacheKey: "niko:main_control:1111111111111111",
+              prefixFingerprint: "a".repeat(64),
+              startedAt: 5_000,
+              finishedAt: 6_000,
+              durationMs: 1_000,
+              inputTokens: 10_000,
+              cacheReadTokens: 9_000,
+              savedTokens: 9_000,
+              cacheHit: true,
+              status: "success",
+            },
+            {
+              provider: "anthropic",
+              model: "claude-sonnet-4-5",
+              apiMode: "anthropic_messages",
+              workspaceRole: "review",
+              poolId: "pool_b",
+              promptCacheKey: "niko:review_6dim:ch1:2222222222222222",
+              prefixFingerprint: "b".repeat(64),
+              startedAt: 7_000,
+              finishedAt: 8_000,
+              durationMs: 1_000,
+              inputTokens: 10_000,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 6_000,
+              cacheHit: false,
+              prefixDriftReason: "dynamic_leak",
+              status: "success",
+            },
+          ],
+        }}
+      />,
+    )
+
+    const mcRow = screen.getByTestId("llm-cache-workspace-main_control")
+    expect(mcRow.textContent).toContain("pool_a")
+    expect(mcRow.textContent).toContain("90.0%")
+    expect(screen.getByTestId("llm-cache-workspace-health-main_control").textContent).toBe("健康")
+
+    const revRow = screen.getByTestId("llm-cache-workspace-review")
+    expect(revRow.textContent).toContain("pool_b")
+    expect(revRow.textContent).toContain("dynamic_leak: 1")
+    expect(screen.getByTestId("llm-cache-workspace-health-review").textContent).toBe("告警")
+
+    expect(screen.getByTestId("llm-cache-omitted-note").textContent).toContain("128")
+    expect(screen.queryByTestId("llm-cache-pool-b-cross-model-warning")).toBeNull()
+  })
+
+  it("热池 B 跨模型时展示跨模型分裂预警条并列出冲突模型", () => {
+    render(
+      <LlmCacheStatsCard
+        snapshot={{
+          omittedRequestCount: 0,
+          requests: [
+            {
+              provider: "anthropic",
+              model: "claude-sonnet-4-5",
+              apiMode: "anthropic_messages",
+              workspaceRole: "writing",
+              poolId: "pool_b",
+              startedAt: 1_000,
+              finishedAt: 2_000,
+              durationMs: 1_000,
+              inputTokens: 20_000,
+              cacheReadTokens: 0,
+              cacheHit: false,
+              status: "success",
+            },
+            {
+              provider: "openai",
+              model: "gpt-4o",
+              apiMode: "chat_completions",
+              workspaceRole: "review",
+              poolId: "pool_b",
+              startedAt: 3_000,
+              finishedAt: 4_000,
+              durationMs: 1_000,
+              inputTokens: 20_000,
+              cacheReadTokens: 0,
+              cacheHit: false,
+              status: "success",
+            },
+          ],
+        }}
+      />,
+    )
+
+    const banner = screen.getByTestId("llm-cache-pool-b-cross-model-warning")
+    expect(banner.textContent).toContain("热池 B 跨模型分裂")
+    expect(banner.textContent).toContain("anthropic/claude-sonnet-4-5")
+    expect(banner.textContent).toContain("openai/gpt-4o")
+  })
 })

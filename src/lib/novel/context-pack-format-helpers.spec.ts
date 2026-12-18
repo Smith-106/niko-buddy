@@ -8,6 +8,7 @@
 // 内联实现语义逐字一致，已 brace-match diff 校验）。
 
 import { describe, expect, it } from "vitest"
+import { estimateTokens } from "@/lib/token-estimator"
 import {
   applySectionCharBudget,
   charsPerTokenOfPack,
@@ -70,9 +71,14 @@ describe("applySectionCharBudget (F4-4 split)", () => {
 })
 
 describe("charsPerTokenOfPack (F4-4 split)", () => {
-  it("纯 ASCII ≈ 4；纯 CJK ≈ 1.5；退化输入不 NaN", () => {
-    expect(charsPerTokenOfPack({ task: "hello world" } as unknown as ContextPack)).toBeCloseTo(4, 0)
-    expect(charsPerTokenOfPack({ task: "甲乙丙丁戊己庚辛壬癸子丑".repeat(20) } as unknown as ContextPack)).toBeLessThan(2)
+  it("与 token-estimator 统一口径一致：英文显著高于中文、纯 CJK ≈ 1.0、退化输入不 NaN", () => {
+    const asciiPack = { task: "hello world ".repeat(20).trim() } as unknown as ContextPack
+    const cjkPack = { task: "甲乙丙丁戊己庚辛壬癸子丑".repeat(20) } as unknown as ContextPack
+    const asciiRaw = JSON.stringify(asciiPack)
+    expect(charsPerTokenOfPack(asciiPack)).toBeCloseTo(asciiRaw.length / estimateTokens(asciiRaw), 6)
+    expect(charsPerTokenOfPack(asciiPack)).toBeGreaterThan(3)
+    expect(charsPerTokenOfPack(cjkPack)).toBeLessThan(1.5)
+    expect(charsPerTokenOfPack(asciiPack)).toBeGreaterThan(charsPerTokenOfPack(cjkPack) * 2)
     const r = charsPerTokenOfPack({} as unknown as ContextPack)
     expect(Number.isFinite(r)).toBe(true)
     expect(r).toBeGreaterThan(0)
@@ -85,9 +91,13 @@ describe("charsPerTokenOfPack (F4-4 split)", () => {
     try {
       JSON.stringify = (() => "") as typeof JSON.stringify
       expect(charsPerTokenOfPack({} as unknown as ContextPack)).toBe(4)
-      // 非空序列化仍走正常比率路径，证明替换没有把整个函数短路掉
-      JSON.stringify = (() => '{"task":"abcd"}') as typeof JSON.stringify
-      expect(charsPerTokenOfPack({} as unknown as ContextPack)).toBeCloseTo(4, 0)
+      // 非空序列化仍走统一校准比率路径，证明替换没有把整个函数短路掉
+      const fakeJson = '{"task":"abcd"}'
+      JSON.stringify = (() => fakeJson) as typeof JSON.stringify
+      expect(charsPerTokenOfPack({} as unknown as ContextPack)).toBeCloseTo(
+        fakeJson.length / estimateTokens(fakeJson),
+        6,
+      )
     } finally {
       JSON.stringify = original
     }

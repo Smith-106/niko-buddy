@@ -10,8 +10,9 @@
  * - Never auto-sends prompts or triggers silent background execution loops.
  */
 
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { BookCheck, BookOpen, Compass, FileEdit, SearchCheck, Sparkles } from "lucide-react"
+import { BookCheck, BookOpen, Compass, Database, FileEdit, GitBranch, SearchCheck, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { McpToolProfile } from "@/lib/antigravity-acp-client"
 import type { FileNode } from "@/types/wiki"
@@ -23,6 +24,8 @@ export type WriterQuickActionId =
   | "canon_audit"
   | "book_setup"
   | "workflow_next"
+  | "arc_plan"
+  | "extract_snapshot"
 
 export type QuickActionRecommendationReason =
   | "reviewerProfile"
@@ -165,6 +168,40 @@ export function inferChapterContext(
   }
 }
 
+function buildArcPlanPrompt(nextChapter: number, isZh: boolean): string {
+  if (isZh) {
+    return [
+      `请协助规划从第 ${nextChapter} 章起的中段卷纲、剧情弧线与伏笔回收节奏：`,
+      `1. 先调用 outline.read、planning.list_storylines、planning.list_scene_beats、foreshadowing.list 与 rules.get({ sections: ["bookRules"], compact: true })（可按需调用 reference.search_pack 查询叙事节奏技法）盘点已有故事线与临期伏笔。`,
+      `2. 给出未来 5–10 章的分章目标、冲突升级节点、人物弧光推进与伏笔埋设/回收表。`,
+      `3. 若需落盘规划，仅通过 outline.write / planning.upsert_storyline / planning.upsert_scene_beat 写入规划区，切勿改动已定稿正文。`,
+    ].join("\n")
+  }
+  return [
+    `Please plan the upcoming arc outline, storyline beats, and foreshadowing payoffs starting at Chapter ${nextChapter}:`,
+    `1. First call outline.read, planning.list_storylines, planning.list_scene_beats, foreshadowing.list, and rules.get({ sections: ["bookRules"], compact: true }) (optionally reference.search_pack for narrative craft references) to inspect active arcs and due foreshadowing.`,
+    `2. Propose a 5-10 chapter beat plan covering escalation milestones, character arc progression, and foreshadowing plant/payoff schedule.`,
+    `3. Save planning artifacts ONLY via outline.write / planning.upsert_storyline / planning.upsert_scene_beat without modifying formal chapters.`,
+  ].join("\n")
+}
+
+function buildExtractSnapshotPrompt(targetCh: number, isZh: boolean): string {
+  if (isZh) {
+    return [
+      `请以只读方式提取第 ${targetCh} 章的结构化章节快照 JSON（ChapterSnapshot，纯订阅零 API Key 入库用，严禁写入任何文件）：`,
+      `1. 仅用 chapter.read 或 draft.read（或基于已附带正文）读取第 ${targetCh} 章正文，并参照 project.state / character.read 对齐规范角色名。`,
+      `2. 严格输出一个 \`\`\`json 代码块，包含字段：chapterNumber (${targetCh})、summary、characters（name/status/location/changes）、events、foreshadowings（planted/resolved）、worldFacts。`,
+      `3. 输出完成后不要调用任何写入工具，用户将在面板中点击「加载快照预览」一键确认入库记忆中心。`,
+    ].join("\n")
+  }
+  return [
+    `Please extract a structured ChapterSnapshot JSON for Chapter ${targetCh} (read-only for pure-subscription Memory Center ingestion — zero write calls):`,
+    `1. Read Chapter ${targetCh} via chapter.read or draft.read (or the attached context) and align canonical character names via project.state / character.read.`,
+    `2. Output a single \`\`\`json fenced block with keys: chapterNumber (${targetCh}), summary, characters (name/status/location/changes), events, foreshadowings (planted/resolved), and worldFacts.`,
+    `3. Do NOT call any write tools; the user will click "Load Snapshot Preview" to inspect and commit into Memory Center.`,
+  ].join("\n")
+}
+
 /**
  * Generate a grounded bilingual writing instruction referencing Niko Buddy's
  * local MCP tools and Draft-first / gate-priority safety contracts.
@@ -277,6 +314,14 @@ export function buildWriterQuickActionPrompt(
     ].join("\n")
   }
 
+  if (actionId === "arc_plan") {
+    return buildArcPlanPrompt(ctx.nextChapter, isZh)
+  }
+
+  if (actionId === "extract_snapshot") {
+    return buildExtractSnapshotPrompt(ctx.currentChapter ?? ctx.nextChapter, isZh)
+  }
+
   // canon_audit — strictly read-only, works in `read` scope
   if (isZh) {
     return [
@@ -300,34 +345,25 @@ export interface AntigravityAcpQuickActionsProps {
   onSelectPrompt: (prompt: string) => void
   pendingDraftCount?: number | null
   activeProfile?: McpToolProfile | null
+  chapterOverrideRaw?: string
+  onChapterOverrideChange?: (raw: string) => void
 }
 
-export function AntigravityAcpQuickActions({
-  chapterContext,
-  disabled,
-  onSelectPrompt,
-  pendingDraftCount = null,
-  activeProfile = null,
-}: AntigravityAcpQuickActionsProps) {
-  const { t, i18n } = useTranslation()
+interface QuickActionItem {
+  id: WriterQuickActionId
+  label: string
+  roleBadge: string
+  icon: typeof FileEdit
+}
 
-  const recommendation = resolveRecommendedQuickAction({
-    chapterCount: chapterContext.chapterCount,
-    pendingDraftCount,
-    activeProfile,
-  })
-
-  const actions: Array<{
-    id: WriterQuickActionId
-    label: string
-    roleBadge: string
-    icon: typeof FileEdit
-  }> = [
+function buildQuickActionItems(
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  nextChapter: number,
+): QuickActionItem[] {
+  return [
     {
       id: "draft_next",
-      label: t("antigravityAcp.quickActions.draftNext", {
-        chapter: chapterContext.nextChapter,
-      }),
+      label: t("antigravityAcp.quickActions.draftNext", { chapter: nextChapter }),
       roleBadge: t("antigravityAcp.quickActions.roles.writer"),
       icon: FileEdit,
     },
@@ -361,8 +397,56 @@ export function AntigravityAcpQuickActions({
       roleBadge: t("antigravityAcp.quickActions.roles.guide"),
       icon: Compass,
     },
+    {
+      id: "arc_plan",
+      label: t("antigravityAcp.quickActions.arcPlan"),
+      roleBadge: t("antigravityAcp.quickActions.roles.architect"),
+      icon: GitBranch,
+    },
+    {
+      id: "extract_snapshot",
+      label: t("antigravityAcp.quickActions.extractSnapshot"),
+      roleBadge: t("antigravityAcp.quickActions.roles.canon"),
+      icon: Database,
+    },
   ]
+}
 
+export function AntigravityAcpQuickActions({
+  chapterContext,
+  disabled,
+  onSelectPrompt,
+  pendingDraftCount = null,
+  activeProfile = null,
+  chapterOverrideRaw: controlledChapterOverrideRaw,
+  onChapterOverrideChange,
+}: AntigravityAcpQuickActionsProps) {
+  const { t, i18n } = useTranslation()
+  const [localChapterOverrideRaw, setLocalChapterOverrideRaw] = useState("")
+  const chapterOverrideRaw = controlledChapterOverrideRaw ?? localChapterOverrideRaw
+  const setChapterOverrideRaw = (next: string) => {
+    if (controlledChapterOverrideRaw === undefined) {
+      setLocalChapterOverrideRaw(next)
+    }
+    onChapterOverrideChange?.(next)
+  }
+
+  const parsedOverride = Number.parseInt(chapterOverrideRaw.trim(), 10)
+  const effectiveChapterContext: InferredChapterContext =
+    Number.isSafeInteger(parsedOverride) && parsedOverride >= 1
+      ? {
+          ...chapterContext,
+          nextChapter: parsedOverride,
+          currentChapter: parsedOverride,
+        }
+      : chapterContext
+
+  const recommendation = resolveRecommendedQuickAction({
+    chapterCount: effectiveChapterContext.chapterCount,
+    pendingDraftCount,
+    activeProfile,
+  })
+  const actions = buildQuickActionItems(t, effectiveChapterContext.nextChapter)
   const lang = i18n.language || "zh"
 
   return (
@@ -385,7 +469,7 @@ export function AntigravityAcpQuickActions({
               disabled={disabled}
               title={t("antigravityAcp.quickActions.hint")}
               onClick={() =>
-                onSelectPrompt(buildWriterQuickActionPrompt(action.id, chapterContext, lang))
+                onSelectPrompt(buildWriterQuickActionPrompt(action.id, effectiveChapterContext, lang))
               }
               data-testid={`acp-quick-action-${action.id}`}
               data-recommended={isRecommended ? "true" : undefined}
@@ -412,6 +496,22 @@ export function AntigravityAcpQuickActions({
             </Button>
           )
         })}
+        <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+          <span>{t("antigravityAcp.quickActions.chapterOverrideLabel")}</span>
+          <input
+            type="number"
+            min={1}
+            max={9999}
+            inputMode="numeric"
+            disabled={disabled}
+            value={chapterOverrideRaw}
+            placeholder={String(chapterContext.nextChapter)}
+            onChange={(e) => setChapterOverrideRaw(e.target.value)}
+            aria-label={t("antigravityAcp.quickActions.chapterOverrideLabel")}
+            data-testid="acp-quick-action-chapter-input"
+            className="h-7 w-14 rounded border border-border bg-background px-1.5 text-center font-mono text-xs text-foreground"
+          />
+        </label>
         <span className="text-[11px] text-muted-foreground">
           {t("antigravityAcp.quickActions.hint")}
         </span>
@@ -423,7 +523,7 @@ export function AntigravityAcpQuickActions({
         className="text-[11px] text-muted-foreground"
       >
         {t(`antigravityAcp.quickActions.workflowHints.${recommendation.reason}`, {
-          chapter: chapterContext.nextChapter,
+          chapter: effectiveChapterContext.nextChapter,
           count: pendingDraftCount ?? 0,
         })}
       </p>

@@ -67,23 +67,37 @@ export function updateBreakpointStage(
   }
 }
 
+function sanitizeBreakpointScope(scope: string): string {
+  const sanitized = scope.trim().replace(/[^a-zA-Z0-9._-]+/g, "-")
+  return sanitized || "default"
+}
+
+function resolveTaskBreakpointPath(projectPath: string, scope?: string): string {
+  const pp = normalizePath(projectPath)
+  const trimmedScope = scope?.trim()
+  if (trimmedScope) {
+    return `${pp}/.qm/breakpoints/${sanitizeBreakpointScope(trimmedScope)}.json`
+  }
+  return `${pp}/.qm/breakpoint.json`
+}
+
 export async function saveTaskBreakpoint(
   projectPath: string,
-  breakpoint: TaskBreakpoint
+  breakpoint: TaskBreakpoint,
+  scope?: string,
 ): Promise<void> {
   const { writeFileAtomic } = await loadFsCommands()
-  const pp = normalizePath(projectPath)
-  const filePath = `${pp}/.qm/breakpoint.json`
+  const filePath = resolveTaskBreakpointPath(projectPath, scope)
   await writeFileAtomic(filePath, JSON.stringify(breakpoint, null, 2))
 }
 
 export async function loadTaskBreakpoint(
-  projectPath: string
+  projectPath: string,
+  scope?: string,
 ): Promise<TaskBreakpoint | null> {
   try {
     const { readFile, fileExists } = await loadFsCommands()
-    const pp = normalizePath(projectPath)
-    const filePath = `${pp}/.qm/breakpoint.json`
+    const filePath = resolveTaskBreakpointPath(projectPath, scope)
     const exists = await fileExists(filePath)
     if (!exists) return null
     const content = await readFile(filePath)
@@ -94,12 +108,12 @@ export async function loadTaskBreakpoint(
 }
 
 export async function clearTaskBreakpoint(
-  projectPath: string
+  projectPath: string,
+  scope?: string,
 ): Promise<void> {
   try {
     const { writeFileAtomic } = await loadFsCommands()
-    const pp = normalizePath(projectPath)
-    const filePath = `${pp}/.qm/breakpoint.json`
+    const filePath = resolveTaskBreakpointPath(projectPath, scope)
     await writeFileAtomic(filePath, JSON.stringify(null))
   } catch {
     // Ignore clear errors

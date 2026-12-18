@@ -1,23 +1,31 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 import { describe, expect, it } from "vitest"
 import {
+  CHAT_BASE_FIELD_ORDER,
+  CHAT_INTENT_FIELD_ORDER,
   CONTINUE_UNFINISHED_FIELD_ORDER,
   CONTINUE_UNFINISHED_ROLE_DIRECTIVE,
+  PROJECT_CANON_POOL_FIELD_ORDER,
   STABLE_PREFIX_FIELD_ORDER,
   STABLE_PREFIX_FORMAT_HINT,
   STABLE_PREFIX_TEXT_BASELINE,
   STABLE_PREFIX_VERSION,
   STABLE_PREFIX_VERSIONED_TEXTS,
   STABLE_SKILL_SECTION_HEADER,
+  buildCanonPoolSystemBlock,
   buildChatStablePrefix,
   buildContinueUnfinishedStablePrefix,
+  buildLayeredChatStablePrefix,
+  buildProjectCanonPool,
   buildStableAnswerRules,
   buildStableChapterOutputRules,
   buildStablePrefix,
   buildStablePrefixTraceFields,
   buildStableRoleDirective,
   canonicalizeStablePrefix,
+  composeLayeredStableSystemBlocks,
   composeStableSystemBlocks,
+  hashProjectCanonPool,
   hashStablePrefix,
 } from "./stable-prefix"
 import { sha256Text } from "@/lib/context-hub/fingerprint"
@@ -347,6 +355,7 @@ describe("STABLE_PREFIX_VERSION 与字段序快照绑定", () => {
     1: ["skillPrompt", "roleDirective", "chapterOutputRules", "answerRules", "formatHint"],
     2: ["skillPrompt", "roleDirective", "canonRulesBase", "chapterOutputRules", "answerRules", "formatHint"],
     3: ["skillPrompt", "roleDirective", "canonRulesBase", "runtimeSkills", "chapterOutputRules", "answerRules", "formatHint"],
+    4: ["skillPrompt", "roleDirective", "canonRulesBase", "runtimeSkills", "chapterOutputRules", "answerRules", "formatHint"],
   }
 
   it("当前版本的字段序必须与快照一致（加字段就要 bump + 补快照）", () => {
@@ -358,5 +367,99 @@ describe("STABLE_PREFIX_VERSION 与字段序快照绑定", () => {
     for (const version of Object.keys(STABLE_PREFIX_TEXT_BASELINE).map(Number)) {
       expect(VERSION_FIELD_ORDER[version], `版本 ${version} 缺少字段序快照`).toBeDefined()
     }
+  })
+})
+
+describe("K-05: 聊天分层稳定前缀（base / intent 独立缓存块）", () => {
+  it("base 与 intent 字段互不重叠，切换意图技能时 base 块逐字节不变", () => {
+    expect(CHAT_BASE_FIELD_ORDER).not.toContain("skillPrompt")
+    expect(CHAT_BASE_FIELD_ORDER).not.toContain("runtimeSkills")
+    expect(CHAT_INTENT_FIELD_ORDER).toEqual(["skillPrompt", "runtimeSkills"])
+
+    const qa = buildLayeredChatStablePrefix({
+      novelMode: true,
+      skillPrompt: "",
+      canonRulesBase: "## 世界规则基线\n灵气枯竭",
+      runtimeSkills: "",
+    })
+    const write = buildLayeredChatStablePrefix({
+      novelMode: true,
+      skillPrompt: "去AI腔规则",
+      canonRulesBase: "## 世界规则基线\n灵气枯竭",
+      runtimeSkills: "节奏技能",
+    })
+    expect(qa.base.text).toBe(write.base.text)
+    expect(qa.intent.text).toBe("")
+    expect(write.intent.text).toContain("去AI腔规则")
+    expect(write.intent.text).toContain("节奏技能")
+
+    const qaBlocks = composeLayeredStableSystemBlocks(qa.base, qa.intent, ["动态A"])
+    const writeBlocks = composeLayeredStableSystemBlocks(write.base, write.intent, ["动态B"])
+    expect(qaBlocks).toHaveLength(2)
+    expect(writeBlocks).toHaveLength(3)
+    expect(qaBlocks[0]).toEqual(writeBlocks[0])
+    expect(qaBlocks[0].cacheControl).toBe(true)
+    expect(writeBlocks[1].cacheControl).toBe(true)
+    expect(writeBlocks[2].cacheControl).toBeUndefined()
+    expect(writeBlocks.map((b) => b.text).join("")).toBe(
+      [write.base.text, write.intent.text, "动态B"].filter(Boolean).join("\n"),
+    )
+  })
+})
+
+describe("P1: ProjectCanonPool 热池 B 只读正典白名单与共享 BP1 块", () => {
+  it("严格按白名单顺序装配并静默丢弃未知动态字段（pack.task / taskBrief / planBlueprint）", async () => {
+    expect(PROJECT_CANON_POOL_FIELD_ORDER).toEqual([
+      "canonRulesBase",
+      "worldConstitution",
+      "styleBaseline",
+      "coreKernel",
+    ])
+
+    const poolA = buildProjectCanonPool({
+      styleBaseline: "冷峻短句",
+      canonRulesBase: "## 世界规则基线\n灵气枯竭",
+      task: "动态任务：重写第8章",
+      taskBrief: "写手任务书",
+      planBlueprint: "章节蓝图",
+      worldConstitution: "宪章A",
+    })
+    const poolB = buildProjectCanonPool({
+      canonRulesBase: "## 世界规则基线\n灵气枯竭",
+      worldConstitution: "宪章A",
+      styleBaseline: "冷峻短句",
+    })
+
+    expect(poolA.version).toBe(STABLE_PREFIX_VERSION)
+    expect(poolA.text).toBe("## 世界规则基线\n灵气枯竭\n\n宪章A\n\n冷峻短句")
+    expect(poolA.text).not.toContain("动态任务")
+    expect(poolA.text).not.toContain("写手任务书")
+    expect(poolA.text).not.toContain("章节蓝图")
+    expect(poolA.text).toBe(poolB.text)
+
+    const hashA = await hashProjectCanonPool(poolA)
+    const hashB = await hashProjectCanonPool(poolB)
+    expect(hashA).toBe(hashB)
+    expect(hashA).toMatch(/^[0-9a-f]{64}$/)
+
+    const changed = buildProjectCanonPool({ ...poolA.fields, coreKernel: "内核变更" })
+    expect(await hashProjectCanonPool(changed)).not.toBe(hashA)
+  })
+
+  it("buildCanonPoolSystemBlock 空池返回 null，非空返回不带 cacheTtl 的共享 cacheControl 块", () => {
+    expect(buildCanonPoolSystemBlock(buildProjectCanonPool({}))).toBeNull()
+    expect(buildCanonPoolSystemBlock("")).toBeNull()
+    expect(buildCanonPoolSystemBlock(undefined)).toBeNull()
+
+    const pool = buildProjectCanonPool({ canonRulesBase: "## 基线\n规则1" })
+    const blockFromPool = buildCanonPoolSystemBlock(pool)
+    const blockFromText = buildCanonPoolSystemBlock(pool.text)
+    expect(blockFromPool).toEqual({
+      type: "text",
+      text: "## 基线\n规则1\n",
+      cacheControl: true,
+    })
+    expect(blockFromPool).toEqual(blockFromText)
+    expect("cacheTtl" in (blockFromPool as Record<string, unknown>)).toBe(false)
   })
 })

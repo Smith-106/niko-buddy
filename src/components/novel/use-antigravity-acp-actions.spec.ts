@@ -926,7 +926,7 @@ describe("useAntigravityAcpMessageActions — 全分支覆盖", () => {
       hScroll.result.current.handleSnapshotIngestOpenChange(true)
       hScroll.result.current.handleSnapshotIngestOpenChange(false)
     })
-    expect(peekMainControlTabHandoff()).toBe("live")
+    expect(peekMainControlTabHandoff("C:/proj")).toBe("live")
     expect(pScroll.setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
     expect(pScroll.setActiveSettingsCategory).toHaveBeenCalledWith("novel")
     expect(pScroll.setActiveView).toHaveBeenCalledWith("lint")

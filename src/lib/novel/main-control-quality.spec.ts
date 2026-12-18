@@ -22,7 +22,7 @@ vi.mock("@/lib/llm-client", () => ({ streamChat: (...args: unknown[]) => streamC
 vi.mock("./deep-chapter-generation", () => ({ runDeepChapterGeneration: vi.fn(async () => ({ ok: true, via: "single" })) }))
 vi.mock("./consensus-writing", () => ({ runDeepChapterGenerationConsensus: vi.fn(async () => ({ ok: true, via: "consensus" })) }))
 
-const { createMainControlQualityDeps, resolveDeepChapterRunner, stripCodeFence } = await import("./main-control-quality")
+const { buildReviseMessages, createMainControlQualityDeps, resolveDeepChapterRunner, stripCodeFence } = await import("./main-control-quality")
 
 const LLM = { provider: "openai", model: "gpt-test", apiKey: "k", baseUrl: "https://example.test" } as unknown as import("@/stores/wiki-store").LlmConfig
 
@@ -67,8 +67,12 @@ describe("createMainControlQualityDeps", () => {
     })
     const deps = createMainControlQualityDeps({ projectPath: "/proj", llmConfig: LLM })
     await expect(deps.reviseChapter("原文", "把节奏调紧")).resolves.toBe("重写后的正文")
-    const [, messages] = streamChat.mock.calls[0]
+    const [, messages, , , overrides] = streamChat.mock.calls[0]
     expect(JSON.stringify(messages)).toContain("把节奏调紧")
+    expect(overrides).toMatchObject({
+      promptCacheKey: expect.stringMatching(/^niko:pool_b:/),
+      workspaceRole: "revise",
+    })
   })
 
   it("reviseChapter 空输出报错、传输错误原样抛出", async () => {
@@ -215,6 +219,59 @@ describe("createMainControlQualityDeps scoreChapter contextPack 逐维路径", (
       return { score: 9 }
     })
     await expect(deps.scoreChapter("正文")).rejects.toThrow(/核心维度失败或覆盖不足/)
+  })
+
+  it("P1: contextPack 评分先单路预热再 2 并发，透传 pool_b promptCacheKey 与 canonPool；改稿正文前置缓存且 brief 后置", async () => {
+    const events: string[] = []
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    reviewChapterDimension.mockImplementation(async ({ dimension }: { dimension: { key: string } }) => {
+      events.push(`start:${dimension.key}`)
+      if (dimension.key === "thrill") {
+        await firstGate
+      }
+      events.push(`end:${dimension.key}`)
+      return { score: 8.5 }
+    })
+    const richPack = {
+      task: "t",
+      canonRules: "灵气枯竭不可违背",
+      canonRulesBase: "灵气枯竭不可违背",
+    } as unknown as import("./context-engine").ContextPack
+    const deps = createMainControlQualityDeps({
+      projectPath: "/proj",
+      llmConfig: LLM,
+      chapterNumber: 8,
+      contextPack: richPack,
+    })
+    const pending = deps.scoreChapter("正文内容")
+    await Promise.resolve()
+    expect(events).toEqual(["start:thrill"])
+    releaseFirst()
+    await pending
+    expect(events.indexOf("end:thrill")).toBeLessThan(events.indexOf("start:consistency"))
+    for (const [args] of reviewChapterDimension.mock.calls) {
+      expect(args.promptCacheKey).toContain("pool_b")
+      expect(args.canonPool?.text).toContain("灵气枯竭不可违背")
+    }
+
+    const reviseMsgs = buildReviseMessages("待改正文A", "压缩第二段", {
+      version: 4,
+      order: ["canonRulesBase", "worldConstitution", "styleBaseline", "coreKernel"],
+      fields: { canonRulesBase: "## 基线\n灵气枯竭", worldConstitution: "", styleBaseline: "", coreKernel: "" },
+      parts: ["## 基线\n灵气枯竭"],
+      text: "## 基线\n灵气枯竭",
+    })
+    expect(Array.isArray(reviseMsgs[0]!.content)).toBe(true)
+    const sysBlocks = reviseMsgs[0]!.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+    expect(sysBlocks[0]).toEqual({ type: "text", text: "## 基线\n灵气枯竭\n", cacheControl: true })
+    const userBlocks = reviseMsgs[1]!.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+    expect(userBlocks[0]!.cacheControl).toBe(true)
+    expect(userBlocks[0]!.text).toContain("待改正文A")
+    expect(userBlocks[1]!.cacheControl).toBeUndefined()
+    expect(userBlocks[1]!.text).toContain("压缩第二段")
   })
 })
 

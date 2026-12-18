@@ -33,10 +33,16 @@ const llmConfig = {
   reasoning: { mode: "high" },
 } satisfies LlmConfig
 
+function extractMessageText(message: ChatMessage | undefined): string {
+  if (!message) return ""
+  if (typeof message.content === "string") return message.content
+  return message.content.map((block) => ("text" in block ? block.text : "")).join("\n")
+}
+
 function createDeps(): DeepOutlineGenerationDeps {
   return {
     streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
-      const prompt = messages.map((message) => String(message.content)).join("\n")
+      const prompt = messages.map((message) => extractMessageText(message)).join("\n")
       const content = prompt.includes("自检")
         ? "结论：通过\n大纲承接合理。"
         : prompt.includes("草稿")
@@ -104,7 +110,7 @@ describe("runDeepOutlineGeneration", () => {
   it("streams outline stage content into thinking while each stage is generating", async () => {
     const deps: DeepOutlineGenerationDeps = {
       streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
-        const prompt = messages.map((message) => String(message.content)).join("\n")
+        const prompt = messages.map((message) => extractMessageText(message)).join("\n")
         if (prompt.includes("自检")) {
           callbacks.onToken("结论")
           callbacks.onToken("：通过")
@@ -160,7 +166,7 @@ describe("runDeepOutlineGeneration", () => {
     const bigToken = "字".repeat(300)
     const deps: DeepOutlineGenerationDeps = {
       streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
-        const prompt = messages.map((message) => String(message.content)).join("\n")
+        const prompt = messages.map((message) => extractMessageText(message)).join("\n")
         callbacks.onToken(prompt.includes("草稿") ? bigToken : "short")
         callbacks.onDone()
       }),
@@ -179,7 +185,7 @@ describe("runDeepOutlineGeneration", () => {
     const capturedPrompts: string[] = []
     const deps: DeepOutlineGenerationDeps = {
       streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
-        capturedPrompts.push(messages.map((message) => String(message.content)).join("\n"))
+        capturedPrompts.push(messages.map((message) => extractMessageText(message)).join("\n"))
         callbacks.onToken("ok")
         callbacks.onDone()
       }),
@@ -228,7 +234,7 @@ describe("runDeepOutlineGeneration", () => {
     // skipped, final flush must still deliver the full self-check content
     const deps: DeepOutlineGenerationDeps = {
       streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
-        const prompt = messages.map((message) => String(message.content)).join("\n")
+        const prompt = messages.map((message) => extractMessageText(message)).join("\n")
         if (prompt.includes("自检")) {
           callbacks.onToken("短")
           callbacks.onToken("结论")
@@ -245,6 +251,31 @@ describe("runDeepOutlineGeneration", () => {
       deps,
     )
     expect(thinking).toContain("## 阶段4：大纲自检\n短结论")
+  })
+
+  it("P1: 三阶段均将 context 置前为 cacheControl 块并逐字节复用，阶段指令后置", async () => {
+    const captured: ChatMessage[][] = []
+    const deps: DeepOutlineGenerationDeps = {
+      streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        captured.push(messages)
+        callbacks.onToken("阶段输出")
+        callbacks.onDone()
+      }),
+    }
+    await runDeepOutlineGeneration(
+      { llmConfig, userRequest: "细化第9章", context: "全书长上下文基线" },
+      {},
+      deps,
+    )
+    expect(captured).toHaveLength(3)
+    const firstBlocks = captured[0]![0]!.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+    expect(firstBlocks[0]!.cacheControl).toBe(true)
+    expect(firstBlocks[0]!.text).toContain("全书长上下文基线")
+    expect(firstBlocks[1]!.cacheControl).toBeUndefined()
+    for (const batch of captured) {
+      const blocks = batch[0]!.content as Array<{ type: string; text: string; cacheControl?: boolean }>
+      expect(blocks[0]).toEqual(firstBlocks[0])
+    }
   })
 })
 

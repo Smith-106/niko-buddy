@@ -1,28 +1,27 @@
 /**
- * TASK-404 评估结论（2026-08-15）：6 维并行已落地（PERF-NEW-07，收益成立，无需再实施）。
- *
- * 证据（行号基于 2026-08-15 工作区实际读码）：
- * - 并行：runSixDimensionReview 内 `const settled = await Promise.all(keys.map(async (key) => ...))`
- *   （:590）—— 6 维每维独立 LLM 调用 + 独立 contextPack 只读消费，无相互依赖；串行需
- *   6 轮 LLM 往返，Promise.all 并行后墙钟从 6×LLM 降到 1×LLM。逐项 try/catch +
- *   buildFailedDimensionResult 保证单维失败（含 DimParseError 区分）不阻断其他维。
- * - UI 顺序约束：Promise.all 保序 → settled 数组顺序 = keys（缺省 SIX_REVIEW_DIMENSION_ORDER）；
- *   后续 `for (const { key, result, error } of settled)`（:636-651）按该顺序回填 results 并
- *   按序触发 onDimensionResult / onDimensionThinking，UI 收到即规范六维顺序，顺序约束已满足。
- * - 批量进度：onDimensionProgress 在并行启动时触发一次（:580，“六维审查并行启动”）；各维实时
- *   进度由 onDimensionThinking 流式覆盖（每维 token 即回调）。Promise.all 语义下“已完成 n/6”
- *   计数无增量信息（全部完成后才统一回填），不构成功能缺口，故不补计数。
- * - 同形孪生：与 context-data-sources.ts PERF-NEW-03 / context-engine.ts runVectorSearch 同形
- *   （PAT-G2：单点并行化须镜像同形 sibling），spec 断言 Object.keys(results) === 六维规范序。
+ * 六维审查调度说明：
+ * - 1 路预热 + 5 路并发：runSixDimensionReview 先选 1 个共享主模型且非机械短路的维度完成首轮调用，
+ *   写入共享前缀（system + user[0] cacheControl）缓存，再以 Promise.all 并发其余 5 维，
+ *   消除 6 路同时冷启动导致的 5× 缓存写溢价，同时将总墙钟控制在 ~2×LLM（而非全串行 6×LLM）。
+ * - 容错隔离：单维内部逐项 try/catch + buildFailedDimensionResult，预热路失败不阻断其余 5 维。
+ * - UI 顺序约束：并发结算后按原始 keys（缺省 SIX_REVIEW_DIMENSION_ORDER）重排 settled，
+ *   后续按序回填 results 并触发 onDimensionResult / onDimensionThinking，确保 UI 恒为规范六维顺序。
  */
 import { streamChat, streamChatWithFailover, combineAbortSignals, type StreamCallbacks } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-providers"
-import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import { buildPoolBCacheKey } from "@/lib/prompt-cache-key"
+import {
+  buildCanonPoolSystemBlock,
+  buildProjectCanonPool,
+  type ProjectCanonPool,
+} from "@/lib/stable-prefix"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
 
 import { logger, toErrorMessage } from "@/lib/utils"
 import { buildContextPack, type ContextPack } from "./context-engine"
+import { renderCanonRulesBaseForStablePrefix } from "./context-engine-prompt"
+import { assertBlindReviewIsolation } from "./blind-review-isolation"
 import { buildMeasurementFingerprint } from "./measurement-fingerprint"
 import { createLiteraryExperimentProtocol } from "./literary-experiment-protocol"
 import { getNovelRoleTemperature, resolveConsensusModels, resolveNovelModel, resolveOptionalRoleModel } from "./model-resolver"
@@ -328,6 +327,9 @@ export async function reviewChapterDimension({
   contextTokenBudget,
   promptCacheKey,
   traceRunId,
+  canonPool,
+  debateSuffix,
+  skipJsonRepair,
 }: {
   llmConfig: LlmConfig
   contextPack: ContextPack
@@ -352,22 +354,31 @@ export async function reviewChapterDimension({
   contextTokenBudget?: number
   promptCacheKey?: string
   traceRunId?: string
+  /** P1 热池 B：项目级共享只读正典热池（BP1，跨写/审/改逐字节恒定）。 */
+  canonPool?: ProjectCanonPool
+  /** P1 共识辩论轮附加后缀（拼接在 user 非缓存后缀末尾，保持 system 与 user[0] 零漂移）。 */
+  debateSuffix?: string
+  /** 辩论轮等容错调用可关闭二次 JSON 修复请求，解析失败直接上抛由外层降级。 */
+  skipJsonRepair?: boolean
 }): Promise<DimensionReviewResult> {
   callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, "正在读取上下文..."))
+  const hasCanonPool = Boolean(canonPool?.text)
   const sharedPrefix = buildSharedDimensionReviewPrefix(contextPack, chapterContent, {
     hardInjectEnabled: novelConfig?.hardInjectEnabled,
     contextTokenBudget,
+    ...(hasCanonPool ? { excludeCanonRulesBase: true } : {}),
   })
   const dimensionSuffix = buildDimensionSpecificPromptSuffix(dimension, {
     goldAnchors,
     goldReadinessHint,
     skillHookPromptFragments,
   })
+  const effectiveSuffix = debateSuffix ? `${dimensionSuffix}${debateSuffix}` : dimensionSuffix
   const sharedPrefixWithUntrustedSkills = reviewUntrustedSkillsPrompt?.trim()
     ? `${sharedPrefix}\n\n${reviewUntrustedSkillsPrompt.trim()}`
     : sharedPrefix
   const buildUserBlocks = (suffixText: string): ChatMessage["content"] => [
-    { type: "text", text: `${sharedPrefixWithUntrustedSkills}\n\n`, cacheControl: true },
+    { type: "text", text: `${sharedPrefixWithUntrustedSkills}\n\n`, cacheControl: true, cacheTtl: "5m" },
     { type: "text", text: suffixText },
   ]
   const hasUntrustedReviewSkills = Boolean(reviewUntrustedSkillsPrompt?.trim())
@@ -376,7 +387,7 @@ export async function reviewChapterDimension({
   const singleStepText = await runDimensionStage(
     llmConfig,
     dimension,
-    buildUserBlocks(dimensionSuffix),
+    buildUserBlocks(effectiveSuffix),
     callbacks,
     signal,
     novelConfig,
@@ -384,18 +395,19 @@ export async function reviewChapterDimension({
     promptCacheKey,
     traceRunId,
     hasUntrustedReviewSkills,
+    canonPool,
   )
   try {
     return parseDimensionReviewResult(dimension, singleStepText, singleStepText)
   } catch (err) {
-    if (!isDimensionJsonParseFailure(err) || signal?.aborted) {
+    if (skipJsonRepair || !isDimensionJsonParseFailure(err) || signal?.aborted) {
       throw err
     }
   }
 
   // 单次降级修复：仅在首轮输出纯分析未附有效 JSON 时触发一次补全，绝不循环重试。
   const repairSuffix = [
-    dimensionSuffix,
+    effectiveSuffix,
     "",
     "阶段分析结果：",
     singleStepText,
@@ -414,6 +426,7 @@ export async function reviewChapterDimension({
     promptCacheKey,
     traceRunId,
     hasUntrustedReviewSkills,
+    canonPool,
   )
   return parseDimensionReviewResult(dimension, finalText, singleStepText)
 }
@@ -620,6 +633,7 @@ async function evaluateSingleSixDimension(params: {
   reviewContextTokenBudget?: number
   reviewCacheKey: string
   traceRunId?: string
+  canonPool?: ProjectCanonPool
   callbacks: SixDimensionReviewCallbacks
 }) {
   const {
@@ -640,6 +654,7 @@ async function evaluateSingleSixDimension(params: {
     reviewContextTokenBudget,
     reviewCacheKey,
     traceRunId,
+    canonPool,
     callbacks,
   } = params
   const dimension = SIX_REVIEW_DIMENSIONS[key]
@@ -671,6 +686,7 @@ async function evaluateSingleSixDimension(params: {
         ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
         ...(reviewUntrustedSkillsPrompt ? { reviewUntrustedSkillsPrompt } : {}),
         ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
+        ...(canonPool ? { canonPool } : {}),
         promptCacheKey: reviewCacheKey,
         ...(traceRunId ? { traceRunId } : {}),
       })
@@ -697,6 +713,7 @@ async function evaluateSingleSixDimension(params: {
       ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
       ...(reviewUntrustedSkillsPrompt ? { reviewUntrustedSkillsPrompt } : {}),
       ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
+      ...(canonPool ? { canonPool } : {}),
       promptCacheKey: reviewCacheKey,
       ...(traceRunId ? { traceRunId } : {}),
       callbacks: {
@@ -710,6 +727,28 @@ async function evaluateSingleSixDimension(params: {
     // F-003 (ISS-20260705-020): distinguish JSON parse failure from runtime/stream error.
     return { key, result: null, error: error as Error, model: dimModelLabel }
   }
+}
+
+function pickWarmupDimensionIndex(
+  keys: readonly SixReviewDimensionKey[],
+  hasMechanicalContinuity: boolean,
+  novelConfig: NovelConfig,
+): number {
+  if (keys.length <= 1) return -1
+  const nonShortCircuitIndices: number[] = []
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i] === "continuity" && hasMechanicalContinuity) continue
+    nonShortCircuitIndices.push(i)
+  }
+  if (nonShortCircuitIndices.length <= 1) return -1
+  const hasCustomCanonAuditModel = Boolean(novelConfig.canonAuditModel?.trim())
+  const isConsensus = (key: SixReviewDimensionKey) =>
+    novelConfig.consensusEnabled && (novelConfig.consensusReviewModels[key]?.length ?? 0) > 0
+  const preferred = nonShortCircuitIndices.find((idx) => {
+    const key = keys[idx]!
+    return !isConsensus(key) && (!hasCustomCanonAuditModel || !isCanonAuditDimension(key))
+  })
+  return preferred ?? nonShortCircuitIndices[0] ?? -1
 }
 
 export async function runSixDimensionReview({
@@ -785,7 +824,9 @@ export async function runSixDimensionReview({
     contextPack,
   )
 
-  const reviewCacheKey = buildPromptCacheKey({ projectPath, scope: "review_6dim", chapterNumber })
+  const reviewCacheKey = buildPoolBCacheKey(projectPath)
+  const canonRulesBase = renderCanonRulesBaseForStablePrefix(contextPack)
+  const canonPool = canonRulesBase ? buildProjectCanonPool({ canonRulesBase }) : undefined
   const results: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}
   const keys = dimensionKeys ?? SIX_REVIEW_DIMENSION_ORDER
   callbacks.onDimensionProgress?.(keys[0], "六维审查并行启动")
@@ -805,30 +846,32 @@ export async function runSixDimensionReview({
   )
   const hasMechanicalContinuity = !hasMechanicalDegraded && validMechanicalEntries.length > 0
 
-  const settled = await Promise.all(
-    keys.map((key) =>
-      evaluateSingleSixDimension({
-        key,
-        hasMechanicalContinuity,
-        validMechanicalEntries,
-        injectedNovelConfig,
-        resolvedBaseLlmConfig,
-        llmConfigResolved,
-        contextPack,
-        chapterContent,
-        signal,
-        goldAnchors,
-        goldReadinessHint,
-        skillHookPromptFragments,
-        reviewSkillsPrompt,
-        reviewUntrustedSkillsPrompt,
-        reviewContextTokenBudget,
-        reviewCacheKey,
-        traceRunId,
-        callbacks,
-      }),
-    ),
-  )
+  const evaluateDimension = (key: SixReviewDimensionKey) =>
+    evaluateSingleSixDimension({
+      key,
+      hasMechanicalContinuity,
+      validMechanicalEntries,
+      injectedNovelConfig,
+      resolvedBaseLlmConfig,
+      llmConfigResolved,
+      contextPack,
+      chapterContent,
+      signal,
+      goldAnchors,
+      goldReadinessHint,
+      skillHookPromptFragments,
+      reviewSkillsPrompt,
+      reviewUntrustedSkillsPrompt,
+      reviewContextTokenBudget,
+      reviewCacheKey,
+      traceRunId,
+      canonPool,
+      callbacks,
+    })
+
+  // 1 路预热 + 5 路并发：先由单路写入共享前缀缓存，待其完成后再并发其余维度，消除 6 路冷并发的 5× 写溢价。
+  const warmupIndex = pickWarmupDimensionIndex(keys, hasMechanicalContinuity, injectedNovelConfig)
+  const settled = await settleDimensionsWithWarmup(keys, warmupIndex, evaluateDimension)
   for (const { key, result, error, model } of settled) {
     if (result) {
       results[key] = result
@@ -853,19 +896,44 @@ export async function runSixDimensionReview({
   return results
 }
 
-async function runDimensionStage(
-  llmConfig: LlmConfig,
-  dimension: SixReviewDimensionDefinition,
-  userPrompt: ChatMessage["content"],
-  callbacks: DimensionReviewCallbacks,
-  signal?: AbortSignal,
-  novelConfig?: NovelConfig,
-  reviewSkillsPrompt?: string,
-  promptCacheKey?: string,
-  traceRunId?: string,
-  hasUntrustedReviewSkills = false,
-): Promise<string> {
-  // 保持六维共享的 system 消息逐字节一致（通用审稿角色 + review extra + 可信内置 reviewSkillsPrompt + 静态隔离声明），
+export async function settleDimensionsWithWarmup<T>(
+  keys: readonly SixReviewDimensionKey[],
+  warmupIndex: number,
+  evaluateDimension: (key: SixReviewDimensionKey) => Promise<T>,
+): Promise<T[]> {
+  if (warmupIndex < 0) {
+    return Promise.all(keys.map(evaluateDimension))
+  }
+  const warmupResult = await evaluateDimension(keys[warmupIndex]!)
+  const remainingEntries = keys
+    .map((key, index) => ({ key, index }))
+    .filter(({ index }) => index !== warmupIndex)
+  const remainingResults = await Promise.all(
+    remainingEntries.map(async ({ key, index }) => ({ index, settled: await evaluateDimension(key) })),
+  )
+  const settled = new Array<T>(keys.length)
+  settled[warmupIndex] = warmupResult
+  for (const item of remainingResults) {
+    settled[item.index] = item.settled
+  }
+  return settled
+}
+
+export function buildDimensionReviewMessages(params: {
+  novelConfig?: NovelConfig
+  reviewSkillsPrompt?: string
+  hasUntrustedReviewSkills?: boolean
+  canonPool?: ProjectCanonPool
+  userPrompt: ChatMessage["content"]
+}): ChatMessage[] {
+  const {
+    novelConfig,
+    reviewSkillsPrompt,
+    hasUntrustedReviewSkills = false,
+    canonPool,
+    userPrompt,
+  } = params
+  // 保持六维共享的 system 消息逐字节一致（BP1 ProjectCanonPool + 通用审稿角色 + review extra + 可信内置技能），
   // 避免逐维度 label / universalRules 破坏 Anthropic 与 OpenAI 跨 6 维前缀缓存命中。
   const baseSystemText = appendTaskExtraSection(
     "你是专业网文审稿编辑，当前负责对指定维度开展独立审查。输出必须使用中文。",
@@ -877,11 +945,39 @@ async function runDimensionStage(
     trustedSkillsText,
     hasUntrustedReviewSkills ? RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE : "",
   ].filter(Boolean)
-  const systemContent =
-    trustedSkillsText || hasUntrustedReviewSkills
+  const canonBlock = buildCanonPoolSystemBlock(canonPool)
+  const systemContent: ChatMessage["content"] = canonBlock
+    ? [canonBlock, { type: "text" as const, text: systemParts.join("\n\n") }]
+    : trustedSkillsText || hasUntrustedReviewSkills
       ? [{ type: "text" as const, text: systemParts.join("\n\n"), cacheControl: true }]
       : baseSystemText
-  const messages: ChatMessage[] = [{ role: "system", content: systemContent }, { role: "user", content: userPrompt }]
+  return [
+    { role: "system", content: systemContent },
+    { role: "user", content: userPrompt },
+  ]
+}
+
+async function runDimensionStage(
+  llmConfig: LlmConfig,
+  dimension: SixReviewDimensionDefinition,
+  userPrompt: ChatMessage["content"],
+  callbacks: DimensionReviewCallbacks,
+  signal?: AbortSignal,
+  novelConfig?: NovelConfig,
+  reviewSkillsPrompt?: string,
+  promptCacheKey?: string,
+  traceRunId?: string,
+  hasUntrustedReviewSkills = false,
+  canonPool?: ProjectCanonPool,
+): Promise<string> {
+  const messages = buildDimensionReviewMessages({
+    novelConfig,
+    reviewSkillsPrompt,
+    hasUntrustedReviewSkills,
+    canonPool,
+    userPrompt,
+  })
+  assertBlindReviewIsolation(messages, canonPool?.text ? { canonPoolText: canonPool.text } : undefined)
   let result = ""
   let streamError: Error | null = null
   // 六维并行流式思考节流（200ms 窗口 + 12k 字符上限），消除 6 维并发 180-360 Hz 推流风暴。
@@ -923,7 +1019,7 @@ async function runDimensionStage(
     await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
       temperature: getNovelRoleTemperature(roleKey),
       reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
-      utilityRole: "review",
+      utilityRole: "review", workspaceRole: "review",
       jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
       ...(promptCacheKey ? { promptCacheKey } : {}),
       ...(traceRunId ? { traceRunId } : {}),

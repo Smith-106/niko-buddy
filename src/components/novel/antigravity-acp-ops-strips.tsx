@@ -5,6 +5,7 @@ import type { Dispatch, SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { AlertTriangle } from "lucide-react"
 import type {
+  AcpExtraMcpServerSpec,
   AcpStatusSnapshot,
   McpToolProfile,
   WriterPluginGlobalResult,
@@ -15,6 +16,7 @@ import type { WikiState } from "@/stores/wiki-store"
 import type { DetectResult, LocalMcpStatus } from "./antigravity-acp-view-helpers"
 import {
   AcpCliConnectionCard,
+  AcpExternalMcpBridgeCard,
   AcpMcpReadinessStrip,
   AcpMemoryModeBanner,
   AcpWriterPluginCard,
@@ -29,6 +31,8 @@ export interface AntigravityAcpOpsPanelProps {
   displayedMcpProfile: McpToolProfile
   effectiveParentRepoWarning: string | null
   enableHttpMcp: boolean
+  enabledExtraMcpNames?: readonly string[]
+  externalMcpCandidates?: AcpExtraMcpServerSpec[]
   globalDisableCommand: string
   globalEnableCommand: string
   globalInstallResult: WriterPluginGlobalResult | null
@@ -51,6 +55,7 @@ export interface AntigravityAcpOpsPanelProps {
   mcpStatus: LocalMcpStatus | null
   memoryModeInfo: AntigravityMemoryModeInfo
   onAllowWriterFullLegacyChange: (allow: boolean) => void
+  onToggleExternalMcp?: (name: string, enabled: boolean) => void
   openExternalControlSettings: () => void
   openManualSnapshotIngest: () => void
   openModelRoutes: () => void
@@ -128,6 +133,21 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
         t={t}
         workspacePath={props.workspacePath}
       />
+
+      {props.externalMcpCandidates && props.externalMcpCandidates.length > 0 && props.onToggleExternalMcp && (
+        <AcpExternalMcpBridgeCard
+          busy={props.busy}
+          candidates={props.externalMcpCandidates}
+          enabledNames={props.enabledExtraMcpNames ?? []}
+          hasActiveSession={Boolean(props.connected && props.activeSessionId)}
+          isReviewerSlot={props.isReviewerSlot}
+          onRebuildSession={() => void props.handleRebuildSessionWithMcp()}
+          onToggleServer={props.onToggleExternalMcp}
+          prompting={props.prompting}
+          t={t}
+          workspaceReady={Boolean(props.workspacePath.trim())}
+        />
+      )}
 
       <AcpMemoryModeBanner
         hasProjectPath={hasProjectPath}

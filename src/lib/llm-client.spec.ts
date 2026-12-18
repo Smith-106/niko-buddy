@@ -2542,7 +2542,7 @@ describe("STD-W2-03: subscribeLlmRequestTrace 订阅归因、异常隔离与 tra
       getLlmRequestTraceSnapshot,
       __resetRequestTraceCollectorForTest,
     } = await import("./llm-client")
-    const { LlmRequestTraceCollector } = await import("./llm-request-trace")
+    const { LlmRequestTraceCollector, MAX_LLM_REQUEST_CACHE_TRACES } = await import("./llm-request-trace")
     __resetRequestTraceCollectorForTest()
 
     const capturedBodies: Array<Record<string, unknown>> = []
@@ -2580,11 +2580,12 @@ describe("STD-W2-03: subscribeLlmRequestTrace 订阅归因、异常隔离与 tra
     })
     const baselineFingerprint = getLlmRequestTraceSnapshot().requests[0]?.prefixFingerprint
 
-    // 发送外来 traceRunId 与其余 35 次 target 请求，检验过滤隔离与 >32 无截断
+    // 发送外来 traceRunId 与其余 MAX+3 次 target 请求，检验过滤隔离与 >MAX 无截断
     await streamChat(llmConfig(), messages, makeCallbacks() as never, undefined, {
       traceRunId: "run-other",
     })
-    for (let i = 0; i < 35; i++) {
+    const extraTargetCalls = MAX_LLM_REQUEST_CACHE_TRACES + 3
+    for (let i = 0; i < extraTargetCalls; i++) {
       await streamChat(llmConfig(), messages, makeCallbacks() as never, undefined, {
         traceRunId: "run-target",
       })
@@ -2599,15 +2600,15 @@ describe("STD-W2-03: subscribeLlmRequestTrace 订阅归因、异常隔离与 tra
     })
 
     const targetSnap = runCollector.snapshot()
-    expect(targetSnap.requests).toHaveLength(36)
+    expect(targetSnap.requests).toHaveLength(1 + extraTargetCalls)
     expect(targetSnap.omittedRequestCount).toBe(0)
     expect(targetSnap.requests.every((r) => r.traceRunId === "run-target")).toBe(true)
     expect(targetSnap.requests[0].savedTokens).toBe(300)
     expect(targetSnap.requests[0].prefixFingerprint).toBe(baselineFingerprint)
 
-    // 全局 32 条环形缓冲依然封顶 32 且仅存最近 32 条
+    // 全局环形缓冲封顶 MAX_LLM_REQUEST_CACHE_TRACES（128）且仅存最近 128 条
     const globalSnap = getLlmRequestTraceSnapshot()
-    expect(globalSnap.requests).toHaveLength(32)
+    expect(globalSnap.requests).toHaveLength(MAX_LLM_REQUEST_CACHE_TRACES)
     expect(globalSnap.omittedRequestCount).toBe(6)
 
     // 验证 traceRunId 绝不进入任何序列化 HTTP 请求体
@@ -3303,5 +3304,141 @@ describe("DEF-W2-043: HTTP 200 SSE 流内错误帧与全坏 JSON 帧 fail-closed
     expect(metrics.length).toBeGreaterThanOrEqual(1)
     const last = metrics[metrics.length - 1]
     expect(last?.cache?.prefixFingerprint).toMatch(/^[a-f0-9]{64}$/)
+  })
+})
+
+describe("P0-1 缓存命中率零值透传回归（消除 LlmCacheStatsCard 虚高趋近 100%）", () => {
+  it("OpenAI 冷未命中（cached_tokens=0）+ 热命中（cached_tokens=800）统计为 1/2 = 50%，不再漏计未命中", async () => {
+    const { getLlmRequestTraceSnapshot, __resetRequestTraceCollectorForTest } = await import("./llm-client")
+    const { summarizeLlmCacheHits } = await import("./llm-request-trace")
+    __resetRequestTraceCollectorForTest()
+
+    let callIdx = 0
+    setupHttpFetch((() => {
+      callIdx += 1
+      const cached = callIdx === 1 ? 0 : 800
+      return Promise.resolve(
+        streamResponse(sseLines(openAiToken("ok"), openAiUsageWithCache(1000, 20, cached), "data: [DONE]")),
+      )
+    }) as typeof fetch)
+
+    const messages = [
+      { role: "system" as const, content: "稳定系统前缀" },
+      { role: "user" as const, content: "正文" },
+    ]
+    await streamChat(llmConfig(), messages, makeCallbacks() as never)
+    await streamChat(llmConfig(), messages, makeCallbacks() as never)
+
+    const snap = getLlmRequestTraceSnapshot()
+    expect(snap.requests).toHaveLength(2)
+    expect(snap.requests[0].cacheHit).toBe(false)
+    expect(snap.requests[0].cacheReadTokens).toBe(0)
+    expect(snap.requests[1].cacheHit).toBe(true)
+    expect(snap.requests[1].cacheReadTokens).toBe(800)
+
+    const summary = summarizeLlmCacheHits(snap.requests)
+    expect(summary.requests).toBe(2)
+    expect(summary.hits).toBe(1)
+    expect(summary.misses).toBe(1)
+    expect(summary.hitRatePct).toBe(50)
+  })
+
+  it("Anthropic 冷写（cache_read=0, cache_creation=800）+ 热读（cache_read=800）正确计入 50% 命中率与写入溢价", async () => {
+    const { getLlmRequestTraceSnapshot, __resetRequestTraceCollectorForTest } = await import("./llm-client")
+    const { summarizeLlmCacheHits } = await import("./llm-request-trace")
+    __resetRequestTraceCollectorForTest()
+
+    let callIdx = 0
+    setupHttpFetch((() => {
+      callIdx += 1
+      const startFrame = callIdx === 1
+        ? anthropicUsage(200, 0, 0, 800)
+        : anthropicUsage(200, 0, 800, 0)
+      const deltaFrame = `data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "ok" } })}`
+      const stopFrame = `data: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: 15 } })}`
+      return Promise.resolve(streamResponse(sseLines(startFrame, deltaFrame, stopFrame)))
+    }) as typeof fetch)
+
+    const cfg = llmConfig({ provider: "anthropic", model: "claude-sonnet-4-6" })
+    const messages = [
+      { role: "system" as const, content: [{ type: "text" as const, text: "稳定系统前缀", cacheControl: true }] },
+      { role: "user" as const, content: "正文" },
+    ]
+    await streamChat(cfg, messages, makeCallbacks() as never)
+    await streamChat(cfg, messages, makeCallbacks() as never)
+
+    const snap = getLlmRequestTraceSnapshot()
+    expect(snap.requests).toHaveLength(2)
+    expect(snap.requests[0].cacheHit).toBe(false)
+    expect(snap.requests[0].cacheReadTokens).toBe(0)
+    expect(snap.requests[0].cacheWriteTokens).toBe(800)
+    expect(snap.requests[1].cacheHit).toBe(true)
+    expect(snap.requests[1].cacheReadTokens).toBe(800)
+
+    const summary = summarizeLlmCacheHits(snap.requests)
+    expect(summary.requests).toBe(2)
+    expect(summary.hits).toBe(1)
+    expect(summary.misses).toBe(1)
+    expect(summary.hitRatePct).toBe(50)
+  })
+
+  it("同流末尾出现 cached_tokens=0 帧时不覆盖先前已捕获的正数缓存命中", async () => {
+    const { getLlmRequestTraceSnapshot, __resetRequestTraceCollectorForTest } = await import("./llm-client")
+    __resetRequestTraceCollectorForTest()
+
+    setupHttpFetch((() =>
+      Promise.resolve(
+        streamResponse(
+          sseLines(
+            openAiToken("ok"),
+            openAiUsageWithCache(1000, 10, 600),
+            openAiUsageWithCache(1000, 20, 0),
+            "data: [DONE]",
+          ),
+        ),
+      )) as typeof fetch)
+
+    await streamChat(llmConfig(), [{ role: "user", content: "hi" }], makeCallbacks() as never)
+
+    const snap = getLlmRequestTraceSnapshot()
+    expect(snap.requests).toHaveLength(1)
+    expect(snap.requests[0].cacheHit).toBe(true)
+    expect(snap.requests[0].cacheReadTokens).toBe(600)
+  })
+
+  it("K-01: streamChat 请求级 promptCacheTtl='1h' 覆盖在 5m 默认配置下同步下发 anthropic-beta 头与 ttl:'1h'，且不泄漏 workspaceRole", async () => {
+    const captured: Array<{ headers: Record<string, string>; body: Record<string, unknown> }> = []
+    setupHttpFetch((async (_url: string | URL | Request, init?: RequestInit) => {
+      captured.push({
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      })
+      return streamResponse(
+        sseLines(
+          `data: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "ok" } })}`,
+          `data: ${JSON.stringify({ type: "message_stop" })}`,
+        ),
+      )
+    }) as typeof fetch)
+
+    const cfg = llmConfig({ provider: "anthropic", model: "claude-sonnet-4-6", promptCacheTtl: "5m" })
+    const messages = [
+      { role: "system" as const, content: [{ type: "text" as const, text: "稳定系统前缀", cacheControl: true }] },
+      { role: "user" as const, content: [{ type: "text" as const, text: "尾块", cacheControl: true, cacheTtl: "5m" as const }] },
+    ]
+    await streamChat(cfg, messages, makeCallbacks() as never, undefined, {
+      promptCacheTtl: "1h",
+      workspaceRole: "main_control",
+    })
+
+    expect(captured).toHaveLength(1)
+    expect(captured[0]!.headers["anthropic-beta"]).toBe("extended-cache-ttl-2025-04-11")
+    expect(JSON.stringify(captured[0]!.body)).not.toContain("workspaceRole")
+    expect(captured[0]!.body.system).toEqual([
+      { type: "text", text: "稳定系统前缀", cache_control: { type: "ephemeral", ttl: "1h" } },
+    ])
+    expect((captured[0]!.body.messages as Array<{ content: unknown }>)[0]?.content).toEqual([
+      { type: "text", text: "尾块", cache_control: { type: "ephemeral" } },
+    ])
   })
 })

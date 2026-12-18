@@ -2384,6 +2384,7 @@ describe("13. main-control-closure-tools uncovered branches", () => {
       bodySha256: "a".repeat(64),
       recordedAt: "2026-12-01T00:00:00Z",
       reviewerRole: "isolated_reviewer",
+      independentSlot: true,
       gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
       overallVerdict: "pass",
       blockingGate: null,

@@ -14,6 +14,12 @@ import { finalizeChapterFrontmatterBlock } from "./formal-writeback"
 import { withProjectLock } from "./novel-locks"
 
 const DRAFT_ID = /^[a-zA-Z0-9_-]+$/
+const BASE_SNAPSHOT_SHA256 = /^[a-f0-9]{64}$/
+
+/** 计算正式章基底快照 SHA-256（64 位小写 hex），供 `base_snapshot_id` 乐观锁比对。 */
+export function computeBaseSnapshotId(text: string): Promise<string> {
+  return computeCheckpointDigest(text)
+}
 
 function generateDraftId(): string {
   return `draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -45,6 +51,9 @@ function buildDraftContent(draft: ChapterDraft): string {
   if (typeof draft.revisionRound === "number" && Number.isInteger(draft.revisionRound) && draft.revisionRound >= 1) {
     metaLines.push(`revision_round: ${draft.revisionRound}`)
   }
+  if (typeof draft.baseSnapshotId === "string" && BASE_SNAPSHOT_SHA256.test(draft.baseSnapshotId)) {
+    metaLines.push(`base_snapshot_id: ${draft.baseSnapshotId}`)
+  }
   // 截断稿只在持久化层留 trace：采纳决策点必须能看出「这是截断稿，不是完整章」。
   if (draft.partial) metaLines.push("partial: true")
   if (draft.adoptionGate) {
@@ -65,6 +74,7 @@ export async function writeDraft(
     adoptionGate?: DraftGateStatus
     parentDraftId?: string
     revisionRound?: number
+    baseSnapshotId?: string
   },
 ): Promise<ChapterDraft> {
   await ensureDraftsDir(projectPath)
@@ -82,6 +92,10 @@ export async function writeDraft(
     typeof meta?.revisionRound === "number" && Number.isInteger(meta.revisionRound) && meta.revisionRound >= 1
       ? meta.revisionRound
       : undefined
+  const baseSnapshotId =
+    typeof meta?.baseSnapshotId === "string" && BASE_SNAPSHOT_SHA256.test(meta.baseSnapshotId)
+      ? meta.baseSnapshotId
+      : undefined
   const draft: ChapterDraft = {
     id: generateDraftId(),
     chapterName,
@@ -92,6 +106,7 @@ export async function writeDraft(
     sourceMessageId: meta?.sourceMessageId,
     ...(parentDraftId ? { parentDraftId } : {}),
     ...(revisionRound !== undefined ? { revisionRound } : {}),
+    ...(baseSnapshotId ? { baseSnapshotId } : {}),
     ...(partial ? { partial: true } : {}),
     ...(adoptionGate ? { adoptionGate } : {}),
   }
@@ -199,6 +214,8 @@ function parseStoredDraft(text: string, fallbackId: string): ChapterDraft | null
         ? Number(raw.revision_round.trim())
         : NaN
   const revisionRound = Number.isSafeInteger(rawRevisionRound) && rawRevisionRound >= 1 ? rawRevisionRound : undefined
+  const rawBaseSnapshotId = typeof raw.base_snapshot_id === "string" ? raw.base_snapshot_id.trim() : ""
+  const baseSnapshotId = BASE_SNAPSHOT_SHA256.test(rawBaseSnapshotId) ? rawBaseSnapshotId : undefined
   return {
     id,
     chapterName,
@@ -209,6 +226,7 @@ function parseStoredDraft(text: string, fallbackId: string): ChapterDraft | null
     sourceMessageId: raw.source_message_id ? String(raw.source_message_id) : undefined,
     ...(parentDraftId ? { parentDraftId } : {}),
     ...(revisionRound !== undefined ? { revisionRound } : {}),
+    ...(baseSnapshotId ? { baseSnapshotId } : {}),
     ...(partial ? { partial: true } : {}),
     ...(adoptionGate ? { adoptionGate } : {}),
   }
@@ -343,6 +361,26 @@ export async function readChapterDraftById(
   }
 }
 
+export interface ChapterDraftSummary extends Omit<ChapterDraft, "content"> {
+  readonly hasContent: boolean
+  readonly contentLength: number
+}
+
+export async function listChapterDraftSummaries(
+  projectPath: string,
+  deps: DraftManagerDeps = defaultDeps,
+): Promise<ChapterDraftSummary[]> {
+  const drafts = await listChapterDrafts(projectPath, deps)
+  return drafts.map(({ content, ...meta }) => {
+    const trimmedLen = content.trim().length
+    return {
+      ...meta,
+      hasContent: trimmedLen > 0,
+      contentLength: trimmedLen,
+    }
+  })
+}
+
 export async function listChapterDrafts(
   projectPath: string,
   deps: DraftManagerDeps = defaultDeps,
@@ -408,6 +446,8 @@ export async function acceptChapterDraft(
     formalChapterPath: string
     confirmed: boolean
     expectedDraftContent?: string
+    /** 为 true 时跳过 baseSnapshotId 基底一致性校验，强制覆写正式章。 */
+    force?: boolean
   },
   deps: DraftManagerDeps = defaultDeps,
 ): Promise<{ formalChapterPath: string }> {
@@ -451,6 +491,11 @@ export async function acceptChapterDraft(
       throw new Error(i18n.t("mainControl.draftWrongChapter"))
     }
     const existing = await deps.fileExists(target) ? await readExactMarkdown(target, deps) : null
+    if (draft.baseSnapshotId && input.force !== true) {
+      if (existing === null || await computeBaseSnapshotId(existing) !== draft.baseSnapshotId) {
+        throw new Error("草稿基底已过期：正式章在草稿生成后已被修改，请重新生成草稿或确认强制覆盖")
+      }
+    }
     const header = existing === null ? null : parseFrontmatter(existing.replace(/^\uFEFF/, ""))
     const existingNumber = parseChapterNumber(header?.frontmatter?.chapter_number)
     if (gated) {

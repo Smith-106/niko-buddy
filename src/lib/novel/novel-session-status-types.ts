@@ -93,6 +93,10 @@ export interface ExternalDraftStatusEntry {
   decision_gates: DeepChapterDecisionGates
   draft_auto_arm?: DraftAutoArmStatus
   dimension_results?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  /** 记录该次审阅结论的 MCP 档位（如 "reviewer" 独立只读槽 vs "full-legacy"），用于 UI 三权溯源核验。 */
+  reviewer_profile?: string
+  /** 记录该次审阅结论的角色名（如 "canon_auditor" / "literary_critic"）。 */
+  reviewer_role?: string
   revision_round?: number
   updated_at: string
   accepted_at?: string

@@ -1365,4 +1365,74 @@ describe("P1-1 盲续写训练规则 Draft-first 暂存、人工采纳与 RuleSt
     }
     expect(afterIdentical.entries).toHaveLength(2)
   })
+
+  it("C-06: hydrateReviewFindings 按 draftId 与 chapterNumber 隔离，拒绝跨草稿/跨章 findings 污染采纳后分析", async () => {
+    const store = new Map<string, string>()
+    const formalPath = "/proj/wiki/chapters/chapter-5.md"
+    store.set(formalPath, "林渊站在城门口。\n\n显然这一切都在预料之中。")
+    // status.json 顶层属于另一草稿（draft_other / 第 2 章），外部槽持有 draft_ch5 自身审阅结论
+    store.set(
+      "/proj/.novel/status.json",
+      JSON.stringify({
+        draft: { draft_id: "draft_other", file_path: ".qm-drafts/draft_other.md", draft_status: "ready", updated_at: "2026-12-18T00:00:00.000Z" },
+        current_task: { chapter_number: 2 },
+        review_results: [
+          { severity: "warning", type: "anti_ai", message: "来自其他草稿的污染结论", evidence: "显然这一切都在预料之中" },
+        ],
+        external_draft_states: {
+          draft_ch5: {
+            draft_id: "draft_ch5",
+            chapter_number: 5,
+            decision_gates: {
+              anti_ai: {
+                status: "failed",
+                findings: [
+                  { severity: "warning", type: "anti_ai", message: "来自 draft_ch5 自身的结论", evidence: "显然这一切都在预料之中" },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    )
+    readFileMock.mockImplementation(async (path: string) => {
+      const hit = store.get(path)
+      if (hit === undefined) throw new Error(`ENOENT: ${path}`)
+      return hit
+    })
+    writeFileAtomicMock.mockImplementation(async (path: string, content: string) => {
+      store.set(path, content)
+    })
+
+    // 场景 A：draft_unmatched 与顶层 draft_other 不匹配且无外部槽 → 0 污染 findings
+    const isolatedOut = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: formalPath,
+      draftId: "draft_unmatched",
+      chapterNumber: 5,
+      previousContent: "林渊站在城门口。\n\n显然这一切都在预料之中。",
+      accept: vi.fn(async () => {
+        store.set(formalPath, "林渊站在城门口，掌心按在剑柄上。")
+      }),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+    })
+    expect(isolatedOut.judgeAgreement?.totalFindings ?? 0).toBe(0)
+
+    // 场景 B：draft_ch5 命中 external_draft_states.draft_ch5 → 仅使用自身 findings，不混入顶层 draft_other
+    store.set(formalPath, "林渊站在城门口。\n\n显然这一切都在预料之中。")
+    const ownOut = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: formalPath,
+      draftId: "draft_ch5",
+      chapterNumber: 5,
+      previousContent: "林渊站在城门口。\n\n显然这一切都在预料之中。",
+      accept: vi.fn(async () => {
+        store.set(formalPath, "林渊站在城门口，掌心按在剑柄上。")
+      }),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+    })
+    expect(ownOut.judgeAgreement?.totalFindings).toBe(1)
+  })
 })

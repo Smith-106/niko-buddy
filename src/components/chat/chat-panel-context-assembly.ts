@@ -10,8 +10,8 @@ import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
 import { isGreeting } from "@/lib/greeting-detector"
 import { computeContextBudget } from "@/lib/context-budget"
 import {
-  buildChatStablePrefix,
-  composeStableSystemBlocks,
+  buildLayeredChatStablePrefix,
+  composeLayeredStableSystemBlocks,
 } from "@/lib/stable-prefix"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
@@ -569,10 +569,9 @@ if (project && greetingOnly) {
   }
   if (signal?.aborted) return getAbortedResult()
 
-  // 稳定前缀（G4a / Phase 1 v3）：技能、角色定位、世界基线、运行时技能、章节输出规则、规则、Markdown 格式要求。
-  // 字段白名单、版本号、哈希全部在 @/lib/stable-prefix —— 这里只提供字段值，
-  // 不再自己拼数组：拼法一旦分散，动态内容就可能漏进 cacheControl 段。
-  const stablePrefix = buildChatStablePrefix({
+  // 稳定前缀（K-05 v4 分层）：意图无关的项目基线排最前单独缓存，随意图/场景切换的技能段
+  // 紧随其后作为第二缓存块；动态段永不进缓存。
+  const { base: stableBasePrefix, intent: stableIntentPrefix } = buildLayeredChatStablePrefix({
     novelMode,
     skillPrompt: qmQuaiSystemPrompt,
     canonRulesBase: stableCanonRulesBase,
@@ -600,9 +599,9 @@ if (project && greetingOnly) {
     "不要使用任何其他语言。本规则优先于其他所有指令。",
   ].filter(Boolean)
 
-  // 稳定段带 cacheControl（Anthropic 显式 ephemeral 断点；OpenAI/Google 等无
-  // cache_control 的通道靠同一份字节序命中上游隐式前缀缓存），动态段永不进缓存。
-  const systemBlocks = composeStableSystemBlocks(stablePrefix, dynamicParts)
+  // 分层稳定段带 cacheControl（Anthropic 显式 ephemeral 断点；OpenAI/Google 靠前缀字节一致命中隐式缓存），
+  // 动态段永不进缓存。
+  const systemBlocks = composeLayeredStableSystemBlocks(stableBasePrefix, stableIntentPrefix, dynamicParts)
 
   systemMessages.push({
     role: "system",

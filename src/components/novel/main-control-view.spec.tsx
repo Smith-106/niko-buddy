@@ -88,7 +88,7 @@ const wikiState = vi.hoisted(() => ({
   project: { id: "p1", path: "/proj" } as { id: string; path: string } | null,
   selectedFile: null as string | null,
   fileTree: [] as Array<{ name: string; path: string; is_dir: boolean; children?: unknown[] }>,
-  llmConfig: { provider: "openai", model: "gpt-test", apiKey: "k", baseUrl: "" },
+  llmConfig: { provider: "openai", model: "gpt-test", apiKey: "k", baseUrl: "" } as Record<string, unknown>,
   aiWorkflowMode: "standard",
   novelConfig: {
     stageJournalEnabled: true as boolean | undefined,
@@ -123,7 +123,9 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     get selectedFile() {
       return wikiState.selectedFile
     },
-    llmConfig: wikiState.llmConfig,
+    get llmConfig() {
+      return wikiState.llmConfig
+    },
     get aiWorkflowMode() {
       return wikiState.aiWorkflowMode
     },
@@ -1086,7 +1088,7 @@ describe("TASK-014 回放：快照 6 个字段全部读回（不再假空态）"
 
   it("章节页交接的目标不被回放覆盖（回放只填空目标）", async () => {
     const handoff = await import("./main-control-handoff")
-    handoff.setMainControlGoalHandoff("为「第7章」生成本章草稿")
+    handoff.setMainControlGoalHandoff("为「第7章」生成本章草稿", "/proj")
     try {
       loadTraceSnapshot.mockResolvedValue(snapshot)
       render(<MainControlView />)
@@ -1095,7 +1097,7 @@ describe("TASK-014 回放：快照 6 个字段全部读回（不再假空态）"
         "为「第7章」生成本章草稿",
       )
     } finally {
-      handoff.clearMainControlGoalHandoff()
+      handoff.clearMainControlGoalHandoff("/proj")
     }
   })
 
@@ -3904,6 +3906,118 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
     expect(persistNovelConfigPatchMock).toHaveBeenCalledTimes(3)
     expect(wikiState.novelConfig.enableUserMcpTools).toBe(true)
     expect(appliedPatches.filter((entry) => entry.projectPath === "/proj-b")).toHaveLength(0)
+  })
+
+  it("主控 CLI 与能力断层横幅：正常 HTTP 模型不渲染，claude-code/antigravity-cli/无可用模型/工具关闭均呈现对应显式引导与一键修复入口", () => {
+    const originalLlm = wikiState.llmConfig
+    try {
+      // 1) 正常可用 HTTP 模型：不渲染断层横幅
+      wikiState.llmConfig = { provider: "openai", model: "gpt-4o", apiKey: "sk-ok", customEndpoint: "", ollamaUrl: "" }
+      const { rerender } = render(<MainControlView />)
+      expect(screen.queryByTestId("main-control-provider-gap-banner")).toBeNull()
+
+      // 2) claude-code CLI 通道：显式断层横幅 + 跳转 LLM / 外部 MCP / ACP 面板
+      wikiState.llmConfig = { provider: "claude-code", model: "", apiKey: "", customEndpoint: "", ollamaUrl: "" }
+      rerender(<MainControlView />)
+      const cliBanner = screen.getByTestId("main-control-provider-gap-banner")
+      expect(cliBanner.getAttribute("data-gap-kind")).toBe("cli_no_tools")
+      setActiveView.mockClear()
+      setActiveSettingsCategory.mockClear()
+      fireEvent.click(screen.getByTestId("main-control-gap-open-external-control"))
+      expect(setActiveSettingsCategory).toHaveBeenCalledWith("external-control")
+      expect(setActiveView).toHaveBeenCalledWith("settings")
+
+      fireEvent.click(screen.getByTestId("main-control-gap-open-acp"))
+      expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
+
+      // 3) antigravity-cli 已下线通道
+      wikiState.llmConfig = { provider: "antigravity-cli", model: "", apiKey: "", customEndpoint: "", ollamaUrl: "" }
+      rerender(<MainControlView />)
+      expect(screen.getByTestId("main-control-provider-gap-banner").getAttribute("data-gap-kind")).toBe(
+        "antigravity_cli_retired",
+      )
+
+      // 4) 无可用 LLM（缺少 API key）：提供模型路由 / 黄金混合跳转
+      wikiState.llmConfig = { provider: "openai", model: "gpt-4o", apiKey: "", customEndpoint: "", ollamaUrl: "" }
+      rerender(<MainControlView />)
+      expect(screen.getByTestId("main-control-provider-gap-banner").getAttribute("data-gap-kind")).toBe(
+        "no_usable_llm",
+      )
+      setActiveView.mockClear()
+      fireEvent.click(screen.getByTestId("main-control-gap-open-model-routes"))
+      expect(setActiveView).toHaveBeenCalledWith("modelRoutes")
+
+      // 5) 工具调用被显式关闭 / 模型不支持工具调用
+      wikiState.llmConfig = {
+        provider: "openai",
+        model: "gpt-4o",
+        apiKey: "sk-ok",
+        customEndpoint: "",
+        ollamaUrl: "",
+        functionCallingEnabled: false,
+      }
+      rerender(<MainControlView />)
+      expect(screen.getByTestId("main-control-provider-gap-banner").getAttribute("data-gap-kind")).toBe(
+        "function_calling_disabled",
+      )
+
+      wikiState.llmConfig = {
+        provider: "openai",
+        model: "deepseek-reasoner",
+        apiKey: "sk-ok",
+        customEndpoint: "",
+        ollamaUrl: "",
+      }
+      rerender(<MainControlView />)
+      expect(screen.getByTestId("main-control-provider-gap-banner").getAttribute("data-gap-kind")).toBe(
+        "model_no_tools",
+      )
+      setActiveSettingsCategory.mockClear()
+      setActiveView.mockClear()
+      fireEvent.click(screen.getByTestId("main-control-gap-open-llm"))
+      expect(setActiveSettingsCategory).toHaveBeenCalledWith("llm")
+      expect(setActiveView).toHaveBeenCalledWith("settings")
+    } finally {
+      wikiState.llmConfig = originalLlm
+    }
+  })
+
+  it("主控内嵌本机 AGY ACP 引擎切换：保持 4-Tab 契约不变，无 Key 横幅可原地切至本机 ACP 并与收草稿页签双向打通", async () => {
+    const originalLlm = wikiState.llmConfig
+    try {
+      window.localStorage.removeItem("niko-buddy:main-control-engine-mode:v1")
+      wikiState.llmConfig = { provider: "openai", model: "gpt-4o", apiKey: "", customEndpoint: "", ollamaUrl: "" }
+      render(<MainControlView />)
+
+      // 4-Tab 契约完好 + 引擎切换器就绪
+      expect(screen.getAllByRole("tab")).toHaveLength(4)
+      expect(screen.getByTestId("main-control-engine-builtin").getAttribute("aria-pressed")).toBe("true")
+
+      // 在无 API Key 横幅直接原地启用本机 AGY ACP
+      fireEvent.click(screen.getByTestId("main-control-gap-use-inline-acp"))
+      expect(screen.getByTestId("main-control-engine-acp").getAttribute("aria-pressed")).toBe("true")
+      expect(screen.getByTestId("main-control-acp-embedded-pane")).toBeTruthy()
+      expect(screen.queryByTestId("main-control-provider-gap-banner")).toBeNull()
+
+      // 点击「独立全屏」可跳独立 ACP 视图
+      setActiveView.mockClear()
+      fireEvent.click(screen.getByTestId("main-control-acp-open-standalone"))
+      expect(setActiveView).toHaveBeenCalledWith("antigravityAcp")
+
+      // 切去草稿页签后，再点顶部「本机 AGY ACP」自动回到跑流程页签
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      expect(screen.getByTestId("main-control-tab-drafts").getAttribute("aria-selected")).toBe("true")
+      fireEvent.click(screen.getByTestId("main-control-engine-acp"))
+      expect(screen.getByTestId("main-control-tab-run").getAttribute("aria-selected")).toBe("true")
+
+      // 切回内置 API 引擎
+      fireEvent.click(screen.getByTestId("main-control-engine-builtin"))
+      expect(screen.getByTestId("main-control-engine-builtin").getAttribute("aria-pressed")).toBe("true")
+      expect(screen.getByTestId("main-control-provider-gap-banner")).toBeTruthy()
+    } finally {
+      window.localStorage.removeItem("niko-buddy:main-control-engine-mode:v1")
+      wikiState.llmConfig = originalLlm
+    }
   })
 })
 

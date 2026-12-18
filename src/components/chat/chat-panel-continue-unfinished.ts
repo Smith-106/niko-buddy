@@ -165,7 +165,7 @@ async function runContinueUnfinishedStream(opts: {
       promptCacheKey: buildPromptCacheKey({
         projectId,
         projectPath,
-        scope: "chat",
+        scope: "chat_continue",
         conversationId: convId,
       }),
     },

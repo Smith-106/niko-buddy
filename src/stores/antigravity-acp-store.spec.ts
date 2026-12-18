@@ -917,4 +917,192 @@ describe("useAntigravityAcpStore", () => {
     expect(useAntigravityAcpStore.getState().slots.architect.resumableSessionId).toBeNull()
     expect(useAntigravityAcpStore.getState().status?.resumableSlots?.architect).toBeUndefined()
   })
+
+  it("isolates stderrLogs/plan/mode/usage/sessionHistory per slot, keeps right drawers mutually exclusive, and resets opt-in on disconnect without touching localStorage", () => {
+    const store = useAntigravityAcpStore.getState()
+    store.applySessionCreated(
+      {
+        sessionId: "sess-w-1",
+        cwd: "C:\\books\\demo",
+        configOptions: [],
+        attachedLocalMcp: true,
+        rawResult: {},
+        slot: "writer",
+        localMcpProfile: "writer-sub",
+      },
+      undefined,
+      "writer",
+    )
+    store.applySessionCreated(
+      {
+        sessionId: "sess-r-1",
+        cwd: "C:\\books\\demo",
+        configOptions: [],
+        attachedLocalMcp: true,
+        rawResult: {},
+        slot: "reviewer",
+        localMcpProfile: "reviewer",
+      },
+      undefined,
+      "reviewer",
+    )
+
+    // Slot-isolated stderr logs + clearStderr
+    useAntigravityAcpStore.getState().handleAcpEvent({ kind: "stderr", slot: "writer", message: "writer-diag" })
+    useAntigravityAcpStore.getState().handleAcpEvent({ kind: "stderr", slot: "reviewer", message: "reviewer-diag" })
+    expect(useAntigravityAcpStore.getState().slots.writer.stderrLogs).toEqual(["writer-diag"])
+    expect(useAntigravityAcpStore.getState().slots.reviewer.stderrLogs).toEqual(["reviewer-diag"])
+    useAntigravityAcpStore.getState().clearStderr("writer")
+    expect(useAntigravityAcpStore.getState().slots.writer.stderrLogs).toEqual([])
+    expect(useAntigravityAcpStore.getState().slots.reviewer.stderrLogs).toEqual(["reviewer-diag"])
+
+    // Plan, mode, availableCommands, and rich tool_call metadata
+    useAntigravityAcpStore.getState().beginPromptTurn("Draft ch05", "writer")
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "session_update",
+      slot: "writer",
+      params: {
+        sessionId: "sess-w-1",
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Check canon", status: "completed" }],
+        },
+      },
+    })
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "session_update",
+      slot: "writer",
+      params: {
+        sessionId: "sess-w-1",
+        update: { sessionUpdate: "current_mode_update", currentModeId: "agent" },
+      },
+    })
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "session_update",
+      slot: "writer",
+      params: {
+        sessionId: "sess-w-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-1",
+          title: "reference.search_pack",
+          kind: "read",
+          status: "completed",
+          rawInput: { query: "火药" },
+        },
+      },
+    })
+    useAntigravityAcpStore.getState().finishPromptTurn("end_turn", "writer", {
+      inputTokens: 1000,
+      outputTokens: 400,
+      totalTokens: 1400,
+      cachedTokens: 300,
+    })
+
+    const wSlot = useAntigravityAcpStore.getState().slots.writer
+    expect(wSlot.planEntries).toEqual([{ content: "Check canon", status: "completed", priority: null }])
+    expect(wSlot.currentMode).toBe("agent")
+    expect(wSlot.lastUsage?.totalTokens).toBe(1400)
+    expect(wSlot.cumulativeUsage).toEqual({
+      inputTokens: 1000,
+      outputTokens: 400,
+      totalTokens: 1400,
+      cachedTokens: 300,
+    })
+    expect(wSlot.sessionHistory[0]?.sessionId).toBe("sess-w-1")
+
+    // Mutually exclusive drawers & memory-only flags
+    useAntigravityAcpStore.getState().setDraftDrawerOpen(true)
+    expect(useAntigravityAcpStore.getState().draftDrawerOpen).toBe(true)
+    expect(useAntigravityAcpStore.getState().contextSidebarOpen).toBe(false)
+    useAntigravityAcpStore.getState().setContextSidebarOpen(true)
+    expect(useAntigravityAcpStore.getState().contextSidebarOpen).toBe(true)
+    expect(useAntigravityAcpStore.getState().draftDrawerOpen).toBe(false)
+
+    // dismissAllDraftWriteBanners clears across all slots
+    useAntigravityAcpStore.getState().markRecentDraftWrite("第5章", "writer")
+    useAntigravityAcpStore.getState().markRecentDraftWrite("第5章", "architect")
+    useAntigravityAcpStore.getState().dismissAllDraftWriteBanners()
+    expect(useAntigravityAcpStore.getState().slots.writer.hasRecentDraftWrite).toBe(false)
+    expect(useAntigravityAcpStore.getState().slots.architect.hasRecentDraftWrite).toBe(false)
+
+    // attachContextMode & savedDraftMsgMap
+    useAntigravityAcpStore.getState().setAttachContextMode("latest_draft", "writer")
+    expect(useAntigravityAcpStore.getState().slots.writer.attachContextMode).toBe("latest_draft")
+    useAntigravityAcpStore.getState().recordSavedDraftForMessage("msg-9", "第5章", "writer")
+    expect(useAntigravityAcpStore.getState().slots.writer.savedDraftMsgMap["msg-9"]).toBe("第5章")
+
+    // allowWriterFullLegacy resets to false on global disconnect
+    useAntigravityAcpStore.getState().setAllowWriterFullLegacy(true)
+    expect(useAntigravityAcpStore.getState().allowWriterFullLegacy).toBe(true)
+    useAntigravityAcpStore.getState().handleAcpEvent({ kind: "disconnected", reason: "closed" })
+    expect(useAntigravityAcpStore.getState().allowWriterFullLegacy).toBe(false)
+    expect(localStorage.length).toBe(0)
+  })
+
+  it("hydrates persisted slot session pointers without overwriting live slots and preserves them across cold server snapshots", () => {
+    const store = useAntigravityAcpStore.getState()
+    store.hydratePersistedSlotSessions({
+      slots: {
+        writer: {
+          slot: "writer",
+          sessionId: "sess-persisted-w1",
+          cwd: "C:\\books\\demo",
+          attachLocalMcp: true,
+          mcpProfile: "writer-sub",
+          updatedAt: 1000,
+        },
+        reviewer: {
+          slot: "reviewer",
+          sessionId: "sess-persisted-r1",
+          cwd: "C:\\books\\demo",
+          attachLocalMcp: true,
+          mcpProfile: "reviewer",
+          updatedAt: 1001,
+        },
+      },
+      history: {
+        writer: [
+          {
+            slot: "writer",
+            sessionId: "sess-persisted-w1",
+            cwd: "C:\\books\\demo",
+            attachLocalMcp: true,
+            mcpProfile: "writer-sub",
+            updatedAt: 1000,
+          },
+        ],
+        reviewer: [],
+        architect: [],
+      },
+    })
+
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSessionId).toBe("sess-persisted-w1")
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSource).toBe("persisted")
+    expect(useAntigravityAcpStore.getState().slots.reviewer.resumableSessionId).toBe("sess-persisted-r1")
+    expect(useAntigravityAcpStore.getState().slots.writer.sessionHistory).toHaveLength(1)
+
+    // Cold-start empty server snapshot must preserve client-persisted resumable pointers
+    useAntigravityAcpStore.getState().applyStatusSnapshot({
+      connected: false,
+      binaryPath: null,
+      agentName: null,
+      agentVersion: null,
+      protocolVersion: null,
+      authMethods: [],
+      activeSessionId: null,
+      cwd: null,
+      configOptions: [],
+      pendingPermissions: [],
+      httpMcpEnabled: false,
+    })
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSessionId).toBe("sess-persisted-w1")
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSource).toBe("persisted")
+
+    // Dismissing clears the pointer cleanly
+    useAntigravityAcpStore.getState().clearPersistedSlotResume("writer")
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSessionId).toBeNull()
+    expect(useAntigravityAcpStore.getState().slots.writer.resumableSource).toBeNull()
+    expect(localStorage.length).toBe(0)
+  })
 })

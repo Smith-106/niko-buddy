@@ -219,6 +219,25 @@ impl Default for AcpStatusSnapshot {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpExtraMcpServerSpec {
+    pub name: String,
+    /// `"http"` | `"sse"` | `"stdio"`
+    pub transport: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub env: Option<HashMap<String, String>>,
+    /// Reviewer `[RO]` 槽位只允许透传声明为 `read_only = true` 的外部只读 MCP 服务。
+    #[serde(default)]
+    pub read_only: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSessionResult {
@@ -236,6 +255,8 @@ pub struct AcpSessionResult {
     pub read_only: bool,
     #[serde(rename = "parentCodeRepoWarning")]
     pub parent_code_repo_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_extra_mcp_names: Vec<String>,
     pub raw_result: Value,
 }
 
@@ -340,6 +361,7 @@ pub(crate) struct AcpSlotSession {
     pub(crate) allow_full_legacy: bool,
     pub(crate) attached_mcp_binding: Option<LocalMcpBinding>,
     pub(crate) parent_code_repo_warning: Option<String>,
+    pub(crate) extra_mcp_servers: Vec<AcpExtraMcpServerSpec>,
     pub(crate) in_flight_prompt: Arc<AtomicBool>,
 }
 

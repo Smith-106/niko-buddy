@@ -898,4 +898,22 @@ describe("state-bridge-handlers — atomic reads, workflow/drafts & planning wri
     const revOpts = revCalls[revCalls.length - 1]?.[2] as Record<string, unknown>
     expect("callerProfile" in revOpts).toBe(false)
   })
+
+  it("dispatches reference-pack-inspect and reference-pack-search through createMainControlReferenceTools", async () => {
+    const d = makeDeps()
+    const inspectRes = await dispatchStateRequest(
+      req("reference-pack-inspect", { params: {} }),
+      d,
+      defaultFallbackDrafts,
+    )
+    expect(inspectRes.ok).toBe(true)
+    expect(inspectRes.value).toBeTruthy()
+
+    const searchMissingQuery = await dispatchStateRequest(
+      req("reference-pack-search", { params: {} }),
+      d,
+      defaultFallbackDrafts,
+    )
+    expect(searchMissingQuery.ok).toBe(false)
+  })
 })

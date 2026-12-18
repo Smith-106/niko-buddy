@@ -3,7 +3,7 @@ import type { TFunction } from "i18next"
 import { fileExists } from "@/commands/fs"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
-import { buildMaxRoundsContinuationGoal, buildStageJournalRuntime, buildTraceEntries, buildTraceSnapshot, clampMainControlMaxRounds, createMainControlQualityDeps, loadConfirmedPlanRecord, loadTraceSnapshot, normalizeMainControlAutonomyMode, resolveCanonicalProjectLifecycleAction, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent, saveTraceSnapshot } from "@/lib/novel"
+import { buildMaxRoundsContinuationGoal, buildStageJournalRuntime, buildTraceEntries, buildTraceSnapshot, clampMainControlMaxRounds, createMainControlQualityDeps, loadConfirmedPlanRecord, loadTraceSnapshot, normalizeMainControlAutonomyMode, resolveCanonicalProjectLifecycleAction, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent, saveTraceSnapshot, type NovelTaskIntent } from "@/lib/novel"
 import type { ConfirmedPlanRecord, MainControlResult, MainControlStep, TraceEntry } from "@/lib/novel/control-plane"
 import { redactLogText, toErrorMessage } from "@/lib/utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
@@ -203,7 +203,12 @@ function applyMainControlRunOutcome(
 async function executeMainControlStart(
   params: UseMainControlRunActionsParams,
   persistSnapshot: PersistSnapshotFn,
-  options: { confirmedReplayGoal?: boolean; overrideGoal?: string; isContinuation?: boolean } = {},
+  options: {
+    confirmedReplayGoal?: boolean
+    overrideGoal?: string
+    isContinuation?: boolean
+    lastGateIntentRef?: RefObject<NovelTaskIntent | undefined>
+  } = {},
 ) {
   const trimmed = (options.overrideGoal ?? params.goal).trim()
   if (!trimmed || params.running || params.deepRunning || params.busyApprovalCallId !== null) return
@@ -243,9 +248,14 @@ async function executeMainControlStart(
         ? { chapter: planChapterNumber, source: planRecord.source, savedAt: planRecord.savedAt }
         : null,
     )
-    const gateIntent = options.isContinuation
-      ? undefined
-      : (params.goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined)
+    const computedGateIntent: NovelTaskIntent | undefined =
+      params.goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined
+    const gateIntent: NovelTaskIntent | undefined = options.isContinuation
+      ? (options.lastGateIntentRef?.current ?? computedGateIntent)
+      : computedGateIntent
+    if (!options.isContinuation && options.lastGateIntentRef) {
+      options.lastGateIntentRef.current = gateIntent
+    }
     const out = await runMainControlAgent({
       projectPath: params.projectPath,
       wikiPath,
@@ -285,6 +295,9 @@ async function executeMainControlStart(
       }),
     })
     if (!isRunContextActive(params, runStartProjectPath, controller)) return
+    if (!options.isContinuation && options.lastGateIntentRef && out.resolvedIntent) {
+      options.lastGateIntentRef.current = out.resolvedIntent
+    }
     applyMainControlRunOutcome(params, persistSnapshot, out, runStartProjectPath, trimmed, controller.signal)
   } catch (err) {
     if (!isRunContextActive(params, runStartProjectPath, controller)) return
@@ -590,10 +603,11 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
   const persistSnapshot = useTraceSnapshotLifecycle(params)
   const paramsRef = useRef(params)
   paramsRef.current = params
+  const lastGateIntentRef = useRef<NovelTaskIntent | undefined>(undefined)
 
   const start = useCallback(
     (options: { confirmedReplayGoal?: boolean; overrideGoal?: string } = {}) =>
-      executeMainControlStart(paramsRef.current, persistSnapshot, options),
+      executeMainControlStart(paramsRef.current, persistSnapshot, { ...options, lastGateIntentRef }),
     [persistSnapshot],
   )
   const continueFromMaxRounds = useCallback(() => {
@@ -608,6 +622,7 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
       confirmedReplayGoal: true,
       overrideGoal: continuationGoal,
       isContinuation: true,
+      lastGateIntentRef,
     })
   }, [persistSnapshot])
   const handleApproveStep = useCallback(

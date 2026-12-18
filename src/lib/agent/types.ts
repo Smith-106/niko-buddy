@@ -82,6 +82,8 @@ export interface AgentConfig {
   modelId?: string
   /** Stage F: 项目路径，用于断点持久化 */
   projectPath?: string
+  /** 可选断点作用域：非空时落盘到 `.qm/breakpoints/<scope>.json`，隔离不同工作区/Agent 断点 */
+  breakpointScope?: string
   /** Stage F: 本次任务目标，用于断点恢复 */
   taskGoal?: string
   /**
@@ -220,6 +222,8 @@ export interface AgentRunRecord {
   finalText: string
   /** 是否因触发 maxRounds 上限而中止（供主控 UI 展示一键「继续推进」按钮）。 */
   hitMaxRounds?: boolean
+  /** 本次运行结束时的工作消息数组快照（不含 wire-only BP4 断点副本），供批准后原位续推复用前缀缓存。 */
+  finalWorkingMessages?: AgentMessage[]
   /** Cumulative provider usage across all requests in this agent run. */
   usage?: LlmUsage
   /** Provider-managed thread totals cannot be assigned a reliable internal request count. */

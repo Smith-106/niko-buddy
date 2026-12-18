@@ -7,6 +7,7 @@
 
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type { ChatMessage } from "@/lib/llm-client"
+import { buildCanonPoolSystemBlock } from "@/lib/stable-prefix"
 
 import { resolveChapterLengthSpec, type ChapterLengthSpec } from "./deep-chapter-prompts"
 
@@ -48,5 +49,71 @@ export function applyCachePrefix(messages: ChatMessage[], cachePrefix?: string):
     }
     return message
   })
+}
+
+function removeCanonOnce(text: string, canon: string): { text: string; removed: boolean } {
+  const candidates = [`\n\n${canon}`, `${canon}\n\n`, canon]
+  for (const needle of candidates) {
+    const idx = text.indexOf(needle)
+    if (idx >= 0) {
+      return {
+        text: text.slice(0, idx) + text.slice(idx + needle.length),
+        removed: true,
+      }
+    }
+  }
+  return { text, removed: false }
+}
+
+/**
+ * 热池 B（写手搬迁，不复制）：
+ * 将首个字符串 user 消息及对应 cachePrefix 中的 `canonPoolText` 搬迁至 `system[0]` 共享 BP1 块，
+ * 保证与审校 / 改稿共享同一份 ProjectCanonPool 前缀且绝不重复注入。
+ * 若 user 或 cachePrefix 中未命中 `canonPoolText`，或删除后 user 不再以新 cachePrefix 开头，
+ * 则原样返回不做搬迁。
+ */
+export function relocateCanonPoolToSystem(
+  messages: ChatMessage[],
+  cachePrefix: string | undefined,
+  canonPoolText: string | undefined,
+): { messages: ChatMessage[]; cachePrefix: string | undefined } {
+  if (!canonPoolText || !cachePrefix) {
+    return { messages, cachePrefix }
+  }
+  const canonBlock = buildCanonPoolSystemBlock(canonPoolText)
+  if (!canonBlock) {
+    return { messages, cachePrefix }
+  }
+  const userIdx = messages.findIndex((m) => m.role === "user" && typeof m.content === "string")
+  if (userIdx < 0) {
+    return { messages, cachePrefix }
+  }
+  const userText = messages[userIdx]!.content as string
+  const strippedUser = removeCanonOnce(userText, canonPoolText)
+  const strippedPrefix = removeCanonOnce(cachePrefix, canonPoolText)
+  if (!strippedUser.removed || !strippedPrefix.removed) {
+    return { messages, cachePrefix }
+  }
+  if (strippedPrefix.text && !strippedUser.text.startsWith(strippedPrefix.text)) {
+    return { messages, cachePrefix }
+  }
+
+  const nextMessages: ChatMessage[] = messages.map((m, idx) =>
+    idx === userIdx ? { ...m, content: strippedUser.text } : m,
+  )
+  const sysIdx = nextMessages.findIndex((m) => m.role === "system")
+  if (sysIdx >= 0) {
+    const existing = nextMessages[sysIdx]!
+    const existingBlocks = typeof existing.content === "string"
+      ? [{ type: "text" as const, text: existing.content }]
+      : [...existing.content]
+    nextMessages[sysIdx] = { ...existing, content: [canonBlock, ...existingBlocks] }
+  } else {
+    nextMessages.unshift({ role: "system", content: [canonBlock] })
+  }
+  return {
+    messages: nextMessages,
+    cachePrefix: strippedPrefix.text || undefined,
+  }
 }
 

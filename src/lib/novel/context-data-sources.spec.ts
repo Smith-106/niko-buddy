@@ -1418,10 +1418,14 @@ describe("fallbackForeshadowingStatesDataSource 读取失败", () => {
 })
 
 describe("canonRulesDataSource", () => {
-  it("命中 → readFile slice 2000; 未命中 → 空串; 抛错 → recordGap", async () => {
+  it("命中 → 完整返回不截断（G5 零截断）; 未命中 → 空串; 抛错 → recordGap", async () => {
     mocks.searchWiki.mockResolvedValue([{ path: "rules.md" }])
-    mocks.readFile.mockResolvedValue("正史规则内容")
-    await expect(canonRulesDataSource.load(context)).resolves.toBe("正史规则内容")
+    const longCanonRules = "正史铁律：".concat("严禁违背时间线与战力体系。".repeat(260), "【末条铁律-3500字之后必须完整保留】")
+    expect(longCanonRules.length).toBeGreaterThan(2000)
+    mocks.readFile.mockResolvedValue(longCanonRules)
+    const loaded = await canonRulesDataSource.load(context)
+    expect(loaded).toBe(longCanonRules)
+    expect(loaded).toContain("【末条铁律-3500字之后必须完整保留】")
 
     mocks.searchWiki.mockResolvedValue([])
     await expect(canonRulesDataSource.load(context)).resolves.toBe("")
@@ -1663,6 +1667,76 @@ describe("storySimulationBindingDataSource", () => {
     expect(result).toContain("逆天反击战")
     expect(result).toContain("第1-3章")
     expect(result).toContain("深渊苏醒")
+  })
+
+  it("C-10：框架内容已漂移（frameworkSignature 不匹配）时阻断陈旧绑定注入并返回空串", async () => {
+    const fwMd = [
+      "---",
+      "id: fw-1",
+      "title: 逆天反击战（已大幅修订）",
+      "simulationMode: hybrid",
+      "---",
+      "",
+      "## 故事节点",
+      "",
+      "### 节点 1 【起】 全新开局",
+      "- 核心冲突：彻底改写的冲突",
+    ].join("\n")
+    const staleBinding = JSON.stringify({
+      frameworkId: "fw-1",
+      frameworkTitle: "逆天反击战",
+      frameworkSignature: "stale-sig-old-version",
+      targetChapterCount: 10,
+      chapterAllocation: [{ nodeIndex: 1, nodeTitle: "深渊苏醒", startChapter: 1, endChapter: 3 }],
+      boundAt: "2026-09-29T00:00:00Z",
+    })
+    mocks.listDirectory.mockImplementation(async (dir: string) =>
+      dir.includes("simulations/frameworks")
+        ? [{ name: "fw-1.md", path: "E:/Novel/.niko-buddy/simulations/frameworks/fw-1.md", is_dir: false }]
+        : [],
+    )
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.includes("active-binding.json")) return staleBinding
+      if (filePath.includes("fw-1.md")) return fwMd
+      return ""
+    })
+
+    const result = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2 })
+    expect(result).toBe("")
+  })
+
+  it("C-10：磁盘存在框架目录且绑定指向已删除幽灵 frameworkId 时阻断注入并返回空串", async () => {
+    const otherFwMd = [
+      "---",
+      "id: fw-other",
+      "title: 另一套框架",
+      "simulationMode: hybrid",
+      "---",
+      "",
+      "## 故事节点",
+      "",
+      "### 节点 1 【起】 另起炉灶",
+    ].join("\n")
+    const ghostBinding = JSON.stringify({
+      frameworkId: "fw-deleted-ghost",
+      frameworkTitle: "已删除的旧框架",
+      targetChapterCount: 10,
+      chapterAllocation: [{ nodeIndex: 1, nodeTitle: "幽灵节点", startChapter: 1, endChapter: 3 }],
+      boundAt: "2026-09-29T00:00:00Z",
+    })
+    mocks.listDirectory.mockImplementation(async (dir: string) =>
+      dir.includes("simulations/frameworks")
+        ? [{ name: "fw-other.md", path: "E:/Novel/.niko-buddy/simulations/frameworks/fw-other.md", is_dir: false }]
+        : [],
+    )
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.includes("active-binding.json")) return ghostBinding
+      if (filePath.includes("fw-other.md")) return otherFwMd
+      return ""
+    })
+
+    const result = await storySimulationBindingDataSource.load({ ...context, chapterNumber: 2 })
+    expect(result).toBe("")
   })
 })
 

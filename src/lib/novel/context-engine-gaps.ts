@@ -100,6 +100,7 @@ export const PROTECTED_TRIM_FIELDS: ReadonlySet<string> = new Set([
   "hardInject",
   "mustDo",
   "mustAvoid",
+  "characterStates",
   "foreshadowingStates",
   "cognitionStates",
 ])

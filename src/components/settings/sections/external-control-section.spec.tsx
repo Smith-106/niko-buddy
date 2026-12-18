@@ -1163,12 +1163,12 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
-    expect(select.selectedOptions[0]?.textContent).toContain("41")
-    expect(select.selectedOptions[0]?.textContent).not.toContain("42")
+    expect(select.selectedOptions[0]?.textContent).toContain("83")
+    expect(select.selectedOptions[0]?.textContent).not.toContain("84")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("41")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("83")
     expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
       "?profile=full-legacy",
     )
@@ -1450,7 +1450,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }
   })
 
-  it("Phase 3: Antigravity profile 选择器准确展示 56/41/28/34 工具数与规范能力说明，且 reviewer 严禁项目生命周期工具、architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
+  it("Phase 3: Antigravity profile 选择器准确展示 98/83/59/74 工具数与规范能力说明，且 reviewer 严禁项目生命周期工具、architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
     invokeMock.mockResolvedValue(RUNNING_STATUS)
     render(<ExternalControlSection />)
 
@@ -1469,7 +1469,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 56,
+        count: 98,
         mustContain: [
           "project.create",
           "project.open",
@@ -1491,7 +1491,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 41,
+        count: 83,
         mustContain: [
           "project.create",
           "project.open",
@@ -1513,7 +1513,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "reviewer",
-        count: 28,
+        count: 59,
         mustContain: [
           "workflow.next",
           "foreshadowing.list",
@@ -1531,7 +1531,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "architect",
-        count: 34,
+        count: 74,
         mustContain: [
           "project.create",
           "project.open",

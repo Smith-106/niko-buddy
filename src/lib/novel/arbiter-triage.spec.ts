@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { estimateTokens } from "@/lib/token-estimator"
 import {
   buildHotFixRepairDirective,
   compactStoreSummaryZeroLlm,
@@ -14,7 +15,8 @@ describe("arbiter-triage（MOD-09 分诊 / 零LLM压缩 / CJK token 估算）", 
     expect(breakdown.cjkIdeographs).toBe(8)
     expect(breakdown.cjkPunctuation).toBe(2)
     expect(breakdown.estimatedTokens).toBe(estimateCjkTokens("林渊拔剑，看向门外。"))
-    expect(estimateCjkTokens("Hello world!")).toBe(3)
+    expect(estimateCjkTokens("林渊拔剑，看向门外。")).toBe(estimateTokens("林渊拔剑，看向门外。"))
+    expect(estimateCjkTokens("Hello world!")).toBe(estimateTokens("Hello world!"))
   })
 
   it("compactStoreSummaryZeroLlm 零 LLM 在预算内保留最新高保真并压缩早期历史", () => {
@@ -31,11 +33,13 @@ describe("arbiter-triage（MOD-09 分诊 / 零LLM压缩 / CJK token 估算）", 
     expect(compacted.compactedText).toContain("[第8章]")
     expect(compacted.droppedCount).toBeGreaterThan(0)
 
-    const strCompact = compactStoreSummaryZeroLlm("第一行历史摘要较长内容。\n第二行历史摘要较长内容。\n第三行最新摘要。", {
-      maxTokens: 25,
-    })
+    const strCompact = compactStoreSummaryZeroLlm(
+      "第一行历史摘要较长内容，记录旧事件与角色状态变更。\n第二行历史摘要较长内容，记录中段伏笔与冲突推进。\n第三行最新摘要。",
+      { maxTokens: 40 },
+    )
     expect(strCompact.zeroLlm).toBe(true)
-    expect(strCompact.compactedTokens).toBeLessThanOrEqual(25)
+    expect(strCompact.compactedTokens).toBeLessThanOrEqual(40)
+    expect(strCompact.droppedCount).toBeGreaterThan(0)
   })
 
   it("triageInterventionScope 严格区分 hot_fix（局部瑕疵）vs revise（结构崩坏）", () => {

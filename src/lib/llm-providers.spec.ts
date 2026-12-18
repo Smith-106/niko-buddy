@@ -16,6 +16,7 @@ import {
   parseGoogleLine,
   extractGoogleUsage,
 } from "./llm-providers"
+import { buildResponsesBody } from "./llm-providers-openai"
 import { logger } from "@/lib/utils"
 import type { LlmConfig, ReasoningMode } from "@/stores/wiki-store"
 
@@ -1474,7 +1475,7 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
     })
   })
 
-  it("buildAnthropicBody 按 system → last tool → 最早 message 优先级裁剪到 <= 4 个断点", () => {
+  it("buildAnthropicBody 按 last tool → system → messages(保留最新滚动尾，裁中间陈旧断点) 优先级裁剪到 <= 4 个断点", () => {
     const body = getProviderConfig({
       ...customConfig(),
       provider: "anthropic",
@@ -1492,13 +1493,13 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
         {
           role: "user",
           content: [
-            { type: "text", text: "MSG_1_KEEP", cacheControl: true },
+            { type: "text", text: "MSG_1_DROP", cacheControl: true },
             { type: "text", text: "MSG_2_DROP", cacheControl: true },
           ],
         },
         {
           role: "assistant",
-          content: [{ type: "text", text: "MSG_3_DROP", cacheControl: true }],
+          content: [{ type: "text", text: "MSG_3_TAIL_KEEP", cacheControl: true }],
         },
       ],
       { tools: [openAiTool("t1"), openAiTool("t2")] },
@@ -1509,15 +1510,15 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
     }
 
     expect(countCacheControlMarkers(body)).toBe(4)
+    // 末尾 tool 断点保留
+    expect(body.tools[1].cache_control).toEqual({ type: "ephemeral" })
     // 2 个 system 断点全保留
     expect(body.system[0].cache_control).toEqual({ type: "ephemeral" })
     expect(body.system[2].cache_control).toEqual({ type: "ephemeral" })
-    // 末尾 tool 断点保留
-    expect(body.tools[1].cache_control).toEqual({ type: "ephemeral" })
-    // messages 仅最早 1 个保留，后续超出预算的被裁掉
-    expect(body.messages[0].content[0].cache_control).toEqual({ type: "ephemeral" })
+    // messages 保留最新滚动尾 BP4，裁掉中间陈旧断点
+    expect(body.messages[0].content[0]).not.toHaveProperty("cache_control")
     expect(body.messages[0].content[1]).not.toHaveProperty("cache_control")
-    expect(body.messages[1].content[0]).not.toHaveProperty("cache_control")
+    expect(body.messages[1].content[0].cache_control).toEqual({ type: "ephemeral" })
   })
 
   it("system 自身超过 4 个断点时也严格裁剪至 <= 4 并剥离工具与消息断点", () => {
@@ -1552,6 +1553,7 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
       temperature: 0.2,
       max_tokens: 500,
       promptCacheKey: "  novel-ch1-prefix  ",
+      workspaceRole: "main_control",
       toolChoice: "auto",
       reasoning: { mode: "high" as const },
       jsonSchema: { type: "object" },
@@ -1618,6 +1620,55 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
       provider: "anthropic",
     }).buildBody([{ role: "user", content: "hi" }], { promptCacheKey: "k1" }) as Record<string, unknown>
     expect(anthropicBody).not.toHaveProperty("prompt_cache_key")
+  })
+
+  it("P2: 仅官方 OpenAI 通道且 promptCacheTtl=1h 时发送 prompt_cache_retention=24h（5m 与兼容端点零漂移）", () => {
+    const msgs: import("./llm-providers").ChatMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "hi" },
+    ]
+    const openAiBase = { ...customConfig(), provider: "openai" as const, model: "gpt-4.1" }
+
+    // 官方 OpenAI Chat + 1h（config / override 均触发）
+    const chat1hCfg = getProviderConfig({ ...openAiBase, promptCacheTtl: "1h" }).buildBody(msgs) as Record<string, unknown>
+    expect(chat1hCfg.prompt_cache_retention).toBe("24h")
+    const chat1hOvr = getProviderConfig(openAiBase).buildBody(msgs, { promptCacheTtl: "1h" }) as Record<string, unknown>
+    expect(chat1hOvr.prompt_cache_retention).toBe("24h")
+
+    // 官方 OpenAI Responses + 1h（不拆 instructions）
+    const resp1h = buildResponsesBody({ ...openAiBase, promptCacheTtl: "1h" }, msgs)
+    expect(resp1h.prompt_cache_retention).toBe("24h")
+    expect(resp1h).not.toHaveProperty("instructions")
+    expect(Array.isArray(resp1h.input)).toBe(true)
+
+    // 官方 OpenAI 默认 5m 零漂移
+    const chatDefault = getProviderConfig(openAiBase).buildBody(msgs) as Record<string, unknown>
+    expect(chatDefault).not.toHaveProperty("prompt_cache_retention")
+    const chat5m = getProviderConfig({ ...openAiBase, promptCacheTtl: "5m" }).buildBody(msgs) as Record<string, unknown>
+    expect(chat5m).not.toHaveProperty("prompt_cache_retention")
+    const respDefault = buildResponsesBody(openAiBase, msgs)
+    expect(respDefault).not.toHaveProperty("prompt_cache_retention")
+
+    // custom / azure + 1h 不发送 prompt_cache_retention
+    const custom1h = getProviderConfig(
+      customConfig({ apiMode: "chat_completions", model: "gpt-4.1", promptCacheTtl: "1h" }),
+    ).buildBody(msgs, { promptCacheTtl: "1h" }) as Record<string, unknown>
+    expect(custom1h).not.toHaveProperty("prompt_cache_retention")
+
+    const customResp1h = buildResponsesBody(
+      customConfig({ apiMode: "responses", model: "gpt-5.4", promptCacheTtl: "1h" }),
+      msgs,
+      { promptCacheTtl: "1h" },
+    )
+    expect(customResp1h).not.toHaveProperty("prompt_cache_retention")
+
+    const azure1h = getProviderConfig({
+      ...customConfig(),
+      provider: "azure",
+      customEndpoint: "https://r.openai.azure.com",
+      promptCacheTtl: "1h",
+    }).buildBody(msgs, { promptCacheTtl: "1h" }) as Record<string, unknown>
+    expect(azure1h).not.toHaveProperty("prompt_cache_retention")
   })
 
   it("Wave 1.2: Anthropic tool_result 断点发出 cache_control 且受 <=4 上限约束，OpenAI 退回纯文本", () => {
@@ -1961,7 +2012,8 @@ describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出�
       provider: "anthropic",
       model: "claude-sonnet-4-5",
     })
-    // 构造 4 个不相邻的 system 缓存断点，使第 5 个断点（末尾 tool）被 clampAnthropicCacheBreakpoints 删除
+    // K-02: 按 Anthropic wire 实际评估顺序 tools -> system -> messages 保留前 4 个断点：
+    // 1 个末尾 tool + 前 3 个 system 保留，第 4 个 system 断点被裁剪，末尾 tool 断点仍保留
     const heavySystem = [
       { type: "text" as const, text: "s1", cacheControl: true },
       { type: "text" as const, text: "gap1" },
@@ -1977,8 +2029,36 @@ describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出�
         { role: "user", content: "hi" },
       ],
       { tools: sharedTools },
-    ) as { tools?: Array<{ cache_control?: unknown }> }
-    expect(clampedBody.tools?.[0]?.cache_control).toBeUndefined()
+    ) as { tools?: Array<{ cache_control?: unknown }>; system?: Array<{ text: string; cache_control?: unknown }> }
+    expect(clampedBody.tools?.[0]?.cache_control).toEqual({ type: "ephemeral" })
+    expect(clampedBody.system?.filter((b) => Boolean(b.cache_control)).map((b) => b.text)).toEqual(["s1", "s2", "s3"])
+
+    // K-02: tools(1) + system(2) + messages(3) → 保留 tools + 2 system + 最新滚动尾 message，裁中间陈旧断点
+    const clampedWithMessages = anthropic.buildBody(
+      [
+        {
+          role: "system",
+          content: [
+            { type: "text", text: "sysA", cacheControl: true },
+            { type: "text", text: "sep" },
+            { type: "text", text: "sysB", cacheControl: true },
+          ],
+        },
+        { role: "user", content: [{ type: "text", text: "m1", cacheControl: true }] },
+        { role: "assistant", content: [{ type: "text", text: "m2", cacheControl: true }] },
+        { role: "user", content: [{ type: "text", text: "m3-tail", cacheControl: true }] },
+      ],
+      { tools: sharedTools },
+    ) as {
+      tools?: Array<{ cache_control?: unknown }>
+      system?: Array<{ text: string; cache_control?: unknown }>
+      messages?: Array<{ content: Array<{ text: string; cache_control?: unknown }> }>
+    }
+    expect(clampedWithMessages.tools?.[0]?.cache_control).toEqual({ type: "ephemeral" })
+    expect(clampedWithMessages.system?.filter((b) => Boolean(b.cache_control)).map((b) => b.text)).toEqual(["sysA", "sysB"])
+    expect(clampedWithMessages.messages?.[0]?.content[0]?.cache_control).toBeUndefined()
+    expect(clampedWithMessages.messages?.[1]?.content[0]?.cache_control).toBeUndefined()
+    expect(clampedWithMessages.messages?.[2]?.content[0]?.cache_control).toEqual({ type: "ephemeral" })
 
     // 下一轮无超限断点时复用同一 sharedTools，仍必须带回 cache_control（证明缓存未被污染）
     const normalBody = anthropic.buildBody(

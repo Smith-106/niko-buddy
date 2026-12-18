@@ -83,6 +83,7 @@ export async function saveBinding(
     targetChapterCount,
     chapterAllocation,
     boundAt: new Date().toISOString(),
+    frameworkSignature: computeFrameworkSignature(framework),
   }
 
   // createDirectory 使用 create_dir_all，会递归创建 .niko-buddy/simulations/bindings
@@ -217,6 +218,9 @@ export function detectBindingStaleness(
   } else if (binding.frameworkId !== framework.id) {
     frameworkBindingStale = true
     reasons.push(`框架 ID 不匹配：绑定 ${binding.frameworkId} vs 当前 ${framework.id}`)
+  } else if (binding.frameworkSignature && binding.frameworkSignature !== currentSig) {
+    frameworkBindingStale = true
+    reasons.push(`框架签名已变更：绑定签名 ${binding.frameworkSignature.slice(0, 8)} vs 当前 ${currentSig.slice(0, 8)}`)
   } else if (binding.boundAt && !binding.chapterAllocation.length) {
     // 空分配视为异常，不计 stale（由上层处理）
   }

@@ -303,8 +303,13 @@ describe("draft_record_review（独立评审上下文 + 防自证）", () => {
     expect(capturedMessages[0]).toHaveLength(2)
     expect(capturedMessages[0][0].role).toBe("system")
     expect(capturedMessages[0][1].role).toBe("user")
-    expect(capturedMessages[0][1].content).toContain(draft.content)
-    expect(capturedMessages[0][1].content).toContain("重点核对林澈视角")
+    const userBlocks = capturedMessages[0][1].content as Array<{ type: string; text: string; cacheControl?: boolean; cacheTtl?: string }>
+    expect(Array.isArray(userBlocks)).toBe(true)
+    expect(userBlocks[0]!.cacheControl).toBe(true)
+    expect(userBlocks[0]!.cacheTtl).toBe("5m")
+    expect(userBlocks[0]!.text).toContain(draft.content)
+    expect(userBlocks[1]!.cacheControl).toBeUndefined()
+    expect(userBlocks[1]!.text).toContain("重点核对林澈视角")
 
     expect(runDraftRecordReview).toHaveBeenCalledTimes(1)
     const callArgs = runDraftRecordReview.mock.calls[0] as unknown[]
@@ -417,7 +422,7 @@ describe("draft_record_review（独立评审上下文 + 防自证）", () => {
         actor: "judge",
         ok: false,
         chapterId: 4,
-        evidenceRefs: ["intent:main-control-rerun"],
+        evidenceRefs: ["intent:draft-record-review"],
         payload: expect.objectContaining({
           gate: "draft-record-review",
           status: "fail",

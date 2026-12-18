@@ -250,7 +250,11 @@ describe("main-control-closure-tools coverage", () => {
       readDraft: async () => longDraft,
     })
     expect(await streamErrTool.execute({ draftId: "draft_long" })).toContain("isolated stream failed")
-    expect(capturedMsgs[0]?.[1]?.content).toContain("正文过长已截断至 18000 字符")
+    const capturedUserContent = capturedMsgs[0]?.[1]?.content
+    const capturedUserText = Array.isArray(capturedUserContent)
+      ? capturedUserContent.map((b) => (b.type === "text" ? b.text : "")).join("\n")
+      : String(capturedUserContent ?? "")
+    expect(capturedUserText).toContain("正文过长已截断至 18000 字符")
 
     // runIsolatedReview 未声明上下文隔离
     const [, unisolatedTool] = createMainControlClosureTools(TEST_PROJECT, {

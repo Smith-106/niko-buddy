@@ -1349,7 +1349,7 @@ describe("WritingWorkspace — U-5 门控直达与 U-7 单树防卸载/拖拽清
     fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
     expect(await screen.findByTestId("chapter-draft-dock")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("draft-mock-gate-rerun"))
-    expect(peekMainControlTabHandoff()).toBe("live")
+    expect(peekMainControlTabHandoff("C:/novels/demo")).toBe("live")
     expect(setActiveView).toHaveBeenCalledWith("mainControl")
   })
 

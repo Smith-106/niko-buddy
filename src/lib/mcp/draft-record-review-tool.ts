@@ -70,6 +70,8 @@ export interface DraftRecordReviewResult {
   bodySha256: string
   recordedAt: string
   reviewerRole: string
+  reviewerProfile?: string
+  independentSlot: boolean
   gates: {
     consistency: BinaryReviewGateInput
     anti_ai: BinaryReviewGateInput
@@ -119,6 +121,8 @@ interface DraftReviewStatusMutationContext {
   draftPath: string
   draftChapterNumber: number | undefined
   targetKey: string
+  callerProfile?: string
+  reviewerRole: string
   dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | null
   summary: string | null
   effectiveGates: DraftReviewGates
@@ -331,6 +335,8 @@ function buildExternalStateEntryForReview(
     decision_gates: nextGates,
     draft_auto_arm: ctx.autoArmRecord,
     ...(nextDims !== undefined ? { dimension_results: nextDims } : {}),
+    ...(ctx.callerProfile ? { reviewer_profile: ctx.callerProfile } : {}),
+    ...(ctx.reviewerRole ? { reviewer_role: ctx.reviewerRole } : {}),
     ...(ctx.draft.revisionRound !== undefined ? { revision_round: ctx.draft.revisionRound } : {}),
     updated_at: ctx.recordedAt,
     ...(prevEntry?.accepted_at ? { accepted_at: prevEntry.accepted_at } : {}),
@@ -754,6 +760,8 @@ export async function runDraftRecordReview(
     draftPath,
     draftChapterNumber,
     targetKey,
+    callerProfile: depsOverrides?.callerProfile,
+    reviewerRole: parsed.reviewerRole,
     dimensionScores: parsed.dimensionScores,
     summary: parsed.summary,
     effectiveGates: overrides.effectiveGates,
@@ -785,6 +793,8 @@ export async function runDraftRecordReview(
     bodySha256: actualSha256,
     recordedAt,
     reviewerRole: parsed.reviewerRole,
+    ...(depsOverrides?.callerProfile ? { reviewerProfile: depsOverrides.callerProfile } : {}),
+    independentSlot: depsOverrides?.callerProfile === "reviewer",
     gates: overrides.effectiveGates,
     overallVerdict,
     blockingGate,

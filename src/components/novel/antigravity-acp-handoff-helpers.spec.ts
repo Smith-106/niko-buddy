@@ -5,8 +5,12 @@ import { describe, expect, it } from "vitest"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import {
+  ACP_HANDOFF_ENVELOPE_MAX_BYTES,
+  buildArchitectToWriterHandoffPrompt,
   buildReviewerHandoffContextFromDrafts,
   buildReviewerHandoffPrompt,
+  buildWriterRevisionHandoffPrompt,
+  extractLatestAssistantSummary,
   extractLatestPrepareId,
   pruneSavedDraftMapForTranscript,
   resolveEffectiveSlotProfileArg,
@@ -278,5 +282,76 @@ describe("antigravity-acp-handoff-helpers", () => {
       label: "antigravityAcp.stopReason.label:tool_limit",
       highlighted: false,
     })
+  })
+
+  it("embeds fallbackDraftText only when local MCP is detached and builds bidirectional Reviewer->Writer and Architect->Writer handoff prompts", () => {
+    const drafts: ChapterDraft[] = [
+      { id: "d-fallback", chapterName: "第6章 风雪夜", content: "林川推开柴门，风雪扑面而来。", createdAt: 500, status: "draft" },
+    ]
+    const ctxNoMcp = buildReviewerHandoffContextFromDrafts(drafts, [], false, "zh")
+    expect(ctxNoMcp.fallbackDraftText).toContain("林川推开柴门")
+    const promptNoMcp = buildReviewerHandoffPrompt(ctxNoMcp, "zh")
+    expect(promptNoMcp).toContain("林川推开柴门")
+
+    const ctxWithMcp = buildReviewerHandoffContextFromDrafts(drafts, [], true, "zh")
+    expect(ctxWithMcp.fallbackDraftText).toBeUndefined()
+    const promptWithMcp = buildReviewerHandoffPrompt(ctxWithMcp, "zh")
+    expect(promptWithMcp).not.toContain("林川推开柴门")
+
+    const summary = extractLatestAssistantSummary([
+      { id: "u1", role: "user", text: "Please review" },
+      { id: "a1", role: "assistant", text: "P0 问题：第 3 段剑穗颜色与第 2 章设定冲突。" },
+    ])
+    expect(summary).toContain("剑穗颜色")
+    expect(extractLatestAssistantSummary([])).toBeNull()
+
+    for (const lang of ["zh", "en"]) {
+      const revToWriter = buildWriterRevisionHandoffPrompt(
+        {
+          draftId: "d-fallback",
+          chapterName: "第6章 风雪夜",
+          reviewerVerdict: summary,
+          attachedLocalMcp: true,
+        },
+        lang,
+      )
+      expect(revToWriter).toContain("d-fallback")
+      expect(revToWriter).toContain("draft.patch")
+      expect(revToWriter).toContain("gate.check_mechanical")
+      expect(revToWriter).not.toContain("draft.accept")
+
+      const archToWriter = buildArchitectToWriterHandoffPrompt(
+        {
+          chapterNumber: 7,
+          architectBrief: "第 7 章核心冲突：雨夜伏击与旧友背叛。",
+          attachedLocalMcp: true,
+        },
+        lang,
+      )
+      expect(archToWriter).toContain("7")
+      expect(archToWriter).toContain("context.prepare_write")
+      expect(archToWriter).toContain("chapter.write")
+      expect(archToWriter).not.toContain("draft.accept")
+    }
+  })
+
+  it("P2: attachedLocalMcp=true（按引用模式）时 buildReviewerHandoffPrompt UTF-8 字节数恒 ≤ 4KB", () => {
+    const encoder = new TextEncoder()
+    expect(ACP_HANDOFF_ENVELOPE_MAX_BYTES).toBe(4096)
+    for (const lang of ["zh", "en"]) {
+      const prompt = buildReviewerHandoffPrompt(
+        {
+          draftId: "draft_20261218_ch12_abcd",
+          chapterName: "第12章 暗渠回响与铜钥真相",
+          prepareId: "prep_20261218_ch12_0001",
+          mechanicalGateSummary: lang === "zh"
+            ? "机械门控已通过 (passed)；第 1 轮修订"
+            : "Mechanical gate passed (passed); revision round 1",
+          attachedLocalMcp: true,
+        },
+        lang,
+      )
+      expect(encoder.encode(prompt).length).toBeLessThanOrEqual(ACP_HANDOFF_ENVELOPE_MAX_BYTES)
+    }
   })
 })

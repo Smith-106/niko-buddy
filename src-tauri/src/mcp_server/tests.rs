@@ -2040,7 +2040,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         Some(ToolProfile::WriterSub)
     );
 
-    // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 41 工具（隐藏 `draft.record_review`）。
+    // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 83 工具（隐藏 `draft.record_review`）。
     let list_resp = client
         .post(&base_url)
         .bearer_auth("secret-token")
@@ -2057,7 +2057,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(list_names.len(), 41);
+    assert_eq!(list_names.len(), 83);
     assert!(list_names.contains(&"chapter.write"));
     assert!(list_names.contains(&"workflow.next"));
     assert!(list_names.contains(&"draft.patch"));
@@ -2286,7 +2286,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
     let unknown = http_call_tool(&client, &base_url, &sid, "nope.unknown", json!({})).await;
     assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));
 
-    // 6) `reviewer` 会话在 Project 服务端下可见 28 个工具（27 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
+    // 6) `reviewer` 会话在 Project 服务端下可见 59 个工具（58 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
     let rev_init = client
         .post(format!("{base_url}?profile=reviewer"))
         .bearer_auth(&tokens.reviewer)
@@ -2318,7 +2318,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(rev_names.len(), 28);
+    assert_eq!(rev_names.len(), 59);
     assert!(rev_names.contains(&"workflow.next"));
     assert!(rev_names.contains(&"style.exemplars"));
     assert!(rev_names.contains(&"draft.diff"));
@@ -2349,6 +2349,17 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         "project.create",
         "project.open",
         "project.switch",
+        "planning.upsert_scene_beat",
+        "planning.upsert_storyline",
+        "planning.upsert_chronicle",
+        "planning.upsert_character_state",
+        "world.upsert_section",
+        "world.set_genre",
+        "character.upsert_aura",
+        "character.set_aura_binding",
+        "review.update_anti_ai_rule",
+        "ops.export_book",
+        "ui.navigate",
     ] {
         assert!(!rev_names.contains(&hidden_in_reviewer));
         let rev_hidden = http_call_tool_with_token(
@@ -2371,7 +2382,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         assert_eq!(rev_hidden_json["activeProfile"], json!("reviewer"));
     }
 
-    // 7) `architect` 会话可见 34 个工具，放行 audit.longform_health、6 项新只读工具、workflow.settle_arc 与 3 项项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
+    // 7) `architect` 会话可见 74 个工具，放行 audit.longform_health、只读/策划工具、workflow.settle_arc 与项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
     let arch_init = client
         .post(format!("{base_url}?profile=architect"))
         .bearer_auth(&tokens.architect)
@@ -2403,7 +2414,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(arch_names.len(), 34);
+    assert_eq!(arch_names.len(), 74);
     assert!(arch_names.contains(&"workflow.next"));
     assert!(arch_names.contains(&"outline.read"));
     assert!(arch_names.contains(&"character.read"));
@@ -2512,8 +2523,8 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .collect();
     assert_eq!(
         bare_names.len(),
-        41,
-        "bare initialize under Full scope must default to WriterSub (41 tools)"
+        83,
+        "bare initialize under Full scope must default to WriterSub (83 tools)"
     );
     assert!(!bare_names.contains(&"chapter.write_direct"));
     assert!(!bare_names.contains(&"settings.get"));
@@ -2561,7 +2572,7 @@ async fn http_mcp_profile_freezing_filtering_guidance_and_anti_escalation() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(full_names.len(), 56);
+    assert_eq!(full_names.len(), 98);
     assert!(full_names.contains(&"workflow.settle_arc"));
     assert!(full_names.contains(&"project.create"));
     assert!(full_names.contains(&"project.open"));

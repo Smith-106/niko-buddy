@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   resolveChapterDraftAdoptionTarget: vi.fn<() => Promise<string>>(),
   acceptDraftAndIngest: vi.fn(),
   createMainControlAcceptSeam: vi.fn(),
+  runMechanicalGateForMcp: vi.fn(),
   fileExists: vi.fn(async () => false),
   setSelectedFile: vi.fn(),
   setActiveView: vi.fn(),
@@ -44,6 +45,14 @@ vi.mock("@/lib/novel", async (importOriginal) => {
       mocks.resolveChapterDraftAdoptionTarget(...(args as [])),
     acceptDraftAndIngest: (...args: unknown[]) => mocks.acceptDraftAndIngest(...args),
     createMainControlAcceptSeam: (...args: unknown[]) => mocks.createMainControlAcceptSeam(...args),
+  }
+})
+
+vi.mock("@/lib/mcp/mechanical-gate", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/mcp/mechanical-gate")>()
+  return {
+    ...actual,
+    runMechanicalGateForMcp: (...args: unknown[]) => mocks.runMechanicalGateForMcp(...args),
   }
 })
 
@@ -244,5 +253,71 @@ describe("AntigravityAcpDraftDrawer", () => {
     expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeInTheDocument()
     expect(screen.queryByTestId("chapter-draft-open-extract-settings")).toBeNull()
     expect(screen.queryByTestId("chapter-draft-open-snapshot-ingest")).toBeNull()
+  })
+
+  it("runs zero-LLM instant mechanical gate on explicit click and pre-fills surgical fix prompt (never auto-sends)", async () => {
+    const onPrefillFixPrompt = vi.fn()
+    mocks.runMechanicalGateForMcp.mockResolvedValueOnce({
+      detailLevel: "compact",
+      verdict: "FAIL",
+      summary: {
+        p0ErrorCount: 1,
+        p0WarningCount: 0,
+        p1ErrorCount: 0,
+        p1WarningCount: 1,
+        totalIssues: 2,
+      },
+      metricsSummary: { slopClassification: "moderate", charCount: 2800 },
+      issues: [
+        {
+          priority: "P0",
+          gate: "continuity",
+          severity: "error",
+          message: "林川在第 4 章出现时间线倒流",
+          suggestion: "调整为亥时之后",
+        },
+      ],
+      pinpointHits: [
+        { line: 12, term: "不禁", tier: "soft", suggestion: "改用具体动作描写" },
+      ],
+    })
+
+    render(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo"
+        selectedFile="C:/books/demo/wiki/chapters/ch01.md"
+        onPrefillFixPrompt={onPrefillFixPrompt}
+      />,
+    )
+
+    // Gate never runs automatically on mount
+    expect(mocks.runMechanicalGateForMcp).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("acp-draft-drawer-run-gate-btn"))
+    await waitFor(() => {
+      expect(mocks.runMechanicalGateForMcp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          projectPath: "C:/books/demo",
+          text: SAMPLE_DRAFT.content,
+          chapterNumber: 4,
+          detailLevel: "compact",
+        }),
+      )
+    })
+
+    const resultBox = await screen.findByTestId("acp-draft-drawer-gate-result")
+    expect(resultBox).toHaveTextContent("FAIL")
+    expect(resultBox).toHaveTextContent("P0: 1E/0W")
+
+    const prefillBtn = screen.getByTestId("acp-draft-drawer-prefill-fix-btn")
+    fireEvent.click(prefillBtn)
+    expect(onPrefillFixPrompt).toHaveBeenCalledTimes(1)
+    const prompt = onPrefillFixPrompt.mock.calls[0]![0] as string
+    expect(prompt).toContain("draft_acp_1")
+    expect(prompt).toContain("draft.patch")
+    expect(prompt).toContain("gate.check_mechanical")
+    expect(prompt).not.toContain("draft.accept")
   })
 })

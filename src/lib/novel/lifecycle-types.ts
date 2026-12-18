@@ -24,6 +24,11 @@ export interface ChapterDraft {
    */
   revisionRound?: number
   /**
+   * 草稿生成时对应正式章内容的 SHA-256 基底快照指纹（64 位小写 hex）。
+   * 若存在则在采纳时校验正式章未被外部并发改写，避免陈旧草稿静默覆写。
+   */
+  baseSnapshotId?: string
+  /**
    * 截断稿（含 transport 超时截断）：正文可用但不能当完整章。
    * 只影响呈现与提醒，不新增 DraftStatus 取值 —— 采纳与否仍由用户在确认块决定。
    */

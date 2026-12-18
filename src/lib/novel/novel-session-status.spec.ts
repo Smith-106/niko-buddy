@@ -3199,7 +3199,7 @@ describe("appendStageMetric 非致命降级", () => {
       userRequest: "generate chapter 3",
       chapterNumber: 3,
     })
-    fsState.writeFileAtomic.mockRejectedValueOnce(new Error("disk full"))
+    fsState.writeFilesAtomic.mockRejectedValueOnce(new Error("disk full"))
     const entry: StageMetricEntry = { stage: "write_llm", tokenCost: 10 }
     await expect(appendStageMetric(projectPath, entry)).resolves.toBeUndefined()
     const reloaded = await loadNovelSessionStatus(projectPath)

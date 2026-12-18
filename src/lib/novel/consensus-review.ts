@@ -1,25 +1,18 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
-import { getWikiStorePort } from "./host-port"
 import type { ContextPack } from "@/lib/novel/context-engine"
-import { combineAbortSignals, isRequestCancelledError, type ChatMessage } from "@/lib/llm-client"
-import { streamChatManaged } from "@/lib/llm-stream"
+import { isRequestCancelledError } from "@/lib/llm-client"
+import type { ProjectCanonPool } from "@/lib/stable-prefix"
 import {
-  buildDimensionReviewPrompt,
-  DIMENSION_REVIEW_JSON_SCHEMA,
-  parseDimensionReviewResult,
   reviewChapterDimension,
   type SixReviewDimensionDefinition,
 } from "./dimension-review-adapter"
+import type { LiteraryGoldAnchor } from "./literary-gold-scale"
 import {
   aggregateReviewDimension,
   anonymousId,
   buildConsensusCanonDigest,
   type ReviewConsensusOutcome,
 } from "./consensus-aggregate"
-import { getNovelRoleTemperature, type NovelRoleTemperatureKey } from "./model-resolver"
-import { resolveTaskExtraPrompt } from "./task-customization"
-import { appendTaskExtraSection } from "./deep-chapter-prompts"
-import { RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE } from "./runtime-skill-resolver"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { CONSENSUS_DEBATE_ROUNDS_MAX, DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 
@@ -44,11 +37,7 @@ export interface DimensionConsensusOptions {
   debateRounds: number
   signal?: AbortSignal
   novelConfig?: NovelConfig
-  goldAnchors?: Parameters<typeof buildDimensionReviewPrompt>[3] extends infer O
-    ? O extends { goldAnchors?: infer G }
-      ? G
-      : never
-    : never
+  goldAnchors?: LiteraryGoldAnchor[]
   goldReadinessHint?: string
   /** R2-W09 / R2-REV-004：透传 Track B skill hook 软提示片段（首轮 + 辩论轮同步）。 */
   skillHookPromptFragments?: readonly string[]
@@ -58,6 +47,8 @@ export interface DimensionConsensusOptions {
   reviewUntrustedSkillsPrompt?: string
   /** Phase 1：审查上下文 token 上限（缺省时零行为变化）。 */
   contextTokenBudget?: number
+  /** P1 热池 B：项目级共享只读正典热池（BP1，首轮与辩论轮逐字节一致）。 */
+  canonPool?: ProjectCanonPool
   promptCacheKey?: string
   traceRunId?: string
 }
@@ -86,66 +77,10 @@ ${others.join("\n")}${digestBlock}
 辩论裁决说明：综合参考他席匿名意见后重新独立裁决，保持上文同一 JSON 输出 schema，仅输出最终 JSON 对象（不要输出额外解释、标题或 markdown 代码块）。若你维持原判，请在 summary 中重申你的评分与理由；若意见改变，请说明被说服的关键依据。`
 }
 
-async function debateCall(
-  llmConfig: LlmConfig,
-  debatePrompt: string,
-  signal: AbortSignal | undefined,
-  novelConfig: NovelConfig | undefined,
-  roleKey: NovelRoleTemperatureKey,
-  promptCacheKey?: string,
-  traceRunId?: string,
-  hasUntrustedReviewSkills = false,
-): Promise<string> {
-  if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
-  const baseSystemText = appendTaskExtraSection(DEBATE_SYSTEM_PROMPT, resolveTaskExtraPrompt(novelConfig, "review"))
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: hasUntrustedReviewSkills
-        ? `${baseSystemText}\n\n${RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE}`
-        : baseSystemText,
-    },
-    { role: "user", content: debatePrompt },
-  ]
-  let result = ""
-  let streamError: unknown = null
-  await streamChatManaged(
-    llmConfig,
-    messages,
-    {
-      onToken: (token: string) => {
-        result += token
-      },
-      onDone: () => {},
-      onError: (err: unknown) => {
-        streamError = err
-        // IMT-ODX-01: 辩论流式错误记录日志并随后主动抛出，避免半截/空流被误解析。
-        logger.warn("Consensus Review", `辩论席位流中断（降级沿用上轮票）: ${toErrorMessage(err)}`)
-      },
-    },
-    combineAbortSignals(signal, AbortSignal.timeout(120000)),
-    {
-      temperature: getNovelRoleTemperature(roleKey),
-      reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
-      utilityRole: "review",
-      jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
-      ...(promptCacheKey ? { promptCacheKey } : {}),
-      ...(traceRunId ? { traceRunId } : {}),
-    },
-    { source: "ConsensusReview" },
-  )
-  if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
-  const readStreamError = (): unknown => streamError
-  const caughtStreamError = readStreamError()
-  if (caughtStreamError !== null) {
-    throw caughtStreamError instanceof Error ? caughtStreamError : new Error(toErrorMessage(caughtStreamError))
-  }
-  return result.trim()
-}
-
 /**
  * 单维共识：N 路并行独立评审 → debateRounds 轮匿名辩论 → 聚合。
  * 任一独立评审失败（parse/stream）→ 整维抛错（外层 buildFailedDimensionResult 路径处理）；
+ * 辩论轮复用 reviewChapterDimension（保持 system 与 user[0] 与首轮逐字节一致，他席票只进非缓存后缀）；
  * 辩论轮单席位非取消失败 → 该席位沿用上一轮票（降级容错）；取消信号立即中止并上抛。
  * models 长度为 1 时直通（无辩论），与单模型行为等价。
  */
@@ -164,6 +99,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
     reviewSkillsPrompt,
     reviewUntrustedSkillsPrompt,
     contextTokenBudget,
+    canonPool,
     promptCacheKey,
     traceRunId,
   } = options
@@ -171,8 +107,6 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
   const usable = models.filter((m) => hasUsableLlm(m))
   if (usable.length === 0) throw new Error(`${dimension.label}共识模型均不可用`)
 
-  const roleKey: NovelRoleTemperatureKey =
-    dimension.key === "consistency" || dimension.key === "continuity" ? "canon_audit" : "review"
   const canonDigest = buildConsensusCanonDigest(contextPack)
 
   // 第 1 轮：N 路独立评审（静默，不串台 callbacks）
@@ -191,6 +125,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
         reviewSkillsPrompt,
         reviewUntrustedSkillsPrompt,
         contextTokenBudget,
+        ...(canonPool ? { canonPool } : {}),
         ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(traceRunId ? { traceRunId } : {}),
       }),
@@ -215,29 +150,34 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
       usable.map(async (llmConfig, i) => {
         const seat = anonymousId(i)
         try {
-          const basePrompt = buildDimensionReviewPrompt(contextPack, chapterContent, dimension, {
+          if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
+          const debated = await reviewChapterDimension({
+            llmConfig,
+            contextPack,
+            chapterContent,
+            dimension,
+            signal,
+            novelConfig,
             goldAnchors,
             goldReadinessHint,
             skillHookPromptFragments,
-            hardInjectEnabled: novelConfig?.hardInjectEnabled,
+            reviewSkillsPrompt,
+            reviewUntrustedSkillsPrompt,
             contextTokenBudget,
+            ...(canonPool ? { canonPool } : {}),
+            debateSuffix: `\n\n${DEBATE_SYSTEM_PROMPT}${buildDebateSection(ballots, seat, canonDigest)}`,
+            skipJsonRepair: true,
+            ...(promptCacheKey ? { promptCacheKey } : {}),
+            ...(traceRunId ? { traceRunId } : {}),
           })
-          const untrustedSkillsBlock = reviewUntrustedSkillsPrompt?.trim()
-            ? `\n\n${reviewUntrustedSkillsPrompt.trim()}`
-            : ""
-          const debatePrompt = basePrompt + untrustedSkillsBlock + buildDebateSection(ballots, seat, canonDigest)
-          const text = await debateCall(
-            llmConfig,
-            debatePrompt,
-            signal,
-            novelConfig,
-            roleKey,
-            promptCacheKey,
-            traceRunId,
-            Boolean(untrustedSkillsBlock),
-          )
-          const parsed = parseDimensionReviewResult(dimension, text, `${dimension.label}辩论轮${round + 1}`)
-          return { anonymousId: seat, score: parsed.score, status: parsed.status, summary: parsed.summary, issues: parsed.issues }
+          if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
+          return {
+            anonymousId: seat,
+            score: debated.score,
+            status: debated.status,
+            summary: debated.summary,
+            issues: debated.issues,
+          }
         } catch (err) {
           if (signal?.aborted || (err instanceof Error && isRequestCancelledError(err))) {
             throw err instanceof Error ? err : new Error(toErrorMessage(err))

@@ -78,6 +78,12 @@ vi.mock("@/commands/fs", () => ({
     if (mockedState.failWriteFile) throw new Error("writeFileAtomic boom")
     mockedState.files.set(normalizeMockPath(path), contents)
   }),
+  writeFilesAtomic: vi.fn(async (files: Array<[string, string]>) => {
+    if (mockedState.failWriteFile) throw new Error("writeFilesAtomic boom")
+    for (const [path, contents] of files) {
+      mockedState.files.set(normalizeMockPath(path), contents)
+    }
+  }),
   listDirectory: vi.fn(async (path: string) => {
     const norm = normalizeMockPath(path)
     if (mockedState.failListDir) {

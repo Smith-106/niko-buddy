@@ -24,6 +24,7 @@ import type {
 } from "./context-engine"
 import {
   applyCachePrefix,
+  relocateCanonPoolToSystem,
 } from "./deep-chapter-resolve"
 import {
   checkChapterContract,
@@ -302,7 +303,7 @@ export async function collectModelText(
    * DEBT-20260822-t34-wiring: watchdog 注入点（可选，additive）。
    * 缺省 undefined → onToken 中不喂入 watchdog（现状字节级不变）。
    */
-  watchdog?: WatchdogState,
+  watchdog?: WatchdogState, canonPoolText?: string,
 ): Promise<string> {
   let content = ""
   let reasoningBuffer = ""
@@ -354,10 +355,8 @@ export async function collectModelText(
 
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 
-  await deps.streamChat(
-    config,
-    applyCachePrefix(messages, cachePrefix),
-    {
+  const relocated = relocateCanonPoolToSystem(messages, cachePrefix, canonPoolText)
+  await deps.streamChat(config, applyCachePrefix(relocated.messages, relocated.cachePrefix), {
       onToken: (token) => {
         if (signal?.aborted) {
           stopStream(USER_ABORT_MESSAGE)

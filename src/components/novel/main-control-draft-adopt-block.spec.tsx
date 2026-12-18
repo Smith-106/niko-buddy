@@ -398,17 +398,17 @@ describe("MainControlDraftAdoptBlock / MainControlView U-5 门控一键直达", 
 
   it("MainControlView：通过 setMainControlTabHandoff('live') 挂载即直达 live 页签并一次性消费", async () => {
     const handoff = await import("./main-control-handoff")
-    handoff.setMainControlTabHandoff("live")
+    handoff.setMainControlTabHandoff("live", "/proj")
     try {
       const { unmount } = render(<MainControlView />)
       expect(screen.getByTestId("main-control-tab-live").getAttribute("aria-selected")).toBe("true")
-      expect(handoff.peekMainControlTabHandoff()).toBeNull()
+      expect(handoff.peekMainControlTabHandoff("/proj")).toBeNull()
       unmount()
 
       render(<MainControlView />)
       expect(screen.getByTestId("main-control-tab-run").getAttribute("aria-selected")).toBe("true")
     } finally {
-      handoff.clearMainControlTabHandoff()
+      handoff.clearMainControlTabHandoff("/proj")
     }
   })
 

@@ -11,11 +11,19 @@ import {
 } from "@/test-helpers/cache-hit-harness"
 import {
   MAX_LLM_REQUEST_CACHE_TRACES,
+  PROMPT_CACHE_TTL_1H_MS,
+  PROMPT_CACHE_TTL_24H_MS,
+  PROMPT_CACHE_TTL_5M_MS,
   buildLlmRequestPrefixDescriptor,
   buildLlmRequestCacheTrace,
+  classifyPrefixDrift,
+  inferPoolIdFromCacheKey,
+  inferWorkspaceRoleFromCacheKey,
+  resolveCachePoolId,
   LlmRequestTraceCollector,
   copyLlmRequestCacheTrace,
   isLlmRequestCacheTrace,
+  resolvePromptCacheTtlMs,
   summarizeLlmCacheHits,
   summarizeLlmCacheHitsByProvider,
   summarizeLlmSessionCacheTelemetry,
@@ -505,5 +513,208 @@ describe("TASK-002: 隐式前缀描述器与 antigravity-cli 退场约束", () =
     const snap = unlimited.snapshot()
     expect(snap.requests).toHaveLength(40)
     expect(snap.omittedRequestCount).toBe(0)
+  })
+
+  it("Anthropic 1h TTL 区分前缀指纹并映射 resolvePromptCacheTtlMs，5m 保持与未配置一致", async () => {
+    const baseCfg: LlmConfig = {
+      provider: "anthropic",
+      apiKey: "k",
+      model: "claude-sonnet-4-5",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 200_000,
+    }
+    const msgs = [
+      { role: "system" as const, content: [{ type: "text" as const, text: "stable", cacheControl: true }] },
+      { role: "user" as const, content: "hi" },
+    ]
+    const dDefault = await buildLlmRequestPrefixDescriptor(baseCfg, msgs)
+    const d5m = await buildLlmRequestPrefixDescriptor({ ...baseCfg, promptCacheTtl: "5m" }, msgs)
+    const d1h = await buildLlmRequestPrefixDescriptor({ ...baseCfg, promptCacheTtl: "1h" }, msgs)
+
+    expect(d5m.prefixFingerprint).toBe(dDefault.prefixFingerprint)
+    expect(d1h.prefixFingerprint).not.toBe(dDefault.prefixFingerprint)
+    expect(resolvePromptCacheTtlMs(baseCfg)).toBe(PROMPT_CACHE_TTL_5M_MS)
+    expect(resolvePromptCacheTtlMs({ ...baseCfg, promptCacheTtl: "1h" })).toBe(PROMPT_CACHE_TTL_1H_MS)
+    expect(resolvePromptCacheTtlMs({ ...baseCfg, provider: "minimax", promptCacheTtl: "1h" })).toBe(
+      PROMPT_CACHE_TTL_5M_MS,
+    )
+  })
+
+  it("P2: 缓冲上限 128、OpenAI 1h→24h、custom+1h→5m、key 推导 role/pool、6 类 drift 归因及新字段往返校验", () => {
+    expect(MAX_LLM_REQUEST_CACHE_TRACES).toBe(128)
+
+    const openAiCfg: LlmConfig = {
+      provider: "openai",
+      apiKey: "k",
+      model: "gpt-4.1",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 128_000,
+    }
+    expect(resolvePromptCacheTtlMs(openAiCfg)).toBe(PROMPT_CACHE_TTL_5M_MS)
+    expect(resolvePromptCacheTtlMs({ ...openAiCfg, promptCacheTtl: "1h" })).toBe(PROMPT_CACHE_TTL_24H_MS)
+    expect(resolvePromptCacheTtlMs(openAiCfg, { promptCacheTtl: "1h" })).toBe(PROMPT_CACHE_TTL_24H_MS)
+    expect(
+      resolvePromptCacheTtlMs({
+        ...openAiCfg,
+        provider: "custom",
+        apiMode: "chat_completions",
+        customEndpoint: "https://relay.example/v1",
+        promptCacheTtl: "1h",
+      }),
+    ).toBe(PROMPT_CACHE_TTL_5M_MS)
+
+    expect(inferWorkspaceRoleFromCacheKey("niko:main_control:0123456789abcdef")).toBe("main_control")
+    expect(inferWorkspaceRoleFromCacheKey("niko:review_6dim:ch8:0123456789abcdef")).toBe("review")
+    expect(inferWorkspaceRoleFromCacheKey("niko:revise:ch8:0123456789abcdef")).toBe("revise")
+    expect(inferWorkspaceRoleFromCacheKey("niko:deep_chapter:ch8:0123456789abcdef")).toBe("writing")
+    expect(inferWorkspaceRoleFromCacheKey("niko:deep_outline:0123456789abcdef")).toBe("outline")
+    expect(inferWorkspaceRoleFromCacheKey("niko:chat_continue:0123456789abcdef")).toBe("chat")
+    expect(inferWorkspaceRoleFromCacheKey("niko:unknown_scope:0123456789abcdef")).toBeUndefined()
+    expect(resolveCachePoolId("main_control")).toBe("pool_a")
+    expect(resolveCachePoolId("outline")).toBe("pool_a")
+    expect(resolveCachePoolId("writing")).toBe("pool_b")
+    expect(resolveCachePoolId("review")).toBe("pool_b")
+    expect(resolveCachePoolId("revise")).toBe("pool_b")
+    expect(resolveCachePoolId("chat")).toBeUndefined()
+
+    // 不传 overrides 时与旧形态完全一致，不写 effectiveTtlMs 等扩展键
+    const legacyTrace = buildLlmRequestCacheTrace({
+      config: openAiCfg,
+      startedAt: 100,
+      finishedAt: 200,
+      status: "success",
+    })
+    expect(legacyTrace).toEqual({
+      provider: "openai",
+      model: "gpt-4.1",
+      apiMode: "chat_completions",
+      startedAt: 100,
+      finishedAt: 200,
+      durationMs: 100,
+      status: "success",
+    })
+
+    // 传入 overrides 自动推导工作区、热池、工具哈希、TTL，并保真 copy/validate
+    const attributed = buildLlmRequestCacheTrace({
+      config: openAiCfg,
+      overrides: {
+        promptCacheKey: "niko:main_control:aaaaaaaaaaaaaaaa",
+        promptCacheTtl: "1h",
+        tools: [
+          { type: "function", function: { name: "score_chapter" } },
+          { type: "function", function: { name: "read_chapter" } },
+        ],
+      },
+      prefixFingerprint: "a".repeat(64),
+      prefixEstimatedTokens: 10_000,
+      startedAt: 1_000,
+      finishedAt: 2_000,
+      usage: { inputTokens: 10_000, cachedInputTokens: 0 },
+      status: "success",
+    })
+    expect(attributed.workspaceRole).toBe("main_control")
+    expect(attributed.poolId).toBe("pool_a")
+    expect(attributed.toolMaskHash).toMatch(/^[a-f0-9]{8}$/)
+    expect(attributed.effectiveTtlMs).toBe(PROMPT_CACHE_TTL_24H_MS)
+    expect(isLlmRequestCacheTrace(attributed)).toBe(true)
+    expect(copyLlmRequestCacheTrace(attributed)).toEqual(attributed)
+    expect(isLlmRequestCacheTrace({ ...attributed, poolId: "pool_x" })).toBe(false)
+    expect(isLlmRequestCacheTrace({ ...attributed, prefixDriftReason: "unknown" })).toBe(false)
+    expect(isLlmRequestCacheTrace({ ...attributed, effectiveTtlMs: -5 })).toBe(false)
+
+    // 6 类 prefixDriftReason 自动归因覆盖
+    const collector = new LlmRequestTraceCollector()
+    const t1 = collector.record(attributed)
+    expect(t1.prefixDriftReason).toBe("cold_start")
+
+    const tCollision = collector.record({
+      ...attributed,
+      workspaceRole: "review",
+      poolId: "pool_b",
+      startedAt: 3_000,
+      finishedAt: 4_000,
+    })
+    expect(tCollision.prefixDriftReason).toBe("key_collision")
+
+    const tTools = collector.record({
+      ...attributed,
+      toolMaskHash: "ffffffff",
+      startedAt: 5_000,
+      finishedAt: 6_000,
+    })
+    expect(tTools.prefixDriftReason).toBe("tools_changed")
+
+    const tExpired = collector.record({
+      ...attributed,
+      toolMaskHash: "ffffffff",
+      startedAt: 6_000 + PROMPT_CACHE_TTL_24H_MS + 1_000,
+      finishedAt: 6_000 + PROMPT_CACHE_TTL_24H_MS + 2_000,
+    })
+    expect(tExpired.prefixDriftReason).toBe("ttl_expired")
+
+    const tDynamic = collector.record({
+      ...attributed,
+      toolMaskHash: "ffffffff",
+      prefixFingerprint: "b".repeat(64),
+      prefixEstimatedTokens: 9_500,
+      startedAt: tExpired.finishedAt + 5_000,
+      finishedAt: tExpired.finishedAt + 6_000,
+    })
+    expect(tDynamic.prefixDriftReason).toBe("dynamic_leak")
+
+    const tCompact = collector.record({
+      ...attributed,
+      toolMaskHash: "ffffffff",
+      prefixFingerprint: "c".repeat(64),
+      prefixEstimatedTokens: 3_000,
+      startedAt: tDynamic.finishedAt + 5_000,
+      finishedAt: tDynamic.finishedAt + 6_000,
+    })
+    expect(tCompact.prefixDriftReason).toBe("compaction_reset")
+
+    // cacheHit === true 不归因漂移
+    expect(classifyPrefixDrift({ ...tCompact, cacheHit: true }, [tDynamic])).toBeUndefined()
+
+    // Phase2: 统一热池 B 键（niko:pool_b:...）的显式角色归因、缺省推导与跨角色共路由不计 key_collision
+    const poolBKey = "niko:pool_b:0123456789abcdef"
+    expect(inferPoolIdFromCacheKey(poolBKey)).toBe("pool_b")
+    expect(inferPoolIdFromCacheKey("niko:main_control:0123456789abcdef")).toBeUndefined()
+    expect(inferPoolIdFromCacheKey(undefined)).toBeUndefined()
+
+    const poolBReview = buildLlmRequestCacheTrace({
+      config: openAiCfg,
+      overrides: { promptCacheKey: poolBKey, workspaceRole: "review" },
+      prefixFingerprint: "d".repeat(64),
+      startedAt: 10_000,
+      finishedAt: 11_000,
+      usage: { inputTokens: 8_000, cachedInputTokens: 0 },
+      status: "success",
+    })
+    expect(poolBReview.workspaceRole).toBe("review")
+    expect(poolBReview.poolId).toBe("pool_b")
+
+    const poolBNoRole = buildLlmRequestCacheTrace({
+      config: openAiCfg,
+      overrides: { promptCacheKey: poolBKey },
+      startedAt: 10_500,
+      finishedAt: 11_500,
+      status: "success",
+    })
+    expect(poolBNoRole.workspaceRole).toBeUndefined()
+    expect(poolBNoRole.poolId).toBe("pool_b")
+
+    const poolBCollector = new LlmRequestTraceCollector()
+    const poolBWriting = poolBCollector.record({
+      ...poolBReview,
+      workspaceRole: "writing",
+      poolId: "pool_b",
+      startedAt: 9_000,
+      finishedAt: 9_500,
+    })
+    expect(poolBWriting.prefixDriftReason).toBe("cold_start")
+    const poolBReviewRecorded = poolBCollector.record(poolBReview)
+    expect(poolBReviewRecorded.prefixDriftReason).toBe("cold_start")
   })
 })

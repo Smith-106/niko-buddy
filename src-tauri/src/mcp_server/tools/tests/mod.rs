@@ -2,6 +2,7 @@ mod diff_health_planning;
 mod pipeline_export_round1;
 mod registry_and_settings;
 mod round2_and_phase2;
+mod steward_parity;
 mod wave2_3_canon_context;
 
 use crate::mcp_server::tools::direct_write::{append_audit_line, open_audit_log, DirectWriteAudit};
