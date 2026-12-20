@@ -333,6 +333,7 @@ export function startPipelineTask(
         chapterNumber,
         llmConfig,
         novelConfig: depthConfig,
+        reviewCircuitBreaker: {},
       },
       {
         onCheckpoint: (checkpoint) => {

@@ -734,6 +734,11 @@ pub fn require_unlocked() -> Result<(), String> {
     }
 }
 
+/// 返回当前进程是否处于应用锁定态（复用 `require_unlocked` 与测试线程门禁）。
+pub fn is_locked() -> bool {
+    require_unlocked().is_err()
+}
+
 /// 敏感 IPC 异步门禁：快速路径无阻塞；仅首次未知态将凭据库探测转入阻塞线程池。
 pub async fn require_unlocked_async() -> Result<(), String> {
     if fast_unlocked_or_test_bypass() {

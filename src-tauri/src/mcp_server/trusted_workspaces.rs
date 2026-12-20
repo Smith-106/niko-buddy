@@ -593,6 +593,11 @@ impl TrustedWorkspacesStore {
         self.write_disabled_reason.is_some()
     }
 
+    /// 兼容别名：返回当前存储是否处于 fail-closed 锁闭态（供 `fs_scope` 协同守卫复用）。
+    pub fn is_fail_closed(&self) -> bool {
+        self.is_write_disabled()
+    }
+
     /// 从指定 JSON 配置文件加载或初始化存储。
     pub fn load_or_new(config_path: PathBuf) -> Result<Self, String> {
         Self::load_or_new_with_protected_dirs(config_path, Vec::new())

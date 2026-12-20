@@ -19,6 +19,7 @@ import {
 import {
   buildManualHandoffResult,
   evaluateRepairCircuitBreakers,
+  finalizeParetoSelection,
   generateAndSelectRevision,
   loadCharacterProperNounContext,
   recheckAfterRevisionAndGuard,
@@ -35,6 +36,7 @@ import {
   type ReviewRepairSharedContext,
   type RunReviewAndRepairParams,
 } from "./deep-chapter-review-repair-helpers"
+import { createParetoRepairTracker } from "./deep-chapter-pareto-selector"
 
 export type {
   ReviewAndRepairGenerationInput,
@@ -99,6 +101,7 @@ export async function runReviewAndRepair(
     blockingIssues: [],
     prevCandidate: null,
     slopHistory: new SlopHistoryTracker(),
+    paretoTracker: createParetoRepairTracker(),
   }
 
   await runInitialStage4Review(ctx, state)
@@ -142,6 +145,7 @@ export async function runReviewAndRepair(
   }
 
   await runTrackBLiteraryPolish(ctx, state, knownProperNouns)
+  finalizeParetoSelection(ctx, state, knownProperNouns)
 
   return {
     reviewResults: state.reviewResults,

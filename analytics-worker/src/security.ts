@@ -52,9 +52,9 @@ export function isValidUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_PATTERN.test(value)
 }
 
-/** 使用服务端密钥胡椒粉对 IP 执行 HMAC-SHA256；未配置密钥时 fail-closed 返回 null。 */
-export async function hmacIp(ip: string, pepper: string): Promise<string | null> {
-  if (!pepper.trim()) return null
+/** 使用服务端密钥胡椒粉对 IP 执行 HMAC-SHA256；未配置密钥或缺少 IP 时 fail-closed 返回 null。 */
+export async function hmacIp(ip: string | null, pepper: string | undefined): Promise<string | null> {
+  if (!pepper?.trim() || !ip?.trim()) return null
 
   const key = await crypto.subtle.importKey(
     "raw",
@@ -63,7 +63,7 @@ export async function hmacIp(ip: string, pepper: string): Promise<string | null>
     false,
     ["sign"],
   )
-  const signature = await crypto.subtle.sign("HMAC", key, utf8Encoder.encode(ip))
+  const signature = await crypto.subtle.sign("HMAC", key, utf8Encoder.encode(ip.trim()))
   return Array.from(new Uint8Array(signature))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("")
@@ -96,19 +96,16 @@ export function corsHeadersFor(
   return headers
 }
 
-/** 校验写操作请求是否严格来自同源页面（防御 Basic 凭据 CSRF）。 */
+/** 校验写操作请求是否严格来自同源页面（防御 Basic 凭据 CSRF，严格 AND 校验）。 */
 export function isSameOriginRequest(
   requestOrigin: string | null,
   secFetchSite: string | null,
   expectedOrigin: string,
 ): boolean {
-  if (secFetchSite !== null && secFetchSite !== "same-origin") {
-    return false
-  }
-  if (requestOrigin !== null && requestOrigin !== expectedOrigin) {
-    return false
-  }
-  return requestOrigin === expectedOrigin || secFetchSite === "same-origin"
+  return (
+    secFetchSite?.trim().toLowerCase() === "same-origin" &&
+    requestOrigin === expectedOrigin
+  )
 }
 
 interface BucketEntry {
@@ -116,7 +113,9 @@ interface BucketEntry {
   lastRefillMs: number
 }
 
-/** 单 Worker Isolate 内存级令牌桶限流（尽力而为，生产需配合 Cloudflare Rate Limiting）。 */
+const DEFAULT_STALE_TTL_MS = 300_000
+
+/** 单 Worker Isolate 内存级令牌桶限流（10k-key LRU + 过期清理；尽力而为，生产需配合 Cloudflare Rate Limiting）。 */
 export class TokenBucket {
   private readonly buckets = new Map<string, BucketEntry>()
   private readonly refillPerMs: number
@@ -125,18 +124,37 @@ export class TokenBucket {
     private readonly capacity: number,
     refillPerSecond: number,
     private readonly maxKeys = 10_000,
+    private readonly staleTtlMs = DEFAULT_STALE_TTL_MS,
   ) {
     this.refillPerMs = refillPerSecond / 1000
+  }
+
+  get size(): number {
+    return this.buckets.size
+  }
+
+  clear(): void {
+    this.buckets.clear()
+  }
+
+  private pruneStale(nowMs: number): void {
+    for (const [key, entry] of this.buckets) {
+      if (nowMs - entry.lastRefillMs >= this.staleTtlMs) {
+        this.buckets.delete(key)
+      }
+    }
   }
 
   allow(key: string, nowMs = Date.now()): boolean {
     const existing = this.buckets.get(key)
     if (!existing) {
       if (this.buckets.size >= this.maxKeys) {
+        this.pruneStale(nowMs)
+      }
+      while (this.buckets.size >= this.maxKeys) {
         const oldestKey = this.buckets.keys().next().value
-        if (oldestKey !== undefined) {
-          this.buckets.delete(oldestKey)
-        }
+        if (oldestKey === undefined) break
+        this.buckets.delete(oldestKey)
       }
       if (this.capacity < 1) return false
       this.buckets.set(key, {
@@ -151,14 +169,20 @@ export class TokenBucket {
       this.capacity,
       existing.tokens + elapsedMs * this.refillPerMs,
     )
+    // LRU 刷新：将最近访问键移至 Map 尾部。
+    this.buckets.delete(key)
     if (replenished < 1) {
-      existing.tokens = replenished
-      existing.lastRefillMs = nowMs
+      this.buckets.set(key, {
+        tokens: replenished,
+        lastRefillMs: nowMs,
+      })
       return false
     }
 
-    existing.tokens = replenished - 1
-    existing.lastRefillMs = nowMs
+    this.buckets.set(key, {
+      tokens: replenished - 1,
+      lastRefillMs: nowMs,
+    })
     return true
   }
 }

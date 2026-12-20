@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 chrono = { version = "0.4", features = ["clock"] }
 tauri-plugin-dialog = "2.7.1"
-tauri-plugin-updater = "2"
+tauri-plugin-updater = "2.14.1"
 pdfium-render = "0.9"
 tauri-plugin-store = "2.4.2"
 # Note: tauri-plugin-http intentionally removed — all outbound HTTP routes through Rust safe_http_fetch (single SSRF/egress guard).
@@ -35,7 +35,6 @@ zip = "9"
 # 纯 Rust PDF 1.4 兜底解析器的 /FlateDecode 流解压（已由 zip/png 锁定同版 1.1.9，ADR-005 DEC-R4）
 flate2 = "1"
 calamine = "0.39.0"
-docx-rs = "0.4.20"
 cfb = "0.7.3"
 encoding_rs = "0.8.35"
 lancedb = "0.27.2"
@@ -116,6 +115,7 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
 # migration-chain idempotency / ingest_digest dedup. dev-dep only —
 # never enters the release binary (consistent with blueprint §9.4).
 proptest = "1"
+quick-xml = "0.42"
 
 # windows 链仅 Windows 目标编译：windows-core::imp::IMarshal 仅在
 # cfg(windows) 下存在，非 Windows 平台编译 windows-future 必炸 E0425。

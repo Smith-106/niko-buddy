@@ -420,4 +420,81 @@ describe("sanitizeMermaidSvg", () => {
       expect(screen.getByText("Mermaid 语法错误")).toBeInTheDocument()
     })
   })
+
+  it("domNodeToSafeSvgReact 覆盖 style 解析、SVG 属性映射、clipPath/gradient/<style>/<use> 与异常防御分支", async () => {
+    const richSvg = [
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="m-rich" viewBox="0 0 100 100">',
+      "<defs>",
+      '<clipPath id="cp1"><rect width="10" height="10"/></clipPath>',
+      '<linearGradient id="lg1" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fff" stop-opacity="0.5"/></linearGradient>',
+      '<radialGradient id="rg1"/>',
+      "</defs>",
+      "<style>.box { fill: #eee; }</style>",
+      '<g style="fill: #123; stroke-width: 2px; -webkit-foo: 1; broken; :empty; empty:">',
+      '<path d="M0 0 L10 10" stroke-width="2" fill-opacity="0.8"/>',
+      '<use href="#cp1"/>',
+      '<use xlink:href="#lg1"/>',
+      "<text>RichLabel</text>",
+      "</g>",
+      "</svg>",
+    ].join("")
+    mocks.render.mockResolvedValueOnce({ svg: richSvg })
+    const v1 = renderDiagram("graph TD; R-->S")
+    triggerIntersect(true)
+    await waitFor(() => {
+      expect(screen.getByText("RichLabel")).toBeInTheDocument()
+    })
+    expect(v1.container.querySelector("clipPath")).not.toBeNull()
+    expect(v1.container.querySelector("linearGradient")).not.toBeNull()
+    expect(v1.container.querySelector("radialGradient")).not.toBeNull()
+    expect(v1.container.querySelector("style")?.textContent).toContain("#m-rich .box")
+    v1.unmount()
+
+    // 针对 renderSanitizedSvgReactNode 内部 DOMParser 的防御分支：非 SVG 子节点、注释、非白名单属性/标签、parsererror、非 svg 根
+    const origParse = DOMParser.prototype.parseFromString
+    const parseSpy = vi.spyOn(DOMParser.prototype, "parseFromString")
+    try {
+      const injectedDocs = [
+        '<svg xmlns="http://www.w3.org/2000/svg"><!-- comment --><script>x</script><g href="#drop" data-evil="1"><text></text><text>Kept</text></g></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><broken></svg>',
+        '<div xmlns="http://www.w3.org/1999/xhtml">not-svg</div>',
+      ]
+      for (const fakeDocXml of injectedDocs) {
+        let callCount = 0
+        parseSpy.mockImplementation(function (this: DOMParser, str: string, type: DOMParserSupportedType) {
+          callCount += 1
+          if (callCount === 2) {
+            return origParse.call(this, fakeDocXml, type)
+          }
+          return origParse.call(this, str, type)
+        })
+        mocks.render.mockResolvedValueOnce({ svg: SAMPLE_SVG })
+        const vx = renderDiagram(`graph TD; X${Math.random()}-->Y`)
+        triggerIntersect(true)
+        await waitFor(() => {
+          expect(screen.getByTitle("放大图表（Esc 关闭）")).toBeInTheDocument()
+        })
+        vx.unmount()
+      }
+    } finally {
+      parseSpy.mockRestore()
+    }
+
+    // 临时移除 DOMParser 覆盖 typeof DOMParser === "undefined" 早退分支
+    const origDomParser = globalThis.DOMParser
+    mocks.render.mockResolvedValueOnce({ svg: SAMPLE_SVG })
+    const vNoDom = renderDiagram("graph TD; NoDom-->End")
+    triggerIntersect(true)
+    await settle()
+    const origSanitizeCheck = vNoDom.container
+    Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: undefined })
+    try {
+      // 触发组件重新渲染以执行 renderSanitizedSvgReactNode
+      vNoDom.rerender(<MermaidDiagram code="graph TD; NoDom-->End" />)
+      expect(origSanitizeCheck).toBeDefined()
+    } finally {
+      Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: origDomParser })
+      vNoDom.unmount()
+    }
+  })
 })

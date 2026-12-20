@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use calamine::{CellErrorType, ExcelDateTime, ExcelDateTimeType, Range};
-use docx_rs::{Docx, IndentLevel, NumberingId, Paragraph, Run, Table, TableCell, TableRow};
 use zip::write::SimpleFileOptions;
 
 use super::*;
@@ -91,10 +90,14 @@ fn patch_zip_uncompressed_size(raw: &mut [u8], new_size: u32) {
     raw[cdh + 24..cdh + 28].copy_from_slice(&size_bytes);
 }
 
-fn pack_docx_to_file(path: &Path, docx: Docx) {
-    let mut cursor = Cursor::new(Vec::new());
-    docx.build().pack(&mut cursor).expect("pack docx");
-    fs::write(path, cursor.into_inner()).expect("write docx file");
+fn write_docx_document_xml(path: &Path, document_xml: &str) {
+    write_zip_file(
+        path,
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("word/document.xml", document_xml.as_bytes()),
+        ],
+    );
 }
 
 fn build_minimal_ods_bytes() -> Vec<u8> {
@@ -410,14 +413,14 @@ fn extract_office_text_dispatches_all_supported_extensions_and_error_paths() {
 
     // 4) .docx
     let docx_path = dir.file_path("sample.docx");
-    let docx = Docx::new()
-        .add_paragraph(
-            Paragraph::new()
-                .style("Heading1")
-                .add_run(Run::new().add_text("第一章")),
-        )
-        .add_paragraph(Paragraph::new().add_run(Run::new().add_text("正文内容")));
-    pack_docx_to_file(&docx_path, docx);
+    let sample_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第一章</w:t></w:r></w:p>
+    <w:p><w:r><w:t>正文内容</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+    write_docx_document_xml(&docx_path, sample_xml);
     let docx_md =
         extract_office_text(docx_path.to_str().expect("path"), "docx").expect("extract docx");
     assert!(docx_md.contains("# 第一章"), "{docx_md}");
@@ -651,50 +654,36 @@ fn extract_docx_with_library_renders_headings_lists_runs_tables_and_fallback() {
         extract_docx_with_library(bad_path.to_str().expect("path")).expect_err("corrupt docx");
     assert!(parse_err.contains("Failed to parse DOCX"), "{parse_err}");
 
-    // 2) 富结构 DOCX：Heading2、小写 heading、普通样式、编号列表、粗/斜/粗斜、空段、表格与书签（命中 _ => {}）
+    // 2) 富结构 DOCX：Heading2、小写 heading、普通样式、编号列表、粗/斜/粗斜、空段与表格
     let rich_path = dir.file_path("rich.docx");
-    let table = Table::new(vec![
-        TableRow::new(vec![
-            TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text("Col|1"))),
-            TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text("Col2"))),
-        ]),
-        TableRow::new(vec![
-            TableCell::new().add_paragraph(Paragraph::new().add_run(Run::new().add_text("Val1")))
-        ]),
-    ]);
-    let rich_docx = Docx::new()
-        .add_bookmark_start(1, "bm1")
-        .add_paragraph(
-            Paragraph::new()
-                .style("Heading2")
-                .add_run(Run::new().add_text("第二章")),
-        )
-        .add_paragraph(
-            Paragraph::new()
-                .style("heading")
-                .add_run(Run::new().add_text("默认一级")),
-        )
-        .add_paragraph(
-            Paragraph::new()
-                .style("Normal")
-                .add_run(Run::new().add_text("普通段落")),
-        )
-        .add_paragraph(
-            Paragraph::new()
-                .numbering(NumberingId::new(1), IndentLevel::new(0))
-                .add_run(Run::new().add_text("列表条目")),
-        )
-        .add_paragraph(
-            Paragraph::new()
-                .add_run(Run::new().add_text("plain"))
-                .add_run(Run::new().bold().add_text("bold"))
-                .add_run(Run::new().italic().add_text("italic"))
-                .add_run(Run::new().bold().italic().add_text("both")),
-        )
-        .add_paragraph(Paragraph::new().add_run(Run::new().add_text("   ")))
-        .add_table(table)
-        .add_table(Table::new(vec![]));
-    pack_docx_to_file(&rich_path, rich_docx);
+    let rich_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:bookmarkStart w:id="1" w:name="bm1"/>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>第二章</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="heading"/></w:pPr><w:r><w:t>默认一级</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>普通段落</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>列表条目</w:t></w:r></w:p>
+    <w:p>
+      <w:r><w:t>plain</w:t></w:r>
+      <w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r>
+      <w:r><w:rPr><w:i/></w:rPr><w:t>italic</w:t></w:r>
+      <w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>both</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:t>   </w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Col|1</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Col2</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Val1</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:tbl></w:tbl>
+  </w:body>
+</w:document>"#;
+    write_docx_document_xml(&rich_path, rich_xml);
 
     let out = extract_docx_with_library(rich_path.to_str().expect("path")).expect("rich docx");
     assert!(out.contains("## 第二章\n\n"), "{out}");
@@ -707,9 +696,12 @@ fn extract_docx_with_library_renders_headings_lists_runs_tables_and_fallback() {
         "{out}"
     );
 
-    // 3) 空内容 DOCX 回退到 ZIP 提取路径 extract_docx_markdown
+    // 3) 空内容 DOCX 返回占位文案
     let empty_path = dir.file_path("empty.docx");
-    pack_docx_to_file(&empty_path, Docx::new());
+    write_docx_document_xml(
+        &empty_path,
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#,
+    );
     let fallback =
         extract_docx_with_library(empty_path.to_str().expect("path")).expect("empty fallback");
     assert_eq!(fallback, "[Could not extract structured text from DOCX]");

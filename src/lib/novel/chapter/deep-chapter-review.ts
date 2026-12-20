@@ -21,6 +21,7 @@ import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewR
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "../review/dimension-review-adapter"
 import type { SixDimStatus } from "./deep-chapter-decision-gates"
 import { recordAntiAiShadowTelemetry } from "../de-ai/anti-ai-shadow-telemetry"
+import { runReviewWithCircuitBreaker, type ReviewCircuitBreakerOptions } from "./deep-chapter-review-circuit-breaker"
 import { runFactCheckMechanicalPreflight } from "../review/fact-check-preflight"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { DeepChapterGenerationCallbacks, DeepChapterGenerationDeps } from "./deep-chapter-generation"
@@ -198,6 +199,82 @@ function mergeSixDimReviewOutcome(
   return { reviewResults, dimensionResults, sixDimStatus, sixDimCoreFailed }
 }
 
+function buildCircuitBreakerReviewOptions(
+  callbacks: DeepChapterGenerationCallbacks,
+  contextPack: ContextPack,
+  preflightContinuity: NovelReviewResult[],
+  preflightBookRules: { reviewResults: NovelReviewResult[] },
+  preflightWorldConstraints: NovelReviewResult[],
+  preflightFactCheck: { reviewResults: NovelReviewResult[] },
+  genre?: string,
+  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string },
+): Record<string, unknown> {
+  return {
+    onThinking: callbacks.onThinking,
+    contextPack,
+    injectedContinuityResults: preflightContinuity,
+    injectedBookRulesResults: preflightBookRules.reviewResults,
+    injectedWorldConstraintResults: preflightWorldConstraints,
+    ...(preflightFactCheck.reviewResults.length > 0 ? { injectedFactCheckResults: preflightFactCheck.reviewResults } : {}),
+    ...(genre ? { genre } : {}),
+    ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
+    ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
+    ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
+  }
+}
+
+function emitShadowTelemetryAsync(content: string, chapterNumber: number | undefined): void {
+  void recordAntiAiShadowTelemetry(content, chapterNumber).catch((err) => {
+    logger.warn("Deep Chapter", "recordAntiAiShadowTelemetry failed (non-fatal)", { error: toErrorMessage(err) })
+  })
+}
+
+async function runCircuitBreakerReviewBranch(params: {
+  content: string
+  chapterNumber: number | undefined
+  projectPath: string
+  deps: DeepChapterGenerationDeps
+  signal: AbortSignal | undefined
+  contextPack: ContextPack
+  callbacks: DeepChapterGenerationCallbacks
+  priorMechanicalResults: NovelReviewResult[]
+  reviewOptions: Record<string, unknown>
+  runtimeConfig: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string; circuitBreaker?: ReviewCircuitBreakerOptions }
+  mergeSixDim: (
+    outcome: SixDimOutcome,
+    baseReviewResults: NovelReviewResult[],
+  ) => {
+    reviewResults: NovelReviewResult[]
+    dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+    sixDimStatus: SixDimStatus
+    sixDimCoreFailed: boolean
+  }
+}) {
+  const result = await runReviewWithCircuitBreaker({
+    content: params.content,
+    chapterNumber: params.chapterNumber,
+    projectPath: params.projectPath,
+    deps: params.deps,
+    signal: params.signal,
+    contextPack: params.contextPack,
+    priorMechanicalResults: params.priorMechanicalResults,
+    reviewOptions: params.reviewOptions,
+    runtimeConfig: params.runtimeConfig,
+    onSemanticReviewCompleted: () => {},
+    onParseError: () => {
+      params.callbacks.onThinking?.(formatStageThinking(
+        "阶段4：审稿解析失败保护",
+        "重试耗尽，审查输出不可解析。禁止基于不可信审计自动返修正文，转人工处理。",
+      ))
+    },
+    mergeSixDim: params.mergeSixDim,
+  })
+  if (!result.reviewTelemetry.breakerTripped) {
+    emitShadowTelemetryAsync(params.content, params.chapterNumber)
+  }
+  return result
+}
+
 export async function runFullReviewWithSixDim(
   content: string,
   chapterNumber: number | undefined,
@@ -207,7 +284,7 @@ export async function runFullReviewWithSixDim(
   contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,
   genre?: string,
-  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string },
+  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string; circuitBreaker?: ReviewCircuitBreakerOptions },
 ): Promise<{
   reviewResults: NovelReviewResult[]
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
@@ -244,6 +321,14 @@ export async function runFullReviewWithSixDim(
       `检测到 ${preflightFactCheck.blockingCount} 处 P0 确定性事实矛盾，已前置短路语义审查与六维审查并转入自动返修。`,
     ))
     return { reviewResults: priorMechanicalResults, dimensionResults: {}, semanticReviewCompleted: false, sixDimStatus: "skipped", sixDimCoreFailed: false }
+  }
+  if (runtimeConfig?.circuitBreaker) {
+    const reviewOptions = buildCircuitBreakerReviewOptions(callbacks, contextPack, preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck, genre, runtimeConfig)
+    return runCircuitBreakerReviewBranch({
+      content, chapterNumber, projectPath, deps, signal, contextPack, callbacks,
+      priorMechanicalResults, reviewOptions, runtimeConfig,
+      mergeSixDim: (outcome, base) => mergeSixDimReviewOutcome(outcome, content, chapterNumber, base),
+    })
   }
   const sixDimP: Promise<SixDimOutcome> = runSixDim
     ? runSixDim({
@@ -374,8 +459,6 @@ export async function runFullReviewWithSixDim(
   // T24-01 影子遥测接线（#34 ≥200 章累积钟）：跑 mech 四因子仅供 sink 记录，
   // 不并入 reviewResults/gate（门裁语义零变更）。fire-and-forget，永不阻塞主评审。
   // 语料降级：生产无 corpus 则 n-gram/标点因子中性，PL/熵正常算。
-  void recordAntiAiShadowTelemetry(content, chapterNumber).catch((err) => {
-    logger.warn("Deep Chapter", "recordAntiAiShadowTelemetry failed (non-fatal)", { error: toErrorMessage(err) })
-  })
+  emitShadowTelemetryAsync(content, chapterNumber)
   return { reviewResults, dimensionResults, semanticReviewCompleted, sixDimStatus, sixDimCoreFailed }
 }

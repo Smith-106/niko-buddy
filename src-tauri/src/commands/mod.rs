@@ -6,6 +6,7 @@ pub(crate) mod antigravity_acp_protocol;
 pub(crate) mod antigravity_acp_resilience;
 pub(crate) mod antigravity_acp_sanitize;
 pub(crate) mod antigravity_acp_session;
+pub(crate) mod antigravity_acp_shell_lex;
 pub(crate) mod antigravity_acp_types;
 pub(crate) mod antigravity_cli;
 pub(crate) mod antigravity_subagent;

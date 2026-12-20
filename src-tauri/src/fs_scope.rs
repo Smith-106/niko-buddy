@@ -8,16 +8,31 @@
 //! - 进程级 [`AppDirs`]（`OnceLock`）与项目根/文件对话框授权状态（`Mutex`）支撑 [`assert_path`]；
 //! - [`validate_project_root`] 拦截盘符根、UNC 共享根、家目录本体、系统目录、凭据目录、应用内部目录与符号链接/Junction。
 
-use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::agent_gate_policy::{
     is_os_canonical_system_symlink, metadata_is_symlink_or_reparse_point,
     strip_trailing_entry_traversal,
 };
-use crate::mcp_server::trusted_workspaces::strip_verbatim_prefix;
+use crate::fs_scope_path::{
+    has_normal_component, is_components_prefix, normalize_components, resolve_path_and_components,
+    validate_raw_path, NormComponent, ResolvePathError,
+};
+
+fn format_resolve_denied(path: &Path, err: ResolvePathError) -> String {
+    match err {
+        ResolvePathError::SymlinkOrReparse => {
+            format!(
+                "FS_SCOPE_DENIED: 安全拦截 symlink/reparse point '{}'",
+                path.display()
+            )
+        }
+        ResolvePathError::Invalid => format!("FS_SCOPE_DENIED: '{}'", path.display()),
+    }
+}
+use crate::mcp_server::trusted_workspaces::{strip_verbatim_prefix, TrustedWorkspacesStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
@@ -99,6 +114,22 @@ static SCOPE_STATE: Mutex<ScopeState> = Mutex::new(ScopeState {
     grants: Vec::new(),
 });
 static SCOPE_SNAPSHOT: RwLock<Option<Arc<ResolvedScopeSnapshot>>> = RwLock::new(None);
+static GLOBAL_TRUSTED_STORE: RwLock<Option<Arc<TrustedWorkspacesStore>>> = RwLock::new(None);
+
+/// 绑定全局 `TrustedWorkspacesStore`，用于在写路径上协同执行 fail-closed 锁闭校验。
+pub(crate) fn set_global_trusted_store(store: Arc<TrustedWorkspacesStore>) {
+    let mut slot = GLOBAL_TRUSTED_STORE
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(store);
+}
+
+fn is_global_trusted_store_fail_closed() -> bool {
+    let slot = GLOBAL_TRUSTED_STORE
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    slot.as_ref().is_some_and(|s| s.is_fail_closed())
+}
 
 /// 即使位于 `user_assets_root` 内也绝对禁止读写的安全真源文件名或内部目录名。
 const USER_ASSETS_BLOCKED_NAMES: [&str; 8] = [
@@ -161,143 +192,8 @@ const POSIX_SYSTEM_DIRS: [&str; 19] = [
 const POSIX_PROTECTED_VAR_SUBDIRS: [&str; 7] =
     ["log", "lib", "run", "db", "spool", "cache", "backups"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NormComponent {
-    Prefix(String),
-    Root,
-    Normal(String),
-}
-
 fn lock_scope_state() -> std::sync::MutexGuard<'static, ScopeState> {
     SCOPE_STATE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn validate_raw_path(path: &Path) -> Result<PathBuf, ()> {
-    if path.as_os_str().is_empty() {
-        return Err(());
-    }
-    let raw = path.to_string_lossy();
-    if raw.trim().is_empty() || raw.chars().any(|c| c == '\0' || c.is_control()) {
-        return Err(());
-    }
-    if raw.replace('\\', "/").split('/').any(|seg| seg == "..") {
-        return Err(());
-    }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(());
-    }
-    if !path.is_absolute() {
-        return Err(());
-    }
-    let clean = strip_verbatim_prefix(path);
-    if !clean.is_absolute()
-        || clean
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(());
-    }
-    Ok(strip_trailing_entry_traversal(&clean))
-}
-
-fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, ()> {
-    let clean = strip_verbatim_prefix(path);
-    let mut out = Vec::new();
-    for comp in clean.components() {
-        match comp {
-            Component::Prefix(prefix) => {
-                if matches!(prefix.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_)) {
-                    return Err(());
-                }
-                let raw_prefix = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                let normalized = if cfg!(windows) {
-                    raw_prefix.to_lowercase()
-                } else {
-                    raw_prefix
-                };
-                out.push(NormComponent::Prefix(normalized));
-            }
-            Component::RootDir => out.push(NormComponent::Root),
-            Component::CurDir => continue,
-            Component::ParentDir => return Err(()),
-            Component::Normal(seg) => {
-                let text = seg.to_string_lossy();
-                if cfg!(windows) && text.contains(':') {
-                    return Err(());
-                }
-                let normalized = if cfg!(windows) {
-                    text.to_lowercase()
-                } else {
-                    text.into_owned()
-                };
-                out.push(NormComponent::Normal(normalized));
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn has_normal_component(comps: &[NormComponent]) -> bool {
-    comps
-        .iter()
-        .any(|c| matches!(c, NormComponent::Normal(seg) if !seg.is_empty()))
-}
-
-fn is_components_prefix(root: &[NormComponent], candidate: &[NormComponent]) -> bool {
-    !root.is_empty() && candidate.len() >= root.len() && candidate[..root.len()] == *root
-}
-
-/// 规范化路径并解析符号链接：
-/// - 若路径本身存在，直接 `canonicalize`；
-/// - 否则沿祖先链找到最近已存在节点并 `canonicalize`（若存在节点无法解析，或祖先链探测遇 `NotFound` 之外的错误，一律 fail-closed 拒绝），再回拼缺失后缀组件。
-fn resolve_path_and_components(path: &Path) -> Result<(PathBuf, Vec<NormComponent>), ()> {
-    let stripped = validate_raw_path(path)?;
-    if let Ok(canon) = std::fs::canonicalize(&stripped) {
-        let display = strip_trailing_entry_traversal(&strip_verbatim_prefix(&canon));
-        let comps = normalize_components(&display)?;
-        return Ok((display, comps));
-    }
-
-    let mut cursor = stripped.as_path();
-    let mut missing_tail: Vec<OsString> = Vec::new();
-    let mut resolved_base: Option<PathBuf> = None;
-
-    loop {
-        match std::fs::symlink_metadata(cursor) {
-            Ok(_meta) => {
-                // 安全不变量（STD-006）：对已存在祖先节点，若 canonicalize 失败（如悬空符号链接、权限不足或路径异常），
-                // 必须 fail-closed 返回 Err(())，绝不可回退到未规范化的原始路径片段。
-                let canon_anc = std::fs::canonicalize(cursor).map_err(|_| ())?;
-                resolved_base = Some(strip_verbatim_prefix(&canon_anc));
-                break;
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let (Some(name), Some(parent)) = (cursor.file_name(), cursor.parent()) else {
-                    break;
-                };
-                missing_tail.push(name.to_os_string());
-                if parent.as_os_str().is_empty() {
-                    break;
-                }
-                cursor = parent;
-            }
-            // 安全不变量（STD-006）：仅 ErrorKind::NotFound 允许继续向上回溯；PermissionDenied / 非法名称 / 其他 I/O 错误
-            // 必须立即 fail-closed，防止在受阻子目录下隐藏的上层符号链接被跳过。
-            Err(_) => return Err(()),
-        }
-    }
-
-    let resolved_path = if let Some(mut base) = resolved_base {
-        for seg in missing_tail.iter().rev() {
-            base.push(seg);
-        }
-        strip_trailing_entry_traversal(&base)
-    } else {
-        stripped
-    };
-
-    let comps = normalize_components(&resolved_path)?;
-    Ok((resolved_path, comps))
 }
 
 fn normalize_scope_entry(entry: &Path) -> Option<Vec<NormComponent>> {
@@ -354,8 +250,9 @@ pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<()
     let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
 
     // Step 1 & Step 2: 拒绝空/控制字节/相对路径/`..` 并规范化目标路径组件。
-    let Ok((_, target_comps)) = resolve_path_and_components(path) else {
-        return denied();
+    let target_comps = match resolve_path_and_components(path) {
+        Ok((_, comps)) => comps,
+        Err(err) => return Err(format_resolve_denied(path, err)),
     };
     if target_comps.is_empty() {
         return denied();
@@ -629,8 +526,9 @@ fn check_with_snapshot(
     let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
 
     // Step 1 & Step 2: 拒绝空/控制字节/相对路径/`..` 并实时规范化目标路径组件（绝不缓存 target 符号链接解析）。
-    let Ok((_, target_comps)) = resolve_path_and_components(path) else {
-        return denied();
+    let target_comps = match resolve_path_and_components(path) {
+        Ok((_, comps)) => comps,
+        Err(err) => return Err(format_resolve_denied(path, err)),
     };
     if target_comps.is_empty() {
         return denied();
@@ -730,7 +628,15 @@ pub(crate) fn init_app_dirs(dirs: AppDirs) {
 
 /// 按当前运行时作用域状态校验路径访问权限。
 pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
-    crate::app_lock::require_unlocked()?;
+    if crate::app_lock::is_locked() {
+        return crate::app_lock::require_unlocked();
+    }
+    if matches!(access, Access::Write) && is_global_trusted_store_fail_closed() {
+        return Err(
+            "TRUSTED_WORKSPACES_FAIL_CLOSED: write access denied because TrustedWorkspacesStore is in fail-closed mode"
+                .to_string(),
+        );
+    }
     #[cfg(not(test))]
     if APP_DIRS.get().is_none() {
         return Err(format!(
@@ -753,7 +659,8 @@ fn normalize_grant_target(
     kind: GrantTargetKind,
 ) -> Result<(PathBuf, Vec<NormComponent>), String> {
     let denied = || format!("FS_SCOPE_DENIED: '{}'", path.display());
-    let (normalized, comps) = resolve_path_and_components(path).map_err(|()| denied())?;
+    let (normalized, comps) =
+        resolve_path_and_components(path).map_err(|err| format_resolve_denied(path, err))?;
     if !has_normal_component(&comps) {
         return Err(denied());
     }
@@ -795,7 +702,7 @@ fn push_unique_grant(grants: &mut Vec<ResolvedGrant>, new_grant: ResolvedGrant) 
 pub(crate) fn register_project_root(root: &Path) -> Result<(), String> {
     validate_project_root(root)?;
     let (_, comps) = resolve_path_and_components(root)
-        .map_err(|()| format!("FS_SCOPE_DENIED: invalid project root '{}'", root.display()))?;
+        .map_err(|_| format!("FS_SCOPE_DENIED: invalid project root '{}'", root.display()))?;
     if !has_normal_component(&comps) {
         return Err(format!(
             "FS_SCOPE_DENIED: invalid project root '{}'",
@@ -1145,7 +1052,7 @@ pub(crate) fn validate_project_root_with_app_dirs(
         }
     }
 
-    let (_, canon_comps) = resolve_path_and_components(&stripped).map_err(|()| {
+    let (_, canon_comps) = resolve_path_and_components(&stripped).map_err(|_| {
         format!(
             "FS_SCOPE_DENIED: failed to resolve project root '{}'",
             root.display()
@@ -1170,7 +1077,7 @@ pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
 /// 校验待登记为可信工作区的候选路径（独立于已授权项目根之外，屏蔽系统目录、凭据目录、受保护应用目录与 `.git`）。
 pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), String> {
     validate_project_root(path)?;
-    let (_, comps) = resolve_path_and_components(path).map_err(|()| {
+    let (_, comps) = resolve_path_and_components(path).map_err(|_| {
         format!(
             "FS_SCOPE_DENIED: invalid workspace root '{}'",
             path.display()

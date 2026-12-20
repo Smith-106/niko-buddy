@@ -6,6 +6,7 @@ pub mod canon;
 pub mod commands;
 pub mod credential_vault;
 pub(crate) mod fs_scope;
+pub(crate) mod fs_scope_path;
 pub mod mcp_remote;
 pub(crate) mod mcp_remote_http;
 pub(crate) mod mcp_remote_sse;
@@ -210,6 +211,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             )
         }
     };
+    crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
     app.manage(trusted_workspaces);
     // D9.1：注册远程 MCP SSE/Streamable HTTP 服务端主动通知事件桥。
     mcp_remote_sse::set_remote_notification_app_handle(app.handle().clone());

@@ -25,6 +25,7 @@ import type {
   ReviewRepairSharedContext,
   RevisionSnapshot,
 } from "../chapter/deep-chapter-review-repair-helpers"
+import { createParetoRepairTracker } from "../chapter/deep-chapter-pareto-selector"
 
 const vfs = vi.hoisted(() => ({
   files: new Map<string, string>(),
@@ -1909,6 +1910,7 @@ describe("wave3: deep-chapter-review-repair-helpers", () => {
       blockingIssues: [],
       prevCandidate: null,
       slopHistory: new SlopHistoryTracker(),
+      paretoTracker: createParetoRepairTracker(),
     }
     return { ctx, state, thinkingLogs }
   }

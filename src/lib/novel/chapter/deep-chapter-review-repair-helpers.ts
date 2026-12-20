@@ -87,6 +87,13 @@ import { checkVoiceprintConvergence } from "../character/voiceprint-alignment"
 import type { VoiceprintBaselineResult } from "../character/voiceprint-baseline-resolver"
 import type { WatchdogState } from "../kernel/watchdog"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import {
+  evaluateRevisionTrajectory,
+  recordParetoCandidate,
+  selectParetoBestSnapshot,
+  shouldRollbackOnBlockingIncrease,
+  type ParetoRepairTracker,
+} from "./deep-chapter-pareto-selector"
 
 export interface ReviewAndRepairGenerationInput {
   input: DeepChapterGenerationInput
@@ -178,6 +185,7 @@ export interface ReviewRepairRuntimeState {
   blockingIssues: NovelReviewResult[]
   prevCandidate: CandidateVersion | null
   slopHistory: SlopHistoryTracker
+  paretoTracker: ParetoRepairTracker
 }
 
 export interface ReviewRepairSharedContext {
@@ -359,6 +367,97 @@ export async function loadCharacterProperNounContext(
   return { plateauCharacterNames, knownProperNouns }
 }
 
+function recordStateAsParetoCandidate(
+  state: ReviewRepairRuntimeState,
+  id: string,
+  label: string,
+): void {
+  const blockingCount = collectBlockingIssues(state.decisionGates).length
+  const warningCount = state.reviewResults.filter((item) => item.severity === "warning").length
+  recordParetoCandidate(state.paretoTracker, {
+    id,
+    label,
+    round: state.retryCount,
+    content: state.currentContent,
+    revised: state.revised,
+    reviewResults: [...state.reviewResults],
+    decisionGates: state.decisionGates,
+    dimensionResults: state.latestDimensionResults,
+    semanticallyReviewedContent: state.semanticallyReviewedContent,
+    blockingCount,
+    warningCount,
+    slopPenalty: scoreCandidate(state.currentContent),
+  })
+}
+
+function restoreRevisionSnapshot(
+  state: ReviewRepairRuntimeState,
+  snap: RevisionSnapshot,
+): void {
+  state.currentContent = snap.currentContent
+  state.revised = snap.revised
+  state.reviewResults = snap.reviewResults
+  state.decisionGates = snap.decisionGates
+  state.semanticallyReviewedContent = snap.semanticallyReviewedContent
+  state.prevCandidate = snap.prevCandidate
+  state.latestDimensionResults = snap.latestDimensionResults
+}
+
+function buildReviewRuntimeConfig(
+  novelConfig: NovelConfig,
+  input: DeepChapterGenerationInput,
+  traceRunId: string | undefined,
+) {
+  return {
+    novelConfig,
+    llmConfig: input.llmConfig,
+    ...(traceRunId ? { traceRunId } : {}),
+    ...(input.reviewCircuitBreaker ? { circuitBreaker: input.reviewCircuitBreaker } : {}),
+  }
+}
+
+function shouldEarlyStopOnTrajectory(
+  ctx: ReviewRepairSharedContext,
+  state: ReviewRepairRuntimeState,
+  plateauEligible: boolean,
+): { stop: boolean; reason?: string } {
+  const flag = ctx.params.generation.input.revisionPlateauEarlyStop
+  if (plateauEligible && flag !== false) {
+    return { stop: true, reason: "plateau" }
+  }
+  const trajectory = evaluateRevisionTrajectory(state.paretoTracker.trajectory)
+  if (flag === true && trajectory.stopRecommended && trajectory.status !== "regression") {
+    return { stop: true, reason: trajectory.reason }
+  }
+  return { stop: false }
+}
+
+/** 阶段5.8：若收集到 >=2 个满足硬约束的候选稿，则执行五维帕累托非支配择优并原子恢复快照。 */
+export function finalizeParetoSelection(
+  ctx: ReviewRepairSharedContext,
+  state: ReviewRepairRuntimeState,
+  knownProperNouns: readonly string[],
+): void {
+  if (state.manualReviewRequired) return
+  const picked = selectParetoBestSnapshot({
+    tracker: state.paretoTracker,
+    baselineText: ctx.params.generation.draftContent,
+    currentContent: state.currentContent,
+    currentBlockingCount: collectBlockingIssues(state.decisionGates).length,
+    protectedProperNouns: knownProperNouns,
+  })
+  if (!picked) return
+  const snap = picked.snapshot
+  state.currentContent = snap.content
+  state.revised = snap.revised
+  state.reviewResults = snap.reviewResults
+  state.decisionGates = snap.decisionGates
+  state.latestDimensionResults = snap.dimensionResults
+  state.semanticallyReviewedContent = snap.semanticallyReviewedContent
+  state.blockingIssues = collectBlockingIssues(state.decisionGates)
+  ctx.params.callbacks.onThinking?.(formatStageThinking("阶段5.8：五维帕累托择优", picked.reason))
+}
+
 export async function runInitialStage4Review(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
@@ -387,7 +486,7 @@ export async function runInitialStage4Review(
   ))
   const stage4 = await runFullReviewWithSixDim(
     draftContent, input.chapterNumber, input.projectPath, deps, signal, contextPack, callbacks, ctx.effectiveGenre,
-    { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
+    buildReviewRuntimeConfig(novelConfig, input, traceRunId),
   )
   const stage4ParseFailed = stage4.reviewParseFailed === true
   const stage4SemanticCompleted = !stage4ParseFailed && stage4.semanticReviewCompleted === true
@@ -400,6 +499,7 @@ export async function runInitialStage4Review(
     { status: stage4.sixDimStatus, coreFailed: stage4.sixDimCoreFailed },
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
+  recordStateAsParetoCandidate(state, "draft", "初稿")
   callbacks.onThinking?.(formatReviewThinking(state.reviewResults))
 
   const totalFindings = state.reviewResults.length
@@ -451,7 +551,7 @@ export async function runResumedStage55Review(
       callbacks.onThinking?.(formatStageThinking("阶段5.5：返修后复审", "正在恢复返修后的完整门控审查，确认上次中断前的返修结果。"))
       const stage55 = await runFullReviewWithSixDim(
         state.currentContent, input.chapterNumber, input.projectPath, deps, signal, contextPack, callbacks, ctx.effectiveGenre,
-        { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
+        buildReviewRuntimeConfig(novelConfig, input, traceRunId),
       )
       const stage55ParseFailed = stage55.reviewParseFailed === true
       const stage55SemanticCompleted = !stage55ParseFailed && stage55.semanticReviewCompleted === true
@@ -780,6 +880,37 @@ function logPlateauEarlyStop(
   }
 }
 
+function applyRevisionRollbackGuard(
+  state: ReviewRepairRuntimeState,
+  snap: RevisionSnapshot,
+  stage5SemanticCompleted: boolean,
+  callbacks: DeepChapterGenerationCallbacks,
+): boolean {
+  const prevBlocking = collectBlockingIssues(snap.decisionGates).length
+  const nextBlocking = collectBlockingIssues(state.decisionGates).length
+  if (state.latestStyleDrift) {
+    const guard = evaluateRevisionVerdictGuard(
+      { gates: snap.decisionGates, blockingCount: prevBlocking, properNounInvariant: true, metaLeakDetected: detectStage6MetaCommentaryLeak(snap.currentContent).leaked },
+      { gates: state.decisionGates, blockingCount: nextBlocking, properNounInvariant: state.latestStyleDrift.properNounInvariance.invariant, metaLeakDetected: detectStage6MetaCommentaryLeak(state.currentContent).leaked },
+      { afterParseFailed: false, afterSemanticCompleted: stage5SemanticCompleted },
+    )
+    if (guard.worsened) {
+      restoreRevisionSnapshot(state, snap)
+      callbacks.onThinking?.(formatStageThinking("阶段5.5：返修裁决退化回退", `${guard.reason}（${guard.violatedTier ?? "P0"}），已回滚至修前版本并保留 retryCount=${state.retryCount}。`))
+      return true
+    }
+  }
+  if (shouldRollbackOnBlockingIncrease(prevBlocking, nextBlocking)) {
+    restoreRevisionSnapshot(state, snap)
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段5.5：返修阻塞数上升回退",
+      `返修后阻塞问题数上升（${prevBlocking} -> ${nextBlocking}），已回滚至修前版本并保留 retryCount=${state.retryCount}。`,
+    ))
+    return true
+  }
+  return false
+}
+
 export async function recheckAfterRevisionAndGuard(
   ctx: ReviewRepairSharedContext,
   state: ReviewRepairRuntimeState,
@@ -794,7 +925,7 @@ export async function recheckAfterRevisionAndGuard(
   callbacks.onThinking?.(formatStageThinking("阶段5.5：返修后复审", "正在对返修后的正文重新运行完整门控审查，确认阻断问题是否已经解除。"))
   const stage5 = await runFullReviewWithSixDim(
     state.currentContent, input.chapterNumber, input.projectPath, deps, signal, contextPack, callbacks, ctx.effectiveGenre,
-    { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
+    buildReviewRuntimeConfig(novelConfig, input, traceRunId),
   )
   mergeDimensionResultsIntoState(state, stage5.dimensionResults)
   const stage5StateDelta = recheckStateDelta ? await recheckStateDelta(state.currentContent) : []
@@ -820,27 +951,11 @@ export async function recheckAfterRevisionAndGuard(
     state.reviewResults, state.retryCount, undefined, ctx.effectiveGenre, stage5SemanticCompleted,
     { status: stage5.sixDimStatus, coreFailed: stage5.sixDimCoreFailed },
   )
-  let verdictRolledBack = false
-  if (stepMeta.revisionAdopted && state.latestStyleDrift) {
-    const snap = stepMeta.revisionSnapshot
-    const guard = evaluateRevisionVerdictGuard(
-      { gates: snap.decisionGates, blockingCount: collectBlockingIssues(snap.decisionGates).length, properNounInvariant: true, metaLeakDetected: detectStage6MetaCommentaryLeak(snap.currentContent).leaked },
-      { gates: state.decisionGates, blockingCount: collectBlockingIssues(state.decisionGates).length, properNounInvariant: state.latestStyleDrift.properNounInvariance.invariant, metaLeakDetected: detectStage6MetaCommentaryLeak(state.currentContent).leaked },
-      { afterParseFailed: false, afterSemanticCompleted: stage5SemanticCompleted },
-    )
-    if (guard.worsened) {
-      verdictRolledBack = true
-      state.currentContent = snap.currentContent
-      state.revised = snap.revised
-      state.reviewResults = snap.reviewResults
-      state.decisionGates = snap.decisionGates
-      state.semanticallyReviewedContent = snap.semanticallyReviewedContent
-      state.prevCandidate = snap.prevCandidate
-      state.latestDimensionResults = snap.latestDimensionResults
-      callbacks.onThinking?.(formatStageThinking("阶段5.5：返修裁决退化回退", `${guard.reason}（${guard.violatedTier ?? "P0"}），已回滚至修前版本并保留 retryCount=${state.retryCount}。`))
-    }
-  }
+  const verdictRolledBack = stepMeta.revisionAdopted
+    ? applyRevisionRollbackGuard(state, stepMeta.revisionSnapshot, stage5SemanticCompleted, callbacks)
+    : false
   state.blockingIssues = collectBlockingIssues(state.decisionGates)
+  recordStateAsParetoCandidate(state, `rev-${state.retryCount}`, `返修轮${state.retryCount}`)
   await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_revision", {
     taskBrief, draftContent, reviewResults: state.reviewResults,
     dimensionResults: verdictRolledBack ? state.latestDimensionResults : (state.latestDimensionResults ?? stage5.dimensionResults),
@@ -849,7 +964,8 @@ export async function recheckAfterRevisionAndGuard(
     ...(state.semanticallyReviewedContent ? { semanticallyReviewedContent: state.semanticallyReviewedContent } : {}),
   }))
 
-  if (stepMeta.plateauEligible && state.blockingIssues.length === 0) {
+  const trajectoryDecision = shouldEarlyStopOnTrajectory(ctx, state, stepMeta.plateauEligible)
+  if (trajectoryDecision.stop && state.blockingIssues.length === 0) {
     logPlateauEarlyStop(callbacks, state, plateauCharacterNames)
     return { shouldBreak: true }
   }

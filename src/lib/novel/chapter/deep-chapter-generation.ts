@@ -2,7 +2,6 @@ import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "../host-port"
 import { streamChat, streamChatWithFailover, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, setMetricsFilePath, getMetricsTraceId, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-client"
 import { getLogTraceId, logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
-import { resolveOptionalRoleModel } from "../tools/model-resolver"
 
 import {
   buildContextPack,
@@ -186,6 +185,7 @@ import {
   generateTaskBrief,
   runSceneBreakdownStage,
 } from "./deep-chapter-context-assembly"
+import { createFrozenRunContext } from "./deep-chapter-run-context"
 import { runReviewAndRepair } from "./deep-chapter-review-repair"
 import { executeStage6SpanPolish } from "./deep-chapter-stage6-polish"
 
@@ -609,9 +609,15 @@ export async function runDeepChapterGeneration(
     const notePartial = (reason: string) => notePartialState(partialState, reason)
     const clearPartial = () => clearPartialState(partialState)
     const resumeCheckpoint = input.resumeCheckpoint
-    const writingConfig = resolveWritingConfig(input.llmConfig)
-    const novelConfig = input.novelConfig
-    const lengthSpec = resolveCurrentChapterLengthSpec(novelConfig)
+    const frozenRunCtx = createFrozenRunContext(input, llmTraceRunId)
+    const writingConfig = frozenRunCtx.roles.writingConfig as LlmConfig
+    const novelConfig = frozenRunCtx.frozenNovelConfig as NovelConfig
+    const lengthSpec = frozenRunCtx.lengthSpec as ChapterLengthSpec
+    const frozenInput: DeepChapterGenerationInput = {
+      ...input,
+      llmConfig: writingConfig,
+      novelConfig,
+    }
 
     // ── DEBT-20260822-t34-wiring：watchdog + status-write-merger ──
     const watchdog = input.watchdog
@@ -625,26 +631,26 @@ export async function runDeepChapterGeneration(
       await statusMerger?.drain()
     }
 
-    // 可选角色模型槽位解析：槽位留空时原样返回 writingConfig（零行为变更、零 store 读取）。
-    const plannerConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "planner")
-    const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
+    // 可选角色模型槽位解析：已在 createFrozenRunContext 中冻结并完成回退解析。
+    const plannerConfig = frozenRunCtx.roles.plannerConfig as LlmConfig
+    const polishConfig = frozenRunCtx.roles.polishConfig as LlmConfig
 
     const prep = await prepareContextAndScenesPhase({
-      input, novelConfig, plannerConfig, trackedDeps, resumeCheckpoint, callbacks,
+      input: frozenInput, novelConfig, plannerConfig, trackedDeps, resumeCheckpoint, callbacks,
       signal, llmTraceRunId, pipelineGuard, notePartial, advanceStageBoundary,
     })
     const { taskBrief, draftContent, stateDeltaReviewResults } = await runDraftAndDeltaPhase({
-      input, novelConfig, plannerConfig, writingConfig, trackedDeps, signal, callbacks,
+      input: frozenInput, novelConfig, plannerConfig, writingConfig, trackedDeps, signal, callbacks,
       prep, lengthSpec, resumeCheckpoint, partialState, clearPartial, watchdog,
       pipelineGuard, pollWatchdogAtBoundary, statusMerger, advanceStageBoundary,
     })
 
-    const effectiveGenre = input.genre ?? novelConfig.genre
+    const effectiveGenre = frozenInput.genre ?? novelConfig.genre
     // 阶段4-5：AI 审稿 + 返修循环（R2-W05：注入初稿 StateDelta 轻检 findings 与返修重检回调，纳入 P0 consistency 门）
     const recheckStateDelta = (content: string) =>
-      runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
+      runPostDraftStateDeltaLightCheck(frozenInput.projectPath, content, frozenInput.chapterNumber, novelConfig, callbacks)
     const stage45 = await runReviewAndRepair({
-      generation: { input, novelConfig, writingConfig, contextPack: prep.contextPack, draftContent, resumeCheckpoint },
+      generation: { input: frozenInput, novelConfig, writingConfig, contextPack: prep.contextPack, draftContent, resumeCheckpoint },
       prompts: { outlinePrompt: prep.outlinePrompt, contextPrompt: prep.contextPrompt, taskBrief, lengthSpec, cachePrefix: prep.cachePrefix, canonPoolText: prep.canonPoolText },
       runtime: { deps: trackedDeps, signal, notePartial, watchdog, traceRunId: llmTraceRunId },
       callbacks,
@@ -662,7 +668,7 @@ export async function runDeepChapterGeneration(
     ]
     if (stage45.manualHandoff) {
       const guardedHandoffGates = applyContextPackFailureGateGuard(stage45.decisionGates, prep.contextPackLoadFailed)
-      await persistChapterGateEvidence(input, novelConfig, writingConfig, trackedDeps, guardedHandoffGates, stage45.retryCount)
+      await persistChapterGateEvidence(frozenInput, novelConfig, writingConfig, trackedDeps, guardedHandoffGates, stage45.retryCount)
       callbacks.onFinalContent?.(stage45.currentContent)
       // DEBT-20260822-t34-wiring: run-end flush of pending status writes.
       // R1-F2：flush 失败不再裸吞，记 warn 留痕（仍不阻断 run 返回）。
@@ -690,7 +696,7 @@ export async function runDeepChapterGeneration(
     await advanceStageBoundary()
 
     return await runPolishAndFinalDeliveryPhase({
-      input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
+      input: frozenInput, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
       prep, taskBrief, draftContent, stage45, mergedReviewResults, effectiveGenre,
       lengthSpec, partialState, notePartial, watchdog, llmTraceRunId,
       recheckStateDelta, pipelineGuard, collectRunLlmCacheTelemetry,
@@ -831,10 +837,5 @@ async function finalPolishChapter(
 }
 
 // ── 解析/缓存辅助子模块（arch-risk W4 god-object 拆分）────────────────────
-// resolveCurrentChapterLengthSpec/resolveWritingConfig/applyCachePrefix 已抽离到
-// deep-chapter-resolve.ts；import 供编排使用 + applyCachePrefix re-export。
-import {
-  resolveCurrentChapterLengthSpec,
-  resolveWritingConfig,
-} from "./deep-chapter-resolve"
+// applyCachePrefix re-export 保持对外导入面不变。
 export { applyCachePrefix } from "./deep-chapter-resolve"

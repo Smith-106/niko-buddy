@@ -128,6 +128,10 @@ export interface DeepChapterGenerationInput {
   stageJournal?: StageJournalRuntime
   enableTimingTrace?: boolean
   timingCollector?: PipelineTimingCollector
+  /** 可选审稿并发双重熔断器配置（缺省保持现有兼容路径）。 */
+  reviewCircuitBreaker?: import("./deep-chapter-review-circuit-breaker").ReviewCircuitBreakerOptions
+  /** 可选：启用平台期早退（显式 === true 时才触发）。 */
+  revisionPlateauEarlyStop?: boolean
 }
 
 export interface DeepChapterGenerationCallbacks {

@@ -23,11 +23,13 @@ export const ENTRIES: ChangelogEntry[] = [
         "Set explicit shell: bash on the Check release cadence step in build-windows so $GITHUB_REF_NAME expands cleanly on windows-latest runners instead of failing under PowerShell strict variable resolution.",
         "Added a static regression assertion in scripts/ci-updater-artifacts.spec.mjs verifying Check release cadence pins shell: bash.",
         "Carried forward the complete Windows x64 single-platform release pipeline with 14/14 green Release CI Gate checks, signed NSIS installer, portable ZIP, latest.json, SHA256SUMS, and CycloneDX 1.5 SBOM.",
+        "Upgraded @tauri-apps/plugin-updater to ~2.14.1 to match Rust tauri-plugin-updater 2.14.1 and added a JS/Rust Tauri plugin minor-version parity check in check-consistency.mjs.",
       ],
       zh: [
         "为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。",
         "在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。",
         "承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。",
+        "将 @tauri-apps/plugin-updater 同步升级至 ~2.14.1 以匹配 Rust tauri-plugin-updater 2.14.1，并在 check-consistency.mjs 新增 JS↔Rust Tauri 插件版本对齐门禁。",
       ],
     },
   },

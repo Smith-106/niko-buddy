@@ -2,6 +2,7 @@
 import { StrictMode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
+import { fireEvent, screen } from "@testing-library/react"
 import { act, render, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import { editorViewCtx } from "@milkdown/kit/core"
 import type { Editor } from "@milkdown/kit/core"
@@ -11,6 +12,10 @@ import { clearAllEditorUnsaved, hasRegisteredUnsavedEdits } from "@/components/l
 
 const captured = vi.hoisted(() => ({
   editor: null as Editor | null,
+}))
+
+vi.mock("@milkdown/theme-nord/style.css?inline", () => ({
+  default: ".milkdown { color: inherit; }",
 }))
 
 vi.mock("@milkdown/react", async (importOriginal) => {
@@ -145,5 +150,395 @@ describe("MilkdownWysiwygEditor (REV2-017)", () => {
 
     view.unmount()
     expect(onSave).not.toHaveBeenCalled()
+  })
+})
+
+function mockWindowSelection(selection: Partial<Selection> | null): ReturnType<typeof vi.spyOn> {
+  return vi.spyOn(window, "getSelection").mockReturnValue(selection as Selection | null)
+}
+
+describe("MilkdownWysiwygEditor (three-mode UI, toolbar, preview & slash)", () => {
+  it("首次挂载注入 nord @layer 样式且二次挂载幂等跳过", () => {
+    document.head.querySelectorAll('style[data-qmai-milkdown-theme="nord"]').forEach((el) => el.remove())
+    const v1 = render(<MilkdownWysiwygEditor content="a" onSave={vi.fn()} defaultSurfaceMode="source" />)
+    const stylesAfterFirst = document.head.querySelectorAll('style[data-qmai-milkdown-theme="nord"]')
+    expect(stylesAfterFirst).toHaveLength(1)
+    expect(stylesAfterFirst[0]?.textContent).toContain("@layer milkdown-theme")
+
+    const v2 = render(<MilkdownWysiwygEditor content="b" onSave={vi.fn()} defaultSurfaceMode="source" />)
+    expect(document.head.querySelectorAll('style[data-qmai-milkdown-theme="nord"]')).toHaveLength(1)
+    v1.unmount()
+    v2.unmount()
+  })
+
+  it("支持 source/wysiwyg/preview 三模式往返切换并保留预预览模式", () => {
+    const onSave = vi.fn()
+    render(<MilkdownWysiwygEditor content="# 标题" onSave={onSave} defaultSurfaceMode="source" />)
+    expect(screen.getByTestId("milkdown-editor-textarea")).toBeInTheDocument()
+
+    // source -> preview -> source
+    fireEvent.click(screen.getByTestId("milkdown-toggle-preview"))
+    expect(screen.getByTestId("milkdown-preview-surface")).toBeInTheDocument()
+    expect(screen.getByTestId("milkdown-slash-trigger")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("milkdown-toggle-preview"))
+    expect(screen.getByTestId("milkdown-editor-textarea")).toBeInTheDocument()
+
+    // source -> wysiwyg -> preview -> wysiwyg
+    fireEvent.click(screen.getByTestId("milkdown-toggle-wysiwyg"))
+    expect(screen.getByTestId("milkdown-rich-surface")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("milkdown-toggle-preview"))
+    expect(screen.getByTestId("milkdown-preview-surface")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("milkdown-toggle-preview"))
+    expect(screen.getByTestId("milkdown-rich-surface")).toBeInTheDocument()
+
+    // wysiwyg -> source
+    fireEvent.click(screen.getByTestId("milkdown-toggle-wysiwyg"))
+    expect(screen.getByTestId("milkdown-editor-textarea")).toBeInTheDocument()
+  })
+
+  it("readOnly 模式下隐藏保存按钮并禁用格式与斜杠按钮", () => {
+    const onSave = vi.fn()
+    render(<MilkdownWysiwygEditor content="只读内容" onSave={onSave} readOnly defaultSurfaceMode="source" />)
+    expect(screen.queryByTestId("milkdown-save-btn")).toBeNull()
+    expect(screen.getByTestId("milkdown-slash-trigger")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it("SafeMarkdownPreview 安全渲染块级与行内语法并阻断危险链接", () => {
+    const markdown = [
+      "",
+      "---",
+      "***",
+      "___",
+      "# H1 标题",
+      "## H2 标题",
+      "### H3 标题",
+      "#### H4 标题",
+      "- [x] 已完成任务",
+      "* [X] 大写完成",
+      "- [ ] 待办任务",
+      "1. 有序一",
+      "- 无序一",
+      "* 无序二",
+      "> 引用段落",
+      "纯文本无任何行内标记",
+      "混合 `code` **加粗** *斜体* ~~删除~~ [[双链实体]] [外链](https://example.com) [危险](javascript:alert(1)) [本地](/local)",
+      "```ts",
+      "const x = 1",
+      "```",
+      "```",
+      "plain code",
+      "```",
+      "| 列一 | 列二 | 列三 |",
+      "| --- | :---: | ---: |",
+      "| A | **B** | `C` |",
+      "| 缺列 |",
+      "```js",
+      "unclosed eof",
+    ].join("\r\n")
+
+    render(<MilkdownWysiwygEditor content={markdown} onSave={vi.fn()} defaultSurfaceMode="preview" />)
+    const preview = screen.getByTestId("milkdown-preview-surface")
+    expect(preview.querySelector("hr")).not.toBeNull()
+    expect(preview.querySelector("h1")?.textContent).toBe("H1 标题")
+    expect(preview.querySelector("h2")?.textContent).toBe("H2 标题")
+    expect(preview.querySelector("h3")?.textContent).toBe("H3 标题")
+    expect(preview.querySelector("h4")?.textContent).toBe("H4 标题")
+    expect(preview.querySelector("blockquote")?.textContent).toBe("引用段落")
+    expect(preview.querySelector("strong")?.textContent).toBe("加粗")
+    expect(preview.querySelector("em")?.textContent).toBe("斜体")
+    expect(preview.querySelector("del")?.textContent).toBe("删除")
+    expect(preview.querySelector("code")?.textContent).toBe("code")
+    expect(preview.querySelector("table")).not.toBeNull()
+    expect(preview.querySelector("pre[data-lang='ts']")).not.toBeNull()
+    expect(preview.querySelector("pre[data-lang='js']")?.textContent).toContain("unclosed eof")
+
+    const links = preview.querySelectorAll("a")
+    expect(links).toHaveLength(1)
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com")
+    expect(preview.textContent).toContain("危险")
+    expect(preview.textContent).toContain("本地")
+    expect(preview.innerHTML).not.toContain("javascript:")
+  })
+
+  it("Source 模式覆盖格式包裹、Ctrl+S/Meta+S 快捷键、全局保存与斜杠菜单全交互", async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    const origRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    }) as typeof requestAnimationFrame
+
+    try {
+      const onSave = vi.fn()
+      const onChange = vi.fn()
+      const { unmount } = render(
+        <MilkdownWysiwygEditor
+          content="原始正文"
+          onSave={onSave}
+          onChange={onChange}
+          defaultSurfaceMode="source"
+        />,
+      )
+      const textarea = screen.getByTestId("milkdown-editor-textarea") as HTMLTextAreaElement
+
+      // 普通编辑并点击保存按钮
+      fireEvent.change(textarea, { target: { value: "修改后", selectionStart: 3 } })
+      expect(onChange).toHaveBeenCalledWith("修改后")
+      fireEvent.click(screen.getByTestId("milkdown-save-btn"))
+      expect(onSave).toHaveBeenLastCalledWith("修改后")
+
+      // 选中文本并点击 4 个格式按钮（Heading2 / Bold / Italic / Bullet list）
+      textarea.setSelectionRange(0, 2)
+      const buttons = screen.getAllByRole("button")
+      // 前 4 个按钮为格式按钮；在 source 模式 onMouseDown 不 preventDefault
+      for (let i = 0; i < 4; i += 1) {
+        const mdEvent = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
+        buttons[i]!.dispatchEvent(mdEvent)
+        expect(mdEvent.defaultPrevented).toBe(false)
+        fireEvent.click(buttons[i]!)
+      }
+      // 执行 queued rAF 覆盖 focusTextareaSelection 成功路径
+      rafQueue.splice(0).forEach((cb) => cb(0))
+
+      // 快捷键 Ctrl+S / Meta+S（textarea 内与 window 全局监听）
+      fireEvent.keyDown(textarea, { key: "s", ctrlKey: true })
+      expect(onSave.mock.calls.length).toBeGreaterThanOrEqual(2)
+      textarea.focus()
+      fireEvent.keyDown(window, { key: "a", ctrlKey: true })
+      fireEvent.keyDown(window, { key: "S", metaKey: true })
+      expect(onSave.mock.calls.length).toBeGreaterThanOrEqual(3)
+
+      // 失去焦点后 window Ctrl+S 不触发保存
+      textarea.blur()
+      const callsBeforeBlurShortcut = onSave.mock.calls.length
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true })
+      expect(onSave.mock.calls.length).toBe(callsBeforeBlurShortcut)
+
+      // 触发斜杠命令菜单：输入 "前文 /bg"
+      fireEvent.change(textarea, { target: { value: "前文 /bg", selectionStart: 6 } })
+      expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+      expect(screen.getByText("/bg")).toBeInTheDocument()
+
+      // 方向键导航与 Escape 关闭
+      fireEvent.keyDown(textarea, { key: "ArrowDown" })
+      fireEvent.keyDown(textarea, { key: "ArrowUp" })
+      fireEvent.keyDown(textarea, { key: "Escape" })
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+      // 工具栏斜杠按钮打开 -> 分类切换 -> hover -> 无匹配空态 -> 点击 Esc 按钮关闭
+      fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+      expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+      fireEvent.mouseDown(screen.getByTestId("slash-cat-review"))
+      fireEvent.mouseDown(screen.getByTestId("slash-cat-all"))
+      const firstItem = screen.getByTestId("slash-item-heading-1")
+      fireEvent.mouseEnter(firstItem)
+      fireEvent.click(screen.getByRole("button", { name: "Esc" }))
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+      // 输入无匹配 query 展示空态
+      fireEvent.change(textarea, { target: { value: "/zzzznotfound", selectionStart: 13 } })
+      expect(screen.getByTestId("milkdown-slash-empty")).toBeInTheDocument()
+      fireEvent.keyDown(textarea, { key: "Escape" })
+
+      // 打开后按 Enter 选中插入，以及鼠标点击 slash-item 插入
+      fireEvent.change(textarea, { target: { value: "/h1", selectionStart: 3 } })
+      fireEvent.keyDown(textarea, { key: "Enter" })
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+      fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+      fireEvent.mouseDown(screen.getByTestId("slash-item-heading-2"))
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+      // 触发斜杠按钮开关关闭路径
+      fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+      expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+      // 斜杠菜单关闭时按 ArrowDown 覆盖 !slashState.open 早退分支
+      fireEvent.keyDown(textarea, { key: "ArrowDown" })
+      expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+      // 卸载后执行残留 rAF，覆盖 !mountedRef.current 早退分支
+      fireEvent.click(buttons[1]!)
+      unmount()
+      rafQueue.splice(0).forEach((cb) => cb(0))
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+    }
+  })
+
+  it("WYSIWYG 模式覆盖格式按钮、斜杠触发光标判定、键盘过滤与 markdownUpdated", async () => {
+    const onSave = vi.fn()
+    const onChange = vi.fn()
+    const view = render(<MilkdownWysiwygEditor content="初始段落" onSave={onSave} onChange={onChange} />)
+
+    // 富文本实例就绪前点击格式按钮与斜杠命令（覆盖 richHandleRef 为空 fallback 分支）
+    const toolbarBtns = screen.getAllByRole("button")
+    fireEvent.click(toolbarBtns[0]!)
+    fireEvent.click(toolbarBtns[1]!)
+
+    await waitFor(() => {
+      expect(captured.editor).not.toBeNull()
+      expect(captured.editor?.status).toBe("Created")
+    })
+
+    // wysiwyg 模式下格式按钮 onMouseDown 触发 preventDefault
+    const mdEvent = new MouseEvent("mousedown", { bubbles: true, cancelable: true })
+    toolbarBtns[1]!.dispatchEvent(mdEvent)
+    expect(mdEvent.defaultPrevented).toBe(true)
+
+    // 点击全部 4 个格式按钮覆盖 executeMilkdownFormat
+    for (let i = 0; i < 4; i += 1) {
+      fireEvent.click(toolbarBtns[i]!)
+    }
+
+    const richSurface = screen.getByTestId("milkdown-rich-surface")
+    // Ctrl+S 快捷键
+    fireEvent.keyDown(richSurface, { key: "s", ctrlKey: true })
+    expect(onSave).toHaveBeenCalled()
+
+    // 测试 isCursorAtSlashTriggerPosition 各类选区
+    const selSpy = mockWindowSelection(null)
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+
+    // WYSIWYG 斜杠菜单键盘流：ArrowDown / ArrowUp / 字符输入 / Backspace / 无关键 Tab / 空 query Backspace
+    fireEvent.keyDown(richSurface, { key: "ArrowDown" })
+    fireEvent.keyDown(richSurface, { key: "ArrowUp" })
+    fireEvent.keyDown(richSurface, { key: "b" })
+    expect(screen.getByText("/b")).toBeInTheDocument()
+    fireEvent.keyDown(richSurface, { key: "Tab" })
+    fireEvent.keyDown(richSurface, { key: "Backspace" })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    // 再次 Backspace 关闭
+    fireEvent.keyDown(richSurface, { key: "Backspace" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+    // 非空白字符后按 `/` 不触发菜单
+    const wordNode = document.createTextNode("abc")
+    selSpy.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: true,
+      anchorNode: wordNode,
+      anchorOffset: 3,
+    } as unknown as Selection)
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+    // 空白字符后按 `/` 触发菜单，hover/分类切换/Enter 选中插入
+    const wsNode = document.createTextNode("a ")
+    selSpy.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: true,
+      anchorNode: wsNode,
+      anchorOffset: 2,
+    } as unknown as Selection)
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    fireEvent.mouseDown(screen.getByTestId("slash-cat-structure"))
+    fireEvent.mouseEnter(screen.getByTestId("slash-item-heading-2"))
+    fireEvent.keyDown(richSurface, { key: "Enter" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+    // offset=0 与非文本节点分支 + Escape 关闭
+    selSpy.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: true,
+      anchorNode: document.createElement("div"),
+      anchorOffset: 0,
+    } as unknown as Selection)
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    fireEvent.keyDown(richSurface, { key: "Escape" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+    // offset=0 文本节点
+    selSpy.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: true,
+      anchorNode: wordNode,
+      anchorOffset: 0,
+    } as unknown as Selection)
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Esc" }))
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+
+    // 非折叠选区
+    selSpy.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: wordNode,
+      anchorOffset: 1,
+    } as unknown as Selection)
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.getByTestId("milkdown-slash-menu")).toBeInTheDocument()
+    fireEvent.keyDown(richSurface, { key: "Escape" })
+    selSpy.mockRestore()
+
+    // 等待真实编辑触发 markdownUpdated 200ms 防抖回调
+    const onSaveCountBefore = onSave.mock.calls.length
+    act(() => {
+      insertTextIntoMilkdown(captured.editor!, "·防抖落盘")
+    })
+    await waitFor(
+      () => {
+        expect(onSave.mock.calls.length).toBeGreaterThan(onSaveCountBefore)
+      },
+      { timeout: 1000 },
+    )
+    expect(onChange).toHaveBeenCalled()
+
+    view.unmount()
+  })
+
+  it("WYSIWYG readOnly 模式下正常挂载并忽略斜杠触发", async () => {
+    const onSave = vi.fn()
+    render(<MilkdownWysiwygEditor content="只读富文本" onSave={onSave} readOnly />)
+    await waitFor(() => {
+      expect(captured.editor).not.toBeNull()
+      expect(captured.editor?.status).toBe("Created")
+    })
+    const richSurface = screen.getByTestId("milkdown-rich-surface")
+    fireEvent.keyDown(richSurface, { key: "/" })
+    expect(screen.queryByTestId("milkdown-slash-menu")).toBeNull()
+    // readOnly 下按 Ctrl+S 不触发 onSave，且斜杠关闭时按 ArrowDown 早退
+    fireEvent.keyDown(richSurface, { key: "s", ctrlKey: true })
+    fireEvent.keyDown(richSurface, { key: "ArrowDown" })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it("WYSIWYG 实例未就绪时选择斜杠命令走降级插入（含换行与空文本分支）", () => {
+    const onChangeNonEmpty = vi.fn()
+    const v1 = render(
+      <MilkdownWysiwygEditor
+        content="第一段"
+        onSave={vi.fn()}
+        onChange={onChangeNonEmpty}
+        defaultSurfaceMode="wysiwyg"
+      />,
+    )
+    fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+    fireEvent.mouseDown(screen.getByTestId("slash-item-heading-2"))
+    expect(onChangeNonEmpty).toHaveBeenCalledWith(expect.stringMatching(/^第一段\n/))
+    v1.unmount()
+
+    const onChangeEmpty = vi.fn()
+    const v2 = render(
+      <MilkdownWysiwygEditor
+        content=""
+        onSave={vi.fn()}
+        onChange={onChangeEmpty}
+        defaultSurfaceMode="wysiwyg"
+      />,
+    )
+    fireEvent.click(screen.getByTestId("milkdown-slash-trigger"))
+    fireEvent.mouseDown(screen.getByTestId("slash-item-heading-2"))
+    expect(onChangeEmpty).toHaveBeenCalledWith(expect.not.stringMatching(/^\n/))
+    v2.unmount()
   })
 })

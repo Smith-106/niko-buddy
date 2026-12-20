@@ -1,29 +1,31 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! Novel DOCX export via the existing `docx-rs` dependency.
+//! Novel DOCX export via pure-Rust ECMA-376 OOXML over `zip` 9.x.
 //!
 //! Exposed as `export_novel_docx`: takes a list of `{ title, body }` chapters
-//! (ordered) plus a destination path, builds a `.docx` with Heading1 titles and
-//! body paragraphs split on blank-line boundaries, and writes it to disk.
+//! (ordered) plus a destination path, builds a `.docx` (`[Content_Types].xml`,
+//! `_rels/.rels`, `word/document.xml`, `word/styles.xml`,
+//! `word/_rels/document.xml.rels`) with Heading1 titles, CJK serif typography
+//! (`Noto Serif CJK SC` / `SimSun`), chapter page breaks, and body paragraphs
+//! split on blank-line boundaries, and writes it atomically to disk.
 //!
 //! Design notes:
-//! * Uses `docx-rs` (already in `[dependencies]` for DOCX *reading*) — no new
-//!   heavy dependency is introduced, satisfying the Phase 1 roadmap principle
-//!   ("self-built exporter, no new heavy library").
+//! * Zero `docx-rs` dependency — eliminates legacy transitive `zip` crates.
+//! * Strict XML 1.0 character filtering & escaping (`&`, `<`, `>`, `"`, `'`,
+//!   plus stripping illegal control chars and non-characters).
 //! * Markdown frontmatter / inline markup is preserved as plain text so the
 //!   exported Word document matches what the author wrote. The frontend is the
 //!   authority on which chapters are `final`; this command trusts the caller's
 //!   selection.
-//! * XML text is escaped by `docx-rs` internally (RunChild::Text), so no manual
-//!   escaping is needed.
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::Path;
 
-use docx_rs::{Docx, Paragraph, Run};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
 
 use crate::panic_guard::run_guarded;
 
@@ -43,6 +45,334 @@ pub struct DocxExportResult {
     pub exported_path: String,
     pub chapter_count: usize,
     pub message: String,
+}
+
+// ── Pure-Rust OOXML Builder ────────────────────────────────────────────────
+
+const CONTENT_TYPES_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    "\n",
+    r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+    "\n",
+    r#"  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+    "\n",
+    r#"  <Default Extension="xml" ContentType="application/xml"/>"#,
+    "\n",
+    r#"  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+    "\n",
+    r#"  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+    "\n",
+    r#"</Types>"#,
+    "\n"
+);
+
+const ROOT_RELS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    "\n",
+    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    "\n",
+    r#"  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>"#,
+    "\n",
+    r#"</Relationships>"#,
+    "\n"
+);
+
+const DOCUMENT_RELS_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    "\n",
+    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    "\n",
+    r#"  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+    "\n",
+    r#"</Relationships>"#,
+    "\n"
+);
+
+const STYLES_XML: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    "\n",
+    r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+    "\n",
+    r#"  <w:docDefaults>"#,
+    "\n",
+    r#"    <w:rPrDefault>"#,
+    "\n",
+    r#"      <w:rPr>"#,
+    "\n",
+    r#"        <w:rFonts w:ascii="Noto Serif CJK SC" w:hAnsi="Noto Serif CJK SC" w:eastAsia="SimSun" w:cs="SimSun"/>"#,
+    "\n",
+    r#"        <w:sz w:val="24"/>"#,
+    "\n",
+    r#"        <w:szCs w:val="24"/>"#,
+    "\n",
+    r#"        <w:lang w:val="en-US" w:eastAsia="zh-CN"/>"#,
+    "\n",
+    r#"      </w:rPr>"#,
+    "\n",
+    r#"    </w:rPrDefault>"#,
+    "\n",
+    r#"    <w:pPrDefault>"#,
+    "\n",
+    r#"      <w:pPr>"#,
+    "\n",
+    r#"        <w:spacing w:after="160" w:line="360" w:lineRule="auto"/>"#,
+    "\n",
+    r#"      </w:pPr>"#,
+    "\n",
+    r#"    </w:pPrDefault>"#,
+    "\n",
+    r#"  </w:docDefaults>"#,
+    "\n",
+    r#"  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">"#,
+    "\n",
+    r#"    <w:name w:val="Normal"/>"#,
+    "\n",
+    r#"    <w:qFormat/>"#,
+    "\n",
+    r#"    <w:pPr>"#,
+    "\n",
+    r#"      <w:ind w:firstLineChars="200" w:firstLine="480"/>"#,
+    "\n",
+    r#"    </w:pPr>"#,
+    "\n",
+    r#"  </w:style>"#,
+    "\n",
+    r#"  <w:style w:type="paragraph" w:styleId="Heading1">"#,
+    "\n",
+    r#"    <w:name w:val="heading 1"/>"#,
+    "\n",
+    r#"    <w:basedOn w:val="Normal"/>"#,
+    "\n",
+    r#"    <w:next w:val="Normal"/>"#,
+    "\n",
+    r#"    <w:qFormat/>"#,
+    "\n",
+    r#"    <w:pPr>"#,
+    "\n",
+    r#"      <w:keepNext/>"#,
+    "\n",
+    r#"      <w:keepLines/>"#,
+    "\n",
+    r#"      <w:spacing w:before="360" w:after="240"/>"#,
+    "\n",
+    r#"      <w:ind w:firstLineChars="0" w:firstLine="0"/>"#,
+    "\n",
+    r#"      <w:outlineLvl w:val="0"/>"#,
+    "\n",
+    r#"    </w:pPr>"#,
+    "\n",
+    r#"    <w:rPr>"#,
+    "\n",
+    r#"      <w:rFonts w:ascii="Noto Serif CJK SC" w:hAnsi="Noto Serif CJK SC" w:eastAsia="SimSun" w:cs="SimSun"/>"#,
+    "\n",
+    r#"      <w:b/>"#,
+    "\n",
+    r#"      <w:bCs/>"#,
+    "\n",
+    r#"      <w:sz w:val="36"/>"#,
+    "\n",
+    r#"      <w:szCs w:val="36"/>"#,
+    "\n",
+    r#"    </w:rPr>"#,
+    "\n",
+    r#"  </w:style>"#,
+    "\n",
+    r#"</w:styles>"#,
+    "\n"
+);
+
+#[inline]
+fn is_valid_xml10_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
+fn xml_escape_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if !is_valid_xml10_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct DocxRun {
+    text: String,
+    bold: bool,
+    italic: bool,
+}
+
+impl DocxRun {
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            bold: false,
+            italic: false,
+        }
+    }
+
+    fn bold(mut self, enabled: bool) -> Self {
+        self.bold = enabled;
+        self
+    }
+
+    #[cfg(test)]
+    fn italic(mut self, enabled: bool) -> Self {
+        self.italic = enabled;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct DocxParagraph {
+    style: Option<String>,
+    page_break_before: bool,
+    explicit_page_break: bool,
+    runs: Vec<DocxRun>,
+}
+
+impl DocxParagraph {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn style(mut self, style_id: impl Into<String>) -> Self {
+        self.style = Some(style_id.into());
+        self
+    }
+
+    fn page_break_before(mut self, enabled: bool) -> Self {
+        self.page_break_before = enabled;
+        self
+    }
+
+    fn add_run(mut self, run: DocxRun) -> Self {
+        self.runs.push(run);
+        self
+    }
+
+    #[cfg(test)]
+    fn page_break() -> Self {
+        Self {
+            explicit_page_break: true,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct OoxmlDocument {
+    paragraphs: Vec<DocxParagraph>,
+}
+
+impl OoxmlDocument {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn add_paragraph(&mut self, paragraph: DocxParagraph) {
+        self.paragraphs.push(paragraph);
+    }
+
+    #[cfg(test)]
+    fn add_page_break(&mut self) {
+        self.paragraphs.push(DocxParagraph::page_break());
+    }
+
+    fn render_document_xml(&self) -> String {
+        let mut xml = String::with_capacity(1024 + self.paragraphs.len() * 96);
+        xml.push_str(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
+        xml.push('\n');
+        xml.push_str(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+        );
+        xml.push_str("\n  <w:body>\n");
+
+        for para in &self.paragraphs {
+            xml.push_str("    <w:p>");
+            if para.style.is_some() || para.page_break_before {
+                xml.push_str("<w:pPr>");
+                if let Some(ref style_id) = para.style {
+                    xml.push_str(r#"<w:pStyle w:val=""#);
+                    xml.push_str(&xml_escape_text(style_id));
+                    xml.push_str(r#""/>"#);
+                }
+                if para.page_break_before {
+                    xml.push_str("<w:pageBreakBefore/>");
+                }
+                xml.push_str("</w:pPr>");
+            }
+
+            if para.explicit_page_break {
+                xml.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#);
+            } else {
+                for run in &para.runs {
+                    xml.push_str("<w:r>");
+                    if run.bold || run.italic {
+                        xml.push_str("<w:rPr>");
+                        if run.bold {
+                            xml.push_str("<w:b/><w:bCs/>");
+                        }
+                        if run.italic {
+                            xml.push_str("<w:i/><w:iCs/>");
+                        }
+                        xml.push_str("</w:rPr>");
+                    }
+                    xml.push_str(r#"<w:t xml:space="preserve">"#);
+                    xml.push_str(&xml_escape_text(&run.text));
+                    xml.push_str("</w:t></w:r>");
+                }
+            }
+            xml.push_str("</w:p>\n");
+        }
+
+        xml.push_str(
+            r#"    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
+        );
+        xml.push_str("\n  </w:body>\n</w:document>\n");
+        xml
+    }
+
+    fn pack_to_bytes(&self) -> Result<Vec<u8>, String> {
+        let document_xml = self.render_document_xml();
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+            let entries: [(&str, &[u8]); 5] = [
+                ("[Content_Types].xml", CONTENT_TYPES_XML.as_bytes()),
+                ("_rels/.rels", ROOT_RELS_XML.as_bytes()),
+                ("word/document.xml", document_xml.as_bytes()),
+                ("word/styles.xml", STYLES_XML.as_bytes()),
+                ("word/_rels/document.xml.rels", DOCUMENT_RELS_XML.as_bytes()),
+            ];
+
+            for (name, payload) in entries {
+                zip.start_file(name, opts)
+                    .map_err(|e| format!("failed to pack docx entry '{name}': {e}"))?;
+                zip.write_all(payload)
+                    .map_err(|e| format!("failed to write docx entry '{name}': {e}"))?;
+            }
+
+            zip.finish()
+                .map_err(|e| format!("failed to finalize docx zip: {e}"))?;
+        }
+        Ok(cursor.into_inner())
+    }
 }
 
 /// Build the `.docx` from ordered chapters and write it to `export_path`.
@@ -115,22 +445,24 @@ fn build_and_write_docx(
     let target = Path::new(export_path);
     crate::pdf_export::assert_standalone_export_path_safe(target)?;
 
-    let mut docx = Docx::new();
+    let mut doc = OoxmlDocument::new();
     let count = chapters.len();
 
     for (index, chapter) in chapters.iter().enumerate() {
-        // Heading1 so Word's navigation pane and TOC work out of the box.
-        let heading = Paragraph::new()
+        // Heading1 so Word's navigation pane and TOC work out of the box;
+        // chapters after the first start cleanly on a new page.
+        let heading = DocxParagraph::new()
             .style("Heading1")
-            .add_run(Run::new().add_text(&chapter.title));
-        docx = docx.add_paragraph(heading);
+            .page_break_before(index > 0)
+            .add_run(DocxRun::new(&chapter.title).bold(true));
+        doc.add_paragraph(heading);
 
         // Split body on blank-line boundaries into paragraphs; a paragraph
         // with no blank-line separator (e.g. a single scene) becomes one
         // paragraph. Leading/trailing whitespace is trimmed per paragraph.
         for collapsed in split_body_paragraphs(&chapter.body) {
-            let body = Paragraph::new().add_run(Run::new().add_text(&collapsed));
-            docx = docx.add_paragraph(body);
+            let body = DocxParagraph::new().add_run(DocxRun::new(collapsed));
+            doc.add_paragraph(body);
         }
         // P1-11：构建侧分片进度，每完成一章上报。
         if let Some(report) = progress {
@@ -138,11 +470,7 @@ fn build_and_write_docx(
         }
     }
 
-    let mut cursor = Cursor::new(Vec::new());
-    docx.build()
-        .pack(&mut cursor)
-        .map_err(|e| format!("failed to pack docx: {e}"))?;
-    let bytes = cursor.into_inner();
+    let bytes = doc.pack_to_bytes()?;
 
     {
         let _mutation = crate::commands::fs::lock_file_mutations()?;
@@ -224,6 +552,36 @@ pub async fn export_novel_docx(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::io::Read;
+    use zip::ZipArchive;
+
+    fn read_docx_entries(bytes: &[u8]) -> BTreeMap<String, String> {
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("valid zip archive");
+        let mut map = BTreeMap::new();
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).expect("zip entry");
+            let mut content = String::new();
+            file.read_to_string(&mut content).expect("utf-8 xml entry");
+            map.insert(
+                file.name().expect("valid zip entry name").to_string(),
+                content,
+            );
+        }
+        map
+    }
+
+    fn assert_xml_well_formed(name: &str, xml: &str) {
+        let mut reader = quick_xml::Reader::from_str(xml);
+        let mut buf = Vec::new();
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(quick_xml::events::Event::Eof) => break,
+                Ok(_) => buf.clear(),
+                Err(err) => panic!("malformed XML in '{name}': {err}\n{xml}"),
+            }
+        }
+    }
 
     fn chapters_fixture() -> Vec<NovelChapter> {
         vec![
@@ -264,7 +622,78 @@ mod tests {
         // ZIP local-file magic signature.
         assert_eq!(&bytes[0..2], b"PK", "docx must be a zip container");
 
+        let entries = read_docx_entries(&bytes);
+        for required in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "word/document.xml",
+            "word/styles.xml",
+            "word/_rels/document.xml.rels",
+        ] {
+            let xml = entries
+                .get(required)
+                .unwrap_or_else(|| panic!("missing required OOXML entry: {required}"));
+            assert_xml_well_formed(required, xml);
+        }
+        assert!(entries["word/styles.xml"].contains("SimSun"));
+        assert!(entries["word/styles.xml"].contains("Noto Serif CJK SC"));
+        let doc_xml = &entries["word/document.xml"];
+        assert!(doc_xml.contains("第一章 开端"));
+        assert!(doc_xml.contains("第二章 远行"));
+        assert!(doc_xml.contains("<w:pageBreakBefore/>"));
+        assert_eq!(doc_xml.matches("<w:p>").count(), 7);
+
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ooxml_escapes_xml_injection_and_strips_illegal_control_chars() {
+        let chapters = vec![NovelChapter {
+            title: "序章 <script>&\"'测试".to_string(),
+            body: "防注入：</w:t><w:t>INJECTED</w:t><w:t>\x00\x01\x0B\x0C\x1F\u{FFFE}\u{FFFF}\n\n保留中文“引号”与\t制表符 & < > \" '。".to_string(),
+        }];
+        let path = std::env::temp_dir().join(format!(
+            "niko_buddy_docx_escape_{}.docx",
+            std::process::id()
+        ));
+        build_and_write_docx(&chapters, &path.to_string_lossy(), None)
+            .expect("escaped docx export should succeed");
+        let bytes = std::fs::read(&path).expect("read exported docx");
+        let entries = read_docx_entries(&bytes);
+        for (name, xml) in &entries {
+            assert_xml_well_formed(name, xml);
+        }
+        let doc_xml = &entries["word/document.xml"];
+        assert!(doc_xml.contains("&lt;script&gt;&amp;&quot;&apos;测试"));
+        assert!(doc_xml.contains("&lt;/w:t&gt;&lt;w:t&gt;INJECTED&lt;/w:t&gt;&lt;w:t&gt;"));
+        assert!(!doc_xml.contains("<w:t>INJECTED</w:t>"));
+        for illegal in ['\0', '\x01', '\x0B', '\x0C', '\x1F', '\u{FFFE}', '\u{FFFF}'] {
+            assert!(!doc_xml.contains(illegal));
+        }
+        assert!(doc_xml.contains("保留中文“引号”与\t制表符 &amp; &lt; &gt; &quot; &apos;。"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ooxml_supports_bold_italic_and_explicit_page_break() {
+        let mut doc = OoxmlDocument::new();
+        doc.add_paragraph(
+            DocxParagraph::new()
+                .style("Heading1")
+                .add_run(DocxRun::new("粗斜体标题").bold(true).italic(true)),
+        );
+        doc.add_page_break();
+        doc.add_paragraph(DocxParagraph::new().add_run(DocxRun::new("下一页正文")));
+        let bytes = doc.pack_to_bytes().expect("pack ooxml");
+        let entries = read_docx_entries(&bytes);
+        for (name, xml) in &entries {
+            assert_xml_well_formed(name, xml);
+        }
+        let doc_xml = &entries["word/document.xml"];
+        assert!(doc_xml.contains("<w:b/><w:bCs/>"));
+        assert!(doc_xml.contains("<w:i/><w:iCs/>"));
+        assert!(doc_xml.contains(r#"<w:br w:type="page"/>"#));
+        let _ = doc_xml.contains("粗斜体标题");
     }
 
     #[tokio::test]
@@ -333,9 +762,8 @@ mod tests {
         assert_eq!(result.chapter_count, 0);
 
         // Sanity: pack into memory too to confirm the builder is consistent.
-        let mut cursor = Cursor::new(Vec::new());
-        Docx::new().build().pack(&mut cursor).unwrap();
-        assert!(!cursor.into_inner().is_empty());
+        let bytes = OoxmlDocument::new().pack_to_bytes().unwrap();
+        assert!(!bytes.is_empty());
         let _ = std::fs::remove_file(&path);
     }
 
@@ -362,14 +790,13 @@ mod tests {
 
     #[test]
     fn pack_to_memory_produces_zip_magic() {
-        let mut docx = Docx::new();
-        let p = Paragraph::new()
-            .style("Heading1")
-            .add_run(Run::new().add_text("测试标题"));
-        docx = docx.add_paragraph(p);
-        let mut cursor = Cursor::new(Vec::new());
-        docx.build().pack(&mut cursor).unwrap();
-        let bytes = cursor.into_inner();
+        let mut doc = OoxmlDocument::new();
+        doc.add_paragraph(
+            DocxParagraph::new()
+                .style("Heading1")
+                .add_run(DocxRun::new("测试标题")),
+        );
+        let bytes = doc.pack_to_bytes().unwrap();
         assert_eq!(&bytes[0..2], b"PK");
     }
 

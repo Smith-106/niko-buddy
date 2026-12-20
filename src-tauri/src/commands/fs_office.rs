@@ -185,7 +185,7 @@ pub(crate) fn extract_office_text(path: &str, ext: &str) -> Result<String, Strin
         return extract_spreadsheet(path);
     }
 
-    // DOCX: use docx-rs library for proper parsing
+    // DOCX: pure-Rust ZIP + OOXML Markdown extraction
     if ext == "docx" {
         validate_zip_file_at_path(path, "DOCX")?;
         return extract_docx_with_library(path);
@@ -343,133 +343,13 @@ pub(crate) fn legacy_doc_text_score(input: &str) -> usize {
         .saturating_sub(replacement_penalty)
 }
 
-/// Extract DOCX using docx-rs library for proper structural parsing.
+/// Extract DOCX to Markdown via pure-Rust ZIP + streaming OOXML parsing.
 pub(crate) fn extract_docx_with_library(path: &str) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read DOCX '{}': {}", path, e))?;
-    let docx = docx_rs::read_docx(&bytes)
-        .map_err(|e| format!("Failed to parse DOCX '{}': {:?}", path, e))?;
-
-    let mut result = String::new();
-
-    for child in docx.document.children {
-        match child {
-            docx_rs::DocumentChild::Paragraph(para) => {
-                let mut para_text = String::new();
-                let mut is_heading = false;
-                let mut heading_level: u8 = 1;
-
-                // Check paragraph style for headings
-                if let Some(style) = &para.property.style {
-                    let style_val = &style.val;
-                    if style_val.contains("Heading") || style_val.contains("heading") {
-                        is_heading = true;
-                        // Extract level number
-                        for ch in style_val.chars() {
-                            if ch.is_ascii_digit() {
-                                heading_level = ch.to_digit(10).unwrap_or(1) as u8;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // Check for list (numbering)
-                let is_list = para.property.numbering_property.is_some();
-
-                // Extract text from runs
-                for child in &para.children {
-                    if let docx_rs::ParagraphChild::Run(run) = child {
-                        let is_bold = run.run_property.bold.is_some();
-                        let is_italic = run.run_property.italic.is_some();
-
-                        for run_child in &run.children {
-                            if let docx_rs::RunChild::Text(text) = run_child {
-                                let t = &text.text;
-                                if is_bold && is_italic {
-                                    para_text.push_str(&format!("***{}***", t));
-                                } else if is_bold {
-                                    para_text.push_str(&format!("**{}**", t));
-                                } else if is_italic {
-                                    para_text.push_str(&format!("*{}*", t));
-                                } else {
-                                    para_text.push_str(t);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let text = para_text.trim().to_string();
-                if text.is_empty() {
-                    continue;
-                }
-
-                if is_heading {
-                    let prefix = "#".repeat(heading_level as usize);
-                    result.push_str(&format!("{} {}\n\n", prefix, text));
-                } else if is_list {
-                    result.push_str(&format!("- {}\n", text));
-                } else {
-                    result.push_str(&text);
-                    result.push_str("\n\n");
-                }
-            }
-            docx_rs::DocumentChild::Table(table) => {
-                let mut rows: Vec<Vec<String>> = Vec::new();
-                for row in &table.rows {
-                    let docx_rs::TableChild::TableRow(tr) = row;
-                    let mut cells: Vec<String> = Vec::new();
-                    for cell in &tr.cells {
-                        let docx_rs::TableRowChild::TableCell(tc) = cell;
-                        let mut cell_text = String::new();
-                        for child in &tc.children {
-                            if let docx_rs::TableCellContent::Paragraph(para) = child {
-                                for pchild in &para.children {
-                                    if let docx_rs::ParagraphChild::Run(run) = pchild {
-                                        for rc in &run.children {
-                                            if let docx_rs::RunChild::Text(t) = rc {
-                                                cell_text.push_str(&t.text);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        cells.push(cell_text.trim().replace('|', "\\|"));
-                    }
-                    rows.push(cells);
-                }
-                if !rows.is_empty() {
-                    let max_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-                    for (i, row) in rows.iter().enumerate() {
-                        let mut padded = row.clone();
-                        padded.resize(max_cols, String::new());
-                        result.push_str("| ");
-                        result.push_str(&padded.join(" | "));
-                        result.push_str(" |\n");
-                        if i == 0 {
-                            result.push('|');
-                            for _ in 0..max_cols {
-                                result.push_str(" --- |");
-                            }
-                            result.push('\n');
-                        }
-                    }
-                    result.push('\n');
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if result.trim().is_empty() {
-        // Fallback to ZIP-based extraction
-        let file = fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-        extract_docx_markdown(&mut archive)
-    } else {
-        Ok(result)
-    }
+    let file =
+        fs::File::open(path).map_err(|e| format!("Failed to read DOCX '{}': {}", path, e))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Failed to parse DOCX '{}': {}", path, e))?;
+    extract_docx_markdown(&mut archive)
 }
 
 fn worksheet_range_to_rows(range: &calamine::Range<Data>) -> Vec<Vec<String>> {

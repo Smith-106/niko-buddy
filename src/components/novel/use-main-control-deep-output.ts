@@ -187,6 +187,7 @@ async function runStartDeepChapterExecution(params: UseMainControlDeepOutputPara
         llmConfig,
         novelConfig,
         genre: novelConfig.genre,
+        reviewCircuitBreaker: {},
         ...(stageJournal ? { stageJournal } : {}),
       },
       { onThinking: (content) => appendDeepThinkingActivity(controller, content, t) },

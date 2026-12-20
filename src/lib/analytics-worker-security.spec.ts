@@ -91,8 +91,8 @@ describe("analytics-worker security helpers", () => {
   it("isSameOriginRequest enforces Origin and Sec-Fetch-Site against CSRF", () => {
     const origin = "https://analytics.example"
     expect(isSameOriginRequest(origin, "same-origin", origin)).toBe(true)
-    expect(isSameOriginRequest(origin, null, origin)).toBe(true)
-    expect(isSameOriginRequest(null, "same-origin", origin)).toBe(true)
+    expect(isSameOriginRequest(origin, null, origin)).toBe(false)
+    expect(isSameOriginRequest(null, "same-origin", origin)).toBe(false)
     expect(isSameOriginRequest(null, null, origin)).toBe(false)
     expect(isSameOriginRequest(origin, "cross-site", origin)).toBe(false)
     expect(isSameOriginRequest("https://attacker.example", "same-origin", origin)).toBe(false)

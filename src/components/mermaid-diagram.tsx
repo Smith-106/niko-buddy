@@ -1,4 +1,4 @@
-import { Children, isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Children, createElement, isValidElement, memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { X, ZoomIn } from "lucide-react"
 import { formatOperationError } from "@/lib/format-operation-error"
@@ -435,6 +435,121 @@ export function sanitizeMermaidSvg(rawSvg: string): string {
   return new XMLSerializer().serializeToString(root)
 }
 
+const SVG_TAG_CASE_MAP: Record<string, string> = {
+  clippath: "clipPath",
+  lineargradient: "linearGradient",
+  radialgradient: "radialGradient",
+}
+
+const SVG_ATTR_TO_REACT_PROP: Record<string, string> = {
+  class: "className",
+  viewbox: "viewBox",
+  preserveaspectratio: "preserveAspectRatio",
+  "fill-opacity": "fillOpacity",
+  "fill-rule": "fillRule",
+  "stroke-width": "strokeWidth",
+  "stroke-opacity": "strokeOpacity",
+  "stroke-dasharray": "strokeDasharray",
+  "stroke-dashoffset": "strokeDashoffset",
+  "stroke-linecap": "strokeLinecap",
+  "stroke-linejoin": "strokeLinejoin",
+  "stroke-miterlimit": "strokeMiterlimit",
+  "font-size": "fontSize",
+  "font-family": "fontFamily",
+  "font-weight": "fontWeight",
+  "font-style": "fontStyle",
+  "text-anchor": "textAnchor",
+  "dominant-baseline": "dominantBaseline",
+  "alignment-baseline": "alignmentBaseline",
+  "marker-start": "markerStart",
+  "marker-mid": "markerMid",
+  "marker-end": "markerEnd",
+  markerwidth: "markerWidth",
+  markerheight: "markerHeight",
+  markerunits: "markerUnits",
+  refx: "refX",
+  refy: "refY",
+  "clip-path": "clipPath",
+  "stop-color": "stopColor",
+  "stop-opacity": "stopOpacity",
+  gradientunits: "gradientUnits",
+  gradienttransform: "gradientTransform",
+  spreadmethod: "spreadMethod",
+  "xlink:href": "xlinkHref",
+}
+
+function parseSafeSvgStyleObject(styleText: string): CSSProperties {
+  const style: Record<string, string> = {}
+  for (const decl of styleText.split(";")) {
+    const colon = decl.indexOf(":")
+    if (colon <= 0) continue
+    const rawProp = decl.slice(0, colon).trim().toLowerCase()
+    const rawVal = decl.slice(colon + 1).trim()
+    if (!rawProp || !rawVal || rawProp.startsWith("-")) continue
+    const camelProp = rawProp.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())
+    style[camelProp] = rawVal
+  }
+  return style as CSSProperties
+}
+
+function buildSafeSvgReactProps(el: Element, lowerTag: string, key: string): Record<string, unknown> {
+  const props: Record<string, unknown> = { key }
+  for (const attr of Array.from(el.attributes)) {
+    const lowerAttr = attr.name.toLowerCase()
+    if (lowerAttr === "href" || lowerAttr === "xlink:href") {
+      if (lowerTag === "use" && FRAGMENT_HREF_RE.test(attr.value.trim())) {
+        props[SVG_ATTR_TO_REACT_PROP[lowerAttr] ?? lowerAttr] = attr.value.trim()
+      }
+      continue
+    }
+    if (!ALLOWED_SVG_ATTRS.has(lowerAttr)) continue
+    if (lowerAttr === "style") {
+      props.style = parseSafeSvgStyleObject(attr.value)
+      continue
+    }
+    props[SVG_ATTR_TO_REACT_PROP[lowerAttr] ?? lowerAttr] = attr.value
+  }
+  return props
+}
+
+function domNodeToSafeSvgReact(node: ChildNode, key: string): ReactNode {
+  if (node.nodeType === 3) {
+    return node.textContent
+  }
+  if (node.nodeType !== 1) {
+    return null
+  }
+  const el = node as Element
+  const lowerTag = el.localName.toLowerCase()
+  if (el.namespaceURI !== SVG_NAMESPACE || el.prefix || !ALLOWED_SVG_TAGS.has(lowerTag)) {
+    return null
+  }
+  const reactTag = SVG_TAG_CASE_MAP[lowerTag] ?? lowerTag
+  const props = buildSafeSvgReactProps(el, lowerTag, key)
+  if (lowerTag === "style") {
+    return createElement("style", props, el.textContent ?? "")
+  }
+  const children: ReactNode[] = []
+  for (let i = 0; i < el.childNodes.length; i += 1) {
+    const child = domNodeToSafeSvgReact(el.childNodes[i], `${key}-${i}`)
+    if (child !== null && child !== "") {
+      children.push(child)
+    }
+  }
+  return createElement(reactTag, props, ...children)
+}
+
+function renderSanitizedSvgReactNode(safeSvg: string): ReactNode {
+  if (typeof DOMParser === "undefined") return null
+  const doc = new DOMParser().parseFromString(safeSvg, "image/svg+xml")
+  if (doc.querySelector("parsererror")) return null
+  const root = doc.documentElement
+  if (!root || root.prefix || root.localName.toLowerCase() !== "svg" || root.namespaceURI !== SVG_NAMESPACE) {
+    return null
+  }
+  return domNodeToSafeSvgReact(root, "mermaid-svg-root")
+}
+
 const MERMAID_STREAM_DEBOUNCE_MS = 260
 
 export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiagramProps) {
@@ -538,6 +653,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiag
 
   // Prevent layout shift: compute a stable min-height from code line count
   const estimatedHeight = useMemo(() => Math.max(80, code.split("\n").length * 20), [code])
+  const sanitizedSvgNode = useMemo(() => (svg ? renderSanitizedSvgReactNode(svg) : null), [svg])
 
   if (error) {
     return (
@@ -572,9 +688,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiag
             <div
               className="cursor-zoom-in p-3"
               onClick={() => setExpanded(true)}
-              // SEC-ODX-01：双层防御 = mermaid securityLevel:"strict" + htmlLabels:false + 应用层 DOMParser 白名单 sanitizeMermaidSvg。
-              dangerouslySetInnerHTML={{ __html: svg }}
-            />
+            >
+              {sanitizedSvgNode}
+            </div>
           </>
         ) : visible ? (
           <div className="flex items-center justify-center h-full p-4">
@@ -633,9 +749,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiag
             <div
               className="origin-top-left transition-transform duration-150"
               style={{ transform: `scale(${scale})` }}
-              // SEC-ODX-01：同上，经 sanitizeMermaidSvg 严格白名单净化后注入。
-              dangerouslySetInnerHTML={{ __html: svg }}
-            />
+            >
+              {sanitizedSvgNode}
+            </div>
             </div>
           </DialogContent>
         </Dialog>

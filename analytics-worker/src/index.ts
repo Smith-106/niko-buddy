@@ -34,6 +34,14 @@ export interface Env {
 const ACTIVE_ONLINE_WINDOW_MS = 3 * 60 * 1000
 const WRITE_RATE_LIMITER = new TokenBucket(60, 1)
 
+export function __resetRateLimiterForTesting(): void {
+  WRITE_RATE_LIMITER.clear()
+}
+
+export function getRateLimiterSize(): number {
+  return WRITE_RATE_LIMITER.size
+}
+
 type FeedbackType = "bug" | "suggestion" | "other"
 
 interface FeedbackBody {
@@ -54,8 +62,8 @@ interface FeedbackRow {
 }
 
 async function hashClientIp(request: Request, env: Env): Promise<string | null> {
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown"
-  return await hmacIp(ip, env.IP_HASH_PEPPER ?? "")
+  const ip = request.headers.get("CF-Connecting-IP")
+  return await hmacIp(ip, env.IP_HASH_PEPPER)
 }
 
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
@@ -72,13 +80,21 @@ function jsonResponse(
 ): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json", ...corsHeaders },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff",
+      ...corsHeaders,
+    },
   })
 }
 
 async function parseJsonBody<T>(request: Request): Promise<T | null> {
   try {
-    return await request.json<T>()
+    const parsed: unknown = await request.json()
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null
+    }
+    return parsed as T
   } catch {
     return null
   }
@@ -202,8 +218,12 @@ async function handleDeleteFeedback(request: Request, env: Env): Promise<Respons
   }
 
   const body = new URLSearchParams(await request.text())
-  const id = Number(body.get("id"))
-  if (!Number.isInteger(id) || id <= 0) {
+  const rawId = body.get("id")?.trim() ?? ""
+  if (!/^[1-9]\d*$/.test(rawId)) {
+    return new Response("反馈 ID 无效", { status: 400 })
+  }
+  const id = Number(rawId)
+  if (!Number.isSafeInteger(id) || id <= 0) {
     return new Response("反馈 ID 无效", { status: 400 })
   }
 
@@ -376,7 +396,7 @@ function renderDashboard(input: {
         <td>${escapeHtml(row.app_version || "-")}</td>
         <td>
           <form method="POST" action="/feedback/delete" onsubmit="return confirm('确定删除这条反馈吗？删除后不可恢复。')">
-            <input type="hidden" name="id" value="${row.id}">
+            <input type="hidden" name="id" value="${escapeHtml(row.id)}">
             <button class="danger" type="submit">删除</button>
           </form>
         </td>
@@ -500,7 +520,10 @@ async function handleDashboard(request: Request, env: Env): Promise<Response> {
   })
 
   return new Response(html, {
-    headers: { "Content-Type": "text/html;charset=UTF-8" },
+    headers: {
+      "Content-Type": "text/html;charset=UTF-8",
+      "X-Content-Type-Options": "nosniff",
+    },
   })
 }
 

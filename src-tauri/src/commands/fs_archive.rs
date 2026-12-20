@@ -118,10 +118,10 @@ struct DocxMarkdownState {
     is_bold: bool,
     is_italic: bool,
     in_table: bool,
+    table_rows: Vec<Vec<String>>,
     table_row: Vec<String>,
     table_cell_text: String,
     in_cell: bool,
-    is_first_table_row: bool,
     in_list_item: bool,
 }
 
@@ -135,10 +135,10 @@ impl DocxMarkdownState {
             is_bold: false,
             is_italic: false,
             in_table: false,
+            table_rows: Vec::new(),
             table_row: Vec::new(),
             table_cell_text: String::new(),
             in_cell: false,
-            is_first_table_row: true,
             in_list_item: false,
         }
     }
@@ -161,21 +161,31 @@ impl DocxMarkdownState {
         self.paragraph_text.clear();
     }
 
-    fn flush_table_row(&mut self) {
-        if self.table_row.is_empty() {
+    fn flush_table(&mut self) {
+        if self.table_rows.is_empty() {
             return;
         }
-        self.result.push_str("| ");
-        self.result.push_str(&self.table_row.join(" | "));
-        self.result.push_str(" |\n");
-        if self.is_first_table_row {
-            self.result.push('|');
-            for _ in &self.table_row {
-                self.result.push_str(" --- |");
-            }
-            self.result.push('\n');
-            self.is_first_table_row = false;
+        let max_cols = self.table_rows.iter().map(Vec::len).max().unwrap_or(0);
+        if max_cols == 0 {
+            self.table_rows.clear();
+            return;
         }
+        for (i, row) in self.table_rows.iter().enumerate() {
+            let mut padded = row.clone();
+            padded.resize(max_cols, String::new());
+            self.result.push_str("| ");
+            self.result.push_str(&padded.join(" | "));
+            self.result.push_str(" |\n");
+            if i == 0 {
+                self.result.push('|');
+                for _ in 0..max_cols {
+                    self.result.push_str(" --- |");
+                }
+                self.result.push('\n');
+            }
+        }
+        self.result.push('\n');
+        self.table_rows.clear();
     }
 }
 
@@ -192,9 +202,13 @@ fn handle_docx_tag(
         "w:p" if !is_closing => {
             state.paragraph_text.clear();
             state.is_heading = false;
+            state.heading_level = 1;
             state.in_list_item = false;
         }
         "w:p" if is_closing => state.flush_paragraph(),
+        "w:numPr" if !is_closing => {
+            state.in_list_item = true;
+        }
         "w:pStyle" if !is_closing => {
             if tag_content.contains("Heading") || tag_content.contains("heading") {
                 state.is_heading = true;
@@ -247,14 +261,19 @@ fn handle_docx_tag(
         }
         "w:tbl" if !is_closing => {
             state.in_table = true;
-            state.is_first_table_row = true;
+            state.table_rows.clear();
         }
         "w:tbl" if is_closing => {
             state.in_table = false;
-            state.result.push('\n');
+            state.flush_table();
         }
         "w:tr" if !is_closing => state.table_row.clear(),
-        "w:tr" if is_closing => state.flush_table_row(),
+        "w:tr" if is_closing => {
+            if !state.table_row.is_empty() {
+                let row = std::mem::take(&mut state.table_row);
+                state.table_rows.push(row);
+            }
+        }
         "w:tc" if !is_closing => {
             state.in_cell = true;
             state.table_cell_text.clear();
@@ -262,7 +281,7 @@ fn handle_docx_tag(
         "w:tc" if is_closing => {
             state
                 .table_row
-                .push(state.table_cell_text.trim().to_string());
+                .push(state.table_cell_text.trim().replace('|', "\\|"));
             state.in_cell = false;
             state.table_cell_text.clear();
         }
