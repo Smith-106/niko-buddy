@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.49.0-rc.2-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.49.0-rc.3-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(arm64)%20%7C%20Linux-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,13 +23,13 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0-rc.2（2026-12-20 发布，当前主干版本）
+## v2.49.0-rc.3（2026-12-20 发布，当前主干版本）
 
-**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.2_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.2_windows_X64_portable.zip`、macOS Apple Silicon `niko-buddy_2.49.0-rc.2_macOS_AppleSilicon.dmg`、Linux x64 `niko-buddy_2.49.0-rc.2_linux_X64.AppImage`，配 `SHA256SUMS.txt` 与 CycloneDX SBOM）。
+**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.3_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.3_windows_X64_portable.zip`、Linux x64 `niko-buddy_2.49.0-rc.3_linux_X64.AppImage`，配 `SHA256SUMS.txt` 与 CycloneDX SBOM）。
 
-- 将 package.json 与 package-lock.json 中的 @tauri-apps/plugin-updater 精确对齐至 2.12.0 以匹配 Rust 侧 tauri-plugin-updater 2.12.0，并清除锁文件中残留的 @tauri-apps/plugin-http。
-- 修复 Linux 与 macOS 跨平台 Rust CI 阻断：消除 src-tauri/src/mcp_server/tools/shared.rs 在非 Windows 分支触发的 clippy::needless_bool，兼容 skill_bundle_io 单测在 Unix 下的 ENOTDIR 拒绝错误，并完成全量 cargo fmt 格式化。
-- 为内置更新日志版本比较器与一致性测试补充 SemVer 预发布标签支持，并校准干净 CI 检出环境下的死导出基线。
+- 将发布渠道与 CI 矩阵收敛为 Windows x64 与 Linux x64 双平台（移除 macOS 构建发布与 macOS 云端 Runner），完整保留 Windows/Linux 签名更新清单、CycloneDX 1.5 SBOM、SHA256SUMS 与 SLSA 构建溯源。
+- 为 skill_bundle_io 软链守卫补齐系统规范软链放行，修复活动停靠栏确认面板 Escape 单测在 React 18 被动副作用下的竞态抖动，并补强 director-agent、anti-ai-candidate-pool 与本地重排嵌入分支单测覆盖。
+- 在十维重构将 26 个内联 #[cfg(test)] 模块外提为 *_tests.rs（被 cargo-llvm-cov 默认测试正则自动排除、零测试删减）后，重标定 Linux 纯生产 Rust 覆盖率防回退基线。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

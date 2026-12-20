@@ -236,4 +236,29 @@ describe("D2.2 检索召回与重排质量基准 (N=361 真实查询集 + 批嵌
       finalOrdered.findIndex((c) => c.path === "wiki/world/sword-canon.md"),
     )
   })
+
+  it("enrichCandidatesForLocalRerank 覆盖禁用早退、已齐备早退与单条回退嵌入分支", async () => {
+    const base = [
+      { title: "甲", snippet: "第一条候选" },
+      { title: "乙", snippet: "第二条候选", embedding: [0.5, 0.5] },
+    ]
+    const singleSpy = vi.fn(async () => [0.2, 0.8])
+
+    // 1) 未传 queryEmbedding 或未启用嵌入 → 原样早退
+    const skipped = await enrichCandidatesForLocalRerank(base, undefined, { enabled: false, model: "" } as never, 4, singleSpy)
+    expect(skipped).toBe(base)
+    expect(singleSpy).not.toHaveBeenCalled()
+
+    // 2) 所有候选已具备等长向量 → 早退不重复嵌入
+    const ready = [{ title: "丙", snippet: "已有向量", embedding: [1, 0] }]
+    const unchanged = await enrichCandidatesForLocalRerank(ready, [1, 0], { enabled: true, model: "bge-m3" } as never, 4, singleSpy)
+    expect(unchanged).toBe(ready)
+    expect(singleSpy).not.toHaveBeenCalled()
+
+    // 3) 未提供批嵌入回调时回退到逐条 resolveEmbedding，并跳过维度不匹配的向量
+    const enriched = await enrichCandidatesForLocalRerank(base, [1, 0], { enabled: true, model: "bge-m3" } as never, 4, singleSpy)
+    expect(singleSpy).toHaveBeenCalledTimes(1)
+    expect(enriched[0]?.embedding).toEqual([0.2, 0.8])
+    expect(enriched[1]?.embedding).toEqual([0.5, 0.5])
+  })
 })

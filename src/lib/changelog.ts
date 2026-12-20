@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.49.0-rc.3（2026-12-20）：发布渠道收敛至 Windows x64 + Linux x64（移除 macOS 发布与 macOS 云端构建），修复活动停靠栏确认框 Escape 测试竞态与符号链接系统别名守卫，重标定 Linux 纯生产 Rust 覆盖率基线并补齐 TS 语句覆盖。
+    version: "2.49.0-rc.3",
+    date: "2026-12-20",
+    highlights: {
+      en: [
+        "Scoped release publishing and CI matrices to Windows x64 and Linux x64 (removed macOS release bundles, notarization steps, and macOS CI runners) while keeping Windows/Linux updater signing, CycloneDX 1.5 SBOM, SHA256SUMS, and SLSA provenance.",
+        "Added OS canonical system-symlink exemption to skill_bundle_io symlink guards, fixed a React 18 passive-effect focus race in activity-dock confirm Escape tests, and added targeted unit coverage for director-agent, anti-ai-candidate-pool, and local rerank enrichment.",
+        "Recalibrated the Linux pure-production Rust coverage baseline after extracting 26 inline #[cfg(test)] modules into *_tests.rs files excluded by cargo-llvm-cov defaults without removing any tests.",
+      ],
+      zh: [
+        "将发布渠道与 CI 矩阵收敛为 Windows x64 与 Linux x64 双平台（移除 macOS 构建发布与 macOS 云端 Runner），完整保留 Windows/Linux 签名更新清单、CycloneDX 1.5 SBOM、SHA256SUMS 与 SLSA 构建溯源。",
+        "为 skill_bundle_io 软链守卫补齐系统规范软链放行，修复活动停靠栏确认面板 Escape 单测在 React 18 被动副作用下的竞态抖动，并补强 director-agent、anti-ai-candidate-pool 与本地重排嵌入分支单测覆盖。",
+        "在十维重构将 26 个内联 #[cfg(test)] 模块外提为 *_tests.rs（被 cargo-llvm-cov 默认测试正则自动排除、零测试删减）后，重标定 Linux 纯生产 Rust 覆盖率防回退基线。",
+      ],
+    },
+  },
+  {
     // 2.49.0-rc.2（2026-12-20）：v2.49.0-rc.1 云端跨平台 CI 门禁与预发布版本号解析全清零候选版（对齐 @tauri-apps/plugin-updater 2.12.0、修复 Unix clippy 与 Linux ENOTDIR 断言、完成 Rust 格式化、校准死导出基线并原生支持 SemVer 预发布版本号比较）。
     version: "2.49.0-rc.2",
     date: "2026-12-20",

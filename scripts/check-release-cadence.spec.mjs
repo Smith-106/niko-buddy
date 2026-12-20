@@ -301,9 +301,6 @@ describe("evaluateDraftPromotion：草稿晋升模拟（不发布）", () => {
       "niko-buddy_2.48.2_windows_X64.exe",
       "niko-buddy_2.48.2_windows_X64.exe.sig",
       "niko-buddy_2.48.2_windows_X64_portable.zip",
-      "niko-buddy_2.48.2_macOS_AppleSilicon.app.tar.gz",
-      "niko-buddy_2.48.2_macOS_AppleSilicon.app.tar.gz.sig",
-      "niko-buddy_2.48.2_macOS_AppleSilicon.dmg",
       "niko-buddy_2.48.2_linux_X64.AppImage",
       "niko-buddy_2.48.2_linux_X64.AppImage.sig",
       "niko-buddy_2.48.2_linux_X64.deb",
@@ -315,7 +312,7 @@ describe("evaluateDraftPromotion：草稿晋升模拟（不发布）", () => {
     const rogue = evaluateDraftPromotion(releases, "v2.48.2", [...crossAssets, "rogue.bin"], "2026-12-20T00:00:00Z")
     expect(rogue.assetProblems).toEqual(["Unexpected draft asset set"])
 
-    // Post-v2.48.2 stable releases enforce mandatory cross-platform + SBOM + SHA256SUMS assets
+    // Post-v2.48.2 stable releases enforce mandatory Windows+Linux + SBOM + SHA256SUMS assets
     const nextReleases = [
       rel("v2.48.2", "2026-12-18T00:00:00Z", { isLatest: true }),
       rel("v2.49.0", null, { isDraft: true }),
@@ -327,16 +324,13 @@ describe("evaluateDraftPromotion：草稿晋升模拟（不发布）", () => {
       "niko-buddy_2.49.0_windows_X64_portable.zip",
     ]
     const missingCross = evaluateDraftPromotion(nextReleases, "v2.49.0", windowsOnlyNext, "2026-12-28T00:00:00Z")
-    expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_macOS_AppleSilicon.dmg")
+    expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_linux_X64.AppImage")
     expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_linux_X64.deb")
     expect(missingCross.assetProblems).toContain("Missing SHA256SUMS.txt")
     expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_sbom.cdx.json")
 
     const fullNextAssets = [
       ...windowsOnlyNext,
-      "niko-buddy_2.49.0_macOS_AppleSilicon.app.tar.gz",
-      "niko-buddy_2.49.0_macOS_AppleSilicon.app.tar.gz.sig",
-      "niko-buddy_2.49.0_macOS_AppleSilicon.dmg",
       "niko-buddy_2.49.0_linux_X64.AppImage",
       "niko-buddy_2.49.0_linux_X64.AppImage.sig",
       "niko-buddy_2.49.0_linux_X64.deb",
@@ -345,7 +339,7 @@ describe("evaluateDraftPromotion：草稿晋升模拟（不发布）", () => {
     ]
     expect(evaluateDraftPromotion(nextReleases, "v2.49.0", fullNextAssets, "2026-12-28T00:00:00Z").assetProblems).toEqual([])
     expect(evaluateLatestAssets(rel("v2.49.0", "2026-12-28T00:00:00Z", { isLatest: true }), windowsOnlyNext)).toContain(
-      "缺跨平台发布资产 niko-buddy_2.49.0_macOS_AppleSilicon.dmg",
+      "缺跨平台发布资产 niko-buddy_2.49.0_linux_X64.deb",
     )
     expect(evaluateLatestAssets(rel("v2.49.0", "2026-12-28T00:00:00Z", { isLatest: true }), fullNextAssets)).toEqual([])
   })

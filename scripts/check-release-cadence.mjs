@@ -410,9 +410,6 @@ export function requiresCrossPlatformAssets(tagName) {
 
 export function requiredCrossPlatformAssetList(version) {
   return [
-    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`,
-    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz.sig`,
-    `niko-buddy_${version}_macOS_AppleSilicon.dmg`,
     `niko-buddy_${version}_linux_X64.AppImage`,
     `niko-buddy_${version}_linux_X64.AppImage.sig`,
     `niko-buddy_${version}_linux_X64.deb`,

@@ -21,15 +21,15 @@ describe("anti-ai-candidate-pool w30 coverage branches", () => {
             file: "dir/ai-1.txt",
             genre: "xuanhuan",
             layer: "ai",
-            words: 30,
-            text: "林澈握紧长剑，心中五味杂陈。夜风吹过古道，空气仿佛凝固。",
+            words: 90,
+            text: "林澈握紧长剑，心中五味杂陈。夜风吹过古道，空气仿佛凝固。总而言之，这一切仿佛都在冥冥之中注定，他不禁深吸一口气，目光坚定地望向远方的山巅，内心涌起难以言喻的复杂情绪。",
           },
           {
             file: "dir/human-1.txt",
             genre: "xuanhuan",
             layer: "human",
-            words: 30,
-            text: "雨点砸在瓦片上！他推开门问道？院里只剩半截湿透的竹竿！",
+            words: 60,
+            text: "雨点砸在瓦片上！他推开门问道？院里只剩半截湿透的竹竿！灶台还留着半碗冷粥，他端起来灌了一口，顺手拎起墙角生锈的柴刀往巷口走去。",
           },
         ],
       },
@@ -78,5 +78,11 @@ describe("anti-ai-candidate-pool w30 coverage branches", () => {
     })
     expect(pfHumanZero.factor).toBe("punctuationFingerprint")
     expect(Number.isFinite(pfHumanZero.value)).toBe(true)
+
+    // 6) runAllMutationTests 覆盖干净 CI 无磁盘语料时的 6 种变异与 addAI3Gram 注入分支
+    const mutSummary = pool.runAllMutationTests()
+    expect(mutSummary.total).toBe(6)
+    expect(mutSummary.results).toHaveLength(6)
+    expect(mutSummary.results.some((r) => r.mutationType === "addAI3Gram")).toBe(true)
   })
 })

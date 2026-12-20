@@ -75,13 +75,12 @@ jobs:
         run: cargo build
 
   cross-platform-rust-check:
-    # 跨平台 Rust 编译与核心单测矩阵（Linux + macOS），确保全平台后端零平台回归；
-    # 签名发布资产仍由 build.yml 在 Windows 独立构建与签名。
+    # 跨平台 Rust 编译与核心单测矩阵（Linux，配合 Windows check；不发布 macOS 资产）。
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -184,12 +183,12 @@ jobs:
         run: npx playwright test --shard=${{ matrix.shard }}/2
 
   cross-platform-e2e:
-    # 跨平台 web E2E 矩阵（Linux + macOS）：确保 Chromium Playwright 端到端链路与主题/布局/i18n 在非 Windows 同样零回归。
+    # 跨平台 web E2E 矩阵（Linux）：确保 Chromium Playwright 端到端链路与主题/布局/i18n 在非 Windows 同样零回归。
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout

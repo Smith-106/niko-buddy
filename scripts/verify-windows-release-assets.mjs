@@ -21,9 +21,6 @@ export function windowsAssetNames(version) {
 
 export function crossPlatformOptionalAssetNames(version) {
   return [
-    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`,
-    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz.sig`,
-    `niko-buddy_${version}_macOS_AppleSilicon.dmg`,
     `niko-buddy_${version}_linux_X64.AppImage`,
     `niko-buddy_${version}_linux_X64.AppImage.sig`,
     `niko-buddy_${version}_linux_X64.deb`,
@@ -57,7 +54,6 @@ export function isZipMagicHeader(bytes) {
 
 export const SUPPORTED_UPDATER_PLATFORMS = new Set([
   "windows-x86_64",
-  "darwin-aarch64",
   "linux-x86_64",
 ])
 
@@ -65,8 +61,6 @@ export function expectedPlatformAssetName(platformKey, version) {
   switch (platformKey) {
     case "windows-x86_64":
       return `niko-buddy_${version}_windows_X64.exe`
-    case "darwin-aarch64":
-      return `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`
     case "linux-x86_64":
       return `niko-buddy_${version}_linux_X64.AppImage`
     default:
@@ -186,9 +180,6 @@ async function hashFile(filePath, algorithm) {
 
 export function requiredCrossPlatformAssetNames(version) {
   return [
-    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`,
-    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz.sig`,
-    `niko-buddy_${version}_macOS_AppleSilicon.dmg`,
     `niko-buddy_${version}_linux_X64.AppImage`,
     `niko-buddy_${version}_linux_X64.AppImage.sig`,
     `niko-buddy_${version}_linux_X64.deb`,
@@ -258,11 +249,6 @@ async function main() {
   const sidecar = readFileSync(join(dir, names[1]), "utf8").trim()
   const platformSignatures = {}
   const extraSignedPairs = [
-    [
-      "darwin-aarch64",
-      `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`,
-      `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz.sig`,
-    ],
     [
       "linux-x86_64",
       `niko-buddy_${version}_linux_X64.AppImage`,

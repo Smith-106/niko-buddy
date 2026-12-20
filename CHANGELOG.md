@@ -7,6 +7,19 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.49.0-rc.3] - 2026-12-20
+
+> Windows x64 + Linux x64 双平台发布收敛与云端全门禁清零候选版（prerelease 渠道验证）：按掌舵人决策移除 macOS 发布目标与 macOS 云端 Runner，修复 `coverage-gate` 测试竞态并补强语句覆盖，重标定重构外提 `*_tests.rs` 后的 Linux 纯生产 Rust 覆盖率基线。
+
+### Changed
+
+- **发布目标收敛为 Windows x64 + Linux x64**：从 `.github/workflows/build.yml`、`.github/workflows/ci.yml` 及发版校验/文档同步脚本中移除 macOS 构建与发布资产，保留 Windows x64（NSIS 安装包 + 便携 ZIP）与 Linux x64（AppImage + deb）签名产物、`latest.json`、`SHA256SUMS.txt`、CycloneDX 1.5 SBOM 与 SLSA 溯源证明。
+- **Linux 纯生产 Rust 覆盖率基线重标定**：十维重构将 26 个内联 `#[cfg(test)]` 模块（~2.7 万行测试代码）外提至 `*_tests.rs` 后触发 `cargo-llvm-cov` 默认测试排除正则（零测试删减），经确认将 `scripts/rust-coverage-baseline-linux.json` 重标定为纯生产基线 `82.93% lines / 73.75% functions / 82.20% regions` 并继续实行只升不降棘轮。
+
+### Fixed
+
+- **软链守卫、测试竞态与 TS 语句覆盖补齐**：`src-tauri/src/commands/skill_bundle_io.rs` 复用 `is_os_canonical_system_symlink` 防御系统规范别名误拦；`activity-dock.ratchet-w2.spec.tsx` 等待取消按钮获焦确保 React 18 被动副作用注册完毕后再触发 `Escape`；补齐 `director-agent`、`anti-ai-candidate-pool` 与 `enrichCandidatesForLocalRerank` 分支单测覆盖。
+
 ## [2.49.0-rc.2] - 2026-12-20
 
 > `v2.49.0-rc.1` 云端跨平台 CI 门禁与预发布版本号解析全清零候选版（自 `v2.49.0-rc.1` 起，prerelease 渠道验证）：完整承载 `v2.49.0-rc.1` 十维工程与架构升级，并修复首轮云端三平台 CI 暴露的 6 项构建与门禁阻断。

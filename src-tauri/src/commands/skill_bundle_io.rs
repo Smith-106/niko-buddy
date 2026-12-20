@@ -292,7 +292,10 @@ fn reject_symlink_or_reparse_fail_closed(path: &Path, label: &str) -> Result<(),
             continue;
         }
         match fs::symlink_metadata(&cursor) {
-            Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            Ok(meta)
+                if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                    && !crate::agent_gate_policy::is_os_canonical_system_symlink(&cursor) =>
+            {
                 return Err(format!(
                     "[skill_bundle] symlink {label} rejected: {}",
                     cursor.display()

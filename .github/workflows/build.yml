@@ -18,7 +18,7 @@ concurrency:
 # 门定义单份化；签名构建作业依赖 ci-gate 全绿后才启动。
 # 安全最小权限隔离（D6.3）：
 # - build-windows 独占 windows-release-signing 环境与 id-token: write（Azure Trusted Signing OIDC）；
-# - build-unix 按平台分别绑定 macos-release-signing / linux-release-signing，仅持 contents: read。
+# - build-unix 绑定 linux-release-signing，仅持 contents: read（不发布 macOS 资产）。
 jobs:
   ci-gate:
     name: Release CI Gate
@@ -324,16 +324,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macos-arm64
-            display_label: macOS Apple Silicon
-            environment: macos-release-signing
-            runner: macos-latest
-            rust_targets: ""
-            tauri_args: "--bundles dmg,app"
-            pdfium_asset: "pdfium-mac-arm64.tgz"
-            pdfium_library: "libpdfium.dylib"
-            artifact_name: macos-release-files
-
           - label: linux-x64
             display_label: Linux x64
             environment: linux-release-signing
@@ -386,10 +376,6 @@ jobs:
             wget \
             xdg-utils \
             xvfb
-
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install protobuf
 
       - name: Verify protoc
         shell: bash
@@ -445,200 +431,12 @@ jobs:
           mkdir -p release-assets
           node scripts/release-notes.mjs "$version" --out release-assets/release-notes.txt
 
-      - name: Prepare macOS signing & notarization guard (fail-closed on stable tags unless opted out)
-        if: matrix.label == 'macos-arm64'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          REQUIRE_APPLE_SIGNING: ${{ vars.REQUIRE_APPLE_SIGNING }}
-          ALLOW_UNSIGNED_APPLE: ${{ vars.ALLOW_UNSIGNED_APPLE }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          is_pre=0
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then is_pre=1; fi
-          has_apple=0
-          if [[ -n "${APPLE_CERTIFICATE:-}" && -n "${APPLE_CERTIFICATE_PASSWORD:-}" && -n "${APPLE_SIGNING_IDENTITY:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then has_apple=1; fi
-          if [[ "$has_apple" -eq 0 ]]; then
-            if [[ "${REQUIRE_APPLE_SIGNING:-}" == "true" ]] || [[ "$is_pre" -eq 0 && "${ALLOW_UNSIGNED_APPLE:-}" != "true" ]]; then
-              echo "Stable release tag ${GITHUB_REF_NAME} requires macOS Developer ID signing & notarization (provision APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, or set ALLOW_UNSIGNED_APPLE=true explicitly)." >&2
-              exit 1
-            fi
-            echo "::notice::Prerelease/opted-out macOS build without full Developer ID + notarization credentials; Tauri minisign Ed25519 updater signature remains enforced."
-          fi
-
-      - name: Build signed Tauri app (macOS Apple Silicon)
-        if: matrix.label == 'macos-arm64'
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_RELEASE_TAURI_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_RELEASE_TAURI_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx tauri build ${{ matrix.tauri_args }} --config src-tauri/tauri.ci.conf.json
-
       - name: Build signed Tauri app (Linux x64)
         if: matrix.label == 'linux-x64'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_RELEASE_TAURI_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_RELEASE_TAURI_PASSWORD }}
         run: npx tauri build ${{ matrix.tauri_args }} --config src-tauri/tauri.ci.conf.json
-
-      - name: Smoke-verify macOS release binary (no test-bridge symbols, signature/notarization & runtime launch)
-        if: matrix.label == 'macos-arm64'
-        env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          REQUIRE_APPLE_SIGNING: ${{ vars.REQUIRE_APPLE_SIGNING }}
-          ALLOW_UNSIGNED_APPLE: ${{ vars.ALLOW_UNSIGNED_APPLE }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin_path="$(find src-tauri/target -path '*/release/niko-buddy' -type f -print -quit)"
-          test -x "$bin_path"
-          file "$bin_path" | grep -q "Mach-O"
-          if strings "$bin_path" | grep -E 'mcp-bridge|mcp-test-cap|com\.niko-buddy\.smoke-test'; then
-            echo "Found forbidden debug/test symbol in macOS release binary" >&2
-            exit 1
-          fi
-          app_path="$(find src-tauri/target -path '*/release/bundle/macos/*.app' -type d -print -quit)"
-          test -d "$app_path"
-          test -d "$app_path/Contents/Resources/skills" || test -d "$app_path/Contents/Resources/_up_/skills"
-          is_pre=0
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then is_pre=1; fi
-          must_notarize=0
-          if [[ "${REQUIRE_APPLE_SIGNING:-}" == "true" ]] || [[ "$is_pre" -eq 0 && "${ALLOW_UNSIGNED_APPLE:-}" != "true" ]]; then
-            must_notarize=1
-          fi
-          has_notary=0
-          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-            has_notary=1
-          fi
-          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            codesign --verify --deep --strict --verbose=2 "$app_path"
-          elif [ "$must_notarize" -eq 1 ]; then
-            echo "Stable release tag ${GITHUB_REF_NAME} requires verified macOS codesign (fail-closed)." >&2
-            exit 1
-          fi
-          if [ "$has_notary" -eq 1 ]; then
-            xcrun stapler validate "$app_path"
-          elif [ "$must_notarize" -eq 1 ]; then
-            echo "Stable release tag ${GITHUB_REF_NAME} requires verified macOS notarization staple on .app (fail-closed)." >&2
-            exit 1
-          fi
-          sandbox_home="$(mktemp -d "${RUNNER_TEMP}/nb-macos-smoke-XXXXXX")"
-          log_file="${sandbox_home}/smoke.log"
-          HOME="$sandbox_home" "$bin_path" >"$log_file" 2>&1 &
-          app_pid=$!
-          sleep 4
-          if ! kill -0 "$app_pid" 2>/dev/null; then
-            echo "macOS release binary exited prematurely:" >&2
-            cat "$log_file" >&2 || true
-            exit 1
-          fi
-          if grep -E "thread '[^']+' panicked|FATAL" "$log_file"; then
-            kill "$app_pid" 2>/dev/null || true
-            echo "macOS release binary emitted panic/fatal log:" >&2
-            cat "$log_file" >&2 || true
-            exit 1
-          fi
-          if lsof -iTCP:9223 -sTCP:LISTEN >/dev/null 2>&1; then
-            kill "$app_pid" 2>/dev/null || true
-            echo "macOS release binary unexpectedly listened on mcp-bridge port 9223" >&2
-            exit 1
-          fi
-          kill "$app_pid" 2>/dev/null || true
-          wait "$app_pid" 2>/dev/null || true
-          rm -rf "$sandbox_home"
-
-      - name: Package macOS release assets
-        if: matrix.label == 'macos-arm64'
-        shell: bash
-        env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          REQUIRE_APPLE_SIGNING: ${{ vars.REQUIRE_APPLE_SIGNING }}
-          ALLOW_UNSIGNED_APPLE: ${{ vars.ALLOW_UNSIGNED_APPLE }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          system_label="macOS_AppleSilicon"
-          mkdir -p release-assets
-
-          dmg_path="$(find src-tauri/target -path '*/release/bundle/dmg/*.dmg' -print -quit)"
-          if [ -z "$dmg_path" ]; then
-            echo "Missing required macOS .dmg bundle (fail-closed)" >&2
-            exit 1
-          fi
-          is_pre=0
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then is_pre=1; fi
-          must_notarize=0
-          if [[ "${REQUIRE_APPLE_SIGNING:-}" == "true" ]] || [[ "$is_pre" -eq 0 && "${ALLOW_UNSIGNED_APPLE:-}" != "true" ]]; then
-            must_notarize=1
-          fi
-          has_notary=0
-          if [[ -n "${APPLE_ID:-}" && -n "${APPLE_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-            has_notary=1
-          fi
-          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg_path"
-            codesign --verify --deep --strict --verbose=2 "$dmg_path"
-          elif [ "$must_notarize" -eq 1 ]; then
-            echo "Stable release tag ${GITHUB_REF_NAME} requires signed macOS .dmg (fail-closed)." >&2
-            exit 1
-          fi
-          if [ "$has_notary" -eq 1 ]; then
-            xcrun notarytool submit "$dmg_path" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
-            xcrun stapler staple "$dmg_path"
-            xcrun stapler validate "$dmg_path"
-          elif [ "$must_notarize" -eq 1 ]; then
-            echo "Stable release tag ${GITHUB_REF_NAME} requires notarized & stapled macOS .dmg (fail-closed)." >&2
-            exit 1
-          fi
-          cp "$dmg_path" "release-assets/niko-buddy_${version}_${system_label}.dmg"
-
-          updater_tar="$(find src-tauri/target -path '*/release/bundle/macos/*.app.tar.gz' -print -quit)"
-          updater_sig="$(find src-tauri/target -path '*/release/bundle/macos/*.app.tar.gz.sig' -print -quit)"
-          if [ -z "$updater_tar" ] || [ -z "$updater_sig" ]; then
-            echo "Missing signed macOS updater .app.tar.gz or .sig bundle" >&2
-            exit 1
-          fi
-          asset_name="niko-buddy_${version}_${system_label}.app.tar.gz"
-          cp "$updater_tar" "release-assets/${asset_name}"
-          cp "$updater_sig" "release-assets/${asset_name}.sig"
-          node -e '
-            const fs = require("node:fs");
-            const version = process.argv[1];
-            const assetName = process.argv[2];
-            const sig = fs.readFileSync(`release-assets/${assetName}.sig`, "utf8").trim();
-            const notes = fs.readFileSync("release-assets/release-notes.txt", "utf8");
-            const frag = {
-              version,
-              notes,
-              pub_date: new Date().toISOString(),
-              platforms: {
-                "darwin-aarch64": {
-                  signature: sig,
-                  url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.GITHUB_REF_NAME}/${assetName}`
-                }
-              }
-            };
-            fs.writeFileSync("release-assets/macos-arm64.latest.fragment.json", JSON.stringify(frag, null, 2) + "\n");
-          ' "$version" "$asset_name"
 
       - name: Smoke-verify Linux release binary (no test-bridge symbols, ldd, bundled skills & xvfb runtime launch)
         if: matrix.label == 'linux-x64'
@@ -820,10 +618,6 @@ jobs:
           path: release-assets
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: macos-release-files
-          path: release-assets
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
           name: linux-release-files
           path: release-assets
       - name: Generate CycloneDX SBOM and merge cross-platform manifests
@@ -847,8 +641,6 @@ jobs:
           subject-path: |
             release-assets/*.exe
             release-assets/*.zip
-            release-assets/*.dmg
-            release-assets/*.app.tar.gz
             release-assets/*.AppImage
             release-assets/*.deb
             release-assets/*.cdx.json
@@ -890,9 +682,6 @@ jobs:
             "release-assets/niko-buddy_${version}_windows_X64.exe"
             "release-assets/niko-buddy_${version}_windows_X64.exe.sig"
             "release-assets/niko-buddy_${version}_windows_X64_portable.zip"
-            "release-assets/niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz"
-            "release-assets/niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz.sig"
-            "release-assets/niko-buddy_${version}_macOS_AppleSilicon.dmg"
             "release-assets/niko-buddy_${version}_linux_X64.AppImage"
             "release-assets/niko-buddy_${version}_linux_X64.AppImage.sig"
             "release-assets/niko-buddy_${version}_linux_X64.deb"

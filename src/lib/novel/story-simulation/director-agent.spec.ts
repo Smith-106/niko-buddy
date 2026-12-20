@@ -568,4 +568,52 @@ describe("directorEvaluate 提示词与解析兜底", () => {
       parseSpy.mockRestore()
     }
   })
+
+  it("覆盖坏代码块回退、坏对象抽取失败与非对象 JSON 根节点拒绝分支", async () => {
+    const { streamChat } = await import("@/lib/llm-client")
+
+    // 1) 代码块内 JSON 损坏但后续对象合法 → 命中 code block catch 后由对象扫描恢复
+    vi.mocked(streamChat).mockImplementationOnce((_config, _messages, callbacks) => {
+      callbacks.onToken('```json\nnot-valid-json\n```\n{"scores":{"tension":4,"pace":4,"characterUtilization":4,"characterArc":4,"infoDensity":4,"emotionalResonance":4,"logicConsistency":4},"highlights":["ok"],"issues":[],"suggestion":"ok","shouldInjectEvent":false}')
+      callbacks.onDone()
+      return Promise.resolve()
+    })
+    const recovered = await directorEvaluate({
+      node: mockNode,
+      nodeTimelineEvents: mockTimelineEvents,
+      worldRules: "这是一个玄幻世界",
+      llmConfig: mockLlmConfig,
+    })
+    expect(recovered.scores.tension).toBe(4)
+
+    // 2) 花括号对象损坏 → 命中 object scan catch 并抛出 no parseable JSON
+    vi.mocked(streamChat).mockImplementationOnce((_config, _messages, callbacks) => {
+      callbacks.onToken("说明文字 {not: valid json} 结束")
+      callbacks.onDone()
+      return Promise.resolve()
+    })
+    await expect(
+      directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+      }),
+    ).rejects.toThrow("no parseable JSON")
+
+    // 3) 合法 JSON 但根节点为数组 → 命中非对象根节点守卫并记录告警
+    vi.mocked(streamChat).mockImplementationOnce((_config, _messages, callbacks) => {
+      callbacks.onToken("[1, 2, 3]")
+      callbacks.onDone()
+      return Promise.resolve()
+    })
+    await expect(
+      directorEvaluate({
+        node: mockNode,
+        nodeTimelineEvents: mockTimelineEvents,
+        worldRules: "这是一个玄幻世界",
+        llmConfig: mockLlmConfig,
+      }),
+    ).rejects.toThrow("root must be an object")
+  })
 })

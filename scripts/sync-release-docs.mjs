@@ -46,13 +46,12 @@ export function renderReadmeCurrentSection(entry) {
   const version = entry.version
   const portableName = expectedPortableAssetName(version)
   const installerName = `niko-buddy_${version}_windows_X64.exe`
-  const macDmgName = `niko-buddy_${version}_macOS_AppleSilicon.dmg`
   const linuxAppImageName = `niko-buddy_${version}_linux_X64.AppImage`
   const bullets = (entry.highlights?.zh ?? []).slice(0, 6).map((item) => `- ${item}`)
   const crossPlatformPublished = hasPublishedCrossPlatformAssets(version)
   const assetSummary = crossPlatformPublished
-    ? `Windows x64 \`${installerName}\` / 便携版 \`${portableName}\`、macOS Apple Silicon \`${macDmgName}\`、Linux x64 \`${linuxAppImageName}\`，配 \`SHA256SUMS.txt\` 与 CycloneDX SBOM`
-    : `Windows x64 \`${installerName}\` / 便携版 \`${portableName}\`；macOS Apple Silicon（\`.dmg\`）与 Linux x64（\`.AppImage\`/\`.deb\`）及 \`SHA256SUMS.txt\` / CycloneDX SBOM 已接入三端发布流水线并自后续发布标签（\`> ${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\`）起正式随 Release 附带`
+    ? `Windows x64 \`${installerName}\` / 便携版 \`${portableName}\`、Linux x64 \`${linuxAppImageName}\`，配 \`SHA256SUMS.txt\` 与 CycloneDX SBOM`
+    : `Windows x64 \`${installerName}\` / 便携版 \`${portableName}\`；Linux x64（\`.AppImage\`/\`.deb\`）及 \`SHA256SUMS.txt\` / CycloneDX SBOM 已接入发布流水线并自后续发布标签（\`> ${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\`）起正式随 Release 附带`
 
   return [
     README_SYNC_START,
@@ -89,8 +88,6 @@ export function renderDownloadLatestSection(entry) {
   const version = entry.version
   const portableName = expectedPortableAssetName(version)
   const installerName = `niko-buddy_${version}_windows_X64.exe`
-  const macDmgName = `niko-buddy_${version}_macOS_AppleSilicon.dmg`
-  const macUpdaterName = `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`
   const linuxAppImageName = `niko-buddy_${version}_linux_X64.AppImage`
   const linuxDebName = `niko-buddy_${version}_linux_X64.deb`
   const sbomName = `niko-buddy_${version}_sbom.cdx.json`
@@ -99,10 +96,9 @@ export function renderDownloadLatestSection(entry) {
 
   const assetBullets = crossPlatformPublished
     ? [
-        `- 前往 [GitHub Releases v${version}](https://github.com/Smith-106/niko-buddy/releases/tag/v${version}) 获取三平台构建资产：`,
+        `- 前往 [GitHub Releases v${version}](https://github.com/Smith-106/niko-buddy/releases/tag/v${version}) 获取构建资产（Windows x64 + Linux x64）：`,
         `  - Windows x64 安装包：\`${installerName}\`（配签名 \`${installerName}.sig\`）`,
         `  - Windows x64 便携版：\`${portableName}\``,
-        `  - macOS Apple Silicon：\`${macDmgName}\` / 更新包 \`${macUpdaterName}\`（配 \`.sig\`）`,
         `  - Linux x64：\`${linuxAppImageName}\`（配 \`.sig\`）/ \`${linuxDebName}\``,
         `  - 校验与供应链：\`latest.json\`、\`SHA256SUMS.txt\`、\`${sbomName}\``,
       ]
@@ -111,7 +107,7 @@ export function renderDownloadLatestSection(entry) {
         `  - Windows x64 安装包：\`${installerName}\`（配签名 \`${installerName}.sig\`）`,
         `  - Windows x64 便携版：\`${portableName}\``,
         `  - 自动更新清单：\`latest.json\``,
-        `  - 跨平台说明：历史 \`${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\` 及此前标签仅附带 Windows 安装包；macOS Apple Silicon（\`.dmg\` / \`.app.tar.gz\`）、Linux x64（\`.AppImage\` / \`.deb\`）、\`SHA256SUMS.txt\` 与 CycloneDX SBOM 自后续发布标签（\`> ${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\`）起正式随 Release 上线。`,
+        `  - 跨平台说明：历史 \`${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\` 及此前标签仅附带 Windows 安装包；Linux x64（\`.AppImage\` / \`.deb\`）、\`SHA256SUMS.txt\` 与 CycloneDX SBOM 自后续发布标签（\`> ${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\`）起正式随 Release 上线。`,
       ]
 
   return [
@@ -131,7 +127,6 @@ export function renderDownloadAssetsSection(entry) {
   const version = entry.version
   const portableName = expectedPortableAssetName(version)
   const installerName = `niko-buddy_${version}_windows_X64.exe`
-  const macDmgName = `niko-buddy_${version}_macOS_AppleSilicon.dmg`
   const linuxAppImageName = `niko-buddy_${version}_linux_X64.AppImage`
   const linuxDebName = `niko-buddy_${version}_linux_X64.deb`
   const crossPlatformPublished = hasPublishedCrossPlatformAssets(version)
@@ -141,12 +136,11 @@ export function renderDownloadAssetsSection(entry) {
 
   const crossPlatformLines = crossPlatformPublished
     ? [
-        `- macOS Apple Silicon：[\`${macDmgName}\`](https://github.com/Smith-106/niko-buddy/releases/download/v${version}/${macDmgName})（配自动更新包 \`.app.tar.gz\` + \`.sig\`）`,
         `- Linux x64：[\`${linuxAppImageName}\`](https://github.com/Smith-106/niko-buddy/releases/download/v${version}/${linuxAppImageName})（配 \`.sig\`）或 [\`${linuxDebName}\`](https://github.com/Smith-106/niko-buddy/releases/download/v${version}/${linuxDebName})`,
       ]
     : [
         `- 历史 \`v${version}\` 标签在 GitHub Releases 仅包含 Windows x64 安装包与便携版（不提供无效 404 直链）。`,
-        `- macOS Apple Silicon（\`.dmg\` / \`.app.tar.gz\`）与 Linux x64（\`.AppImage\` / \`.deb\`）已完成三端签名发布流水线接入，自后续发版标签（\`> ${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\`）起在 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 同步上线；当前也可按源码文档自行构建。`,
+        `- Linux x64（\`.AppImage\` / \`.deb\`）已完成签名发布流水线接入，自后续发版标签（\`> ${CROSS_PLATFORM_REQUIRED_AFTER_TAG}\`）起在 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 同步上线；当前也可按源码文档自行构建。`,
       ]
 
   return [

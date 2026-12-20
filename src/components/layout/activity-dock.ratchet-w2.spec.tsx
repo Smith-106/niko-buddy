@@ -267,9 +267,12 @@ describe("ChapterDraftDock ratchet w2", () => {
     fireEvent.click(adoptBtn)
     activeSpy.mockRestore()
 
-    // Confirm panel opens with partial hint (L668#0)
+    // Confirm panel opens with partial hint (L668#0); wait for passive useEffect focus+keydown binding
     expect(await screen.findByTestId("chapter-draft-confirm")).toBeInTheDocument()
     expect(screen.getByTestId("chapter-draft-confirm-partial")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId("chapter-draft-confirm-cancel")).toHaveFocus()
+    })
 
     // Press non-Escape key (Enter) -> confirm stays open (L632#1)
     fireEvent.keyDown(window, { key: "Enter" })

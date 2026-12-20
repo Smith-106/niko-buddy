@@ -65,13 +65,14 @@ describe("sync-release-docs", () => {
     expect(synced).not.toContain("releases/download/v2.37.0/niko-buddy_2.37.0_macOS_AppleSilicon.dmg")
     expect(applyDownloadDocSync(synced, sampleEntry)).toBe(synced)
 
-    // Post-v2.48.2 releases emit direct macOS / Linux download links
+    // Post-v2.48.2 releases emit direct Linux download links (macOS not published)
     const nextSynced = applyDownloadDocSync(rawDownload, {
       version: "2.49.0",
       date: "2026-12-28",
-      highlights: { zh: ["首个三端正式标签。"] },
+      highlights: { zh: ["首个双端正式标签。"] },
     })
-    expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_macOS_AppleSilicon.dmg")
+    expect(nextSynced).not.toContain("macOS_AppleSilicon.dmg")
+    expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_linux_X64.AppImage")
     expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_linux_X64.deb")
   })
 

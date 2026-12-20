@@ -117,32 +117,27 @@ describe("CI updater artifact production and unsigned manual builds", () => {
   it("uses the CI overlay only for the signed build and leaves the manual build keyless", () => {
     const lines = readWorkflowLines()
     const signedWin = extractStepBlock(lines, "Build signed Tauri app (Windows x64)")
-    const signedMac = extractStepBlock(lines, "Build signed Tauri app (macOS Apple Silicon)")
     const signedLinux = extractStepBlock(lines, "Build signed Tauri app (Linux x64)")
     const unsigned = extractStepBlock(lines, "Build unsigned Tauri app")
 
     expect(signedWin).toContain(SIGNED_WIN_BUILD_COMMAND)
-    for (const signed of [signedMac, signedLinux]) {
-      expect(signed).toContain(SIGNED_UNIX_BUILD_COMMAND)
-    }
+    expect(signedLinux).toContain(SIGNED_UNIX_BUILD_COMMAND)
     expect(unsigned).toContain(UNSIGNED_BUILD_COMMAND)
     expect(unsigned).not.toMatch(/\benv:|secrets\.|TAURI_SIGNING_|--config\b/)
     expect(countExactLines(lines, SIGNED_WIN_BUILD_COMMAND)).toBe(1)
-    expect(countExactLines(lines, SIGNED_UNIX_BUILD_COMMAND)).toBe(2)
+    expect(countExactLines(lines, SIGNED_UNIX_BUILD_COMMAND)).toBe(1)
     expect(countExactLines(lines, UNSIGNED_BUILD_COMMAND)).toBe(1)
-    expect(lines.filter((line) => line.startsWith("        run: npx tauri build "))).toHaveLength(4)
-    expect(lines.filter((line) => line.includes("--config "))).toHaveLength(3)
+    expect(lines.filter((line) => line.startsWith("        run: npx tauri build "))).toHaveLength(3)
+    expect(lines.filter((line) => line.includes("--config "))).toHaveLength(2)
   })
 
   it("scopes signing secrets strictly per-OS so no runner receives another OS's signing credentials", () => {
     const lines = readWorkflowLines()
     const winBlock = extractStepBlock(lines, "Build signed Tauri app (Windows x64)")
-    const macBlock = extractStepBlock(lines, "Build signed Tauri app (macOS Apple Silicon)")
     const linuxBlock = extractStepBlock(lines, "Build signed Tauri app (Linux x64)")
 
     for (const [label, block] of [
       ["windows", winBlock],
-      ["macos", macBlock],
       ["linux", linuxBlock],
     ]) {
       expect(block, `${label} signed build step must exist`).not.toBeNull()
@@ -157,26 +152,12 @@ describe("CI updater artifact production and unsigned manual builds", () => {
     expect(winBlock).not.toContain("APPLE_")
     expect(winBlock?.match(/secrets\./g) ?? []).toHaveLength(3)
 
-    // macOS receives only Apple + Tauri updater secrets (zero WINDOWS_CODESIGN_* secrets)
-    for (const appleSecret of [
-      "APPLE_CERTIFICATE",
-      "APPLE_CERTIFICATE_PASSWORD",
-      "APPLE_SIGNING_IDENTITY",
-      "APPLE_ID",
-      "APPLE_PASSWORD",
-      "APPLE_TEAM_ID",
-    ]) {
-      expect(macBlock).toContain(`          ${appleSecret}: \${{ secrets.${appleSecret} }}`)
-    }
-    expect(macBlock).not.toContain("WINDOWS_CODESIGN_")
-    expect(macBlock?.match(/secrets\./g) ?? []).toHaveLength(8)
-
     // Linux receives ONLY Tauri updater secrets (zero Windows/Apple secrets)
     expect(linuxBlock).not.toContain("WINDOWS_CODESIGN_")
     expect(linuxBlock).not.toContain("APPLE_")
     expect(linuxBlock?.match(/secrets\./g) ?? []).toHaveLength(2)
 
-    expect(lines.filter((line) => line.includes("TAURI_SIGNING_PRIVATE_KEY"))).toHaveLength(6)
+    expect(lines.filter((line) => line.includes("TAURI_SIGNING_PRIVATE_KEY"))).toHaveLength(4)
   })
 
   it("carries no key material into the workflow source", () => {
@@ -235,7 +216,7 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
   it("checks the signed release version and commit before building", () => {
     for (const [label, job, signedStepName] of [
       ["build-windows", buildWin, "Build signed Tauri app (Windows x64)"],
-      ["build-unix", buildUnix, "Build signed Tauri app (macOS Apple Silicon)"],
+      ["build-unix", buildUnix, "Build signed Tauri app (Linux x64)"],
     ]) {
       const checkout = job.steps.find((s) => s.name === "Checkout")
       expect(checkout?.with, label).toMatchObject({
@@ -282,10 +263,6 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     )
     expect(findWinStep("Stage verified release files")?.with?.name).toBe("windows-release-files")
 
-    expect(findUnixStep("Prepare macOS signing & notarization guard (fail-closed on stable tags unless opted out)")?.if).toBe(
-      `matrix.label == 'macos-arm64'`,
-    )
-    expect(findUnixStep("Package macOS release assets")?.if).toBe(`matrix.label == 'macos-arm64'`)
     expect(findUnixStep("Package Linux release assets")?.if).toBe(`matrix.label == 'linux-x64'`)
     expect(findUnixStep("Stage verified release files")?.with?.name).toBe("${{ matrix.artifact_name }}")
   })
@@ -394,37 +371,30 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(findUnixStep("Rust cache")?.with?.["save-if"]).toBe(false)
   })
 
-  it("publishes signed cross-platform matrix (Windows/macOS/Linux) with Authenticode, SBOM, SHA256SUMS, and build provenance", () => {
+  it("publishes signed cross-platform matrix (Windows/Linux, no macOS) with Authenticode, SBOM, SHA256SUMS, and build provenance", () => {
     const checks = load(readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8"))
     const checksRaw = readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8")
     expect(checksRaw).not.toContain("macos-latest")
+    expect(allText).not.toContain("macos-latest")
     expect(ci.jobs.check["runs-on"]).toBe("windows-latest")
     expect(ci.jobs.e2e["runs-on"]).toBe("windows-latest")
     expect(checks.jobs["rust-clippy"]["runs-on"]).toBe("windows-latest")
 
     const unixMatrix = buildUnix.strategy?.matrix?.include ?? []
-    expect(unixMatrix.map((item) => item.label)).toEqual(
-      expect.arrayContaining(["macos-arm64", "linux-x64"]),
-    )
-    expect(unixMatrix.map((item) => item.environment)).toEqual(
-      expect.arrayContaining(["macos-release-signing", "linux-release-signing"]),
-    )
+    expect(unixMatrix.map((item) => item.label)).toEqual(["linux-x64"])
+    expect(unixMatrix.map((item) => item.environment)).toEqual(["linux-release-signing"])
     expect(buildWin.permissions).toMatchObject({
       contents: "read",
       "id-token": "write",
     })
     const azureLoginStep = findWinStep("Azure Login (OIDC for Trusted Signing)")
     const prepCertStep = findWinStep("Prepare Windows Authenticode certificate (fail-closed on stable tags unless opted out)")
-    const prepMacStep = findUnixStep("Prepare macOS signing & notarization guard (fail-closed on stable tags unless opted out)")
     const buildSignedWinStep = findWinStep("Build signed Tauri app (Windows x64)")
-    const buildSignedMacStep = findUnixStep("Build signed Tauri app (macOS Apple Silicon)")
     const authenticodeStep = findWinStep("Verify Windows Authenticode signature")
     expect(azureLoginStep?.uses).toMatch(/^azure\/login@[0-9a-f]{40}$/)
     expect(prepCertStep).toBeTruthy()
-    expect(prepMacStep).toBeTruthy()
     expect(buildWin.steps.indexOf(azureLoginStep)).toBeLessThan(buildWin.steps.indexOf(prepCertStep))
     expect(buildWin.steps.indexOf(prepCertStep)).toBeLessThan(buildWin.steps.indexOf(buildSignedWinStep))
-    expect(buildUnix.steps.indexOf(prepMacStep)).toBeLessThan(buildUnix.steps.indexOf(buildSignedMacStep))
     // Azure Trusted Signing MUST execute inside signCommand before minisign (no post-build azure/trusted-signing-action)
     expect(allText).not.toContain("azure/trusted-signing-action")
     expect(prepCertStep.run).toContain("AZURE_CODESIGN_DLIB_PATH")
@@ -433,19 +403,12 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(prepCertStep.run).toContain("--verify-trusted-signing-dlib")
     expect(prepCertStep.env).toHaveProperty("AZURE_CODESIGN_DLIB_SHA256")
     expect(prepCertStep.env).toHaveProperty("AZURE_CODESIGN_NUPKG_SHA256")
-    expect(prepMacStep.env).toHaveProperty("APPLE_CERTIFICATE_PASSWORD")
     expect(authenticodeStep).toBeTruthy()
     expect(authenticodeStep.run).toContain("verify /pa /v")
     expect(authenticodeStep.run).toContain("fail-closed")
     expect(authenticodeStep.run).not.toContain("{ continue }")
 
-    // Mandatory .dmg and .deb packaging (no silent skip) + explicit .dmg codesign/notarytool/stapler
-    const packageMacRun = findUnixStep("Package macOS release assets")?.run ?? ""
-    expect(packageMacRun).toContain("Missing required macOS .dmg bundle")
-    expect(packageMacRun).toContain("codesign --force --timestamp")
-    expect(packageMacRun).toContain("xcrun notarytool submit")
-    expect(packageMacRun).toContain('xcrun stapler staple "$dmg_path"')
-    expect(packageMacRun).toContain('xcrun stapler validate "$dmg_path"')
+    // Mandatory .deb packaging (no silent skip)
     expect(findUnixStep("Package Linux release assets")?.run).toContain("Missing required Linux .deb bundle")
     expect(findUnixStep("Smoke-verify Linux release binary (no test-bridge symbols, ldd, bundled skills & xvfb runtime launch)")?.run).toContain("Missing required Linux .deb bundle")
 
@@ -487,18 +450,17 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(allText).toContain("dotnet nuget verify --all")
     expect(allText).toContain("Get-AuthenticodeSignature")
     expect(allText).toContain("--verify-windows-dll src-tauri/pdfium/pdfium.dll")
-    expect(allText).toContain('xcrun stapler validate "$dmg_path"')
 
     const crossJob = ci.jobs["cross-platform-rust-check"]
     expect(crossJob).toBeTruthy()
-    expect(crossJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
+    expect(crossJob.strategy?.matrix?.os).toEqual(["ubuntu-22.04"])
     const crossRustRun = (crossJob.steps ?? []).map((s) => s.run ?? "").join("\n")
     expect(crossRustRun).toContain("cargo clippy --all-targets -- -D warnings")
     expect(crossRustRun).toContain("cargo test --lib --tests --features test-vault-stub")
 
     const crossE2eJob = ci.jobs["cross-platform-e2e"]
     expect(crossE2eJob).toBeTruthy()
-    expect(crossE2eJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
+    expect(crossE2eJob.strategy?.matrix?.os).toEqual(["ubuntu-22.04"])
     expect(crossE2eJob["runs-on"]).toBe("${{ matrix.os }}")
 
     const unsignedCross = load(unsignedCrossRaw)
@@ -587,10 +549,6 @@ describe("windowsAssetNames / checkUpdaterManifest / checkUploadedAssets", () =>
           signature: "WIN_SIG",
           url: "https://github.com/Org/repo/releases/download/v2.49.0/niko-buddy_2.49.0_windows_X64.exe",
         },
-        "darwin-aarch64": {
-          signature: "MAC_SIG",
-          url: "https://github.com/Org/repo/releases/download/v2.49.0/niko-buddy_2.49.0_macOS_AppleSilicon.app.tar.gz",
-        },
         "linux-x86_64": {
           signature: "LINUX_SIG",
           url: "https://github.com/Org/repo/releases/download/v2.49.0/niko-buddy_2.49.0_linux_X64.AppImage",
@@ -601,20 +559,20 @@ describe("windowsAssetNames / checkUpdaterManifest / checkUploadedAssets", () =>
       checkUpdaterManifest(multiManifest, "WIN_SIG", "Org/repo", "v2.49.0", "2.49.0", {
         allowMultiPlatform: true,
         requireAllPlatforms: true,
-        platformSignatures: { "darwin-aarch64": "MAC_SIG", "linux-x86_64": "LINUX_SIG" },
+        platformSignatures: { "linux-x86_64": "LINUX_SIG" },
       }),
     ).not.toThrow()
 
-    // Rejects wrong macOS filename even under valid release prefix
+    // Rejects wrong Linux filename even under valid release prefix
     expect(() =>
       checkUpdaterManifest(
         {
           ...multiManifest,
           platforms: {
             ...multiManifest.platforms,
-            "darwin-aarch64": {
-              signature: "MAC_SIG",
-              url: "https://github.com/Org/repo/releases/download/v2.49.0/wrong-asset.tar.gz",
+            "linux-x86_64": {
+              signature: "LINUX_SIG",
+              url: "https://github.com/Org/repo/releases/download/v2.49.0/wrong-asset.AppImage",
             },
           },
         },
@@ -624,14 +582,14 @@ describe("windowsAssetNames / checkUpdaterManifest / checkUploadedAssets", () =>
         "2.49.0",
         { allowMultiPlatform: true, requireAllPlatforms: true },
       ),
-    ).toThrow("Unexpected updater URL for darwin-aarch64")
+    ).toThrow("Unexpected updater URL for linux-x86_64")
 
     // Rejects mismatched Linux signature against sidecar
     expect(() =>
       checkUpdaterManifest(multiManifest, "WIN_SIG", "Org/repo", "v2.49.0", "2.49.0", {
         allowMultiPlatform: true,
         requireAllPlatforms: true,
-        platformSignatures: { "darwin-aarch64": "MAC_SIG", "linux-x86_64": "TAMPERED_SIG" },
+        platformSignatures: { "linux-x86_64": "TAMPERED_SIG" },
       }),
     ).toThrow("Updater signature for linux-x86_64 differs from sidecar")
   })

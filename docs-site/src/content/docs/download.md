@@ -8,20 +8,19 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.49.0-rc.2**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
+**v2.49.0-rc.3**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.49.0-rc.2](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.2) 获取三平台构建资产：
-  - Windows x64 安装包：`niko-buddy_2.49.0-rc.2_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.2_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.49.0-rc.2_windows_X64_portable.zip`
-  - macOS Apple Silicon：`niko-buddy_2.49.0-rc.2_macOS_AppleSilicon.dmg` / 更新包 `niko-buddy_2.49.0-rc.2_macOS_AppleSilicon.app.tar.gz`（配 `.sig`）
-  - Linux x64：`niko-buddy_2.49.0-rc.2_linux_X64.AppImage`（配 `.sig`）/ `niko-buddy_2.49.0-rc.2_linux_X64.deb`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.2_sbom.cdx.json`
+- 前往 [GitHub Releases v2.49.0-rc.3](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.3) 获取构建资产（Windows x64 + Linux x64）：
+  - Windows x64 安装包：`niko-buddy_2.49.0-rc.3_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.3_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.49.0-rc.3_windows_X64_portable.zip`
+  - Linux x64：`niko-buddy_2.49.0-rc.3_linux_X64.AppImage`（配 `.sig`）/ `niko-buddy_2.49.0-rc.3_linux_X64.deb`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.3_sbom.cdx.json`
 
-### v2.49.0-rc.2 更新要点
+### v2.49.0-rc.3 更新要点
 
-- 将 package.json 与 package-lock.json 中的 @tauri-apps/plugin-updater 精确对齐至 2.12.0 以匹配 Rust 侧 tauri-plugin-updater 2.12.0，并清除锁文件中残留的 @tauri-apps/plugin-http。
-- 修复 Linux 与 macOS 跨平台 Rust CI 阻断：消除 src-tauri/src/mcp_server/tools/shared.rs 在非 Windows 分支触发的 clippy::needless_bool，兼容 skill_bundle_io 单测在 Unix 下的 ENOTDIR 拒绝错误，并完成全量 cargo fmt 格式化。
-- 为内置更新日志版本比较器与一致性测试补充 SemVer 预发布标签支持，并校准干净 CI 检出环境下的死导出基线。
+- 将发布渠道与 CI 矩阵收敛为 Windows x64 与 Linux x64 双平台（移除 macOS 构建发布与 macOS 云端 Runner），完整保留 Windows/Linux 签名更新清单、CycloneDX 1.5 SBOM、SHA256SUMS 与 SLSA 构建溯源。
+- 为 skill_bundle_io 软链守卫补齐系统规范软链放行，修复活动停靠栏确认面板 Escape 单测在 React 18 被动副作用下的竞态抖动，并补强 director-agent、anti-ai-candidate-pool 与本地重排嵌入分支单测覆盖。
+- 在十维重构将 26 个内联 #[cfg(test)] 模块外提为 *_tests.rs（被 cargo-llvm-cov 默认测试正则自动排除、零测试删减）后，重标定 Linux 纯生产 Rust 覆盖率防回退基线。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -485,18 +484,17 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.49.0-rc.2**（2026-12-20 发布）。
+当前版本为 **v2.49.0-rc.3**（2026-12-20 发布）。
 
-下载 [`niko-buddy_2.49.0-rc.2_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.2/niko-buddy_2.49.0-rc.2_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.49.0-rc.3_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.49.0-rc.2_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.2/niko-buddy_2.49.0-rc.2_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.49.0-rc.3_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 
 ## macOS（Apple Silicon）与 Linux（x64）
 
-- macOS Apple Silicon：[`niko-buddy_2.49.0-rc.2_macOS_AppleSilicon.dmg`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.2/niko-buddy_2.49.0-rc.2_macOS_AppleSilicon.dmg)（配自动更新包 `.app.tar.gz` + `.sig`）
-- Linux x64：[`niko-buddy_2.49.0-rc.2_linux_X64.AppImage`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.2/niko-buddy_2.49.0-rc.2_linux_X64.AppImage)（配 `.sig`）或 [`niko-buddy_2.49.0-rc.2_linux_X64.deb`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.2/niko-buddy_2.49.0-rc.2_linux_X64.deb)
+- Linux x64：[`niko-buddy_2.49.0-rc.3_linux_X64.AppImage`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_linux_X64.AppImage)（配 `.sig`）或 [`niko-buddy_2.49.0-rc.3_linux_X64.deb`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_linux_X64.deb)
 <!-- release-sync:assets:end -->
 
 ## 系统要求
