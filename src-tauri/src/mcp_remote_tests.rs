@@ -1854,6 +1854,10 @@ async fn mcp_remote_http_caches_visitors_and_error_responses() {
             Err(McpError::Vault(_))
         ));
     }
+    // `_fail_scope` drop unconditionally clears the global test backend; restore TestMemoryVault
+    // so subsequent send_session_delete / send_plan_outcome calls stay isolated from OS keyring.
+    let _vault_scope_restored =
+        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
 
     // 6) send_session_delete invalid URL early return + connection-refused eviction
     let bad_session = RemoteSession {

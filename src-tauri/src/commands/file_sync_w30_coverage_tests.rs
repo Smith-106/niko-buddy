@@ -51,6 +51,9 @@ fn sample_task(
 
 #[test]
 fn dto_derives_and_file_sync_state_poison_paths() {
+    let _watcher_gen_guard = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let meta = FileMeta {
         hash: Some("h".into()),
         size: 10,
@@ -146,6 +149,9 @@ fn dto_derives_and_file_sync_state_poison_paths() {
 
 #[test]
 fn inner_commands_collect_sync_prefixes_upsert_and_process_queue() {
+    let _watcher_gen_guard = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let tmp = TempDirGuard::new("inner");
     let outside = TempDirGuard::new("outside");
     let root = &tmp.path;

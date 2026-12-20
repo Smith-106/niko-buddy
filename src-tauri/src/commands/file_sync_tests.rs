@@ -541,7 +541,7 @@ fn should_descend_dir_prunes_ignored_trees_and_batched_queue_reuses_hash() {
     let _ = fs::remove_dir_all(root);
 }
 
-static WATCHER_GEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static WATCHER_GEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn file_sync_commands_reject_out_of_scope_paths_fail_closed() {
