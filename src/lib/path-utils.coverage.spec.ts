@@ -40,5 +40,14 @@ describe("path-utils branch coverage", () => {
       ok: false,
       code: "not_absolute",
     })
+    // L261: percent-encoded control char, L262: percent-encoded traversal
+    expect(validateLexicalAbsoluteNonRootDirPath("/tmp/%00")).toEqual({
+      ok: false,
+      code: "encoded_traversal",
+    })
+    expect(validateLexicalAbsoluteNonRootDirPath("/tmp/%2e%2e/etc")).toEqual({
+      ok: false,
+      code: "encoded_traversal",
+    })
   })
 })

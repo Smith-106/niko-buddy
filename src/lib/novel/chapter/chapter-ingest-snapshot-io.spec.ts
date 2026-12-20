@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   deleteFile: vi.fn(),
+  fileExists: vi.fn().mockResolvedValue(true),
   createDirectory: vi.fn().mockResolvedValue(undefined),
   writeFileAtomic: vi.fn().mockResolvedValue(undefined),
   listEntityFiles: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
     readFile: mocks.readFile,
     deleteFile: mocks.deleteFile,
+    fileExists: mocks.fileExists,
     createDirectory: mocks.createDirectory,
     writeFileAtomic: mocks.writeFileAtomic,
   }
@@ -32,7 +34,12 @@ vi.mock("@/lib/utils", async (importOriginal) => {
   return { ...actual, logger: { ...actual.logger, warn: mocks.warn } }
 })
 
-import { cleanupDeletedChapterResidualEntities, saveChapterIngestOutput } from "./chapter-ingest-snapshot-io"
+import {
+  cleanupDeletedChapterResidualEntities,
+  loadSnapshot,
+  readSnapshotForReplacement,
+  saveChapterIngestOutput,
+} from "./chapter-ingest-snapshot-io"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 describe("cleanupDeletedChapterResidualEntities best-effort", () => {
@@ -104,5 +111,49 @@ describe("cleanupDeletedChapterResidualEntities best-effort", () => {
 
     expect(output.snapshotWikiFields.physicalSlices?.containerEvents.some((e) => !e.isOpen && e.takenOutItem === "密函")).toBe(true)
     expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(4)
+  })
+
+  it("Round 3: covers readSnapshotForReplacement and loadSnapshot failLoud validation branches", async () => {
+    mocks.fileExists.mockResolvedValueOnce(false)
+    mocks.readFile.mockRejectedValueOnce(new Error("ENOENT: missing"))
+    expect(await readSnapshotForReplacement("/p", 5)).toBeNull()
+
+    mocks.fileExists.mockResolvedValueOnce(true)
+    mocks.readFile.mockRejectedValueOnce(new Error("EACCES: denied"))
+    await expect(readSnapshotForReplacement("/p", 5)).rejects.toThrow("EACCES")
+
+    // Empty object / wrong chapter / historical / dropped revision
+    for (const bad of [
+      {},
+      { chapterNumber: 9, summary: "wrong" },
+      { chapterNumber: 5, isHistorical: true, summary: "hist" },
+      { chapterNumber: 5, revision: "bad-rev", summary: "bad" },
+      { chapterNumber: 5, revision: Number.MAX_SAFE_INTEGER, summary: "max" },
+      { chapterNumber: 5, revision: 2, snapshotId: "ch-0005-r9", summary: "mismatch" },
+    ]) {
+      mocks.readFile.mockResolvedValueOnce(JSON.stringify(bad))
+      await expect(readSnapshotForReplacement("/p", 5)).rejects.toThrow("Invalid current snapshot data.")
+    }
+
+    // Valid snapshot with matching -rN suffix
+    mocks.readFile.mockResolvedValueOnce(
+      JSON.stringify({ chapterNumber: 5, revision: 2, snapshotId: "ch-0005-r2", summary: "ok" }),
+    )
+    const ok = await readSnapshotForReplacement("/p", 5)
+    expect(ok?.snapshot.revision).toBe(2)
+
+    // loadSnapshot failLoud with Error and non-Error throw
+    mocks.fileExists.mockResolvedValueOnce(true)
+    mocks.readFile.mockRejectedValueOnce(new Error("EIO boom"))
+    await expect(loadSnapshot("/p", 5, { failLoud: true })).rejects.toThrow("EIO boom")
+
+    mocks.fileExists.mockResolvedValueOnce(true)
+    mocks.readFile.mockRejectedValueOnce("raw-io-failure")
+    await expect(loadSnapshot("/p", 5, { failLoud: true })).rejects.toThrow("raw-io-failure")
+
+    // loadSnapshot failLoud with missing file still returns null
+    mocks.fileExists.mockResolvedValueOnce(false)
+    mocks.readFile.mockRejectedValueOnce(new Error("ENOENT: no file"))
+    expect(await loadSnapshot("/p", 5, { failLoud: true })).toBeNull()
   })
 })

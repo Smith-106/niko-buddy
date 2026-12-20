@@ -705,4 +705,46 @@ describe("ChapterDraftDock coverage", () => {
     expect(await screen.findByTestId("chapter-draft-d-int")).toBeTruthy()
     r2.unmount()
   })
+
+  it("handles confirm panel Escape/Enter keys, switching pending draft in persistLifecycle mode, and cancel button", async () => {
+    const dA: ChapterDraft = { ...baseDraft, id: "d-a", chapterName: "第01章" }
+    const dB: ChapterDraft = { ...baseDraft, id: "d-b", chapterName: "第02章" }
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    novelMocks.listChapterDraftsOverride = async () => [dA, dB]
+    novelMocks.recoverInterruptedDraftsOverride = vi.fn().mockResolvedValue(undefined)
+    novelMocks.beginDraftConfirmationOverride = vi.fn().mockResolvedValue(undefined)
+    const cancelSpy = vi.fn()
+      .mockRejectedValueOnce(new Error("cancel prev warn"))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+    novelMocks.cancelDraftConfirmationOverride = cancelSpy
+
+    const r = render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        pathExists={async () => false}
+      />,
+    )
+    // 1) 点击 dA 进入确认态，非 Escape 键不关闭，Escape 键触发取消
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-a"))
+    await screen.findByTestId("chapter-draft-confirm")
+    fireEvent.keyDown(window, { key: "Enter" })
+    expect(screen.getByTestId("chapter-draft-confirm")).toBeTruthy()
+    fireEvent.keyDown(window, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByTestId("chapter-draft-confirm")).toBeNull())
+
+    // 2) 再次点击 dA 进入确认态，再切换到 dB（触发 cancelDraftConfirmation for previous draft 失败分支）
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-a"))
+    await screen.findByTestId("chapter-draft-confirm")
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-b"))
+    await screen.findByTestId("chapter-draft-confirm")
+
+    // 3) 点击取消按钮（触发 persistLifecycle 清理）
+    fireEvent.click(screen.getByTestId("chapter-draft-confirm-cancel"))
+    await waitFor(() => expect(screen.queryByTestId("chapter-draft-confirm")).toBeNull())
+    expect(cancelSpy).toHaveBeenCalled()
+    r.unmount()
+    warnSpy.mockRestore()
+  })
 })

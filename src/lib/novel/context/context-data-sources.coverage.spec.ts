@@ -101,6 +101,7 @@ import {
   storySimulationBindingDataSource,
   writingStyleDataSource,
 } from "./context-data-sources"
+import { attachBuildReadCache, createBuildReadCache } from "./context-engine-temporal"
 
 const embCfg: EmbeddingConfig = { enabled: true, endpoint: "http://e", apiKey: "k", model: "m" }
 const rerankCfg: RerankConfig = {
@@ -480,5 +481,36 @@ describe("context-data-sources (Wave 28 branch coverage)", () => {
       await segmentSummariesDataSource.load(makeCtx({ chapterNumber: 4, recordGap: (r) => gaps.push(r) })),
     ).toBe("")
     expect(gaps).toEqual(["segmentSummaries"])
+  })
+
+  it("Round 3: covers BuildReadCache branches across fallback sources, unnumbered summary candidates, and empty draftSummaryLine", async () => {
+    const cache = createBuildReadCache()
+    const cachedCtx = makeCtx({ chapterNumber: 3 })
+    attachBuildReadCache(cachedCtx, cache)
+
+    mocks.searchWiki.mockImplementation(async (_pp, query: string) => {
+      if (query === "type:chapter") {
+        return [
+          { path: "E:/Novel/wiki/chapters/notes.md", title: "notes" },
+          { path: "E:/Novel/wiki/chapters/chapter-009.md", title: "future" },
+          { path: "E:/Novel/wiki/chapters/chapter-002.md", title: "ch2" },
+        ]
+      }
+      return [{ path: `E:/Novel/wiki/${encodeURIComponent(query)}.md`, title: query }]
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p.includes("draft.md")) return "---\nchapter_number: 2\n---\n   \n"
+      if (p.endsWith("notes.md")) return "随笔无 frontmatter"
+      if (p.endsWith("chapter-009.md")) return "---\nchapter_number: 9\nstatus: draft\n---\n未来章节"
+      return "cached-content"
+    })
+    const sums = await fallbackRecentSummariesDataSource.load(cachedCtx)
+    expect(sums).toEqual([])
+    expect(await fallbackForeshadowingStatesDataSource.load(cachedCtx)).toContain("cached-content")
+    expect(await fallbackTimelineDataSource.load(cachedCtx)).toContain("cached-content")
+    expect(await relatedSettingsDataSource.load(cachedCtx)).toContain("cached-content")
+    expect(await canonRulesDataSource.load(cachedCtx)).toContain("cached-content")
+    mocks.buildWritingStyleContext.mockResolvedValueOnce("")
+    expect(await writingStyleDataSource.load(cachedCtx)).toContain("cached-content")
   })
 })

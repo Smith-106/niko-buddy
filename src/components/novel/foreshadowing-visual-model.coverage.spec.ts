@@ -132,7 +132,7 @@ describe("foreshadowing-visual-model extra branch coverage", () => {
     const fallbackOnlyTree = buildForeshadowingTreeModel({
       rows: buildForeshadowingChainModel({ items: [makeItem("fb", { name: "x" })], anchor: 2 }).rows,
       groupBy: "character",
-      maxChapter: 10,
+      maxChapter: Number.NaN,
       fallbackLabel: "未归类",
       formatVolumeLabel: (i, s, e) => `V${i}:${s}-${e}`,
     })

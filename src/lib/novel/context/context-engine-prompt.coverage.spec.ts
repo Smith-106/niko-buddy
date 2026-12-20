@@ -145,5 +145,25 @@ describe("context-engine-prompt extra branch coverage", () => {
     })
     const tightCharStates = contextPackToPrompt(nonP0ProtectedOnly, 45)
     expect(tightCharStates.length).toBeGreaterThan(0)
+
+    // L587-588: compactPrompt fits within tokenBudget after P0 fallback compaction
+    const p0CompactFit = makePack({
+      canonRules: "固定铁律：".repeat(30),
+    })
+    const compactFitRes = contextPackToPrompt(p0CompactFit, 52)
+    expect(compactFitRes.length).toBeGreaterThan(0)
+
+    // L658 & L677-678 & L681: exercise appendRestorePackWithinBudget via trimResult.restorePack (whitespace, binary search shrink, lo <= 0)
+    const restorePackHeavy = makePack({
+      task: "写第11章",
+      canonRules: "铁律：不可违背主角设定。".repeat(8),
+      characterStates: "林凡：冷静沉着，持剑待敌。".repeat(25),
+      relatedSettings: Array.from({ length: 14 }, (_, i) => `背景${i}：${"详细设定内容".repeat(18)}`).join("\n"),
+      recentChapterContents: [
+        { chapter: 9, title: "前章", content: "第9章正文内容。".repeat(60) },
+      ] as unknown as ContextPack["recentChapterContents"],
+    })
+    const withRestoreShrink = contextPackToPrompt(restorePackHeavy, 240)
+    expect(withRestoreShrink.length).toBeGreaterThan(0)
   })
 })

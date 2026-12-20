@@ -489,4 +489,46 @@ describe("AntigravityAcpView branch coverage", () => {
     view.unmount()
     warnSpy.mockRestore()
   })
+
+  it("covers clipboard double-click timer reset, 1800ms expiry, and fallback continue when disconnected", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      })
+      acpMocks.isTauri.mockReturnValue(false)
+      acpMocks.wikiState.project = { path: "E:/BookC", name: "BookC" }
+      acpMocks.storeStateRef!.status = { connected: false, activeSlot: "writer", httpMcpEnabled: false, cwd: "E:/BookC" }
+      acpMocks.storeStateRef!.transcript = [{ id: "m2", role: "assistant", text: "导出内容" }]
+
+      const view = render(<AntigravityAcpView />)
+      const hdr = acpMocks.capturedHeaderProps as Record<string, (...a: unknown[]) => void>
+      const tr = acpMocks.capturedTranscriptProps as Record<string, (...a: unknown[]) => void>
+
+      await act(async () => {
+        hdr.onExportTranscript()
+        hdr.onCopyNativeHandoff()
+        await Promise.resolve()
+        // 二次点击命中 clearTimeout(prevTimer) 分支
+        hdr.onExportTranscript()
+        hdr.onCopyNativeHandoff()
+        await Promise.resolve()
+      })
+      act(() => {
+        vi.advanceTimersByTime(1900)
+      })
+      // connected=false 时走 handleConnectAndStart 分支
+      act(() => {
+        tr.onFallbackContinueSession()
+      })
+      expect(writeText).toHaveBeenCalledTimes(4)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+      warnSpy.mockRestore()
+    }
+  })
 })

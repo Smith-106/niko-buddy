@@ -456,5 +456,54 @@ describe("draft-manager coverage", () => {
 
     await expect(cancelDraftConfirmation("", "d_life", deps)).rejects.toThrow(/没有项目/)
     await expect(markChapterDraftSaving("/proj", "../escape", deps)).rejects.toThrow(/Invalid draft identifier/)
+
+    // L661: missing/invalid draft body on transitionDraftLifecycleStatus
+    const badFiles = new Map<string, string>([["/proj/.qm-drafts/d_corrupt.md", "no frontmatter"]])
+    await expect(beginDraftConfirmation("/proj", "d_corrupt", makeMemoryDeps(badFiles))).rejects.toThrow(/找不到草稿/)
+
+    // L662: idempotent confirming transition with same targetPath
+    const idemConfirm = await beginDraftConfirmation(
+      "/proj",
+      "d_life",
+      deps,
+      "/proj/wiki/chapters/第6章.md",
+    )
+    expect(idemConfirm.status).toBe("confirming")
+    const idemAgain = await beginDraftConfirmation(
+      "/proj",
+      "d_life",
+      deps,
+      "/proj/wiki/chapters/第6章.md",
+    )
+    expect(idemAgain.status).toBe("confirming")
+
+    // L666: missing writeFilesAtomic on transitionDraftLifecycleStatus
+    const noWriterFiles = new Map<string, string>([
+      [
+        "/proj/.qm-drafts/d_nw.md",
+        "---\ndraft_id: d_nw\nchapter_name: \"第7章\"\nstatus: draft\ncreated_at: 107\n---\n\n正文七",
+      ],
+    ])
+    await expect(
+      beginDraftConfirmation("/proj", "d_nw", makeMemoryDeps(noWriterFiles, { omitBatchWriter: true })),
+    ).rejects.toThrow(/verified batch writer/)
+
+    // L828: recoverInterruptedDrafts saving->saved with missing writeFilesAtomic
+    const savingMatchFiles = new Map<string, string>([
+      [
+        "/proj/.qm-drafts/d_sm.md",
+        "---\ndraft_id: d_sm\nchapter_name: \"第8章\"\nstatus: saving\ntarget_path: /proj/wiki/chapters/ch8.md\ncreated_at: 108\n---\n\n正文八",
+      ],
+      [
+        "/proj/wiki/chapters/ch8.md",
+        "---\ntype: chapter\nchapter_number: 8\nchapter_status: final\ntitle: \"第8章\"\n---\n\n正文八",
+      ],
+    ])
+    await expect(
+      recoverInterruptedDrafts("/proj", makeMemoryDeps(savingMatchFiles, { omitBatchWriter: true })),
+    ).rejects.toThrow(/verified batch writer/)
+
+    // L215: numeric revision_round in frontmatter via mock parse (non-string value) covered; L331: empty draft list
+    expect(await listChapterDrafts("/empty-proj", makeMemoryDeps(new Map()))).toEqual([])
   })
 })

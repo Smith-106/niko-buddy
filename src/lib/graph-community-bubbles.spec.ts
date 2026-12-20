@@ -66,6 +66,29 @@ describe("graph-community-bubbles", () => {
       ])
       expect(shapes).toEqual([])
     })
+
+    it("drops non-finite points and deduplicates near-identical points (L69, L71)", () => {
+      const shapes = buildCommunityBubbleShapes(
+        [
+          {
+            communityId: 7,
+            label: "去重",
+            color: "#6366f1",
+            points: [
+              { x: Number.NaN, y: 10 },
+              { x: 10, y: Number.POSITIVE_INFINITY },
+              { x: 50, y: 50 },
+              { x: 50.1, y: 50.1 },
+              { x: 120, y: 50 },
+            ],
+          },
+        ],
+        { padding: 20, minNodesPerBubble: 2 },
+      )
+      expect(shapes).toHaveLength(1)
+      expect(shapes[0]?.nodeCount).toBe(5)
+      expect(shapes[0]?.pathData.match(/ 0 0 0 /g)).toHaveLength(2)
+    })
   })
 
   describe("isPointInPolygon", () => {

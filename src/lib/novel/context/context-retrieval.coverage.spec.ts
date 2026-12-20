@@ -596,4 +596,83 @@ describe("context-retrieval coverage", () => {
       }
     }
   })
+
+  it("Round 3: covers index/vector embeddings, non-finite adrScore trust block, hit.vr.embedding, and graph local Rust rerank", async () => {
+    const recorded: Array<{ ref: string; reason?: string }> = []
+    mocks.novelMixedSearch.mockResolvedValueOnce([])
+    mocks.searchWiki.mockResolvedValueOnce([
+      { path: "/proj/wiki/entities/idx-emb.md", title: "IdxEmb", snippet: "索引向量", embedding: [0.1, 0.2], needs_review: true },
+    ])
+    mocks.runVectorSearchShared.mockResolvedValueOnce([
+      { path: "/proj/wiki/entities/vec-emb.md", title: "VecEmb", snippet: "向量条目", embedding: [0.3, 0.4], needs_review: true },
+    ])
+    mocks.rerankCandidates.mockResolvedValueOnce([
+      { id: "nan-adr", path: undefined, title: "NaNAdr", snippet: "bad", source: "index", adrScore: Number.NaN },
+      { id: "ok-idx", path: "/proj/wiki/entities/idx-emb.md", title: "IdxEmb", snippet: "索引向量", source: "index" },
+    ])
+    const out = await searchRelevantContentUnified("/proj", "向量检索测试", 3, 4, {
+      novelConfig: { dualKbRoutingEnabled: false, trustFilterEnabled: true } as never,
+      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+    })
+    expect(out).toContain("IdxEmb")
+    expect(recorded.some((g) => g.ref === "searchResults:trust:NaNAdr")).toBe(true)
+
+    // hit.vr.embedding passthrough (L998)
+    mocks.runVectorSearchShared.mockResolvedValueOnce([
+      { title: "EmbHit", snippet: "有向量", path: "wiki/emb.md", vr: { embedding: [0.5, 0.6] } },
+    ])
+    const vecOut = await runVectorSearchForContext("/proj", "q", 3)
+    expect(vecOut[0]?.embedding).toEqual([0.5, 0.6])
+
+    // graph local Rust rerank (L1070)
+    const prevWin = (globalThis as { window?: unknown }).window
+    ;(globalThis as unknown as { window?: Record<string, unknown> }).window = { __TAURI_INTERNALS__: {} }
+    try {
+      const nodes = new Map([
+        [
+          "g1",
+          {
+            id: "g1",
+            title: "青铜门",
+            type: "entity",
+            path: "/proj/wiki/g1.md",
+            sources: [],
+            outLinks: new Set<string>(),
+            inLinks: new Set<string>(),
+            relationEdges: [],
+          },
+        ],
+      ])
+      const g2 = {
+        id: "g2",
+        title: "青铜钥匙",
+        type: "entity",
+        path: "/proj/wiki/g2.md",
+        sources: [],
+        outLinks: new Set<string>(),
+        inLinks: new Set<string>(),
+        relationEdges: [],
+      }
+      mocks.buildRetrievalGraph.mockResolvedValueOnce({ nodes })
+      mocks.getRelatedNodes.mockReturnValueOnce([{ node: g2, relevance: 0.9 }])
+      mocks.readFile.mockResolvedValueOnce("青铜钥匙线索")
+      mocks.searchCommunitySummaries.mockResolvedValueOnce("")
+      mocks.rerankCandidates.mockImplementationOnce(async (_q: string, cands: unknown[]) => cands)
+      const gOut = await searchGraphRelevantContent("/proj", "青铜门", 2, {
+        rerankConfig: { enabled: false } as never,
+      })
+      expect(gOut).toContain("青铜钥匙")
+      expect(mocks.rerankCandidates).toHaveBeenLastCalledWith(
+        "青铜门",
+        expect.any(Array),
+        expect.objectContaining({ useLocalRustRerank: true }),
+      )
+    } finally {
+      if (prevWin === undefined) {
+        delete (globalThis as { window?: unknown }).window
+      } else {
+        ;(globalThis as { window?: unknown }).window = prevWin
+      }
+    }
+  })
 })
