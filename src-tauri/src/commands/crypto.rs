@@ -21,6 +21,7 @@
 //! - Primary desktop credential storage MUST use the OS keyring (`credential_vault`), and
 //!   app-lock passphrase verification must use the salted PBKDF2-HMAC-SHA256 v2 scheme in `app_lock`.
 
+use crate::err_ctx::ResultCtxExt;
 use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -46,7 +47,7 @@ fn validate_salt_hex(raw: &str) -> Result<String, String> {
 }
 
 fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(app_data_dir).map_err(|e| format!("创建应用数据目录失败: {e}"))?;
+    std::fs::create_dir_all(app_data_dir).ctx("创建应用数据目录失败")?;
     let salt_path = app_data_dir.join(INSTALL_SALT_FILE_NAME);
     match std::fs::read_to_string(&salt_path) {
         Ok(existing) => return validate_salt_hex(&existing),
@@ -58,8 +59,7 @@ fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
     if crate::mcp_server::acl::create_restricted_file_exclusive(&salt_path, generated.as_bytes())? {
         Ok(generated)
     } else {
-        let existing = std::fs::read_to_string(&salt_path)
-            .map_err(|e| format!("读取并发创建的安装密钥盐值失败: {e}"))?;
+        let existing = std::fs::read_to_string(&salt_path).ctx("读取并发创建的安装密钥盐值失败")?;
         validate_salt_hex(&existing)
     }
 }
@@ -297,13 +297,12 @@ pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
 
 /// Return 64-hex-char device + per-install 256-bit CSPRNG salt key material (`enc::v2::`).
 #[tauri::command]
-pub async fn get_device_key_material_v2_cmd(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn get_device_key_material_v2_cmd<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<String, String> {
     crate::panic_guard::run_guarded_async("get_device_key_material_v2_cmd", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let app_data_dir = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| format!("无法获取 app_data_dir: {e}"))?;
+        let app_data_dir = app.path().app_data_dir().ctx("无法获取 app_data_dir")?;
         crate::panic_guard::run_guarded_blocking("get_device_key_material_v2_cmd", move || {
             get_device_key_material_v2_in_dir(&app_data_dir)
         })
@@ -315,151 +314,5 @@ pub async fn get_device_key_material_v2_cmd(app: tauri::AppHandle) -> Result<Str
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fingerprint_is_consistent() {
-        let fp1 = get_device_fingerprint();
-        let fp2 = get_device_fingerprint();
-        assert_eq!(fp1, fp2, "Device fingerprint must be stable across calls");
-        assert_eq!(fp1.len(), 64, "Fingerprint must be 64 hex chars (32 bytes)");
-    }
-
-    #[test]
-    fn fingerprint_is_hex() {
-        let fp = get_device_fingerprint();
-        assert!(
-            fp.chars().all(|c| c.is_ascii_hexdigit()),
-            "Fingerprint must contain only ASCII hex digits"
-        );
-    }
-
-    #[tokio::test]
-    async fn cmd_returns_64_hex_and_preserves_legacy_formula() {
-        let fp = get_device_fingerprint_cmd()
-            .await
-            .expect("get_device_fingerprint_cmd should succeed");
-        assert_eq!(fp.len(), 64);
-        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
-
-        let hostname = resolve_device_hostname();
-        let username = resolve_device_username();
-        let expected = device_fingerprint_from_parts(&hostname, &username, std::env::consts::OS);
-        assert_eq!(fp, expected);
-    }
-
-    #[test]
-    fn def_w2_055_gui_missing_hostname_and_user_matches_terminal_via_os_fallback() {
-        let terminal_host = resolve_hostname_with(
-            |key| match key {
-                "HOSTNAME" => Some("macbook-studio.local".to_string()),
-                _ => None,
-            },
-            || Some("macbook-studio.local".to_string()),
-        );
-        let terminal_user = resolve_username_with(
-            |key| match key {
-                "USER" => Some("alice".to_string()),
-                _ => None,
-            },
-            || Some("alice".to_string()),
-        );
-
-        let gui_host = resolve_hostname_with(|_| None, || Some("macbook-studio.local".to_string()));
-        let gui_user = resolve_username_with(
-            |key| match key {
-                "HOME" => Some("/Users/alice/".to_string()),
-                _ => None,
-            },
-            || None,
-        );
-
-        assert_eq!(gui_host, terminal_host);
-        assert_eq!(gui_user, terminal_user);
-        assert_ne!(gui_host, "unknown-host");
-        assert_ne!(gui_user, "unknown-user");
-
-        let fp_terminal = device_fingerprint_from_parts(&terminal_host, &terminal_user, "macos");
-        let fp_gui = device_fingerprint_from_parts(&gui_host, &gui_user, "macos");
-        let fp_drifted = device_fingerprint_from_parts("unknown-host", "unknown-user", "macos");
-        assert_eq!(fp_gui, fp_terminal);
-        assert_ne!(fp_gui, fp_drifted);
-    }
-
-    #[test]
-    fn def_w2_055_empty_env_and_domain_prefixed_whoami_resolve_cleanly() {
-        let host = resolve_hostname_with(
-            |key| match key {
-                "COMPUTERNAME" => Some("   ".to_string()),
-                "HOSTNAME" => Some("".to_string()),
-                _ => None,
-            },
-            || Some("linux-workstation".to_string()),
-        );
-        assert_eq!(host, "linux-workstation");
-
-        let user_from_logname = resolve_username_with(
-            |key| match key {
-                "USER" => Some(" ".to_string()),
-                "LOGNAME" => Some("bob".to_string()),
-                _ => None,
-            },
-            || None,
-        );
-        assert_eq!(user_from_logname, "bob");
-
-        assert_eq!(
-            normalize_os_username("CORP\\alice\r\n").as_deref(),
-            Some("alice")
-        );
-        assert_eq!(
-            username_from_home_dir("/home/carol/").as_deref(),
-            Some("carol")
-        );
-        assert_eq!(username_from_home_dir("/"), None);
-        assert_eq!(username_from_home_dir("C:\\Users"), None);
-    }
-
-    #[test]
-    fn v2_key_material_is_idempotent_and_isolated_per_install() {
-        let base = std::env::temp_dir().join(format!("qmai-crypto-v2-{}", Uuid::new_v4()));
-        let dir_a = base.join("install-a");
-        let dir_b = base.join("install-b");
-
-        let km_a1 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a first call");
-        let km_a2 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a second call");
-        let km_b = get_device_key_material_v2_in_dir(&dir_b).expect("dir_b first call");
-
-        assert_eq!(
-            km_a1, km_a2,
-            "same install dir must yield identical v2 key material"
-        );
-        assert_ne!(
-            km_a1, km_b,
-            "different install dirs must isolate v2 keys via per-install salt"
-        );
-        assert_ne!(
-            km_a1,
-            get_device_fingerprint(),
-            "v2 key must differ from v1 fingerprint"
-        );
-        assert_eq!(km_a1.len(), 64);
-        assert!(km_a1.chars().all(|c| c.is_ascii_hexdigit()));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn v2_key_material_rejects_corrupted_salt_file() {
-        let base = std::env::temp_dir().join(format!("qmai-crypto-bad-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(base.join(INSTALL_SALT_FILE_NAME), "not-valid-hex").unwrap();
-
-        let err = get_device_key_material_v2_in_dir(&base)
-            .expect_err("corrupted salt file must fail closed");
-        assert!(err.contains("盐值"), "got: {err}");
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
+#[path = "crypto_tests.rs"]
+mod tests;

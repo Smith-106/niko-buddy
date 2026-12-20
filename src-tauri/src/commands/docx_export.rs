@@ -502,8 +502,8 @@ struct DocxExportProgress {
 /// emitting `docx-export-progress` {current, total} per chapter so the
 /// settings page can render a progress bar for large books.
 #[tauri::command]
-pub async fn export_novel_docx(
-    app: AppHandle,
+pub async fn export_novel_docx<R: tauri::Runtime>(
+    app: AppHandle<R>,
     chapters: Vec<NovelChapter>,
     export_path: String,
 ) -> Result<DocxExportResult, String> {

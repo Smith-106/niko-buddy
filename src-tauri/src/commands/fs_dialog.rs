@@ -345,8 +345,8 @@ async fn run_fs_pick_save<L: FileDialogLauncher>(launcher: L) -> Result<Option<S
     Ok(Some(granted))
 }
 
-pub(super) async fn do_fs_pick_open(
-    app: tauri::AppHandle,
+pub(super) async fn do_fs_pick_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     options: Option<FsPickOpenOptions>,
 ) -> Result<Option<FsPickOpenResult>, String> {
     let opts = options.unwrap_or_default();
@@ -362,8 +362,8 @@ pub(super) async fn do_fs_pick_open(
     run_fs_pick_open(builder, is_dir, is_multiple).await
 }
 
-pub(super) async fn do_fs_pick_save(
-    app: tauri::AppHandle,
+pub(super) async fn do_fs_pick_save<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     options: Option<FsPickSaveOptions>,
 ) -> Result<Option<String>, String> {
     let opts = options.unwrap_or_default();

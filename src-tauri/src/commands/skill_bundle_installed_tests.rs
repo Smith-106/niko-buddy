@@ -902,3 +902,175 @@ fn unix_symlink_rejections_cover_ancestors_bundle_tree_receipt_and_listing() {
             .contains("symlink rejected"));
     });
 }
+
+#[test]
+fn evaluate_installed_signature_and_trusted_dirs_cover_all_statuses() {
+    use base64::Engine as _;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let tmp = TempDir::new("sig-statuses");
+    let asset_root = tmp.path.join("user-assets");
+    let bundles_root = asset_root.join("skill_bundle");
+    let bundle_dir = bundles_root.join("signed-demo").join("1.0.0");
+    let (manifest, manifest_sha, _) = write_valid_bundle(
+        &bundle_dir,
+        "signed-demo",
+        "1.0.0",
+        &[("s/SKILL.md", b"# S\n")],
+    );
+
+    let empty_trust = tmp.path.join("empty-trust");
+    fs::create_dir_all(&empty_trust).expect("mkdir empty trust");
+
+    // 1) 无 signature.json -> unsigned
+    let unsigned =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[&empty_trust]);
+    assert!(!unsigned.publisher_verified);
+    assert_eq!(unsigned.publisher_id, None);
+    assert_eq!(unsigned.signature_status, "unsigned");
+
+    // 2) signature.json 为目录 -> invalid
+    let sig_path = bundle_dir.join(SKILL_BUNDLE_SIGNATURE_FILE);
+    fs::create_dir(&sig_path).expect("mkdir sig dir");
+    let dir_sig =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[&empty_trust]);
+    assert!(!dir_sig.publisher_verified);
+    assert_eq!(dir_sig.signature_status, "invalid");
+    fs::remove_dir(&sig_path).expect("rm sig dir");
+
+    // 3) 生成真实 Ed25519 密钥与有效签名
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
+    let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("parse key");
+    let pub_b64 = base64::engine::general_purpose::STANDARD.encode(key_pair.public_key().as_ref());
+    let payload = super::super::skill_bundle_manifest::build_publisher_signing_message(
+        &manifest,
+        &manifest_sha,
+    );
+    let sig_b64 =
+        base64::engine::general_purpose::STANDARD.encode(key_pair.sign(&payload).as_ref());
+    let sig_json = serde_json::json!({
+        "schema": super::super::skill_bundle_manifest::SKILL_BUNDLE_SIGNATURE_SCHEMA,
+        "algorithm": "ed25519",
+        "publisher_id": "pub-inst",
+        "key_id": "k1",
+        "public_key_base64": pub_b64,
+        "signature_base64": sig_b64,
+        "manifest_sha256": manifest_sha,
+        "signed_at": "2026-12-20T00:00:00Z",
+    });
+    fs::write(
+        &sig_path,
+        serde_json::to_vec_pretty(&sig_json).expect("json"),
+    )
+    .expect("write sig");
+
+    // 4) 空信任列表 -> verified_untrusted_key
+    let untrusted =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[&empty_trust]);
+    assert!(!untrusted.publisher_verified);
+    assert_eq!(untrusted.publisher_id.as_deref(), Some("pub-inst"));
+    assert_eq!(untrusted.signature_status, "verified_untrusted_key");
+
+    // 5) 信任表损坏 -> invalid
+    let bad_trust = tmp.path.join("bad-trust");
+    fs::create_dir_all(&bad_trust).expect("mkdir bad trust");
+    fs::write(
+        bad_trust.join(super::super::skill_bundle_manifest::SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+        b"{not-json",
+    )
+    .expect("write bad trust");
+    let bad_store =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[&bad_trust]);
+    assert!(!bad_store.publisher_verified);
+    assert_eq!(bad_store.signature_status, "invalid");
+
+    // 6) 信任表标记 revoked -> revoked
+    let revoked_trust = tmp.path.join("revoked-trust");
+    fs::create_dir_all(&revoked_trust).expect("mkdir revoked trust");
+    let revoked_json = serde_json::json!([{
+        "publisher_id": "pub-inst",
+        "key_id": "k1",
+        "public_key_base64": pub_b64,
+        "revoked": true,
+    }]);
+    fs::write(
+        revoked_trust
+            .join(super::super::skill_bundle_manifest::SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+        serde_json::to_vec_pretty(&revoked_json).expect("json"),
+    )
+    .expect("write revoked trust");
+    let revoked =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[&revoked_trust]);
+    assert!(!revoked.publisher_verified);
+    assert_eq!(revoked.signature_status, "revoked");
+
+    // 7) 有效受信任键经 extra_trusted_dirs 传入 list_installed_impl_with_trusted_dirs -> verified_trusted
+    let good_trust = tmp.path.join("good-trust");
+    fs::create_dir_all(&good_trust).expect("mkdir good trust");
+    let good_json = serde_json::json!([{
+        "publisher_id": "pub-inst",
+        "key_id": "k1",
+        "public_key_base64": pub_b64,
+    }]);
+    fs::write(
+        good_trust.join(super::super::skill_bundle_manifest::SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+        serde_json::to_vec_pretty(&good_json).expect("json"),
+    )
+    .expect("write good trust");
+
+    with_test_scope_override(false, None, || {
+        let entries = list_installed_impl_with_trusted_dirs(
+            &asset_root.to_string_lossy(),
+            &[good_trust.as_path()],
+        )
+        .expect("list with extra trusted dir");
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].integrity_ok);
+        assert!(entries[0].publisher_verified);
+        assert_eq!(entries[0].publisher_id.as_deref(), Some("pub-inst"));
+        assert_eq!(entries[0].signature_status, "verified_trusted");
+    });
+
+    // 8) signature.json 内容损坏 -> invalid
+    fs::write(&sig_path, b"{corrupt-sig").expect("write corrupt sig");
+    let corrupt =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[&good_trust]);
+    assert!(!corrupt.publisher_verified);
+    assert_eq!(corrupt.signature_status, "invalid");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_enotdir_and_symlink_signature_rejections() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("unix-enotdir");
+    let plain_file = tmp.path.join("plain-file");
+    fs::write(&plain_file, b"not-a-dir").expect("write plain file");
+
+    // 1) read_verified_review_receipt 在 regular_file/child 上触发 ENOTDIR
+    let err_receipt = read_verified_review_receipt(&plain_file, "id", "1.0.0", "h", "s")
+        .expect_err("ENOTDIR must fail closed");
+    assert!(
+        err_receipt.contains("failed to inspect review receipt"),
+        "{err_receipt}"
+    );
+
+    // 2) evaluate_installed_signature 拒绝符号链接 signature.json
+    let bundle_dir = tmp.path.join("sym-sig-bundle");
+    let (manifest, manifest_sha, _) =
+        write_valid_bundle(&bundle_dir, "sym-sig", "1.0.0", &[("s/SKILL.md", b"# S\n")]);
+    let target_sig = tmp.path.join("target-sig.json");
+    fs::write(&target_sig, b"{}").expect("write target sig");
+    symlink(&target_sig, bundle_dir.join(SKILL_BUNDLE_SIGNATURE_FILE)).expect("symlink sig");
+    let sig_outcome =
+        evaluate_installed_signature(&bundle_dir, &manifest, &manifest_sha, &[tmp.path.as_path()]);
+    assert!(!sig_outcome.publisher_verified);
+    assert_eq!(sig_outcome.signature_status, "invalid");
+
+    // 3) list_installed_impl 在普通文件父路径下拒绝
+    with_test_scope_override(false, None, || {
+        assert!(list_installed_impl(&plain_file.to_string_lossy()).is_err());
+    });
+}

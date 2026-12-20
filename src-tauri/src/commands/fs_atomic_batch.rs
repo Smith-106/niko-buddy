@@ -17,6 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::commands::file_sync;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::panic_guard::run_guarded;
 
 use super::fs::{
@@ -74,12 +75,7 @@ impl StagedBytes {
         let synced = file.write_all(bytes).and_then(|()| file.sync_all());
         // Windows 上先关闭句柄，失败时 Drop 才能清理当前暂存文件。
         drop(file);
-        synced.map_err(|e| {
-            format!(
-                "Failed to write/sync temp file '{}': {e}",
-                staged.path.display()
-            )
-        })?;
+        synced.ctx_quoted_path("Failed to write/sync temp file", &staged.path)?;
         Ok(staged)
     }
 
@@ -92,12 +88,7 @@ impl StagedBytes {
         let synced = std::io::copy(&mut reader, &mut file).and_then(|_| file.sync_all());
         // Windows 上先关闭句柄，失败时 Drop 才能清理当前暂存文件。
         drop(file);
-        synced.map_err(|e| {
-            format!(
-                "Failed to write/sync temp file '{}': {e}",
-                staged.path.display()
-            )
-        })?;
+        synced.ctx_quoted_path("Failed to write/sync temp file", &staged.path)?;
         Ok(staged)
     }
 
@@ -128,13 +119,11 @@ impl StagedBytes {
         #[cfg(not(windows))]
         let result = rename(&self.path, target);
 
-        result.map_err(|e| {
-            format!(
-                "Failed to move temp file '{}' to '{}': {e}",
-                self.path.display(),
-                target.display()
-            )
-        })?;
+        result.ctx_fmt(format_args!(
+            "Failed to move temp file '{}' to '{}'",
+            self.path.display(),
+            target.display()
+        ))?;
         self.owned = false;
         sync_parent_dir(target);
         file_sync::mark_app_write_path(target);
@@ -291,8 +280,8 @@ fn canonicalize_existing_ancestor_readonly(path: &Path) -> Result<PathBuf, Strin
             }
         }
     }
-    let mut resolved = fs::canonicalize(existing)
-        .map_err(|e| format!("Failed to resolve ancestor '{}': {e}", existing.display()))?;
+    let mut resolved =
+        fs::canonicalize(existing).ctx_quoted_path("Failed to resolve ancestor", existing)?;
     if !resolved.is_dir() {
         return Err(format!(
             "Batch target parent '{}' is not a directory",
@@ -312,7 +301,7 @@ pub(super) fn resolve_batch_target_readonly(raw_path: &str) -> Result<(PathBuf, 
     guard_write(path, &resolved, WriteMode::Atomic)?;
     let file_name = path
         .file_name()
-        .ok_or_else(|| format!("Batch target has no file name: {resolved}"))?;
+        .ok_or_fmt(format_args!("Batch target has no file name: {resolved}"))?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -320,8 +309,8 @@ pub(super) fn resolve_batch_target_readonly(raw_path: &str) -> Result<(PathBuf, 
     let parent = canonicalize_existing_ancestor_readonly(parent)?;
     let target = parent.join(file_name);
     if batch_file_exists(&target)? {
-        let canon = fs::canonicalize(&target)
-            .map_err(|e| format!("Failed to resolve batch target '{}': {e}", target.display()))?;
+        let canon =
+            fs::canonicalize(&target).ctx_quoted_path("Failed to resolve batch target", &target)?;
         Ok((canon, true))
     } else {
         Ok((target, false))
@@ -364,19 +353,18 @@ pub(super) fn do_append_file_inner(path: &str, contents: &str) -> Result<(), Str
         let _mutation = lock_file_mutation_path(p)?;
         guard_write(p, &path, WriteMode::Plain)?;
         if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
+            fs::create_dir_all(parent).ctx_quoted("Failed to create parent dirs for", &path)?;
         }
         file_sync::mark_app_write_path(p);
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(p)
-            .map_err(|e| format!("Failed to open file for append '{}': {}", path, e))?;
+            .ctx_quoted("Failed to open file for append", &path)?;
         file.write_all(contents.as_bytes())
-            .map_err(|e| format!("Failed to append to file '{}': {}", path, e))?;
+            .ctx_quoted("Failed to append to file", &path)?;
         file.sync_data()
-            .map_err(|e| format!("Failed to sync appended file '{}': {}", path, e))?;
+            .ctx_quoted("Failed to sync appended file", &path)?;
         file_sync::mark_app_write_path(p);
         crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
         Ok(())
@@ -493,8 +481,7 @@ fn create_batch_journal(batch: &[BatchWrite<'_>]) -> Result<Option<PathBuf>, Str
         pid: std::process::id(),
         entries,
     };
-    let payload = serde_json::to_vec(&journal)
-        .map_err(|e| format!("Failed to serialize batch recovery journal: {e}"))?;
+    let payload = serde_json::to_vec(&journal).ctx("Failed to serialize batch recovery journal")?;
     write_atomic_physical_bytes(&journal_path, &payload)?;
     Ok(Some(journal_path))
 }
@@ -578,12 +565,8 @@ pub(crate) fn recover_interrupted_batch_journals(
     if !root.is_dir() {
         return Ok(report);
     }
-    let canonical_root = fs::canonicalize(root).map_err(|e| {
-        format!(
-            "Failed to canonicalize recovery root '{}': {e}",
-            root.display()
-        )
-    })?;
+    let canonical_root =
+        fs::canonicalize(root).ctx_quoted_path("Failed to canonicalize recovery root", root)?;
     let root_key = physical_batch_key(&canonical_root);
     let mut journal_files: Vec<PathBuf> = Vec::new();
     for entry in walkdir::WalkDir::new(root)
@@ -744,12 +727,8 @@ pub(super) fn do_write_files_atomic_inner(
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create parent dirs for '{}': {e}",
-                    step.target.display()
-                )
-            })?;
+            fs::create_dir_all(parent)
+                .ctx_quoted_path("Failed to create parent dirs for", &step.target)?;
         }
     }
 

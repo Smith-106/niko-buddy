@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::err_ctx::ResultCtxExt;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 /// 内嵌中文字体文件名（本仓库自带 CFF OpenType 资产）。
 pub const CJK_FONT_FILE: &str = "NotoSerifCJKsc-Regular.otf";
@@ -521,11 +521,13 @@ pub fn resolve_cjk_font(
             }
         }
     }
-    candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| {
-        PdfExportError::FontMissing(format!(
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_fmt(format_args!(
             "embedded font {CJK_FONT_TTF_FILE} or {CJK_FONT_FILE} not found under {FONT_ASSET_DIR}"
         ))
-    })
+        .map_err(PdfExportError::FontMissing)
 }
 
 /// 每行可容纳的字符数（中文按全宽计）。确定性、无外部依赖。
@@ -558,7 +560,7 @@ impl PdfTempGuard {
         let parent = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+            .unwrap_or(Path::new("."));
         if let Err(e) = std::fs::create_dir_all(parent) {
             return Err(PdfExportError::Io(e.to_string()));
         }

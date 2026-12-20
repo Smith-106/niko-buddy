@@ -361,3 +361,45 @@ fn unix_symlink_target_and_ancestor_are_rejected() {
     sync_parent_dir(&real);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wave3_atomic_batch_error_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = make_temp_dir("wave3-edges");
+    crate::fs_scope::grant_dir_subtree(&dir).expect("grant temp dir");
+
+    // physical_rollback_key 对不存在父目录走 unwrap_or_else 分支
+    let missing_parent = dir.join("no-such-parent").join("file.md");
+    assert!(!physical_rollback_key(&missing_parent).is_empty());
+
+    // BatchWrite::compensate 目标被替换为目录时返回 Err
+    let dir_target = dir.join("replaced-by-dir");
+    fs::create_dir_all(&dir_target).expect("mkdir");
+    let step_err = BatchWrite {
+        target: dir_target.clone(),
+        before: Some(b"orig".to_vec()),
+        after: b"new",
+    };
+    assert!(step_err
+        .compensate()
+        .expect_err("dir target must error")
+        .contains("not a regular file"));
+
+    // do_write_files_atomic_inner: expected_contents 长度不匹配 + 父路径为普通文件
+    let f = dir.join("a.md");
+    let entries = [(f.to_string_lossy().into_owned(), "content".to_string())];
+    assert!(
+        do_write_files_atomic_inner(&entries, Some(&[]), |_, _| Ok(()))
+            .expect_err("len mismatch")
+            .contains("Expected batch contents")
+    );
+
+    let blocker = dir.join("file-blocker");
+    fs::write(&blocker, "not-a-dir").expect("write blocker");
+    let bad_child = blocker.join("child.md");
+    let bad_entries = [(bad_child.to_string_lossy().into_owned(), "x".to_string())];
+    let res = do_write_files_atomic_inner(&bad_entries, None, |_, _| Ok(()));
+    assert!(res.is_err(), "file as parent must fail");
+
+    let _ = fs::remove_dir_all(&dir);
+}

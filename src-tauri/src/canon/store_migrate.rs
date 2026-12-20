@@ -19,6 +19,7 @@ use crate::canon::types::{
     plan_migration, MigrationPlan, SchemaManifest, SchemaVersion, CANON_TABLE_EDGES,
     CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_EVENTS, CANON_TABLE_META,
 };
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 const META_KEY_REVISION: &str = "canon_revision";
 /// divergence trace 持久化键（DEBT-20260820-15b 偿还：与 META_KEY_REVISION 分离，
@@ -64,16 +65,16 @@ impl CanonStore {
             .open_table(CANON_TABLE_META)
             .execute()
             .await
-            .map_err(|e| format!("open meta: {e}"))?;
+            .ctx("open meta")?;
         let batches = table
             .query()
             .only_if(format!("key = {}", sql_str(META_KEY_REVISION)))
             .execute()
             .await
-            .map_err(|e| format!("query revision: {e}"))?
+            .ctx("query revision")?
             .try_collect::<Vec<_>>()
             .await
-            .map_err(|e| format!("collect revision: {e}"))?;
+            .ctx("collect revision")?;
         for b in &batches {
             if b.num_rows() == 0 {
                 continue;
@@ -81,19 +82,18 @@ impl CanonStore {
             let arr = b
                 .column_by_name("value")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                .ok_or_else(|| {
-                    "corrupt canon_revision: missing StringArray value column in canon_meta"
-                        .to_string()
-                })?;
+                .ok_or_msg(
+                    "corrupt canon_revision: missing StringArray value column in canon_meta",
+                )?;
             if !arr.is_empty() {
                 if arr.is_null(0) {
                     // DEF-013: canon_revision 行存在但为 NULL 时 fail-closed，禁止静默回零破坏单调性。
                     return Err("corrupt canon_revision: NULL value in canon_meta".to_string());
                 }
                 let raw = arr.value(0).trim();
-                let v = raw.parse::<u64>().map_err(|e| {
-                    format!("corrupt canon_revision: non-u64 value '{raw}' in canon_meta: {e}")
-                })?;
+                let v = raw.parse::<u64>().ctx_fmt(format_args!(
+                    "corrupt canon_revision: non-u64 value '{raw}' in canon_meta"
+                ))?;
                 return Ok(v);
             }
         }
@@ -122,16 +122,16 @@ impl CanonStore {
             .open_table(CANON_TABLE_META)
             .execute()
             .await
-            .map_err(|e| format!("open meta: {e}"))?;
+            .ctx("open meta")?;
         let batches = table
             .query()
             .only_if(format!("key = {}", sql_str(META_KEY_DIVERGENCE_TRACE)))
             .execute()
             .await
-            .map_err(|e| format!("query divergence trace: {e}"))?
+            .ctx("query divergence trace")?
             .try_collect::<Vec<_>>()
             .await
-            .map_err(|e| format!("collect divergence trace: {e}"))?;
+            .ctx("collect divergence trace")?;
         for b in &batches {
             if let Some(arr) = b
                 .column_by_name("value")
@@ -217,11 +217,8 @@ impl CanonStore {
                 .open_table(tname)
                 .execute()
                 .await
-                .map_err(|e| format!("open {tname}: {e}"))?;
-            pre_versions.insert(
-                tname.to_string(),
-                t.version().await.map_err(|e| format!("version: {e}"))?,
-            );
+                .ctx_fmt(format_args!("open {tname}"))?;
+            pre_versions.insert(tname.to_string(), t.version().await.ctx("version")?);
         }
 
         // 2) 在任何 add_columns 写盘前先持久化 pre_versions（崩溃/失败可回滚）
@@ -318,15 +315,15 @@ impl CanonStore {
                     .open_table(tname)
                     .execute()
                     .await
-                    .map_err(|e| format!("open {tname}: {e}"))?;
+                    .ctx_fmt(format_args!("open {tname}"))?;
                 table
                     .checkout(v)
                     .await
-                    .map_err(|e| format!("checkout {tname}: {e}"))?;
+                    .ctx_fmt(format_args!("checkout {tname}"))?;
                 table
                     .restore()
                     .await
-                    .map_err(|e| format!("restore {tname}: {e}"))?;
+                    .ctx_fmt(format_args!("restore {tname}"))?;
             }
         }
         self.manifest.rollback_to(target);
@@ -385,7 +382,7 @@ impl CanonStore {
                 .open_table(tname)
                 .execute()
                 .await
-                .map_err(|e| format!("open {tname}: {e}"))?;
+                .ctx_fmt(format_args!("open {tname}"))?;
 
             // Step 1: 文件 compaction（合并小文件）
             let cstats = table
@@ -394,7 +391,7 @@ impl CanonStore {
                     remap_options: None,
                 })
                 .await
-                .map_err(|e| format!("compact {tname}: {e}"))?;
+                .ctx_fmt(format_args!("compact {tname}"))?;
 
             // Step 2: 旧版本 prune（保留 K 个 manifest 版本）
             let (pruned_bytes, pruned_versions) = self.prune_table_versions(&table).await?;
@@ -430,10 +427,7 @@ impl CanonStore {
         if self.retain_versions == 0 {
             return Ok((0, 0));
         }
-        let versions = table
-            .list_versions()
-            .await
-            .map_err(|e| format!("list versions: {e}"))?;
+        let versions = table.list_versions().await.ctx("list versions")?;
 
         if versions.len() <= self.retain_versions as usize {
             return Ok((0, 0));
@@ -456,7 +450,7 @@ impl CanonStore {
                 error_if_tagged_old_versions: Some(false),
             })
             .await
-            .map_err(|e| format!("prune: {e}"))?;
+            .ctx("prune")?;
 
         if let Some(ref p) = stats.prune {
             Ok((p.bytes_removed, p.old_versions))
@@ -534,3 +528,7 @@ fn dir_size(path: &Path) -> u64 {
     }
     total
 }
+
+#[cfg(test)]
+#[path = "store_migrate_tests.rs"]
+mod tests;

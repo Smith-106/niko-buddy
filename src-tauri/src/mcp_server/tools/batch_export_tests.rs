@@ -163,6 +163,14 @@ async fn coverage_chapter_batch_validation_metadata_and_call() {
     assert!(
         parse_chapter_batch_requests(&json!({ "requests": [{ "userRequest": "  " }] })).is_err()
     );
+    assert!(parse_chapter_batch_requests(&json!({
+        "requests": [{ "userRequest": "ch 1", "chapterNumber": 0 }]
+    }))
+    .is_err());
+    assert!(parse_chapter_batch_requests(&json!({
+        "requests": [{ "userRequest": "ch 1", "chapterNumber": "bad" }]
+    }))
+    .is_err());
 
     let ctx = be_mock_bridge_ctx(|op, _payload| match op {
         "pipeline-start-batch" => Ok(json!({ "tasks": ["t1"], "started": 1 })),
@@ -178,6 +186,19 @@ async fn coverage_chapter_batch_validation_metadata_and_call() {
         .await
         .unwrap();
     assert_eq!(res["started"], 1);
+
+    let err_ctx = be_mock_bridge_ctx(|_op, _payload| Err("bridge down".to_string()));
+    assert_eq!(
+        ChapterBatchTool
+            .call(
+                &err_ctx,
+                &json!({ "requests": [{ "userRequest": "ch 1" }] })
+            )
+            .await
+            .unwrap_err()
+            .code,
+        INTERNAL_ERROR
+    );
 
     // ExportRunTool fails fast when app is None
     assert_eq!(

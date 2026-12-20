@@ -56,6 +56,7 @@ use std::time::Duration;
 
 use crate::canon::archive;
 use crate::commands::secret_store::{is_available_sync, store_status_sync};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 use super::sync_target_config::{
     assert_artifact_outside_protected_data_zone, check_snapshot_dir_present, now_ts,
@@ -182,9 +183,10 @@ pub fn build_target(
     project_path: &Path,
 ) -> Result<ConfiguredTarget, String> {
     if file.is_local() {
-        let local = file.local.as_ref().ok_or_else(|| {
-            "[sync_target] endpoint=local requires a local block {localPath}".to_string()
-        })?;
+        let local = file
+            .local
+            .as_ref()
+            .ok_or_msg("[sync_target] endpoint=local requires a local block {localPath}")?;
         return Ok(ConfiguredTarget::Local(LocalFolderTarget::new(
             local,
             &file.credential_ref,
@@ -194,7 +196,7 @@ pub fn build_target(
         let github = file
             .github
             .as_ref()
-            .ok_or_else(|| "[sync_target] endpoint=github requires a github block".to_string())?;
+            .ok_or_msg("[sync_target] endpoint=github requires a github block")?;
         return Ok(ConfiguredTarget::GitHub(
             GitHubTarget::new(github, &file.credential_ref)?.with_journal_root(project_path),
         ));
@@ -288,7 +290,7 @@ pub fn conflict_file_name(device_id: &str, timestamp: &str) -> Result<String, St
 
 /// 序列化为单行 JSONL。
 pub fn journal_line(entry: &SyncJournalEntry) -> Result<String, String> {
-    serde_json::to_string(entry).map_err(|e| format!("[sync_target] journal encode failed: {e}"))
+    serde_json::to_string(entry).ctx("[sync_target] journal encode failed")
 }
 
 // ── Tauri commands：配置 / 测试 / 状态 ─────────────────────────────────────
@@ -307,7 +309,7 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
             let local = config
                 .local
                 .as_ref()
-                .ok_or_else(|| "[sync_target] endpoint=local requires a local block".to_string())?;
+                .ok_or_msg("[sync_target] endpoint=local requires a local block")?;
             let local_root = validate_local_config(local, &config.credential_ref)?;
             assert_local_target_scope(&local_root, crate::fs_scope::Access::Write)?;
         }
@@ -377,13 +379,14 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
             let local = file
                 .local
                 .as_ref()
-                .ok_or_else(|| "[sync_target] endpoint=local requires a local block".to_string())?;
+                .ok_or_msg("[sync_target] endpoint=local requires a local block")?;
             return local_test(local, &file.credential_ref).await;
         }
         if file.is_github() {
-            let github = file.github.as_ref().ok_or_else(|| {
-                "[sync_target] endpoint=github requires a github block".to_string()
-            })?;
+            let github = file
+                .github
+                .as_ref()
+                .ok_or_msg("[sync_target] endpoint=github requires a github block")?;
             return github_test(project, github, &file.credential_ref, credential_available).await;
         }
         let config = file.transport_config();
@@ -523,12 +526,12 @@ pub async fn push_impl<T: SyncTarget>(
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .filter(|stem| !stem.is_empty())
-        .ok_or_else(|| "[sync_target] artifact has no usable file stem".to_string())?;
+        .ok_or_msg("[sync_target] artifact has no usable file stem")?;
     crate::agent_gate_policy::validate_safe_single_segment(&manifest_id, "manifest_id")?;
     let file_name = artifact_path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
-        .ok_or_else(|| "[sync_target] artifact has no file name".to_string())?;
+        .ok_or_msg("[sync_target] artifact has no file name")?;
     crate::agent_gate_policy::validate_safe_single_segment(&file_name, "artifact file name")?;
 
     // 暂存目录不可碰撞：时间戳只到秒，加 pid + 进程内序号（即使互斥失效/跨进程也不撞）。
@@ -569,13 +572,12 @@ async fn push_staged<T: SyncTarget>(
     let project_for_state = project_path.to_path_buf();
     let manifest_id_for_state = manifest_id.to_string();
     let (manifest, base, next_revision) = tokio::task::spawn_blocking(move || {
-        fs::create_dir_all(&staging_for_pack)
-            .map_err(|e| format!("[sync_target] create staging failed: {e}"))?;
+        fs::create_dir_all(&staging_for_pack).ctx("[sync_target] create staging failed")?;
         fs::copy(
             &artifact_for_pack,
             staging_for_pack.join(&file_name_for_pack),
         )
-        .map_err(|e| format!("[sync_target] stage artifact failed: {e}"))?;
+        .ctx("[sync_target] stage artifact failed")?;
         let manifest = archive::build_manifest(&staging_for_pack)?;
         archive::pack_blocks(&staging_for_pack, &manifest, &staging_for_pack)?;
         let base = try_local_state(&project_for_state, &manifest_id_for_state)?;
@@ -587,7 +589,7 @@ async fn push_staged<T: SyncTarget>(
         ))
     })
     .await
-    .map_err(|e| format!("[sync_target] stage push task join error: {e}"))??;
+    .ctx("[sync_target] stage push task join error")??;
 
     // G2b 基线指针：本次推送所基于的**本地态**（首次推送 → rev 0 且无指纹）。
     let base_content_hash = if base.content_hash.is_empty() {
@@ -621,11 +623,10 @@ async fn push_staged<T: SyncTarget>(
         assert_remote_key_allowed(&key)?;
         let block_path = staging.join(REMOTE_BLOCKS_DIR).join(&block.hash);
         let bytes = tokio::task::spawn_blocking(move || {
-            fs::read(&block_path)
-                .map_err(|e| format!("[sync_target] read staged block failed: {e}"))
+            fs::read(&block_path).ctx("[sync_target] read staged block failed")
         })
         .await
-        .map_err(|e| format!("[sync_target] read staged block task join error: {e}"))??;
+        .ctx("[sync_target] read staged block task join error")??;
         total_bytes += bytes.len() as u64;
         target.put(&key, &bytes).await?;
     }
@@ -634,11 +635,10 @@ async fn push_staged<T: SyncTarget>(
     assert_remote_key_allowed(&manifest_key)?;
     let manifest_path = staging.join(REMOTE_MANIFEST_FILE);
     let encoded = tokio::task::spawn_blocking(move || {
-        fs::read(&manifest_path)
-            .map_err(|e| format!("[sync_target] read staged manifest failed: {e}"))
+        fs::read(&manifest_path).ctx("[sync_target] read staged manifest failed")
     })
     .await
-    .map_err(|e| format!("[sync_target] read staged manifest task join error: {e}"))??;
+    .ctx("[sync_target] read staged manifest task join error")??;
     target.put(&manifest_key, &encoded).await?;
 
     // G2b：推送成功后回填 base 指针（`base_rev` / `base_content_hash`）与逐项 journal。
@@ -684,7 +684,7 @@ async fn push_staged<T: SyncTarget>(
         )
     })
     .await
-    .map_err(|e| format!("[sync_target] write push journal task join error: {e}"))??;
+    .ctx("[sync_target] write push journal task join error")??;
 
     Ok(SyncPushResult {
         manifest_id: manifest_id.to_string(),
@@ -739,16 +739,16 @@ pub async fn pull_impl<T: SyncTarget>(
         .iter()
         .filter_map(|key| parse_remote_revision(key))
         .max()
-        .ok_or_else(|| {
-            format!("[sync_target] no remote revision found for manifest {manifest_id}")
-        })?;
+        .ok_or_fmt(format_args!(
+            "[sync_target] no remote revision found for manifest {manifest_id}"
+        ))?;
     let prefix = remote_revision_dir(manifest_id, remote_revision);
 
     let manifest_bytes = target
         .get(&format!("{prefix}/{REMOTE_MANIFEST_FILE}"))
         .await?;
     let manifest: archive::ArchiveManifest = serde_json::from_slice(&manifest_bytes)
-        .map_err(|e| format!("[sync_target] remote manifest parse failed: {e}"))?;
+        .ctx("[sync_target] remote manifest parse failed")?;
     archive::validate_manifest(&manifest)?;
 
     // F-010：远端版本与本地一致、且该版本的快照目录已存在（已入库过）→ 什么都不做。
@@ -763,7 +763,7 @@ pub async fn pull_impl<T: SyncTarget>(
         Ok::<(RevisionState, bool), String>((local, snapshot_present))
     })
     .await
-    .map_err(|e| format!("[sync_target] pull precheck task join error: {e}"))??;
+    .ctx("[sync_target] pull precheck task join error")??;
     if snapshot_present
         && local.revision == remote_revision
         && local.content_hash == manifest.content_digest
@@ -812,11 +812,10 @@ async fn stage_verified_pull_blocks<T: SyncTarget>(
 ) -> Result<(), String> {
     let blocks_dir = remote_staging.join(REMOTE_BLOCKS_DIR);
     tokio::task::spawn_blocking(move || {
-        fs::create_dir_all(&blocks_dir)
-            .map_err(|e| format!("[sync_target] create pull staging failed: {e}"))
+        fs::create_dir_all(&blocks_dir).ctx("[sync_target] create pull staging failed")
     })
     .await
-    .map_err(|e| format!("[sync_target] pull staging dir task join error: {e}"))??;
+    .ctx("[sync_target] pull staging dir task join error")??;
 
     for block in &manifest.blocks {
         crate::agent_gate_policy::validate_safe_single_segment(&block.hash, "block hash")?;
@@ -833,10 +832,10 @@ async fn stage_verified_pull_blocks<T: SyncTarget>(
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&staging_root, &block_dest)?;
             crate::commands::fs::write_atomic_physical_bytes(&block_dest, &bytes)
-                .map_err(|e| format!("[sync_target] write pull staging failed: {e}"))
+                .ctx("[sync_target] write pull staging failed")
         })
         .await
-        .map_err(|e| format!("[sync_target] write pull staging task join error: {e}"))??;
+        .ctx("[sync_target] write pull staging task join error")??;
     }
     Ok(())
 }
@@ -863,7 +862,7 @@ fn prepare_pull_commit_dir(
 ) -> Result<(), String> {
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
     fs::create_dir_all(target_dir)
-        .map_err(|e| format!("[sync_target] create {dir_label} dir failed: {e}"))?;
+        .ctx_fmt(format_args!("[sync_target] create {dir_label} dir failed"))?;
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
     copy_dir(ctx.remote_staging, target_dir)?;
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, manifest_dest)
@@ -935,7 +934,7 @@ fn commit_pull_decision(
             let _mutation = crate::commands::fs::lock_file_mutations()?;
             prepare_pull_commit_dir(ctx, &conflict_dir, &manifest_dest, "conflict")?;
             crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-                .map_err(|e| format!("[sync_target] write conflict manifest failed: {e}"))?;
+                .ctx("[sync_target] write conflict manifest failed")?;
             record_pull_commit_outcome(ctx, remote_revision, "conflict", ITEM_STATUS_KEEP_BOTH)?;
             Ok(SyncPullResult {
                 manifest_id: manifest_id.to_string(),
@@ -957,7 +956,7 @@ fn commit_pull_decision(
             let _mutation = crate::commands::fs::lock_file_mutations()?;
             prepare_pull_commit_dir(ctx, &snapshot_dir, &manifest_dest, "snapshot")?;
             crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-                .map_err(|e| format!("[sync_target] write snapshot manifest failed: {e}"))?;
+                .ctx("[sync_target] write snapshot manifest failed")?;
             record_pull_commit_outcome(ctx, remote_revision, "pull", ITEM_STATUS_APPLIED)?;
             Ok(SyncPullResult {
                 manifest_id: manifest_id.to_string(),
@@ -1024,7 +1023,7 @@ async fn pull_verified<T: SyncTarget>(
         commit_pull_decision(&ctx, decision)
     })
     .await
-    .map_err(|e| format!("[sync_target] pull commit task join error: {e}"))?
+    .ctx("[sync_target] pull commit task join error")?
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -1032,7 +1031,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         .follow_links(false)
         .max_depth(LOCAL_WALK_MAX_DEPTH)
     {
-        let entry = entry.map_err(|e| format!("[sync_target] walk failed: {e}"))?;
+        let entry = entry.ctx("[sync_target] walk failed")?;
         if entry.path_is_symlink()
             || crate::agent_gate_policy::is_symlink_or_reparse_point(entry.path())
         {
@@ -1047,18 +1046,23 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
         let relative = entry
             .path()
             .strip_prefix(from)
-            .map_err(|e| format!("[sync_target] strip_prefix failed: {e}"))?;
+            .ctx("[sync_target] strip_prefix failed")?;
         let destination = to.join(relative);
         crate::agent_gate_policy::assert_no_symlink_in_ancestors(to, &destination)?;
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("[sync_target] create {} failed: {e}", parent.display()))?;
+            fs::create_dir_all(parent).ctx_fmt(format_args!(
+                "[sync_target] create {} failed",
+                parent.display()
+            ))?;
         }
         crate::agent_gate_policy::assert_no_symlink_in_ancestors(to, &destination)?;
-        let bytes = fs::read(entry.path())
-            .map_err(|e| format!("[sync_target] read {} failed: {e}", entry.path().display()))?;
-        crate::commands::fs::write_atomic_physical_bytes(&destination, &bytes)
-            .map_err(|e| format!("[sync_target] copy {} failed: {e}", destination.display()))?;
+        let bytes = fs::read(entry.path()).ctx_fmt(format_args!(
+            "[sync_target] read {} failed",
+            entry.path().display()
+        ))?;
+        crate::commands::fs::write_atomic_physical_bytes(&destination, &bytes).ctx_fmt(
+            format_args!("[sync_target] copy {} failed", destination.display()),
+        )?;
     }
     Ok(())
 }

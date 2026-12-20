@@ -16,6 +16,7 @@ use lancedb::query::{ExecutableQuery, QueryBase};
 
 use super::search::{extract_id_chapter_archived, row_matches_safe_fts, sql_like, CanonFtsTable};
 use super::search_scoring::{RecallItem, RecallSource};
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 const MAX_CACHED_CONNECTIONS: usize = 16;
 const MAX_CACHED_TABLE_META: usize = 64;
@@ -107,9 +108,7 @@ pub(crate) fn invalidate_canon_search_caches(project_path: Option<&str>) {
 /// 按已规范化 `cache_key`（或 `None` 全量）顺序清理两张检索叶锁缓存，绝不嵌套持锁。
 pub(crate) fn invalidate_canon_search_caches_by_key(cache_key: Option<&str>) {
     {
-        let mut guard = search_conn_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(search_conn_cache());
         let conn_epoch = CANON_SEARCH_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
         match cache_key {
             Some(key) => {
@@ -123,7 +122,7 @@ pub(crate) fn invalidate_canon_search_caches_by_key(cache_key: Option<&str>) {
         }
     }
     {
-        let mut guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(table_meta_cache());
         let meta_epoch = CANON_SEARCH_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
         match cache_key {
             Some(key) => {
@@ -143,9 +142,7 @@ pub(crate) fn commit_search_conn_if_epoch(
     db: &lancedb::Connection,
     epoch_before: u64,
 ) -> bool {
-    let mut guard = search_conn_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_recover(search_conn_cache());
     let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
     if guard
         .epochs
@@ -221,9 +218,7 @@ pub(crate) async fn get_or_open_connection(
     db_uri: &str,
 ) -> Result<lancedb::Connection, String> {
     let epoch_before = {
-        let guard = search_conn_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(search_conn_cache());
         if let Some(cached) = guard.entries.get(cache_key).cloned() {
             return Ok(cached);
         }
@@ -232,7 +227,7 @@ pub(crate) async fn get_or_open_connection(
     let db = connect(db_uri)
         .execute()
         .await
-        .map_err(|e| format!("canon_search DB connect: {e}"))?;
+        .ctx("canon_search DB connect")?;
     commit_search_conn_if_epoch(cache_key, &db, epoch_before);
     Ok(db)
 }
@@ -249,7 +244,7 @@ pub(crate) async fn ensure_fts_index_on_table(
 ) -> Result<bool, String> {
     let cache_key = (db_key.to_string(), table_name.to_string());
     let epoch_before = {
-        let guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(table_meta_cache());
         if let Some(ver) = version {
             if let Some(meta) = guard.entries.get(&cache_key) {
                 if meta.table_version == ver && meta.fts_indexed_column.as_deref() == Some(column) {
@@ -262,7 +257,7 @@ pub(crate) async fn ensure_fts_index_on_table(
     let indices = db_table
         .list_indices()
         .await
-        .map_err(|e| format!("list indices {table_name}: {e}"))?;
+        .ctx_fmt(format_args!("list indices {table_name}"))?;
     let has_fts = indices
         .iter()
         .any(|i| i.index_type == IndexType::FTS && i.columns.iter().any(|c| c == column));
@@ -273,7 +268,7 @@ pub(crate) async fn ensure_fts_index_on_table(
             .create_index(&[column], Index::FTS(FtsIndexBuilder::default()))
             .execute()
             .await
-            .map_err(|e| format!("create fts index on {table_name}.{column}: {e}"))?;
+            .ctx_fmt(format_args!("create fts index on {table_name}.{column}"))?;
         true
     };
     let next_version = if created {
@@ -283,9 +278,7 @@ pub(crate) async fn ensure_fts_index_on_table(
                 log::warn!(
                     "[canon_search] failed to read version after creating FTS index on {table_name}: {e}; bypassing table meta cache"
                 );
-                let mut guard = table_meta_cache()
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner());
+                let mut guard = lock_recover(table_meta_cache());
                 let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
                 if !guard
                     .epochs
@@ -315,7 +308,7 @@ pub(crate) async fn table_has_legacy_null_fts_text(
 ) -> Result<bool, String> {
     let cache_key = (db_key.to_string(), table_name.to_string());
     let epoch_before = {
-        let guard = table_meta_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_recover(table_meta_cache());
         if let Some(ver) = version {
             if let Some(meta) = guard.entries.get(&cache_key) {
                 if meta.table_version == ver {
@@ -333,13 +326,13 @@ pub(crate) async fn table_has_legacy_null_fts_text(
         .limit(1)
         .execute()
         .await
-        .map_err(|e| format!("legacy null fts_text probe exec on {table_name}: {e}"))?;
+        .ctx_fmt(format_args!(
+            "legacy null fts_text probe exec on {table_name}"
+        ))?;
     let mut has_null = false;
-    while let Some(batch) = stream
-        .try_next()
-        .await
-        .map_err(|e| format!("legacy null fts_text probe stream on {table_name}: {e}"))?
-    {
+    while let Some(batch) = stream.try_next().await.ctx_fmt(format_args!(
+        "legacy null fts_text probe stream on {table_name}"
+    ))? {
         if batch.num_rows() > 0 {
             has_null = true;
             break;
@@ -419,13 +412,14 @@ pub(crate) async fn append_legacy_null_fts_matches(
         .only_if(legacy_filter)
         .execute()
         .await
-        .map_err(|e| format!("legacy null fts match exec on {}: {e}", table.table_name()))?;
-    'legacy: while let Some(b) = stream.try_next().await.map_err(|e| {
-        format!(
-            "legacy null fts match stream on {}: {e}",
+        .ctx_fmt(format_args!(
+            "legacy null fts match exec on {}",
             table.table_name()
-        )
-    })? {
+        ))?;
+    'legacy: while let Some(b) = stream.try_next().await.ctx_fmt(format_args!(
+        "legacy null fts match stream on {}",
+        table.table_name()
+    ))? {
         let Some(arr) = b
             .column_by_name("data")
             .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -525,9 +519,7 @@ pub(crate) fn cached_meta_entry_for_test(
     db_key: &str,
     table_name: &str,
 ) -> Option<(u64, Option<String>, Option<bool>)> {
-    table_meta_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    lock_recover(table_meta_cache())
         .entries
         .get(&(db_key.to_string(), table_name.to_string()))
         .map(|m| {
@@ -541,9 +533,7 @@ pub(crate) fn cached_meta_entry_for_test(
 
 #[cfg(test)]
 pub(crate) fn clear_meta_cache_for_test(db_key: &str, table_name: &str) {
-    table_meta_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    lock_recover(table_meta_cache())
         .entries
         .remove(&(db_key.to_string(), table_name.to_string()));
 }
@@ -551,14 +541,14 @@ pub(crate) fn clear_meta_cache_for_test(db_key: &str, table_name: &str) {
 #[cfg(test)]
 pub(crate) fn has_cached_search_conn_for_test(project_path: &str) -> bool {
     let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
-    search_conn_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entries
-        .contains_key(&key)
+    lock_recover(search_conn_cache()).entries.contains_key(&key)
 }
 
 #[cfg(test)]
 pub(crate) fn search_cache_epoch_for_test() -> u64 {
     CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire)
 }
+
+#[cfg(test)]
+#[path = "search_io_tests.rs"]
+mod tests;

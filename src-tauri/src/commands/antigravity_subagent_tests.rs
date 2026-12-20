@@ -961,3 +961,62 @@ async fn wave2b_subagent_run_with_fake_agy_and_tauri_command_locks() {
         .unwrap_err()
         .contains("[app_lock]"));
 }
+
+#[tokio::test]
+async fn wave3_subagent_roles_cancel_paths_and_bounded_stream_overflow() {
+    // 1) All role_instruction arms (including fallback)
+    for (role, needle) in [
+        ("researcher", "Role: researcher"),
+        ("architect", "Role: architect"),
+        ("brainstorm", "Role: brainstorm"),
+        ("other", "Role: subagent"),
+    ] {
+        let prompt = build_delegated_subagent_prompt(role, "Task body", None);
+        assert!(prompt.contains(needle), "role={role} prompt={prompt}");
+    }
+
+    // 2) normalize_run_id(None) and cancelled_error(None)
+    assert_eq!(normalize_run_id(None).unwrap(), None);
+    assert_eq!(
+        cancelled_error(None),
+        "Controlled `agy` subagent run was cancelled"
+    );
+
+    // 3) read_bounded_stream spanning >8192-byte chunk buffer so `else { truncated = true; }` hits
+    let big = vec![b'a'; 20_000];
+    let (kept, truncated) = read_bounded_stream(std::io::Cursor::new(big), 8_192)
+        .await
+        .expect("multi-chunk bounded read");
+    assert_eq!(kept.len(), 8_192);
+    assert!(truncated);
+
+    // 4) wait_for_cancel: already true + false-then-true transition
+    let (tx_pre, mut rx_pre) = watch::channel(true);
+    wait_for_cancel(Some(&mut rx_pre)).await;
+    drop(tx_pre);
+
+    let (tx, mut rx) = watch::channel(false);
+    let waiter = tokio::spawn(async move {
+        wait_for_cancel(Some(&mut rx)).await;
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let _ = tx.send(false);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let _ = tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("wait_for_cancel wakes on true")
+        .expect("join ok");
+
+    // 5) execute_monitored_child rejects immediately when registration is pre-cancelled
+    let state = AntigravitySubagentState::default();
+    let mut reg = state.register("run-pre-cancelled-exec").unwrap();
+    assert!(state.cancel("run-pre-cancelled-exec"));
+    let cmd = Command::new("definitely-not-spawned-agy");
+    let err = execute_monitored_child(cmd, 15, Duration::from_secs(5), Some(&mut reg))
+        .await
+        .err()
+        .expect("pre-cancelled execute_monitored_child must fail before spawn");
+    assert!(err.contains("cancelled"), "{err}");
+    drop(reg);
+}

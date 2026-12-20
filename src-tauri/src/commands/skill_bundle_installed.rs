@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
@@ -14,6 +14,7 @@ use crate::canon::archive;
 use crate::canon::write_authority::{
     classify_target, may_write, WriteDecision, WriteSource, WriteTarget,
 };
+use crate::err_ctx::ResultCtxExt;
 
 use super::skill_bundle_io::load_trusted_publisher_keys;
 use super::skill_bundle_manifest::{
@@ -51,11 +52,6 @@ pub(crate) fn validate_clean_abs_path(raw: &str, label: &str) -> Result<PathBuf,
     if !path.is_absolute() {
         return Err(format!(
             "[skill_bundle] {label} must be an absolute path: {trimmed}"
-        ));
-    }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(format!(
-            "[skill_bundle] {label} must not contain parent traversal components"
         ));
     }
     // `components().collect()` 剥离任意尾部 `/`、`\`、`.`，同时完整保留盘符根 `C:\` 与 `/`。
@@ -182,12 +178,10 @@ fn extract_skill_ids_from_manifest(manifest: &SkillBundleManifest) -> Vec<String
 }
 
 fn collect_non_symlink_bundle_files(installed_dir: &Path) -> Result<Vec<String>, String> {
-    let root_meta = fs::symlink_metadata(installed_dir).map_err(|e| {
-        format!(
-            "[skill_bundle] installed bundle directory not accessible '{}': {e}",
-            installed_dir.display()
-        )
-    })?;
+    let root_meta = fs::symlink_metadata(installed_dir).ctx_quoted_path(
+        "[skill_bundle] installed bundle directory not accessible",
+        installed_dir,
+    )?;
     if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&root_meta) {
         return Err(format!(
             "[skill_bundle] symlink installed bundle directory rejected: {}",
@@ -203,8 +197,7 @@ fn collect_non_symlink_bundle_files(installed_dir: &Path) -> Result<Vec<String>,
 
     let mut disk_files: Vec<String> = Vec::new();
     for entry in WalkDir::new(installed_dir).follow_links(false) {
-        let entry =
-            entry.map_err(|e| format!("[skill_bundle] walk installed bundle failed: {e}"))?;
+        let entry = entry.ctx("[skill_bundle] walk installed bundle failed")?;
         if entry.depth() == 0 {
             continue;
         }
@@ -220,7 +213,7 @@ fn collect_non_symlink_bundle_files(installed_dir: &Path) -> Result<Vec<String>,
             let rel = entry
                 .path()
                 .strip_prefix(installed_dir)
-                .map_err(|e| format!("[skill_bundle] strip_prefix failed: {e}"))?
+                .ctx("[skill_bundle] strip_prefix failed")?
                 .to_string_lossy()
                 .replace('\\', "/");
             disk_files.push(rel);
@@ -268,12 +261,8 @@ fn verify_declared_bundle_files(
         for seg in file.path.split('/') {
             on_disk.push(seg);
         }
-        let meta = fs::symlink_metadata(&on_disk).map_err(|e| {
-            format!(
-                "[skill_bundle] declared file missing on disk '{}': {e}",
-                file.path
-            )
-        })?;
+        let meta = fs::symlink_metadata(&on_disk)
+            .ctx_quoted("[skill_bundle] declared file missing on disk", &file.path)?;
         if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file()
         {
             return Err(format!(
@@ -282,7 +271,7 @@ fn verify_declared_bundle_files(
             ));
         }
         let bytes = fs::read(&on_disk)
-            .map_err(|e| format!("[skill_bundle] read '{}' failed: {e}", file.path))?;
+            .ctx_fmt(format_args!("[skill_bundle] read '{}' failed", file.path))?;
         if archive::block_hash(&bytes) != file.hash || bytes.len() as u64 != file.size {
             return Err(format!(
                 "[skill_bundle] per-file hash or size mismatch in installed bundle: {}",
@@ -301,6 +290,29 @@ fn verify_declared_bundle_files(
     Ok(actual.content_digest)
 }
 
+fn read_and_validate_manifest(dir: &Path) -> Result<(SkillBundleManifest, String), String> {
+    let manifest_path = dir.join(SKILL_BUNDLE_MANIFEST_FILE);
+    let manifest_meta = fs::symlink_metadata(&manifest_path).ctx_fmt(format_args!(
+        "[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} missing or unreadable in '{}'",
+        dir.display()
+    ))?;
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&manifest_meta)
+        || !manifest_meta.is_file()
+    {
+        return Err(format!(
+            "[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} must be a regular non-symlink file"
+        ));
+    }
+    let raw_manifest = fs::read(&manifest_path).ctx_fmt(format_args!(
+        "[skill_bundle] read {SKILL_BUNDLE_MANIFEST_FILE} failed"
+    ))?;
+    let manifest_sha256 = manifest_sha256_of(&raw_manifest);
+    let manifest: SkillBundleManifest =
+        serde_json::from_slice(&raw_manifest).ctx("[skill_bundle] manifest parse failed")?;
+    validate_manifest(&manifest)?;
+    Ok((manifest, manifest_sha256))
+}
+
 /// 对已安装技能包目录执行全量完整性与安全校验（零信任磁盘状态）：
 /// - 拒绝目录树任意层级的符号链接/重解析点；
 /// - 读取并校验 `manifest.json` 结构与 `manifest_sha256`；
@@ -311,35 +323,13 @@ pub(crate) fn verify_installed_bundle_dir(
     installed_dir: &Path,
 ) -> Result<VerifiedInstalledBundle, String> {
     let disk_files = collect_non_symlink_bundle_files(installed_dir)?;
-
-    let manifest_path = installed_dir.join(SKILL_BUNDLE_MANIFEST_FILE);
-    let manifest_meta = fs::symlink_metadata(&manifest_path).map_err(|e| {
-        format!(
-            "[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} missing or unreadable in '{}': {e}",
-            installed_dir.display()
-        )
-    })?;
-    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&manifest_meta)
-        || !manifest_meta.is_file()
-    {
-        return Err(format!(
-            "[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} must be a regular non-symlink file"
-        ));
-    }
-    let raw_manifest = fs::read(&manifest_path)
-        .map_err(|e| format!("[skill_bundle] read {SKILL_BUNDLE_MANIFEST_FILE} failed: {e}"))?;
-    let manifest_sha256 = manifest_sha256_of(&raw_manifest);
-    let manifest: SkillBundleManifest = serde_json::from_slice(&raw_manifest)
-        .map_err(|e| format!("[skill_bundle] manifest parse failed: {e}"))?;
-    validate_manifest(&manifest)?;
+    let (manifest, manifest_sha256) = read_and_validate_manifest(installed_dir)?;
 
     let skills_dir = installed_dir.join(SKILL_BUNDLE_SKILLS_DIR);
-    let skills_meta = fs::symlink_metadata(&skills_dir).map_err(|e| {
-        format!(
-            "[skill_bundle] {SKILL_BUNDLE_SKILLS_DIR}/ missing in '{}': {e}",
-            installed_dir.display()
-        )
-    })?;
+    let skills_meta = fs::symlink_metadata(&skills_dir).ctx_fmt(format_args!(
+        "[skill_bundle] {SKILL_BUNDLE_SKILLS_DIR}/ missing in '{}'",
+        installed_dir.display()
+    ))?;
     if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&skills_meta)
         || !skills_meta.is_dir()
     {
@@ -396,10 +386,9 @@ pub(crate) fn read_verified_review_receipt(
             "[skill_bundle] review receipt exceeds max size ({MAX_REVIEW_RECEIPT_BYTES} bytes)"
         ));
     }
-    let bytes = fs::read(&receipt_path)
-        .map_err(|e| format!("[skill_bundle] read review receipt failed: {e}"))?;
-    let receipt: SkillBundleReviewReceipt = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("[skill_bundle] review receipt JSON parse failed: {e}"))?;
+    let bytes = fs::read(&receipt_path).ctx("[skill_bundle] read review receipt failed")?;
+    let receipt: SkillBundleReviewReceipt =
+        serde_json::from_slice(&bytes).ctx("[skill_bundle] review receipt JSON parse failed")?;
     validate_review_receipt(
         &receipt,
         expected_id,
@@ -545,12 +534,10 @@ pub(crate) fn list_installed_impl_with_trusted_dirs(
     }
 
     let mut entries = Vec::new();
-    let id_iter = fs::read_dir(&bundles_root).map_err(|e| {
-        format!(
-            "[skill_bundle] read_dir '{}' failed: {e}",
-            bundles_root.display()
-        )
-    })?;
+    let id_iter = fs::read_dir(&bundles_root).ctx_fmt(format_args!(
+        "[skill_bundle] read_dir '{}' failed",
+        bundles_root.display()
+    ))?;
     for id_entry in id_iter {
         let id_entry = match id_entry {
             Ok(e) => e,
@@ -738,10 +725,10 @@ fn write_review_receipt(
         reviewer_note: clean_note,
     };
     let mut encoded = serde_json::to_vec_pretty(&receipt)
-        .map_err(|e| format!("[skill_bundle] serialize review receipt failed: {e}"))?;
+        .ctx("[skill_bundle] serialize review receipt failed")?;
     encoded.push(b'\n');
     crate::commands::fs::write_atomic_physical_bytes(receipt_path, &encoded)
-        .map_err(|e| format!("[skill_bundle] write review receipt failed: {e}"))?;
+        .ctx("[skill_bundle] write review receipt failed")?;
 
     Ok(SkillBundleReviewResult {
         ok: true,
@@ -760,26 +747,7 @@ fn revoke_review_receipt(
     receipt_path: &Path,
     receipt_path_display: String,
 ) -> Result<SkillBundleReviewResult, String> {
-    let manifest_path = dir.join(SKILL_BUNDLE_MANIFEST_FILE);
-    let manifest_meta = fs::symlink_metadata(&manifest_path).map_err(|e| {
-        format!(
-            "[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} missing or unreadable in '{}': {e}",
-            dir.display()
-        )
-    })?;
-    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&manifest_meta)
-        || !manifest_meta.is_file()
-    {
-        return Err(format!(
-            "[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} must be a regular non-symlink file"
-        ));
-    }
-    let raw_manifest = fs::read(&manifest_path)
-        .map_err(|e| format!("[skill_bundle] read {SKILL_BUNDLE_MANIFEST_FILE} failed: {e}"))?;
-    let manifest_sha256 = manifest_sha256_of(&raw_manifest);
-    let manifest: SkillBundleManifest = serde_json::from_slice(&raw_manifest)
-        .map_err(|e| format!("[skill_bundle] manifest parse failed: {e}"))?;
-    validate_manifest(&manifest)?;
+    let (manifest, manifest_sha256) = read_and_validate_manifest(dir)?;
 
     match fs::remove_file(receipt_path) {
         Ok(()) => {}
@@ -821,12 +789,10 @@ pub(crate) fn mark_reviewed_impl(
 
     assert_no_symlink_in_path_ancestors(&dir)?;
 
-    let dir_meta = fs::symlink_metadata(&dir).map_err(|e| {
-        format!(
-            "[skill_bundle] installed_dir does not exist or cannot be inspected '{}': {e}",
-            dir.display()
-        )
-    })?;
+    let dir_meta = fs::symlink_metadata(&dir).ctx_fmt(format_args!(
+        "[skill_bundle] installed_dir does not exist or cannot be inspected '{}'",
+        dir.display()
+    ))?;
     if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&dir_meta)
         || !dir_meta.is_dir()
     {
@@ -839,8 +805,7 @@ pub(crate) fn mark_reviewed_impl(
     let receipt_path = dir.join(SKILL_BUNDLE_REVIEW_RECEIPT_FILE);
     authorize_review_receipt_path(&receipt_path)?;
 
-    let _mutation =
-        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle]", " ")?;
 
     if let Ok(meta) = fs::symlink_metadata(&receipt_path) {
         if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {

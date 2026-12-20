@@ -12,10 +12,18 @@ use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 pub(crate) trait ResultCtxExt<T> {
     /// 映射为 `format!("{prefix}: {e}")`。
     fn ctx(self, prefix: &str) -> Result<T, String>;
+    /// 映射为 `format!("{prefix}: {e}")`（支持动态 `format_args!` 零闭包前缀）。
+    fn ctx_fmt(self, prefix: std::fmt::Arguments<'_>) -> Result<T, String>;
     /// 映射为 `format!("{prefix}{sep}{e}")`（用于中文 `：` 或自定义分隔符）。
     fn ctx_sep(self, prefix: &str, sep: &str) -> Result<T, String>;
+    /// 映射为 `format!("{prefix}{sep}{e}")`（支持动态 `format_args!` 零闭包前缀）。
+    fn ctx_sep_fmt(self, prefix: std::fmt::Arguments<'_>, sep: &str) -> Result<T, String>;
     /// 映射为 `format!("{prefix} {}: {e}", path.display())`。
     fn ctx_path(self, prefix: &str, path: &Path) -> Result<T, String>;
+    /// 映射为 `format!("{prefix} '{item}': {e}")`。
+    fn ctx_quoted(self, prefix: &str, item: &str) -> Result<T, String>;
+    /// 映射为 `format!("{prefix} '{}': {e}", path.display())`。
+    fn ctx_quoted_path(self, prefix: &str, path: &Path) -> Result<T, String>;
     /// 映射为 `e.to_string()`。
     fn ctx_str(self) -> Result<T, String>;
 }
@@ -23,6 +31,14 @@ pub(crate) trait ResultCtxExt<T> {
 impl<T, E: Display> ResultCtxExt<T> for Result<T, E> {
     #[inline]
     fn ctx(self, prefix: &str) -> Result<T, String> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(format!("{prefix}: {e}")),
+        }
+    }
+
+    #[inline]
+    fn ctx_fmt(self, prefix: std::fmt::Arguments<'_>) -> Result<T, String> {
         match self {
             Ok(v) => Ok(v),
             Err(e) => Err(format!("{prefix}: {e}")),
@@ -38,10 +54,34 @@ impl<T, E: Display> ResultCtxExt<T> for Result<T, E> {
     }
 
     #[inline]
+    fn ctx_sep_fmt(self, prefix: std::fmt::Arguments<'_>, sep: &str) -> Result<T, String> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(format!("{prefix}{sep}{e}")),
+        }
+    }
+
+    #[inline]
     fn ctx_path(self, prefix: &str, path: &Path) -> Result<T, String> {
         match self {
             Ok(v) => Ok(v),
             Err(e) => Err(format!("{prefix} {}: {e}", path.display())),
+        }
+    }
+
+    #[inline]
+    fn ctx_quoted(self, prefix: &str, item: &str) -> Result<T, String> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(format!("{prefix} '{item}': {e}")),
+        }
+    }
+
+    #[inline]
+    fn ctx_quoted_path(self, prefix: &str, path: &Path) -> Result<T, String> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(format!("{prefix} '{}': {e}", path.display())),
         }
     }
 
@@ -58,11 +98,21 @@ impl<T, E: Display> ResultCtxExt<T> for Result<T, E> {
 pub(crate) trait OptionCtxExt<T> {
     /// 将 `None` 转换为 `Err(msg.to_string())`。
     fn ok_or_msg(self, msg: &str) -> Result<T, String>;
+    /// 将 `None` 转换为 `Err(msg.to_string())`（支持动态 `format_args!` 零闭包消息）。
+    fn ok_or_fmt(self, msg: std::fmt::Arguments<'_>) -> Result<T, String>;
 }
 
 impl<T> OptionCtxExt<T> for Option<T> {
     #[inline]
     fn ok_or_msg(self, msg: &str) -> Result<T, String> {
+        match self {
+            Some(v) => Ok(v),
+            None => Err(msg.to_string()),
+        }
+    }
+
+    #[inline]
+    fn ok_or_fmt(self, msg: std::fmt::Arguments<'_>) -> Result<T, String> {
         match self {
             Some(v) => Ok(v),
             None => Err(msg.to_string()),
@@ -98,70 +148,5 @@ pub(crate) fn rwlock_write_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
-    #[test]
-    fn result_ctx_ext_preserves_ok_and_formats_errors() {
-        let ok: Result<i32, &str> = Ok(42);
-        assert_eq!(ok.ctx("prefix"), Ok(42));
-        let ok: Result<i32, &str> = Ok(42);
-        assert_eq!(ok.ctx_sep("prefix", "："), Ok(42));
-        let path = PathBuf::from("demo.txt");
-        let ok: Result<i32, &str> = Ok(42);
-        assert_eq!(ok.ctx_path("read", &path), Ok(42));
-        let ok: Result<i32, &str> = Ok(42);
-        assert_eq!(ok.ctx_str(), Ok(42));
-
-        let err: Result<i32, &str> = Err("boom");
-        assert_eq!(err.ctx("op failed"), Err("op failed: boom".to_string()));
-        let err: Result<i32, &str> = Err("boom");
-        assert_eq!(
-            err.ctx_sep("操作失败", "："),
-            Err("操作失败：boom".to_string())
-        );
-        let err: Result<i32, &str> = Err("boom");
-        assert_eq!(
-            err.ctx_path("open", &path),
-            Err("open demo.txt: boom".to_string())
-        );
-        let err: Result<i32, &str> = Err("boom");
-        assert_eq!(err.ctx_str(), Err("boom".to_string()));
-    }
-
-    #[test]
-    fn option_ctx_ext_handles_some_and_none() {
-        assert_eq!(Some(7).ok_or_msg("missing"), Ok(7));
-        let none: Option<i32> = None;
-        assert_eq!(none.ok_or_msg("missing"), Err("missing".to_string()));
-    }
-
-    #[test]
-    fn lock_helpers_cover_unpoisoned_and_poisoned_states() {
-        let mutex = Arc::new(Mutex::new(10));
-        assert_eq!(*lock_recover(&mutex), 10);
-        let m_clone = Arc::clone(&mutex);
-        let _ = std::panic::catch_unwind(move || {
-            let mut g = lock_recover(&m_clone);
-            *g = 20;
-            panic!("poison mutex");
-        });
-        assert_eq!(*lock_recover(&mutex), 20);
-
-        let rw = Arc::new(RwLock::new(30));
-        assert_eq!(*rwlock_read_recover(&rw), 30);
-        *rwlock_write_recover(&rw) = 31;
-        assert_eq!(*rwlock_read_recover(&rw), 31);
-        let rw_clone = Arc::clone(&rw);
-        let _ = std::panic::catch_unwind(move || {
-            let mut g = rwlock_write_recover(&rw_clone);
-            *g = 40;
-            panic!("poison rwlock");
-        });
-        assert_eq!(*rwlock_read_recover(&rw), 40);
-        *rwlock_write_recover(&rw) = 41;
-        assert_eq!(*rwlock_read_recover(&rw), 41);
-    }
-}
+#[path = "err_ctx_tests.rs"]
+mod tests;

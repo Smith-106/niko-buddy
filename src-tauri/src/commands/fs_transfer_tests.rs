@@ -293,6 +293,10 @@ fn do_copy_file_rejects_missing_dir_source_dir_dest_and_unsafe_paths() {
     })
     .expect_err("strict scope must deny temp dir copy");
     assert!(!scoped_err.is_empty());
+
+    // 无文件名的根路径目标必须被拒绝。
+    let root_dest = if cfg!(windows) { r"C:\" } else { "/" };
+    assert!(do_copy_file(&missing.to_string_lossy(), root_dest, false).is_err());
 }
 
 #[test]

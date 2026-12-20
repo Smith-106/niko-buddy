@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::StateQuery;
 
@@ -127,7 +128,7 @@ impl crate::mcp_server::registry::McpTool for ChapterBatchTool {
                 )
                 .await?;
             Ok(json!({
-                "tasks": started.get("tasks").cloned().unwrap_or_else(|| json!([])),
+                "tasks": started.get("tasks").cloned().unwrap_or(Value::Array(Vec::new())),
                 "started": started.get("started").cloned().unwrap_or(Value::Null),
                 "note": "每章一个 taskId，用 pipeline.status 逐个轮询；正文仍留在草稿区，需用户在应用内确认。",
             }))
@@ -176,12 +177,9 @@ fn verify_controlled_subdir_chain(
                         current.display()
                     )));
                 }
-                let canon = std::fs::canonicalize(&current).map_err(|e| {
-                    ToolError::internal(format!(
-                        "export.run: 无法解析导出目录 {}: {e}",
-                        current.display()
-                    ))
-                })?;
+                let canon = std::fs::canonicalize(&current)
+                    .ctx_path("export.run: 无法解析导出目录", &current)
+                    .map_err(ToolError::internal)?;
                 if !canon.starts_with(&anchored_parent) || canon == anchored_parent {
                     return Err(ToolError::permission(format!(
                         "export.run: 受控导出目录发生路径逃逸：{}",
@@ -297,12 +295,9 @@ fn resolve_absolute_export_path(
         }
     }
 
-    let existing_canon = std::fs::canonicalize(existing).map_err(|e| {
-        ToolError::internal(format!(
-            "export.run: 无法解析输出路径祖先 {}: {e}",
-            existing.display()
-        ))
-    })?;
+    let existing_canon = std::fs::canonicalize(existing)
+        .ctx_path("export.run: 无法解析输出路径祖先", existing)
+        .map_err(ToolError::internal)?;
     if !existing_canon.is_dir() {
         return Err(ToolError::invalid_params(format!(
             "export.run: 导出路径的父级不是目录：{}",
@@ -318,18 +313,12 @@ fn resolve_absolute_export_path(
     // 从已存在祖先逐级回溯到活动项目根，拒绝项目内任何符号链接或重解析点。
     let mut walk = existing;
     loop {
-        let walk_canon = std::fs::canonicalize(walk).map_err(|e| {
-            ToolError::internal(format!(
-                "export.run: 无法解析输出路径 {}: {e}",
-                walk.display()
-            ))
-        })?;
-        let meta = std::fs::symlink_metadata(walk).map_err(|e| {
-            ToolError::internal(format!(
-                "export.run: 无法检查输出路径 {}: {e}",
-                walk.display()
-            ))
-        })?;
+        let walk_canon = std::fs::canonicalize(walk)
+            .ctx_path("export.run: 无法解析输出路径", walk)
+            .map_err(ToolError::internal)?;
+        let meta = std::fs::symlink_metadata(walk)
+            .ctx_path("export.run: 无法检查输出路径", walk)
+            .map_err(ToolError::internal)?;
         if walk_canon == root {
             if is_symlink_or_reparse_point(&meta)
                 && walk
@@ -362,11 +351,13 @@ fn resolve_absolute_export_path(
     for part in missing_tail.into_iter().rev() {
         resolved_parent.push(part);
     }
-    let rel_from_root = resolved_parent.strip_prefix(root).map_err(|_| {
-        ToolError::permission(format!(
+    let rel_from_root = resolved_parent
+        .strip_prefix(root)
+        .ok()
+        .ok_or_fmt(format_args!(
             "export.run: 绝对输出路径必须位于活动项目的 backups/exports 目录内：{raw}"
         ))
-    })?;
+        .map_err(ToolError::permission)?;
     let mut rel_comps = rel_from_root.components();
     let in_backups = component_matches_dir_name(rel_comps.next(), "backups");
     let in_exports = component_matches_dir_name(rel_comps.next(), "exports");
@@ -389,7 +380,8 @@ fn verify_export_target_filename_and_freshness(candidate: &Path) -> Result<(), T
     let file_name = candidate
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| ToolError::invalid_params("export.run: 输出路径缺少有效文件名"))?;
+        .ok_or_msg("export.run: 输出路径缺少有效文件名")
+        .map_err(ToolError::invalid_params)?;
     if crate::agent_gate_policy::is_windows_reserved_device_name(file_name) {
         return Err(ToolError::invalid_params(format!(
             "export.run: 输出文件名不允许使用 Windows 保留设备名：{file_name}"
@@ -582,10 +574,12 @@ impl crate::mcp_server::registry::McpTool for ExportRunTool {
                 )
             })
             .await
-            .map_err(|e| ToolError::internal(format!("export.run 路径校验任务异常: {e}")))??;
+            .ctx("export.run 路径校验任务异常")
+            .map_err(ToolError::internal)??;
             let output = controlled
                 .to_str()
-                .ok_or_else(|| ToolError::internal("导出路径不是有效 UTF-8"))?
+                .ok_or_msg("导出路径不是有效 UTF-8")
+                .map_err(ToolError::internal)?
                 .to_string();
             let request = crate::canon::export::CanonExportRequest {
                 project_path,

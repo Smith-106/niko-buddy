@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::credential_vault::vault_get_secret;
-use crate::err_ctx::{lock_recover, ResultCtxExt};
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 use crate::mcp_transport::{self, EffectiveTransportPolicy, TransportConfig};
 
 /// MCP Streamable HTTP 协议版本头默认值（MCP 2025-06-18）。
@@ -235,7 +235,10 @@ fn sessions() -> std::sync::MutexGuard<'static, Option<HashMap<String, StoredRem
 }
 
 pub(crate) fn canonical_project_key(project_root: &Path) -> String {
-    let base = std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let base = match std::fs::canonicalize(project_root) {
+        Ok(p) => p,
+        Err(_) => project_root.to_path_buf(),
+    };
     let clean = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&base);
     let raw = clean.to_string_lossy();
     #[cfg(windows)]
@@ -283,9 +286,8 @@ pub(crate) fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpErr
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| {
-            McpError::Transport("remote endpoint must have a non-empty host".to_string())
-        })?;
+        .ok_or_msg("remote endpoint must have a non-empty host")
+        .map_err(McpError::Transport)?;
     let trimmed = raw_host.trim_end_matches('.');
     if trimmed.is_empty() {
         return Err(McpError::Transport(
@@ -297,11 +299,13 @@ pub(crate) fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpErr
     }
     if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         let without_zone = inner.split('%').next().unwrap_or(inner);
-        let v6 = without_zone.parse::<Ipv6Addr>().map_err(|_| {
-            McpError::Transport(format!(
+        let v6 = without_zone
+            .parse::<Ipv6Addr>()
+            .ok()
+            .ok_or_fmt(format_args!(
                 "remote endpoint has malformed IPv6 host: {raw_host}"
             ))
-        })?;
+            .map_err(McpError::Transport)?;
         return Ok(RemoteHost::Ip(IpAddr::V6(v6)));
     }
     if let Ok(v6) = trimmed.parse::<Ipv6Addr>() {
@@ -613,7 +617,8 @@ pub fn mcp_remote_request_with_timeout(
             .as_ref()
             .and_then(|map| map.get(&map_key).map(|s| s.session.clone()))
     }
-    .ok_or_else(|| McpError::NotConnected(format!("no open session for '{server}'")))?;
+    .ok_or_fmt(format_args!("no open session for '{server}'"))
+    .map_err(McpError::NotConnected)?;
 
     let config = mcp_transport::load_config_with_key(project_root, Some(&proj_key));
     let policy = config
@@ -724,7 +729,7 @@ pub fn mcp_remote_close(server_id: &str) -> Result<bool, McpError> {
 
 /// 已开启的会话数（面板用）。
 pub fn open_session_count() -> usize {
-    sessions().as_ref().map(|m| m.len()).unwrap_or(0)
+    sessions().as_ref().map_or(0, HashMap::len)
 }
 
 /// 指定项目下已开启的会话数。
@@ -732,8 +737,7 @@ pub fn open_session_count_for_project(project_root: &Path) -> usize {
     let prefix = format!("{}\0", canonical_project_key(project_root));
     sessions()
         .as_ref()
-        .map(|m| m.keys().filter(|k| k.starts_with(&prefix)).count())
-        .unwrap_or(0)
+        .map_or(0, |m| m.keys().filter(|k| k.starts_with(&prefix)).count())
 }
 
 /// 远程载荷入库门（C6）：先审后入库。
@@ -830,16 +834,19 @@ pub fn ingest_remote_payload(
 
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| McpError::Transport(format!("create dir failed: {e}")))?;
+            .ctx("create dir failed")
+            .map_err(McpError::Transport)?;
         crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_root, &target)
             .map_err(McpError::AuditBlocked)?;
         // 双保险：磁盘规范化后仍须在项目根内（防项目内 symlink 指向外部）。
         let parent_canon = parent
             .canonicalize()
-            .map_err(|e| McpError::Transport(format!("resolve parent failed: {e}")))?;
+            .ctx("resolve parent failed")
+            .map_err(McpError::Transport)?;
         let root_canon = project_root
             .canonicalize()
-            .map_err(|e| McpError::Transport(format!("resolve root failed: {e}")))?;
+            .ctx("resolve root failed")
+            .map_err(McpError::Transport)?;
         if !parent_canon.starts_with(&root_canon) {
             return Err(McpError::AuditBlocked(format!(
                 "target escapes project root after canonicalization: {}",
@@ -868,7 +875,8 @@ pub fn ingest_remote_payload(
         }
     }
     crate::commands::fs::write_atomic_physical_bytes(&target, payload.body.as_bytes())
-        .map_err(|e| McpError::Transport(format!("write failed: {e}")))?;
+        .ctx("write failed")
+        .map_err(McpError::Transport)?;
     Ok(target.to_string_lossy().to_string())
 }
 
@@ -1172,14 +1180,14 @@ pub mod api {
     /// 按计划发送一次请求（强制 SSRF 校验、DNS 钉扎、`no_proxy`、禁重定向、超时、Vault Bearer、限长）。
     #[cfg(test)]
     pub(super) async fn send_plan(plan: &RemoteRequestPlan) -> Result<String, McpError> {
-        send_plan_outcome(plan, false, false).await.map(|o| o.body)
+        Ok(send_plan_outcome(plan, false, false).await?.body)
     }
 
     #[cfg(test)]
     pub(super) async fn send_plan_allow_loopback_for_test(
         plan: &RemoteRequestPlan,
     ) -> Result<String, McpError> {
-        send_plan_outcome(plan, true, true).await.map(|o| o.body)
+        Ok(send_plan_outcome(plan, true, true).await?.body)
     }
 }
 

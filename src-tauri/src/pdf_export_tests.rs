@@ -1131,3 +1131,48 @@ fn unix_symlink_checks_reject_symlinked_paths_and_project_markers() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn wave3_pdf_export_edge_branches_and_api_path() {
+    // 1) canonicalize_existing_prefix on empty relative path
+    assert_eq!(canonicalize_existing_prefix(Path::new("")).unwrap(), None);
+
+    // 2) check_segments_outside_data_sections: `..` rejection and Windows drive segment skip
+    assert!(check_segments_outside_data_sections(&["..".to_string()], &[], "s").is_err());
+    assert!(check_segments_outside_data_sections(&["C:".to_string()], &[], "s").is_ok());
+
+    // 3) is_project_root_dir on empty path probes `.`
+    assert!(is_project_root_dir(Path::new("")).is_ok());
+
+    // 4) check_standalone_path_components rejects ParentDir directly
+    assert!(check_standalone_path_components(Path::new("a/../b.pdf"), "s").is_err());
+
+    // 5) assert_export_path_outside_data_sections with empty project_root
+    assert!(
+        assert_export_path_outside_data_sections(Path::new(""), Path::new("exports/a.pdf")).is_ok()
+    );
+
+    // 6) api::export_pdf blocking path (succeeds when pdfium is present, otherwise returns Render/Io error)
+    let base = temp_dir("api-w3");
+    let target = base.join("exports").join("api-w3.pdf");
+    let res = crate::fs_scope::with_test_scope_override(false, None, || {
+        tauri::async_runtime::block_on(api::export_pdf(
+            base.to_string_lossy().to_string(),
+            target.to_string_lossy().to_string(),
+            "Wave3".to_string(),
+            vec!["测试段落".to_string()],
+        ))
+    });
+    if pdfium_available() {
+        match res {
+            Ok(_) => {}
+            Err(err) => assert!(
+                err.contains("PDF_EXPORT_FONT_MISSING"),
+                "unexpected api::export_pdf err: {err}"
+            ),
+        }
+    } else {
+        assert!(res.is_err());
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

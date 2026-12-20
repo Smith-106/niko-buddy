@@ -877,3 +877,65 @@ fn snapshot_grants_cover_open_save_and_readonly_branches() {
     assert!(check_with_snapshot(&ro.join("a.bin"), Access::Read, &snap).is_ok());
     assert!(check_with_snapshot(&ro.join("a.bin"), Access::Write, &snap).is_err());
 }
+
+#[test]
+fn wave3b_fs_scope_guards_cover_roots_credentials_os_dirs_and_grant_types() {
+    // 1) is_exact_home_or_users_root: /users, /home, C:\Users
+    assert!(is_exact_home_or_users_root(&[
+        NormComponent::Root,
+        NormComponent::Normal("users".to_string()),
+    ]));
+    assert!(is_exact_home_or_users_root(&[
+        NormComponent::Root,
+        NormComponent::Normal("home".to_string()),
+    ]));
+    assert!(is_exact_home_or_users_root(&[
+        NormComponent::Prefix("c:".to_string()),
+        NormComponent::Root,
+        NormComponent::Normal("Users".to_string()),
+    ]));
+
+    // 2) assert_not_credential_dir: .config/gh, .config/gcloud, .config/op
+    for sub in ["gh", "gcloud", "op"] {
+        let comps = vec![
+            NormComponent::Root,
+            NormComponent::Normal("tmp".to_string()),
+            NormComponent::Normal(".config".to_string()),
+            NormComponent::Normal(sub.to_string()),
+        ];
+        assert!(assert_not_credential_dir(&comps, Path::new("/tmp/.config")).is_err());
+    }
+
+    // 3) assert_not_os_system_dir: Windows dir & SystemRoot/WINDIR env prefix
+    let win_comps = vec![
+        NormComponent::Prefix("c:".to_string()),
+        NormComponent::Root,
+        NormComponent::Normal("Windows".to_string()),
+        NormComponent::Normal("System32".to_string()),
+    ];
+    assert!(assert_not_os_system_dir(&win_comps, Path::new("C:\\Windows\\System32")).is_err());
+
+    let tmp = TempDir::new("wave3b-guards");
+    let file_path = tmp.path().join("plain.txt");
+    let dir_path = tmp.path().join("subdir");
+    let missing_path = tmp.path().join("future.txt");
+    let git_dir = tmp.path().join("repo").join(".git");
+    fs::write(&file_path, "hi").unwrap();
+    fs::create_dir_all(&dir_path).unwrap();
+    fs::create_dir_all(&git_dir).unwrap();
+
+    // 4) normalize_grant_target: mismatch File/Dir & missing NotFound allowed
+    assert!(normalize_grant_target(&file_path, GrantTargetKind::Dir).is_err());
+    assert!(normalize_grant_target(&dir_path, GrantTargetKind::File).is_err());
+    assert!(normalize_grant_target(&missing_path, GrantTargetKind::File).is_ok());
+
+    // 5) validate_project_root_with_app_dirs: traversal / file / valid dir
+    let trav = tmp.path().join("repo").join("..").join("subdir");
+    assert!(validate_project_root_with_app_dirs(&trav, None).is_err());
+    assert!(validate_project_root_with_app_dirs(&file_path, None).is_err());
+    assert!(validate_project_root_with_app_dirs(&dir_path, None).is_ok());
+
+    // 6) assert_safe_workspace_root_candidate rejects .git & allows normal temp dir
+    assert!(assert_safe_workspace_root_candidate(&git_dir).is_err());
+    assert!(assert_safe_workspace_root_candidate(&dir_path).is_ok());
+}

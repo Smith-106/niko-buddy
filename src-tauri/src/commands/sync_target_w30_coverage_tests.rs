@@ -646,3 +646,124 @@ fn def_w2_058_protected_zone_canonicalize_and_snapshot_probe_fail_closed() {
         .expect_err("non-directory snapshot path must fail closed");
     assert!(snap_err.contains("non-directory"), "{snap_err}");
 }
+
+#[tokio::test]
+async fn wave3b_sync_target_error_paths_preserve_context() {
+    let tmp = TempDirGuard::new("wave3b-errs");
+    let proj = tmp.root.join("UnconfiguredProj");
+    fs::create_dir_all(&proj).expect("proj");
+    let artifact = tmp.root.join("book.zip");
+    fs::write(&artifact, b"zip").expect("artifact");
+
+    // 1) push_configured / pull_configured 未配置项目错误路径
+    assert!(push_configured(&proj, &artifact, "dev", "20261220000000")
+        .await
+        .is_err());
+    assert!(pull_configured(&proj, "book", "dev", "20261220000000")
+        .await
+        .is_err());
+
+    // 2) push_staged: staging 为普通文件 / artifact 不存在
+    let target = W30MemoryTarget::new();
+    let staging_file = tmp.root.join("staging-is-file");
+    fs::write(&staging_file, b"x").expect("staging file");
+    let err_stage = push_staged(
+        &target,
+        &proj,
+        &staging_file,
+        &artifact,
+        "book.zip",
+        "book",
+        "dev",
+        "20261220000000",
+    )
+    .await
+    .expect_err("staging file fails create_dir_all");
+    assert!(err_stage.contains("create staging failed"), "{err_stage}");
+
+    let staging_dir = tmp.root.join("staging-dir");
+    let missing_art = tmp.root.join("missing.zip");
+    let err_copy = push_staged(
+        &target,
+        &proj,
+        &staging_dir,
+        &missing_art,
+        "missing.zip",
+        "book",
+        "dev",
+        "20261220000000",
+    )
+    .await
+    .expect_err("missing artifact fails copy");
+    assert!(err_copy.contains("stage artifact failed"), "{err_copy}");
+
+    // 3) stage_verified_pull_blocks: remote_staging 为普通文件
+    let remote_file = tmp.root.join("remote-is-file");
+    fs::write(&remote_file, b"x").expect("remote file");
+    let empty_manifest = archive::build_manifest(&tmp.root).expect("manifest");
+    let err_pull_stage =
+        stage_verified_pull_blocks(&target, &remote_file, "sync/book/rev-1", &empty_manifest)
+            .await
+            .expect_err("remote staging file fails");
+    assert!(
+        err_pull_stage.contains("create pull staging failed"),
+        "{err_pull_stage}"
+    );
+
+    // 4) prepare_pull_commit_dir / commit_pull_decision 写入冲突与快照清单失败
+    let remote_stage = tmp.root.join("RemoteStageErr");
+    fs::create_dir_all(&remote_stage).expect("remote stage");
+    fs::write(remote_stage.join("c.bin"), b"data").expect("c.bin");
+    let manifest = archive::build_manifest(&remote_stage).expect("manifest");
+    let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest bytes");
+    let ctx = PullCommitCtx {
+        project_path: &proj,
+        remote_staging: &remote_stage,
+        manifest_id: "story",
+        remote_revision: 3,
+        manifest: &manifest,
+        manifest_bytes: &manifest_bytes,
+        device_id: "dev-e",
+        timestamp: "20261220000001",
+        base_rev: None,
+        base_content_hash: None,
+        elapsed_ms: 1,
+    };
+
+    let target_file = proj.join(".novel/not-a-dir");
+    fs::create_dir_all(target_file.parent().unwrap()).expect("novel dir");
+    fs::write(&target_file, b"x").expect("not-a-dir");
+    let err_dir = prepare_pull_commit_dir(
+        &ctx,
+        &target_file,
+        &target_file.join(REMOTE_MANIFEST_FILE),
+        "snapshot",
+    )
+    .expect_err("target dir as file fails");
+    assert!(err_dir.contains("create snapshot dir failed"), "{err_dir}");
+
+    // 预建目录型 manifest.json 触发 write conflict / snapshot manifest failed
+    let conflict_dir = proj.join(".novel/.conflict-dev-e-20261220000001");
+    fs::create_dir_all(conflict_dir.join(REMOTE_MANIFEST_FILE)).expect("conflict manifest dir");
+    let snap_dir = proj.join(".novel/snapshots/remote-story-rev-3");
+    fs::create_dir_all(snap_dir.join(REMOTE_MANIFEST_FILE)).expect("snap manifest dir");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let e_conflict = commit_pull_decision(
+            &ctx,
+            PullDecision::KeepBoth {
+                conflict_name: ".conflict-dev-e-20261220000001".into(),
+            },
+        )
+        .expect_err("conflict manifest dir fails write");
+        assert!(
+            e_conflict.contains("write conflict manifest failed"),
+            "{e_conflict}"
+        );
+        let e_snap = commit_pull_decision(&ctx, PullDecision::Apply)
+            .expect_err("snapshot manifest dir fails write");
+        assert!(
+            e_snap.contains("write snapshot manifest failed"),
+            "{e_snap}"
+        );
+    });
+}

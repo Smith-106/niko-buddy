@@ -1081,3 +1081,233 @@ async fn canon_search_limit_not_starved_by_leading_known_by_or_digest_decoys() {
     let fts_ids: Vec<&str> = fts_hits.iter().map(|h| h.id.as_str()).collect();
     assert_eq!(fts_ids, ["valid-0", "valid-1"]);
 }
+
+#[test]
+fn pure_helpers_cover_sweep_engine_cache_and_safe_fts_edges() {
+    // 1) sweep_decay_params 空评测池 → mean_ndcg = 0.0
+    let empty_report = sweep_decay_params(&[], &[0.5], &[0.5], 5);
+    assert_eq!(empty_report.candidates.len(), 1);
+    assert_eq!(empty_report.candidates[0].mean_ndcg, 0.0);
+
+    // 2) CanonSearchEngine::config & search_with_temporal_proximity
+    let cfg = SearchConfig {
+        rrf_rank_const: 30.0,
+        decay_alpha: 0.2,
+        decay_beta: 0.8,
+        bfs_depth: 3,
+        cache_capacity: 64,
+    };
+    let engine = CanonSearchEngine::new(cfg.clone());
+    assert_eq!(engine.config().rrf_rank_const, 30.0);
+    let fts_items = vec![fts("e1", 0, Some(1))];
+    let vec_items = vec![vec_("e1", 0, Some(1))];
+    let plain =
+        engine.search_with_temporal_proximity(&fts_items, &vec_items, None, Some(1), None, None, 5);
+    assert_eq!(plain.len(), 1);
+    let mut edge_map = std::collections::HashMap::new();
+    edge_map.insert(
+        "e1".to_string(),
+        CanonEdge::new("e1", "a", "b", "knows", EdgeKind::WorldFact),
+    );
+    let prox = engine.search_with_temporal_proximity(
+        &fts_items,
+        &vec_items,
+        Some(&edge_map),
+        Some(1),
+        None,
+        None,
+        5,
+    );
+    assert_eq!(prox.len(), 1);
+
+    // 3) canonical_filter_key & CanonQueryCache clear/is_empty/remove_slot
+    let key_str = canonical_filter_key(&CanonEdgeFilter::default());
+    assert!(key_str.starts_with('{') && key_str.ends_with('}'));
+
+    let mut cache = CanonQueryCache::new(2);
+    assert!(cache.is_empty());
+    assert!(!cache.remove_slot(&key_str, Some(1)));
+    let ck = CacheKey {
+        filter_canonical: key_str.clone(),
+        at_chapter: Some(1),
+        canon_revision: 1,
+    };
+    cache.put(ck.clone(), plain.clone());
+    assert!(!cache.is_empty());
+    assert_eq!(cache.len(), 1);
+    assert!(cache.remove_slot(&key_str, Some(1)));
+    assert!(cache.is_empty());
+    cache.put(ck, plain);
+    cache.clear();
+    assert!(cache.is_empty());
+
+    // 4) extract_id_chapter_archived edge cases
+    assert!(extract_id_chapter_archived(CanonFtsTable::Entities, "{corrupt").is_none());
+    assert!(
+        extract_id_chapter_archived(CanonFtsTable::Entities, r#"{"canonical_name":"x"}"#).is_none()
+    );
+    assert!(extract_id_chapter_archived(CanonFtsTable::Entities, r#"{"id":"   "}"#).is_none());
+    assert_eq!(
+        extract_id_chapter_archived(
+            CanonFtsTable::Entities,
+            r#"{"id":"ent1","first_seen_chapter":3,"archived":true}"#
+        ),
+        Some(("ent1".to_string(), Some(3), true))
+    );
+    assert_eq!(
+        extract_id_chapter_archived(
+            CanonFtsTable::Episodes,
+            r#"{"id":"ep1","chapter_number":7}"#
+        ),
+        Some(("ep1".to_string(), Some(7), false))
+    );
+    assert_eq!(
+        extract_id_chapter_archived(CanonFtsTable::Edges, r#"{"id":"ed1","reference_time":9}"#),
+        Some(("ed1".to_string(), Some(9), false))
+    );
+    assert_eq!(
+        extract_id_and_chapter(CanonFtsTable::Edges, r#"{"id":"ed2","source_chapter":4}"#),
+        Some(("ed2".to_string(), Some(4)))
+    );
+
+    // 5) row_matches_safe_fts edge cases
+    assert!(!row_matches_safe_fts(CanonFtsTable::Entities, "{}", ""));
+    assert!(!row_matches_safe_fts(CanonFtsTable::Entities, "{}", "   "));
+    let ep_json = serde_json::to_string(&CanonEpisode {
+        id: "ep-1".to_string(),
+        chapter_number: 2,
+        entity_id: "alice".to_string(),
+        narrative_stage: "opening".to_string(),
+        reference_time: Some(2),
+        summary: "hero confronts shadow king".to_string(),
+        digest: "secret_digest".to_string(),
+        beat_hits: vec![],
+        tension_curve: vec![],
+        arc_closure: vec![],
+        hook_type: None,
+        conflict_caliber: None,
+        craft_meta: None,
+        narrative_mode: crate::canon::types::NarrativeMode::default_mode(),
+        archived: false,
+        embedding_model: None,
+        embedding_version: None,
+        evidence_span: None,
+    })
+    .unwrap();
+    assert!(row_matches_safe_fts(
+        CanonFtsTable::Episodes,
+        &ep_json,
+        "confronts"
+    ));
+    assert!(row_matches_safe_fts(
+        CanonFtsTable::Episodes,
+        &ep_json,
+        "shadow hero"
+    ));
+    assert!(!row_matches_safe_fts(
+        CanonFtsTable::Episodes,
+        &ep_json,
+        "secret_digest"
+    ));
+    assert!(!row_matches_safe_fts(
+        CanonFtsTable::Episodes,
+        &ep_json,
+        "..."
+    ));
+}
+
+#[tokio::test]
+async fn canon_search_handles_relative_open_missing_tables_and_non_finite_distance() {
+    assert!(CanonSearch::open("relative/not-abs").await.is_err());
+
+    let p = tmp_project();
+    let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
+    assert!(search
+        .ensure_fts_index("missing_tbl", "fts_text")
+        .await
+        .is_err());
+    assert!(search
+        .fts_query(CanonFtsTable::Entities, "Alice", 5)
+        .await
+        .is_err());
+    assert!(search
+        .fts_query_like(CanonFtsTable::Entities, "Alice", 5)
+        .await
+        .is_err());
+    assert!(search
+        .vector_query(CanonFtsTable::Entities, vec![1.0, 0.0], 5, "embedding")
+        .await
+        .is_err());
+    assert!(search
+        .fts_query(CanonFtsTable::Entities, "Alice", 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(search
+        .fts_query_like(CanonFtsTable::Entities, "Alice", 0)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // LanceDB rejects NaN vector inserts; verify rejection and valid-row vector_query
+    let db = search.connection();
+    let dim = 2i32;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("data", DataType::Utf8, false),
+        Field::new(
+            "embedding",
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), dim),
+            false,
+        ),
+    ]));
+    db.create_table(
+        CANON_TABLE_ENTITIES,
+        vec![RecordBatch::new_empty(schema.clone())],
+    )
+    .execute()
+    .await
+    .unwrap();
+    let table = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
+    let emb_nan: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        dim,
+        Arc::new(Float32Array::from(vec![f32::NAN, 0.0, 1.0, 0.0])),
+        None,
+    ));
+    let batch_nan = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(StringArray::from(vec![
+                Some(r#"{"id":"bad-nan","first_seen_chapter":1}"#),
+                Some(r#"{"id":"good-row","first_seen_chapter":2}"#),
+            ])),
+            emb_nan,
+        ],
+    )
+    .unwrap();
+    assert!(table.add(vec![batch_nan]).execute().await.is_err());
+
+    let emb: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        dim,
+        Arc::new(Float32Array::from(vec![1.0, 0.0])),
+        None,
+    ));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec![Some(
+                r#"{"id":"good-row","first_seen_chapter":2}"#,
+            )])),
+            emb,
+        ],
+    )
+    .unwrap();
+    table.add(vec![batch]).execute().await.unwrap();
+    let hits = search
+        .vector_query(CanonFtsTable::Entities, vec![1.0, 0.0], 10, "embedding")
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "good-row");
+}

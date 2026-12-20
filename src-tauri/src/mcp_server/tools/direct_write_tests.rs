@@ -407,3 +407,70 @@ async fn coverage_direct_write_tools_and_project_path_resolution() {
     let undone = UndoLastTool.call(&ctx, &json!({ "n": 2 })).await.unwrap();
     assert_eq!(undone["rolledBack"], 2);
 }
+
+#[test]
+fn wave3_direct_write_error_and_reconcile_edge_branches() {
+    let proj = TempProj::new("w3-edges");
+    let proj_str = proj.path().to_string_lossy().to_string();
+    let ch = proj.path().join("QM").join("chapters").join("edge.md");
+    let ch_str = ch.to_string_lossy().to_string();
+
+    // 1) Invalid virtual path (empty / traversal) fails before opening audit log
+    let err_path = direct_write(&proj_str, "chapter.write_direct", "", "x").unwrap_err();
+    assert!(err_path.message.contains("目标路径不合法"));
+
+    // 2) Missing project root fails canonical_project in direct_write & undo_direct_writes
+    let missing_proj = proj
+        .path()
+        .join("no-such-proj")
+        .to_string_lossy()
+        .to_string();
+    assert!(direct_write(&missing_proj, "chapter.write_direct", &ch_str, "x").is_err());
+    assert!(undo_direct_writes(&missing_proj, 1).is_err());
+
+    // 3) Target path is an existing directory -> write fails cleanly
+    let dir_target = proj.path().join("QM").join("chapters").join("dir-target");
+    std::fs::create_dir_all(&dir_target).unwrap();
+    let err_dir = direct_write(
+        &proj_str,
+        "chapter.write_direct",
+        &dir_target.to_string_lossy(),
+        "x",
+    )
+    .unwrap_err();
+    assert!(!err_dir.message.is_empty());
+
+    // 4) Reconcile skips malformed identity and handles invalid path / absent file hash
+    let (_, audit_path) = open_audit_log(proj.path()).unwrap();
+    let lines = [
+        json!({
+            "ts": "2026-12-17T00:00:01Z",
+            "kind": "undo_intent",
+            "path": ch_str,
+            "before_hash": "aaa",
+            "after_hash": "bbb",
+            "snapshot_ref": "snap-missing-disk"
+        }),
+        json!({
+            "ts": "2026-12-17T00:00:02Z",
+            "kind": "undo_intent",
+            "path": "C:/outside/escape.md",
+            "before_hash": "aaa",
+            "after_hash": "bbb",
+            "snapshot_ref": "snap-bad-target"
+        }),
+        json!({
+            "ts": "2026-12-17T00:00:03Z",
+            "kind": "direct_write",
+            "path": ch_str,
+            "snapshot_ref": 42
+        }),
+    ]
+    .iter()
+    .map(|v| serde_json::to_string(v).unwrap())
+    .collect::<Vec<_>>()
+    .join("\n");
+    std::fs::write(&audit_path, format!("{lines}\n")).unwrap();
+    let pending = read_direct_writes(proj.path()).expect("read ok");
+    assert_eq!(pending.len(), 1);
+}

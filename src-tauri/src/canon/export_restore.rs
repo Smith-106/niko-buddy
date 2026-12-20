@@ -59,14 +59,14 @@ pub(super) fn read_and_sanitize_canon_entry(
     path: &Path,
 ) -> Result<Vec<u8>, String> {
     let Some(kind) = canon_entry_sanitize_kind(entry_name) else {
-        return fs::read(path).ctx(&format!("读取 {} 失败", path.display()));
+        return fs::read(path).ctx_fmt(format_args!("读取 {} 失败", path.display()));
     };
     let cap = crate::commands::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
-    let file = fs::File::open(path).ctx(&format!("打开 {} 失败", path.display()))?;
+    let file = fs::File::open(path).ctx_fmt(format_args!("打开 {} 失败", path.display()))?;
     let mut raw = Vec::new();
     std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
         .read_to_end(&mut raw)
-        .ctx(&format!("读取 {} 失败", path.display()))?;
+        .ctx_fmt(format_args!("读取 {} 失败", path.display()))?;
     match kind {
         CanonSanitizeKind::StrictJson => {
             crate::commands::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
@@ -93,7 +93,8 @@ pub(super) fn sanitize_staged_canon_files(staging_root: &Path) -> Result<(), Str
             continue;
         }
         let sanitized = read_and_sanitize_canon_entry(&entry_name, &path)?;
-        fs::write(&path, sanitized).ctx(&format!("写入脱敏暂存文件 {} 失败", path.display()))?;
+        fs::write(&path, sanitized)
+            .ctx_fmt(format_args!("写入脱敏暂存文件 {} 失败", path.display()))?;
     }
     Ok(())
 }
@@ -238,7 +239,8 @@ fn extract_entries_to_staging<R: tauri::Runtime>(
             }
         };
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).ctx(&format!("创建目录 {} 失败", parent.display()))?;
+            fs::create_dir_all(parent)
+                .ctx_fmt(format_args!("创建目录 {} 失败", parent.display()))?;
         }
         let data = read_entry_bytes(
             archive,
@@ -248,7 +250,8 @@ fn extract_entries_to_staging<R: tauri::Runtime>(
             total_uncompressed,
             MAX_TOTAL_UNCOMPRESSED_BYTES,
         )?;
-        fs::write(&target, &data).ctx(&format!("写入暂存文件 {} 失败", target.display()))?;
+        fs::write(&target, &data)
+            .ctx_fmt(format_args!("写入暂存文件 {} 失败", target.display()))?;
         staged_files += 1;
         // ③-3：解压进度（current=已解压文件数, total=包内条目数, message=条目名）。
         emit_canon_progress_for(
@@ -405,58 +408,65 @@ pub(super) struct ReplaceOutcome {
 /// BLOCKING-1 铁律：v2 恢复 `wiki/` 时优先替换现存 `{project}/QM`，
 /// 否则若 `{project}/wiki` 存在则替换 `wiki/`，两者皆无（仅 `ErrorKind::NotFound`）默认写 `{project}/QM`；
 /// 任意非 `NotFound` 元数据错误一律 fail-closed 中止恢复。
+fn inspect_wiki_candidate(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
+                    path.display()
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "安全拦截：恢复目标 {} 已存在但不是目录，已中止恢复",
+                    path.display()
+                ));
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "检查恢复目标 {} 失败，已中止恢复: {e}",
+            path.display()
+        )),
+    }
+}
+
 pub(super) fn resolve_wiki_restore_target(project: &Path) -> Result<PathBuf, String> {
     let qm = project.join(QM_REL);
-    match fs::symlink_metadata(&qm) {
-        Ok(meta) => {
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                return Err(format!(
-                    "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
-                    qm.display()
-                ));
-            }
-            if !meta.is_dir() {
-                return Err(format!(
-                    "安全拦截：恢复目标 {} 已存在但不是目录，已中止恢复",
-                    qm.display()
-                ));
-            }
-            return Ok(qm);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(format!(
-                "检查恢复目标 {} 失败，已中止恢复: {e}",
-                qm.display()
-            ));
-        }
+    if inspect_wiki_candidate(&qm)? {
+        return Ok(qm);
     }
     let legacy = project.join(LEGACY_WIKI_REL);
-    match fs::symlink_metadata(&legacy) {
-        Ok(meta) => {
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                return Err(format!(
-                    "安全拦截：恢复目标 {} 为符号链接或重解析点，已中止恢复",
-                    legacy.display()
-                ));
-            }
-            if !meta.is_dir() {
-                return Err(format!(
-                    "安全拦截：恢复目标 {} 已存在但不是目录，已中止恢复",
-                    legacy.display()
-                ));
-            }
-            return Ok(legacy);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(format!(
-                "检查恢复目标 {} 失败，已中止恢复: {e}",
-                legacy.display()
-            ));
-        }
+    if inspect_wiki_candidate(&legacy)? {
+        return Ok(legacy);
     }
     Ok(qm)
+}
+
+fn ensure_not_symlink_dir(
+    path: &Path,
+    label: &str,
+    symlink_suffix: &str,
+) -> Result<(), ReplaceOutcome> {
+    match check_symlink_or_reparse_point(path) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(ReplaceOutcome {
+            error: Some(format!(
+                "安全拦截：{label} {} {symlink_suffix}，已中止替换",
+                path.display()
+            )),
+            ..Default::default()
+        }),
+        Err(e) => Err(ReplaceOutcome {
+            error: Some(format!(
+                "检查{label} {} 失败，已中止替换: {e}",
+                path.display()
+            )),
+            ..Default::default()
+        }),
+    }
 }
 
 type PlannedSwap = (RestoreComponentKind, PathBuf, PathBuf, PathBuf);
@@ -469,48 +479,12 @@ fn build_replace_plan(
     stamp: &str,
 ) -> Result<Vec<PlannedSwap>, ReplaceOutcome> {
     // BLOCKING-R2-02：在构建计划或创建目录前，先确认项目根与 backups_root 及其祖先链不含符号链接/重解析点。
-    match check_symlink_or_reparse_point(project) {
-        Ok(false) => {}
-        Ok(true) => {
-            return Err(ReplaceOutcome {
-                error: Some(format!(
-                    "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止替换",
-                    project.display()
-                )),
-                ..Default::default()
-            });
-        }
-        Err(e) => {
-            return Err(ReplaceOutcome {
-                error: Some(format!(
-                    "检查项目根目录 {} 失败，已中止替换: {e}",
-                    project.display()
-                )),
-                ..Default::default()
-            });
-        }
-    }
-    match check_symlink_or_reparse_point(backups_root) {
-        Ok(false) => {}
-        Ok(true) => {
-            return Err(ReplaceOutcome {
-                error: Some(format!(
-                    "安全拦截：备份暂存根目录 {} 或其祖先链含符号链接或重解析点，已中止替换",
-                    backups_root.display()
-                )),
-                ..Default::default()
-            });
-        }
-        Err(e) => {
-            return Err(ReplaceOutcome {
-                error: Some(format!(
-                    "检查备份暂存根目录 {} 失败，已中止替换: {e}",
-                    backups_root.display()
-                )),
-                ..Default::default()
-            });
-        }
-    }
+    ensure_not_symlink_dir(project, "项目根目录", "为符号链接或重解析点")?;
+    ensure_not_symlink_dir(
+        backups_root,
+        "备份暂存根目录",
+        "或其祖先链含符号链接或重解析点",
+    )?;
     if let Err(e) = assert_no_symlink_in_ancestors(project, backups_root) {
         return Err(ReplaceOutcome {
             error: Some(format!(

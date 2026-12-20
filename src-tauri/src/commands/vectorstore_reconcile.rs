@@ -20,6 +20,7 @@ use lancedb::Table;
 use serde::{Deserialize, Serialize};
 
 use super::vectorstore::ChunkUpsertInput;
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 /// 启动对账豁免的非普通 Wiki 页面命名空间前缀（社区摘要及其历史前缀）。
 ///
@@ -322,9 +323,7 @@ fn pending_queue_lock(project_path: &str) -> Arc<Mutex<()>> {
     } else {
         path
     };
-    let mut locks = PENDING_QUEUE_LOCKS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut locks = lock_recover(&PENDING_QUEUE_LOCKS);
     Arc::clone(locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
@@ -379,13 +378,11 @@ fn write_reconcile_pending_unlocked(
         }
     } else {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("create pending dir: {e}"))?;
+            std::fs::create_dir_all(dir).ctx("create pending dir")?;
         }
         let mut text = String::new();
         for e in entries {
-            text.push_str(
-                &serde_json::to_string(e).map_err(|err| format!("serialize pending: {err}"))?,
-            );
+            text.push_str(&serde_json::to_string(e).ctx("serialize pending")?);
             text.push('\n');
         }
         crate::commands::fs::write_atomic_physical_bytes(path, text.as_bytes())
@@ -398,7 +395,7 @@ where
     F: FnOnce(&mut Vec<ReconcilePendingEntry>) -> Result<R, String>,
 {
     let lock = pending_queue_lock(project_path);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_recover(&lock);
     let mut entries = try_read_reconcile_pending_unlocked(project_path)?;
     let before = entries.clone();
     let result = f(&mut entries)?;
@@ -412,7 +409,7 @@ where
 /// must never block or poison the reconcile).
 pub(crate) fn read_reconcile_pending(project_path: &str) -> Vec<ReconcilePendingEntry> {
     let lock = pending_queue_lock(project_path);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_recover(&lock);
     read_reconcile_pending_unlocked(project_path)
 }
 
@@ -424,7 +421,7 @@ pub(crate) fn write_reconcile_pending(
     entries: &[ReconcilePendingEntry],
 ) -> Result<(), String> {
     let lock = pending_queue_lock(project_path);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_recover(&lock);
     write_reconcile_pending_unlocked(project_path, entries)
 }
 
@@ -473,7 +470,7 @@ where
 {
     tokio::task::spawn_blocking(move || update_reconcile_pending(&project_path, f))
         .await
-        .map_err(|e| format!("reconcile pending task failed: {e}"))?
+        .ctx("reconcile pending task failed")?
 }
 
 /// 在异步上下文中经由 `spawn_blocking` 尽最大努力追加待对账条目（幂等，不掩盖原始写入错误）。
@@ -571,12 +568,8 @@ async fn scan_table_page_counts(table: &Table) -> Result<HashMap<String, usize>,
         .select(Select::columns(&["page_id"]))
         .execute()
         .await
-        .map_err(|e| format!("Scan error: {e}"))?;
-    while let Some(batch) = stream
-        .try_next()
-        .await
-        .map_err(|e| format!("Collect scan error: {e}"))?
-    {
+        .ctx("Scan error")?;
+    while let Some(batch) = stream.try_next().await.ctx("Collect scan error")? {
         let page_ids = batch
             .column_by_name("page_id")
             .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -605,12 +598,8 @@ pub async fn scan_distinct_page_ids(project_path: &str) -> Result<HashSet<String
         .select(Select::columns(&["page_id"]))
         .execute()
         .await
-        .map_err(|e| format!("Scan error: {e}"))?;
-    while let Some(batch) = stream
-        .try_next()
-        .await
-        .map_err(|e| format!("Collect scan error: {e}"))?
-    {
+        .ctx("Scan error")?;
+    while let Some(batch) = stream.try_next().await.ctx("Collect scan error")? {
         let page_ids = batch
             .column_by_name("page_id")
             .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -645,12 +634,8 @@ pub(super) async fn scan_existing_page_ids_for_pages(
             .select(Select::columns(&["page_id"]))
             .execute()
             .await
-            .map_err(|e| format!("Scan error: {e}"))?;
-        while let Some(batch) = stream
-            .try_next()
-            .await
-            .map_err(|e| format!("Collect scan error: {e}"))?
-        {
+            .ctx("Scan error")?;
+        while let Some(batch) = stream.try_next().await.ctx("Collect scan error")? {
             let col = batch
                 .column_by_name("page_id")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -679,13 +664,9 @@ pub(crate) async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualC
         .select(Select::columns(&["page_id", "chunk_index"]))
         .execute()
         .await
-        .map_err(|e| format!("Scan error: {e}"))?;
+        .ctx("Scan error")?;
     let mut out: Vec<ActualChunk> = Vec::new();
-    while let Some(batch) = stream
-        .try_next()
-        .await
-        .map_err(|e| format!("Collect scan error: {e}"))?
-    {
+    while let Some(batch) = stream.try_next().await.ctx("Collect scan error")? {
         collect_actual_chunk_batch(&batch, &mut out)?;
     }
     Ok(out)
@@ -711,12 +692,8 @@ pub async fn scan_actual_chunks_for_pages(
             .select(Select::columns(&["page_id", "chunk_index"]))
             .execute()
             .await
-            .map_err(|e| format!("Scan error: {e}"))?;
-        while let Some(batch) = stream
-            .try_next()
-            .await
-            .map_err(|e| format!("Collect scan error: {e}"))?
-        {
+            .ctx("Scan error")?;
+        while let Some(batch) = stream.try_next().await.ctx("Collect scan error")? {
             collect_actual_chunk_batch(&batch, &mut out)?;
         }
     }
@@ -767,10 +744,7 @@ pub(super) async fn build_startup_reconcile_workset(
     if let Some(table) =
         open_table_v2_if_exists(project_path, crate::fs_scope::Access::Write).await?
     {
-        let total_rows = table
-            .count_rows(None)
-            .await
-            .map_err(|e| format!("Count rows error: {e}"))?;
+        let total_rows = table.count_rows(None).await.ctx("Count rows error")?;
         if total_rows == 0 {
             re_provision_pages.extend(expected_by_page.keys().cloned());
         } else {
@@ -866,129 +840,5 @@ pub(super) async fn measure_post_reconcile_drift(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tmp_dir(tag: &str) -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("vs-reconcile-{tag}-{ts}-{id}"));
-        std::fs::create_dir_all(&p).unwrap();
-        p
-    }
-
-    #[test]
-    fn concurrent_pending_appends_updates_and_reads_never_lose_or_corrupt_entries() {
-        let dir = tmp_dir("stress");
-        let pp = dir.to_string_lossy().to_string();
-        let pp_slash = pp.replace('\\', "/");
-        let pp_backslash = pp.replace('/', "\\");
-
-        // 预置将被部分并发清理的条目
-        write_reconcile_pending(
-            &pp,
-            &[
-                ReconcilePendingEntry {
-                    page_id: "seed-consume".into(),
-                    digest: "d-seed-consume".into(),
-                    ts: "2026-01-01T00:00:00Z".into(),
-                },
-                ReconcilePendingEntry {
-                    page_id: "seed-keep".into(),
-                    digest: "d-seed-keep".into(),
-                    ts: "2026-01-01T00:00:00Z".into(),
-                },
-            ],
-        )
-        .unwrap();
-
-        let barrier = Arc::new(std::sync::Barrier::new(10));
-        let mut handles = Vec::new();
-
-        // 6 个写入线程（交替使用正反斜杠与大小写混合路径，验证项目级锁键归并）
-        for t in 0..6usize {
-            let b = Arc::clone(&barrier);
-            let p_variant = if t % 2 == 0 {
-                format!("{pp_slash}/")
-            } else if cfg!(windows) {
-                pp_backslash.to_uppercase()
-            } else {
-                pp_backslash.clone()
-            };
-            handles.push(std::thread::spawn(move || {
-                b.wait();
-                for k in 0..15usize {
-                    let page_id = format!("page-{t}-{k}");
-                    let digest = format!("digest-{t}-{k}");
-                    append_reconcile_pending(&p_variant, &page_id, &digest);
-                    // 重复幂等追加
-                    append_reconcile_pending(&p_variant, &page_id, &digest);
-                }
-            }));
-        }
-
-        // 2 个清理线程（仅移除 seed-consume，绝不丢并发写入条目）
-        for _ in 0..2 {
-            let b = Arc::clone(&barrier);
-            let p_clone = pp.clone();
-            handles.push(std::thread::spawn(move || {
-                b.wait();
-                for _ in 0..10 {
-                    update_reconcile_pending(&p_clone, |entries| {
-                        entries.retain(|e| e.page_id != "seed-consume");
-                        Ok(())
-                    })
-                    .unwrap();
-                }
-            }));
-        }
-
-        // 2 个并发读取线程，校验任意时刻文件均可完整解析
-        for _ in 0..2 {
-            let b = Arc::clone(&barrier);
-            let p_clone = pp.clone();
-            handles.push(std::thread::spawn(move || {
-                b.wait();
-                for _ in 0..25 {
-                    let raw_path = reconcile_pending_path(&p_clone);
-                    if let Ok(text) = std::fs::read_to_string(&raw_path) {
-                        for line in text.lines() {
-                            assert!(
-                                serde_json::from_str::<ReconcilePendingEntry>(line).is_ok(),
-                                "pending file line must always be valid JSON: {line}"
-                            );
-                        }
-                    }
-                    let _ = read_reconcile_pending(&p_clone);
-                }
-            }));
-        }
-
-        for h in handles {
-            h.join().unwrap();
-        }
-
-        let final_entries = read_reconcile_pending(&pp);
-        assert_eq!(final_entries.len(), 6 * 15 + 1);
-        assert!(!final_entries.iter().any(|e| e.page_id == "seed-consume"));
-        assert!(final_entries.iter().any(|e| e.page_id == "seed-keep"));
-        for t in 0..6usize {
-            for k in 0..15usize {
-                let page_id = format!("page-{t}-{k}");
-                let digest = format!("digest-{t}-{k}");
-                assert_eq!(
-                    final_entries
-                        .iter()
-                        .filter(|e| e.page_id == page_id && e.digest == digest)
-                        .count(),
-                    1
-                );
-            }
-        }
-    }
-}
+#[path = "vectorstore_reconcile_tests.rs"]
+mod tests;

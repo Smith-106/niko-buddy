@@ -154,14 +154,12 @@ where
     // 段级卫生守卫（纵深防御）：先拒绝再段替换，替换目标段均为安全常量。
     reject_unsafe_storage_path(&normalized)?;
 
-    let check_exists = |target: &str, exists_fn: &mut F| -> Result<bool, String> {
-        exists_fn(Path::new(target))
-            .map_err(|e| format!("Failed to check path existence for '{target}': {e}"))
-    };
-
     // 先尝试替换所有 .llm-wiki → .niko-buddy（可能有多个嵌套）
     if let Some(candidate) = replace_all_path_segments(&normalized, LEGACY_META_DIR, META_DIR) {
-        if check_exists(&candidate, &mut exists_fn)? || !check_exists(&normalized, &mut exists_fn)?
+        if exists_fn(Path::new(&candidate))
+            .ctx_quoted("Failed to check path existence for", &candidate)?
+            || !exists_fn(Path::new(&normalized))
+                .ctx_quoted("Failed to check path existence for", &normalized)?
         {
             return Ok(candidate);
         }
@@ -171,7 +169,10 @@ where
     if let Some(candidate) =
         replace_all_path_segments(&normalized, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR)
     {
-        if check_exists(&candidate, &mut exists_fn)? || !check_exists(&normalized, &mut exists_fn)?
+        if exists_fn(Path::new(&candidate))
+            .ctx_quoted("Failed to check path existence for", &candidate)?
+            || !exists_fn(Path::new(&normalized))
+                .ctx_quoted("Failed to check path existence for", &normalized)?
         {
             return Ok(candidate);
         }
@@ -282,7 +283,7 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
             e if OFFICE_EXTS.contains(&e) => extract_office_text(&path, e),
             e if IMAGE_EXTS.contains(&e) => {
                 let size = fs::metadata(&path)
-                    .map_err(|err| format!("Failed to stat image file '{}': {}", path, err))?
+                    .ctx_quoted("Failed to stat image file", &path)?
                     .len();
                 Ok(format!(
                     "[Image: {} ({:.1} KB)]",
@@ -292,7 +293,7 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
             }
             e if MEDIA_EXTS.contains(&e) => {
                 let size = fs::metadata(&path)
-                    .map_err(|err| format!("Failed to stat media file '{}': {}", path, err))?
+                    .ctx_quoted("Failed to stat media file", &path)?
                     .len();
                 Ok(format!(
                     "[Media: {} ({:.1} MB)]",
@@ -383,8 +384,7 @@ fn is_plain_text_ext(ext: &str) -> bool {
 }
 
 fn read_plain_text_file(path: &str) -> Result<String, String> {
-    let bytes =
-        fs::read(path).map_err(|e| format!("Failed to read text file '{}': {}", path, e))?;
+    let bytes = fs::read(path).ctx_quoted("Failed to read text file", path)?;
     Ok(decode_plain_text_bytes(bytes))
 }
 
@@ -454,8 +454,7 @@ fn write_cache(original: &Path, text: &str) -> Result<(), String> {
     }
     if let Some(parent) = cache_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         let _ = check_target_not_symlink_or_reparse(parent, "cache dir")?;
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create cache dir '{}': {}", parent.display(), e))?;
+        fs::create_dir_all(parent).ctx_quoted_path("Failed to create cache dir", parent)?;
         let _ = check_target_not_symlink_or_reparse(parent, "cache dir")?;
     }
     let _ = check_target_not_symlink_or_reparse(&cache_path, "cache file")?;
@@ -509,12 +508,10 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
         let _mutation = lock_file_mutation_path(p)?;
         guard_write(p, &path, WriteMode::Plain)?;
         if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
+            fs::create_dir_all(parent).ctx_quoted("Failed to create parent dirs for", &path)?;
         }
         file_sync::mark_app_write_path(p);
-        fs::write(&path, contents)
-            .map_err(|e| format!("Failed to write file '{}': {}", path, e))?;
+        fs::write(&path, contents).ctx_quoted("Failed to write file", &path)?;
         file_sync::mark_app_write_path(p);
         crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
         Ok(())
@@ -554,8 +551,7 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
             return Err(format!("Atomic write target has no file name: '{path}'"));
         }
         if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
+            fs::create_dir_all(parent).ctx_quoted("Failed to create parent dirs for", &path)?;
         }
 
         write_atomic_physical_bytes(p, contents.as_bytes())?;
@@ -770,8 +766,7 @@ fn build_tree(
         return Ok(vec![]);
     }
 
-    let read_dir = fs::read_dir(dir)
-        .map_err(|e| format!("Failed to read directory '{}': {}", dir.display(), e))?;
+    let read_dir = fs::read_dir(dir).ctx_quoted_path("Failed to read directory", dir)?;
     let mut entries: Vec<(fs::DirEntry, bool, Option<u64>)> = Vec::new();
     for entry_res in read_dir {
         if let Some(item) = inspect_tree_entry(entry_res, dir)? {
@@ -879,8 +874,7 @@ pub fn do_create_directory(path: &str) -> Result<(), String> {
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("Failed to create directory '{}': {}", path, e))
+        fs::create_dir_all(&path).ctx_quoted("Failed to create directory", &path)
     })
 }
 
@@ -914,8 +908,7 @@ pub struct FileBase64 {
 const MAX_BASE64_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 fn read_file_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let meta =
-        fs::metadata(path).map_err(|e| format!("Failed to stat '{}': {}", path.display(), e))?;
+    let meta = fs::metadata(path).ctx_quoted_path("Failed to stat", path)?;
     if meta.len() > max_bytes {
         return Err(format!(
             "File '{}' is too large for base64 read ({} bytes exceeds limit of {} bytes)",
@@ -924,12 +917,11 @@ fn read_file_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String
             max_bytes
         ));
     }
-    let file =
-        fs::File::open(path).map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    let file = fs::File::open(path).ctx_quoted_path("Failed to read", path)?;
     let mut bytes = Vec::with_capacity((meta.len().min(max_bytes)) as usize);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+        .ctx_quoted_path("Failed to read", path)?;
     if (bytes.len() as u64) > max_bytes {
         return Err(format!(
             "File '{}' is too large for base64 read (exceeded limit of {} bytes during read)",
@@ -990,7 +982,7 @@ pub fn do_file_exists(path: &str) -> Result<bool, String> {
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
         p.try_exists()
-            .map_err(|e| format!("Failed to check existence of '{}': {}", path, e))
+            .ctx_quoted("Failed to check existence of", &path)
     })
 }
 
@@ -1037,14 +1029,13 @@ pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
-        let metadata = fs::metadata(&path)
-            .map_err(|e| format!("Failed to get metadata for '{}': {}", path, e))?;
+        let metadata = fs::metadata(&path).ctx_quoted("Failed to get metadata for", &path)?;
         let modified = metadata
             .modified()
-            .map_err(|e| format!("Failed to get modified time for '{}': {}", path, e))?;
+            .ctx_quoted("Failed to get modified time for", &path)?;
         let duration = modified
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| format!("Time error for '{}': {}", path, e))?;
+            .ctx_quoted("Time error for", &path)?;
         Ok(duration.as_millis() as u64)
     })
 }
@@ -1064,8 +1055,7 @@ pub fn do_get_file_size(path: &str) -> Result<u64, String> {
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
-        let metadata = fs::metadata(&path)
-            .map_err(|e| format!("Failed to get metadata for '{}': {}", path, e))?;
+        let metadata = fs::metadata(&path).ctx_quoted("Failed to get metadata for", &path)?;
         Ok(metadata.len())
     })
 }
@@ -1084,14 +1074,13 @@ pub fn do_get_file_md5(path: &str) -> Result<String, String> {
         let p = Path::new(&path);
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
-        let mut file =
-            fs::File::open(&path).map_err(|e| format!("Failed to open file '{}': {}", path, e))?;
+        let mut file = fs::File::open(&path).ctx_quoted("Failed to open file", &path)?;
         let mut hasher = Md5::new();
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let read = file
                 .read(&mut buffer)
-                .map_err(|e| format!("Failed to read file '{}': {}", path, e))?;
+                .ctx_quoted("Failed to read file", &path)?;
             if read == 0 {
                 break;
             }
@@ -1109,8 +1098,8 @@ pub async fn get_file_md5(path: String) -> Result<String, String> {
 
 /// 打开系统原生文件/目录选择对话框，并在返回前授予精确 `FsScope` 权限（文件只读、目录子树读写）。
 #[tauri::command]
-pub async fn fs_pick_open(
-    app: tauri::AppHandle,
+pub async fn fs_pick_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     options: Option<FsPickOpenOptions>,
 ) -> Result<Option<FsPickOpenResult>, String> {
     crate::panic_guard::run_guarded_async("fs_pick_open", async move {
@@ -1122,8 +1111,8 @@ pub async fn fs_pick_open(
 
 /// 打开系统原生保存文件对话框，并在返回前仅授予选定目标文件精确的读写权限（绝不放行父目录）。
 #[tauri::command]
-pub async fn fs_pick_save(
-    app: tauri::AppHandle,
+pub async fn fs_pick_save<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     options: Option<FsPickSaveOptions>,
 ) -> Result<Option<String>, String> {
     crate::panic_guard::run_guarded_async("fs_pick_save", async move {

@@ -20,6 +20,7 @@ use crate::agent_gate_policy::{
     strip_trailing_entry_traversal,
 };
 use crate::commands::fs::write_atomic_physical_bytes;
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 
 const TRUSTED_WORKSPACES_SCHEMA_VERSION: u32 = 1;
 
@@ -343,16 +344,21 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
     let stripped = validate_basic_absolute_dir_syntax(raw)?;
     assert_no_symlink_or_reparse_in_scope(&stripped, None)?;
 
-    let meta = fs::symlink_metadata(&stripped).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => format!(
-            "Trusted workspace directory does not exist: '{}'",
-            stripped.display()
-        ),
-        _ => format!(
-            "Failed to inspect trusted workspace directory '{}': {e}",
-            stripped.display()
-        ),
-    })?;
+    let meta = match fs::symlink_metadata(&stripped) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(format!(
+                "Trusted workspace directory does not exist: '{}'",
+                stripped.display()
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect trusted workspace directory '{}': {e}",
+                stripped.display()
+            ));
+        }
+    };
     if metadata_is_symlink_or_reparse_point(&meta) {
         return Err(format!(
             "Symlink or reparse point rejected as trusted workspace: '{}'",
@@ -366,18 +372,10 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
         ));
     }
 
-    let canon = fs::canonicalize(&stripped).map_err(|e| {
-        format!(
-            "Failed to canonicalize trusted workspace '{}': {e}",
-            stripped.display()
-        )
-    })?;
-    let canon_meta = fs::metadata(&canon).map_err(|e| {
-        format!(
-            "Failed to verify canonicalized trusted workspace '{}': {e}",
-            canon.display()
-        )
-    })?;
+    let canon = fs::canonicalize(&stripped)
+        .ctx_quoted_path("Failed to canonicalize trusted workspace", &stripped)?;
+    let canon_meta = fs::metadata(&canon)
+        .ctx_quoted_path("Failed to verify canonicalized trusted workspace", &canon)?;
     if !canon_meta.is_dir() {
         return Err(format!(
             "Canonicalized trusted workspace path is not a directory: '{}'",
@@ -453,12 +451,10 @@ fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, St
     }
 
     let comps = if !missing_tail.is_empty() {
-        let canon_ancestor = fs::canonicalize(cursor).map_err(|e| {
-            format!(
-                "Failed to canonicalize protected directory ancestor '{}': {e}",
-                cursor.display()
-            )
-        })?;
+        let canon_ancestor = fs::canonicalize(cursor).ctx_quoted_path(
+            "Failed to canonicalize protected directory ancestor",
+            cursor,
+        )?;
         let mut resolved = strip_verbatim_prefix(&canon_ancestor);
         for seg in missing_tail.iter().rev() {
             resolved.push(seg);
@@ -628,22 +624,16 @@ impl TrustedWorkspacesStore {
                         config_path.display()
                     ));
                 }
-                let raw = fs::read_to_string(&config_path).map_err(|e| {
-                    format!(
-                        "Failed to read trusted workspaces config '{}': {e}",
-                        config_path.display()
-                    )
-                })?;
+                let raw = fs::read_to_string(&config_path)
+                    .ctx_quoted_path("Failed to read trusted workspaces config", &config_path)?;
                 if raw.trim().is_empty() {
                     Vec::new()
                 } else {
-                    let parsed: PersistedTrustedWorkspaces =
-                        serde_json::from_str(&raw).map_err(|e| {
-                            format!(
-                                "Malformed JSON in trusted workspaces config '{}': {e}",
-                                config_path.display()
-                            )
-                        })?;
+                    let parsed: PersistedTrustedWorkspaces = serde_json::from_str(&raw)
+                        .ctx_quoted_path(
+                            "Malformed JSON in trusted workspaces config",
+                            &config_path,
+                        )?;
                     let loaded = match parsed {
                         PersistedTrustedWorkspaces::Versioned(file) => file.roots,
                         PersistedTrustedWorkspaces::LegacyList(list) => list,
@@ -791,7 +781,7 @@ impl TrustedWorkspacesStore {
         let raw = candidate
             .as_ref()
             .to_str()
-            .ok_or_else(|| "Trusted workspace candidate path must be valid UTF-8".to_string())?;
+            .ok_or_msg("Trusted workspace candidate path must be valid UTF-8")?;
         let (_cand_display, cand_key) = canonicalize_existing_safe_dir(raw)?;
         let roots_snapshot = self.lock_roots().clone();
         Ok(self.matches_verified_roots(&roots_snapshot, &cand_key))
@@ -807,7 +797,7 @@ impl TrustedWorkspacesStore {
         let raw = candidate
             .as_ref()
             .to_str()
-            .ok_or_else(|| "Trusted workspace candidate path must be valid UTF-8".to_string())?;
+            .ok_or_msg("Trusted workspace candidate path must be valid UTF-8")?;
         let stripped = validate_basic_absolute_dir_syntax(raw)?;
         assert_no_symlink_or_reparse_in_scope(&stripped, None)?;
 
@@ -838,12 +828,10 @@ impl TrustedWorkspacesStore {
                         ));
                     };
                     missing_tail.push(name.to_os_string());
-                    cursor = cursor.parent().ok_or_else(|| {
-                        format!(
-                            "No existing ancestor directory for '{}'",
-                            stripped.display()
-                        )
-                    })?;
+                    cursor = cursor.parent().ok_or_fmt(format_args!(
+                        "No existing ancestor directory for '{}'",
+                        stripped.display()
+                    ))?;
                 }
                 Err(e) => {
                     return Err(format!(
@@ -856,7 +844,7 @@ impl TrustedWorkspacesStore {
 
         let cursor_str = cursor
             .to_str()
-            .ok_or_else(|| "Ancestor path must be valid UTF-8".to_string())?;
+            .ok_or_msg("Ancestor path must be valid UTF-8")?;
         let (mut resolved, _) = canonicalize_existing_safe_dir(cursor_str)?;
         for seg in missing_tail.iter().rev() {
             resolved.push(seg);
@@ -927,12 +915,8 @@ impl TrustedWorkspacesStore {
         assert_no_symlink_or_reparse_in_scope(config_path, None)?;
         if let Some(parent) = config_path.parent() {
             assert_no_symlink_or_reparse_in_scope(parent, None)?;
-            fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create trusted workspaces config dir '{}': {e}",
-                    parent.display()
-                )
-            })?;
+            fs::create_dir_all(parent)
+                .ctx_quoted_path("Failed to create trusted workspaces config dir", parent)?;
         }
         assert_no_symlink_or_reparse_in_scope(config_path, None)?;
         if let Ok(meta) = fs::symlink_metadata(config_path) {
@@ -949,16 +933,13 @@ impl TrustedWorkspacesStore {
             roots: roots.to_vec(),
         };
         let mut serialized = serde_json::to_string_pretty(&payload)
-            .map_err(|e| format!("Failed to serialize trusted workspaces config: {e}"))?;
+            .ctx("Failed to serialize trusted workspaces config")?;
         serialized.push('\n');
         write_atomic_physical_bytes(config_path, serialized.as_bytes())
     }
 
     fn lock_roots(&self) -> std::sync::MutexGuard<'_, Vec<CachedRootEntry>> {
-        match self.roots.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        lock_recover(&self.roots)
     }
 }
 

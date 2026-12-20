@@ -39,6 +39,9 @@ use crate::canon::write_authority::{
     classify_target, may_write, requires_snapshot, WriteDecision, WriteSource,
 };
 use crate::commands::fs::{write_atomic_physical_bytes, KNOWLEDGE_DIR};
+use crate::err_ctx::{
+    lock_recover, rwlock_read_recover, rwlock_write_recover, OptionCtxExt, ResultCtxExt,
+};
 
 /// 快照目录（项目相对）。
 pub const SNAPSHOTS_DIR: &str = ".novel/snapshots";
@@ -114,8 +117,7 @@ pub(super) fn canonical_project(project: &Path) -> Result<PathBuf, String> {
             project.display()
         ));
     }
-    let root = fs::canonicalize(&normalized)
-        .map_err(|e| format!("无法解析活动项目目录 {}: {e}", project.display()))?;
+    let root = fs::canonicalize(&normalized).ctx_path("无法解析活动项目目录", project)?;
     if !root.is_dir() {
         return Err(format!("活动项目不是目录：{}", root.display()));
     }
@@ -150,8 +152,7 @@ fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
             Err(e) => return Err(format!("无法检查路径 {}: {e}", existing.display())),
         }
     }
-    let mut resolved = fs::canonicalize(existing)
-        .map_err(|e| format!("无法解析路径 {}: {e}", existing.display()))?;
+    let mut resolved = fs::canonicalize(existing).ctx_path("无法解析路径", existing)?;
     if !missing.is_empty() && !resolved.is_dir() {
         return Err(format!("路径祖先不是目录：{}", resolved.display()));
     }
@@ -225,14 +226,17 @@ pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Resul
         root.join(target)
     };
     let candidate = rebase_onto_canonical_root(root, &candidate);
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, &candidate).map_err(|e| {
-        format!(
-            "目标实际路径不在活动项目内或含符号链接/重解析点（{}）：{e}",
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, &candidate).ctx_sep_fmt(
+        format_args!(
+            "目标实际路径不在活动项目内或含符号链接/重解析点（{}）",
             target.display()
-        )
-    })?;
-    let actual = resolve_existing_ancestor(&candidate)
-        .map_err(|e| format!("目标实际路径不在活动项目内（{}）：{e}", target.display()))?;
+        ),
+        "：",
+    )?;
+    let actual = resolve_existing_ancestor(&candidate).ctx_sep_fmt(
+        format_args!("目标实际路径不在活动项目内（{}）", target.display()),
+        "：",
+    )?;
     let relative = actual
         .strip_prefix(root)
         .map_err(|_| format!("目标实际路径不在活动项目内：{}", target.display()))?;
@@ -294,10 +298,14 @@ fn same_anchored_path(a: &Path, b: &Path) -> bool {
 
 /// 快照和 P3 审计只允许在规范项目根下的固定位置，不接受重定向。
 fn anchored_state_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, path)
-        .map_err(|e| format!("项目状态路径不可重定向（{}）：{e}", path.display()))?;
-    let resolved = resolve_existing_ancestor(path)
-        .map_err(|e| format!("项目状态路径不可重定向（{}）：{e}", path.display()))?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, path).ctx_sep_fmt(
+        format_args!("项目状态路径不可重定向（{}）", path.display()),
+        "：",
+    )?;
+    let resolved = resolve_existing_ancestor(path).ctx_sep_fmt(
+        format_args!("项目状态路径不可重定向（{}）", path.display()),
+        "：",
+    )?;
     if !same_anchored_path(resolved.as_path(), path) {
         return Err(format!("项目状态路径不可重定向：{}", path.display()));
     }
@@ -339,7 +347,7 @@ fn write_new_snapshot_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|e| format!("无法创建快照文件 {}: {e}", path.display()))?;
+        .ctx_path("无法创建快照文件", path)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     result.map_err(|e| {
@@ -356,17 +364,16 @@ fn write_new_snapshot_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// 目标不存在时仍会建快照（`existed=false`）——这很重要：新建文件的回滚动作是
 /// 删除，而"删除"这个动作本身也需要有记录才知道该删什么。
 pub fn create_snapshot(project: &Path, target: &Path) -> Result<SnapshotRef, String> {
-    let _snap_guard = SNAPSHOT_PRUNE_LOCK
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
+    let _snap_guard = rwlock_read_recover(&SNAPSHOT_PRUNE_LOCK);
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建快照目录 {}: {e}", dir.display()))?;
+    fs::create_dir_all(&dir).ctx_path("无法创建快照目录", &dir)?;
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(target, Some(&root))?;
     require_regular_file_if_present(target)?;
-    let target_text = target
-        .to_str()
-        .ok_or_else(|| format!("快照目标无法无损记录为文本：{}", target.display()))?;
+    let target_text = target.to_str().ok_or_fmt(format_args!(
+        "快照目标无法无损记录为文本：{}",
+        target.display()
+    ))?;
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -396,8 +403,7 @@ pub fn create_snapshot(project: &Path, target: &Path) -> Result<SnapshotRef, Str
         "ts_ms": now,
         "ts": chrono::Utc::now().to_rfc3339(),
     });
-    let meta_text =
-        serde_json::to_string_pretty(&meta).map_err(|e| format!("快照元数据序列化失败: {e}"))?;
+    let meta_text = serde_json::to_string_pretty(&meta).ctx("快照元数据序列化失败")?;
     let body = body_path(&dir, &id);
     write_new_snapshot_file(&body, &bytes)?;
     // 元数据采用临时文件 + fsync + rename 原子落盘，避免并发列举读到半写 JSON。
@@ -442,16 +448,17 @@ pub fn restore_snapshot(
         return Err("审计缺少有效的写入前后哈希，拒绝回滚".into());
     }
 
-    let _snap_guard = SNAPSHOT_PRUNE_LOCK
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
+    let _snap_guard = rwlock_read_recover(&SNAPSHOT_PRUNE_LOCK);
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
     let meta_file = state_file(&root, &meta_path(&dir, snapshot_id))?;
-    let meta_text = fs::read_to_string(&meta_file)
-        .map_err(|e| format!("找不到快照 {}（{}）: {e}", snapshot_id, meta_file.display()))?;
-    let meta: SnapshotMetadata = serde_json::from_str(&meta_text)
-        .map_err(|e| format!("快照元数据损坏 {snapshot_id}: {e}"))?;
+    let meta_text = fs::read_to_string(&meta_file).ctx_fmt(format_args!(
+        "找不到快照 {}（{}）",
+        snapshot_id,
+        meta_file.display()
+    ))?;
+    let meta: SnapshotMetadata =
+        serde_json::from_str(&meta_text).ctx_fmt(format_args!("快照元数据损坏 {snapshot_id}"))?;
     if meta.id != snapshot_id || !valid_sha256(&meta.hash) {
         return Err(format!("快照 {snapshot_id} 的元数据 id 或 hash 无效"));
     }
@@ -463,18 +470,17 @@ pub fn restore_snapshot(
             "快照 {snapshot_id} 的目标与审计目标不一致，拒绝回滚"
         ));
     }
-    let target_text = target
-        .to_str()
-        .ok_or_else(|| format!("回滚目标无法无损记录为文本：{}", target.display()))?;
+    let target_text = target.to_str().ok_or_fmt(format_args!(
+        "回滚目标无法无损记录为文本：{}",
+        target.display()
+    ))?;
 
     let body = state_file(&root, &body_path(&dir, snapshot_id))?;
-    let bytes = fs::read(&body).map_err(|e| {
-        format!(
-            "快照 {} 的内容文件缺失或不可读（{}）: {e}",
-            snapshot_id,
-            body.display()
-        )
-    })?;
+    let bytes = fs::read(&body).ctx_fmt(format_args!(
+        "快照 {} 的内容文件缺失或不可读（{}）",
+        snapshot_id,
+        body.display()
+    ))?;
     let actual = sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(&meta.hash) {
         return Err(format!(
@@ -493,8 +499,10 @@ pub fn restore_snapshot(
         ));
     }
 
-    let current = fs::read(&target)
-        .map_err(|e| format!("回滚冲突：目标 {} 不存在或无法回读: {e}", target.display()))?;
+    let current = fs::read(&target).ctx_fmt(format_args!(
+        "回滚冲突：目标 {} 不存在或无法回读",
+        target.display()
+    ))?;
     if !sha256_hex(&current).eq_ignore_ascii_case(expected_written_hash) {
         return Err(format!(
             "回滚冲突：{} 已不是审计中本次直写的内容，未改动目标",
@@ -505,7 +513,7 @@ pub fn restore_snapshot(
     if meta.existed {
         write_atomic_physical_bytes(&target, &bytes)?;
         let written = fs::read(&target)
-            .map_err(|e| format!("回滚后无法回读 {} 以校验: {e}", target.display()))?;
+            .ctx_fmt(format_args!("回滚后无法回读 {} 以校验", target.display()))?;
         if written != bytes {
             return Err(format!(
                 "回滚后校验失败：{} 的字节与快照不一致，请手工核对",
@@ -544,9 +552,7 @@ pub struct SnapshotEntry {
 
 /// 列出全部快照，按时间**降序**（最新在前）。
 pub fn list_snapshots(project: &Path) -> Result<Vec<SnapshotEntry>, String> {
-    let _snap_guard = SNAPSHOT_PRUNE_LOCK
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
+    let _snap_guard = rwlock_read_recover(&SNAPSHOT_PRUNE_LOCK);
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
     Ok(list_snapshot_entries_with_validity(&dir)?
@@ -683,16 +689,12 @@ fn list_snapshot_entries_with_validity(dir: &Path) -> Result<Vec<(SnapshotEntry,
 /// 规则：最多 [`MAX_SNAPSHOTS`] 个、最多 [`MAX_AGE_SECS`] 秒，先到者为准；
 /// **索引 0（最新有效快照）永不删除**，且元数据损坏的快照跳过自动裁剪（fail-closed）。
 pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, String> {
-    let _prune_guard = SNAPSHOT_PRUNE_LOCK
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let _prune_guard = rwlock_write_recover(&SNAPSHOT_PRUNE_LOCK);
     let root = canonical_project(project)?;
     let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
 
     let within_age_sweep_window = {
-        let map = last_age_sweep_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let map = lock_recover(last_age_sweep_map());
         map.get(&root).copied().is_some_and(|last| {
             now_ms >= last && now_ms.saturating_sub(last) < PRUNE_AGE_SWEEP_INTERVAL_MS
         })
@@ -737,9 +739,7 @@ pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, Strin
     }
 
     if !entries.is_empty() {
-        let mut map = last_age_sweep_map()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut map = lock_recover(last_age_sweep_map());
         if map.len() > 256 {
             map.clear();
         }

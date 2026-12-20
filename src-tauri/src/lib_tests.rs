@@ -227,3 +227,244 @@ fn setup_app_inner_and_lifecycle_handlers_work_with_mock_runtime() {
 fn show_startup_error_box_is_noop_on_non_windows() {
     show_startup_error_box("ignored on non-windows");
 }
+
+#[test]
+fn navigation_guard_plugin_and_focus_helper_work_with_mock_runtime() {
+    let _serial = global_test_serial();
+    let (app, _win) = build_mock_app(|b| b.plugin(navigation_guard_plugin()));
+    let mut focused = false;
+    focus_existing_main_window(app.handle(), |_| focused = true);
+    assert!(focused, "focus helper should visit main window");
+}
+
+#[test]
+fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
+    use crate::tauri_test_harness::invoke_ipc_raw;
+
+    struct TrustedStoreRestore(
+        Option<std::sync::Arc<mcp_server::trusted_workspaces::TrustedWorkspacesStore>>,
+    );
+    impl Drop for TrustedStoreRestore {
+        fn drop(&mut self) {
+            crate::fs_scope::swap_global_trusted_store_for_test(self.0.take());
+        }
+    }
+
+    let _serial = global_test_serial();
+    let prev_store = crate::fs_scope::swap_global_trusted_store_for_test(None);
+    let _restore_store = TrustedStoreRestore(prev_store);
+
+    let (mut app, win) = build_mock_app(|b| register_app_commands!(b));
+    setup_app_inner(&mut app, |_| {}, |_| {})
+        .expect("setup_app_inner should succeed with full command registry");
+
+    // 1) 锁定态下探测全部命令：必选参数命令在反序列化层即返回 missing field 错误，
+    //    零参数/全可选参数命令在 app_lock 守卫处立即返回 [app_lock] 错误，均无磁盘/网络副作用。
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime for lock guard");
+    let _locked = rt.block_on(crate::app_lock::TestLockedAppGuard::locked_async());
+
+    let all_commands = [
+        "confirm_gate_classify",
+        "confirm_gate_pending",
+        "confirm_gate_resolve",
+        "confirm_gate_loop_state",
+        "app_lock_set_passphrase",
+        "app_lock_verify",
+        "app_lock_state",
+        "vault_put_secret",
+        "vault_status",
+        "mcp_server_start",
+        "mcp_server_stop",
+        "mcp_server_status",
+        "mcp_server_token_status",
+        "mcp_server_write_antigravity_config",
+        "mcp_session_grant_full",
+        "mcp_session_revoke_full",
+        "mcp_session_grant_auto",
+        "mcp_session_revoke_auto",
+        "mcp_server_rotate_token",
+        "trusted_workspace_roots_get",
+        "trusted_workspace_roots_add",
+        "trusted_workspace_roots_remove",
+        "trusted_workspace_is_trusted",
+        "mcp_state_respond",
+        "batch_replace_preview",
+        "export_pdf",
+        "batch_replace_apply",
+        "mcp_transport_get_mode",
+        "mcp_transport_set_mode",
+        "mcp_transport_set_server_override",
+        "mcp_remote_connect",
+        "mcp_remote_request",
+        "mcp_remote_close",
+        "mcp_remote_set_credential",
+        "mcp_remote_has_credential",
+        "mcp_remote_delete_credential",
+        "vault_get_secret",
+        "vault_has_secret",
+        "vault_delete_secret",
+        "snapshot_list_chain",
+        "snapshot_preview_point",
+        "snapshot_restore_atomic",
+        "read_file",
+        "write_file",
+        "append_file",
+        "write_file_atomic",
+        "write_files_atomic",
+        "list_directory",
+        "copy_file",
+        "copy_directory",
+        "preprocess_file",
+        "delete_file",
+        "find_related_wiki_pages",
+        "create_directory",
+        "file_exists",
+        "path_is_directory",
+        "get_file_modified_time",
+        "get_file_size",
+        "get_file_md5",
+        "read_file_as_base64",
+        "fs_pick_open",
+        "fs_pick_save",
+        "get_executable_dir",
+        "get_resource_dir",
+        "secret_put",
+        "secret_delete",
+        "secret_available",
+        "skill_bundle_export",
+        "skill_bundle_verify",
+        "skill_bundle_import",
+        "skill_bundle_list_installed",
+        "skill_bundle_list_trusted_publishers",
+        "skill_bundle_add_trusted_publisher",
+        "skill_bundle_revoke_trusted_publisher",
+        "skill_bundle_mark_reviewed",
+        "skill_bundle_export_declarative_skill_md",
+        "sync_configure",
+        "sync_config_read",
+        "sync_test",
+        "sync_status",
+        "sync_push",
+        "sync_pull",
+        "sync_conflicts",
+        "sync_batches",
+        "sync_apply_per_item_decision",
+        "sync_scheduler_start",
+        "sync_scheduler_stop",
+        "sync_scheduler_status",
+        "sync_now",
+        "create_project",
+        "open_project",
+        "open_project_folder",
+        "open_file_location",
+        "vector_upsert_chunks",
+        "vector_search_chunks",
+        "vector_delete_page",
+        "vector_count_chunks",
+        "vector_legacy_row_count",
+        "vector_drop_legacy",
+        "vector_run_startup_reconcile",
+        "vector_reconcile_pages",
+        "vector_trigger_idle_compaction",
+        "claude_cli_detect",
+        "antigravity_cli_detect",
+        "antigravity_subagent_run",
+        "antigravity_subagent_cancel",
+        "antigravity_acp_status",
+        "antigravity_acp_connect",
+        "antigravity_acp_disconnect",
+        "antigravity_acp_authenticate",
+        "antigravity_acp_new_session",
+        "antigravity_acp_load_session",
+        "antigravity_acp_prompt",
+        "antigravity_acp_cancel",
+        "antigravity_acp_set_config_option",
+        "antigravity_acp_respond_permission",
+        "antigravity_acp_switch_slot",
+        "writer_plugin_status",
+        "writer_plugin_sync_project",
+        "writer_plugin_install_global",
+        "claude_cli_spawn",
+        "claude_cli_kill",
+        "claude_cli_terminate",
+        "codex_cli_detect",
+        "codex_cli_spawn",
+        "codex_cli_kill",
+        "mcp_stdio_spawn",
+        "mcp_stdio_register",
+        "mcp_stdio_unregister",
+        "mcp_stdio_list_registered",
+        "mcp_stdio_write",
+        "mcp_stdio_read",
+        "mcp_stdio_cancel_read",
+        "mcp_stdio_request",
+        "mcp_stdio_cancel_request",
+        "mcp_stdio_kill",
+        "cursor_cli_detect",
+        "cursor_proxy_ensure",
+        "cursor_proxy_status",
+        "cursor_proxy_stop",
+        "mark_style_exemplar",
+        "load_style_exemplars",
+        "delete_style_exemplar",
+        "extract_and_save_pdf_images_cmd",
+        "extract_and_save_office_images_cmd",
+        "start_project_file_watcher",
+        "stop_project_file_watcher",
+        "rescan_project_files",
+        "retry_file_change_task",
+        "ignore_file_change_task",
+        "export_backup",
+        "import_backup",
+        "cancel_backup",
+        "set_proxy_env",
+        "canon_export_project",
+        "canon_restore_project",
+        "canon_verify_export",
+        "canon_auto_backup",
+        "get_device_fingerprint_cmd",
+        "get_device_key_material_v2_cmd",
+        "acquire_wake_lock",
+        "release_wake_lock",
+        "export_novel_docx",
+        "export_novel_epub",
+        "log_diagnostic",
+        "canon_query",
+        "canon_query_batch",
+        "canon_facts_known_by",
+        "canon_ingest_episode",
+        "canon_supersede_edges",
+        "canon_query_episodes",
+        "canon_get_revision",
+        "canon_save_divergence_trace",
+        "canon_load_divergence_trace",
+        "canon_search",
+        "canon_rerank_local",
+        "canon_upsert_entities",
+        "safe_fetch_web_page",
+        "safe_http_fetch",
+        "safe_http_cancel",
+        "reference_pack_inspect",
+        "reference_pack_search",
+        "wiki_fts_rebuild",
+        "wiki_fts_upsert",
+        "wiki_fts_delete",
+        "wiki_fts_search",
+        "wiki_fts_stats",
+    ];
+    for cmd in all_commands {
+        let res = invoke_ipc_raw(&win, cmd, serde_json::json!({}));
+        if let Err(err) = res {
+            let msg = err.to_string();
+            assert!(
+                !msg.contains("not found") && !msg.contains("unknown command"),
+                "command {cmd} failed to dispatch: {msg}"
+            );
+        }
+    }
+    drop(_locked);
+    cleanup_on_exit(app.handle());
+}

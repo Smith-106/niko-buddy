@@ -2163,7 +2163,9 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
         }
     }
     let mut f2 = fs::File::open(&src_file).unwrap();
-    let write_err = copy_and_hash_buffered(&mut f2, &mut FailingWriter, None).unwrap_err();
+    let not_cancelled = AtomicBool::new(false);
+    let write_err =
+        copy_and_hash_buffered(&mut f2, &mut FailingWriter, Some(&not_cancelled)).unwrap_err();
     assert!(write_err.contains("写入 zip 失败"), "got: {write_err}");
 
     // 2) pack_entries_and_manifest：入口即取消分支。
@@ -2567,4 +2569,35 @@ fn ipc_canon_export_verify_auto_backup_restore_emit_progress_and_enforce_lock() 
             assert!(msg.contains("[app_lock]"), "{name} got: {msg}");
         }
     });
+}
+
+#[test]
+fn export_rejects_corrupt_status_json_during_sanitize_and_unix_enotdir_backups() {
+    let project = tmp_dir("corrupt-status-exp");
+    fs::create_dir_all(project.join(".novel")).unwrap();
+    fs::write(project.join(".novel/status.json"), b"{corrupt").unwrap();
+    let out = tmp_dir("corrupt-status-exp-out").join("bad.zip");
+    assert!(export_project_impl_with_progress(&export_req(&project, &out), None).is_err());
+
+    #[cfg(unix)]
+    {
+        let blocked = tmp_dir("unix-backups-file");
+        fs::write(blocked.join("backups"), b"not-a-dir").unwrap();
+        let res = restore_project_impl_with_progress(
+            &CanonRestoreRequest {
+                project_path: blocked.to_string_lossy().to_string(),
+                zip_path: out.to_string_lossy().to_string(),
+                expected_checksum: None,
+                passphrase: None,
+                allow_unverified_container: true,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(!res.success);
+        assert!(res
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("检查") && e.contains("失败")));
+    }
 }

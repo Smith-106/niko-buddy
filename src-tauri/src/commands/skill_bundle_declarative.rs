@@ -9,6 +9,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::canon::write_authority::{classify_target, WriteDecision, WriteSource, WriteTarget};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 use super::skill_bundle_installed::{
     assert_no_symlink_in_path_ancestors, display_posix, paths_overlap,
@@ -107,7 +108,7 @@ fn select_skill_id(
     match skill_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(requested) => {
             crate::agent_gate_policy::validate_safe_single_segment(requested, "skill_id")
-                .map_err(|e| format!("[skill_bundle] invalid skill_id: {e}"))?;
+                .ctx("[skill_bundle] invalid skill_id")?;
             if !verified.skill_ids.iter().any(|id| id == requested) {
                 return Err(format!(
                     "[skill_bundle] skill_id '{requested}' not found in bundle (available: {:?})",
@@ -136,9 +137,10 @@ fn read_utf8_markdown_no_nul(
         disk_path.push(seg);
     }
     let bytes = fs::read(&disk_path)
-        .map_err(|e| format!("[skill_bundle] read '{manifest_path}' failed: {e}"))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("[skill_bundle] {label} '{manifest_path}' must be valid UTF-8"))?;
+        .ctx_fmt(format_args!("[skill_bundle] read '{manifest_path}' failed"))?;
+    let text = String::from_utf8(bytes).ok().ok_or_fmt(format_args!(
+        "[skill_bundle] {label} '{manifest_path}' must be valid UTF-8"
+    ))?;
     if text.contains('\0') {
         return Err(format!(
             "[skill_bundle] {label} '{manifest_path}' must not contain NUL bytes"
@@ -231,7 +233,9 @@ fn collect_declarative_export_files(
         }
         for seg in rel_in_skill.split('/') {
             crate::agent_gate_policy::validate_safe_single_segment(seg, "reference path segment")
-                .map_err(|e| format!("[skill_bundle] invalid reference path '{rel_in_skill}': {e}"))?;
+                .ctx_fmt(format_args!(
+                "[skill_bundle] invalid reference path '{rel_in_skill}'"
+            ))?;
         }
         let target_rel = format!("references/{rel_in_skill}");
         if !seen_lower_paths.insert(target_rel.to_ascii_lowercase()) {
@@ -273,12 +277,10 @@ fn promote_overwriting_target_with<F>(
 where
     F: FnMut(&Path, &Path) -> std::io::Result<()>,
 {
-    rename_fn(final_skill_dir, backup_dir).map_err(|e| {
-        format!(
-            "[skill_bundle] backup existing export target '{}' failed: {e}",
-            final_skill_dir.display()
-        )
-    })?;
+    rename_fn(final_skill_dir, backup_dir).ctx_fmt(format_args!(
+        "[skill_bundle] backup existing export target '{}' failed",
+        final_skill_dir.display()
+    ))?;
     if let Err(promote_err) = rename_fn(staging_dir, final_skill_dir) {
         return match rename_fn(backup_dir, final_skill_dir) {
             Ok(()) => Err(format!(
@@ -305,12 +307,10 @@ fn stage_and_promote_declarative_export(
     allow_overwrite: bool,
 ) -> Result<Vec<String>, String> {
     assert_no_symlink_in_path_ancestors(dst_root)?;
-    fs::create_dir_all(dst_root).map_err(|e| {
-        format!(
-            "[skill_bundle] create export dest_root '{}' failed: {e}",
-            dst_root.display()
-        )
-    })?;
+    fs::create_dir_all(dst_root).ctx_fmt(format_args!(
+        "[skill_bundle] create export dest_root '{}' failed",
+        dst_root.display()
+    ))?;
     assert_no_symlink_in_path_ancestors(dst_root)?;
 
     let target_exists = match fs::symlink_metadata(final_skill_dir) {
@@ -365,13 +365,11 @@ fn stage_and_promote_declarative_export(
             )?;
             remove_quietly(&backup_dir);
         } else {
-            fs::rename(&staging_dir, final_skill_dir).map_err(|e| {
-                format!(
-                    "[skill_bundle] atomic promote '{}' -> '{}' failed: {e}",
-                    staging_dir.display(),
-                    final_skill_dir.display()
-                )
-            })?;
+            fs::rename(&staging_dir, final_skill_dir).ctx_fmt(format_args!(
+                "[skill_bundle] atomic promote '{}' -> '{}' failed",
+                staging_dir.display(),
+                final_skill_dir.display()
+            ))?;
         }
         Ok(written)
     })();
@@ -394,8 +392,7 @@ pub(crate) fn export_declarative_skill_md_impl(
     crate::fs_scope::assert_path(&dst_root, crate::fs_scope::Access::Write)?;
 
     // 提前持有进程级写锁，消除收据核验/源读取与并发撤销复核之间的窄 TOCTOU 窗口。
-    let _mutation =
-        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle]", " ")?;
 
     assert_no_symlink_in_path_ancestors(&src_dir)?;
     let verified = verify_installed_bundle_dir(&src_dir)?;
@@ -466,84 +463,5 @@ pub(crate) fn export_declarative_skill_md_impl(
 }
 
 #[cfg(test)]
-mod def_w2_026_tests {
-    use super::*;
-    use std::io;
-    use std::path::PathBuf;
-
-    #[test]
-    fn def_w2_026_promote_rollback_success_reports_rolled_back() {
-        let staging = PathBuf::from("/tmp/export/.nbskill-export-stage-1");
-        let target = PathBuf::from("/tmp/export/demo");
-        let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-1");
-        let mut step = 0usize;
-
-        let err = promote_overwriting_target_with(&staging, &target, &backup, |from, to| {
-            step += 1;
-            match step {
-                1 => {
-                    assert_eq!(from, target);
-                    assert_eq!(to, backup);
-                    Ok(())
-                }
-                2 => {
-                    assert_eq!(from, staging);
-                    assert_eq!(to, target);
-                    Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "promote denied",
-                    ))
-                }
-                3 => {
-                    assert_eq!(from, backup);
-                    assert_eq!(to, target);
-                    Ok(())
-                }
-                _ => panic!("unexpected rename call #{step}"),
-            }
-        })
-        .expect_err("promote failure must return Err");
-
-        assert!(err.contains("(rolled back)"), "got: {err}");
-        assert!(err.contains("promote denied"), "got: {err}");
-    }
-
-    #[test]
-    fn def_w2_026_promote_rollback_failure_exposes_both_errors_and_backup_dir() {
-        let staging = PathBuf::from("/tmp/export/.nbskill-export-stage-2");
-        let target = PathBuf::from("/tmp/export/demo");
-        let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-2");
-        let mut step = 0usize;
-
-        let err = promote_overwriting_target_with(&staging, &target, &backup, |_, _| {
-            step += 1;
-            match step {
-                1 => Ok(()),
-                2 => Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "promote locked",
-                )),
-                3 => Err(io::Error::other("rollback disk full")),
-                _ => panic!("unexpected rename call #{step}"),
-            }
-        })
-        .expect_err("double failure must return Err");
-
-        assert!(
-            !err.contains("(rolled back)"),
-            "failed rollback must never claim rolled back: {err}"
-        );
-        assert!(
-            err.contains("promote locked"),
-            "missing promote error: {err}"
-        );
-        assert!(
-            err.contains("rollback disk full"),
-            "missing rollback error: {err}"
-        );
-        assert!(
-            err.contains(&backup.display().to_string()),
-            "missing backup_dir path for manual recovery: {err}"
-        );
-    }
-}
+#[path = "skill_bundle_declarative_tests.rs"]
+mod def_w2_026_tests;

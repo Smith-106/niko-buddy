@@ -357,31 +357,40 @@ fn is_allowed_webview_navigation(url: &tauri::Url) -> bool {
     }
 }
 
+fn navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::<R, ()>::new("navigation-guard")
+        .on_navigation(|_webview, url| {
+            let allowed = is_allowed_webview_navigation(url);
+            if !allowed {
+                log::warn!(
+                    "[navigation-guard] blocked untrusted webview navigation: scheme={} host={:?}",
+                    url.scheme(),
+                    url.host_str()
+                );
+            }
+            allowed
+        })
+        .build()
+}
+
+fn focus_existing_main_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
+) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        on_focus(&window);
+    }
+}
+
 fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
-        .plugin(
-            tauri::plugin::Builder::<tauri::Wry, ()>::new("navigation-guard")
-                .on_navigation(|_webview, url| {
-                    let allowed = is_allowed_webview_navigation(url);
-                    if !allowed {
-                        log::warn!(
-                            "[navigation-guard] blocked untrusted webview navigation: scheme={} host={:?}",
-                            url.scheme(),
-                            url.host_str()
-                        );
-                    }
-                    allowed
-                })
-                .build(),
-        )
+        .plugin(navigation_guard_plugin())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            use tauri::Manager;
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                reinforce_window_focus(&window);
-            }
+            focus_existing_main_window(app, reinforce_window_focus);
         }))
         .plugin(tauri_plugin_opener::init())
         // T34 sentinel hardening + AUD-O03 bounded rotation & env level override:

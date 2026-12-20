@@ -1068,3 +1068,12 @@ fn skill_bundle_io_covers_trust_store_crud_and_signature_error_statuses() {
     assert!(!inv_res.ok);
     assert_eq!(inv_res.signature_status, "invalid");
 }
+
+#[test]
+fn resolve_host_install_helpers_reject_traversal_in_host_root() {
+    let bad_root = Path::new("/tmp/../niko-host/user-assets");
+    assert!(resolve_host_install_dest_root(bad_root, "/tmp/niko-host/user-assets/pkg").is_err());
+    assert!(resolve_host_installed_subdir(bad_root, "/tmp/niko-host/user-assets/pkg").is_err());
+    let good_root = Path::new("/tmp/niko-host/user-assets");
+    assert!(resolve_host_installed_subdir(good_root, "/tmp/niko-host/user-assets/pkg/..").is_err());
+}

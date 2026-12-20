@@ -31,6 +31,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::agent_gate::active_gate_project_root;
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 #[cfg(test)]
 use crate::mcp_server::trusted_workspaces::strip_verbatim_prefix;
 use crate::mcp_server::trusted_workspaces::TrustedWorkspacesStore;
@@ -543,7 +544,7 @@ impl SubagentRunRegistration<'_> {
 impl Drop for SubagentRunRegistration<'_> {
     fn drop(&mut self) {
         {
-            let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&self.state.inner);
             guard.runs.remove(&self.run_id);
         }
         clear_shared_process_tree(&self.process_tree);
@@ -568,7 +569,7 @@ fn prune_pre_cancelled(pre_cancelled: &mut HashMap<String, Instant>, now: Instan
 impl AntigravitySubagentState {
     fn register(&self, run_id: &str) -> Result<SubagentRunRegistration<'_>, String> {
         let now = Instant::now();
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.inner);
         prune_pre_cancelled(&mut guard.pre_cancelled, now);
         if guard.pre_cancelled.remove(run_id).is_some() {
             return Err(format!(
@@ -609,7 +610,7 @@ impl AntigravitySubagentState {
         }
         let now = Instant::now();
         let (was_cancelled, tree_arc) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&self.inner);
             if let Some(entry) = guard.runs.get(trimmed) {
                 let prev = entry.cancel_tx.send_replace(true);
                 let tree = Arc::clone(&entry.process_tree);
@@ -629,7 +630,7 @@ impl AntigravitySubagentState {
     /// 应用退出时的同步急停：向全部活动运行广播取消信号并释放共享进程树（poison-safe，不持锁调 terminate）。
     pub fn stop_sync(&self) {
         let trees: Vec<Arc<Mutex<Option<process_tree::ProcessTree>>>> = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&self.inner);
             guard
                 .runs
                 .drain()
@@ -646,7 +647,7 @@ impl AntigravitySubagentState {
 }
 
 fn clear_shared_process_tree(tree_arc: &Mutex<Option<process_tree::ProcessTree>>) {
-    let taken = tree_arc.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let taken = lock_recover(tree_arc).take();
     if let Some(mut tree) = taken {
         tree.terminate();
     }
@@ -754,7 +755,7 @@ async fn execute_monitored_child(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn unmodified official `agy` subagent: {e}"))?;
+        .ctx("Failed to spawn unmodified official `agy` subagent")?;
 
     let shared_tree = registration
         .as_deref()
@@ -762,7 +763,7 @@ async fn execute_monitored_child(
         .unwrap_or_else(|| Arc::new(Mutex::new(None)));
 
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
-        *shared_tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
+        *lock_recover(&shared_tree) = Some(tree);
     }
 
     if let Some(reg) = registration.as_deref() {
@@ -776,11 +777,11 @@ async fn execute_monitored_child(
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "Missing stdout handle on `agy` subagent".to_string())?;
+        .ok_or_msg("Missing stdout handle on `agy` subagent")?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "Missing stderr handle on `agy` subagent".to_string())?;
+        .ok_or_msg("Missing stderr handle on `agy` subagent")?;
 
     let run_id_label = registration.as_deref().map(|reg| reg.run_id.clone());
     let cancel_rx = registration.map(|reg| &mut reg.cancel_rx);
@@ -821,11 +822,11 @@ async fn execute_monitored_child(
         }
     };
 
-    let status = wait_res.map_err(|e| format!("Failed while waiting on `agy` subagent: {e}"))?;
+    let status = wait_res.ctx("Failed while waiting on `agy` subagent")?;
     let (stdout_bytes, stdout_truncated) =
-        stdout_res.map_err(|e| format!("Failed reading `agy` subagent stdout: {e}"))?;
+        stdout_res.ctx("Failed reading `agy` subagent stdout")?;
     let (stderr_bytes, stderr_truncated) =
-        stderr_res.map_err(|e| format!("Failed reading `agy` subagent stderr: {e}"))?;
+        stderr_res.ctx("Failed reading `agy` subagent stderr")?;
 
     Ok(MonitoredChildOutput {
         exit_success: status.success(),
@@ -893,7 +894,7 @@ async fn do_antigravity_subagent_run_inner(
         registration.as_mut(),
     )
     .await?
-    .map_err(|e| format!("resolve_subagent_cwd blocking task join error: {e}"))??;
+    .ctx("resolve_subagent_cwd blocking task join error")??;
     if let Some(reg) = registration.as_ref().filter(|r| r.is_cancelled()) {
         return Err(cancelled_error(Some(&reg.run_id)));
     }
@@ -990,9 +991,7 @@ pub async fn antigravity_subagent_run(
             assert_subagent_workspace_fs_scope(ws_for_scope.as_deref(), tw_for_scope.as_ref())
         })
         .await
-        .map_err(|e| {
-            format!("assert_subagent_workspace_fs_scope blocking task join error: {e}")
-        })??;
+        .ctx("assert_subagent_workspace_fs_scope blocking task join error")??;
         let active_root = active_gate_project_root();
         do_antigravity_subagent_run(AntigravitySubagentRunInput {
             task,

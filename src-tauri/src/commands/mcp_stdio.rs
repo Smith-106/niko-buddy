@@ -778,7 +778,7 @@ async fn write_mcp_stdio_payload(
         children
             .get(&pid)
             .cloned()
-            .ok_or_else(|| format!("MCP 写入失败：未找到进程 {pid}"))?
+            .ok_or_fmt(format_args!("MCP 写入失败：未找到进程 {pid}"))?
     };
     write_handle_stdin(&handle, data).await
 }
@@ -826,7 +826,7 @@ async fn request_mcp_stdio_payload(
         ));
     }
     let payload_id = extract_stdio_outgoing_jsonrpc_id(data)
-        .ok_or_else(|| "MCP 请求失败：请求载荷缺少有效的 JSON-RPC id".to_string())?;
+        .ok_or_msg("MCP 请求失败：请求载荷缺少有效的 JSON-RPC id")?;
     if !payload_id.matches_request_id(request_id) {
         return Err(format!(
             "MCP 请求失败：request_id（{request_id}）与载荷 JSON-RPC id（{}）不一致",
@@ -841,7 +841,7 @@ async fn request_mcp_stdio_payload(
         children
             .get(&pid)
             .cloned()
-            .ok_or_else(|| format!("MCP 请求失败：未找到进程 {pid}"))?
+            .ok_or_fmt(format_args!("MCP 请求失败：未找到进程 {pid}"))?
     };
     if handle.killed.load(Ordering::SeqCst) {
         return Err("MCP 请求失败：进程已终止".to_string());
@@ -1079,7 +1079,7 @@ pub async fn mcp_stdio_read(
             children
                 .get(&pid)
                 .cloned()
-                .ok_or_else(|| format!("MCP 读取失败：未找到进程 {pid}"))?
+                .ok_or_fmt(format_args!("MCP 读取失败：未找到进程 {pid}"))?
         };
 
         let cancel_fut = handle.cancel_read.notified();
@@ -1162,8 +1162,9 @@ impl McpStdioState {
                     }
                     let reason = pending
                         .closed_error
-                        .clone()
-                        .unwrap_or_else(|| "MCP 读取失败：进程已终止".to_string());
+                        .as_deref()
+                        .unwrap_or("MCP 读取失败：进程已终止")
+                        .to_string();
                     for (_, (_, tx)) in pending.waiters.drain() {
                         let _ = tx.send(Err(reason.clone()));
                     }

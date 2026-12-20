@@ -1489,3 +1489,305 @@ fn wave2b_app_handle_emitter_array_notifications_serde_visitors_and_guard_edges(
     }
     assert!(!state.lock().unwrap().pending.contains_key("n:77"));
 }
+
+#[test]
+fn wave3b_serde_visitors_expecting_none_string_and_malformed_inputs() {
+    use serde::de::value::StringDeserializer;
+    use serde::de::Deserializer;
+
+    // 触发所有自定义 Visitor 的 expecting() 错误路径
+    for msg in [
+        serde_json::from_str::<MinimalIdKey>("123")
+            .err()
+            .expect("id key")
+            .to_string(),
+        serde_json::from_str::<MinimalRespKey>("123")
+            .err()
+            .expect("resp key")
+            .to_string(),
+        serde_json::from_str::<MinimalResultKey>("123")
+            .err()
+            .expect("result key")
+            .to_string(),
+        serde_json::from_str::<MinimalJsonRpcId>("123")
+            .err()
+            .expect("id obj")
+            .to_string(),
+        serde_json::from_str::<MinimalInitResult>(r#"{"x":1"#)
+            .err()
+            .expect("init obj")
+            .to_string(),
+    ] {
+        assert!(!msg.is_empty());
+    }
+
+    // 触发 MinimalJsonRpcId / MaybeProtocolStr / MinimalInitResult / MinimalNegotiatedVersion 的畸形 EOF 错误分支
+    for bad_id in [
+        r#"{"id":"#,
+        r#"{"method":"#,
+        r#"{"result":"#,
+        r#"{"error":"#,
+        r#"{"other":"#,
+    ] {
+        assert_eq!(extract_jsonrpc_id(bad_id), None, "{bad_id}");
+    }
+    for bad_proto in [
+        r#"{"result":{"protocolVersion":[1"#,
+        r#"{"result":{"protocolVersion":{"a":"#,
+        r#"{"result":{"protocolVersion":"#,
+        r#"{"result":{"other":"#,
+        r#"{"result":[1"#,
+        r#"{"result":"#,
+        r#"{"other":"#,
+    ] {
+        assert_eq!(
+            extract_negotiated_protocol_version(bad_proto),
+            None,
+            "{bad_proto}"
+        );
+    }
+
+    // MaybeProtocolStr::visit_string
+    let owned = MaybeProtocolStr::deserialize(StringDeserializer::<serde_json::Error>::new(
+        "2025-06-18".to_string(),
+    ))
+    .expect("visit_string");
+    assert_eq!(owned.0.as_deref(), Some("2025-06-18"));
+
+    // MaybeProtocolStr::expecting / visit_none 与 MinimalInitResult::expecting / visit_none
+    struct NoneDeserializer;
+    impl<'de> Deserializer<'de> for NoneDeserializer {
+        type Error = serde_json::Error;
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            visitor.visit_none()
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    struct BytesDeserializer;
+    impl<'de> Deserializer<'de> for BytesDeserializer {
+        type Error = serde_json::Error;
+        fn deserialize_any<V: serde::de::Visitor<'de>>(
+            self,
+            visitor: V,
+        ) -> Result<V::Value, Self::Error> {
+            visitor.visit_bytes(b"bad")
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert_eq!(
+        MaybeProtocolStr::deserialize(NoneDeserializer)
+            .expect("none")
+            .0,
+        None
+    );
+    assert_eq!(
+        MinimalInitResult::deserialize(NoneDeserializer)
+            .expect("none")
+            .0,
+        None
+    );
+    assert!(MaybeProtocolStr::deserialize(BytesDeserializer).is_err());
+    assert!(MinimalInitResult::deserialize(BytesDeserializer).is_err());
+
+    // ContinuousSseDecoder 无换行超限 chunk (push_pending rest 分支)
+    let mut dec = ContinuousSseDecoder::new(4);
+    assert!(dec
+        .feed_chunk(b"12345")
+        .expect_err("exceeds without newline")
+        .to_string()
+        .contains("SSE event exceeds 4 bytes"));
+}
+
+#[tokio::test]
+async fn wave3b_discovery_and_open_session_read_errors_and_slow_eof() {
+    let client = test_http_client();
+
+    // 1) discover_legacy_sse_endpoint: 截断 chunked 错误、超限错误、空 200 body
+    let trunc = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n20\r\nevent: endpoint";
+    let (url_tr, h_tr) = spawn_one_shot_http(trunc.to_vec()).await;
+    assert!(
+        discover_legacy_sse_endpoint(&client, &url_tr, None, None, true, true)
+            .await
+            .expect_err("truncated")
+            .to_string()
+            .contains("read failed")
+    );
+    let _ = h_tr.await;
+
+    let (url_empty, h_empty) = spawn_one_shot_http(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
+    )
+    .await;
+    assert!(
+        discover_legacy_sse_endpoint(&client, &url_empty, None, None, true, true)
+            .await
+            .expect_err("empty body")
+            .to_string()
+            .contains("closed before sending endpoint event")
+    );
+    let _ = h_empty.await;
+
+    let bad_utf8 = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\xff\xfe\n";
+    let (url_u8, h_u8) = spawn_one_shot_http(bad_utf8.to_vec()).await;
+    assert!(
+        discover_legacy_sse_endpoint(&client, &url_u8, None, None, true, true)
+            .await
+            .expect_err("bad utf8")
+            .to_string()
+            .contains("not utf-8")
+    );
+    let _ = h_u8.await;
+
+    // 2) open_legacy_sse_session: 发现阶段截断读错、超限、跨源 endpoint、EOF 非 endpoint、EOF 跨源 endpoint
+    let key = format!("cov-w3b-{}", uuid::Uuid::new_v4().simple());
+    let (url_otr, h_otr) = spawn_one_shot_http(trunc.to_vec()).await;
+    assert!(
+        open_legacy_sse_session(&key, &client, &url_otr, None, None, true, true, 4096)
+            .await
+            .expect_err("open truncated")
+            .to_string()
+            .contains("read failed")
+    );
+    let _ = h_otr.await;
+
+    let huge = format!("event: endpoint\ndata: /{}\n\n", "a".repeat(80));
+    let resp_huge = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{huge}",
+        huge.len()
+    );
+    let (url_huge, h_huge) = spawn_one_shot_http(resp_huge.into_bytes()).await;
+    assert!(
+        open_legacy_sse_session(&key, &client, &url_huge, None, None, true, true, 32)
+            .await
+            .expect_err("open huge")
+            .to_string()
+            .contains("SSE event exceeds")
+    );
+    let _ = h_huge.await;
+
+    let cross = "event: endpoint\ndata: https://evil.example/post\n\n";
+    let resp_cross = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cross}",
+        cross.len()
+    );
+    let (url_cross, h_cross) = spawn_one_shot_http(resp_cross.into_bytes()).await;
+    assert!(
+        open_legacy_sse_session(&key, &client, &url_cross, None, None, true, true, 4096)
+            .await
+            .expect_err("cross origin")
+            .to_string()
+            .contains("cross-origin")
+    );
+    let _ = h_cross.await;
+
+    let eof_cross = "event: endpoint\ndata: https://evil.example/post";
+    let resp_eof_cross = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{eof_cross}",
+        eof_cross.len()
+    );
+    let (url_ec, h_ec) = spawn_one_shot_http(resp_eof_cross.into_bytes()).await;
+    assert!(
+        open_legacy_sse_session(&key, &client, &url_ec, None, None, true, true, 4096)
+            .await
+            .expect_err("eof cross origin")
+            .to_string()
+            .contains("cross-origin")
+    );
+    let _ = h_ec.await;
+
+    // 3) 后台 reader 截断 chunked 错误唤醒 waiter（lines 1052-1053）
+    let listener_err = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr_err = listener_err.local_addr().expect("addr");
+    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv_err = tokio::spawn(async move {
+        let (mut socket, _) = listener_err.accept().await.expect("accept");
+        let _head = read_http_head(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("head");
+        write_http_chunk(&mut socket, b"event: endpoint\ndata: /msg\n\n").await;
+        let _ = go_rx.await;
+        let _ = socket.write_all(b"zz-invalid-chunk\r\n").await;
+        let _ = socket.flush().await;
+        let _ = socket.shutdown().await;
+    });
+    let key_rerr = format!("cov-rerr-{}", uuid::Uuid::new_v4().simple());
+    open_legacy_sse_session(
+        &key_rerr,
+        &client,
+        &format!("http://{addr_err}/sse"),
+        None,
+        None,
+        true,
+        true,
+        4096,
+    )
+    .await
+    .expect("open rerr");
+    let k_re = key_rerr.clone();
+    let w_re = tokio::spawn(async move {
+        wait_legacy_sse_response(&k_re, &serde_json::json!(77), 2_000).await
+    });
+    wait_until_key_pending(&key_rerr, "n:77").await;
+    let _ = go_tx.send(());
+    assert!(w_re
+        .await
+        .expect("join")
+        .expect_err("reader err")
+        .to_string()
+        .contains("legacy SSE GET read failed"));
+    close_legacy_sse_stream(&key_rerr);
+    let _ = srv_err.await;
+
+    // 4) 后台 reader 存活 >=50ms 后无新 chunk 直接 EOF -> long_lived 置 true（line 1042）
+    let listener_slow = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr_slow = listener_slow.local_addr().expect("addr");
+    let srv_slow = tokio::spawn(async move {
+        let (mut socket, _) = listener_slow.accept().await.expect("accept");
+        let _head = read_http_head(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("head");
+        write_http_chunk(&mut socket, b"event: endpoint\ndata: /msg\n\n").await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+        let _ = socket.flush().await;
+        let _ = socket.shutdown().await;
+    });
+    let key_slow = format!("cov-slow-{}", uuid::Uuid::new_v4().simple());
+    open_legacy_sse_session(
+        &key_slow,
+        &client,
+        &format!("http://{addr_slow}/sse"),
+        None,
+        None,
+        true,
+        true,
+        4096,
+    )
+    .await
+    .expect("open slow");
+    let _ = srv_slow.await;
+    for _ in 0..50 {
+        if should_reconnect_legacy_sse_stream(&key_slow) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(should_reconnect_legacy_sse_stream(&key_slow));
+    close_legacy_sse_stream(&key_slow);
+}

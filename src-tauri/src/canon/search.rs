@@ -61,6 +61,7 @@ use crate::canon::store_state::{
     edge_fts_text, entity_fts_text, episode_fts_text, tokenize_fts_query,
 };
 use crate::canon::types::{CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode};
+use crate::err_ctx::ResultCtxExt;
 
 // M1-2 / T32: retrieval scoring pure layer in `search_scoring.rs` (re-exported for API stability).
 #[cfg(test)]
@@ -282,7 +283,10 @@ pub struct CacheKey {
 
 /// 把 [`CanonEdgeFilter`] 规范化为稳定字符串（键序稳定，serde_json 保证）。
 pub fn canonical_filter_key(filter: &CanonEdgeFilter) -> String {
-    serde_json::to_string(filter).unwrap_or_else(|_| "{}".into())
+    match serde_json::to_string(filter) {
+        Ok(s) => s,
+        Err(_) => "{}".into(),
+    }
 }
 
 /// 查询结果缓存（内存，纯逻辑）。
@@ -706,7 +710,7 @@ impl CanonSearch {
             .open_table(table_name)
             .execute()
             .await
-            .map_err(|e| format!("open {table_name}: {e}"))?;
+            .ctx_fmt(format_args!("open {table_name}"))?;
         let mut ignored = false;
         let version =
             read_table_version_opt(&db_table, table_name, "ensure_fts", &mut ignored).await;
@@ -743,11 +747,11 @@ impl CanonSearch {
             .open_table(table_name)
             .execute()
             .await
-            .map_err(|e| format!("open {table_name}: {e}"))?;
+            .ctx_fmt(format_args!("open {table_name}"))?;
         let schema = db_table
             .schema()
             .await
-            .map_err(|e| format!("schema {table_name}: {e}"))?;
+            .ctx_fmt(format_args!("schema {table_name}"))?;
         let has_archived_col = schema.field_with_name("archived").is_ok();
         let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
         if !has_fts_text_col {
@@ -767,14 +771,14 @@ impl CanonSearch {
                 .open_table(table_name)
                 .execute()
                 .await
-                .map_err(|e| format!("open {table_name}: {e}"))?;
+                .ctx_fmt(format_args!("open {table_name}"))?;
             version =
                 read_table_version_opt(&db_table, table_name, "fts_post_index", &mut degraded)
                     .await;
         }
         let fts = FullTextSearchQuery::new(fts_query_term)
             .with_column(fts_column.to_string())
-            .map_err(|e| format!("fts column: {e}"))?;
+            .ctx("fts column")?;
         let mut query = db_table.query().full_text_search(fts).limit(limit);
         if has_archived_col {
             query = query.only_if("(archived = false OR archived IS NULL)");
@@ -782,10 +786,10 @@ impl CanonSearch {
         let batches = query
             .execute()
             .await
-            .map_err(|e| format!("fts query: {e}"))?
+            .ctx("fts query")?
             .try_collect::<Vec<_>>()
             .await
-            .map_err(|e| format!("fts collect: {e}"))?;
+            .ctx("fts collect")?;
         let mut out = collect_fts_recall_items(table, &batches, limit);
 
         if has_fts_text_col && out.len() < limit && !term.trim().is_empty() {
@@ -832,11 +836,11 @@ impl CanonSearch {
             .open_table(table_name)
             .execute()
             .await
-            .map_err(|e| format!("open {table_name}: {e}"))?;
+            .ctx_fmt(format_args!("open {table_name}"))?;
         let schema = db_table
             .schema()
             .await
-            .map_err(|e| format!("schema {table_name}: {e}"))?;
+            .ctx_fmt(format_args!("schema {table_name}"))?;
         let has_archived_col = schema.field_with_name("archived").is_ok();
         let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
         let mut degraded = false;
@@ -883,16 +887,9 @@ impl CanonSearch {
         if has_fts_text_col && !has_legacy_null && has_archived_col {
             query = query.limit(limit);
         }
-        let mut stream = query
-            .execute()
-            .await
-            .map_err(|e| format!("fts like query: {e}"))?;
+        let mut stream = query.execute().await.ctx("fts like query")?;
         let mut out = Vec::new();
-        'like: while let Some(b) = stream
-            .try_next()
-            .await
-            .map_err(|e| format!("fts like collect: {e}"))?
-        {
+        'like: while let Some(b) = stream.try_next().await.ctx("fts like collect")? {
             let Some(arr) = b
                 .column_by_name("data")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -955,11 +952,11 @@ impl CanonSearch {
             .open_table(table_name)
             .execute()
             .await
-            .map_err(|e| format!("open {table_name}: {e}"))?;
+            .ctx_fmt(format_args!("open {table_name}"))?;
         let has_archived_col = db_table
             .schema()
             .await
-            .map_err(|e| format!("schema {table_name}: {e}"))?
+            .ctx_fmt(format_args!("schema {table_name}"))?
             .field_with_name("archived")
             .is_ok();
         // LanceDB 0.27 vector_search 默认探测向量列（与 vectorstore.rs 同源
@@ -968,19 +965,16 @@ impl CanonSearch {
         let _ = _vector_column;
         let mut query = db_table
             .vector_search(query_embedding)
-            .map_err(|e| format!("vector_search init: {e}"))?
+            .ctx("vector_search init")?
             .limit(limit);
         if has_archived_col {
             query = query.only_if("(archived = false OR archived IS NULL)");
         }
-        let stream = query
-            .execute()
-            .await
-            .map_err(|e| format!("vector_search exec: {e}"))?;
+        let stream = query.execute().await.ctx("vector_search exec")?;
         let batches = stream
             .try_collect::<Vec<_>>()
             .await
-            .map_err(|e| format!("vector_search collect: {e}"))?;
+            .ctx("vector_search collect")?;
         let mut out = Vec::new();
         for b in &batches {
             let Some(arr) = b

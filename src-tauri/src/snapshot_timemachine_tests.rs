@@ -604,3 +604,48 @@ async fn snapshot_commands_reject_when_app_locked() {
         "snapshot_restore_atomic unexpected error: {restore_err:?}"
     );
 }
+
+#[test]
+fn snapshot_commands_happy_path_and_edge_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let t = fixture("cmd-happy");
+    let canon_root = std::fs::canonicalize(&t.root).unwrap_or_else(|_| t.root.clone());
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&t.root).expect("grant temp root");
+    crate::agent_gate::set_gate_project_root(canon_root);
+    crate::agent_gate::__reset_state_for_test();
+
+    // 添加非法名称快照目录，覆盖 do_list_chain 的 validate_safe_single_segment 跳过分支。
+    let _ = std::fs::create_dir_all(t.root.join(".novel/snapshots/CON"));
+    // 添加 backups/ 子目录内普通非 zip 文件，覆盖 latest_canon_export 跳过分支。
+    t.write("backups/notes.txt", "not a zip");
+
+    let proj = t.root.to_string_lossy().to_string();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+
+    rt.block_on(async move {
+        let chain = snapshot_list_chain(proj.clone(), Some(0), Some(10))
+            .await
+            .expect("snapshot_list_chain happy path");
+        assert!(chain.points.iter().any(|p| p.id == "ch-10-20"));
+        assert!(chain.points.iter().all(|p| p.id != "CON"));
+
+        let diff = snapshot_preview_point(proj.clone(), "ch-10-20".to_string())
+            .await
+            .expect("snapshot_preview_point happy path");
+        let token = diff
+            .confirm_token
+            .expect("preview command must issue confirm_token");
+
+        let outcome = snapshot_restore_atomic(proj, "ch-10-20".to_string(), token)
+            .await
+            .expect("snapshot_restore_atomic happy path");
+        assert_eq!(outcome.gate_decision, "allowed");
+        assert_eq!(outcome.restored.len(), 3);
+        let verify = outcome.verify.expect("command must populate verify");
+        assert!(!verify.verified);
+    });
+}

@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
+use crate::err_ctx::ResultCtxExt;
+
 fn split_ident_words(key: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -247,7 +249,7 @@ pub fn sanitize_backup_json_bytes_preserving_clean(
                 Ok(raw.to_vec())
             } else {
                 serde_json::to_vec_pretty(&parsed)
-                    .map_err(|e| format!("序列化脱敏配置失败 {label}: {e}"))
+                    .ctx_fmt(format_args!("序列化脱敏配置失败 {label}"))
             }
         }
         Err(err) => {
@@ -256,9 +258,9 @@ pub fn sanitize_backup_json_bytes_preserving_clean(
                     "安全拦截：配置文件 \"{label}\" JSON 解析失败，拒绝未脱敏写入: {err}"
                 ));
             }
-            let text = std::str::from_utf8(raw).map_err(|e| {
-                format!("安全拦截：非 JSON 文件 \"{label}\" 非有效 UTF-8，拒绝未脱敏写入: {e}")
-            })?;
+            let text = std::str::from_utf8(raw).ctx_fmt(format_args!(
+                "安全拦截：非 JSON 文件 \"{label}\" 非有效 UTF-8，拒绝未脱敏写入"
+            ))?;
             if contains_potential_raw_secret_or_userinfo(text) {
                 return Err(format!(
                     "安全拦截：非 JSON 文件 \"{label}\" 含疑似凭据或 URL 鉴权信息，拒绝未脱敏写入"
@@ -277,9 +279,9 @@ pub fn sanitize_backup_jsonl_bytes(raw: &[u8], label: &str) -> Result<Vec<u8>, S
             "安全拦截：JSONL 文件 \"{label}\" 超过脱敏体积上限 (> {cap} 字节)，拒绝未脱敏写入"
         ));
     }
-    let text = std::str::from_utf8(raw).map_err(|e| {
-        format!("安全拦截：JSONL 文件 \"{label}\" 非有效 UTF-8，拒绝未脱敏写入: {e}")
-    })?;
+    let text = std::str::from_utf8(raw).ctx_fmt(format_args!(
+        "安全拦截：JSONL 文件 \"{label}\" 非有效 UTF-8，拒绝未脱敏写入"
+    ))?;
     let trailing_newline = text.ends_with('\n');
     let mut changed = false;
     let mut out_lines: Vec<String> = Vec::new();
@@ -288,12 +290,10 @@ pub fn sanitize_backup_jsonl_bytes(raw: &[u8], label: &str) -> Result<Vec<u8>, S
             out_lines.push(String::new());
             continue;
         }
-        let mut val = serde_json::from_str::<serde_json::Value>(line).map_err(|e| {
-            format!(
-                "安全拦截：JSONL 文件 \"{label}\" 第 {} 行 JSON 解析失败，拒绝未脱敏写入: {e}",
-                idx + 1
-            )
-        })?;
+        let mut val = serde_json::from_str::<serde_json::Value>(line).ctx_fmt(format_args!(
+            "安全拦截：JSONL 文件 \"{label}\" 第 {} 行 JSON 解析失败，拒绝未脱敏写入",
+            idx + 1
+        ))?;
         let orig = val.clone();
         sanitize_backup_json(&mut val);
         if val == orig {
@@ -301,7 +301,7 @@ pub fn sanitize_backup_jsonl_bytes(raw: &[u8], label: &str) -> Result<Vec<u8>, S
         } else {
             changed = true;
             let s = serde_json::to_string(&val)
-                .map_err(|e| format!("序列化脱敏 JSONL 失败 {label}: {e}"))?;
+                .ctx_fmt(format_args!("序列化脱敏 JSONL 失败 {label}"))?;
             out_lines.push(s);
         }
     }
@@ -327,11 +327,11 @@ pub(crate) fn write_sanitized_project_entry_to_zip<W: Write + std::io::Seek>(
     entry_hashes: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     let cap = super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
-    let file = fs::File::open(path).map_err(|e| format!("打开文件失败 {}: {e}", path.display()))?;
+    let file = fs::File::open(path).ctx_path("打开文件失败", path)?;
     let mut raw = Vec::new();
     std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
         .read_to_end(&mut raw)
-        .map_err(|e| format!("读取配置文件失败 {}: {e}", path.display()))?;
+        .ctx_path("读取配置文件失败", path)?;
     let sanitized = if is_jsonl {
         sanitize_backup_jsonl_bytes(&raw, zip_name)?
     } else {
@@ -345,9 +345,8 @@ pub(crate) fn write_sanitized_project_entry_to_zip<W: Write + std::io::Seek>(
         ));
     }
     zip.start_file(zip_name, opts)
-        .map_err(|e| format!("创建 zip 文件条目失败: {e}"))?;
-    zip.write_all(&sanitized)
-        .map_err(|e| format!("写入脱敏 zip 条目失败: {e}"))?;
+        .ctx("创建 zip 文件条目失败")?;
+    zip.write_all(&sanitized).ctx("写入脱敏 zip 条目失败")?;
     let digest = format!("{:x}", Sha256::digest(&sanitized));
     entry_hashes.insert(zip_name.to_string(), digest);
     Ok(())
@@ -465,12 +464,10 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
                 super::backup::MAX_BACKUP_METADATA_BYTES.saturating_add(1),
             )
             .read_to_end(&mut raw)
-            .map_err(|e| {
-                format!(
-                    "读取 app-state.json 失败 ({}): {e}",
-                    app_state_path.display()
-                )
-            })?;
+            .ctx_fmt(format_args!(
+                "读取 app-state.json 失败 ({})",
+                app_state_path.display()
+            ))?;
             if (raw.len() as u64) > super::backup::MAX_BACKUP_METADATA_BYTES {
                 return Err(format!(
                     "安全拦截：app-state.json 超过元数据大小上限 {} 字节",
@@ -488,15 +485,15 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
         }
     };
     zip.start_file("global/app-state.json", opts)
-        .map_err(|e| format!("创建 app-state zip 条目失败: {e}"))?;
+        .ctx("创建 app-state zip 条目失败")?;
     if let Some(state_bytes) = state_bytes_opt {
         match serde_json::from_slice::<serde_json::Value>(&state_bytes) {
             Ok(mut state_val) => {
                 sanitize_backup_json(&mut state_val);
-                let sanitized_bytes = serde_json::to_vec_pretty(&state_val)
-                    .map_err(|e| format!("序列化脱敏 app-state 失败: {e}"))?;
+                let sanitized_bytes =
+                    serde_json::to_vec_pretty(&state_val).ctx("序列化脱敏 app-state 失败")?;
                 zip.write_all(&sanitized_bytes)
-                    .map_err(|e| format!("写入 app-state 到 zip 失败: {e}"))?;
+                    .ctx("写入 app-state 到 zip 失败")?;
                 entry_hashes.insert(
                     "global/app-state.json".to_string(),
                     format!("{:x}", Sha256::digest(&sanitized_bytes)),
@@ -504,8 +501,7 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
                 *file_count += 1;
             }
             Err(e) => {
-                zip.write_all(b"{}")
-                    .map_err(|we| format!("写入空 app-state 失败: {we}"))?;
+                zip.write_all(b"{}").ctx("写入空 app-state 失败")?;
                 entry_hashes.insert(
                     "global/app-state.json".to_string(),
                     format!("{:x}", Sha256::digest(b"{}")),
@@ -516,8 +512,7 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
             }
         }
     } else {
-        zip.write_all(b"{}")
-            .map_err(|e| format!("写入空 app-state 失败: {e}"))?;
+        zip.write_all(b"{}").ctx("写入空 app-state 失败")?;
         entry_hashes.insert(
             "global/app-state.json".to_string(),
             format!("{:x}", Sha256::digest(b"{}")),
@@ -526,13 +521,12 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
     }
 
     zip.start_file("global/local-storage.json", opts)
-        .map_err(|e| format!("创建 local-storage zip 条目失败: {e}"))?;
+        .ctx("创建 local-storage zip 条目失败")?;
     let mut sanitized_ls = local_storage_data.clone();
     sanitize_local_storage_value(&mut sanitized_ls);
-    let ls_json = serde_json::to_string_pretty(&sanitized_ls)
-        .map_err(|e| format!("序列化 localStorage 失败: {e}"))?;
+    let ls_json = serde_json::to_string_pretty(&sanitized_ls).ctx("序列化 localStorage 失败")?;
     zip.write_all(ls_json.as_bytes())
-        .map_err(|e| format!("写入 local-storage 到 zip 失败: {e}"))?;
+        .ctx("写入 local-storage 到 zip 失败")?;
     entry_hashes.insert(
         "global/local-storage.json".to_string(),
         format!("{:x}", Sha256::digest(ls_json.as_bytes())),
@@ -542,160 +536,5 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sanitize_strips_v1_v2_vault_and_salt_entries() {
-        let mut payload = serde_json::json!({
-            "v1Field": "enc::v1::abc",
-            "v2Field": "enc::v2::xyz",
-            "vaultField": "vault::llm-key:test",
-            "safeField": "keep-me",
-            "niko_buddy_install_salt_v2": "deadbeef"
-        });
-        sanitize_backup_json(&mut payload);
-        let obj = payload.as_object().unwrap();
-        assert!(!obj.contains_key("v1Field"));
-        assert!(!obj.contains_key("v2Field"));
-        assert!(!obj.contains_key("vaultField"));
-        assert!(!obj.contains_key("niko_buddy_install_salt_v2"));
-        assert_eq!(
-            obj.get("safeField").and_then(|v| v.as_str()),
-            Some("keep-me")
-        );
-    }
-
-    #[test]
-    fn sanitize_strips_known_raw_secret_patterns_and_nested_stringified_json() {
-        let mut payload = serde_json::json!({
-            "arbitraryNote": "sk-proj-1234567890abcdefghijklmnop",
-            "geminiRaw": "AIzaSyD1234567890abcdefghijklmnopqrstuv",
-            "ghRaw": "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
-            "awsRaw": "AKIAIOSFODNN7EXAMPLE",
-            "jwtRaw": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.TJVA95OrM7E2cBab30RMHrHDcEfxjoYZgeFONFh7HgQ",
-            "pemRaw": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg==\n-----END PRIVATE KEY-----",
-            "nestedBlob": "{\"customField\":\"sk-ant-api03-1234567890abcdef\",\"title\":\"chapter-1\"}",
-            "normalText": "Chapter 1: sk-short is not a key and AIza is too short"
-        });
-        sanitize_backup_json(&mut payload);
-        let obj = payload.as_object().unwrap();
-        for stripped in [
-            "arbitraryNote",
-            "geminiRaw",
-            "ghRaw",
-            "awsRaw",
-            "jwtRaw",
-            "pemRaw",
-        ] {
-            assert!(!obj.contains_key(stripped), "{stripped} should be stripped");
-        }
-        let nested_str = obj.get("nestedBlob").and_then(|v| v.as_str()).unwrap();
-        assert!(!nested_str.contains("sk-ant-api03"));
-        assert!(nested_str.contains("chapter-1"));
-        assert!(obj.contains_key("normalText"));
-    }
-
-    #[test]
-    fn aud_s06_strips_proxy_config_and_url_userinfo_on_export() {
-        let mut payload = serde_json::json!({
-            "proxyConfig": { "enabled": true, "url": "http://u:p@127.0.0.1:7890" },
-            "proxy_config": { "enabled": true },
-            "Authorization": "Bearer secret-val",
-            "webdavEndpoint": "https://alice:s3cr3t@dav.example.com/wiki",
-            "endpoints": ["socks5://token@proxy.internal:1080/path", "https://api.example.com/v1?email=a@b.com"],
-            "contact": "author@example.com"
-        });
-        sanitize_backup_json(&mut payload);
-        let obj = payload.as_object().unwrap();
-        assert!(!obj.contains_key("proxyConfig"));
-        assert!(!obj.contains_key("proxy_config"));
-        assert!(!obj.contains_key("Authorization"));
-        assert_eq!(
-            obj.get("webdavEndpoint").and_then(|v| v.as_str()),
-            Some("https://dav.example.com/wiki")
-        );
-        let endpoints = obj.get("endpoints").and_then(|v| v.as_array()).unwrap();
-        assert_eq!(
-            endpoints[0].as_str(),
-            Some("socks5://proxy.internal:1080/path")
-        );
-        assert_eq!(
-            endpoints[1].as_str(),
-            Some("https://api.example.com/v1?email=a@b.com")
-        );
-        assert_eq!(
-            obj.get("contact").and_then(|v| v.as_str()),
-            Some("author@example.com")
-        );
-    }
-
-    #[test]
-    fn def_w2_022_write_sanitized_global_entries_fails_closed_on_read_error() {
-        let base = std::env::temp_dir().join(format!("niko-def-w2-022-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&base).unwrap();
-        let opts = SimpleFileOptions::default();
-
-        // 1) Genuinely missing app-state.json writes {} with warning
-        let missing = base.join("missing-app-state.json");
-        let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
-        let mut file_count = 0usize;
-        let mut warnings = Vec::new();
-        {
-            let mut zip = ZipWriter::new(&mut cursor);
-            write_sanitized_global_entries(
-                &mut zip,
-                opts,
-                &missing,
-                &serde_json::json!({"k": "v"}),
-                &mut file_count,
-                &mut warnings,
-            )
-            .expect("missing app-state should fall back to {}");
-            zip.finish().unwrap();
-        }
-        assert!(warnings.iter().any(|w| w.contains("不存在")));
-
-        // 2) Non-NotFound read error (directory at app_state_path) MUST return Err instead of writing {}
-        let unreadable_dir = base.join("dir-as-app-state.json");
-        std::fs::create_dir_all(&unreadable_dir).unwrap();
-        let mut cursor2 = std::io::Cursor::new(Vec::<u8>::new());
-        let mut file_count2 = 0usize;
-        let mut warnings2 = Vec::new();
-        {
-            let mut zip = ZipWriter::new(&mut cursor2);
-            let err = write_sanitized_global_entries(
-                &mut zip,
-                opts,
-                &unreadable_dir,
-                &serde_json::json!({}),
-                &mut file_count2,
-                &mut warnings2,
-            )
-            .expect_err("unreadable app-state must fail closed");
-            assert!(err.contains("读取 app-state.json 失败"), "got: {err}");
-        }
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn d42_jsonl_sanitizer_strips_secrets_and_fails_closed_on_corrupt_line() {
-        let input = concat!(
-            "{\"event\":\"run\",\"apiKey\":\"sk-proj-1234567890abcdefghij\",\"endpoint\":\"https://u:p@example.com/v1\",\"ok\":1}\n",
-            "{\"event\":\"clean\",\"chapter\":2}\n"
-        );
-        let out = sanitize_backup_jsonl_bytes(input.as_bytes(), ".novel/events.jsonl")
-            .expect("valid jsonl sanitized");
-        let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("sk-proj-"));
-        assert!(!text.contains("u:p@"));
-        assert!(text.contains("https://example.com/v1"));
-        assert!(text.contains("\"chapter\":2"));
-
-        let corrupt = b"{\"ok\":1}\n{corrupt-line\n";
-        let err = sanitize_backup_jsonl_bytes(corrupt, ".novel/events.jsonl")
-            .expect_err("corrupt jsonl must fail closed");
-        assert!(err.contains("JSON 解析失败"), "got: {err}");
-    }
-}
+#[path = "backup_sanitize_tests.rs"]
+mod tests;

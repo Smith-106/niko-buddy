@@ -23,6 +23,7 @@ use super::sync_target_local::{
 };
 use crate::canon::archive;
 use crate::commands::secret_store::is_available_sync;
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
 
 // ── 配置读写 ───────────────────────────────────────────────────────────────
 
@@ -151,9 +152,10 @@ impl SyncConfigFile {
 /// 落盘配置校验（纯函数）：按 `endpoint` 分流到 WebDAV / GitHub / 本地三套规则。
 pub fn validate_config_file(file: &SyncConfigFile) -> Result<(), String> {
     if file.is_local() {
-        let local = file.local.as_ref().ok_or_else(|| {
-            "[sync_target] endpoint=local requires a local block {localPath}".to_string()
-        })?;
+        let local = file
+            .local
+            .as_ref()
+            .ok_or_msg("[sync_target] endpoint=local requires a local block {localPath}")?;
         if file.github.is_some() {
             return Err(
                 "[sync_target] a github block is only valid when endpoint=github".to_string(),
@@ -166,10 +168,9 @@ pub fn validate_config_file(file: &SyncConfigFile) -> Result<(), String> {
                 "[sync_target] a local block is only valid when endpoint=local".to_string(),
             );
         }
-        let github = file.github.as_ref().ok_or_else(|| {
-            "[sync_target] endpoint=github requires a github block {owner, repo, branch, pathPrefix}"
-                .to_string()
-        })?;
+        let github = file.github.as_ref().ok_or_msg(
+            "[sync_target] endpoint=github requires a github block {owner, repo, branch, pathPrefix}",
+        )?;
         validate_github_config(github, &file.credential_ref)?;
     } else {
         if file.github.is_some() {
@@ -193,11 +194,11 @@ pub fn validate_config_file(file: &SyncConfigFile) -> Result<(), String> {
 /// 配置 JSON 的无明文断言（G2a 版）：既有四字段走决策层原断言；带 `github` /
 /// `local` / `schedule` 块时额外把子键限死（任何密钥材料字段名一律拒收）。
 pub fn assert_config_no_secret_plaintext(raw_json: &str) -> Result<(), String> {
-    let parsed: serde_json::Value = serde_json::from_str(raw_json)
-        .map_err(|e| format!("[sync_target] config is not valid JSON: {e}"))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw_json).ctx("[sync_target] config is not valid JSON")?;
     let object = parsed
         .as_object()
-        .ok_or_else(|| "[sync_target] config must be a JSON object".to_string())?;
+        .ok_or_msg("[sync_target] config must be a JSON object")?;
     let has_block = ["github", "local", "schedule"]
         .iter()
         .any(|key| object.contains_key(*key));
@@ -225,7 +226,7 @@ pub fn assert_config_no_secret_plaintext(raw_json: &str) -> Result<(), String> {
     if let Some(github) = object.get("github") {
         let github = github
             .as_object()
-            .ok_or_else(|| "[sync_target] config key 'github' must be an object".to_string())?;
+            .ok_or_msg("[sync_target] config key 'github' must be an object")?;
         for key in github.keys() {
             if !["owner", "repo", "branch", "pathPrefix"].contains(&key.as_str()) {
                 return Err(format!(
@@ -237,7 +238,7 @@ pub fn assert_config_no_secret_plaintext(raw_json: &str) -> Result<(), String> {
     if let Some(local) = object.get("local") {
         let local = local
             .as_object()
-            .ok_or_else(|| "[sync_target] config key 'local' must be an object".to_string())?;
+            .ok_or_msg("[sync_target] config key 'local' must be an object")?;
         for key in local.keys() {
             if !["localPath"].contains(&key.as_str()) {
                 return Err(format!(
@@ -249,7 +250,7 @@ pub fn assert_config_no_secret_plaintext(raw_json: &str) -> Result<(), String> {
     if let Some(schedule) = object.get("schedule") {
         let schedule = schedule
             .as_object()
-            .ok_or_else(|| "[sync_target] config key 'schedule' must be an object".to_string())?;
+            .ok_or_msg("[sync_target] config key 'schedule' must be an object")?;
         for key in schedule.keys() {
             if !["intervalMinutes"].contains(&key.as_str()) {
                 return Err(format!(
@@ -276,8 +277,8 @@ pub fn load_config_file(project_path: &Path) -> Result<Option<SyncConfigFile>, S
         Err(e) => return Err(format!("[sync_target] read config failed: {e}")),
     };
     assert_config_no_secret_plaintext(&raw)?;
-    let file: SyncConfigFile = serde_json::from_str(&raw)
-        .map_err(|e| format!("[sync_target] parse config failed: {e}"))?;
+    let file: SyncConfigFile =
+        serde_json::from_str(&raw).ctx("[sync_target] parse config failed")?;
     validate_config_file(&file)?;
     Ok(Some(file))
 }
@@ -294,19 +295,17 @@ pub fn save_config(project_path: &Path, config: &SyncConfig) -> Result<(), Strin
 /// 写入落盘配置（含 `github` 块；先经无明文断言与结构校验，持 T4 锁原子落盘）。
 pub fn save_config_file(project_path: &Path, file: &SyncConfigFile) -> Result<(), String> {
     validate_config_file(file)?;
-    let encoded = serde_json::to_string_pretty(file)
-        .map_err(|e| format!("[sync_target] encode config failed: {e}"))?;
+    let encoded = serde_json::to_string_pretty(file).ctx("[sync_target] encode config failed")?;
     assert_config_no_secret_plaintext(&encoded)?;
     let path = project_path.join(SYNC_CONFIG_FILE);
     let _mutation = crate::commands::fs::lock_file_mutations()?;
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &path)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("[sync_target] create config dir failed: {e}"))?;
+        fs::create_dir_all(parent).ctx("[sync_target] create config dir failed")?;
     }
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &path)?;
     crate::commands::fs::write_atomic_physical_bytes(&path, encoded.as_bytes())
-        .map_err(|e| format!("[sync_target] write config failed: {e}"))
+        .ctx("[sync_target] write config failed")
 }
 
 /// [`sync_status`] 的同步实现（供命令与测试共用）。
@@ -395,12 +394,10 @@ pub fn conflicts_impl(project_path: &Path) -> Result<Vec<SyncConflict>, String> 
     };
     let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
     for entry_res in entries {
-        let entry = entry_res.map_err(|e| {
-            format!(
-                "[sync_target] iterate conflict directory '{}' failed: {e}",
-                novel_dir.display()
-            )
-        })?;
+        let entry = entry_res.ctx_fmt(format_args!(
+            "[sync_target] iterate conflict directory '{}' failed",
+            novel_dir.display()
+        ))?;
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with(CONFLICT_PREFIX) {
             names.insert(name, entry.path());
@@ -412,19 +409,15 @@ pub fn conflicts_impl(project_path: &Path) -> Result<Vec<SyncConflict>, String> 
             .follow_links(false)
             .max_depth(LOCAL_WALK_MAX_DEPTH)
         {
-            let entry = walk_res.map_err(|e| {
-                format!(
-                    "[sync_target] walk conflict directory '{}' failed: {e}",
-                    path.display()
-                )
-            })?;
+            let entry = walk_res.ctx_fmt(format_args!(
+                "[sync_target] walk conflict directory '{}' failed",
+                path.display()
+            ))?;
             if !entry.path_is_symlink() && entry.file_type().is_file() {
-                let meta = fs::symlink_metadata(entry.path()).map_err(|e| {
-                    format!(
-                        "[sync_target] stat conflict entry '{}' failed: {e}",
-                        entry.path().display()
-                    )
-                })?;
+                let meta = fs::symlink_metadata(entry.path()).ctx_fmt(format_args!(
+                    "[sync_target] stat conflict entry '{}' failed",
+                    entry.path().display()
+                ))?;
                 size = size.saturating_add(meta.len());
             }
         }
@@ -441,7 +434,7 @@ pub fn conflicts_impl(project_path: &Path) -> Result<Vec<SyncConflict>, String> 
 /// 打开已启用的传输目标配置（缺失/未启用即报错，不静默降级）。
 pub(crate) fn open_target_file(project_path: &Path) -> Result<SyncConfigFile, String> {
     let file = load_config_file(project_path)?
-        .ok_or_else(|| "[sync_target] cloud backup is not configured".to_string())?;
+        .ok_or_msg("[sync_target] cloud backup is not configured")?;
     if !file.enabled {
         return Err("[sync_target] cloud backup target is disabled".to_string());
     }
@@ -493,9 +486,7 @@ pub fn try_acquire_sync_run(project_path: &Path) -> Result<SyncRunGuard, String>
     // 规范化路径：同一项目经不同写法（相对 / 绝对 / 符号链接）必须落到同一把锁。
     let key = fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
     let flag = {
-        let mut locks = sync_run_locks()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut locks = lock_recover(sync_run_locks());
         Arc::clone(
             locks
                 .entry(key)
@@ -540,12 +531,10 @@ pub(crate) fn assert_artifact_outside_protected_data_zone(artifact: &Path) -> Re
             artifact.display()
         ));
     }
-    let canon = fs::canonicalize(artifact).map_err(|e| {
-        format!(
-            "[sync_target] failed to canonicalize export artifact '{}' for protected-zone check: {e}",
-            artifact.display()
-        )
-    })?;
+    let canon = fs::canonicalize(artifact).ctx_fmt(format_args!(
+        "[sync_target] failed to canonicalize export artifact '{}' for protected-zone check",
+        artifact.display()
+    ))?;
     if is_inside_project_protected_data_zone(&canon) {
         return Err(format!(
             "[sync_target] export artifact must not reside in a protected data directory: {}",
@@ -578,49 +567,5 @@ pub(crate) fn check_snapshot_dir_present(snapshot_path: &Path) -> Result<bool, S
 }
 
 #[cfg(test)]
-mod def_w2_031_tests {
-    use super::*;
-
-    fn new_temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "nb-def-w2-031-{tag}-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        dir
-    }
-
-    #[test]
-    fn def_w2_031_load_config_file_distinguishes_missing_from_io_errors() {
-        let root = new_temp_dir("config");
-        assert!(load_config_file(&root)
-            .expect("missing config returns None")
-            .is_none());
-
-        // 把 sync-config.json 路径建成目录触发非 NotFound 读错，绝不可伪装成未配置
-        let cfg_as_dir = root.join(SYNC_CONFIG_FILE);
-        fs::create_dir_all(&cfg_as_dir).expect("create dir at config path");
-        let err = load_config_file(&root)
-            .expect_err("non-NotFound read error on config path must fail closed");
-        assert!(err.contains("read config failed"), "{err}");
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn def_w2_031_conflicts_impl_propagates_non_not_found_errors() {
-        let root = new_temp_dir("conflicts");
-        assert!(conflicts_impl(&root)
-            .expect("missing .novel returns empty")
-            .is_empty());
-
-        // 把 .novel 路径建成普通文件触发非 NotFound read_dir 错误，绝不可隐藏为 0 冲突
-        fs::write(root.join(".novel"), b"not-a-dir").expect("write .novel file");
-        let err = conflicts_impl(&root)
-            .expect_err("unreadable/non-directory .novel must return Err instead of 0 conflicts");
-        assert!(err.contains("read conflict directory"), "{err}");
-
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+#[path = "sync_target_config_tests.rs"]
+mod tests;

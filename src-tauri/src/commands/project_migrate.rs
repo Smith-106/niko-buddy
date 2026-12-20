@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use crate::err_ctx::ResultCtxExt;
+
 /// 全局锁序 T3：串行化项目目录迁移，并在锁内获取 T4 (`FILE_MUTATION_LOCK`)，
 /// 与 `backup.rs` 的「释放 T4 -> 调 `migrate_project_dirs`」构成严格无环锁序 T3 -> T4。
 static PROJECT_MIGRATE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -277,32 +279,30 @@ pub(super) fn merge_legacy_into_target(
         match fs::symlink_metadata(&dst) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 ensure_parent_dir_safe(root, &dst)?;
-                fs::rename(&src, &dst).map_err(|e| {
-                    format!(
-                        "合并搬入 '{}' 到 '{}' 失败：{}",
-                        src.display(),
-                        dst.display(),
-                        e
-                    )
-                })?;
+                fs::rename(&src, &dst).ctx_sep_fmt(
+                    format_args!("合并搬入 '{}' 到 '{}' 失败", src.display(), dst.display()),
+                    "：",
+                )?;
                 record.moved_in.push((src, dst));
             }
             Ok(dst_meta) if dst_meta.is_file() && files_identical(&src, &dst)? => {
-                fs::remove_file(&src)
-                    .map_err(|e| format!("丢弃同名一致旧副本 '{}' 失败：{}", src.display(), e))?;
+                fs::remove_file(&src).ctx_sep_fmt(
+                    format_args!("丢弃同名一致旧副本 '{}' 失败", src.display()),
+                    "：",
+                )?;
                 record.discarded.push(src);
             }
             Ok(_) => {
                 let backup = backup_root.join(&rel);
                 ensure_parent_dir_safe(root, &backup)?;
-                fs::rename(&src, &backup).map_err(|e| {
-                    format!(
-                        "冲突文件 '{}' 备份到 '{}' 失败：{}",
+                fs::rename(&src, &backup).ctx_sep_fmt(
+                    format_args!(
+                        "冲突文件 '{}' 备份到 '{}' 失败",
                         src.display(),
-                        backup.display(),
-                        e
-                    )
-                })?;
+                        backup.display()
+                    ),
+                    "：",
+                )?;
                 record.backed_up.push((src, backup));
             }
             Err(err) => {
@@ -341,7 +341,7 @@ fn ensure_parent_dir_safe(root: &Path, path: &Path) -> Result<(), String> {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     fs::create_dir(&cur)
-                        .map_err(|e| format!("创建目录 '{}' 失败：{}", cur.display(), e))?;
+                        .ctx_sep_fmt(format_args!("创建目录 '{}' 失败", cur.display()), "：")?;
                 }
                 Err(err) => {
                     return Err(format!("读取目录 '{}' 元数据失败：{}", cur.display(), err));
@@ -364,7 +364,7 @@ fn prune_empty_dirs(dir: &Path) -> Result<(), String> {
         Err(_) => return Ok(()),
     };
     for entry in entries {
-        let entry = entry.map_err(|e| format!("读取目录项失败（{}）：{}", dir.display(), e))?;
+        let entry = entry.ctx_sep_fmt(format_args!("读取目录项失败（{}）", dir.display()), "：")?;
         let path = entry.path();
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
@@ -396,7 +396,7 @@ pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, V
                     );
                     failed.push(format!("{} (target already exists)", src.display()));
                 } else if let Err(err) = ensure_parent_dir_safe(root, src)
-                    .and_then(|_| fs::rename(backup, src).map_err(|e| e.to_string()))
+                    .and_then(|_| fs::rename(backup, src).ctx_str())
                 {
                     log::error!(
                         "[migrate] 回滚备份文件失败 {} -> {}: {err}",
@@ -418,8 +418,8 @@ pub(super) fn rollback_merges(root: &Path, records: &[MergeRecord]) -> (usize, V
                         src.display()
                     );
                     failed.push(format!("{} (target already exists)", src.display()));
-                } else if let Err(err) = ensure_parent_dir_safe(root, src)
-                    .and_then(|_| fs::rename(dst, src).map_err(|e| e.to_string()))
+                } else if let Err(err) =
+                    ensure_parent_dir_safe(root, src).and_then(|_| fs::rename(dst, src).ctx_str())
                 {
                     log::error!(
                         "[migrate] 回滚搬入文件失败 {} -> {}: {err}",
@@ -577,12 +577,12 @@ pub fn migrate_project_dirs_conflicts(root: &Path) -> Result<Vec<MigrationConfli
 /// 递归收集 `dir` 下所有普通文件相对 `base` 的路径（`/` 分隔）。符号链接及重解析点不跟随、不收集。
 fn collect_relative_files(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     let entries =
-        fs::read_dir(dir).map_err(|e| format!("读取目录 '{}' 失败：{}", dir.display(), e))?;
+        fs::read_dir(dir).ctx_sep_fmt(format_args!("读取目录 '{}' 失败", dir.display()), "：")?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("读取目录项失败（{}）：{}", dir.display(), e))?;
+        let entry = entry.ctx_sep_fmt(format_args!("读取目录项失败（{}）", dir.display()), "：")?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("读取文件类型 '{}' 失败：{}", path.display(), e))?;
+            .ctx_sep_fmt(format_args!("读取文件类型 '{}' 失败", path.display()), "：")?;
         if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
             continue;
         }
@@ -591,7 +591,7 @@ fn collect_relative_files(base: &Path, dir: &Path, out: &mut Vec<String>) -> Res
         } else if meta.is_file() {
             let rel = path
                 .strip_prefix(base)
-                .map_err(|e| format!("计算相对路径 '{}' 失败：{}", path.display(), e))?;
+                .ctx_sep_fmt(format_args!("计算相对路径 '{}' 失败", path.display()), "：")?;
             out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
@@ -601,16 +601,16 @@ fn collect_relative_files(base: &Path, dir: &Path, out: &mut Vec<String>) -> Res
 /// 先比长度再比字节，判断两个文件内容是否一致。
 fn files_identical(a: &Path, b: &Path) -> Result<bool, String> {
     let len_a = fs::metadata(a)
-        .map_err(|e| format!("读取元数据 '{}' 失败：{}", a.display(), e))?
+        .ctx_sep_fmt(format_args!("读取元数据 '{}' 失败", a.display()), "：")?
         .len();
     let len_b = fs::metadata(b)
-        .map_err(|e| format!("读取元数据 '{}' 失败：{}", b.display(), e))?
+        .ctx_sep_fmt(format_args!("读取元数据 '{}' 失败", b.display()), "：")?
         .len();
     if len_a != len_b {
         return Ok(false);
     }
-    let bytes_a = fs::read(a).map_err(|e| format!("读取文件 '{}' 失败：{}", a.display(), e))?;
-    let bytes_b = fs::read(b).map_err(|e| format!("读取文件 '{}' 失败：{}", b.display(), e))?;
+    let bytes_a = fs::read(a).ctx_sep_fmt(format_args!("读取文件 '{}' 失败", a.display()), "：")?;
+    let bytes_b = fs::read(b).ctx_sep_fmt(format_args!("读取文件 '{}' 失败", b.display()), "：")?;
     Ok(bytes_a == bytes_b)
 }
 
@@ -657,14 +657,14 @@ fn rename_dir_if_safe(root: &Path, from: &str, to: &str) -> Result<MigrationActi
             ));
         }
     }
-    fs::rename(&source, &target).map_err(|e| {
-        format!(
-            "迁移目录 '{}' 到 '{}' 失败：{}",
+    fs::rename(&source, &target).ctx_sep_fmt(
+        format_args!(
+            "迁移目录 '{}' 到 '{}' 失败",
             source.display(),
-            target.display(),
-            e
-        )
-    })?;
+            target.display()
+        ),
+        "：",
+    )?;
     Ok(MigrationAction::Migrated)
 }
 

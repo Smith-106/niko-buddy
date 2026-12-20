@@ -14,6 +14,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
 
+use crate::err_ctx::lock_recover;
 use crate::mcp_remote::McpError;
 
 pub const MCP_REMOTE_NOTIFICATION_EVENT: &str = "mcp:remote-notification";
@@ -38,7 +39,7 @@ static REMOTE_NOTIFICATION_TEST_SINK: OnceLock<Mutex<Option<NotificationTestSink
 
 pub(crate) fn set_remote_notification_app_handle<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     let cell = REMOTE_NOTIFICATION_APP.get_or_init(|| Mutex::new(None));
-    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_recover(cell);
     *guard = Some(Arc::new(move |payload| {
         let _ = app.emit(MCP_REMOTE_NOTIFICATION_EVENT, payload);
     }));
@@ -47,7 +48,7 @@ pub(crate) fn set_remote_notification_app_handle<R: tauri::Runtime>(app: tauri::
 #[cfg(test)]
 pub(crate) fn install_remote_notification_test_sink(sink: Option<NotificationTestSink>) {
     let cell = REMOTE_NOTIFICATION_TEST_SINK.get_or_init(|| Mutex::new(None));
-    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock_recover(cell);
     *guard = sink;
 }
 
@@ -84,15 +85,15 @@ pub(crate) fn emit_remote_notification(server_id: &str, payload: &str) {
     #[cfg(test)]
     {
         if let Some(cell) = REMOTE_NOTIFICATION_TEST_SINK.get() {
-            let guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = lock_recover(cell);
             if let Some(ref sink) = *guard {
-                let mut log = sink.lock().unwrap_or_else(|e| e.into_inner());
+                let mut log = lock_recover(sink);
                 log.push((trimmed_server.to_string(), trimmed_payload.to_string()));
             }
         }
     }
     if let Some(cell) = REMOTE_NOTIFICATION_APP.get() {
-        let emitter_opt = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let emitter_opt = lock_recover(cell).clone();
         if let Some(emitter) = emitter_opt {
             emitter(McpRemoteNotificationPayload {
                 server_id: trimmed_server.to_string(),
@@ -421,7 +422,6 @@ pub(crate) struct SseStreamParser {
     pending_line_bytes: Vec<u8>,
     event_type: Option<String>,
     event_data_lines: Vec<String>,
-    first_data: Option<String>,
     total_bytes: usize,
     max_bytes: usize,
 }
@@ -447,7 +447,6 @@ impl SseStreamParser {
             pending_line_bytes: Vec::new(),
             event_type: None,
             event_data_lines: Vec::new(),
-            first_data: None,
             total_bytes: 0,
             max_bytes,
         }
@@ -467,7 +466,6 @@ impl SseStreamParser {
             pending_line_bytes: Vec::new(),
             event_type: None,
             event_data_lines: Vec::new(),
-            first_data: None,
             total_bytes: 0,
             max_bytes,
         }
@@ -523,9 +521,6 @@ impl SseStreamParser {
                 return None;
             }
         }
-        if self.first_data.is_none() {
-            self.first_data = Some(payload.clone());
-        }
         match self.expected_id.as_ref() {
             Some(expected) => {
                 if sse_payload_matches_id(&payload, expected) {
@@ -567,9 +562,6 @@ impl SseStreamParser {
             return Err(McpError::Transport(format!(
                 "sse stream closed without response matching json-rpc id {expected}"
             )));
-        }
-        if let Some(first) = self.first_data {
-            return Ok(first);
         }
         if self.total_bytes == 0 {
             return Ok(String::new());
@@ -867,19 +859,19 @@ impl Drop for LegacySseEntry {
 static LEGACY_SSE_STREAMS: Mutex<Option<HashMap<String, LegacySseEntry>>> = Mutex::new(None);
 
 fn legacy_streams() -> std::sync::MutexGuard<'static, Option<HashMap<String, LegacySseEntry>>> {
-    LEGACY_SSE_STREAMS.lock().unwrap_or_else(|e| e.into_inner())
+    lock_recover(&LEGACY_SSE_STREAMS)
 }
 
 fn close_legacy_state(state: &Arc<Mutex<LegacySseState>>, reason: String) {
     let (close_reason, waiters) = {
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.closed.is_none() {
-            guard.closed = Some(reason);
-        }
-        let close_reason = guard
-            .closed
-            .clone()
-            .unwrap_or_else(|| "legacy SSE stream closed".to_string());
+        let mut guard = lock_recover(state);
+        let close_reason = match guard.closed.clone() {
+            Some(existing) => existing,
+            None => {
+                guard.closed = Some(reason.clone());
+                reason
+            }
+        };
         let waiters: Vec<LegacyWaiterTx> = guard.pending.drain().map(|(_, (_, tx))| tx).collect();
         (close_reason, waiters)
     };
@@ -957,7 +949,7 @@ fn push_legacy_message(
         return false;
     };
     let waiter = {
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(state);
         if let Some((_, tx)) = guard.pending.remove(&id_key) {
             Some(tx)
         } else {
@@ -1107,7 +1099,6 @@ pub(crate) async fn open_legacy_sse_session(
     }
 
     let mut decoder = ContinuousSseDecoder::new(max_event_bytes);
-    let mut discovered_endpoint: Option<String> = None;
     let mut initial_messages: Vec<String> = Vec::new();
     let mut hit_eof = false;
 
@@ -1126,26 +1117,24 @@ pub(crate) async fn open_legacy_sse_session(
                         allow_loopback,
                         allow_plaintext_http,
                     )?;
-                    discovered_endpoint = Some(resolved);
                     for (tail_ev, tail_data) in events.into_iter().skip(idx + 1) {
                         if tail_ev.as_deref() != Some("endpoint") {
                             initial_messages.push(tail_data);
                         }
                     }
-                    return Ok::<(), McpError>(());
+                    return Ok::<String, McpError>(resolved);
                 }
             }
         }
         hit_eof = true;
         if let Some((ev_type, data)) = decoder.finish()? {
             if ev_type.as_deref() == Some("endpoint") {
-                discovered_endpoint = Some(resolve_same_origin_endpoint(
+                return resolve_same_origin_endpoint(
                     sse_url,
                     &data,
                     allow_loopback,
                     allow_plaintext_http,
-                )?);
-                return Ok(());
+                );
             }
         }
         Err(McpError::Transport(
@@ -1153,16 +1142,12 @@ pub(crate) async fn open_legacy_sse_session(
         ))
     };
 
-    tokio::time::timeout(
+    let endpoint = tokio::time::timeout(
         Duration::from_millis(LEGACY_DISCOVERY_TIMEOUT_MS),
         discover_fut,
     )
     .await
     .map_err(|_| McpError::Transport("legacy SSE endpoint discovery timed out".into()))??;
-
-    let endpoint = discovered_endpoint.ok_or_else(|| {
-        McpError::Transport("legacy SSE stream closed before sending endpoint event".into())
-    })?;
 
     let state = Arc::new(Mutex::new(LegacySseState {
         pending: HashMap::new(),
@@ -1226,7 +1211,7 @@ impl PendingLegacyWaiterGuard {
 impl Drop for PendingLegacyWaiterGuard {
     fn drop(&mut self) {
         if let Some(ref key) = self.id_key {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&self.state);
             if guard
                 .pending
                 .get(key)
@@ -1264,7 +1249,7 @@ pub(crate) async fn wait_legacy_sse_response(
         McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}"))
     })?;
     let (rx, token) = {
-        let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&state);
         if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
             return Ok(matched);
         }
@@ -1297,7 +1282,7 @@ pub(crate) async fn wait_legacy_sse_response(
         }
         Ok(Err(_)) => {
             waiter_guard.disarm();
-            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&state);
             if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
                 return Ok(matched);
             }

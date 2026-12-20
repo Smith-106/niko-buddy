@@ -143,6 +143,21 @@ struct PackOutcome {
 }
 
 /// PERF-B3：泛型流式拷贝 + SHA-256（支持 `ZipWriter<BufWriter<File>>`，每 64 KiB 轮询取消标志）。
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    matches!(cancel, Some(flag) if flag.load(Ordering::SeqCst))
+}
+
+fn project_name_of(project: &Path) -> String {
+    match project.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => "project".to_string(),
+    }
+}
+
+fn flush_zip_err(e: std::io::IntoInnerError<std::io::BufWriter<fs::File>>) -> String {
+    err_ctx("刷新 zip 写入缓冲失败", e.into_error())
+}
+
 fn copy_and_hash_buffered<W: Write>(
     file: &mut fs::File,
     sink: &mut W,
@@ -152,7 +167,7 @@ fn copy_and_hash_buffered<W: Write>(
     let mut len: u64 = 0;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        if is_cancelled(cancel) {
             return Err(BACKUP_CANCELLED_ERR.to_string());
         }
         let n = std::io::Read::read(file, &mut buf).ctx("读取源文件失败")?;
@@ -190,7 +205,6 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
             crate::commands::backup::MAX_BACKUP_ENTRIES
         ));
     }
-    let is_cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::SeqCst));
     let mut zip = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, file));
 
     // 有口令 → 所有条目 AES-256；无口令 → Deflated 明文。
@@ -205,20 +219,21 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
     let mut packed: u64 = 0;
     let mut total_bytes: u64 = 0;
     for (name, path) in entries {
-        if is_cancelled() {
+        if is_cancelled(cancel) {
             return Err(BACKUP_CANCELLED_ERR.to_string());
         }
         let (len, file_hex) = if super::export_restore::canon_entry_sanitize_kind(name).is_some() {
             let sanitized = super::export_restore::read_and_sanitize_canon_entry(name, path)?;
             zip.start_file(name, opts)
-                .ctx(&format!("创建 zip 条目 {name} 失败"))?;
+                .ctx_fmt(format_args!("创建 zip 条目 {name} 失败"))?;
             zip.write_all(&sanitized)
-                .ctx(&format!("写入脱敏 zip 条目 {name} 失败"))?;
+                .ctx_fmt(format_args!("写入脱敏 zip 条目 {name} 失败"))?;
             (sanitized.len() as u64, hex(&Sha256::digest(&sanitized)))
         } else {
-            let mut src = fs::File::open(path).ctx(&format!("打开 {} 失败", path.display()))?;
+            let mut src =
+                fs::File::open(path).ctx_fmt(format_args!("打开 {} 失败", path.display()))?;
             zip.start_file(name, opts)
-                .ctx(&format!("创建 zip 条目 {name} 失败"))?;
+                .ctx_fmt(format_args!("创建 zip 条目 {name} 失败"))?;
             copy_and_hash_buffered(&mut src, &mut zip, cancel)?
         };
         total_bytes = total_bytes.saturating_add(len);
@@ -239,7 +254,7 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
         emit_canon_progress_for(app, operation, "pack", packed as usize, entries.len(), name);
     }
 
-    if is_cancelled() {
+    if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
 
@@ -271,7 +286,7 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
         .finish()
         .ctx("完成 zip 写入失败")?
         .into_inner()
-        .map_err(|e| err_ctx("刷新 zip 写入缓冲失败", e.into_error()))?;
+        .map_err(flush_zip_err)?;
     raw_file.sync_all().ctx("同步备份文件到磁盘失败")?;
     Ok(packed)
 }
@@ -284,7 +299,7 @@ fn finalize_packed_zip(
     cancel: Option<&AtomicBool>,
 ) -> Result<PackOutcome, String> {
     let checksum_hex = stream_file_sha256(&staged.path)?;
-    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+    if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
     let total_size = fs::metadata(&staged.path)
@@ -292,7 +307,10 @@ fn finalize_packed_zip(
         .ctx("读取备份文件大小失败")?;
     staged
         .commit(output_zip, |from, to| fs::rename(from, to))
-        .ctx(&format!("原子提交备份文件 {} 失败", output_zip.display()))?;
+        .ctx_fmt(format_args!(
+            "原子提交备份文件 {} 失败",
+            output_zip.display()
+        ))?;
     write_checksum_sidecar(output_zip, &checksum_hex)?;
 
     Ok(PackOutcome {
@@ -315,8 +333,7 @@ fn pack_project_with_cancel<R: tauri::Runtime>(
     project_name: &str,
     cancel: Option<&AtomicBool>,
 ) -> Result<PackOutcome, String> {
-    let is_cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::SeqCst));
-    if is_cancelled() {
+    if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
     if check_symlink_or_reparse_point(project_path)? {
@@ -353,7 +370,10 @@ fn pack_project_with_cancel<R: tauri::Runtime>(
     // 原子暂存：写完、刷盘、算 SHA-256 并复查取消后才 rename 覆盖 output_zip；出错/取消自动清理暂存，不损毁既有备份。
     let (staged_file, staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(output_zip, None)
-            .ctx(&format!("无法创建备份暂存文件 {}", output_zip.display()))?;
+            .ctx_fmt(format_args!(
+                "无法创建备份暂存文件 {}",
+                output_zip.display()
+            ))?;
     let packed = pack_entries_and_manifest(
         app,
         operation,
@@ -365,7 +385,7 @@ fn pack_project_with_cancel<R: tauri::Runtime>(
         cancel,
     )?;
 
-    if is_cancelled() {
+    if is_cancelled(cancel) {
         return Err(BACKUP_CANCELLED_ERR.to_string());
     }
 
@@ -380,13 +400,13 @@ pub(crate) fn write_checksum_sidecar(
     checksum_hex: &str,
 ) -> Result<PathBuf, String> {
     let sp = sidecar_path(zip_path);
-    let file_name = zip_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "backup.zip".to_string());
+    let file_name = match zip_path.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => "backup.zip".to_string(),
+    };
     let payload = format!("{checksum_hex}  {file_name}\n");
     crate::commands::fs::write_atomic_physical_bytes(&sp, payload.as_bytes())
-        .ctx(&format!("写入校验和文件 {} 失败", sp.display()))?;
+        .ctx_fmt(format_args!("写入校验和文件 {} 失败", sp.display()))?;
     Ok(sp)
 }
 
@@ -405,7 +425,7 @@ pub(crate) fn parse_sidecar_checksum_strict(zip_path: &Path) -> Result<Option<St
             ));
         }
     };
-    let text = String::from_utf8(bytes).ctx(&format!(
+    let text = String::from_utf8(bytes).ctx_fmt(format_args!(
         "校验和文件 {} 非有效 UTF-8，已中止校验",
         sp.display()
     ))?;
@@ -464,10 +484,7 @@ fn export_project_impl_with_cancel<R: tauri::Runtime>(
         fs::create_dir_all(parent).ctx("创建输出目录失败")?;
     }
     let pass = normalize_pass(&request.passphrase);
-    let project_name = project
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
+    let project_name = project_name_of(project);
 
     let outcome = match pack_project_with_cancel(
         app,
@@ -517,36 +534,20 @@ pub fn verify_export_impl(request: &CanonVerifyRequest) -> Result<CanonVerifyRes
     let (container_match, computed) = if zip_path.is_file() {
         compare_container_checksum(zip_path, request.expected_checksum.as_deref())?
     } else {
-        return Ok(CanonVerifyResult {
-            success: false,
-            container_checksum_matches: None,
-            computed_checksum: None,
-            manifest_found: false,
-            file_count: 0,
-            content_digest_verified: false,
+        return Ok(failed_verify(
+            None,
+            None,
             warnings,
-            error: Some(format!("备份文件不存在: {}", request.zip_path)),
-            format_version: 0,
-            component_counts: CanonBackupComponentCounts::default(),
-            created_at: None,
-            project_name: None,
-        });
+            format!("备份文件不存在: {}", request.zip_path),
+        ));
     };
     if container_match == Some(false) {
-        return Ok(CanonVerifyResult {
-            success: false,
-            container_checksum_matches: Some(false),
-            computed_checksum: Some(computed),
-            manifest_found: false,
-            file_count: 0,
-            content_digest_verified: false,
+        return Ok(failed_verify(
+            Some(false),
+            Some(computed),
             warnings,
-            error: Some("SHA-256 校验和不匹配：备份文件可能已被篡改或损坏".to_string()),
-            format_version: 0,
-            component_counts: CanonBackupComponentCounts::default(),
-            created_at: None,
-            project_name: None,
-        });
+            "SHA-256 校验和不匹配：备份文件可能已被篡改或损坏".to_string(),
+        ));
     }
 
     let staging = std::env::temp_dir().join(format!("t34c-verify-{}", unique_suffix()));
@@ -581,20 +582,34 @@ pub fn verify_export_impl(request: &CanonVerifyRequest) -> Result<CanonVerifyRes
             created_at: Some(s.manifest.created_at),
             project_name: Some(s.manifest.project_name),
         }),
-        Err(e) => Ok(CanonVerifyResult {
-            success: false,
-            container_checksum_matches: staged_container_verified,
-            computed_checksum: Some(computed),
-            manifest_found: false,
-            file_count: 0,
-            content_digest_verified: false,
+        Err(e) => Ok(failed_verify(
+            staged_container_verified,
+            Some(computed),
             warnings,
-            error: Some(e),
-            format_version: 0,
-            component_counts: CanonBackupComponentCounts::default(),
-            created_at: None,
-            project_name: None,
-        }),
+            e,
+        )),
+    }
+}
+
+fn failed_verify(
+    container_checksum_matches: Option<bool>,
+    computed_checksum: Option<String>,
+    warnings: Vec<String>,
+    error: String,
+) -> CanonVerifyResult {
+    CanonVerifyResult {
+        success: false,
+        container_checksum_matches,
+        computed_checksum,
+        manifest_found: false,
+        file_count: 0,
+        content_digest_verified: false,
+        warnings,
+        error: Some(error),
+        format_version: 0,
+        component_counts: CanonBackupComponentCounts::default(),
+        created_at: None,
+        project_name: None,
     }
 }
 
@@ -697,10 +712,7 @@ fn auto_backup_before_restore<R: tauri::Runtime>(
     }
     fs::create_dir_all(auto_dir).ctx("创建自动备份目录失败")?;
     let auto_zip = auto_dir.join(format!("pre-restore-{stamp}.zip"));
-    let current_name = project
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
+    let current_name = project_name_of(project);
     match pack_project_with_cancel(
         app,
         "canon_restore",
@@ -897,52 +909,31 @@ fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
 ) -> Result<CanonAutoBackupResult, String> {
     let project = Path::new(&request.project_path);
     if check_symlink_or_reparse_point(project)? {
-        return Ok(CanonAutoBackupResult {
-            success: false,
-            backup_path: None,
-            checksum_sha256: None,
-            warnings: vec![],
-            error: Some(format!(
-                "安全拦截：项目根目录 {} 为符号链接或重解析点",
-                request.project_path
-            )),
-        });
+        return Ok(failed_auto_backup(format!(
+            "安全拦截：项目根目录 {} 为符号链接或重解析点",
+            request.project_path
+        )));
     }
     if !project.is_dir() {
-        return Ok(CanonAutoBackupResult {
-            success: false,
-            backup_path: None,
-            checksum_sha256: None,
-            warnings: vec![],
-            error: Some(format!("项目目录不存在: {}", request.project_path)),
-        });
+        return Ok(failed_auto_backup(format!(
+            "项目目录不存在: {}",
+            request.project_path
+        )));
     }
     let roots = ComponentRoots::from_project(project)?;
     if !roots.has_any() {
-        return Ok(CanonAutoBackupResult {
-            success: false,
-            backup_path: None,
-            checksum_sha256: None,
-            warnings: vec![],
-            error: Some(
-                "项目下没有任何可备份的状态（status/drafts/canon/QM/snapshots/qm-drafts/root-docs 均不存在）"
-                    .to_string(),
-            ),
-        });
+        return Ok(failed_auto_backup(
+            "项目下没有任何可备份的状态（status/drafts/canon/QM/snapshots/qm-drafts/root-docs 均不存在）"
+                .to_string(),
+        ));
     }
 
     let auto_dir = project.join(AUTO_BACKUP_DIR);
     if let Err(e) = assert_no_symlink_in_ancestors(project, &auto_dir) {
-        return Ok(CanonAutoBackupResult {
-            success: false,
-            backup_path: None,
-            checksum_sha256: None,
-            warnings: vec![],
-            error: Some(format!(
-                "安全拦截：自动备份目录 ({}) 或其祖先链含符号链接或重解析点 ({e})",
-                auto_dir.display()
-            )),
-        });
+        return Ok(failed_auto_backup(format!(
+            "安全拦截：自动备份目录 ({}) 或其祖先链含符号链接或重解析点 ({e})",
+            auto_dir.display()
+        )));
     }
     fs::create_dir_all(&auto_dir).ctx("创建自动备份目录失败")?;
     let output = auto_dir.join(format!(
@@ -950,10 +941,7 @@ fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
         now_stamp(),
         sanitize_reason(&request.reason)
     ));
-    let project_name = project
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
+    let project_name = project_name_of(project);
 
     let outcome = match pack_project_with_cancel(
         app,
@@ -966,13 +954,7 @@ fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
     ) {
         Ok(o) => o,
         Err(e) if e == BACKUP_CANCELLED_ERR => {
-            return Ok(CanonAutoBackupResult {
-                success: false,
-                backup_path: None,
-                checksum_sha256: None,
-                warnings: vec![],
-                error: Some(BACKUP_CANCELLED_ERR.to_string()),
-            });
+            return Ok(failed_auto_backup(BACKUP_CANCELLED_ERR.to_string()));
         }
         Err(e) => return Err(e),
     };
@@ -983,6 +965,16 @@ fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
         warnings: outcome.warnings,
         error: None,
     })
+}
+
+fn failed_auto_backup(error: String) -> CanonAutoBackupResult {
+    CanonAutoBackupResult {
+        success: false,
+        backup_path: None,
+        checksum_sha256: None,
+        warnings: vec![],
+        error: Some(error),
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────

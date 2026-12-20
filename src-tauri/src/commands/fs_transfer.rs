@@ -24,6 +24,7 @@ use windows::Win32::{
 };
 
 use crate::commands::file_sync;
+use crate::err_ctx::ResultCtxExt;
 use crate::panic_guard::run_guarded;
 
 use super::fs::{
@@ -86,9 +87,9 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
         }
 
         // 先校验源可打开且非目录，避免源缺失时误建空父目录。
-        let mut input = fs::File::open(&source)
-            .map_err(|e| format!("Failed to read copy source '{}': {e}", source))?;
-        if input.metadata().map(|m| m.is_dir()).unwrap_or(false) {
+        let mut input =
+            fs::File::open(&source).ctx_quoted("Failed to read copy source", &source)?;
+        if matches!(input.metadata(), Ok(m) if m.is_dir()) {
             return Err(format!("Copy source '{}' is a directory", source));
         }
 
@@ -105,8 +106,7 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
                 }
             }
             if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create parent dirs: {}", e))?;
+                fs::create_dir_all(parent).ctx("Failed to create parent dirs")?;
             }
             let mut staged = StagedBytes::prepare_from_reader(dest, &mut input, None)?;
             drop(input);
@@ -118,10 +118,7 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
                     crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(dest));
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    if !fs::symlink_metadata(dest)
-                        .map(|m| m.file_type().is_file())
-                        .unwrap_or(false)
-                    {
+                    if !matches!(fs::symlink_metadata(dest), Ok(m) if m.file_type().is_file()) {
                         return Err("Exclusive copy destination is not a regular file".into());
                     }
                 }
@@ -155,8 +152,7 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
             }
         } else {
             if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create parent dirs: {}", e))?;
+                fs::create_dir_all(parent).ctx("Failed to create parent dirs")?;
             }
             let mut staged = StagedBytes::prepare_from_reader(dest, &mut input, None)?;
             drop(input);
@@ -200,12 +196,8 @@ fn resolve_copy_dest_path(dest: &Path) -> Result<PathBuf, String> {
             }
         }
     }
-    let mut resolved = fs::canonicalize(existing).map_err(|e| {
-        format!(
-            "Failed to canonicalize copy destination ancestor '{}': {e}",
-            existing.display()
-        )
-    })?;
+    let mut resolved = fs::canonicalize(existing)
+        .ctx_quoted_path("Failed to canonicalize copy destination ancestor", existing)?;
     for part in missing.into_iter().rev() {
         resolved.push(part);
     }
@@ -226,8 +218,7 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
         // 顶层目标目录统一经 guard_write 校验（含 fs_scope Write + assert_safe_fs_path + write_authority）。
         guard_write(dest, &destination, WriteMode::Atomic)?;
 
-        let src_meta = fs::symlink_metadata(src)
-            .map_err(|e| format!("Failed to inspect source '{}': {}", source, e))?;
+        let src_meta = fs::symlink_metadata(src).ctx_quoted("Failed to inspect source", &source)?;
         if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&src_meta) {
             return Err(format!(
                 "Source '{}' is a symlink or reparse point and cannot be copied recursively",
@@ -238,8 +229,7 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
             return Err(format!("'{}' is not a directory", source));
         }
 
-        let src_canon = fs::canonicalize(src)
-            .map_err(|e| format!("Failed to resolve source '{}': {}", source, e))?;
+        let src_canon = fs::canonicalize(src).ctx_quoted("Failed to resolve source", &source)?;
         let dest_resolved = resolve_copy_dest_path(dest)?;
         if dest_resolved.starts_with(&src_canon) {
             return Err(format!(
@@ -274,15 +264,13 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                         WriteMode::Atomic,
                     )?;
                 }
-                fs::create_dir_all(dest)
-                    .map_err(|e| format!("Failed to create dir '{}': {}", dest.display(), e))?;
+                fs::create_dir_all(dest).ctx_quoted_path("Failed to create dir", dest)?;
             }
 
-            let entries = fs::read_dir(src)
-                .map_err(|e| format!("Failed to read dir '{}': {}", src.display(), e))?;
+            let entries = fs::read_dir(src).ctx_quoted_path("Failed to read dir", src)?;
 
             for entry in entries {
-                let entry = entry.map_err(|e| format!("Dir entry error: {}", e))?;
+                let entry = entry.ctx("Dir entry error")?;
                 let path = entry.path();
                 let name = entry.file_name();
                 let dest_path = dest.join(&name);
@@ -293,7 +281,7 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
 
                 let ft = entry
                     .file_type()
-                    .map_err(|e| format!("Failed to inspect entry '{}': {}", path.display(), e))?;
+                    .ctx_quoted_path("Failed to inspect entry", &path)?;
                 // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 is_symlink()，涵盖 symlink 与 Junction。
                 if ft.is_symlink() {
                     continue;
@@ -313,8 +301,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                     let virtual_dest = virtualize_project_storage_path(&dest_path);
                     guard_write(&dest_path, &virtual_dest, WriteMode::Atomic)?;
                     // 在写锁外读取源文件并写入暂存文件，仅在目标提交临界区持有单路径分片锁。
-                    let mut input = fs::File::open(&path)
-                        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+                    let mut input =
+                        fs::File::open(&path).ctx_quoted_path("Failed to read", &path)?;
                     let mut staged =
                         StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
                     drop(input);
@@ -367,7 +355,7 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
     let mut last_err: Option<std::io::Error> = None;
     let mut was_dir = false;
     for attempt in 0..4 {
-        let peek_is_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
+        let peek_is_dir = matches!(fs::symlink_metadata(p), Ok(m) if m.is_dir());
         let mut mutation_guard = if peek_is_dir {
             DeleteLockGuard::Global {
                 _guard: lock_file_mutations()?,
@@ -442,8 +430,13 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
         }
     }
     let kind = if was_dir { "directory" } else { "file" };
-    let err = last_err.unwrap_or_else(|| std::io::Error::other("delete failed"));
-    Err(format!("Failed to delete {kind} '{}': {}", path_label, err))
+    match last_err {
+        Some(err) => Err(format!("Failed to delete {kind} '{}': {}", path_label, err)),
+        None => Err(format!(
+            "Failed to delete {kind} '{}': delete failed",
+            path_label
+        )),
+    }
 }
 
 /// Core logic for `delete_file`, callable from both Tauri commands and Axum handlers.
@@ -501,12 +494,9 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
             ))
         }
     };
-    let meta = file.metadata().map_err(|e| {
-        format!(
-            "Could not inspect rollback target '{}': {e}",
-            path.display()
-        )
-    })?;
+    let meta = file
+        .metadata()
+        .ctx_quoted_path("Could not inspect rollback target", path)?;
     if !meta.is_file() {
         return Err(format!(
             "Rollback target '{}' is not a regular file",
@@ -548,7 +538,7 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
     (&mut file)
         .take(expected.len() as u64 + 1)
         .read_to_end(&mut current)
-        .map_err(|e| format!("Could not read rollback target '{}': {e}", path.display()))?;
+        .ctx_quoted_path("Could not read rollback target", path)?;
     if current != expected {
         return Err("target changed after commit; left untouched".into());
     }
@@ -564,7 +554,7 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
             std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
         )
     }
-    .map_err(|e| format!("Could not remove rollback target '{}': {e}", path.display()))?;
+    .ctx_quoted_path("Could not remove rollback target", path)?;
     drop(file);
     verify_rollback_target_removed(path)
 }
@@ -582,7 +572,7 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
         return Err("target changed after commit; left untouched".into());
     }
     file_sync::mark_app_write_path(path);
-    fs::remove_file(path).map_err(|e| e.to_string())?;
+    fs::remove_file(path).ctx_str()?;
     verify_rollback_target_removed(path)
 }
 

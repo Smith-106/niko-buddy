@@ -575,3 +575,81 @@ async fn stdio_pipelined_dispatches_tools_list_changed_notification_without_id()
     let _ = child.wait().await;
     let _ = std::fs::remove_file(&payload_path);
 }
+
+#[tokio::test]
+async fn wave3b_stdio_payload_and_cancel_error_paths() {
+    let state = McpStdioState::default();
+
+    let err_write = write_mcp_stdio_payload(&state, 999_999, "{}\n")
+        .await
+        .expect_err("missing pid write");
+    assert!(err_write.contains("未找到进程 999999"), "{err_write}");
+
+    let err_empty_id = request_mcp_stdio_payload(&state, 999_999, "", "{}\n", Some(100))
+        .await
+        .expect_err("empty request_id");
+    assert!(err_empty_id.contains("request_id"), "{err_empty_id}");
+
+    let err_missing_id = request_mcp_stdio_payload(
+        &state,
+        999_999,
+        "1",
+        r#"{"jsonrpc":"2.0","method":"ping"}"#,
+        Some(100),
+    )
+    .await
+    .expect_err("missing jsonrpc id");
+    assert!(err_missing_id.contains("JSON-RPC id"), "{err_missing_id}");
+
+    let err_mismatch = request_mcp_stdio_payload(
+        &state,
+        999_999,
+        "2",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        Some(100),
+    )
+    .await
+    .expect_err("mismatched jsonrpc id");
+    assert!(err_mismatch.contains("不一致"), "{err_mismatch}");
+
+    let err_missing_pid = request_mcp_stdio_payload(
+        &state,
+        999_999,
+        "1",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        Some(100),
+    )
+    .await
+    .expect_err("missing pid request");
+    assert!(
+        err_missing_pid.contains("未找到进程 999999"),
+        "{err_missing_pid}"
+    );
+
+    assert!(!cancel_mcp_stdio_request(&state, 999_999, "")
+        .await
+        .expect("empty cancel ok"));
+    assert!(!cancel_mcp_stdio_request(&state, 999_999, "1")
+        .await
+        .expect("missing pid cancel ok"));
+
+    // PendingStdioWaiterGuard drop removes matching token waiter
+    let pending = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+    {
+        let (tx, _rx) = oneshot::channel();
+        pending
+            .lock()
+            .unwrap()
+            .waiters
+            .insert("n:42".to_string(), (7, tx));
+        let _guard = PendingStdioWaiterGuard {
+            pending: Arc::clone(&pending),
+            request_id: Some("n:42".to_string()),
+            token: 7,
+        };
+    }
+    assert!(!pending.lock().unwrap().waiters.contains_key("n:42"));
+
+    // stop_sync on empty state is a safe no-op
+    state.stop_sync();
+}

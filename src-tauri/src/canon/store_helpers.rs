@@ -14,6 +14,7 @@ use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use super::store::CanonStore;
 use super::store_state::{meta_batch, sql_str};
 use crate::canon::types::{CanonEdgeFilter, SchemaManifest, CANON_TABLE_META};
+use crate::err_ctx::ResultCtxExt;
 
 const META_KEY_SCHEMA: &str = "schema_version";
 const META_KEY_LANCE_PRE: &str = "lance_pre_migrate";
@@ -121,16 +122,16 @@ impl CanonStore {
             .open_table(CANON_TABLE_META)
             .execute()
             .await
-            .map_err(|e| format!("open meta: {e}"))?;
+            .ctx("open meta")?;
         let batches = table
             .query()
             .only_if(format!("key = {}", sql_str(META_KEY_SCHEMA)))
             .execute()
             .await
-            .map_err(|e| format!("query meta: {e}"))?
+            .ctx("query meta")?
             .try_collect::<Vec<_>>()
             .await
-            .map_err(|e| format!("collect meta: {e}"))?;
+            .ctx("collect meta")?;
         for b in &batches {
             let val = b
                 .column_by_name("value")
@@ -140,8 +141,8 @@ impl CanonStore {
                     if arr.is_null(i) {
                         continue;
                     }
-                    let m: SchemaManifest = serde_json::from_str(arr.value(i))
-                        .map_err(|e| format!("deserialize manifest: {e}"))?;
+                    let m: SchemaManifest =
+                        serde_json::from_str(arr.value(i)).ctx("deserialize manifest")?;
                     return Ok(Some(m));
                 }
             }
@@ -160,15 +161,15 @@ impl CanonStore {
             .open_table(CANON_TABLE_META)
             .execute()
             .await
-            .map_err(|e| format!("open meta: {e}"))?;
+            .ctx("open meta")?;
         let pre_version = table
             .version()
             .await
-            .map_err(|e| format!("meta version ({context}): {e}"))?;
+            .ctx_fmt(format_args!("meta version ({context})"))?;
         table
             .delete(&format!("key = {}", sql_str(key)))
             .await
-            .map_err(|e| format!("meta delete ({context}): {e}"))?;
+            .ctx_fmt(format_args!("meta delete ({context})"))?;
         if let Err(e) = table.add(vec![batch]).execute().await {
             let rb = super::store::rollback_table_to_version(&table, pre_version, context).await;
             return Err(match rb {
@@ -183,7 +184,7 @@ impl CanonStore {
         db: &lancedb::Connection,
         m: &SchemaManifest,
     ) -> Result<(), String> {
-        let json = serde_json::to_string(m).map_err(|e| format!("serde manifest: {e}"))?;
+        let json = serde_json::to_string(m).ctx("serde manifest")?;
         Self::replace_meta_key_transactional(db, META_KEY_SCHEMA, &json, "save_manifest").await
     }
 
@@ -194,16 +195,16 @@ impl CanonStore {
             .open_table(CANON_TABLE_META)
             .execute()
             .await
-            .map_err(|e| format!("open meta: {e}"))?;
+            .ctx("open meta")?;
         let batches = table
             .query()
             .only_if(format!("key = {}", sql_str(META_KEY_LANCE_PRE)))
             .execute()
             .await
-            .map_err(|e| format!("query pre-migrate: {e}"))?
+            .ctx("query pre-migrate")?
             .try_collect::<Vec<_>>()
             .await
-            .map_err(|e| format!("collect pre-migrate: {e}"))?;
+            .ctx("collect pre-migrate")?;
         for b in &batches {
             if let Some(arr) = b
                 .column_by_name("value")
@@ -213,8 +214,8 @@ impl CanonStore {
                     if arr.is_null(i) {
                         continue;
                     }
-                    let map: HashMap<String, u64> = serde_json::from_str(arr.value(i))
-                        .map_err(|e| format!("deserialize pre-migrate: {e}"))?;
+                    let map: HashMap<String, u64> =
+                        serde_json::from_str(arr.value(i)).ctx("deserialize pre-migrate")?;
                     return Ok(map);
                 }
             }
@@ -226,7 +227,7 @@ impl CanonStore {
         db: &lancedb::Connection,
         map: &HashMap<String, u64>,
     ) -> Result<(), String> {
-        let json = serde_json::to_string(map).map_err(|e| format!("serde pre-migrate: {e}"))?;
+        let json = serde_json::to_string(map).ctx("serde pre-migrate")?;
         Self::replace_meta_key_transactional(
             db,
             META_KEY_LANCE_PRE,
@@ -251,12 +252,8 @@ where
         .select(Select::columns(&["data"]))
         .execute()
         .await
-        .map_err(|x| format!("query edges: {x}"))?;
-    while let Some(batch) = stream
-        .try_next()
-        .await
-        .map_err(|x| format!("collect edges: {x}"))?
-    {
+        .ctx("query edges")?;
+    while let Some(batch) = stream.try_next().await.ctx("collect edges")? {
         let col = batch.column_by_name("data").ok_or("missing data column")?;
         let arr = col
             .as_any()
@@ -293,10 +290,7 @@ pub(super) fn has_rust_only_edge_filters(filter: &CanonEdgeFilter) -> bool {
 }
 
 pub(super) async fn edges_table_has_txn_cols(table: &lancedb::Table) -> Result<bool, String> {
-    let schema = table
-        .schema()
-        .await
-        .map_err(|x| format!("schema edges: {x}"))?;
+    let schema = table.schema().await.ctx("schema edges")?;
     Ok(
         schema.field_with_name("created_at").is_ok()
             && schema.field_with_name("expired_at").is_ok(),
@@ -374,6 +368,10 @@ pub(super) async fn ensure_table(
     db.create_table(name, vec![batch])
         .execute()
         .await
-        .map_err(|e| format!("create {name}: {e}"))?;
+        .ctx_fmt(format_args!("create {name}"))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "store_helpers_tests.rs"]
+mod tests;

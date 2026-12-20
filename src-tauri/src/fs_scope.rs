@@ -16,6 +16,7 @@ use crate::agent_gate_policy::{
     is_os_canonical_system_symlink, metadata_is_symlink_or_reparse_point,
     strip_trailing_entry_traversal,
 };
+use crate::err_ctx::{lock_recover, rwlock_read_recover, rwlock_write_recover};
 use crate::fs_scope_path::{
     has_normal_component, is_components_prefix, normalize_components, resolve_path_and_components,
     validate_raw_path, NormComponent, ResolvePathError,
@@ -118,9 +119,7 @@ static GLOBAL_TRUSTED_STORE: RwLock<Option<Arc<TrustedWorkspacesStore>>> = RwLoc
 
 /// 绑定全局 `TrustedWorkspacesStore`，用于在写路径上协同执行 fail-closed 锁闭校验。
 pub(crate) fn set_global_trusted_store(store: Arc<TrustedWorkspacesStore>) {
-    let mut slot = GLOBAL_TRUSTED_STORE
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut slot = rwlock_write_recover(&GLOBAL_TRUSTED_STORE);
     *slot = Some(store);
 }
 
@@ -128,16 +127,12 @@ pub(crate) fn set_global_trusted_store(store: Arc<TrustedWorkspacesStore>) {
 pub(crate) fn swap_global_trusted_store_for_test(
     store: Option<Arc<TrustedWorkspacesStore>>,
 ) -> Option<Arc<TrustedWorkspacesStore>> {
-    let mut slot = GLOBAL_TRUSTED_STORE
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut slot = rwlock_write_recover(&GLOBAL_TRUSTED_STORE);
     std::mem::replace(&mut *slot, store)
 }
 
 fn is_global_trusted_store_fail_closed() -> bool {
-    let slot = GLOBAL_TRUSTED_STORE
-        .read()
-        .unwrap_or_else(|e| e.into_inner());
+    let slot = rwlock_read_recover(&GLOBAL_TRUSTED_STORE);
     slot.as_ref().is_some_and(|s| s.is_fail_closed())
 }
 
@@ -203,7 +198,7 @@ const POSIX_PROTECTED_VAR_SUBDIRS: [&str; 7] =
     ["log", "lib", "run", "db", "spool", "cache", "backups"];
 
 fn lock_scope_state() -> std::sync::MutexGuard<'static, ScopeState> {
-    SCOPE_STATE.lock().unwrap_or_else(|e| e.into_inner())
+    lock_recover(&SCOPE_STATE)
 }
 
 fn normalize_scope_entry(entry: &Path) -> Option<Vec<NormComponent>> {
@@ -484,14 +479,14 @@ fn build_scope_snapshot(
 fn publish_global_snapshot_locked(state: &ScopeState) -> Arc<ResolvedScopeSnapshot> {
     let app_dirs = APP_DIRS.get().cloned().unwrap_or_default();
     let snap = Arc::new(build_scope_snapshot(&app_dirs, state, cfg!(test)));
-    let mut slot = SCOPE_SNAPSHOT.write().unwrap_or_else(|e| e.into_inner());
+    let mut slot = rwlock_write_recover(&SCOPE_SNAPSHOT);
     *slot = Some(Arc::clone(&snap));
     snap
 }
 
 fn current_global_snapshot() -> Arc<ResolvedScopeSnapshot> {
     {
-        let slot = SCOPE_SNAPSHOT.read().unwrap_or_else(|e| e.into_inner());
+        let slot = rwlock_read_recover(&SCOPE_SNAPSHOT);
         if let Some(snap) = slot.as_ref() {
             return Arc::clone(snap);
         }
@@ -711,8 +706,12 @@ fn push_unique_grant(grants: &mut Vec<ResolvedGrant>, new_grant: ResolvedGrant) 
 /// 校验并注册项目根目录至内存作用域白名单（按归一化组件去重）。
 pub(crate) fn register_project_root(root: &Path) -> Result<(), String> {
     validate_project_root(root)?;
-    let (_, comps) = resolve_path_and_components(root)
-        .map_err(|_| format!("FS_SCOPE_DENIED: invalid project root '{}'", root.display()))?;
+    let Ok((_, comps)) = resolve_path_and_components(root) else {
+        return Err(format!(
+            "FS_SCOPE_DENIED: invalid project root '{}'",
+            root.display()
+        ));
+    };
     if !has_normal_component(&comps) {
         return Err(format!(
             "FS_SCOPE_DENIED: invalid project root '{}'",
@@ -1004,12 +1003,12 @@ pub(crate) fn validate_project_root_with_app_dirs(
             root.display()
         )
     })?;
-    let raw_comps = normalize_components(&stripped).map_err(|()| {
-        format!(
+    let Ok(raw_comps) = normalize_components(&stripped) else {
+        return Err(format!(
             "FS_SCOPE_DENIED: unsupported project root path '{}'",
             root.display()
-        )
-    })?;
+        ));
+    };
     check_root_components_policy(&raw_comps, app_dirs, root)?;
 
     let mut cur = PathBuf::new();
@@ -1062,12 +1061,12 @@ pub(crate) fn validate_project_root_with_app_dirs(
         }
     }
 
-    let (_, canon_comps) = resolve_path_and_components(&stripped).map_err(|_| {
-        format!(
+    let Ok((_, canon_comps)) = resolve_path_and_components(&stripped) else {
+        return Err(format!(
             "FS_SCOPE_DENIED: failed to resolve project root '{}'",
             root.display()
-        )
-    })?;
+        ));
+    };
     check_root_components_policy(&canon_comps, app_dirs, root)?;
 
     Ok(())
@@ -1087,12 +1086,12 @@ pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
 /// 校验待登记为可信工作区的候选路径（独立于已授权项目根之外，屏蔽系统目录、凭据目录、受保护应用目录与 `.git`）。
 pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), String> {
     validate_project_root(path)?;
-    let (_, comps) = resolve_path_and_components(path).map_err(|_| {
-        format!(
+    let Ok((_, comps)) = resolve_path_and_components(path) else {
+        return Err(format!(
             "FS_SCOPE_DENIED: invalid workspace root '{}'",
             path.display()
-        )
-    })?;
+        ));
+    };
     if path_hits_git_dir(&comps) || rel_hits_blocked_security_truth(&comps) {
         return Err(format!(
             "FS_SCOPE_DENIED: refusing internal or .git directory as workspace root '{}'",

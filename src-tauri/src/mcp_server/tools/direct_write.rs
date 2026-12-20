@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::mcp_server::registry::ToolError;
 use crate::mcp_server::state_bridge::StateQuery;
 
@@ -40,7 +41,8 @@ pub(super) fn open_audit_log(project: &Path) -> Result<(std::fs::File, PathBuf),
         crate::mcp_server::writes::external_audit_path(project).map_err(ToolError::internal)?;
     let audit_dir = audit_path
         .parent()
-        .ok_or_else(|| ToolError::internal("审计路径没有父目录"))?;
+        .ok_or_msg("审计路径没有父目录")
+        .map_err(ToolError::internal)?;
     std::fs::create_dir_all(audit_dir).map_err(|e| {
         ToolError::internal(format!(
             "无法创建审计目录 {}: {e}；为安全起见本次写入未执行",
@@ -65,11 +67,10 @@ pub(super) fn sync_audit_line(
     record: &impl serde::Serialize,
 ) -> Result<(), String> {
     use std::io::Write;
-    let mut line = serde_json::to_string(record).map_err(|e| format!("审计记录序列化失败: {e}"))?;
+    let mut line = serde_json::to_string(record).ctx("审计记录序列化失败")?;
     line.push('\n');
-    file.write_all(line.as_bytes())
-        .and_then(|()| file.sync_data())
-        .map_err(|e| format!("审计落盘失败: {e}"))
+    file.write_all(line.as_bytes()).ctx("审计落盘失败")?;
+    file.sync_data().ctx("审计落盘失败")
 }
 
 pub(super) fn append_audit_line(
@@ -167,22 +168,16 @@ fn parse_direct_write_audit_events(
         };
         // Value 会折叠重复键；单独解析审计身份，拒绝重复或非字符串的必填字段。
         let identity: Result<UndoAuditIdentity, serde_json::Error> = serde_json::from_str(line);
-        match kind {
-            AuditEventKind::DirectWrite => {
-                if let Ok(ref id) = identity {
-                    committed_direct_refs.insert(id.snapshot_ref.clone());
-                } else if let Some(reference) = value.get("snapshot_ref").and_then(|v| v.as_str()) {
-                    committed_direct_refs.insert(reference.to_string());
-                }
+        if let Some(target_refs) = match kind {
+            AuditEventKind::DirectWrite => Some(&mut committed_direct_refs),
+            AuditEventKind::Undo => Some(&mut committed_undo_refs),
+            AuditEventKind::DirectWriteIntent | AuditEventKind::UndoIntent => None,
+        } {
+            if let Ok(ref id) = identity {
+                target_refs.insert(id.snapshot_ref.clone());
+            } else if let Some(reference) = value.get("snapshot_ref").and_then(|v| v.as_str()) {
+                target_refs.insert(reference.to_string());
             }
-            AuditEventKind::Undo => {
-                if let Ok(ref id) = identity {
-                    committed_undo_refs.insert(id.snapshot_ref.clone());
-                } else if let Some(reference) = value.get("snapshot_ref").and_then(|v| v.as_str()) {
-                    committed_undo_refs.insert(reference.to_string());
-                }
-            }
-            AuditEventKind::DirectWriteIntent | AuditEventKind::UndoIntent => {}
         }
         events.push(ParsedAuditEvent {
             kind,
@@ -308,8 +303,7 @@ pub(super) fn read_direct_writes(project: &Path) -> Result<Vec<PendingDirectWrit
             .is_ok_and(|id| !undone.contains(&id.snapshot_ref)),
         AuditEventKind::DirectWrite | AuditEventKind::Undo => false,
     });
-
-    let recovered_direct_indices = if has_dangling_intent {
+    let recovered = if has_dangling_intent {
         reconcile_dangling_audit_intents(project, &events, &committed_direct_refs, &mut undone)
     } else {
         HashSet::new()
@@ -320,27 +314,17 @@ pub(super) fn read_direct_writes(project: &Path) -> Result<Vec<PendingDirectWrit
         .into_iter()
         .enumerate()
         .filter_map(|(idx, ev)| {
-            let keep = match ev.kind {
-                AuditEventKind::DirectWrite => true,
-                AuditEventKind::DirectWriteIntent => recovered_direct_indices.contains(&idx),
-                AuditEventKind::Undo | AuditEventKind::UndoIntent => false,
+            let keep = matches!(ev.kind, AuditEventKind::DirectWrite)
+                || (matches!(ev.kind, AuditEventKind::DirectWriteIntent)
+                    && recovered.contains(&idx));
+            let not_undone = match &ev.identity {
+                Ok(id) => !undone.contains(&id.snapshot_ref),
+                Err(_) => true,
             };
-            if !keep {
-                return None;
-            }
-            let not_undone = ev
-                .identity
-                .as_ref()
-                .map(|identity| !undone.contains(&identity.snapshot_ref))
-                .unwrap_or(true);
-            if not_undone {
-                Some(PendingDirectWrite {
-                    entry: ev.entry,
-                    identity: ev.identity,
-                })
-            } else {
-                None
-            }
+            (keep && not_undone).then_some(PendingDirectWrite {
+                entry: ev.entry,
+                identity: ev.identity,
+            })
         })
         .collect())
 }
@@ -375,11 +359,22 @@ pub(super) fn direct_write_with_audit(
     contents: &str,
     append: impl Fn(&mut std::fs::File, &DirectWriteAudit<'_>) -> Result<(), String>,
 ) -> Result<Value, ToolError> {
+    direct_write_with_audit_inner(project_path, tool, virtual_path, contents, &append)
+}
+
+fn direct_write_with_audit_inner(
+    project_path: &str,
+    tool: &'static str,
+    virtual_path: &str,
+    contents: &str,
+    append: &dyn Fn(&mut std::fs::File, &DirectWriteAudit<'_>) -> Result<(), String>,
+) -> Result<Value, ToolError> {
     let _mutation = crate::commands::fs::lock_file_mutations().map_err(ToolError::internal)?;
     let project = crate::mcp_server::writes::canonical_project(Path::new(project_path))
         .map_err(ToolError::internal)?;
     let mapped = crate::commands::fs::resolve_project_storage_path(virtual_path)
-        .map_err(|e| ToolError::internal(format!("目标路径不合法（{virtual_path}）: {e}")))?;
+        .ctx_fmt(format_args!("目标路径不合法（{virtual_path}）"))
+        .map_err(ToolError::internal)?;
     let physical =
         crate::mcp_server::writes::resolve_external_truth_target(&project, Path::new(&mapped))
             .map_err(ToolError::permission)?;
@@ -391,9 +386,11 @@ pub(super) fn direct_write_with_audit(
     let before = snapshot.existed.then_some(snapshot.hash);
     let parent = physical
         .parent()
-        .ok_or_else(|| ToolError::internal("直写目标没有父目录"))?;
+        .ok_or_msg("直写目标没有父目录")
+        .map_err(ToolError::internal)?;
     std::fs::create_dir_all(parent)
-        .map_err(|e| ToolError::internal(format!("无法创建直写目标父目录: {e}")))?;
+        .ctx("无法创建直写目标父目录")
+        .map_err(ToolError::internal)?;
 
     let bytes = contents.as_bytes();
     let expected_after = crate::mcp_server::writes::sha256_hex(bytes);
@@ -408,9 +405,11 @@ pub(super) fn direct_write_with_audit(
         snapshot_ref: Some(snapshot.id.clone()),
     };
     append(&mut audit_file, &intent)
-        .map_err(|e| ToolError::internal(format!("写入意图未能同步到审计，未执行目标写入: {e}")))?;
+        .ctx("写入意图未能同步到审计，未执行目标写入")
+        .map_err(ToolError::internal)?;
     crate::commands::fs::write_atomic_physical_bytes(&physical, bytes)
-        .map_err(|e| ToolError::internal(format!("写入失败（目标未改动）: {e}")))?;
+        .ctx("写入失败（目标未改动）")
+        .map_err(ToolError::internal)?;
     let readback = file_hash(&physical);
 
     // rename 已发生：即使回读见到更晚的内容，审计也只记录本次实际提交的字节身份。
@@ -426,8 +425,9 @@ pub(super) fn direct_write_with_audit(
             snapshot.id
         )));
     }
-    let after =
-        readback.map_err(|e| ToolError::internal(format!("写入已审计，但无法回读校验: {e}")))?;
+    let after = readback
+        .ctx("写入已审计，但无法回读校验")
+        .map_err(ToolError::internal)?;
     if after.as_deref() != Some(expected_after.as_str()) {
         return Err(ToolError::internal(format!(
             "写入已审计，但回读冲突：{} 已不是本次直写的内容，请手工核对",
@@ -485,6 +485,38 @@ async fn resolve_direct_write_project_path(
     ctx.project_path().await
 }
 
+fn call_direct_write_tool<'a>(
+    ctx: &'a ToolContext,
+    args: &'a Value,
+    tool: &'static str,
+    kind: &'static str,
+    arg_key: &'static str,
+    missing_path_msg: &'static str,
+    join_err_prefix: &'static str,
+) -> ToolFuture<'a, Result<Value, ToolError>> {
+    Box::pin(async move {
+        let name = require_str(args, tool, arg_key)?;
+        let content = require_str(args, tool, "content")?.to_string();
+        let resolved = ctx
+            .bridge_query(StateQuery::new("formal-path").with_params(json!({
+                "kind": kind,
+                "name": name,
+            })))
+            .await?;
+        let path = resolved
+            .get("path")
+            .and_then(|v| v.as_str())
+            .ok_or_msg(missing_path_msg)
+            .map_err(ToolError::internal)?
+            .to_string();
+        let project_path = resolve_direct_write_project_path(ctx, &resolved).await?;
+        tokio::task::spawn_blocking(move || direct_write(&project_path, tool, &path, &content))
+            .await
+            .ctx(join_err_prefix)
+            .map_err(ToolError::internal)?
+    })
+}
+
 /// `chapter.write_direct` —— 直写正式章节正文（P3，需 full scope）。
 ///
 /// 与 `chapter.write` 的区别：那个写草稿区（默认模式，需用户 accept），这个直接改
@@ -521,27 +553,15 @@ impl crate::mcp_server::registry::McpTool for ChapterWriteDirectTool {
         ctx: &'a ToolContext,
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
-        Box::pin(async move {
-            let chapter_name = require_str(args, "chapter.write_direct", "chapterName")?;
-            let content = require_str(args, "chapter.write_direct", "content")?.to_string();
-            let resolved = ctx
-                .bridge_query(StateQuery::new("formal-path").with_params(json!({
-                    "kind": "chapter",
-                    "name": chapter_name,
-                })))
-                .await?;
-            let path = resolved
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ToolError::internal("状态桥没有返回正式章节路径"))?
-                .to_string();
-            let project_path = resolve_direct_write_project_path(ctx, &resolved).await?;
-            tokio::task::spawn_blocking(move || {
-                direct_write(&project_path, "chapter.write_direct", &path, &content)
-            })
-            .await
-            .map_err(|e| ToolError::internal(format!("chapter.write_direct 后台任务异常: {e}")))?
-        })
+        call_direct_write_tool(
+            ctx,
+            args,
+            "chapter.write_direct",
+            "chapter",
+            "chapterName",
+            "状态桥没有返回正式章节路径",
+            "chapter.write_direct 后台任务异常",
+        )
     }
 }
 
@@ -582,27 +602,15 @@ impl crate::mcp_server::registry::McpTool for MemoryWriteTool {
         ctx: &'a ToolContext,
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
-        Box::pin(async move {
-            let name = require_str(args, "memory.write", "name")?;
-            let content = require_str(args, "memory.write", "content")?.to_string();
-            let resolved = ctx
-                .bridge_query(StateQuery::new("formal-path").with_params(json!({
-                    "kind": "memory",
-                    "name": name,
-                })))
-                .await?;
-            let path = resolved
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ToolError::internal("状态桥没有返回正式记忆路径"))?
-                .to_string();
-            let project_path = resolve_direct_write_project_path(ctx, &resolved).await?;
-            tokio::task::spawn_blocking(move || {
-                direct_write(&project_path, "memory.write", &path, &content)
-            })
-            .await
-            .map_err(|e| ToolError::internal(format!("memory.write 后台任务异常: {e}")))?
-        })
+        call_direct_write_tool(
+            ctx,
+            args,
+            "memory.write",
+            "memory",
+            "name",
+            "状态桥没有返回正式记忆路径",
+            "memory.write 后台任务异常",
+        )
     }
 }
 
@@ -620,13 +628,6 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
     let mut restored = Vec::new();
     let mut failures = Vec::new();
     let mut failed_paths = HashSet::new();
-    let path_key = |path: &Path| {
-        if cfg!(windows) {
-            PathBuf::from(crate::commands::file_sync_watch::normalize_path_key(path))
-        } else {
-            path.to_path_buf()
-        }
-    };
 
     // 从最新往回退：只要该实际路径的一步失败，就不能跳过它去退更老的写入。
     for pending in writes.iter().rev().take(n) {
@@ -637,7 +638,7 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
             .map(|identity| identity.path.as_str())
             .or_else(|| pending.entry.get("path").and_then(Value::as_str))
             .unwrap_or_default();
-        let raw_key = path_key(Path::new(target));
+        let raw_key = audit_path_key(Path::new(target));
         let mut resolved_key = None;
         let outcome = (|| -> Result<Value, String> {
             if target.is_empty() {
@@ -651,7 +652,7 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
                 &project,
                 Path::new(target),
             )?;
-            let key = path_key(&physical);
+            let key = audit_path_key(&physical);
             if failed_paths.contains(&key) {
                 return Err(skipped.into());
             }
@@ -659,7 +660,7 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
             let identity = pending
                 .identity
                 .as_ref()
-                .map_err(|e| format!("审计条目缺少或含有歧义的必填字段，无法回滚: {e}"))?;
+                .ctx("审计条目缺少或含有歧义的必填字段，无法回滚")?;
             let intent = DirectWriteAudit {
                 ts: chrono::Utc::now().to_rfc3339(),
                 source: "external_agent",
@@ -671,7 +672,7 @@ pub(super) fn undo_direct_writes(project_path: &str, n: usize) -> Result<Value, 
                 snapshot_ref: Some(identity.snapshot_ref.clone()),
             };
             append_audit_line(&mut audit_file, &intent)
-                .map_err(|e| format!("回滚意图未能同步到审计，未执行还原: {e}"))?;
+                .ctx("回滚意图未能同步到审计，未执行还原")?;
             let result = crate::mcp_server::writes::restore_snapshot(
                 &project,
                 &identity.snapshot_ref,
@@ -799,7 +800,8 @@ impl crate::mcp_server::registry::McpTool for UndoLastTool {
             let project_path = ctx.project_path().await?;
             tokio::task::spawn_blocking(move || undo_direct_writes(&project_path, n))
                 .await
-                .map_err(|e| ToolError::internal(format!("undo_last 后台任务异常: {e}")))?
+                .ctx("undo_last 后台任务异常")
+                .map_err(ToolError::internal)?
         })
     }
 }

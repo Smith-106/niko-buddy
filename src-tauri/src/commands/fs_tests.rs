@@ -3444,3 +3444,103 @@ fn wave2a_fs_helpers_cache_capped_read_and_tree_edge_branches() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn wave3_fs_extra_edge_and_error_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let root = make_temp_dir("wave3-edges");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant temp root");
+
+    // resolve_project_storage_path_with_exists: .llm-wiki -> .niko-buddy 及 exists_fn 错误分支
+    let legacy_meta = "proj/.llm-wiki/state.json";
+    let res_meta = resolve_project_storage_path_with_exists(legacy_meta, |_| Ok(false)).unwrap();
+    assert_eq!(res_meta, "proj/.niko-buddy/state.json");
+    let res_meta_existing = resolve_project_storage_path_with_exists(legacy_meta, |p| {
+        Ok(p.to_string_lossy().contains(".llm-wiki"))
+    })
+    .unwrap();
+    assert_eq!(res_meta_existing, legacy_meta);
+    let err_exists = resolve_project_storage_path_with_exists(legacy_meta, |_| {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "boom",
+        ))
+    })
+    .expect_err("exists_fn error must propagate");
+    assert!(
+        err_exists.contains("Failed to check path existence for '"),
+        "{err_exists}"
+    );
+
+    // do_read_file 未知扩展名：非法 UTF-8 与目录读取失败
+    let bad_bin = root.join("bad.unknownext");
+    fs::write(&bad_bin, [0xFF, 0xFE]).expect("write bad bin");
+    let err_utf8 = do_read_file(&bad_bin.to_string_lossy()).expect_err("invalid utf8");
+    assert!(err_utf8.starts_with("INVALID_UTF8:"), "{err_utf8}");
+
+    let dir_bin = root.join("folder.unknownext");
+    fs::create_dir_all(&dir_bin).expect("mkdir folder.unknownext");
+    let err_dir = do_read_file(&dir_bin.to_string_lossy()).expect_err("dir as text");
+    assert!(err_dir.contains("Failed to read file '"), "{err_dir}");
+
+    // do_list_directory_with_depth 缺失路径与非目录路径
+    assert!(
+        do_list_directory_with_depth(&root.join("missing").to_string_lossy(), Some(2))
+            .expect_err("missing dir")
+            .contains("Path does not exist")
+    );
+    assert!(
+        do_list_directory_with_depth(&bad_bin.to_string_lossy(), Some(2))
+            .expect_err("file as dir")
+            .contains("not a directory")
+    );
+
+    // do_get_file_size / do_get_file_modified_time / do_get_file_md5 缺失路径错误格式
+    let missing_s = root.join("nope.bin").to_string_lossy().into_owned();
+    assert!(do_get_file_size(&missing_s)
+        .expect_err("size err")
+        .contains("Failed to get metadata for '"));
+    assert!(do_get_file_modified_time(&missing_s)
+        .expect_err("mtime err")
+        .contains("Failed to get metadata for '"));
+    assert!(do_get_file_md5(&missing_s)
+        .expect_err("md5 err")
+        .contains("Failed to open file '"));
+
+    // do_get_file_md5 对目录返回读取失败
+    let err_md5_dir = do_get_file_md5(&dir_bin.to_string_lossy());
+    assert!(err_md5_dir.is_err());
+
+    // do_read_file_as_base64 对不存在文件错误格式
+    assert!(do_read_file_as_base64(&missing_s)
+        .err()
+        .expect("b64 missing")
+        .contains("Failed to stat '"));
+
+    #[cfg(unix)]
+    {
+        // Unix symlink 目录拒绝列表读取 + symlink .cache 跳过读取
+        let real_sub = root.join("real_sub");
+        fs::create_dir_all(&real_sub).expect("mkdir real_sub");
+        let link_sub = root.join("link_sub");
+        std::os::unix::fs::symlink(&real_sub, &link_sub).expect("symlink dir");
+        assert!(
+            do_list_directory_with_depth(&link_sub.to_string_lossy(), Some(1))
+                .expect_err("symlink dir refused")
+                .contains("Refusing symlink or reparse point directory")
+        );
+
+        let cache_src = root.join("cached.txt");
+        fs::write(&cache_src, "orig").expect("write cached.txt");
+        let outside_cache = root.join("outside_cache");
+        fs::create_dir_all(&outside_cache).expect("mkdir outside_cache");
+        let cache_dir = root.join(".cache");
+        std::os::unix::fs::symlink(&outside_cache, &cache_dir).expect("symlink .cache");
+        let cache_target = cache_path_for(&cache_src);
+        fs::write(&cache_target, "poison").expect("write cache target");
+        assert!(read_cache(&cache_src).is_none());
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

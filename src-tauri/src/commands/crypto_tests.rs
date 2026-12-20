@@ -1,0 +1,270 @@
+use super::*;
+
+#[test]
+fn fingerprint_is_consistent() {
+    let fp1 = get_device_fingerprint();
+    let fp2 = get_device_fingerprint();
+    assert_eq!(fp1, fp2, "Device fingerprint must be stable across calls");
+    assert_eq!(fp1.len(), 64, "Fingerprint must be 64 hex chars (32 bytes)");
+}
+
+#[test]
+fn fingerprint_is_hex() {
+    let fp = get_device_fingerprint();
+    assert!(
+        fp.chars().all(|c| c.is_ascii_hexdigit()),
+        "Fingerprint must contain only ASCII hex digits"
+    );
+}
+
+#[tokio::test]
+async fn cmd_returns_64_hex_and_preserves_legacy_formula() {
+    let fp = get_device_fingerprint_cmd()
+        .await
+        .expect("get_device_fingerprint_cmd should succeed");
+    assert_eq!(fp.len(), 64);
+    assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+
+    let hostname = resolve_device_hostname();
+    let username = resolve_device_username();
+    let expected = device_fingerprint_from_parts(&hostname, &username, std::env::consts::OS);
+    assert_eq!(fp, expected);
+}
+
+#[test]
+fn def_w2_055_gui_missing_hostname_and_user_matches_terminal_via_os_fallback() {
+    let terminal_host = resolve_hostname_with(
+        |key| match key {
+            "HOSTNAME" => Some("macbook-studio.local".to_string()),
+            _ => None,
+        },
+        || Some("macbook-studio.local".to_string()),
+    );
+    let terminal_user = resolve_username_with(
+        |key| match key {
+            "USER" => Some("alice".to_string()),
+            _ => None,
+        },
+        || Some("alice".to_string()),
+    );
+
+    let gui_host = resolve_hostname_with(|_| None, || Some("macbook-studio.local".to_string()));
+    let gui_user = resolve_username_with(
+        |key| match key {
+            "HOME" => Some("/Users/alice/".to_string()),
+            _ => None,
+        },
+        || None,
+    );
+
+    assert_eq!(gui_host, terminal_host);
+    assert_eq!(gui_user, terminal_user);
+    assert_ne!(gui_host, "unknown-host");
+    assert_ne!(gui_user, "unknown-user");
+
+    let fp_terminal = device_fingerprint_from_parts(&terminal_host, &terminal_user, "macos");
+    let fp_gui = device_fingerprint_from_parts(&gui_host, &gui_user, "macos");
+    let fp_drifted = device_fingerprint_from_parts("unknown-host", "unknown-user", "macos");
+    assert_eq!(fp_gui, fp_terminal);
+    assert_ne!(fp_gui, fp_drifted);
+}
+
+#[test]
+fn def_w2_055_empty_env_and_domain_prefixed_whoami_resolve_cleanly() {
+    let host = resolve_hostname_with(
+        |key| match key {
+            "COMPUTERNAME" => Some("   ".to_string()),
+            "HOSTNAME" => Some("".to_string()),
+            _ => None,
+        },
+        || Some("linux-workstation".to_string()),
+    );
+    assert_eq!(host, "linux-workstation");
+
+    let user_from_logname = resolve_username_with(
+        |key| match key {
+            "USER" => Some(" ".to_string()),
+            "LOGNAME" => Some("bob".to_string()),
+            _ => None,
+        },
+        || None,
+    );
+    assert_eq!(user_from_logname, "bob");
+
+    assert_eq!(
+        normalize_os_username("CORP\\alice\r\n").as_deref(),
+        Some("alice")
+    );
+    assert_eq!(normalize_os_username("   "), None);
+    assert_eq!(normalize_os_username("CORP\\   "), None);
+    assert_eq!(
+        username_from_home_dir("/home/carol/").as_deref(),
+        Some("carol")
+    );
+    assert_eq!(username_from_home_dir("/"), None);
+    assert_eq!(username_from_home_dir("C:\\Users"), None);
+}
+
+#[test]
+fn v2_key_material_is_idempotent_and_isolated_per_install() {
+    let base = std::env::temp_dir().join(format!("qmai-crypto-v2-{}", Uuid::new_v4()));
+    let dir_a = base.join("install-a");
+    let dir_b = base.join("install-b");
+
+    let km_a1 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a first call");
+    let km_a2 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a second call");
+    let km_b = get_device_key_material_v2_in_dir(&dir_b).expect("dir_b first call");
+
+    assert_eq!(
+        km_a1, km_a2,
+        "same install dir must yield identical v2 key material"
+    );
+    assert_ne!(
+        km_a1, km_b,
+        "different install dirs must isolate v2 keys via per-install salt"
+    );
+    assert_ne!(
+        km_a1,
+        get_device_fingerprint(),
+        "v2 key must differ from v1 fingerprint"
+    );
+    assert_eq!(km_a1.len(), 64);
+    assert!(km_a1.chars().all(|c| c.is_ascii_hexdigit()));
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn v2_key_material_rejects_corrupted_salt_file() {
+    let base = std::env::temp_dir().join(format!("qmai-crypto-bad-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join(INSTALL_SALT_FILE_NAME), "not-valid-hex").unwrap();
+
+    let err =
+        get_device_key_material_v2_in_dir(&base).expect_err("corrupted salt file must fail closed");
+    assert!(err.contains("盐值"), "got: {err}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn load_or_create_install_salt_reports_dir_and_read_errors() {
+    let base = std::env::temp_dir().join(format!("qmai-crypto-salt-err-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&base).unwrap();
+
+    // 1) app_data_dir is an existing regular file -> create_dir_all error.
+    let file_as_dir = base.join("not-a-dir");
+    std::fs::write(&file_as_dir, b"blocker").unwrap();
+    let err_dir =
+        load_or_create_install_salt(&file_as_dir).expect_err("regular file app_data_dir must fail");
+    assert!(err_dir.contains("创建应用数据目录失败"), "got: {err_dir}");
+
+    // 2) salt path is an existing directory -> read_to_string error (non-NotFound).
+    let dir_for_salt = base.join("dir-for-salt");
+    std::fs::create_dir_all(dir_for_salt.join(INSTALL_SALT_FILE_NAME)).unwrap();
+    let err_read =
+        load_or_create_install_salt(&dir_for_salt).expect_err("directory salt path must fail read");
+    assert!(err_read.contains("读取安装密钥盐值失败"), "got: {err_read}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn hostname_and_username_fallbacks_and_legacy_fingerprint() {
+    // Missing env + missing OS fallback -> sentinel values.
+    assert_eq!(resolve_hostname_with(|_| None, || None), "unknown-host");
+    assert_eq!(resolve_username_with(|_| None, || None), "unknown-user");
+
+    // USERPROFILE fallback & OS fallback paths.
+    let from_profile = resolve_username_with(
+        |key| match key {
+            "USERPROFILE" => Some("C:\\Users\\dana\\".to_string()),
+            _ => None,
+        },
+        || None,
+    );
+    assert_eq!(from_profile, "dana");
+
+    let from_os = resolve_username_with(|_| None, || Some("  eve  ".to_string()));
+    assert_eq!(from_os, "eve");
+
+    let legacy = legacy_env_device_fingerprint();
+    assert_eq!(legacy.len(), 64);
+    assert!(legacy.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // Direct OS probe execution (cached in OnceLock).
+    let _ = probe_os_hostname_once();
+    let _ = probe_os_username_once();
+}
+
+#[test]
+fn run_quiet_command_stdout_handles_success_failure_empty_and_missing() {
+    assert_eq!(
+        run_quiet_command_stdout("qmai-definitely-nonexistent-bin-xyz", &[]),
+        None
+    );
+
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            run_quiet_command_stdout("sh", &["-c", "printf '  hello\\nworld\\n'"]).as_deref(),
+            Some("hello")
+        );
+        assert_eq!(run_quiet_command_stdout("sh", &["-c", "exit 7"]), None);
+        assert_eq!(
+            run_quiet_command_stdout("sh", &["-c", "printf '   \\n'"]),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            run_quiet_command_stdout("cmd", &["/C", "echo hello"]).as_deref(),
+            Some("hello")
+        );
+        assert_eq!(run_quiet_command_stdout("cmd", &["/C", "exit 7"]), None);
+        assert_eq!(run_quiet_command_stdout("cmd", &["/C", "echo."]), None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn read_first_non_comment_line_skips_comments_and_missing_files() {
+    let base = std::env::temp_dir().join(format!("qmai-crypto-hostfile-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&base).unwrap();
+    let missing = base.join("missing");
+    assert_eq!(read_first_non_comment_line(&missing), None);
+
+    let host_file = base.join("hostname");
+    std::fs::write(
+        &host_file,
+        "\n# comment line\n   \n  my-host.local  \nignored\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_first_non_comment_line(&host_file).as_deref(),
+        Some("my-host.local")
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn get_device_key_material_v2_cmd_via_mock_ipc() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _serial = global_test_serial();
+    let (_app, win) = build_mock_app(|b| {
+        b.invoke_handler(tauri::generate_handler![get_device_key_material_v2_cmd])
+    });
+    let value = invoke_ipc_json(
+        &win,
+        "get_device_key_material_v2_cmd",
+        serde_json::json!({}),
+    )
+    .expect("get_device_key_material_v2_cmd ipc should succeed");
+    let km = value.as_str().expect("string key material");
+    assert_eq!(km.len(), 64);
+    assert!(km.chars().all(|c| c.is_ascii_hexdigit()));
+}

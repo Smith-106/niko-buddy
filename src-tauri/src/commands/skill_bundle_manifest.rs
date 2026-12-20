@@ -25,6 +25,8 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::err_ctx::ResultCtxExt;
+
 /// 包格式标识（G-6：显式 schema 名，不识别即拒收）。
 pub const SKILL_BUNDLE_SCHEMA: &str = "nbskill/1";
 
@@ -224,8 +226,8 @@ pub(crate) fn verify_publisher_signature_bytes(
     manifest_sha256: &str,
     trusted_keys: &[TrustedPublisherKey],
 ) -> Result<PublisherSignatureOutcome, String> {
-    let sig: SkillBundlePublisherSignature = serde_json::from_slice(raw_signature)
-        .map_err(|e| format!("[skill_bundle] signature.json parse failed: {e}"))?;
+    let sig: SkillBundlePublisherSignature =
+        serde_json::from_slice(raw_signature).ctx("[skill_bundle] signature.json parse failed")?;
     if sig.schema != SKILL_BUNDLE_SIGNATURE_SCHEMA {
         return Err(format!(
             "[skill_bundle] unsupported signature schema '{}' (expected '{SKILL_BUNDLE_SIGNATURE_SCHEMA}')",
@@ -264,7 +266,7 @@ pub(crate) fn verify_publisher_signature_bytes(
     }
     let pk_bytes = BASE64_STANDARD
         .decode(sig.public_key_base64.trim())
-        .map_err(|e| format!("[skill_bundle] invalid base64 public_key: {e}"))?;
+        .ctx("[skill_bundle] invalid base64 public_key")?;
     if pk_bytes.len() != 32 {
         return Err(format!(
             "[skill_bundle] invalid Ed25519 public key length {} (expected 32 bytes)",
@@ -273,7 +275,7 @@ pub(crate) fn verify_publisher_signature_bytes(
     }
     let sig_bytes = BASE64_STANDARD
         .decode(sig.signature_base64.trim())
-        .map_err(|e| format!("[skill_bundle] invalid base64 signature: {e}"))?;
+        .ctx("[skill_bundle] invalid base64 signature")?;
     if sig_bytes.len() != 64 {
         return Err(format!(
             "[skill_bundle] invalid Ed25519 signature length {} (expected 64 bytes)",
@@ -743,8 +745,8 @@ pub fn render_sanitized_skill_md(
             ))
         });
 
-    let quoted_desc = serde_json::to_string(&desc)
-        .map_err(|e| format!("[skill_bundle] failed to serialize skill description: {e}"))?;
+    let quoted_desc =
+        serde_json::to_string(&desc).ctx("[skill_bundle] failed to serialize skill description")?;
     let safe_id = sanitize_comment_token(bundle_id);
     let safe_ver = sanitize_comment_token(bundle_version);
     let safe_hash = sanitize_comment_token(content_hash);
@@ -994,9 +996,9 @@ pub fn validate_manifest(manifest: &SkillBundleManifest) -> Result<(), String> {
         ));
     }
     crate::agent_gate_policy::validate_safe_single_segment(&manifest.id, "manifest.id")
-        .map_err(|e| format!("[skill_bundle] {e}"))?;
+        .ctx_sep("[skill_bundle]", " ")?;
     crate::agent_gate_policy::validate_safe_single_segment(&manifest.version, "manifest.version")
-        .map_err(|e| format!("[skill_bundle] {e}"))?;
+        .ctx_sep("[skill_bundle]", " ")?;
     for (field, value) in [
         ("name", &manifest.name),
         ("min_nb_version", &manifest.min_nb_version),
@@ -1081,251 +1083,5 @@ pub fn validate_manifest(manifest: &SkillBundleManifest) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod def_w2_manifest_tests {
-    use super::*;
-
-    fn sample_manifest(min_nb_version: &str) -> SkillBundleManifest {
-        SkillBundleManifest {
-            schema: SKILL_BUNDLE_SCHEMA.to_string(),
-            schema_version: SKILL_BUNDLE_SCHEMA_VERSION,
-            id: "demo-skill".to_string(),
-            name: "Demo Skill".to_string(),
-            version: "1.0.0".to_string(),
-            content_hash: "a".repeat(64),
-            source: "local".to_string(),
-            trust_level: SKILL_BUNDLE_TRUST_UNTRUSTED.to_string(),
-            min_nb_version: min_nb_version.to_string(),
-            deps: vec![],
-            allowlist: SkillBundleAllowlist {
-                readable_state: vec![],
-                writable_artifacts: vec![],
-            },
-            files: vec![BundleFileRef {
-                path: "skills/demo-skill/SKILL.md".to_string(),
-                hash: "b".repeat(64),
-                size: 16,
-            }],
-        }
-    }
-
-    #[test]
-    fn def_w2_024_strict_semver_rejects_malformed_and_overflow_versions() {
-        assert_eq!(parse_strict_semver("2.8.2").unwrap(), (2, 8, 2));
-        assert_eq!(
-            parse_strict_semver("2.10.0-rc.1+build.42").unwrap(),
-            (2, 10, 0)
-        );
-        assert!(version_at_least("2.10.0", "2.9.9").unwrap());
-        assert!(!version_at_least("2.8.2", "3.0.0").unwrap());
-
-        for bad in [
-            "v9.0.0",
-            ">=9.0.0",
-            " 9.0.0",
-            "9.0.0 ",
-            "99999999999999999999999999.0.0",
-            "1.2",
-            "1.2.3.4",
-            "1.2.3-",
-            "1.2.3+",
-            "1.2.3-rc..1",
-            "1.two.3",
-            "",
-        ] {
-            assert!(
-                parse_strict_semver(bad).is_err(),
-                "malformed semver must be rejected: {bad:?}"
-            );
-            assert!(
-                version_at_least("2.43.0", bad).is_err(),
-                "version_at_least must fail closed on malformed required version: {bad:?}"
-            );
-            assert!(
-                validate_manifest(&sample_manifest(bad)).is_err(),
-                "validate_manifest must fail closed on malformed min_nb_version: {bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn def_w2_035_shared_c007_contract_blocks_full_cross_platform_union() {
-        let exts = executable_extensions();
-        assert_eq!(exts.len(), 50, "expected full 50-extension C-007 union");
-        for ext in [
-            "wasm", "ts", "tsx", "msi", "vbe", "jse", "wsf", "wsh", "command", "psm1", "vbs",
-            "hta", "jar", "lua", "scpt", "lnk", "bin", "ps1", "exe", "sh", "py", "dmg", "pkg",
-            "appimage", "workflow", "reg", "inf", "sys", "drv",
-        ] {
-            let candidate = format!("skills/demo/payload.{ext}");
-            assert!(
-                is_executable_name(&candidate),
-                "C-007 contract must block .{ext}"
-            );
-            assert!(
-                is_forbidden_declarative_entry(&candidate),
-                "declarative export must also block .{ext}"
-            );
-        }
-        for allowed in ALLOWED_EXTENSIONS {
-            assert!(
-                !is_executable_name(&format!("skills/demo/doc.{allowed}")),
-                "allowlist extension .{allowed} must not collide with denylist"
-            );
-        }
-    }
-
-    #[test]
-    fn wave5_ed25519_publisher_signature_verifies_and_fails_closed() {
-        use ring::signature::{Ed25519KeyPair, KeyPair};
-
-        let seed = [42u8; 32];
-        let key_pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("ed25519 seed");
-        let pk_b64 = BASE64_STANDARD.encode(key_pair.public_key().as_ref());
-
-        let manifest = sample_manifest("2.48.0");
-        let raw_manifest = serde_json::to_vec(&manifest).unwrap();
-        let manifest_sha = manifest_sha256_of(&raw_manifest);
-        let msg = build_publisher_signing_message(&manifest, &manifest_sha);
-        let sig_bytes = key_pair.sign(&msg);
-        let sig_envelope = SkillBundlePublisherSignature {
-            schema: SKILL_BUNDLE_SIGNATURE_SCHEMA.to_string(),
-            algorithm: "ed25519".to_string(),
-            publisher_id: "niko-official".to_string(),
-            key_id: "release-2026".to_string(),
-            public_key_base64: pk_b64.clone(),
-            signature_base64: BASE64_STANDARD.encode(sig_bytes.as_ref()),
-            manifest_sha256: manifest_sha.clone(),
-            signed_at: "2026-12-18T00:00:00Z".to_string(),
-        };
-        let raw_sig = serde_json::to_vec(&sig_envelope).unwrap();
-
-        // 1. 受信任发布者公钥：通过验签并标记 verified_trusted
-        let trusted = vec![TrustedPublisherKey {
-            publisher_id: "niko-official".to_string(),
-            key_id: "release-2026".to_string(),
-            public_key_base64: pk_b64.clone(),
-            revoked: false,
-        }];
-        let ok_trusted =
-            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &trusted).unwrap();
-        assert!(ok_trusted.publisher_verified);
-        assert_eq!(ok_trusted.signature_status, "verified_trusted");
-        assert_eq!(ok_trusted.publisher_id.as_deref(), Some("niko-official"));
-
-        // 2. 合法签名但不在本地信任注册表：标记 verified_untrusted_key（不提升为 verified）
-        let ok_untrusted =
-            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &[]).unwrap();
-        assert!(!ok_untrusted.publisher_verified);
-        assert_eq!(ok_untrusted.signature_status, "verified_untrusted_key");
-
-        // 3. 公钥已吊销：fail-closed 拒收
-        let revoked = vec![TrustedPublisherKey {
-            publisher_id: "niko-official".to_string(),
-            key_id: "release-2026".to_string(),
-            public_key_base64: pk_b64.clone(),
-            revoked: true,
-        }];
-        let revoked_err =
-            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &revoked)
-                .unwrap_err();
-        assert!(revoked_err.contains("revoked"));
-
-        // 3b. D9.2：即使前序低优先级注册表存在未吊销副本，后续任意吊销记录（含仅匹配公钥）均 fail-closed 拒收
-        let shadowed_by_id = vec![
-            TrustedPublisherKey {
-                publisher_id: "niko-official".to_string(),
-                key_id: "release-2026".to_string(),
-                public_key_base64: pk_b64.clone(),
-                revoked: false,
-            },
-            TrustedPublisherKey {
-                publisher_id: "niko-official".to_string(),
-                key_id: "release-2026".to_string(),
-                public_key_base64: pk_b64.clone(),
-                revoked: true,
-            },
-        ];
-        assert!(verify_publisher_signature_bytes(
-            &raw_sig,
-            &manifest,
-            &manifest_sha,
-            &shadowed_by_id
-        )
-        .unwrap_err()
-        .contains("revoked"));
-        let shadowed_by_pubkey = vec![
-            TrustedPublisherKey {
-                publisher_id: "niko-official".to_string(),
-                key_id: "release-2026".to_string(),
-                public_key_base64: pk_b64.clone(),
-                revoked: false,
-            },
-            TrustedPublisherKey {
-                publisher_id: "compromised-alias".to_string(),
-                key_id: "other-id".to_string(),
-                public_key_base64: pk_b64,
-                revoked: true,
-            },
-        ];
-        assert!(verify_publisher_signature_bytes(
-            &raw_sig,
-            &manifest,
-            &manifest_sha,
-            &shadowed_by_pubkey
-        )
-        .unwrap_err()
-        .contains("revoked"));
-
-        // 4. 篡改清单内容哈希：密码学验签失败
-        let mut tampered_manifest = manifest.clone();
-        tampered_manifest.content_hash = "f".repeat(64);
-        assert!(verify_publisher_signature_bytes(
-            &raw_sig,
-            &tampered_manifest,
-            &manifest_sha,
-            &trusted
-        )
-        .is_err());
-
-        // 5. 篡改签名字节：密码学验签失败
-        let mut bad_sig = sig_envelope.clone();
-        let mut bad_bytes = sig_bytes.as_ref().to_vec();
-        bad_bytes[0] ^= 0xff;
-        bad_sig.signature_base64 = BASE64_STANDARD.encode(&bad_bytes);
-        assert!(verify_publisher_signature_bytes(
-            &serde_json::to_vec(&bad_sig).unwrap(),
-            &manifest,
-            &manifest_sha,
-            &trusted
-        )
-        .is_err());
-
-        // 6. D9.2: publisher_id / key_id 携带前后空白必须 fail-closed 拒收（禁止空白绕过吊销表）
-        let mut padded_sig = sig_envelope.clone();
-        padded_sig.publisher_id = " niko-official ".to_string();
-        assert!(verify_publisher_signature_bytes(
-            &serde_json::to_vec(&padded_sig).unwrap(),
-            &manifest,
-            &manifest_sha,
-            &trusted
-        )
-        .unwrap_err()
-        .contains("whitespace"));
-
-        // 7. D9.2: 吊销表条目含前后空白时同样通过 trim 归一化拦截
-        let padded_revoked = vec![TrustedPublisherKey {
-            publisher_id: " niko-official ".to_string(),
-            key_id: " release-2026 ".to_string(),
-            public_key_base64: "different-key".to_string(),
-            revoked: true,
-        }];
-        assert!(verify_publisher_signature_bytes(
-            &raw_sig,
-            &manifest,
-            &manifest_sha,
-            &padded_revoked
-        )
-        .unwrap_err()
-        .contains("revoked"));
-    }
-}
+#[path = "skill_bundle_manifest_tests.rs"]
+mod def_w2_manifest_tests;
