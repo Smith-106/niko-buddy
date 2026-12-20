@@ -1925,9 +1925,43 @@ async fn mcp_remote_http_caches_visitors_and_error_responses() {
         ];
         for resp in responses {
             if let Ok((mut s, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = s.read(&mut buf).await;
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    match s.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            req_buf.extend_from_slice(&chunk[..n]);
+                            if expected_total.is_none() {
+                                if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    let header_end = pos + 4;
+                                    let headers = String::from_utf8_lossy(&req_buf[..pos]);
+                                    let content_len = headers
+                                        .lines()
+                                        .find_map(|line| {
+                                            let (k, v) = line.split_once(':')?;
+                                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                                v.trim().parse::<usize>().ok()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or(0);
+                                    expected_total = Some(header_end + content_len);
+                                }
+                            }
+                            if let Some(total) = expected_total {
+                                if req_buf.len() >= total {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 let _ = s.write_all(resp).await;
+                let _ = s.flush().await;
                 let _ = s.shutdown().await;
             }
         }
@@ -1944,17 +1978,28 @@ async fn mcp_remote_http_caches_visitors_and_error_responses() {
         body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
         ..Default::default()
     };
-    assert!(
-        crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true)
-            .await
-            .is_err()
-    ); // 500
+    match crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true).await {
+        Err(McpError::Transport(msg)) if msg.contains("500") => {}
+        other => panic!(
+            "expected HTTP 500 transport error, got {}",
+            other
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "Ok".into())
+        ),
+    } // 500
     let mut p404 = base_plan.clone();
     p404.session_id = Some("old-sid".into());
-    assert!(matches!(
-        crate::mcp_remote_http::send_plan_outcome(&p404, true, true).await,
-        Err(McpError::NotConnected(_))
-    )); // 404 expired session
+    match crate::mcp_remote_http::send_plan_outcome(&p404, true, true).await {
+        Err(McpError::NotConnected(_)) => {}
+        other => panic!(
+            "expected HTTP 404 NotConnected error, got {}",
+            other
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "Ok".into())
+        ),
+    } // 404 expired session
     assert!(
         crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true)
             .await

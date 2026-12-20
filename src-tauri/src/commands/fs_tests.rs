@@ -2900,15 +2900,26 @@ fn fs_storage_path_virtualize_cache_and_read_branches() {
     fs::create_dir_all(cache_path_for(&dir_cache_src)).expect("mkdir cache entry as dir");
     assert!(read_cache(&dir_cache_src).is_none());
 
-    // .cache 本身被普通文件占用时 write_cache 返回 create_dir_all Err。
+    // .cache 本身被普通文件占用时：Windows 下进入 create_dir_all 返回 Err；
+    // Unix 下 fs_scope::assert_path 对 file/child 触发 ENOTDIR 并 fail-closed，
+    // write_cache 按只读策略干净跳过写入且不破坏现有 .cache 文件。
     let blocked_dir = root.join("blocked_cache_dir");
     fs::create_dir_all(&blocked_dir).expect("mkdir blocked_dir");
     fs::write(blocked_dir.join(".cache"), b"file-blocker").expect("write .cache blocker");
     let blocked_src = blocked_dir.join("note.txt");
     fs::write(&blocked_src, "hello").expect("write note");
+    #[cfg(windows)]
     assert!(write_cache(&blocked_src, "hello")
         .expect_err(".cache file blocker must error")
         .contains("Failed to create cache dir"));
+    #[cfg(not(windows))]
+    {
+        write_cache(&blocked_src, "hello").expect("unix ENOTDIR skips cache write");
+        assert_eq!(
+            fs::read(blocked_dir.join(".cache")).expect("read .cache blocker"),
+            b"file-blocker"
+        );
+    }
 
     // do_write_file_atomic 对根目录在进入 file_name 校验前即被 fs_scope 拒绝。
     crate::fs_scope::with_test_scope_override(false, None, || {

@@ -710,7 +710,9 @@ fn save_one_image_rejects_child_under_regular_file() {
     let err = save_one_image(b"img", &impossible_dir, &tmp.path, "img-1.png")
         .expect_err("cannot create dir under regular file");
     assert!(
-        err.contains("create_dir_all") || err.contains("inspect"),
+        err.contains("create_dir_all")
+            || err.contains("inspect")
+            || err.contains("FS_SCOPE_DENIED"),
         "{err}"
     );
 }

@@ -912,21 +912,64 @@ async fn spawn_proxy_process_with_launcher_handles_valid_and_missing_binary() {
     let _ = child.wait().await;
 
     let missing_bin = dir.path.join("no-such-proxy.exe");
-    let err = spawn_proxy_process_with_launcher(
-        missing_bin,
-        Vec::new(),
-        18770,
-        dir.path.clone(),
-        CursorAuthEnvValues {
-            api_key: None,
-            store: "file".to_string(),
-            auth_token: None,
-        },
-        None,
-    )
-    .await
-    .expect_err("missing proxy binary fails");
-    assert!(err.contains("Failed to start cursor-api-proxy"), "{err}");
+    #[cfg(windows)]
+    {
+        let err = spawn_proxy_process_with_launcher(
+            missing_bin,
+            Vec::new(),
+            18770,
+            dir.path.clone(),
+            CursorAuthEnvValues {
+                api_key: None,
+                store: "file".to_string(),
+                auth_token: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("missing proxy binary fails");
+        assert!(err.contains("Failed to start cursor-api-proxy"), "{err}");
+    }
+    #[cfg(unix)]
+    {
+        // On Unix the launcher runs inside `$SHELL -l -c`, so a missing binary
+        // exits non-zero in the shell, while a missing workspace fails spawn().
+        let mut child = spawn_proxy_process_with_launcher(
+            missing_bin.clone(),
+            Vec::new(),
+            18770,
+            dir.path.clone(),
+            CursorAuthEnvValues {
+                api_key: None,
+                store: "file".to_string(),
+                auth_token: None,
+            },
+            None,
+        )
+        .await
+        .expect("unix shell wrapper spawns before exec fails");
+        let status = child.wait().await.expect("wait missing proxy child");
+        assert!(
+            !status.success(),
+            "expected non-zero exit status, got {status}"
+        );
+
+        let err = spawn_proxy_process_with_launcher(
+            missing_bin,
+            Vec::new(),
+            18770,
+            dir.path.join("no-such-workspace"),
+            CursorAuthEnvValues {
+                api_key: None,
+                store: "file".to_string(),
+                auth_token: None,
+            },
+            None,
+        )
+        .await
+        .expect_err("missing workspace fails shell spawn");
+        assert!(err.contains("Failed to start cursor-api-proxy"), "{err}");
+    }
 }
 
 #[tokio::test]

@@ -275,10 +275,14 @@ fn create_validate_write_and_bootstrap_cover_remaining_branches() {
     assert!(md_only.join("schema.md").is_file());
     assert!(md_only.join(KNOWLEDGE_DIR).is_dir());
 
-    // write_project_file: 父路径被文件占用 & 目标本身是目录。
+    // write_project_file: 父路径被文件占用（Windows 报 create_dir_all，Unix 因 ENOTDIR 在 symlink_metadata 拒绝）& 目标本身是目录。
     let err_parent_file = write_project_file(plain_file.join("child.md"), "x")
         .expect_err("parent being a file must fail");
-    assert!(err_parent_file.contains("Failed to create parent dirs"));
+    assert!(
+        err_parent_file.contains("Failed to create parent dirs")
+            || err_parent_file.contains("读取项目文件元数据失败"),
+        "{err_parent_file}"
+    );
 
     let err_target_dir =
         write_project_file(empty_dir.clone(), "x").expect_err("target being a dir must fail");

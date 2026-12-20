@@ -1128,11 +1128,11 @@ fn mock_runtime_ipc_covers_all_ten_mcp_stdio_commands() {
     .expect("spawn registered script");
     let pid = pid_val.as_u64().expect("pid u64") as u32;
 
-    // 6) Read boot notification via IPC
+    // 6) Read boot notification via IPC (PowerShell cold-start on CI can exceed 5s)
     let boot = invoke_ipc_json(
         &win,
         "mcp_stdio_read",
-        serde_json::json!({ "pid": pid, "timeoutMs": 5000 }),
+        serde_json::json!({ "pid": pid, "timeoutMs": 20000 }),
     )
     .expect("read boot notification");
     assert!(
@@ -1156,7 +1156,7 @@ fn mock_runtime_ipc_covers_all_ten_mcp_stdio_commands() {
             "pid": pid,
             "requestId": "1",
             "data": r#"{"jsonrpc":"2.0","id":1,"method":"echo"}"#,
-            "timeoutMs": 5000
+            "timeoutMs": 20000
         }),
     )
     .expect("request echo");
