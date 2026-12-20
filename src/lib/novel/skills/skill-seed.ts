@@ -1,5 +1,6 @@
 import { normalizeUserSkill, type UserSkill } from "./skill-library"
 import { DEFAULT_SKILL_HUB_SKILLS } from "./skill-hub-seed"
+import { DEFAULT_WEB_NOVEL_CRAFT_SKILLS } from "./web-novel-craft-seed"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
 import { dialogueDesignContent, emotionRenderingContent, quotableLinesContent, sceneTransitionContent } from "./skill-seed-expression"
 import {
@@ -311,6 +312,7 @@ export const DEFAULT_BUILTIN_WRITING_SKILLS: UserSkill[] = [
     tags: ["金句", "台词", "记忆点"],
   }),
   ...DEFAULT_SKILL_HUB_SKILLS,
+  ...DEFAULT_WEB_NOVEL_CRAFT_SKILLS,
 ]
 
 export function getBuiltinSkillIds(): Set<string> {

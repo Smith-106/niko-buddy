@@ -19,7 +19,7 @@ const pkgJson = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "packa
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|pinyin-vendor|canon|community-summary|thrill-echarts)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|pinyin-vendor|web-novel-craft-data|canon|community-summary|thrill-echarts)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
 const UI_CORE_VENDOR_RE =
@@ -92,6 +92,7 @@ export default defineConfig(async () => ({
             { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "pinyin-vendor", test: PINYIN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "web-novel-craft-data", test: /[\\/]skills[\\/]web-novel-craft[\\/]|[\\/]web-novel-craft-seed\.ts$/, priority: 60, includeDependenciesRecursively: false },
           ],
         },
       },

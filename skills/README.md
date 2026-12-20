@@ -12,6 +12,7 @@ skills/
 │   ├── paul-graham-perspective/
 │   └── ...
 ├── SkillHub/               # 8 大类写作/角色技能路由（99 个 SKILL.md，构建期 import.meta.glob 内联）
+├── web-novel-craft/        # 网文创作技法知识库（51 篇 Markdown 指南，7 大主题子目录；构建期经 web-novel-craft-seed.ts 接入内置技能库、UI 与只读 MCP 检索）
 ├── good-writing/           # 观点/科普写作规则集（SKILL.md，运行时由 de-ai-adapter.ts 动态读取）
 └── de-ai-writing/          # 去 AI 味规则包与参考文档（SKILL.md 由 de-ai-skill-editor.tsx ?raw 内联）
     └── references/
@@ -103,6 +104,6 @@ description: |
 
 **注意与打包说明**：本目录包含应用运行时及构建期必需的技能资源，请勿删除或重命名。`src-tauri/tauri.conf.json` 通过 `"../skills/**/*": "skills/"` 将本目录打包进桌面安装包资源：
 - 运行时磁盘消费：`src/lib/novel/character-aura-context.ts` 通过 `getResourceDir()` / `exeDir` 读取 `skills/soulskill/*/SKILL.md` 与 `references/research/*`；`src/lib/novel/de-ai-adapter.ts` 动态解析 `skills/good-writing/SKILL.md`。
-- 构建期内联资产：`src/components/novel/de-ai-skill-editor.tsx`（`skills/de-ai-writing/SKILL.md?raw`）与 `src/lib/novel/skill-hub-seed.ts`（`import.meta.glob("../../../skills/SkillHub/**/SKILL.md")`）。
+- 构建期内联资产：`src/components/novel/de-ai-skill-editor.tsx`（`skills/de-ai-writing/SKILL.md?raw`）、`src/lib/novel/skills/skill-hub-seed.ts`（`import.meta.glob("../../../../skills/SkillHub/**/SKILL.md")`）与 `src/lib/novel/skills/web-novel-craft-seed.ts`（`import.meta.glob("../../../../skills/web-novel-craft/**/*.md")`）。
 
 **Python 文件口径**：`skills/soulskill/mrbeast-perspective/scripts/*.py`（3 个）为上游 skill 打包资产，不参与 QMAI 构建链（应用侧 scripts/*.py 已归零，exec-plan P2-2 残量规则 ADD-A2 例外）。
