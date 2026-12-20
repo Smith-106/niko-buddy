@@ -8,18 +8,18 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.49.0-rc.4**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
+**v2.49.0-rc.5**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.49.0-rc.4](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.4) 获取构建资产（Windows x64）：
-  - Windows x64 安装包：`niko-buddy_2.49.0-rc.4_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.4_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.49.0-rc.4_windows_X64_portable.zip`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.4_sbom.cdx.json`
+- 前往 [GitHub Releases v2.49.0-rc.5](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.5) 获取构建资产（Windows x64）：
+  - Windows x64 安装包：`niko-buddy_2.49.0-rc.5_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.5_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.49.0-rc.5_windows_X64_portable.zip`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.5_sbom.cdx.json`
 
-### v2.49.0-rc.4 更新要点
+### v2.49.0-rc.5 更新要点
 
-- 将发布流水线与桌面端验证收敛为纯 Windows x64 单平台（移除 Linux 发布打包、Linux 签名环境与跨平台 CI 矩阵），完整保留 Windows 签名 NSIS 安装包、整目录便携 ZIP、latest.json、SHA256SUMS.txt、CycloneDX 1.5 SBOM 与 SLSA 溯源证明。
-- 修复 StoryDraftView 复制提示定时器未在组件卸载时清理导致的状态更新泄漏与 Vitest 卸载竞态异常。
-- 同步更新 README、RELEASING 与下载页平台说明，使文档承诺与实际 Windows x64 交付产物严格一致。
+- 为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。
+- 在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。
+- 承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -483,13 +483,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.49.0-rc.4**（2026-12-20 发布）。
+当前版本为 **v2.49.0-rc.5**（2026-12-20 发布）。
 
-下载 [`niko-buddy_2.49.0-rc.4_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.4/niko-buddy_2.49.0-rc.4_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.49.0-rc.5_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.5/niko-buddy_2.49.0-rc.5_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.49.0-rc.4_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.4/niko-buddy_2.49.0-rc.4_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.49.0-rc.5_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.5/niko-buddy_2.49.0-rc.5_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.49.0-rc.4-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.49.0-rc.5-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,13 +23,13 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0-rc.4（2026-12-20 发布，当前主干版本）
+## v2.49.0-rc.5（2026-12-20 发布，当前主干版本）
 
-**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.4_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.4_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）。
+**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.5_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.5_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）。
 
-- 将发布流水线与桌面端验证收敛为纯 Windows x64 单平台（移除 Linux 发布打包、Linux 签名环境与跨平台 CI 矩阵），完整保留 Windows 签名 NSIS 安装包、整目录便携 ZIP、latest.json、SHA256SUMS.txt、CycloneDX 1.5 SBOM 与 SLSA 溯源证明。
-- 修复 StoryDraftView 复制提示定时器未在组件卸载时清理导致的状态更新泄漏与 Vitest 卸载竞态异常。
-- 同步更新 README、RELEASING 与下载页平台说明，使文档承诺与实际 Windows x64 交付产物严格一致。
+- 为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。
+- 在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。
+- 承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

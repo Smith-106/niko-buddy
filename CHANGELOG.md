@@ -7,6 +7,14 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.49.0-rc.5] - 2026-12-20
+
+> 纯 Windows x64 签名构建 `Check release cadence` Shell 修复候选版（prerelease 渠道验证）：修复 `build-windows` 在 `windows-latest` 默认 `pwsh` 下无法展开 `"$GITHUB_REF_NAME"` 的阻断，承接 14/14 全绿 Release CI Gate 完成纯 Windows x64 签名发版。
+
+### Fixed
+
+- **修复 Windows 发布作业 `Check release cadence` Shell 变量展开**：在 `.github/workflows/build.yml` 为 `Check release cadence` 步骤显式声明 `shell: bash`（并在 `scripts/ci-updater-artifacts.spec.mjs` 锁定回归断言），彻底避免 `windows-latest` 默认 PowerShell 报错 `The variable '$GITHUB_REF_NAME' cannot be retrieved because it has not been set`。
+
 ## [2.49.0-rc.4] - 2026-12-20
 
 > 纯 Windows x64 单平台发布收敛与卸载定时器修复候选版（prerelease 渠道验证）：按掌舵人决策移除 Linux x64 发布打包与跨平台 CI 矩阵（不发布 macOS / Linux），保留 Windows x64 全量签名与供应链产物，并修复 `StoryDraftView` 复制定时器在组件卸载后的未捕获异常。

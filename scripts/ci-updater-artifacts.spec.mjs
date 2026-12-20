@@ -201,6 +201,7 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(cadence, label).toBeDefined()
     expect(job.steps.indexOf(cadence)).toBeGreaterThan(job.steps.indexOf(source))
     expect(job.steps.indexOf(signedBuild)).toBeGreaterThan(job.steps.indexOf(cadence))
+    expect(cadence?.shell).toBe("bash")
     expect(cadence?.run).toBe('npm run release:cadence -- --simulate-tag "$GITHUB_REF_NAME"')
     expect(cadence?.env?.GH_TOKEN).toBe("${{ secrets.GITHUB_TOKEN }}")
     expect(source).toMatchObject({ shell: "bash" })

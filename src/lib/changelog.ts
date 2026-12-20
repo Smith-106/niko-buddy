@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.49.0-rc.5（2026-12-20）：修复 Windows 发布作业 Check release cadence 步骤在默认 PowerShell 下无法展开 bash 环境变量 $GITHUB_REF_NAME 的问题，完成纯 Windows x64 签名打包与 prerelease 交付。
+    version: "2.49.0-rc.5",
+    date: "2026-12-20",
+    highlights: {
+      en: [
+        "Set explicit shell: bash on the Check release cadence step in build-windows so $GITHUB_REF_NAME expands cleanly on windows-latest runners instead of failing under PowerShell strict variable resolution.",
+        "Added a static regression assertion in scripts/ci-updater-artifacts.spec.mjs verifying Check release cadence pins shell: bash.",
+        "Carried forward the complete Windows x64 single-platform release pipeline with 14/14 green Release CI Gate checks, signed NSIS installer, portable ZIP, latest.json, SHA256SUMS, and CycloneDX 1.5 SBOM.",
+      ],
+      zh: [
+        "为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。",
+        "在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。",
+        "承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。",
+      ],
+    },
+  },
+  {
     // 2.49.0-rc.4（2026-12-20）：发布渠道与 CI 收敛为纯 Windows x64 单平台（移除 Linux 发布作业与跨平台冗余矩阵），并修复 StoryDraftView 复制提示定时器在组件卸载后触发的未捕获异常。
     version: "2.49.0-rc.4",
     date: "2026-12-20",

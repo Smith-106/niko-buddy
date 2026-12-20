@@ -82,6 +82,7 @@ jobs:
         run: npm ci
 
       - name: Check release cadence
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run release:cadence -- --simulate-tag "$GITHUB_REF_NAME"
