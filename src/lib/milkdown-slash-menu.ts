@@ -421,8 +421,8 @@ export function filterSlashCommands(
     (cmd) => category === "all" || cmd.category === category,
   ).map((cmd) => ({
     ...cmd,
-    label: i18n.t(cmd.labelKey, { defaultValue: cmd.defaultLabel }),
-    description: i18n.t(cmd.descriptionKey, { defaultValue: cmd.defaultDescription }),
+    label: i18n.t(cmd.labelKey),
+    description: i18n.t(cmd.descriptionKey),
   }))
 
   const matches = filterByPinyin(localized, query, limit)

@@ -56,13 +56,10 @@ export const JOURNAL_SCHEMA_VERSION = 1
  * 运行期 TTL 覆写值（ms）。默认 `null`（未覆写 → 用 `JOURNAL_TTL_MS`）。
  * 供配置面接线方经 `setJournalTtlMs` 写入；不写时行为与默认完全一致（零差异）。
  *
- * ⚠️ 技术债注记：[deep-chapter-generation.ts](/api/.../deep-chapter-generation.ts)
- * 是编排面唯一应接线 journal 的入口（他人 WIP 禁区，此处不予触碰）。后续接入点：
- *   per-project 经 `NovelConfig.journalTtlMs` → chat 双调用点 → `buildStageJournalRuntime` 第三参；
- *   进程全局经 `PremiumConfig.journalTtlMs` → `initJournalTtlMsFromConfig` → `setJournalTtlMs`。
- *   （F13：旧注记 `setJournalTtlMs(config.ttlMs)` 已失同步——直调 setter 旁路 sanitize，现以双链为准。）
- * 现阶段以模块内 setter 作为安全接线面，任何配置对象解析都在该文件内完成，
- * 不把解析耦合进 `deep-chapter-generation.ts`。
+ * 配置注入说明：`../chapter/deep-chapter-generation.ts` 为编排面可选接线入口。
+ *   - per-project：`NovelConfig.journalTtlMs` → `buildStageJournalRuntime` 第三参；
+ *   - 进程全局：`PremiumConfig.journalTtlMs` → `initJournalTtlMsFromConfig` → `setJournalTtlMs`（经 sanitize 校验）。
+ *   配置对象解析收敛于本模块内部，不与 `deep-chapter-generation.ts` 耦合。
  */
 let journalTtlMsOverride: number | null = null
 

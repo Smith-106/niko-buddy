@@ -378,6 +378,30 @@ async function handleStats(
   }, 200, corsHeaders)
 }
 
+const DASHBOARD_CSS = `* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; padding: 2rem; min-height: 100vh; }
+main { max-width: 1100px; margin: 0 auto; }
+h1 { margin-bottom: 0.35rem; color: #f8fafc; }
+h2 { margin: 2rem 0 1rem; color: #cbd5e1; font-size: 1.1rem; }
+.subtle { color: #94a3b8; font-size: 0.9rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin-top: 1.25rem; }
+.card { background: #111827; border-radius: 8px; padding: 1.25rem; border: 1px solid #334155; }
+.card .number { font-size: 2.2rem; font-weight: 700; color: #38bdf8; }
+.card .label { margin-top: 0.35rem; color: #94a3b8; font-size: 0.9rem; }
+.online .number { color: #4ade80; }
+.panel { overflow: hidden; border: 1px solid #334155; border-radius: 8px; background: #111827; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 0.85rem; border-bottom: 1px solid #1f2937; text-align: left; vertical-align: top; font-size: 0.9rem; }
+th { color: #94a3b8; background: #0f172a; font-weight: 600; }
+.message { max-width: 460px; white-space: pre-wrap; line-height: 1.55; }
+.tag { display: inline-flex; border: 1px solid #475569; border-radius: 999px; padding: 0.15rem 0.55rem; color: #cbd5e1; font-size: 0.8rem; }
+.danger { border: 1px solid #7f1d1d; border-radius: 6px; background: #450a0a; color: #fecaca; padding: 0.3rem 0.55rem; cursor: pointer; list-style: none; display: inline-block; }
+.danger:hover { background: #7f1d1d; }
+.delete-confirm form { margin-top: 0.4rem; }
+.delete-confirm .confirm-hint { color: #fca5a5; font-size: 0.78rem; margin-bottom: 0.25rem; }
+.empty { color: #64748b; text-align: center; }
+.footer { margin-top: 1.5rem; color: #64748b; font-size: 0.8rem; }`
+
 function renderDashboard(input: {
   totalUsers: number
   uniqueIPs: number
@@ -395,10 +419,14 @@ function renderDashboard(input: {
         <td>${escapeHtml(row.contact || "-")}</td>
         <td>${escapeHtml(row.app_version || "-")}</td>
         <td>
-          <form method="POST" action="/feedback/delete" onsubmit="return confirm('确定删除这条反馈吗？删除后不可恢复。')">
-            <input type="hidden" name="id" value="${escapeHtml(row.id)}">
-            <button class="danger" type="submit">删除</button>
-          </form>
+          <details class="delete-confirm">
+            <summary class="danger">删除</summary>
+            <form method="POST" action="/feedback/delete">
+              <p class="confirm-hint">删除后不可恢复</p>
+              <input type="hidden" name="id" value="${escapeHtml(row.id)}">
+              <button class="danger" type="submit">确认删除</button>
+            </form>
+          </details>
         </td>
       </tr>`).join("")
     : `<tr><td colspan="6" class="empty">暂无反馈</td></tr>`
@@ -409,29 +437,7 @@ function renderDashboard(input: {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Niko-Buddy - 用户统计与反馈</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; padding: 2rem; min-height: 100vh; }
-    main { max-width: 1100px; margin: 0 auto; }
-    h1 { margin-bottom: 0.35rem; color: #f8fafc; }
-    h2 { margin: 2rem 0 1rem; color: #cbd5e1; font-size: 1.1rem; }
-    .subtle { color: #94a3b8; font-size: 0.9rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin-top: 1.25rem; }
-    .card { background: #111827; border-radius: 8px; padding: 1.25rem; border: 1px solid #334155; }
-    .card .number { font-size: 2.2rem; font-weight: 700; color: #38bdf8; }
-    .card .label { margin-top: 0.35rem; color: #94a3b8; font-size: 0.9rem; }
-    .online .number { color: #4ade80; }
-    .panel { overflow: hidden; border: 1px solid #334155; border-radius: 8px; background: #111827; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { padding: 0.85rem; border-bottom: 1px solid #1f2937; text-align: left; vertical-align: top; font-size: 0.9rem; }
-    th { color: #94a3b8; background: #0f172a; font-weight: 600; }
-    .message { max-width: 460px; white-space: pre-wrap; line-height: 1.55; }
-    .tag { display: inline-flex; border: 1px solid #475569; border-radius: 999px; padding: 0.15rem 0.55rem; color: #cbd5e1; font-size: 0.8rem; }
-    .danger { border: 1px solid #7f1d1d; border-radius: 6px; background: #450a0a; color: #fecaca; padding: 0.3rem 0.55rem; cursor: pointer; }
-    .danger:hover { background: #7f1d1d; }
-    .empty { color: #64748b; text-align: center; }
-    .footer { margin-top: 1.5rem; color: #64748b; font-size: 0.8rem; }
-  </style>
+  <link rel="stylesheet" href="/dashboard.css">
 </head>
 <body>
   <main>
@@ -522,6 +528,9 @@ async function handleDashboard(request: Request, env: Env): Promise<Response> {
   return new Response(html, {
     headers: {
       "Content-Type": "text/html;charset=UTF-8",
+      "Content-Security-Policy": "default-src 'none'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
     },
   })
@@ -600,6 +609,15 @@ export default {
       }
       if (request.method === "GET" && path === "/stats") {
         return await handleStats(request, env, cors)
+      }
+      if (request.method === "GET" && path === "/dashboard.css") {
+        return new Response(DASHBOARD_CSS, {
+          headers: {
+            "Content-Type": "text/css;charset=UTF-8",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=3600",
+          },
+        })
       }
       if (request.method === "GET" && path === "/dashboard") {
         return await handleDashboard(request, env)

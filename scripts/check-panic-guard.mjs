@@ -25,9 +25,6 @@ const toPosixRel = (rootDir, absPath) => relative(rootDir, absPath).split("\\").
 
 export const DELEGATED_GUARD_HELPERS = Object.freeze({
   run_file_sync_blocking: "commands/file_sync.rs",
-  canon_export_with_state: "canon/export.rs",
-  canon_restore_with_state: "canon/export.rs",
-  canon_auto_backup_with_state: "canon/export.rs",
   available_async_with: "commands/secret_store.rs",
   do_read_file: "commands/fs.rs",
   do_preprocess_file: "commands/fs.rs",
@@ -289,21 +286,31 @@ export function validatePanicGuardCoverage({
 
   // 先验证所有声明的 delegated helper 自身确实包含 run_guarded[_async]（最多允许 2 跳委托，例如 do_list_directory -> do_list_directory_with_depth）
   const helperCache = new Map()
-  const isHelperGuarded = (helperName, visited = new Set()) => {
+  const isHelperGuarded = (helperName, visited = new Set(), depth = 0) => {
     if (helperCache.has(helperName)) return helperCache.get(helperName)
-    if (visited.has(helperName)) return false
-    visited.add(helperName)
+    if (depth > 2 || visited.has(helperName)) return false
+    const nextVisited = new Set(visited)
+    nextVisited.add(helperName)
     const found = extractHelperBody(rustEntries, helperName, delegatedHelpers[helperName])
     if (!found) {
       helperCache.set(helperName, false)
       return false
     }
-    if (RUN_GUARDED_CALL_RE.test(found.body)) {
-      helperCache.set(helperName, true)
-      return true
+    const directMatch = found.body.match(RUN_GUARDED_CALL_RE)
+    if (directMatch) {
+      const ok = inspectPreGuardPrefix(found.body, directMatch.index).length === 0
+      helperCache.set(helperName, ok)
+      return ok
+    }
+    if (depth >= 2) {
+      helperCache.set(helperName, false)
+      return false
     }
     for (const nextHelper of Object.keys(delegatedHelpers)) {
-      if (new RegExp(`\\b${nextHelper}\\s*\\(`).test(found.body) && isHelperGuarded(nextHelper, visited)) {
+      const m = found.body.match(new RegExp(`\\b${nextHelper}\\s*\\(`))
+      if (!m) continue
+      if (inspectPreGuardPrefix(found.body, m.index).length > 0) continue
+      if (isHelperGuarded(nextHelper, nextVisited, depth + 1)) {
         helperCache.set(helperName, true)
         return true
       }

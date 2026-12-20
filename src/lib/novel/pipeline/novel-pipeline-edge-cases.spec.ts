@@ -351,8 +351,8 @@ import {
   evaluateRepairCircuitBreakers,
   loadCharacterProperNounContext,
   recheckAfterRevisionAndGuard,
-  runTrackBLiteraryPolish,
 } from "../chapter/deep-chapter-review-repair-helpers"
+import { runTrackBLiteraryPolish } from "../chapter/deep-chapter-track-b-polish"
 import { emptyDecisionGates } from "../chapter/deep-chapter-decision-gates"
 import { SlopHistoryTracker } from "../kernel/plateau-stop"
 import { invalidateChapterCache } from "../chapter/chapter-utils"

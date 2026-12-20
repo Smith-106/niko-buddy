@@ -7,7 +7,13 @@ const mocks = vi.hoisted(() => ({
   searchWiki: vi.fn(),
   rerankCandidates: vi.fn(),
   runVectorSearchShared: vi.fn(),
-  searchCanonHybrid: vi.fn(async (): Promise<CanonSearchHit[]> => []),
+  searchCanonHybrid: vi.fn(
+    async (
+      _pp: string,
+      _q: string,
+      _opts?: { onMeta?: (m: { degraded: boolean; graphTruncated: boolean }) => void },
+    ): Promise<CanonSearchHit[]> => [],
+  ),
   fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
   resolveChapterPovCharacter: vi.fn<(...args: unknown[]) => Promise<string | null>>(),
   visibleInfoFor: vi.fn<(...args: unknown[]) => Promise<string>>(async () => ""),
@@ -674,5 +680,39 @@ describe("context-retrieval coverage", () => {
         ;(globalThis as { window?: unknown }).window = prevWin
       }
     }
+  })
+
+  it("B-15: searchCanonHybrid 触发 onMeta degraded/graphTruncated 时记录对应 retrieval gap", async () => {
+    const recorded: Array<{ ref: string; reason?: string }> = []
+    mocks.novelMixedSearch.mockResolvedValue([])
+    mocks.searchCanonHybrid.mockImplementationOnce(async (_pp: string, _q: string, opts?: { onMeta?: (m: { degraded: boolean; graphTruncated: boolean }) => void }) => {
+      opts?.onMeta?.({ degraded: true, graphTruncated: false })
+      return []
+    })
+    await searchRelevantContentUnified("/proj", "铁律", 3, 4, {
+      novelConfig: { dualKbRoutingEnabled: false } as never,
+      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+    })
+
+    mocks.searchCanonHybrid.mockImplementationOnce(async (_pp: string, _q: string, opts?: { onMeta?: (m: { degraded: boolean; graphTruncated: boolean }) => void }) => {
+      opts?.onMeta?.({ degraded: false, graphTruncated: true })
+      return []
+    })
+    await searchRelevantContentUnified("/proj", "铁律", 3, 4, {
+      novelConfig: { dualKbRoutingEnabled: false } as never,
+      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+    })
+
+    mocks.searchCanonHybrid.mockImplementationOnce(async (_pp: string, _q: string, opts?: { onMeta?: (m: { degraded: boolean; graphTruncated: boolean }) => void }) => {
+      opts?.onMeta?.({ degraded: false, graphTruncated: false })
+      return []
+    })
+    await searchRelevantContentUnified("/proj", "铁律", 3, 4, {
+      novelConfig: { dualKbRoutingEnabled: false } as never,
+      recordGap: (ref, reason) => recorded.push({ ref, reason }),
+    })
+
+    expect(recorded).toContainEqual({ ref: "searchResults:canon:degraded", reason: "datasource_error" })
+    expect(recorded).toContainEqual({ ref: "searchResults:canon:truncated", reason: "budget_exceeded" })
   })
 })

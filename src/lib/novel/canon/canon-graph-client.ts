@@ -424,6 +424,8 @@ export async function searchCanonHybrid(
     queryEmbedding?: number[]
     /** 可选 POV 角色标识，透传 Rust 侧按 `known_by` 过滤（F-13：响应体不暴露 `known_by`）。 */
     povCharacter?: string
+    /** 可选元数据回调：当 Rust 返回 `degraded` 或 `graph_truncated` 时向上游报告检索缺口。 */
+    onMeta?: (meta: { degraded: boolean; graphTruncated: boolean; truncationReason?: string | null }) => void
   },
 ): Promise<CanonSearchHit[]> {
   if (!projectPath.trim() || !query.trim()) {
@@ -444,10 +446,19 @@ export async function searchCanonHybrid(
     },
     { hits: [], cache_hit: false, max_revision: 0, graph_truncated: false, truncation_reason: null, degraded: false },
   )
-  if (resp?.degraded === true) {
+  const degraded = resp?.degraded === true
+  const graphTruncated = resp?.graph_truncated === true
+  if (degraded) {
     logger.warn("canon-graph-client", "canon_search returned degraded partial result", {
       projectPath,
       hitCount: resp.hits?.length ?? 0,
+    })
+  }
+  if (degraded || graphTruncated) {
+    options?.onMeta?.({
+      degraded,
+      graphTruncated,
+      truncationReason: resp?.truncation_reason ?? null,
     })
   }
   return (resp?.hits ?? []).map((h) => ({

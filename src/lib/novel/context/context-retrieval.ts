@@ -887,11 +887,23 @@ export async function searchRelevantContentUnified(
         povPromise,
       ])
       const povCharacter = povResolution.povCharacter
+      const shouldReportCanonMeta = Boolean(options.recordGap || options.buildSession)
       return searchCanonHybrid(pp, canonQuery, {
         chapterMax: chapterNumber,
         limit: Math.max(Math.min(limit, 6), 3),
         ...(queryEmbedding ? { queryEmbedding } : {}),
         ...(povCharacter ? { povCharacter } : {}),
+        ...(shouldReportCanonMeta
+          ? {
+              onMeta: (meta: { degraded: boolean; graphTruncated: boolean; truncationReason?: string | null }) => {
+                if (meta.degraded) {
+                  recordRetrievalGap(options, "searchResults:canon:degraded", "datasource_error")
+                } else if (meta.graphTruncated) {
+                  recordRetrievalGap(options, "searchResults:canon:truncated", "budget_exceeded")
+                }
+              },
+            }
+          : {}),
       }).catch((err: unknown): CanonSearchHit[] => {
         logger.warn("ContextRetrieval", "canon hybrid search failed, degrading to empty", { error: String(err) })
         logDegradation("canon hybrid search failed, degrading to empty", err)

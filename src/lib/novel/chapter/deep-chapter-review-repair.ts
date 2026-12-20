@@ -26,7 +26,6 @@ import {
   runInitialStage4Review,
   runResettleOnlyPhase,
   runResumedStage55Review,
-  runTrackBLiteraryPolish,
   type ReviewAndRepairGenerationInput,
   type ReviewAndRepairPromptBundle,
   type ReviewAndRepairResult,
@@ -36,6 +35,7 @@ import {
   type ReviewRepairSharedContext,
   type RunReviewAndRepairParams,
 } from "./deep-chapter-review-repair-helpers"
+import { runTrackBLiteraryPolish } from "./deep-chapter-track-b-polish"
 import { createParetoRepairTracker } from "./deep-chapter-pareto-selector"
 
 export type {

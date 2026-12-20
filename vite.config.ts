@@ -92,7 +92,7 @@ export default defineConfig(async () => ({
             { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
             { name: "pinyin-vendor", test: PINYIN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
-            { name: "web-novel-craft-data", test: /[\\/]skills[\\/]web-novel-craft[\\/]|[\\/]web-novel-craft-seed\.ts$/, priority: 60, includeDependenciesRecursively: false },
+            { name: "web-novel-craft-data", test: /[\\/]skills[\\/]web-novel-craft[\\/]|[\\/]web-novel-craft-raw\.ts$/, priority: 60, includeDependenciesRecursively: false },
           ],
         },
       },

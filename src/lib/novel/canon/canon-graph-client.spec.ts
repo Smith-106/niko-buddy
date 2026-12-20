@@ -341,6 +341,53 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     }
   })
 
+  it("B-15: 仅在 degraded 或 graph_truncated 为 true 时触发 onMeta 回调", async () => {
+    const onMeta = vi.fn()
+    vi.mocked(invoke).mockResolvedValueOnce({
+      cache_hit: false,
+      max_revision: 8,
+      graph_truncated: false,
+      degraded: false,
+      hits: [],
+    })
+    await searchCanonHybrid("proj-1", "林渊", { onMeta })
+    expect(onMeta).not.toHaveBeenCalled()
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      cache_hit: false,
+      max_revision: 8,
+      graph_truncated: true,
+      truncation_reason: "edge_budget",
+      degraded: false,
+      hits: [],
+    })
+    await searchCanonHybrid("proj-1", "林渊", { onMeta })
+    expect(onMeta).toHaveBeenLastCalledWith({
+      degraded: false,
+      graphTruncated: true,
+      truncationReason: "edge_budget",
+    })
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    try {
+      vi.mocked(invoke).mockResolvedValueOnce({
+        cache_hit: false,
+        max_revision: 8,
+        graph_truncated: false,
+        degraded: true,
+        hits: [],
+      })
+      await searchCanonHybrid("proj-1", "林渊", { onMeta })
+      expect(onMeta).toHaveBeenLastCalledWith({
+        degraded: true,
+        graphTruncated: false,
+        truncationReason: null,
+      })
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
   it("DEF-009: Tauri 运行时宿主下 invoke 抛错必须 fail-closed 向上抛错", async () => {
     const origWindow = (globalThis as Record<string, unknown>).window
     ;(globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} }

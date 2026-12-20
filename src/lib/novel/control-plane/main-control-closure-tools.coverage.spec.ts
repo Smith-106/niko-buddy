@@ -292,6 +292,34 @@ describe("main-control-closure-tools coverage", () => {
       const out = await tool.execute({ draftId: "draft_ch1", autoArmEnabled: false })
       expect(JSON.parse(out)).toMatchObject({ isolatedContext: true })
     }
+  }, 30_000)
+
+  it("draft_record_review C-05c: canonPool 透传与 resolveCanonPool 成功/异常降级", async () => {
+    const seenPools: Array<unknown> = []
+    const fakePool = { text: "正典基线", hash: "h1", charCount: 4 }
+    const [, resolvedPoolTool] = createMainControlClosureTools(TEST_PROJECT, {
+      readDraft: async () => makeDraft({ content: "短正文" }),
+      resolveCanonPool: async () => fakePool as never,
+      runIsolatedReview: async (input) => {
+        seenPools.push(input.canonPool)
+        return { gates: { consistency: "pass", anti_ai: "pass" }, isolatedContext: true, writerHistoryIncluded: false }
+      },
+      runDraftRecordReview: vi.fn(async () => makeReviewResult({})) as MainControlClosureToolDeps["runDraftRecordReview"],
+    })
+    await resolvedPoolTool.execute({ draftId: "draft_ch1", autoArmEnabled: false })
+    expect(seenPools[0]).toBe(fakePool)
+
+    const [, failingPoolTool] = createMainControlClosureTools(TEST_PROJECT, {
+      readDraft: async () => makeDraft({ content: "短正文" }),
+      resolveCanonPool: async () => { throw new Error("pool unavailable") },
+      runIsolatedReview: async (input) => {
+        seenPools.push(input.canonPool)
+        return { gates: { consistency: "pass", anti_ai: "pass" }, isolatedContext: true, writerHistoryIncluded: false }
+      },
+      runDraftRecordReview: vi.fn(async () => makeReviewResult({})) as MainControlClosureToolDeps["runDraftRecordReview"],
+    })
+    expect(JSON.parse(await failingPoolTool.execute({ draftId: "draft_ch1", autoArmEnabled: false }))).toMatchObject({ isolatedContext: true })
+    expect(seenPools[1]).toBeUndefined()
   })
 
   it("resolveSafeExportTarget 覆盖全格式默认落点与全部路径安全边界", () => {

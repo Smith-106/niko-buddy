@@ -194,10 +194,25 @@ describe("analytics-worker security hardening", () => {
     )
     expect(res.status).toBe(200)
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff")
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY")
+    expect(res.headers.get("Referrer-Policy")).toBe("no-referrer")
+    expect(res.headers.get("Content-Security-Policy")).toBe(
+      "default-src 'none'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    )
     const html = await res.text()
     expect(html).not.toContain('value="1" onmouseover="alert(1)"')
+    expect(html).not.toContain("onsubmit=")
+    expect(html).not.toContain("<style>")
+    expect(html).toContain('<link rel="stylesheet" href="/dashboard.css">')
+    expect(html).toContain('<details class="delete-confirm">')
     expect(html).toContain("&quot; onmouseover=&quot;alert(1)")
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;")
+
+    const cssRes = await worker.fetch(new Request("https://worker.example/dashboard.css"), env)
+    expect(cssRes.status).toBe(200)
+    expect(cssRes.headers.get("Content-Type")).toBe("text/css;charset=UTF-8")
+    expect(cssRes.headers.get("X-Content-Type-Options")).toBe("nosniff")
+    expect(await cssRes.text()).toContain(".delete-confirm")
   })
 })
 

@@ -78,6 +78,8 @@ base64 = "0.22"
 sha2 = "0.10"
 # RFC 8032 Ed25519 技能包发布者签名验签（已在 Cargo.lock 锁定 0.17.14，零新增传递依赖）
 ring = "0.17"
+# 常量时间字节比较（已在 Cargo.lock 锁定 2.6.1，BSD-3-Clause，零新增传递依赖）
+subtle = "2.6"
 md-5 = "0.10"
 notify = "8"
 walkdir = "2"

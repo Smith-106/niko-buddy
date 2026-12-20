@@ -9,6 +9,7 @@ import {
   type UserSkill,
 } from "./skill-library"
 import { SKILL_ROUTE_CATEGORY_IDS } from "./skill-route"
+import { WEB_NOVEL_CRAFT_MODULES } from "./web-novel-craft-raw"
 
 interface CraftFolderMeta {
   kind: SkillKind[]
@@ -71,11 +72,7 @@ const STAGE_ALIASES: Record<string, SkillStage> = {
   output: "output",
 }
 
-const webNovelCraftModules = import.meta.glob("../../../../skills/web-novel-craft/**/*.md", {
-  eager: true,
-  query: "?raw",
-  import: "default",
-}) as Record<string, string>
+const webNovelCraftModules = WEB_NOVEL_CRAFT_MODULES
 
 function resolveCraftCategoryId(folder: string, name: string, fallback: string): string {
   if (folder !== "architecture") return fallback

@@ -1227,6 +1227,7 @@ describe("R7-A04: context-retrieval 统一路径 POV 认知遮蔽守卫", () => 
       chapterMax: 6,
       limit: 5,
       povCharacter: "__pov_unresolved_public_only__",
+      onMeta: expect.any(Function),
     })
     expect(out).not.toContain("畸形ADR来源")
     expect(out).toContain("公开铁律")

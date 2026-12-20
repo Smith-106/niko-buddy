@@ -105,15 +105,10 @@ export interface MainControlClosureToolDeps {
   expectedProjectPath?: string
   maxOutputChars?: number
   llmConfig?: LlmConfig
-  runWorkflowSettleArc?: (
-    projectPath: string,
-    params?: Record<string, unknown>,
-  ) => Promise<WorkflowSettleArcResult>
-  runDraftRecordReview?: (
-    projectPath: string,
-    params?: Record<string, unknown>,
-    depsOverrides?: Partial<DraftRecordReviewDeps>,
-  ) => Promise<DraftRecordReviewResult>
+  canonPool?: ProjectCanonPool
+  resolveCanonPool?: (projectPath: string, chapterNumber?: number) => Promise<ProjectCanonPool | undefined>
+  runWorkflowSettleArc?: (projectPath: string, params?: Record<string, unknown>) => Promise<WorkflowSettleArcResult>
+  runDraftRecordReview?: (projectPath: string, params?: Record<string, unknown>, depsOverrides?: Partial<DraftRecordReviewDeps>) => Promise<DraftRecordReviewResult>
   listDrafts?: (projectPath: string) => Promise<ChapterDraft[]>
   readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   runIsolatedReview?: (input: IsolatedDraftReviewInput) => Promise<IsolatedDraftReviewVerdict>
@@ -895,6 +890,20 @@ function buildWorkflowSettleArcTool(
   }
 }
 
+async function findDraftForReview(root: string, draftId: string, draftManager: typeof import("../chapter/draft-manager"), deps?: Partial<MainControlClosureToolDeps>): Promise<ChapterDraft | null> {
+  if (deps?.readDraft) return deps.readDraft(root, draftId)
+  if (deps?.listDrafts) return (await deps.listDrafts(root)).find((d) => d.id === draftId) ?? null
+  const readById = (draftManager as { readChapterDraftById?: (pp: string, id: string) => Promise<ChapterDraft | null> }).readChapterDraftById
+  return typeof readById === "function" ? readById(root, draftId) : (await draftManager.listChapterDrafts(root)).find((d) => d.id === draftId) ?? null
+}
+async function resolveCanonPoolForReview(root: string, draftId: string, chapterNumber: number | undefined, deps?: Partial<MainControlClosureToolDeps>): Promise<ProjectCanonPool | undefined> {
+  if (deps?.canonPool) return deps.canonPool
+  if (!deps?.resolveCanonPool) return undefined
+  try { return await deps.resolveCanonPool(root, chapterNumber) } catch (err) {
+    logger.warn("main-control-closure-tools", "resolveCanonPool failed, continuing without BP1 prefix", { projectPath: root, draftId, error: toErrorMessage(err) })
+    return undefined
+  }
+}
 async function executeDraftRecordReview(
   projectPath: string,
   params: Record<string, unknown>,
@@ -904,18 +913,7 @@ async function executeDraftRecordReview(
   const root = assertStage2ProjectPath(projectPath, "draft_record_review", deps?.expectedProjectPath)
   const parsed = parseDraftRecordReviewRequest(params)
   const draftManager = await import("../chapter/draft-manager")
-  const readById = (
-    draftManager as {
-      readChapterDraftById?: (pp: string, draftId: string) => Promise<ChapterDraft | null>
-    }
-  ).readChapterDraftById
-  const draft = deps?.readDraft
-    ? await deps.readDraft(root, parsed.draftId)
-    : deps?.listDrafts
-      ? (await deps.listDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
-      : typeof readById === "function"
-        ? await readById(root, parsed.draftId)
-        : (await draftManager.listChapterDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
+  const draft = await findDraftForReview(root, parsed.draftId, draftManager, deps)
 
   if (!draft) {
     throw new Error(`找不到草稿：${parsed.draftId}`)
@@ -935,6 +933,7 @@ async function executeDraftRecordReview(
   }
 
   const chapterNumber = draftManager.readDraftChapterNumber(draft.chapterName)
+  const canonPool = await resolveCanonPoolForReview(root, draft.id, chapterNumber, deps)
   const isolatedInput: IsolatedDraftReviewInput = {
     projectPath: root,
     draftId: draft.id,
@@ -943,6 +942,7 @@ async function executeDraftRecordReview(
     content: draft.content,
     bodySha256: actualSha256,
     ...(parsed.focusNotes !== undefined ? { focusNotes: parsed.focusNotes } : {}),
+    ...(canonPool ? { canonPool } : {}),
     ...(deps?.llmConfig ? { llmConfig: deps.llmConfig } : {}),
     ...(signal ? { signal } : {}),
   }

@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "total": 291,
+  "total": 290,
   "categories": {
     "silentPromiseCatch": 80,
-    "emptyTryCatch": 63,
+    "emptyTryCatch": 62,
     "bareTryCatchFallback": 148
   },
   "zeroAnchorFiles": [
@@ -353,7 +353,7 @@
     "src/lib/novel/review/generation-history.ts": 1,
     "src/lib/novel/review/review-adapter.ts": 1,
     "src/lib/novel/review/revision-feedback.ts": 2,
-    "src/lib/novel/review/state-delta-light-check.ts": 2,
+    "src/lib/novel/review/state-delta-light-check.ts": 1,
     "src/lib/novel/skills/novel-skill-hooks.ts": 1,
     "src/lib/novel/skills/skill-hub-seed.ts": 1,
     "src/lib/novel/story-simulation/framework-binding.ts": 2,
