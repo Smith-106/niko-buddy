@@ -203,6 +203,10 @@ jobs:
       - name: Typecheck worker (tsc --noEmit)
         run: npx tsc --noEmit
 
+      - name: Run worker unit tests
+        working-directory: .
+        run: npm run test:worker
+
       - name: Wrangler deploy dry-run (no credentials required)
         # R16 预演结论（2026-09-10 本地）：wrangler 3.x --dry-run 不校验凭据，
         # 无需 dummy vars；失败时降级 tsc-only（后续批次按需补 continue-on-error）

@@ -23,6 +23,7 @@ import {
   validateIpcParams,
   validateNovelJsonWriters,
   validateStatusJsonClosure,
+  validateTauriPluginVersionParity,
   main as runConsistencyMain,
 } from "./check-consistency.mjs"
 import { FILE_MAX_LINES, FUNCTION_MAX_LINES, validateSizeRatchet } from "./check-size-ratchet.mjs"
@@ -916,7 +917,13 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(25)
+    expect(payload.results).toHaveLength(28)
+    const tauriPluginParityCheck = payload.results.find((r) => r.name === "deps/tauri-plugin-version-parity")
+    expect(tauriPluginParityCheck?.ok).toBe(true)
+    const ghostDepsCheck = payload.results.find((r) => r.name === "dependencies/no-ghost-deps")
+    expect(ghostDepsCheck?.ok).toBe(true)
+    const idleMountCheck = payload.results.find((r) => r.name === "ux/idle-mount-guard")
+    expect(idleMountCheck?.ok).toBe(true)
     const securityBranchCheck = payload.results.find((r) => r.name === "version/security-policy-branch")
     expect(securityBranchCheck?.ok).toBe(true)
     const docsHonestyCheck = payload.results.find((r) => r.name === "docs/honesty-claims")
@@ -1214,6 +1221,46 @@ describe("check-consistency: 公开/发布文档诚实度守卫 (D10.1/D10.4)", 
       { name: "vault_status", keys: [], spread: false, argsKind: "none", file: "src/commands/web-fetch.ts" },
       { name: "safe_fetch_web_page", keys: ["url", "maxRedirects"], spread: false, argsKind: "object", file: "src/commands/web-fetch.ts" },
     ])
+  })
+})
+
+describe("check-consistency: Tauri JS↔Rust 插件主/次版本一致性守卫", () => {
+  it("passes when major.minor matches between package-lock/package.json and Cargo.lock", () => {
+    const report = validateTauriPluginVersionParity({
+      pkgJson: {
+        dependencies: {
+          "@tauri-apps/plugin-updater": "~2.14.1",
+          "@tauri-apps/plugin-opener": "^2.5.4",
+        },
+      },
+      pkgLock: {
+        packages: {
+          "node_modules/@tauri-apps/plugin-updater": { version: "2.14.1" },
+          "node_modules/@tauri-apps/plugin-opener": { version: "2.5.4" },
+        },
+      },
+      cargoLock: [
+        '[[package]]\nname = "tauri-plugin-updater"\nversion = "2.14.1"',
+        '[[package]]\nname = "tauri-plugin-opener"\nversion = "2.5.6"',
+      ].join("\n\n"),
+    })
+    expect(report.ok).toBe(true)
+    expect(report.checked).toEqual(["opener: 2.5.4<->2.5.6", "updater: 2.14.1<->2.14.1"])
+  })
+
+  it("fails on minor-version drift or missing Rust crate in Cargo.lock", () => {
+    const report = validateTauriPluginVersionParity({
+      pkgJson: {
+        dependencies: {
+          "@tauri-apps/plugin-updater": "~2.12.0",
+          "@tauri-apps/plugin-custom": "^2.1.0",
+        },
+      },
+      cargoLock: '[[package]]\nname = "tauri-plugin-updater"\nversion = "2.14.1"',
+    })
+    expect(report.ok).toBe(false)
+    expect(report.details.some((d) => d.includes("主/次版本不一致"))).toBe(true)
+    expect(report.details.some((d) => d.includes("缺少对应的 Rust crate tauri-plugin-custom"))).toBe(true)
   })
 })
 

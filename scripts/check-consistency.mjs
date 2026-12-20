@@ -23,6 +23,8 @@ import { runUxGuardsCheck } from "./check-ux-guards.mjs"
 import { runPanicGuardCheck } from "./check-panic-guard.mjs"
 import { runStreamChatFacadeCheck } from "./check-stream-chat-facade.mjs"
 import { runSilentCatchCheck } from "./check-silent-catch.mjs"
+import { runGhostDepsCheck } from "./check-ghost-deps.mjs"
+import { runUxIdleMountGuardCheck } from "./check-ux-idle-mount-guard.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1738,6 +1740,25 @@ export function main(argv = process.argv.slice(2)) {
     record("maintainability/silent-catch-ratchet", report.ok, detail)
   }
 
+  function checkGhostDeps() {
+    const report = runGhostDepsCheck(ROOT)
+    record("dependencies/no-ghost-deps", report.ok, report.details)
+  }
+
+  function checkUxIdleMountGuard() {
+    const report = runUxIdleMountGuardCheck(ROOT)
+    record("ux/idle-mount-guard", report.ok, report.details)
+  }
+
+  function checkTauriPluginVersionParity() {
+    const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
+    const pkgLockPath = join(ROOT, "package-lock.json")
+    const pkgLock = existsSync(pkgLockPath) ? JSON.parse(readFileSync(pkgLockPath, "utf8")) : null
+    const cargoLock = readFileSync(join(ROOT, "src-tauri/Cargo.lock"), "utf8")
+    const report = validateTauriPluginVersionParity({ pkgJson, pkgLock, cargoLock })
+    record("deps/tauri-plugin-version-parity", report.ok, report.details)
+  }
+
   const checks = [
     checkIpcRegistry,
     checkIpcParams,
@@ -1757,6 +1778,9 @@ export function main(argv = process.argv.slice(2)) {
     checkPanicGuardCoverage,
     checkStreamChatFacade,
     checkSilentCatchRatchet,
+    checkGhostDeps,
+    checkUxIdleMountGuard,
+    checkTauriPluginVersionParity,
   ]
 
   for (const check of checks) {
@@ -1782,6 +1806,61 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 // ── Check #16b: 公开/发布文档诚实度守卫（拦截未经实证的满分宣称）─────────────────
+
+function parseCargoLockPackageVersions(cargoLock) {
+  const map = new Map()
+  const blocks = String(cargoLock ?? "").split(/\r?\n\[\[package\]\]\r?\n/)
+  for (const block of blocks) {
+    const nameMatch = block.match(/^name\s*=\s*"([^"]+)"/m)
+    const verMatch = block.match(/^version\s*=\s*"([^"]+)"/m)
+    if (nameMatch && verMatch && !map.has(nameMatch[1])) {
+      map.set(nameMatch[1], verMatch[1])
+    }
+  }
+  return map
+}
+
+function toMajorMinor(version) {
+  const m = String(version ?? "").trim().match(/(\d+)\.(\d+)/)
+  return m ? `${m[1]}.${m[2]}` : null
+}
+
+export function validateTauriPluginVersionParity({ pkgJson, pkgLock = null, cargoLock = "" }) {
+  const deps = { ...(pkgJson?.dependencies ?? {}), ...(pkgJson?.devDependencies ?? {}) }
+  const rustVersions = parseCargoLockPackageVersions(cargoLock)
+  const lockPackages = pkgLock?.packages ?? {}
+  const checked = []
+  const issues = []
+
+  for (const [depName, declaredRange] of Object.entries(deps).sort(([a], [b]) => a.localeCompare(b))) {
+    const match = depName.match(/^@tauri-apps\/plugin-([a-z0-9-]+)$/)
+    if (!match) continue
+    const pluginSlug = match[1]
+    const rustCrate = `tauri-plugin-${pluginSlug}`
+    const jsVersion = lockPackages[`node_modules/${depName}`]?.version ?? String(declaredRange).replace(/^[~^]/, "")
+    const rustVersion = rustVersions.get(rustCrate)
+    if (!rustVersion) {
+      issues.push(`${depName}@${jsVersion} 缺少对应的 Rust crate ${rustCrate}（Cargo.lock）`)
+      continue
+    }
+    const jsMm = toMajorMinor(jsVersion)
+    const rustMm = toMajorMinor(rustVersion)
+    if (!jsMm || !rustMm || jsMm !== rustMm) {
+      issues.push(`${depName}@${jsVersion} 与 ${rustCrate}@${rustVersion} 主/次版本不一致（${jsMm ?? "未知"} vs ${rustMm ?? "未知"}）`)
+      continue
+    }
+    checked.push(`${pluginSlug}: ${jsVersion}<->${rustVersion}`)
+  }
+
+  return {
+    ok: issues.length === 0,
+    checked,
+    details:
+      issues.length === 0
+        ? [`${checked.length} 个 Tauri JS↔Rust 插件主/次版本一致: ${checked.join(", ")}`]
+        : issues,
+  }
+}
 
 const BANNED_OVERCLAIM_PATTERNS = [
   { label: "ISO 25010 全项 5/5 满分宣称", re: /ISO\/IEC\s+25010:2023\s*(?:全项\s*5\/5|all\s+5\/5)/i },
