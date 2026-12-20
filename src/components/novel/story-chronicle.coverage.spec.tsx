@@ -5,13 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
-import type {
-  BookRules,
-  StoryCalendarConfig,
-  TimelineEntry,
-  TimelineFile,
-  WorldBlueprint,
-} from "@/lib/novel"
+import type { BookRules, WorldBlueprint } from "@/lib/novel/canon"
+import type { StoryCalendarConfig, TimelineEntry, TimelineFile } from "@/lib/novel/memory"
 import type { WorldTimelineEvent } from "./world-history-timeline"
 import {
   buildChronicleKpis,
@@ -76,17 +71,29 @@ vi.mock("@/stores/wiki-store", () => ({
     }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    loadWorldBlueprint: () => mocks.loadWorldBlueprint(),
+    loadBookRulesReadOnly: () => mocks.loadBookRulesReadOnly(),
+  }
+})
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (p: string, n: number) => mocks.findChapterFileByNumber(p, n),
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
     loadTimeline: () => mocks.loadTimeline(),
     saveTimelineCalendar: (p: string, c: StoryCalendarConfig | null) => mocks.saveTimelineCalendar(p, c),
     upsertTimelineEntry: (p: string, e: TimelineEntry) => mocks.upsertTimelineEntry(p, e),
     deleteTimelineEntry: () => mocks.deleteTimelineEntry(),
-    loadWorldBlueprint: () => mocks.loadWorldBlueprint(),
-    loadBookRulesReadOnly: () => mocks.loadBookRulesReadOnly(),
   }
 })
 

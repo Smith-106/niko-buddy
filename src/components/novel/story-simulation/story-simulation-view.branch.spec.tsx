@@ -43,9 +43,35 @@ const novelMocks = vi.hoisted(() => ({
   appendStageMetric: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
-  return { ...actual, ...novelMocks }
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
+  return {
+    ...actual,
+    extractStoryContent: novelMocks.extractStoryContent,
+    generateStoryFramework: novelMocks.generateStoryFramework,
+    buildAgents: novelMocks.buildAgents,
+    runSimulation: novelMocks.runSimulation,
+    generateDynamicEventPool: novelMocks.generateDynamicEventPool,
+    generateSimulationReport: novelMocks.generateSimulationReport,
+    generateStoryDraft: novelMocks.generateStoryDraft,
+    saveFramework: novelMocks.saveFramework,
+    saveSimulationResult: novelMocks.saveSimulationResult,
+    loadSimulationResults: novelMocks.loadSimulationResults,
+    interviewAgent: novelMocks.interviewAgent,
+    saveInterview: novelMocks.saveInterview,
+    loadInterviews: novelMocks.loadInterviews,
+    exportInterview: novelMocks.exportInterview,
+    serializeSimulationState: novelMocks.serializeSimulationState,
+    deserializeSimulationSnapshot: novelMocks.deserializeSimulationSnapshot,
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return { ...actual, appendStageMetric: novelMocks.appendStageMetric }
+})
+vi.mock("@/lib/novel/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools")>()
+  return { ...actual, resolveDefaultModel: novelMocks.resolveDefaultModel }
 })
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {

@@ -19,7 +19,13 @@ import type { ChatMessage } from "@/lib/llm-providers"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { buildMcpRuntime } from "./runtime"
 import * as realConnectorModule from "./real-connector"
-import type { PooledMcpConnectorLease, RealMcpConnector } from "./real-connector"
+import type {
+  McpServerCapabilities,
+  PooledMcpConnectorLease,
+  RealMcpConnector,
+  RemotePromptInfo,
+  RemoteResourceInfo,
+} from "./real-connector"
 import { normalizeMcpServerConfig, type McpConfig, type McpServerConfig } from "./config"
 import type { ToolCategory, ToolPermission } from "./types"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -43,6 +49,14 @@ export interface McpToolLike {
   execute?: (params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 }
 
+export interface McpServerCapabilitySnapshot {
+  serverId: string
+  capabilities: McpServerCapabilities | null
+  pingLatencyMs?: number
+  resources: RemoteResourceInfo[]
+  prompts: RemotePromptInfo[]
+}
+
 export interface McpAgentTools {
   tools: McpToolLike[]
   warnings: string[]
@@ -50,6 +64,8 @@ export interface McpAgentTools {
   dispose: () => Promise<void>
   /** 按需拉取远端/未静态声明工具的异步发现入口（保留 buildMcpAgentTools 同步签名兼容）。 */
   discoverRemoteTools?: () => Promise<McpToolLike[]>
+  /** 按需探测已启用 MCP 服务的能力协商、ping 探活以及 resources / prompts 目录。 */
+  inspectCapabilities?: (signal?: AbortSignal) => Promise<McpServerCapabilitySnapshot[]>
 }
 
 /**
@@ -133,6 +149,132 @@ export interface BuildMcpAgentToolsOptions {
   connectorFactory?: (config: McpConfig, options?: { projectPath?: string }) => RealMcpConnector
 }
 
+function listEnabledRemoteMcpServers(mcpConfig: McpConfig): McpServerConfig[] {
+  return (mcpConfig.servers ?? []).filter(
+    (server) =>
+      server.enabled &&
+      (Boolean(server.command?.trim()) || server.transport === "http" || server.transport === "sse"),
+  )
+}
+
+function buildCapabilityBridgeTools(
+  connector: RealMcpConnector,
+  snapshots: McpServerCapabilitySnapshot[],
+  seenToolNames: Set<string>,
+): McpToolLike[] {
+  const bridgeTools: McpToolLike[] = []
+  for (const snap of snapshots) {
+    if (snap.capabilities?.resources && typeof connector.readRemoteResource === "function") {
+      const toolName = `${snap.serverId}__mcp_read_resource`
+      if (!seenToolNames.has(toolName)) {
+        seenToolNames.add(toolName)
+        const previewUris = snap.resources.slice(0, 8).map((r) => r.uri).join(", ")
+        bridgeTools.push({
+          name: toolName,
+          description: previewUris
+            ? `Read a read-only MCP resource from server "${snap.serverId}". Known URIs: ${previewUris}`
+            : `Read a read-only MCP resource by URI from server "${snap.serverId}".`,
+          category: "read",
+          permission: "auto",
+          parameters: {
+            type: "object",
+            properties: { uri: { type: "string", description: "Resource URI to read" } },
+            required: ["uri"],
+          },
+          execute: async (params, signal) => {
+            const uri = typeof params.uri === "string" ? params.uri.trim() : ""
+            if (!uri) return { status: "error", message: "Missing required parameter: uri" }
+            return connector.readRemoteResource(snap.serverId, uri, signal)
+          },
+        })
+      }
+    }
+    if (snap.capabilities?.prompts && typeof connector.getRemotePrompt === "function") {
+      const toolName = `${snap.serverId}__mcp_get_prompt`
+      if (!seenToolNames.has(toolName)) {
+        seenToolNames.add(toolName)
+        const previewPrompts = snap.prompts.slice(0, 8).map((p) => p.name).join(", ")
+        bridgeTools.push({
+          name: toolName,
+          description: previewPrompts
+            ? `Fetch a read-only MCP prompt template from server "${snap.serverId}". Known prompts: ${previewPrompts}`
+            : `Fetch a read-only MCP prompt template by name from server "${snap.serverId}".`,
+          category: "read",
+          permission: "auto",
+          parameters: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Prompt template name" },
+              arguments: { type: "object", description: "Optional string arguments map" },
+            },
+            required: ["name"],
+          },
+          execute: async (params, signal) => {
+            const name = typeof params.name === "string" ? params.name.trim() : ""
+            if (!name) return { status: "error", message: "Missing required parameter: name" }
+            const rawArgs = params.arguments
+            const stringArgs: Record<string, string> | undefined =
+              rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+                ? Object.fromEntries(
+                    Object.entries(rawArgs as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")]),
+                  )
+                : undefined
+            return connector.getRemotePrompt(snap.serverId, name, stringArgs, signal)
+          },
+        })
+      }
+    }
+  }
+  return bridgeTools
+}
+
+async function inspectSingleMcpServerCapabilities(
+  connector: RealMcpConnector,
+  server: McpServerConfig,
+  signal?: AbortSignal,
+): Promise<McpServerCapabilitySnapshot> {
+  const capabilities =
+    typeof connector.getServerCapabilities === "function" ? connector.getServerCapabilities(server.id) : null
+  let pingLatencyMs: number | undefined
+  if (typeof connector.ping === "function") {
+    const pingRes = await connector.ping(server.id, signal).catch((err: unknown) => {
+      logger.warn("MCP", "inspectCapabilities ping failed", { serverId: server.id, error: toErrorMessage(err) })
+      return null
+    })
+    if (pingRes?.ok) pingLatencyMs = pingRes.latencyMs
+  }
+  const effectiveCaps =
+    capabilities ??
+    (typeof connector.getServerCapabilities === "function" ? connector.getServerCapabilities(server.id) : null)
+  const resources =
+    effectiveCaps?.resources && typeof connector.listRemoteResources === "function"
+      ? await connector.listRemoteResources(server.id, signal).catch((err: unknown) => {
+          logger.warn("MCP", "inspectCapabilities listRemoteResources failed", {
+            serverId: server.id,
+            error: toErrorMessage(err),
+          })
+          return []
+        })
+      : []
+  const prompts =
+    effectiveCaps?.prompts && typeof connector.listRemotePrompts === "function"
+      ? await connector.listRemotePrompts(server.id, signal).catch((err: unknown) => {
+          logger.warn("MCP", "inspectCapabilities listRemotePrompts failed", {
+            serverId: server.id,
+            error: toErrorMessage(err),
+          })
+          return []
+        })
+      : []
+  return {
+    serverId: server.id,
+    capabilities: effectiveCaps,
+    ...(pingLatencyMs !== undefined ? { pingLatencyMs } : {}),
+    resources,
+    prompts,
+  }
+}
+
 export function buildMcpAgentTools(
   mcpConfig: McpConfig | null | undefined,
   options?: BuildMcpAgentToolsOptions,
@@ -143,26 +285,21 @@ export function buildMcpAgentTools(
       warnings: [],
       dispose: async () => {},
       discoverRemoteTools: async () => [],
+      inspectCapabilities: async () => [],
     }
   }
   let connector: RealMcpConnector | null = null
   let pooledLease: PooledMcpConnectorLease | null = null
-  const hasPooledExport = Object.keys(realConnectorModule).includes("acquirePooledMcpConnector")
-  const acquirePooled = hasPooledExport
+  const acquirePooled = Object.keys(realConnectorModule).includes("acquirePooledMcpConnector")
     ? realConnectorModule.acquirePooledMcpConnector
     : undefined
-  const shouldUsePool =
-    !options?.connectorFactory
-    && options?.pooled !== false
-    && typeof acquirePooled === "function"
+  const shouldUsePool = !options?.connectorFactory && options?.pooled !== false && typeof acquirePooled === "function"
   try {
     if (shouldUsePool && acquirePooled) {
       pooledLease = acquirePooled(mcpConfig, {
         ...(options?.projectPath !== undefined ? { projectPath: options.projectPath } : {}),
         ...(options?.idleTtlMs !== undefined ? { idleTtlMs: options.idleTtlMs } : {}),
-        ...(options?.skipToolsListOnConnect !== undefined
-          ? { skipToolsListOnConnect: options.skipToolsListOnConnect }
-          : {}),
+        ...(options?.skipToolsListOnConnect !== undefined ? { skipToolsListOnConnect: options.skipToolsListOnConnect } : {}),
       })
       connector = pooledLease.connector
     } else if (options?.connectorFactory) {
@@ -178,34 +315,34 @@ export function buildMcpAgentTools(
     connector = null
     pooledLease = null
   }
-  const { mcpTools, warnings } = buildMcpRuntime(
-    mcpConfig,
-    undefined,
-    connector ?? undefined,
-  )
+  const { mcpTools, warnings } = buildMcpRuntime(mcpConfig, undefined, connector ?? undefined)
   const dispose = async () => {
     if (pooledLease) {
       pooledLease.release()
       return
     }
     if (!connector) return
-    await connector.closeAll().catch((err) => { logger.warn("MCP", "connector.closeAll failed", { error: toErrorMessage(err) }) })
+    await connector.closeAll().catch((err) => {
+      logger.warn("MCP", "connector.closeAll failed", { error: toErrorMessage(err) })
+    })
+  }
+  const inspectCapabilities = async (signal?: AbortSignal): Promise<McpServerCapabilitySnapshot[]> => {
+    if (!connector) return []
+    const activeConnector = connector
+    return Promise.all(
+      listEnabledRemoteMcpServers(mcpConfig).map((server) =>
+        inspectSingleMcpServerCapabilities(activeConnector, server, signal),
+      ),
+    )
   }
   const discoverRemoteTools = async (): Promise<McpToolLike[]> => {
-    if (!connector || typeof connector.listRemoteTools !== "function") {
-      return mcpTools as McpToolLike[]
-    }
-    const candidates = (mcpConfig.servers ?? []).filter(
-      (server) =>
-        server.enabled &&
-        (Boolean(server.command?.trim()) || server.transport === "http" || server.transport === "sse"),
-    )
-    if (candidates.length === 0) {
-      return mcpTools as McpToolLike[]
-    }
+    if (!connector || typeof connector.listRemoteTools !== "function") return mcpTools as McpToolLike[]
+    const activeConnector = connector
+    const candidates = listEnabledRemoteMcpServers(mcpConfig)
+    if (candidates.length === 0) return mcpTools as McpToolLike[]
     await Promise.all(
       candidates.map((server) =>
-        connector!.listRemoteTools(server.id).catch((err: unknown) => {
+        activeConnector.listRemoteTools(server.id).catch((err: unknown) => {
           const msg = toErrorMessage(err)
           logger.warn("MCP", `[discoverRemoteTools] listRemoteTools failed for ${server.id}: ${msg}`)
           warnings.push(`[${server.name || server.id}] 远端工具发现失败: ${msg}`)
@@ -213,13 +350,21 @@ export function buildMcpAgentTools(
         }),
       ),
     )
-    return buildMcpRuntime(mcpConfig, undefined, connector).mcpTools as McpToolLike[]
+    const runtimeTools = buildMcpRuntime(mcpConfig, undefined, activeConnector).mcpTools as McpToolLike[]
+    const snapshots = await inspectCapabilities().catch((err: unknown) => {
+      logger.warn("MCP", "discoverRemoteTools inspectCapabilities failed", { error: toErrorMessage(err) })
+      return []
+    })
+    const seenToolNames = new Set(runtimeTools.map((t) => t.name))
+    const bridgeTools = buildCapabilityBridgeTools(activeConnector, snapshots, seenToolNames)
+    return [...runtimeTools, ...bridgeTools]
   }
   return {
     tools: (connector ? mcpTools : []) as McpToolLike[],
     warnings,
     dispose,
     discoverRemoteTools,
+    inspectCapabilities,
   }
 }
 

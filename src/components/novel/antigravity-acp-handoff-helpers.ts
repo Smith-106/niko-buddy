@@ -11,7 +11,7 @@
 
 import type { AcpRoleSlotId, AcpUsageStats, McpToolProfile } from "@/lib/antigravity-acp-client"
 import type { MechanicalGateCompactReport } from "@/lib/mcp/mechanical-gate"
-import type { DeepChapterDecisionGates } from "@/lib/novel"
+import type { DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { getFileName } from "@/lib/path-utils"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"

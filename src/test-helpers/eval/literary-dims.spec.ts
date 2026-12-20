@@ -1,7 +1,7 @@
 /**
  * literary-dims.spec.ts — T22 文学提升维（eval 辅助模块）单测
  *
- * 承接自 `src/lib/novel/audit-taxonomy.spec.ts`：
+ * 承接自 `src/lib/novel/review/audit-taxonomy.spec.ts`：
  *   - 文学提升维独立性与完整性
  *   - 37 维审计注册表与文学维命名空间/中文标签无重叠断言
  *   - ADR-19 纯数据常量与 snake_case ID 不变式
@@ -14,7 +14,7 @@ import {
   ALL_AUDIT_DIMENSION_IDS,
   AUDIT_TAXONOMY,
   type AuditDimensionId,
-} from "@/lib/novel/audit-taxonomy"
+} from "@/lib/novel/review/audit-taxonomy"
 import {
   ALL_LITERARY_DIM_IDS,
   LITERARY_DIMS,

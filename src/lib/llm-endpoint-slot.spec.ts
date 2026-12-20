@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { __endpointSlotStateForTest, acquireEndpointSlot } from "./llm-endpoint-slot"
+import {
+  __endpointSlotStateForTest,
+  acquireEndpointSlot,
+  getEndpointSlotDiagnostics,
+} from "./llm-endpoint-slot"
 
 const makeAbortError = (): Error =>
   Object.assign(new Error("Request cancelled by user"), { name: "AbortError" })
@@ -88,5 +92,34 @@ describe("endpoint 并发槽 acquireEndpointSlot 与 AbortSignal 清理", () => 
 
     releaseThird()
     expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 0, waiters: 0 })
+  })
+
+  it("归一非 URL/空端点键、输出实时诊断快照并在超过 64 个端点时 LRU 淘汰旧峰值记录", async () => {
+    const rBlank = await acquireEndpointSlot("   ", 2, undefined, makeAbortError)
+    const rNonUrl = await acquireEndpointSlot("custom-local-slot?token=secret", 2, undefined, makeAbortError)
+    const rOriginOnly = await acquireEndpointSlot("https://origin-only.example/", 2, undefined, makeAbortError)
+
+    const snap = getEndpointSlotDiagnostics()
+    expect(snap.totalAcquired).toBeGreaterThanOrEqual(3)
+    expect(snap.endpoints.some((e) => e.endpoint === "unknown")).toBe(true)
+    expect(snap.endpoints.some((e) => e.endpoint === "custom-local-slot")).toBe(true)
+    expect(snap.endpoints.some((e) => e.endpoint === "https://origin-only.example")).toBe(true)
+
+    rBlank()
+    rNonUrl()
+    rOriginOnly()
+
+    // 触发 >64 个端点的峰值记录并验证有界淘汰
+    for (let i = 0; i < 66; i += 1) {
+      const ep = `https://lru-ep-${i}.example/v1`
+      const h1 = await acquireEndpointSlot(ep, 1, undefined, makeAbortError)
+      const q = acquireEndpointSlot(ep, 1, undefined, makeAbortError)
+      await Promise.resolve()
+      h1()
+      const h2 = await q
+      h2()
+    }
+    const afterLru = getEndpointSlotDiagnostics()
+    expect(afterLru.endpoints.length).toBeLessThanOrEqual(64)
   })
 })

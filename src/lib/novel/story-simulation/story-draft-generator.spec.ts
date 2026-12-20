@@ -6,7 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { streamChat } from "@/lib/llm-client"
-import { runDeepChapterGeneration } from "@/lib/novel/deep-chapter-generation"
+import { runDeepChapterGeneration } from "@/lib/novel/chapter/deep-chapter-generation"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type {
   CharacterAnalysis,
@@ -21,7 +21,7 @@ vi.mock("@/lib/llm-client", () => ({
   streamChat: vi.fn(),
 }))
 
-vi.mock("@/lib/novel/deep-chapter-generation", () => ({
+vi.mock("@/lib/novel/chapter/deep-chapter-generation", () => ({
   runDeepChapterGeneration: vi.fn(),
 }))
 

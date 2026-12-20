@@ -21,8 +21,8 @@ const queryMocks = vi.hoisted(() => ({
   queryInspectorState: vi.fn(async (): Promise<InspectorSnapshot | null> => null),
 }))
 
-vi.mock("@/lib/novel/inspector-query", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/inspector-query")>()
+vi.mock("@/lib/novel/tools/inspector-query", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/inspector-query")>()
   return {
     ...actual,
       queryInspectorState: queryMocks.queryInspectorState,

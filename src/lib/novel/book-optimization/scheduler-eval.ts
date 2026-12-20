@@ -18,12 +18,12 @@ import {
   validateAgainstBookRules,
   type BookRules,
   type loadBookRulesReadOnly,
-} from "../book-rules"
-import { evaluateChapterGates, type EvaluateChapterGatesResult } from "../chapter-gate-evaluation"
-import type { ingestChapter } from "../chapter-ingest"
-import { stripCodeFence } from "../chapter-typography"
-import type { findChapterFileByNumber, invalidateChapterCache } from "../chapter-utils"
-import { buildContextPack, type ContextPack } from "../context-engine"
+} from "../planning/book-rules"
+import { evaluateChapterGates, type EvaluateChapterGatesResult } from "../chapter/chapter-gate-evaluation"
+import type { ingestChapter } from "../chapter/chapter-ingest"
+import { stripCodeFence } from "../chapter/chapter-typography"
+import type { findChapterFileByNumber, invalidateChapterCache } from "../chapter/chapter-utils"
+import { buildContextPack, type ContextPack } from "../context/context-engine"
 import { getOptionalWikiState } from "../host-port"
 import {
   BOOK_OPTIMIZATION_CUSTOM_DE_AI_SKILL_MAX_LENGTH,

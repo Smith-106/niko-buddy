@@ -7,13 +7,99 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tauri::Emitter;
 
 use crate::mcp_remote::McpError;
+
+pub const MCP_REMOTE_NOTIFICATION_EVENT: &str = "mcp:remote-notification";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRemoteNotificationPayload {
+    pub server_id: String,
+    pub line: String,
+}
+
+static REMOTE_NOTIFICATION_APP: OnceLock<Mutex<Option<tauri::AppHandle>>> = OnceLock::new();
+
+#[cfg(test)]
+type NotificationTestSink = Arc<Mutex<Vec<(String, String)>>>;
+
+#[cfg(test)]
+static REMOTE_NOTIFICATION_TEST_SINK: OnceLock<Mutex<Option<NotificationTestSink>>> =
+    OnceLock::new();
+
+pub(crate) fn set_remote_notification_app_handle(app: tauri::AppHandle) {
+    let cell = REMOTE_NOTIFICATION_APP.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(app);
+}
+
+#[cfg(test)]
+pub(crate) fn install_remote_notification_test_sink(
+    sink: Option<NotificationTestSink>,
+) {
+    let cell = REMOTE_NOTIFICATION_TEST_SINK.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = sink;
+}
+
+pub(crate) fn is_jsonrpc_notification_or_server_message(payload: &str) -> bool {
+    let trimmed = payload.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('[') {
+        if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return items.iter().any(|item| {
+                item.as_object().is_some_and(|obj| {
+                    obj.get("method").and_then(|m| m.as_str()).is_some()
+                        && !obj.contains_key("result")
+                        && !obj.contains_key("error")
+                })
+            });
+        }
+        return false;
+    }
+    serde_json::from_str::<MinimalJsonRpcId>(trimmed)
+        .map(|parsed| parsed.has_method && !parsed.has_result && !parsed.has_error)
+        .unwrap_or(false)
+}
+
+pub(crate) fn emit_remote_notification(server_id: &str, payload: &str) {
+    let trimmed_server = server_id.trim();
+    let trimmed_payload = payload.trim();
+    if trimmed_server.is_empty() || trimmed_payload.is_empty() {
+        return;
+    }
+    #[cfg(test)]
+    {
+        if let Some(cell) = REMOTE_NOTIFICATION_TEST_SINK.get() {
+            let guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref sink) = *guard {
+                let mut log = sink.lock().unwrap_or_else(|e| e.into_inner());
+                log.push((trimmed_server.to_string(), trimmed_payload.to_string()));
+            }
+        }
+    }
+    if let Some(cell) = REMOTE_NOTIFICATION_APP.get() {
+        let app_opt = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(app) = app_opt {
+            let _ = app.emit(
+                MCP_REMOTE_NOTIFICATION_EVENT,
+                McpRemoteNotificationPayload {
+                    server_id: trimmed_server.to_string(),
+                    line: trimmed_payload.to_string(),
+                },
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 const MAX_LEGACY_DISCOVERY_BYTES: usize = 64 * 1024;
@@ -330,6 +416,7 @@ fn sse_payload_matches_id(payload: &str, expected_id: &serde_json::Value) -> boo
 pub(crate) struct SseStreamParser {
     expected_id: Option<serde_json::Value>,
     expected_event_type: Option<String>,
+    server_id: Option<String>,
     pending_line_bytes: Vec<u8>,
     event_type: Option<String>,
     event_data_lines: Vec<String>,
@@ -339,10 +426,23 @@ pub(crate) struct SseStreamParser {
 }
 
 impl SseStreamParser {
+    #[cfg(test)]
     pub(crate) fn new(expected_id: Option<serde_json::Value>, max_bytes: usize) -> Self {
+        Self::new_with_server(expected_id, max_bytes, None)
+    }
+
+    pub(crate) fn new_with_server(
+        expected_id: Option<serde_json::Value>,
+        max_bytes: usize,
+        server_id: Option<&str>,
+    ) -> Self {
         Self {
             expected_id,
             expected_event_type: None,
+            server_id: server_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             pending_line_bytes: Vec::new(),
             event_type: None,
             event_data_lines: Vec::new(),
@@ -362,6 +462,7 @@ impl SseStreamParser {
             } else {
                 Some(normalized)
             },
+            server_id: None,
             pending_line_bytes: Vec::new(),
             event_type: None,
             event_data_lines: Vec::new(),
@@ -429,6 +530,11 @@ impl SseStreamParser {
                 if sse_payload_matches_id(&payload, expected) {
                     Some((ev_type, payload))
                 } else {
+                    if let Some(ref srv) = self.server_id {
+                        if is_jsonrpc_notification_or_server_message(&payload) {
+                            emit_remote_notification(srv, &payload);
+                        }
+                    }
                     None
                 }
             }
@@ -473,12 +579,22 @@ impl SseStreamParser {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn read_sse_response_body(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     expected_id: Option<serde_json::Value>,
     max_response_bytes: usize,
 ) -> Result<String, McpError> {
-    let mut parser = SseStreamParser::new(expected_id, max_response_bytes);
+    read_sse_response_body_with_server(response, expected_id, max_response_bytes, None).await
+}
+
+pub(crate) async fn read_sse_response_body_with_server(
+    mut response: reqwest::Response,
+    expected_id: Option<serde_json::Value>,
+    max_response_bytes: usize,
+    server_id: Option<&str>,
+) -> Result<String, McpError> {
+    let mut parser = SseStreamParser::new_with_server(expected_id, max_response_bytes, server_id);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -824,7 +940,15 @@ pub(crate) fn should_reconnect_legacy_sse_stream(stream_key: &str) -> bool {
         })
 }
 
-fn push_legacy_message(state: &Arc<Mutex<LegacySseState>>, payload: String) -> bool {
+fn push_legacy_message(
+    state: &Arc<Mutex<LegacySseState>>,
+    server_id: &str,
+    payload: String,
+) -> bool {
+    if is_jsonrpc_notification_or_server_message(&payload) {
+        emit_remote_notification(server_id, &payload);
+        return false;
+    }
     let Some(id_val) = extract_jsonrpc_id(&payload) else {
         return false;
     };
@@ -877,6 +1001,7 @@ impl Drop for LegacyReaderDropGuard {
 }
 
 fn spawn_legacy_sse_reader(
+    server_id: String,
     mut response: reqwest::Response,
     mut decoder: ContinuousSseDecoder,
     state: Arc<Mutex<LegacySseState>>,
@@ -901,7 +1026,7 @@ fn spawn_legacy_sse_reader(
                         Ok(events) => {
                             for (ev_type, data) in events {
                                 if ev_type.as_deref() != Some("endpoint") {
-                                    push_legacy_message(&state, data);
+                                    push_legacy_message(&state, &server_id, data);
                                 }
                             }
                         }
@@ -917,7 +1042,7 @@ fn spawn_legacy_sse_reader(
                     }
                     if let Ok(Some((ev_type, data))) = decoder.finish() {
                         if ev_type.as_deref() != Some("endpoint") {
-                            push_legacy_message(&state, data);
+                            push_legacy_message(&state, &server_id, data);
                         }
                     }
                     break;
@@ -1047,8 +1172,13 @@ pub(crate) async fn open_legacy_sse_session(
             None
         },
     }));
+    let server_id = stream_key
+        .rsplit('\0')
+        .next()
+        .unwrap_or(stream_key)
+        .to_string();
     for msg in initial_messages {
-        push_legacy_message(&state, msg);
+        push_legacy_message(&state, &server_id, msg);
     }
 
     let alive = Arc::new(AtomicBool::new(!hit_eof));
@@ -1057,6 +1187,7 @@ pub(crate) async fn open_legacy_sse_session(
         None
     } else {
         Some(spawn_legacy_sse_reader(
+            server_id,
             response,
             decoder,
             Arc::clone(&state),
@@ -1106,6 +1237,11 @@ impl Drop for PendingLegacyWaiterGuard {
     }
 }
 
+fn take_unmatched_response(state: &mut LegacySseState, id_key: &str) -> Option<String> {
+    let pos = state.unmatched.iter().position(|(k, _)| k.as_deref() == Some(id_key))?;
+    state.unmatched.remove(pos).map(|(_, matched)| matched)
+}
+
 /// 从旧版 `GET` SSE 后台流 O(1) 路由等待匹配 `expected_id` 的 JSON-RPC 响应。
 pub(crate) async fn wait_legacy_sse_response(
     stream_key: &str,
@@ -1114,50 +1250,28 @@ pub(crate) async fn wait_legacy_sse_response(
 ) -> Result<String, McpError> {
     let state = {
         let guard = legacy_streams();
-        guard
-            .as_ref()
-            .and_then(|map| map.get(stream_key))
-            .map(|entry| Arc::clone(&entry.state))
+        guard.as_ref().and_then(|map| map.get(stream_key)).map(|entry| Arc::clone(&entry.state))
     }
     .ok_or_else(|| McpError::Transport("legacy SSE stream not active for server".into()))?;
-
-    let id_key = jsonrpc_id_key(expected_id).ok_or_else(|| {
-        McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}"))
-    })?;
-
+    let id_key = jsonrpc_id_key(expected_id)
+        .ok_or_else(|| McpError::Transport(format!("invalid json-rpc id for legacy SSE: {expected_id}")))?;
     let (rx, token) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = guard
-            .unmatched
-            .iter()
-            .position(|(k, _)| k.as_deref() == Some(id_key.as_str()))
-        {
-            if let Some((_, matched)) = guard.unmatched.remove(pos) {
-                return Ok(matched);
-            }
+        if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
+            return Ok(matched);
         }
         if let Some(ref reason) = guard.closed {
-            return Err(McpError::Transport(format!(
-                "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
-            )));
+            return Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")));
         }
         if guard.pending.contains_key(&id_key) {
-            return Err(McpError::Transport(format!(
-                "duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}"
-            )));
+            return Err(McpError::Transport(format!("duplicate in-flight legacy SSE waiter for json-rpc id {expected_id}")));
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let token = NEXT_LEGACY_WAITER_TOKEN.fetch_add(1, Ordering::Relaxed);
         guard.pending.insert(id_key.clone(), (token, tx));
         (rx, token)
     };
-
-    let mut waiter_guard = PendingLegacyWaiterGuard {
-        state: Arc::clone(&state),
-        id_key: Some(id_key.clone()),
-        token,
-    };
-
+    let mut waiter_guard = PendingLegacyWaiterGuard { state: Arc::clone(&state), id_key: Some(id_key.clone()), token };
     match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
         Ok(Ok(Ok(payload))) => {
             waiter_guard.disarm();
@@ -1165,33 +1279,18 @@ pub(crate) async fn wait_legacy_sse_response(
         }
         Ok(Ok(Err(reason))) => {
             waiter_guard.disarm();
-            Err(McpError::Transport(format!(
-                "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
-            )))
+            Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")))
         }
         Ok(Err(_)) => {
             waiter_guard.disarm();
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = guard
-                .unmatched
-                .iter()
-                .position(|(k, _)| k.as_deref() == Some(id_key.as_str()))
-            {
-                if let Some((_, matched)) = guard.unmatched.remove(pos) {
-                    return Ok(matched);
-                }
+            if let Some(matched) = take_unmatched_response(&mut guard, &id_key) {
+                return Ok(matched);
             }
-            let reason = guard
-                .closed
-                .as_deref()
-                .unwrap_or("legacy SSE stream closed unexpectedly");
-            Err(McpError::Transport(format!(
-                "legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}"
-            )))
+            let reason = guard.closed.as_deref().unwrap_or("legacy SSE stream closed unexpectedly");
+            Err(McpError::Transport(format!("legacy SSE stream closed before matching response for json-rpc id {expected_id}: {reason}")))
         }
-        Err(_) => Err(McpError::Transport(format!(
-            "timed out waiting for legacy SSE response matching json-rpc id {expected_id}"
-        ))),
+        Err(_) => Err(McpError::Transport(format!("timed out waiting for legacy SSE response matching json-rpc id {expected_id}"))),
     }
 }
 
@@ -1273,6 +1372,7 @@ mod tests {
         // 先到后等（unmatched 缓冲直接 O(1) 命中）
         assert!(push_legacy_message(
             &state,
+            "srv-test",
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#.to_string()
         ));
         let early = wait_legacy_sse_response(&stream_key, &serde_json::json!(1), 1_000)
@@ -1295,6 +1395,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(push_legacy_message(
             &state,
+            "srv-test",
             r#"{"jsonrpc":"2.0","id":"req-2","result":{"ok":true}}"#.to_string()
         ));
         let resp2 = wait_id2.await.unwrap().expect("req-2 matched");
@@ -1359,16 +1460,19 @@ mod tests {
         assert!(
             !push_legacy_message(
                 &state,
+                "srv-rev005",
                 r#"{"jsonrpc":"2.0","id":1,"method":"roots/list"}"#.to_string()
             ),
             "服务端主动请求不得被路由为响应"
         );
         assert!(push_legacy_message(
             &state,
+            "srv-rev005",
             r#"{"jsonrpc":"2.0","id":"1","result":{"kind":"str"}}"#.to_string()
         ));
         assert!(push_legacy_message(
             &state,
+            "srv-rev005",
             r#"{"jsonrpc":"2.0","id":1,"result":{"kind":"num"}}"#.to_string()
         ));
 
@@ -1377,6 +1481,46 @@ mod tests {
         assert!(num_res.contains(r#""kind":"num""#), "{num_res}");
         assert!(str_res.contains(r#""kind":"str""#), "{str_res}");
         close_legacy_sse_stream(&stream_key);
+    }
+
+    #[test]
+    fn wave8c_sse_and_legacy_forward_server_notifications_to_sink() {
+        let captured: NotificationTestSink = Arc::new(Mutex::new(Vec::new()));
+        install_remote_notification_test_sink(Some(Arc::clone(&captured)));
+
+        // 1) Streamable HTTP SSE emits notification before matching response
+        let mut parser =
+            SseStreamParser::new_with_server(Some(serde_json::json!(7)), 8192, Some("srv-stream"));
+        let chunk = concat!(
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n"
+        );
+        let (_, matched) = parser
+            .feed_chunk(chunk.as_bytes())
+            .expect("valid")
+            .expect("response id=7");
+        assert!(matched.contains("\"ok\":true"));
+
+        // 2) Legacy SSE emits notification and returns false (not queued as response)
+        let state = Arc::new(Mutex::new(LegacySseState {
+            pending: HashMap::new(),
+            unmatched: VecDeque::new(),
+            closed: None,
+        }));
+        assert!(!push_legacy_message(
+            &state,
+            "srv-legacy",
+            r#"{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///a.md"}}"#.to_string(),
+        ));
+
+        install_remote_notification_test_sink(None);
+        let events = captured.lock().unwrap();
+        assert!(events
+            .iter()
+            .any(|(srv, line)| srv == "srv-stream" && line.contains("tools/list_changed")));
+        assert!(events
+            .iter()
+            .any(|(srv, line)| srv == "srv-legacy" && line.contains("resources/updated")));
     }
 }
 

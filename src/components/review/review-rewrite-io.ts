@@ -51,7 +51,7 @@ export function sanitizeRewriteError(raw: string): string {
 }
 
 /** 章节写回成功后的非致命副作用：清理章节缓存并增量同步原生 Wiki FTS 索引。 */
-export async function syncChapterRewriteSideEffects(
+async function syncChapterRewriteSideEffects(
   projectPath: string,
   targetPath: string,
   logTag: string,

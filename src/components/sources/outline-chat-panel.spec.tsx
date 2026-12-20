@@ -177,22 +177,22 @@ vi.mock("@/lib/has-usable-llm", async (importOriginal) => {
     ...actual, hasUsableLlm: mocks.hasUsableLlm 
   }
 })
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveNovelModel: mocks.resolveNovelModel 
   }
 })
-vi.mock("@/lib/novel/markdown-quality-finalizer", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/markdown-quality-finalizer")>()
+vi.mock("@/lib/novel/export-kit/markdown-quality-finalizer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/export-kit/markdown-quality-finalizer")>()
   return {
     ...actual,
       finalizeStructuredMarkdownMessage: mocks.finalizeStructuredMarkdownMessage,
     
   }
 })
-vi.mock("@/lib/novel/deep-outline-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/deep-outline-generation")>()
+vi.mock("@/lib/novel/director/deep-outline-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director/deep-outline-generation")>()
   return {
     ...actual, runDeepOutlineGeneration: mocks.runDeepOutlineGeneration 
   }
@@ -204,28 +204,20 @@ vi.mock("@/lib/web-research", () => ({
   collectWebResearch: mocks.collectWebResearch,
   buildWebResearchContext: mocks.buildWebResearchContext,
 }))
-vi.mock("@/lib/novel/agent-parser", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/agent-parser")>()
+vi.mock("@/lib/novel/agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/agent")>()
   return {
     ...actual,
-      parseAgentResponse: mocks.parseAgentResponse,
-      detectEditIntent: mocks.detectEditIntent,
-      buildAgentSystemSuffix: mocks.buildAgentSystemSuffix,
-    
-  }
-})
-vi.mock("@/lib/novel/agent-tools", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/agent-tools")>()
-  return {
-    ...actual,
-      readScopeFileContents: mocks.readScopeFileContents,
-      applyFileEdits: mocks.applyFileEdits,
-    
+    parseAgentResponse: mocks.parseAgentResponse,
+    detectEditIntent: mocks.detectEditIntent,
+    buildAgentSystemSuffix: mocks.buildAgentSystemSuffix,
+    readScopeFileContents: mocks.readScopeFileContents,
+    applyFileEdits: mocks.applyFileEdits,
   }
 })
 vi.mock("@/lib/outline-save", () => ({ prepareOutlineSaveDraft: mocks.prepareOutlineSaveDraft }))
-vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-generation")>()
+vi.mock("@/lib/novel/planning/outline-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-generation")>()
   return {
     ...actual,
       OUTLINE_SECTION_GENERATION_CONFIGS: [

@@ -10,9 +10,9 @@
  * * 本模块不发任何网络请求（无托管市场通道）。
  */
 
-import { normalizeUserSkill, type UserSkill } from "../skill-library";
-import { USER_SKILL_CONFIG_FILE, type UserSkillConfig } from "../user-skill-store";
-import { classifyTrustLevel, importEvidence, type TrustLevel } from "../trust-authority";
+import { normalizeUserSkill, type UserSkill } from "../skills/skill-library";
+import { USER_SKILL_CONFIG_FILE, type UserSkillConfig } from "../skills/user-skill-store";
+import { classifyTrustLevel, importEvidence, type TrustLevel } from "../governance/trust-authority";
 import {
   NBSKILL_PACK_SCHEMA_VERSION_V2,
   parseNbskillPack,

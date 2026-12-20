@@ -1,7 +1,7 @@
 import type { Tool } from "../types"
 import { toErrorMessage } from "@/lib/utils"
 
-export const MAX_DRAFT_REVISION_ROUNDS = 5
+const MAX_DRAFT_REVISION_ROUNDS = 5
 
 export interface LoadedChapterDraft {
   id: string

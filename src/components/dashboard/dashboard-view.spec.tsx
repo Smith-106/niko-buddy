@@ -104,6 +104,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
       readFile: mocks.readFile,
       writeFileAtomic: mocks.writeFileAtomic,
+      writeFilesAtomic: vi.fn(async (files: Array<[string, string]>) => {
+        for (const [p, c] of files) await mocks.writeFileAtomic(p, c)
+      }),
       listDirectory: mocks.listDirectory,
       deleteFile: mocks.deleteFile,
       copyFile: mocks.copyFile,
@@ -124,8 +127,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveDefaultModel: mocks.resolveDefaultModel 
   }
@@ -142,31 +145,24 @@ vi.mock("@/lib/search", async (importOriginal) => {
     ...actual, searchWiki: mocks.searchWiki 
   }
 })
-vi.mock("@/lib/novel/fact-snapshot", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/fact-snapshot")>()
+vi.mock("@/lib/novel/memory/fact-snapshot", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory/fact-snapshot")>()
   return {
     ...actual, runFactCheck: mocks.runFactCheck 
   }
 })
-vi.mock("@/lib/novel/foreshadowing-debt", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-debt")>()
+vi.mock("@/lib/novel/planning/foreshadowing-debt", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/foreshadowing-debt")>()
   return {
     ...actual, analyzeForeshadowingDebt: mocks.analyzeForeshadowingDebt 
-  }
-})
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
-  return {
-    ...actual,
-      listSnapshots: mocks.listSnapshots,
-      loadSnapshot: mocks.loadSnapshot,
-    
   }
 })
 vi.mock("@/lib/novel/chapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
+    listSnapshots: mocks.listSnapshots,
+    loadSnapshot: mocks.loadSnapshot,
     invalidateChapterCache: mocks.invalidateChapterCache,
   }
 })
@@ -183,8 +179,8 @@ vi.mock("@/lib/novel/kernel", async (importOriginal) => {
 vi.mock("@/lib/wiki-fts-sync", () => ({
   syncWikiFtsAfterWrite: mocks.syncWikiFtsAfterWrite,
 }))
-vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-tracker")>()
+vi.mock("@/lib/novel/planning/foreshadowing-tracker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/foreshadowing-tracker")>()
   return {
     ...actual, loadForeshadowingTracker: mocks.loadForeshadowingTracker 
   }
@@ -197,10 +193,20 @@ vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
     // `typeof subscribeStatusJson !== "function"` 兼容护栏；默认仍是真函数。
     get subscribeStatusJson() { return mocks.subscribeStatusJson },
     loadNovelSessionStatus: mocks.loadNovelSessionStatus,
+    updateNovelSessionStatus: async (
+      projectPath: string,
+      updater: (status: Parameters<typeof actual.saveNovelSessionStatus>[1] | null) => Parameters<typeof actual.saveNovelSessionStatus>[1] | null,
+    ) => {
+      const current = await mocks.loadNovelSessionStatus(projectPath)
+      const next = updater(current)
+      if (!next) return null
+      await actual.saveNovelSessionStatus(projectPath, next)
+      return next
+    },
   }
 })
-vi.mock("@/lib/novel/emotion-ledger", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/emotion-ledger")>()
+vi.mock("@/lib/novel/planning/emotion-ledger", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/emotion-ledger")>()
   return {
     ...actual,
       loadEmotionLedger: mocks.loadEmotionLedger,
@@ -1447,12 +1453,25 @@ describe("DashboardView — 订阅/结账/证据开关补齐", () => {
   })
 
   it("结账成功：load → update → save 原子写链（writeFileAtomic 落盘含 paid）", async () => {
+    let statusDisk = ""
     mocks.loadNovelSessionStatus.mockResolvedValue(chaseStatus())
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (String(p).endsWith("status.json")) {
+        if (statusDisk) return statusDisk
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      }
+      return ""
+    })
+    mocks.writeFileAtomic.mockImplementation(async (p: string, c: string) => {
+      if (String(p).endsWith("status.json")) statusDisk = c
+    })
     render(<DashboardView />)
     await waitFor(() => expect(screen.getByTestId("debt-board-view")).toBeTruthy())
     fireEvent.click(screen.getByTestId("debt-settle"))
-    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalled())
-    const [, content] = mocks.writeFileAtomic.mock.calls.find(([p]) => String(p).includes("status.json")) ?? []
+    await waitFor(() =>
+      expect(mocks.writeFileAtomic.mock.calls.some(([p]) => String(p).endsWith("status.json"))).toBe(true),
+    )
+    const [, content] = mocks.writeFileAtomic.mock.calls.find(([p]) => String(p).endsWith("status.json")) ?? []
     expect(String(content ?? "")).toContain("paid")
   })
 

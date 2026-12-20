@@ -615,6 +615,14 @@ export function runSizeRatchetCheck(rootDir = ROOT, baselinePath = join(rootDir,
 export function main(argv = process.argv.slice(2)) {
   if (argv.includes("--update-baseline")) {
     const measured = collectRepoMeasurements(ROOT)
+    if (existsSync(BASELINE_PATH) && !argv.includes("--force-init")) {
+      const existing = JSON.parse(readFileSync(BASELINE_PATH, "utf8"))
+      const check = validateSizeRatchet(measured, existing)
+      if (!check.ok) {
+        for (const line of check.details) console.error(`[size-ratchet] FAIL (refusing baseline regression): ${line}`)
+        return 1
+      }
+    }
     const baseline = buildBaselineFromMeasurements(measured)
     mkdirSync(dirname(BASELINE_PATH), { recursive: true })
     writeFileSync(BASELINE_PATH, `${JSON.stringify(baseline, null, 2)}\n`, "utf8")

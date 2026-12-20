@@ -690,10 +690,11 @@ fn legacy_stream_keys_reconnect_flags_server_close_and_unmatched_queue_cap() {
         unmatched: VecDeque::new(),
         closed: None,
     }));
-    assert!(!push_legacy_message(&state, "not-json".to_string()));
+    assert!(!push_legacy_message(&state, "srv-cov", "not-json".to_string()));
     for idx in 0..(MAX_LEGACY_QUEUE_LEN + 5) {
         assert!(push_legacy_message(
             &state,
+            "srv-cov",
             format!(r#"{{"jsonrpc":"2.0","id":{idx},"result":{{"i":{idx}}}}}"#)
         ));
     }
@@ -1027,6 +1028,7 @@ async fn wait_legacy_sse_response_covers_inactive_null_duplicate_timeout_and_dro
     // 超时后槽位已由 PendingLegacyWaiterGuard::drop 回收，同 id 可立即重新注册并成功返回
     assert!(push_legacy_message(
         &state,
+        "srv-cov",
         r#"{"jsonrpc":"2.0","id":40,"result":{"retry":true}}"#.to_string()
     ));
     let retried = wait_legacy_sse_response(&key, &serde_json::json!(40), 500)
@@ -1050,6 +1052,7 @@ async fn wait_legacy_sse_response_covers_inactive_null_duplicate_timeout_and_dro
     );
     assert!(push_legacy_message(
         &state,
+        "srv-cov",
         r#"{"jsonrpc":"2.0","id":41,"result":{"first":true}}"#.to_string()
     ));
     let first_resp = first.await.expect("join").expect("first waiter ok");

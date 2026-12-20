@@ -2,12 +2,8 @@ import { useCallback, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
-import {
-  findChapterFileByNumber,
-  getForeshadowingWatermark,
-  loadForeshadowingTracker,
-  saveForeshadowingTracker,
-} from "@/lib/novel"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { getForeshadowingWatermark, loadForeshadowingTracker, saveForeshadowingTracker } from "@/lib/novel/memory"
 import type { CleanupIssue, Foreshadowing, ForeshadowingStore } from "@/lib/novel/memory"
 import {
   bucketForeshadowings,
@@ -130,9 +126,7 @@ export function ForeshadowingPanel({
   const { mountedRef, activeProjectPathRef, setSaveError } = sync
 
   const handleOpenChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 台账 foreshadowing-panel.tsx：组件在 `if (!project)` 走空态，章节行不存在即不可点 */
-    if (!projectPath) return
-    const path = await findChapterFileByNumber(projectPath, chapterNumber)
+    const path = await findChapterFileByNumber(projectPath!, chapterNumber)
     if (path && mountedRef.current && activeProjectPathRef.current === projectPath) {
       setSelectedFile(path)
     }

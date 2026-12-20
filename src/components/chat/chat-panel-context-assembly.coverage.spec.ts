@@ -42,30 +42,45 @@ vi.mock("@/lib/graph-relevance", () => ({
   getRelatedNodes: mocks.getRelatedNodes,
 }))
 
-vi.mock("@/lib/novel/context-engine", () => ({
+vi.mock("@/lib/novel/context", () => ({
   buildContextPack: mocks.buildContextPack,
   contextPackToPrompt: mocks.contextPackToPrompt,
   renderCanonRulesBaseForStablePrefix: mocks.renderCanonRulesBaseForStablePrefix,
   createEmptyContextPackWithGap: mocks.createEmptyContextPackWithGap,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return {
     ...actual,
-    resolveUnifiedDeAiRuntime: mocks.resolveUnifiedDeAiRuntime,
-    resolveRuntimeSkillsForStage: mocks.resolveRuntimeSkillsForStage,
-    buildTaskDirective: mocks.buildTaskDirective,
     buildGoldenThreeChapterDirective: mocks.buildGoldenThreeChapterDirective,
   }
 })
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
+  return {
+    ...actual,
+    resolveUnifiedDeAiRuntime: mocks.resolveUnifiedDeAiRuntime,
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    buildTaskDirective: mocks.buildTaskDirective,
+  }
+})
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
+  return {
+    ...actual,
+    resolveRuntimeSkillsForStage: mocks.resolveRuntimeSkillsForStage,
+  }
+})
 
-vi.mock("@/lib/novel/agent-parser", () => ({
+vi.mock("@/lib/novel/agent", () => ({
   detectEditIntent: mocks.detectEditIntent,
   buildAgentSystemSuffix: mocks.buildAgentSystemSuffix,
-}))
-
-vi.mock("@/lib/novel/agent-tools", () => ({
   readScopeFileContents: mocks.readScopeFileContents,
 }))
 

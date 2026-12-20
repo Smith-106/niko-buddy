@@ -38,7 +38,7 @@ pub struct CanonExportResult {
 }
 
 /// `canon_restore_project` 入参。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CanonRestoreRequest {
     /// 目标项目根目录（绝对路径；不存在则创建）。
@@ -46,10 +46,13 @@ pub struct CanonRestoreRequest {
     /// 备份 zip 绝对路径。
     pub zip_path: String,
     /// 期望的容器 SHA-256 hex（如 UI 让用户粘贴 sidecar 内容）；None 时自动找
-    /// `<zip>.sha256` sidecar，两者皆缺则降级为仅内容层校验（记 warning）。
+    /// `<zip>.sha256` sidecar；默认 fail-closed 拒绝缺失校验和，除非显式传 `allow_unverified_container: true`。
     pub expected_checksum: Option<String>,
     /// 导出时的口令（若有）。
     pub passphrase: Option<String>,
+    /// 是否显式允许在缺少 `.sha256` sidecar 且未传 `expected_checksum` 时仅凭内容摘要恢复（默认 false，fail-closed）。
+    #[serde(default)]
+    pub allow_unverified_container: bool,
 }
 
 /// 备份包内各组件文件计数（契约 4：camelCase 序列化，`canonLancedb` 小写 d 与既有字段一致）。

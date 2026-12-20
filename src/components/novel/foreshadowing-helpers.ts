@@ -13,7 +13,7 @@
  * 通过 saveForeshadowingTracker + bumpDataVersion 执行。
  */
 
-import { ABANDONABLE_STATUSES, getForeshadowingWatermark, markAbandoned } from "@/lib/novel"
+import { ABANDONABLE_STATUSES, getForeshadowingWatermark, markAbandoned } from "@/lib/novel/memory"
 import type { Foreshadowing, ForeshadowingStatus, ForeshadowingStore } from "@/lib/novel/memory"
 
 export const FORESHADOWING_MAX_ITEMS = 500

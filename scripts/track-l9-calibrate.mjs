@@ -46,7 +46,7 @@ if (isDirectCliInvocation()) {
 }
 
 const { L9_DIMENSIONS, evaluateTrackL9Readiness } = await import(
-  "../src/lib/novel/l9-pairwise-calibrator.ts"
+  "../src/lib/novel/governance/l9-pairwise-calibrator.ts"
 )
 
 function buildUniformScores(value) {
@@ -205,7 +205,7 @@ function runSelfCheck() {
     JSON.stringify(
       {
         selfCheck: "PASS",
-        sourceOfTruth: "src/lib/novel/l9-pairwise-calibrator.ts#evaluateTrackL9Readiness",
+        sourceOfTruth: "src/lib/novel/governance/l9-pairwise-calibrator.ts#evaluateTrackL9Readiness",
         negativeAssertions: {
           singleJudgeBlocked: true,
           p0ConsistencyBlocked: true,

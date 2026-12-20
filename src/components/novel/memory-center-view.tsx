@@ -356,8 +356,7 @@ export function MemoryCenterView() {
   }, [detailView, scheduleRaf])
 
   const rememberOpenLocation = useCallback((focusId: string) => {
-    /* v8 ignore next */
-    restoreScrollTop.current = scrollContainerRef.current?.scrollTop ?? 0
+    restoreScrollTop.current = scrollContainerRef.current!.scrollTop
     restoreFocusId.current = focusId
   }, [])
 
@@ -449,7 +448,7 @@ export function MemoryCenterView() {
     setError(null)
     try {
       if (pendingDelete.kind === "snapshot" && pendingDelete.chapterNumber !== undefined) {
-        const { deleteChapterSnapshots } = await import("@/lib/novel/chapter-ingest")
+        const { deleteChapterSnapshots } = await import("@/lib/novel/chapter")
         await deleteChapterSnapshots(project.path, pendingDelete.chapterNumber)
       } else {
         if (pendingDelete.kind === "file" && pendingDelete.path) {
@@ -648,8 +647,6 @@ const EditableMarkdownMemory = memo(function EditableMarkdownMemory({
   }, [detailView.path, detailView.content])
 
   async function handleSave() {
-    /* v8 ignore next -- the save action is disabled while the request is in flight. */
-    if (saving) return
     setSaving(true)
     try {
       await onSave(detailView, draft)
@@ -738,8 +735,7 @@ const DeleteMemoryConfirmDialog = memo(function DeleteMemoryConfirmDialog({
     if (!open && previouslyFocusedRef.current) {
       const { el } = previouslyFocusedRef.current
       previouslyFocusedRef.current = null
-      /* v8 ignore next -- jsdom 下 activeElement 至少是 body，focus 恒存在 */
-      el?.focus()
+      el!.focus()
     }
   }, [open])
 

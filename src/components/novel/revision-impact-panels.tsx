@@ -19,7 +19,9 @@ import {
   Sparkles,
 } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import type { EditRiskLevel, RawCanonEdge, ResourceEntry } from "@/lib/novel"
+import type { RawCanonEdge } from "@/lib/novel/canon"
+import type { ResourceEntry } from "@/lib/novel/memory"
+import type { EditRiskLevel } from "@/lib/novel/review"
 import type {
   RevisionImpactReport,
   RippleChapterItem,

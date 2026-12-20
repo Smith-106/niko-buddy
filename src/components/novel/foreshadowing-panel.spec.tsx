@@ -42,8 +42,8 @@ const tracker = vi.hoisted(() => ({
   saveForeshadowingTracker: vi.fn<(path: string, store: ForeshadowingStore) => Promise<void>>(async () => {}),
 }))
 
-vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-tracker")>()
+vi.mock("@/lib/novel/planning/foreshadowing-tracker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/foreshadowing-tracker")>()
   return {
     ...actual,
     loadForeshadowingTracker: tracker.loadForeshadowingTracker,
@@ -230,7 +230,7 @@ describe("ForeshadowingPanel", () => {
     const sparse = {
       id: "fx", name: "残缺", description: "", status: "planted",
       plantedChapter: 2, relatedCharacters: [], relatedEvents: [], notes: "",
-    } as unknown as import("@/lib/novel").Foreshadowing
+    } as unknown as import("@/lib/novel/memory").Foreshadowing
     // advancedChapters 缺省 → ?? [] 右侧，窗口正常收敛
     expect(getForeshadowingGanttWindow([sparse], 5)).toEqual({ min: 2, max: 5 })
     // 损坏章节号 NaN → {1,1} 回退（Number.isFinite 守卫）
@@ -238,7 +238,7 @@ describe("ForeshadowingPanel", () => {
     expect(getForeshadowingGanttWindow([nanItem], 5)).toEqual({ min: 1, max: 1 })
     // advanced 但推进记录字段缺失 → ?? [] 右侧 → last=undefined → normal（不标超期）
     const { advancedChapters: _omit, ...advNoField } = { ...sparse, id: "fa", status: "advanced" as const, advancedChapters: [] as number[] }
-    expect(getForeshadowingGanttBar(advNoField as unknown as import("@/lib/novel").Foreshadowing, 20)).toEqual({ start: 2, end: 20, level: "normal" })
+    expect(getForeshadowingGanttBar(advNoField as unknown as import("@/lib/novel/memory").Foreshadowing, 20)).toEqual({ start: 2, end: 20, level: "normal" })
     expect(_omit).toEqual([])
     // advanced 上次推进超 10 章 → warning
     const advStale = { ...sparse, id: "fw", status: "advanced" as const, advancedChapters: [3] }
@@ -275,7 +275,7 @@ describe("ForeshadowingPanel", () => {
       plantedChapter: 2, relatedCharacters: [], relatedEvents: [], notes: "",
     }
     tracker.loadForeshadowingTracker.mockResolvedValue(
-      makeStore({ items: [sparse as unknown as import("@/lib/novel").Foreshadowing] }),
+      makeStore({ items: [sparse as unknown as import("@/lib/novel/memory").Foreshadowing] }),
     )
     render(<ForeshadowingPanel />)
     expect(await screen.findByText("残缺伏笔")).toBeInTheDocument()
@@ -303,7 +303,7 @@ describe("ForeshadowingPanel", () => {
       plantedChapter: 2, relatedCharacters: [], relatedEvents: [], notes: "",
     }
     tracker.loadForeshadowingTracker.mockResolvedValue(
-      makeStore({ items: [sparse as unknown as import("@/lib/novel").Foreshadowing] }),
+      makeStore({ items: [sparse as unknown as import("@/lib/novel/memory").Foreshadowing] }),
     )
     render(<ForeshadowingPanel />)
     await screen.findByText("残缺伏笔")
@@ -331,7 +331,7 @@ describe("ForeshadowingPanel", () => {
       plantedChapter: i + 1, advancedChapters: [], relatedCharacters: [], relatedEvents: [], notes: "",
     }))
     tracker.loadForeshadowingTracker.mockResolvedValue(
-      makeStore({ items: items as unknown as import("@/lib/novel").Foreshadowing[] }),
+      makeStore({ items: items as unknown as import("@/lib/novel/memory").Foreshadowing[] }),
     )
     render(<ForeshadowingPanel />)
     expect(await screen.findByText(/还有1条/)).toBeInTheDocument()
@@ -345,14 +345,14 @@ describe("ForeshadowingPanel", () => {
       advancedChapters: [3], relatedCharacters: [], relatedEvents: [], notes: "",
     }
     tracker.loadForeshadowingTracker.mockResolvedValue(
-      makeStore({ items: [noChapter as unknown as import("@/lib/novel").Foreshadowing] }),
+      makeStore({ items: [noChapter as unknown as import("@/lib/novel/memory").Foreshadowing] }),
     )
     render(<ForeshadowingPanel />)
     // 章节按钮标题回退 "?"，条目照常渲染不崩溃
     expect(await screen.findByText(/novel.foreshadowing.plantedAt.*"\?"/)).toBeInTheDocument()
     expect(screen.getAllByText(/无章伏笔/).length).toBeGreaterThan(0)
     // 点击 "?" 分组按钮：守卫 else 面（不断言跳转，只断言不崩溃不跳转）
-    const utils = await import("@/lib/novel")
+    const utils = await import("@/lib/novel/chapter")
     const spy = vi.spyOn(utils, "findChapterFileByNumber")
     try {
       fireEvent.click(screen.getByText(/novel.foreshadowing.plantedAt.*"\?"/))
@@ -378,7 +378,7 @@ describe("ForeshadowingPanel", () => {
     expect(screen.getByText("五章回收")).toBeInTheDocument()
     expect(screen.getByText(/novel.foreshadowing.resolvedAt.*"\?"/)).toBeInTheDocument()
     // 点击 "?" 回收分组按钮：守卫 else 面（不跳转不崩溃）
-    const utils = await import("@/lib/novel")
+    const utils = await import("@/lib/novel/chapter")
     const spy = vi.spyOn(utils, "findChapterFileByNumber")
     try {
       fireEvent.click(screen.getByText(/novel.foreshadowing.resolvedAt.*"\?"/))
@@ -428,7 +428,7 @@ describe("W1 补强：范围筛选与章节跳转", () => {
   })
 
   it("点击 planted/resolved 章按钮 → 打开对应章节文件（setSelectedFile）", async () => {
-    const utils = await import("@/lib/novel")
+    const utils = await import("@/lib/novel/chapter")
     const spy = vi.spyOn(utils, "findChapterFileByNumber").mockResolvedValue("E:/Novel/ch02.md")
     const setSelectedFile = vi.fn()
     ;(wiki.state as unknown as Record<string, unknown>).setSelectedFile = setSelectedFile

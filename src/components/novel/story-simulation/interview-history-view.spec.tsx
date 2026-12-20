@@ -5,13 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@/test-helpers/componen
 import { InterviewHistoryView } from "./interview-history-view"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  deleteInterview,
-  deserializeSimulationSnapshot,
-  exportInterview,
-  loadInterviews,
-  loadSimulationResults,
-} from "@/lib/novel"
+import { deleteInterview, deserializeSimulationSnapshot, exportInterview, loadInterviews, loadSimulationResults } from "@/lib/novel/director"
 import type { NovelAgent, SavedInterview } from "@/lib/novel/director"
 import {
   resetConfirmDialogForTests,
@@ -22,8 +16,8 @@ import zh from "@/i18n/zh.json"
 
 const confirmMock = vi.fn((_opts: ConfirmDialogOptions) => true)
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
   return {
     ...actual,
     loadInterviews: vi.fn(),

@@ -5,7 +5,7 @@ import { MessageCircle, RefreshCw, Sparkles, TrendingUp, Download, ChevronDown, 
 import { Button } from "@/components/ui/button"
 import { useStorySimulationStore, type SavedSimulationResult } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { exportReport } from "@/lib/novel"
+import { exportReport } from "@/lib/novel/director"
 import type { StoryBranch, TimelineEvent, StoryFramework, SimulationReport } from "@/lib/novel/director"
 import { cn, logger, toErrorMessage } from "@/lib/utils"
 import { formatOperationError } from "@/lib/format-operation-error"
@@ -72,80 +72,224 @@ interface ReportContentProps {
   compareTimelineEvents?: TimelineEvent[]
 }
 
+function formatParsedRecommendationJson(parsed: unknown, fallbackText: string): string | null {
+  if (typeof parsed !== "object" || parsed === null) return null
+  const obj = parsed as Record<string, unknown>
+  for (const field of ["recommendation", "text", "content", "summary", "建议"]) {
+    if (typeof obj[field] === "string" && (obj[field] as string).trim()) {
+      return (obj[field] as string).trim()
+    }
+  }
+  if (Array.isArray(parsed)) {
+    return parsed.map((item) => {
+      if (typeof item === "string") return item
+      if (typeof item === "object" && item !== null) {
+        const o = item as Record<string, unknown>
+        return String(o.text || o.content || o.recommendation || "")
+      }
+      return String(item)
+    }).filter(Boolean).join("；")
+  }
+  return fallbackText
+}
+
+function extractSafeRecommendationText(raw: string | undefined, fallbackText: string, logContext: string): string {
+  if (!raw) return ""
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  const looksJson = (trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  if (!looksJson) return trimmed
+  try {
+    const formatted = formatParsedRecommendationJson(JSON.parse(trimmed), fallbackText)
+    if (formatted !== null) return formatted
+  } catch (err) {
+    logger.warn("SimulationReportView", logContext, { error: toErrorMessage(err) })
+  }
+  return trimmed
+}
+
+function parseRecommendationArrayItems(raw: string | undefined): string[] | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed || !((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!Array.isArray(parsed)) return null
+    const items = parsed.map((item) => {
+      if (typeof item === "string") return item
+      if (typeof item === "object" && item !== null) {
+        const o = item as Record<string, unknown>
+        return String(o.text ?? o.content ?? o.recommendation ?? "")
+      }
+      return String(item)
+    }).filter(Boolean)
+    return items.length > 0 ? items : null
+  } catch (err) {
+    logger.warn("SimulationReportView", "parse recommendation array JSON failed", { error: toErrorMessage(err) })
+    return null
+  }
+}
+
+interface ReportCharacterDiff {
+  onlyInA: Set<string>
+  scoreDiff: Map<string, { a: number; b: number }>
+}
+
+function ReportCharacterAnalysesSection({
+  characterAnalyses,
+  characterDiff,
+}: {
+  characterAnalyses: SimulationReport["characterAnalyses"]
+  characterDiff: ReportCharacterDiff | null
+}) {
+  const { t } = useTranslation()
+  const getHighlight = (name: string) => {
+    if (!characterDiff) return ""
+    if (characterDiff.onlyInA.has(name)) return "bg-success/15 dark:bg-success/25"
+    if (characterDiff.scoreDiff.has(name)) return "bg-warning/20 dark:bg-warning/30"
+    return ""
+  }
+  return (
+    <section>
+      <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {t("storySimulation.characterAnalysis")}
+      </h3>
+      <div className="space-y-3">
+        {characterAnalyses.map((char) => (
+          <div key={char.characterId} className={cn("rounded-lg border p-3", getHighlight(char.name))}>
+            <div className="flex items-center justify-between">
+              <span className="font-medium">{char.name}</span>
+              <span className="rounded bg-info/15 px-1.5 py-0.5 text-xs text-info-foreground dark:bg-info/20">
+                {t("storySimulation.consistency", { score: char.consistencyScore })}
+                {characterDiff?.scoreDiff.has(char.name) && (
+                  <span className="ml-1 text-warning-foreground">(B: {characterDiff.scoreDiff.get(char.name)!.b})</span>
+                )}
+              </span>
+            </div>
+            {char.behaviors.length > 0 && (
+              <div className="mt-2">
+                <p className="mb-1 text-xs font-medium text-muted-foreground">{t("storySimulation.behaviors")}</p>
+                <ul className="space-y-1">
+                  {char.behaviors.map((b, i) => (
+                    <li key={`${b.node}-${b.action.slice(0, 24)}-${i}`} className="text-sm">
+                      <span className="text-muted-foreground">[{b.node}]</span> {b.action}
+                      <span className="text-muted-foreground">{t("storySimulation.motivation", { motivation: b.motivation })}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {char.stateChanges.length > 0 && (
+              <div className="mt-2">
+                <p className="mb-1 text-xs font-medium text-muted-foreground">{t("storySimulation.stateChanges")}</p>
+                <ul className="list-disc space-y-0.5 pl-4 text-sm">
+                  {char.stateChanges.map((s, i) => <li key={`state-${s.slice(0, 32)}-${i}`}>{s}</li>)}
+                </ul>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+interface ReportBranchDiff {
+  onlyInA: Set<string>
+  probDiff: Map<string, { a: string; b: string }>
+}
+
+function ReportBranchesSection({
+  branches,
+  branchDiff,
+  compact,
+  onGenerateDraft,
+}: {
+  branches: SimulationReport["branches"]
+  branchDiff: ReportBranchDiff | null
+  compact?: boolean
+  onGenerateDraft?: (branch: SimulationReport["branches"][number]) => void
+}) {
+  const { t } = useTranslation()
+  const getHighlight = (branchTitle: string) => {
+    if (!branchDiff) return ""
+    if (branchDiff.onlyInA.has(branchTitle)) return "bg-success/15 dark:bg-success/25"
+    if (branchDiff.probDiff.has(branchTitle)) return "bg-warning/20 dark:bg-warning/30"
+    return ""
+  }
+  return (
+    <section>
+      <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        {t("storySimulation.branchSection")}
+      </h3>
+      <div className="space-y-3">
+        {branches.map((branch, idx) => (
+          <div key={`${branch.title}-${idx}`} className={cn("rounded-lg border p-3", getHighlight(branch.title))}>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">{branch.title}</span>
+              {branch.recommendation && (
+                <span className="rounded px-1.5 py-0.5 text-xs bg-primary/10 text-primary">{t("storySimulation.recommended")}</span>
+              )}
+              <span className={`rounded px-1.5 py-0.5 text-xs ${PROBABILITY_COLORS[branch.probability]}`}>
+                {t("storySimulation.probabilityLabel", {
+                  value: branch.probability === "high"
+                    ? t("storySimulation.probabilityHigh")
+                    : branch.probability === "medium"
+                      ? t("storySimulation.probabilityMedium")
+                      : t("storySimulation.probabilityLow"),
+                })}
+              </span>
+            </div>
+            <p className="mt-2 text-sm text-muted-foreground">{branch.summary}</p>
+            {branch.keyEvents.length > 0 && (
+              <div className="mt-2">
+                <p className="mb-1 text-xs font-medium text-muted-foreground">{t("storySimulation.keyEvents")}</p>
+                <ul className="list-disc space-y-0.5 pl-4 text-sm">
+                  {branch.keyEvents.map((e, i) => <li key={`event-${e.slice(0, 32)}-${i}`}>{e}</li>)}
+                </ul>
+              </div>
+            )}
+            <div className={branch.pros && branch.cons ? "mt-2 grid gap-2 sm:grid-cols-2" : "mt-2"}>
+              {branch.pros && (
+                <div className="rounded-md border border-success/35 bg-success/12 p-2.5 text-sm text-foreground dark:bg-success/20">
+                  <span className="font-medium text-success-foreground">{t("storySimulation.pros")}</span>
+                  {branch.pros}
+                </div>
+              )}
+              {branch.cons && (
+                <div className="rounded-md border border-destructive/35 bg-destructive/10 p-2.5 text-sm text-foreground dark:bg-destructive/20">
+                  <span className="font-medium text-destructive">{t("storySimulation.cons")}</span>
+                  {branch.cons}
+                </div>
+              )}
+            </div>
+            {!compact && onGenerateDraft && (
+              <Button variant="default" size="sm" className="mt-3" onClick={() => onGenerateDraft(branch)}>
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                {t("storySimulation.generateDraft")}
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 function ReportContent({ report, timelineEvents, framework, onInterviewAgent, onGenerateDraft, title, compact, compareReport, compareTimelineEvents }: ReportContentProps) {
   const { t } = useTranslation()
-  // 安全清洗 recommendation：防止模型返回 JSON 对象导致显示乱码
-  const safeRecommendation = useMemo(() => {
-    const raw = report.recommendation
-    if (!raw) return ""
-    const trimmed = raw.trim()
-    if (!trimmed) return ""
-    // 如果是 JSON 格式的字符串，尝试提取文本
-    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-      try {
-        const parsed = JSON.parse(trimmed)
-        if (typeof parsed === "object" && parsed !== null) {
-          const obj = parsed as Record<string, unknown>
-          const textFields = ["recommendation", "text", "content", "summary", "建议"]
-          for (const field of textFields) {
-            if (typeof obj[field] === "string" && (obj[field] as string).trim()) {
-              return (obj[field] as string).trim()
-            }
-          }
-          if (Array.isArray(parsed)) {
-            return parsed.map((item) => {
-              if (typeof item === "string") return item
-              if (typeof item === "object" && item !== null) {
-                const o = item as Record<string, unknown>
-                return String(o.text || o.content || o.recommendation || "")
-              }
-              return String(item)
-            }).filter(Boolean).join("；")
-          }
-          return t("storySimulation.noRecommendation")
-        }
-      } catch (err) {
-        logger.warn("SimulationReportView", "parse recommendation JSON failed", { error: toErrorMessage(err) })
-      }
-    }
-    return trimmed
-  }, [report.recommendation, t])
-  // 数组型 JSON 建议逐条转 Badge Flow；非数组走 safeRecommendation 纯文本逻辑。
-  const recommendationItems = useMemo(() => {
-    const raw = report.recommendation
-    if (!raw) return null
-    const trimmed = raw.trim()
-    if (!trimmed) return null
-    if (!((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-        (trimmed.startsWith("[") && trimmed.endsWith("]")))) return null
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (!Array.isArray(parsed)) return null
-      const items = parsed.map((item) => {
-        if (typeof item === "string") return item
-        if (typeof item === "object" && item !== null) {
-          const o = item as Record<string, unknown>
-          return String(o.text ?? o.content ?? o.recommendation ?? "")
-        }
-        return String(item)
-      }).filter(Boolean)
-      return items.length > 0 ? items : null
-    } catch (err) {
-      logger.warn("SimulationReportView", "parse recommendation array JSON failed", { error: toErrorMessage(err) }); return null
-    }
-  }, [report.recommendation])
-  // 构建名字到ID的映射
+  const safeRecommendation = useMemo(
+    () => extractSafeRecommendationText(report.recommendation, t("storySimulation.noRecommendation"), "parse recommendation JSON failed"),
+    [report.recommendation, t],
+  )
+  const recommendationItems = useMemo(() => parseRecommendationArrayItems(report.recommendation), [report.recommendation])
   const nameToId = useMemo(() => {
     const map = new Map<string, string>()
-    for (const ca of report.characterAnalyses) {
-      map.set(ca.name, ca.characterId)
-    }
+    for (const ca of report.characterAnalyses) map.set(ca.name, ca.characterId)
     return map
   }, [report.characterAnalyses])
 
-  // 对比模式：计算角色分析差异
-  const characterDiff = useMemo(() => {
+  const characterDiff = useMemo<ReportCharacterDiff | null>(() => {
     if (!compareReport) return null
     const aNames = new Set(report.characterAnalyses.map((c) => c.name))
     const bNames = new Set(compareReport.characterAnalyses.map((c) => c.name))
@@ -153,132 +297,57 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
     const scoreDiff = new Map<string, { a: number; b: number }>()
     for (const ca of report.characterAnalyses) {
       const cb = compareReport.characterAnalyses.find((c) => c.name === ca.name)
-      if (cb && ca.consistencyScore !== cb.consistencyScore) {
-        scoreDiff.set(ca.name, { a: ca.consistencyScore, b: cb.consistencyScore })
-      }
+      if (cb && ca.consistencyScore !== cb.consistencyScore) scoreDiff.set(ca.name, { a: ca.consistencyScore, b: cb.consistencyScore })
     }
     return { onlyInA, scoreDiff }
   }, [report.characterAnalyses, compareReport])
 
-  const getCharHighlightClass = (name: string): string => {
-    if (!characterDiff) return ""
-    if (characterDiff.onlyInA.has(name)) return "bg-success/15 dark:bg-success/25"
-    if (characterDiff.scoreDiff.has(name)) return "bg-warning/20 dark:bg-warning/30"
-    return ""
-  }
-
-  // 对比模式：计算走向分支差异
-  const branchDiff = useMemo(() => {
+  const branchDiff = useMemo<ReportBranchDiff | null>(() => {
     if (!compareReport) return null
     const aTitles = new Set(report.branches.map((b) => b.title))
     const bTitles = new Set(compareReport.branches.map((b) => b.title))
-    const onlyInA = new Set([...aTitles].filter((t) => !bTitles.has(t)))
+    const onlyInA = new Set([...aTitles].filter((tName) => !bTitles.has(tName)))
     const probDiff = new Map<string, { a: string; b: string }>()
     for (const ba of report.branches) {
       const bb = compareReport.branches.find((b) => b.title === ba.title)
-      if (bb && ba.probability !== bb.probability) {
-        probDiff.set(ba.title, { a: ba.probability, b: bb.probability })
-      }
+      if (bb && ba.probability !== bb.probability) probDiff.set(ba.title, { a: ba.probability, b: bb.probability })
     }
     return { onlyInA, probDiff }
   }, [report.branches, compareReport])
 
-  const getBranchHighlightClass = (title: string): string => {
-    if (!branchDiff) return ""
-    if (branchDiff.onlyInA.has(title)) return "bg-success/15 dark:bg-success/25"
-    if (branchDiff.probDiff.has(title)) return "bg-warning/20 dark:bg-warning/30"
-    return ""
-  }
-
-  // 对比模式：计算综合推荐差异（按句号分段）
   const recommendationDiff = useMemo(() => {
     if (!compareReport || !safeRecommendation) return null
-    const compareRec = compareReport.recommendation?.trim() || ""
-
-    // 对比方也做同样清洗
-    const safeCompare = (() => {
-      if (!compareRec) return ""
-      if ((compareRec.startsWith("{") && compareRec.endsWith("}")) ||
-          (compareRec.startsWith("[") && compareRec.endsWith("]"))) {
-        try {
-          const parsed = JSON.parse(compareRec)
-          if (typeof parsed === "object" && parsed !== null) {
-            const obj = parsed as Record<string, unknown>
-            const textFields = ["recommendation", "text", "content", "summary", "建议"]
-            for (const field of textFields) {
-              if (typeof obj[field] === "string" && (obj[field] as string).trim()) {
-                return (obj[field] as string).trim()
-              }
-            }
-            return ""
-          }
-        } catch (err) {
-          logger.warn("SimulationReportView", "parse compare recommendation JSON failed", { error: toErrorMessage(err) })
-        }
-      }
-      return compareRec
-    })()
-
+    const safeCompare = extractSafeRecommendationText(compareReport.recommendation, "", "parse compare recommendation JSON failed")
     if (!safeCompare) return { segments: [{ text: safeRecommendation, isDifferent: true }] }
-
     const aSegments = safeRecommendation.split(/[。！？]/).filter((s) => s.trim())
     const bSegments = new Set(safeCompare.split(/[。！？]/).filter((s) => s.trim()))
-
-    return {
-      segments: aSegments.map((seg) => ({
-        text: seg,
-        isDifferent: !bSegments.has(seg),
-      })),
-    }
+    return { segments: aSegments.map((seg) => ({ text: seg, isDifferent: !bSegments.has(seg) })) }
   }, [safeRecommendation, compareReport])
 
-  // 对比模式：计算时间线事件差异
   const timelineDiff = useMemo(() => {
     if (!compareReport || !compareTimelineEvents) return null
-    const aCount = timelineEvents.length
-    const bCount = compareTimelineEvents.length
-
     const aActivity = new Map<string, number>()
-    for (const ev of timelineEvents) {
-      aActivity.set(ev.actorName, (aActivity.get(ev.actorName) || 0) + 1)
-    }
-    const aRanking = Array.from(aActivity.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5)
-
-    return { aCount, bCount, aRanking }
+    for (const ev of timelineEvents) aActivity.set(ev.actorName, (aActivity.get(ev.actorName) || 0) + 1)
+    return { aCount: timelineEvents.length, bCount: compareTimelineEvents.length, aRanking: Array.from(aActivity.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5) }
   }, [timelineEvents, compareReport, compareTimelineEvents])
 
   return (
     <div className="flex h-full flex-col">
-      {title && (
-        <div className="border-b bg-muted/30 px-4 py-2 text-sm font-medium text-center">
-          {title}
-        </div>
-      )}
+      {title && <div className="border-b bg-muted/30 px-4 py-2 text-sm font-medium text-center">{title}</div>}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         <div className="w-full min-w-0 space-y-6">
-          {/* 关键剧情事件时间线 */}
           {timelineDiff && (
             <div className="flex items-center gap-4 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
               <span className="font-medium">{t("storySimulation.eventCountCompare")}</span>
               <span className="text-primary">A: {timelineDiff.aCount}</span>
               <span className="text-muted-foreground">vs</span>
               <span className="text-destructive">B: {timelineDiff.bCount}</span>
-              <span className="ml-auto text-muted-foreground">
-                {t("storySimulation.diffCount", { count: Math.abs(timelineDiff.aCount - timelineDiff.bCount) })}
-              </span>
+              <span className="ml-auto text-muted-foreground">{t("storySimulation.diffCount", { count: Math.abs(timelineDiff.aCount - timelineDiff.bCount) })}</span>
             </div>
           )}
           {timelineEvents.length > 0 && (
-            <TimelineGroupedEvents
-              events={timelineEvents}
-              framework={framework}
-              nameToId={nameToId}
-              onInterviewAgent={onInterviewAgent}
-              compact={compact}
-            />
+            <TimelineGroupedEvents events={timelineEvents} framework={framework} nameToId={nameToId} onInterviewAgent={onInterviewAgent} compact={compact} />
           )}
-
-          {/* 角色采访区 */}
           {!compact && report.characterAnalyses.length > 0 && onInterviewAgent && (
             <section>
               <h3 className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -287,12 +356,7 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
               </h3>
               <div className="flex flex-wrap gap-2">
                 {report.characterAnalyses.map((char) => (
-                  <Button
-                    key={char.characterId}
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onInterviewAgent(char.characterId, char.name)}
-                  >
+                  <Button key={char.characterId} variant="outline" size="sm" onClick={() => onInterviewAgent(char.characterId, char.name)}>
                     <MessageCircle className="mr-1 h-3.5 w-3.5 shrink-0" />
                     {t("storySimulation.chatWith", { name: char.name })}
                   </Button>
@@ -300,155 +364,26 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
               </div>
             </section>
           )}
-
-          {/* 角色行为分析 */}
-          {report.characterAnalyses.length > 0 && (
-            <section>
-              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {t("storySimulation.characterAnalysis")}
-              </h3>
-              <div className="space-y-3">
-                {report.characterAnalyses.map((char) => (
-                  <div key={char.characterId} className={cn("rounded-lg border p-3", getCharHighlightClass(char.name))}>
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium">{char.name}</span>
-                      <span className="rounded bg-info/15 px-1.5 py-0.5 text-xs text-info-foreground dark:bg-info/20">
-                        {t("storySimulation.consistency", { score: char.consistencyScore })}
-                        {characterDiff?.scoreDiff.has(char.name) && (
-                          <span className="ml-1 text-warning-foreground">
-                            (B: {characterDiff.scoreDiff.get(char.name)!.b})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-
-                    {char.behaviors.length > 0 && (
-                      <div className="mt-2">
-                        <p className="mb-1 text-xs font-medium text-muted-foreground">{t("storySimulation.behaviors")}</p>
-                        <ul className="space-y-1">
-                          {char.behaviors.map((b, i) => (
-                            <li key={`${b.node}-${b.action.slice(0, 24)}-${i}`} className="text-sm">
-                              <span className="text-muted-foreground">[{b.node}]</span> {b.action}
-                              <span className="text-muted-foreground">{t("storySimulation.motivation", { motivation: b.motivation })}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    {char.stateChanges.length > 0 && (
-                      <div className="mt-2">
-                        <p className="mb-1 text-xs font-medium text-muted-foreground">{t("storySimulation.stateChanges")}</p>
-                        <ul className="list-disc space-y-0.5 pl-4 text-sm">
-                          {char.stateChanges.map((s, i) => <li key={`state-${s.slice(0, 32)}-${i}`}>{s}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* 走向分支 */}
-          {report.branches.length > 0 && (
-            <section>
-              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {t("storySimulation.branchSection")}
-              </h3>
-              <div className="space-y-3">
-                {report.branches.map((branch, idx) => (
-                  <div key={`${branch.title}-${idx}`} className={cn("rounded-lg border p-3", getBranchHighlightClass(branch.title))}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{branch.title}</span>
-                      {branch.recommendation && (
-                        <span className="rounded px-1.5 py-0.5 text-xs bg-primary/10 text-primary">{t("storySimulation.recommended")}</span>
-                      )}
-                      <span className={`rounded px-1.5 py-0.5 text-xs ${PROBABILITY_COLORS[branch.probability]}`}>
-                        {t("storySimulation.probabilityLabel", {
-                          value: branch.probability === "high"
-                            ? t("storySimulation.probabilityHigh")
-                            : branch.probability === "medium"
-                              ? t("storySimulation.probabilityMedium")
-                              : t("storySimulation.probabilityLow"),
-                        })}
-                      </span>
-                    </div>
-
-                    <p className="mt-2 text-sm text-muted-foreground">{branch.summary}</p>
-
-                    {branch.keyEvents.length > 0 && (
-                      <div className="mt-2">
-                        <p className="mb-1 text-xs font-medium text-muted-foreground">{t("storySimulation.keyEvents")}</p>
-                        <ul className="list-disc space-y-0.5 pl-4 text-sm">
-                          {branch.keyEvents.map((e, i) => <li key={`event-${e.slice(0, 32)}-${i}`}>{e}</li>)}
-                        </ul>
-                      </div>
-                    )}
-
-                    <div className={branch.pros && branch.cons ? "mt-2 grid gap-2 sm:grid-cols-2" : "mt-2"}>
-                      {branch.pros && (
-                        <div className="rounded-md border border-success/35 bg-success/12 p-2.5 text-sm text-foreground dark:bg-success/20">
-                          <span className="font-medium text-success-foreground">{t("storySimulation.pros")}</span>
-                          {branch.pros}
-                        </div>
-                      )}
-                      {branch.cons && (
-                        <div className="rounded-md border border-destructive/35 bg-destructive/10 p-2.5 text-sm text-foreground dark:bg-destructive/20">
-                          <span className="font-medium text-destructive">{t("storySimulation.cons")}</span>
-                          {branch.cons}
-                        </div>
-                      )}
-                    </div>
-
-                    {!compact && onGenerateDraft && (
-                      <Button
-                        variant="default"
-                        size="sm"
-                        className="mt-3"
-                        onClick={() => onGenerateDraft(branch)}
-                      >
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                        {t("storySimulation.generateDraft")}
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* 综合推荐 */}
+          {report.characterAnalyses.length > 0 && <ReportCharacterAnalysesSection characterAnalyses={report.characterAnalyses} characterDiff={characterDiff} />}
+          {report.branches.length > 0 && <ReportBranchesSection branches={report.branches} branchDiff={branchDiff} compact={compact} onGenerateDraft={onGenerateDraft} />}
           {safeRecommendation && (
             <section>
               <div className="rounded-lg border border-primary/20 bg-primary/5 p-4">
                 <h3 className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-primary">
                   <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   {t("storySimulation.overallRecommendation")}
-                  {recommendationDiff && (
-                    <span className="ml-auto text-xs font-normal text-warning-foreground">{t("storySimulation.hasDiff")}</span>
-                  )}
+                  {recommendationDiff && <span className="ml-auto text-xs font-normal text-warning-foreground">{t("storySimulation.hasDiff")}</span>}
                 </h3>
                 {recommendationItems ? (
                   <div className="flex flex-wrap gap-1.5">
                     {recommendationItems.map((item, i) => (
-                      <span
-                        key={`rec-item-${i}`}
-                        className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-xs leading-relaxed"
-                      >
-                        {item}
-                      </span>
+                      <span key={`rec-item-${i}`} className="inline-flex items-center gap-1 rounded-full border bg-background px-2 py-0.5 text-xs leading-relaxed">{item}</span>
                     ))}
                   </div>
                 ) : recommendationDiff ? (
                   <div className="space-y-1 text-sm leading-relaxed">
                     {recommendationDiff.segments.map((seg, i) => (
-                      <span
-                        key={`seg-${seg.text.slice(0, 24)}-${i}`}
-                        className={seg.isDifferent ? "rounded bg-warning/25 px-1 text-foreground dark:bg-warning/35" : ""}
-                      >
-                        {seg.text}。
-                      </span>
+                      <span key={`seg-${seg.text.slice(0, 24)}-${i}`} className={seg.isDifferent ? "rounded bg-warning/25 px-1 text-foreground dark:bg-warning/35" : ""}>{seg.text}。</span>
                     ))}
                   </div>
                 ) : (

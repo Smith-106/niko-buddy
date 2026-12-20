@@ -1,20 +1,20 @@
-import { createDirectory, readFile, writeFileAtomic, writeFilesAtomic } from "@/commands/fs"
+import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic, writeFilesAtomic } from "@/commands/fs"
 import { listen } from "@tauri-apps/api/event"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
 import { pad, toErrorMessage, logger } from "@/lib/utils"
 import { withProjectLock } from "./novel-locks"
-import type { DraftAutoArmStatus } from "./auto-arm-status"
+import type { DraftAutoArmStatus } from "./governance/auto-arm-status"
 import type {
   DeepChapterDecisionGates,
   DeepChapterGenerationResumeCheckpoint,
   DeepChapterGenerationResumeStage,
-} from "./deep-chapter-generation"
+} from "./chapter/deep-chapter-generation"
 import type { DraftGateStatus } from "./lifecycle-types"
-import type { NovelReviewResult } from "./review-adapter"
-import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
+import type { NovelReviewResult } from "./review/review-adapter"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "./review/dimension-review-adapter"
 import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
-import { recordStageHeatMetric } from "./pipeline-event-recorder"
+import { recordStageHeatMetric } from "./pipeline/pipeline-event-recorder"
 import {
   canReuseExistingSession,
   cloneDecisionGates,
@@ -22,38 +22,19 @@ import {
   createBaseStatus,
   mergeEvidenceRefs,
   stageToActiveStepIndex,
-} from "./novel-status-construction"
-import type { DeepChapterSessionInput } from "./novel-status-construction"
-export { resolveInterruptedSessionResumeCheckpoint, resolveStatusResumeCheckpoint } from "./novel-status-construction"
+} from "./kernel/novel-status-construction"
+import type { DeepChapterSessionInput } from "./kernel/novel-status-construction"
+export { resolveInterruptedSessionResumeCheckpoint, resolveStatusResumeCheckpoint } from "./kernel/novel-status-construction"
 import type {
-  AcceptDeepChapterDraftInput,
-  AntiAiMode,
-  ArcSettlementRecord,
-  BuildLifecycleStatusOverrides,
-  CanonMigrationMode,
-  ChaseDebt,
-  ChaseDebtEvent,
-  CompleteDeepChapterSessionInput,
-  DraftDecisionInput,
-  DraftDecisionMode,
-  DraftWriteBaseline,
-  ExternalDraftStatusEntry,
-  FindingRewriteDraftInput,
-  MarkExternalDraftAcceptedInput,
-  NovelDraftArtifact,
-  NovelDraftStatus,
-  NovelSessionLifecycleStatus,
-  NovelSessionStatusLoadResult,
-  NovelSessionStatusMutator,
-  PauseDeepChapterSessionInput,
-  PendingDraftFile,
-  PersistDeepChapterCheckpointInput,
-  RecordArcSettlementInput,
-  RouteShellMode,
-  StageMetricEntry,
-  SyncExternalDraftStatusInput,
+  AcceptDeepChapterDraftInput, AntiAiMode, ArcSettlementRecord, BuildLifecycleStatusOverrides,
+  CanonMigrationMode, ChaseDebt, ChaseDebtEvent, CompleteDeepChapterSessionInput,
+  DraftDecisionInput, DraftDecisionMode, DraftWriteBaseline, ExternalDraftStatusEntry,
+  FindingRewriteDraftInput, MarkExternalDraftAcceptedInput, NovelDraftArtifact, NovelDraftStatus,
+  NovelSessionLifecycleStatus, NovelSessionStatusLoadResult, NovelSessionStatusMutator,
+  PauseDeepChapterSessionInput, PendingDraftFile, PersistDeepChapterCheckpointInput,
+  RecordArcSettlementInput, RouteShellMode, StageMetricEntry, SyncExternalDraftStatusInput,
   WriteDraftArtifactOptions,
-} from "./novel-session-status-types"
+} from "./pipeline/novel-session-status-types"
 export type {
   AcceptDeepChapterDraftInput, AntiAiMode, ArcSettlementRecord, BuildLifecycleStatusOverrides,
   CanonMigrationMode, ChaseDebt, ChaseDebtEvent, ChaseDebtStatus, ChaseDebtType,
@@ -61,11 +42,11 @@ export type {
   NovelDraftArtifact, NovelDraftStatus, NovelGateStatus, NovelSessionLifecycleStatus,
   NovelSessionStatusMutator, RecordArcSettlementInput, RouteShellMode, StageMetricEntry,
   SyncExternalDraftStatusInput,
-} from "./novel-session-status-types"
+} from "./pipeline/novel-session-status-types"
 import {
   accrueAllChaseDebtInterest, accrueChaseDebtInterest, computeChaseDebtState,
   createChaseDebtFromHook, updateChaseDebtStatus,
-} from "./novel-session-status-chase-debt"
+} from "./pipeline/novel-session-status-chase-debt"
 export {
   accrueAllChaseDebtInterest, accrueChaseDebtInterest, computeChaseDebtState,
   createChaseDebtFromHook, updateChaseDebtStatus,
@@ -74,26 +55,26 @@ import {
   assertManagedDeepChapterDraft, buildDraftAdoptionGateReviewUpdate, buildDraftArtifacts,
   buildDraftWriteFiles, computeNextStatusFields, createManagedAdoptionGate,
   digestManagedDraftBody, getManagedDraftAdoptionGate, isStatusFileMissingError,
-  parseNovelDraftArtifact, preparePersistPayload, preverifyBatchFiles,
+  migrateNovelSessionStatus, parseNovelDraftArtifact, preparePersistPayload, preverifyBatchFiles,
   validateAndBackfillNovelSessionStatus, validateLoadedStatusStructure, verifyDraftArtifact,
   verifyJsonReadback, verifySupersededDraft,
-} from "./novel-session-status-validation"
-export { digestManagedDraftBody, getManagedDraftAdoptionGate, validateAndBackfillNovelSessionStatus }
+} from "./pipeline/novel-session-status-validation"
+export { digestManagedDraftBody, getManagedDraftAdoptionGate, migrateNovelSessionStatus, validateAndBackfillNovelSessionStatus }
 import {
   getExternalDraftRevisionCount, isActiveChatDeepChapterSession,
   markExternalDraftAcceptedInStatusWithUpdater, recordArcSettlementWithUpdater,
   setCanonMigrationModeWithUpdater, syncExternalDraftToSessionStatusWithUpdater,
-} from "./novel-session-status-external"
+} from "./pipeline/novel-session-status-external"
 export { getExternalDraftRevisionCount, isActiveChatDeepChapterSession }
 import {
   buildAcceptOverrides, buildCheckpointOverrides, buildCompletedOverrides,
   buildPausedOrBlockedOverrides, buildRejectOverrides, resolveAcceptedChaseDebt,
   validateManagedAcceptPreconditions,
-} from "./novel-session-status-lifecycle-helpers"
+} from "./pipeline/novel-session-status-lifecycle-helpers"
 import {
   computeStatusCasRetryDelayMs, isStatusCasConflictError, MAX_STATUS_CAS_RETRIES,
   mergeConcurrentStatusUpdates,
-} from "./novel-session-status-merge"
+} from "./pipeline/novel-session-status-merge"
 export { isStatusCasConflictError, MAX_STATUS_CAS_RETRIES, mergeConcurrentStatusUpdates }
 
 export interface NovelSessionStatus {
@@ -138,7 +119,7 @@ export interface NovelSessionStatus {
   /** W2-2: 会话级真实 LLM 前缀缓存与 token 遥测汇总（additive-optional）。 */
   llm_cache_telemetry?: LlmSessionCacheTelemetry
   /** Wave B: write/review split job state (additive). Review never blocks write. */
-  review_job?: import("./write-review-split").ReviewJobState
+  review_job?: import("./chapter/write-review-split").ReviewJobState
   /** S2b (roadmap R07): chase_debt 追读债务台账 (additive-optional)。 */
   chase_debt?: {
     debts: ChaseDebt[]
@@ -164,7 +145,7 @@ export interface NovelSessionStatus {
   route_shell_mode?: RouteShellMode
   /** canon 迁移开关: legacy(默认, 一键回退) / dual / shadow / 自定义。项目级隔离。 */
   canon_migration?: CanonMigrationMode
-  /** anti_ai 三档开关: off(默认) / warn / block / 自定义。项目级隔离。 */
+  /** anti_ai 三档开关: warn(默认，与 DEFAULT_NOVEL_CONFIG 一致) / block / off / 自定义。项目级隔离。 */
   anti_ai_mode?: AntiAiMode
   /** 波2-A (consensus plan 模块 10/波2): draft-autoarm 裁定落盘 (additive-optional)。 */
   draft_auto_arm?: DraftAutoArmStatus
@@ -194,16 +175,7 @@ const DRAFTS_DIR = "drafts"
 const STATUS_FILE = "status.json"
 
 export function createNovelSessionId(now: Date = new Date()): string {
-  return [
-    "novel-",
-    now.getUTCFullYear(),
-    pad(now.getUTCMonth() + 1),
-    pad(now.getUTCDate()),
-    "-",
-    pad(now.getUTCHours()),
-    pad(now.getUTCMinutes()),
-    pad(now.getUTCSeconds()),
-  ].join("")
+  return `novel-${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`
 }
 
 function novelDirPath(projectPath: string): string {
@@ -259,23 +231,12 @@ async function prepareDraftWrites(
   baseline?: DraftWriteBaseline,
 ): Promise<{ filePath: string; files: PendingDraftFile[] }> {
   const now = new Date().toISOString()
-  const existing = baseline
-    ? baseline.draft
-    : await loadNovelDraftArtifact(input.projectPath, input.conversationId)
-  return buildDraftWriteFiles(
-    input,
-    sessionId,
-    draftStatus,
-    checkpoint,
-    reviewResults,
-    options,
-    existing,
-    {
-      filePath: novelDraftArtifactPath(input.projectPath, input.conversationId),
-      supersededPath: novelSupersededDraftArtifactPath(input.projectPath, input.conversationId, now),
-    },
-    baseline,
-  )
+  const existing = baseline ? baseline.draft : await loadNovelDraftArtifact(input.projectPath, input.conversationId)
+  const paths = {
+    filePath: novelDraftArtifactPath(input.projectPath, input.conversationId),
+    supersededPath: novelSupersededDraftArtifactPath(input.projectPath, input.conversationId, now),
+  }
+  return buildDraftWriteFiles(input, sessionId, draftStatus, checkpoint, reviewResults, options, existing, paths, baseline)
 }
 
 /**
@@ -549,12 +510,35 @@ export async function registerManagedCampaignDraft(input: {
   })
 }
 
+const MAX_CORRUPT_STATUS_BACKUPS = 10
+
+async function pruneOldCorruptStatusBackups(projectPath: string): Promise<void> {
+  try {
+    const dir = novelDirPath(projectPath)
+    const entries = await listDirectory(dir)
+    const corruptFiles = entries
+      .filter((e) => !e.is_dir && /^status\.corrupt-.*\.json$/.test(e.name))
+      .map((e) => e.name)
+      .sort()
+    if (corruptFiles.length <= MAX_CORRUPT_STATUS_BACKUPS) return
+    const toRemove = corruptFiles.slice(0, corruptFiles.length - MAX_CORRUPT_STATUS_BACKUPS)
+    for (const name of toRemove) {
+      await deleteFile(`${dir}/${name}`).catch((err) => {
+        logger.warn("Novel Session", "failed to prune aged corrupt status backup", { name, error: toErrorMessage(err) })
+      })
+    }
+  } catch (err) {
+    logger.warn("Novel Session", "pruneOldCorruptStatusBackups skipped", { error: toErrorMessage(err) })
+  }
+}
+
 async function preserveCorruptStatusFile(projectPath: string, raw: string): Promise<string | null> {
   const statusPath = novelSessionStatusPath(projectPath)
   try {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-")
     const corruptPath = `${novelDirPath(projectPath)}/status.corrupt-${stamp}.json`
     await writeFileAtomic(corruptPath, raw)
+    await pruneOldCorruptStatusBackups(projectPath)
     // ISS-20260709-050: 脱敏 — 只记路径，不记原文/错误对象。
     logger.error("Novel Session", "corrupted status.json detected, original preserved", { status: statusPath, preservedTo: corruptPath })
     return corruptPath
@@ -574,6 +558,15 @@ async function loadNovelSessionStatusDetailed(
       ? await readFile(novelSessionStatusPath(projectPath), { exactUtf8: true })
       : await readFile(novelSessionStatusPath(projectPath))
     const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Partial<NovelSessionStatus>
+    const migrated = migrateNovelSessionStatus(parsed)
+    if (migrated.status === "unsupported_version") {
+      logger.warn("Novel Session", "unsupported schema_version in status.json, refusing destructive overwrite", {
+        status: novelSessionStatusPath(projectPath),
+        foundVersion: migrated.foundVersion,
+        supportedVersion: migrated.supportedVersion,
+      })
+      return { status: null, raw, unsupportedSchemaVersion: migrated.foundVersion }
+    }
     const validated = validateLoadedStatusStructure(parsed)
     if (!validated) {
       return { status: null, corrupt: { preservedTo: await preserveCorruptStatusFile(projectPath, raw) }, raw }
@@ -601,6 +594,11 @@ async function loadNovelSessionStatusForWrite(
   action: string,
 ): Promise<NovelSessionStatusLoadResult> {
   const loaded = await loadNovelSessionStatusDetailed(projectPath, true)
+  if (loaded.unsupportedSchemaVersion !== undefined) {
+    throw new Error(
+      `[novel-session-status] status.json 使用不受支持的 schema_version=${loaded.unsupportedSchemaVersion}（当前仅支持 1），拒绝执行 ${action}（${novelSessionStatusPath(projectPath)}）`,
+    )
+  }
   if (loaded.corrupt || loaded.raw === undefined) {
     throw new Error(
       `[novel-session-status] 拒绝在损坏或不可读的 status.json 上执行 ${action}（${novelSessionStatusPath(projectPath)}）`,
@@ -619,14 +617,7 @@ function withSessionStatusLock<T>(projectPath: string, fn: () => Promise<T>): Pr
 }
 
 function canUseNativeStatusCasWrite(): boolean {
-  if (typeof writeFilesAtomic !== "function") return false
-  if (isTauri()) return true
-  const writeSingleMocked = typeof writeFileAtomic === "function" && "mock" in writeFileAtomic
-  const writeBatchMocked = "mock" in writeFilesAtomic
-  if (writeSingleMocked && !writeBatchMocked && writeFilesAtomic.name === "writeFilesAtomic") {
-    return false
-  }
-  return true
+  return typeof writeFilesAtomic === "function"
 }
 
 function verifyStatusShape(status: NovelSessionStatus): (parsed: unknown) => boolean {
@@ -656,39 +647,53 @@ async function writeNovelSessionStatusUnlocked(
   await writeVerifiedJson(statusPath, status, "小说会话状态文件", verifier)
 }
 
+async function withStatusCasRetry<T>(
+  projectPath: string,
+  action: "save" | "update",
+  runAttempt: (loaded: NovelSessionStatusLoadResult, attempt: number) => Promise<T>,
+): Promise<T> {
+  return withSessionStatusLock(projectPath, async () => {
+    for (let attempt = 0; attempt <= MAX_STATUS_CAS_RETRIES; attempt += 1) {
+      const loaded = await loadNovelSessionStatusForWrite(projectPath, action)
+      try {
+        return await runAttempt(loaded, attempt)
+      } catch (err) {
+        if (!isStatusCasConflictError(err) || attempt >= MAX_STATUS_CAS_RETRIES) {
+          if (isStatusCasConflictError(err)) {
+            throw new Error(
+              `STATUS_CAS_CONFLICT_EXHAUSTED: .novel/status.json ${action === "save" ? "保存" : "并发写入"} CAS 重试 ${MAX_STATUS_CAS_RETRIES} 次后仍冲突（${novelSessionStatusPath(projectPath)}）: ${toErrorMessage(err)}`,
+            )
+          }
+          throw err
+        }
+        await new Promise((resolve) => setTimeout(resolve, computeStatusCasRetryDelayMs(attempt)))
+      }
+    }
+    throw new Error(`STATUS_CAS_CONFLICT_EXHAUSTED: ${novelSessionStatusPath(projectPath)}`)
+  })
+}
+
 export async function saveNovelSessionStatus(
   projectPath: string,
   status: NovelSessionStatus,
 ): Promise<void> {
-  await withSessionStatusLock(projectPath, () => writeNovelSessionStatusUnlocked(projectPath, status))
+  await withStatusCasRetry(projectPath, "save", async (loaded, attempt) => {
+    const toWrite = attempt > 0 && loaded.status
+      ? mergeConcurrentStatusUpdates(null, status, loaded.status)
+      : status
+    await writeNovelSessionStatusUnlocked(projectPath, toWrite, loaded.raw ?? null)
+  })
 }
 
 export async function updateNovelSessionStatus(
   projectPath: string,
   mutator: NovelSessionStatusMutator,
 ): Promise<NovelSessionStatus | null> {
-  return withSessionStatusLock(projectPath, async () => {
-    for (let attempt = 0; attempt <= MAX_STATUS_CAS_RETRIES; attempt += 1) {
-      const loaded = await loadNovelSessionStatusForWrite(projectPath, "update")
-      const next = await mutator(loaded.status)
-      if (!next) return null
-      try {
-        await writeNovelSessionStatusUnlocked(projectPath, next, loaded.raw ?? null)
-        return next
-      } catch (err) {
-        if (!isStatusCasConflictError(err) || attempt >= MAX_STATUS_CAS_RETRIES) {
-          if (isStatusCasConflictError(err)) {
-            throw new Error(
-              `STATUS_CAS_CONFLICT_EXHAUSTED: .novel/status.json 并发写入 CAS 重试 ${MAX_STATUS_CAS_RETRIES} 次后仍冲突（${novelSessionStatusPath(projectPath)}）: ${toErrorMessage(err)}`,
-            )
-          }
-          throw err
-        }
-        const delayMs = computeStatusCasRetryDelayMs(attempt)
-        await new Promise((resolve) => setTimeout(resolve, delayMs))
-      }
-    }
-    return null
+  return withStatusCasRetry(projectPath, "update", async (loaded) => {
+    const next = await mutator(loaded.status)
+    if (!next) return null
+    await writeNovelSessionStatusUnlocked(projectPath, next, loaded.raw ?? null)
+    return next
   })
 }
 
@@ -718,7 +723,10 @@ async function startDeepChapterSessionWithinLock(
   input: DeepChapterSessionInput,
 ): Promise<NovelSessionStatus> {
   const now = new Date().toISOString()
-  const loaded = await loadNovelSessionStatusDetailed(input.projectPath, Boolean(input.resumeCheckpoint))
+  const loaded = await loadNovelSessionStatusDetailed(input.projectPath, true)
+  if (loaded.unsupportedSchemaVersion !== undefined) {
+    throw new Error(`[novel-session-status] status.json 使用不受支持的 schema_version=${loaded.unsupportedSchemaVersion}，拒绝启动新会话覆盖（${novelSessionStatusPath(input.projectPath)}）`)
+  }
   if (loaded.corrupt && loaded.corrupt.preservedTo === null) {
     throw new Error(
       `[novel-session-status] 拒绝覆盖未保全的损坏 status.json（${novelSessionStatusPath(input.projectPath)}）：preservation failed`,
@@ -754,7 +762,7 @@ async function startDeepChapterSessionWithinLock(
     await persistCheckpointBaseWithinLock(input.projectPath, sessionId, next, undefined, prepared.files, false, loaded.raw)
     return next
   }
-  await writeNovelSessionStatusUnlocked(input.projectPath, next)
+  await writeNovelSessionStatusUnlocked(input.projectPath, next, loaded.raw)
   return next
 }
 
@@ -779,6 +787,7 @@ async function persistDeepChapterCheckpointWithinLock(
       novelDraftArtifactPath(input.projectPath, input.conversationId),
       existing,
     )
+  const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
   const prepared = await prepareDraftWrites(
     input,
     input.sessionId,
@@ -786,9 +795,10 @@ async function persistDeepChapterCheckpointWithinLock(
     input.checkpoint,
     input.checkpoint.reviewResults ?? [],
     { decisionGates: input.checkpoint.decisionGates },
+    baseline,
   )
   const next = buildLifecycleStatus(base, buildCheckpointOverrides(input, prepared.filePath, base, now))
-  await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, prepared.files)
+  await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, prepared.files, true, loaded.raw)
   return next
 }
 
@@ -819,6 +829,7 @@ async function completeDeepChapterSessionWithinLock(
     input.decisionGates,
     input.finalConsistencyReviewed ?? false,
   )
+  const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
   const prepared = await prepareDraftWrites(
     input,
     input.sessionId,
@@ -831,9 +842,10 @@ async function completeDeepChapterSessionWithinLock(
       adoptionGate,
       contextUsage: input.contextUsage,
     },
+    baseline,
   )
   const next = buildLifecycleStatus(base, buildCompletedOverrides(input, prepared.filePath, base, now))
-  await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, prepared.files)
+  await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, prepared.files, true, loaded.raw)
   return next
 }
 
@@ -856,8 +868,9 @@ export async function markSessionInterrupted(projectPath: string): Promise<Novel
 async function markSessionInterruptedWithinLock(
   projectPath: string,
 ): Promise<NovelSessionStatus | null> {
-  const existing = await loadNovelSessionStatus(projectPath)
-  if (!existing) return null
+  const loaded = await loadNovelSessionStatusDetailed(projectPath, true)
+  if (loaded.corrupt || loaded.unsupportedSchemaVersion !== undefined || !loaded.status || loaded.raw === undefined) return null
+  const existing = loaded.status
   if (existing.status !== "running" && existing.status !== "paused") return existing
   const now = new Date().toISOString()
   const next = buildLifecycleStatus(existing, {
@@ -868,7 +881,7 @@ async function markSessionInterruptedWithinLock(
       status: "interrupted",
     },
   })
-  await persistCheckpointBaseWithinLock(projectPath, existing.session_id, next)
+  await persistCheckpointBaseWithinLock(projectPath, existing.session_id, next, undefined, [], true, loaded.raw)
   return next
 }
 
@@ -903,6 +916,7 @@ async function pauseOrBlockDeepChapterSessionWithinLock(
   let draftPath = base.draft.file_path
   let draftFiles: PendingDraftFile[] = []
   if (input.checkpoint) {
+    const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
     const prepared = await prepareDraftWrites(
       input,
       input.sessionId,
@@ -910,12 +924,13 @@ async function pauseOrBlockDeepChapterSessionWithinLock(
       input.checkpoint,
       input.checkpoint.reviewResults ?? [],
       { decisionGates: input.checkpoint.decisionGates ?? base.decision_gates },
+      baseline,
     )
     draftPath = prepared.filePath
     draftFiles = prepared.files
   }
   const next = buildLifecycleStatus(base, buildPausedOrBlockedOverrides(lifecycleStatus, input, draftPath, base, now))
-  await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, draftFiles)
+  await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, draftFiles, true, loaded.raw)
   return next
 }
 
@@ -956,6 +971,9 @@ async function acceptDeepChapterDraftWithinLock(
   input: AcceptDeepChapterDraftInput,
 ): Promise<NovelSessionStatus> {
   const loaded = await loadNovelSessionStatusDetailed(input.projectPath, true)
+  if (loaded.unsupportedSchemaVersion !== undefined) {
+    throw new Error(`Cannot accept with unsupported session status schema_version=${loaded.unsupportedSchemaVersion}`)
+  }
   if (loaded.corrupt || loaded.raw === undefined) {
     throw new Error("Cannot accept with an unreadable session status")
   }
@@ -1028,7 +1046,8 @@ async function rejectDeepChapterDraftWithinLock(
 ): Promise<NovelSessionStatus> {
   const loaded = await loadNovelSessionStatusForWrite(input.projectPath, "reject draft")
   const existing = loaded.status
-  const draft = await requireManagedDeepChapterDraft(input.projectPath, input.conversationId, "reject")
+  const baseline = await loadDraftForWrite(input.projectPath, input.conversationId)
+  const draft = assertManagedDeepChapterDraft(baseline.draft, input.conversationId, "reject")
   const now = new Date().toISOString()
   const decisionInput = {
     ...input,
@@ -1053,38 +1072,39 @@ async function rejectDeepChapterDraftWithinLock(
       rejectedAt: now,
       decisionGates,
     },
+    baseline,
   )
   const draftPath = prepared.filePath
   const next = buildLifecycleStatus(
     base,
     buildRejectOverrides(base, input, checkpoint, chapterNumber, draftPath, decisionGates, now),
   )
-  await persistCheckpointBaseWithinLock(input.projectPath, base.session_id, next, undefined, prepared.files)
+  await persistCheckpointBaseWithinLock(input.projectPath, base.session_id, next, undefined, prepared.files, true, loaded.raw)
   return next
 }
 
-// ---------------------------------------------------------------------------
-// Finding-rewrite draft helpers (RPC-2 / TASK-007)
-// ---------------------------------------------------------------------------
-
+// Finding-rewrite draft helpers (RPC-2 / TASK-007 — 锁内原子读写 + 状态转移防并发覆盖)
 export async function writeFindingRewriteDraft(
   projectPath: string,
   sessionId: string,
   input: FindingRewriteDraftInput,
 ): Promise<void> {
   const path = novelDraftArtifactPath(projectPath, `finding-rewrite-${sessionId}`)
-  await createDirectory(path.replace(/[^/]+$/, ""))
-  const draft = {
-    draft_id: `finding-rewrite-${sessionId}`,
-    chapter_id: input.chapterId,
-    original_text: input.originalText,
-    replacement_text: input.replacementText,
-    finding_id: input.findingId,
-    draft_status: "pending" as const,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  }
-  await writeFileAtomic(path, JSON.stringify(draft, null, 2))
+  await withProjectLock(`finding-rewrite:${path}`, async () => {
+    await createDirectory(path.replace(/[^/]+$/, ""))
+    const now = new Date().toISOString()
+    const draft = {
+      draft_id: `finding-rewrite-${sessionId}`,
+      chapter_id: input.chapterId,
+      original_text: input.originalText,
+      replacement_text: input.replacementText,
+      finding_id: input.findingId,
+      draft_status: "pending" as const,
+      created_at: now,
+      updated_at: now,
+    }
+    await writeFileAtomic(path, JSON.stringify(draft, null, 2))
+  })
 }
 
 async function updateFindingRewriteDraftStatus(
@@ -1093,57 +1113,58 @@ async function updateFindingRewriteDraftStatus(
   nextStatus: "accepted" | "rejected",
 ): Promise<void> {
   const path = novelDraftArtifactPath(projectPath, `finding-rewrite-${sessionId}`)
-  const raw = await readFile(path)
-  const draft = JSON.parse(raw) as {
-    draft_status: NovelDraftStatus
-    updated_at: string
-    [key: string]: unknown
-  }
-  draft.draft_status = nextStatus
-  draft.updated_at = new Date().toISOString()
-  await writeFileAtomic(path, JSON.stringify(draft, null, 2))
+  await withProjectLock(`finding-rewrite:${path}`, async () => {
+    const raw = await readFile(path)
+    const draft = JSON.parse(raw) as { draft_status: NovelDraftStatus; updated_at: string; [key: string]: unknown }
+    if (draft.draft_status === nextStatus) return
+    if (draft.draft_status !== "pending") {
+      throw new Error(`Finding rewrite draft status conflict: ${draft.draft_status} -> ${nextStatus}`)
+    }
+    draft.draft_status = nextStatus
+    draft.updated_at = new Date().toISOString()
+    await writeFileAtomic(path, JSON.stringify(draft, null, 2))
+  })
 }
 
-export async function acceptFindingRewriteDraft(
-  projectPath: string,
-  sessionId: string,
-): Promise<void> {
+export async function acceptFindingRewriteDraft(projectPath: string, sessionId: string): Promise<void> {
   await updateFindingRewriteDraftStatus(projectPath, sessionId, "accepted")
 }
 
-export async function rejectFindingRewriteDraft(
-  projectPath: string,
-  sessionId: string,
-): Promise<void> {
+export async function rejectFindingRewriteDraft(projectPath: string, sessionId: string): Promise<void> {
   await updateFindingRewriteDraftStatus(projectPath, sessionId, "rejected")
 }
 
-// ---------------------------------------------------------------------------
-// 架构-1 (30 号审计): status.json 真源跨进程监听
-// ---------------------------------------------------------------------------
-
+// status.json 真源跨进程监听
 export async function subscribeStatusJson(
   projectPath: string,
   onStatus: (status: NovelSessionStatus | null) => void | Promise<void>,
 ): Promise<() => void> {
   if (!isTauri()) return () => {}
-  return listen("novel-status-changed", () => {
+  const expectedProjectKey = normalizePath(projectPath).toLowerCase()
+  let requestSeq = 0
+  let latestAppliedSeq = 0
+  let applyChain: Promise<void> = Promise.resolve()
+  return listen<{ projectId?: string } | undefined>("novel-status-changed", (event) => {
+    const payloadProjectId = event?.payload?.projectId
+    if (payloadProjectId && normalizePath(payloadProjectId).toLowerCase() !== expectedProjectKey) return
+    const seq = ++requestSeq
     void loadNovelSessionStatus(projectPath)
-      .then(async (status) => {
-        await onStatus(status)
+      .then((status) => {
+        applyChain = applyChain.then(async () => {
+          if (seq < latestAppliedSeq) return
+          latestAppliedSeq = seq
+          await onStatus(status)
+        }).catch((err) => {
+          logger.warn("Novel Session", "status.json watcher onStatus failed (non-fatal)", { error: toErrorMessage(err) })
+        })
       })
       .catch((err) => {
-        // ISS-20260709-025 PAT-IM2: 重读失败记诊断；消费方按既有空态语义处理，不向上抛出。
-        logger.warn("Novel Session", "status.json watcher reload failed (non-fatal)", {
-          error: toErrorMessage(err),
-        })
+        logger.warn("Novel Session", "status.json watcher reload failed (non-fatal)", { error: toErrorMessage(err) })
       })
   })
 }
 
-// ---------------------------------------------------------------------------
-// v2.34 外部草稿（.qm-drafts/）↔ .novel/status.json 唯一真源桥接（委托）
-// ---------------------------------------------------------------------------
+// 外部草稿（.qm-drafts/）↔ .novel/status.json 唯一真源桥接（委托）
 
 const externalStatusDeps = {
   createSessionId: createNovelSessionId,

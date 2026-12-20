@@ -13,7 +13,8 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
-import { addOutlineTaskToSourceList, buildOutlineGenerationPrompt, hasOutlineForRefinement, isDraftChapterFile, openGeneratedOutline, OUTLINE_SECTION_GENERATION_CONFIGS, runOutlineGenerationTask, runOutlineRefinementTask, runOutlineIngestTask } from "@/lib/novel"
+import { isDraftChapterFile } from "@/lib/novel/chapter"
+import { addOutlineTaskToSourceList, buildOutlineGenerationPrompt, hasOutlineForRefinement, openGeneratedOutline, OUTLINE_SECTION_GENERATION_CONFIGS, runOutlineGenerationTask, runOutlineRefinementTask, runOutlineIngestTask } from "@/lib/novel/director"
 import type { OutlineRefinementWriteMode, OutlineSectionGenerationKey } from "@/lib/novel/director"
 import { useOutlineGenerationStore, type OutlineGenerationState, type OutlineGenerationTask } from "@/stores/outline-generation-store"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -308,9 +309,8 @@ async function executeRefineGeneration(params: OutlineActionsParams) {
     const effectiveRequest = await buildEffectiveRefineRequest({
       refineRequest, outlineFiles, selectedOutlineFiles, chapterFiles, selectedChapterFiles,
     })
-    /* v8 ignore next -- selectedSectionKey only comes from OUTLINE_SECTION_GENERATION_CONFIGS. */
     const currentSection = selectedSectionKey
-      ? OUTLINE_SECTION_GENERATION_CONFIGS.find((config) => config.key === selectedSectionKey) ?? null
+      ? OUTLINE_SECTION_GENERATION_CONFIGS.find((config) => config.key === selectedSectionKey)!
       : null
     const taskId = createTask({
       projectPath: project.path,
@@ -342,9 +342,7 @@ function useOutlineDialogActions(params: OutlineActionsParams) {
   } = params
 
   async function handleOpenOutline() {
-    /* v8 ignore next */
-    if (!latestTask?.id || !latestTask.outlinePath) return
-    await openGeneratedOutline(latestTask.id)
+    await openGeneratedOutline(latestTask!.id)
     onOpenChange(false)
   }
 

@@ -1,6 +1,6 @@
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { parseChapterMeta } from "@/lib/novel"
+import { parseChapterMeta } from "@/lib/novel/chapter"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { makeChapterFileName } from "@/lib/wiki-filename"
@@ -74,7 +74,7 @@ export function extractChapterNumberFromMarkdown(markdown: string): number | nul
   return parseChapterMeta(frontmatter as Record<string, unknown>)?.chapterNumber ?? null
 }
 
-export function formatWritingBodyWithIndent(markdown: string): string {
+function formatWritingBodyWithIndent(markdown: string): string {
   return formatChapterWriting(markdown)
   /*
   const lines = body.split("\n")
@@ -110,7 +110,7 @@ export function updateChapterHeading(markdown: string, nextTitle: string): strin
   return rawBlock + nextBody
 }
 
-export function syncChapterFrontmatterTitle(markdown: string): string {
+function syncChapterFrontmatterTitle(markdown: string): string {
   const { rawBlock, body, frontmatter } = parseFrontmatter(markdown)
   if (!rawBlock || !frontmatter) return markdown
   const heading = body.match(/^#\s+(.+)$/m)?.[1]?.trim()
@@ -134,7 +134,7 @@ export function getChapterTitleFromPath(path: string): string {
 export const CHAPTER_TITLE_MIN_WIDTH_PX = 48
 
 /** 文件树 → 章节快捷入口（展示层只读投影：按章号倒序，最多 6 条）。 */
-export function chapterOrderFromFileName(name: string): number {
+function chapterOrderFromFileName(name: string): number {
   const match = name.match(/(\d{1,4})/)
   return match ? Number(match[1]) : 0
 }
@@ -337,315 +337,266 @@ interface ChapterAdoptionLifetime {
 
 const RESOLVED_TAIL: Promise<void> = Promise.resolve()
 
-export function createChapterWriteCoordinator(): ChapterWriteCoordinator {
-  let sequence = 0
-  const targets = new Map<string, ChapterWriteTargetState>()
-  const recoveries = new Map<string, ChapterWriteRecovery>()
-  const lifetimes = new WeakMap<ChapterAdoptionLease, ChapterAdoptionLifetime>()
-  const listeners = new Map<string, Set<(event: ChapterWriteCoordinatorEvent) => void>>()
+interface ChapterWriteCoordinatorStore {
+  sequence: number
+  targets: Map<string, ChapterWriteTargetState>
+  recoveries: Map<string, ChapterWriteRecovery>
+  lifetimes: WeakMap<ChapterAdoptionLease, ChapterAdoptionLifetime>
+  listeners: Map<string, Set<(event: ChapterWriteCoordinatorEvent) => void>>
+}
 
-  const keyOf = (path: string) => normalizePath(path)
-  const notify = (path: string, event: ChapterWriteCoordinatorEvent) => {
-    for (const listener of listeners.get(keyOf(path)) ?? []) listener(event)
+function getOrCreateTargetState(store: ChapterWriteCoordinatorStore, path: string): ChapterWriteTargetState {
+  const key = normalizePath(path)
+  const existing = store.targets.get(key)
+  if (existing) return existing
+  const created: ChapterWriteTargetState = {
+    tail: RESOLVED_TAIL, adoptionSeq: 0, lease: null, relocation: null, relocationSeq: 0, relocatedTo: null,
   }
+  store.targets.set(key, created)
+  return created
+}
 
-  function stateOf(path: string): ChapterWriteTargetState {
-    const key = keyOf(path)
-    const existing = targets.get(key)
-    if (existing) return existing
-    const created: ChapterWriteTargetState = {
-      tail: RESOLVED_TAIL,
-      adoptionSeq: 0,
-      lease: null,
-      relocation: null,
-      relocationSeq: 0,
-      relocatedTo: null,
+function notifyTargetListeners(store: ChapterWriteCoordinatorStore, path: string, event: ChapterWriteCoordinatorEvent): void {
+  for (const listener of store.listeners.get(normalizePath(path)) ?? []) listener(event)
+}
+
+function retainCoordinatorRecovery(store: ChapterWriteCoordinatorStore, entry: ChapterWriteRecovery): void {
+  store.recoveries.set(normalizePath(entry.path), { ...entry, path: normalizePath(entry.path) })
+  notifyTargetListeners(store, entry.path, "recovery")
+}
+
+function releaseCoordinatorAdoption(store: ChapterWriteCoordinatorStore, lease: ChapterAdoptionLease): boolean {
+  const state = getOrCreateTargetState(store, lease.path)
+  if (state.lease !== lease) return false
+  const lifetime = store.lifetimes.get(lease)
+  if (lifetime && (lifetime.phase === "writing" || lifetime.pendingReloads > 0)) {
+    lifetime.releaseAfterIo = true
+    return false
+  }
+  state.lease = null
+  if (lifetime) {
+    lifetime.phase = "settled"
+    lifetime.resolve()
+  }
+  notifyTargetListeners(store, lease.path, "release")
+  return true
+}
+
+function admitMutationInStore<T>(
+  store: ChapterWriteCoordinatorStore,
+  intent: ChapterWriteIntent,
+  affectedPaths: readonly string[],
+  run: () => Promise<T>,
+): ChapterWriteAdmissionResult<T> {
+  const paths = Array.from(new Set(affectedPaths.map(normalizePath)))
+  const refusals: ChapterWriteFenceRefusal[] = []
+  for (const path of paths) {
+    const state = getOrCreateTargetState(store, path)
+    if (state.lease) {
+      refusals.push({ path, adoptionSeq: state.adoptionSeq, leased: true })
+      continue
     }
-    targets.set(key, created)
-    return created
-  }
-
-  function currentSequence(): number {
-    return sequence
-  }
-
-  function wasRelocatedSince(path: string, sinceSeq = 0): boolean {
-    const state = targets.get(keyOf(path))
-    if (!state || state.relocationSeq === 0) return false
-    return state.relocationSeq > sinceSeq
-  }
-
-  function captureIntent(kind: ChapterWriteKind, requestedPath: string, observedSeq?: number): ChapterWriteIntent {
-    sequence += 1
-    return observedSeq !== undefined
-      ? { id: sequence, kind, requestedPath: keyOf(requestedPath), observedSeq }
-      : { id: sequence, kind, requestedPath: keyOf(requestedPath) }
-  }
-
-  function admitMutation<T>(
-    intent: ChapterWriteIntent,
-    affectedPaths: readonly string[],
-    run: () => Promise<T>,
-  ): ChapterWriteAdmissionResult<T> {
-    const paths = Array.from(new Set(affectedPaths.map(keyOf)))
-    const refusals: ChapterWriteFenceRefusal[] = []
-    for (const path of paths) {
-      const state = stateOf(path)
-      if (state.lease) {
-        refusals.push({ path, adoptionSeq: state.adoptionSeq, leased: true })
-        continue
-      }
-      // 采纳发生在意图捕获之后 ⇒ 旧意图不得再准入（采纳解锁后依然成立）。
-      if (state.adoptionSeq > intent.id) {
-        refusals.push({ path, adoptionSeq: state.adoptionSeq, leased: false })
-      }
+    if (state.adoptionSeq > intent.id) {
+      refusals.push({ path, adoptionSeq: state.adoptionSeq, leased: false })
     }
-    if (refusals.length > 0) return { kind: "fenced", refusals }
+  }
+  if (refusals.length > 0) return { kind: "fenced", refusals }
 
-    const effectiveSeq = intent.observedSeq !== undefined
-      ? Math.min(intent.id, intent.observedSeq)
-      : intent.id
-    // 同一同步段：先捕获整组真实前驱，再给整组登记同一个新 barrier（无 await、无自等）。
-    const predecessor = Promise.all(paths.map((path) => stateOf(path).tail))
-    const result = predecessor.then(() => {
-      const relocatedPath = paths.find((path) => {
-        const threshold = path === intent.requestedPath ? effectiveSeq : intent.id
-        return stateOf(path).relocationSeq > threshold
-      })
-      if (relocatedPath) {
-        throw new ChapterAdoptionUnavailableError("relocated", stateOf(relocatedPath).relocation)
-      }
-      return run()
+  const effectiveSeq = intent.observedSeq !== undefined ? Math.min(intent.id, intent.observedSeq) : intent.id
+  const predecessor = Promise.all(paths.map((path) => getOrCreateTargetState(store, path).tail))
+  const result = predecessor.then(() => {
+    const relocatedPath = paths.find((path) => {
+      const threshold = path === intent.requestedPath ? effectiveSeq : intent.id
+      return getOrCreateTargetState(store, path).relocationSeq > threshold
     })
-    const barrier = result.then(
-      () => undefined,
-      () => undefined,
-    )
-    for (const path of paths) stateOf(path).tail = barrier
-    return {
-      kind: "admitted",
-      paths,
-      result,
-      barrier,
-      isCurrent: () => paths.every((path) => {
-        const state = stateOf(path)
-        return state.tail === barrier && state.adoptionSeq <= intent.id && state.lease === null
-      }),
+    if (relocatedPath) {
+      throw new ChapterAdoptionUnavailableError("relocated", getOrCreateTargetState(store, relocatedPath).relocation)
+    }
+    return run()
+  })
+  const barrier = result.then(() => undefined, () => undefined)
+  for (const path of paths) getOrCreateTargetState(store, path).tail = barrier
+  return {
+    kind: "admitted", paths, result, barrier,
+    isCurrent: () => paths.every((path) => {
+      const state = getOrCreateTargetState(store, path)
+      return state.tail === barrier && state.adoptionSeq <= intent.id && state.lease === null
+    }),
+  }
+}
+
+function beginAdoptionInStore(
+  store: ChapterWriteCoordinatorStore,
+  targetPath: string,
+  owner: object,
+  options?: { exclusive?: boolean },
+): ChapterAdoptionBeginResult {
+  const path = normalizePath(targetPath)
+  const state = getOrCreateTargetState(store, path)
+  if (state.lease) return { ok: false, reason: "busy" }
+  store.sequence += 1
+  const fenceSeq = store.sequence
+  state.adoptionSeq = fenceSeq
+  const admittedTail = state.tail
+  const exclusive = options?.exclusive ?? true
+  const lease: ChapterAdoptionLease | null = exclusive ? { id: fenceSeq, path, owner } : null
+  if (lease) {
+    let resolve!: () => void
+    const settled = new Promise<void>((done) => { resolve = done })
+    store.lifetimes.set(lease, { phase: "preparing", relocationAtBegin: state.relocation, settled, resolve, releaseAfterIo: false, pendingReloads: 0 })
+    state.lease = lease
+    const recovery = store.recoveries.get(path) ?? null
+    if (recovery) retainCoordinatorRecovery(store, { ...recovery, adoptionId: lease.id, adoptionCommitted: false })
+    notifyTargetListeners(store, path, "lease")
+  }
+  return { ok: true, fenceSeq, lease, admittedTail }
+}
+
+function runAdoptionInStore<T>(
+  store: ChapterWriteCoordinatorStore,
+  lease: ChapterAdoptionLease,
+  run: () => Promise<T>,
+  relocationSinceBegin: (l: ChapterAdoptionLease) => ChapterTargetRelocation | null,
+  markAdoptionCommitted: (l: ChapterAdoptionLease) => void,
+): Promise<T> {
+  const state = getOrCreateTargetState(store, lease.path)
+  const lifetime = store.lifetimes.get(lease)
+  if (state.lease !== lease || !lifetime || lifetime.phase !== "preparing") {
+    return Promise.reject(new ChapterAdoptionUnavailableError("cancelled"))
+  }
+  lifetime.phase = "writing"
+  const result = state.tail.then(() => {
+    const relocation = relocationSinceBegin(lease)
+    if (relocation) throw new ChapterAdoptionUnavailableError("relocated", relocation)
+    return run()
+  })
+  const finish = () => {
+    lifetime.phase = "settled"
+    lifetime.resolve()
+    if (lifetime.releaseAfterIo && lifetime.pendingReloads === 0 && !store.listeners.has(lease.path)) {
+      releaseCoordinatorAdoption(store, lease)
     }
   }
+  state.tail = result.then(
+    () => { markAdoptionCommitted(lease); finish() },
+    () => { finish() },
+  )
+  return result
+}
 
-  function beginAdoption(
-    targetPath: string,
-    owner: object,
-    options?: { exclusive?: boolean },
-  ): ChapterAdoptionBeginResult {
-    const path = keyOf(targetPath)
-    const state = stateOf(path)
-    // 同目标只允许一个采纳 lease：并发采纳如实拒绝，不排队、不静默合并。
-    if (state.lease) return { ok: false, reason: "busy" }
-    sequence += 1
-    const fenceSeq = sequence
-    state.adoptionSeq = fenceSeq
-    const admittedTail = state.tail
-    const exclusive = options?.exclusive ?? true
-    const lease: ChapterAdoptionLease | null = exclusive ? { id: fenceSeq, path, owner } : null
-    if (lease) {
-      let resolve!: () => void
-      const settled = new Promise<void>((done) => { resolve = done })
-      lifetimes.set(lease, { phase: "preparing", relocationAtBegin: state.relocation, settled, resolve, releaseAfterIo: false, pendingReloads: 0 })
-      state.lease = lease
-      const recovery = peekRecovery(path)
-      // 无 UI 的新采纳也接手快照，不能借上次成功标记消费本次失败的输入。
-      if (recovery) retainRecovery({ ...recovery, adoptionId: lease.id, adoptionCommitted: false })
-      notify(path, "lease")
-    }
-    return { ok: true, fenceSeq, lease, admittedTail }
+function noteRelocationInStore(
+  store: ChapterWriteCoordinatorStore,
+  intent: ChapterWriteIntent,
+  fromPath: string,
+  toPath: string,
+): void {
+  const from = normalizePath(fromPath)
+  const to = normalizePath(toPath)
+  if (from === to) return
+  const state = getOrCreateTargetState(store, from)
+  state.relocationSeq = ++store.sequence
+  state.relocatedTo = to
+  state.relocation = { fromPath: from, toPath: to, intentId: intent.id, deleteIssued: true }
+  const destState = store.targets.get(to)
+  if (destState) destState.relocatedTo = null
+  const recovery = store.recoveries.get(from)
+  if (recovery && !store.recoveries.has(to)) {
+    store.recoveries.delete(from)
+    retainCoordinatorRecovery(store, { ...recovery, path: to, originalPath: recovery.originalPath ?? from })
+  }
+  notifyTargetListeners(store, from, "relocation")
+}
+
+export function createChapterWriteCoordinator(): ChapterWriteCoordinator {
+  const store: ChapterWriteCoordinatorStore = {
+    sequence: 0, targets: new Map(), recoveries: new Map(), lifetimes: new WeakMap(), listeners: new Map(),
   }
 
   function relocationSinceBegin(lease: ChapterAdoptionLease): ChapterTargetRelocation | null {
-    const lifetime = lifetimes.get(lease)
-    const relocation = stateOf(lease.path).relocation
+    const lifetime = store.lifetimes.get(lease)
+    const relocation = getOrCreateTargetState(store, lease.path).relocation
     return lifetime && relocation !== lifetime.relocationAtBegin ? relocation : null
   }
 
   function markAdoptionCommitted(lease: ChapterAdoptionLease): void {
-    if (stateOf(lease.path).lease !== lease) return
-    const recovery = peekRecovery(lease.path)
-    if (recovery?.adoptionId === lease.id) retainRecovery({ ...recovery, adoptionCommitted: true })
-  }
-
-  function runAdoption<T>(lease: ChapterAdoptionLease, run: () => Promise<T>): Promise<T> {
-    const state = stateOf(lease.path)
-    const lifetime = lifetimes.get(lease)
-    if (state.lease !== lease || !lifetime || lifetime.phase !== "preparing") {
-      return Promise.reject(new ChapterAdoptionUnavailableError("cancelled"))
-    }
-    // 同步准入 confirmed accept：沿用该目标真实前驱，不嵌套等自己的 barrier。
-    lifetime.phase = "writing"
-    const result = state.tail.then(() => {
-      const relocation = relocationSinceBegin(lease)
-      if (relocation) throw new ChapterAdoptionUnavailableError("relocated", relocation)
-      return run()
-    })
-    const finish = () => {
-      lifetime.phase = "settled"
-      lifetime.resolve()
-      // 新挂载的观察者正在等本 I/O：由它的真实读/refs 安装终结 lease。
-      // 无 UI 则在 I/O 落定后释放；不猜测超时，也不等 ingest/onAdopted。
-      if (lifetime.releaseAfterIo && lifetime.pendingReloads === 0 && !listeners.has(lease.path)) {
-        releaseAdoption(lease)
-      }
-    }
-    state.tail = result.then(
-      () => {
-        // 写成功不等于读回成功：跨卸载保留输入，权威读安装后再消费旧正文。
-        markAdoptionCommitted(lease)
-        finish()
-      },
-      () => { finish() },
-    )
-    return result // 业务错误保持 reject，不能用 continuation barrier 吞掉它。
-  }
-
-  function runAdoptionReload<T>(lease: ChapterAdoptionLease, run: () => Promise<T>): Promise<T> {
-    const lifetime = lifetimes.get(lease)
-    if (stateOf(lease.path).lease !== lease || !lifetime) {
-      return Promise.reject(new ChapterAdoptionUnavailableError("cancelled"))
-    }
-    lifetime.pendingReloads += 1
-    return Promise.resolve().then(run).finally(() => {
-      lifetime.pendingReloads -= 1
-      if (lifetime.releaseAfterIo && lifetime.phase !== "writing" && lifetime.pendingReloads === 0) {
-        releaseAdoption(lease)
-      }
-    })
-  }
-
-  function recoveryForAdoption(lease: ChapterAdoptionLease): ChapterWriteRecovery | null {
-    for (const entry of recoveries.values()) {
-      if (entry.adoptionId === lease.id) return entry
-    }
-    return recoveries.get(lease.path)
-      ?? Array.from(recoveries.values()).find((entry) => entry.originalPath === lease.path)
-      ?? null
-  }
-
-  function adoptionSettled(lease: ChapterAdoptionLease): Promise<void> {
-    return lifetimes.get(lease)?.settled ?? RESOLVED_TAIL
-  }
-
-  function noteRelocation(intent: ChapterWriteIntent, fromPath: string, toPath: string): void {
-    const from = keyOf(fromPath)
-    const to = keyOf(toPath)
-    if (from === to) return
-    const state = stateOf(from)
-    state.relocationSeq = ++sequence
-    state.relocatedTo = to
-    state.relocation = { fromPath: from, toPath: to, intentId: intent.id, deleteIssued: true }
-    const destState = targets.get(to)
-    if (destState) destState.relocatedTo = null
-    // 只移动这一笔已发出的 canonical 迁移的恢复归属；不合并 alias 或 accept 参数。
-    const recovery = recoveries.get(from)
-    if (recovery && !recoveries.has(to)) {
-      recoveries.delete(from)
-      retainRecovery({ ...recovery, path: to, originalPath: recovery.originalPath ?? from })
-    }
-    notify(from, "relocation")
-  }
-
-  function tailOf(path: string): Promise<void> {
-    return stateOf(path).tail
+    if (getOrCreateTargetState(store, lease.path).lease !== lease) return
+    const recovery = store.recoveries.get(normalizePath(lease.path)) ?? null
+    if (recovery?.adoptionId === lease.id) retainCoordinatorRecovery(store, { ...recovery, adoptionCommitted: true })
   }
 
   function subscribe(path: string, listener: (event: ChapterWriteCoordinatorEvent) => void): () => void {
-    const key = keyOf(path)
-    const group = listeners.get(key) ?? new Set()
+    const key = normalizePath(path)
+    const group = store.listeners.get(key) ?? new Set()
     group.add(listener)
-    listeners.set(key, group)
+    store.listeners.set(key, group)
     return () => {
       group.delete(listener)
       if (group.size === 0) {
-        listeners.delete(key)
-        const lease = stateOf(key).lease
-        const lifetime = lease ? lifetimes.get(lease) : undefined
+        store.listeners.delete(key)
+        const lease = getOrCreateTargetState(store, key).lease
+        const lifetime = lease ? store.lifetimes.get(lease) : undefined
         if (lease && lifetime?.releaseAfterIo && lifetime.phase !== "writing" && lifetime.pendingReloads === 0) {
-          releaseAdoption(lease)
+          releaseCoordinatorAdoption(store, lease)
         }
       }
     }
   }
 
-  function releaseAdoption(lease: ChapterAdoptionLease): boolean {
-    const state = stateOf(lease.path)
-    // 身份校验：旧 cleanup / 旧结果不能释放新一代 lease。
-    if (state.lease !== lease) return false
-    const lifetime = lifetimes.get(lease)
-    if (lifetime && (lifetime.phase === "writing" || lifetime.pendingReloads > 0)) {
-      // UI 离开只是结束观察，不能取消已准入 accept/read 或提前解锁它。
-      lifetime.releaseAfterIo = true
-      return false
-    }
-    state.lease = null
-    if (lifetime) {
-      lifetime.phase = "settled"
-      lifetime.resolve()
-    }
-    notify(lease.path, "release")
-    return true
-  }
-
-  function releaseOwnedAdoptions(owner: object): number {
-    let released = 0
-    for (const state of targets.values()) {
-      if (state.lease?.owner === owner && releaseAdoption(state.lease)) released += 1
-    }
-    return released
-  }
-
-  function leaseOf(path: string): ChapterAdoptionLease | null {
-    return stateOf(path).lease
-  }
-
-  function isFenced(path: string): boolean {
-    const state = stateOf(path)
-    return state.lease !== null
-  }
-
-  function retainRecovery(entry: ChapterWriteRecovery): void {
-    recoveries.set(keyOf(entry.path), { ...entry, path: keyOf(entry.path) })
-    notify(entry.path, "recovery")
-  }
-
-  function peekRecovery(path: string): ChapterWriteRecovery | null {
-    return recoveries.get(keyOf(path)) ?? null
-  }
-
-  function dropRecovery(path: string): void {
-    recoveries.delete(keyOf(path))
-  }
-
   return {
-    currentSequence,
-    wasRelocatedSince,
-    captureIntent,
-    admitMutation,
-    beginAdoption,
-    runAdoption,
+    currentSequence: () => store.sequence,
+    wasRelocatedSince: (path, sinceSeq = 0) => {
+      const state = store.targets.get(normalizePath(path))
+      return Boolean(state && state.relocationSeq !== 0 && state.relocationSeq > sinceSeq)
+    },
+    captureIntent: (kind, requestedPath, observedSeq) => {
+      store.sequence += 1
+      return observedSeq !== undefined
+        ? { id: store.sequence, kind, requestedPath: normalizePath(requestedPath), observedSeq }
+        : { id: store.sequence, kind, requestedPath: normalizePath(requestedPath) }
+    },
+    admitMutation: (intent, affectedPaths, run) => admitMutationInStore(store, intent, affectedPaths, run),
+    beginAdoption: (targetPath, owner, options) => beginAdoptionInStore(store, targetPath, owner, options),
+    runAdoption: (lease, run) => runAdoptionInStore(store, lease, run, relocationSinceBegin, markAdoptionCommitted),
     markAdoptionCommitted,
-    runAdoptionReload,
-    adoptionSettled,
-    recoveryForAdoption,
+    runAdoptionReload: (lease, run) => {
+      const lifetime = store.lifetimes.get(lease)
+      if (getOrCreateTargetState(store, lease.path).lease !== lease || !lifetime) {
+        return Promise.reject(new ChapterAdoptionUnavailableError("cancelled"))
+      }
+      lifetime.pendingReloads += 1
+      return Promise.resolve().then(run).finally(() => {
+        lifetime.pendingReloads -= 1
+        if (lifetime.releaseAfterIo && lifetime.phase !== "writing" && lifetime.pendingReloads === 0) {
+          releaseCoordinatorAdoption(store, lease)
+        }
+      })
+    },
+    adoptionSettled: (lease) => store.lifetimes.get(lease)?.settled ?? RESOLVED_TAIL,
+    recoveryForAdoption: (lease) => {
+      for (const entry of store.recoveries.values()) {
+        if (entry.adoptionId === lease.id) return entry
+      }
+      return store.recoveries.get(lease.path)
+        ?? Array.from(store.recoveries.values()).find((entry) => entry.originalPath === lease.path)
+        ?? null
+    },
     relocationSinceBegin,
-    noteRelocation,
-    tailOf,
+    noteRelocation: (intent, fromPath, toPath) => noteRelocationInStore(store, intent, fromPath, toPath),
+    tailOf: (path) => getOrCreateTargetState(store, path).tail,
     subscribe,
-    releaseAdoption,
-    releaseOwnedAdoptions,
-    leaseOf,
-    isFenced,
-    retainRecovery,
-    peekRecovery,
-    dropRecovery,
+    releaseAdoption: (lease) => releaseCoordinatorAdoption(store, lease),
+    releaseOwnedAdoptions: (owner) => {
+      let released = 0
+      for (const state of store.targets.values()) {
+        if (state.lease?.owner === owner && releaseCoordinatorAdoption(store, state.lease)) released += 1
+      }
+      return released
+    },
+    leaseOf: (path) => getOrCreateTargetState(store, path).lease,
+    isFenced: (path) => getOrCreateTargetState(store, path).lease !== null,
+    retainRecovery: (entry) => retainCoordinatorRecovery(store, entry),
+    peekRecovery: (path) => store.recoveries.get(normalizePath(path)) ?? null,
+    dropRecovery: (path) => { store.recoveries.delete(normalizePath(path)) },
   }
 }
 
@@ -698,5 +649,3 @@ export function getChapterWriteCoordinator(): ChapterWriteCoordinator {
 export function resetChapterWriteCoordinator(): void {
   sharedChapterWriteCoordinator = null
 }
-
-export const resetChapterWriteCoordinatorForTests = resetChapterWriteCoordinator

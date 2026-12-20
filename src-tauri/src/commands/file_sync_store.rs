@@ -38,7 +38,7 @@ pub fn mark_app_write_path(path: &Path) {
     ignores.insert(key, now + APP_WRITE_IGNORE_MS);
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn write_task_meta_to_snapshot(
     root: &Path,
     task: &FileChangeTask,

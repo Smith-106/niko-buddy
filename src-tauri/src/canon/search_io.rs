@@ -98,7 +98,7 @@ fn table_meta_cache() -> &'static Mutex<TableMetaCacheState> {
 
 /// 使 `CANON_SEARCH_CONN_CACHE` 与 `CANON_SEARCH_TABLE_META_CACHE` 失效并递增单调 epoch。
 /// 传入 `Some(project_path)` 仅失效该规范化项目，传入 `None` 则全量清空并失效全部旧 epoch。
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn invalidate_canon_search_caches(project_path: Option<&str>) {
     let key = project_path.map(crate::commands::vectorstore_ann::canonical_cache_key);
     invalidate_canon_search_caches_by_key(key.as_deref());

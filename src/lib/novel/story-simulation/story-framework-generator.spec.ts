@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
 import { generateStoryFramework } from "./story-framework-generator"
-import type { ForeshadowingStore } from "@/lib/novel/foreshadowing-tracker"
+import type { ForeshadowingStore } from "@/lib/novel/planning/foreshadowing-tracker"
 import type { ExtractionResult } from "./types"
 
 const mocks = vi.hoisted(() => ({

@@ -45,14 +45,22 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: mocks.listChapterDrafts,
     writeDraft: mocks.writeDraft,
-    adoptMainControlDraft: mocks.adoptMainControlDraft,
     discardChapterDraft: mocks.discardChapterDraft,
+    beginDraftConfirmation: vi.fn(async () => ({})),
+    cancelDraftConfirmation: vi.fn(async () => undefined),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    adoptMainControlDraft: mocks.adoptMainControlDraft,
     listPendingTrainingProposalRules: mocks.listPendingTrainingProposalRules,
   }
 })

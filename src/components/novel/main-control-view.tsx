@@ -2,8 +2,8 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Mu
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
-import { buildTraceEntries, invalidateChapterCache, persistNovelConfigPatch } from "@/lib/novel"
-import { resolveMainControlProviderCapabilityGap, type MainControlResult, type MainControlStep, type MainControlTraceActivity, type TraceEntry } from "@/lib/novel/control-plane"
+import { invalidateChapterCache } from "@/lib/novel/chapter"
+import { buildTraceEntries, persistNovelConfigPatch, resolveMainControlProviderCapabilityGap, type MainControlResult, type MainControlStep, type MainControlTraceActivity, type TraceEntry } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
@@ -16,27 +16,9 @@ import { MainControlSettingsBlock } from "./main-control-settings-block"
 import { MainControlJobsStrip } from "./main-control-jobs-strip"
 import { MainControlStepsBlock } from "./main-control-steps-block"
 import { PipelineMotionView } from "./pipeline-motion-view"
-import {
-  clearMainControlGoalHandoff,
-  clearMainControlTabHandoff,
-  peekMainControlGoalHandoff,
-  peekMainControlTabHandoff,
-  type MainControlTab,
-} from "./main-control-handoff"
-import {
-  parseChapterNumber,
-  type DisplayActivity,
-  type PlanBlueprintNotice,
-  type TraceReplay,
-} from "./main-control-view-helpers"
-import {
-  MainControlActionBar,
-  MainControlGoalEditor,
-  MainControlHeaderAndTabs,
-  MainControlOptInToggles,
-  MainControlProviderGapBanner,
-  MainControlStatusNotices,
-} from "./main-control-run-controls"
+import { clearMainControlGoalHandoff, clearMainControlTabHandoff, peekMainControlGoalHandoff, peekMainControlTabHandoff, type MainControlTab } from "./main-control-handoff"
+import { parseChapterNumber, type DisplayActivity, type PlanBlueprintNotice, type TraceReplay } from "./main-control-view-helpers"
+import { MainControlActionBar, MainControlGoalEditor, MainControlHeaderAndTabs, MainControlOptInToggles, MainControlProviderGapBanner, MainControlStatusNotices } from "./main-control-run-controls"
 import { useMainControlRunActions } from "./use-main-control-run-actions"
 import { useMainControlDeepOutput } from "./use-main-control-deep-output"
 import { MainControlDeepOutputCard } from "./main-control-deep-output-card"

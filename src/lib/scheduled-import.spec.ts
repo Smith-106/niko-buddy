@@ -56,8 +56,8 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual,
       resolveDefaultModel: mocks.resolveDefaultModel,

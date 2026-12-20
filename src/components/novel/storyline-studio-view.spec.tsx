@@ -5,7 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
-import type { OutlineModel, SubplotBoardStore } from "@/lib/novel"
+import type { SubplotBoardStore } from "@/lib/novel/canon"
+import type { OutlineModel } from "@/lib/novel/director"
 import {
   appendSubplotProgressInStore,
   buildStorylineKpis,
@@ -36,8 +37,8 @@ vi.mock("@/stores/wiki-store", () => ({
     }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (...args: [string, number]) => findChapterFileByNumberMock(...args),

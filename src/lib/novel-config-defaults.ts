@@ -115,8 +115,8 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   deepPreviousChaptersAnalysis: false,
   deepChapterReview: true,
   literaryPolishAfterGate: false,
-  // B8: canon 写前门默认 warn 观察期 (显式 "block" 才硬拦)
-  preWriteGateMode: "warn",
+  // B8: canon 写前门默认 block 硬拦（显式 "warn" 可降级观察模式）
+  preWriteGateMode: "block",
   residualCampaignEnabled: false,
   residualCampaignIncludeFreezeChapters: false,
   stageJournalEnabled: true,
@@ -146,25 +146,25 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   exemplarEnabled: true,
   relatedChaptersEnabled: true,
   referenceEnabled: true,
-  // 可选阶段 1.5（额外 LLM 调用成本），默认关闭由用户按需开启
-  sceneBreakdownEnabled: false,
+  // 阶段 1.5 场景拆解默认开启（大纲缺失时管线自动轻量化跳过，fast_serial 档位可按需关闭）
+  sceneBreakdownEnabled: true,
   conditionalRoutingEnabled: true,
   inspectorEnabled: true,
   temporalFactsEnabled: true,
   entityBoostEnabled: true,
   entityBoostWeight: 0.4,
   stateDeltaLightCheckEnabled: true,
-  // 软告警默认模式（Pending Track A 误报率标定后再切硬阻断）
-  stateDeltaBlocksTrackA: false,
+  // 硬连续性矛盾默认阻断 Track A（死亡角色活跃/物理悖论/时间线倒错等）；软提示维持 warn
+  stateDeltaBlocksTrackA: true,
+  // Anti-AI 门控统一默认 warn（与 review-adapter 跨模态机械门控一致，显式 "off" 可关闭、"block" 强制阻断）
+  antiAiMode: "warn",
   outlineThrillSoftGateEnabled: true,
   // W15 (R4-A02 / GOV-TRUST-05): trustFilterEnabled 默认开启；仍保留显式 false 可逆回退
   trustFilterEnabled: true,
-  // E-02 / ADR-48 & AG2 硬锁默认值（严禁默认翻转）：保持 dualKbRoutingEnabled: false
-  dualKbRoutingEnabled: false,
-  // #5 M3b 翻转：hardInjectEnabled 默认 true（ADR-48 / AG2 锁定）
+  // ADR-48 / AG2 评测门毕业默认值：双库路由、硬注入与实用度重排全面启用
+  dualKbRoutingEnabled: true,
   hardInjectEnabled: true,
-  // ADR-48 / AG2 硬锁默认值（严禁默认翻转）：保持 usefulnessRerankEnabled: false
-  usefulnessRerankEnabled: false,
+  usefulnessRerankEnabled: true,
   autoPlanningEnabled: true,
   dialoguePunctuationStyle: "",
   paragraphIndent: "",

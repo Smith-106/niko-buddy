@@ -17,6 +17,7 @@ import {
   type RedactedDiagnosticBundle,
 } from "@/lib/novel/tools"
 import type { PipelineTimingSummary } from "@/lib/novel/pipeline"
+import { readOnboardingFunnelMetrics, type OnboardingFunnelMetrics } from "@/lib/onboarding-funnel"
 
 export interface VectorPathExistenceStats {
   expectedCount: number
@@ -51,6 +52,8 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
   playGraphErrors: number
   openKbLintIssues: number
   openKbLintSummary: DoctorOpenKbLintSummary | null
+  /** 本地隐私保留的新手引导漏斗快照（用于自检诊断与用户授权诊断包）。 */
+  onboardingFunnel: OnboardingFunnelMetrics | null
 }
 
 async function resolveDoctorFtsIndexReady(pp: string): Promise<boolean> {
@@ -154,6 +157,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
         byDimension: openKbLint.byDimension,
       }
     : null
+  const onboardingFunnel = readOnboardingFunnelMetrics()
   return {
     ...(status !== null ? { statusJsonExists: true } : {}),
     backupsPresent,
@@ -168,6 +172,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     playGraphErrors,
     openKbLintIssues,
     openKbLintSummary,
+    onboardingFunnel,
   }
 }
 
@@ -192,14 +197,14 @@ export async function safeTriggerVectorCompaction(projectPath: string): Promise<
 
 export async function safeRunVectorReconcile(
   projectPath: string,
-): Promise<{ ok: boolean; detail: string; pathStats?: VectorPathExistenceStats }> {
+): Promise<{ ok: boolean; detail: string; skipped?: boolean; pathStats?: VectorPathExistenceStats }> {
   try {
     const pp = normalizePath(projectPath)
     const mod = await import("@/lib/embedding")
     const expectedPageIds = await mod.listExpectedVectorPageIds(pp)
     const report = await mod.vectorReconcilePages(pp, expectedPageIds, { pruneStale: true })
     if (report.skipped === true) {
-      return { ok: true, detail: "已跳过（无预置索引清单，请先触发索引构建）" }
+      return { ok: true, skipped: true, detail: "skipped_no_manifest" }
     }
     const missingSet = new Set(report.missing_pages ?? [])
     const deletedPages = report.deleted_pages ?? []

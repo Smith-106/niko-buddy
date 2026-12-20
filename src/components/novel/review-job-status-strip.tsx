@@ -55,14 +55,16 @@ export function ReviewJobStatusStrip({
   useEffect(() => {
     if (!shouldPoll || !projectPath) return
     let cancelled = false
-    const id = setInterval(async () => {
-      try {
-        const status = await loadNovelSessionStatus(projectPath)
-        if (cancelled) return
-        setModel(getReviewJobUiModel(status?.review_job))
-      } catch {
-        /* 轮询失败不阻断：下次继续 */
-      }
+    const id = setInterval(() => {
+      void (async () => {
+        try {
+          const status = await loadNovelSessionStatus(projectPath)
+          if (cancelled) return
+          setModel(getReviewJobUiModel(status?.review_job))
+        } catch {
+          /* 轮询失败不阻断：下次继续 */
+        }
+      })()
     }, 2000)
     return () => {
       cancelled = true

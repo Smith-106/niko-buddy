@@ -43,8 +43,8 @@ vi.mock("@/commands/exemplar", () => ({
   deleteStyleExemplarViaRust: mocks.deleteStyleExemplarViaRust,
 }))
 
-vi.mock("@/lib/novel/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-cognition")>()
+vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
   return {
     ...actual,
       appendExemplarABSample: mocks.appendExemplarABSample,

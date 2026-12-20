@@ -7,12 +7,12 @@ if (existsSync(OUT)) rmSync(OUT)
 // Focused regression-core suite: proves (a) original features intact,
 // (b) five移植 groups present & green. Fast (<15s) for CI/verifier gates.
 const FILES = [
-  "src/lib/novel/memory-center.spec.ts",
-  "src/lib/novel/deterministic-continuity-engine.spec.ts",
-  "src/lib/novel/mechanical-slop-detector.spec.ts",
-  "src/lib/novel/foreshadowing-cleanup.spec.ts",
-  "src/lib/novel/outline-wizard-core.spec.ts",
-  "src/lib/novel/session-summary.spec.ts",
+  "src/lib/novel/memory/memory-center.spec.ts",
+  "src/lib/novel/review/deterministic-continuity-engine.spec.ts",
+  "src/lib/novel/de-ai/mechanical-slop-detector.spec.ts",
+  "src/lib/novel/planning/foreshadowing-cleanup.spec.ts",
+  "src/lib/novel/planning/outline-wizard-core.spec.ts",
+  "src/lib/novel/memory/session-summary.spec.ts",
 ]
 
 execFileSync("npx", ["vitest", "run", ...FILES, "--reporter=json", `--outputFile=${OUT}`], {

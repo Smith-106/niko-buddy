@@ -47,12 +47,18 @@ vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
     loadDeAiTieredOverrides: (...args: unknown[]) => mocks.loadDeAiTieredOverrides(...args),
     saveDeAiTieredOverrides: (...args: unknown[]) => mocks.saveDeAiTieredOverrides(...args),
+  }
+})
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
+  return {
+    ...actual,
     loadCraftPresetJournal: (...args: unknown[]) => mocks.loadCraftPresetJournal(...args),
     loadCustomCraftPresets: (...args: unknown[]) => mocks.loadCustomCraftPresets(...args),
     saveCustomCraftPresets: (...args: unknown[]) => mocks.saveCustomCraftPresets(...args),

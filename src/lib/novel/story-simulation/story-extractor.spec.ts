@@ -33,23 +33,23 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return { ...actual, readFile: mocks.readFile, listDirectory: mocks.listDirectory }
 })
-vi.mock("../entity-subdir-resolver", () => ({
+vi.mock("../canon/entity-subdir-resolver", () => ({
   resolveEntityPath: mocks.resolveEntityPath,
 }))
-vi.mock("@/lib/novel/soul-doc", () => ({ readSoulDoc: mocks.readSoulDoc }))
-vi.mock("@/lib/novel/character-cognition", () => ({
+vi.mock("@/lib/novel/tools/soul-doc", () => ({ readSoulDoc: mocks.readSoulDoc }))
+vi.mock("@/lib/novel/character/character-cognition", () => ({
   loadCognitionState: mocks.loadCognitionState,
 }))
-vi.mock("@/lib/novel/foreshadowing-tracker", () => ({
+vi.mock("@/lib/novel/planning/foreshadowing-tracker", () => ({
   loadForeshadowingTracker: mocks.loadForeshadowingTracker,
 }))
-vi.mock("@/lib/novel/timeline", () => ({ getTimelineEvents: mocks.getTimelineEvents }))
-vi.mock("@/lib/novel/character-state", () => ({
+vi.mock("@/lib/novel/planning/timeline", () => ({ getTimelineEvents: mocks.getTimelineEvents }))
+vi.mock("@/lib/novel/character/character-state", () => ({
   loadCharacterStates: mocks.loadCharacterStates,
   characterStatesToContextText: mocks.characterStatesToContextText,
 }))
-vi.mock("@/lib/novel/chapter-ingest", () => ({ loadSnapshot: mocks.loadSnapshot }))
-vi.mock("@/lib/novel/character-aura", () => ({
+vi.mock("@/lib/novel/chapter/chapter-ingest", () => ({ loadSnapshot: mocks.loadSnapshot }))
+vi.mock("@/lib/novel/character/character-aura", () => ({
   listCharacterAuras: mocks.listCharacterAuras,
   getCharacterAuraBindings: mocks.getCharacterAuraBindings,
   loadCharacterAuraSkillDocument: mocks.loadCharacterAuraSkillDocument,

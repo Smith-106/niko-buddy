@@ -15,6 +15,25 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.49.0-rc.1（2026-12-20）：十维工程与架构全量升级候选版（域模块化重组、Rust/TS IPC 契约代码生成、双库路由与本地混合重排默认开启、SSRF/CSP/ACL/Skill Ed25519 纵深安全加固、跨平台三端发布流水线与 CycloneDX SBOM）。
+    version: "2.49.0-rc.1",
+    date: "2026-12-20",
+    highlights: {
+      en: [
+        "Reorganized src/lib/novel/ into domain subdirectories (chapter, context, review, canon, pipeline, kernel) with 26 boundary guards, added automated Rust-to-TS IPC contract generation (187 commands, 160 DTOs), wired all 11 built-in LLM providers through ProviderRegistry, and abstracted Rust LanceDB access behind the CanonBackend trait.",
+        "Hardened the writing pipeline and RAG retrieval: enabled dual-KB routing and local Rust dense+BM25 hybrid reranking by default, switched embeddings to single-batch POST with LRU caching and AbortSignal cancellation, promoted StateDelta light checks into Track A P0 consistency gates with flashback/subject-isolation safeguards, and enforced NFKC/zero-width normalization in mechanical Anti-AI gates.",
+        "Strengthened security, privacy, and extensibility: tightened WebView CSP and moved outbound HTTP to Rust safe_http_fetch with DNS pinning against SSRF/rebinding, surfaced UI alerts on OS Keyring fallback, enforced dual-side backup secret redaction, wired MCP stdio notifications/tools/list_changed, added Ed25519 signing and symlink/junction traversal protection for skill bundles, and removed third-party updater proxy mirrors.",
+        "Upgraded engineering quality, UX, and cross-platform delivery: added typed ESLint, complexity/bundle-budget/startup-latency/dead-export/Rust-dead-code gates, complete i18n coverage across onboarding and incubator flows with zero moderate WCAG 2.1 AA violations, and a Windows/macOS/Linux release pipeline with CycloneDX 1.5 SBOM, SHA256SUMS, SLSA provenance, and automated rollback tooling.",
+      ],
+      zh: [
+        "完成架构与模块化重构：将 src/lib/novel/ 拆分为清晰域子目录（chapter / context / review / canon / pipeline / kernel）并由 26 项边界夹具守护；新增 Rust↔TS IPC 强类型契约代码生成（187 命令 + 160 DTO）并纳入 CI；全量 11 个内置 LLM Provider 接入 ProviderRegistry；Rust 侧抽象 CanonBackend trait 解耦 LanceDB 直连。",
+        "强化写作主链与检索记忆：默认开启双库路由与 Rust 本地稠密+BM25 混合重排（保留外部 /v1/rerank 扩展），落地单次批量 Embedding POST + LRU 缓存 + AbortSignal 熔断；StateDelta 轻检接入 Track A P0 阻断并补齐回忆/非主语过滤；Draft-first 五态全量落盘与锁内原子回滚闭环；Anti-AI 机械门控统一 NFKC/零宽字符清洗防绕过。",
+        "加固安全边界与生态扩展：收紧 WebView CSP 并将外联 HTTP 下沉至 Rust safe_http_fetch 执行 DNS 固定防 SSRF/DNS rebinding；Keyring 降级改为显式 UI 告警；导出/导入双侧递归脱敏；打通 MCP stdio 流水线 notifications/tools/list_changed 广播；新增 Skill Bundle Ed25519 发布者签名与符号链接/Junction 防逃逸；彻底移除第三方更新镜像。",
+        "升级工程门禁、交互体验与三端发布链：落地类型感知 ESLint、圈复杂度棘轮、包体预算、冷启动基准、死导出与 Rust 死代码守卫；补齐引导与孵化弹窗全量中英 i18n 并达成 WCAG 2.1 AA 零 moderate 违例；上线 Windows/macOS/Linux 三平台构建与清单元数据合并、CycloneDX 1.5 SBOM、SLSA 构建溯源证明及自动回滚脚本。",
+      ],
+    },
+  },
+  {
     // 2.48.2（2026-12-18）：v2.48.0/v2.48.1 完整交付与云端桌面烟测/单测稳定性收口补丁版（对齐桌面烟测 writer_plugin 1.6.0 与 MCP Profile 工具矩阵，消除批量去AI味中止单测 50ms 时序竞态）。
     version: "2.48.2",
     date: "2026-12-18",
@@ -1400,12 +1419,12 @@ export const ENTRIES: ChangelogEntry[] = [
     date: "2026-10-01",
     highlights: {
       en: [
-        "Nine-Round Eval Remediation Chain (R8-R14): wish-drive full i18n, per-project journal TTL with single-source sanitize, en zero-CJK, machine-readable violation codes; scores R10 (8.0) to R14 (10.0 all six dimensions).",
+        "Nine-Round Internal Remediation Chain (R8-R14): wish-drive full i18n, per-project journal TTL with single-source sanitize, en zero-CJK, machine-readable violation codes (historical internal review rounds; current quality is governed by automated gates).",
         "Dependency audit gate back to zero: npm audit fix cleared 1 high (brace-expansion) + dompurify + hono advisories.",
         "Verified: tsc --build 0 errors; eslint 0 errors; boundaries 4/4 passed; full vitest 14439 passed + 2 pre-existing real-llm failures (upstream HTTP 426, stash-baseline-identical).",
       ],
       zh: [
-        "九轮评估整改链（R8→R14）：wish 全 i18n、per-project journal TTL 单源 sanitize、en 零 CJK、违规码仅机读；评分 R10（8.0）→ R14（六维全 10）。",
+        "九轮内部整改链（R8→R14）：wish 全 i18n、per-project journal TTL 单源 sanitize、en 零 CJK、违规码仅机读（历史内部复盘轮次记录，现行质量以自动化工程门禁为准）。",
         "依赖审计门归零：npm audit fix 清除 1 high（brace-expansion）+ dompurify + hono 漏洞。",
         "验证：tsc --build 0 错误；eslint 0 错误；boundaries probe 4/4 全部通过；全量测试 14439 通过 + 2 预存 real-llm 失败（上游 HTTP 426，与 stash 基线同签名）。",
       ],
@@ -1417,12 +1436,12 @@ export const ENTRIES: ChangelogEntry[] = [
     highlights: {
       en: [
         "God-Object Split Sprint: 7 pure-function submodules peeled from context-engine / deep-chapter-generation / chapter-ingest / chat-panel / story-simulation-view (-396 lines, byte-identical moves with diff verification).",
-        "Six-Round Multi-Dimensional Eval Convergence: R1 (7.2) to R6 (9.75) with dev 10 / editor-UX 10 / QA 10; full regression green every round.",
+        "Six-Round Internal Regression Remediation (R1-R6): error boundary, welcome quick-start, demo template, and troubleshooting docs; full regression green every round.",
         "Verified: tsc --build 0 errors; eslint 0 errors; boundaries 4/4 passed; full vitest 1098 files / 14406 tests green.",
       ],
       zh: [
         "巨石拆分专轮：自 context-engine / deep-chapter-generation / chapter-ingest / chat-panel / story-simulation-view 剥离 7 个纯函数子模块（-396 行，逐字搬运 + diff 校验）。",
-        "六轮多维评估收敛：R1（7.2）→ R6（9.75），软件开发 10 / 编辑·UX 10 / 质量 QA 10，每轮回归全绿。",
+        "六轮内部回归整改（R1→R6）：补齐内容区 ErrorBoundary、欢迎屏首步直达、小说演示模板与常见坑文档，每轮回归全绿。",
         "验证：tsc --build 0 错误；eslint 0 错误；boundaries probe 4/4 全部通过；全量测试 1098 文件 / 14406 用例全绿。",
       ],
     },
@@ -1436,15 +1455,15 @@ export const ENTRIES: ChangelogEntry[] = [
         "Local SLM Epistemic Guard: integrated lightweight on-device Ollama small language model verification against narrative omniscience leaks and privacy boundary violations.",
         "Rust End-Device Idle Vector Compaction: implemented low-priority background LanceDB vector index compaction, garbage collection, and defragmentation on the Rust native backend.",
         "Autonomous Campaign Incubator: introduced autonomous project incubation dialog, automated outline deconstruction and distribution, and cruise campaign continuous scheduling.",
-        "Full Lifecycle Standards & 100% Coverage: implemented ISO/IEC 12207 disposal process, ISO 25010/25059 AI software quality metrics exporter, and reached 100% test coverage across core narrative simulation and mesh UI panels.",
-        "Verified: tsc --build 0 errors; eslint 0 errors; boundaries 4/4 passed; vitest coverage 100% stmts/branch/funcs/lines.",
+        "Lifecycle Standards & Focused Module Coverage: implemented ISO/IEC 12207 disposal process and ISO 25010/25059 quality metrics exporter, and added full unit coverage for the newly introduced narrative simulation and Multi-POV mesh modules.",
+        "Verified: tsc --build 0 errors; eslint 0 errors; boundaries 4/4 passed; focused simulation & mesh suites green (global repository coverage remains governed by scripts/coverage-baseline.json ratchet).",
       ],
       zh: [
         "多主角并行织网视图架构 (Multi-POV Mesh)：支持不同角色支线的独立前情切片与视窗隔离、时空相近场景交汇对撞检测与视点交汇对齐包生成。",
         "端侧轻量 SLM 穿帮极速初筛：接入本地 Ollama/轻量模型，在草稿初成期快速核查角色认知视窗边界，杜绝全知视角与隐秘剧情外泄。",
         "Rust 端侧闲时自适应压实机制：在 Rust 原生后端建立低优先级闲时自适应 LanceDB 向量索引压实、碎片整理与垃圾回收。",
         "自主孵化器与长程战役调度：新增项目自主孵化工作台、大纲自动解构分发器与连写下一章操作，健全三权分立与用户写入锁机制。",
-        "全生命周期标准体系与 100% 满分覆盖率：落地 ISO/IEC 12207 软件处置过程与 ISO 25010/25059 质量度量导出器，达成核心主链与织网组件测试 100% 覆盖率（语句/分支/函数/行全满分）。",
+        "生命周期标准框架与新增模块覆盖补齐：落地 ISO/IEC 12207 软件处置过程与 ISO 25010/25059 质量度量导出器，为本批次新增叙事推演与多视点织网模块补齐单元测试覆盖（全仓覆盖率以 scripts/coverage-baseline.json 棘轮实测为准）。",
         "验证：tsc --build 0 错误；eslint 0 错误；boundaries probe 4/4 全部通过；全量测试全绿。",
       ],
     },
@@ -1532,18 +1551,18 @@ export const ENTRIES: ChangelogEntry[] = [
     date: "2026-09-19",
     highlights: {
       en: [
-        "ISO/IEC 25010:2023 all 5/5 — 9 characteristics / 38 subcharacteristics fully re-scored to maximum, with evidence doc family on disk (functional-completeness/performance/reliability/flexibility/safety).",
+        "ISO/IEC 25010:2023 internal self-assessment checklist & evidence doc family recorded on disk (functional-completeness/performance/reliability/flexibility/safety); historical internal rubric notes only, superseded by automated engineering gates and independent external audits.",
         "Maintainability analysability tooling: scripts/impact-analysis.mjs static fan-in/fan-out/symbol-ref/risk analysis; ipc-contract.spec.ts contract test (60+ commands snake_case + top-level camelCase).",
         "Interaction capability boost: welcome-screen shows a 3-step quick-start card when no project exists (learnability/self-descriptiveness); audit chain cryptographized (SHA-256 prevHash/entryHash + timestamp/actor, business-field idempotent).",
         "ISO/IEC/IEEE 29148 requirements engineering: 22+ REQ/NFR frontmatter completed (version/owner/risk/difficulty); centralized SRS at .workflow/srs/SRS-niko-buddy.md + NFR-usability-001.",
-        "ISO/IEC/IEEE 26531/14764/12207/21840 assessments all pass: CCMS content management / software maintenance / lifecycle processes 30/30 / SoS governance.",
+        "ISO/IEC/IEEE 26531/14764/12207/21840 internal checklist notes recorded (CCMS content management / maintenance / lifecycle / SoS; historical internal self-check notes only, superseded by automated engineering gates).",
       ],
       zh: [
-        "ISO/IEC 25010:2023 全项 5/5——9 特性 38 子特性全部满分重评，配套证据文档族落盘（功能完备性/性能/可靠性/灵活性/安全性）。",
+        "ISO/IEC 25010:2023 内部自评清单与证据文档族落盘（功能完备性/性能/可靠性/灵活性/安全性）；属历史内部自查记录，现行质量以自动化工程门禁与独立复核为准。",
         "可维护性 analysability 工具：scripts/impact-analysis.mjs 静态扇入/扇出/符号引用/风险评分；ipc-contract.spec.ts 契约测试（60+ 命令 snake_case + 顶层 camelCase）。",
         "交互能力补强：welcome-screen 首次无项目显示 3 步快速上手引导；审计链密码学化（SHA-256 链式 prevHash/entryHash + timestamp/actor，业务字段幂等）。",
         "ISO/IEC/IEEE 29148 需求工程：22+ REQ/NFR frontmatter 全属性（version/owner/risk/difficulty）；集中 SRS .workflow/srs/SRS-niko-buddy.md + NFR-usability-001。",
-        "ISO/IEC/IEEE 26531/14764/12207/21840 评估全过：CCMS 内容管理 / 软件维护 / 生命周期过程 30/30 / SoS 治理。",
+        "ISO/IEC/IEEE 26531/14764/12207/21840 内部自查清单落盘（CCMS 内容管理 / 软件维护 / 生命周期 / SoS；属历史内部自查记录，现行质量以自动化工程门禁为准）。",
       ],
     },
   },

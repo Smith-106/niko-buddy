@@ -7,7 +7,7 @@
  * extension, computes destination paths, and builds the markdown
  * snippet for the LLM source context.
  */
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { getFileName, normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
@@ -67,8 +67,7 @@ export async function extractAndSaveSourceImages(
   const pp = normalizePath(projectPath)
   const sp = normalizePath(sourcePath)
   const fileName = getFileName(sp)
-  /* v8 ignore next */
-  const ext = fileName.split(".").pop()?.toLowerCase() ?? ""
+  const ext = fileName.split(".").pop()!.toLowerCase()
 
   const isPdf = (PDF_EXTENSIONS as readonly string[]).includes(ext)
   const isOffice = (OFFICE_EXTENSIONS as readonly string[]).includes(ext)
@@ -94,17 +93,16 @@ export async function extractAndSaveSourceImages(
       }
     }
     try {
-      const images = await invoke<unknown[]>(
+      const images = await invokeTyped(
         isPdf ? "extract_and_save_pdf_images_cmd" : "extract_and_save_office_images_cmd",
         { sourcePath: sp, destDir, relTo },
       )
       return images.filter((it): it is SavedImage => {
         if (!it || typeof it !== "object") return false
-        const obj = it as Record<string, unknown>
         return (
-          typeof obj.index === "number" &&
-          typeof obj.relPath === "string" &&
-          typeof obj.absPath === "string"
+          typeof it.index === "number" &&
+          typeof it.relPath === "string" &&
+          typeof it.absPath === "string"
         )
       })
     } finally {
@@ -160,8 +158,7 @@ export function buildImageMarkdownSection(
 
   for (const key of ordered) {
     lines.push(`### ${key}`, "")
-    /* v8 ignore next */
-    for (const img of byPage.get(key) ?? []) {
+    for (const img of byPage.get(key)!) {
       const caption = captionsBySha?.get(img.sha256)
       const alt = caption ? sanitise(caption) : ""
       lines.push(`![${alt}](${img.relPath})`)

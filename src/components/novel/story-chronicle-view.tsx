@@ -16,20 +16,9 @@ import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { EditorialStudioBody } from "@/components/ui/editorial-studio-shell"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  deleteTimelineEntry,
-  findChapterFileByNumber,
-  loadBookRulesReadOnly,
-  loadTimeline,
-  loadWorldBlueprint,
-  saveTimelineCalendar,
-  upsertTimelineEntry,
-  type BookRules,
-  type StoryCalendarConfig,
-  type TimelineEntry,
-  type TimelineFile,
-  type WorldBlueprint,
-} from "@/lib/novel"
+import { loadBookRulesReadOnly, loadWorldBlueprint, type BookRules, type WorldBlueprint } from "@/lib/novel/canon"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { deleteTimelineEntry, loadTimeline, saveTimelineCalendar, upsertTimelineEntry, type StoryCalendarConfig, type TimelineEntry, type TimelineFile } from "@/lib/novel/memory"
 import { parseWorldTimelineEvents } from "./world-history-timeline"
 import {
   buildChronicleKpis,

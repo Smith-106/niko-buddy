@@ -3,14 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest"
-import type { DeepChapterDecisionGate, DeepChapterDecisionGates } from "../deep-chapter-decision-gates"
-import type { NovelReviewResult } from "../review-adapter"
+import type { DeepChapterDecisionGate, DeepChapterDecisionGates } from "../chapter/deep-chapter-decision-gates"
+import type { NovelReviewResult } from "../review/review-adapter"
 import {
   SIX_REVIEW_DIMENSIONS,
   SIX_REVIEW_DIMENSION_ORDER,
   type DimensionReviewResult,
   type SixReviewDimensionKey,
-} from "../dimension-review-adapter"
+} from "../review/dimension-review-adapter"
 import {
   buildOptimizationRevisionBrief,
   compareOptimizationSnapshots,

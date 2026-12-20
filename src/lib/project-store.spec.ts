@@ -121,8 +121,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/project-meta", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/project-meta")>()
+vi.mock("@/lib/novel/kernel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/kernel")>()
   return {
     ...actual,
       loadNovelProjectMeta: mocks.loadNovelProjectMeta,
@@ -751,7 +751,7 @@ describe("novel config", () => {
     expect(c.entityBoostWeight).toBe(1)
     expect(c.communitySummaryInterval).toBe(1)
     expect(c.autoIngestOnSave).toBe(true)
-    expect(c.sceneBreakdownEnabled).toBe(false)
+    expect(c.sceneBreakdownEnabled).toBe(true)
     expect(c.relatedChaptersEnabled).toBe(true)
     expect(c.reviewReasoningEffort).toBe("high")
   })
@@ -1392,7 +1392,7 @@ describe("P0-1: loadNovelConfig / saveNovelConfig 保留主控 opt-in 开关与�
     expect(sanitized?.mainControlMaxRounds).toBe(48)
     expect(sanitized?.mainControlAutonomyMode).toBe("standard")
     expect(sanitized?.routeShellMode).toBeUndefined()
-    expect(sanitized?.antiAiMode).toBeUndefined()
+    expect(sanitized?.antiAiMode).toBe("warn")
     expect(sanitized?.enableAntigravitySubagentTool).toBe(false)
   })
 })

@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { AcpPendingPermission } from "@/lib/antigravity-acp-client"
 import type { MechanicalGateCompactReport } from "@/lib/mcp/mechanical-gate"
-import type { DeepChapterDecisionGates } from "@/lib/novel"
+import type { DeepChapterDecisionGates } from "@/lib/novel/chapter"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import {

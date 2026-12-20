@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { clipText } from "./clip-text"
+import { clipText } from "./kernel/clip-text"
 import {
   SAFETY_INVARIANTS,
   assertInvariantsNotDisabled,

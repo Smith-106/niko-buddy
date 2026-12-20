@@ -33,8 +33,8 @@ const mocks = vi.hoisted(() => ({
   runProjectDoctor: vi.fn(),
 }))
 
-vi.mock("@/lib/novel/doctor", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/doctor")>()
+vi.mock("@/lib/novel/governance/doctor", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/governance/doctor")>()
   // 默认委派真实实现；单个用例可用 mockResolvedValueOnce 覆盖（句柄从 hoisted 取，
   // 避免在 spec 体内 import novel 模块 —— boundaries 规则不允许 components/novel → novel）。
   mocks.runProjectDoctor.mockImplementation(actual.runProjectDoctor)

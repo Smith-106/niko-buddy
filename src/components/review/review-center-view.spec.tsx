@@ -112,8 +112,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/start-six-dimension-review-run", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/start-six-dimension-review-run")>()
+vi.mock("@/lib/novel/review/start-six-dimension-review-run", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/start-six-dimension-review-run")>()
   return {
     ...actual,
       startSixDimensionReviewRun: mocks.startSixDimensionReviewRun,

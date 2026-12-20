@@ -10,13 +10,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
 
 // 从新的skill文件导入默认规则
 import defaultDeAiSkill from "../../../skills/de-ai-writing/SKILL.md?raw"
-import {
-  TIERED_DEAI_TABLE,
-  computeTieredDeAiStats,
-  createEmptyDeAiTieredOverrides,
-  loadDeAiTieredOverrides,
-  saveDeAiTieredOverrides,
-} from "@/lib/novel"
+import { TIERED_DEAI_TABLE, computeTieredDeAiStats, createEmptyDeAiTieredOverrides, loadDeAiTieredOverrides, saveDeAiTieredOverrides } from "@/lib/novel/de-ai"
 import type { TieredDeAiCategory, TieredDeAiEntry, TieredDeAiTier } from "@/lib/novel/de-ai"
 
 const DEFAULT_DE_AI_SKILL = defaultDeAiSkill.trim()
@@ -192,8 +186,6 @@ function useDeAiTieredState(
   }, [entries, filterTier, searchTerm])
 
   async function loadTieredOverrides() {
-    /* v8 ignore next */
-    if (!projectPath) return
     const overrides = await loadDeAiTieredOverrides(projectPath)
     setEntries(overrides ? mergeTieredOverridesIntoEntries(overrides) : toEditableEntries(TIERED_DEAI_TABLE))
   }

@@ -8,16 +8,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
 import { KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts"
+import {
+  readOnboardingForceExpand,
+  recordOnboardingCompleted,
+  resetWelcomeWizardStorage,
+} from "@/lib/onboarding-funnel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { UsageGuideSection } from "./usage-guide-section"
 
 const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string) => key),
+  language: "zh-CN",
 }))
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: mocks.t }),
+  useTranslation: () => ({ t: mocks.t, i18n: { language: mocks.language } }),
 }))
 
 vi.mock("../resource-link", () => ({
@@ -28,11 +34,14 @@ vi.mock("../resource-link", () => ({
 
 beforeEach(() => {
   mocks.t.mockClear()
+  mocks.language = "zh-CN"
+  resetWelcomeWizardStorage()
   useWikiStore.setState({ activeView: "settings" })
 })
 
 afterEach(() => {
   cleanup()
+  resetWelcomeWizardStorage()
 })
 
 describe("UsageGuideSection", () => {
@@ -81,5 +90,52 @@ describe("UsageGuideSection", () => {
     expect(btn).toHaveTextContent("settings.sections.usageGuide.openHelp")
     fireEvent.click(btn)
     expect(useWikiStore.getState().activeView).toBe("help")
+  })
+
+  it("exposes always-visible onboarding reset, completion rate stats, and local opt-in switch", () => {
+    recordOnboardingCompleted()
+    render(<UsageGuideSection />)
+    expect(screen.getByTestId("usage-guide-onboarding")).toBeInTheDocument()
+    expect(screen.getByTestId("usage-guide-onboarding-stats")).toHaveTextContent(
+      "settings.sections.usageGuide.onboardingRate",
+    )
+
+    fireEvent.click(screen.getByTestId("usage-guide-onboarding-reset"))
+    expect(readOnboardingForceExpand()).toBe(true)
+
+    const toggle = screen.getByTestId("usage-guide-onboarding-optin")
+    expect(toggle).toHaveAttribute("role", "switch")
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-checked", "false")
+    expect(screen.getByTestId("usage-guide-onboarding-stats")).toHaveTextContent(
+      "settings.sections.usageGuide.onboardingOptedOut",
+    )
+
+    // Re-enabling shows onboardingRateNone before any new completion/skip
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByTestId("usage-guide-onboarding-stats")).toHaveTextContent(
+      "settings.sections.usageGuide.onboardingRateNone",
+    )
+  })
+
+  it("switches external documentation URLs to English docs-site when i18n language is en", () => {
+    mocks.language = "en"
+    render(<UsageGuideSection />)
+    expect(screen.getByTestId("usage-guide-zh-docs-notice")).toBeInTheDocument()
+    const openLinks = screen.getAllByText("settings.sections.usageGuide.open")
+    expect(openLinks[0].closest("a")).toHaveAttribute(
+      "href",
+      "https://smith-106.github.io/niko-buddy/quickstart/",
+    )
+    expect(openLinks[1].closest("a")).toHaveAttribute(
+      "href",
+      "https://smith-106.github.io/niko-buddy/features/writing-workspace/",
+    )
+    expect(openLinks[2].closest("a")).toHaveAttribute(
+      "href",
+      "https://smith-106.github.io/niko-buddy/features/continuity-engine/",
+    )
   })
 })

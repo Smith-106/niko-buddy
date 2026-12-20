@@ -8,7 +8,7 @@
  * 与 TS loader（`style-exemplars-loader.ts`，供 contextPack 注入用）两端读写
  * 同一文件 — HARD-1 真源是文件本身，非两份状态。
  */
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 /** exemplar 标记类型枚举（与 Rust VALID_MARK_TYPES + TS loader 一致，PAT-G2 镜像）。 */
 export type StyleExemplarMarkType = "style" | "voice" | "pacing" | "thrill" | "pull" | "consistency"
@@ -41,7 +41,20 @@ export async function markStyleExemplarViaRust(
   projectPath: string,
   mark: MarkStyleExemplarInput,
 ): Promise<void> {
-  return invoke<void>("mark_style_exemplar", { projectPath, mark })
+  return invokeTyped("mark_style_exemplar", { projectPath, mark })
+}
+
+const VALID_STYLE_EXEMPLAR_MARK_TYPES: ReadonlySet<string> = new Set<StyleExemplarMarkType>([
+  "style",
+  "voice",
+  "pacing",
+  "thrill",
+  "pull",
+  "consistency",
+])
+
+function normalizeMarkType(raw: string): StyleExemplarMarkType {
+  return VALID_STYLE_EXEMPLAR_MARK_TYPES.has(raw) ? (raw as StyleExemplarMarkType) : "style"
 }
 
 /**
@@ -52,7 +65,15 @@ export async function markStyleExemplarViaRust(
 export async function loadStyleExemplarsViaRust(
   projectPath: string,
 ): Promise<StyleExemplarRecord[]> {
-  return invoke<StyleExemplarRecord[]>("load_style_exemplars", { projectPath })
+  const rows = await invokeTyped("load_style_exemplars", { projectPath })
+  return rows.map((row) => ({
+    exemplarId: row.exemplarId,
+    chapterId: row.chapterId,
+    text: row.text,
+    markType: normalizeMarkType(row.markType),
+    ...(row.note != null ? { note: row.note } : {}),
+    createdAt: row.createdAt,
+  }))
 }
 
 /** 删除单条 style exemplar 的输入负载（UI → Rust）。 */
@@ -71,5 +92,5 @@ export async function deleteStyleExemplarViaRust(
   projectPath: string,
   exemplarId: string,
 ): Promise<void> {
-  return invoke<void>("delete_style_exemplar", { projectPath, exemplarId })
+  return invokeTyped("delete_style_exemplar", { projectPath, exemplarId })
 }

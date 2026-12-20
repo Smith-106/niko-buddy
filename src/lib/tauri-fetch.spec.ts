@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   assertSafeUrl,
+  createRustSafeHttpFetch,
   getGuardedBrowserFetch,
   getHttpFetch,
   getTauriPluginFetch,
@@ -18,12 +19,6 @@ import {
  * the module with a stubbed `window` (vi.resetModules) in the dedicated
  * describe block below.
  */
-
-const pluginFetchMock = vi.hoisted(() => vi.fn())
-
-vi.mock("@tauri-apps/plugin-http", () => ({
-  fetch: pluginFetchMock,
-}))
 
 const nativeFetch = globalThis.fetch
 
@@ -247,10 +242,25 @@ describe("getHttpFetch (node runtime)", () => {
 })
 
 describe("getHttpFetch (Tauri bridge present)", () => {
-  it("routes through the Tauri HTTP plugin when __TAURI_INTERNALS__ exists", async () => {
-    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+  it("routes through DNS-pinned Rust safe_http_request when __TAURI_INTERNALS__.invoke exists", async () => {
+    const invokeStub = vi.fn(async (_cmd: string, args: { onEvent?: { onmessage?: (ev: unknown) => void } }) => {
+      args.onEvent?.onmessage?.({
+        event: "headers",
+        status: 200,
+        statusText: "OK",
+        finalUrl: "https://api.example.com/x",
+        headers: [["content-type", "text/plain"]],
+      })
+      args.onEvent?.onmessage?.({ event: "chunk", dataBase64: btoa("rust-safe") })
+      args.onEvent?.onmessage?.({ event: "end" })
+    })
+    vi.stubGlobal("window", {
+      __TAURI_INTERNALS__: {
+        invoke: invokeStub,
+        transformCallback: (cb: unknown) => cb,
+      },
+    })
     vi.resetModules()
-    pluginFetchMock.mockResolvedValue(new Response("plugin"))
 
     const mod = await import("./tauri-fetch")
     mod.resetHttpFetchForTests()
@@ -258,33 +268,29 @@ describe("getHttpFetch (Tauri bridge present)", () => {
     const res = await httpFetch("https://api.example.com/x")
 
     expect(res).toBeInstanceOf(Response)
-    expect(pluginFetchMock).toHaveBeenCalledWith("https://api.example.com/x", {
-      maxRedirections: 0,
-    })
+    expect(await res.text()).toBe("rust-safe")
+    expect(invokeStub).toHaveBeenCalledTimes(1)
+    expect(invokeStub.mock.calls[0]?.[0]).toBe("safe_http_fetch")
+    expect(invokeStub.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        req: expect.objectContaining({ url: "https://api.example.com/x" }),
+      }),
+    )
   })
 
-  it("falls back to the platform fetch when the plugin import fails", async () => {
+  it("falls back to guarded browser fetch when __TAURI_INTERNALS__ lacks invoke", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
     vi.resetModules()
-    vi.doMock("@tauri-apps/plugin-http", () => {
-      throw new Error("plugin module load failed")
-    })
     const fetchStub = vi.fn(async () => new Response("native"))
     vi.stubGlobal("fetch", fetchStub)
 
-    try {
-      const mod = await import("./tauri-fetch")
-      mod.resetHttpFetchForTests()
-      const httpFetch = await mod.getHttpFetch()
-      const res = await httpFetch("https://api.example.com/x")
+    const mod = await import("./tauri-fetch")
+    mod.resetHttpFetchForTests()
+    const httpFetch = await mod.getHttpFetch()
+    const res = await httpFetch("https://api.example.com/x")
 
-      expect(res).toBeInstanceOf(Response)
-      expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", { redirect: "manual" })
-    } finally {
-      vi.doMock("@tauri-apps/plugin-http", () => ({
-        fetch: pluginFetchMock,
-      }))
-    }
+    expect(res).toBeInstanceOf(Response)
+    expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", { redirect: "manual" })
   })
 })
 
@@ -542,17 +548,15 @@ describe("manual 3xx redirect SSRF guard", () => {
     expect(fetchPlainGet.mock.calls[1]?.[1]).toEqual({ redirect: "manual" })
     expect(fetchPlainGet.mock.calls[2]?.[1]).toEqual({ method: "GET", redirect: "manual" })
 
-    // 5. Tauri plugin path passes maxRedirections: 0 on every hop without mutating callerInit
+    // 5. Fallback guarded fetch when __TAURI_INTERNALS__ lacks invoke enforces redirect: "manual" without mutating callerInit
     vi.unstubAllGlobals()
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
-    vi.doMock("@tauri-apps/plugin-http", () => ({
-      fetch: pluginFetchMock,
-    }))
-    vi.resetModules()
-    pluginFetchMock.mockReset()
-    pluginFetchMock
+    const fallbackFetchMock = vi
+      .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: "/v2" } }))
       .mockResolvedValueOnce(new Response("tauri-ok", { status: 200 }))
+    vi.stubGlobal("fetch", fallbackFetchMock)
+    vi.resetModules()
     const mod = await import("./tauri-fetch")
     mod.resetHttpFetchForTests()
     const tauriFetch = await mod.getHttpFetch()
@@ -560,14 +564,14 @@ describe("manual 3xx redirect SSRF guard", () => {
     const tauriRes = await tauriFetch("https://api.example.com/v1", tauriCallerInit)
     expect(await tauriRes.text()).toBe("tauri-ok")
     expect(tauriCallerInit).toEqual({ method: "POST", body: '{"k":1}' })
-    expect(pluginFetchMock).toHaveBeenNthCalledWith(1, "https://api.example.com/v1", {
+    expect(fallbackFetchMock).toHaveBeenNthCalledWith(1, "https://api.example.com/v1", {
       method: "POST",
       body: '{"k":1}',
-      maxRedirections: 0,
+      redirect: "manual",
     })
-    expect(pluginFetchMock).toHaveBeenNthCalledWith(2, "https://api.example.com/v2", {
+    expect(fallbackFetchMock).toHaveBeenNthCalledWith(2, "https://api.example.com/v2", {
       method: "GET",
-      maxRedirections: 0,
+      redirect: "manual",
     })
   })
 
@@ -587,20 +591,18 @@ describe("manual 3xx redirect SSRF guard", () => {
     expect(getGuardedBrowserFetch()).toBeUndefined()
   })
 
-  it("W13 A-20: getTauriPluginFetch loads plugin-http with URL/redirect guard and leaves getHttpFetch cache untouched", async () => {
+  it("W13 A-20: getTauriPluginFetch routes via guarded fetch / safe_http_request and leaves getHttpFetch cache untouched", async () => {
     vi.stubGlobal("window", {})
-    pluginFetchMock.mockReset()
-    pluginFetchMock.mockResolvedValueOnce(new Response("plugin-direct", { status: 200 }))
-    const browserSpy = vi.fn(async () => new Response("browser", { status: 200 }))
+    const browserSpy = vi.fn(async () => new Response("browser-guarded", { status: 200 }))
     vi.stubGlobal("fetch", browserSpy)
     resetHttpFetchForTests()
 
     const directFetch = await getTauriPluginFetch()
     const res = await directFetch("https://api.example.com/telemetry", { method: "POST" })
-    expect(await res.text()).toBe("plugin-direct")
-    expect(pluginFetchMock).toHaveBeenCalledWith("https://api.example.com/telemetry", {
+    expect(await res.text()).toBe("browser-guarded")
+    expect(browserSpy).toHaveBeenCalledWith("https://api.example.com/telemetry", {
       method: "POST",
-      maxRedirections: 0,
+      redirect: "manual",
     })
 
     expect(() => directFetch("http://169.254.169.254/latest/meta-data")).toThrow(/\[SEC-02\]/)
@@ -608,8 +610,8 @@ describe("manual 3xx redirect SSRF guard", () => {
 
     const httpFetch = await getHttpFetch()
     const browserRes = await httpFetch("https://api.example.com/browser")
-    expect(await browserRes.text()).toBe("browser")
-    expect(browserSpy).toHaveBeenCalledTimes(1)
+    expect(await browserRes.text()).toBe("browser-guarded")
+    expect(browserSpy).toHaveBeenCalledTimes(2)
   })
 
   it("ADR-005 DEC-R4: 跨源 3xx 重定向自动剥离 Authorization / Proxy-Authorization / Cookie，同源保留", async () => {
@@ -702,5 +704,256 @@ describe("manual 3xx redirect SSRF guard", () => {
     const sameHop2Headers = new Headers(fetchSame.mock.calls[1]?.[1]?.headers)
     expect(sameHop2Headers.get("authorization")).toBe("Bearer keep-same-origin")
     expect(sameHop2Headers.get("cookie")).toBe("sid=keep")
+  })
+
+  it("P1-3: createRustSafeHttpFetch routes desktop requests through DNS-pinned Rust safe_http_fetch with streaming & abort", async () => {
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({
+      Channel: class MockChannel<T> {
+        onmessage: ((msg: T) => void) | null = null
+      },
+      invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "safe_http_cancel") return true
+        if (cmd === "safe_http_fetch") {
+          const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+          ch.onmessage?.({
+            event: "headers",
+            status: 200,
+            statusText: "OK",
+            finalUrl: "https://api.example.com/stream",
+            headers: [["content-type", "text/event-stream"]],
+          })
+          ch.onmessage?.({
+            event: "chunk",
+            dataBase64: btoa("data: hello\n\n"),
+          })
+          ch.onmessage?.({ event: "end" })
+          return undefined
+        }
+        throw new Error(`unexpected cmd: ${cmd}`)
+      }),
+    }))
+
+    const rustFetch = createRustSafeHttpFetch()
+    const res = await rustFetch("https://api.example.com/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: '{"ping":1}',
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("content-type")).toBe("text/event-stream")
+    expect(await res.text()).toBe("data: hello\n\n")
+
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(
+      rustFetch("https://api.example.com/stream", { signal: aborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" })
+  })
+
+  it("P1-3b: createRustSafeHttpFetch covers body types, 204, stream cancel, mid-flight abort, error events, and getTauriPluginFetch fallbacks", async () => {
+    const invokeMock = vi.fn()
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({
+      Channel: class MockChannel<T> {
+        onmessage: ((msg: T) => void) | null = null
+      },
+      invoke: invokeMock,
+    }))
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const freshFetchMod = await import("./tauri-fetch")
+      const rustFetch = freshFetchMod.createRustSafeHttpFetch()
+
+      // 1) All body encodings + invalid header warning + 204 null body + URL/Request input
+      invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "safe_http_fetch") {
+          const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+          ch.onmessage?.({
+            event: "headers",
+            status: 204,
+            statusText: "No Content",
+            finalUrl: "https://api.example.com/ok",
+            headers: [["bad header name", "x"], ["x-ok", "1"]],
+          })
+          // Duplicate headers event is ignored
+          ch.onmessage?.({
+            event: "headers",
+            status: 200,
+            statusText: "OK",
+            finalUrl: "https://api.example.com/ok",
+            headers: [],
+          })
+          return undefined
+        }
+        return true
+      })
+
+      const bodies: Array<RequestInit["body"]> = [
+        new Uint8Array([65, 66]),
+        new Uint8Array(0),
+        new Uint8Array([67, 68]).buffer,
+        new DataView(new Uint8Array([69, 70]).buffer),
+        new URLSearchParams({ a: "1" }),
+        new Blob(["blob-body"]),
+        123 as unknown as BodyInit,
+      ]
+      for (const body of bodies) {
+        const r = await rustFetch(new URL("https://api.example.com/ok"), { method: "POST", body })
+        expect(r.status).toBe(204)
+      }
+      const reqWithBody = new Request("https://api.example.com/ok", {
+        method: "POST",
+        headers: { "x-req": "1" },
+        body: "from-request",
+      })
+      const rReq = await rustFetch(reqWithBody)
+      expect(rReq.status).toBe(204)
+
+      // 2) Live streaming chunk + empty base64 + end after reader attached, plus cancel path
+      let activeChannel: { onmessage?: (msg: unknown) => void } | null = null
+      invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "safe_http_cancel") throw new Error("cancel failed")
+        if (cmd === "safe_http_fetch") {
+          activeChannel = args?.onEvent as { onmessage?: (msg: unknown) => void }
+          activeChannel.onmessage?.({
+            event: "headers",
+            status: 200,
+            statusText: "OK",
+            finalUrl: "https://api.example.com/live",
+            headers: [],
+          })
+          return undefined
+        }
+        return true
+      })
+      const liveRes = await rustFetch("https://api.example.com/live")
+      const reader = liveRes.body!.getReader()
+      activeChannel!.onmessage?.({ event: "chunk", dataBase64: "" })
+      activeChannel!.onmessage?.({ event: "chunk", dataBase64: btoa("hi") })
+      activeChannel!.onmessage?.({ event: "end" })
+      activeChannel!.onmessage?.({ event: "chunk", dataBase64: btoa("ignored") })
+      activeChannel!.onmessage?.({ event: "end" })
+      const c1 = await reader.read()
+      const c2 = await reader.read()
+      const c3 = await reader.read()
+      expect(c1.value?.length).toBe(0)
+      expect(new TextDecoder().decode(c2.value)).toBe("hi")
+      expect(c3.done).toBe(true)
+
+      // 3) Reader cancel triggers safe_http_cancel (and logs warn on rejection)
+      const cancelRes = await rustFetch("https://api.example.com/live")
+      await cancelRes.body!.cancel("stop")
+
+      // 4) Error event BEFORE stream read (pendingError)
+      invokeMock.mockImplementationOnce(async (_cmd: string, args?: Record<string, unknown>) => {
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        ch.onmessage?.({ event: "headers", status: 200, statusText: "OK", finalUrl: "https://api.example.com/err", headers: [] })
+        ch.onmessage?.({ event: "error", message: "mid-stream-fail" })
+        return undefined
+      })
+      const errRes = await rustFetch("https://api.example.com/err")
+      await expect(errRes.text()).rejects.toThrow("mid-stream-fail")
+
+      // 5) Error event BEFORE headers (rejects promise)
+      invokeMock.mockImplementationOnce(async (_cmd: string, args?: Record<string, unknown>) => {
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        ch.onmessage?.({ event: "error", message: "" })
+        return undefined
+      })
+      await expect(rustFetch("https://api.example.com/err")).rejects.toThrow("network error")
+
+      // 6) Mid-flight AbortSignal before headers and after headers
+      const acBefore = new AbortController()
+      let markSlowStarted!: () => void
+      const slowStarted = new Promise<void>((r) => { markSlowStarted = r })
+      invokeMock.mockImplementationOnce(() => {
+        markSlowStarted()
+        return new Promise(() => {})
+      })
+      const pBefore = rustFetch("https://api.example.com/slow", { signal: acBefore.signal })
+      await slowStarted
+      acBefore.abort()
+      await expect(pBefore).rejects.toMatchObject({ name: "AbortError" })
+
+      const acAfter = new AbortController()
+      invokeMock.mockImplementationOnce(async (_cmd: string, args?: Record<string, unknown>) => {
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        ch.onmessage?.({ event: "headers", status: 200, statusText: "OK", finalUrl: "https://api.example.com/slow", headers: [] })
+        return undefined
+      })
+      const slowRes = await rustFetch("https://api.example.com/slow", { signal: acAfter.signal })
+      const slowReader = slowRes.body!.getReader()
+      invokeMock.mockRejectedValueOnce(new Error("cancel abort fail"))
+      acAfter.abort()
+      await expect(slowReader.read()).rejects.toMatchObject({ name: "AbortError" })
+
+      // 7) invoke("safe_http_fetch") rejects with AbortError, Error, and non-Error string
+      invokeMock.mockRejectedValueOnce(new Error("AbortError: cancelled"))
+      await expect(rustFetch("https://api.example.com/rej")).rejects.toMatchObject({ name: "AbortError" })
+      invokeMock.mockRejectedValueOnce(new Error("dns failure"))
+      await expect(rustFetch("https://api.example.com/rej")).rejects.toThrow("dns failure")
+      invokeMock.mockRejectedValueOnce("raw-ipc-err")
+      await expect(rustFetch("https://api.example.com/rej")).rejects.toThrow("raw-ipc-err")
+
+      // 8) getTauriPluginFetch with Rust bridge, browser fallback, and unavailable error
+      vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke: invokeMock } })
+      try {
+        const rustClient = await freshFetchMod.getTauriPluginFetch()
+        expect(typeof rustClient).toBe("function")
+      } finally {
+        vi.unstubAllGlobals()
+      }
+      const savedFetch = globalThis.fetch
+      ;(globalThis as unknown as { fetch: unknown }).fetch = undefined
+      try {
+        await expect(freshFetchMod.getTauriPluginFetch()).rejects.toThrow("safe_http_fetch IPC bridge is unavailable")
+      } finally {
+        globalThis.fetch = savedFetch
+      }
+
+      // 9) Pre-headers chunk + end queueing drained inside ReadableStream.start, plus pre-headers error & double-fail guard
+      invokeMock.mockImplementationOnce(async (_cmd: string, args?: Record<string, unknown>) => {
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        ch.onmessage?.({ event: "chunk", dataBase64: btoa("early-") })
+        ch.onmessage?.({ event: "chunk", dataBase64: btoa("body") })
+        ch.onmessage?.({ event: "end" })
+        ch.onmessage?.({ event: "headers", status: 200, statusText: "OK", finalUrl: "https://api.example.com/early", headers: [] })
+        return undefined
+      })
+      const earlyRes = await rustFetch("https://api.example.com/early")
+      expect(await earlyRes.text()).toBe("early-body")
+
+      // Pre-headers chunk then error AFTER headers while streamController is already closed (double failRequest)
+      invokeMock.mockImplementationOnce(async (_cmd: string, args?: Record<string, unknown>) => {
+        const ch = args?.onEvent as { onmessage?: (msg: unknown) => void }
+        ch.onmessage?.({ event: "headers", status: 200, statusText: "OK", finalUrl: "https://api.example.com/double-err", headers: [] })
+        ch.onmessage?.({ event: "end" })
+        ch.onmessage?.({ event: "error", message: "late-ignored" })
+        return undefined
+      })
+      const lateErrRes = await rustFetch("https://api.example.com/double-err")
+      expect(await lateErrRes.text()).toBe("")
+
+      // 10) parseIpv4Octets / parseIpv6Segments / isPrivateOrReservedHostname edge cases
+      expect(freshFetchMod.isPrivateOrReservedHostname("   ")).toBe(true)
+      expect(freshFetchMod.isPrivateOrReservedHostname("127.0.1")).toBe(true)
+      expect(freshFetchMod.isPrivateOrReservedHostname("127.0.65536")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("127.16777216")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("4294967296")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("256.0.0.1")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("127.0.0.256")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("1.2.3.4.5")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("127..0.1")).toBe(false)
+      expect(freshFetchMod.isPrivateOrReservedHostname("[::1::2]")).toBe(true)
+      expect(freshFetchMod.isPrivateOrReservedHostname("[1:2:3:4:5:6:7:8::]")).toBe(true)
+      expect(freshFetchMod.isPrivateOrReservedHostname("[::ffff:256.0.0.1]")).toBe(true)
+      expect(freshFetchMod.isPrivateOrReservedHostname("[1:2:3::4:5:]")).toBe(true)
+      expect(freshFetchMod.isPrivateOrReservedHostname("[2606:4700:4700:0:0:0:0:1111]")).toBe(false)
+    } finally {
+      warnSpy.mockRestore()
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.resetModules()
+    }
   })
 })

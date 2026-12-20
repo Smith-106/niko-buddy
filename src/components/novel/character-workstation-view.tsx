@@ -346,12 +346,11 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
   }, [])
 
   function handleDraft(nextDraft: string) {
-    /* v8 ignore next -- handleDraft is only passed to CharacterStation when activeCharacter is non-null */
-    if (!activeCharacter) return
+    const active = activeCharacter!
     if (!controlledDrafts) {
-      setDrafts((prev) => ({ ...prev, [activeCharacter.id]: nextDraft }))
+      setDrafts((prev) => ({ ...prev, [active.id]: nextDraft }))
     }
-    onBasicDraftChange?.(activeCharacter.id, nextDraft)
+    onBasicDraftChange?.(active.id, nextDraft)
   }
 
   const stationTabsPrefix = useId()

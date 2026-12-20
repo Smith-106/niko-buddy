@@ -5,7 +5,7 @@ import type {
   AnnotationPolarity,
   ChunkAnnotationStore,
   ChunkAnnotationSummary,
-} from "@/lib/novel/search-adapter"
+} from "@/lib/novel/context"
 
 const adapterState = vi.hoisted(() => ({
   loadChunkAnnotations: vi.fn<(projectPath: string) => Promise<ChunkAnnotationStore | null>>(),
@@ -23,7 +23,7 @@ const adapterState = vi.hoisted(() => ({
   })),
 }))
 
-vi.mock("@/lib/novel/search-adapter", () => ({
+vi.mock("@/lib/novel/context", () => ({
   createEmptyChunkAnnotationStore: () => adapterState.createEmptyChunkAnnotationStore(),
   loadChunkAnnotations: (pp: string) => adapterState.loadChunkAnnotations(pp),
   saveChunkAnnotations: (pp: string, store: ChunkAnnotationStore) =>

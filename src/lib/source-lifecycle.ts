@@ -36,7 +36,7 @@ import {
 import { collectAllFilesIncludingDot } from "@/lib/sources-tree-delete"
 import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
 
-export const INGESTABLE_SOURCE_EXTENSIONS = new Set([
+const INGESTABLE_SOURCE_EXTENSIONS = new Set([
   "md", "mdx", "txt", "pdf", "docx", "pptx", "xlsx",
   "odt", "odp", "ods", "xls", "csv", "json",
   "html", "htm", "rtf", "xml", "yaml", "yml",
@@ -69,8 +69,7 @@ export interface SourceImportResult {
 export function isIngestableSourcePath(path: string): boolean {
   const n = normalizePath(path)
   if (n.split("/").includes(".cache")) return false
-  /* v8 ignore next */
-  const name = n.split("/").pop() ?? ""
+  const name = n.split("/").pop()!
   if (!name || name.startsWith(".")) return false
   const ext = name.includes(".") ? name.split(".").pop()?.toLowerCase() : ""
   return ext ? INGESTABLE_SOURCE_EXTENSIONS.has(ext) : false
@@ -168,8 +167,7 @@ export async function deleteSourceFiles(
 ): Promise<DeleteSourcesResult> {
   const pp = normalizePath(projectPath)
   const normSources = sourcePaths.map(normalizePath)
-  /* v8 ignore next */
-  const names = normSources.map((s) => s.split("/").pop() ?? "").filter(Boolean)
+  const names = normSources.map((s) => s.split("/").pop()!).filter(Boolean)
   if (names.length === 0) return { deletedWikiPaths: [], rewrittenSourcePages: 0, skippedPages: 0 }
 
   const deletingSet = new Set(names.map((n) => n.toLowerCase()))
@@ -332,8 +330,7 @@ function flattenMd(nodes: readonly FileNode[]): FileNode[] {
 }
 
 function nameMatchesAny(source: string, deleting: Set<string>): boolean {
-  /* v8 ignore next */
-  return deleting.has(normalizePath(source).split("/").pop()?.toLowerCase() ?? "")
+  return deleting.has(normalizePath(source).split("/").pop()!.toLowerCase())
 }
 
 function withContext(ctx: string, root?: string): string {

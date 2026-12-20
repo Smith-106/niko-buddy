@@ -26,7 +26,7 @@ import {
   parseChapterOrdinal,
   readFrontmatterTitle,
   resolveChapterTitle,
-} from "../src/lib/novel/chapter-typography.ts"
+} from "../src/lib/novel/chapter/chapter-typography.ts"
 
 interface Options {
   root: string

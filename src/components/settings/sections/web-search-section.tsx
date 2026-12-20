@@ -89,8 +89,7 @@ function useWebSearchPersistence(
 
   function updateProvider(id: Exclude<SearchProvider, "none">, patch: SearchProviderOverride) {
     const base = configRef.current
-    /* v8 ignore next */
-    const currentConfigs = base.providerConfigs ?? {}
+    const currentConfigs = base.providerConfigs!
     const merged = { ...(currentConfigs[id] ?? {}), ...patch }
     const next = resolveSearchConfig({ ...base, providerConfigs: { ...currentConfigs, [id]: merged } })
     persist(next, true)
@@ -206,8 +205,7 @@ export function WebSearchSection() {
                       />
                     </div>
                   ) : (() => {
-                    /* v8 ignore next -- resolvedConfig 恒有兜底值，末段不可达 */
-                    const searXngUrl = override?.searXngUrl ?? resolvedConfig.searXngUrl ?? ""
+                    const searXngUrl = override?.searXngUrl ?? resolvedConfig.searXngUrl!
                     return (
                       <div className="space-y-2">
                         <Label>{t("settings.sections.webSearch.instanceUrl")}</Label>
@@ -224,17 +222,15 @@ export function WebSearchSection() {
                   })()}
 
                   {provider.id === "serpapi" && (
-                    /* v8 ignore next -- resolvedConfig 恒有兜底值，末段不可达 */
                     <SerpApiEnginePicker
-                      value={override?.serpApiEngine ?? resolvedConfig.serpApiEngine ?? "google"}
+                      value={override?.serpApiEngine ?? resolvedConfig.serpApiEngine!}
                       onChange={(serpApiEngine) => updateProvider("serpapi", { serpApiEngine })}
                     />
                   )}
 
                   {provider.id === "searxng" && (
-                    /* v8 ignore next -- resolvedConfig 恒有兜底值，末段不可达 */
                     <SearXngCategoryPicker
-                      value={override?.searXngCategories ?? resolvedConfig.searXngCategories ?? ["general"]}
+                      value={override?.searXngCategories ?? resolvedConfig.searXngCategories!}
                       onChange={(searXngCategories) => updateProvider("searxng", { searXngCategories })}
                     />
                   )}

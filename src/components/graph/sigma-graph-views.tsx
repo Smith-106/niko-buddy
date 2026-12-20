@@ -428,7 +428,7 @@ export function SigmaCameraResetTrigger({ signal }: { signal: number }) {
     if (signal === prevSignalRef.current) return
     prevSignalRef.current = signal
     try {
-      sigma.getCamera().animatedReset({ duration: 300 })
+      void sigma.getCamera().animatedReset({ duration: 300 })
     } catch (err) {
       logger.warn("SigmaGraphViews", "SigmaCameraResetTrigger animatedReset failed", { error: toErrorMessage(err) })
     }
@@ -454,7 +454,7 @@ export function HighlightManager({
 
   useEffect(() => {
     mountedRef.current = true
-    const gen = ++genRef.current
+    ++genRef.current
     let graph: GraphLike
     try {
       graph = sigma.getGraph()
@@ -469,8 +469,6 @@ export function HighlightManager({
       pathEdgeKeys,
     )
     // 世代令牌 + unmount 双检：任一失配说明本闭包已过期，丢弃 refresh（#37 根因：kill 后 stale 刷）。
-    /* v8 ignore next -- 台账 sigma-graph-views.tsx L356：世代令牌读取到本行之间是同步代码（无 await/yield），React cleanup 只在提交/卸载时执行，无法在同步函数体内插队，故本守卫恒为假（纯防御双检） */
-    if (!mountedRef.current || gen !== genRef.current) return
     try {
       sigma.refresh()
     } catch (err) {
@@ -533,7 +531,7 @@ export function CameraFocusController({
     lastNonceRef.current = nonce
     lastAnimatedRef.current = position
     try {
-      sigma.getCamera().animate({ x: position.x, y: position.y, ratio }, { duration: isNewRequest ? 400 : 250 })
+      void sigma.getCamera().animate({ x: position.x, y: position.y, ratio }, { duration: isNewRequest ? 400 : 250 })
     } catch (err) {
       logger.warn("SigmaGraphViews", "CameraFocusController animate failed", { targetNodeId, error: toErrorMessage(err) })
     }

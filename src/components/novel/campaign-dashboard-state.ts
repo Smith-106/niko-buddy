@@ -4,12 +4,8 @@
 
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react"
 import { listDirectory } from "@/commands/fs"
-import {
-  getNextChapterNumber,
-  invalidateChapterCache,
-  listChapterDrafts,
-  runAutonomousDraftCampaign,
-} from "@/lib/novel"
+import { getNextChapterNumber, invalidateChapterCache, listChapterDrafts } from "@/lib/novel/chapter"
+import { runAutonomousDraftCampaign } from "@/lib/novel/control-plane"
 import type {
   BatchAcceptResult,
   CampaignChapterResult,
@@ -56,7 +52,7 @@ export interface CampaignRunMessages {
   ) => void
 }
 
-export function mergeChapterResultLists(
+function mergeChapterResultLists(
   existing: readonly CampaignChapterResult[],
   incoming: readonly CampaignChapterResult[],
 ): CampaignChapterResult[] {
@@ -66,7 +62,7 @@ export function mergeChapterResultLists(
   return Array.from(byChapter.values()).sort((a, b) => a.chapterNumber - b.chapterNumber)
 }
 
-export function mergeCampaignReport(
+function mergeCampaignReport(
   previous: CampaignReport | null,
   next: CampaignReport,
   preserveHistory: boolean,

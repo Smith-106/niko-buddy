@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { createDirectorPipeline } from "@/lib/novel/director"
-import type { WorkflowConfig } from "@/lib/novel/workflow-config-store"
+import type { WorkflowConfig } from "@/lib/novel/control-plane/workflow-config-store"
 
 const mocked = vi.hoisted(() => ({
   runDeepChapterGeneration: vi.fn(),
@@ -35,7 +35,7 @@ vi.mock("@/lib/novel/chapter", () => ({
 }))
 
 vi.mock("@/lib/novel/pipeline", async () => {
-  const wf = await import("@/lib/novel/workflow-config-store")
+  const wf = await import("@/lib/novel/control-plane/workflow-config-store")
   return {
     loadWorkflowConfig: mocked.loadWorkflowConfig,
     resolveEffectiveWorkflowNovelConfig: wf.resolveEffectiveWorkflowNovelConfig,

@@ -270,16 +270,16 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/rebuild", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/rebuild")>()
+vi.mock("@/lib/novel/chapter/rebuild", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/rebuild")>()
   return {
     ...actual,
     verifyRebuildOutcome: (...args: Parameters<typeof actual.verifyRebuildOutcome>) =>
       args[2].receipt === COMPLETED_MEMORY_INGEST.receipt ? mocks.verifyAutoMemory(...args) : actual.verifyRebuildOutcome(...args),
   }
 })
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveDefaultModel: mocks.resolveDefaultModel 
   }
@@ -290,14 +290,14 @@ vi.mock("@/lib/has-usable-llm", async (importOriginal) => {
     ...actual, hasUsableLlm: mocks.hasUsableLlm 
   }
 })
-vi.mock("@/lib/novel/review-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-model")>()
+vi.mock("@/lib/novel/review/review-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/review-model")>()
   return {
     ...actual, resolveReviewModel: mocks.resolveReviewModel 
   }
 })
-vi.mock("@/lib/novel/de-ai-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/de-ai-adapter")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   const mod: Record<string, unknown> = {
     ...actual,
     buildDeAiRewriteMessages: mocks.buildDeAiRewriteMessages,
@@ -348,8 +348,8 @@ vi.mock("@/lib/novel/de-ai-batch", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-generation")>()
+vi.mock("@/lib/novel/planning/outline-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-generation")>()
   return {
     ...actual, startOutlineIngestTask: mocks.startOutlineIngestTask 
   }
@@ -372,16 +372,17 @@ vi.mock("@/lib/chapter-selection", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/review-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-adapter")>()
+vi.mock("@/lib/novel/review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review")>()
   return {
     ...actual, reviewChapter: mocks.reviewChapter 
   }
 })
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter/chapter-ingest", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-ingest")>()
   return {
-    ...actual, ingestChapter: mocks.ingestChapter 
+    ...actual,
+    ingestChapter: mocks.ingestChapter,
   }
 })
 vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
@@ -391,8 +392,8 @@ vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
     markExternalDraftAcceptedInStatus: vi.fn(async () => null),
   }
 })
-vi.mock("@/lib/novel/formal-writeback", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/formal-writeback")>()
+vi.mock("@/lib/novel/chapter/formal-writeback", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/formal-writeback")>()
   return {
     ...actual,
     finalizeAcceptedChapter: vi.fn(async () => undefined),
@@ -439,12 +440,12 @@ vi.mock("@/components/editor/wiki-editor", async (importOriginal) => {
 
 // R6-PC integration uses the REAL WritingWorkspace + PreviewPanel + coordinator.
 // Only the confirmed accept I/O seam / Dock's second-click driver are controlled.
-vi.mock("@/lib/novel/draft-manager", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/draft-manager")>()
-  return { ...actual, acceptChapterDraft: mocks.acceptChapterDraft, listChapterDrafts: vi.fn(async () => []) }
+vi.mock("@/lib/novel/chapter/draft-manager", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/draft-manager")>()
+  return { ...actual, acceptChapterDraft: mocks.acceptChapterDraft, acceptChapterDraftWithLifecycle: mocks.acceptChapterDraft, listChapterDrafts: vi.fn(async () => []) }
 })
-vi.mock("@/lib/novel/pipeline-event-recorder", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/pipeline-event-recorder")>()
+vi.mock("@/lib/novel/pipeline/pipeline-event-recorder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline/pipeline-event-recorder")>()
   return { ...actual, recordPipelineRunEvents: vi.fn(async () => true) }
 })
 vi.mock("./chapter-draft-dock", () => ({
@@ -552,8 +553,8 @@ vi.mock("@/components/novel/snapshot-viewer", () => ({
   ),
 }))
 
-vi.mock("@/lib/novel/chapter-meta", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-meta")>()
+vi.mock("@/lib/novel/chapter/chapter-meta", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-meta")>()
   return {
     ...actual,
     isFinalChapter: vi.fn((frontmatter: Record<string, unknown>) => (

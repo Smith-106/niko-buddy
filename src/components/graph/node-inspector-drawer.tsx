@@ -156,12 +156,10 @@ function InspectorActionGrid({
 
   const handleCopy = () => {
     try {
-      const promise = navigator.clipboard?.writeText(node.label)
-      if (promise && typeof promise.catch === "function") {
-        void promise.catch((err) => {
-          logger.warn("NodeInspectorDrawer", "clipboard writeText rejected", { error: toErrorMessage(err) })
-        })
-      }
+      const writeResult = navigator.clipboard?.writeText(node.label)
+      void Promise.resolve(writeResult).catch((err) => {
+        logger.warn("NodeInspectorDrawer", "clipboard writeText rejected", { error: toErrorMessage(err) })
+      })
       setCopied(true)
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
       copyTimerRef.current = setTimeout(() => setCopied(false), 1500)

@@ -308,7 +308,7 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     writeFileAtomicMock.mockClear()
 
     // 合法空包：parse 通过、skills 为 []，面板仍回调 onImported（ok:true）
-    const { buildPack: buildEmptyPack, serializePack: serializeEmptyPack } = await import("@/lib/novel")
+    const { buildPack: buildEmptyPack, serializePack: serializeEmptyPack } = await import("@/lib/novel/export-kit")
     const emptyPackText = serializeEmptyPack(buildEmptyPack([], { name: "niko-skills", version: "1.0.0" }))
     const fileInput = container.querySelector<HTMLInputElement>('[data-testid="skillpack-file"]')!
     expect(fileInput).not.toBeNull()
@@ -346,7 +346,7 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
       const contentBefore = savedConfigContent
 
       // 失败回执由生产解析器真实产出：空对象不是合法技能包
-      const { buildPack, serializePack, importNbskillPack } = await import("@/lib/novel")
+      const { buildPack, serializePack, importNbskillPack } = await import("@/lib/novel/export-kit")
       const failure = importNbskillPack({}, { categoryId: "cat-a" })
       expect(failure.ok).toBe(false)
       const onImported = packPanelProps[packPanelProps.length - 1].onImported as (result: unknown) => void

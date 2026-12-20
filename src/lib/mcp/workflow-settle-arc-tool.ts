@@ -444,31 +444,8 @@ function parseSettleArcRequestParams(
   }
 }
 
-export async function runWorkflowSettleArc(
-  projectPath: string,
-  params: Record<string, unknown> = {},
-  depsOverrides?: Partial<WorkflowSettleArcDeps>,
-): Promise<WorkflowSettleArcResult> {
-  const toolName = "workflow.settle_arc"
-  assertProjectPath(projectPath, toolName)
-
-  const {
-    explicitChapter,
-    explicitVolume,
-    explicitArcLabel,
-    effectiveArcReview,
-    arcReviewNotes,
-    effectiveArcSummary,
-    arcSummaryText,
-    effectiveVolumeSummary,
-    volumeSummaryText,
-    bookCompleted,
-    explicitEndingAnswered,
-    explicitCharacterFatesClear,
-    explicitUserExpectationMet,
-  } = parseSettleArcRequestParams(params, toolName)
-
-  const deps: WorkflowSettleArcDeps = {
+function buildSettleArcDeps(depsOverrides?: Partial<WorkflowSettleArcDeps>): WorkflowSettleArcDeps {
+  return {
     listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
     loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
     getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
@@ -480,23 +457,48 @@ export async function runWorkflowSettleArc(
       depsOverrides?.collectCompletionChecklistInput ?? collectCompletionChecklistInput,
     now: depsOverrides?.now ?? (() => new Date().toISOString()),
   }
+}
 
+function buildSettlementFlagPatch(flags: {
+  effectiveArcReview?: boolean
+  effectiveArcSummary?: boolean
+  effectiveVolumeSummary?: boolean
+  bookCompleted?: boolean
+}): WorkflowSettleArcResult["updatedFields"] {
+  return {
+    ...(flags.effectiveArcReview !== undefined ? { arcReview: flags.effectiveArcReview } : {}),
+    ...(flags.effectiveArcSummary !== undefined ? { arcSummary: flags.effectiveArcSummary } : {}),
+    ...(flags.effectiveVolumeSummary !== undefined ? { volumeSummary: flags.effectiveVolumeSummary } : {}),
+    ...(flags.bookCompleted !== undefined ? { bookCompleted: flags.bookCompleted } : {}),
+  }
+}
+
+export async function runWorkflowSettleArc(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<WorkflowSettleArcDeps>,
+): Promise<WorkflowSettleArcResult> {
+  const toolName = "workflow.settle_arc"
+  assertProjectPath(projectPath, toolName)
+
+  const parsed = parseSettleArcRequestParams(params, toolName)
+  const deps = buildSettleArcDeps(depsOverrides)
   const { resolvedChapter, resolvedVolume, resolvedArcLabel } = await resolveArcBoundaryMeta(
     projectPath,
-    explicitChapter,
-    explicitVolume,
-    explicitArcLabel,
+    parsed.explicitChapter,
+    parsed.explicitVolume,
+    parsed.explicitArcLabel,
     deps,
   )
 
-  if (volumeSummaryText !== undefined && resolvedVolume === undefined) {
+  if (parsed.volumeSummaryText !== undefined && resolvedVolume === undefined) {
     throw new Error(`${toolName}: 写入 volumeSummary 时必须能解析或显式传入 volumeNumber`)
   }
 
   const hasSettlementFlags =
-    effectiveArcReview !== undefined
-    || effectiveArcSummary !== undefined
-    || effectiveVolumeSummary !== undefined
+    parsed.effectiveArcReview !== undefined
+    || parsed.effectiveArcSummary !== undefined
+    || parsed.effectiveVolumeSummary !== undefined
   let settlementKey = "book:complete"
   if (resolvedChapter !== undefined) {
     settlementKey = `chapter:${resolvedChapter}`
@@ -508,14 +510,14 @@ export async function runWorkflowSettleArc(
 
   const recordedAt = deps.now()
   let completionGate: WorkflowSettleArcCompletionGate | undefined
-  if (bookCompleted === true) {
+  if (parsed.bookCompleted === true) {
     completionGate = await evaluateBookCompletionGate(
       projectPath,
       resolvedChapter,
       {
-        endingAnswered: explicitEndingAnswered,
-        characterFatesClear: explicitCharacterFatesClear,
-        userExpectationMet: explicitUserExpectationMet,
+        endingAnswered: parsed.explicitEndingAnswered,
+        characterFatesClear: parsed.explicitCharacterFatesClear,
+        userExpectationMet: parsed.explicitUserExpectationMet,
       },
       deps,
     )
@@ -535,10 +537,7 @@ export async function runWorkflowSettleArc(
         refused: true,
         completionGate,
         workflowHint: `完本结算被 StoryCompass / 完结清单门控拒绝：${completionGate.refusalReasons.join("；")}。请先收束未完结长线与伏笔并更新指南针后再提交 bookCompleted=true。`,
-        meta: {
-          llmCalls: 0,
-          formalChaptersMutated: false,
-        },
+        meta: { llmCalls: 0, formalChaptersMutated: false },
       }
     }
   }
@@ -548,29 +547,20 @@ export async function runWorkflowSettleArc(
     resolvedChapter,
     resolvedVolume,
     resolvedArcLabel,
-    { arcSummaryText, volumeSummaryText, arcReviewNotes },
+    { arcSummaryText: parsed.arcSummaryText, volumeSummaryText: parsed.volumeSummaryText, arcReviewNotes: parsed.arcReviewNotes },
     deps,
   )
 
+  const updatedFields = buildSettlementFlagPatch(parsed)
   const updatedStatus = await deps.recordArcSettlement({
     projectPath,
     settlementKey,
-    ...(effectiveArcReview !== undefined ? { arcReview: effectiveArcReview } : {}),
-    ...(effectiveArcSummary !== undefined ? { arcSummary: effectiveArcSummary } : {}),
-    ...(effectiveVolumeSummary !== undefined ? { volumeSummary: effectiveVolumeSummary } : {}),
-    ...(bookCompleted !== undefined ? { bookCompleted } : {}),
+    ...updatedFields,
     now: recordedAt,
   })
 
-  const updatedFields: WorkflowSettleArcResult["updatedFields"] = {
-    ...(effectiveArcReview !== undefined ? { arcReview: effectiveArcReview } : {}),
-    ...(effectiveArcSummary !== undefined ? { arcSummary: effectiveArcSummary } : {}),
-    ...(effectiveVolumeSummary !== undefined ? { volumeSummary: effectiveVolumeSummary } : {}),
-    ...(bookCompleted !== undefined ? { bookCompleted } : {}),
-  }
-
   const workflowHint =
-    bookCompleted === true
+    parsed.bookCompleted === true
       ? `全书完本结算已通过完结门控并持久化至 status.json（settlementKey=${settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
       : `弧/卷末结算已原子持久化至 .novel/status.json（settlementKey=${settlementKey}）${segmentSummariesUpdated ? "并已同步更新段摘要（.novel/segment-summaries.json）" : ""}。请重新调用 workflow.next 获取下一推进步骤。`
 
@@ -588,9 +578,6 @@ export async function runWorkflowSettleArc(
     bookCompletedState: updatedStatus?.book_completed ?? null,
     ...(completionGate ? { refused: false, completionGate } : {}),
     workflowHint,
-    meta: {
-      llmCalls: 0,
-      formalChaptersMutated: false,
-    },
+    meta: { llmCalls: 0, formalChaptersMutated: false },
   }
 }

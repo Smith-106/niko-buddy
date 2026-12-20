@@ -183,8 +183,6 @@ function trimMessagePreservingCachedBlocks(
 
   // 只压到「刚好消掉超额」为止，多余额度留给动态内容
   const target = Math.max(0, mutableChars - excess)
-  /* v8 ignore next -- 台账 chat-request-budget.ts L157：唯一调用点（L289）传入的 excess = totalLength(next) - maxChars，而循环条件 L274 保证 totalLength(next) > maxChars，故 excess >= 1，target = mutableChars - excess 恒 < mutableChars */
-  if (target >= mutableChars) return null
 
   // 动态块内部沿用「保留尾部」语义（最新检索结果更相关）
   const trimmedMutable = trimContent(mutable as ContentBlock[], target) as ContentBlock[]
@@ -255,6 +253,43 @@ export function trimChatMessagesToTokenBudget(
  * 在 Pass 1 不被整条丢弃、在 Pass 2/3 经 `trimMessagePreservingCachedBlocks` 仅压非缓存动态块；
  * 对不含非 system 缓存块的消息行为与原实现逐字节等价。
  */
+function findProtectedTailStart(messages: ChatMessage[]): number {
+  let idx = messages.length - 1
+  if (messages[idx]?.role !== "tool") return idx
+  while (idx > 0 && messages[idx - 1]?.role === "tool") idx -= 1
+  if (idx > 0 && messages[idx - 1]?.role === "assistant" && Boolean(messages[idx - 1]?.tool_calls?.length)) {
+    idx -= 1
+  }
+  return idx
+}
+
+function trimMessageEntryInPlace(
+  next: ChatMessage[],
+  nextLengths: number[],
+  index: number,
+  excess: number,
+  preserveSystemOrCached: boolean,
+): number {
+  const current = next[index]
+  if (!current) return 0
+  const prevLen = nextLengths[index]!
+  if (preserveSystemOrCached || hasCachedTextBlock(current)) {
+    const shrunk = preserveSystemOrCached
+      ? trimSystemMessagePreservingCachedBlocks(current, excess)
+      : trimMessagePreservingCachedBlocks(current, excess)
+    if (!shrunk) return 0
+    const newLen = messageLength(shrunk)
+    next[index] = shrunk
+    nextLengths[index] = newLen
+    return newLen - prevLen
+  }
+  const trimmed = trimMessage(current, Math.max(0, prevLen - excess))
+  const newLen = messageLength(trimmed)
+  next[index] = trimmed
+  nextLengths[index] = newLen
+  return newLen - prevLen
+}
+
 export function trimChatMessagesToBudget(
   messages: ChatMessage[],
   maxChars: number,
@@ -272,45 +307,21 @@ export function trimChatMessagesToBudget(
   if (remainingChars <= maxChars) return messages
 
   // Pass 1 (O(M)): Drop oldest non-system, non-essential messages.
-  // 保护尾部当前轮次：若末尾是 tool 结果，连同前驱 assistant(tool_calls) 与整组连续 tool 一起保护，
-  // 避免拆散工具调用对导致上游报 400 invalid_request_error。
-  let protectedTailStart = messages.length - 1
-  if (messages[protectedTailStart]?.role === "tool") {
-    while (protectedTailStart > 0 && messages[protectedTailStart - 1]?.role === "tool") {
-      protectedTailStart -= 1
-    }
-    if (
-      protectedTailStart > 0 &&
-      messages[protectedTailStart - 1]?.role === "assistant" &&
-      Boolean(messages[protectedTailStart - 1]?.tool_calls?.length)
-    ) {
-      protectedTailStart -= 1
-    }
-  }
-
+  const protectedTailStart = findProtectedTailStart(messages)
   const droppableIndices: number[] = []
   for (let i = 0; i < protectedTailStart; i += 1) {
     const msg = messages[i]
-    if (msg && msg.role !== "system" && !hasCachedTextBlock(msg)) {
-      droppableIndices.push(i)
-    }
+    if (msg && msg.role !== "system" && !hasCachedTextBlock(msg)) droppableIndices.push(i)
   }
 
   const minRetainedDroppable = protectedTailStart < messages.length - 1 ? 0 : 1
   let dropCount = 0
   while (remainingChars > maxChars && droppableIndices.length - dropCount > minRetainedDroppable) {
-    const dropIndex = droppableIndices[dropCount]!
-    remainingChars -= lengths[dropIndex]!
+    remainingChars -= lengths[droppableIndices[dropCount]!]!
     dropCount += 1
   }
-  // 原子工具对补齐：若旧的 assistant(tool_calls) 被丢弃，紧随其后的孤儿 tool 结果一并丢弃。
-  while (
-    dropCount > 0 &&
-    dropCount < droppableIndices.length &&
-    messages[droppableIndices[dropCount]!]?.role === "tool"
-  ) {
-    const orphanIndex = droppableIndices[dropCount]!
-    remainingChars -= lengths[orphanIndex]!
+  while (dropCount > 0 && dropCount < droppableIndices.length && messages[droppableIndices[dropCount]!]?.role === "tool") {
+    remainingChars -= lengths[droppableIndices[dropCount]!]!
     dropCount += 1
   }
 
@@ -325,64 +336,24 @@ export function trimChatMessagesToBudget(
     next.push(messages[i]!)
     nextLengths.push(lengths[i]!)
   }
-
   if (remainingChars <= maxChars) return next
 
   let leadingSystemEnd = 0
-  while (leadingSystemEnd < next.length && next[leadingSystemEnd]?.role === "system") {
-    leadingSystemEnd += 1
-  }
+  while (leadingSystemEnd < next.length && next[leadingSystemEnd]?.role === "system") leadingSystemEnd += 1
 
   // Pass 2 (O(M)): Trim content of older non-system messages
   for (let i = leadingSystemEnd; i < next.length - 1 && remainingChars > maxChars; i += 1) {
-    const current = next[i]
-    if (!current || current.role === "system") continue
-    const excess = remainingChars - maxChars
-    const prevLen = nextLengths[i]!
-    if (hasCachedTextBlock(current)) {
-      const shrunk = trimMessagePreservingCachedBlocks(current, excess)
-      if (shrunk) {
-        const newLen = messageLength(shrunk)
-        next[i] = shrunk
-        nextLengths[i] = newLen
-        remainingChars += newLen - prevLen
-      }
-      continue
-    }
-    const targetLength = Math.max(0, prevLen - excess)
-    const trimmed = trimMessage(current, targetLength)
-    const newLen = messageLength(trimmed)
-    next[i] = trimmed
-    nextLengths[i] = newLen
-    remainingChars += newLen - prevLen
+    if (!next[i] || next[i]!.role === "system") continue
+    remainingChars += trimMessageEntryInPlace(next, nextLengths, i, remainingChars - maxChars, false)
   }
-
   if (remainingChars <= maxChars) return next
 
   // Pass 3 (O(M)): Final pass for any remaining excess
   for (let i = 0; i < next.length - 1 && remainingChars > maxChars; i += 1) {
     const current = next[i]
     if (!current) continue
-    const excess = remainingChars - maxChars
-    const prevLen = nextLengths[i]!
-    // G7（世界规则零截断）+ K-03（BP3 缓存块保护）：缓存块零截断，只压非缓存动态块；
-    // 连动态块都没有时跳过该消息，把超额交给上游/runner 报可读错误，绝不静默丢规则或毁缓存。
-    if (current.role === "system" || hasCachedTextBlock(current)) {
-      const shrunk = trimSystemMessagePreservingCachedBlocks(current, excess)
-      if (shrunk) {
-        const newLen = messageLength(shrunk)
-        next[i] = shrunk
-        nextLengths[i] = newLen
-        remainingChars += newLen - prevLen
-      }
-      continue
-    }
-    const targetLength = Math.max(0, prevLen - excess)
-    const trimmed = trimMessage(current, targetLength)
-    const newLen = messageLength(trimmed)
-    next[i] = trimmed
-    nextLengths[i] = newLen
-    remainingChars += newLen - prevLen
+    const preserve = current.role === "system" || hasCachedTextBlock(current)
+    remainingChars += trimMessageEntryInPlace(next, nextLengths, i, remainingChars - maxChars, preserve)
   }
 
   return next

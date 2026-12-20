@@ -28,7 +28,7 @@ export const DEFAULT_PAGE_LIMIT = 50
 export const MAX_PAGE_LIMIT = mcpContracts.characterReadMaxLimit
 export const DEFAULT_OUTLINE_FILE_LIMIT = 16_000
 export const MAX_OUTLINE_FILE_LIMIT = mcpContracts.outlineReadFileMaxLimit
-export const MAX_OUTLINE_FILENAME_CHARS = 128
+const MAX_OUTLINE_FILENAME_CHARS = 128
 export const MAX_OUTLINE_WINDOW = mcpContracts.outlineReadMaxWindow
 export const MAX_ENTITY_MARKDOWN_CHARS = 20_000
 export const DEFAULT_SEARCH_LIMIT = 20
@@ -39,11 +39,11 @@ export const MAX_CONTEXT_CHARS = mcpContracts.chapterSearchMaxContextChars
 export const MAX_QUERY_CHARS = mcpContracts.chapterSearchMaxQueryChars
 export const MAX_LOCAL_CHAPTER_SCAN = 200
 
-export const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
 export const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-export const FORBIDDEN_FILENAME_CHAR_RE = /[\\/:*?"<>|]/
+const FORBIDDEN_FILENAME_CHAR_RE = /[\\/:*?"<>|]/
 
-export function projectRoot(projectPath: string): string {
+function projectRoot(projectPath: string): string {
   return normalizePath(projectPath).replace(/\/+$/, "")
 }
 

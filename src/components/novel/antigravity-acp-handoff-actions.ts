@@ -15,7 +15,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { listChapterDrafts } from "@/lib/novel"
+import { listChapterDrafts } from "@/lib/novel/chapter"
 import {
   createAntigravityAcpSession,
   isAcpAuthRequiredError,

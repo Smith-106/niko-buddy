@@ -23,13 +23,15 @@ const mocks = vi.hoisted(() => ({
   setSelectedFile: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", () => ({
-  resolveChatEditTarget: mocks.resolveChatEditTarget,
+vi.mock("@/lib/novel/chapter", () => ({
   readSelectedChapterNumberForFile: mocks.readSelectedChapterNumberForFile,
   findChapterFileByNumber: mocks.findChapterFileByNumber,
-  validateStructuredChapterEditResult: mocks.validateStructuredChapterEditResult,
   normalizeChapterEditFile: mocks.normalizeChapterEditFile,
   writeDraft: mocks.writeDraft,
+}))
+vi.mock("@/lib/novel/control-plane", () => ({
+  resolveChatEditTarget: mocks.resolveChatEditTarget,
+  validateStructuredChapterEditResult: mocks.validateStructuredChapterEditResult,
 }))
 
 vi.mock("@/commands/fs", () => ({

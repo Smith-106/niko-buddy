@@ -4,26 +4,7 @@ import type { TFunction } from "i18next"
 import { listDirectory, pickOpen, pickSave, readFile, writeFileAtomic } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  USER_ASSET_ROOT,
-  USER_ASSET_ROOT_TOKEN,
-  cloneSkillAsEditable,
-  deleteWritingSkill,
-  exportSkillToJson,
-  exportSkillToMarkdown,
-  importSkillFromMarkdown,
-  importSkillMarkdownIntoConfig,
-  loadLinkedSkillContent,
-  loadUserAssetRefs,
-  normalizeUserSkill,
-  resolveEnabledWritingSkills,
-  saveUserAssetRefs,
-  saveUserSkillConfig,
-  setWritingSkillEnabled,
-  updateWritingSkill,
-  upsertUserAssetRef,
-  upsertWritingSkills,
-} from "@/lib/novel"
+import { USER_ASSET_ROOT, USER_ASSET_ROOT_TOKEN, cloneSkillAsEditable, deleteWritingSkill, exportSkillToJson, exportSkillToMarkdown, importSkillFromMarkdown, importSkillMarkdownIntoConfig, loadLinkedSkillContent, loadUserAssetRefs, normalizeUserSkill, resolveEnabledWritingSkills, saveUserAssetRefs, saveUserSkillConfig, setWritingSkillEnabled, updateWritingSkill, upsertUserAssetRef, upsertWritingSkills } from "@/lib/novel/skills"
 import type { ImportResult } from "@/lib/novel/export-kit"
 import {
   exportSkillBundle,
@@ -345,8 +326,6 @@ function createSkillBundleImportActions(params: Pick<
   const { project, config, selectedSkillId, draft, bundleDestRoot, setMessage, setBundlePath, setBundleDialogOpen, setBundleRefreshToken, persist } = params
 
   async function handleOpenBundleImport() {
-    /* v8 ignore next -- 台账 writing-skill-library-view.tsx L39：唯一入口 skill-bundle-import-open 位于 `{config && project ? (`（L561）之内，无项目不渲染 */
-    if (!project) return
     const selected = await pickOpen({
       multiple: false,
       title: "选择技能包（.zip）",
@@ -408,7 +387,7 @@ function createSkillBundleImportActions(params: Pick<
 
 /** 封装写作技能的保存、启停、克隆、删除、导出与外链重载动作。 */
 function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
-  const { project, config, selectedSkill, draft, draftDirty, canSaveDraft, saving, bundleDestRoot, setConfig, setDraftDirty, setMessage, persist } = params
+  const { project, config, selectedSkill, draft, draftDirty, saving, bundleDestRoot, setConfig, setDraftDirty, setMessage, persist } = params
   const bundleActions = createSkillBundleImportActions(params)
 
   async function handleCloneAsEditable() {
@@ -424,8 +403,7 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
   }
 
   async function handleSaveSkill() {
-    /* v8 ignore next -- 台账 writing-skill-library-view.tsx L174：handleSaveSkill —— 按钮 disabled={!canSaveDraft}，canSaveDraft=Boolean(project&&config&&selectedSkill&&…)(L94) 蕴含三者 */
-    if (!config || !selectedSkill || !canSaveDraft) return
+    const activeSkill = selectedSkill!
     const name = draft.draftName.trim()
     if (!name) { setMessage("Skill 名称不能为空"); return }
     if (!draft.isLinkedSkill && !draft.draftContent.trim()) { setMessage("规则正文不能为空"); return }
@@ -440,7 +418,7 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
       categoryId: draft.draftCategoryId,
     }
     if (!draft.isLinkedSkill) patch.content = draft.draftContent.trim()
-    await persist(updateWritingSkill(config, selectedSkill.id, patch))
+    await persist(updateWritingSkill(config!, activeSkill.id, patch))
   }
 
   async function handleToggleEnabled(enabled: boolean) {
@@ -451,23 +429,21 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
   }
 
   async function handleDeleteSkill() {
-    /* v8 ignore next -- 台账 writing-skill-library-view.tsx L211：handleDeleteSkill —— 按钮 disabled={!project||saving}；!config/!selectedSkill 侧由渲染前提排除 */
-    if (!config || !selectedSkill || !project || saving) return
+    const activeSkill = selectedSkill!
     if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
-    const confirmed = await requestConfirm(`确定删除「${selectedSkill.name}」吗？删除后无法恢复。`)
+    const confirmed = await requestConfirm(`确定删除「${activeSkill.name}」吗？删除后无法恢复。`)
     if (!confirmed) return
-    const next = deleteWritingSkill(config, selectedSkill.id)
+    const next = deleteWritingSkill(config!, activeSkill.id)
     await persist(next, next.selectedSkillId)
   }
 
   async function handleExportSkill() {
-    /* v8 ignore next -- 台账 writing-skill-library-view.tsx L221：handleExportSkill —— 导出按钮在无项目时不渲染（探针实测 testid 缺失），!selectedSkill 由渲染前提排除 */
-    if (!selectedSkill) return
+    const activeSkill = selectedSkill!
     try {
-      const jsonStr = exportSkillToJson(selectedSkill)
+      const jsonStr = exportSkillToJson(activeSkill)
       const filePath = await pickSave({
-        defaultPath: `${selectedSkill.name}.json`,
+        defaultPath: `${activeSkill.name}.json`,
         filters: [{ name: "JSON 文件", extensions: ["json"] }],
       })
       if (!filePath) return
@@ -475,7 +451,7 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
       setMessage("导出成功")
     } catch (err) {
       logger.warn("WritingSkillLibrary", "Failed to export writing skill JSON", {
-        skillId: selectedSkill.id,
+        skillId: activeSkill.id,
         error: toErrorMessage(err),
       })
       setMessage("导出 Skill 失败")
@@ -483,17 +459,17 @@ function createWritingSkillCrudActions(params: WritingSkillCrudActionsParams) {
   }
 
   async function handleReloadLinkedContent() {
-    /* v8 ignore next -- 台账 writing-skill-library-view.tsx L242：handleReloadLinkedContent —— 重载按钮仅在 linked 技能下渲染（探针实测缺失） */
-    if (!selectedSkill || selectedSkill.source !== "linked" || !config) return
+    const activeSkill = selectedSkill!
+    const activeConfig = config!
     try {
-      const content = await loadLinkedSkillContent(selectedSkill)
-      const updatedSkill = { ...selectedSkill, content }
-      setConfig({ ...config, skills: config.skills.map((s) => (s.id === selectedSkill.id ? updatedSkill : s)) })
+      const content = await loadLinkedSkillContent(activeSkill)
+      const updatedSkill = { ...activeSkill, content }
+      setConfig({ ...activeConfig, skills: activeConfig.skills.map((s) => (s.id === activeSkill.id ? updatedSkill : s)) })
       draft.setDraftContent(content)
       setMessage("已重新读取内容")
     } catch (err) {
       logger.warn("WritingSkillLibrary", "Failed to reload linked skill content", {
-        skillId: selectedSkill.id,
+        skillId: activeSkill.id,
         error: toErrorMessage(err),
       })
       setMessage("读取内容失败")
@@ -550,14 +526,9 @@ function createWritingSkillPersist(deps: {
   bumpDataVersion: () => void
 }) {
   return async function persist(nextConfig: UserSkillConfig, nextSelectedSkillId = deps.selectedSkillId) {
-    /* v8 ignore next -- 台账 writing-skill-library-view.tsx L141：persist 的 !project —— 调用方要么先查 project（toggle/delete 守卫含 !project），要么触发按钮在无项目时不渲染 */
-    if (!deps.project) {
-      deps.setMessage("请先打开项目")
-      return
-    }
     deps.setSaving(true)
     try {
-      await saveUserSkillConfig(deps.project.path, nextConfig)
+      await saveUserSkillConfig(deps.project!.path, nextConfig)
       deps.setConfig(nextConfig)
       deps.setSelectedSkillId(nextSelectedSkillId)
       deps.setDraftDirty(false)

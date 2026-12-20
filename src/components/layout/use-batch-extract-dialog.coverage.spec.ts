@@ -7,7 +7,7 @@ import type {
   BatchExtractBudgetPlan,
   BatchExtractQueueState,
   SnapshotScanResult,
-} from "@/lib/novel/snapshot-scanner"
+} from "@/lib/novel/memory"
 import {
   relocateDuplicateChapter,
   runBatchAcceptAction,

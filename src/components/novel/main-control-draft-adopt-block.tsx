@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
-import { DRAFTS_DIR, adoptMainControlDraft, buildIngestActivity, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, listChapterDrafts, resolveChapterDraftAdoptionTarget, writeDraft } from "@/lib/novel"
+import { beginDraftConfirmation, cancelDraftConfirmation, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, listChapterDrafts, recoverInterruptedDrafts, resolveChapterDraftAdoptionTarget, writeDraft } from "@/lib/novel/chapter"
+import { DRAFTS_DIR, adoptMainControlDraft } from "@/lib/novel/control-plane"
+import { buildIngestActivity } from "@/lib/novel/pipeline"
 import type { ChapterDraft, DraftGateStatus } from "@/lib/novel/control-plane"
 import type { AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
-import { formatDraftAdoptNote } from "@/lib/novel"
+import { formatDraftAdoptNote } from "@/lib/novel/pipeline"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
@@ -17,7 +19,7 @@ import {
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore } from "@/stores/wiki-store"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 const GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
   passed: "mainControl.draftGateBadgePassed",
@@ -60,9 +62,9 @@ async function saveMergedHunkDraftRevision(
  * 主控 drafts 页签的「采纳」区块（F1a）。
  *
  * 两步确认原样保留（与 ChapterDraftDock 同一语义）：
- * 1. 点「采纳」只解析目标路径 + 探占用，展开确认面板——**不写盘**；
+ * 1. 点「采纳」只解析目标路径 + 探占用，持久化草稿 `confirming` 状态并展开确认面板——**不写正式章正文**；
  * 2. 点「确认采纳」才调 `adoptMainControlDraft({ confirmed: true })`，
- *    accept 通道仍是 draft-manager 的 `acceptChapterDraft`（内部 `!confirmed` 抛错不动）。
+ *    accept 通道默认经 `acceptChapterDraftWithLifecycle`（内部 `!confirmed` 抛错与五态落盘/失败回滚不动）。
  *
  * 采纳之后按设置回填记忆（顺序/降级分类归 accept-draft-with-ingest.ts），
  * 本组件将正文结果与回填结果一并显示。
@@ -222,15 +224,69 @@ function MainControlDraftRow({
   )
 }
 
-export function MainControlDraftAdoptBlock({
-  projectPath,
-  selectedFile = null,
-  onActivityEvent,
-  onOpenGateRerun,
-  onOpenExtractSettings,
-  onOpenSnapshotIngest,
-  onAdopted,
-}: MainControlDraftAdoptBlockProps) {
+function MainControlAdoptConfirmPanel({
+  pending,
+  busy,
+  runContinuationTraining,
+  onChangeTraining,
+  onConfirm,
+  onOpenDiff,
+  onCancel,
+}: {
+  pending: PendingAdopt
+  busy: boolean
+  runContinuationTraining: boolean
+  onChangeTraining: (next: boolean) => void
+  onConfirm: () => void
+  onOpenDiff: () => void
+  onCancel: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      className="mt-1 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs"
+      data-testid="main-control-draft-adopt-confirm"
+    >
+      <p className="font-medium">{t("mainControl.draftAcceptTitle")}</p>
+      <p className="text-muted-foreground">{t("mainControl.draftAcceptPath", { path: pending.target })}</p>
+      <p className="text-muted-foreground">
+        {pending.occupied ? t("mainControl.draftAcceptOccupied") : t("mainControl.draftAcceptHint")}
+      </p>
+      <DraftContinuationTrainingToggle checked={runContinuationTraining} disabled={busy} onChange={onChangeTraining} />
+      <div className="mt-1 flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          className="h-7 rounded-md border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground disabled:opacity-40"
+          data-testid="main-control-draft-adopt-confirm-accept"
+          disabled={busy || draftNeedsGateReview(pending.draft)}
+          onClick={onConfirm}
+        >
+          {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+          {t("mainControl.draftAcceptConfirm")}
+        </button>
+        <button
+          type="button"
+          className="h-7 rounded-md border border-border px-2 text-xs hover:bg-accent"
+          data-testid="main-control-draft-adopt-confirm-diff"
+          onClick={onOpenDiff}
+        >
+          {t("mainControl.draftCompareDiff")}
+        </button>
+        <button
+          type="button"
+          className="h-7 rounded-md border px-2 text-xs"
+          data-testid="main-control-draft-adopt-confirm-cancel"
+          onClick={onCancel}
+        >
+          {t("mainControl.draftAcceptCancel")}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function useMainControlDraftAdoptController(props: MainControlDraftAdoptBlockProps) {
+  const { projectPath, selectedFile = null, onActivityEvent, onAdopted } = props
   const { t } = useTranslation()
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
@@ -256,21 +312,29 @@ export function MainControlDraftAdoptBlock({
   const confirmAdoptGuardRef = useRef(createDraftDialogGuard())
   const discardGuardRef = useRef(createDraftDialogGuard())
   const diffGuardRef = useRef(createDraftDialogGuard())
+  const adoptionOwnerRef = useRef<object>({})
+  const adoptionCoordinator = getChapterWriteCoordinator()
+  const recoveredProjectRef = useRef<string | null>(null)
+  const pendingRef = useRef<PendingAdopt | null>(null)
+  pendingRef.current = pending
+  const busyRef = useRef(false)
+  busyRef.current = busy
 
   useEffect(() => {
     mountedRef.current = true
-    const adoptGuard = adoptGuardRef.current
-    const confirmAdoptGuard = confirmAdoptGuardRef.current
-    const discardGuard = discardGuardRef.current
-    const diffGuard = diffGuardRef.current
+    const guards = [adoptGuardRef.current, confirmAdoptGuardRef.current, discardGuardRef.current, diffGuardRef.current]
     return () => {
       mountedRef.current = false
-      adoptGuard.invalidate()
-      confirmAdoptGuard.invalidate()
-      discardGuard.invalidate()
-      diffGuard.invalidate()
+      for (const g of guards) g.invalidate()
     }
   }, [])
+
+  useEffect(() => {
+    const owner = adoptionOwnerRef.current
+    return () => {
+      adoptionCoordinator.releaseOwnedAdoptions(owner)
+    }
+  }, [adoptionCoordinator])
 
   useEffect(() => {
     adoptGuardRef.current.invalidate()
@@ -287,25 +351,33 @@ export function MainControlDraftAdoptBlock({
     setDialogState((prev) => (prev.open || prev.loading ? { ...prev, open: false, loading: false } : prev))
   }, [projectPath])
 
-  // R2-U07：与写作台共用同一章节写入协调器，采纳前栅栏化防并发写回竞态
-  const adoptionOwnerRef = useRef<object>({})
-  const adoptionCoordinator = getChapterWriteCoordinator()
-  useEffect(() => {
-    const owner = adoptionOwnerRef.current
-    return () => {
-      adoptionCoordinator.releaseOwnedAdoptions(owner)
-    }
-  }, [adoptionCoordinator])
-
   useEffect(() => {
     if (!projectPath) return
     const activeProjectPath = projectPath
     let cancelled = false
     void listChapterDrafts(activeProjectPath)
-      .then((rows) => {
-        // BLOCKING-3：默认隐藏已丢弃（status === "failed"）草稿
+      .then(async (rows) => {
+        let effectiveRows = rows
+        const canRunStartupRecovery =
+          recoveredProjectRef.current !== activeProjectPath
+          && !pendingRef.current
+          && !busyRef.current
+        if (canRunStartupRecovery) {
+          recoveredProjectRef.current = activeProjectPath
+          if (rows.some((row) => row.status === "confirming" || row.status === "saving")) {
+            try {
+              await recoverInterruptedDrafts(activeProjectPath)
+              effectiveRows = await listChapterDrafts(activeProjectPath)
+            } catch (recoverErr) {
+              logger.warn("main-control-draft-adopt-block", "recoverInterruptedDrafts failed, keeping listed drafts", {
+                projectPath: activeProjectPath,
+                error: toErrorMessage(recoverErr),
+              })
+            }
+          }
+        }
         if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
-          setDrafts(rows.filter((row) => row.status !== "failed"))
+          setDrafts(effectiveRows.filter((row) => row.status !== "failed"))
         }
       })
       .catch((error) => {
@@ -319,310 +391,249 @@ export function MainControlDraftAdoptBlock({
     }
   }, [projectPath, reloadKey, dataVersion])
 
-  async function askAdopt(draft: ChapterDraft): Promise<void> {
-    if (!projectPath) return
-    setRunContinuationTraining(false)
-    const token = adoptGuardRef.current.begin()
-    diffGuardRef.current.invalidate()
-    setLastIngestStatus(null)
-    let target = ""
-    try {
-      target = await resolveChapterDraftAdoptionTarget(projectPath, draft, selectedFile)
-    } catch (error) {
-      if (!mountedRef.current || !adoptGuardRef.current.isCurrent(token)) return
-      setNoteIsError(true)
-      setNote(t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
-      setLastIngestStatus(null)
-      return
-    }
-    if (!mountedRef.current || !adoptGuardRef.current.isCurrent(token)) return
-    const occupied = await fileExists(target).catch((err) => {
-      void err
-      return true
-    })
-    if (!mountedRef.current || !adoptGuardRef.current.isCurrent(token)) return
-    setPending({ draft, target, occupied })
-    setNote(null)
-    setNoteIsError(false)
-    setLastIngestStatus(null)
+  return {
+    t, llmConfig, novelConfig, bumpDataVersion, setSelectedFile, setActiveView,
+    drafts, pending, setPending, note, setNote, noteIsError, setNoteIsError,
+    lastIngestStatus, setLastIngestStatus, busy, setBusy, discardingId, setDiscardingId,
+    reloadKey, setReloadKey, runContinuationTraining, setRunContinuationTraining,
+    dialogState, setDialogState, mountedRef, projectPathRef, adoptGuardRef,
+    confirmAdoptGuardRef, discardGuardRef, diffGuardRef, adoptionOwnerRef,
+    adoptionCoordinator, selectedFile, onActivityEvent, onAdopted,
   }
+}
+
+async function runConfirmAdoptAction(
+  ctx: ReturnType<typeof useMainControlDraftAdoptController>,
+): Promise<void> {
+  const { pending, projectPathRef, confirmAdoptGuardRef, mountedRef, adoptionCoordinator, adoptionOwnerRef } = ctx
+  const adoptPending = pending!
+  if (draftNeedsGateReview(adoptPending.draft)) return
+  const adoptProjectPath = projectPathRef.current
+  const token = confirmAdoptGuardRef.current.begin()
+  const isStale = () =>
+    !mountedRef.current || !confirmAdoptGuardRef.current.isCurrent(token) || projectPathRef.current !== adoptProjectPath
+  const begin = adoptionCoordinator.beginAdoption(adoptPending.target, adoptionOwnerRef.current)
+  if (!begin.ok) {
+    ctx.setNoteIsError(true)
+    ctx.setNote(ctx.t("mainControl.draftAcceptFailed", { message: ctx.t("mainControl.draftAdoptBusy") }))
+    ctx.setLastIngestStatus(null)
+    return
+  }
+  const lease = begin.lease
+  ctx.setBusy(true)
+  try {
+    await begin.admittedTail
+    if (isStale()) return
+    const runAdopt = () =>
+      adoptMainControlDraft({
+        projectPath: adoptProjectPath,
+        draftId: adoptPending.draft.id,
+        chapterName: adoptPending.draft.chapterName,
+        confirmed: true,
+        novelConfig: ctx.novelConfig,
+        llmConfig: ctx.llmConfig,
+        formalChapterPath: adoptPending.target,
+        expectedDraftContent: adoptPending.draft.content,
+        ...(ctx.runContinuationTraining ? { continuationTraining: { enabled: true } } : {}),
+      })
+    const outcome = await (lease ? adoptionCoordinator.runAdoption(lease, runAdopt) : runAdopt())
+    if (isStale()) return
+    const formalChapterPath = normalizePath(outcome.formalChapterPath || adoptPending.target)
+    ctx.setPending(null)
+    ctx.setRunContinuationTraining(false)
+    ctx.setNoteIsError(false)
+    ctx.setNote(formatDraftAdoptNote(ctx.t, outcome, formalChapterPath))
+    ctx.setLastIngestStatus(outcome.ingest)
+    ctx.onActivityEvent?.(buildIngestActivity(outcome))
+    ctx.setReloadKey((key) => key + 1)
+    ctx.bumpDataVersion?.()
+    try {
+      await ctx.onAdopted?.(formalChapterPath)
+    } catch {
+      // 正文与记忆结果已落盘；父层同步刷新失败不应覆盖成采纳失败。
+    }
+  } catch (error) {
+    if (isStale()) return
+    cancelDraftConfirmNonFatal(adoptProjectPath, adoptPending.draft.id, "cancelDraftConfirmation after adopt failure")
+    ctx.setNoteIsError(true)
+    ctx.setNote(ctx.t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
+    ctx.setLastIngestStatus(null)
+  } finally {
+    if (lease) adoptionCoordinator.releaseAdoption(lease)
+    if (!isStale()) ctx.setBusy(false)
+  }
+}
+
+function cancelDraftConfirmNonFatal(projectPath: string, draftId: string, context: string): void {
+  void cancelDraftConfirmation(projectPath, draftId).catch((err) => {
+    logger.warn("MainControlDraftAdoptBlock", `${context} failed (non-fatal)`, {
+      draftId,
+      error: toErrorMessage(err),
+    })
+  })
+}
+
+async function runAskAdoptAction(
+  projectPath: string,
+  draft: ChapterDraft,
+  ctx: ReturnType<typeof useMainControlDraftAdoptController>,
+): Promise<void> {
+  if (!projectPath) return
+  ctx.setRunContinuationTraining(false)
+  const token = ctx.adoptGuardRef.current.begin()
+  ctx.diffGuardRef.current.invalidate()
+  ctx.setLastIngestStatus(null)
+  const isStale = () => !ctx.mountedRef.current || !ctx.adoptGuardRef.current.isCurrent(token)
+  let target = ""
+  try {
+    target = await resolveChapterDraftAdoptionTarget(projectPath, draft, ctx.selectedFile)
+  } catch (error) {
+    if (isStale()) return
+    ctx.setNoteIsError(true)
+    ctx.setNote(ctx.t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
+    ctx.setLastIngestStatus(null)
+    return
+  }
+  if (isStale()) return
+  const occupied = await fileExists(target).catch((err) => { void err; return true })
+  if (isStale()) return
+  const prevPendingId = ctx.pending?.draft.id
+  if (prevPendingId && prevPendingId !== draft.id) {
+    try {
+      await cancelDraftConfirmation(projectPath, prevPendingId)
+    } catch (err) {
+      logger.warn("MainControlDraftAdoptBlock", "cancelDraftConfirmation for previous draft failed (non-fatal)", {
+        draftId: prevPendingId,
+        error: toErrorMessage(err),
+      })
+    }
+    if (isStale()) return
+    ctx.setPending(null)
+  }
+  try {
+    await beginDraftConfirmation(projectPath, draft.id, undefined, target)
+  } catch (error) {
+    if (isStale()) return
+    ctx.setPending(null)
+    logger.warn("MainControlDraftAdoptBlock", "beginDraftConfirmation failed (fail-closed)", {
+      draftId: draft.id,
+      error: toErrorMessage(error),
+    })
+    ctx.setNoteIsError(true)
+    ctx.setNote(ctx.t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
+    ctx.setLastIngestStatus(null)
+    return
+  }
+  if (isStale()) return
+  ctx.setPending({ draft, target, occupied })
+  ctx.setNote(null)
+  ctx.setNoteIsError(false)
+  ctx.setLastIngestStatus(null)
+}
+
+export function MainControlDraftAdoptBlock(props: MainControlDraftAdoptBlockProps) {
+  const { projectPath, onOpenGateRerun, onOpenExtractSettings, onOpenSnapshotIngest } = props
+  const ctx = useMainControlDraftAdoptController(props)
+  const { t, drafts, pending, note, noteIsError, lastIngestStatus, busy, discardingId, reloadKey, runContinuationTraining, dialogState } = ctx
 
   function openPreview(draft: ChapterDraft): void {
-    diffGuardRef.current.invalidate()
-    setDialogState({
-      open: true,
-      mode: "preview",
-      draft,
-      targetPath: null,
-      existingContent: null,
-      loading: false,
-      error: null,
-    })
+    ctx.diffGuardRef.current.invalidate()
+    ctx.setDialogState({ open: true, mode: "preview", draft, targetPath: null, existingContent: null, loading: false, error: null })
   }
 
   async function openOverwriteDiff(targetPending: PendingAdopt): Promise<void> {
-    const token = diffGuardRef.current.begin()
-    if (!targetPending.occupied) {
-      setDialogState({
-        open: true,
-        mode: "diff",
-        draft: targetPending.draft,
-        targetPath: targetPending.target,
-        existingContent: null,
-        loading: false,
-        error: null,
-      })
-      return
-    }
-    setDialogState({
-      open: true,
-      mode: "diff",
-      draft: targetPending.draft,
-      targetPath: targetPending.target,
-      existingContent: null,
-      loading: true,
-      error: null,
+    const token = ctx.diffGuardRef.current.begin()
+    ctx.setDialogState({
+      open: true, mode: "diff", draft: targetPending.draft, targetPath: targetPending.target,
+      existingContent: null, loading: targetPending.occupied, error: null,
     })
+    if (!targetPending.occupied) return
     try {
       const existing = await readFile(targetPending.target)
-      if (!mountedRef.current || !diffGuardRef.current.isCurrent(token)) return
-      setDialogState((prev) => ({
-        ...prev,
-        existingContent: existing,
-        loading: false,
-      }))
+      if (!ctx.mountedRef.current || !ctx.diffGuardRef.current.isCurrent(token)) return
+      ctx.setDialogState((prev) => ({ ...prev, existingContent: existing, loading: false }))
     } catch (err) {
-      if (!mountedRef.current || !diffGuardRef.current.isCurrent(token)) return
-      setDialogState((prev) => ({
-        ...prev,
-        loading: false,
-        error: t("mainControl.draftDiffLoadFailed", { message: toErrorMessage(err) }),
-      }))
+      if (!ctx.mountedRef.current || !ctx.diffGuardRef.current.isCurrent(token)) return
+      ctx.setDialogState((prev) => ({ ...prev, loading: false, error: t("mainControl.draftDiffLoadFailed", { message: toErrorMessage(err) }) }))
     }
   }
 
   function handleEditDraftInEditor(draft: ChapterDraft): void {
     if (!projectPath) return
-    const root = normalizePath(projectPath).replace(/\/+$/, "")
-    const draftPath = `${root}/${DRAFTS_DIR}/${draft.id}.md`
-    setSelectedFile?.(draftPath)
-    setActiveView?.("wiki")
+    ctx.setSelectedFile?.(`${normalizePath(projectPath).replace(/\/+$/, "")}/${DRAFTS_DIR}/${draft.id}.md`)
+    ctx.setActiveView?.("wiki")
   }
 
   async function handleDiscardDraft(draft: ChapterDraft): Promise<void> {
     if (!projectPath || discardingId) return
-    const discardProjectPath = projectPathRef.current
-    const token = discardGuardRef.current.begin()
-    const isStale = () =>
-      !mountedRef.current ||
-      !discardGuardRef.current.isCurrent(token) ||
-      projectPathRef.current !== discardProjectPath
-    setDiscardingId(draft.id)
+    const discardProjectPath = ctx.projectPathRef.current
+    const token = ctx.discardGuardRef.current.begin()
+    const isStale = () => !ctx.mountedRef.current || !ctx.discardGuardRef.current.isCurrent(token) || ctx.projectPathRef.current !== discardProjectPath
+    ctx.setDiscardingId(draft.id)
     try {
-      // BLOCKING-3：必须经 discardChapterDraft 原子标废，严禁调 deleteFile
       await discardChapterDraft(discardProjectPath, draft.id)
       if (isStale()) return
-      if (pending?.draft.id === draft.id) setPending(null)
-      setNoteIsError(false)
-      setNote(t("mainControl.draftDiscarded", { name: draft.chapterName }))
-      setLastIngestStatus(null)
-      setReloadKey((key) => key + 1)
-      bumpDataVersion?.()
+      if (pending?.draft.id === draft.id) ctx.setPending(null)
+      ctx.setNoteIsError(false)
+      ctx.setNote(t("mainControl.draftDiscarded", { name: draft.chapterName }))
+      ctx.setLastIngestStatus(null)
+      ctx.setReloadKey((key) => key + 1)
+      ctx.bumpDataVersion?.()
     } catch (error) {
       if (isStale()) return
-      setNoteIsError(true)
-      setNote(t("mainControl.draftDiscardFailed", { message: toErrorMessage(error) }))
-      setLastIngestStatus(null)
+      ctx.setNoteIsError(true)
+      ctx.setNote(t("mainControl.draftDiscardFailed", { message: toErrorMessage(error) }))
+      ctx.setLastIngestStatus(null)
     } finally {
-      if (!isStale()) {
-        setDiscardingId(null)
-      }
-    }
-  }
-
-  async function confirmAdopt(): Promise<void> {
-    /* v8 ignore next -- 台账 main-control-draft-adopt-block.tsx L92：确认块整体在 `{pending ? ...}` 内渲染（L154），`!pending` 不可达；`busy` 由 disabled={busy}（L166）挡住 */
-    if (!pending || busy) return
-    if (draftNeedsGateReview(pending.draft)) return
-    const adoptProjectPath = projectPathRef.current
-    const adoptPending = pending
-    const token = confirmAdoptGuardRef.current.begin()
-    const isStale = () =>
-      !mountedRef.current ||
-      !confirmAdoptGuardRef.current.isCurrent(token) ||
-      projectPathRef.current !== adoptProjectPath
-    const begin = adoptionCoordinator.beginAdoption(adoptPending.target, adoptionOwnerRef.current)
-    if (!begin.ok) {
-      setNoteIsError(true)
-      setNote(t("mainControl.draftAcceptFailed", { message: t("mainControl.draftAdoptBusy") }))
-      setLastIngestStatus(null)
-      return
-    }
-    const lease = begin.lease
-    setBusy(true)
-    try {
-      await begin.admittedTail
-      if (isStale()) return
-      const runAdopt = () =>
-        adoptMainControlDraft({
-          projectPath: adoptProjectPath,
-          draftId: adoptPending.draft.id,
-          chapterName: adoptPending.draft.chapterName,
-          // 第二步确认：用户在确认面板里点了「确认采纳」；落点就是确认面板展示的 pending.target，
-          // 不从此刻的 selectedFile 重算（面板打开期间用户可能切了选中项）。
-          confirmed: true,
-          novelConfig,
-          llmConfig,
-          formalChapterPath: adoptPending.target,
-          expectedDraftContent: adoptPending.draft.content,
-          ...(runContinuationTraining ? { continuationTraining: { enabled: true } } : {}),
-        })
-      const outcomePromise = lease ? adoptionCoordinator.runAdoption(lease, runAdopt) : runAdopt()
-      const outcome = await outcomePromise
-      if (isStale()) return
-      const formalChapterPath = normalizePath(outcome.formalChapterPath || adoptPending.target)
-      setPending(null)
-      setRunContinuationTraining(false)
-      setNoteIsError(false)
-      setNote(formatDraftAdoptNote(t, outcome, formalChapterPath))
-      setLastIngestStatus(outcome.ingest)
-      // RV-002 ②：ingest 结果不只停在一句文案——同时进主控阶段观测通道。
-      onActivityEvent?.(buildIngestActivity(outcome))
-      setReloadKey((key) => key + 1)
-      bumpDataVersion?.()
-      try {
-        await onAdopted?.(formalChapterPath)
-      } catch {
-        // 正文与记忆结果已落盘；父层同步刷新失败不应覆盖成采纳失败。
-      }
-    } catch (error) {
-      if (isStale()) return
-      setNoteIsError(true)
-      setNote(t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
-      setLastIngestStatus(null)
-    } finally {
-      if (lease) {
-        adoptionCoordinator.releaseAdoption(lease)
-      }
-      if (!isStale()) {
-        setBusy(false)
-      }
+      if (!isStale()) ctx.setDiscardingId(null)
     }
   }
 
   return (
     <div className="rounded-lg border p-2" data-testid="main-control-draft-adopt">
       {drafts.length === 0 ? (
-        <p className="text-xs text-muted-foreground" data-testid="main-control-draft-adopt-empty">
-          {t("mainControl.draftAdoptEmpty")}
-        </p>
+        <p className="text-xs text-muted-foreground" data-testid="main-control-draft-adopt-empty">{t("mainControl.draftAdoptEmpty")}</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {drafts.map((draft) => (
             <MainControlDraftRow
-              key={draft.id}
-              draft={draft}
-              discardingId={discardingId}
-              onOpenPreview={openPreview}
-              onEditDraft={handleEditDraftInEditor}
-              onDiscardDraft={(d) => void handleDiscardDraft(d)}
-              onOpenGateRerun={onOpenGateRerun}
-              onAskAdopt={(d) => void askAdopt(d)}
+              key={draft.id} draft={draft} discardingId={discardingId}
+              onOpenPreview={openPreview} onEditDraft={handleEditDraftInEditor}
+              onDiscardDraft={(d) => void handleDiscardDraft(d)} onOpenGateRerun={onOpenGateRerun}
+              onAskAdopt={(d) => void runAskAdoptAction(projectPath, d, ctx)}
             />
           ))}
         </ul>
       )}
-
       {pending ? (
-        <div
-          className="mt-1 rounded-md border border-warning/40 bg-warning/10 p-2 text-xs"
-          data-testid="main-control-draft-adopt-confirm"
-        >
-          <p className="font-medium">{t("mainControl.draftAcceptTitle")}</p>
-          <p className="text-muted-foreground">{t("mainControl.draftAcceptPath", { path: pending.target })}</p>
-          <p className="text-muted-foreground">
-            {pending.occupied ? t("mainControl.draftAcceptOccupied") : t("mainControl.draftAcceptHint")}
-          </p>
-          <DraftContinuationTrainingToggle
-            checked={runContinuationTraining}
-            disabled={busy}
-            onChange={setRunContinuationTraining}
-          />
-          <div className="mt-1 flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              className="h-7 rounded-md border border-primary bg-primary px-2 text-xs font-medium text-primary-foreground disabled:opacity-40"
-              data-testid="main-control-draft-adopt-confirm-accept"
-              disabled={busy || draftNeedsGateReview(pending.draft)}
-              onClick={() => void confirmAdopt()}
-            >
-              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-              {t("mainControl.draftAcceptConfirm")}
-            </button>
-            <button
-              type="button"
-              className="h-7 rounded-md border border-border px-2 text-xs hover:bg-accent"
-              data-testid="main-control-draft-adopt-confirm-diff"
-              onClick={() => void openOverwriteDiff(pending)}
-            >
-              {t("mainControl.draftCompareDiff")}
-            </button>
-            <button
-              type="button"
-              className="h-7 rounded-md border px-2 text-xs"
-              data-testid="main-control-draft-adopt-confirm-cancel"
-              onClick={() => {
-                adoptGuardRef.current.invalidate()
-                diffGuardRef.current.invalidate()
-                setPending(null)
-                setRunContinuationTraining(false)
-              }}
-            >
-              {t("mainControl.draftAcceptCancel")}
-            </button>
-          </div>
-        </div>
+        <MainControlAdoptConfirmPanel
+          pending={pending} busy={busy} runContinuationTraining={runContinuationTraining}
+          onChangeTraining={ctx.setRunContinuationTraining}
+          onConfirm={() => void runConfirmAdoptAction(ctx)}
+          onOpenDiff={() => void openOverwriteDiff(pending)}
+          onCancel={() => {
+            if (projectPath) cancelDraftConfirmNonFatal(projectPath, pending.draft.id, "cancelDraftConfirmation")
+            ctx.adoptGuardRef.current.invalidate()
+            ctx.diffGuardRef.current.invalidate()
+            ctx.setPending(null)
+            ctx.setRunContinuationTraining(false)
+          }}
+        />
       ) : null}
-
       {note ? (
-        <p
-          className={`mt-1 flex items-center gap-1 text-xs ${
-            noteIsError ? "text-destructive" : "text-muted-foreground"
-          }`}
-          data-testid="main-control-draft-adopt-note"
-          role={noteIsError ? "alert" : "status"}
-          aria-live={noteIsError ? "assertive" : "polite"}
-        >
+        <p className={`mt-1 flex items-center gap-1 text-xs ${noteIsError ? "text-destructive" : "text-muted-foreground"}`} data-testid="main-control-draft-adopt-note" role={noteIsError ? "alert" : "status"} aria-live={noteIsError ? "assertive" : "polite"}>
           <CircleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
           {note}
         </p>
       ) : null}
-
-      <ChapterDraftIngestGuidance
-        ingestStatus={lastIngestStatus}
-        onOpenExtractSettings={onOpenExtractSettings}
-        onOpenSnapshotIngest={onOpenSnapshotIngest}
-      />
-
-      <MainControlTrainingRulesPanel
-        projectPath={projectPath}
-        reloadKey={reloadKey}
-        onReviewed={() => {
-          setReloadKey((k) => k + 1)
-          bumpDataVersion?.()
-        }}
-      />
-
+      <ChapterDraftIngestGuidance ingestStatus={lastIngestStatus} onOpenExtractSettings={onOpenExtractSettings} onOpenSnapshotIngest={onOpenSnapshotIngest} />
+      <MainControlTrainingRulesPanel projectPath={projectPath} reloadKey={reloadKey} onReviewed={() => { ctx.setReloadKey((k) => k + 1); ctx.bumpDataVersion?.() }} />
       <DraftPreviewDiffDialog
         open={dialogState.open}
-        onOpenChange={(open) => { if (!open) diffGuardRef.current.invalidate(); setDialogState((prev) => ({ ...prev, open, loading: open ? prev.loading : false })) }}
-        mode={dialogState.mode}
-        draft={dialogState.draft}
-        targetPath={dialogState.targetPath}
-        existingContent={dialogState.existingContent}
-        loading={dialogState.loading}
-        error={dialogState.error}
-        onSaveMergedDraft={projectPath ? (source, merged) => saveMergedHunkDraftRevision(projectPath, source, merged, () => { setReloadKey((k) => k + 1); bumpDataVersion?.() }) : undefined}
+        onOpenChange={(open) => { if (!open) ctx.diffGuardRef.current.invalidate(); ctx.setDialogState((prev) => ({ ...prev, open, loading: open ? prev.loading : false })) }}
+        mode={dialogState.mode} draft={dialogState.draft} targetPath={dialogState.targetPath}
+        existingContent={dialogState.existingContent} loading={dialogState.loading} error={dialogState.error}
+        onSaveMergedDraft={projectPath ? (source, merged) => saveMergedHunkDraftRevision(projectPath, source, merged, () => { ctx.setReloadKey((k) => k + 1); ctx.bumpDataVersion?.() }) : undefined}
       />
     </div>
   )

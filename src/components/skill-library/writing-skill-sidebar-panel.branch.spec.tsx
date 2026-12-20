@@ -29,8 +29,8 @@ const linkedGate = vi.hoisted(() => ({
   resolve: null as null | ((v: unknown) => void),
   reject: null as null | ((e: unknown) => void),
 }))
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadAllLinkedSkillsContent: (...args: [Parameters<typeof actual.loadAllLinkedSkillsContent>[0]]) => {

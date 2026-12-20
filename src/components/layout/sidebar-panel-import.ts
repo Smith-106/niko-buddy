@@ -5,35 +5,21 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { getFileName, normalizePath } from "@/lib/path-utils"
 import { pickOpen } from "@/commands/fs"
-import {
-  createOutlineIngestTask,
-  runOutlineIngestTask,
-  invalidateChapterCache,
-  OUTLINE_IMPORT_EXTENSIONS,
-  collectOutlineImportCandidatesFromFolder,
-  importOutlineCandidates,
-  importOutlineFiles,
-  CHAPTER_IMPORT_EXTENSIONS,
-  collectChapterImportCandidatesFromFolder,
-  findChapterFileByNumber,
-  importChapterFiles,
-  importWholeTxtNovel,
-  previewWholeTxtChapters,
-  verifyRebuildOutcome,
-} from "@/lib/novel"
+import { invalidateChapterCache, CHAPTER_IMPORT_EXTENSIONS, collectChapterImportCandidatesFromFolder, findChapterFileByNumber, importChapterFiles, importWholeTxtNovel, previewWholeTxtChapters, verifyRebuildOutcome } from "@/lib/novel/chapter"
+import { createOutlineIngestTask, runOutlineIngestTask, OUTLINE_IMPORT_EXTENSIONS, collectOutlineImportCandidatesFromFolder, importOutlineCandidates, importOutlineFiles } from "@/lib/novel/director"
 import type { ImportedChapter, IngestResult } from "@/lib/novel/chapter"
 // G3（TASK-004）：快照扫库/范围选择/队列的类型只做**类型位**引用（import(...) 类型查询，
 // 编译期擦除，不产生静态依赖边）；运行时一律走动态 import（boundaries 门禁：app 层
 // 不得静态深导入 novel 内部模块）。
-export type BatchExtractDraft = import("@/lib/novel/snapshot-scanner").BatchExtractDraft
-export type BatchExtractQueueState = import("@/lib/novel/snapshot-scanner").BatchExtractQueueState
-export type BatchAcceptOutcome = import("@/lib/novel/snapshot-scanner").BatchAcceptOutcome
-export type BatchBudgetLedger = import("@/lib/novel/snapshot-scanner").BatchBudgetLedger
-export type BatchExtractScopeMode = import("@/lib/novel/snapshot-scanner").BatchExtractScopeMode
-export type BatchExtractScopeOptions = import("@/lib/novel/snapshot-scanner").BatchExtractScopeOptions
-export type BatchExtractScopeSelection = import("@/lib/novel/snapshot-scanner").BatchExtractScopeSelection
-export type BatchExtractBudgetPlan = import("@/lib/novel/snapshot-scanner").BatchExtractBudgetPlan
-export type SnapshotScanResult = import("@/lib/novel/snapshot-scanner").SnapshotScanResult
+export type BatchExtractDraft = import("@/lib/novel/memory").BatchExtractDraft
+export type BatchExtractQueueState = import("@/lib/novel/memory").BatchExtractQueueState
+export type BatchAcceptOutcome = import("@/lib/novel/memory").BatchAcceptOutcome
+export type BatchBudgetLedger = import("@/lib/novel/memory").BatchBudgetLedger
+export type BatchExtractScopeMode = import("@/lib/novel/memory").BatchExtractScopeMode
+export type BatchExtractScopeOptions = import("@/lib/novel/memory").BatchExtractScopeOptions
+export type BatchExtractScopeSelection = import("@/lib/novel/memory").BatchExtractScopeSelection
+export type BatchExtractBudgetPlan = import("@/lib/novel/memory").BatchExtractBudgetPlan
+export type SnapshotScanResult = import("@/lib/novel/memory").SnapshotScanResult
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import { useImportProgressStore } from "@/stores/import-progress-store"
@@ -68,6 +54,140 @@ function extractWholeTxtSourcePath(selected: string | string[] | null): string |
   return sourcePath && typeof sourcePath === "string" ? sourcePath : null
 }
 
+function useDismissMenuOnOutsideOrEscape(
+  open: boolean,
+  menuRef: React.RefObject<HTMLDivElement | null>,
+  onClose: () => void,
+) {
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose()
+    }
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose()
+    }
+    document.addEventListener("mousedown", handlePointerDown)
+    document.addEventListener("keydown", handleEscape)
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown)
+      document.removeEventListener("keydown", handleEscape)
+    }
+  }, [open, menuRef, onClose])
+}
+
+async function runExtractImportedOutlineMemories(opts: {
+  projectPath: string
+  importedPaths: string[]
+  t: ReturnType<typeof useTranslation>["t"]
+  refreshTree: SidebarImportDeps["refreshTree"]
+}): Promise<void> {
+  const { projectPath, importedPaths, t, refreshTree } = opts
+  const abortController = new AbortController()
+  const taskId = useImportProgressStore.getState().startTask({
+    projectPath, kind: "outline", abortController, total: importedPaths.length,
+    currentTitle: getFileName(importedPaths[0] ?? ""), message: "正在提取 AI 大纲记忆",
+  })
+  let succeeded = 0
+  let failed = 0
+  let cancelled = false
+  let finished = false
+  let doneMessage = ""
+  try {
+    for (const outlinePath of importedPaths) {
+      if (abortController.signal.aborted) { cancelled = true; break }
+      useImportProgressStore.getState().updateTask(taskId, {
+        completed: succeeded + failed, total: importedPaths.length, currentTitle: getFileName(outlinePath),
+      })
+      const outlineTaskId = createOutlineIngestTask(projectPath, outlinePath)
+      try {
+        const outcome = await runOutlineIngestTask(outlineTaskId, { signal: abortController.signal, reuseParentTask: true })
+        if (outcome?.cancelled || abortController.signal.aborted) { cancelled = true; break }
+        if (outcome?.ok === false) failed += 1
+        else succeeded += 1
+      } catch (error) {
+        if (abortController.signal.aborted) { cancelled = true; break }
+        failed += 1
+        console.error("[SidebarPanel] outline memory extraction failed:", outlinePath, toErrorMessage(error))
+      }
+    }
+    cancelled = cancelled || abortController.signal.aborted
+    const processed = succeeded + failed
+    doneMessage = cancelled
+      ? t("novel.outlineImport.extractCancelledToast", { completed: succeeded, total: importedPaths.length, defaultValue: `大纲记忆提取已取消（已完成 ${succeeded}/${importedPaths.length}）` })
+      : t("novel.outlineImport.extractSummaryToast", { succeeded, failed, defaultValue: `大纲记忆提取完成：成功 ${succeeded} 份，失败 ${failed} 份` })
+    useImportProgressStore.getState().finishTask(taskId, cancelled ? "cancelled" : failed > 0 ? "error" : "done", {
+      completed: processed, total: importedPaths.length, currentTitle: "", message: doneMessage,
+    })
+    finished = true
+  } finally {
+    if (!finished) {
+      useImportProgressStore.getState().finishTask(taskId, abortController.signal.aborted ? "cancelled" : "error", {
+        completed: succeeded + failed, total: importedPaths.length, currentTitle: "", message: "大纲记忆提取中断",
+      })
+    }
+  }
+  await refreshTree(projectPath)
+  if (doneMessage) {
+    if (cancelled || failed > 0) toast.info(doneMessage)
+    else toast.success(doneMessage)
+  }
+}
+
+async function finishChapterImportResult(opts: {
+  projectPath: string
+  importedChapters: ImportedChapter[]
+  decision: Exclude<ChapterImportDecision, "cancel">
+  warnings?: readonly string[]
+  selectedFileRef: React.RefObject<string | null>
+  refreshTree: SidebarImportDeps["refreshTree"]
+  onOpenBatchExtract?: SidebarImportDeps["onOpenBatchExtract"]
+  t: ReturnType<typeof useTranslation>["t"]
+}): Promise<void> {
+  const { projectPath, importedChapters, decision, warnings, selectedFileRef, refreshTree, onOpenBatchExtract, t } = opts
+  if (importedChapters.length === 0) {
+    toast.info(t("sidebar.noImportableChapters", { defaultValue: "没有找到可导入的章节文档。" }))
+    return
+  }
+  await refreshTree(projectPath, selectedFileRef.current ? undefined : importedChapters[0].path)
+  if (decision === "final-and-batch-extract") {
+    toast.success(t("sidebar.importedChaptersOpenBatch", { count: importedChapters.length, defaultValue: `已导入 ${importedChapters.length} 个已定稿章节，正在打开批量记忆提取向导。` }))
+    onOpenBatchExtract?.(importedChapters[0]?.chapterNumber ?? null)
+  } else if (decision === "final-only") {
+    toast.success(t("sidebar.importedChaptersFinalOnly", { count: importedChapters.length, defaultValue: `已导入 ${importedChapters.length} 个已定稿章节（暂未提取记忆）。` }))
+  } else {
+    toast.success(t("sidebar.importedChaptersDraft", { count: importedChapters.length, defaultValue: `已作为草稿导入 ${importedChapters.length} 个章节。` }))
+  }
+  if (warnings && warnings.length > 0) toast.info(warnings[0])
+}
+
+async function executeChapterPathsImport(opts: {
+  projectPath: string
+  sourcePaths: string[]
+  decision: Exclude<ChapterImportDecision, "cancel">
+  logTag: string
+  selectedFileRef: React.RefObject<string | null>
+  refreshTree: SidebarImportDeps["refreshTree"]
+  onOpenBatchExtract?: SidebarImportDeps["onOpenBatchExtract"]
+  t: ReturnType<typeof useTranslation>["t"]
+  setChapterImporting: React.Dispatch<React.SetStateAction<boolean>>
+  setChapterImportMenuOpen: React.Dispatch<React.SetStateAction<boolean>>
+}): Promise<void> {
+  const { projectPath, sourcePaths, decision, logTag, selectedFileRef, refreshTree, onOpenBatchExtract, t, setChapterImporting, setChapterImportMenuOpen } = opts
+  setChapterImporting(true)
+  try {
+    const importedChapters = await importChapterFiles(projectPath, sourcePaths, { finalForMemoryExtraction: decision !== "draft" })
+    invalidateChapterCache(projectPath)
+    await finishChapterImportResult({ projectPath, importedChapters, decision, selectedFileRef, refreshTree, onOpenBatchExtract, t })
+  } catch (error) {
+    console.error(`[SidebarPanel] ${logTag} failed:`, error)
+    toast.error(`导入失败：${toErrorMessage(error)}`)
+  } finally {
+    setChapterImporting(false)
+    setChapterImportMenuOpen(false)
+  }
+}
+
 export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImportDeps): SidebarImportApi {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -83,63 +203,13 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   const chapterImportMenuRef = useRef<HTMLDivElement | null>(null)
   const memoryDecisionResolveRef = useRef<((decision: ImportMemoryDecision | ChapterImportDecision) => void) | null>(null)
 
-  useEffect(() => {
-    if (!outlineImportMenuOpen) return
-
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target
-      if (!(target instanceof Node)) return
-      if (outlineImportMenuRef.current?.contains(target)) return
-      setOutlineImportMenuOpen(false)
-    }
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOutlineImportMenuOpen(false)
-    }
-
-    document.addEventListener("mousedown", handlePointerDown)
-    document.addEventListener("keydown", handleEscape)
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown)
-      document.removeEventListener("keydown", handleEscape)
-    }
-  }, [outlineImportMenuOpen])
-
-  useEffect(() => {
-    if (!chapterImportMenuOpen) return
-
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target
-      if (!(target instanceof Node)) return
-      if (chapterImportMenuRef.current?.contains(target)) return
-      setChapterImportMenuOpen(false)
-    }
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setChapterImportMenuOpen(false)
-    }
-
-    document.addEventListener("mousedown", handlePointerDown)
-    document.addEventListener("keydown", handleEscape)
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown)
-      document.removeEventListener("keydown", handleEscape)
-    }
-  }, [chapterImportMenuOpen])
+  useDismissMenuOnOutsideOrEscape(outlineImportMenuOpen, outlineImportMenuRef, () => setOutlineImportMenuOpen(false))
+  useDismissMenuOnOutsideOrEscape(chapterImportMenuOpen, chapterImportMenuRef, () => setChapterImportMenuOpen(false))
 
   function confirmChapterImportDecision(count: number, sourceSummary?: string): Promise<ChapterImportDecision> {
     return new Promise((resolve) => {
       memoryDecisionResolveRef.current = (decision) => {
-        if (
-          decision === "draft"
-          || decision === "final-only"
-          || decision === "final-and-batch-extract"
-          || decision === "cancel"
-        ) {
-          resolve(decision)
-        } else {
-          resolve("cancel")
-        }
+        resolve(decision === "draft" || decision === "final-only" || decision === "final-and-batch-extract" || decision === "cancel" ? decision : "cancel")
       }
       setMemoryDecisionRequest({ kind: "chapter", count, sourceSummary })
     })
@@ -148,11 +218,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   function confirmOutlineMemoryExtraction(count: number): Promise<ImportMemoryDecision> {
     return new Promise((resolve) => {
       memoryDecisionResolveRef.current = (decision) => {
-        if (decision === "extract" || decision === "import-only" || decision === "cancel") {
-          resolve(decision)
-        } else {
-          resolve("cancel")
-        }
+        resolve(decision === "extract" || decision === "import-only" || decision === "cancel" ? decision : "cancel")
       }
       setMemoryDecisionRequest({ kind: "outline", count })
     })
@@ -165,139 +231,8 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
     resolve?.(decision)
   }
 
-  async function extractImportedOutlineMemories(projectPath: string, importedPaths: string[]) {
-    const abortController = new AbortController()
-    const taskId = useImportProgressStore.getState().startTask({
-      projectPath,
-      kind: "outline",
-      abortController,
-      total: importedPaths.length,
-      currentTitle: getFileName(importedPaths[0] ?? ""),
-      message: "正在提取 AI 大纲记忆",
-    })
-
-    let succeeded = 0
-    let failed = 0
-    let cancelled = false
-    let finished = false
-    let doneMessage = ""
-    try {
-      for (const outlinePath of importedPaths) {
-        if (abortController.signal.aborted) {
-          cancelled = true
-          break
-        }
-
-        useImportProgressStore.getState().updateTask(taskId, {
-          completed: succeeded + failed,
-          total: importedPaths.length,
-          currentTitle: getFileName(outlinePath),
-        })
-        const outlineTaskId = createOutlineIngestTask(projectPath, outlinePath)
-        try {
-          const outcome = await runOutlineIngestTask(outlineTaskId, {
-            signal: abortController.signal,
-            reuseParentTask: true,
-          })
-          if (outcome?.cancelled || abortController.signal.aborted) {
-            cancelled = true
-            break
-          }
-          if (outcome?.ok === false) {
-            failed += 1
-          } else {
-            succeeded += 1
-          }
-        } catch (error) {
-          if (abortController.signal.aborted) {
-            cancelled = true
-            break
-          }
-          failed += 1
-          console.error("[SidebarPanel] outline memory extraction failed:", outlinePath, toErrorMessage(error))
-        }
-      }
-
-      cancelled = cancelled || abortController.signal.aborted
-      const processed = succeeded + failed
-      doneMessage = cancelled
-        ? t("novel.outlineImport.extractCancelledToast", {
-            completed: succeeded,
-            total: importedPaths.length,
-            defaultValue: `大纲记忆提取已取消（已完成 ${succeeded}/${importedPaths.length}）`,
-          })
-        : t("novel.outlineImport.extractSummaryToast", {
-            succeeded,
-            failed,
-            defaultValue: `大纲记忆提取完成：成功 ${succeeded} 份，失败 ${failed} 份`,
-          })
-      useImportProgressStore.getState().finishTask(taskId, cancelled ? "cancelled" : failed > 0 ? "error" : "done", {
-        completed: processed,
-        total: importedPaths.length,
-        currentTitle: "",
-        message: doneMessage,
-      })
-      finished = true
-    } finally {
-      if (!finished) {
-        useImportProgressStore.getState().finishTask(taskId, abortController.signal.aborted ? "cancelled" : "error", {
-          completed: succeeded + failed,
-          total: importedPaths.length,
-          currentTitle: "",
-          message: "大纲记忆提取中断",
-        })
-      }
-    }
-
-    await refreshTree(projectPath)
-    if (doneMessage) {
-      if (cancelled || failed > 0) toast.info(doneMessage)
-      else toast.success(doneMessage)
-    }
-  }
-
-  async function finishChapterImport(
-    projectPath: string,
-    importedChapters: ImportedChapter[],
-    decision: Exclude<ChapterImportDecision, "cancel">,
-    warnings?: readonly string[],
-  ) {
-    if (importedChapters.length === 0) {
-      toast.info(t("sidebar.noImportableChapters", { defaultValue: "没有找到可导入的章节文档。" }))
-      return
-    }
-    await refreshTree(projectPath, selectedFileRef.current ? undefined : importedChapters[0].path)
-    if (decision === "final-and-batch-extract") {
-      toast.success(
-        t("sidebar.importedChaptersOpenBatch", {
-          count: importedChapters.length,
-          defaultValue: `已导入 ${importedChapters.length} 个已定稿章节，正在打开批量记忆提取向导。`,
-        }),
-      )
-      onOpenBatchExtract?.(importedChapters[0]?.chapterNumber ?? null)
-    } else if (decision === "final-only") {
-      toast.success(
-        t("sidebar.importedChaptersFinalOnly", {
-          count: importedChapters.length,
-          defaultValue: `已导入 ${importedChapters.length} 个已定稿章节（暂未提取记忆）。`,
-        }),
-      )
-    } else {
-      toast.success(
-        t("sidebar.importedChaptersDraft", {
-          count: importedChapters.length,
-          defaultValue: `已作为草稿导入 ${importedChapters.length} 个章节。`,
-        }),
-      )
-    }
-    if (warnings && warnings.length > 0) {
-      toast.info(warnings[0])
-    }
-  }
-
   async function handleImportChapterFiles() {
     if (!project || chapterImporting) return
-
     const selected = await pickOpen({
       multiple: true,
       title: t("sidebar.importChapterFilesTitle", { defaultValue: "导入章节文件" }),
@@ -305,69 +240,35 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
     })
     if (!selected || (Array.isArray(selected) && selected.length === 0)) return
     const sourcePaths = Array.isArray(selected) ? selected : [selected]
-
     const decision = await confirmChapterImportDecision(sourcePaths.length)
     if (decision === "cancel") return
-    const finalForMemoryExtraction = decision !== "draft"
-    setChapterImporting(true)
-    try {
-      const projectPath = normalizePath(project.path)
-      const importedChapters = await importChapterFiles(projectPath, sourcePaths, {
-        finalForMemoryExtraction,
-      })
-      invalidateChapterCache(projectPath)
-      await finishChapterImport(projectPath, importedChapters, decision)
-    } catch (error) {
-      const message = toErrorMessage(error)
-      console.error("[SidebarPanel] chapter file import failed:", error)
-      toast.error(`导入失败：${message}`)
-    } finally {
-      setChapterImporting(false)
-      setChapterImportMenuOpen(false)
-    }
+    await executeChapterPathsImport({
+      projectPath: normalizePath(project.path), sourcePaths, decision, logTag: "chapter file import",
+      selectedFileRef, refreshTree, onOpenBatchExtract, t, setChapterImporting, setChapterImportMenuOpen,
+    })
   }
 
   async function handleImportChapterFolder() {
     if (!project || chapterImporting) return
-
-    const selected = await pickOpen({
-      directory: true,
-      title: t("sidebar.importChapterFolderTitle", { defaultValue: "导入章节文件夹" }),
-    })
+    const selected = await pickOpen({ directory: true, title: t("sidebar.importChapterFolderTitle", { defaultValue: "导入章节文件夹" }) })
     const selectedFolder = Array.isArray(selected) ? selected[0] : selected
     if (!selectedFolder || typeof selectedFolder !== "string") return
     const candidates = await collectChapterImportCandidatesFromFolder(selectedFolder)
-
     if (candidates.length === 0) {
       toast.info(t("sidebar.noImportableChapters", { defaultValue: "没有找到可导入的章节文档。" }))
       setChapterImportMenuOpen(false)
       return
     }
-
     const decision = await confirmChapterImportDecision(candidates.length)
     if (decision === "cancel") return
-    const finalForMemoryExtraction = decision !== "draft"
-    setChapterImporting(true)
-    try {
-      const projectPath = normalizePath(project.path)
-      const importedChapters = await importChapterFiles(projectPath, candidates.map((candidate) => candidate.path), {
-        finalForMemoryExtraction,
-      })
-      invalidateChapterCache(projectPath)
-      await finishChapterImport(projectPath, importedChapters, decision)
-    } catch (error) {
-      const message = toErrorMessage(error)
-      console.error("[SidebarPanel] chapter folder import failed:", error)
-      toast.error(`导入失败：${message}`)
-    } finally {
-      setChapterImporting(false)
-      setChapterImportMenuOpen(false)
-    }
+    await executeChapterPathsImport({
+      projectPath: normalizePath(project.path), sourcePaths: candidates.map((c) => c.path), decision, logTag: "chapter folder import",
+      selectedFileRef, refreshTree, onOpenBatchExtract, t, setChapterImporting, setChapterImportMenuOpen,
+    })
   }
 
   async function handleImportWholeTxtNovel() {
     if (!project || chapterImporting) return
-
     const selected = await pickOpen({
       multiple: false,
       title: t("sidebar.importWholeTxtTitle", { defaultValue: "整本小说拆章导入" }),
@@ -375,7 +276,6 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
     })
     const sourcePath = extractWholeTxtSourcePath(selected)
     if (!sourcePath) return
-
     let detectedCount = 1
     let sourceSummary: string | undefined
     try {
@@ -387,32 +287,26 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
       }
       detectedCount = preview.chapters.length
       sourceSummary = t("sidebar.wholeTxtDetectedSummary", {
-        fileName: getFileName(sourcePath),
-        count: preview.chapters.length,
-        words: preview.totalWords,
+        fileName: getFileName(sourcePath), count: preview.chapters.length, words: preview.totalWords,
         defaultValue: `已从「${getFileName(sourcePath)}」识别出 ${preview.chapters.length} 章（约 ${preview.totalWords} 字）。请选择导入后的章节状态与是否打开批量提取向导。`,
       })
     } catch (error) {
-      const message = toErrorMessage(error)
       console.error("[SidebarPanel] whole txt preview failed:", error)
-      toast.error(`导入失败：${message}`)
+      toast.error(`导入失败：${toErrorMessage(error)}`)
       setChapterImportMenuOpen(false)
       return
     }
-
     const decision = await confirmChapterImportDecision(detectedCount, sourceSummary)
     if (decision === "cancel") return
-    const finalForMemoryExtraction = decision !== "draft"
     setChapterImporting(true)
     try {
       const projectPath = normalizePath(project.path)
-      const result = await importWholeTxtNovel(projectPath, sourcePath, { finalForMemoryExtraction, conflictStrategy: "auto-offset" })
+      const result = await importWholeTxtNovel(projectPath, sourcePath, { finalForMemoryExtraction: decision !== "draft", conflictStrategy: "auto-offset" })
       invalidateChapterCache(projectPath)
-      await finishChapterImport(projectPath, result.imported, decision, result.warnings)
+      await finishChapterImportResult({ projectPath, importedChapters: result.imported, decision, warnings: result.warnings, selectedFileRef, refreshTree, onOpenBatchExtract, t })
     } catch (error) {
-      const message = toErrorMessage(error)
       console.error("[SidebarPanel] whole txt import failed:", error)
-      toast.error(`导入失败：${message}`)
+      toast.error(`导入失败：${toErrorMessage(error)}`)
     } finally {
       setChapterImporting(false)
       setChapterImportMenuOpen(false)
@@ -421,20 +315,13 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
 
   async function handleImportOutlineFiles() {
     if (!project || outlineImporting) return
-
     const selected = await pickOpen({
       multiple: true,
       title: t("novel.outlineImport.importFilesTitle", { defaultValue: "导入大纲文件" }),
-      filters: [
-        {
-          name: t("novel.outlineImport.documentFilter", { defaultValue: "文档" }),
-          extensions: [...OUTLINE_IMPORT_EXTENSIONS],
-        },
-      ],
+      filters: [{ name: t("novel.outlineImport.documentFilter", { defaultValue: "文档" }), extensions: [...OUTLINE_IMPORT_EXTENSIONS] }],
     })
     if (!selected || (Array.isArray(selected) && selected.length === 0)) return
     const sourcePaths = Array.isArray(selected) ? selected : [selected]
-
     setOutlineImporting(true)
     try {
       const projectPath = normalizePath(project.path)
@@ -444,17 +331,11 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
         return
       }
       await refreshTree(projectPath, selectedFileRef.current ? undefined : importedPaths[0])
-      toast.success(t("novel.outlineImport.importedToast", {
-        count: importedPaths.length,
-        defaultValue: `已导入 ${importedPaths.length} 份大纲文件`,
-      }))
+      toast.success(t("novel.outlineImport.importedToast", { count: importedPaths.length, defaultValue: `已导入 ${importedPaths.length} 份大纲文件` }))
     } catch (error) {
       const message = toErrorMessage(error)
       console.error("[SidebarPanel] outline file import failed:", error)
-      toast.error(t("novel.outlineImport.importFailed", {
-        message,
-        defaultValue: `导入失败：${message}`,
-      }))
+      toast.error(t("novel.outlineImport.importFailed", { message, defaultValue: `导入失败：${message}` }))
     } finally {
       setOutlineImporting(false)
       setOutlineImportMenuOpen(false)
@@ -463,23 +344,16 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
 
   async function handleImportOutlineFolder() {
     if (!project || outlineImporting) return
-
-    const selected = await pickOpen({
-      directory: true,
-      title: t("novel.outlineImport.importFolderTitle", { defaultValue: "导入大纲文件夹" }),
-    })
+    const selected = await pickOpen({ directory: true, title: t("novel.outlineImport.importFolderTitle", { defaultValue: "导入大纲文件夹" }) })
     if (!selected || typeof selected !== "string") return
     const candidates = await collectOutlineImportCandidatesFromFolder(selected)
-
     if (candidates.length === 0) {
       toast.info(t("novel.outlineImport.emptyResult", { defaultValue: "没有找到可导入的大纲文档。" }))
       setOutlineImportMenuOpen(false)
       return
     }
-
     const memoryDecision = await confirmOutlineMemoryExtraction(candidates.length)
     if (memoryDecision === "cancel") return
-    const extractMemory = memoryDecision === "extract"
     setOutlineImporting(true)
     try {
       const projectPath = normalizePath(project.path)
@@ -489,20 +363,14 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
         return
       }
       await refreshTree(projectPath, selectedFileRef.current ? undefined : importedPaths[0])
-      toast.success(t("novel.outlineImport.importedToast", {
-        count: importedPaths.length,
-        defaultValue: `已导入 ${importedPaths.length} 份大纲文件`,
-      }))
-      if (extractMemory) {
-        await extractImportedOutlineMemories(projectPath, importedPaths)
+      toast.success(t("novel.outlineImport.importedToast", { count: importedPaths.length, defaultValue: `已导入 ${importedPaths.length} 份大纲文件` }))
+      if (memoryDecision === "extract") {
+        await runExtractImportedOutlineMemories({ projectPath, importedPaths, t, refreshTree })
       }
     } catch (error) {
       const message = toErrorMessage(error)
       console.error("[SidebarPanel] outline folder import failed:", error)
-      toast.error(t("novel.outlineImport.importFailed", {
-        message,
-        defaultValue: `导入失败：${message}`,
-      }))
+      toast.error(t("novel.outlineImport.importFailed", { message, defaultValue: `导入失败：${message}` }))
     } finally {
       setOutlineImporting(false)
       setOutlineImportMenuOpen(false)
@@ -510,21 +378,11 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   }
 
   return {
-    outlineImporting,
-    outlineImportMenuOpen,
-    setOutlineImportMenuOpen,
-    outlineImportMenuRef,
-    chapterImporting,
-    chapterImportMenuOpen,
-    setChapterImportMenuOpen,
-    chapterImportMenuRef,
-    memoryDecisionRequest,
-    closeMemoryDecision,
-    handleImportChapterFiles,
-    handleImportChapterFolder,
-    handleImportWholeTxtNovel,
-    handleImportOutlineFiles,
-    handleImportOutlineFolder,
+    outlineImporting, outlineImportMenuOpen, setOutlineImportMenuOpen, outlineImportMenuRef,
+    chapterImporting, chapterImportMenuOpen, setChapterImportMenuOpen, chapterImportMenuRef,
+    memoryDecisionRequest, closeMemoryDecision,
+    handleImportChapterFiles, handleImportChapterFolder, handleImportWholeTxtNovel,
+    handleImportOutlineFiles, handleImportOutlineFolder,
   }
 }
 
@@ -609,7 +467,7 @@ export interface BatchExtractDefaults {
 
 /** 读取批量提取默认口径（单真源 = snapshot-scanner 常量）。 */
 export async function loadBatchExtractDefaults(): Promise<BatchExtractDefaults> {
-  const scanner = await import("@/lib/novel/snapshot-scanner")
+  const scanner = await import("@/lib/novel/memory")
   return {
     scope: scanner.DEFAULT_BATCH_EXTRACT_SCOPE,
     skipExisting: scanner.DEFAULT_BATCH_SKIP_EXISTING,
@@ -624,7 +482,7 @@ export async function previewBatchExtraction(
   projectPath: string,
   options: BatchExtractScopeOptions & { budget?: number | null } = {},
 ): Promise<BatchExtractionPreview> {
-  const scanner = await import("@/lib/novel/snapshot-scanner")
+  const scanner = await import("@/lib/novel/memory")
   const scan = await scanner.scanFinalChapterBackfill(normalizePath(projectPath))
   const selection = scanner.resolveBatchExtractScope(scan, options)
   const plan = scanner.applyDesktopBatchExtractBudget(selection.chapters, options.budget)
@@ -640,7 +498,7 @@ export async function restoreBatchExtractQueue(projectPath: string): Promise<Bat
   const key = batchProjectKey(projectPath)
   if (activeBatchProject === key) return getBatchExtractQueue(key)
   const before = batchDraftArtifactBytes.get(key)
-  const { loadBatchDraftArtifact } = await import("@/lib/novel/snapshot-scanner")
+  const { loadBatchDraftArtifact } = await import("@/lib/novel/memory")
   const persisted = await loadBatchDraftArtifact(key)
   const raw = persisted?.raw ?? null
   if (activeBatchProject !== key && batchDraftArtifactBytes.get(key) === before && raw !== before) {
@@ -652,7 +510,7 @@ export async function restoreBatchExtractQueue(projectPath: string): Promise<Bat
 }
 
 async function persistBatchExtractQueue(queue: BatchExtractQueueState, publish = true): Promise<void> {
-  const { saveBatchDraftArtifact } = await import("@/lib/novel/snapshot-scanner")
+  const { saveBatchDraftArtifact } = await import("@/lib/novel/memory")
   const key = queue.projectPath
   const expected = batchDraftArtifactBytes.get(key)
   if (expected === undefined) throw new Error("Batch extraction draft artifact was not read")
@@ -680,7 +538,7 @@ export async function resetCorruptBatchExtractionDrafts(projectPath: string, fin
   if (activeBatchProject !== null) throw new Error("Batch extraction or acceptance already in progress")
   activeBatchProject = key
   try {
-    const { quarantineBatchDraftArtifact } = await import("@/lib/novel/snapshot-scanner")
+    const { quarantineBatchDraftArtifact } = await import("@/lib/novel/memory")
     const backup = await quarantineBatchDraftArtifact(key, fingerprint)
     batchDraftArtifactBytes.delete(key)
     batchDraftLedgers.delete(key)
@@ -714,8 +572,8 @@ export async function discardBatchExtractionDrafts(projectPath: string, expected
  */
 async function prepareBatchExtractionState(input: BatchExtractionRunInput) {
   const projectPath = batchProjectKey(input.projectPath)
-  const scanner = await import("@/lib/novel/snapshot-scanner")
-  const { prepareChapterIngest } = await import("@/lib/novel/chapter-ingest")
+  const scanner = await import("@/lib/novel/memory")
+  const { prepareChapterIngest } = await import("@/lib/novel/chapter")
   // 应用级仅允许一个批量提取/接受在途 → 拒绝并发启动（模型设置全局共享）。
   const previous = await restoreBatchExtractQueue(projectPath)
   if (activeBatchProject !== null) {
@@ -752,8 +610,8 @@ async function runSingleBatchChapterExtraction({
   projectPath: string
   chapter: number
   input: BatchExtractionRunInput
-  scanner: typeof import("@/lib/novel/snapshot-scanner")
-  prepareChapterIngest: (typeof import("@/lib/novel/chapter-ingest"))["prepareChapterIngest"]
+  scanner: typeof import("@/lib/novel/memory")
+  prepareChapterIngest: (typeof import("@/lib/novel/chapter"))["prepareChapterIngest"]
   abortSignal: AbortSignal
   queue: BatchExtractQueueState
   errors: string[]
@@ -931,7 +789,7 @@ export async function acceptBatchExtractionDrafts(input: {
   expectedQueue?: BatchExtractQueueState
 }): Promise<{ accepted: number[]; failed: Array<{ chapter: number; error: string }>; outcomes: BatchAcceptOutcome[] }> {
   const projectPath = batchProjectKey(input.projectPath)
-  const scanner = await import("@/lib/novel/snapshot-scanner")
+  const scanner = await import("@/lib/novel/memory")
   const accepted: number[] = []
   const failed: Array<{ chapter: number; error: string }> = []
   const outcomes: BatchAcceptOutcome[] = []
@@ -945,7 +803,7 @@ export async function acceptBatchExtractionDrafts(input: {
   if (!ready.length) return { accepted, failed, outcomes }
   activeBatchProject = projectPath
   try {
-    const { commitPreparedChapterIngest } = await import("@/lib/novel/chapter-ingest")
+    const { commitPreparedChapterIngest } = await import("@/lib/novel/chapter")
     for (const draft of ready) {
       const chapter = draft.chapter
       const path = draft.source?.readPath ?? ""

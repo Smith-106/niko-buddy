@@ -2,7 +2,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import { buildPack, serializePack } from "@/lib/novel"
+import { buildPack, serializePack } from "@/lib/novel/export-kit"
 import type { SkillBundleInstalledEntry, UserSkill } from "@/lib/novel/skills"
 import { SkillPackPanel } from "./SkillPackPanel"
 import DefaultExport from "./SkillPackPanel"
@@ -19,6 +19,9 @@ const bundleMocks = vi.hoisted(() => ({
   listInstalledSkillBundles: vi.fn(),
   setSkillBundleReviewStatus: vi.fn(),
   exportDeclarativeSkillMd: vi.fn(),
+  listTrustedSkillPublishers: vi.fn().mockResolvedValue([]),
+  addTrustedSkillPublisher: vi.fn(),
+  revokeTrustedSkillPublisher: vi.fn(),
   isTauri: vi.fn(() => false),
   pickDirectory: vi.fn(),
 }))
@@ -28,8 +31,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: tMock }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     listInstalledSkillBundles: (...args: unknown[]) =>
@@ -38,6 +41,12 @@ vi.mock("@/lib/novel", async (importOriginal) => {
       bundleMocks.setSkillBundleReviewStatus(...args),
     exportDeclarativeSkillMd: (...args: unknown[]) =>
       bundleMocks.exportDeclarativeSkillMd(...args),
+    listTrustedSkillPublishers: (...args: unknown[]) =>
+      bundleMocks.listTrustedSkillPublishers(...args),
+    addTrustedSkillPublisher: (...args: unknown[]) =>
+      bundleMocks.addTrustedSkillPublisher(...args),
+    revokeTrustedSkillPublisher: (...args: unknown[]) =>
+      bundleMocks.revokeTrustedSkillPublisher(...args),
   }
 })
 
@@ -487,6 +496,169 @@ describe("SkillPackPanel nbskill/1 人工复核与单向声明式 SKILL.md 导�
     })
     expect(await screen.findByTestId("skillbundle-declarative-empty")).toBeTruthy()
     expect(screen.queryByRole("alert")).toBeNull()
+    bundleMocks.isTauri.mockReturnValue(false)
+  })
+
+  it("展示所有发布者签名状态徽标（verified_trusted / verified_untrusted_key / invalid / unsigned）", () => {
+    render(
+      <SkillPackPanel
+        skills={[]}
+        categoryId="general"
+        installedBundles={[
+          makeInstalledBundle({
+            id: "b-trusted",
+            installed_dir: "C:/proj/user-assets/skill_bundle/b-trusted/1.0.0",
+            signature_status: "verified_trusted",
+            publisher_verified: true,
+            publisher_id: "pub-official",
+          }),
+          makeInstalledBundle({
+            id: "b-untrusted-key",
+            installed_dir: "C:/proj/user-assets/skill_bundle/b-untrusted-key/1.0.0",
+            signature_status: "verified_untrusted_key",
+            publisher_verified: false,
+            publisher_id: "pub-unknown",
+          }),
+          makeInstalledBundle({
+            id: "b-invalid",
+            installed_dir: "C:/proj/user-assets/skill_bundle/b-invalid/1.0.0",
+            signature_status: "invalid",
+            publisher_verified: false,
+          }),
+          makeInstalledBundle({
+            id: "b-unsigned",
+            installed_dir: "C:/proj/user-assets/skill_bundle/b-unsigned/1.0.0",
+          }),
+        ]}
+      />,
+    )
+
+    expect(screen.getByTestId("skillbundle-sig-badge-b-trusted").textContent).toContain(
+      "skillbundle.declarative.sigVerifiedTrusted",
+    )
+    expect(screen.getByTestId("skillbundle-sig-badge-b-untrusted-key").textContent).toContain(
+      "skillbundle.declarative.sigVerifiedUntrustedKey",
+    )
+    expect(screen.getByTestId("skillbundle-sig-badge-b-invalid").textContent).toContain(
+      "skillbundle.declarative.sigInvalid",
+    )
+    expect(screen.getByTestId("skillbundle-sig-badge-b-unsigned").textContent).toContain(
+      "skillbundle.declarative.sigUnsigned",
+    )
+  })
+
+  it("受信任发布者管理：支持登记、吊销、错误反馈以及 Tauri 挂载拉取", async () => {
+    const pubKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    bundleMocks.addTrustedSkillPublisher.mockResolvedValueOnce([
+      { publisher_id: "pub-a", key_id: "k1", public_key_base64: pubKey, revoked: false },
+    ])
+    bundleMocks.revokeTrustedSkillPublisher.mockResolvedValueOnce([
+      { publisher_id: "pub-a", key_id: "k1", public_key_base64: pubKey, revoked: true },
+    ])
+
+    render(
+      <SkillPackPanel
+        skills={[]}
+        categoryId="general"
+        bundleDestRoot="C:/proj/user-assets"
+        trustedPublishers={[]}
+      />,
+    )
+
+    expect(screen.getByTestId("skillbundle-publishers-empty")).toBeTruthy()
+    const addBtn = screen.getByTestId("skillbundle-publisher-add-btn") as HTMLButtonElement
+    expect(addBtn.disabled).toBe(true)
+
+    fireEvent.change(screen.getByTestId("skillbundle-publisher-id-input"), {
+      target: { value: "pub-a" },
+    })
+    fireEvent.change(screen.getByTestId("skillbundle-key-id-input"), {
+      target: { value: "k1" },
+    })
+    fireEvent.change(screen.getByTestId("skillbundle-pubkey-input"), {
+      target: { value: pubKey },
+    })
+    fireEvent.click(screen.getByTestId("skillbundle-publisher-confirm"))
+    expect(addBtn.disabled).toBe(false)
+
+    fireEvent.click(addBtn)
+    await waitFor(() => {
+      expect(bundleMocks.addTrustedSkillPublisher).toHaveBeenCalledWith(
+        "pub-a",
+        "k1",
+        pubKey,
+        true,
+        "C:/proj/user-assets",
+      )
+    })
+    expect(screen.getByTestId("skillbundle-publisher-status-pub-a-k1").textContent).toContain(
+      "skillbundle.publishers.statusActive",
+    )
+
+    fireEvent.click(screen.getByTestId("skillbundle-publisher-revoke-pub-a-k1"))
+    await waitFor(() => {
+      expect(bundleMocks.revokeTrustedSkillPublisher).toHaveBeenCalledWith(
+        "pub-a",
+        "k1",
+        true,
+        "C:/proj/user-assets",
+      )
+    })
+    expect(screen.getByTestId("skillbundle-publisher-status-pub-a-k1").textContent).toContain(
+      "skillbundle.publishers.statusRevoked",
+    )
+    expect(screen.queryByTestId("skillbundle-publisher-revoke-pub-a-k1")).toBeNull()
+
+    // Error branches on add & revoke
+    bundleMocks.addTrustedSkillPublisher.mockRejectedValueOnce(new Error("add failed"))
+    fireEvent.change(screen.getByTestId("skillbundle-publisher-id-input"), {
+      target: { value: "pub-b" },
+    })
+    fireEvent.change(screen.getByTestId("skillbundle-key-id-input"), {
+      target: { value: "k2" },
+    })
+    fireEvent.change(screen.getByTestId("skillbundle-pubkey-input"), {
+      target: { value: pubKey },
+    })
+    fireEvent.click(screen.getByTestId("skillbundle-publisher-confirm"))
+    fireEvent.click(screen.getByTestId("skillbundle-publisher-add-btn"))
+    expect((await screen.findByTestId("skillbundle-publishers-error")).textContent).toContain(
+      "add failed",
+    )
+
+    cleanup()
+    bundleMocks.isTauri.mockReturnValue(true)
+    bundleMocks.listInstalledSkillBundles.mockResolvedValueOnce([])
+    bundleMocks.listTrustedSkillPublishers.mockResolvedValueOnce([
+      { publisher_id: "pub-c", key_id: "k3", public_key_base64: pubKey, revoked: false },
+    ])
+    bundleMocks.revokeTrustedSkillPublisher.mockRejectedValueOnce(new Error("revoke cancelled"))
+    render(
+      <SkillPackPanel
+        skills={[]}
+        categoryId="general"
+        bundleDestRoot="C:/proj/user-assets"
+      />,
+    )
+    await waitFor(() => {
+      expect(bundleMocks.listTrustedSkillPublishers).toHaveBeenCalledWith("C:/proj/user-assets")
+    })
+    fireEvent.click(await screen.findByTestId("skillbundle-publisher-revoke-pub-c-k3"))
+    expect((await screen.findByTestId("skillbundle-publishers-error")).textContent).toContain(
+      "revoke cancelled",
+    )
+
+    cleanup()
+    bundleMocks.listInstalledSkillBundles.mockResolvedValueOnce([])
+    bundleMocks.listTrustedSkillPublishers.mockRejectedValueOnce(new Error("read denied"))
+    render(
+      <SkillPackPanel
+        skills={[]}
+        categoryId="general"
+        bundleDestRoot="C:/proj/user-assets"
+      />,
+    )
+    expect(await screen.findByTestId("skillbundle-publishers-empty")).toBeTruthy()
     bundleMocks.isTauri.mockReturnValue(false)
   })
 })

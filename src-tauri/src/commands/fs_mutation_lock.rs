@@ -25,10 +25,9 @@ pub(crate) struct FileMutationGuard {
 }
 
 /// 仅供 RAII Drop 生命周期保活，按升序持有规范化路径分片锁。
-#[allow(dead_code)]
 enum ShardGuards {
-    Single(MutexGuard<'static, ()>),
-    Multi(Vec<MutexGuard<'static, ()>>),
+    Single { _guard: MutexGuard<'static, ()> },
+    Multi { _guards: Vec<MutexGuard<'static, ()>> },
 }
 
 /// 按规范化路径分片的并发写锁守卫：不同路径可并发落盘，同时与全局 `FileMutationGuard` 严格互斥。
@@ -110,7 +109,7 @@ pub(crate) fn lock_file_mutation_path(path: &Path) -> Result<PathMutationGuard, 
             poisoned.into_inner()
         });
     Ok(PathMutationGuard {
-        _shards: ShardGuards::Single(shard),
+        _shards: ShardGuards::Single { _guard: shard },
         _barrier: barrier,
     })
 }
@@ -134,7 +133,7 @@ pub(crate) fn lock_file_mutation_paths(paths: &[PathBuf]) -> Result<PathMutation
         guards.push(g);
     }
     Ok(PathMutationGuard {
-        _shards: ShardGuards::Multi(guards),
+        _shards: ShardGuards::Multi { _guards: guards },
         _barrier: barrier,
     })
 }

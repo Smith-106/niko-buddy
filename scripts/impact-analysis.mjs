@@ -2,7 +2,7 @@
 // impact-analysis.mjs — ISO 3.7.3 analysability：改动影响面静态分析。
 //
 // 用法：node scripts/impact-analysis.mjs <文件路径或符号名>
-//   node scripts/impact-analysis.mjs src/lib/novel/chapter-ingest.ts
+//   node scripts/impact-analysis.mjs src/lib/novel/chapter/chapter-ingest.ts
 //   node scripts/impact-analysis.mjs parseFrontmatter
 //
 // 输出：①该文件的直接依赖者（谁 import 它）②该文件的直接依赖（它 import 谁）

@@ -18,6 +18,7 @@ import {
   parseTsInvocationsFromSource,
   stripRustComments,
   validateAtlasWave3Ratchet,
+  validateDocsHonesty,
   validateI18nLocales,
   validateIpcParams,
   validateNovelJsonWriters,
@@ -170,14 +171,14 @@ describe("check-consistency: TS invoke 字符级扫描（嵌套泛型、别名�
         return invokeCanon<Array<Record<string, unknown>>>("canon_query", { projectId, filter }, [])
       }
     `
-    const canonSites = parseTsInvocationsFromSource(canonCode, "src/lib/novel/canon-graph-client.ts")
+    const canonSites = parseTsInvocationsFromSource(canonCode, "src/lib/novel/canon/canon-graph-client.ts")
     expect(canonSites).toEqual([
       {
         name: "canon_query",
         keys: ["projectId", "filter"],
         spread: false,
         argsKind: "object",
-        file: "src/lib/novel/canon-graph-client.ts",
+        file: "src/lib/novel/canon/canon-graph-client.ts",
       },
     ])
 
@@ -186,18 +187,19 @@ describe("check-consistency: TS invoke 字符级扫描（嵌套泛型、别名�
     expect(parseTsInvocationsFromSource(`invokeCanon("canon_query", { projectId }, [])`, "src/lib/other.ts")).toEqual([])
   })
 
-  it("覆盖真实 src/commands/fs.ts（23 处 invokeFs + 2 处 invoke）与 src/lib/novel/canon-graph-client.ts（5 处 invokeCanon）", () => {
+  it("覆盖真实 src/commands/fs.ts（24 处 invokeFs + 2 处 invoke）与 src/lib/novel/canon/canon-graph-client.ts（5 处 invokeCanon）", () => {
     const fsSource = readFileSync(join(ROOT, "src/commands/fs.ts"), "utf8")
     const fsSites = parseTsInvocationsFromSource(fsSource, "src/commands/fs.ts")
-    expect(fsSites).toHaveLength(25)
+    expect(fsSites).toHaveLength(26)
     expect(fsSites.map((s) => s.name)).toContain("read_file")
+    expect(fsSites.map((s) => s.name)).toContain("append_file")
     expect(fsSites.map((s) => s.name)).toContain("get_executable_dir")
     expect(fsSites.map((s) => s.name)).toContain("write_files_atomic")
     expect(fsSites.map((s) => s.name)).toContain("fs_pick_open")
     expect(fsSites.map((s) => s.name)).toContain("fs_pick_save")
 
-    const canonSource = readFileSync(join(ROOT, "src/lib/novel/canon-graph-client.ts"), "utf8")
-    const canonSites = parseTsInvocationsFromSource(canonSource, "src/lib/novel/canon-graph-client.ts")
+    const canonSource = readFileSync(join(ROOT, "src/lib/novel/canon/canon-graph-client.ts"), "utf8")
+    const canonSites = parseTsInvocationsFromSource(canonSource, "src/lib/novel/canon/canon-graph-client.ts")
     expect(canonSites.map((s) => s.name)).toEqual([
       "canon_facts_known_by",
       "canon_query",
@@ -290,7 +292,7 @@ describe("check-consistency: collectTsListenTopics 忽略测试与脚手架", ()
 describe("check-consistency #15: novel/single-writer-allowlist", () => {
   it("全仓真实 TS + Rust 生产代码写入 .novel/**/*.json 均位于 allowlist 内且关键产物全覆盖", () => {
     const tsEntries = collectFiles(join(ROOT, "src"), (f) => /\.(tsx?|mts|cts)$/.test(f))
-    const rustEntries = collectFiles(join(ROOT, "src-tauri/src"), (f) => /\.rs$/.test(f))
+    const rustEntries = collectFiles(join(ROOT, "src-tauri/src"), (f) => /\.rs$/.test(f) && !/_tests\.rs$/.test(f))
     const report = validateNovelJsonWriters({ tsEntries, rustEntries })
 
     expect(report.violations).toEqual([])
@@ -325,8 +327,8 @@ describe("check-consistency #15: novel/single-writer-allowlist", () => {
     `
     expect(parseNovelJsonWriteTargetsFromTsSource(previewSource, "src/lib/novel/preview-only.ts")).toEqual([])
 
-    const mcpToolsSource = readFileSync(join(ROOT, "src/lib/novel/main-control-mcp-tools.ts"), "utf8")
-    expect(parseNovelJsonWriteTargetsFromTsSource(mcpToolsSource, "src/lib/novel/main-control-mcp-tools.ts")).toEqual([])
+    const mcpToolsSource = readFileSync(join(ROOT, "src/lib/novel/control-plane/main-control-mcp-tools.ts"), "utf8")
+    expect(parseNovelJsonWriteTargetsFromTsSource(mcpToolsSource, "src/lib/novel/control-plane/main-control-mcp-tools.ts")).toEqual([])
 
     const rustTestOnly = `
       #[cfg(test)]
@@ -403,7 +405,7 @@ describe("check-consistency #15: novel/single-writer-allowlist", () => {
     expect(unauthorizedRust.violations[0]).toContain("越权写入")
     expect(unauthorizedRust.violations[0]).toContain("src-tauri/src/commands/rogue_cmd.rs")
     expect(NOVEL_JSON_WRITER_ALLOWLIST[".novel/world-blueprint.json"]).toEqual([
-      "src/lib/novel/world-blueprint.ts",
+      "src/lib/novel/planning/world-blueprint.ts",
     ])
 
     // Blocking 3 负例 1：createAtomicJsonStore 嵌套泛型 `<Record<string, unknown>>`
@@ -490,9 +492,9 @@ describe("check-consistency #15: novel/single-writer-allowlist", () => {
         `,
       },
       {
-        file: "src/lib/novel/book-rules.ts",
+        file: "src/lib/novel/planning/book-rules.ts",
         code: `
-          import { novelDirPath } from "./novel-session-status"
+          import { novelDirPath } from "../novel-session-status"
           export const BOOK_RULES_FILE = "book-rules.json"
           export function bookRulesPath(projectPath: string) {
             return \`\${novelDirPath(projectPath)}/\${BOOK_RULES_FILE}\`
@@ -504,7 +506,7 @@ describe("check-consistency #15: novel/single-writer-allowlist", () => {
         file: "src/lib/novel/index.ts",
         code: `
           export { novelSessionStatusPath } from "./novel-session-status"
-          export { bookRulesPath } from "./book-rules"
+          export { bookRulesPath } from "./planning/book-rules"
         `,
       },
     ]
@@ -555,7 +557,7 @@ describe("check-consistency #16: novel/status-rw-closure", () => {
     const workflowNextSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-next-tool.ts"), "utf8")
     const workflowSettleArcSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-settle-arc-tool.ts"), "utf8")
     const workflowDraftToolsSource = loadWorkflowDraftToolsSource(join(ROOT, "src"))
-    const controlKernelSource = readFileSync(join(ROOT, "src/lib/novel/control-kernel.ts"), "utf8")
+    const controlKernelSource = readFileSync(join(ROOT, "src/lib/novel/control-plane/control-kernel.ts"), "utf8")
 
     expect(WORKFLOW_DRAFT_TOOLS_SOURCE_FILES).toEqual([
       "lib/mcp/workflow-draft-tools.ts",
@@ -898,7 +900,7 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
 })
 
 describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-ignore-ratchet", () => {
-  it("runs all 23 consistency checks cleanly and passes size-ratchet, v8-ignore-ratchet, ux-guards, panic-guard, stream-chat-facade and silent-catch-ratchet", () => {
+  it("runs all 25 consistency checks cleanly and passes security-policy-branch, docs-honesty, size-ratchet, v8-ignore-ratchet, ux-guards, panic-guard, stream-chat-facade and silent-catch-ratchet", () => {
     const logs = []
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = (chunk) => {
@@ -914,7 +916,11 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(23)
+    expect(payload.results).toHaveLength(25)
+    const securityBranchCheck = payload.results.find((r) => r.name === "version/security-policy-branch")
+    expect(securityBranchCheck?.ok).toBe(true)
+    const docsHonestyCheck = payload.results.find((r) => r.name === "docs/honesty-claims")
+    expect(docsHonestyCheck?.ok).toBe(true)
     const sizeCheck = payload.results.find((r) => r.name === "maintainability/size-ratchet")
     expect(sizeCheck?.ok).toBe(true)
     const v8IgnoreCheck = payload.results.find((r) => r.name === "testing/v8-ignore-ratchet")
@@ -927,6 +933,12 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     expect(streamChatFacadeCheck?.ok).toBe(true)
     const silentCatchCheck = payload.results.find((r) => r.name === "maintainability/silent-catch-ratchet")
     expect(silentCatchCheck?.ok).toBe(true)
+    const versionCheck = payload.results.find((r) => r.name === "version/single-source")
+    expect(versionCheck?.ok).toBe(true)
+    expect(versionCheck?.detail[0]).toContain("全部 10 处版本源一致")
+    const capsCheck = payload.results.find((r) => r.name === "caps/plugin-permission")
+    expect(capsCheck?.ok).toBe(true)
+    expect(capsCheck?.detail[0]).toContain("无 tauri-plugin-http 旁路")
   }, 240_000)
 
   it("rejects regressions and new violations against limits", () => {
@@ -1090,7 +1102,7 @@ describe("check-consistency #22: ai/stream-chat-facade", () => {
         { relPath: "src/lib/ok-managed.ts", content: 'import { streamChatManaged } from "@/lib/llm-stream"\nstreamChatManaged()' },
         { relPath: "src/lib/ok-di.ts", content: 'import type { streamChat } from "@/lib/llm-client"\nexport async function f(deps: { streamChat: typeof streamChat }) { await deps.streamChat() }' },
         {
-          relPath: "src/lib/novel/deep-chapter-generation.ts",
+          relPath: "src/lib/novel/chapter/deep-chapter-generation.ts",
           content: [
             'import { streamChat, streamChatWithFailover } from "@/lib/llm-client"',
             "const run = (config: { claudeCliFailoverEnabled?: boolean }) =>",
@@ -1121,7 +1133,7 @@ describe("check-consistency #22: ai/stream-chat-facade", () => {
           content: 'import { streamChat } from "@/lib/llm-client"\nexport const g = streamChat',
         },
         {
-          relPath: "src/lib/novel/review-stage-runner.ts",
+          relPath: "src/lib/novel/review/review-stage-runner.ts",
           content: [
             'import { streamChat, streamChatWithFailover } from "@/lib/llm-client"',
             "export const f = () => streamChat()",
@@ -1133,8 +1145,8 @@ describe("check-consistency #22: ai/stream-chat-facade", () => {
     expect(res.details.some((d) => d.includes("src/lib/bad-multi-import.ts"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/bad-dynamic.ts:1"))).toBe(true)
     expect(res.details.some((d) => d.includes("src/lib/vision-caption.ts") && d.includes("stream-chat-allow-raw"))).toBe(true)
-    expect(res.details.some((d) => d.includes("src/lib/novel/review-stage-runner.ts") && d.includes("claudeCliFailoverEnabled"))).toBe(true)
-    expect(res.details.some((d) => d.includes("src/lib/novel/review-stage-runner.ts:2"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/novel/review/review-stage-runner.ts") && d.includes("claudeCliFailoverEnabled"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/lib/novel/review/review-stage-runner.ts:2"))).toBe(true)
   })
 })
 
@@ -1170,6 +1182,38 @@ describe("check-consistency: i18n 重复键与键集一致性守卫", () => {
     expect(res.details.some((d) => d.includes("zh 存在 JSON 同对象重复键") && d.includes("common.ok"))).toBe(true)
     expect(res.details.some((d) => d.includes("仅 zh 有") && d.includes("onlyZh"))).toBe(true)
     expect(res.details.some((d) => d.includes("仅 en 有") && d.includes("onlyEn"))).toBe(true)
+  })
+})
+
+describe("check-consistency: 公开/发布文档诚实度守卫 (D10.1/D10.4)", () => {
+  it("放行诚实的基线与内部自评描述，拦截未经实证的满分宣称", () => {
+    const clean = validateDocsHonesty([
+      { file: "README.md", content: "全仓覆盖率以 scripts/coverage-baseline.json 棘轮实测为准" },
+    ])
+    expect(clean.ok).toBe(true)
+    expect(clean.details).toEqual([])
+
+    const inflated = validateDocsHonesty([
+      { file: "CHANGELOG.md", content: "- ISO/IEC 25010:2023 全项 5/5：9 特性 38 子特性全部满分重评" },
+      { file: "README.md", content: "| v2.13.0 | 100% 满分覆盖率 |" },
+      { file: "src/lib/changelog.ts", content: "scores R10 (8.0) to R14 (10.0 all six dimensions)" },
+      { file: "src/lib/changelog.ts", content: "ISO/IEC/IEEE 26531/14764/12207/21840 assessments all pass" },
+      { file: "docs-site/src/content/docs/download.md", content: "ISO/IEC/IEEE 26531（CCMS）/14764（维护）/12207（生命周期）/21840（SoS）专项评估全过" },
+    ])
+    expect(inflated.ok).toBe(false)
+    expect(inflated.details.length).toBeGreaterThanOrEqual(6)
+  })
+
+  it("静态 invoke 扫描识别强类型 invokeTyped 调用点并提取参数键 (D3.2)", () => {
+    const code = `
+      await invokeTyped("vault_status")
+      await invokeTyped("safe_fetch_web_page", { url, maxRedirects: 3 })
+    `
+    const sites = parseTsInvocationsFromSource(code, "src/commands/web-fetch.ts")
+    expect(sites).toEqual([
+      { name: "vault_status", keys: [], spread: false, argsKind: "none", file: "src/commands/web-fetch.ts" },
+      { name: "safe_fetch_web_page", keys: ["url", "maxRedirects"], spread: false, argsKind: "object", file: "src/commands/web-fetch.ts" },
+    ])
   })
 })
 

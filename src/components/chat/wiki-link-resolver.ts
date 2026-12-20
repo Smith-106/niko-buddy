@@ -35,7 +35,7 @@ function getFileTreePathSet(fileTree: readonly FileNode[] | null | undefined): S
   return index
 }
 
-export function buildWikiLinkCandidates(projectPath: string, pageName: string): string[] {
+function buildWikiLinkCandidates(projectPath: string, pageName: string): string[] {
   const pp = normalizePath(projectPath)
   return [
     `${pp}/wiki/entities/${pageName}.md`,

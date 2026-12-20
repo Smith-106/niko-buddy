@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { TFunction } from "i18next";
-import { saveFramework } from "@/lib/novel";
+import { saveFramework } from "@/lib/novel/director"
 import type {
   NovelAgent,
   RumorEvent,

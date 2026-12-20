@@ -10,7 +10,7 @@
  * 再按需动态加载完整处理器。
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { getWikiStorePort } from "@/lib/novel/host-port"
@@ -80,30 +80,32 @@ function tryHandleFastPath(payload: StateRequestPayload): StateResponse | null {
  * 安装状态桥监听器。应用启动时调用一次，返回卸载函数。
  */
 export async function installStateBridge(): Promise<UnlistenFn> {
-  return listen<StateRequestPayload>(STATE_REQUEST_EVENT, async (event) => {
-    const payload = event.payload
-    let response: StateResponse
-    const fastResponse = tryHandleFastPath(payload)
-    if (fastResponse !== null) {
-      response = fastResponse
-    } else {
-      try {
-        const { handleStateRequest } = await loadStateBridgeModule()
-        response = await handleStateRequest(payload)
-      } catch (error) {
-        response = { ok: false, error: formatBootstrapError(error) }
+  return listen<StateRequestPayload>(STATE_REQUEST_EVENT, (event) => {
+    void (async () => {
+      const payload = event.payload
+      let response: StateResponse
+      const fastResponse = tryHandleFastPath(payload)
+      if (fastResponse !== null) {
+        response = fastResponse
+      } else {
+        try {
+          const { handleStateRequest } = await loadStateBridgeModule()
+          response = await handleStateRequest(payload)
+        } catch (error) {
+          response = { ok: false, error: formatBootstrapError(error) }
+        }
       }
-    }
-    try {
-      // 命令名写成字面量，不抽常量：`ipc-surface-contract.spec.ts` 对账只认调用点字面量。
-      await invoke("mcp_state_respond", {
-        id: payload?.id ?? "",
-        ok: response.ok,
-        value: response.value ?? null,
-        error: response.error ?? null,
-      })
-    } catch (error) {
-      console.error("[mcp-state-bridge] 回传响应失败", formatBootstrapError(error))
-    }
+      try {
+        // 命令名写成字面量，不抽常量：`ipc-surface-contract.spec.ts` 对账只认调用点字面量。
+        await invokeTyped("mcp_state_respond", {
+          id: payload?.id ?? "",
+          ok: response.ok,
+          value: response.value ?? null,
+          error: response.error ?? null,
+        })
+      } catch (error) {
+        console.error("[mcp-state-bridge] 回传响应失败", formatBootstrapError(error))
+      }
+    })()
   })
 }

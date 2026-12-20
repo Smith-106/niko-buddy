@@ -77,11 +77,9 @@ export function TrashPanel() {
   }
 
   const handleRestore = async (itemId: string) => {
-    /* v8 ignore next */
-    if (!project || restoringId) return
     setRestoringId(itemId)
     try {
-      const pp = normalizePath(project.path)
+      const pp = normalizePath(project!.path)
       const result = await restoreTrashItem(pp, itemId)
       setItems(await listTrashItems(pp))
       try {
@@ -103,8 +101,6 @@ export function TrashPanel() {
 
   const handlePermanentDelete = async (itemId: string, e: React.MouseEvent) => {
     e.stopPropagation()
-    /* v8 ignore next */
-    if (!project || deletingId || deletingAll) return
     // UX-G3-D7: 回收站是最后一道防线，永久删除必须二次确认（此前零确认直接物理删除）。
     const target = items.find((i) => i.id === itemId)
     const confirmed = await requestConfirm(
@@ -116,7 +112,7 @@ export function TrashPanel() {
     if (!confirmed) return
     setDeletingId(itemId)
     try {
-      const pp = normalizePath(project.path)
+      const pp = normalizePath(project!.path)
       await permanentlyDeleteTrashItem(pp, itemId)
       setItems(await listTrashItems(pp))
       if (selectedTrashItem?.id === itemId) {
@@ -130,8 +126,6 @@ export function TrashPanel() {
   }
 
   const handleDeleteAll = async () => {
-    /* v8 ignore next */
-    if (!project || deletingAll) return
     // UX-G3-D7: 清空回收站 = 批量不可逆删除，必须确认并明示数量。
     const confirmed = await requestConfirm(
       t("trash.emptyTrashConfirm", {
@@ -142,7 +136,7 @@ export function TrashPanel() {
     if (!confirmed) return
     setDeletingAll(true)
     try {
-      const pp = normalizePath(project.path)
+      const pp = normalizePath(project!.path)
       await permanentlyDeleteAllTrashItems(pp)
       setItems([])
       setSelectedTrashItem(null)

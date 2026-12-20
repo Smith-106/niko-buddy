@@ -13,14 +13,14 @@ import {
   rankScopedCanonDocsWithPrf,
   stripChapterHintForScoring,
   tokenizeForBm25,
-} from "../src/lib/novel/bm25-ranking.ts"
+} from "../src/lib/novel/context/bm25-ranking.ts"
 import {
   filterCanonDocsByPovMask,
   isCrossGenreAtmosphereMismatch,
   parseDoesNotKnowFromPovText,
   retrieveCraftRules,
-} from "../src/lib/novel/canon-scope-policy.ts"
-import { assertNoTechLeak, retrieveKbReferences } from "../src/lib/novel/kb-routing-pure.ts"
+} from "../src/lib/novel/canon/canon-scope-policy.ts"
+import { assertNoTechLeak, retrieveKbReferences } from "../src/lib/novel/canon/kb-routing-pure.ts"
 
 export const DEFAULT_EVAL_TOP_K = 8
 

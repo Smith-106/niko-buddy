@@ -175,5 +175,3 @@ export function parseGateError(message: string): ParsedGateError | null {
   }
   return null;
 }
-
-export const DEFAULT_GATE_RESOLUTION = "reject" as const;

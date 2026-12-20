@@ -25,7 +25,7 @@
  */
 
 /** 无项目路径时的归一化 key。 */
-export const GLOBAL_NOTICE_KEY = "__global__"
+const GLOBAL_NOTICE_KEY = "__global__"
 
 /** 一次「旧写作模型配置被丢弃」的记录。 */
 export interface DiscardedWritingConfigNotice {
@@ -46,7 +46,7 @@ export interface DiscardedWritingConfigNotice {
  * 去掉首尾空白。不做大小写折叠——Windows 上大小写不同可能是不同路径，
  * 而误合并比漏合并更难查。
  */
-export function noticeKeyForProject(projectPath: string | null | undefined): string {
+function noticeKeyForProject(projectPath: string | null | undefined): string {
   if (typeof projectPath !== "string") return GLOBAL_NOTICE_KEY
   const normalized = projectPath
     .trim()

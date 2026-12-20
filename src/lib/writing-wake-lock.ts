@@ -10,7 +10,7 @@
  * 建议在 try/finally 中成对调用，避免异常路径忘记释放。
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 /**
  * 阻止系统进入休眠状态（线程级，通过 SetThreadExecutionState）。
@@ -20,7 +20,7 @@ import { invoke } from "@tauri-apps/api/core"
  */
 export async function acquireWakeLock(): Promise<boolean> {
   try {
-    return await invoke<boolean>("acquire_wake_lock")
+    return await invokeTyped("acquire_wake_lock")
   } catch {
     return false
   }
@@ -33,7 +33,7 @@ export async function acquireWakeLock(): Promise<boolean> {
  */
 export async function releaseWakeLock(): Promise<boolean> {
   try {
-    return await invoke<boolean>("release_wake_lock")
+    return await invokeTyped("release_wake_lock")
   } catch {
     return false
   }

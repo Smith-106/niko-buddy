@@ -21,9 +21,9 @@
  * @license MIT © Niko Buddy
  */
 
-import { normalizeText } from "../mechanical-slop-detector"
-import type { ContinuityInput, ContinuityOverrideStore, ContinuityEngineConfig } from "../deterministic-continuity-engine"
-import type { AntiAiTextOrigin } from "../anti-ai-candidate-pool"
+import { normalizeText } from "../de-ai/mechanical-slop-detector"
+import type { ContinuityInput, ContinuityOverrideStore, ContinuityEngineConfig } from "../review/deterministic-continuity-engine"
+import type { AntiAiTextOrigin } from "../de-ai/anti-ai-candidate-pool"
 import {
   createAntiAiMechPack,
   type AntiAiPoolLike,
@@ -31,8 +31,8 @@ import {
 import { createAntiAiLlmPack, type AntiAiLlmFindingInput } from "./anti-ai-llm-pack"
 import { createContinuityPack, EMPTY_CONTINUITY_INPUT } from "./continuity-pack"
 import { createQualitySixDimPack, type QualitySixDimInputs } from "./quality-six-dim-pack"
-import type { RulePackDefinition } from "../rule-stack"
-import { AntiAiCandidatePool } from "../anti-ai-candidate-pool"
+import type { RulePackDefinition } from "../governance/rule-stack"
+import { AntiAiCandidatePool } from "../de-ai/anti-ai-candidate-pool"
 
 // ============================================================================
 // 共享特征类型
@@ -115,8 +115,6 @@ function extractWordNGrams(tokens: string[], n: number): string[] {
 function coefficientOfVariation(lengths: readonly number[]): number {
   if (lengths.length === 0) return 0
   const mean = lengths.reduce((a, b) => a + b, 0) / lengths.length
-  /* v8 ignore next -- 台账 shared-text-features.ts L118：两个调用方的 lengths 都来自 splitSentenceLengths / splitParagraphLengths，末尾 filter(s => s.length > 0) 保证元素恒 > 0，mean 不可能为 0 */
-  if (mean === 0) return 0
   const variance = lengths.reduce((sum, l) => sum + (l - mean) ** 2, 0) / lengths.length
   return Math.sqrt(variance) / mean
 }
@@ -130,7 +128,10 @@ function coefficientOfVariation(lengths: readonly number[]): number {
  * 空文本安全：各统计返回空数组/0，不抛错。
  */
 export function precomputeTextFeatures(rawText: string): SharedTextFeatures {
-  const { text, bypassCount = 0 } = normalizeText(rawText)
+  const normalized = normalizeText(rawText)
+  // 额外剥离软连字符 U+00AD 及不可见格式控制符（保留中文全角标点供标点指纹使用）
+  const text = normalized.text.replace(/[\u00AD\u034F\u2061-\u2064]/g, "")
+  const bypassCount = (normalized.bypassCount ?? 0) + (normalized.text.length - text.length)
 
   const sentenceLengths = splitSentenceLengths(text)
   const paragraphLengths = splitParagraphLengths(text)
@@ -193,7 +194,7 @@ export interface CorePackInputs {
    */
   readonly origin?: AntiAiTextOrigin
   /** #34 sink 报告暴露钩子（透传给 mech 包 onPoolReport；详见 anti-ai-mech-pack.ts）*/
-  readonly onPoolReport?: (report: import("../anti-ai-candidate-pool").AntiAiAnalysisReport | null) => void
+  readonly onPoolReport?: (report: import("../de-ai/anti-ai-candidate-pool").AntiAiAnalysisReport | null) => void
   /** 连续性引擎入参（checkContinuity 的 ReadonlyStore 同构 + 可选 config/override）。 */
   readonly continuity?: ContinuityInput & {
     readonly config?: ContinuityEngineConfig

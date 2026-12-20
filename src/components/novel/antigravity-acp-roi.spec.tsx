@@ -57,8 +57,8 @@ vi.mock("@/lib/platform", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/platform")>()
   return { ...actual, isTauri: mocks.isTauri, pickDirectory: mocks.pickDirectory }
 })
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     invalidateChapterCache: mocks.invalidateChapterCache,

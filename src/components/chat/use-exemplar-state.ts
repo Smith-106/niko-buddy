@@ -7,7 +7,7 @@ import {
   type StyleExemplarMarkType,
   type StyleExemplarRecord,
 } from "@/commands/exemplar"
-import { appendExemplarABSample, exemplarABStats, loadCognitionState } from "@/lib/novel"
+import { appendExemplarABSample, exemplarABStats, loadCognitionState } from "@/lib/novel/character"
 import { normalizePath, getFileName } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"

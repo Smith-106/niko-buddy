@@ -5,7 +5,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { useStorySimulationStore } from "@/stores/story-simulation-store";
-import { actionTypePhrase, actionTypePhraseOnly, actionTypeShortLabel } from "@/lib/novel"
+import { actionTypePhrase, actionTypePhraseOnly, actionTypeShortLabel } from "@/lib/novel/director"
 import type { SimulationDebugTrace, StoryFramework, TimelineEvent } from "@/lib/novel/director"
 import { RumorPropagationPanel } from "./rumor-propagation-panel";
 import { ClueTimelinePanel } from "./detective-board-panel";
@@ -21,173 +21,194 @@ export const PROGRESS_PHASES = [
   "draft-generating",
 ] as const;
 
-/** 仿真中面板：进度条 + 实时时间线事件流（按节点分组折叠，带筛选）。 */
-export function SimulatingTimelinePanel({
-  progress,
-  label,
-  events,
-  debugTraces,
-  framework,
-  onInterviewAgent,
-  onCancel,
-  cancelling,
-  branches,
-  activeBranchId,
-  compareBranchIds,
-  isCompareMode,
-  onSaveBranch,
-  onDeleteBranch,
-  onRenameBranch,
-  onSwitchBranch,
-  onToggleCompareBranch,
-  onSetCompareMode,
-  onClearCompareSelection,
-}: {
-  progress: number;
-  label: string;
-  events: TimelineEvent[];
-  debugTraces: SimulationDebugTrace[];
-  framework?: StoryFramework | null;
-  onInterviewAgent?: (agentId: string, agentName: string) => void;
-  onCancel?: () => void;
-  cancelling?: boolean;
-  branches: import("@/lib/novel/story-simulation/types").SimulationBranch[];
-  activeBranchId: string | null;
-  compareBranchIds: string[];
-  isCompareMode: boolean;
-  onSaveBranch: (name: string) => void;
-  onDeleteBranch: (id: string) => void;
-  onRenameBranch: (id: string, name: string) => void;
-  onSwitchBranch: (id: string) => void;
-  onToggleCompareBranch: (branchId: string) => void;
-  onSetCompareMode: (enabled: boolean) => void;
-  onClearCompareSelection: () => void;
+const STREAM_VIEW_TABS = [
+  { id: "timeline", label: "时间线" },
+  { id: "overview", label: "过程观察" },
+  { id: "rumors", label: "传闻" },
+  { id: "clues", label: "线索" },
+  { id: "branches", label: "分支管理" },
+  { id: "multi-pov-mesh", label: "多主角织网" },
+] as const
+
+type StreamViewId = (typeof STREAM_VIEW_TABS)[number]["id"]
+
+const PHASE_LABELS: Record<string, string> = { 起: "起", 承: "承", 转: "转", 合: "合" }
+
+function SimulatingTimelineStreamTab(props: {
+  events: TimelineEvent[]
+  actors: string[]
+  actionTypes: string[]
+  filterActor: string
+  filterType: string
+  setFilterActor: (v: string) => void
+  setFilterType: (v: string) => void
+  groupedEvents: Array<{ nodeIndex: number; nodeInfo?: { title: string; phase: string }; events: TimelineEvent[] }>
+  collapsedNodes: Set<number>
+  toggleNode: (idx: number) => void
+  expandAll: () => void
+  collapseAll: () => void
+  totalFiltered: number
+  logRef: React.RefObject<HTMLDivElement | null>
+  onInterviewAgent?: (agentId: string, agentName: string) => void
 }) {
   const { t } = useTranslation()
-  const clamped = Math.min(100, Math.max(0, progress));
-  const logRef = useRef<HTMLDivElement | null>(null);
-  const [activeStreamView, setActiveStreamView] = useState<
-    "timeline" | "overview" | "rumors" | "clues" | "branches" | "multi-pov-mesh"
-  >("timeline");
+  const {
+    events, actors, actionTypes, filterActor, filterType, setFilterActor, setFilterType,
+    groupedEvents, collapsedNodes, toggleNode, expandAll, collapseAll, totalFiltered, logRef, onInterviewAgent,
+  } = props
+  return (
+    <>
+      {events.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">{t("storySimulation.filterLabel")}</span>
+          <select value={filterActor} onChange={(e) => setFilterActor(e.target.value)} className="h-7 rounded border border-input bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring">
+            <option value="all">{t("storySimulation.allCharacters")}</option>
+            {actors.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+          <select value={filterType} onChange={(e) => setFilterType(e.target.value)} className="h-7 rounded border border-input bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring">
+            <option value="all">{t("storySimulation.allActions")}</option>
+            {actionTypes.map((type) => <option key={type} value={type}>{actionTypeShortLabel(type)}</option>)}
+          </select>
+          {(filterActor !== "all" || filterType !== "all") && (
+            <button type="button" className="text-xs text-primary hover:underline" onClick={() => { setFilterActor("all"); setFilterType("all") }}>
+              清除筛选
+            </button>
+          )}
+          <div className="ml-auto flex items-center gap-1">
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={expandAll}>全部展开</button>
+            <span className="text-muted-foreground">|</span>
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={collapseAll}>全部折叠</button>
+            <span className="ml-2 text-muted-foreground">显示 {totalFiltered}/{events.length} 条</span>
+          </div>
+        </div>
+      )}
+      <div ref={logRef} className="min-h-0 flex-1 overflow-y-auto rounded-lg border bg-muted/30 p-3 text-sm">
+        {groupedEvents.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted-foreground">
+            {events.length === 0 ? t("storySimulation.waitForActions") : t("storySimulation.noMatchingEvents")}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {groupedEvents.map(({ nodeIndex, nodeInfo, events: nodeEvents }) => {
+              const isCollapsed = collapsedNodes.has(nodeIndex)
+              const phase = nodeInfo?.phase || "起"
+              const nodeTitle = nodeInfo?.title || t("storySimulation.nodeTitle", { index: nodeIndex + 1 })
+              return (
+                <div key={nodeIndex} className="rounded-md border bg-background/50">
+                  <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent/50" onClick={() => toggleNode(nodeIndex)}>
+                    {isCollapsed ? <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />}
+                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">{PHASE_LABELS[phase] || phase}</span>
+                    <span className="text-sm font-medium">节点 {nodeIndex + 1}：{nodeTitle}</span>
+                    <span className="ml-auto text-xs text-muted-foreground">{nodeEvents.length} 条事件</span>
+                  </button>
+                  {!isCollapsed && (
+                    <div className="space-y-1.5 border-t px-3 py-2">
+                      {nodeEvents.map((ev) => (
+                        <div key={ev.id} className="leading-relaxed">
+                          <span className="mr-1 rounded bg-muted px-1 py-0.5 text-xs text-muted-foreground">R{ev.round + 1}</span>
+                          {onInterviewAgent ? (
+                            <button type="button" className="font-medium text-primary hover:underline" onClick={() => onInterviewAgent(ev.actorId, ev.actorName)}>{ev.actorName}</button>
+                          ) : (
+                            <span className="font-medium">{ev.actorName}</span>
+                          )}
+                          <span className="text-muted-foreground">
+                            {" "}
+                            {ev.targetName && ev.targetId && onInterviewAgent ? (
+                              <>
+                                {actionTypePhraseOnly(ev.actionType)}{" "}
+                                <button type="button" className="text-primary hover:underline" onClick={() => onInterviewAgent(ev.targetId!, ev.targetName!)}>{ev.targetName}</button>：
+                              </>
+                            ) : (
+                              <>{actionTypePhrase(ev.actionType, ev.targetName)}：</>
+                            )}
+                          </span>
+                          <span>{ev.content}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
 
-  const currentRumors = useStorySimulationStore((s) => s.currentRumors);
-  const currentAgents = useStorySimulationStore((s) => s.currentAgents);
-  const timelineEvents = useStorySimulationStore((s) => s.timelineEvents);
+/** 仿真中面板：进度条 + 实时时间线事件流（按节点分组折叠，带筛选）。 */
+export function SimulatingTimelinePanel(props: {
+  progress: number
+  label: string
+  events: TimelineEvent[]
+  debugTraces: SimulationDebugTrace[]
+  framework?: StoryFramework | null
+  onInterviewAgent?: (agentId: string, agentName: string) => void
+  onCancel?: () => void
+  cancelling?: boolean
+  branches: import("@/lib/novel/story-simulation/types").SimulationBranch[]
+  activeBranchId: string | null
+  compareBranchIds: string[]
+  isCompareMode: boolean
+  onSaveBranch: (name: string) => void
+  onDeleteBranch: (id: string) => void
+  onRenameBranch: (id: string, name: string) => void
+  onSwitchBranch: (id: string) => void
+  onToggleCompareBranch: (branchId: string) => void
+  onSetCompareMode: (enabled: boolean) => void
+  onClearCompareSelection: () => void
+}) {
+  const { progress, label, events, debugTraces, framework, onInterviewAgent, onCancel, cancelling } = props
+  const { t } = useTranslation()
+  const clamped = Math.min(100, Math.max(0, progress))
+  const logRef = useRef<HTMLDivElement | null>(null)
+  const [activeStreamView, setActiveStreamView] = useState<StreamViewId>("timeline")
+  const currentRumors = useStorySimulationStore((s) => s.currentRumors)
+  const currentAgents = useStorySimulationStore((s) => s.currentAgents)
+  const timelineEvents = useStorySimulationStore((s) => s.timelineEvents)
+  const [filterActor, setFilterActor] = useState<string>("all")
+  const [filterType, setFilterType] = useState<string>("all")
+  const [collapsedNodes, setCollapsedNodes] = useState<Set<number>>(new Set())
 
-  // 筛选状态
-  const [filterActor, setFilterActor] = useState<string>("all");
-  const [filterType, setFilterType] = useState<string>("all");
-  // 折叠状态：key = nodeIndex，value = 是否折叠
-  const [collapsedNodes, setCollapsedNodes] = useState<Set<number>>(new Set());
-
-  // 从事件中提取所有角色和行动类型
-  const actors = useMemo(
-    () => Array.from(new Set(events.map((e) => e.actorName))).sort(),
-    [events],
-  );
-  const actionTypes = useMemo(
-    () => Array.from(new Set(events.map((e) => e.actionType))).sort(),
-    [events],
-  );
-
-  // 构建节点索引映射
+  const actors = useMemo(() => Array.from(new Set(events.map((e) => e.actorName))).sort(), [events])
+  const actionTypes = useMemo(() => Array.from(new Set(events.map((e) => e.actionType))).sort(), [events])
   const nodeMap = useMemo(() => {
-    const map = new Map<number, { title: string; phase: string }>();
-    if (framework) {
-      for (const node of framework.nodes) {
-        map.set(node.index, { title: node.title, phase: node.phase });
-      }
-    }
-    return map;
-  }, [framework]);
+    const map = new Map<number, { title: string; phase: string }>()
+    if (framework) for (const node of framework.nodes) map.set(node.index, { title: node.title, phase: node.phase })
+    return map
+  }, [framework])
 
-  // 阶段中文标签
-  const phaseLabel = (phase: string): string => {
-    const map: Record<string, string> = {
-      起: "起",
-      承: "承",
-      转: "转",
-      合: "合",
-    };
-    return map[phase] || phase;
-  };
-
-  // 按节点分组事件
   const groupedEvents = useMemo(() => {
-    // 先过滤事件
-    const filtered = events.filter((e) => {
-      if (filterActor !== "all" && e.actorName !== filterActor) return false;
-      if (filterType !== "all" && e.actionType !== filterType) return false;
-      return true;
-    });
-    // 按 nodeIndex 分组
-    const groups = new Map<number, TimelineEvent[]>();
+    const filtered = events.filter((e) => (filterActor === "all" || e.actorName === filterActor) && (filterType === "all" || e.actionType === filterType))
+    const groups = new Map<number, TimelineEvent[]>()
     for (const ev of filtered) {
-      const idx = ev.nodeIndex;
-      if (!groups.has(idx)) groups.set(idx, []);
-      groups.get(idx)!.push(ev);
+      if (!groups.has(ev.nodeIndex)) groups.set(ev.nodeIndex, [])
+      groups.get(ev.nodeIndex)!.push(ev)
     }
-    // 按节点索引排序
-    return Array.from(groups.entries())
-      .sort(([a], [b]) => a - b)
-      .map(([nodeIndex, evs]) => ({
-        nodeIndex,
-        nodeInfo: nodeMap.get(nodeIndex),
-        events: evs,
-      }));
-  }, [events, filterActor, filterType, nodeMap]);
+    return Array.from(groups.entries()).sort(([a], [b]) => a - b).map(([nodeIndex, evs]) => ({ nodeIndex, nodeInfo: nodeMap.get(nodeIndex), events: evs }))
+  }, [events, filterActor, filterType, nodeMap])
 
-  // 计算过滤后的事件总数
-  const totalFiltered = groupedEvents.reduce(
-    (sum, g) => sum + g.events.length,
-    0,
-  );
-
-  useEffect(() => {
-    if (logRef.current) {
-      logRef.current.scrollTop = logRef.current.scrollHeight;
-    }
-  }, [totalFiltered]);
+  const totalFiltered = groupedEvents.reduce((sum, g) => sum + g.events.length, 0)
+  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight }, [totalFiltered])
 
   const toggleNode = (idx: number) => {
-    setCollapsedNodes((prev) => {
-      const next = new Set(prev);
-      if (next.has(idx)) {
-        next.delete(idx);
-      } else {
-        next.add(idx);
-      }
-      return next;
-    });
-  };
-
-  const expandAll = () => setCollapsedNodes(new Set());
-  const collapseAll = () => {
-    const allNodes = new Set(groupedEvents.map((g) => g.nodeIndex));
-    setCollapsedNodes(allNodes);
-  };
+    setCollapsedNodes((prev) => { const next = new Set(prev); if (next.has(idx)) next.delete(idx); else next.add(idx); return next })
+  }
+  const expandAll = () => setCollapsedNodes(new Set())
+  const collapseAll = () => setCollapsedNodes(new Set(groupedEvents.map((g) => g.nodeIndex)))
 
   return (
     <div className="flex min-h-0 flex-1 flex-col p-6">
       <div className="mb-4 flex flex-col items-center gap-2">
         <div className="text-base font-medium">{label}</div>
         <div className="h-2 w-64 max-w-full overflow-hidden rounded-full bg-muted">
-          <div
-            className="h-full rounded-full bg-primary transition-[width]"
-            style={{ width: `${clamped}%` }}
-          />
+          <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${clamped}%` }} />
         </div>
         <div className="flex items-center gap-3">
           <div className="text-xs text-muted-foreground">{clamped}%</div>
           {onCancel && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={onCancel}
-              disabled={cancelling}
-              className="h-7 text-xs"
-            >
+            <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={cancelling} className="h-7 text-xs">
               {cancelling ? t("storySimulation.cancelling") : "取消推演"}
             </Button>
           )}
@@ -196,297 +217,48 @@ export function SimulatingTimelinePanel({
 
       <div className="mb-3 flex justify-center">
         <div className="inline-flex flex-wrap rounded-md border bg-muted/40 p-0.5 text-xs">
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              activeStreamView === "timeline"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveStreamView("timeline")}
-          >
-            时间线
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              activeStreamView === "overview"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveStreamView("overview")}
-          >
-            过程观察
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              activeStreamView === "rumors"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveStreamView("rumors")}
-          >
-            传闻
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              activeStreamView === "clues"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveStreamView("clues")}
-          >
-            线索
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              activeStreamView === "branches"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveStreamView("branches")}
-          >
-            分支管理
-          </button>
-          <button
-            type="button"
-            className={`rounded px-3 py-1.5 ${
-              activeStreamView === "multi-pov-mesh"
-                ? "bg-background text-foreground elevation-1"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-            onClick={() => setActiveStreamView("multi-pov-mesh")}
-          >
-            多主角织网
-          </button>
+          {STREAM_VIEW_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`rounded px-3 py-1.5 ${activeStreamView === tab.id ? "bg-background text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => setActiveStreamView(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
       {activeStreamView === "timeline" ? (
-        <>
-          {/* 筛选栏 */}
-          {events.length > 0 && (
-            <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-muted-foreground">{t("storySimulation.filterLabel")}</span>
-              <select
-                value={filterActor}
-                onChange={(e) => setFilterActor(e.target.value)}
-                className="h-7 rounded border border-input bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="all">{t("storySimulation.allCharacters")}</option>
-                {actors.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={filterType}
-                onChange={(e) => setFilterType(e.target.value)}
-                className="h-7 rounded border border-input bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="all">{t("storySimulation.allActions")}</option>
-                {actionTypes.map((type) => (
-                  <option key={type} value={type}>
-                    {actionTypeShortLabel(type)}
-                  </option>
-                ))}
-              </select>
-              {(filterActor !== "all" || filterType !== "all") && (
-                <button
-                  type="button"
-                  className="text-xs text-primary hover:underline"
-                  onClick={() => {
-                    setFilterActor("all");
-                    setFilterType("all");
-                  }}
-                >
-                  清除筛选
-                </button>
-              )}
-              <div className="ml-auto flex items-center gap-1">
-                <button
-                  type="button"
-                  className="text-xs text-muted-foreground hover:text-foreground"
-                  onClick={expandAll}
-                >
-                  全部展开
-                </button>
-                <span className="text-muted-foreground">|</span>
-                <button
-                  type="button"
-                  className="text-xs text-muted-foreground hover:text-foreground"
-                  onClick={collapseAll}
-                >
-                  全部折叠
-                </button>
-                <span className="ml-2 text-muted-foreground">
-                  显示 {totalFiltered}/{events.length} 条
-                </span>
-              </div>
-            </div>
-          )}
-
-          <div
-            ref={logRef}
-            className="min-h-0 flex-1 overflow-y-auto rounded-lg border bg-muted/30 p-3 text-sm"
-          >
-            {groupedEvents.length === 0 ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">
-                {events.length === 0
-                  ? t("storySimulation.waitForActions")
-                  : t("storySimulation.noMatchingEvents")}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {groupedEvents.map(
-                  ({ nodeIndex, nodeInfo, events: nodeEvents }) => {
-                    const isCollapsed = collapsedNodes.has(nodeIndex);
-                    const phase = nodeInfo?.phase || "起";
-                    const nodeTitle =
-                      nodeInfo?.title || t("storySimulation.nodeTitle", { index: nodeIndex + 1 });
-                    return (
-                      <div
-                        key={nodeIndex}
-                        className="rounded-md border bg-background/50"
-                      >
-                        {/* 节点标题栏 - 可点击折叠 */}
-                        <button
-                          type="button"
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-accent/50"
-                          onClick={() => toggleNode(nodeIndex)}
-                        >
-                          {isCollapsed ? (
-                            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                          )}
-                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-                            {phaseLabel(phase)}
-                          </span>
-                          <span className="text-sm font-medium">
-                            节点 {nodeIndex + 1}：{nodeTitle}
-                          </span>
-                          <span className="ml-auto text-xs text-muted-foreground">
-                            {nodeEvents.length} 条事件
-                          </span>
-                        </button>
-                        {/* 节点事件列表 */}
-                        {!isCollapsed && (
-                          <div className="space-y-1.5 border-t px-3 py-2">
-                            {nodeEvents.map((ev) => (
-                              <div key={ev.id} className="leading-relaxed">
-                                <span className="mr-1 rounded bg-muted px-1 py-0.5 text-xs text-muted-foreground">
-                                  R{ev.round + 1}
-                                </span>
-                                {onInterviewAgent ? (
-                                  <button
-                                    type="button"
-                                    className="font-medium text-primary hover:underline"
-                                    onClick={() =>
-                                      onInterviewAgent(ev.actorId, ev.actorName)
-                                    }
-                                  >
-                                    {ev.actorName}
-                                  </button>
-                                ) : (
-                                  <span className="font-medium">
-                                    {ev.actorName}
-                                  </span>
-                                )}
-                                <span className="text-muted-foreground">
-                                  {" "}
-                                  {ev.targetName &&
-                                  ev.targetId &&
-                                  onInterviewAgent ? (
-                                    <>
-                                      {actionTypePhraseOnly(ev.actionType)}{" "}
-                                      <button
-                                        type="button"
-                                        className="text-primary hover:underline"
-                                        onClick={() =>
-                                          onInterviewAgent(
-                                            ev.targetId!,
-                                            ev.targetName!,
-                                          )
-                                        }
-                                      >
-                                        {ev.targetName}
-                                      </button>
-                                      ：
-                                    </>
-                                  ) : (
-                                    <>
-                                      {actionTypePhrase(
-                                        ev.actionType,
-                                        ev.targetName,
-                                      )}
-                                      ：
-                                    </>
-                                  )}
-                                </span>
-                                <span>{ev.content}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  },
-                )}
-              </div>
-            )}
-          </div>
-        </>
+        <SimulatingTimelineStreamTab
+          events={events} actors={actors} actionTypes={actionTypes}
+          filterActor={filterActor} filterType={filterType} setFilterActor={setFilterActor} setFilterType={setFilterType}
+          groupedEvents={groupedEvents} collapsedNodes={collapsedNodes} toggleNode={toggleNode}
+          expandAll={expandAll} collapseAll={collapseAll} totalFiltered={totalFiltered}
+          logRef={logRef} onInterviewAgent={onInterviewAgent}
+        />
       ) : activeStreamView === "overview" ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <ProcessDebugPanel debugTraces={debugTraces} />
-        </div>
+        <div className="min-h-0 flex-1 overflow-hidden"><ProcessDebugPanel debugTraces={debugTraces} /></div>
       ) : activeStreamView === "rumors" ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <RumorPropagationPanel
-            rumors={currentRumors}
-            agents={currentAgents}
-            events={timelineEvents}
-          />
-        </div>
+        <div className="min-h-0 flex-1 overflow-hidden"><RumorPropagationPanel rumors={currentRumors} agents={currentAgents} events={timelineEvents} /></div>
       ) : activeStreamView === "clues" ? (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <ClueTimelinePanel
-            agents={currentAgents}
-            rumors={currentRumors}
-            events={timelineEvents}
-          />
-        </div>
+        <div className="min-h-0 flex-1 overflow-hidden"><ClueTimelinePanel agents={currentAgents} rumors={currentRumors} events={timelineEvents} /></div>
       ) : activeStreamView === "branches" ? (
         <div className="min-h-0 flex-1 overflow-hidden">
           <BranchManagerPanel
-            branches={branches}
-            activeBranchId={activeBranchId}
-            compareBranchIds={compareBranchIds}
-            isCompareMode={isCompareMode}
-            onSaveBranch={onSaveBranch}
-            onDeleteBranch={onDeleteBranch}
-            onRenameBranch={onRenameBranch}
-            onSwitchBranch={onSwitchBranch}
-            onToggleCompareBranch={onToggleCompareBranch}
-            onSetCompareMode={onSetCompareMode}
-            onClearCompareSelection={onClearCompareSelection}
+            branches={props.branches} activeBranchId={props.activeBranchId} compareBranchIds={props.compareBranchIds}
+            isCompareMode={props.isCompareMode} onSaveBranch={props.onSaveBranch} onDeleteBranch={props.onDeleteBranch}
+            onRenameBranch={props.onRenameBranch} onSwitchBranch={props.onSwitchBranch}
+            onToggleCompareBranch={props.onToggleCompareBranch} onSetCompareMode={props.onSetCompareMode}
+            onClearCompareSelection={props.onClearCompareSelection}
           />
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <MultiPovMeshPanel
-            agents={currentAgents}
-            events={timelineEvents}
-          />
-        </div>
+        <div className="min-h-0 flex-1 overflow-hidden"><MultiPovMeshPanel agents={currentAgents} events={timelineEvents} /></div>
       )}
     </div>
-  );
+  )
 }
 
 export function ProcessDebugPanel({

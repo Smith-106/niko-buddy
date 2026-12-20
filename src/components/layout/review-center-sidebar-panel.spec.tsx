@@ -71,8 +71,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-utils")>()
+vi.mock("@/lib/novel/chapter/chapter-utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-utils")>()
   return {
     ...actual,
       flattenMdFiles: mocks.flattenMdFiles,
@@ -93,8 +93,8 @@ vi.mock("@/components/layout/panel-header-with-help", () => ({
   PanelHeaderWithHelp: ({ title }: { title: string }) => <span>{title}</span>,
 }))
 
-vi.mock("@/lib/novel/dimension-review-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/dimension-review-adapter")>()
+vi.mock("@/lib/novel/review/dimension-review-adapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/dimension-review-adapter")>()
   return {
     ...actual,
       SIX_REVIEW_DIMENSION_ORDER: ["consistency", "character", "continuity", "thrill", "pacing", "pull"],
@@ -102,8 +102,8 @@ vi.mock("@/lib/novel/dimension-review-adapter", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/measurement-fingerprint", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/measurement-fingerprint")>()
+vi.mock("@/lib/novel/pipeline/measurement-fingerprint", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline/measurement-fingerprint")>()
   return {
     ...actual,
       formatMeasurementFingerprintSummary: mocks.formatMeasurementFingerprintSummary,
@@ -111,8 +111,8 @@ vi.mock("@/lib/novel/measurement-fingerprint", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/outline-thrill-checkpoints", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-thrill-checkpoints")>()
+vi.mock("@/lib/novel/planning/outline-thrill-checkpoints", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-thrill-checkpoints")>()
   return {
     ...actual,
       THRILL_CHECKPOINT_ORDER: ["crisis_info_early", "pressure_release", "protagonist_agency", "chapter_end_hook", "fix1_no_conflict"],

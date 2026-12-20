@@ -9,7 +9,7 @@
 import { useMemo } from "react"
 import { Link2 } from "lucide-react"
 
-import { auditAssetLinkage } from "@/lib/novel"
+import { auditAssetLinkage } from "@/lib/novel/skills"
 import type { AssetLinkageAuditInput, AssetLinkageAuditResult } from "@/lib/novel/skills"
 
 export interface AssetLinkagePanelProps {

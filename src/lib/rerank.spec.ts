@@ -35,8 +35,8 @@ vi.mock("@/lib/rerank-api", () => ({
   requestDirectRerank: mocks.requestDirectRerank,
 }))
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual,
       resolveDefaultModel: mocks.resolveDefaultModel,
@@ -467,11 +467,12 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
   it("exports distinct RANK_SCORE_PROVIDERS constants without score mixing", () => {
     expect(RANK_SCORE_PROVIDERS).toEqual({
       LOCAL_LEXICAL: "local_lexical",
+      LOCAL_HYBRID_SEMANTIC: "local_hybrid_semantic",
       DIRECT_HTTP: "direct_http",
       LLM_JSON: "llm_json",
       RRF_FALLBACK: "rrf_fallback",
     })
-    expect(new Set(Object.values(RANK_SCORE_PROVIDERS)).size).toBe(4)
+    expect(new Set(Object.values(RANK_SCORE_PROVIDERS)).size).toBe(5)
   })
 
   it("offlineMode + Tauri 宿主优先走 canonRerankLocal 且严格零 HTTP/HEAD 请求", async () => {
@@ -587,5 +588,63 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
     expect(mocks.streamChat).not.toHaveBeenCalled()
     expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
     warn.mockRestore()
+  })
+
+  it("local rust 重排 cacheKey 区分有无向量输入，防止无向量 lexical 缓存污染后续带向量请求", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.getState.mockReturnValue({
+      llmConfig: baseConfig,
+      dataVersion: 0,
+      offlineMode: false,
+      rerankConfig: { ...rerankConfig, recipe: "local" },
+    })
+    mocks.canonRerankLocal
+      .mockResolvedValueOnce({
+        ordered_ids: ["a", "b"],
+        items: [
+          { id: "a", score: 0.6, scored: true, best_window_index: 0 },
+          { id: "b", score: 0.4, scored: true, best_window_index: 0 },
+        ],
+        partial: false,
+        scored_count: 2,
+        provider: RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
+      })
+      .mockResolvedValueOnce({
+        ordered_ids: ["b", "a"],
+        items: [
+          { id: "b", score: 0.92, scored: true, best_window_index: 0 },
+          { id: "a", score: 0.31, scored: true, best_window_index: 0 },
+        ],
+        partial: false,
+        scored_count: 2,
+        provider: RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC,
+      })
+
+    const list = [candidate("a"), candidate("b")]
+    const lexicalOnly = await rerankCandidatesWithMeta("q-embed-cache", list)
+    expect(lexicalOnly.candidates.map((c) => c.id)).toEqual(["a", "b"])
+    expect(lexicalOnly.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_LEXICAL)
+
+    const listWithEmbeddings = [
+      { ...candidate("a"), embedding: [0, 1] },
+      { ...candidate("b"), embedding: [1, 0] },
+    ]
+    const withEmbeddings = await rerankCandidatesWithMeta("q-embed-cache", listWithEmbeddings, {
+      queryEmbedding: [1, 0],
+    })
+    expect(withEmbeddings.candidates.map((c) => c.id)).toEqual(["b", "a"])
+    expect(withEmbeddings.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC)
+    expect(mocks.canonRerankLocal).toHaveBeenCalledTimes(2)
+
+    // 命中缓存时也必须触发 onResultMeta 回调，防止上层追踪丢失 provider 元数据
+    const metaEvents: Array<{ provider: string; partial: boolean; scoredCount: number }> = []
+    const cached = await rerankCandidatesWithMeta("q-embed-cache", listWithEmbeddings, {
+      queryEmbedding: [1, 0],
+      onResultMeta: (meta) => metaEvents.push(meta),
+    })
+    expect(cached.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC)
+    expect(mocks.canonRerankLocal).toHaveBeenCalledTimes(2)
+    expect(metaEvents).toHaveLength(1)
+    expect(metaEvents[0]?.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC)
   })
 })

@@ -95,25 +95,45 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       mocks.customFileExists ? mocks.customFileExists(path) : actual.fileExists(path),
   }
 })
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     invalidateChapterCache: mocks.invalidateChapterCache,
     writeDraft: mocks.writeDraft,
     listChapterDrafts: mocks.listChapterDrafts,
-    acceptDraftAndIngest: (...args: unknown[]) =>
-      mocks.customAcceptDraftAndIngest
-        ? mocks.customAcceptDraftAndIngest(args[0])
-        : actual.acceptDraftAndIngest(...(args as Parameters<typeof actual.acceptDraftAndIngest>)),
+    beginDraftConfirmation: vi.fn(async () => ({})),
+    cancelDraftConfirmation: vi.fn(async () => ({})),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
     createMainControlAcceptSeam: (...args: unknown[]) =>
       mocks.customCreateMainControlAcceptSeam
         ? mocks.customCreateMainControlAcceptSeam(args[0])
         : actual.createMainControlAcceptSeam(...(args as Parameters<typeof actual.createMainControlAcceptSeam>)),
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
     prepareInteractiveChapterSnapshot: (...args: unknown[]) =>
       mocks.prepareInteractiveChapterSnapshot(...args),
     commitInteractiveChapterSnapshot: (...args: unknown[]) =>
       mocks.commitInteractiveChapterSnapshot(...args),
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    acceptDraftAndIngest: (...args: unknown[]) =>
+      mocks.customAcceptDraftAndIngest
+        ? mocks.customAcceptDraftAndIngest(args[0])
+        : actual.acceptDraftAndIngest(...(args as Parameters<typeof actual.acceptDraftAndIngest>)),
   }
 })
 vi.mock("@/components/layout/writing-workspace-widgets", async (importOriginal) => {

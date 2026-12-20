@@ -27,7 +27,7 @@ function* walk(dir: string): Generator<string> {
 // 只查顶层参数 key（camelCase 契约）；嵌套对象/数组元素按 Rust struct 字段名
 // （如 ExpectedChunkInput{chunk_index}）允许 snake_case——Rust Deserialize 无
 // rename_all 时字段名即协议名。
-const INVOKE_RE = /invoke(?:<[^>]+>)?\(\s*"([a-zA-Z_]+)"\s*,\s*\{([^}]*)\}/g
+const INVOKE_RE = /invoke(?:Typed)?(?:<[^>]+>)?\(\s*"([a-zA-Z_]+)"\s*,\s*\{([^}]*)\}/g
 const TOP_KEY_RE = /([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g
 
 describe("IPC camelCase contract (ISO 3.3.2 interoperability)", () => {

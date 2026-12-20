@@ -1,4 +1,4 @@
-import type { CharacterAura } from "@/lib/novel/character-aura"
+import type { CharacterAura } from "@/lib/novel/character/character-aura"
 
 const BOOK_ANALYSIS_AURA_CATEGORIES = new Set(["拆书角色", "鎷嗕功瑙掕壊"])
 

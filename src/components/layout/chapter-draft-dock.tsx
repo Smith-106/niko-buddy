@@ -2,12 +2,13 @@ import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, CircleX, type LucideIcon } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
-import { DRAFTS_DIR, acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, resolveChapterDraftAdoptionTarget, listChapterDrafts, readDraftChapterNumber } from "@/lib/novel"
+import { acceptChapterDraft, acceptChapterDraftWithLifecycle, beginDraftConfirmation, cancelDraftConfirmation, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, recoverInterruptedDrafts, resolveChapterDraftAdoptionTarget, listChapterDrafts, readDraftChapterNumber } from "@/lib/novel/chapter"
+import { DRAFTS_DIR } from "@/lib/novel/control-plane"
 import type { ChapterDraft, DraftGateStatus, MainControlStep } from "@/lib/novel/control-plane"
 import type { AcceptDraftAndIngestResult, AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
-import { formatDraftAdoptNote } from "@/lib/novel"
+import { formatDraftAdoptNote } from "@/lib/novel/pipeline"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
@@ -191,6 +192,11 @@ function useChapterDraftDockState(
   const mountedRef = useRef(true)
   const projectPathRef = useRef(projectPath)
   projectPathRef.current = projectPath
+  const recoveredProjectRef = useRef<string | null>(null)
+  const pendingRef = useRef<PendingAdopt | null>(null)
+  pendingRef.current = pending
+  const busyRef = useRef(false)
+  busyRef.current = busy
   const guards = useRef({
     adopt: createDraftDialogGuard(),
     confirmAdopt: createDraftDialogGuard(),
@@ -223,10 +229,30 @@ function useChapterDraftDockState(
     const activeProjectPath = projectPath
     let cancelled = false
     void listDrafts(activeProjectPath)
-      .then((rows) => {
+      .then(async (rows) => {
+        let effectiveRows = rows
+        const canRunStartupRecovery =
+          listDrafts === listChapterDrafts
+          && recoveredProjectRef.current !== activeProjectPath
+          && !pendingRef.current
+          && !busyRef.current
+        if (canRunStartupRecovery) {
+          recoveredProjectRef.current = activeProjectPath
+          if (rows.some((row) => row.status === "confirming" || row.status === "saving")) {
+            try {
+              await recoverInterruptedDrafts(activeProjectPath)
+              effectiveRows = await listDrafts(activeProjectPath)
+            } catch (err) {
+              logger.warn("chapter-draft-dock", "recoverInterruptedDrafts failed, keeping listed drafts", {
+                projectPath: activeProjectPath,
+                error: toErrorMessage(err),
+              })
+            }
+          }
+        }
         // BLOCKING-3：默认隐藏已丢弃（status === "failed"）草稿
         if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
-          setDrafts(rows.filter((row) => row.status !== "failed"))
+          setDrafts(effectiveRows.filter((row) => row.status !== "failed"))
         }
       })
       .catch((err) => {
@@ -258,11 +284,9 @@ async function executeDraftConfirmAdopt(params: {
   onAdopted?: (formalChapterPath: string) => void
 }): Promise<void> {
   const { state, t, adoptAndIngest, acceptDraft, bumpDataVersion, onAdopted } = params
-  /* v8 ignore next -- 台账 chapter-draft-dock.tsx L81：确认块整体在 `{pending ? ...}` 内渲染（L155），`!pending` 不可达；`busy` 由 disabled={busy}（L166）挡住 */
-  if (!state.pending || state.busy) return
-  if (draftNeedsGateReview(state.pending.draft)) return
+  const adoptPending = state.pending!
+  if (draftNeedsGateReview(adoptPending.draft)) return
   const adoptProjectPath = state.projectPathRef.current
-  const adoptPending = state.pending
   const token = state.guards.current.confirmAdopt.begin()
   const isStale = () =>
     !state.mountedRef.current ||
@@ -290,7 +314,8 @@ async function executeDraftConfirmAdopt(params: {
       state.setLastIngestStatus(outcome.ingest)
       state.setReloadKey((k) => k + 1); bumpDataVersion?.(); onAdopted?.(outcome.formalChapterPath)
     } else {
-      const result = await acceptDraft({
+      const effectiveAccept = acceptDraft === acceptChapterDraft ? acceptChapterDraftWithLifecycle : acceptDraft
+      const result = await effectiveAccept({
         projectPath: adoptProjectPath,
         draftId: adoptPending.draft.id,
         formalChapterPath: adoptPending.target,
@@ -311,6 +336,12 @@ async function executeDraftConfirmAdopt(params: {
       state.setNote(`${t("mainControl.draftAcceptDone", { path: adoptPending.target })} · ${t("mainControl.draftIngestFailed", { reason: toErrorMessage(error) })}`)
       state.setLastIngestStatus(null); state.setReloadKey((k) => k + 1); bumpDataVersion?.(); onAdopted?.(adoptPending.target)
     } else {
+      void cancelDraftConfirmation(adoptProjectPath, adoptPending.draft.id).catch((cancelErr) => {
+        logger.warn("chapter-draft-dock", "cancelDraftConfirmation after adopt failure failed (non-blocking)", {
+          draftId: adoptPending.draft.id,
+          error: toErrorMessage(cancelErr),
+        })
+      })
       state.setSettled(false); state.setLastIngestStatus(null)
       state.setNote(error instanceof Error ? error.message : t("workspace.draftDock.notAdopted", { defaultValue: "没有写入正式章" }))
     }
@@ -326,6 +357,7 @@ async function askAdoptDraftAction(
   pathExistsFn: (p: string) => Promise<boolean>,
   state: DockStateBundle,
   t: DraftDockTranslate,
+  persistLifecycle = false,
 ): Promise<void> {
   const token = state.guards.current.adopt.begin()
   state.guards.current.diff.invalidate()
@@ -342,6 +374,27 @@ async function askAdoptDraftAction(
   if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
   const occupied = await pathExistsFn(target).catch((err) => { void err; return true })
   if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
+  if (persistLifecycle) {
+    const prevPendingId = state.pending?.draft.id
+    if (prevPendingId && prevPendingId !== draft.id) {
+      await cancelDraftConfirmation(projectPath, prevPendingId).catch((err) => {
+        logger.warn("chapter-draft-dock", "cancelDraftConfirmation for previous draft failed (non-blocking)", { draftId: prevPendingId, error: toErrorMessage(err) })
+      })
+      if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
+      state.setPending(null)
+    }
+    try {
+      await beginDraftConfirmation(projectPath, draft.id, undefined, target)
+    } catch (err) {
+      logger.warn("chapter-draft-dock", "beginDraftConfirmation failed (fail-closed)", { draftId: draft.id, error: toErrorMessage(err) })
+      if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
+      state.setPending(null)
+      state.setNoteTone("error")
+      state.setNote(t("workspace.draftDock.confirmPersistFailed", { defaultValue: "无法持久化草稿确认态，请重试" }))
+      return
+    }
+    if (!state.mountedRef.current || !state.guards.current.adopt.isCurrent(token)) return
+  }
   state.setPending({ draft, target, occupied }); state.setNote(null)
 }
 
@@ -695,7 +748,7 @@ function DraftDockNoteBlock({
   t: DraftDockTranslate
   onOpenMemory?: () => void
 }) {
-  if (!settled) return <p data-testid="chapter-draft-note" role="status" aria-live="polite">{note}</p>
+  if (!settled && noteTone !== "error") return <p data-testid="chapter-draft-note" role="status" aria-live="polite">{note}</p>
   const NoteToneIcon = NOTE_TONE_ICONS[noteTone]
   return (
     // ISS-20260709-018：草稿接受轻量庆祝 — 内联成功态，不弹窗、不抢焦点
@@ -778,7 +831,7 @@ export function ChapterDraftDock({
             onPreview={(d) => { state.guards.current.diff.invalidate(); state.setDialogState({ open: true, mode: "preview", draft: d, targetPath: null, existingContent: null, loading: false, error: null }) }}
             onEditInEditor={(d) => { const root = normalizePath(projectPath).replace(/\/+$/, ""); setSelectedFile?.(`${root}/${DRAFTS_DIR}/${d.id}.md`); setActiveView?.("wiki") }}
             onDiscard={(d) => void discardDraftAction(d, projectPath, discardDraft, state, t, bumpDataVersion)}
-            onAdopt={(d) => void askAdoptDraftAction(d, projectPath, selectedFile, pathExists, state, t)}
+            onAdopt={(d) => void askAdoptDraftAction(d, projectPath, selectedFile, pathExists, state, t, listDrafts === listChapterDrafts)}
             onInlineGate={(d) => void inlineActions.runInlineGate(d)} onOpenGateRerun={onOpenGateRerun}
           />
         ))}
@@ -788,7 +841,15 @@ export function ChapterDraftDock({
           pending={state.pending} busy={state.busy} t={t}
           onConfirm={() => void executeDraftConfirmAdopt({ state, t, adoptAndIngest, acceptDraft, bumpDataVersion, onAdopted })}
           onCompareDiff={() => state.pending && void openDraftOverwriteDiffAction(state.pending, readTargetFile, state, t)}
-          onCancel={() => { state.guards.current.adopt.invalidate(); state.guards.current.diff.invalidate(); state.setPending(null) }}
+          onCancel={() => {
+            const cancellingId = state.pending?.draft.id
+            state.guards.current.adopt.invalidate(); state.guards.current.diff.invalidate(); state.setPending(null)
+            if (listDrafts === listChapterDrafts && cancellingId) {
+              void cancelDraftConfirmation(projectPath, cancellingId).catch((err) => {
+                logger.warn("chapter-draft-dock", "cancelDraftConfirmation failed (non-blocking)", { draftId: cancellingId, error: toErrorMessage(err) })
+              })
+            }
+          }}
         />
       ) : null}
       <DraftPreviewDiffDialog

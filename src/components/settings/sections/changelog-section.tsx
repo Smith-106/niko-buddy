@@ -57,8 +57,6 @@ export function ChangelogSection() {
 
   /** Download the discovered update with progress tracking. */
   async function handleDownloadUpdate() {
-    /* v8 ignore next */
-    if (!updateHandleRef.current) return
     setUpdateStatus("downloading")
     setDownloadProgress(0)
     try {
@@ -94,8 +92,6 @@ export function ChangelogSection() {
 
   /** Install the downloaded update (triggers app restart). */
   async function handleInstallNow() {
-    /* v8 ignore next */
-    if (!updateHandleRef.current) return
     try {
       const update = updateHandleRef.current as { install: () => Promise<void> }
       await update.install()

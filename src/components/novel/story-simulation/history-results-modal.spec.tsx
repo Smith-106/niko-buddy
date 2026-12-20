@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { HistoryResultsModal } from "./history-results-modal"
-import { deleteSimulationResult, loadSimulationResults } from "@/lib/novel"
+import { deleteSimulationResult, loadSimulationResults } from "@/lib/novel/director"
 import type { SimulationReport, StoryDraft } from "@/lib/novel/director"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 const confirmMock = vi.fn(() => true)
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
   return {
     ...actual,
     loadSimulationResults: vi.fn(),

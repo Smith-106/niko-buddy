@@ -5,13 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { FileNode } from "@/types/wiki"
-import {
-  emptyOutlineModel,
-  validateOutlineModel,
-  type OutlineModel,
-  type OutlineSceneBeat,
-  type SceneBeatFunction,
-} from "@/lib/novel"
+import { emptyOutlineModel, validateOutlineModel, type OutlineModel, type OutlineSceneBeat, type SceneBeatFunction } from "@/lib/novel/director"
 import {
   assessBeatSheetCompleteness,
   createEmptySceneBeat,
@@ -21,7 +15,7 @@ import {
   syncProseScenesFromBeats,
   upsertChapterSceneBeats,
   validateOutlineSceneBeats,
-} from "@/lib/novel/scene-beats"
+} from "@/lib/novel/director/scene-beats"
 import {
   buildBeatChapterSummaries,
   buildFourBeatTemplate,
@@ -76,8 +70,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (projectPath: string, chapter: number) =>

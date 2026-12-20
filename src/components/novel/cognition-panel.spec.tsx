@@ -35,8 +35,8 @@ const cognition = vi.hoisted(() => ({
   loadCharacterStates: vi.fn<(path: string) => Promise<CharacterStateStore>>(async () => ({ characters: [], lastUpdated: "" })),
 }))
 
-vi.mock("@/lib/novel/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-cognition")>()
+vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
   return {
     ...actual,
       loadCognitionState: cognition.loadCognitionState,
@@ -44,8 +44,8 @@ vi.mock("@/lib/novel/character-cognition", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/character-state", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-state")>()
+vi.mock("@/lib/novel/character/character-state", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-state")>()
   return {
     ...actual,
       loadCharacterStates: cognition.loadCharacterStates,

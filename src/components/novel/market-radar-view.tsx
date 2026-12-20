@@ -22,7 +22,7 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
-import { clearMarketRadarSignals, fetchPublicMarketFeed, getMarketRadarHealth, importLocalMarketSignals, loadMarketRadarStore, removeMarketRadarSignal, setMarketRadarUseInContext } from "@/lib/novel"
+import { clearMarketRadarSignals, fetchPublicMarketFeed, getMarketRadarHealth, importLocalMarketSignals, loadMarketRadarStore, removeMarketRadarSignal, setMarketRadarUseInContext } from "@/lib/novel/export-kit"
 import type { LocalMarketFormat, MarketRadarMergeMode, MarketRadarMutateOptions, MarketRadarStore, TrendRadarHealth } from "@/lib/novel/export-kit"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 

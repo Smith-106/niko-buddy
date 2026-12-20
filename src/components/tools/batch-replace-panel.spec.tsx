@@ -28,11 +28,17 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: mocks.t }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return {
     ...actual,
     queryCanonEdges: mocks.queryCanonEdges,
+  }
+})
+vi.mock("@/lib/novel/review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review")>()
+  return {
+    ...actual,
     previewBatchReplace: mocks.previewBatchReplace,
     preflightCanonEdgeGate: mocks.preflightCanonEdgeGate,
   }

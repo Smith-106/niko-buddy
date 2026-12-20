@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { usePrefersReducedMotion } from "@/hooks/use-prefers-reduced-motion"
-import { REWORK_EDGES } from "@/lib/novel"
+import { REWORK_EDGES } from "@/lib/novel/control-plane"
 import type { MotionNodeProjection, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import {
   MORPH_BRANCHES,

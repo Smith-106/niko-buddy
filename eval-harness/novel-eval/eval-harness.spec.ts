@@ -6,8 +6,8 @@ import {
   runEvalSuite,
   type OfflineAiEvalSample,
 } from "./eval-harness"
-import type { ContextPack } from "../../src/lib/novel/context-engine"
-import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
+import type { ContextPack } from "../../src/lib/novel/context/context-engine"
+import type { ContinuityFinding } from "../../src/lib/novel/review/deterministic-continuity-engine"
 import type { EvalCase, EvalRunConfig, GoldChunk, PoisonChunk } from "./eval-schema"
 
 const EMPTY_PACK: ContextPack = {

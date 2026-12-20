@@ -504,9 +504,11 @@ describe("ChatPanel — 深度章节生成 (deep chapter)", () => {
     setDeepMode(true)
     // 未发送过深度请求 → 全书视图（chapter 0）
     fireEvent.click(screen.getByLabelText("打开计划面板"))
+    await vi.waitFor(() => {
+      expect(mocks.buildChapterPlan).toHaveBeenCalledWith("/p/mybook", 0)
+    })
     await flushAsync()
     rerenderPanel()
-    expect(mocks.buildChapterPlan).toHaveBeenCalledWith("/p/mybook", 0)
     // 注：chat-panel.spec 的 t mock 返回 key（非 defaultValue）
     expect(screen.getByText("本章确定性范围")).toBeTruthy()
     // 关闭面板
@@ -516,9 +518,11 @@ describe("ChatPanel — 深度章节生成 (deep chapter)", () => {
     // 发送深度请求 → 目标章跟随（ref = 3）
     await sendText("深度写第3章")
     fireEvent.click(screen.getByLabelText("打开计划面板"))
+    await vi.waitFor(() => {
+      expect(mocks.buildChapterPlan).toHaveBeenLastCalledWith("/p/mybook", 3)
+    })
     await flushAsync()
     rerenderPanel()
-    expect(mocks.buildChapterPlan).toHaveBeenLastCalledWith("/p/mybook", 3)
     // 开写 → 面板关闭，plan 进入 one-shot 状态
     fireEvent.click(screen.getByText("以此计划开写"))
     rerenderPanel()
@@ -542,9 +546,10 @@ describe("ChatPanel — 深度章节生成 (deep chapter)", () => {
     renderPanel()
     setDeepMode(true)
     fireEvent.click(screen.getByLabelText("打开计划面板"))
-    await flushAsync()
-    rerenderPanel()
-    expect(screen.getByText("plan-io")).toBeTruthy()
+    await vi.waitFor(() => {
+      rerenderPanel()
+      expect(screen.getByText("plan-io")).toBeTruthy()
+    })
     expect(mocks.runDeepChapterGeneration).not.toHaveBeenCalled()
     setDeepMode(false)
   })

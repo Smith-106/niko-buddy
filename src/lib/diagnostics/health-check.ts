@@ -101,11 +101,7 @@ const SEVERITY_ORDER: HealthStatus[] = [
 ]
 
 function worst(statuses: HealthStatus[]): HealthStatus {
-  for (const s of SEVERITY_ORDER) {
-    if (statuses.includes(s)) return s
-  }
-  /* v8 ignore next -- 台账 health-check.ts L107：SEVERITY_ORDER 穷举 5 值，循环内必命中 return */
-  return "healthy"
+  return SEVERITY_ORDER.find((s) => statuses.includes(s))!
 }
 
 function nowIso(): string {

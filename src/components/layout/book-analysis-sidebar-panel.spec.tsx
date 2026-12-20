@@ -72,8 +72,8 @@ vi.mock("@/lib/novel/book-analysis/aura-cleanup", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       listCharacterAuras: auraLib.listCharacterAuras,

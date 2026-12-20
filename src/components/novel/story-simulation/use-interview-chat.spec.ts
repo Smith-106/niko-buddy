@@ -24,11 +24,13 @@ const mocks = vi.hoisted(() => ({
   restoreInterviewAgentsFromStorage: vi.fn(),
 }));
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/director", () => ({
   interviewAgent: mocks.interviewAgent,
   exportInterview: mocks.exportInterview,
   saveInterview: mocks.saveInterview,
   serializeSimulationState: mocks.serializeSimulationState,
+}))
+vi.mock("@/lib/novel/tools", () => ({
   resolveDefaultModel: (cfg: LlmConfig) => cfg,
 }));
 

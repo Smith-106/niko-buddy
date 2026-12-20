@@ -166,15 +166,15 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-utils")>()
+vi.mock("@/lib/novel/chapter/chapter-utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-utils")>()
   return {
     ...actual,
     findChapterFileByNumber: mocks.findChapterFileByNumber,
   }
 })
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveDefaultModel: mocks.resolveDefaultModel 
   }
@@ -185,14 +185,14 @@ vi.mock("@/lib/has-usable-llm", async (importOriginal) => {
     ...actual, hasUsableLlm: mocks.hasUsableLlm 
   }
 })
-vi.mock("@/lib/novel/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-cognition")>()
+vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
   return {
     ...actual, loadCognitionState: mocks.loadCognitionState 
   }
 })
-vi.mock("@/lib/novel/emotion-ledger", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/emotion-ledger")>()
+vi.mock("@/lib/novel/planning/emotion-ledger", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/emotion-ledger")>()
   return {
     ...actual,
       loadEmotionLedger: mocks.loadEmotionLedger,
@@ -200,8 +200,8 @@ vi.mock("@/lib/novel/emotion-ledger", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/generation-history", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/generation-history")>()
+vi.mock("@/lib/novel/review/generation-history", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/generation-history")>()
   return {
     ...actual,
       listGenerationHistory: mocks.listGenerationHistory,
@@ -209,38 +209,38 @@ vi.mock("@/lib/novel/generation-history", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/start-review-run", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/start-review-run")>()
+vi.mock("@/lib/novel/review/start-review-run", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/start-review-run")>()
   return {
     ...actual, startNovelReviewRun: mocks.startNovelReviewRun 
   }
 })
-vi.mock("@/lib/novel/start-six-dimension-review-run", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/start-six-dimension-review-run")>()
+vi.mock("@/lib/novel/review/start-six-dimension-review-run", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/start-six-dimension-review-run")>()
   return {
     ...actual, startSixDimensionReviewRun: mocks.startSixDimensionReviewRun 
   }
 })
-vi.mock("@/lib/novel/continuity-overrides-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/continuity-overrides-store")>()
+vi.mock("@/lib/novel/review/continuity-overrides-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/continuity-overrides-store")>()
   return {
     ...actual, dismissFinding: mocks.dismissFinding 
   }
 })
-vi.mock("@/lib/novel/evidence-chain-export", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/evidence-chain-export")>()
+vi.mock("@/lib/novel/export-kit/evidence-chain-export", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/export-kit/evidence-chain-export")>()
   return {
     ...actual, exportEvidenceChainForReview: mocks.exportEvidenceChainForReview 
   }
 })
-vi.mock("@/lib/novel/measurement-fingerprint", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/measurement-fingerprint")>()
+vi.mock("@/lib/novel/pipeline/measurement-fingerprint", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline/measurement-fingerprint")>()
   return {
     ...actual, formatMeasurementFingerprintSummary: mocks.formatMeasurementFingerprintSummary 
   }
 })
-vi.mock("@/lib/novel/dimension-review-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/dimension-review-adapter")>()
+vi.mock("@/lib/novel/review/dimension-review-adapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/dimension-review-adapter")>()
   return {
     ...actual,
       SIX_REVIEW_DIMENSIONS: {

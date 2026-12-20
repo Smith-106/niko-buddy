@@ -125,8 +125,7 @@ function resolveWikiSlugFromIndex(
 
 function WikiMarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
   const { wikiRoot, wikiSlugIndex, onAnchorClickRef, onAnchorHoverRef, onAnchorLeaveRef } = useContext(WikiReaderRenderContext)
-  /* v8 ignore next -- ReactMarkdown supplies link href values as strings. */
-  const h = typeof href === "string" ? href.trim() : ""
+  const h = (href as string).trim()
   const isWikilink = h.startsWith("#")
   const safeExternal = !isWikilink && isSafeExternalUrl(h)
   const resolved = !isWikilink || !wikiRoot || Boolean(resolveWikiSlugFromIndex(wikiSlugIndex, decodeWikilinkHref(h), wikiRoot))
@@ -173,12 +172,9 @@ function WikiMarkdownLink({ href, children, ...props }: AnchorHTMLAttributes<HTM
 
 function WikiMarkdownImage({ src, alt, ...props }: ImgHTMLAttributes<HTMLImageElement>) {
   const { projectPath } = useContext(WikiReaderRenderContext)
-  /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
-  const resolvedSrc = typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined
-  /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
-  const rawSrc = typeof src === "string" ? src : undefined
-  /* v8 ignore next -- ReactMarkdown normalizes missing alt to an empty string. */
-  const altText = alt ?? ""
+  const rawSrc = src as string
+  const resolvedSrc = resolveMarkdownImageSrc(rawSrc, projectPath)
+  const altText = alt as string
   return (
     <img
       src={resolvedSrc}
@@ -508,8 +504,6 @@ export const WikiReader = memo(function WikiReader({ body }: WikiReaderProps) {
 
   const onAnchorClickRef = useRef<AnchorClickHandler>(() => {})
   onAnchorClickRef.current = (e, href) => {
-    /* v8 ignore next -- ReactMarkdown invokes this only for internal wikilinks. */
-    if (!href.startsWith("#")) return
     e.preventDefault()
     if (!wikiRoot) return
     const slug = decodeWikilinkHref(href)

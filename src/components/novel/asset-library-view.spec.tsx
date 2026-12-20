@@ -12,21 +12,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { AssetLibraryView } from "./asset-library-view"
-import { LIBRARY_IDS } from "@/lib/novel"
+import { LIBRARY_IDS } from "@/lib/novel/skills"
 import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 
 // 覆盖补齐：磁盘装载分支经 barrel 注入（默认空实现；快照注入用例不受影响——
 // 它们走 snapshots !== undefined 早退，根本不调 barrel）。
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return {
     ...actual,
-    loadAllAssetLibrarySnapshots: vi.fn(async () => []),
-    loadCharacterStates: vi.fn(async () => null),
-    loadNovelSessionStatus: vi.fn(async () => null),
-    listBindableNovelCharacters: vi.fn(async () => []),
-    // 生产关系库迁移（未注入 migrateRelationships 时的默认落点）：既有用例都显式注入，
-    // 这里的 mock 只服务「默认接线」用例，绝不触盘。
     migrateRelationshipLibrary: vi.fn(async () => ({
       status: "empty" as const,
       path: "",
@@ -36,19 +30,38 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     })),
   }
 })
+vi.mock("@/lib/novel/character", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character")>()
+  return {
+    ...actual,
+    loadCharacterStates: vi.fn(async () => null),
+    listBindableNovelCharacters: vi.fn(async () => []),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    loadNovelSessionStatus: vi.fn(async () => null),
+  }
+})
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
+  return {
+    ...actual,
+    loadAllAssetLibrarySnapshots: vi.fn(async () => []),
+  }
+})
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return { ...actual, readFile: vi.fn(async () => "") }
 })
 
-import {
-  listBindableNovelCharacters,
-  loadAllAssetLibrarySnapshots,
-  loadCharacterStates,
-  loadNovelSessionStatus,
-  migrateRelationshipLibrary,
-} from "@/lib/novel"
+import { migrateRelationshipLibrary } from "@/lib/novel/canon"
+import { listBindableNovelCharacters, loadCharacterStates } from "@/lib/novel/character"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { loadAllAssetLibrarySnapshots } from "@/lib/novel/skills"
 import { readFile } from "@/commands/fs"
 
 function snap(overrides: Partial<AssetLibrarySnapshot> & { libraryId: AssetLibrarySnapshot["libraryId"] }): AssetLibrarySnapshot {

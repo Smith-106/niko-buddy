@@ -3,7 +3,7 @@ import { estimateTokens } from "@/lib/token-estimator"
 const TOOL_ERROR_PREFIX = /^\s*错误\s*[：:]/
 
 export const DEFAULT_TOOL_RESULT_CONTEXT_LIMIT = 10000
-export const DRAFT_RECEIPT_MAX_TOKENS = 400
+const DRAFT_RECEIPT_MAX_TOKENS = 400
 
 /**
  * 这些工具的返回值就是给用户的交付物（章节终稿），不是给模型当「证据摘录」的资料。

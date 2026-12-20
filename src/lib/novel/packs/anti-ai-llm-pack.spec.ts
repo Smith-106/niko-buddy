@@ -15,7 +15,7 @@ import {
   ANTI_AI_LLM_PACK_ID,
   ANTI_AI_LLM_TYPE_TO_DIM,
 } from "./anti-ai-llm-pack"
-import { combinePacks, runRuleStack, RuleStackIntegrityError } from "../rule-stack"
+import { combinePacks, runRuleStack, RuleStackIntegrityError } from "../governance/rule-stack"
 
 const PACK_SOURCE = readFileSync(resolve(__dirname, "anti-ai-llm-pack.ts"), "utf-8")
   .replace(/\/\*[\s\S]*?\*\//g, "") // 剥离块注释（文档提及 token 不算调用面）

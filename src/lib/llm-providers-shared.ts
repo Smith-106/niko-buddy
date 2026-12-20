@@ -83,21 +83,29 @@ export interface StreamCallbacks {
 
 export type PromptCacheStrategy = "explicit" | "implicit" | "none"
 
+type PromptCacheStrategyLookup = (
+  config: Pick<LlmConfig, "provider" | "apiMode">,
+) => PromptCacheStrategy | undefined
+
+let registeredPromptCacheStrategyLookup: PromptCacheStrategyLookup | null = null
+
+/** 绑定注册表缓存策略查询钩子（由 `provider-registry.ts` 启动时注册，避免双向循环导入）。 */
+export function registerPromptCacheStrategyLookup(lookup: PromptCacheStrategyLookup): void {
+  registeredPromptCacheStrategyLookup = lookup
+}
+
 /**
  * 跨 provider 的 prompt 缓存策略（唯一真源）。
  *
- * - "explicit"：Anthropic / MiniMax / custom+anthropic_messages。cacheControl 断点落成
- *   `cache_control: { type: "ephemeral" }`，system 段也按块下发（见 toAnthropicSystem），
- *   缓存边界由我们决定。
- * - "implicit"：OpenAI / Azure / Google / cursor 代理。没有 cache_control 字段，靠上游
- *   自动前缀缓存；命中条件是**前缀字节完全一致**，所以稳定前缀的字段顺序必须锁死
- *   （见 @/lib/stable-prefix 的 STABLE_PREFIX_FIELD_ORDER / CONTINUE_UNFINISHED_FIELD_ORDER），
- *   不得按对象字面量顺序拼。
- * - "none"：Ollama / 本地端点 / CLI 子进程，没有跨请求前缀缓存。
+ * 优先委托已注册 Provider 元数据（支持第三方动态注册），未命中时回退内置映射。
  */
 export function resolvePromptCacheStrategy(
   config: Pick<LlmConfig, "provider" | "apiMode">,
 ): PromptCacheStrategy {
+  const fromRegistry = registeredPromptCacheStrategyLookup?.(config)
+  if (fromRegistry) {
+    return fromRegistry
+  }
   switch (config.provider) {
     case "anthropic":
     case "minimax":

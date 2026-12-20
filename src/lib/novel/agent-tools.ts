@@ -12,17 +12,17 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { isSafeIngestPath } from "@/lib/ingest"
 import { logger, toErrorMessage } from "@/lib/utils"
-import type { FileEditAction } from "./agent-parser"
+import type { FileEditAction } from "./control-plane/agent-parser"
 import {
   discardChapterDraft,
   externalDraftTargetKey,
   readDraftChapterNumber,
   writeDraft,
-} from "./draft-manager"
+} from "./chapter/draft-manager"
 import { syncExternalDraftToSessionStatus } from "./novel-session-status"
-import { validateOutlineModel } from "./outline-model"
-import { parseOutlineMarkdownToModel } from "./outline-model-parse"
-import { saveOutlineModel } from "./outline-model-store"
+import { validateOutlineModel } from "./planning/outline-model"
+import { parseOutlineMarkdownToModel } from "./planning/outline-model-parse"
+import { saveOutlineModel } from "./planning/outline-model-store"
 import { DRAFTS_DIR } from "./lifecycle-types"
 
 export interface FileEditResult {

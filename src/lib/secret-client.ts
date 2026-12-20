@@ -18,7 +18,7 @@
  * `build_credential_ref`），两侧必须同步演进。
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 /** credential_ref 前缀：引用而非密钥本体。 */
 export const CREDENTIAL_REF_PREFIX = "nb:"
@@ -113,7 +113,7 @@ export function resolveCredentialTargetForDomain(
 
 /** OS 凭据库是否可用；false 时调用方 MUST 关闭该传输目标（禁止明文回退）。 */
 export async function secretAvailable(): Promise<boolean> {
-  return await invoke<boolean>("secret_available")
+  return await invokeTyped("secret_available")
 }
 
 /**
@@ -121,7 +121,7 @@ export async function secretAvailable(): Promise<boolean> {
  * **返回值不含 secret 值**（Rust 契约）；secret 参数只作为本次调用的实参。
  */
 export async function secretPut(domain: string, account: string, secret: string): Promise<string> {
-  return await invoke<string>("secret_put", { service: domain, account, secret })
+  return await invokeTyped("secret_put", { service: domain, account, secret })
 }
 
 /**
@@ -129,7 +129,7 @@ export async function secretPut(domain: string, account: string, secret: string)
  * 只删除 OS 凭据库条目，不改动项目配置（引用由调用方决定是否清空）。
  */
 export async function secretDelete(domain: string, account: string): Promise<boolean> {
-  return await invoke<boolean>("secret_delete", { service: domain, account })
+  return await invokeTyped("secret_delete", { service: domain, account })
 }
 
 // ── G1：`nb:github` 域的写入 / 删除封装 ─────────────────────────────────────

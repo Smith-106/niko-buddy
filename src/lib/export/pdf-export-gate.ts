@@ -35,7 +35,7 @@ import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-export const EXPORT_HISTORY_FILE = "export-history.json"
+const EXPORT_HISTORY_FILE = "export-history.json"
 const EXPORT_HISTORY_VERSION = 1
 const MAX_MANUSCRIPT_EXPORT_HISTORY = 200
 

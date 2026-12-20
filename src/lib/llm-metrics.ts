@@ -57,11 +57,18 @@ function normalizeFlushLockKey(filePath: string): string {
 }
 
 const cachedActiveLines = new Map<string, string[]>()
+const cachedActiveBytes = new Map<string, number>()
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength
+}
 
 function invalidateActiveLinesCache(...paths: string[]): void {
   for (const path of paths) {
     if (path) {
-      cachedActiveLines.delete(normalizeFlushLockKey(path))
+      const key = normalizeFlushLockKey(path)
+      cachedActiveLines.delete(key)
+      cachedActiveBytes.delete(key)
     }
   }
 }
@@ -122,8 +129,16 @@ async function doFlushJsonlBuffer<T>(
   const toFlush = buffer.splice(0, buffer.length)
   try {
     const fs = await import("@/commands/fs")
-    const { splitJsonlLines, writeJsonlWithRotation } = await import("@/lib/novel/kernel")
-    let baseLines = cachedActiveLines.get(key)
+    const {
+      DEFAULT_JSONL_MAX_BYTES,
+      DEFAULT_JSONL_MAX_LINES,
+      splitJsonlLines,
+      writeJsonlWithRotation,
+    } = await import("@/lib/novel/kernel")
+    const serializedNew = toFlush.map((m) => JSON.stringify(m))
+    const cachedBase = cachedActiveLines.get(key)
+    let baseLines = cachedBase
+    let baseBytes = cachedActiveBytes.get(key) ?? 0
     if (baseLines === undefined) {
       let existing = ""
       try {
@@ -143,8 +158,36 @@ async function doFlushJsonlBuffer<T>(
         existing = ""
       }
       baseLines = splitJsonlLines(existing)
+      baseBytes = utf8ByteLength(existing)
     }
-    const nextLines = [...baseLines, ...toFlush.map((m) => JSON.stringify(m))]
+    const nextLines = [...baseLines, ...serializedNew]
+    const appendPayload = `${serializedNew.join("\n")}\n`
+    const nextBytes = baseBytes + utf8ByteLength(appendPayload)
+    const maxLines = typeof DEFAULT_JSONL_MAX_LINES === "number" ? DEFAULT_JSONL_MAX_LINES : 2_000
+    const maxBytes = typeof DEFAULT_JSONL_MAX_BYTES === "number" ? DEFAULT_JSONL_MAX_BYTES : 512 * 1024
+    const appendFileFn =
+      Object.prototype.hasOwnProperty.call(fs, "appendFile") && typeof fs.appendFile === "function"
+        ? fs.appendFile
+        : undefined
+    // O(k) 增量追加快路径：已确认磁盘存在活跃文件且未触发行数/字节轮转阈值时，
+    // 直接走 appendFile，避免高频写入时反复整文件重写；若后端不支持或单测未注入 appendFile mock，
+    // 自动回退到原子全量写盘以维持兼容性与零丢数。
+    if (
+      cachedBase !== undefined &&
+      baseLines.length > 0 &&
+      appendFileFn !== undefined &&
+      nextLines.length <= maxLines &&
+      nextBytes <= maxBytes
+    ) {
+      try {
+        await appendFileFn(filePath, appendPayload)
+        cachedActiveLines.set(key, nextLines)
+        cachedActiveBytes.set(key, nextBytes)
+        return toFlush.length
+      } catch (appendErr) {
+        console.debug(logPrefix, "appendFile fast-path fallback to atomic write:", toErrorMessage(appendErr))
+      }
+    }
     const { archiveDir, stem } = resolveJsonlRotationTarget(filePath)
     // 与旧行为一致：非轮转路径不提前建目录，避免测试 mock 缺少 createDirectory 时报错
     const result = await writeJsonlWithRotation({
@@ -164,9 +207,14 @@ async function doFlushJsonlBuffer<T>(
       ? (result.retainedCount > 0 ? nextLines.slice(-result.retainedCount) : [])
       : nextLines
     cachedActiveLines.set(key, retainedLines)
+    cachedActiveBytes.set(
+      key,
+      retainedLines.length > 0 ? utf8ByteLength(`${retainedLines.join("\n")}\n`) : 0,
+    )
     return toFlush.length
   } catch (e) {
     cachedActiveLines.delete(key)
+    cachedActiveBytes.delete(key)
     console.error(logPrefix, toErrorMessage(e))
     const combined = [...toFlush, ...buffer]
     let retained = combined

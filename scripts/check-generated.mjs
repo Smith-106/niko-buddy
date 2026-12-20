@@ -2,7 +2,7 @@
 /**
  * check-generated.mjs — 生成物闭环门禁 (P0 B3)
  *
- * 校验 本仓内 8 个 generated 产物的一致性，纯 Node stdlib，零依赖：
+ * 校验 本仓内 9 个 generated 产物的一致性，纯 Node stdlib，零依赖：
  *
  *   1. t2s-map.generated.ts            幂等可再生 → 临时路径重生成 + 字节比对（禁止全局 git diff）
  *   2. anti-ai-thresholds.generated.ts 与 docs/p2/anti-ai-thresholds.json 仓内源断言
@@ -18,6 +18,7 @@
  *   7. internal-eval-set.generated.json 生成器 --check 模式无漂移 + fixture/view builtFrom 对齐
  *   8. anti-ai-calibrated-index.generated.json 无条件委托生成器 --check（静态合规：150 KB/CJK 2-3gram/
  *                                      零孤例/punctuation/totals/键排序/零原文 + 有语料时逐字节重算比对）
+ *   9. tauri-ipc-contracts.generated.ts 委托 scripts/gen-tauri-ipc-types.mjs --check 校验 Rust↔TS IPC 契约无漂移
  *
  * 实现纪律（R11 防御）：所有比较走「临时路径 + 字节比对」，禁止 git diff --exit-code。
  *
@@ -225,7 +226,7 @@ function checkT2sMap() {
 // 检查 2：anti-ai-thresholds.generated.ts — 与 docs/p2 源 JSON 一致性断言
 // ---------------------------------------------------------------------------
 
-const KB_SCHEMA_VERSIONS = [2] // 与 src/lib/novel/kb-routing-view.spec.ts fixture 代际一致
+const KB_SCHEMA_VERSIONS = [2] // 与 src/lib/novel/canon/kb-routing-view.spec.ts fixture 代际一致
 
 function checkThresholds() {
   const jsonPath = join(ROOT, "docs/p2/anti-ai-thresholds.json")
@@ -284,8 +285,8 @@ function checkThresholds() {
   }
 
   // 组合因子激活保护：ANTI_AI_COMBINED_FACTORS 含 selfRepetition 是 55 号设计的有意激活
-  // （decision-log 20260904-55），重跑 anti-ai-calibrate.js 会丢失该激活（文件头注释明示），
-  // 此断言防止标定重跑造成静默回退。
+  // （decision-log 20260904-55，scripts/anti-ai-calibrate.js 已自动保留该项），
+  // 此断言防止标定重跑或手工改动造成静默回退。
   const factorsLit = extractConstLiteral(ts, "ANTI_AI_COMBINED_FACTORS")
   if (factorsLit === null) {
     problems.push("ANTI_AI_COMBINED_FACTORS literal not found")
@@ -571,6 +572,31 @@ function checkAntiAiCalibratedIndex() {
 }
 
 // ---------------------------------------------------------------------------
+// 检查 9：tauri-ipc-contracts.generated.ts — Rust↔TS IPC 强类型契约代码生成 (D3.2)
+// ---------------------------------------------------------------------------
+
+function checkTauriIpcContracts() {
+  const name = "tauri-ipc-contracts.generated.ts"
+  const genScript = join(ROOT, "scripts/gen-tauri-ipc-types.mjs")
+  if (!existsSync(genScript)) {
+    record(name, false, `generator missing: ${rel(genScript)}`)
+    return
+  }
+  const r = spawnSync(process.execPath, [genScript, "--check"], { encoding: "utf8", timeout: 120000 })
+  const out = toAscii(r.stdout).trim()
+  const err = toAscii(r.stderr).trim()
+  if (r.status === 0) {
+    record(name, true, out || "up to date (generator --check exit 0)")
+  } else {
+    record(
+      name,
+      false,
+      `generator --check failed status=${r.status} stdout=${out.slice(0, 300)} stderr=${err.slice(0, 300)}`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 主流程
 // ---------------------------------------------------------------------------
 
@@ -583,6 +609,7 @@ function main() {
   checkModuleAtlas()
   checkInternalEvalSet()
   checkAntiAiCalibratedIndex()
+  checkTauriIpcContracts()
 
   for (const r of RESULTS) {
     const tag = r.pass ? "PASS" : "FAIL"

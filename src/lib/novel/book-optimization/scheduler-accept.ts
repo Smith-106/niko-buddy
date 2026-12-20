@@ -17,8 +17,8 @@ import {
 } from "@/lib/path-utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { isFileNotFoundError, logger, toErrorMessage } from "@/lib/utils"
-import { ingestChapter } from "../chapter-ingest"
-import { findChapterFileByNumber, invalidateChapterCache } from "../chapter-utils"
+import { ingestChapter } from "../chapter/chapter-ingest"
+import { findChapterFileByNumber, invalidateChapterCache } from "../chapter/chapter-utils"
 import { withProjectLock } from "../novel-locks"
 import {
   bookOptimizationDraftPath,

@@ -84,8 +84,15 @@ vi.mock("@/commands/fs", () => ({
   listDirectory: mocks.listDirectory,
 }))
 
-vi.mock("@/lib/novel/de-ai-adapter", () => {
+vi.mock("@/lib/novel/de-ai", () => {
   const mod: Record<string, unknown> = {
+    DEFAULT_DE_AI_MODE: "rewrite",
+    acceptAllDeAiBatchDrafts: mocks.acceptAllDeAiBatchDrafts,
+    acceptDeAiBatchDraft: mocks.acceptDeAiBatchDraft,
+    buildDeAiRewriteMessages: mocks.buildDeAiRewriteMessages,
+    loadDeAiBatchState: mocks.loadDeAiBatchState,
+    rejectDeAiBatchDraft: mocks.rejectDeAiBatchDraft,
+    runDeAiBatch: mocks.runDeAiBatch,
     extractDeAiChapterBody: mocks.extractDeAiChapterBody,
     loadUnifiedDeAiSkillPrompt: mocks.loadUnifiedDeAiSkillPrompt,
     buildDeAiEditMessages: mocks.buildDeAiEditMessages,
@@ -103,16 +110,11 @@ vi.mock("@/lib/novel/de-ai-adapter", () => {
   return mod
 })
 
-vi.mock("@/lib/novel", () => ({
-  DEFAULT_DE_AI_MODE: "rewrite",
+vi.mock("@/lib/novel/chapter", () => ({
   DRAFT_FILENAME_SUFFIX: ".de-ai-draft.md",
-  acceptAllDeAiBatchDrafts: mocks.acceptAllDeAiBatchDrafts,
-  acceptDeAiBatchDraft: mocks.acceptDeAiBatchDraft,
-  buildDeAiRewriteMessages: mocks.buildDeAiRewriteMessages,
-  loadDeAiBatchState: mocks.loadDeAiBatchState,
-  rejectDeAiBatchDraft: mocks.rejectDeAiBatchDraft,
+}))
+vi.mock("@/lib/novel/tools", () => ({
   resolveDefaultModel: mocks.resolveDefaultModel,
-  runDeAiBatch: mocks.runDeAiBatch,
 }))
 
 const fakeT = ((key: string, defaultText?: string) => defaultText ?? key) as unknown as TFunction

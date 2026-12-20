@@ -7,7 +7,7 @@
  * 遵循 `src/commands/exemplar.ts` 既定边界：每条 Rust IPC 命令暴露为独立强类型函数，
  * 并在函数体内使用静态字面量 `invoke("...")`，以便一致性与 IPC 契约扫描器静态核对。
  */
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import type { McpToolProfile } from "@/lib/antigravity-acp-client"
 
 /** 外部控制面已连接客户端会话快照（与 `src-tauri/src/mcp_server/mod.rs` 对齐）。 */
@@ -98,27 +98,27 @@ export function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
 
 /** 查询当前 MCP 服务运行态与已连接会话。 */
 export async function getMcpServerStatus(): Promise<McpServerStatus> {
-  return invoke<McpServerStatus>("mcp_server_status")
+  return (await invokeTyped("mcp_server_status")) as unknown as McpServerStatus
 }
 
 /** 查询当前 Bearer Token 脱敏状态（不含明文）。 */
 export async function getMcpServerTokenStatus(): Promise<McpTokenStatus> {
-  return invoke<McpTokenStatus>("mcp_server_token_status")
+  return (await invokeTyped("mcp_server_token_status")) as unknown as McpTokenStatus
 }
 
 /** 以指定权限域启动（或按新权限域重启）本地 MCP 监听。 */
 export async function startMcpServer(scope: McpScope): Promise<number> {
-  return invoke<number>("mcp_server_start", { scope })
+  return invokeTyped("mcp_server_start", { scope })
 }
 
 /** 停止本地 MCP 控制面服务并释放端口。 */
 export async function stopMcpServer(): Promise<void> {
-  return invoke<void>("mcp_server_stop")
+  return invokeTyped("mcp_server_stop")
 }
 
 /** 轮换 Bearer Token（旧值立即失效，仅返回脱敏状态）。 */
 export async function rotateMcpServerToken(): Promise<McpTokenStatus> {
-  return invoke<McpTokenStatus>("mcp_server_rotate_token")
+  return (await invokeTyped("mcp_server_rotate_token")) as unknown as McpTokenStatus
 }
 
 /** 由 Rust 后端从凭据库读取 token 并原子写入 `~/.gemini/config/mcp_config.json`。 */
@@ -127,52 +127,52 @@ export async function writeAntigravityMcpConfig(
   options?: { dualProfile?: boolean },
 ): Promise<AntigravityMcpConfigWriteResult> {
   if (options?.dualProfile === true) {
-    return invoke<AntigravityMcpConfigWriteResult>("mcp_server_write_antigravity_config", {
+    return (await invokeTyped("mcp_server_write_antigravity_config", {
       profile,
       dualProfile: true,
-    })
+    })) as unknown as AntigravityMcpConfigWriteResult
   }
-  return invoke<AntigravityMcpConfigWriteResult>("mcp_server_write_antigravity_config", {
+  return (await invokeTyped("mcp_server_write_antigravity_config", {
     profile,
-  })
+  })) as unknown as AntigravityMcpConfigWriteResult
 }
 
 /** 逐会话授予完整写入权限（full）。 */
 export async function grantMcpSessionFull(sessionId: string): Promise<void> {
-  return invoke<void>("mcp_session_grant_full", { sessionId })
+  return invokeTyped("mcp_session_grant_full", { sessionId })
 }
 
 /** 逐会话吊销完整写入权限（full）。 */
 export async function revokeMcpSessionFull(sessionId: string): Promise<void> {
-  return invoke<void>("mcp_session_revoke_full", { sessionId })
+  return invokeTyped("mcp_session_revoke_full", { sessionId })
 }
 
 /** 逐会话授予自动编排权限（auto）。 */
 export async function grantMcpSessionAuto(sessionId: string): Promise<void> {
-  return invoke<void>("mcp_session_grant_auto", { sessionId })
+  return invokeTyped("mcp_session_grant_auto", { sessionId })
 }
 
 /** 逐会话吊销自动编排权限（auto）。 */
 export async function revokeMcpSessionAuto(sessionId: string): Promise<void> {
-  return invoke<void>("mcp_session_revoke_auto", { sessionId })
+  return invokeTyped("mcp_session_revoke_auto", { sessionId })
 }
 
 /** 查询受信任工作区根目录白名单。 */
 export async function getTrustedWorkspaceRoots(): Promise<string[]> {
-  return invoke<string[]>("trusted_workspace_roots_get")
+  return invokeTyped("trusted_workspace_roots_get")
 }
 
 /** 新增受信任工作区根目录并返回更新后的列表（由 Rust 侧执行规范化与安全校验）。 */
 export async function addTrustedWorkspaceRoot(path: string): Promise<string[]> {
-  return invoke<string[]>("trusted_workspace_roots_add", { path })
+  return invokeTyped("trusted_workspace_roots_add", { path })
 }
 
 /** 移除受信任工作区根目录并返回更新后的列表。 */
 export async function removeTrustedWorkspaceRoot(path: string): Promise<string[]> {
-  return invoke<string[]>("trusted_workspace_roots_remove", { path })
+  return invokeTyped("trusted_workspace_roots_remove", { path })
 }
 
 /** 校验目标工作区路径是否受信任（位于受信任根目录内或其安全子目录）。 */
 export async function isWorkspaceTrusted(path: string): Promise<boolean> {
-  return invoke<boolean>("trusted_workspace_is_trusted", { path })
+  return invokeTyped("trusted_workspace_is_trusted", { path })
 }

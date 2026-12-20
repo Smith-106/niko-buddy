@@ -172,7 +172,7 @@ export interface HardInjectionBudget {
 }
 
 /** E-02 (C-4): 硬注入 token 基线 (tokens)。 */
-export const HARD_INJECT_TOKEN_CAP = 2048
+const HARD_INJECT_TOKEN_CAP = 2048
 /** E-02 (C-4): CJK 字符/token 换算 (与 context-engine CJK 口径同源)。 */
 export const CJK_CHARS_PER_TOKEN = 1.5
 /**
@@ -208,8 +208,6 @@ export function charsPerTokenForText(text: string): number {
     else nonCjk += 1
   }
   const total = cjk + nonCjk
-  /* v8 ignore next -- 台账 context-budget.ts L222：上一行 if (!text) 已拦下空串，非空字符串的 for...of 迭代次数 >= 1，故 total 恒 >= 1 */
-  if (total === 0) return CJK_CHARS_PER_TOKEN
   const tokens = cjk / CJK_CHARS_PER_TOKEN + nonCjk / NON_CJK_CHARS_PER_TOKEN
   return total / tokens
 }
@@ -228,7 +226,7 @@ export function tokenBudgetToCharBudget(tokenBudget: number, sampleText?: string
   return Math.max(0, Math.floor(tokenBudget * charsPerToken))
 }
 /** E-02 (C-4): 硬注入占 maxCtx 比例上限。 */
-export const HARD_INJECT_CTX_FRAC = 0.3
+const HARD_INJECT_CTX_FRAC = 0.3
 
 /**
  * G5 (R5 缓解): canonRules 预留槽参考额度 (chars)。

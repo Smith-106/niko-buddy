@@ -28,9 +28,9 @@ import { ask } from "@tauri-apps/plugin-dialog"
 import { Button } from "@/components/ui/button"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { Input } from "@/components/ui/input"
-import { DATA_DOMAINS, domainRequiresTypedConfirm } from "@/lib/novel"
+import { DATA_DOMAINS, domainRequiresTypedConfirm } from "@/lib/novel/export-kit"
 import type { DataDomain } from "@/lib/novel/export-kit"
-import { listTrash, moveAllToTrash, moveDomainToTrash, purgeTrashStamp, restoreDomainFromTrash, statAllDomains } from "@/lib/novel"
+import { listTrash, moveAllToTrash, moveDomainToTrash, purgeTrashStamp, restoreDomainFromTrash, statAllDomains } from "@/lib/novel/export-kit"
 import type { DomainStat, TrashEntry } from "@/lib/novel/export-kit"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
@@ -109,8 +109,6 @@ export function DataManagerView() {
 
   const doClearDomain = useCallback(
     async (domain: DataDomain) => {
-      /* v8 ignore next -- 台账 data-manager-view.tsx L110/L142：渲染前提。L207 的 `if (!projectPath)` 早退整块空态，projectPath 为空时清空域/整项目重置按钮根本不渲染，两个 handler 无从触发 */
-      if (!projectPath) return
       const needTyped = domainRequiresTypedConfirm(domain)
       if (needTyped && confirmText.trim() !== domain.id) {
         await ask(t("dataManager.confirm.typeToConfirm", { id: domain.id }), {
@@ -142,8 +140,6 @@ export function DataManagerView() {
   )
 
   const doResetAll = useCallback(async () => {
-    /* v8 ignore next -- 台账 data-manager-view.tsx L110/L142：渲染前提。L207 的 `if (!projectPath)` 早退整块空态，projectPath 为空时清空域/整项目重置按钮根本不渲染，两个 handler 无从触发 */
-    if (!projectPath) return
     if (confirmText.trim() !== "RESET") {
       await ask(t("dataManager.confirm.typeReset"), {
         title: t("dataManager.confirm.title"),

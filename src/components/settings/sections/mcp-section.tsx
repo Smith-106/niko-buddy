@@ -1,6 +1,6 @@
 import type React from "react"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { AlertTriangle, Plus, Trash2, Loader2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
@@ -51,7 +51,7 @@ async function revokeMcpStdioEntry(
   confirmMsg: string,
 ): Promise<"cancelled" | "revoked"> {
   if (!(await requestConfirm(confirmMsg))) return "cancelled"
-  await invoke<boolean>("mcp_stdio_unregister", { tupleSha256: entry.tuple_sha256 })
+  await invokeTyped("mcp_stdio_unregister", { tupleSha256: entry.tuple_sha256 })
   return "revoked"
 }
 
@@ -165,7 +165,7 @@ function unregisterStdioBestEffort(
   if (!target || !command) return
   try {
     void Promise.resolve(
-      invoke<boolean>("mcp_stdio_unregister", {
+      invokeTyped("mcp_stdio_unregister", {
         options: { command, args: target.args, cwd: target.cwd, env: target.env },
       }),
     )
@@ -240,7 +240,7 @@ function useMcpRegisteredEntries(mountedRef: React.MutableRefObject<boolean>) {
     if (!mountedRef.current) return
     const reqId = ++registeredReqIdRef.current
     try {
-      const entries = await invoke<McpStdioRegisteredEntry[]>("mcp_stdio_list_registered")
+      const entries = await invokeTyped("mcp_stdio_list_registered")
       if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
       setRegisteredListError(null)
       setRegisteredEntries(Array.isArray(entries) ? entries : [])
@@ -322,6 +322,61 @@ function useMcpConnectionTester(
       if (result.status === "ok") {
         syncMergedRemoteToolsIfChanged(connector, server, updateServer)
       }
+      let extraCapabilitiesDetail = ""
+      if (result.status === "ok") {
+        const caps =
+          typeof connector.getServerCapabilities === "function"
+            ? connector.getServerCapabilities(server.id)
+            : null
+        const pingRes =
+          typeof connector.ping === "function"
+            ? await connector.ping(server.id).catch((err) => {
+                logger.warn("McpSection", "ping probe failed after testConnection", {
+                  serverId: server.id,
+                  error: toErrorMessage(err),
+                })
+                return null
+              })
+            : null
+        const resources =
+          caps?.resources && typeof connector.listRemoteResources === "function"
+            ? await connector.listRemoteResources(server.id).catch((err) => {
+                logger.warn("McpSection", "listRemoteResources probe failed", {
+                  serverId: server.id,
+                  error: toErrorMessage(err),
+                })
+                return []
+              })
+            : []
+        const prompts =
+          caps?.prompts && typeof connector.listRemotePrompts === "function"
+            ? await connector.listRemotePrompts(server.id).catch((err) => {
+                logger.warn("McpSection", "listRemotePrompts probe failed", {
+                  serverId: server.id,
+                  error: toErrorMessage(err),
+                })
+                return []
+              })
+            : []
+        if (caps) {
+          const latencyDisplay = pingRes?.ok ? pingRes.latencyMs : "N/A"
+          const resourcePreview =
+            resources.length > 0
+              ? ` [${resources.slice(0, 3).map((r) => r.name || r.uri).join(", ")}]`
+              : ""
+          const promptPreview =
+            prompts.length > 0
+              ? ` [${prompts.slice(0, 3).map((p) => p.name).join(", ")}]`
+              : ""
+          extraCapabilitiesDetail = ` (${t("settings.sections.mcp.testCapabilitiesSummary", {
+            protocol: caps.protocolVersion,
+            latencyMs: latencyDisplay,
+            resources: resources.length,
+            prompts: prompts.length,
+          })}${resourcePreview}${promptPreview})`
+        }
+      }
+      if (!mountedRef.current || testReqIdsRef.current[server.id] !== reqId) return
       setTestStates((prev) => ({
         ...prev,
         [server.id]: {
@@ -329,7 +384,7 @@ function useMcpConnectionTester(
           status: result.status,
           toolCount: result.toolCount,
           message: result.status === "ok"
-            ? t("settings.sections.mcp.testOk", { count: result.toolCount })
+            ? `${t("settings.sections.mcp.testOk", { count: result.toolCount })}${extraCapabilitiesDetail}`
             : result.message,
         },
       }))

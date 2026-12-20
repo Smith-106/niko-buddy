@@ -17,8 +17,16 @@ type UpdaterBindings = {
   message: (message: string, options?: string | UpdaterDialogOptions) => Promise<unknown>
 }
 
+export interface AppUpdateStatusEvent {
+  phase: "downloading" | "downloaded" | "installing" | "installed" | "error"
+  version: string
+  detail?: string
+}
+
 export interface AppUpdateFlowOptions {
   mode?: "interactive" | "silent"
+  onStatus?: (event: AppUpdateStatusEvent) => void
+  onProgress?: Parameters<Update["download"]>[0]
 }
 
 export interface AppUpdateFlowResult {
@@ -62,20 +70,16 @@ export async function runAppUpdateFlow(
     return { status: "declined", prompted: true, version: update.version }
   }
 
-  // 先下载更新包
+  // 先下载更新包（非阻塞通知状态回调，不再在 download() 前弹出阻塞式模态确认框）
   try {
-    await bindings.message(
-      "正在下载更新，请稍候...",
-      {
-        title: "下载更新",
-        kind: "info",
-        okLabel: "知道了",
-      },
-    )
-    await update.download()
+    options.onStatus?.({ phase: "downloading", version: update.version })
+    await update.download(options.onProgress)
+    options.onStatus?.({ phase: "downloaded", version: update.version })
   } catch (error) {
+    const errMsg = toErrorMessage(error)
+    options.onStatus?.({ phase: "error", version: update.version, detail: errMsg })
     await bindings.message(
-      `下载更新失败：${toErrorMessage(error)}\n\n请稍后重试或前往 GitHub 手动下载安装包。`,
+      `下载更新失败：${errMsg}\n\n请稍后重试或前往 GitHub 手动下载安装包。`,
       {
         title: "下载失败",
         kind: "error",
@@ -101,16 +105,27 @@ export async function runAppUpdateFlow(
 
   // 调用安装，软件会在安装前自动退出
   try {
+    options.onStatus?.({ phase: "installing", version: update.version })
     await update.install()
+    options.onStatus?.({ phase: "installed", version: update.version })
     return { status: "installed", prompted: true, version: update.version }
   } catch (error) {
     const msg = toErrorMessage(error)
-    // 正常退出关键词：软件在安装过程中重启属于预期行为
-    const normalExitKeywords = ["process exited", "disconnected", "closed"]
-    const isNormalExit = normalExitKeywords.some((kw) => msg.toLowerCase().includes(kw.toLowerCase()))
+    // 仅匹配明确的宿主/安装器退出语义，避免将普通网络/IO 的 "closed" 或 "disconnected" 误判为安装成功
+    const lowerMsg = msg.toLowerCase()
+    const normalExitPatterns = [
+      "process exited with code 0",
+      "process exited",
+      "ipc channel closed",
+      "application is exiting",
+      "restarting for update",
+    ]
+    const isNormalExit = normalExitPatterns.some((kw) => lowerMsg.includes(kw))
     if (isNormalExit) {
+      options.onStatus?.({ phase: "installed", version: update.version })
       return { status: "installed", prompted: true, version: update.version }
     }
+    options.onStatus?.({ phase: "error", version: update.version, detail: msg })
     console.error("安装更新失败：", error)
     try {
       await bindings.message(

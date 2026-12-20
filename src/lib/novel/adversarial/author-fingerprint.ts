@@ -49,7 +49,7 @@ export interface FingerprintDriftThresholds {
   punctuationDensityRatio?: number
 }
 
-export const DEFAULT_FINGERPRINT_DRIFT_THRESHOLDS: Required<FingerprintDriftThresholds> = {
+const DEFAULT_FINGERPRINT_DRIFT_THRESHOLDS: Required<FingerprintDriftThresholds> = {
   overallWarn: 0.3,
   overallError: 0.6,
   avgSentenceLenRatio: 0.35,

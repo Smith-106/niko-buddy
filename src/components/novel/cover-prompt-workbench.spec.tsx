@@ -55,8 +55,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/generation-history", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/generation-history")>()
+vi.mock("@/lib/novel/review/generation-history", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/generation-history")>()
   return {
     ...actual,
     saveGenerationHistoryEntry: historyMock.saveGenerationHistoryEntry,

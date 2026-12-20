@@ -47,10 +47,7 @@ vi.mock("@/stores/wiki-store", () => ({
   }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
-  return { ...actual }
-})
+
 
 vi.mock("@/lib/prompt-cache-key", () => ({
   buildPromptCacheKey: mocks.buildPromptCacheKey,

@@ -300,7 +300,7 @@ pub(crate) fn detect_parent_code_repo_warning(cwd: &Path) -> Option<String> {
 }
 
 /// Validate optional ACP `mcp_profile` argument (`None => WriterSub`; empty/unknown => `Err`).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn resolve_acp_mcp_profile(raw: Option<&str>) -> Result<ToolProfile, String> {
     match raw {
         None => Ok(ToolProfile::WriterSub),
@@ -366,7 +366,7 @@ pub(crate) fn resolve_slot_mcp_profile_with_opt_in(
 
 /// Strictly resolve the MCP `ToolProfile` allowed for a given `AcpRoleSlot`
 /// under safe defaults (`allow_full_legacy = false`).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn resolve_slot_mcp_profile(
     slot: AcpRoleSlot,
     requested_profile: Option<&str>,
@@ -967,7 +967,7 @@ pub(crate) async fn drain_pending_permissions<W: AsyncWrite + Unpin>(
 }
 
 /// Drain any stale pending permission requests whose `session_id` does not match `keep_session_id`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) async fn drain_stale_session_permissions<W: AsyncWrite + Unpin>(
     pending_permissions: &PendingPermissionMap,
     writer: &Arc<Mutex<W>>,

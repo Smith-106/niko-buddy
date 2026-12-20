@@ -246,8 +246,7 @@ async function embedAutoIngestedPages(pp: string, writtenPaths: string[]): Promi
     const { embedPage } = embeddingModule
     await Promise.all(
       writtenPaths.map(async (wpath) => {
-        /* v8 ignore next */
-        const pageId = wpath.split("/").pop()?.replace(/\.md$/, "") ?? ""
+        const pageId = wpath.split("/").pop()!.replace(/\.md$/, "")
         if (!pageId || ["index", "log", "overview"].includes(pageId)) return
         try {
           const content = await readFile(`${pp}/${wpath}`)
@@ -508,9 +507,7 @@ export async function writeFileBlocks(
       warnings.push(soft)
       continue
     }
-    const r = slotByIndex.get(i)
-    /* v8 ignore next -- 台账 ingest.ts L1000：groups 由全部 blocks 分组而来（同一文件一组），每组逐块 writeOne 后回填 index，故非软丢块在 slotByIndex 中必有条目 */
-    if (!r) continue
+    const r = slotByIndex.get(i)!
     if (r.warning !== undefined) warnings.push(r.warning)
     if (r.writtenPath !== undefined) writtenPaths.push(r.writtenPath)
     if (r.hardFailure !== undefined) hardFailures.push(r.hardFailure)
@@ -525,8 +522,6 @@ async function injectImagesIntoSourceSummary(
   fileName: string,
   savedImages: { relPath: string; page: number | null; sha256?: string }[],
 ): Promise<void> {
-  /* v8 ignore next */
-  if (savedImages.length === 0) return
   const sourceBaseName = sanitizeFileStem(fileName.replace(/\.[^.]+$/, ""))
   const sourceSummaryPath = `wiki/sources/${sourceBaseName}.md`
   const sourceSummaryFullPath = `${pp}/${sourceSummaryPath}`

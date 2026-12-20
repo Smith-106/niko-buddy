@@ -24,17 +24,11 @@ import { readFile } from "@/commands/fs"
 
 import { AssetExtractionGapPanel } from "./asset-extraction-gap-panel"
 import { AssetLinkagePanel } from "./asset-linkage-panel"
-import {
-  LIBRARY_IDS,
-  auditAssetLinkage,
-  chapterDraftPath,
-  detectAssetExtractionGaps,
-  listBindableNovelCharacters,
-  loadAllAssetLibrarySnapshots,
-  loadCharacterStates,
-  loadNovelSessionStatus,
-  migrateRelationshipLibrary,
-} from "@/lib/novel"
+import { migrateRelationshipLibrary } from "@/lib/novel/canon"
+import { listBindableNovelCharacters, loadCharacterStates } from "@/lib/novel/character"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { chapterDraftPath } from "@/lib/novel/de-ai"
+import { LIBRARY_IDS, auditAssetLinkage, detectAssetExtractionGaps, loadAllAssetLibrarySnapshots } from "@/lib/novel/skills"
 import type { CharacterState } from "@/lib/novel/character"
 import type {
   AssetLibrarySnapshot,

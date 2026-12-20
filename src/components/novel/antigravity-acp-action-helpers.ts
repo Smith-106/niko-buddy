@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Dispatch, RefObject, SetStateAction } from "react"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import type { TFunction } from "i18next"
 import { useAntigravityAcpStore, type AcpRoleSlotState } from "@/stores/antigravity-acp-store"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
@@ -11,12 +11,7 @@ import { isTauri, pickDirectory } from "@/lib/platform"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  invalidateChapterCache,
-  listChapterDrafts,
-  readDraftChapterNumber,
-  writeDraft,
-} from "@/lib/novel"
+import { invalidateChapterCache, listChapterDrafts, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
 import {
   authenticateAntigravityAcp,
   cancelAntigravityAcpTurn,
@@ -84,7 +79,7 @@ export async function runStartLocalMcpAction(params: {
   setMcpBusy(true)
   setError(null)
   try {
-    await invoke<number>("mcp_server_start", { scope })
+    await invokeTyped("mcp_server_start", { scope })
     const [nextMcp, nextStatus] = await Promise.all([
       fetchMcpStatus(),
       getAntigravityAcpStatus().catch((err: unknown) => {
@@ -163,7 +158,7 @@ export async function runRebuildSessionWithMcpAction(params: {
   setEnableHttpMcp(true)
   try {
     if (startLocalMcpFirst) {
-      await invoke<number>("mcp_server_start", { scope: "project" })
+      await invokeTyped("mcp_server_start", { scope: "project" })
     }
     let reconnected = false
     if (!connected || !statusHttpMcpEnabled) {
@@ -444,7 +439,7 @@ export async function runResumeSessionAction(params: {
     if (!connected && slotState.resumableSource === "persisted") {
       if (attachMcp && isTauri() && mcpRunning === false) {
         try {
-          await invoke<number>("mcp_server_start", { scope: "project" })
+          await invokeTyped("mcp_server_start", { scope: "project" })
         } catch (mcpErr) {
           logger.warn("AntigravityAcpActions", "auto-start local MCP (project scope) before resume failed", {
             error: toErrorMessage(mcpErr),
@@ -540,7 +535,7 @@ export async function runLoadHistorySessionAction(params: {
     if (connected === false) {
       if (enableHttpMcp && isTauri() && mcpRunning === false) {
         try {
-          await invoke<number>("mcp_server_start", { scope: "project" })
+          await invokeTyped("mcp_server_start", { scope: "project" })
         } catch (mcpErr) {
           logger.warn("AntigravityAcpActions", "auto-start local MCP (project scope) before history load failed", {
             error: toErrorMessage(mcpErr),
@@ -747,7 +742,7 @@ export async function runConnectAndStartAction(params: {
     // 当用户显式开启本地 HTTP MCP 且本机服务尚未运行时，按需以草稿安全 project 范围拉起（永不申请 full/auto）
     if (enableHttpMcp && isTauri() && mcpRunning === false) {
       try {
-        await invoke<number>("mcp_server_start", { scope: "project" })
+        await invokeTyped("mcp_server_start", { scope: "project" })
       } catch (mcpErr) {
         logger.warn("AntigravityAcpActions", "auto-start local MCP (project scope) failed", {
           error: toErrorMessage(mcpErr),

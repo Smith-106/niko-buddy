@@ -6,31 +6,31 @@
  * novel/review 领域公开子入口（显式具名导出，禁止通配符重导出）。
  */
 
-export type { ContinuityOverrideReasonCode } from "../deterministic-continuity-engine"
-export { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, buildDimensionReviewPrompt, deriveDimensionStatusFromScore, summarizeScoringModels, minimalReworkSet, minimalReworkSetFromDimensionIssues } from "../dimension-review-adapter"
-export type { DimensionReviewResult, ScoringModelSummary, SixReviewDimensionKey, MinimalReworkIssue } from "../dimension-review-adapter"
-export { deleteGenerationHistoryEntry, listGenerationHistory, saveGenerationHistoryEntry } from "../generation-history"
-export type { GenerationHistoryEntry } from "../generation-history"
-export { resolveResidualCampaignFields } from "../residual-campaign"
-export type { ResidualCampaignNovelConfigSlice, ResidualCampaignResolvedFields } from "../residual-campaign"
-export { checkConsistency, resolveReviewGateKey, reviewChapter, runAuditTriadPreflight, runContinuityMechanicalPreflight } from "../review-adapter"
-export type { AuditTriadPreflightOptions, NovelReviewResult, ReviewChapterOptions } from "../review-adapter"
-export { formatReviewJobStatusLine, getReviewJobUiModel } from "../review-job-ui"
-export type { ReviewJobUiModel } from "../review-job-ui"
-export { resolveReviewModel } from "../review-model"
-export { CALIBRATED_DIMENSION_WEIGHTS, CALIBRATED_SEVERITY_DEDUCTION, scoreReviewResults } from "../review-scoring"
-export type { ReviewScoringOptions } from "../review-scoring"
-export { persistRevisionFeedbackForChapter, pickRevisionFeedbackFromLintResults } from "../revision-feedback"
-export { startNovelReviewRun } from "../start-review-run"
-export { startSixDimensionReviewRun } from "../start-six-dimension-review-run"
+export type { ContinuityOverrideReasonCode } from "./deterministic-continuity-engine"
+export { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, buildDimensionReviewPrompt, deriveDimensionStatusFromScore, summarizeScoringModels, minimalReworkSet, minimalReworkSetFromDimensionIssues } from "./dimension-review-adapter"
+export type { DimensionReviewResult, ScoringModelSummary, SixReviewDimensionKey, MinimalReworkIssue } from "./dimension-review-adapter"
+export { deleteGenerationHistoryEntry, listGenerationHistory, saveGenerationHistoryEntry } from "./generation-history"
+export type { GenerationHistoryEntry } from "./generation-history"
+export { resolveResidualCampaignFields } from "./residual-campaign"
+export type { ResidualCampaignNovelConfigSlice, ResidualCampaignResolvedFields } from "./residual-campaign"
+export { checkConsistency, resolveReviewGateKey, reviewChapter, runAuditTriadPreflight, runContinuityMechanicalPreflight } from "./review-adapter"
+export type { AuditTriadPreflightOptions, NovelReviewResult, ReviewChapterOptions } from "./review-adapter"
+export { formatReviewJobStatusLine, getReviewJobUiModel } from "./review-job-ui"
+export type { ReviewJobUiModel } from "./review-job-ui"
+export { resolveReviewModel } from "./review-model"
+export { CALIBRATED_DIMENSION_WEIGHTS, CALIBRATED_SEVERITY_DEDUCTION, scoreReviewResults } from "./review-scoring"
+export type { ReviewScoringOptions } from "./review-scoring"
+export { persistRevisionFeedbackForChapter, pickRevisionFeedbackFromLintResults } from "./revision-feedback"
+export { startNovelReviewRun } from "./start-review-run"
+export { startSixDimensionReviewRun } from "./start-six-dimension-review-run"
 export { detectArcProgression } from "../craft/arc-tracker"
 export type { ArcProgressionInput, ArcProgressionResult } from "../craft/arc-tracker"
 export type { CompiledTechniqueRegistry, HookTypeEntry, TechniqueRulePack } from "../craft/technique-compiler"
 export type { QuantifiedHit, TensionSample, ThrillQuantifierResult } from "../craft/thrill-quantifier"
 export { MAX_FILES_PER_BATCH, assessSafety, changedFilesOnly, diffLines, summarize } from "../batch-replace/diff-model"
 export type { DiffSummary, FileDiffModel, LineDiffEntry, SafetyIssue, SafetyIssueCode, SafetyVerdict } from "../batch-replace/diff-model"
-export { applyHunkDecisions, buildDiffHunks, summarizeHunkDecisions } from "../hunk-diff"
-export type { ChangeDiffHunk, DiffHunk, EqualDiffHunk, HunkDecision, HunkDecisionSummary } from "../hunk-diff"
+export { applyHunkDecisions, buildDiffHunks, summarizeHunkDecisions } from "./hunk-diff"
+export type { ChangeDiffHunk, DiffHunk, EqualDiffHunk, HunkDecision, HunkDecisionSummary } from "./hunk-diff"
 export { BATCH_REPLACE_OP, applyBatchReplace, buildEdgesFromPlan, isGateDenied, isGateRequireConfirm, isPlanBlockedByCanonGate, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace } from "../batch-replace/plan-client"
 export type { ApplyReport as BatchReplaceApplyReport, BatchReplaceRequest, ReplaceRule } from "../batch-replace/plan-client"
 export {
@@ -38,15 +38,15 @@ export {
   numericFindingsToReviewResults,
   runFactCheckMechanicalPreflight,
   snapshotFactCheckToReviewResults,
-} from "../fact-check-preflight"
+} from "./fact-check-preflight"
 export type {
   FactCheckPreflightOptions,
   FactCheckPreflightResult,
   LoadedProjectChapter,
-} from "../fact-check-preflight"
-export { clearOpenKbLinterCache } from "../openkb-linter"
-export { flushClosureTelemetry } from "../main-control-closure-tools"
-export { analyzeEditImpact, buildBoundedReplanDraft } from "../edit-impact-analyzer"
+} from "./fact-check-preflight"
+export { clearOpenKbLinterCache } from "../canon/openkb-linter"
+export { flushClosureTelemetry } from "../control-plane/main-control-closure-tools"
+export { analyzeEditImpact, buildBoundedReplanDraft } from "./edit-impact-analyzer"
 export {
   L9_CONSISTENCY_FLOOR,
   L9_DIMENSIONS,
@@ -64,7 +64,7 @@ export {
   estimateJudgeCalibrationOffsets,
   evaluateTrackL9Readiness,
   resolveSampleOverall,
-} from "../l9-pairwise-calibrator"
+} from "../governance/l9-pairwise-calibrator"
 export type {
   L9ChapterEvaluation,
   L9ChapterMechanicalGate,
@@ -79,7 +79,7 @@ export type {
   L9ReadinessInput,
   L9ReadinessReport,
   L9Thresholds,
-} from "../l9-pairwise-calibrator"
+} from "../governance/l9-pairwise-calibrator"
 export type {
   AffectedEntity,
   BoundedReplanDraft,
@@ -91,4 +91,4 @@ export type {
   EditRiskLevel,
   ReplanChapterDraftItem,
   StaleChapterMark,
-} from "../edit-impact-analyzer"
+} from "./edit-impact-analyzer"

@@ -206,25 +206,28 @@ vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
     markSessionInterrupted: mocks.markSessionInterrupted 
   }
 })
-vi.mock("@/lib/novel/anti-ai-telemetry-wiring", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/anti-ai-telemetry-wiring")>()
+vi.mock("@/lib/novel/de-ai/anti-ai-telemetry-wiring", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai/anti-ai-telemetry-wiring")>()
   return {
     ...actual, applyAntiAiTelemetryConsentOnProjectOpen: mocks.applyAntiAiTelemetryConsentOnProjectOpen 
   }
 })
-vi.mock("@/lib/novel/anti-ai-telemetry-sink", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/anti-ai-telemetry-sink")>()
+vi.mock("@/lib/novel/de-ai/anti-ai-telemetry-sink", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai/anti-ai-telemetry-sink")>()
   return {
     ...actual, shutdownAntiAiTelemetrySink: mocks.shutdownAntiAiTelemetrySink 
   }
 })
-vi.mock("@/lib/novel/canon-backfill", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon-backfill")>()
+vi.mock("@/lib/novel/canon/canon-backfill", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/canon-backfill")>()
   return {
     ...actual,
     activateCanonDualMigration: mocks.activateCanonDualMigration,
   }
 })
+vi.mock("@/lib/novel/canon", () => ({
+  activateCanonDualMigration: mocks.activateCanonDualMigration,
+}))
 vi.mock("@/lib/llm-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/llm-client")>()
   return {
@@ -541,10 +544,12 @@ describe("initializeApp", () => {
     const pagehideCall = addEventListener.mock.calls.find((c) => c[0] === "pagehide")
     expect(pagehideCall).toBeDefined()
     const handler = pagehideCall![1] as () => void
-    await handler()
-    expect(mocks.shutdownAntiAiTelemetrySink).toHaveBeenCalledTimes(1)
-    expect(mocks.flushMetrics).toHaveBeenCalledTimes(1)
-    expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
+    handler()
+    await vi.waitFor(() => {
+      expect(mocks.shutdownAntiAiTelemetrySink).toHaveBeenCalledTimes(1)
+      expect(mocks.flushMetrics).toHaveBeenCalledTimes(1)
+      expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
+    })
 
     vi.unstubAllGlobals()
   })

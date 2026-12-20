@@ -212,7 +212,7 @@ describe("静态声明模式（审查回归）：不假装探测过磁盘", () =
             {
               id: "llm.model",
               label: "默认模型",
-              sourceFile: "src/lib/novel/model-resolver.ts:159",
+              sourceFile: "src/lib/novel/tools/model-resolver.ts:159",
               hasDefault: false,
               duplicatedIn: [],
               status: "missing",

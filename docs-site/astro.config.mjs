@@ -11,9 +11,9 @@ export default defineConfig({
       title: 'Niko Buddy',
       // 中文优先（守 ui-conventions 桌面优先中文优先基线）
       defaultLocale: 'zh',
-      social: {
-        github: 'https://github.com/Smith-106/niko-buddy',
-      },
+      social: [
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/Smith-106/niko-buddy' },
+      ],
       sidebar: [
         {
           label: '开始',

@@ -252,7 +252,7 @@ pub fn window_decay(
 
 /// 窗口衰减查找表：对冻结形式 `decay(d)=1/(1+α·d)^β` 在 d ∈ [0, max_distance]
 /// 上一次性预计算权重，查询 O(1)。
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowDecayTable {
     alpha: f64,
@@ -262,7 +262,7 @@ pub struct WindowDecayTable {
     weights: Vec<f64>,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 impl WindowDecayTable {
     pub fn new(alpha: f64, beta: f64, max_distance: u32) -> Self {
         let weights = (0..=max_distance)

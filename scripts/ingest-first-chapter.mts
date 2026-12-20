@@ -11,7 +11,7 @@ Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
   value: { getItem: (key: string) => key === "niko_buddy_fallback_fingerprint" ? deviceFingerprint : null, setItem: () => {}, removeItem: () => {} },
 })
-const { ingestChapter } = await import("../src/lib/novel/chapter-ingest.ts")
+const { ingestChapter } = await import("../src/lib/novel/chapter/chapter-ingest.ts")
 const projectPath = "C:/QM-BOOK/身体都是租的，你让我修仙？"
 const state = JSON.parse(readFileSync("C:/Users/niko/AppData/Roaming/com.niko-buddy.app/app-state.json", "utf8")) as { llmConfig?: LlmConfig; projectNovelConfigs?: Record<string, NovelConfig> }
 const llmConfig = await decryptApiKeysInObject(state.llmConfig)

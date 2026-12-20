@@ -21,15 +21,27 @@ const novelMocks = vi.hoisted(() => ({
   writeDraft: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    writeDraft: (...args: unknown[]) => novelMocks.writeDraft(...args),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    loadTraceSnapshot: (...args: unknown[]) => novelMocks.loadTraceSnapshot(...args),
+    resolveDeepChapterRunner: (...args: unknown[]) => novelMocks.resolveDeepChapterRunner(...args),
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
   return {
     ...actual,
     loadRunEventLedgerStore: (...args: unknown[]) => novelMocks.loadRunEventLedgerStore(...args),
-    loadTraceSnapshot: (...args: unknown[]) => novelMocks.loadTraceSnapshot(...args),
     buildStageJournalRuntime: (...args: unknown[]) => novelMocks.buildStageJournalRuntime(...args),
-    resolveDeepChapterRunner: (...args: unknown[]) => novelMocks.resolveDeepChapterRunner(...args),
-    writeDraft: (...args: unknown[]) => novelMocks.writeDraft(...args),
   }
 })
 

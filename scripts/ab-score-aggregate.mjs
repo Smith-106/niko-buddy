@@ -236,7 +236,7 @@ export function fleissKappa(subjectCategoriesMatrix, categories) {
 async function loadScoringAnalyzers() {
   ensureTsHooksRegistered()
   const [slopMod, binoMod, multiScorerMod] = await Promise.all([
-    import("../src/lib/novel/mechanical-slop-core.ts"),
+    import("../src/lib/novel/de-ai/mechanical-slop-core.ts"),
     import("../eval-harness/novel-eval/binoculars-contrast.ts"),
     import("../eval-harness/novel-eval/multi-scorer.ts"),
   ])

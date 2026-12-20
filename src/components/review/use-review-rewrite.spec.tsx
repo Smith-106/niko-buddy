@@ -61,7 +61,7 @@ vi.mock("@/lib/review-rewrite-plan", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/tools", () => ({
   resolveDefaultModel: (cfg: unknown) => cfg,
 }))
 

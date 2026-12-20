@@ -9,13 +9,7 @@ import {
 } from "react"
 import type { TFunction } from "i18next"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  applyBulkDeleteAndAbandon,
-  applyCleanupIssue,
-  getForeshadowingWatermark,
-  ruleBasedCleanupIssues,
-  toForeshadowingSummary,
-} from "@/lib/novel"
+import { applyBulkDeleteAndAbandon, applyCleanupIssue, getForeshadowingWatermark, ruleBasedCleanupIssues, toForeshadowingSummary } from "@/lib/novel/memory"
 import type { CleanupIssue, Foreshadowing, ForeshadowingStore } from "@/lib/novel/memory"
 import {
   abandonForeshadowingInItems,

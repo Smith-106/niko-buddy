@@ -13,10 +13,13 @@ import { useOutlineGenerationStore, type OutlineGenerationTask, type OutlineGene
 import type { BookAnalysisTask } from "@/lib/novel/character"
 import { useBookAnalysisStore, isRestartInterruptedError } from "@/stores/book-analysis-store"
 import { ErrorBoundary } from "@/components/error-boundary"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
 import { clampSidebarWidth } from "@/lib/workspace-layout"
 import { recordRecentView } from "./workbench-helpers"
 import { TitleBar } from "./title-bar"
+import { NetworkStatusBanner } from "./network-status-banner"
+import { VaultStatusBanner } from "@/components/settings/sections/vault-status-banner"
 import { CommandPalette } from "./command-palette"
 import { AppLayoutFloatingNotifications } from "./notification-stack"
 import {
@@ -176,7 +179,10 @@ function AppLayoutNotificationsHost() {
   const bookAnalysisCopy = resolveBookAnalysisCopy(latestBookAnalysisTask, t)
 
   return (
-    <AppLayoutFloatingNotifications
+    <>
+      <NetworkStatusBanner />
+      <VaultStatusBanner />
+      <AppLayoutFloatingNotifications
       latestOutlineTask={latestOutlineTask}
       latestBookAnalysisTask={latestBookAnalysisTask}
       bookAnalysisTitle={bookAnalysisCopy.title}
@@ -195,6 +201,7 @@ function AppLayoutNotificationsHost() {
       }}
       onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
     />
+    </>
   )
 }
 
@@ -226,50 +233,30 @@ function UnsavedCloseConfirmDialog({
   onConfirmExit: () => void
 }) {
   const { t } = useTranslation()
-
-  useEffect(() => {
-    if (!open) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      if (event.key === "Escape") {
-        event.preventDefault()
-        event.stopPropagation()
-        onStay()
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [open, onStay])
-
   const dialogRef = useRef<HTMLDivElement | null>(null)
-  useFocusTrap(dialogRef, { active: open, autoFocus: true })
-
-  if (!open) return null
+  useFocusTrap(dialogRef, { active: open, autoFocus: true, onEscape: onStay })
 
   return (
-    <div
-      ref={dialogRef}
-      tabIndex={-1}
-      data-testid="unsaved-close-guard-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="unsaved-close-guard-title"
-      aria-describedby="unsaved-close-guard-desc"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onStay()
-      }}
-    >
-      <div className="w-full max-w-md rounded-lg border bg-background p-5 elevation-3">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onStay() }}>
+      <DialogContent
+        ref={dialogRef}
+        showCloseButton={false}
+        tabIndex={-1}
+        data-testid="unsaved-close-guard-dialog"
+        aria-labelledby="unsaved-close-guard-title"
+        aria-describedby="unsaved-close-guard-desc"
+        className="w-full max-w-md gap-0 p-5 sm:max-w-md"
+        onClick={(e) => { if (e.target === e.currentTarget) onStay() }}
+      >
         <div className="flex items-start gap-2.5">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-foreground" />
           <div className="min-w-0">
-            <h2 id="unsaved-close-guard-title" className="text-base font-semibold">
+            <DialogTitle id="unsaved-close-guard-title" className="text-base font-semibold">
               {t("appLayout.closeGuard.title")}
-            </h2>
-            <p id="unsaved-close-guard-desc" className="mt-1.5 text-sm text-muted-foreground">
+            </DialogTitle>
+            <DialogDescription id="unsaved-close-guard-desc" className="mt-1.5 text-sm text-muted-foreground">
               {t("appLayout.closeGuard.description")}
-            </p>
+            </DialogDescription>
             <p className="mt-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground">
               {t("appLayout.closeGuard.unsavedHint")}
             </p>
@@ -293,8 +280,8 @@ function UnsavedCloseConfirmDialog({
             {t("appLayout.closeGuard.confirmExit")}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

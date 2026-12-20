@@ -4,6 +4,7 @@
 import type { Dispatch, SetStateAction } from "react"
 import { createDirectory, writeFileAtomic } from "@/commands/fs"
 import { getNextChapterNumber, invalidateChapterCache } from "@/lib/novel/chapter"
+import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
 import { normalizePath } from "@/lib/path-utils"
 import { makeChapterFileName, makeDefaultChapterTitle, makeSafeFileSlug } from "@/lib/wiki-filename"
 import type { KnowledgeCreateRequest } from "./knowledge-tree"
@@ -43,6 +44,7 @@ export async function createNextChapterPage(params: {
   ].join("\n")
 
   await writeFileAtomic(filePath, content)
+  recordOnboardingMilestone("firstChapterCreatedAt")
   invalidateChapterCache(projectPath)
   params.setPendingPages((prev) => [
     { path: filePath, title, type: "chapter", tags: [] },

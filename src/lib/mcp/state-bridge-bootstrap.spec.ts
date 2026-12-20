@@ -52,15 +52,17 @@ describe("state-bridge-bootstrap", () => {
     await installStateBridge()
     expect(listener).not.toBeNull()
 
-    await listener!({ payload: { id: "req-proj", op: "project" } })
+    listener!({ payload: { id: "req-proj", op: "project" } })
 
-    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
-    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
-      id: "req-proj",
-      ok: true,
-      value: { projectPath: "D:/BookOne" },
-      error: null,
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+        id: "req-proj",
+        ok: true,
+        value: { projectPath: "D:/BookOne" },
+        error: null,
+      })
     })
+    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
   })
 
   it("Contract C: bootstrap 在动态导入前即拦截项目漂移并回传 __MCP_BRIDGE_PROJECT_DRIFT__", async () => {
@@ -72,7 +74,7 @@ describe("state-bridge-bootstrap", () => {
     })
 
     await installStateBridge()
-    await listener!({
+    listener!({
       payload: {
         id: "req-drift",
         op: "chapter-list",
@@ -80,13 +82,15 @@ describe("state-bridge-bootstrap", () => {
       },
     })
 
-    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
-    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
-      id: "req-drift",
-      ok: false,
-      value: null,
-      error: "__MCP_BRIDGE_PROJECT_DRIFT__:D:/BookCurrent",
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+        id: "req-drift",
+        ok: false,
+        value: null,
+        error: "__MCP_BRIDGE_PROJECT_DRIFT__:D:/BookCurrent",
+      })
     })
+    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
   })
 
   it("非快路径请求且项目匹配时按需委派给 state-bridge.handleStateRequest", async () => {
@@ -99,7 +103,7 @@ describe("state-bridge-bootstrap", () => {
     mocks.handleStateRequest.mockResolvedValueOnce({ ok: true, value: { chapters: [] } })
 
     await installStateBridge()
-    await listener!({
+    listener!({
       payload: {
         id: "req-ok",
         op: "chapter-list",
@@ -107,13 +111,15 @@ describe("state-bridge-bootstrap", () => {
       },
     })
 
-    expect(mocks.handleStateRequest).toHaveBeenCalledTimes(1)
-    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
-      id: "req-ok",
-      ok: true,
-      value: { chapters: [] },
-      error: null,
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+        id: "req-ok",
+        ok: true,
+        value: { chapters: [] },
+        error: null,
+      })
     })
+    expect(mocks.handleStateRequest).toHaveBeenCalledTimes(1)
   })
 
   it("REV-023: bootstrap 对 Windows 斜杠/大小写与 //?/ 前缀视作同项目并放行", async () => {
@@ -126,7 +132,7 @@ describe("state-bridge-bootstrap", () => {
     mocks.handleStateRequest.mockResolvedValueOnce({ ok: true, value: { chapters: [] } })
 
     await installStateBridge()
-    await listener!({
+    listener!({
       payload: {
         id: "req-win-norm",
         op: "chapter-list",
@@ -134,13 +140,15 @@ describe("state-bridge-bootstrap", () => {
       },
     })
 
-    expect(mocks.handleStateRequest).toHaveBeenCalledTimes(1)
-    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
-      id: "req-win-norm",
-      ok: true,
-      value: { chapters: [] },
-      error: null,
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+        id: "req-win-norm",
+        ok: true,
+        value: { chapters: [] },
+        error: null,
+      })
     })
+    expect(mocks.handleStateRequest).toHaveBeenCalledTimes(1)
   })
 
   it("REV-023: 未打开项目时 bootstrap 返回统一漂移哨兵 __MCP_BRIDGE_PROJECT_DRIFT__:", async () => {
@@ -152,7 +160,7 @@ describe("state-bridge-bootstrap", () => {
     })
 
     await installStateBridge()
-    await listener!({
+    listener!({
       payload: {
         id: "req-no-proj",
         op: "chapter-list",
@@ -160,13 +168,15 @@ describe("state-bridge-bootstrap", () => {
       },
     })
 
-    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
-    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
-      id: "req-no-proj",
-      ok: false,
-      value: null,
-      error: "__MCP_BRIDGE_PROJECT_DRIFT__:",
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+        id: "req-no-proj",
+        ok: false,
+        value: null,
+        error: "__MCP_BRIDGE_PROJECT_DRIFT__:",
+      })
     })
+    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
   })
 
   it("REV-022: pipeline-status 在 bootstrap 阶段即受 expectedProjectPath 漂移拦截", async () => {
@@ -178,7 +188,7 @@ describe("state-bridge-bootstrap", () => {
     })
 
     await installStateBridge()
-    await listener!({
+    listener!({
       payload: {
         id: "req-pipe-drift",
         op: "pipeline-status",
@@ -187,13 +197,15 @@ describe("state-bridge-bootstrap", () => {
       },
     })
 
-    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
-    expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
-      id: "req-pipe-drift",
-      ok: false,
-      value: null,
-      error: "__MCP_BRIDGE_PROJECT_DRIFT__:D:/BookB",
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_state_respond", {
+        id: "req-pipe-drift",
+        ok: false,
+        value: null,
+        error: "__MCP_BRIDGE_PROJECT_DRIFT__:D:/BookB",
+      })
     })
+    expect(mocks.handleStateRequest).not.toHaveBeenCalled()
   })
 
   it("CWE-532: installStateBridge 回传失败时仅输出脱敏字符串，不透传原始 Error 或凭据", async () => {
@@ -211,8 +223,10 @@ describe("state-bridge-bootstrap", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     try {
       await installStateBridge()
-      await listener!({ payload: { id: "req-err", op: "project" } })
-      expect(errSpy).toHaveBeenCalledTimes(1)
+      listener!({ payload: { id: "req-err", op: "project" } })
+      await vi.waitFor(() => {
+        expect(errSpy).toHaveBeenCalledTimes(1)
+      })
       const [prefix, detail] = errSpy.mock.calls[0] ?? []
       expect(prefix).toBe("[mcp-state-bridge] 回传响应失败")
       expect(typeof detail).toBe("string")
@@ -255,14 +269,19 @@ describe("state-bridge-bootstrap", () => {
     await installStateBridge()
 
     // 1. 缺失或空 id（含 null payload 兜底）
-    await listener!({ payload: { id: "", op: "project" } })
-    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
-      id: "",
-      ok: false,
-      value: null,
-      error: "请求缺少 id",
+    listener!({ payload: { id: "", op: "project" } })
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+        id: "",
+        ok: false,
+        value: null,
+        error: "请求缺少 id",
+      })
     })
-    await listener!({ payload: null as unknown as StateRequestPayload })
+    listener!({ payload: null as unknown as StateRequestPayload })
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledTimes(2)
+    })
     expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
       id: "",
       ok: false,
@@ -271,18 +290,22 @@ describe("state-bridge-bootstrap", () => {
     })
 
     // 2. 宿主端口未注册：op=project 与漂移校验均进入 catch 并脱敏返回
-    await listener!({ payload: { id: "req-no-port-proj", op: "project" } })
-    expect(mocks.invoke).toHaveBeenLastCalledWith(
-      "mcp_state_respond",
-      expect.objectContaining({ id: "req-no-port-proj", ok: false, value: null }),
-    )
-    await listener!({
+    listener!({ payload: { id: "req-no-port-proj", op: "project" } })
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenLastCalledWith(
+        "mcp_state_respond",
+        expect.objectContaining({ id: "req-no-port-proj", ok: false, value: null }),
+      )
+    })
+    listener!({
       payload: { id: "req-no-port-drift", op: "chapter-list", expectedProjectPath: "D:/BookA" },
     })
-    expect(mocks.invoke).toHaveBeenLastCalledWith(
-      "mcp_state_respond",
-      expect.objectContaining({ id: "req-no-port-drift", ok: false, value: null }),
-    )
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenLastCalledWith(
+        "mcp_state_respond",
+        expect.objectContaining({ id: "req-no-port-drift", ok: false, value: null }),
+      )
+    })
 
     // 3. op=project 但未打开项目（project 为 null）
     registerNovelHostPorts({
@@ -291,22 +314,26 @@ describe("state-bridge-bootstrap", () => {
         setState: vi.fn(),
       } as never,
     })
-    await listener!({ payload: { id: "req-empty-proj", op: "project" } })
-    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
-      id: "req-empty-proj",
-      ok: false,
-      value: null,
-      error: "未打开项目：请先在应用中打开一个项目",
+    listener!({ payload: { id: "req-empty-proj", op: "project" } })
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+        id: "req-empty-proj",
+        ok: false,
+        value: null,
+        error: "未打开项目：请先在应用中打开一个项目",
+      })
     })
 
     // 4. 非快路径且未传 expectedProjectPath → 委派 handleStateRequest；非 Error 拒绝时脱敏输出
     mocks.handleStateRequest.mockRejectedValueOnce("raw failure Bearer secret-non-err-1")
-    await listener!({ payload: { id: "req-non-err", op: "chapter-list" } })
-    expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
-      id: "req-non-err",
-      ok: false,
-      value: null,
-      error: "raw failure Bearer ***",
+    listener!({ payload: { id: "req-non-err", op: "chapter-list" } })
+    await vi.waitFor(() => {
+      expect(mocks.invoke).toHaveBeenLastCalledWith("mcp_state_respond", {
+        id: "req-non-err",
+        ok: false,
+        value: null,
+        error: "raw failure Bearer ***",
+      })
     })
   })
 })

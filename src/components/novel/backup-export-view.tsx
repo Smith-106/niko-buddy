@@ -35,7 +35,7 @@ import {
   Loader2,
   ShieldCheck,
 } from "lucide-react"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { ask } from "@tauri-apps/plugin-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -90,19 +90,19 @@ import type {
 // ── invoke 薄封装（导出供测试替身断言）──
 
 export function invokeCanonExportProject(request: CanonExportRequest): Promise<CanonExportResult> {
-  return invoke<CanonExportResult>("canon_export_project", { request })
+  return invokeTyped("canon_export_project", { request })
 }
 
 export function invokeCanonRestoreProject(request: CanonRestoreRequest): Promise<CanonRestoreResult> {
-  return invoke<CanonRestoreResult>("canon_restore_project", { request })
+  return invokeTyped("canon_restore_project", { request })
 }
 
 export function invokeCanonVerifyExport(request: CanonVerifyRequest): Promise<CanonVerifyResult> {
-  return invoke<CanonVerifyResult>("canon_verify_export", { request })
+  return invokeTyped("canon_verify_export", { request })
 }
 
 export function invokeCanonAutoBackup(request: CanonAutoBackupRequest): Promise<CanonAutoBackupResult> {
-  return invoke<CanonAutoBackupResult>("canon_auto_backup", { request })
+  return invokeTyped("canon_auto_backup", { request })
 }
 
 /** 导出包默认文件名：niko-buddy-project-backup-YYYYMMDD-HHMMSS.zip */
@@ -204,8 +204,6 @@ async function runBackupExport(
   ctx: BackupActionCtx & { setExportResult: Dispatch<SetStateAction<CanonExportResult | null>> },
 ) {
   const { projectPath, passphrase, tOr, mountedRef, projectGenRef, setIsBusy, setExportResult, refreshBackupHistory } = ctx
-  /* v8 ignore next -- 无项目时按钮 disabled，守卫不可达 */
-  if (!projectPath) return
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("export")
@@ -241,9 +239,7 @@ async function runBackupExport(
 async function runBackupRestore(
   ctx: BackupActionCtx & { setRestoreResult: Dispatch<SetStateAction<CanonRestoreResult | null>> },
 ) {
-  const { projectPath, tOr, mountedRef, projectGenRef, setIsBusy, setRestoreResult, refreshBackupHistory, refreshScopeInventory } = ctx
-  /* v8 ignore next -- 无项目时按钮 disabled，守卫不可达 */
-  if (!projectPath) return
+  const { tOr, mountedRef, projectGenRef, setIsBusy, setRestoreResult, refreshBackupHistory, refreshScopeInventory } = ctx
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("restore")
@@ -277,9 +273,7 @@ async function runBackupRestoreFromHistory(
   entry: BackupHistoryEntry,
   ctx: BackupActionCtx & { setRestoreResult: Dispatch<SetStateAction<CanonRestoreResult | null>> },
 ) {
-  const { projectPath, mountedRef, projectGenRef, setIsBusy, setRestoreResult, refreshBackupHistory, refreshScopeInventory } = ctx
-  /* v8 ignore next -- 无项目时按钮 disabled，守卫不可达 */
-  if (!projectPath) return
+  const { mountedRef, projectGenRef, setIsBusy, setRestoreResult, refreshBackupHistory, refreshScopeInventory } = ctx
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("restore")
@@ -301,9 +295,7 @@ async function runBackupRestoreFromHistory(
 async function runBackupVerify(
   ctx: BackupActionCtx & { setVerifyResult: Dispatch<SetStateAction<CanonVerifyResult | null>> },
 ) {
-  const { projectPath, passphrase, tOr, mountedRef, projectGenRef, setIsBusy, setVerifyResult } = ctx
-  /* v8 ignore next -- 无项目时按钮 disabled，守卫不可达 */
-  if (!projectPath) return
+  const { passphrase, tOr, mountedRef, projectGenRef, setIsBusy, setVerifyResult } = ctx
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("verify")
@@ -340,9 +332,7 @@ async function runBackupCancel(params: {
   setProgress: Dispatch<SetStateAction<CanonExportProgressPayload | BackupProgressPayload | null>>
   mountedRef: MutableRefObject<boolean>
 }) {
-  const { isCancelling, setIsCancelling, setProgress, mountedRef } = params
-  /* v8 ignore next -- 台账 backup-export-view.tsx L491：handleCancel 的唯一调用点是取消按钮，该按钮 disabled={isCancelling}（L595），isCancelling 为真时点击不触发，守卫是第二道防线 */
-  if (isCancelling) return
+  const { setIsCancelling, setProgress, mountedRef } = params
   setIsCancelling(true)
   try {
     await cancelBackup()
@@ -362,8 +352,6 @@ async function runBackupAuto(
   ctx: BackupActionCtx & { setAutoResult: Dispatch<SetStateAction<CanonAutoBackupResult | null>> },
 ) {
   const { projectPath, mountedRef, projectGenRef, setIsBusy, setAutoResult, refreshBackupHistory } = ctx
-  /* v8 ignore next -- 无项目时按钮 disabled，守卫不可达 */
-  if (!projectPath) return
   const gen = projectGenRef.current
   const isStale = () => !mountedRef.current || gen !== projectGenRef.current
   setIsBusy("auto")

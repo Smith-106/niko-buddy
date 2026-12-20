@@ -32,7 +32,7 @@ import type { FileNode } from "@/types/wiki"
 export const DEFAULT_JSONL_MAX_BYTES = 512 * 1024
 export const DEFAULT_JSONL_MAX_LINES = 2_000
 export const DEFAULT_JSONL_RETAIN_LINES = 200
-export const DEFAULT_JSONL_MAX_ARCHIVES = 10
+const DEFAULT_JSONL_MAX_ARCHIVES = 10
 
 const UTF8_ENCODER = new TextEncoder()
 

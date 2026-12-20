@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import type { ChapterDraft, Foreshadowing } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type { Foreshadowing } from "@/lib/novel/memory"
 import type { FileNode } from "@/types/wiki"
 import {
   extractChapterFilesFromTree,
@@ -27,11 +28,17 @@ const mocks = vi.hoisted(() => ({
   getActiveForeshadowings: vi.fn<() => Foreshadowing[]>(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: (...args: unknown[]) => mocks.listChapterDrafts(...(args as [])),
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
     loadForeshadowingTracker: (...args: unknown[]) => mocks.loadForeshadowingTracker(...args),
     getActiveForeshadowings: (...args: unknown[]) => mocks.getActiveForeshadowings(...(args as [])),
   }

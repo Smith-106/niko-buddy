@@ -409,7 +409,7 @@ fn normalize_string_list(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn wildcard_match(pattern: &str, value: &str) -> bool {
     let pattern = pattern.to_lowercase().chars().collect::<Vec<_>>();
     let value = value.to_lowercase().chars().collect::<Vec<_>>();

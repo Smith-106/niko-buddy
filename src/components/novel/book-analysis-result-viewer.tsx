@@ -16,7 +16,10 @@ import { Button } from "@/components/ui/button"
 import { User, X, Plus, Feather } from "lucide-react"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { bindCharacterAura, listBindableNovelCharacters, importBookAnalysisSkillsAsAuras, extractSingleCharacter, analyzeWritingStyle, STYLE_DIMENSIONS, upsertWritingStylePreset, setEnabledWritingStyle, getEnabledWritingStyle, resolveModelConfig, loadDepthPreference } from "@/lib/novel"
+import { importBookAnalysisSkillsAsAuras, extractSingleCharacter, analyzeWritingStyle, STYLE_DIMENSIONS, loadDepthPreference } from "@/lib/novel/book-analysis"
+import { bindCharacterAura, listBindableNovelCharacters } from "@/lib/novel/character"
+import { upsertWritingStylePreset, setEnabledWritingStyle, getEnabledWritingStyle } from "@/lib/novel/skills"
+import { resolveModelConfig } from "@/lib/novel/tools"
 import type { ImportedBookAnalysisAura, BookAnalysisResult, BookAnalysisMetadata, ExtractedCharacter, CharacterSkill, BookStyleProfile } from "@/lib/novel/character"
 import { SimpleProfileCard } from "./book-analysis-simple-profile-card"
 import { BookAnalysisVisualOverview } from "./book-analysis-visual-charts"
@@ -362,8 +365,7 @@ function useBookAnalysisViewerEffects(params: {
   if (previouslyFocusedRef.current === null) previouslyFocusedRef.current = document.activeElement as HTMLElement | null
   useEffect(() => {
     return () => {
-      /* v8 ignore next -- jsdom 下 activeElement 至少是 body，focus 恒存在 */
-      previouslyFocusedRef.current?.focus()
+      previouslyFocusedRef.current!.focus()
     }
   }, [])
 
@@ -787,7 +789,6 @@ function BookAnalysisErrorDialog({
         >
           <div
             role="alertdialog"
-            aria-modal="true"
             aria-labelledby="book-analysis-error-title"
             tabIndex={-1}
             className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-lg bg-background p-6 outline-none elevation-3"
@@ -848,8 +849,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
           asChild aria-modal={true}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
-            /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-            ;(event.currentTarget as HTMLElement | null)?.focus()
+            ;(event.currentTarget as HTMLElement).focus()
           }}
           onInteractOutside={(event) => { event.preventDefault() }}
         >

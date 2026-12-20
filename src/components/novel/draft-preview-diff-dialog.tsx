@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button"
 import { ProseDiffViewer } from "@/components/ui/prose-diff-viewer"
 import { DraftHunkDiffPanel } from "@/components/novel/draft-hunk-diff-panel"
 import { WikiReader } from "@/components/editor/wiki-reader"
-import { diffLines } from "@/lib/novel"
+import { diffLines } from "@/lib/novel/review"
 import type { ChapterDraft } from "@/lib/novel/control-plane"
 import type { LineDiffEntry } from "@/lib/novel/review"
 

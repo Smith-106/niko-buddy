@@ -17,9 +17,9 @@
  * @license MIT © Niko Buddy
  */
 
-import { GATE_PRIORITY_ORDER, type GateKey } from "@/lib/novel/audit-taxonomy"
-import { hardShortCircuit, type GateVerdict } from "@/lib/novel/rule-stack"
-import type { DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/dimension-review-adapter"
+import { GATE_PRIORITY_ORDER, type GateKey } from "@/lib/novel/review/audit-taxonomy"
+import { hardShortCircuit, type GateVerdict } from "@/lib/novel/governance/rule-stack"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review/dimension-review-adapter"
 import { SIX_DIM_KEY_GATE } from "@/lib/novel/packs/quality-six-dim-pack"
 
 // ============================================================================

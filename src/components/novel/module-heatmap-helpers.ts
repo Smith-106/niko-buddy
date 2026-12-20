@@ -112,7 +112,7 @@ export function formatLatencySummary(
   }
 }
 
-export function matchesStatusFilter(
+function matchesStatusFilter(
   heat: ModuleHeat | undefined,
   status: HeatmapStatusFilter,
   activeCutoff: number,

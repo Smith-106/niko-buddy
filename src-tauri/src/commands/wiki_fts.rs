@@ -561,7 +561,7 @@ fn format_windowed_snippet(excerpt: &str, start_pos: usize, total_chars: usize) 
     out
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn make_snippet(content: &str, raw_query: &str) -> String {
     let trimmed = content.trim();
     if trimmed.is_empty() {

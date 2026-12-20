@@ -40,7 +40,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     }
   }, 60_000)
 
-  it("passes with WARN on real 110 seed cases when guarded by --baseline without uncalibrated-atmosphere flag", () => {
+  it("fails closed under --verify-adapter on real 110 seed cases even when --baseline is provided (never downgrades FAIL to WARN exit 0)", () => {
     const tmpDir = makeTempDir()
     try {
       const reportDir = join(tmpDir, "reports")
@@ -58,15 +58,15 @@ describe("eval-gov-gate --verify-adapter", () => {
         { cwd: REPO_ROOT, encoding: "utf8" },
       )
       expect(res.stderr).not.toContain("ERR_IMPORT_ATTRIBUTE_MISSING")
-      expect(res.status).toBe(0)
+      expect(res.status).toBe(1)
       expect(res.stdout).toContain("retrieval_adapter_available: true")
       expect(res.stdout).toContain("mode=dual-track-pure-orchestration")
       expect(res.stdout).toContain("retrieved=110/110")
       expect(res.stdout).toContain("errors=0")
-      expect(res.stdout).toContain("verify_adapter_mode: true（contract_ok=true）")
+      expect(res.stdout).toContain("verify_adapter_mode: true（contract_ok=false")
       expect(res.stdout).toContain("- seed_status: ready")
       expect(res.stdout).toContain("- verdict: FAIL")
-      expect(res.stdout).toContain("WARN: retrieval verdict=FAIL (below EVAL_GATE thresholds), regression-guarded at baseline")
+      expect(res.stdout).toContain("below EVAL_GATE thresholds; non-regressed vs baseline")
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
@@ -238,7 +238,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     expect(deniedMultiNull.ok).toBe(false)
   })
 
-  it("handles FAIL against baseline (allow >= baseline with WARN, reject regression or missing baseline) and refuses degraded --update-baseline", async () => {
+  it("fails closed on verdict=FAIL both with and without baseline and refuses degraded --update-baseline", async () => {
     const failNoBaseline = evaluateVerifyAdapterContract({
       seedStatus: "ready",
       adapterAvailable: true,
@@ -260,8 +260,8 @@ describe("eval-gov-gate --verify-adapter", () => {
       baseline: { obligationCoverage: 0.5862, canonViolationRate: 0.8929 },
       criteria: { canonViolationRate: 0.892857, obligationCoverage: 0.586207, atmosphereScore: null },
     })
-    expect(failAtBaseline.ok).toBe(true)
-    expect(failAtBaseline.warning).toContain("WARN: retrieval verdict=FAIL")
+    expect(failAtBaseline.ok).toBe(false)
+    expect(failAtBaseline.failures[0]).toContain("below EVAL_GATE thresholds; non-regressed vs baseline")
 
     const failRegressed = evaluateVerifyAdapterContract({
       seedStatus: "ready",

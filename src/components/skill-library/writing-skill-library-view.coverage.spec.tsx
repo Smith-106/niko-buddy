@@ -41,8 +41,8 @@ const mocks = vi.hoisted(() => ({
   emptySkillConfig: false,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadLinkedSkillContent: (...args: Parameters<typeof actual.loadLinkedSkillContent>) => {

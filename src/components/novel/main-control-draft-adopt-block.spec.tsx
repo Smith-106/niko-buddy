@@ -13,6 +13,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { ChapterDraft } from "@/lib/novel/lifecycle-types"
 
 const fileExists = vi.fn(async (_path: string) => false)
 const readFile = vi.fn(async (_path: string) => "既有章节正文")
@@ -41,13 +42,24 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return { ...actual, fileExists, readFile }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+const beginDraftConfirmation = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})))
+const cancelDraftConfirmation = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({})))
+
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts,
-    adoptMainControlDraft,
     discardChapterDraft,
+    beginDraftConfirmation,
+    cancelDraftConfirmation,
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    adoptMainControlDraft,
     runMainControlAgent,
     resolveWikiPath,
     saveTraceSnapshot,
@@ -172,7 +184,7 @@ afterEach(() => {
   useMainControlRuntimeStore.getState().reset()
 })
 
-/** 展开第一步确认面板（只解析目标路径，不写盘）。 */
+/** 展开第一步确认面板（解析目标路径并持久化 `confirming` 状态，不写正式章正文）。 */
 async function openConfirmPanel(): Promise<string> {
   await waitFor(() => expect(screen.getByTestId("main-control-draft-adopt-draft_1_abc")).toBeTruthy())
   fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_1_abc"))
@@ -325,7 +337,7 @@ describe("MainControlDraftAdoptBlock 第二步确认可撤销", () => {
     await openConfirmPanel()
 
     fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-cancel"))
-    // 第一步只是解析目标路径：取消后不得有任何写盘
+    // 取消确认面板：回退 confirming 状态，不写正式章正文
     expect(screen.queryByTestId("main-control-draft-adopt-confirm")).toBeNull()
     expect(adoptMainControlDraft).not.toHaveBeenCalled()
 
@@ -713,6 +725,109 @@ describe("MainControlDraftAdoptBlock D4 盲续写训练开关与待审规则审�
       }),
     )
     expect(wikiState.bumpDataVersion).toHaveBeenCalled()
+  })
+
+  it("D1.3: 主控采纳点击触发 beginDraftConfirmation，切换草稿或取消时触发 cancelDraftConfirmation（五态闭环）", async () => {
+    beginDraftConfirmation.mockClear()
+    cancelDraftConfirmation.mockClear()
+    const draftA: ChapterDraft = {
+      id: "draft_confirm_1",
+      chapterName: "第5章 暗夜",
+      content: "第五章正文。",
+      createdAt: 1_700_000_000_000,
+      status: "draft",
+    }
+    const draftB: ChapterDraft = {
+      id: "draft_confirm_2",
+      chapterName: "第6章 黎明",
+      content: "第六章正文。",
+      createdAt: 1_700_000_001_000,
+      status: "draft",
+    }
+    listChapterDrafts.mockResolvedValue([draftA, draftB])
+    fileExists.mockResolvedValue(false)
+
+    render(<MainControlDraftAdoptBlock projectPath="/proj" />)
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_confirm_1"))
+    await waitFor(() =>
+      expect(beginDraftConfirmation).toHaveBeenCalledWith(
+        "/proj",
+        "draft_confirm_1",
+        undefined,
+        expect.stringContaining("/proj/wiki/chapters/"),
+      ),
+    )
+
+    // 切换到另一草稿时先回退上一草稿确认态
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_confirm_2"))
+    await waitFor(() => expect(cancelDraftConfirmation).toHaveBeenCalledWith("/proj", "draft_confirm_1"))
+    await waitFor(() =>
+      expect(beginDraftConfirmation).toHaveBeenCalledWith(
+        "/proj",
+        "draft_confirm_2",
+        undefined,
+        expect.stringContaining("/proj/wiki/chapters/"),
+      ),
+    )
+
+    // 取消确认时触发 cancelDraftConfirmation 回退至 draft
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-cancel"))
+    await waitFor(() => expect(cancelDraftConfirmation).toHaveBeenCalledWith("/proj", "draft_confirm_2"))
+  })
+
+  it("D1.3: beginDraftConfirmation 失败时 fail-closed（展示告警且不展开确认面板），切换草稿旧取消失败仅告警不阻断新草稿", async () => {
+    beginDraftConfirmation.mockReset()
+    cancelDraftConfirmation.mockReset()
+    const draftA: ChapterDraft = {
+      id: "draft_fc_1",
+      chapterName: "第7章 试炼",
+      content: "第七章正文。",
+      createdAt: 1_700_000_002_000,
+      status: "draft",
+    }
+    const draftB: ChapterDraft = {
+      id: "draft_fc_2",
+      chapterName: "第8章 破晓",
+      content: "第八章正文。",
+      createdAt: 1_700_000_003_000,
+      status: "draft",
+    }
+    listChapterDrafts.mockResolvedValue([draftA, draftB])
+    fileExists.mockResolvedValue(false)
+
+    // 1) beginDraftConfirmation 失败 → fail-closed，不弹出确认面板且展示 role=alert
+    beginDraftConfirmation.mockRejectedValueOnce(new Error("confirm state write denied"))
+    render(<MainControlDraftAdoptBlock projectPath="/proj" />)
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_fc_1"))
+    const alertNote = await screen.findByTestId("main-control-draft-adopt-note")
+    expect(alertNote.getAttribute("role")).toBe("alert")
+    expect(alertNote.textContent).toContain("confirm state write denied")
+    expect(screen.queryByTestId("main-control-draft-adopt-confirm")).toBeNull()
+
+    // 2) 正常进入 draftA confirming，再切换 draftB 时旧 cancelDraftConfirmation 失败但新 beginDraftConfirmation 成功
+    beginDraftConfirmation.mockResolvedValue({})
+    cancelDraftConfirmation.mockRejectedValueOnce(new Error("stale cancel io error"))
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_fc_1"))
+    expect(await screen.findByTestId("main-control-draft-adopt-confirm")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_fc_2"))
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-draft-adopt-confirm").textContent ?? "").toContain("第8章 破晓"),
+    )
+    expect(cancelDraftConfirmation).toHaveBeenCalledWith("/proj", "draft_fc_1")
+    expect(beginDraftConfirmation).toHaveBeenCalledWith(
+      "/proj",
+      "draft_fc_2",
+      undefined,
+      expect.stringContaining("/proj/wiki/chapters/"),
+    )
+
+    // 3) 已有 draftB pending，再切换回 draftA 且 draftA 的 beginDraftConfirmation 失败 → 必须清空旧确认面板
+    beginDraftConfirmation.mockRejectedValueOnce(new Error("second confirm write denied"))
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_fc_1"))
+    await waitFor(() => {
+      expect(screen.queryByTestId("main-control-draft-adopt-confirm")).toBeNull()
+    })
+    expect(screen.getByTestId("main-control-draft-adopt-note").textContent).toContain("second confirm write denied")
   })
 })
 

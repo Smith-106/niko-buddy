@@ -15,7 +15,7 @@ import {
   precomputeTextFeatures,
   SHARED_PUNCTUATION_CHARS,
 } from "./shared-text-features"
-import { combinePacks, runRuleStack } from "../rule-stack"
+import { combinePacks, runRuleStack } from "../governance/rule-stack"
 
 const SAMPLE = [
   "他推开门，屋内一片漆黑。",

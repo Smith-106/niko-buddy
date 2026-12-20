@@ -44,18 +44,24 @@ vi.mock("@/stores/main-control-runtime-store", () => ({
   },
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
     resolveWikiPath: mocks.resolveWikiPath,
     createMainControlQualityDeps: mocks.createMainControlQualityDeps,
     resolveDeepChapterRunner: mocks.resolveDeepChapterRunner,
-    buildStageJournalRuntime: mocks.buildStageJournalRuntime,
     loadConfirmedPlanRecord: mocks.loadConfirmedPlanRecord,
     loadTraceSnapshot: mocks.loadTraceSnapshot,
     saveTraceSnapshot: mocks.saveTraceSnapshot,
     runMainControlAgent: mocks.runMainControlAgent,
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    buildStageJournalRuntime: mocks.buildStageJournalRuntime,
   }
 })
 

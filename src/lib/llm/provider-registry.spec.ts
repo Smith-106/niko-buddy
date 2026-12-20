@@ -606,8 +606,155 @@ describe("双判官投影 (resolveJudgePair)", () => {
 // ============================================================================
 
 describe("默认导出实例", () => {
-  it("defaultRegistry 是 ProviderRegistry 实例", async () => {
-    const { defaultRegistry } = await import("@/lib/llm/provider-registry")
+  it("defaultRegistry 是 ProviderRegistry 实例且已完成全部内置 Provider 注册 (D3.4)", async () => {
+    const { defaultRegistry, BUILTIN_PROVIDER_NAMES } = await import("@/lib/llm/provider-registry")
     expect(defaultRegistry).toBeInstanceOf(ProviderRegistry)
+    expect(defaultRegistry.getRegisteredNames()).toEqual(expect.arrayContaining([...BUILTIN_PROVIDER_NAMES]))
+    expect(defaultRegistry.getRegisteredNames().length).toBeGreaterThanOrEqual(11)
+
+    const anthropic = defaultRegistry.getProviderConfig({
+      provider: "anthropic",
+      apiKey: "sk-ant-test",
+      model: "claude-sonnet-4-6",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 200000,
+    })
+    expect(anthropic.url).toContain("api.anthropic.com")
+    expect(typeof anthropic.buildHeaders).toBe("function")
+    expect(typeof anthropic.parseToolDelta).toBe("function")
+    expect(typeof anthropic.parseThinkingDelta).toBe("function")
+
+    const google = defaultRegistry.getProviderConfig({
+      provider: "google",
+      apiKey: "AIza-test",
+      model: "gemini-2.5-pro",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 1000000,
+    })
+    expect(google.url).toContain("generativelanguage.googleapis.com")
+    expect(typeof google.parseToolDelta).toBe("function")
+    expect(typeof google.extractUsage).toBe("function")
+  })
+
+  it("BUILTIN_PROVIDER_REGISTRATIONS 全部 11 项回调与 instantiateProviderRegistration buildHeaders / unknown provider 路径全覆盖", async () => {
+    const {
+      BUILTIN_PROVIDER_REGISTRATIONS,
+      buildBuiltinProviderConfig,
+      instantiateProviderRegistration,
+    } = await import("@/lib/llm/builtin-providers")
+
+    const baseCfg: LlmConfig = {
+      provider: "openai",
+      apiKey: "sk-test",
+      model: "gpt-4o",
+      ollamaUrl: "http://127.0.0.1:11434/v1",
+      customEndpoint: "https://custom.example.com/v1",
+      maxContextSize: 128000,
+    }
+    const msgs = [{ role: "user" as const, content: "hello" }]
+
+    for (const reg of BUILTIN_PROVIDER_REGISTRATIONS) {
+      const cfg = { ...baseCfg, provider: reg.name as LlmConfig["provider"] }
+      if (reg.transport === "subprocess") {
+        expect(() => reg.resolveUrl(cfg)).toThrow(/subprocess transport/)
+        expect(() => reg.resolveHeaders(cfg)).toThrow(/subprocess transport/)
+        expect(() => reg.buildBody(cfg, msgs)).toThrow(/subprocess transport/)
+        expect(reg.parseStream("data: {}")).toBeNull()
+        continue
+      }
+      expect(typeof reg.resolveUrl(cfg)).toBe("string")
+      expect(reg.resolveHeaders(cfg)).toBeTruthy()
+      expect(reg.buildBody(cfg, msgs)).toBeTruthy()
+      expect(reg.parseStream("not-data")).toBeNull()
+    }
+
+    const withDynHeaders = instantiateProviderRegistration(
+      {
+        name: "dyn",
+        label: "Dyn",
+        resolveUrl: () => "https://dyn.example.com",
+        resolveHeaders: () => ({ "Content-Type": "application/json" }),
+        buildHeaders: (_cfg, body) => ({ "X-Body-Keys": String(Object.keys(body as object).length) }),
+        buildBody: () => ({ ok: true }),
+        parseStream: () => null,
+      },
+      baseCfg,
+    )
+    expect(withDynHeaders.buildHeaders?.({ a: 1 })).toEqual({ "X-Body-Keys": "1" })
+    expect(() =>
+      buildBuiltinProviderConfig({ ...baseCfg, provider: "unknown-x" as LlmConfig["provider"] }),
+    ).toThrow("Unknown provider")
+  })
+
+  it("Wave 8D-2: 自定义子进程 Provider 经 defaultRegistry.register 多态接入 streamChat（无需改 llm-client.ts）", async () => {
+    const { defaultRegistry } = await import("@/lib/llm/provider-registry")
+    const { streamChat } = await import("@/lib/llm-client")
+
+    const customName = `custom-subprocess-poly-${Date.now()}`
+    const received: string[] = []
+    let doneCalled = false
+
+    defaultRegistry.register({
+      name: customName,
+      label: "Custom Subprocess Poly",
+      transport: "subprocess",
+      streamSubprocess: async (_cfg, _msgs, callbacks) => {
+        callbacks.onToken("hello-")
+        callbacks.onToken("poly")
+        callbacks.onDone()
+      },
+      resolveUrl: () => "",
+      resolveHeaders: () => ({}),
+      buildBody: () => ({}),
+      parseStream: () => null,
+    })
+
+    await streamChat(
+      {
+        provider: customName as LlmConfig["provider"],
+        apiKey: "",
+        model: "poly-1",
+        ollamaUrl: "",
+        customEndpoint: "",
+        maxContextSize: 32000,
+      },
+      [{ role: "user", content: "ping" }],
+      {
+        onToken: (tok) => received.push(tok),
+        onDone: () => { doneCalled = true },
+        onError: (err) => { throw err },
+      },
+    )
+
+    expect(received.join("")).toBe("hello-poly")
+    expect(doneCalled).toBe(true)
+
+    // Built-in subprocess & proxy providers expose polymorphic hooks on defaultRegistry
+    expect(typeof defaultRegistry.get("claude-code")?.streamSubprocess).toBe("function")
+    expect(typeof defaultRegistry.get("codex-cli")?.streamSubprocess).toBe("function")
+    expect(typeof defaultRegistry.get("antigravity-cli")?.streamSubprocess).toBe("function")
+    expect(typeof defaultRegistry.get("cursor-cli")?.prepareRuntimeConfig).toBe("function")
+
+    // Third-party registered provider participates polymorphically in hasUsableLlm & resolvePromptCacheStrategy
+    const { hasUsableLlm } = await import("@/lib/has-usable-llm")
+    const { resolvePromptCacheStrategy } = await import("@/lib/llm-providers-shared")
+    const dynHttpName = `custom-http-poly-${Date.now()}`
+    defaultRegistry.register({
+      name: dynHttpName,
+      label: "Custom HTTP Poly",
+      transport: "http",
+      isUsable: (cfg) => cfg.model.startsWith("poly-"),
+      promptCacheStrategy: "explicit",
+      resolveUrl: () => "https://poly.example.com/v1/chat",
+      resolveHeaders: () => ({ "Content-Type": "application/json" }),
+      buildBody: () => ({}),
+      parseStream: () => null,
+    })
+    expect(hasUsableLlm({ provider: dynHttpName as LlmConfig["provider"], apiKey: "", model: "poly-2" })).toBe(true)
+    expect(hasUsableLlm({ provider: dynHttpName as LlmConfig["provider"], apiKey: "", model: "other" })).toBe(false)
+    expect(resolvePromptCacheStrategy({ provider: dynHttpName as LlmConfig["provider"] })).toBe("explicit")
+    expect(hasUsableLlm({ provider: customName as LlmConfig["provider"], apiKey: "", model: "" })).toBe(true)
   })
 })

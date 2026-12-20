@@ -49,8 +49,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools")>()
   return {
     ...actual,
     MODULE_ATLAS: mocks.atlas,
@@ -61,7 +61,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
 })
 
 const { ModuleHeatmapView } = await import("./module-heatmap-view")
-const { recordModuleHit } = await import("@/lib/novel")
+const { recordModuleHit } = await import("@/lib/novel/tools")
 const { useModuleHeatStore } = await import("@/stores/module-heat-store")
 
 beforeEach(() => {

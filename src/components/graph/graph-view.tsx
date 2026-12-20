@@ -150,9 +150,7 @@ function useGraphSearchAndEditing(params: UseGraphSearchAndEditingParams) {
 
   const handleSearchSelectNode = useCallback(
     (nodeId: string) => {
-      const node = nodes.find((n) => n.id === nodeId)
-      /* v8 ignore next -- 台账 graph-view.tsx L398：搜索列表取 timelineGraph.nodes（filteredGraph.nodes 的子集，L604），而 filteredGraph = applyGraphFilters(nodes)（L581）恒为 nodes 子集；列表与处理器同属一个渲染帧，故 nodeId 必在 nodes 中 */
-      if (!node) return
+      const node = nodes.find((n) => n.id === nodeId)!
       setFocusNodeId(nodeId)
       focusCamera(nodeId)
       setInspectorNodeId(nodeId)
@@ -167,9 +165,7 @@ function useGraphSearchAndEditing(params: UseGraphSearchAndEditingParams) {
 
   const handleEditNode = useCallback(
     async (node: GraphNode) => {
-      /* v8 ignore next */
-      if (!project) return
-      const page = buildEditableGraphNodePage(project.path, node)
+      const page = buildEditableGraphNodePage(project!.path, node)
       let content = page.content
       try {
         if (await fileExists(page.path)) content = await readFile(page.path)
@@ -189,9 +185,7 @@ function useGraphSearchAndEditing(params: UseGraphSearchAndEditingParams) {
 
   const handleOpenNodeProfilePage = useCallback(
     async (node: GraphNode) => {
-      /* v8 ignore next */
-      if (!project) return
-      const page = buildEditableGraphNodePage(project.path, node)
+      const page = buildEditableGraphNodePage(project!.path, node)
       let content = page.content
       let created = false
       try {
@@ -217,13 +211,11 @@ function useGraphSearchAndEditing(params: UseGraphSearchAndEditingParams) {
   )
 
   const handleSaveNodeEdit = useCallback(async () => {
-    /* v8 ignore next */
-    if (!project || !editingNode || !editingPath) return
     setSavingNode(true)
     setEditStatus(null)
     try {
       const nextStatus = await saveEditedGraphNodeCore({
-        projectPath: project.path, editingNode, editingPath, editingContent,
+        projectPath: project!.path, editingNode: editingNode!, editingPath, editingContent,
         setSelectedFile, setFileContent, bumpDataVersion, t,
       })
       setEditStatus(nextStatus)
@@ -270,8 +262,7 @@ function GraphNodeContextMenu(props: GraphNodeContextMenuProps) {
         <div className="truncate font-medium text-foreground min-w-0">{contextNode.label}</div>
         <div className="text-muted-foreground">{t("graph.contextNodeLinks", { count: contextNode.linkCount })}</div>
         {novelMode && NOVEL_NODE_TYPE_LABELS[contextNode.type as keyof typeof NOVEL_NODE_TYPE_LABELS] && (() => {
-          /* v8 ignore next -- novelMode 下 type 恒在 NOVEL_NODE_TYPE_LABELS → 恒有颜色 */
-          const typeColor = NODE_TYPE_COLORS[contextNode.type] ?? "#94a3b8"
+          const typeColor = NODE_TYPE_COLORS[contextNode.type]!
           return (
             <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-xs font-medium" style={{ backgroundColor: hexToRgba(typeColor, 0.15), color: typeColor }}>
               {NOVEL_NODE_TYPE_LABELS[contextNode.type as keyof typeof NOVEL_NODE_TYPE_LABELS]}
@@ -326,23 +317,19 @@ interface GraphInsightsOverlayProps {
 }
 
 function GraphInsightsOverlay(props: GraphInsightsOverlayProps) {
-  return (
-    /* v8 ignore start */
-    props.showInsights ? (
-      <GraphInsightsPanel
-        surprisingConns={props.surprisingConns}
-        knowledgeGaps={props.knowledgeGaps}
-        dismissedInsights={props.dismissedInsights}
-        highlightedNodes={props.highlightedNodes}
-        onClose={props.onClose}
-        onDismissConnection={(key, wasActive) => {
-          props.onDismissInsight(key, wasActive)
-        }}
-        onHighlightNodes={props.onHighlightNodes}
-      />
-    ) : null
-    /* v8 ignore stop */
-  )
+  return props.showInsights ? (
+    <GraphInsightsPanel
+      surprisingConns={props.surprisingConns}
+      knowledgeGaps={props.knowledgeGaps}
+      dismissedInsights={props.dismissedInsights}
+      highlightedNodes={props.highlightedNodes}
+      onClose={props.onClose}
+      onDismissConnection={(key, wasActive) => {
+        props.onDismissInsight(key, wasActive)
+      }}
+      onHighlightNodes={props.onHighlightNodes}
+    />
+  ) : null
 }
 
 function useGraphViewUiState() {

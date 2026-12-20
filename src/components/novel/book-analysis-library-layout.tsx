@@ -58,17 +58,168 @@ function allocateUniqueDismantlingId(
   return `${baseId}-${suffix}`
 }
 
+interface DismantlingImportInputsProps {
+  projectTitleInput: string
+  sourceText: string
+  analysisMarkdown: string
+  onProjectTitleChange: (val: string) => void
+  onSourceTextChange: (val: string) => void
+  onAnalysisMarkdownChange: (val: string) => void
+  onImportText: () => void
+  onExtractFromMarkdown: () => void
+}
+
+function DismantlingImportInputs({
+  projectTitleInput,
+  sourceText,
+  analysisMarkdown,
+  onProjectTitleChange,
+  onSourceTextChange,
+  onAnalysisMarkdownChange,
+  onImportText,
+  onExtractFromMarkdown,
+}: DismantlingImportInputsProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      <div className="space-y-2">
+        <label htmlFor="dismantling-project-title" className="block text-xs font-medium">
+          {t("bookAnalysis.dismantling.projectTitleLabel")}
+        </label>
+        <input
+          id="dismantling-project-title"
+          data-testid="dismantling-project-title-input"
+          type="text"
+          value={projectTitleInput}
+          onChange={(e) => onProjectTitleChange(e.target.value)}
+          placeholder={t("bookAnalysis.dismantling.projectTitlePlaceholder")}
+          className="w-full rounded-md border bg-background px-3 py-1.5 text-xs"
+        />
+        <label htmlFor="dismantling-source-text" className="block text-xs font-medium">
+          {t("bookAnalysis.dismantling.sourceTextLabel")}
+        </label>
+        <textarea
+          id="dismantling-source-text"
+          data-testid="dismantling-source-text-input"
+          value={sourceText}
+          onChange={(e) => onSourceTextChange(e.target.value)}
+          placeholder={t("bookAnalysis.dismantling.sourceTextPlaceholder")}
+          className="min-h-[84px] w-full rounded-md border bg-background px-3 py-2 text-xs"
+        />
+        <Button type="button" size="sm" variant="outline" data-testid="dismantling-import-text-btn" onClick={onImportText}>
+          {t("bookAnalysis.dismantling.importTextButton")}
+        </Button>
+      </div>
+      <div className="space-y-2">
+        <label htmlFor="dismantling-analysis-markdown" className="block text-xs font-medium">
+          {t("bookAnalysis.dismantling.analysisMarkdownLabel")}
+        </label>
+        <textarea
+          id="dismantling-analysis-markdown"
+          data-testid="dismantling-markdown-input"
+          value={analysisMarkdown}
+          onChange={(e) => onAnalysisMarkdownChange(e.target.value)}
+          placeholder={t("bookAnalysis.dismantling.analysisMarkdownPlaceholder")}
+          className="min-h-[84px] w-full rounded-md border bg-background px-3 py-2 text-xs"
+        />
+        <Button type="button" size="sm" variant="outline" data-testid="dismantling-extract-markdown-btn" onClick={onExtractFromMarkdown}>
+          {t("bookAnalysis.dismantling.extractFromMarkdownButton")}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+interface DismantlingActiveProjectCardProps {
+  activeProject: DismantlingProject
+  editingIndex: number | null
+  editingText: string
+  onEditingIndexChange: (idx: number | null) => void
+  onEditingTextChange: (text: string) => void
+  onSaveMemoryEdit: (target: DismantlingProject) => void
+  onUpdateProject: (target: DismantlingProject, updater: (p: DismantlingProject) => DismantlingProject) => void
+}
+
+function DismantlingActiveProjectCard({
+  activeProject,
+  editingIndex,
+  editingText,
+  onEditingIndexChange,
+  onEditingTextChange,
+  onSaveMemoryEdit,
+  onUpdateProject,
+}: DismantlingActiveProjectCardProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="space-y-3 rounded-md border bg-muted/20 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium">
+          {activeProject.title} · {t("bookAnalysis.dismantling.importedChaptersCount", { count: activeProject.chapters.length })}
+        </span>
+        <label className="inline-flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            data-testid="dismantling-use-in-chat-toggle"
+            checked={Boolean(activeProject.useInChat)}
+            onChange={() => onUpdateProject(activeProject, (project) => ({ ...project, useInChat: !project.useInChat }))}
+          />
+          <span>{t("bookAnalysis.dismantling.useInChatLabel")}</span>
+        </label>
+      </div>
+      {activeProject.structureMemory.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t("bookAnalysis.dismantling.emptyMemories")}</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {activeProject.structureMemory.map((entry, idx) => (
+            <li key={`${activeProject.id}-mem-${idx}`} className="flex items-center gap-2 text-xs">
+              {editingIndex === idx ? (
+                <>
+                  <input
+                    data-testid="dismantling-edit-memory-input"
+                    type="text"
+                    value={editingText}
+                    onChange={(e) => onEditingTextChange(e.target.value)}
+                    className="flex-1 rounded border bg-background px-2 py-1 text-xs"
+                  />
+                  <Button type="button" size="sm" variant="outline" data-testid="dismantling-save-memory-btn" onClick={() => onSaveMemoryEdit(activeProject)}>
+                    {t("bookAnalysis.dismantling.saveMemoryButton")}
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" data-testid="dismantling-cancel-edit-btn" onClick={() => { onEditingIndexChange(null); onEditingTextChange("") }}>
+                    {t("bookAnalysis.dismantling.cancelEditButton")}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <span className="flex-1">{entry}</span>
+                  <Button type="button" size="sm" variant="ghost" data-testid={`dismantling-edit-memory-${idx}`} onClick={() => { onEditingIndexChange(idx); onEditingTextChange(entry) }}>
+                    {t("bookAnalysis.dismantling.editMemoryButton")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid={`dismantling-delete-memory-${idx}`}
+                    onClick={() => onUpdateProject(activeProject, (project) => ({ ...project, structureMemory: project.structureMemory.filter((_, i) => i !== idx) }))}
+                  >
+                    {t("bookAnalysis.dismantling.deleteMemoryButton")}
+                  </Button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 interface BookAnalysisDismantlingPanelProps {
   library: DismantlingLibrary
   projectOpen: boolean
   onSaveLibrary?: (next: DismantlingLibrary) => Promise<void> | void
 }
 
-function BookAnalysisDismantlingPanel({
-  library,
-  projectOpen,
-  onSaveLibrary,
-}: BookAnalysisDismantlingPanelProps) {
+function BookAnalysisDismantlingPanel({ library, projectOpen, onSaveLibrary }: BookAnalysisDismantlingPanelProps) {
   const { t } = useTranslation()
   const [projectTitleInput, setProjectTitleInput] = useState("")
   const [sourceText, setSourceText] = useState("")
@@ -77,8 +228,7 @@ function BookAnalysisDismantlingPanel({
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const [editingText, setEditingText] = useState("")
 
-  const activeProject =
-    library.projects.find((item) => item.id === library.selectedProjectId) ?? library.projects[0]
+  const activeProject = library.projects.find((item) => item.id === library.selectedProjectId) ?? library.projects[0]
   const directivePreview = buildEnabledDismantlingDirective(library, DISMANTLING_DIRECTIVE_MAX_CHARS)
 
   const persistLibrary = (next: DismantlingLibrary) => {
@@ -86,46 +236,24 @@ function BookAnalysisDismantlingPanel({
     void onSaveLibrary(normalizeDismantlingLibrary(next))
   }
 
-  const updateProjectOrCreate = (
-    updater: (project: DismantlingProject) => DismantlingProject,
-  ) => {
+  const updateProjectOrCreate = (updater: (project: DismantlingProject) => DismantlingProject) => {
     const now = Date.now()
     if (activeProject) {
       const updated = updater({ ...activeProject, updatedAt: now })
-      persistLibrary({
-        ...library,
-        projects: library.projects.map((item) => (item.id === updated.id ? updated : item)),
-        selectedProjectId: updated.id,
-      })
+      persistLibrary({ ...library, projects: library.projects.map((item) => (item.id === updated.id ? updated : item)), selectedProjectId: updated.id })
       return
     }
     const created = updater({
       id: `dismantling-${now}`,
       title: projectTitleInput.trim() || t("bookAnalysis.dismantling.defaultTitle"),
-      createdAt: now,
-      updatedAt: now,
-      chapters: [],
-      analyses: [],
-      structureMemory: [],
-      useInChat: true,
+      createdAt: now, updatedAt: now, chapters: [], analyses: [], structureMemory: [], useInChat: true,
     })
-    persistLibrary({
-      ...library,
-      projects: [...library.projects, created],
-      selectedProjectId: created.id,
-    })
+    persistLibrary({ ...library, projects: [...library.projects, created], selectedProjectId: created.id })
   }
 
-  const updateExistingProject = (
-    target: DismantlingProject,
-    updater: (project: DismantlingProject) => DismantlingProject,
-  ) => {
+  const updateExistingProject = (target: DismantlingProject, updater: (project: DismantlingProject) => DismantlingProject) => {
     const updated = updater({ ...target, updatedAt: Date.now() })
-    persistLibrary({
-      ...library,
-      projects: library.projects.map((item) => (item.id === target.id ? updated : item)),
-      selectedProjectId: target.id,
-    })
+    persistLibrary({ ...library, projects: library.projects.map((item) => (item.id === target.id ? updated : item)), selectedProjectId: target.id })
   }
 
   const handleImportText = () => {
@@ -136,18 +264,9 @@ function BookAnalysisDismantlingPanel({
     const nextProject: DismantlingProject = {
       id: allocateUniqueDismantlingId(now, library.projects),
       title: allocateUniqueDismantlingTitle(baseTitle, library.projects),
-      createdAt: now,
-      updatedAt: now,
-      chapters,
-      analyses: [],
-      structureMemory: [],
-      useInChat: true,
+      createdAt: now, updatedAt: now, chapters, analyses: [], structureMemory: [], useInChat: true,
     }
-    persistLibrary({
-      ...library,
-      projects: [...library.projects, nextProject],
-      selectedProjectId: nextProject.id,
-    })
+    persistLibrary({ ...library, projects: [...library.projects, nextProject], selectedProjectId: nextProject.id })
     setSourceText("")
     setProjectTitleInput("")
     setEditingIndex(null)
@@ -159,17 +278,7 @@ function BookAnalysisDismantlingPanel({
     const now = Date.now()
     updateProjectOrCreate((project) => ({
       ...project,
-      analyses: [
-        ...project.analyses,
-        {
-          id: `analysis-${now}`,
-          chapterIds: project.chapters.map((chapter) => chapter.id),
-          title: project.title,
-          createdAt: now,
-          markdown: analysisMarkdown,
-          structureMemory: extracted,
-        },
-      ],
+      analyses: [...project.analyses, { id: `analysis-${now}`, chapterIds: project.chapters.map((chapter) => chapter.id), title: project.title, createdAt: now, markdown: analysisMarkdown, structureMemory: extracted }],
       structureMemory: mergeUniqueEntries(project.structureMemory, extracted),
     }))
     setAnalysisMarkdown("")
@@ -178,20 +287,14 @@ function BookAnalysisDismantlingPanel({
   const handleAddMemory = () => {
     const entry = memoryInput.trim()
     if (!entry) return
-    updateProjectOrCreate((project) => ({
-      ...project,
-      structureMemory: mergeUniqueEntries(project.structureMemory, [entry]),
-    }))
+    updateProjectOrCreate((project) => ({ ...project, structureMemory: mergeUniqueEntries(project.structureMemory, [entry]) }))
     setMemoryInput("")
   }
 
   const handleSaveMemoryEdit = (target: DismantlingProject) => {
     const nextText = editingText.trim()
     if (!nextText) return
-    updateExistingProject(target, (project) => ({
-      ...project,
-      structureMemory: project.structureMemory.map((item, idx) => (idx === editingIndex ? nextText : item)),
-    }))
+    updateExistingProject(target, (project) => ({ ...project, structureMemory: project.structureMemory.map((item, idx) => (idx === editingIndex ? nextText : item)) }))
     setEditingIndex(null)
     setEditingText("")
   }
@@ -206,246 +309,64 @@ function BookAnalysisDismantlingPanel({
   }
 
   return (
-    <section
-      data-testid="book-analysis-dismantling-panel"
-      className="space-y-4 rounded-lg border bg-card p-4 text-left"
-    >
+    <section data-testid="book-analysis-dismantling-panel" className="space-y-4 rounded-lg border bg-card p-4 text-left">
       <div>
         <h4 className="text-sm font-semibold">{t("bookAnalysis.dismantling.title")}</h4>
         <p className="mt-1 text-xs text-muted-foreground">{t("bookAnalysis.dismantling.subtitle")}</p>
       </div>
-
       {!projectOpen ? (
-        <p data-testid="dismantling-no-project-hint" className="text-xs text-muted-foreground">
-          {t("bookAnalysis.dismantling.noProjectHint")}
-        </p>
+        <p data-testid="dismantling-no-project-hint" className="text-xs text-muted-foreground">{t("bookAnalysis.dismantling.noProjectHint")}</p>
       ) : (
         <div className="space-y-4">
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="space-y-2">
-              <label htmlFor="dismantling-project-title" className="block text-xs font-medium">
-                {t("bookAnalysis.dismantling.projectTitleLabel")}
-              </label>
-              <input
-                id="dismantling-project-title"
-                data-testid="dismantling-project-title-input"
-                type="text"
-                value={projectTitleInput}
-                onChange={(e) => setProjectTitleInput(e.target.value)}
-                placeholder={t("bookAnalysis.dismantling.projectTitlePlaceholder")}
-                className="w-full rounded-md border bg-background px-3 py-1.5 text-xs"
-              />
-              <label htmlFor="dismantling-source-text" className="block text-xs font-medium">
-                {t("bookAnalysis.dismantling.sourceTextLabel")}
-              </label>
-              <textarea
-                id="dismantling-source-text"
-                data-testid="dismantling-source-text-input"
-                value={sourceText}
-                onChange={(e) => setSourceText(e.target.value)}
-                placeholder={t("bookAnalysis.dismantling.sourceTextPlaceholder")}
-                className="min-h-[84px] w-full rounded-md border bg-background px-3 py-2 text-xs"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="dismantling-import-text-btn"
-                onClick={handleImportText}
-              >
-                {t("bookAnalysis.dismantling.importTextButton")}
-              </Button>
-            </div>
-
-            <div className="space-y-2">
-              <label htmlFor="dismantling-analysis-markdown" className="block text-xs font-medium">
-                {t("bookAnalysis.dismantling.analysisMarkdownLabel")}
-              </label>
-              <textarea
-                id="dismantling-analysis-markdown"
-                data-testid="dismantling-markdown-input"
-                value={analysisMarkdown}
-                onChange={(e) => setAnalysisMarkdown(e.target.value)}
-                placeholder={t("bookAnalysis.dismantling.analysisMarkdownPlaceholder")}
-                className="min-h-[84px] w-full rounded-md border bg-background px-3 py-2 text-xs"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="dismantling-extract-markdown-btn"
-                onClick={handleExtractFromMarkdown}
-              >
-                {t("bookAnalysis.dismantling.extractFromMarkdownButton")}
-              </Button>
-            </div>
-          </div>
-
+          <DismantlingImportInputs
+            projectTitleInput={projectTitleInput}
+            sourceText={sourceText}
+            analysisMarkdown={analysisMarkdown}
+            onProjectTitleChange={setProjectTitleInput}
+            onSourceTextChange={setSourceText}
+            onAnalysisMarkdownChange={setAnalysisMarkdown}
+            onImportText={handleImportText}
+            onExtractFromMarkdown={handleExtractFromMarkdown}
+          />
           {library.projects.length > 0 ? (
             <div className="flex flex-wrap items-center gap-2">
               {library.projects.map((project) => (
                 <div key={project.id} className="inline-flex items-center gap-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={activeProject?.id === project.id ? "default" : "outline"}
-                    data-testid={`dismantling-project-${project.id}`}
-                    onClick={() => {
-                      setEditingIndex(null)
-                      persistLibrary({ ...library, selectedProjectId: project.id })
-                    }}
-                  >
+                  <Button type="button" size="sm" variant={activeProject?.id === project.id ? "default" : "outline"} data-testid={`dismantling-project-${project.id}`} onClick={() => { setEditingIndex(null); persistLibrary({ ...library, selectedProjectId: project.id }) }}>
                     {project.title}
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    data-testid={`dismantling-delete-project-${project.id}`}
-                    onClick={() => handleDeleteProject(project.id)}
-                  >
+                  <Button type="button" size="sm" variant="ghost" data-testid={`dismantling-delete-project-${project.id}`} onClick={() => handleDeleteProject(project.id)}>
                     {t("bookAnalysis.dismantling.deleteProjectButton")}
                   </Button>
                 </div>
               ))}
             </div>
           ) : null}
-
           <div className="space-y-2">
-            <label htmlFor="dismantling-memory-input" className="block text-xs font-medium">
-              {t("bookAnalysis.dismantling.memoryInputLabel")}
-            </label>
+            <label htmlFor="dismantling-memory-input" className="block text-xs font-medium">{t("bookAnalysis.dismantling.memoryInputLabel")}</label>
             <div className="flex gap-2">
-              <input
-                id="dismantling-memory-input"
-                data-testid="dismantling-memory-input"
-                type="text"
-                value={memoryInput}
-                onChange={(e) => setMemoryInput(e.target.value)}
-                placeholder={t("bookAnalysis.dismantling.memoryInputPlaceholder")}
-                className="flex-1 rounded-md border bg-background px-3 py-1.5 text-xs"
-              />
-              <Button
-                type="button"
-                size="sm"
-                data-testid="dismantling-add-memory-btn"
-                onClick={handleAddMemory}
-              >
-                {t("bookAnalysis.dismantling.addMemoryButton")}
-              </Button>
+              <input id="dismantling-memory-input" data-testid="dismantling-memory-input" type="text" value={memoryInput} onChange={(e) => setMemoryInput(e.target.value)} placeholder={t("bookAnalysis.dismantling.memoryInputPlaceholder")} className="flex-1 rounded-md border bg-background px-3 py-1.5 text-xs" />
+              <Button type="button" size="sm" data-testid="dismantling-add-memory-btn" onClick={handleAddMemory}>{t("bookAnalysis.dismantling.addMemoryButton")}</Button>
             </div>
           </div>
-
           {activeProject ? (
-            <div className="space-y-3 rounded-md border bg-muted/20 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium">
-                  {activeProject.title} · {t("bookAnalysis.dismantling.importedChaptersCount", { count: activeProject.chapters.length })}
-                </span>
-                <label className="inline-flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    data-testid="dismantling-use-in-chat-toggle"
-                    checked={Boolean(activeProject.useInChat)}
-                    onChange={() =>
-                      updateExistingProject(activeProject, (project) => ({
-                        ...project,
-                        useInChat: !project.useInChat,
-                      }))
-                    }
-                  />
-                  <span>{t("bookAnalysis.dismantling.useInChatLabel")}</span>
-                </label>
-              </div>
-
-              {activeProject.structureMemory.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t("bookAnalysis.dismantling.emptyMemories")}</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {activeProject.structureMemory.map((entry, idx) => (
-                    <li key={`${activeProject.id}-mem-${idx}`} className="flex items-center gap-2 text-xs">
-                      {editingIndex === idx ? (
-                        <>
-                          <input
-                            data-testid="dismantling-edit-memory-input"
-                            type="text"
-                            value={editingText}
-                            onChange={(e) => setEditingText(e.target.value)}
-                            className="flex-1 rounded border bg-background px-2 py-1 text-xs"
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            data-testid="dismantling-save-memory-btn"
-                            onClick={() => handleSaveMemoryEdit(activeProject)}
-                          >
-                            {t("bookAnalysis.dismantling.saveMemoryButton")}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            data-testid="dismantling-cancel-edit-btn"
-                            onClick={() => {
-                              setEditingIndex(null)
-                              setEditingText("")
-                            }}
-                          >
-                            {t("bookAnalysis.dismantling.cancelEditButton")}
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          <span className="flex-1">{entry}</span>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            data-testid={`dismantling-edit-memory-${idx}`}
-                            onClick={() => {
-                              setEditingIndex(idx)
-                              setEditingText(entry)
-                            }}
-                          >
-                            {t("bookAnalysis.dismantling.editMemoryButton")}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            data-testid={`dismantling-delete-memory-${idx}`}
-                            onClick={() =>
-                              updateExistingProject(activeProject, (project) => ({
-                                ...project,
-                                structureMemory: project.structureMemory.filter((_, i) => i !== idx),
-                              }))
-                            }
-                          >
-                            {t("bookAnalysis.dismantling.deleteMemoryButton")}
-                          </Button>
-                        </>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <DismantlingActiveProjectCard
+              activeProject={activeProject}
+              editingIndex={editingIndex}
+              editingText={editingText}
+              onEditingIndexChange={setEditingIndex}
+              onEditingTextChange={setEditingText}
+              onSaveMemoryEdit={handleSaveMemoryEdit}
+              onUpdateProject={updateExistingProject}
+            />
           ) : (
             <p className="text-xs text-muted-foreground">{t("bookAnalysis.dismantling.emptyProjects")}</p>
           )}
-
           <div className="space-y-1">
             <div className="text-xs font-medium">
-              {t("bookAnalysis.dismantling.directivePreviewLabel", {
-                count: directivePreview.length,
-                max: DISMANTLING_DIRECTIVE_MAX_CHARS,
-              })}
+              {t("bookAnalysis.dismantling.directivePreviewLabel", { count: directivePreview.length, max: DISMANTLING_DIRECTIVE_MAX_CHARS })}
             </div>
-            <pre
-              data-testid="dismantling-directive-preview"
-              className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground"
-            >
+            <pre data-testid="dismantling-directive-preview" className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-xs text-muted-foreground">
               {directivePreview || t("bookAnalysis.dismantling.directivePreviewEmpty")}
             </pre>
           </div>

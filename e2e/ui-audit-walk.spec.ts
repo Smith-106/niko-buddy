@@ -411,7 +411,8 @@ test.describe("UI 审计走查", () => {
     const errors = collectErrors(page)
     await page.goto("/")
     await page.waitForSelector("#root", { state: "attached" })
-    // 首上手屏：先截图再进入主工作区
+    // 首上手屏：先做 5 主题 axe 审计与截图，再进入主工作区（D8.3）
+    const welcomeAxeFailures = await collectSeriousAxeAcrossThemes(page, "view:00-welcome")
     await page.screenshot({ path: path.join(SHOT_DIR, "00-welcome.png"), fullPage: false })
     await page.getByRole("button", { name: "小说目录" }).click()
     await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
@@ -419,7 +420,7 @@ test.describe("UI 审计走查", () => {
     await assertUsageGuideClearOfSettings(page)
 
     const metrics: ViewMetrics[] = []
-    const axeFailures: string[] = []
+    const axeFailures: string[] = [...welcomeAxeFailures]
     for (const view of SIDEBAR_VIEWS) {
       const btn = page.locator(`[data-view="${view}"]`)
       await expect(btn).toBeVisible()
@@ -608,5 +609,85 @@ test.describe("UI 审计走查", () => {
       worldLibraryRegionRatio !== null && worldLibraryRegionRatio >= 0.48,
       `worldLibrary-1440-130-paper mainRegionWidthRatio=${worldLibraryRegionRatio ?? "null"} should be >= 0.48`,
     ).toBe(true)
+  })
+
+  test("D8.1 & D8.3：forced-colors 焦点环可见性 + WelcomeWizard 引导全流程与重置", async ({ page }) => {
+    test.setTimeout(90_000)
+    await page.addInitScript(MOCK_INIT)
+    const errors = collectErrors(page)
+
+    await page.goto("/")
+    await page.waitForSelector("#root", { state: "attached" })
+    await expect(page.getByRole("button", { name: "小说目录" })).toBeVisible({ timeout: 15_000 })
+
+    // 1. D8.3: emulate Windows High Contrast (forced-colors: active) and verify focus-visible outline
+    //    beats Tailwind @layer utilities (.outline-none / focus-visible:outline-none) on real <Button>
+    await page.emulateMedia({ forcedColors: "active" })
+    const openBtn = page.getByRole("button", { name: "小说目录" })
+    await openBtn.focus()
+    // Trigger keyboard focus-visible via Tab traversal
+    await page.keyboard.press("Tab")
+    const forcedFocusCheck = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null
+      if (!el) return { tag: null, outlineStyle: "none", outlineWidth: "0px" }
+      const cs = getComputedStyle(el)
+      return {
+        tag: el.tagName,
+        outlineStyle: cs.outlineStyle,
+        outlineWidth: cs.outlineWidth,
+        matchesFocusVisible: el.matches(":focus-visible"),
+      }
+    })
+    expect(forcedFocusCheck.matchesFocusVisible, `activeElement=${forcedFocusCheck.tag}`).toBe(true)
+    expect(forcedFocusCheck.outlineStyle, `forced-colors outlineStyle=${forcedFocusCheck.outlineStyle}`).not.toBe("none")
+    expect(parseFloat(forcedFocusCheck.outlineWidth)).toBeGreaterThanOrEqual(2)
+    await page.emulateMedia({ forcedColors: "none" })
+
+    // 2. D8.1: Exercise WelcomeWizard mode switch + skip vs complete + funnel persistence + reset end-to-end
+    const expandBtn = page.getByTestId("welcome-wizard-expand")
+    if (await expandBtn.isVisible().catch(() => false)) {
+      await expandBtn.click()
+    }
+    await expect(page.getByTestId("welcome-wizard")).toBeVisible()
+    await expect(page.getByTestId("welcome-wizard-panel-step-1")).toBeVisible()
+    // D8.1 & D8.3: verify expanded WelcomeWizard touch targets (>=24px), accessible names, and ARIA groups
+    const wizardA11y = await page.evaluate(evaluateScopeA11yInBrowser, "view-content" as const)
+    expect(wizardA11y.small, "WelcomeWizard small touch targets (<24x24)").toEqual([])
+    expect(wizardA11y.unnamed, "WelcomeWizard unnamed interactive controls").toEqual([])
+    expect(wizardA11y.iconOnlyWithoutLabel, "WelcomeWizard icon-only controls without label").toEqual([])
+    // Verify novel <-> wiki dual mode switch
+    await page.getByTestId("welcome-wizard-mode-wiki").click()
+    await expect(page.getByTestId("welcome-wizard-mode-wiki")).toHaveAttribute("aria-pressed", "true")
+    await page.getByTestId("welcome-wizard-mode-novel").click()
+    await expect(page.getByTestId("welcome-wizard-mode-novel")).toHaveAttribute("aria-pressed", "true")
+    // Skip on Step 1 -> records skippedCount=1, completedCount undefined
+    await page.getByTestId("welcome-wizard-skip").click()
+    await expect(page.getByTestId("welcome-wizard")).toBeHidden()
+    const afterSkip = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("niko-buddy-welcome-wizard-funnel") ?? "null"),
+    )
+    expect(afterSkip?.skippedCount).toBe(1)
+    expect(afterSkip?.completedAt).toBeUndefined()
+    // Re-expand, walk Step 1 -> 2 -> 3, and finish -> records completedCount=1
+    await page.getByTestId("welcome-wizard-expand").click()
+    await expect(page.getByTestId("welcome-wizard")).toBeVisible()
+    await page.getByTestId("welcome-wizard-next").click()
+    await expect(page.getByTestId("welcome-wizard-panel-step-2")).toBeVisible()
+    await page.getByTestId("welcome-wizard-next").click()
+    await expect(page.getByTestId("welcome-wizard-panel-step-3")).toBeVisible()
+    await page.getByTestId("welcome-wizard-finish").click()
+    await expect(page.getByTestId("welcome-wizard")).toBeHidden()
+    const afterComplete = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("niko-buddy-welcome-wizard-funnel") ?? "null"),
+    )
+    expect(afterComplete?.completedCount).toBe(1)
+    expect(afterComplete?.skippedCount).toBe(1)
+    expect(afterComplete?.visitedSteps).toEqual([0, 1, 2])
+    await page.getByTestId("welcome-wizard-expand").click()
+    await expect(page.getByTestId("welcome-wizard")).toBeVisible()
+    await page.getByTestId("welcome-wizard-reset").click()
+    await expect(page.getByTestId("welcome-wizard-panel-step-1")).toBeVisible()
+
+    expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])
   })
 })

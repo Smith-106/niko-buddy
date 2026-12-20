@@ -312,7 +312,7 @@ function ExternalControlSessionBadges({
   )
 }
 
-export function ExternalControlSessionRow({
+function ExternalControlSessionRow({
   session,
   busy,
   onToggleAuto,

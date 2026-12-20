@@ -206,7 +206,12 @@ export async function initAnalytics(): Promise<void> {
           window.clearInterval(heartbeatTimer)
           heartbeatTimer = null
         }
-        // 使用 sendBeacon 确保关闭时请求能发出，发送前强制过 SSRF URL 校验
+        if (isTauri()) {
+          // D4.3: Tauri WebView CSP restricts connect-src to self; route close telemetry via Rust safe_http_request.
+          void sendAnalytics("/close", cachedUUID, epoch)
+          return
+        }
+        // 非 Tauri 浏览器环境使用 sendBeacon 确保关闭时请求能发出，发送前强制过 SSRF URL 校验
         const blob = new Blob(
           [JSON.stringify({ uuid: cachedUUID })],
           { type: "application/json" },

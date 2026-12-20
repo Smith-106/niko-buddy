@@ -25,7 +25,7 @@ pub(crate) enum Access {
     Write,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Grant {
     OpenFile(PathBuf),
@@ -43,7 +43,7 @@ pub(crate) struct AppDirs {
     pub user_assets_root: Option<PathBuf>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScopeConfig {
     pub project_roots: Vec<PathBuf>,
@@ -101,8 +101,9 @@ static SCOPE_STATE: Mutex<ScopeState> = Mutex::new(ScopeState {
 static SCOPE_SNAPSHOT: RwLock<Option<Arc<ResolvedScopeSnapshot>>> = RwLock::new(None);
 
 /// 即使位于 `user_assets_root` 内也绝对禁止读写的安全真源文件名或内部目录名。
-const USER_ASSETS_BLOCKED_NAMES: [&str; 7] = [
+const USER_ASSETS_BLOCKED_NAMES: [&str; 8] = [
     "trusted-workspaces.json",
+    "trusted-publishers.json",
     "app-state.json",
     "mcp-stdio-registry.json",
     ".rust-internal",
@@ -325,6 +326,16 @@ fn path_hits_git_dir(comps: &[NormComponent]) -> bool {
     })
 }
 
+fn path_hits_trusted_publishers_file(comps: &[NormComponent]) -> bool {
+    comps.iter().any(|comp| {
+        matches!(
+            comp,
+            NormComponent::Normal(seg)
+                if cleaned_segment(seg).eq_ignore_ascii_case("trusted-publishers.json")
+        )
+    })
+}
+
 fn rel_hits_blocked_security_truth(rel: &[NormComponent]) -> bool {
     rel.iter().any(|comp| {
         let NormComponent::Normal(seg) = comp else {
@@ -338,7 +349,7 @@ fn rel_hits_blocked_security_truth(rel: &[NormComponent]) -> bool {
 }
 
 /// 纯策略裁决函数：按 7 步优先级验证 `path` 的 `access` 请求是否处于授权作用域内。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<(), String> {
     let denied = || Err(format!("FS_SCOPE_DENIED: '{}'", path.display()));
 
@@ -350,8 +361,10 @@ pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<()
         return denied();
     }
 
-    // 纵深防御：禁止通过写入接口改写 `.git` 目录（防止篡改 hooks / config）。
-    if matches!(access, Access::Write) && path_hits_git_dir(&target_comps) {
+    // 纵深防御：禁止通过写入接口改写 `.git` 目录或技能发布者信任库 `trusted-publishers.json`。
+    if matches!(access, Access::Write)
+        && (path_hits_git_dir(&target_comps) || path_hits_trusted_publishers_file(&target_comps))
+    {
         return denied();
     }
 
@@ -623,8 +636,10 @@ fn check_with_snapshot(
         return denied();
     }
 
-    // 纵深防御：禁止通过写入接口改写 `.git` 目录（防止篡改 hooks / config）。
-    if matches!(access, Access::Write) && path_hits_git_dir(&target_comps) {
+    // 纵深防御：禁止通过写入接口改写 `.git` 目录或技能发布者信任库 `trusted-publishers.json`。
+    if matches!(access, Access::Write)
+        && (path_hits_git_dir(&target_comps) || path_hits_trusted_publishers_file(&target_comps))
+    {
         return denied();
     }
 
@@ -1918,8 +1933,13 @@ mod tests {
         let asset_file = late_assets.join("avatar.png");
         fs::write(&asset_file, b"png").unwrap();
         let blocked_truth = late_assets.join("trusted-workspaces.json");
+        let blocked_publishers = late_assets.join("trusted-publishers.json");
+        let proj_publishers = proj.join("trusted-publishers.json");
         assert!(check_with_snapshot(&asset_file, Access::Write, &snap_before).is_ok());
         assert!(check_with_snapshot(&blocked_truth, Access::Read, &snap_before).is_err());
+        assert!(check_with_snapshot(&blocked_publishers, Access::Read, &snap_before).is_err());
+        assert!(check_with_snapshot(&blocked_publishers, Access::Write, &snap_before).is_err());
+        assert!(check_with_snapshot(&proj_publishers, Access::Write, &snap_before).is_err());
 
         let snap_after = build_scope_snapshot(&app_dirs, &state, false);
         assert!(snap_after

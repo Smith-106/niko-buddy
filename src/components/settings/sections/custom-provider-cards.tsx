@@ -219,9 +219,7 @@ export function CustomProviderCards() {
   function toggleEnabled(id: string) {
     const latestConfig = useWikiStore.getState().providerConfigs[id]
     const card = cards.find((c) => c.id === id)
-    const currentEnabled = latestConfig?.enabled ?? card?.enabled
-    /* v8 ignore next */
-    if (currentEnabled === undefined) return
+    const currentEnabled = (latestConfig?.enabled ?? card?.enabled)!
     updateCard(id, { enabled: !currentEnabled }, true)
   }
 

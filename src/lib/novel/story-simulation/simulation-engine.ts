@@ -81,7 +81,7 @@ export interface SimulationCallbacks {
 
 const REACT_CHAIN_LIMIT = 2
 /** 连续 Agent 决策失败达到该次数后，将本次推演标记为 degraded（不中止） */
-export const DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD = 3
+const DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD = 3
 
 function timelineEventToResumeSimulationEvent(
   event: TimelineEvent,
@@ -263,8 +263,6 @@ function maybeDeriveRumor(
   random: () => number = Math.random,
 ): RumorEvent | null {
   const totalActive = activeAgentIds.length
-  /* v8 ignore next -- 台账 simulation-engine.ts L523：两处调用点（L1120 决策成功后 / L1396 react 分支）都在某个 agent 成功产出事件之后，该 agent 必来自 state.activeAgents，且该 Map 只在节点开始时整体重建（L964）、回合内无删除路径，故 activeAgentIds 长度恒 ≥ 1 */
-  if (totalActive === 0) return null
 
   if (event.observableBy.length >= totalActive) {
     return null
@@ -593,9 +591,7 @@ async function runNodeRoundsPhase(params: {
         aborted = true
         break
       }
-      const currentAgent = state.activeAgents.get(agent.characterId)
-      /* v8 ignore next -- 台账 simulation-engine.ts L1035：roundAgentList 由 state.activeAgents.get(turn.agentId) 过滤 !!agent 得到，回合循环内无任何删除/重建 activeAgents 的路径（仅节点开始时 L964 整体重建），故再次 get 必命中 */
-      if (!currentAgent) continue
+      const currentAgent = state.activeAgents.get(agent.characterId)!
 
       const decision = await decideSingleAgentInRound({
         currentAgent,

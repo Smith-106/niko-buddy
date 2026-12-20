@@ -87,12 +87,12 @@ describe("REV2-034: book-optimization/schema.ts pure leaf SSOT", () => {
   it("is consumed as the single SSOT by both drafts.ts and novel-session-status-validation.ts", () => {
     const draftsSource = fs.readFileSync(path.join(CURRENT_DIR, "drafts.ts"), "utf-8")
     const validationSource = fs.readFileSync(
-      path.join(CURRENT_DIR, "..", "novel-session-status-validation.ts"),
+      path.join(CURRENT_DIR, "..", "pipeline", "novel-session-status-validation.ts"),
       "utf-8",
     )
     expect(draftsSource).toContain('from "./schema"')
     expect(draftsSource).not.toContain("bookOptimizationDraftGateSnapshotSchema")
-    expect(validationSource).toContain('from "./book-optimization/schema"')
+    expect(validationSource).toContain('from "../book-optimization/schema"')
     expect(validationSource).not.toContain("bookOptimizationGateSnapshotLoadSchema")
   })
 })

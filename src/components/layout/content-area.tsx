@@ -245,298 +245,122 @@ function renderExtendedStudioView(activeView: string) {
   }
 }
 
+function renderPrimaryWorkspaceView(
+  activeView: string,
+  novelMode: boolean,
+  projectId: string,
+  projectPath: string,
+): React.ReactNode | null {
+  switch (activeView) {
+    case "settings":
+      return <Suspense fallback={<LoadingView />}><SettingsView /></Suspense>
+    case "sources":
+      return <Suspense fallback={<LoadingView />}><SourcesView /></Suspense>
+    case "search":
+      return <Suspense fallback={<LoadingView />}><SearchView /></Suspense>
+    case "soul":
+      return <Suspense fallback={<LoadingView />}><SoulView /></Suspense>
+    case "storySimulation":
+      return <Suspense fallback={<LoadingView />}><StorySimulationView /></Suspense>
+    case "skillLibrary":
+    case "writingSkillLibrary":
+    case "skillFavorites":
+      return <Suspense fallback={<LoadingView />}><UnifiedSkillLibraryView /></Suspense>
+    case "lint":
+      return <Suspense fallback={<LoadingView />}>{novelMode ? <MemoryCenterView /> : <LintView />}</Suspense>
+    case "graph":
+      return <Suspense fallback={<LoadingView />}><GraphView /></Suspense>
+    case "reviewCenter":
+      return <Suspense fallback={<LoadingView />}><ReviewCenterView /></Suspense>
+    case "bookAnalysis":
+      return <Suspense fallback={<LoadingView />}><BookAnalysisView /></Suspense>
+    case "backupExport":
+      return <Suspense fallback={<LoadingView />}><BackupExportView /></Suspense>
+    case "diagnosticsCenter":
+      return <Suspense fallback={<LoadingView />}><DiagnosticsCenterView /></Suspense>
+    case "canonEditor":
+      return <Suspense fallback={<LoadingView />}><CanonEditor projectId={projectPath} /></Suspense>
+    case "director":
+      return <Suspense fallback={<LoadingView />}><DirectorView projectId={projectPath} /></Suspense>
+    case "moduleHeatmap":
+      return <Suspense fallback={<LoadingView />}><ModuleHeatmapView projectId={projectId} /></Suspense>
+    case "pipelineMotion":
+      return <Suspense fallback={<LoadingView />}><PipelineMotionView projectPath={projectPath} /></Suspense>
+    case "liveExecution":
+      return <Suspense fallback={<LoadingView />}><LiveExecutionView projectPath={projectPath} /></Suspense>
+    case "followUpCenter":
+      return <Suspense fallback={<LoadingView />}><FollowupCenterView projectPath={projectPath} /></Suspense>
+    default:
+      return null
+  }
+}
+
+function renderCreativeStudioView(
+  activeView: string,
+  projectId: string,
+  projectPath: string,
+): React.ReactNode {
+  switch (activeView) {
+    case "creativeHub":
+      return <Suspense fallback={<LoadingView />}><CreativeHubView projectPath={projectPath} /></Suspense>
+    case "bookshelf":
+      return <Suspense fallback={<LoadingView />}><BookshelfView projectPath={projectPath} /></Suspense>
+    case "genreLibrary":
+      return <Suspense fallback={<LoadingView />}><GenreLibraryView projectPath={projectPath} /></Suspense>
+    case "storyModeLibrary":
+      return <Suspense fallback={<LoadingView />}><StoryModeLibraryView projectPath={projectPath} /></Suspense>
+    case "titleStudio":
+      return <Suspense fallback={<LoadingView />}><TitleStudioView projectPath={projectPath} /></Suspense>
+    case "styleEngine":
+      return <Suspense fallback={<LoadingView />}><StyleEngineView projectPath={projectPath} /></Suspense>
+    case "antiAiRules":
+      return <Suspense fallback={<LoadingView />}><AntiAiRulesView projectPath={projectPath} /></Suspense>
+    case "modelRoutes":
+      return <Suspense fallback={<LoadingView />}><ModelRoutesView projectPath={projectPath} /></Suspense>
+    case "mcpManager":
+      return <Suspense fallback={<LoadingView />}><McpManagerView projectPath={projectPath} /></Suspense>
+    case "antigravityAcp":
+      return <Suspense fallback={<LoadingView />}><AntigravityAcpView /></Suspense>
+    case "workflowEditor":
+      return <Suspense fallback={<LoadingView />}><WorkflowEditorView projectPath={projectPath} /></Suspense>
+    case "marketRadar":
+      return <Suspense fallback={<LoadingView />}><MarketRadarView projectPath={projectPath} /></Suspense>
+    case "help":
+      return <Suspense fallback={<LoadingView />}><HelpView projectPath={projectPath} /></Suspense>
+    case "exportCenter":
+      return <Suspense fallback={<LoadingView />}><ExportCenterView projectPath={projectPath} /></Suspense>
+    case "mainControl":
+      return <Suspense fallback={<LoadingView />}><MainControlView projectId={projectId} /></Suspense>
+    case "dataManager":
+      return <Suspense fallback={<LoadingView />}><DataManagerView /></Suspense>
+    case "worldLibrary":
+      return <Suspense fallback={<LoadingView />}><WorldLibraryView /></Suspense>
+    case "knowledgeLibrary":
+      return <Suspense fallback={<LoadingView />}><AssetLibraryView projectPath={projectPath} /></Suspense>
+    case "workbench":
+      return <Suspense fallback={<LoadingView />}><WorkbenchView /></Suspense>
+    default:
+      return <Suspense fallback={<LoadingView />}><ChatPanel /></Suspense>
+  }
+}
+
 export function ContentArea() {
   const activeView = useWikiStore((s) => s.activeView)
   const novelMode = useWikiStore((s) => s.novelMode)
   const projectId = useWikiStore((s) => s.project?.id ?? "")
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const showWritingWorkspace = activeView === "wiki" || activeView === "trash"
-  // 计划态视图：已进 union（可被赋值/深链）但功能未实现，渲染如实占位的
-  // PlannedView，而不是落到 default 的聊天面板（语义错误的页面）。
   const showPlannedView = !showWritingWorkspace && isPlannedView(activeView)
   const extendedStudioContent =
     !showWritingWorkspace && !showPlannedView ? renderExtendedStudioView(activeView) : null
 
-  let content: React.ReactNode = null
-  
-  if (showWritingWorkspace) {
-    content = <WritingWorkspace />
-  } else if (showPlannedView) {
-    content = <PlannedView view={activeView} />
-  } else if (extendedStudioContent) {
-    content = extendedStudioContent
-  } else {
-    switch (activeView) {
-      case "settings":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <SettingsView />
-          </Suspense>
-        )
-        break
-      case "sources":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <SourcesView />
-          </Suspense>
-        )
-        break
-      case "search":
-        content = <Suspense fallback={<LoadingView />}><SearchView /></Suspense>
-        break
-      case "soul":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <SoulView />
-          </Suspense>
-        )
-        break
-      case "storySimulation":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <StorySimulationView />
-          </Suspense>
-        )
-        break
-      case "skillLibrary":
-      case "writingSkillLibrary":
-      case "skillFavorites":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <UnifiedSkillLibraryView />
-          </Suspense>
-        )
-        break
-      case "lint":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            {novelMode ? <MemoryCenterView /> : <LintView />}
-          </Suspense>
-        )
-        break
-      case "graph":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <GraphView />
-          </Suspense>
-        )
-        break
-      case "reviewCenter":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <ReviewCenterView />
-          </Suspense>
-        )
-        break
-      case "bookAnalysis":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <BookAnalysisView />
-          </Suspense>
-        )
-        break
-      case "backupExport":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <BackupExportView />
-          </Suspense>
-        )
-        break
-      case "diagnosticsCenter":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <DiagnosticsCenterView />
-          </Suspense>
-        )
-        break
-      case "canonEditor":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <CanonEditor projectId={projectPath} />
-          </Suspense>
-        )
-        break
-      case "director":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <DirectorView projectId={projectPath} />
-          </Suspense>
-        )
-        break
-      case "moduleHeatmap":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <ModuleHeatmapView projectId={projectId} />
-          </Suspense>
-        )
-        break
-      case "pipelineMotion":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <PipelineMotionView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "liveExecution":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <LiveExecutionView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "followUpCenter":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <FollowupCenterView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "creativeHub":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <CreativeHubView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "bookshelf":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <BookshelfView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "genreLibrary":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <GenreLibraryView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "storyModeLibrary":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <StoryModeLibraryView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "titleStudio":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <TitleStudioView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "styleEngine":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <StyleEngineView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "antiAiRules":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <AntiAiRulesView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "modelRoutes":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <ModelRoutesView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "mcpManager":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <McpManagerView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "antigravityAcp":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <AntigravityAcpView />
-          </Suspense>
-        )
-        break
-      case "workflowEditor":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <WorkflowEditorView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "marketRadar":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <MarketRadarView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "help":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <HelpView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "exportCenter":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <ExportCenterView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "mainControl":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <MainControlView projectId={projectId} />
-          </Suspense>
-        )
-        break
-      case "dataManager":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <DataManagerView />
-          </Suspense>
-        )
-        break
-      case "worldLibrary":
-        // 世界设定库工作室（Paper Ink 三栏渐进式书卷门户）：
-        // 统一读写 `.novel/world-blueprint.json`（Check #15 单写手入口 `saveWorldBlueprint` + `bumpDataVersion`）。
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <WorldLibraryView />
-          </Suspense>
-        )
-        break
-      case "knowledgeLibrary":
-        // 资产库可视化（全部库 · 守恒/健康）：数据源 .novel/asset-library/<库>.json，
-        // 零新真源；装载只读，唯一写操作是用户显式点击的关系库迁移；未生成显式空态（不造条目）。
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <AssetLibraryView projectPath={projectPath} />
-          </Suspense>
-        )
-        break
-      case "workbench":
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <WorkbenchView />
-          </Suspense>
-        )
-        break
-      default:
-        content = (
-          <Suspense fallback={<LoadingView />}>
-            <ChatPanel />
-          </Suspense>
-        )
-        break
-    }
-  }
+  const content = showWritingWorkspace
+    ? <WritingWorkspace />
+    : showPlannedView
+      ? <PlannedView view={activeView} />
+      : extendedStudioContent
+        ?? renderPrimaryWorkspaceView(activeView, novelMode, projectId, projectPath)
+        ?? renderCreativeStudioView(activeView, projectId, projectPath)
 
   // F1（Round-1 评估）：内容区单点 ErrorBoundary——任一视图（写作台/设置/图谱/评审/
   // 故事模拟/预览等）渲染崩溃时只降级内容区，不白屏整个应用；key 随视图切换重置。

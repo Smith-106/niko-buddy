@@ -1,7 +1,7 @@
 import { useMemo } from "react"
 import { Activity } from "lucide-react"
 
-import { projectMethodologyUsage } from "@/lib/novel"
+import { projectMethodologyUsage } from "@/lib/novel/control-plane"
 import type { MethodologyProjection } from "@/lib/novel/control-plane"
 
 /**

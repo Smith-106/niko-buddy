@@ -82,14 +82,20 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    loadBookRulesReadOnly: (projectPath: string) => mocks.loadBookRulesReadOnly(projectPath),
+    loadWorldBlueprintReadOnly: (projectPath: string) => mocks.loadWorldBlueprintReadOnly(projectPath),
+  }
+})
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (projectPath: string, chapter: number) =>
       mocks.findChapterFileByNumber(projectPath, chapter),
-    loadBookRulesReadOnly: (projectPath: string) => mocks.loadBookRulesReadOnly(projectPath),
-    loadWorldBlueprintReadOnly: (projectPath: string) => mocks.loadWorldBlueprintReadOnly(projectPath),
   }
 })
 

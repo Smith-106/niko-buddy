@@ -1,5 +1,6 @@
 {
   "bundle": {
-    "resources": ["pdfium/libpdfium.so"]
+    "targets": ["appimage", "deb"],
+    "resources": ["pdfium/libpdfium.so", "../skills"]
   }
 }

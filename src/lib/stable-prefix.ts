@@ -180,7 +180,7 @@ function renderSkillPrompt(skillPrompt: string): string {
 }
 
 /** chat 主组装点（chat-panel-context-assembly.ts）的稳定字段。 */
-export function buildChatStablePrefixFields(input: {
+function buildChatStablePrefixFields(input: {
   novelMode: boolean
   skillPrompt: string
   /** G6：世界规则项目级基线（跨章字节一致）→ 进缓存段。 */
@@ -237,7 +237,7 @@ export function buildLayeredChatStablePrefix(input: {
  * Markdown 提示（这两个字段留空，不进渲染）。第二组装点因此没有独立版本，
  * 不会出现「双轨」。
  */
-export function buildContinueUnfinishedStablePrefixFields(input: {
+function buildContinueUnfinishedStablePrefixFields(input: {
   skillPrompt: string
 }): StablePrefixFields {
   return {

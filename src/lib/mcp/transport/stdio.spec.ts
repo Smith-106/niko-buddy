@@ -1,9 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 import { TauriStdioTransport } from "./stdio"
+import { JsonRpcClient } from "./json-rpc"
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
+}))
+
+const eventListeners = new Map<string, Set<(event: { payload: unknown }) => void>>()
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+    let bucket = eventListeners.get(eventName)
+    if (!bucket) {
+      bucket = new Set()
+      eventListeners.set(eventName, bucket)
+    }
+    bucket.add(handler)
+    return () => {
+      bucket?.delete(handler)
+    }
+  }),
 }))
 
 describe("TauriStdioTransport", () => {
@@ -282,5 +299,51 @@ describe("TauriStdioTransport 登记制与至多一次重试", () => {
       expect(calls).toContainEqual(["mcp_stdio_cancel_request", { pid: 7788, requestId: "42" }]),
     )
     resolveReq('{"jsonrpc":"2.0","id":42,"result":{"late":true}}')
+  })
+
+  it("P1-6: callPipelined 模式下通过 mcp:stdio-notification 实时分发无 id 的 tools/list_changed 通知", async () => {
+    vi.mocked(invoke).mockReset()
+    vi.mocked(listen).mockClear()
+    eventListeners.clear()
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "mcp_stdio_spawn") return 9001
+      if (cmd === "mcp_stdio_request") return '{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
+      if (cmd === "mcp_stdio_kill") return undefined
+      return undefined
+    })
+
+    const received: Array<{ method: string; params?: unknown }> = []
+    const transport = new TauriStdioTransport({ command: "node", args: ["mcp.js"] })
+    const client = new JsonRpcClient(transport, {
+      onNotification: (n) => received.push(n),
+    })
+
+    const res = await client.call("tools/list")
+    expect(res).toEqual({ tools: [] })
+
+    const listeners = eventListeners.get("mcp:stdio-notification")
+    expect(listeners && listeners.size).toBeGreaterThan(0)
+    // Emit notification for unrelated pid (ignored) and matching pid (dispatched)
+    for (const cb of listeners!) {
+      cb({
+        payload: {
+          pid: 1234,
+          line: '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}',
+        },
+      })
+      cb({
+        payload: {
+          pid: 9001,
+          line: '{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"reason":"reload"}}',
+        },
+      })
+    }
+
+    expect(received).toEqual([
+      { method: "notifications/tools/list_changed", params: { reason: "reload" } },
+    ])
+
+    await client.close()
+    expect(eventListeners.get("mcp:stdio-notification")?.size ?? 0).toBe(0)
   })
 })

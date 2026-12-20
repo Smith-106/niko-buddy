@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { CheckCircle2, Loader2, XCircle } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { Label } from "@/components/ui/label"
 import { isTauri } from "@/lib/platform"
 import { getCursorProxyStatus, stopCursorProxy } from "@/lib/cursor-cli-proxy"
@@ -51,7 +51,7 @@ export function ClaudeCliStatusPill() {
     }
     try {
       const r = normalizeDetectResult(
-        await invoke<DetectResult | null>("claude_cli_detect"),
+        await invokeTyped("claude_cli_detect"),
         t("settings.sections.llm.cliStatus.invalidResponse"),
       )
       setResult(r)
@@ -164,7 +164,7 @@ export function CodexCliStatusPill() {
     }
     try {
       const r = normalizeDetectResult(
-        await invoke<DetectResult | null>("codex_cli_detect"),
+        await invokeTyped("codex_cli_detect"),
         t("settings.sections.llm.cliStatus.invalidResponse"),
       )
       setResult(r)
@@ -307,8 +307,6 @@ export function CursorProxyStatusBadge() {
   }
 
   async function handleStop() {
-    /* v8 ignore next -- 台账 llm-provider-cli-pills.tsx L375：停止按钮整体在 `{status?.managed && (...)}` 内渲染（L457），status?.managed 为假时无按钮 */
-    if (!status?.managed) return
     setStopping(true)
     try {
       await stopCursorProxy()

@@ -17,13 +17,9 @@ import { PlanningPanel } from "./planning-panel"
 import { ChatModelSelector } from "./chat-model-selector"
 import { useChatStore, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  injectDeAiDirective,
-  loadNovelSessionStatus,
-  resolveChapterLengthSpec,
-  resolveInterruptedSessionResumeCheckpoint,
-  subscribeStatusJson,
-} from "@/lib/novel"
+import { resolveChapterLengthSpec } from "@/lib/novel/chapter"
+import { loadNovelSessionStatus, resolveInterruptedSessionResumeCheckpoint, subscribeStatusJson } from "@/lib/novel/control-plane"
+import { injectDeAiDirective } from "@/lib/novel/de-ai"
 import type { SessionContextSummary } from "@/lib/novel/memory"
 import type { ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { normalizePath } from "@/lib/path-utils"
@@ -156,8 +152,6 @@ function useNovelStatusSync(projectPath: string | undefined) {
   useEffect(() => {
     const pp = projectPath ? normalizePath(projectPath) : null
     if (!pp) return
-    /* v8 ignore next -- 台账 chat-panel.tsx L426：subscribeStatusJson 是静态 ESM 导入绑定，typeof 恒为 "function"（该分支是旧 mock 兼容护栏，见同段注释） */
-    if (typeof subscribeStatusJson !== "function") return
     let disposed = false
     let unlisten: (() => void) | undefined
     void subscribeStatusJson(pp, async () => {
@@ -221,15 +215,13 @@ function useChatDraftHandlers(params: {
   const chapterSaveInFlight = useRef(false)
 
   const getLatestAssistantDraftContext = useCallback(() => {
-    /* v8 ignore next */
-    if (!activeConversationId) return null
     const assistantMessage = [...activeMessages].reverse().find(
       (message) => message.role === "assistant" && !message.discarded,
     )
     if (!assistantMessage) return null
     return {
       assistantMessage,
-      conversationId: activeConversationId,
+      conversationId: activeConversationId!,
       userRequest: findPreviousUserRequest(activeMessages, assistantMessage.id)?.trim() || "",
     }
   }, [activeConversationId, activeMessages])
@@ -737,12 +729,12 @@ function useChatMessageRenderer(params: {
   isStreaming: boolean
   novelMode: boolean
   projectPath: string | null
-  handleRegenerate: () => void
-  handleSaveAsChapter: (content: string) => void
-  handleReviewDraft: (content: string) => void
+  handleRegenerate: () => void | Promise<void>
+  handleSaveAsChapter: (content: string) => void | Promise<void>
+  handleReviewDraft: (content: string) => void | Promise<void>
   handleAcceptAndContinueNextChapter: (content: string) => Promise<void>
-  handleDiscardDraft: () => void
-  handleContinueNextChapter: () => void
+  handleDiscardDraft: () => void | Promise<void>
+  handleContinueNextChapter: () => void | Promise<void>
   handleContinueUnfinished: (assistantMessage: DisplayMessage) => Promise<void>
 }) {
   const {
@@ -840,7 +832,7 @@ export function ChatPanel() {
     if (isStreaming) return
     const target = resolveChapterLengthSpec(useWikiStore.getState().novelConfig?.chapterTargetChars).targetChars
     createConversation()
-    handleSend(`请根据当前小说上下文、记忆库、最新章节结尾、下一章推进建议和章纲，继续生成下一章正文。只输出可直接保存到章节库的小说正文，不要解释，不要列提纲。正文必须是完整章节，目标约 ${target} 字，建议 ${target - 200}-${target + 300} 字，低于 ${target - 400} 字视为未完成。`)
+    void handleSend(`请根据当前小说上下文、记忆库、最新章节结尾、下一章推进建议和章纲，继续生成下一章正文。只输出可直接保存到章节库的小说正文，不要解释，不要列提纲。正文必须是完整章节，目标约 ${target} 字，建议 ${target - 200}-${target + 300} 字，低于 ${target - 400} 字视为未完成。`)
   }, [createConversation, handleSend, isStreaming])
 
   const handleContinueUnfinished = useCallback(async (assistantMessage: DisplayMessage) => {
@@ -860,7 +852,7 @@ export function ChatPanel() {
     if (!res || !res.success) return
     const target = resolveChapterLengthSpec(useWikiStore.getState().novelConfig?.chapterTargetChars).targetChars
     createConversation()
-    handleSend(`请根据前情线索、人物认知、时间线与世界观设定，直接撰写第 ${res.chapterNumber + 1} 章正文。保持人物性格连贯与伏笔呼应，目标字数约 ${target} 字。`)
+    void handleSend(`请根据前情线索、人物认知、时间线与世界观设定，直接撰写第 ${res.chapterNumber + 1} 章正文。保持人物性格连贯与伏笔呼应，目标字数约 ${target} 字。`)
   }, [createConversation, executeSaveDraftAsChapter, handleSend])
 
   const renderMessageItem = useChatMessageRenderer({

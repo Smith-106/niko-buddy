@@ -111,8 +111,8 @@ vi.mock("@/stores/book-analysis-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       bindCharacterAura: mocks.bindCharacterAura,
@@ -130,8 +130,8 @@ vi.mock("@/lib/novel/book-analysis/aura-adapter", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/book-analysis/character-extraction-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/character-extraction-engine")>()
+vi.mock("@/lib/novel/book-analysis", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis")>()
   return {
     ...actual,
       extractSingleCharacter: mocks.extractSingleCharacter,
@@ -168,8 +168,8 @@ vi.mock("@/lib/novel/book-analysis/style-prompts", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/writing-style-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/writing-style-store")>()
+vi.mock("@/lib/novel/skills/writing-style-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills/writing-style-store")>()
   return {
     ...actual,
       upsertWritingStylePreset: mocks.upsertWritingStylePreset,
@@ -186,8 +186,8 @@ vi.mock("@/lib/project-refresh", async (importOriginal) => {
     ...actual, refreshProjectState: mocks.refreshProjectState 
   }
 })
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveModelConfig: mocks.resolveModelConfig 
   }

@@ -1,6 +1,6 @@
 [package]
 name = "niko-buddy"
-version = "2.48.2"
+version = "2.49.0-rc.1"
 description = "Niko Buddy - A memory-based AI writing desktop system for long-form novels"
 authors = ["Smith-106"]
 license = "GPL-3.0-only"
@@ -30,8 +30,7 @@ tauri-plugin-dialog = "2.7.1"
 tauri-plugin-updater = "2"
 pdfium-render = "0.9"
 tauri-plugin-store = "2.4.2"
-# unsafe-headers: required by src/lib/settings-model-list.ts COMPAT_HEADERS (User-Agent) & provider custom Origin headers
-tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
+# Note: tauri-plugin-http intentionally removed — all outbound HTTP routes through Rust safe_http_fetch (single SSRF/egress guard).
 zip = "9"
 # 纯 Rust PDF 1.4 兜底解析器的 /FlateDecode 流解压（已由 zip/png 锁定同版 1.1.9，ADR-005 DEC-R4）
 flate2 = "1"
@@ -78,6 +77,8 @@ toml = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 sha2 = "0.10"
+# RFC 8032 Ed25519 技能包发布者签名验签（已在 Cargo.lock 锁定 0.17.14，零新增传递依赖）
+ring = "0.17"
 md-5 = "0.10"
 notify = "8"
 walkdir = "2"

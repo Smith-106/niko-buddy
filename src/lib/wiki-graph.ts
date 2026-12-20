@@ -100,8 +100,7 @@ function detectCommunities(
     const sorted = [...memberIds].sort(
       (a, b) => (nodeInfo.get(b)?.linkCount ?? 0) - (nodeInfo.get(a)?.linkCount ?? 0),
     )
-    /* v8 ignore next */
-    const topNodes = sorted.slice(0, 5).map((id) => nodeInfo.get(id)?.label ?? id)
+    const topNodes = sorted.slice(0, 5).map((id) => nodeInfo.get(id)!.label)
 
     communities.push({ id: commId, nodeCount: n, cohesion, topNodes })
   }
@@ -116,8 +115,7 @@ function detectCommunities(
     c.id = idx
   })
   for (const [nodeId, oldId] of assignments) {
-    /* v8 ignore next */
-    assignments.set(nodeId, idRemap.get(oldId) ?? 0)
+    assignments.set(nodeId, idRemap.get(oldId)!)
   }
 
   return { assignments, communities }

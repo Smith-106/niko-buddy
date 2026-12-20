@@ -149,28 +149,42 @@ impl CanonStore {
         Ok(None)
     }
 
-    pub(super) async fn save_manifest(
+    pub(super) async fn replace_meta_key_transactional(
         db: &lancedb::Connection,
-        m: &SchemaManifest,
+        key: &str,
+        value: &str,
+        context: &str,
     ) -> Result<(), String> {
-        let json = serde_json::to_string(m).map_err(|e| format!("serde manifest: {e}"))?;
-        // delete-then-insert（幂等替换 key 行）
+        let batch = meta_batch(key, value)?;
         let table = db
             .open_table(CANON_TABLE_META)
             .execute()
             .await
             .map_err(|e| format!("open meta: {e}"))?;
-        table
-            .delete(&format!("key = {}", sql_str(META_KEY_SCHEMA)))
+        let pre_version = table
+            .version()
             .await
-            .map_err(|e| format!("meta delete: {e}"))?;
-        let batch = meta_batch(META_KEY_SCHEMA, &json)?;
+            .map_err(|e| format!("meta version ({context}): {e}"))?;
         table
-            .add(vec![batch])
-            .execute()
+            .delete(&format!("key = {}", sql_str(key)))
             .await
-            .map_err(|e| format!("meta add: {e}"))?;
+            .map_err(|e| format!("meta delete ({context}): {e}"))?;
+        if let Err(e) = table.add(vec![batch]).execute().await {
+            let rb = super::store::rollback_table_to_version(&table, pre_version, context).await;
+            return Err(match rb {
+                Ok(()) => format!("meta add ({context}): {e}"),
+                Err(rb_err) => format!("meta add ({context}): {e}; {rb_err}"),
+            });
+        }
         Ok(())
+    }
+
+    pub(super) async fn save_manifest(
+        db: &lancedb::Connection,
+        m: &SchemaManifest,
+    ) -> Result<(), String> {
+        let json = serde_json::to_string(m).map_err(|e| format!("serde manifest: {e}"))?;
+        Self::replace_meta_key_transactional(db, META_KEY_SCHEMA, &json, "save_manifest").await
     }
 
     pub(super) async fn load_lance_pre_migrate(
@@ -213,22 +227,7 @@ impl CanonStore {
         map: &HashMap<String, u64>,
     ) -> Result<(), String> {
         let json = serde_json::to_string(map).map_err(|e| format!("serde pre-migrate: {e}"))?;
-        let table = db
-            .open_table(CANON_TABLE_META)
-            .execute()
-            .await
-            .map_err(|e| format!("open meta: {e}"))?;
-        table
-            .delete(&format!("key = {}", sql_str(META_KEY_LANCE_PRE)))
-            .await
-            .map_err(|e| format!("meta delete pre-migrate: {e}"))?;
-        let batch = meta_batch(META_KEY_LANCE_PRE, &json)?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|e| format!("meta add pre-migrate: {e}"))?;
-        Ok(())
+        Self::replace_meta_key_transactional(db, META_KEY_LANCE_PRE, &json, "save_lance_pre_migrate").await
     }
 }
 

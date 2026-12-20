@@ -2,20 +2,21 @@
  * help-view.tsx — 帮助视图（纯静态内容）。
  *
  * ## 职责
- *   - 静态帮助：功能导航 / 操作说明 / 常见问题，文案全部写死在组件内；
+ *   - 静态帮助：功能导航 / 操作说明 / 常见问题，文案全部接入 `i18n`（`helpView.*`，中英对称）；
  *   - 本地关键词过滤（纯前端过滤，无磁盘/网络 IO）。
  *
  * ## 数据源
- *   - 静态帮助文案（`HELP_SECTIONS`），快捷键列表复用 `@/lib/keyboard-shortcuts` 单一真源，
+ *   - 本地化帮助文案（`HELP_SECTIONS` 为默认导出结构，运行时经 `useTranslation()` 解析），快捷键列表复用 `@/lib/keyboard-shortcuts` 单一真源，
  *     并提供直达「设置 → 使用说明」的交叉跳转入口。
  *
- * 中文 UI；只读；与项目无关（`projectPath` 保留统一签名，内部 void 以过 lint）。
+ * 中英文 UI（跟随 `i18n`）；只读；与项目无关（`projectPath` 保留统一签名，内部 void 以过 lint）。
  *
  * @license MIT © Niko Buddy
  */
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { Search } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
@@ -119,16 +120,37 @@ export interface HelpViewProps {
 
 export function HelpView({ projectPath }: HelpViewProps) {
   void projectPath
+  const { t } = useTranslation()
   const [keyword, setKeyword] = useState("")
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const setActiveView = useWikiStore((s) => s.setActiveView)
-  const visible = filterHelpSections(HELP_SECTIONS, keyword)
+
+  const localizedSections = useMemo<readonly HelpSection[]>(() => {
+    const sep = t("helpView.shortcutsSeparator", { defaultValue: "、" })
+    const shortcutsSummary = KEYBOARD_SHORTCUTS
+      .map((item) => `${item.keys} ${t(item.labelKey, { defaultValue: item.zhLabel })}`)
+      .join(sep)
+    return HELP_SECTIONS.map((sec) => ({
+      id: sec.id,
+      title: t(`helpView.sections.${sec.id}.title`, { defaultValue: sec.title }),
+      items: sec.items.map((item, idx) => {
+        const n = idx + 1
+        const q = t(`helpView.sections.${sec.id}.q${n}`, { defaultValue: item.q })
+        const a = sec.id === "ops" && n === 3
+          ? t(`helpView.sections.ops.a3`, { defaultValue: item.a, shortcuts: shortcutsSummary })
+          : t(`helpView.sections.${sec.id}.a${n}`, { defaultValue: item.a })
+        return { q, a }
+      }),
+    }))
+  }, [t])
+
+  const visible = filterHelpSections(localizedSections, keyword)
 
   return (
     <ReportPage
       testId="help-view"
-      title="帮助"
-      description="先搜索，再看对应说明。"
+      title={t("helpView.title", { defaultValue: "帮助" })}
+      description={t("helpView.description", { defaultValue: "先搜索，再看对应说明。" })}
       actions={
         <Button
           type="button"
@@ -140,15 +162,17 @@ export function HelpView({ projectPath }: HelpViewProps) {
             setActiveView("settings")
           }}
         >
-          打开使用说明与快捷键
+          {t("helpView.openUsageGuide", { defaultValue: "打开使用说明与快捷键" })}
         </Button>
       }
     >
-      <ReportSection title="下一步">
-        <p className="text-base font-semibold">在下面搜一个词。没有匹配就换个说法，不要把整页当说明书往下读。</p>
+      <ReportSection title={t("helpView.nextStepTitle", { defaultValue: "下一步" })}>
+        <p className="text-base font-semibold">
+          {t("helpView.nextStepLead", { defaultValue: "在下面搜一个词。没有匹配就换个说法，不要把整页当说明书往下读。" })}
+        </p>
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <label htmlFor="help-search" className="shrink-0 text-xs text-muted-foreground">
-            搜索帮助
+            {t("helpView.searchLabel", { defaultValue: "搜索帮助" })}
           </label>
           <div className="min-w-0 flex-1 max-w-md">
             <input
@@ -157,7 +181,7 @@ export function HelpView({ projectPath }: HelpViewProps) {
               type="search"
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
-              placeholder="输入关键词过滤，如：导出"
+              placeholder={t("helpView.searchPlaceholder", { defaultValue: "输入关键词过滤，如：导出" })}
               className="w-full max-w-md rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
@@ -169,10 +193,13 @@ export function HelpView({ projectPath }: HelpViewProps) {
           testId="help-no-match"
           className="flex-1"
           icon={<Search className="h-5 w-5" />}
-          title="无匹配的帮助条目"
-          description={`当前关键词「${keyword.trim()}」没有命中帮助内容，请换个关键词再试。`}
+          title={t("helpView.noMatchTitle", { defaultValue: "无匹配的帮助条目" })}
+          description={t("helpView.noMatchDesc", {
+            defaultValue: "当前关键词「{{keyword}}」没有命中帮助内容，请换个关键词再试。",
+            keyword: keyword.trim(),
+          })}
           primaryAction={{
-            label: "清空关键词",
+            label: t("helpView.clearKeyword", { defaultValue: "清空关键词" }),
             onClick: () => setKeyword(""),
           }}
         />
@@ -193,8 +220,12 @@ export function HelpView({ projectPath }: HelpViewProps) {
               <dl className="mt-3 flex flex-col gap-3">
                 {section.items.map((item) => (
                   <div key={item.q} data-testid="help-item">
-                    <dt className="text-xs font-semibold text-foreground">问：{item.q}</dt>
-                    <dd className="mt-1 text-xs leading-5 text-muted-foreground">答：{item.a}</dd>
+                    <dt className="text-xs font-semibold text-foreground">
+                      {t("helpView.qPrefix", { defaultValue: "问：" })}{item.q}
+                    </dt>
+                    <dd className="mt-1 text-xs leading-5 text-muted-foreground">
+                      {t("helpView.aPrefix", { defaultValue: "答：" })}{item.a}
+                    </dd>
                   </div>
                 ))}
               </dl>

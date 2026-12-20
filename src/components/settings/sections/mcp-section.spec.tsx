@@ -24,6 +24,10 @@ const mocks = vi.hoisted(() => {
     testConnection: vi.fn(),
     mergeRemoteTools: vi.fn((_serverId: string, tools: unknown) => tools),
     closeAll: vi.fn(async () => {}),
+    getServerCapabilities: vi.fn((): { protocolVersion: string; tools: boolean; resources: boolean; prompts: boolean } | null => null),
+    ping: vi.fn(async (): Promise<{ ok: boolean; latencyMs: number }> => ({ ok: false, latencyMs: 0 })),
+    listRemoteResources: vi.fn(async (): Promise<unknown[]> => []),
+    listRemotePrompts: vi.fn(async (): Promise<unknown[]> => []),
     state: {
       mcpConfig: null as McpConfig | null,
       setMcpConfig,
@@ -69,6 +73,10 @@ vi.mock("@/lib/mcp/real-connector", () => ({
     testConnection = mocks.testConnection
     mergeRemoteTools = mocks.mergeRemoteTools
     closeAll = mocks.closeAll
+    getServerCapabilities = mocks.getServerCapabilities
+    ping = mocks.ping
+    listRemoteResources = mocks.listRemoteResources
+    listRemotePrompts = mocks.listRemotePrompts
   },
 }))
 
@@ -1057,5 +1065,40 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     expect(screen.queryByLabelText("settings.sections.mcp.startupArgs")).toBeNull()
     expect(screen.queryByLabelText("settings.sections.mcp.cwd")).toBeNull()
     expect(screen.queryByLabelText("settings.sections.mcp.env")).toBeNull()
+  })
+
+  it("D9.3: 连接测试成功后探测 capabilities/ping/resources/prompts 并处理探针异常降级", async () => {
+    mocks.ping.mockClear()
+    mocks.listRemoteResources.mockClear()
+    mocks.listRemotePrompts.mockClear()
+    mocks.testConnection.mockResolvedValue({ status: "ok", toolCount: 2, message: "ok" })
+    mocks.getServerCapabilities.mockReturnValue({
+      protocolVersion: "2025-03-26",
+      tools: true,
+      resources: true,
+      prompts: true,
+    })
+    mocks.ping.mockResolvedValueOnce({ ok: true, latencyMs: 18 })
+    mocks.listRemoteResources.mockResolvedValueOnce([{ uri: "file:///doc", name: "doc" }])
+    mocks.listRemotePrompts.mockResolvedValueOnce([{ name: "outline" }])
+
+    render(<McpSection />)
+    const testBtn = screen.getByRole("button", { name: "settings.sections.mcp.testConnection" })
+    fireEvent.click(testBtn)
+    await waitFor(() => {
+      expect(screen.getByText(/settings\.sections\.mcp\.testCapabilitiesSummary/)).toBeInTheDocument()
+    })
+
+    // 探针全部抛错时仍展示主连接成功，不中断 UI
+    mocks.ping.mockRejectedValueOnce(new Error("ping fail"))
+    mocks.listRemoteResources.mockRejectedValueOnce(new Error("res fail"))
+    mocks.listRemotePrompts.mockRejectedValueOnce(new Error("prompt fail"))
+    fireEvent.click(testBtn)
+    await waitFor(() => {
+      expect(mocks.ping).toHaveBeenCalledTimes(2)
+      expect(mocks.listRemoteResources).toHaveBeenCalledTimes(2)
+      expect(mocks.listRemotePrompts).toHaveBeenCalledTimes(2)
+    })
+    mocks.getServerCapabilities.mockReturnValue(null)
   })
 })

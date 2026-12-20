@@ -22,7 +22,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, FileDown, FileText, FolderOpen, History, Loader2 } from "lucide-react"
 import { fileExists, openFileLocation, openProjectFolder, readFile } from "@/commands/fs"
-import { exportNovelDocx, exportNovelEpub, exportNovelPdf, exportNovelTxt, inspectExportableChapters } from "@/lib/novel"
+import { exportNovelDocx, exportNovelEpub, exportNovelPdf, exportNovelTxt, inspectExportableChapters } from "@/lib/novel/export-kit"
 import type { DocxExportOptions, DocxExportResult, EbookExportOptions, EbookExportResult, ExportableChaptersInspection, ManuscriptExportOutcome, ManuscriptExportScope, PdfManuscriptExportOptions, TxtExportOptions } from "@/lib/novel/export-kit"
 import {
   appendManuscriptExportHistory,

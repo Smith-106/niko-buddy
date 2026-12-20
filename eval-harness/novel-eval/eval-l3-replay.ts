@@ -11,12 +11,12 @@ import type {
   ContinuityFinding,
   ContinuityInput,
   TimelineDriftEvent,
-} from "../../src/lib/novel/deterministic-continuity-engine"
-import type { CharacterState } from "../../src/lib/novel/character-state"
-import type { ChapterSnapshot } from "../../src/lib/novel/chapter-ingest-types"
-import type { Foreshadowing } from "../../src/lib/novel/foreshadowing-tracker"
-import type { Subplot } from "../../src/lib/novel/subplot-board"
-import type { ContextPack } from "../../src/lib/novel/context-engine"
+} from "../../src/lib/novel/review/deterministic-continuity-engine"
+import type { CharacterState } from "../../src/lib/novel/character/character-state"
+import type { ChapterSnapshot } from "../../src/lib/novel/chapter/chapter-ingest-types"
+import type { Foreshadowing } from "../../src/lib/novel/planning/foreshadowing-tracker"
+import type { Subplot } from "../../src/lib/novel/planning/subplot-board"
+import type { ContextPack } from "../../src/lib/novel/context/context-engine"
 import type { EvalCase } from "./eval-schema"
 import { isL3CriticalFinding } from "./eval-adapters"
 

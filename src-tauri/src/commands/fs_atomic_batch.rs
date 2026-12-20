@@ -8,6 +8,9 @@ use std::fs;
 use std::io::{ErrorKind, Read as IoRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::thread;
 #[cfg(windows)]
@@ -16,16 +19,19 @@ use std::time::Duration;
 use crate::commands::file_sync;
 use crate::panic_guard::run_guarded;
 
-use super::fs::{guard_write, lock_file_mutation_paths, resolve_project_storage_path, WriteMode};
+use super::fs::{
+    guard_write, lock_file_mutation_path, lock_file_mutation_paths, resolve_project_storage_path,
+    WriteMode,
+};
 use super::fs_transfer::remove_regular_file_if_unchanged;
 
-pub(super) struct StagedBytes {
-    pub(super) path: PathBuf,
+pub(crate) struct StagedBytes {
+    pub(crate) path: PathBuf,
     owned: bool,
 }
 
 impl StagedBytes {
-    pub(super) fn create_staged_file(
+    pub(crate) fn create_staged_file(
         target: &Path,
         reserved: Option<&HashSet<PathBuf>>,
     ) -> Result<(fs::File, Self), String> {
@@ -95,7 +101,7 @@ impl StagedBytes {
         Ok(staged)
     }
 
-    pub(super) fn commit(
+    pub(crate) fn commit(
         &mut self,
         target: &Path,
         mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
@@ -130,10 +136,30 @@ impl StagedBytes {
             )
         })?;
         self.owned = false;
+        sync_parent_dir(target);
         file_sync::mark_app_write_path(target);
         Ok(())
     }
 }
+
+/// POSIX 父目录 fsync：确保 rename 后的目录项元数据在断电/崩溃后持久化。
+/// Windows NTFS 不支持对目录句柄直接 `File::open().sync_all()`，原子替换由文件 `sync_all` + 重试 rename 保障。
+#[cfg(unix)]
+fn sync_parent_dir(target: &Path) {
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(dir) = fs::File::open(parent) {
+            if let Err(e) = dir.sync_all() {
+                log::warn!(
+                    "[fs_atomic_batch] failed to fsync parent dir '{}': {e}",
+                    parent.display()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_target: &Path) {}
 
 impl Drop for StagedBytes {
     fn drop(&mut self) {
@@ -330,6 +356,33 @@ impl BatchWrite<'_> {
     }
 }
 
+/// O(k) 增量追加实现（供 `commands::fs::do_append_file` 调用，保持 `fs.rs` 体积在红线内）。
+pub(super) fn do_append_file_inner(path: &str, contents: &str) -> Result<(), String> {
+    run_guarded("append_file", || {
+        let path = resolve_project_storage_path(path)?;
+        let p = Path::new(&path);
+        let _mutation = lock_file_mutation_path(p)?;
+        guard_write(p, &path, WriteMode::Plain)?;
+        if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
+        }
+        file_sync::mark_app_write_path(p);
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .map_err(|e| format!("Failed to open file for append '{}': {}", path, e))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|e| format!("Failed to append to file '{}': {}", path, e))?;
+        file.sync_data()
+            .map_err(|e| format!("Failed to sync appended file '{}': {}", path, e))?;
+        file_sync::mark_app_write_path(p);
+        crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
+        Ok(())
+    })
+}
+
 /// 全部暂存文件 fsync 后逐个提交；失败时逆序补偿仍持有本次写入字节的文件。
 /// 这是字节级补偿，不提供跨进程线性化或崩溃原子性。
 pub fn do_write_files_atomic(
@@ -349,7 +402,7 @@ pub fn do_write_files_atomic(
     })
 }
 
-fn compensate_batch(batch: &[BatchWrite<'_>], original: String) -> String {
+fn compensate_batch(batch: &[BatchWrite<'_>], original: String) -> (String, bool) {
     let conflicts: Vec<_> = batch
         .iter()
         .rev()
@@ -360,10 +413,280 @@ fn compensate_batch(batch: &[BatchWrite<'_>], original: String) -> String {
         })
         .collect();
     if conflicts.is_empty() {
-        format!("{original}; compensated {} committed file(s)", batch.len())
+        (
+            format!("{original}; compensated {} committed file(s)", batch.len()),
+            false,
+        )
     } else {
-        format!("{original}; rollback conflicts: {}", conflicts.join("; "))
+        (
+            format!("{original}; rollback conflicts: {}", conflicts.join("; ")),
+            true,
+        )
     }
+}
+
+const BATCH_JOURNAL_PREFIX: &str = ".nb-batch-journal-";
+const BATCH_JOURNAL_SCHEMA: u32 = 1;
+static JOURNAL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BatchJournalEntry {
+    target: String,
+    existed_before: bool,
+    before_base64: Option<String>,
+    after_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BatchJournal {
+    schema_version: u32,
+    pid: u32,
+    entries: Vec<BatchJournalEntry>,
+}
+
+/// 崩溃中断批量写入日志恢复统计（启动打开项目时自动执行）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BatchRecoveryReport {
+    pub journals_processed: usize,
+    pub files_restored: usize,
+    pub files_removed: usize,
+    pub skipped_externally_modified: usize,
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    sha256_bytes(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn create_batch_journal(batch: &[BatchWrite<'_>]) -> Result<Option<PathBuf>, String> {
+    if batch.len() <= 1 {
+        return Ok(None);
+    }
+    let Some(journal_dir) = batch[0]
+        .target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    else {
+        return Ok(None);
+    };
+    let seq = JOURNAL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let journal_path = journal_dir.join(format!(
+        "{BATCH_JOURNAL_PREFIX}{}-{seq}.json",
+        std::process::id()
+    ));
+    let entries = batch
+        .iter()
+        .map(|step| BatchJournalEntry {
+            target: step.target.to_string_lossy().into_owned(),
+            existed_before: step.before.is_some(),
+            before_base64: step
+                .before
+                .as_ref()
+                .map(|bytes| BASE64_STANDARD.encode(bytes)),
+            after_sha256: hex_sha256(step.after),
+        })
+        .collect();
+    let journal = BatchJournal {
+        schema_version: BATCH_JOURNAL_SCHEMA,
+        pid: std::process::id(),
+        entries,
+    };
+    let payload = serde_json::to_vec(&journal)
+        .map_err(|e| format!("Failed to serialize batch recovery journal: {e}"))?;
+    write_atomic_physical_bytes(&journal_path, &payload)?;
+    Ok(Some(journal_path))
+}
+
+fn cleanup_batch_journal(path: Option<&Path>) {
+    if let Some(journal_path) = path {
+        if let Err(e) = fs::remove_file(journal_path) {
+            if e.kind() != ErrorKind::NotFound {
+                log::warn!(
+                    "[fs_atomic_batch] failed to remove batch journal '{}': {e}",
+                    journal_path.display()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    extern "system" {
+        fn OpenProcess(access: u32, inherit_handle: i32, process_id: u32) -> *mut std::ffi::c_void;
+        fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: Win32 FFI calls with validated scalar arguments and checked non-null handle.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let Ok(raw_pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: POSIX `kill(pid, 0)` only checks process existence without sending a signal.
+    let rc = unsafe { kill(raw_pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(1) // EPERM: process exists
+}
+
+#[cfg(not(any(windows, unix)))]
+fn is_pid_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
+/// 扫描项目目录树中因进程崩溃遗留的 `.nb-batch-journal-*.json`，
+/// 仅对仍匹配 `after_sha256` 的半提交文件安全回滚前像（若崩溃后被人工修改则保持不动），并清理日志。
+pub(crate) fn recover_interrupted_batch_journals(root: &Path) -> Result<BatchRecoveryReport, String> {
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
+    let mut report = BatchRecoveryReport::default();
+    if !root.is_dir() {
+        return Ok(report);
+    }
+    let canonical_root = fs::canonicalize(root).map_err(|e| {
+        format!(
+            "Failed to canonicalize recovery root '{}': {e}",
+            root.display()
+        )
+    })?;
+    let root_key = physical_batch_key(&canonical_root);
+    let mut journal_files: Vec<PathBuf> = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(6)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name.starts_with(BATCH_JOURNAL_PREFIX) && name.ends_with(".json") {
+            journal_files.push(entry.into_path());
+        }
+    }
+
+    for journal_path in journal_files {
+        let raw = match fs::read(&journal_path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Failed to read batch recovery journal '{}': {e}",
+                    journal_path.display()
+                ))
+            }
+        };
+        let journal: BatchJournal = match serde_json::from_slice::<BatchJournal>(&raw) {
+            Ok(parsed) if parsed.schema_version == BATCH_JOURNAL_SCHEMA => parsed,
+            Ok(_) | Err(_) => {
+                log::warn!(
+                    "[fs_atomic_batch] removing malformed recovery journal '{}'",
+                    journal_path.display()
+                );
+                let _ = fs::remove_file(&journal_path);
+                continue;
+            }
+        };
+        if is_pid_alive(journal.pid) {
+            continue;
+        }
+        for item in journal.entries.iter().rev() {
+            let target = PathBuf::from(&item.target);
+            // 安全边界（D7.2）：恢复目标的父目录与文件名必须严格位于项目根目录内且不含符号链接穿越，防止恶意 journal 越界改写。
+            let resolved_target = match (
+                target.parent().filter(|p| !p.as_os_str().is_empty()),
+                target.file_name(),
+            ) {
+                (Some(parent), Some(file_name)) => {
+                    match canonicalize_existing_ancestor_readonly(parent) {
+                        Ok(dir) => dir.join(file_name),
+                        Err(_) => {
+                            report.skipped_externally_modified += 1;
+                            continue;
+                        }
+                    }
+                }
+                _ => {
+                    report.skipped_externally_modified += 1;
+                    continue;
+                }
+            };
+            let target_key = physical_batch_key(&resolved_target);
+            if !target_key.starts_with(&root_key) {
+                log::warn!(
+                    "[fs_atomic_batch] rejected out-of-root journal target '{}' (root '{}')",
+                    target.display(),
+                    root.display()
+                );
+                report.skipped_externally_modified += 1;
+                continue;
+            }
+            let current = match read_raw_optional(&resolved_target) {
+                Ok(val) => val,
+                Err(_) => continue,
+            };
+            let matches_after = current
+                .as_deref()
+                .is_some_and(|bytes| hex_sha256(bytes) == item.after_sha256);
+            if !matches_after {
+                if current.is_some() != item.existed_before {
+                    report.skipped_externally_modified += 1;
+                }
+                continue;
+            }
+            if item.existed_before {
+                if let Some(encoded) = &item.before_base64 {
+                    if let Ok(before_bytes) = BASE64_STANDARD.decode(encoded) {
+                        write_atomic_physical_bytes(&resolved_target, &before_bytes)?;
+                        report.files_restored += 1;
+                    }
+                }
+            } else if let Some(current_bytes) = current.as_deref() {
+                if remove_regular_file_if_unchanged(&resolved_target, current_bytes).is_ok() {
+                    report.files_removed += 1;
+                }
+            }
+        }
+        let _ = fs::remove_file(&journal_path);
+        report.journals_processed += 1;
+    }
+    Ok(report)
 }
 
 pub(super) fn do_write_files_atomic_inner(
@@ -432,6 +755,7 @@ pub(super) fn do_write_files_atomic_inner(
         .iter()
         .map(|step| StagedBytes::prepare(&step.target, step.after, Some(&targets)))
         .collect::<Result<Vec<_>, _>>()?;
+    let journal_path = create_batch_journal(&batch)?;
     let mut committed = 0;
     for (index, (step, tmp)) in batch.iter().zip(staged.iter_mut()).enumerate() {
         let commit = (|| -> Result<(), String> {
@@ -457,7 +781,11 @@ pub(super) fn do_write_files_atomic_inner(
             Ok(())
         })();
         if let Err(original) = commit {
-            return Err(compensate_batch(&batch[..committed], original));
+            let (msg, had_conflicts) = compensate_batch(&batch[..committed], original);
+            if !had_conflicts {
+                cleanup_batch_journal(journal_path.as_deref());
+            }
+            return Err(msg);
         }
     }
     // 成功前终验：前面的目标可能在其后的 rename 回调中被外部改动——
@@ -475,10 +803,15 @@ pub(super) fn do_write_files_atomic_inner(
                 }
             });
             if let Err(original) = readback {
-                return Err(compensate_batch(&batch, original));
+                let (msg, had_conflicts) = compensate_batch(&batch, original);
+                if !had_conflicts {
+                    cleanup_batch_journal(journal_path.as_deref());
+                }
+                return Err(msg);
             }
         }
     }
+    cleanup_batch_journal(journal_path.as_deref());
     // 全量终验通过后为本次新建条目登记单次内容锁定回滚凭据，并吊销覆盖条目的旧凭据（R-2）。
     for step in &batch {
         let key = physical_rollback_key(&step.target);
@@ -489,4 +822,149 @@ pub(super) fn do_write_files_atomic_inner(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wave5_durability_tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_batch_journal_restores_preimages_and_cleans_orphans() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-wave5-journal-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let existing = root.join("chapter-1.md");
+        let created = root.join("chapter-2.md");
+        let external = root.join("chapter-3.md");
+
+        let before_bytes = b"original chapter 1";
+        let after_existing = b"partial crash chapter 1";
+        let after_created = b"partial crash chapter 2";
+        let after_external = b"partial crash chapter 3";
+        let user_edited = b"user edited after crash";
+
+        // 模拟中途崩溃状态：前 2 个文件已落入 after 字节，第 3 个文件被用户事后修改
+        fs::write(&existing, after_existing).unwrap();
+        fs::write(&created, after_created).unwrap();
+        fs::write(&external, user_edited).unwrap();
+
+        let journal = BatchJournal {
+            schema_version: BATCH_JOURNAL_SCHEMA,
+            pid: 999_999,
+            entries: vec![
+                BatchJournalEntry {
+                    target: existing.to_string_lossy().into_owned(),
+                    existed_before: true,
+                    before_base64: Some(BASE64_STANDARD.encode(before_bytes)),
+                    after_sha256: hex_sha256(after_existing),
+                },
+                BatchJournalEntry {
+                    target: created.to_string_lossy().into_owned(),
+                    existed_before: false,
+                    before_base64: None,
+                    after_sha256: hex_sha256(after_created),
+                },
+                BatchJournalEntry {
+                    target: external.to_string_lossy().into_owned(),
+                    existed_before: true,
+                    before_base64: Some(BASE64_STANDARD.encode(b"old-3")),
+                    after_sha256: hex_sha256(after_external),
+                },
+            ],
+        };
+        let journal_path = root.join(format!("{BATCH_JOURNAL_PREFIX}999999-0.json"));
+        fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+        let report = recover_interrupted_batch_journals(&root).unwrap();
+        assert_eq!(report.journals_processed, 1);
+        assert_eq!(report.files_restored, 1);
+        assert_eq!(report.files_removed, 1);
+        assert_eq!(fs::read(&existing).unwrap(), before_bytes);
+        assert!(!created.exists(), "newly created orphan file must be removed");
+        assert_eq!(
+            fs::read(&external).unwrap(),
+            user_edited,
+            "file modified after crash must not be overwritten"
+        );
+        assert!(
+            !journal_path.exists(),
+            "journal file must be removed after recovery"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interrupted_batch_journal_rejects_targets_outside_project_root() {
+        let base = std::env::temp_dir().join(format!(
+            "nb-wave7-journal-scope-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = base.join("project");
+        let outside = base.join("outside.txt");
+        fs::create_dir_all(&root).unwrap();
+        let after_bytes = b"outside sentinel";
+        fs::write(&outside, after_bytes).unwrap();
+
+        let journal = BatchJournal {
+            schema_version: BATCH_JOURNAL_SCHEMA,
+            pid: 999_998,
+            entries: vec![BatchJournalEntry {
+                target: outside.to_string_lossy().into_owned(),
+                existed_before: true,
+                before_base64: Some(BASE64_STANDARD.encode(b"forged overwrite")),
+                after_sha256: hex_sha256(after_bytes),
+            }],
+        };
+        let journal_path = root.join(format!("{BATCH_JOURNAL_PREFIX}999998-0.json"));
+        fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+        let report = recover_interrupted_batch_journals(&root).unwrap();
+        assert_eq!(report.files_restored, 0);
+        assert_eq!(report.skipped_externally_modified, 1);
+        assert_eq!(
+            fs::read(&outside).unwrap(),
+            after_bytes,
+            "outside-root file must never be overwritten by forged journal"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pid_liveness_probe_skips_live_owner_and_recovers_dead_owner() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
+        let root = std::env::temp_dir().join(format!(
+            "nb-wave7-pid-live-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("live.txt");
+        let after_bytes = b"in-flight-write";
+        fs::write(&target, after_bytes).unwrap();
+        let journal = BatchJournal {
+            schema_version: BATCH_JOURNAL_SCHEMA,
+            pid: std::process::id(),
+            entries: vec![BatchJournalEntry {
+                target: target.to_string_lossy().into_owned(),
+                existed_before: true,
+                before_base64: Some(BASE64_STANDARD.encode(b"previous")),
+                after_sha256: hex_sha256(after_bytes),
+            }],
+        };
+        let journal_path = root.join(format!("{BATCH_JOURNAL_PREFIX}live-0.json"));
+        fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+        let report = recover_interrupted_batch_journals(&root).unwrap();
+        assert_eq!(report.journals_processed, 0);
+        assert_eq!(fs::read(&target).unwrap(), after_bytes);
+        assert!(journal_path.exists(), "live-PID journal must remain intact");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

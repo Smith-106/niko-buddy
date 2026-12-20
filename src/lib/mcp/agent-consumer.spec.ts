@@ -1036,4 +1036,207 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
       vi.resetModules()
     }
   })
+
+  it("D9.3: inspectCapabilities 消费 getServerCapabilities / ping / listRemoteResources / listRemotePrompts 并处理失败降级", async () => {
+    const getServerCapabilities = vi
+      .fn()
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce({ protocolVersion: "2025-03-26", tools: true, resources: true, prompts: true })
+    const ping = vi.fn().mockResolvedValueOnce({ ok: true, latencyMs: 12 })
+    const listRemoteResources = vi.fn().mockResolvedValueOnce([{ uri: "file:///a", name: "a" }])
+    const listRemotePrompts = vi.fn().mockResolvedValueOnce([{ name: "p1", description: "d" }])
+
+    const builtOk = buildMcpAgentTools(
+      {
+        servers: [
+          { id: "s-ok", name: "OK", enabled: true, transport: "http", endpoint: "https://example.com/mcp", tools: [] },
+          { id: "s-off", name: "Off", enabled: false, transport: "stdio", command: "node", tools: [] },
+        ],
+      },
+      {
+        connectorFactory: () =>
+          ({
+            caller: vi.fn(),
+            closeAll: vi.fn().mockResolvedValue(undefined),
+            getServerCapabilities,
+            ping,
+            listRemoteResources,
+            listRemotePrompts,
+          }) as unknown as import("./real-connector").RealMcpConnector,
+      },
+    )
+    const snapshots = await builtOk.inspectCapabilities?.()
+    expect(snapshots).toEqual([
+      {
+        serverId: "s-ok",
+        capabilities: { protocolVersion: "2025-03-26", tools: true, resources: true, prompts: true },
+        pingLatencyMs: 12,
+        resources: [{ uri: "file:///a", name: "a" }],
+        prompts: [{ name: "p1", description: "d" }],
+      },
+    ])
+
+    // Error degradation paths for ping, resources, and prompts
+    const builtErr = buildMcpAgentTools(
+      {
+        servers: [
+          { id: "s-err", name: "Err", enabled: true, transport: "stdio", command: "node", tools: [] },
+        ],
+      },
+      {
+        connectorFactory: () =>
+          ({
+            caller: vi.fn(),
+            closeAll: vi.fn().mockResolvedValue(undefined),
+            getServerCapabilities: () => ({ protocolVersion: "2024-11-05", tools: true, resources: true, prompts: true }),
+            ping: vi.fn().mockRejectedValue(new Error("ping timeout")),
+            listRemoteResources: vi.fn().mockRejectedValue(new Error("res err")),
+            listRemotePrompts: vi.fn().mockRejectedValue(new Error("prompt err")),
+          }) as unknown as import("./real-connector").RealMcpConnector,
+      },
+    )
+    const errSnaps = await builtErr.inspectCapabilities?.()
+    expect(errSnaps).toEqual([
+      {
+        serverId: "s-err",
+        capabilities: { protocolVersion: "2024-11-05", tools: true, resources: true, prompts: true },
+        resources: [],
+        prompts: [],
+      },
+    ])
+
+    // Missing optional methods & failed connector init
+    const builtBare = buildMcpAgentTools(
+      {
+        servers: [
+          { id: "s-bare", name: "Bare", enabled: true, transport: "sse", endpoint: "https://example.com/sse", tools: [] },
+        ],
+      },
+      {
+        connectorFactory: () =>
+          ({
+            caller: vi.fn(),
+            closeAll: vi.fn().mockResolvedValue(undefined),
+          }) as unknown as import("./real-connector").RealMcpConnector,
+      },
+    )
+    expect(await builtBare.inspectCapabilities?.()).toEqual([
+      { serverId: "s-bare", capabilities: null, resources: [], prompts: [] },
+    ])
+
+    const builtFailed = buildMcpAgentTools(
+      {
+        servers: [
+          { id: "s-fail", name: "Fail", enabled: true, transport: "stdio", command: "node", tools: [] },
+        ],
+      },
+      {
+        connectorFactory: () => {
+          throw new Error("init boom")
+        },
+      },
+    )
+    expect(await builtFailed.inspectCapabilities?.()).toEqual([])
+  })
+
+  it("Wave 8C-1: discoverRemoteTools synthesizes read-only __mcp_read_resource and __mcp_get_prompt tools from capabilities", async () => {
+    const readRemoteResource = vi.fn().mockResolvedValue({
+      contents: [{ uri: "novel://outline", text: "第一章大纲" }],
+    })
+    const getRemotePrompt = vi.fn().mockResolvedValue({
+      description: "润色模板",
+      messages: [{ role: "user", content: { type: "text", text: "保持冷静文风" } }],
+    })
+    const built = buildMcpAgentTools(
+      {
+        servers: [
+          {
+            id: "kb",
+            name: "知识库",
+            enabled: true,
+            transport: "http",
+            endpoint: "https://kb.example.com/mcp",
+            tools: [],
+          },
+        ],
+      },
+      {
+        connectorFactory: () =>
+          ({
+            caller: vi.fn(),
+            discoverTools: vi.fn().mockResolvedValue([]),
+            listRemoteTools: vi.fn().mockResolvedValue([]),
+            getServerCapabilities: vi.fn().mockReturnValue({
+              protocolVersion: "2025-06-18",
+              tools: true,
+              resources: true,
+              prompts: true,
+            }),
+            listRemoteResources: vi.fn().mockResolvedValue([{ uri: "novel://outline", name: "大纲" }]),
+            listRemotePrompts: vi.fn().mockResolvedValue([{ name: "polish", description: "润色" }]),
+            readRemoteResource,
+            getRemotePrompt,
+            closeAll: vi.fn().mockResolvedValue(undefined),
+          }) as unknown as import("./real-connector").RealMcpConnector,
+      },
+    )
+
+    const discovered = await built.discoverRemoteTools?.()
+    const names = (discovered ?? []).map((t) => t.name)
+    expect(names).toContain("kb__mcp_read_resource")
+    expect(names).toContain("kb__mcp_get_prompt")
+
+    const readTool = discovered!.find((t) => t.name === "kb__mcp_read_resource")!
+    expect(readTool.category).toBe("read")
+    expect(readTool.permission).toBe("auto")
+    const resourceOut = await readTool.execute!({ uri: "novel://outline" })
+    expect(readRemoteResource).toHaveBeenCalledWith("kb", "novel://outline", undefined)
+    expect(JSON.stringify(resourceOut)).toContain("第一章大纲")
+
+    const promptTool = discovered!.find((t) => t.name === "kb__mcp_get_prompt")!
+    const promptOut = await promptTool.execute!({ name: "polish", arguments: { tone: "calm" } })
+    expect(getRemotePrompt).toHaveBeenCalledWith("kb", "polish", { tone: "calm" }, undefined)
+    expect(JSON.stringify(promptOut)).toContain("保持冷静文风")
+  })
+
+  it("Wave 8D-5B: pooled lease dispose releases lease and discoverRemoteTools tolerates inspectCapabilities rejection", async () => {
+    const releaseMock = vi.fn()
+    const pooledCloseAll = vi.fn().mockResolvedValue(undefined)
+    vi.resetModules()
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        closeAll = pooledCloseAll
+      },
+      acquirePooledMcpConnector: vi.fn(() => ({
+        connector: {
+          caller: vi.fn(),
+          closeAll: pooledCloseAll,
+          listRemoteTools: vi.fn().mockResolvedValue([]),
+          getServerCapabilities: () => {
+            throw new Error("caps exploded")
+          },
+        },
+        release: releaseMock,
+      })),
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const built = fresh.buildMcpAgentTools(
+        {
+          servers: [
+            { id: "pooled-1", name: "Pooled", enabled: true, transport: "stdio", command: "node", tools: [] },
+          ],
+        },
+        { projectPath: "E:/Book", idleTtlMs: 5000, skipToolsListOnConnect: true },
+      )
+      const tools = await built.discoverRemoteTools?.()
+      expect(Array.isArray(tools)).toBe(true)
+      await built.dispose()
+      expect(releaseMock).toHaveBeenCalledTimes(1)
+      expect(pooledCloseAll).not.toHaveBeenCalled()
+    } finally {
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
 })

@@ -28,7 +28,6 @@ import {
 import { WriterDepthProfileCard } from "./writer-depth-profile-card"
 
 // 兼容旧导入路径：NovelToggle / NovelSettingTooltip 现在实现于 novel-section-panels。
-export { NovelSettingTooltip, NovelToggle } from "./novel-section-panels"
 
 /**
  * journalTtlMs 输入框边界（毫秒）。
@@ -430,318 +429,150 @@ function NovelExperimentalSettingsBlock({
   )
 }
 
-/**
- * 基础小说设置网格体（novel-section 增量切片 M11-2）。
- * 纯展示组件：数值/类型/genre/开关/检索路由/内容组装/治理/社区条件块，
- * 数据流经 props（draft/setDraft/updateNovelConfig）进出，不直连 store。
- * 数字框失焦/回车才提交；实验性开关收进默认折叠的 <details>。
- */
-export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }: NovelBaseSettingsSectionProps) {
+function NovelCoreWindowAndGenreControls({
+  draft,
+  setDraft,
+  updateNovelConfig,
+}: NovelBaseSettingsSectionProps) {
   const { t } = useTranslation()
   const baseId = useId()
   const chatHistoryLabelId = `${baseId}-chat-history`
-  const reasoningLabelId = `${baseId}-reasoning`
   const genreSelectId = `${baseId}-genre`
-  const settingTooltip = (key: string) => <NovelSettingTooltip tipKey={key} />
-
   return (
     <>
-          <WriterDepthProfileCard
-            novelConfig={draft.novelConfig}
-            onApplyProfile={(patch) => updateNovelConfig(patch)}
-          />
+      <WriterDepthProfileCard novelConfig={draft.novelConfig} onApplyProfile={(patch) => updateNovelConfig(patch)} />
+      <NovelNumberField label={t("novel.settings.recentSummaryWindow")} tipKey="recentSummaryWindowHint" value={draft.novelConfig.recentSummaryWindow} min={1} max={30} onCommit={(n) => updateNovelConfig({ recentSummaryWindow: n })} />
+      <NovelNumberField label={t("novel.settings.searchTopK")} tipKey="searchTopKHint" value={draft.novelConfig.searchTopK} min={1} max={20} onCommit={(n) => updateNovelConfig({ searchTopK: n })} />
+      <NovelNumberField label={t("novel.settings.contextTokenBudget")} tipKey="contextTokenBudgetHelp" hint={t("novel.settings.contextTokenBudgetHint")} value={draft.novelConfig.contextTokenBudget} min={0} max={200000} onCommit={(n) => updateNovelConfig({ contextTokenBudget: n })} className="w-32" />
+      <div className="space-y-2">
+        <div className="flex items-center gap-1.5">
+          <span id={chatHistoryLabelId} className="text-sm leading-none font-medium">{t("novel.settings.chatHistoryLength")}</span>
+          <NovelSettingTooltip tipKey="chatHistoryLengthHint" />
+        </div>
+        <div role="group" aria-labelledby={chatHistoryLabelId} className="flex flex-wrap gap-2">
+          {[2, 4, 6, 8, 10, 20].map((n) => {
+            const active = draft.maxHistoryMessages === n
+            return (
+              <button key={n} type="button" aria-pressed={active} onClick={() => setDraft("maxHistoryMessages", n)} className={choiceClass(active, "md")}>
+                {n}
+              </button>
+            )
+          })}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("novel.settings.chatHistoryLengthCurrent", { count: draft.maxHistoryMessages, turns: draft.maxHistoryMessages / 2 })}
+        </p>
+      </div>
+      <div className="space-y-2">
+        <div className="flex items-center gap-1.5">
+          <Label htmlFor={genreSelectId}>{t("novel.settings.genre")}</Label>
+          <NovelSettingTooltip tipKey="genreHint" />
+        </div>
+        <select
+          id={genreSelectId} data-testid="novel-genre-select" value={draft.novelConfig.genre ?? ""}
+          onChange={(e) => {
+            const value = e.target.value
+            void updateNovelConfig({ genre: value && value !== "general" ? value : undefined })
+          }}
+          className="h-9 w-48 rounded-md border border-input bg-background px-3 py-1 text-sm"
+        >
+          <option value="">{t("novel.settings.genreUnset")}</option>
+          {OUTLINE_GENRE_CODES.map((code) => (
+            <option key={code} value={code}>{t(`novel.outlineGenerator.genres.${code}`)}</option>
+          ))}
+        </select>
+        <p className="text-xs text-muted-foreground">{t("novel.settings.genreHint")}</p>
+      </div>
+      <NovelNumberField label={t("novel.settings.chapterTargetChars")} tipKey="chapterTargetCharsHint" hint={t("novel.settings.chapterTargetCharsHint")} value={draft.novelConfig.chapterTargetChars} min={500} max={20000} step={100} onCommit={(n) => updateNovelConfig({ chapterTargetChars: n })} className="w-32" />
+    </>
+  )
+}
 
-          <NovelNumberField
-            label={t("novel.settings.recentSummaryWindow")}
-            tipKey="recentSummaryWindowHint"
-            value={draft.novelConfig.recentSummaryWindow}
-            min={1}
-            max={30}
-            onCommit={(n) => updateNovelConfig({ recentSummaryWindow: n })}
-          />
+function NovelWritingAndCampaignControls({
+  draft,
+  setDraft,
+  updateNovelConfig,
+}: NovelBaseSettingsSectionProps) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <NovelSwitchRow label={t("novel.settings.autoIngestOnSave")} tipKey="autoIngestOnSaveHint" checked={draft.novelConfig.autoIngestOnSave} onChange={() => updateNovelConfig({ autoIngestOnSave: !draft.novelConfig.autoIngestOnSave })} />
+      <NovelSwitchRow label={t("novel.settings.reviewBeforeSave")} tipKey="reviewBeforeSaveHint" checked={draft.novelConfig.reviewBeforeSave} onChange={() => updateNovelConfig({ reviewBeforeSave: !draft.novelConfig.reviewBeforeSave })} />
+      <NovelSwitchRow label={t("novel.settings.deepPreviousChaptersAnalysis")} tipKey="deepPreviousChaptersAnalysisHint" checked={draft.novelConfig.deepPreviousChaptersAnalysis} onChange={() => updateNovelConfig({ deepPreviousChaptersAnalysis: !draft.novelConfig.deepPreviousChaptersAnalysis })} />
+      <NovelSwitchRow label={t("novel.settings.deepChapterReview")} tipKey="deepChapterReviewHint" checked={draft.novelConfig.deepChapterReview} onChange={() => updateNovelConfig({ deepChapterReview: !draft.novelConfig.deepChapterReview })} />
+      <NovelSwitchRow label={t("novel.settings.literaryPolishAfterGate")} tipKey="literaryPolishAfterGateHint" checked={!!draft.novelConfig.literaryPolishAfterGate} onChange={() => updateNovelConfig({ literaryPolishAfterGate: !draft.novelConfig.literaryPolishAfterGate })} />
+      <NovelSwitchRow label={t("novel.settings.autoGenerateChapterTitle")} tipKey="autoGenerateChapterTitleHint" checked={!!draft.novelConfig.autoGenerateChapterTitle} onChange={() => updateNovelConfig({ autoGenerateChapterTitle: !draft.novelConfig.autoGenerateChapterTitle })} />
+      <NovelSwitchRow label={t("novel.settings.autoPlanningEnabled")} tipKey="autoPlanningEnabledHint" checked={draft.novelConfig.autoPlanningEnabled !== false} onChange={() => updateNovelConfig({ autoPlanningEnabled: !(draft.novelConfig.autoPlanningEnabled !== false) })} />
+      <NovelAiWorkflowModeBlock draft={draft} setDraft={setDraft} />
+      <DiscardedWritingConfigNoticeBanner />
+      <p data-testid="novel-writing-model-removed" className="text-xs text-muted-foreground">{t("mainControl.settingsWritingModelRemoved")}</p>
+      <NovelSwitchRow label={t("novel.settings.residualCampaignEnabled")} tipKey="residualCampaignEnabledHint" checked={!!draft.novelConfig.residualCampaignEnabled} onChange={() => updateNovelConfig({ residualCampaignEnabled: !draft.novelConfig.residualCampaignEnabled })} />
+      <NovelSwitchRow
+        label={t("novel.settings.residualCampaignIncludeFreezeChapters")}
+        hint={t("novel.settings.residualCampaignIncludeFreezeChaptersHint")}
+        checked={draft.novelConfig.residualCampaignIncludeFreezeChapters === true}
+        onChange={() => updateNovelConfig({ residualCampaignIncludeFreezeChapters: !(draft.novelConfig.residualCampaignIncludeFreezeChapters === true) })}
+      />
+      <NovelSwitchRow label={t("novel.settings.stageJournalEnabled")} tipKey="stageJournalEnabledHint" checked={draft.novelConfig.stageJournalEnabled !== false} onChange={() => updateNovelConfig({ stageJournalEnabled: draft.novelConfig.stageJournalEnabled === false })} />
+      <NovelNumberField
+        label={t("novel.settings.journalTtlMs")} hint={t("novel.settings.journalTtlMsHint")}
+        value={draft.novelConfig.journalTtlMs} min={JOURNAL_TTL_MIN_MS} max={JOURNAL_TTL_MAX_MS} step={60_000}
+        onCommit={(n) => updateNovelConfig({ journalTtlMs: sanitizeJournalTtlMs(n) })}
+        onClear={() => updateNovelConfig({ journalTtlMs: undefined })} className="w-32"
+      />
+    </>
+  )
+}
 
-          <NovelNumberField
-            label={t("novel.settings.searchTopK")}
-            tipKey="searchTopKHint"
-            value={draft.novelConfig.searchTopK}
-            min={1}
-            max={20}
-            onCommit={(n) => updateNovelConfig({ searchTopK: n })}
-          />
+function NovelReviewAndMemoryControls({
+  draft,
+  updateNovelConfig,
+}: Pick<NovelBaseSettingsSectionProps, "draft" | "updateNovelConfig">) {
+  const { t } = useTranslation()
+  const reasoningLabelId = `${useId()}-reasoning`
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
+          <span id={reasoningLabelId} className="text-sm leading-none font-medium">{t("novel.settings.reviewReasoningEffort")}</span>
+          <NovelSettingTooltip tipKey="reviewReasoningEffortHint" />
+        </div>
+        <div role="group" aria-labelledby={reasoningLabelId} className="flex flex-wrap gap-1.5">
+          {(["low", "medium", "high"] as const).map((m) => {
+            const active = (draft.novelConfig.reviewReasoningEffort ?? "high") === m
+            return (
+              <button key={m} type="button" aria-pressed={active} onClick={() => updateNovelConfig({ reviewReasoningEffort: m })} className={choiceClass(active, "sm")}>
+                {t(`settings.sections.llm.reasoning.${m}`)}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <NovelSwitchRow label={t("novel.settings.communitySummaryEnabled")} tipKey="communitySummaryEnabledHint" checked={draft.novelConfig.communitySummaryEnabled} onChange={() => updateNovelConfig({ communitySummaryEnabled: !draft.novelConfig.communitySummaryEnabled })} />
+      <NovelSwitchRow label={t("novel.settings.temporalFactsEnabled")} tipKey="temporalFactsEnabledHint" checked={draft.novelConfig.temporalFactsEnabled} onChange={() => updateNovelConfig({ temporalFactsEnabled: !draft.novelConfig.temporalFactsEnabled })} />
+      <NovelSwitchRow label={t("novel.settings.entityBoostEnabled")} tipKey="entityBoostEnabledHint" checked={draft.novelConfig.entityBoostEnabled !== false} onChange={() => updateNovelConfig({ entityBoostEnabled: !(draft.novelConfig.entityBoostEnabled !== false) })} />
+      <NovelSwitchRow label={t("novel.settings.stateDeltaLightCheckEnabled")} tipKey="stateDeltaLightCheckEnabledHint" checked={draft.novelConfig.stateDeltaLightCheckEnabled !== false} onChange={() => updateNovelConfig({ stateDeltaLightCheckEnabled: !(draft.novelConfig.stateDeltaLightCheckEnabled !== false) })} />
+      <NovelSwitchRow label={t("novel.settings.outlineThrillSoftGateEnabled")} tipKey="outlineThrillSoftGateEnabledHint" checked={draft.novelConfig.outlineThrillSoftGateEnabled !== false} onChange={() => updateNovelConfig({ outlineThrillSoftGateEnabled: !(draft.novelConfig.outlineThrillSoftGateEnabled !== false) })} />
+      <NovelExperimentalSettingsBlock draft={draft} updateNovelConfig={updateNovelConfig} />
+      {draft.novelConfig.communitySummaryEnabled && (
+        <>
+          <NovelNumberField label={t("novel.settings.communitySummaryInterval")} tipKey="communitySummaryIntervalHint" value={draft.novelConfig.communitySummaryInterval} min={1} max={50} onCommit={(n) => updateNovelConfig({ communitySummaryInterval: n })} />
+          <NovelSwitchRow label={t("novel.settings.communitySummaryAsync")} tipKey="communitySummaryAsyncHint" checked={draft.novelConfig.communitySummaryAsync} onChange={() => updateNovelConfig({ communitySummaryAsync: !draft.novelConfig.communitySummaryAsync })} />
+        </>
+      )}
+    </>
+  )
+}
 
-          <NovelNumberField
-            label={t("novel.settings.contextTokenBudget")}
-            tipKey="contextTokenBudgetHelp"
-            hint={t("novel.settings.contextTokenBudgetHint")}
-            value={draft.novelConfig.contextTokenBudget}
-            min={0}
-            max={200000}
-            onCommit={(n) => updateNovelConfig({ contextTokenBudget: n })}
-            className="w-32"
-          />
-
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <span id={chatHistoryLabelId} className="text-sm leading-none font-medium">
-                {t("novel.settings.chatHistoryLength")}
-              </span>
-              {settingTooltip("chatHistoryLengthHint")}
-            </div>
-            <div role="group" aria-labelledby={chatHistoryLabelId} className="flex flex-wrap gap-2">
-              {[2, 4, 6, 8, 10, 20].map((n) => {
-                const active = draft.maxHistoryMessages === n
-                return (
-                  <button
-                    key={n}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setDraft("maxHistoryMessages", n)}
-                    className={choiceClass(active, "md")}
-                  >
-                    {n}
-                  </button>
-                )
-              })}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {t("novel.settings.chatHistoryLengthCurrent", {
-                count: draft.maxHistoryMessages,
-                turns: draft.maxHistoryMessages / 2,
-              })}
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center gap-1.5">
-              <Label htmlFor={genreSelectId}>{t("novel.settings.genre")}</Label>
-              {settingTooltip("genreHint")}
-            </div>
-            <select
-              id={genreSelectId}
-              data-testid="novel-genre-select"
-              value={draft.novelConfig.genre ?? ""}
-              onChange={(e) => {
-                const value = e.target.value
-                // 空 = 未设置 (undefined); "general" 也存 undefined (通用基线)。
-                updateNovelConfig({ genre: value && value !== "general" ? value : undefined })
-              }}
-              className="h-9 w-48 rounded-md border border-input bg-background px-3 py-1 text-sm"
-            >
-              <option value="">{t("novel.settings.genreUnset")}</option>
-              {OUTLINE_GENRE_CODES.map((code) => (
-                <option key={code} value={code}>
-                  {t(`novel.outlineGenerator.genres.${code}`)}
-                </option>
-              ))}
-            </select>
-            <p className="text-xs text-muted-foreground">
-              {t("novel.settings.genreHint")}
-            </p>
-          </div>
-
-          <NovelNumberField
-            label={t("novel.settings.chapterTargetChars")}
-            tipKey="chapterTargetCharsHint"
-            hint={t("novel.settings.chapterTargetCharsHint")}
-            value={draft.novelConfig.chapterTargetChars}
-            min={500}
-            max={20000}
-            step={100}
-            onCommit={(n) => updateNovelConfig({ chapterTargetChars: n })}
-            className="w-32"
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.autoIngestOnSave")}
-            tipKey="autoIngestOnSaveHint"
-            checked={draft.novelConfig.autoIngestOnSave}
-            onChange={() => updateNovelConfig({ autoIngestOnSave: !draft.novelConfig.autoIngestOnSave })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.reviewBeforeSave")}
-            tipKey="reviewBeforeSaveHint"
-            checked={draft.novelConfig.reviewBeforeSave}
-            onChange={() => updateNovelConfig({ reviewBeforeSave: !draft.novelConfig.reviewBeforeSave })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.deepPreviousChaptersAnalysis")}
-            tipKey="deepPreviousChaptersAnalysisHint"
-            checked={draft.novelConfig.deepPreviousChaptersAnalysis}
-            onChange={() => updateNovelConfig({ deepPreviousChaptersAnalysis: !draft.novelConfig.deepPreviousChaptersAnalysis })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.deepChapterReview")}
-            tipKey="deepChapterReviewHint"
-            checked={draft.novelConfig.deepChapterReview}
-            onChange={() => updateNovelConfig({ deepChapterReview: !draft.novelConfig.deepChapterReview })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.literaryPolishAfterGate")}
-            tipKey="literaryPolishAfterGateHint"
-            checked={!!draft.novelConfig.literaryPolishAfterGate}
-            onChange={() => updateNovelConfig({ literaryPolishAfterGate: !draft.novelConfig.literaryPolishAfterGate })}
-          />
-
-          {/* 组件 12 章节标题：autoGenerateChapterTitle 此前是死字段（恒 true），现已由
-              deep-chapter-prompts 与 ensureChapterTitle 真实消费，故在此暴露开关。 */}
-          <NovelSwitchRow
-            label={t("novel.settings.autoGenerateChapterTitle")}
-            tipKey="autoGenerateChapterTitleHint"
-            checked={!!draft.novelConfig.autoGenerateChapterTitle}
-            onChange={() => updateNovelConfig({ autoGenerateChapterTitle: !draft.novelConfig.autoGenerateChapterTitle })}
-          />
-
-          {/* autoPlanningEnabled：深章生成的分章计划隐式聚合（消费点 deep-chapter-context-assembly.ts:540）。
-              读取语义是 `?? true`（fail-open），故控件用 `!== false` 判开。 */}
-          <NovelSwitchRow
-            label={t("novel.settings.autoPlanningEnabled")}
-            tipKey="autoPlanningEnabledHint"
-            checked={draft.novelConfig.autoPlanningEnabled !== false}
-            onChange={() => updateNovelConfig({ autoPlanningEnabled: !(draft.novelConfig.autoPlanningEnabled !== false) })}
-          />
-
-          {/* 工作流强度为全局单键（D1=A），与 MainControlSettingsBlock 一致立即落盘并同步 store/draft，避免双入口失同步。 */}
-          <NovelAiWorkflowModeBlock draft={draft} setDraft={setDraft} />
-
-          <DiscardedWritingConfigNoticeBanner />
-
-          {/* D2=C（TASK-009 已落地）：`writingModel` 字段已从 NovelConfig 删除，写作固定走 AI 会话当前模型，
-              故这里只保留「已移除」只读说明，不加（也不可能再加）可编辑控件。 */}
-          <p data-testid="novel-writing-model-removed" className="text-xs text-muted-foreground">
-            {t("mainControl.settingsWritingModelRemoved")}
-          </p>
-
-          <NovelSwitchRow
-            label={t("novel.settings.residualCampaignEnabled")}
-            tipKey="residualCampaignEnabledHint"
-            checked={!!draft.novelConfig.residualCampaignEnabled}
-            onChange={() => updateNovelConfig({ residualCampaignEnabled: !draft.novelConfig.residualCampaignEnabled })}
-          />
-
-          {/* 封印解除开关（消费点 residual-campaign.ts:179-181，RESIDUAL_FREEZE_CHAPTERS = {4,6}）。
-              这是产品封印而非普通开关，故警告走始终可见的 hint 而不是折叠进 tooltip。 */}
-          <NovelSwitchRow
-            label={t("novel.settings.residualCampaignIncludeFreezeChapters")}
-            hint={t("novel.settings.residualCampaignIncludeFreezeChaptersHint")}
-            checked={draft.novelConfig.residualCampaignIncludeFreezeChapters === true}
-            onChange={() =>
-              updateNovelConfig({
-                residualCampaignIncludeFreezeChapters: !(draft.novelConfig.residualCampaignIncludeFreezeChapters === true),
-              })
-            }
-          />
-
-          {/* R9（Round-9 用户可感知开关）：stage-output-journal 任务书缓存用户开关
-              （user-r9“journal 零感知零开关”整改——此前 chat-panel 硬编码默认启用，设置面无入口）。
-              关=每次直调 LLM；开=同 digest 重入命中跳过 LLM 并在 thinking 流提示。默认开。 */}
-          <NovelSwitchRow
-            label={t("novel.settings.stageJournalEnabled")}
-            tipKey="stageJournalEnabledHint"
-            checked={draft.novelConfig.stageJournalEnabled !== false}
-            onChange={() => updateNovelConfig({ stageJournalEnabled: draft.novelConfig.stageJournalEnabled === false })}
-          />
-
-          {/* journalTtlMs（消费点 stage-output-journal.ts:178/182 → buildStageJournalRuntime 第三参）：
-              per-project TTL 覆写，默认 undefined = 走全局链（T+1h）。
-              留空 = 不写入该键（patch 写 undefined，JSON 落盘时该键消失 → 回读仍是 undefined），
-              绝不写 0 —— 0 会让 journal 立即过期。非正数/非法值由 sanitizeJournalTtlMs 归一为缺席。 */}
-          <NovelNumberField
-            label={t("novel.settings.journalTtlMs")}
-            hint={t("novel.settings.journalTtlMsHint")}
-            value={draft.novelConfig.journalTtlMs}
-            min={JOURNAL_TTL_MIN_MS}
-            max={JOURNAL_TTL_MAX_MS}
-            step={60_000}
-            onCommit={(n) => updateNovelConfig({ journalTtlMs: sanitizeJournalTtlMs(n) })}
-            onClear={() => updateNovelConfig({ journalTtlMs: undefined })}
-            className="w-32"
-          />
-
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5">
-              <span id={reasoningLabelId} className="text-sm leading-none font-medium">
-                {t("novel.settings.reviewReasoningEffort")}
-              </span>
-              {settingTooltip("reviewReasoningEffortHint")}
-            </div>
-            <div role="group" aria-labelledby={reasoningLabelId} className="flex flex-wrap gap-1.5">
-              {(["low", "medium", "high"] as const).map((m) => {
-                const active = (draft.novelConfig.reviewReasoningEffort ?? "high") === m
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => updateNovelConfig({ reviewReasoningEffort: m })}
-                    className={choiceClass(active, "sm")}
-                  >
-                    {t(`settings.sections.llm.reasoning.${m}`)}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-
-          <NovelSwitchRow
-            label={t("novel.settings.communitySummaryEnabled")}
-            tipKey="communitySummaryEnabledHint"
-            checked={draft.novelConfig.communitySummaryEnabled}
-            onChange={() => updateNovelConfig({ communitySummaryEnabled: !draft.novelConfig.communitySummaryEnabled })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.temporalFactsEnabled")}
-            tipKey="temporalFactsEnabledHint"
-            checked={draft.novelConfig.temporalFactsEnabled}
-            onChange={() => updateNovelConfig({ temporalFactsEnabled: !draft.novelConfig.temporalFactsEnabled })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.entityBoostEnabled")}
-            tipKey="entityBoostEnabledHint"
-            checked={draft.novelConfig.entityBoostEnabled !== false}
-            onChange={() => updateNovelConfig({ entityBoostEnabled: !(draft.novelConfig.entityBoostEnabled !== false) })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.stateDeltaLightCheckEnabled")}
-            tipKey="stateDeltaLightCheckEnabledHint"
-            checked={draft.novelConfig.stateDeltaLightCheckEnabled !== false}
-            onChange={() => updateNovelConfig({ stateDeltaLightCheckEnabled: !(draft.novelConfig.stateDeltaLightCheckEnabled !== false) })}
-          />
-
-          <NovelSwitchRow
-            label={t("novel.settings.outlineThrillSoftGateEnabled")}
-            tipKey="outlineThrillSoftGateEnabledHint"
-            checked={draft.novelConfig.outlineThrillSoftGateEnabled !== false}
-            onChange={() => updateNovelConfig({ outlineThrillSoftGateEnabled: !(draft.novelConfig.outlineThrillSoftGateEnabled !== false) })}
-          />
-
-          <NovelExperimentalSettingsBlock draft={draft} updateNovelConfig={updateNovelConfig} />
-
-          {draft.novelConfig.communitySummaryEnabled && (
-            <>
-              <NovelNumberField
-                label={t("novel.settings.communitySummaryInterval")}
-                tipKey="communitySummaryIntervalHint"
-                value={draft.novelConfig.communitySummaryInterval}
-                min={1}
-                max={50}
-                onCommit={(n) => updateNovelConfig({ communitySummaryInterval: n })}
-              />
-
-              <NovelSwitchRow
-                label={t("novel.settings.communitySummaryAsync")}
-                tipKey="communitySummaryAsyncHint"
-                checked={draft.novelConfig.communitySummaryAsync}
-                onChange={() => updateNovelConfig({ communitySummaryAsync: !draft.novelConfig.communitySummaryAsync })}
-              />
-            </>
-          )}
+/**
+ * 基础小说设置网格体（novel-section 增量切片 M11-2）。
+ */
+export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }: NovelBaseSettingsSectionProps) {
+  return (
+    <>
+      <NovelCoreWindowAndGenreControls draft={draft} setDraft={setDraft} updateNovelConfig={updateNovelConfig} />
+      <NovelWritingAndCampaignControls draft={draft} setDraft={setDraft} updateNovelConfig={updateNovelConfig} />
+      <NovelReviewAndMemoryControls draft={draft} updateNovelConfig={updateNovelConfig} />
     </>
   )
 }

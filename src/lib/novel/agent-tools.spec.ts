@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from "vitest"
 import { applyFileEdit } from "./agent-tools"
-import type { FileEditAction } from "./agent-parser"
+import type { FileEditAction } from "./control-plane/agent-parser"
 
 const draftMocks = vi.hoisted(() => ({
   writeDraft: vi.fn(),
@@ -26,8 +26,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("./draft-manager", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./draft-manager")>()
+vi.mock("./chapter/draft-manager", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./chapter/draft-manager")>()
   return {
     ...actual,
     writeDraft: draftMocks.writeDraft,
@@ -43,8 +43,8 @@ vi.mock("./novel-session-status", async (importOriginal) => {
   }
 })
 
-vi.mock("./outline-model-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./outline-model-store")>()
+vi.mock("./planning/outline-model-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./planning/outline-model-store")>()
   return {
     ...actual,
     saveOutlineModel: outlineStoreMocks.saveOutlineModel,

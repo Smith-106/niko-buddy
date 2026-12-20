@@ -53,19 +53,22 @@ function DialogContent({
   children,
   showCloseButton = true,
   closeLabel,
+  overlayProps,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Popup> & {
   showCloseButton?: boolean
   /** 关闭按钮可访问名称（F-B1/F-D3：中文界面下屏幕阅读器不再只听到英文 Close）。 */
   closeLabel?: string
+  overlayProps?: React.ComponentProps<typeof DialogPrimitive.Backdrop>
 }) {
   const { t } = useTranslation()
   const resolvedCloseLabel = closeLabel ?? t("common.close")
   return (
     <DialogPortal data-slot="dialog-portal">
-      <DialogOverlay />
+      <DialogOverlay {...overlayProps} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
+        aria-modal="true"
         className={cn(
           "fixed top-[50%] left-[50%] z-50 grid grid-cols-1 max-h-[calc(100dvh-2rem)] overflow-y-auto w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 elevation-3 duration-200 outline-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 sm:max-w-lg",
           className

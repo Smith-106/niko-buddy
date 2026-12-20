@@ -14,14 +14,14 @@
  * @license MIT © Niko Buddy
  */
 
-import type { GateKey } from "../audit-taxonomy"
+import type { GateKey } from "../review/audit-taxonomy"
 import type {
   RawRuleFinding,
   RuleDefinition,
   RulePackDefinition,
   RuleSeverity,
-} from "../rule-stack"
-import type { DimensionReviewResult, SixReviewDimensionKey } from "../dimension-review-adapter"
+} from "../governance/rule-stack"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "../review/dimension-review-adapter"
 import type { SharedTextFeatures } from "./shared-text-features"
 
 // ============================================================================

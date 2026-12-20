@@ -123,7 +123,7 @@ function normalizeChapterSelector(selector: string): string {
 }
 
 /** 在已按 `compareChapterName` 排好序的章节列表中解析选择器（避免二次排序）。 */
-export function resolveChapterFromSorted(
+function resolveChapterFromSorted(
   sorted: readonly { name: string; path: string }[],
   selector: string,
 ): { name: string; path: string } {

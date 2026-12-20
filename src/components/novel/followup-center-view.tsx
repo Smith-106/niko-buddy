@@ -911,6 +911,75 @@ function FollowupReviewItemsSection({
   )
 }
 
+function useFollowupReviewActions(params: {
+  projectPath: string
+  items: readonly ReviewItem[]
+  pendingItems: readonly ReviewItem[]
+  pendingEntriesCount: number
+  resolveItem: (id: string, action: string) => void
+  resolveAllPending: () => void
+  t: TranslateFn
+}) {
+  const { projectPath, items, pendingItems, pendingEntriesCount, resolveItem, resolveAllPending, t } = params
+  const [batchSkippedCount, setBatchSkippedCount] = useState(0)
+
+  useEffect(() => {
+    setBatchSkippedCount(0)
+  }, [projectPath])
+
+  const handleResolveItem = useCallback(
+    (id: string, action: string) => {
+      if (!isPrefixedReviewAction(action)) {
+        resolveItem(id, action)
+        return
+      }
+      const wikiState = useWikiStore.getState()
+      void executeReviewItemAction({
+        id,
+        action,
+        project: projectPath ? { path: projectPath } : null,
+        items: [...items],
+        setFileTree: wikiState.setFileTree,
+        resolveItem,
+        t,
+        preservePlainAction: true,
+      })
+    },
+    [items, projectPath, resolveItem, t],
+  )
+
+  const handleResolveAllPending = useCallback(() => {
+    const nonContradictionPending = pendingItems.filter((item) => item.type !== "contradiction")
+    const skippedSideEffects = nonContradictionPending.filter(hasPrefixedSideEffectAction)
+    if (skippedSideEffects.length === 0) {
+      setBatchSkippedCount(0)
+      resolveAllPending()
+      return
+    }
+    for (const item of nonContradictionPending.filter((entry) => !hasPrefixedSideEffectAction(entry))) {
+      resolveItem(item.id, item.options[0]?.action ?? "accept")
+    }
+    if (pendingEntriesCount > 0) {
+      useReviewStore.setState((prev) => ({
+        novelReviewEntries: prev.novelReviewEntries.map((entry) =>
+          entry.resolved ? entry : { ...entry, resolved: true },
+        ),
+      }))
+    }
+    setBatchSkippedCount(skippedSideEffects.length)
+  }, [pendingEntriesCount, pendingItems, resolveAllPending, resolveItem])
+
+  const visibleBatchSkippedCount = useMemo(
+    () =>
+      pendingItems.some((item) => item.type !== "contradiction" && hasPrefixedSideEffectAction(item))
+        ? batchSkippedCount
+        : 0,
+    [batchSkippedCount, pendingItems],
+  )
+
+  return { handleResolveItem, handleResolveAllPending, visibleBatchSkippedCount }
+}
+
 export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenterViewProps) {
   const { t } = useTranslation()
   const items = useReviewStore((s) => s.items)
@@ -930,18 +999,10 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const { loaded, loadedDeps, failed } = useFollowupLedger(projectPath, ledger, deps, resetOpenState)
 
   const snapshot = useMemo<EvidenceSnapshot | null>(
-    () =>
-      failed
-        ? buildDashboardEvidenceSnapshot(createRunEventLedger())
-        : loaded === null
-          ? null
-          : buildDashboardEvidenceSnapshot(loaded),
+    () => (failed ? buildDashboardEvidenceSnapshot(createRunEventLedger()) : loaded === null ? null : buildDashboardEvidenceSnapshot(loaded)),
     [failed, loaded],
   )
-  const queue = useMemo<readonly BlockingQueueItem[]>(
-    () => (loaded === null ? [] : buildBlockingQueue(loaded)),
-    [loaded],
-  )
+  const queue = useMemo<readonly BlockingQueueItem[]>(() => (loaded === null ? [] : buildBlockingQueue(loaded)), [loaded])
   const { loopStats, retryDiffs } = useMemo(() => deriveLedgerMetrics(loaded), [loaded])
 
   const pendingItems = useMemo(() => items.filter((item) => !item.resolved), [items])
@@ -957,165 +1018,60 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
   const isEmpty = !hasReview && !hasBlocking
   const blockedGate = snapshot !== null && snapshot.blocked ? snapshot.blockingGate : null
 
-  const [batchSkippedCount, setBatchSkippedCount] = useState(0)
-
-  useEffect(() => {
-    setBatchSkippedCount(0)
-  }, [projectPath])
-
-  const handleResolveItem = useCallback(
-    (id: string, action: string) => {
-      if (!isPrefixedReviewAction(action)) {
-        resolveItem(id, action)
-        return
-      }
-      const wikiState = useWikiStore.getState()
-      const activeProject = projectPath ? { path: projectPath } : null
-      void executeReviewItemAction({
-        id,
-        action,
-        project: activeProject,
-        items,
-        setFileTree: wikiState.setFileTree,
-        resolveItem,
-        t,
-        preservePlainAction: true,
-      })
-    },
-    [items, projectPath, resolveItem, t],
-  )
-
-  // 批量操作：无副作用项走原子 resolveAllPending；含带前缀副作用项时跳过矛盾项与副作用项并展示提示。
-  const handleResolveAllPending = useCallback(() => {
-    const nonContradictionPending = pendingItems.filter((item) => item.type !== "contradiction")
-    const skippedSideEffects = nonContradictionPending.filter(hasPrefixedSideEffectAction)
-    if (skippedSideEffects.length === 0) {
-      setBatchSkippedCount(0)
-      resolveAllPending()
-      return
-    }
-    const safeTargets = nonContradictionPending.filter((item) => !hasPrefixedSideEffectAction(item))
-    for (const item of safeTargets) {
-      resolveItem(item.id, item.options[0]?.action ?? "accept")
-    }
-    if (pendingEntries.length > 0) {
-      useReviewStore.setState((prev) => ({
-        novelReviewEntries: prev.novelReviewEntries.map((entry) =>
-          entry.resolved ? entry : { ...entry, resolved: true },
-        ),
-      }))
-    }
-    setBatchSkippedCount(skippedSideEffects.length)
-  }, [pendingEntries.length, pendingItems, resolveAllPending, resolveItem])
-
-  const visibleBatchSkippedCount = useMemo(
-    () =>
-      pendingItems.some((item) => item.type !== "contradiction" && hasPrefixedSideEffectAction(item))
-        ? batchSkippedCount
-        : 0,
-    [batchSkippedCount, pendingItems],
-  )
+  const { handleResolveItem, handleResolveAllPending, visibleBatchSkippedCount } = useFollowupReviewActions({
+    projectPath,
+    items,
+    pendingItems,
+    pendingEntriesCount: pendingEntries.length,
+    resolveItem,
+    resolveAllPending,
+    t,
+  })
 
   return (
-    <ReportPage
-      testId="followup-center-view"
-      title={t("followupCenter.title")}
-      description={t("followupCenter.description")}
-    >
+    <ReportPage testId="followup-center-view" title={t("followupCenter.title")} description={t("followupCenter.description")}>
       {!loadedDeps ? (
-        <p className="text-sm text-muted-foreground" data-testid="followup-loading">
-          {t("followupCenter.loading")}
-        </p>
+        <p className="text-sm text-muted-foreground" data-testid="followup-loading">{t("followupCenter.loading")}</p>
       ) : (
         <>
           <FollowupNextStepSection
-            blockedGate={blockedGate}
-            isEmpty={isEmpty}
-            pendingCount={pendingCount}
-            gateSpecs={gateSpecs}
-            t={t}
-            onNavigate={setActiveView}
+            blockedGate={blockedGate} isEmpty={isEmpty} pendingCount={pendingCount}
+            gateSpecs={gateSpecs} t={t} onNavigate={setActiveView}
           />
-          {failed ? (
-            <ReportCallout tone="warn" testId="followup-ledger-failed">
-              {t("followupCenter.ledgerLoadFailed")}
-            </ReportCallout>
-          ) : null}
+          {failed ? <ReportCallout tone="warn" testId="followup-ledger-failed">{t("followupCenter.ledgerLoadFailed")}</ReportCallout> : null}
           {blockedGate !== null ? (
             <ReportCallout tone="error" testId="followup-blocked-banner">
-              {t("followupCenter.blockedBanner", {
-                gate: resolveGatePlain(gateSpecs, blockedGate).shortLabel,
-              })}
+              {t("followupCenter.blockedBanner", { gate: resolveGatePlain(gateSpecs, blockedGate).shortLabel })}
             </ReportCallout>
           ) : null}
           {isEmpty ? (
             <EditorialEmptyState
-              testId="followup-empty"
-              className="min-h-0 flex-1 py-4 sm:py-6"
-              icon={<CheckCircle2 className="h-5 w-5" />}
-              title={t("followupCenter.title")}
-              description={t("followupCenter.empty")}
+              testId="followup-empty" className="min-h-0 flex-1 py-4 sm:py-6"
+              icon={<CheckCircle2 className="h-5 w-5" />} title={t("followupCenter.title")} description={t("followupCenter.empty")}
             />
           ) : null}
           <FollowupVisualSummary
-            snapshot={snapshot}
-            pendingCount={pendingCount}
-            resolvedCount={resolvedCount}
-            items={items}
-            novelReviewEntries={novelReviewEntries}
+            snapshot={snapshot} pendingCount={pendingCount} resolvedCount={resolvedCount}
+            items={items} novelReviewEntries={novelReviewEntries}
             loopClosureRate={loopStats && loopStats.totals.failRuns > 0 ? loopStats.totals.closureRate : null}
             typeLabels={reviewTypeLabels}
             onSelectGate={(gate) => setActiveView(resolveGatePlain(gateSpecs, gate).actionView)}
           />
           {hasReview ? (
             <FollowupReviewItemsSection
-              pendingItems={pendingItems}
-              resolvedItems={resolvedItems}
-              novelReviewEntries={novelReviewEntries}
-              pendingCount={pendingCount}
-              resolvedCount={resolvedCount}
+              pendingItems={pendingItems} resolvedItems={resolvedItems} novelReviewEntries={novelReviewEntries}
+              pendingCount={pendingCount} resolvedCount={resolvedCount}
               hasResolved={resolvedItems.length > 0 || resolvedEntries.length > 0}
-              batchSkippedCount={visibleBatchSkippedCount}
-              typeLabels={reviewTypeLabels}
-              openNote={openNote}
-              t={t}
-              onResolveAllPending={handleResolveAllPending}
-              onClearResolved={clearResolvedAll}
-              onResolveItem={handleResolveItem}
-              onDismissItem={dismissItem}
-              onOpenEntry={openEntryInChapter}
-              onDismissEntry={dismissNovelReviewEntry}
+              batchSkippedCount={visibleBatchSkippedCount} typeLabels={reviewTypeLabels} openNote={openNote} t={t}
+              onResolveAllPending={handleResolveAllPending} onClearResolved={clearResolvedAll}
+              onResolveItem={handleResolveItem} onDismissItem={dismissItem}
+              onOpenEntry={openEntryInChapter} onDismissEntry={dismissNovelReviewEntry}
             />
           ) : null}
-          {hasBlocking && hasTelemetry ? (
-            <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-              <FollowupBlockingSection
-                queue={queue}
-                gateSpecs={gateSpecs}
-                t={t}
-                onNavigate={setActiveView}
-                compact
-              />
-              <FollowupLedgerTelemetrySection
-                loopStats={loopStats}
-                retryDiffs={retryDiffs}
-                gateSpecs={gateSpecs}
-                statusMap={gateStatusMap}
-                t={t}
-              />
-            </div>
-          ) : (
-            <>
-              <FollowupBlockingSection queue={queue} gateSpecs={gateSpecs} t={t} onNavigate={setActiveView} />
-              <FollowupLedgerTelemetrySection
-                loopStats={loopStats}
-                retryDiffs={retryDiffs}
-                gateSpecs={gateSpecs}
-                statusMap={gateStatusMap}
-                t={t}
-              />
-            </>
-          )}
+          <div className={hasBlocking && hasTelemetry ? "grid grid-cols-1 items-start gap-4 xl:grid-cols-2" : undefined}>
+            <FollowupBlockingSection queue={queue} gateSpecs={gateSpecs} t={t} onNavigate={setActiveView} compact={hasBlocking && hasTelemetry} />
+            <FollowupLedgerTelemetrySection loopStats={loopStats} retryDiffs={retryDiffs} gateSpecs={gateSpecs} statusMap={gateStatusMap} t={t} />
+          </div>
         </>
       )}
     </ReportPage>

@@ -13,19 +13,26 @@ import {
 import { StoryDraftView } from "./story-draft-view"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { exportDraft, getNextChapterNumber, importDraftToChapters } from "@/lib/novel"
+import { getNextChapterNumber } from "@/lib/novel/chapter"
+import { exportDraft, importDraftToChapters } from "@/lib/novel/director"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { logger } from "@/lib/utils"
 import type { StoryDraft, StoryFramework } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    getNextChapterNumber: vi.fn(),
+  }
+})
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
   return {
     ...actual,
     exportDraft: vi.fn(),
     importDraftToChapters: vi.fn(),
-    getNextChapterNumber: vi.fn(),
   }
 })
 

@@ -82,15 +82,8 @@ vi.mock("./chat-panel-widgets", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/control-plane", () => ({
   loadNovelSessionStatus: mocks.loadNovelSessionStatus,
-  routeTask: mocks.routeTask,
-  detectGoldenThreeChapterRequest: mocks.detectGoldenThreeChapterRequest,
-  buildGoldenThreeChapterDirective: mocks.buildGoldenThreeChapterDirective,
-  buildQmQuaiSystemPrompt: mocks.buildQmQuaiSystemPrompt,
-  buildTaskDirective: mocks.buildTaskDirective,
-  resolveNovelModel: mocks.resolveNovelModel,
-  buildStageJournalRuntime: mocks.buildStageJournalRuntime,
   novelSessionStatusPath: mocks.novelSessionStatusPath,
   startDeepChapterSession: mocks.startDeepChapterSession,
   persistDeepChapterCheckpoint: mocks.persistDeepChapterCheckpoint,
@@ -98,8 +91,18 @@ vi.mock("@/lib/novel", () => ({
   blockDeepChapterSession: mocks.blockDeepChapterSession,
   pauseDeepChapterSession: mocks.pauseDeepChapterSession,
   createNovelSessionId: mocks.createNovelSessionId,
-  loadWorkflowConfig: mocks.loadWorkflowConfig,
-  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
+}))
+vi.mock("@/lib/novel/canon", () => ({
+  detectGoldenThreeChapterRequest: mocks.detectGoldenThreeChapterRequest,
+  buildGoldenThreeChapterDirective: mocks.buildGoldenThreeChapterDirective,
+}))
+vi.mock("@/lib/novel/de-ai", () => ({
+  buildQmQuaiSystemPrompt: mocks.buildQmQuaiSystemPrompt,
+}))
+vi.mock("@/lib/novel/tools", () => ({
+  resolveNovelModel: mocks.resolveNovelModel,
+}))
+vi.mock("@/lib/novel/character", () => ({
   DISMANTLING_DIRECTIVE_MAX_CHARS: 2400,
   buildEnabledDismantlingDirective: vi.fn(() => ""),
   loadDismantlingLibrary: vi.fn(async () => ({
@@ -117,12 +120,17 @@ vi.mock("@/lib/chat/resume", () => ({
   stripContinueUnfinishedDeepChapterContext: mocks.stripContinueUnfinishedDeepChapterContext,
 }))
 
-vi.mock("@/lib/novel/deep-chapter-generation", () => ({
+vi.mock("@/lib/novel/chapter", () => ({
   runDeepChapterGeneration: mocks.runDeepChapterGeneration,
 }))
 
-vi.mock("@/lib/novel/residual-campaign", () => ({
+vi.mock("@/lib/novel/pipeline", () => ({
   resolveResidualCampaignFields: mocks.resolveResidualCampaignFields,
+  routeTask: mocks.routeTask,
+  buildTaskDirective: mocks.buildTaskDirective,
+  buildStageJournalRuntime: mocks.buildStageJournalRuntime,
+  loadWorkflowConfig: mocks.loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
 }))
 
 vi.mock("@/lib/llm-client", () => ({

@@ -5,9 +5,18 @@ const remoteMocks = vi.hoisted(() => ({
   connectRemote: vi.fn(),
   requestRemote: vi.fn(),
   closeRemote: vi.fn(),
+  listen: vi.fn(),
 }))
 
-vi.mock("../remote-transport", () => remoteMocks)
+vi.mock("../remote-transport", () => ({
+  connectRemote: remoteMocks.connectRemote,
+  requestRemote: remoteMocks.requestRemote,
+  closeRemote: remoteMocks.closeRemote,
+}))
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: remoteMocks.listen,
+}))
 
 describe("TauriRemoteMcpTransport", () => {
   beforeEach(() => {
@@ -247,5 +256,78 @@ describe("TauriRemoteMcpTransport", () => {
     )
     // 不经过 responseQueue，后续 receive 应为空超时
     await expect(transport.receive(10)).resolves.toBeNull()
+  })
+
+  it("covers remote notification event listener, serverId filtering, handler errors, close race, and unlisten errors", async () => {
+    let eventCb: ((e: { payload: unknown }) => void) | undefined
+    const unlistenThrow = vi.fn(() => {
+      throw new Error("unlisten boom")
+    })
+    remoteMocks.listen.mockImplementationOnce(async (_evt: string, cb: (e: { payload: unknown }) => void) => {
+      eventCb = cb
+      return unlistenThrow
+    })
+
+    const transport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-notif",
+      transport: "sse",
+    })
+    remoteMocks.requestRemote.mockResolvedValue({
+      server_id: "srv-notif",
+      transport: "sse",
+      body: "",
+      audit_pending: false,
+      origin: "https://notif.example.com/mcp",
+    })
+    const seen: string[] = []
+    const offOk = transport.onNotification((line) => seen.push(line))
+    transport.onNotification(() => {
+      throw new Error("handler boom")
+    })
+    await transport.send('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+
+    // Invalid payload / mismatched serverId ignored
+    eventCb?.({ payload: null })
+    eventCb?.({ payload: { serverId: "other-srv", line: '{"jsonrpc":"2.0","method":"x"}' } })
+    // Matching serverId dispatches to handlers despite one throwing
+    eventCb?.({ payload: { serverId: "srv-notif", line: '{"jsonrpc":"2.0","method":"notifications/ping"}' } })
+    expect(seen).toEqual(['{"jsonrpc":"2.0","method":"notifications/ping"}'])
+    offOk()
+
+    // Close handles throwing unlisten cleanly
+    await expect(transport.close()).resolves.toBeUndefined()
+    expect(unlistenThrow).toHaveBeenCalledTimes(1)
+
+    // Listen rejects gracefully
+    remoteMocks.listen.mockRejectedValueOnce(new Error("event bus unavailable"))
+    const failTransport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-listen-fail",
+      transport: "http",
+    })
+    failTransport.onNotification(() => {})
+    await failTransport.send('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    await expect(failTransport.close()).resolves.toBeUndefined()
+
+    // Close before listen resolves immediately invokes returned unlisten
+    let resolveListen!: (fn: () => void) => void
+    const lateUnlisten = vi.fn()
+    remoteMocks.listen.mockImplementationOnce(
+      () => new Promise<() => void>((r) => { resolveListen = r }),
+    )
+    const raceTransport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-race",
+      transport: "http",
+    })
+    raceTransport.onNotification(() => {})
+    const sendPromise = raceTransport.send('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+    await vi.waitFor(() => expect(resolveListen).toBeTypeOf("function"))
+    const closePromise = raceTransport.close()
+    resolveListen(lateUnlisten)
+    await expect(sendPromise).rejects.toThrow("已关闭")
+    await closePromise
+    expect(lateUnlisten).toHaveBeenCalledTimes(1)
   })
 })

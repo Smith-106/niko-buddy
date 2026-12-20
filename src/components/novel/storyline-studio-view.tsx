@@ -17,19 +17,10 @@ import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { EditorialStudioBody } from "@/components/ui/editorial-studio-shell"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, todayStamp, toErrorMessage } from "@/lib/utils"
-import {
-  createEmptySubplotBoardStore,
-  findChapterFileByNumber,
-  listSnapshots,
-  loadForeshadowingTracker,
-  loadOutlineModel,
-  loadSubplotBoard,
-  saveSubplotBoard,
-  type Foreshadowing,
-  type OutlineModel,
-  type SubplotBoardStore,
-  type SubplotStatus,
-} from "@/lib/novel"
+import { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, type SubplotBoardStore, type SubplotStatus } from "@/lib/novel/canon"
+import { findChapterFileByNumber, listSnapshots } from "@/lib/novel/chapter"
+import { loadOutlineModel, type OutlineModel } from "@/lib/novel/director"
+import { loadForeshadowingTracker, type Foreshadowing } from "@/lib/novel/memory"
 import {
   appendSubplotProgressInStore,
   buildStorylineKpis,

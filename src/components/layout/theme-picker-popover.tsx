@@ -21,14 +21,14 @@ interface ThemeOptionSpec {
   readonly swatchAccent: string
 }
 
-export const THEME_OPTIONS: readonly ThemeOptionSpec[] = THEME_CATALOG.map((entry) => ({
+const THEME_OPTIONS: readonly ThemeOptionSpec[] = THEME_CATALOG.map((entry) => ({
   id: entry.id,
   labelKey: entry.pickerLabelKey,
   swatchBg: entry.canvas,
   swatchAccent: entry.accent,
 }))
 
-export function renderThemeGlyph(theme: string, sizeClass = "h-4 w-4") {
+function renderThemeGlyph(theme: string, sizeClass = "h-4 w-4") {
   switch (theme) {
     case "paper-ink": return <Feather className={sizeClass} aria-hidden="true" />
     case "light": return <Sun className={sizeClass} aria-hidden="true" />

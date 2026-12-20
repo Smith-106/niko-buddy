@@ -4,9 +4,48 @@
 import { assertSafeUrl, getGuardedBrowserFetch, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
 import { probeEndpointReachability } from "./endpoint-probe"
 import { acquireEndpointSlot } from "./llm-endpoint-slot"
+import { isLocalLoopbackUrl, isNetworkOffline, NETWORK_OFFLINE_ERROR_NAME } from "./network-status"
 import { logger, redactLogText, toErrorMessage } from "./utils"
 
 const MAX_RESPONSE_ERROR_BODY_CHARS = 1024
+export const MAX_RETRY_AFTER_MS = 60_000
+
+/**
+ * 解析 RFC 9110 `Retry-After` 响应头（支持非负整数秒数与 HTTP-date），
+ * 结果钳位至 `[0, MAX_RETRY_AFTER_MS]`；无法解析或已过期时返回 `null`。
+ */
+export function parseRetryAfterMs(
+  headerValue: string | null | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!headerValue) return null
+  const trimmed = headerValue.trim()
+  if (!trimmed) return null
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    if (!Number.isFinite(seconds) || seconds < 0) return null
+    return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000))
+  }
+  const parsedDate = Date.parse(trimmed)
+  if (!Number.isFinite(parsedDate)) return null
+  const delta = parsedDate - nowMs
+  if (delta <= 0) return 0
+  return Math.min(MAX_RETRY_AFTER_MS, Math.round(delta))
+}
+
+/**
+ * 等幅随机抖动退避（Equal Jitter：`[0.5 * baseMs, baseMs]`），
+ * 避免多并发请求在 429/503 或瞬时断网后同拍重试造成惊群效应，同时严格不突破上界 SLA。
+ */
+export function computeJitteredBackoffMs(
+  baseMs: number,
+  randomFn: () => number = Math.random,
+): number {
+  if (!Number.isFinite(baseMs) || baseMs <= 0) return 0
+  const half = baseMs * 0.5
+  const sample = Math.min(1, Math.max(0, randomFn()))
+  return Math.round(half + half * sample)
+}
 
 /** Strips userinfo credentials, query string, and fragment from endpoint URLs before surfacing in errors/logs. */
 export function redactEndpointUrl(rawUrl: string): string {
@@ -78,11 +117,24 @@ export async function sendRequestWithRetries(
   deps: SendRequestAttemptDeps,
   requestInit: RequestInit,
 ): Promise<Response> {
+  if (isNetworkOffline() && !isLocalLoopbackUrl(deps.url)) {
+    throw deps.makeNamedError(
+      NETWORK_OFFLINE_ERROR_NAME,
+      `当前设备处于离线状态，已立即短路云端模型请求（本地写作与 Ollama 本地模型不受影响）。` +
+        `请检查网络连接后再重试。接口地址：${redactEndpointUrl(deps.url)}`,
+    )
+  }
   const httpFetch = await getHttpFetch()
   let attempt = 0
   let probeSettled = false
   let capacityAttempt = 0
   while (true) {
+    if (isNetworkOffline() && !isLocalLoopbackUrl(deps.url)) {
+      throw deps.makeNamedError(
+        NETWORK_OFFLINE_ERROR_NAME,
+        `当前设备在重试期间进入离线状态，已立即终止云端模型请求。请恢复网络后重试。接口地址：${redactEndpointUrl(deps.url)}`,
+      )
+    }
     const headerDeadlineController = new AbortController()
     let headerTimeoutFired = false
     const headerTimer = setTimeout(() => {
@@ -128,8 +180,10 @@ export async function sendRequestWithRetries(
       }
       const rebuilt = (): Response =>
         new Response(detail, { status: res.status, statusText: res.statusText, headers: res.headers })
-      const delay = deps.capacityRetryDelaysMs[capacityAttempt]
-      if (!deps.isCapacityLimitResponse(res.status, detail) || delay === undefined) return rebuilt()
+      const baseDelay = deps.capacityRetryDelaysMs[capacityAttempt]
+      if (!deps.isCapacityLimitResponse(res.status, detail) || baseDelay === undefined) return rebuilt()
+      const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"))
+      const delay = retryAfterMs !== null ? retryAfterMs : computeJitteredBackoffMs(baseDelay)
       capacityAttempt += 1
       clearTimeout(headerTimer)
       releaseAttemptSlot()
@@ -150,7 +204,7 @@ export async function sendRequestWithRetries(
           throw deps.createUnreachableError(
             `无法连接到模型接口：端点探测确认接口当前不可达（连接失败或探测超时）。` +
             `常见原因是代理服务未运行、代理地址配置错误，或接口地址本身无法访问。` +
-            `请检查网络、代理地址与接口地址后再重试。接口地址：${deps.url}`,
+            `请检查网络、代理地址与接口地址后再重试。接口地址：${redactEndpointUrl(deps.url)}`,
           )
         }
       }
@@ -161,16 +215,19 @@ export async function sendRequestWithRetries(
               deps.headerTimeoutErrorName,
               `连接模型接口超过 ${Math.round(deps.httpTimeouts.headerTimeoutMs / 1000)} 秒仍无响应，快速重试约 20 秒仍未成功。` +
               `这种情况常见于代理服务挂起或网络黑洞（TCP 已连通但数据无响应）。` +
-              `请检查代理服务是否正常运行、代理地址是否正确，或尝试切换直连后重试。接口地址：${deps.url}`,
+              `请检查代理服务是否正常运行、代理地址是否正确，或尝试切换直连后重试。接口地址：${redactEndpointUrl(deps.url)}`,
             )
           : new Error(
               `无法连接到模型接口：已自动快速重试约 20 秒，但仍然连接失败。` +
               `常见原因是网络不稳定、代理不可用、接口地址无法访问、服务商网关暂时中断，或本机网络环境阻断了访问。` +
-              `请检查网络、代理和接口地址后再重试。接口地址：${deps.url}`,
+              `请检查网络、代理和接口地址后再重试。接口地址：${redactEndpointUrl(deps.url)}`,
             )
       }
       attempt += 1
-      const shouldContinue = await deps.waitForRetry(retryDelay, deps.combinedSignal)
+      const shouldContinue = await deps.waitForRetry(
+        computeJitteredBackoffMs(retryDelay),
+        deps.combinedSignal,
+      )
       if (!shouldContinue) throw err
     } finally {
       clearTimeout(headerTimer)

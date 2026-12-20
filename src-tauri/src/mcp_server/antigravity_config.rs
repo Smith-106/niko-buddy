@@ -83,8 +83,7 @@ fn write_antigravity_mcp_entries_to_path(
     let mut serialized = serde_json::to_string_pretty(&root_doc)
         .map_err(|e| format!("Failed to serialize Antigravity mcp_config.json: {e}"))?;
     serialized.push('\n');
-    crate::commands::fs::write_atomic_physical_bytes(config_path, serialized.as_bytes())?;
-    acl::restrict_file_to_current_user(config_path)?;
+    acl::write_restricted_file_atomic(config_path, serialized.as_bytes())?;
 
     let raw_display = config_path.to_string_lossy();
     let clean_path = raw_display

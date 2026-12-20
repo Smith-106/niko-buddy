@@ -384,6 +384,63 @@ function toAnthropicToolResultBlock(
   }
 }
 
+function flushPendingToolResults(
+  conversationMessages: Array<{ role: "user" | "assistant"; content: unknown }>,
+  pendingToolResults: Record<string, unknown>[],
+): void {
+  if (pendingToolResults.length === 0) return
+  const previous = conversationMessages[conversationMessages.length - 1]
+  if (previous && previous.role === "user") {
+    previous.content = mergeAnthropicContent(previous.content, pendingToolResults)
+  } else {
+    conversationMessages.push({ role: "user", content: pendingToolResults })
+  }
+}
+
+function buildAnthropicTurnContent(
+  message: ChatMessage,
+  channelTtl: PromptCacheTtl,
+  includeThinking: boolean,
+): unknown | null {
+  const content = toAnthropicContent(message.content, channelTtl)
+  const toolUseBlocks =
+    message.role === "assistant" && message.tool_calls?.length
+      ? message.tool_calls.map((call) => ({
+          type: "tool_use",
+          id: call.id ?? `toolu_${call.function.name}`,
+          name: call.function.name,
+          input: toAnthropicToolInput(call.function.arguments),
+        }))
+      : []
+  const thinkingBlocks =
+    message.role === "assistant" && includeThinking && message.thinking_blocks?.length
+      ? message.thinking_blocks.map((block) =>
+          block.type === "redacted_thinking"
+            ? { type: "redacted_thinking", data: block.data ?? "" }
+            : { type: "thinking", thinking: block.thinking ?? "", signature: block.signature ?? "" },
+        )
+      : []
+  const hasContent = !(content === "" || (Array.isArray(content) && content.length === 0))
+  if (!hasContent && toolUseBlocks.length === 0 && thinkingBlocks.length === 0) return null
+  if (thinkingBlocks.length === 0 && toolUseBlocks.length === 0) return content
+  const contentBlocks = hasContent ? (Array.isArray(content) ? content : [{ type: "text", text: content }]) : []
+  return [...thinkingBlocks, ...contentBlocks, ...toolUseBlocks]
+}
+
+function buildAnthropicOptionalFields(overrides?: RequestOverrides): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  if (overrides?.temperature !== undefined) fields.temperature = overrides.temperature
+  if (overrides?.top_p !== undefined) fields.top_p = overrides.top_p
+  if (overrides?.top_k !== undefined) fields.top_k = overrides.top_k
+  if (overrides?.stop !== undefined) {
+    fields.stop_sequences = Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop]
+  }
+  if (overrides?.jsonSchema && typeof overrides.jsonSchema === "object" && !Array.isArray(overrides.jsonSchema)) {
+    fields.output_config = { format: { type: "json_schema", schema: normalizeStandardJsonSchema(overrides.jsonSchema) } }
+  }
+  return fields
+}
+
 function buildAnthropicBody(
   messages: ChatMessage[],
   overrides?: RequestOverrides,
@@ -395,80 +452,22 @@ function buildAnthropicBody(
   const anthropicTools = overrides?.tools?.length ? toAnthropicTools(overrides.tools, cacheControl) : []
 
   const conversationMessages: Array<{ role: "user" | "assistant"; content: unknown }> = []
-  // 待并入下一条 user 回合的 tool_result blocks（Anthropic 要求它们在 user 回合内）
   let pendingToolResults: Record<string, unknown>[] = []
 
   for (const message of messages) {
     if (message.role === "system") continue
-
-    // tool 结果 → 收集成 tool_result，等 flush 到 user 回合
     if (message.role === "tool" || message.tool_call_id) {
       pendingToolResults.push(toAnthropicToolResultBlock(message, channelTtl))
       continue
     }
-
-    // 有 tool_result 待合并时，必须先落一个 user 回合承载它们
     if (pendingToolResults.length > 0) {
-      const previous = conversationMessages[conversationMessages.length - 1]
-      if (previous && previous.role === "user") {
-        previous.content = mergeAnthropicContent(previous.content, pendingToolResults)
-      } else {
-        conversationMessages.push({ role: "user", content: pendingToolResults })
-      }
+      flushPendingToolResults(conversationMessages, pendingToolResults)
       pendingToolResults = []
     }
-
-    const content = toAnthropicContent(message.content, channelTtl)
-    const toolUseBlocks =
-      message.role === "assistant" && message.tool_calls?.length
-        ? message.tool_calls.map((call) => ({
-            type: "tool_use",
-            id: call.id ?? `toolu_${call.function.name}`,
-            name: call.function.name,
-            input: toAnthropicToolInput(call.function.arguments),
-          }))
-        : []
-
-    const hasContent = !(content === "" || (Array.isArray(content) && content.length === 0))
-
+    const merged = buildAnthropicTurnContent(message, channelTtl, Boolean(options?.includeThinking))
+    if (merged === null) continue
     const role = message.role === "assistant" ? "assistant" : "user"
-    // 开了 thinking 的请求，带 tool_use 的 assistant 回合必须原样带回思考块
-    // （含 signature），否则下一次请求 400。思考块必须排在 text / tool_use 之前。
-    const thinkingBlocks =
-      message.role === "assistant" && options?.includeThinking && message.thinking_blocks?.length
-        ? message.thinking_blocks.map((block) =>
-            block.type === "redacted_thinking"
-              ? { type: "redacted_thinking", data: block.data ?? "" }
-              : { type: "thinking", thinking: block.thinking ?? "", signature: block.signature ?? "" },
-          )
-        : []
-    if (!hasContent && toolUseBlocks.length === 0 && thinkingBlocks.length === 0) continue
-
-    // assistant 带 tool_use 时必须是块数组（thinking + text + tool_use 可共存）
-    const merged: unknown =
-      thinkingBlocks.length > 0
-        ? [
-            ...thinkingBlocks,
-            ...(hasContent
-              ? Array.isArray(content)
-                ? content
-                : [{ type: "text", text: content }]
-              : []),
-            ...toolUseBlocks,
-          ]
-        : toolUseBlocks.length > 0
-          ? [
-              ...(hasContent
-                ? Array.isArray(content)
-                  ? content
-                  : [{ type: "text", text: content }]
-                : []),
-              ...toolUseBlocks,
-            ]
-          : content
-
     const previous = conversationMessages[conversationMessages.length - 1]
-    // 保持 user/assistant 交替：同角色相邻回合必须合并
     if (previous && previous.role === role) {
       previous.content = mergeAnthropicContent(previous.content, merged)
       continue
@@ -476,15 +475,7 @@ function buildAnthropicBody(
     conversationMessages.push({ role, content: merged })
   }
 
-  // 末尾还有未消费的 tool_result（例如最后一条就是工具结果）
-  if (pendingToolResults.length > 0) {
-    const previous = conversationMessages[conversationMessages.length - 1]
-    if (previous && previous.role === "user") {
-      previous.content = mergeAnthropicContent(previous.content, pendingToolResults)
-    } else {
-      conversationMessages.push({ role: "user", content: pendingToolResults })
-    }
-  }
+  flushPendingToolResults(conversationMessages, pendingToolResults)
 
   const system = toAnthropicSystem(systemMessages, channelTtl)
   clampAnthropicCacheBreakpoints(system, anthropicTools, conversationMessages)
@@ -496,15 +487,7 @@ function buildAnthropicBody(
     stream: true,
     max_tokens: overrides?.max_tokens ?? 4096,
     ...(anthropicTools.length > 0 ? { tools: anthropicTools } : {}),
-    ...(overrides?.temperature !== undefined ? { temperature: overrides.temperature } : {}),
-    ...(overrides?.top_p !== undefined ? { top_p: overrides.top_p } : {}),
-    ...(overrides?.top_k !== undefined ? { top_k: overrides.top_k } : {}),
-    ...(overrides?.stop !== undefined
-      ? { stop_sequences: Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop] }
-      : {}),
-    ...(overrides?.jsonSchema && typeof overrides.jsonSchema === "object" && !Array.isArray(overrides.jsonSchema)
-      ? { output_config: { format: { type: "json_schema", schema: normalizeStandardJsonSchema(overrides.jsonSchema) } } }
-      : {}),
+    ...buildAnthropicOptionalFields(overrides),
   }
 }
 

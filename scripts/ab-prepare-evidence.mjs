@@ -22,7 +22,7 @@ import {
 } from "./track-c-cont-lib.mjs"
 
 ensureTsHooksRegistered()
-const { assertBlindInputsLeakFree } = await import("../src/lib/novel/continuation-training.ts")
+const { assertBlindInputsLeakFree } = await import("../src/lib/novel/pipeline/continuation-training.ts")
 
 export { mulberry32, shuffleWithRng }
 

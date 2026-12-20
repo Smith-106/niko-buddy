@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { CanonEdgeFilter, CanonQueryBatchResponse } from "../canon-wire-types"
+import type { CanonEdgeFilter, CanonQueryBatchResponse } from "./canon-wire-types"
 
 const canonMocks = vi.hoisted(() => ({
   canonQueryBatch: vi.fn<

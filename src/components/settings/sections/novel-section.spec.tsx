@@ -89,8 +89,8 @@ vi.mock("@/lib/project-store", () => ({
   saveNovelConfig: mocks.saveNovelConfig,
 }))
 
-vi.mock("@/lib/novel/anti-ai-telemetry-wiring", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/anti-ai-telemetry-wiring")>()
+vi.mock("@/lib/novel/de-ai/anti-ai-telemetry-wiring", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai/anti-ai-telemetry-wiring")>()
   return {
     ...actual,
       loadAntiAiTelemetryConsent: mocks.loadAntiAiTelemetryConsent,
@@ -100,8 +100,8 @@ vi.mock("@/lib/novel/anti-ai-telemetry-wiring", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/kb-shadow-wiring", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/kb-shadow-wiring")>()
+vi.mock("@/lib/novel/canon/kb-shadow-wiring", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/kb-shadow-wiring")>()
   return {
     ...actual,
       runKbShadowArmsIfConsented: mocks.runKbShadowArmsIfConsented,

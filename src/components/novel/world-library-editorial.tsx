@@ -104,7 +104,7 @@ function renderGroupIcon(id: WorldLayerGroupId | "people-relations"): ReactNode 
   }
 }
 
-export function countEntriesInLayers(blueprint: WorldBlueprint | null, layers: readonly WorldLayer[]): number {
+function countEntriesInLayers(blueprint: WorldBlueprint | null, layers: readonly WorldLayer[]): number {
   if (!blueprint) return 0
   return layers.reduce((sum, layer) => sum + (blueprint.layers[layer]?.length ?? 0), 0)
 }

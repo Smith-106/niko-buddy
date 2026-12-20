@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { ChapterSnapshot } from "./chapter-ingest"
-import type { WikiUpdatePatch } from "./chapter-ingest-output"
+import type { ChapterSnapshot } from "./chapter/chapter-ingest"
+import type { WikiUpdatePatch } from "./chapter/chapter-ingest-output"
 import {
   canonicalizeGraphNodeId,
   canonicalizeSnapshotCharacters,
@@ -18,7 +18,7 @@ import {
   writePatchFieldsToWiki,
   writeSnapshotToWiki,
 } from "./graph-adapter"
-import type { NarrativeEvent } from "./event-causality"
+import type { NarrativeEvent } from "./kernel/event-causality"
 
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(),

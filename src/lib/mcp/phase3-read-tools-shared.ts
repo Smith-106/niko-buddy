@@ -15,7 +15,7 @@ export const READ_ONLY_META = {
   diskWrites: 0 as const,
 }
 
-export const DRAFT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
+const DRAFT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
 export const MAX_CHAPTER_NUMBER = 100_000
 export const MAX_VOLUME_NUMBER = 1_000
 
@@ -29,7 +29,7 @@ export const LONGFORM_HEALTH_SECTIONS = [
 
 export type LongformHealthSection = (typeof LONGFORM_HEALTH_SECTIONS)[number]
 
-export function projectRoot(projectPath: string): string {
+function projectRoot(projectPath: string): string {
   return normalizePath(projectPath).replace(/\/+$/, "")
 }
 

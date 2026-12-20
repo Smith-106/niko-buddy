@@ -40,8 +40,8 @@ vi.mock("@/lib/output-language", async (importOriginal) => {
     ...actual, buildLanguageDirective: buildLanguageDirectiveMock 
   }
 })
-vi.mock("@/lib/novel/context-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/context-engine")>()
+vi.mock("@/lib/novel/context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/context")>()
   return {
     ...actual,
       buildContextPack: buildContextPackMock,

@@ -3,7 +3,6 @@ import mcpContracts from "./mcp-contracts.json"
 
 export const MIN_MCP_TIMEOUT_MS = mcpContracts.mcpRpcMinTimeoutMs
 export const MAX_MCP_TIMEOUT_MS = mcpContracts.mcpRpcMaxTimeoutMs
-export const DEFAULT_MCP_TIMEOUT_MS = mcpContracts.mcpRpcDefaultTimeoutMs
 
 /** MCP transport kinds: local stdio subprocess or opt-in remote HTTP/SSE. */
 export type McpTransport = "stdio" | "http" | "sse"

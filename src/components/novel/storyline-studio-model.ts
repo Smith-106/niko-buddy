@@ -8,13 +8,9 @@
  * 产出统一多线泳道模型（主线卷弧 + 可编辑支线）、休眠/逾期诊断与进度计算。
  */
 
-import type {
-  Foreshadowing,
-  OutlineModel,
-  Subplot,
-  SubplotBoardStore,
-  SubplotStatus,
-} from "@/lib/novel"
+import type { Subplot, SubplotBoardStore, SubplotStatus } from "@/lib/novel/canon"
+import type { OutlineModel } from "@/lib/novel/director"
+import type { Foreshadowing } from "@/lib/novel/memory"
 
 export type StorylineKind = "main_arc" | "subplot"
 export type StorylineHealth = "healthy" | "dormant" | "overdue" | "resolved" | "abandoned"

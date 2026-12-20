@@ -69,7 +69,7 @@ if (isDirectCliInvocation()) {
 // eval-gate.ts 零 @/ 相对依赖（zod + offline-replay-config 仅常量/纯函数）→ 直引同源
 const { loadGovSeedSet, computeTripleCriteria, evaluateRetrievalGate, renderEvalGateReport, GOV_TRAPS } =
   await import("../src/test-helpers/eval/eval-gate.ts")
-const { measureSeedBundleGenreSeparability } = await import("../src/lib/novel/canon-scope-policy.ts")
+const { measureSeedBundleGenreSeparability } = await import("../src/lib/novel/canon/canon-scope-policy.ts")
 const {
   buildCanonPool,
   computeObligationCoverage,
@@ -109,7 +109,7 @@ function usage() {
   node scripts/eval-gov-gate.mjs --report-dir <d> 报告目录（默认 .tmp/eval-gov）
   node scripts/eval-gov-gate.mjs --shadow-input <dir> 影子期双臂 JSONL 目录（有数据填实测 arms；无则维持 pending）
   node scripts/eval-gov-gate.mjs --raw           退回纯 BM25 raw 口径（不做 Channel-A 作用域隔离与章节优先）
-  node scripts/eval-gov-gate.mjs --baseline <path> 检索回归基线 JSON（允许已知能力缺口 FAIL 在不劣于基线时放行）
+  node scripts/eval-gov-gate.mjs --baseline <path> 检索回归基线 JSON（仅在显式提供合法基线且指标未退化时允许放行已知缺口；无基线或指标退化时 --verify-adapter 始终 fail-closed）
   node scripts/eval-gov-gate.mjs --update-baseline 若指标未变差则更新基线 JSON，否则拒绝并 exit 1
   node scripts/eval-gov-gate.mjs --allow-uncalibrated-atmosphere 仅缺失 atmosphereScore 的 BLOCKED 允许 exit 0
   node scripts/eval-gov-gate.mjs --verify-adapter 严格校验检索适配层与判定契约
@@ -257,7 +257,7 @@ function loadShadowArms(dir) {
  */
 export async function probeRetrievalAdapter(options = {}) {
   const kbViewPath = options.kbViewPath ?? DEFAULT_KB_VIEW
-  const adapterModulePath = options.adapterModulePath ?? "../src/lib/novel/kb-routing-pure.ts"
+  const adapterModulePath = options.adapterModulePath ?? "../src/lib/novel/canon/kb-routing-pure.ts"
   try {
     if (!existsSync(kbViewPath)) {
       return { available: false, reason: `kb-view file missing: ${kbViewPath}`, mode: "unavailable", retrieve: null }
@@ -265,9 +265,9 @@ export async function probeRetrievalAdapter(options = {}) {
     const kbRoutingView = JSON.parse(readFileSync(kbViewPath, "utf8"))
     const [kbMod, bm25Mod, policyMod, gateMod, evalGateMod] = await Promise.all([
       import(adapterModulePath),
-      import("../src/lib/novel/bm25-ranking.ts"),
-      import("../src/lib/novel/canon-scope-policy.ts"),
-      import("../src/lib/novel/retrieval-confidence-gate.ts"),
+      import("../src/lib/novel/context/bm25-ranking.ts"),
+      import("../src/lib/novel/canon/canon-scope-policy.ts"),
+      import("../src/lib/novel/context/retrieval-confidence-gate.ts"),
       import("../src/test-helpers/eval/eval-gate.ts"),
     ])
     if (typeof kbMod.retrieveKbReferences !== "function") {
@@ -447,7 +447,10 @@ export function evaluateVerifyAdapterContract({
         `verdict=FAIL(regression vs baseline: obligationCoverage=${criteria?.obligationCoverage ?? "null"} vs ${baseline.obligationCoverage}, canonViolationRate=${criteria?.canonViolationRate ?? "null"} vs ${baseline.canonViolationRate})`,
       )
     } else {
-      warning = `WARN: retrieval verdict=FAIL (below EVAL_GATE thresholds), regression-guarded at baseline (obligationCoverage=${criteria.obligationCoverage.toFixed(4)} >= ${baseline.obligationCoverage}, canonViolationRate=${criteria.canonViolationRate.toFixed(4)} <= ${baseline.canonViolationRate})`
+      // Fail-closed: `--baseline` never downgrades `verdict=FAIL` to a green exit 0 under `--verify-adapter`.
+      failures.push(
+        `verdict=FAIL(below EVAL_GATE thresholds; non-regressed vs baseline: obligationCoverage=${criteria.obligationCoverage.toFixed(4)} >= ${baseline.obligationCoverage}, canonViolationRate=${criteria.canonViolationRate.toFixed(4)} <= ${baseline.canonViolationRate})`,
+      )
     }
   }
   return warning ? { ok: failures.length === 0, failures, warning } : { ok: failures.length === 0, failures }
@@ -804,7 +807,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
 
   // EXIT 语义：
   // - `--update-baseline` 变差或未就绪 → 1
-  // - `--verify-adapter`：按 evaluateVerifyAdapterContract（BLOCKED 默认拒，FAIL 需基线放行）
+  // - `--verify-adapter`：按 evaluateVerifyAdapterContract（无基线时 BLOCKED / FAIL 均 fail-closed；提供合法基线且未退化时按基线契约放行已知缺口）
   // - 常规冷启动：BLOCKED → 0；ready 且 FAIL → 1；ready 且 PASS → 0
   let exitCode = 0
   if (updateBaselineError) {

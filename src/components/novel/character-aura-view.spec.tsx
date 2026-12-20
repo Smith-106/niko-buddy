@@ -117,8 +117,8 @@ const auraLib = vi.hoisted(() => {
   }
 })
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       BUILT_IN_CHARACTER_AURAS: auraLib.builtInAuras,
@@ -146,8 +146,8 @@ vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/character-aura-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura-generation")>()
+vi.mock("@/lib/novel/character/character-aura-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura-generation")>()
   return {
     ...actual,
     forkBuiltInCharacterAura: auraLib.forkBuiltInCharacterAura,
@@ -175,16 +175,6 @@ const contextEngine = vi.hoisted(() => ({
   contextPackToPrompt: vi.fn(() => "CONTEXT PROMPT"),
 }))
 
-vi.mock("@/lib/novel/context-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/context-engine")>()
-  return {
-    ...actual,
-      buildContextPack: contextEngine.buildContextPack,
-      contextPackToPrompt: contextEngine.contextPackToPrompt,
-    
-  }
-})
-
 vi.mock("@/lib/novel/context", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/context")>()
   return {
@@ -198,8 +188,8 @@ const modelResolver = vi.hoisted(() => ({
   resolveNovelModel: vi.fn(() => ({ provider: "custom" as const, apiKey: "k", model: "m" })),
 }))
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual,
       resolveNovelModel: modelResolver.resolveNovelModel,

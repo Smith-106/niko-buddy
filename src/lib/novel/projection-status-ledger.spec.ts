@@ -29,7 +29,7 @@ import {
   type ProjectionStatusLedger,
 } from "./projection-status-ledger"
 import { supersedeFact } from "./graph-adapter"
-import { computeCheckpointDigest } from "./checkpoint-digest"
+import { computeCheckpointDigest } from "./pipeline/checkpoint-digest"
 
 // F-002 持久化读路径 (loadProjectionStatusLedger) 需要 @/commands/fs mock;
 // graph-adapter 的 supersedeFact 测试只用字符串处理, 不受 mock 影响。

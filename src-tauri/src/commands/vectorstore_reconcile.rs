@@ -418,7 +418,7 @@ pub(crate) fn read_reconcile_pending(project_path: &str) -> Vec<ReconcilePending
 
 /// Rewrite the pending queue; an empty queue removes the file (absence
 /// signals "nothing pending").
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn write_reconcile_pending(
     project_path: &str,
     entries: &[ReconcilePendingEntry],
@@ -668,7 +668,8 @@ pub(super) async fn scan_existing_page_ids_for_pages(
 
 /// Scan the current v2 table and return the actual chunk identities
 /// (page_id, chunk_index) present on disk. Missing table → empty set.
-pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, String> {
+#[cfg(test)]
+pub(crate) async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, String> {
     let Some(table) = open_table_v2_if_exists(project_path, crate::fs_scope::Access::Read).await?
     else {
         return Ok(vec![]);

@@ -8,10 +8,15 @@ const novelMocks = vi.hoisted(() => ({
   resolveTargetOverride: null as
     | ((projectPath: string, draft: ChapterDraft, selectedFile: string | null) => Promise<string>)
     | null,
+  listChapterDraftsOverride: null as ((projectPath: string) => Promise<ChapterDraft[]>) | null,
+  recoverInterruptedDraftsOverride: null as ((projectPath: string) => Promise<unknown>) | null,
+  beginDraftConfirmationOverride: null as ((...args: unknown[]) => Promise<unknown>) | null,
+  cancelDraftConfirmationOverride: null as ((...args: unknown[]) => Promise<unknown>) | null,
+  acceptChapterDraftWithLifecycleOverride: null as ((...args: unknown[]) => Promise<unknown>) | null,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     resolveChapterDraftAdoptionTarget: (
@@ -24,6 +29,26 @@ vi.mock("@/lib/novel", async (importOriginal) => {
       }
       return actual.resolveChapterDraftAdoptionTarget(projectPath, draft, selectedFile)
     },
+    listChapterDrafts: (projectPath: string) =>
+      novelMocks.listChapterDraftsOverride
+        ? novelMocks.listChapterDraftsOverride(projectPath)
+        : actual.listChapterDrafts(projectPath),
+    recoverInterruptedDrafts: (projectPath: string) =>
+      novelMocks.recoverInterruptedDraftsOverride
+        ? novelMocks.recoverInterruptedDraftsOverride(projectPath)
+        : actual.recoverInterruptedDrafts(projectPath),
+    beginDraftConfirmation: (...args: unknown[]) =>
+      novelMocks.beginDraftConfirmationOverride
+        ? novelMocks.beginDraftConfirmationOverride(...args)
+        : actual.beginDraftConfirmation(...(args as Parameters<typeof actual.beginDraftConfirmation>)),
+    cancelDraftConfirmation: (...args: unknown[]) =>
+      novelMocks.cancelDraftConfirmationOverride
+        ? novelMocks.cancelDraftConfirmationOverride(...args)
+        : actual.cancelDraftConfirmation(...(args as Parameters<typeof actual.cancelDraftConfirmation>)),
+    acceptChapterDraftWithLifecycle: (...args: unknown[]) =>
+      novelMocks.acceptChapterDraftWithLifecycleOverride
+        ? novelMocks.acceptChapterDraftWithLifecycleOverride(...args)
+        : actual.acceptChapterDraftWithLifecycle(...(args as Parameters<typeof actual.acceptChapterDraftWithLifecycle>)),
   }
 })
 
@@ -92,12 +117,22 @@ const approvalStep: MainControlStep = {
 
 beforeEach(() => {
   novelMocks.resolveTargetOverride = null
+  novelMocks.listChapterDraftsOverride = null
+  novelMocks.recoverInterruptedDraftsOverride = null
+  novelMocks.beginDraftConfirmationOverride = null
+  novelMocks.cancelDraftConfirmationOverride = null
+  novelMocks.acceptChapterDraftWithLifecycleOverride = null
   vi.clearAllMocks()
 })
 
 afterEach(() => {
   cleanup()
   novelMocks.resolveTargetOverride = null
+  novelMocks.listChapterDraftsOverride = null
+  novelMocks.recoverInterruptedDraftsOverride = null
+  novelMocks.beginDraftConfirmationOverride = null
+  novelMocks.cancelDraftConfirmationOverride = null
+  novelMocks.acceptChapterDraftWithLifecycleOverride = null
 })
 
 describe("ChapterDraftDock coverage", () => {
@@ -623,5 +658,51 @@ describe("ChapterDraftDock coverage", () => {
       rejErrDef.reject(new Error("late reject err"))
       await Promise.resolve()
     })
+  })
+
+  it("Wave 8D-5B: recovers interrupted confirming drafts via default listChapterDrafts and fails closed when beginDraftConfirmation fails", async () => {
+    const confirmingDraft: ChapterDraft = { ...baseDraft, id: "d-int", status: "confirming" }
+    let listCalls = 0
+    novelMocks.listChapterDraftsOverride = async () => {
+      listCalls += 1
+      return listCalls === 1 ? [confirmingDraft] : [{ ...confirmingDraft, status: "draft" }]
+    }
+    novelMocks.recoverInterruptedDraftsOverride = vi.fn().mockResolvedValueOnce(undefined)
+    novelMocks.beginDraftConfirmationOverride = vi.fn()
+      .mockRejectedValueOnce(new Error("begin warn"))
+      .mockResolvedValueOnce(undefined)
+    novelMocks.cancelDraftConfirmationOverride = vi.fn().mockRejectedValueOnce(new Error("cancel warn"))
+    novelMocks.acceptChapterDraftWithLifecycleOverride = vi.fn().mockRejectedValueOnce(new Error("adopt fail"))
+
+    const r1 = render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        pathExists={async () => false}
+      />,
+    )
+    // 第一次点击：beginDraftConfirmation 失败时必须 fail-closed（展示错误、绝不弹出确认面板）
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-int"))
+    expect((await screen.findByTestId("chapter-draft-note")).textContent).toContain("无法持久化草稿确认态")
+    expect(screen.queryByTestId("chapter-draft-confirm-accept")).toBeNull()
+
+    // 第二次点击：beginDraftConfirmation 成功后进入确认态，再验证采纳失败提示
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d-int"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    expect((await screen.findByTestId("chapter-draft-note")).textContent).toContain("adopt fail")
+    r1.unmount()
+
+    // recoverInterruptedDrafts failure falls back to original listed rows
+    novelMocks.listChapterDraftsOverride = async () => [confirmingDraft]
+    novelMocks.recoverInterruptedDraftsOverride = vi.fn().mockRejectedValueOnce(new Error("recover err"))
+    const r2 = render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        pathExists={async () => false}
+      />,
+    )
+    expect(await screen.findByTestId("chapter-draft-d-int")).toBeTruthy()
+    r2.unmount()
   })
 })

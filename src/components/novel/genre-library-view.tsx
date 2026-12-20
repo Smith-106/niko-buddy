@@ -7,10 +7,10 @@
  *    （present / 条目数 / 内容哈希），缺失时诚实标注「未生成」，绝不造条目。
  *
  * ## 数据源
- *   - 静态分类树：barrel 转出的 `CHANNELS`（真源 `src/lib/novel/outline-genres.ts`
+ *   - 静态分类树：barrel 转出的 `CHANNELS`（真源 `src/lib/novel/planning/outline-genres.ts`
  *    男频 18 + 女频 18 主分类静态树；BGH-20261019 m5 已删除本地内嵌快照）；
  *   - 项目快照：barrel 转出的 `loadAssetLibrarySnapshot(projectPath, "genre_base")`
- *    （见 `src/lib/novel/asset-library-store.ts`，缺失 → present:false）。
+ *    （见 `src/lib/novel/memory/asset-library-store.ts`，缺失 → present:false）。
  *
  * ## 缺口记录（2026-10-19，纪律：走 barrel、不 deep import `@/lib/novel/*`）
  *   - BGH-20261019 m5 已解决：`outline-genres.ts` 补 `export CHANNELS` + barrel 转出，
@@ -25,7 +25,8 @@ import { useEffect, useState } from "react"
 import { Database, Loader2 } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import { CHANNELS, loadAssetLibrarySnapshot } from "@/lib/novel"
+import { CHANNELS } from "@/lib/novel/director"
+import { loadAssetLibrarySnapshot } from "@/lib/novel/skills"
 import type { ChannelGenre, MainGenre, SubGenre } from "@/lib/novel/director"
 import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 

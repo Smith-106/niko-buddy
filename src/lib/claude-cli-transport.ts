@@ -1,6 +1,6 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { safeUnlisten } from "./safe-unlisten"
 import type { LlmConfig } from "@/stores/wiki-store"
@@ -116,7 +116,7 @@ export async function forceKillAll(): Promise<void> {
 
 export async function gracefulAbortStream(streamId: string, graceMs: number): Promise<void> {
   try {
-    await invoke("claude_cli_terminate", { streamId })
+    await invokeTyped("claude_cli_terminate", { streamId })
   } catch (err) {
     logger.warn("ClaudeCliTransport", "claude_cli_terminate failed", { streamId, error: toErrorMessage(err) })
   }
@@ -124,7 +124,7 @@ export async function gracefulAbortStream(streamId: string, graceMs: number): Pr
     await new Promise<void>((resolve) => setTimeout(resolve, graceMs))
   }
   try {
-    await invoke("claude_cli_kill", { streamId })
+    await invokeTyped("claude_cli_kill", { streamId })
   } catch (err) {
     logger.warn("ClaudeCliTransport", "claude_cli_kill failed", { streamId, error: toErrorMessage(err) })
   }
@@ -429,7 +429,7 @@ function createAttemptWatchdog(
     return null
   }
   const failForInactivity = () => {
-    void invoke("claude_cli_kill", { streamId }).catch((err) => {
+    void invokeTyped("claude_cli_kill", { streamId }).catch((err) => {
       logger.warn("ClaudeCliTransport", "inactivity kill failed", { streamId, error: toErrorMessage(err) })
     })
     onTimeout(sawMeaningfulOutput, sawProgressOutput)
@@ -629,10 +629,10 @@ function runClaudeCliAttempt(input: ClaudeCliAttemptInput): Promise<ClaudeCliAtt
           jsonSchema: input.overrides?.jsonSchema,
           retryAttempt: input.transportRetryAttempt,
         }
-        await invoke("claude_cli_spawn", payload)
+        await invokeTyped("claude_cli_spawn", payload)
 
         if (settled || input.isAborted()) {
-          void invoke("claude_cli_kill", { streamId }).catch((err) => {
+          void invokeTyped("claude_cli_kill", { streamId }).catch((err) => {
             logger.warn("ClaudeCliTransport", "abort kill failed", { streamId, error: toErrorMessage(err) })
           })
         }

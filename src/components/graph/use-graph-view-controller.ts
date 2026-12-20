@@ -121,7 +121,7 @@ export function useGraphDataLoader(params: {
 
   useEffect(() => {
     if (dataVersion !== lastLoadedVersion.current) {
-      loadGraph()
+      void loadGraph()
     }
   }, [loadGraph, dataVersion])
 

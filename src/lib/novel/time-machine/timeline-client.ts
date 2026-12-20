@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 /**
  * 快照时间机器的 TS 契约镜像。
@@ -69,14 +69,14 @@ export async function listSnapshotChain(
   offset = 0,
   limit = TIMELINE_PAGE_SIZE,
 ): Promise<SnapshotChain> {
-  return invoke<SnapshotChain>("snapshot_list_chain", { projectPath, offset, limit });
+  return invokeTyped("snapshot_list_chain", { projectPath, offset, limit });
 }
 
 export async function previewSnapshotPoint(
   projectPath: string,
   snapshotId: string,
 ): Promise<SnapshotDiff> {
-  return invoke<SnapshotDiff>("snapshot_preview_point", { projectPath, snapshotId });
+  return invokeTyped("snapshot_preview_point", { projectPath, snapshotId });
 }
 
 /** 恢复必须带确认令牌；空令牌会被 Rust 侧拒绝。 */
@@ -85,7 +85,7 @@ export async function restoreSnapshotAtomic(
   snapshotId: string,
   confirmToken: string,
 ): Promise<RestoreOutcome> {
-  return invoke<RestoreOutcome>("snapshot_restore_atomic", {
+  return invokeTyped("snapshot_restore_atomic", {
     projectPath,
     snapshotId,
     confirmToken,

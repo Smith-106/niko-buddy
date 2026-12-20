@@ -163,7 +163,7 @@ export async function resetProjectState(): Promise<void> {
     // PAT-S2 (odyssey sibling): clearGraphCache must be paired with
     // clearTemporalFactsCache on project switch to prevent cross-project contamination.
     runDynamicSubsystemReset(
-      () => import("@/lib/novel/context-engine"),
+      () => import("@/lib/novel/context"),
       "context-engine",
       (mod) => mod.clearTemporalFactsCache(),
       "clearTemporalFactsCache",

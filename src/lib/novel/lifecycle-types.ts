@@ -33,6 +33,10 @@ export interface ChapterDraft {
    * 只影响呈现与提醒，不新增 DraftStatus 取值 —— 采纳与否仍由用户在确认块决定。
    */
   partial?: boolean
+  /**
+   * 确认态/落盘态锁定的目标正式章路径（用于崩溃重启后 `recoverInterruptedDrafts` 精确对账）。
+   */
+  targetPath?: string
   adoptionGate?: DraftAdoptionGate
 }
 

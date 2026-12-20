@@ -462,7 +462,7 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(screen.getByTestId("novel-writing-model-discarded-notice")).toBeInTheDocument()
   })
 
-  it("DEF-058: sceneBreakdownEnabled 与 stateDeltaBlocksTrackA 缺省时渲染为关闭态（与运行时默认一致）", () => {
+  it("DEF-058: sceneBreakdownEnabled 与 stateDeltaBlocksTrackA 缺省时与 DEFAULT_NOVEL_CONFIG 运行时默认（开启）一致", () => {
     const updateNovelConfig = vi.fn()
     render(
       <NovelBaseSettingsSection
@@ -473,9 +473,9 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     )
     const sceneSwitch = screen.getByRole("switch", { name: "novel.settings.sceneBreakdownEnabled" })
     const deltaSwitch = screen.getByRole("switch", { name: "novel.settings.stateDeltaBlocksTrackA" })
-    expect(sceneSwitch).toHaveAttribute("aria-checked", "false")
-    expect(deltaSwitch).toHaveAttribute("aria-checked", "false")
+    expect(sceneSwitch).toHaveAttribute("aria-checked", "true")
+    expect(deltaSwitch).toHaveAttribute("aria-checked", "true")
     fireEvent.click(sceneSwitch)
-    expect(updateNovelConfig).toHaveBeenLastCalledWith({ sceneBreakdownEnabled: true })
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ sceneBreakdownEnabled: false })
   })
 })

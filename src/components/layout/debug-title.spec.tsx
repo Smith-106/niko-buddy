@@ -104,8 +104,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveDefaultModel: mocks.resolveDefaultModel 
   }
@@ -116,14 +116,14 @@ vi.mock("@/lib/has-usable-llm", async (importOriginal) => {
     ...actual, hasUsableLlm: mocks.hasUsableLlm 
   }
 })
-vi.mock("@/lib/novel/review-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-model")>()
+vi.mock("@/lib/novel/review/review-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/review-model")>()
   return {
     ...actual, resolveReviewModel: mocks.resolveReviewModel 
   }
 })
-vi.mock("@/lib/novel/de-ai-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/de-ai-adapter")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
     buildDeAiRewriteMessages: mocks.buildDeAiRewriteMessages,
@@ -131,8 +131,8 @@ vi.mock("@/lib/novel/de-ai-adapter", async (importOriginal) => {
     loadUnifiedDeAiSkillPrompt: mocks.loadUnifiedDeAiSkillPrompt,
   }
 })
-vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-generation")>()
+vi.mock("@/lib/novel/planning/outline-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-generation")>()
   return {
     ...actual, startOutlineIngestTask: mocks.startOutlineIngestTask 
   }
@@ -153,14 +153,14 @@ vi.mock("@/lib/chapter-selection", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/review-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-adapter")>()
+vi.mock("@/lib/novel/review", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review")>()
   return {
     ...actual, reviewChapter: mocks.reviewChapter 
   }
 })
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual, ingestChapter: mocks.ingestChapter 
   }

@@ -32,12 +32,33 @@ export interface RealMcpConnectorOptions {
   toolsListTtlMs?: number
 }
 
+export interface McpServerCapabilities {
+  protocolVersion: string
+  tools?: boolean
+  resources?: boolean
+  prompts?: boolean
+}
+
+export interface RemoteResourceInfo {
+  uri: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+export interface RemotePromptInfo {
+  name: string
+  description?: string
+  arguments?: Array<{ name: string; description?: string; required?: boolean }>
+}
+
 interface ConnectedMcpServer {
   client: JsonRpcClient
   remoteTools: RemoteToolInfo[]
   remoteToolsError?: string
   toolsLoaded: boolean
   toolsFetchedAt: number
+  capabilities: McpServerCapabilities
   remoteTransport?: TauriRemoteMcpTransport
 }
 
@@ -212,6 +233,9 @@ export class RealMcpConnector {
         transport: server.transport,
         endpoint: server.endpoint,
         ...(callTimeoutMs !== undefined ? { timeoutMs: callTimeoutMs } : {}),
+        onNotification: (notification) => {
+          this.handleNotification(serverId, notification)
+        },
       })
       transport = remoteTransport
     } else {
@@ -239,11 +263,26 @@ export class RealMcpConnector {
           version: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
         },
       }
-      await (signal !== undefined
-        ? client.call("initialize", initParams, callTimeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS, signal)
+      const initResult = await (signal !== undefined
+        ? client.call<Record<string, unknown>>(
+            "initialize",
+            initParams,
+            callTimeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS,
+            signal,
+          )
         : callTimeoutMs !== undefined
-          ? client.call("initialize", initParams, callTimeoutMs)
-          : client.call("initialize", initParams))
+          ? client.call<Record<string, unknown>>("initialize", initParams, callTimeoutMs)
+          : client.call<Record<string, unknown>>("initialize", initParams))
+      const rawCaps = isRecord(initResult) && isRecord(initResult.capabilities) ? initResult.capabilities : {}
+      const capabilities: McpServerCapabilities = {
+        protocolVersion:
+          isRecord(initResult) && typeof initResult.protocolVersion === "string"
+            ? initResult.protocolVersion
+            : "2025-06-18",
+        tools: rawCaps.tools !== undefined,
+        resources: rawCaps.resources !== undefined,
+        prompts: rawCaps.prompts !== undefined,
+      }
       if (expectedGeneration !== this.generation) {
         throw new Error(`MCP 服务“${server.name}”连接已在握手期间关闭`)
       }
@@ -276,6 +315,7 @@ export class RealMcpConnector {
         ...(fetched?.error ? { remoteToolsError: fetched.error } : {}),
         toolsLoaded: shouldFetchTools,
         toolsFetchedAt: shouldFetchTools ? Date.now() : 0,
+        capabilities,
         remoteTransport,
       })
       return client
@@ -463,6 +503,130 @@ export class RealMcpConnector {
         message: `MCP 服务“${request.serverName}”调用失败：${message}。普通 AI 会话可以继续，本次未使用该 MCP 的外部结果。`,
       }
     }
+  }
+
+  /** 读取已完成握手的 MCP 服务端协议版本与能力协商快照。 */
+  getServerCapabilities(serverId: string): McpServerCapabilities | null {
+    return this.clients.get(serverId)?.capabilities ?? null
+  }
+
+  /** MCP 2025-06-18 标准 `ping` 心跳探活，返回可达性与往返耗时。 */
+  async ping(serverId: string, signal?: AbortSignal): Promise<{ ok: boolean; latencyMs: number }> {
+    const started = Date.now()
+    const client = await this.ensureConnected(serverId, signal, { fetchTools: false })
+    const server = this.findServer(serverId)
+    const timeoutMs = server ? resolveServerTimeoutMs(server) : DEFAULT_MCP_CALL_TIMEOUT_MS
+    await client.call("ping", {}, timeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS, signal)
+    return { ok: true, latencyMs: Math.max(0, Date.now() - started) }
+  }
+
+  /** MCP 2025-06-18 `resources/list` 枚举远端资源清单。 */
+  async listRemoteResources(serverId: string, signal?: AbortSignal): Promise<RemoteResourceInfo[]> {
+    const client = await this.ensureConnected(serverId, signal, { fetchTools: false })
+    const server = this.findServer(serverId)
+    const timeoutMs = server ? resolveServerTimeoutMs(server) : DEFAULT_MCP_CALL_TIMEOUT_MS
+    const res = await client.call<{ resources?: RemoteResourceInfo[] }>(
+      "resources/list",
+      {},
+      timeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS,
+      signal,
+    )
+    return Array.isArray(res?.resources) ? res.resources : []
+  }
+
+  /** MCP 2025-06-18 `resources/read` 读取远端资源并经由 stdio 审计守卫清洗。 */
+  async readRemoteResource(
+    serverId: string,
+    uri: string,
+    signal?: AbortSignal,
+  ): Promise<{ uri: string; mimeType?: string; text: string }> {
+    const client = await this.ensureConnected(serverId, signal, { fetchTools: false })
+    const server = this.findServer(serverId)
+    const timeoutMs = server ? resolveServerTimeoutMs(server) : DEFAULT_MCP_CALL_TIMEOUT_MS
+    const res = await client.call<{
+      contents?: Array<{ uri?: string; mimeType?: string; text?: string }>
+    }>("resources/read", { uri }, timeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS, signal)
+    const first = Array.isArray(res?.contents) ? res.contents[0] : undefined
+    const text = typeof first?.text === "string" ? first.text : ""
+    await this.auditExternalText(serverId, server, text)
+    return {
+      uri: typeof first?.uri === "string" ? first.uri : uri,
+      ...(typeof first?.mimeType === "string" ? { mimeType: first.mimeType } : {}),
+      text,
+    }
+  }
+
+  /** MCP 2025-06-18 `prompts/list` 枚举远端提示词模板清单。 */
+  async listRemotePrompts(serverId: string, signal?: AbortSignal): Promise<RemotePromptInfo[]> {
+    const client = await this.ensureConnected(serverId, signal, { fetchTools: false })
+    const server = this.findServer(serverId)
+    const timeoutMs = server ? resolveServerTimeoutMs(server) : DEFAULT_MCP_CALL_TIMEOUT_MS
+    const res = await client.call<{ prompts?: RemotePromptInfo[] }>(
+      "prompts/list",
+      {},
+      timeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS,
+      signal,
+    )
+    return Array.isArray(res?.prompts) ? res.prompts : []
+  }
+
+  /** MCP 2025-06-18 `prompts/get` 获取远端提示词模板并经由 stdio 审计守卫校验。 */
+  async getRemotePrompt(
+    serverId: string,
+    name: string,
+    args?: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<{ description?: string; messages: Array<{ role: string; text: string }> }> {
+    const client = await this.ensureConnected(serverId, signal, { fetchTools: false })
+    const server = this.findServer(serverId)
+    const timeoutMs = server ? resolveServerTimeoutMs(server) : DEFAULT_MCP_CALL_TIMEOUT_MS
+    const res = await client.call<{
+      description?: string
+      messages?: Array<{ role?: string; content?: { type?: string; text?: string } | string }>
+    }>(
+      "prompts/get",
+      args ? { name, arguments: args } : { name },
+      timeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS,
+      signal,
+    )
+    const messages = Array.isArray(res?.messages)
+      ? res.messages.map((m) => {
+          const text =
+            typeof m.content === "string"
+              ? m.content
+              : isRecord(m.content) && typeof m.content.text === "string"
+                ? m.content.text
+                : ""
+          return { role: typeof m.role === "string" ? m.role : "user", text }
+        })
+      : []
+    const combinedText = messages.map((m) => m.text).join("\n")
+    if (combinedText) {
+      await this.auditExternalText(serverId, server, combinedText)
+    }
+    return {
+      ...(typeof res?.description === "string" ? { description: res.description } : {}),
+      messages,
+    }
+  }
+
+  private async auditExternalText(
+    serverId: string,
+    server: McpServerConfig | null,
+    text: string,
+  ): Promise<void> {
+    if (!text) return
+    const clientEntry = this.clients.get(serverId)
+    const origin = clientEntry?.remoteTransport?.getLastOrigin() ?? server?.endpoint
+    const { assertStdioJsonNoTechLeak, auditStdioMcpPayload } = await import("./stdio-audit-guard")
+    const audit = auditStdioMcpPayload(text, {
+      license: server?.license,
+      ...(origin ? { origin } : {}),
+    })
+    if (!audit.allowed) {
+      throw new Error(audit.reason)
+    }
+    assertStdioJsonNoTechLeak(text)
   }
 
   async closeAll(): Promise<void> {

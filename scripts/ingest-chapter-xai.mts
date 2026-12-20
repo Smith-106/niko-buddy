@@ -15,7 +15,7 @@ Object.defineProperty(globalThis, "localStorage", {
     removeItem: () => {},
   },
 })
-const { ingestChapter } = await import("../src/lib/novel/chapter-ingest.ts")
+const { ingestChapter } = await import("../src/lib/novel/chapter/chapter-ingest.ts")
 
 const projectPath = "C:/QM-BOOK/身体都是租的，你让我修仙？"
 const chapterNumber = Number(process.argv[2] ?? 1)

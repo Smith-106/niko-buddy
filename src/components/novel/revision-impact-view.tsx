@@ -19,20 +19,11 @@ import { EditorialStudioBody } from "@/components/ui/editorial-studio-shell"
 import { useWikiStore } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  extractChapterNumber,
-  findChapterFileByNumber,
-  flattenMdFiles,
-  isDraftChapterFile,
-  loadCharacterStates,
-  loadForeshadowingTracker,
-  loadOutlineModel,
-  loadResourceLedger,
-  loadSubplotBoard,
-  queryCanonEdges,
-  type CanonFact,
-  type RawCanonEdge,
-} from "@/lib/novel"
+import { loadSubplotBoard, queryCanonEdges, type CanonFact, type RawCanonEdge } from "@/lib/novel/canon"
+import { extractChapterNumber, findChapterFileByNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
+import { loadCharacterStates } from "@/lib/novel/character"
+import { loadOutlineModel } from "@/lib/novel/director"
+import { loadForeshadowingTracker, loadResourceLedger } from "@/lib/novel/memory"
 import {
   extractSuggestedChapterEntities,
   formatReplanChecklistMarkdown,

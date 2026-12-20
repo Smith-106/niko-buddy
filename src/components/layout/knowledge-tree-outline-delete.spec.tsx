@@ -85,13 +85,10 @@ vi.mock("@/lib/trash", async (importOriginal) => {
     moveFileToTrash: mocks.moveFileToTrash,
   }
 })
-vi.mock("@/lib/novel/delete-source-memory", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/delete-source-memory")>()
-  return {
-    ...actual,
-    deleteNovelSourceMemory: mocks.deleteNovelSourceMemory,
-  }
-})
+vi.mock("@/lib/novel/memory", () => ({
+  deleteNovelSourceMemory: mocks.deleteNovelSourceMemory,
+  restoreBatchExtractQueue: vi.fn(async () => null),
+}))
 import { KnowledgeTree } from "./knowledge-tree"
 
 const PROJ = "/proj"
@@ -143,6 +140,6 @@ it("completes two-step inline outline delete confirmation", async () => {
   fireEvent.click(confirmBtn)
   await act(async () => {})
   expect(mocks.moveFileToTrash).toHaveBeenCalledWith(PROJ, `${OUTLINES}/全书大纲.md`, "outline")
-  expect(mocks.deleteNovelSourceMemory).toHaveBeenCalled()
+  await vi.waitFor(() => expect(mocks.deleteNovelSourceMemory).toHaveBeenCalled())
   view.unmount()
 })

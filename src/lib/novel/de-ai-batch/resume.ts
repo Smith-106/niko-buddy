@@ -7,7 +7,7 @@
  */
 
 import { logger, toErrorMessage } from "@/lib/utils"
-import type { StructuralSignature } from "../narrative-echo-detector"
+import type { StructuralSignature } from "../planning/narrative-echo-detector"
 import {
   buildNextStatus,
   loadNovelSessionStatus,

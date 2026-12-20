@@ -8,7 +8,7 @@ import { applyGraphFilters, type GraphFilterState } from "@/lib/graph-filters"
 import { buildGraphMindMap } from "@/lib/graph-readable"
 import { NOVEL_RELATION_LABELS, type ForeshadowingStore } from "@/lib/novel/memory"
 import { getGraphVisualSettings } from "@/lib/graph-layout"
-import { GRAPH_MODE_PRESETS, type GraphMode } from "@/lib/graph-mode"
+import type { GraphMode } from "@/lib/graph-mode"
 import { extractNeighborhood, pickDefaultFocus } from "@/lib/graph-neighborhood"
 import {
   edgeTypeForStyle,
@@ -312,4 +312,3 @@ export function useStableSigmaSettings(params: BuildSigmaSettingsParams) {
   return { visualSettings, sigmaSettings }
 }
 
-export { GRAPH_MODE_PRESETS }

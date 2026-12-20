@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next"
 import { CircleAlert, Lightbulb, Plus, RotateCcw, Sparkles, X } from "lucide-react"
-import { cleanupIssueKey } from "@/lib/novel"
+import { cleanupIssueKey } from "@/lib/novel/memory"
 import type { CleanupIssue, Foreshadowing } from "@/lib/novel/memory"
 import {
   FORESHADOWING_MAX_ITEMS,

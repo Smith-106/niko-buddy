@@ -1,11 +1,11 @@
 import { copyFile, createDirectory, readFile, readFileAsBase64, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { isMissingFile } from "./chapter-ingest-snapshot-io"
+import { isMissingFile } from "./chapter/chapter-ingest-snapshot-io"
 import { withProjectLock } from "./novel-locks"
-import { computeCheckpointDigest } from "./checkpoint-digest"
+import { computeCheckpointDigest } from "./pipeline/checkpoint-digest"
 import { toErrorMessage } from "@/lib/utils"
 import type { NameAliasMap } from "./book-analysis/types"
-import type { ChapterSnapshot } from "./chapter-ingest"
+import type { ChapterSnapshot } from "./chapter/chapter-ingest"
 
 /**
  * F-002 (S3 / ANL-010): ProjectionStatusLedger — records the per-projection

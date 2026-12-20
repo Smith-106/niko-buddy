@@ -279,5 +279,3 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
     </div>
   );
 }
-
-export default AppLockOverlay;

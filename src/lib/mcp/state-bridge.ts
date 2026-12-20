@@ -9,7 +9,7 @@
  * - 本文件：`defaultDeps`、`handleStateRequest`、`installStateBridge` 入口与显式具名重导出。
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { readFile } from "@/commands/fs"
@@ -140,19 +140,21 @@ export async function handleStateRequest(
  * 安装状态桥监听器。应用启动时调用一次，返回卸载函数。
  */
 export async function installStateBridge(): Promise<UnlistenFn> {
-  return listen<StateRequestPayload>(STATE_REQUEST_EVENT, async (event) => {
-    const payload = event.payload
-    const response = await handleStateRequest(payload)
-    try {
-      // 命令名写成字面量，不抽常量：`ipc-surface-contract.spec.ts` 对账只认调用点字面量。
-      await invoke("mcp_state_respond", {
-        id: payload?.id ?? "",
-        ok: response.ok,
-        value: response.value ?? null,
-        error: response.error ?? null,
-      })
-    } catch (error) {
-      console.error("[mcp-state-bridge] 回传响应失败", redactLogText(toErrorMessage(error)))
-    }
+  return listen<StateRequestPayload>(STATE_REQUEST_EVENT, (event) => {
+    void (async () => {
+      const payload = event.payload
+      const response = await handleStateRequest(payload)
+      try {
+        // 命令名写成字面量，不抽常量：`ipc-surface-contract.spec.ts` 对账只认调用点字面量。
+        await invokeTyped("mcp_state_respond", {
+          id: payload?.id ?? "",
+          ok: response.ok,
+          value: response.value ?? null,
+          error: response.error ?? null,
+        })
+      } catch (error) {
+        console.error("[mcp-state-bridge] 回传响应失败", redactLogText(toErrorMessage(error)))
+      }
+    })()
   })
 }

@@ -71,8 +71,8 @@ vi.mock("@/stores/outline-generation-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-generation")>()
+vi.mock("@/lib/novel/planning/outline-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-generation")>()
   return {
     ...actual,
       runBulkOutlineIngest: mocks.runBulkOutlineIngest,

@@ -20,9 +20,9 @@ import type { AppTheme } from "@/lib/theme-utils"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import type { BookAnalysisTask } from "./book-analysis/types"
 import type { ContextPack } from "./context"
-import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
-import type { MeasurementFingerprint } from "./measurement-fingerprint"
-import type { NovelReviewResult } from "./review-adapter"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "./review/dimension-review-adapter"
+import type { MeasurementFingerprint } from "./pipeline/measurement-fingerprint"
+import type { NovelReviewResult } from "./review/review-adapter"
 
 export interface NovelReviewRunState {
   projectPath: string

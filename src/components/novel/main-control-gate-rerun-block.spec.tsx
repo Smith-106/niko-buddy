@@ -19,9 +19,19 @@ const listChapterDrafts = vi.fn(async (): Promise<unknown[]> => [])
 const rerunMainControlGates = vi.fn()
 const readFile = vi.fn(async (_path: string): Promise<string | null> => null)
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
-  return { ...actual, listChapterDrafts, rerunMainControlGates }
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    listChapterDrafts,
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    rerunMainControlGates,
+  }
 })
 
 // 缺省 deps（生产装载器）落盘读取边界：只替换 fs 原语，账本解析用真实现。
@@ -59,7 +69,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
 
 const { MainControlGateRerunBlock } = await import("./main-control-gate-rerun-block")
 // 账本原语经 barrel（mock 已 spread actual）动态引入——静态 import 会早于 vi.mock 工厂执行
-const { appendRunEvents, createRunEventLedger } = await import("@/lib/novel")
+const { appendRunEvents, createRunEventLedger } = await import("@/lib/novel/pipeline")
 
 const PENDING_DRAFT = {
   id: "draft_1_abc",

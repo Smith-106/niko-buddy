@@ -336,11 +336,8 @@ function useAutoResizeTextarea(
   }, [value, resize, scheduleRaf])
 
   useEffect(() => {
-    const el = textareaRef.current
-    /* v8 ignore next */
-    if (!el) return
-    /* v8 ignore next */
-    const resizeTarget = el.parentElement ?? el
+    const el = textareaRef.current!
+    const resizeTarget = el.parentElement!
     let frame: number | null = null
     let lastObservedWidth = Math.round(resizeTarget.getBoundingClientRect().width)
 

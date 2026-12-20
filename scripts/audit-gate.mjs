@@ -7,8 +7,11 @@
 // 本门做法：JSON 全量审查 + 显式例外清单 + fail-closed 报文校验。例外必须逐条记录
 // 理由与复查条件，非清单 high/critical、网络错或报文畸形一律失败。门禁只增不减。
 import { execSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -22,6 +25,8 @@ function toMessage(err) {
 export const AUDIT_EXCEPTIONS = [
   {
     url: 'https://github.com/advisories/GHSA-vfj7-8cjw-p6xm',
+    targets: ['root'],
+    devOnly: true,
     reason:
       'braces stack-exhaustion；range <=3.0.3 覆盖最新版，上游无 patch；' +
       '经由 eslint-plugin-boundaries(dev-only lint 门禁，不进生产 bundle) 传递引入；' +
@@ -124,6 +129,8 @@ export function parseAndValidateAuditReport(raw) {
  */
 export function evaluateAuditReport(report, options = {}) {
   const exceptions = options.exceptions ?? AUDIT_EXCEPTIONS
+  const targetLabel = options.targetLabel ?? 'root'
+  const devNodes = options.devNodes ?? null
   if (!isPlainObject(report) || !isPlainObject(report.vulnerabilities)) {
     throw new Error('AUDIT-GATE-FAIL: invalid report passed to evaluateAuditReport')
   }
@@ -143,18 +150,33 @@ export function evaluateAuditReport(report, options = {}) {
     return [...new Set(urls)]
   }
 
+  function isEntryDevOnly(v) {
+    if (!devNodes) return false
+    const nodes = Array.isArray(v.nodes) ? v.nodes : []
+    if (nodes.length === 0) return false
+    return nodes.every((nodePath) => devNodes.get(nodePath) === true)
+  }
+
   const excepted = []
   const offenders = []
-  const excUrls = new Set(exceptions.map((e) => e.url))
+  const applicableExceptions = exceptions.filter(
+    (e) => !Array.isArray(e.targets) || e.targets.includes(targetLabel),
+  )
+  const excByUrl = new Map(applicableExceptions.map((e) => [e.url, e]))
 
   for (const [name, v] of Object.entries(vulns)) {
     if (v.severity !== 'high' && v.severity !== 'critical') continue
     const urls = rootUrls(name)
-    // F15（arch -0.3）：advisory 级精确豁免——该条目全部根因 advisory 都在例外清单
-    // 才放行；任一非例外 advisory（同链新增漏洞）即红灯。空 urls 永不豁免。
-    const uncovered = urls.filter((u) => !excUrls.has(u))
+    // F15（arch -0.3）：advisory 级 + target 级 + devOnly 级精确豁免；
+    // 任一非例外 advisory、跨 workspace 泄漏或进入生产依赖链即红灯。空 urls 永不豁免。
+    const uncovered = urls.filter((u) => {
+      const exc = excByUrl.get(u)
+      if (!exc) return true
+      if (exc.devOnly && !isEntryDevOnly(v)) return true
+      return false
+    })
     if (urls.length > 0 && uncovered.length === 0) {
-      const exc = exceptions.find((e) => urls.includes(e.url))
+      const exc = excByUrl.get(urls[0])
       excepted.push({
         name,
         severity: v.severity,
@@ -166,11 +188,47 @@ export function evaluateAuditReport(report, options = {}) {
     }
   }
 
+  const metaVulns = report.metadata?.vulnerabilities ?? {}
   return {
     ok: offenders.length === 0,
     excepted,
     offenders,
+    counts: {
+      low: Number(metaVulns.low ?? 0),
+      moderate: Number(metaVulns.moderate ?? 0),
+      high: Number(metaVulns.high ?? 0),
+      critical: Number(metaVulns.critical ?? 0),
+    },
   }
+}
+
+export const DEFAULT_AUDIT_TARGETS = [
+  { label: 'root', command: 'npm audit --json', lockfile: 'package-lock.json' },
+  { label: 'analytics-worker', command: 'npm --prefix analytics-worker audit --json', lockfile: 'analytics-worker/package-lock.json' },
+  { label: 'docs-site', command: 'npm --prefix docs-site audit --json', lockfile: 'docs-site/package-lock.json' },
+]
+
+export function loadLockDevNodes(lockfileRel) {
+  if (!lockfileRel) return null
+  const abs = path.resolve(REPO_ROOT, lockfileRel)
+  if (!existsSync(abs)) {
+    throw new Error(`AUDIT-GATE-FAIL: lockfile missing: ${lockfileRel}`)
+  }
+  let lock
+  try {
+    lock = JSON.parse(readFileSync(abs, 'utf8'))
+  } catch (err) {
+    throw new Error(`AUDIT-GATE-FAIL: lockfile is not valid JSON (${lockfileRel}): ${toMessage(err)}`)
+  }
+  if (!isPlainObject(lock?.packages)) {
+    throw new Error(`AUDIT-GATE-FAIL: lockfile missing valid packages map: ${lockfileRel}`)
+  }
+  const map = new Map()
+  for (const [pkgPath, meta] of Object.entries(lock.packages)) {
+    if (!pkgPath || !isPlainObject(meta)) continue
+    map.set(pkgPath, meta.dev === true || meta.devOptional === true)
+  }
+  return map
 }
 
 /**
@@ -182,37 +240,69 @@ export function runAuditGate(deps = {}) {
   const exceptions = deps.exceptions ?? AUDIT_EXCEPTIONS
   const log = deps.log ?? console.log
   const error = deps.error ?? console.error
+  const targets =
+    deps.targets ??
+    (deps.exec ? [DEFAULT_AUDIT_TARGETS[0]] : DEFAULT_AUDIT_TARGETS)
 
-  let raw
-  try {
-    raw = exec('npm audit --json', { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-  } catch (e) {
-    // npm audit 存在漏洞时返回 exit 1，JSON 报告位于 stdout；若无有效 stdout 则 fail-closed
-    if (typeof e?.stdout === 'string') {
-      raw = e.stdout
-    } else if (Buffer.isBuffer(e?.stdout)) {
-      raw = e.stdout.toString('utf8')
-    } else {
-      error(`AUDIT-GATE-FAIL: npm audit execution failed without stdout: ${toMessage(e)}`)
+  let failed = false
+  let sawAnyExcepted = false
+
+  for (const target of targets) {
+    let raw
+    try {
+      raw = exec(target.command, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    } catch (e) {
+      // npm audit 存在漏洞时返回 exit 1，JSON 报告位于 stdout；若无有效 stdout 则 fail-closed
+      if (typeof e?.stdout === 'string') {
+        raw = e.stdout
+      } else if (Buffer.isBuffer(e?.stdout)) {
+        raw = e.stdout.toString('utf8')
+      } else {
+        error(`AUDIT-GATE-FAIL [${target.label}]: npm audit execution failed without stdout: ${toMessage(e)}`)
+        return 1
+      }
+    }
+
+    let report
+    try {
+      report = parseAndValidateAuditReport(raw)
+    } catch (e) {
+      const msg = toMessage(e)
+      error(msg.startsWith('AUDIT-GATE-FAIL') ? msg : `AUDIT-GATE-FAIL [${target.label}]: ${msg}`)
       return 1
+    }
+
+    let devNodes
+    try {
+      devNodes =
+        deps.devNodes !== undefined
+          ? deps.devNodes
+          : (deps.loadLockDevNodes ?? loadLockDevNodes)(target.lockfile, target)
+    } catch (e) {
+      const msg = toMessage(e)
+      error(msg.startsWith('AUDIT-GATE-FAIL') ? msg : `AUDIT-GATE-FAIL [${target.label}]: ${msg}`)
+      return 1
+    }
+    const { excepted, offenders, counts } = evaluateAuditReport(report, {
+      exceptions,
+      targetLabel: target.label,
+      devNodes,
+    })
+    if (counts.moderate > 0 || counts.low > 0) {
+      log(`AUDIT-INFO [${target.label}]: moderate=${counts.moderate}, low=${counts.low} (tracked, non-blocking)`)
+    }
+    if (excepted.length > 0) sawAnyExcepted = true
+    for (const item of excepted) {
+      log(`EXCEPT [${target.label}] ${item.severity} ${item.name} <- ${item.urls.join(',')}\n  reason: ${item.reason}`)
+    }
+
+    if (offenders.length > 0) {
+      error(`AUDIT-GATE-FAIL [${target.label}] ${offenders.length} non-excepted high/critical:`)
+      for (const o of offenders) error(`  ${o}`)
+      failed = true
     }
   }
 
-  let report
-  try {
-    report = parseAndValidateAuditReport(raw)
-  } catch (e) {
-    const msg = toMessage(e)
-    error(msg.startsWith('AUDIT-GATE-FAIL') ? msg : `AUDIT-GATE-FAIL: ${msg}`)
-    return 1
-  }
-
-  const { excepted, offenders } = evaluateAuditReport(report, { exceptions })
-  for (const item of excepted) {
-    log(`EXCEPT ${item.severity} ${item.name} <- ${item.urls.join(',')}\n  reason: ${item.reason}`)
-  }
-
-  let failed = false
   // 例外复查：条件触发或复查失败即阻断（fail-closed）
   for (const exc of exceptions) {
     const msg = exc.revalidate(exec)
@@ -222,14 +312,10 @@ export function runAuditGate(deps = {}) {
     }
   }
 
-  if (offenders.length > 0) {
-    error(`AUDIT-GATE-FAIL ${offenders.length} non-excepted high/critical:`)
-    for (const o of offenders) error(`  ${o}`)
-    failed = true
-  }
-
   if (failed) return 1
-  log('AUDIT-GATE-PASS: no non-excepted high/critical vulnerabilities')
+  log(
+    `AUDIT-GATE-PASS: no non-excepted high/critical vulnerabilities (targets=${targets.map((t) => t.label).join(',')}${sawAnyExcepted ? ', excepted=verified' : ''})`,
+  )
   return 0
 }
 

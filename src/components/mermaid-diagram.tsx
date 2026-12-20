@@ -2,6 +2,7 @@ import { Children, isValidElement, memo, useEffect, useMemo, useRef, useState, t
 import { useTranslation } from "react-i18next"
 import { X, ZoomIn } from "lucide-react"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
 
 interface MermaidDiagramProps {
@@ -592,15 +593,16 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiag
 
       {/* Fullscreen overlay */}
       {expanded && svg && (
-        <div
-          ref={overlayRef} role="dialog" aria-modal="true" aria-label={t("mermaid.zoomIn")} tabIndex={-1}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-          onClick={() => { setExpanded(false); setScale(1) }}
-        >
-          <div
-            className="relative h-[90vh] w-[90vw] overflow-auto rounded-lg bg-background border border-border elevation-3 p-6"
-            onClick={(e) => e.stopPropagation()}
+        <Dialog open onOpenChange={(next) => { if (!next) { setExpanded(false); setScale(1) } }}>
+          <DialogContent
+            ref={overlayRef}
+            showCloseButton={false}
+            aria-label={t("mermaid.zoomIn")}
+            tabIndex={-1}
+            className="h-[90vh] w-[90vw] max-w-[90vw] sm:max-w-[90vw] overflow-auto gap-0 p-6"
+            onClick={(e) => { if (e.target === e.currentTarget) { setExpanded(false); setScale(1) } }}
           >
+            <div className="relative h-[90vh] w-full" onClick={(e) => e.stopPropagation()}>
             <div className="absolute top-3 right-3 z-10 flex items-center gap-1">
               <button
                 type="button"
@@ -634,8 +636,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: MermaidDiag
               // SEC-ODX-01：同上，经 sanitizeMermaidSvg 严格白名单净化后注入。
               dangerouslySetInnerHTML={{ __html: svg }}
             />
-          </div>
-        </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </>
   )

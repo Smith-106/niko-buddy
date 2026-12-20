@@ -115,9 +115,11 @@ const ANCHOR_FILES = [
   "src/components/novel/book-optimization-policy-card.tsx",
   "src/components/ui/prose-diff-viewer.tsx",
   "src/components/ui/prose-diff-stats.tsx",
+  "src/components/dashboard/doctor-panel.tsx",
+  "src/components/project/welcome-wizard.tsx",
 ] as const
 
-const MAX_CJK_COMPONENT_FILES = 141
+const MAX_CJK_COMPONENT_FILES = 139
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
@@ -542,6 +544,27 @@ const WAVE31_I18N_KEYS = [
   "novel.webhook.pingFailedWithError",
   "novel.storyboardStudio.sidebarTab",
   "novel.worldLibrary.jumpToLayer",
+  "welcome.quickStart1Wiki",
+  "welcome.quickStart3Wiki",
+  "novel.doctor.verdictCritical",
+  "novel.doctor.verdictDegraded",
+  "novel.doctor.verdictHealthy",
+  "novel.doctor.noProblems",
+  "novel.doctor.okCount",
+  "novel.doctor.rebuildFts",
+  "novel.doctor.rebuildingFts",
+  "novel.doctor.ftsHealNote",
+  "novel.doctor.vectorCompact",
+  "novel.doctor.compacting",
+  "novel.doctor.compactHealNote",
+  "novel.doctor.vectorReconcile",
+  "novel.doctor.reconciling",
+  "novel.doctor.reconcileHealNote",
+  "novel.doctor.onboardingSummary",
+  "novel.doctor.onboardingCompleted",
+  "novel.doctor.onboardingInProgress",
+  "novel.doctor.onboardingReset",
+  "novel.doctor.onboardingResetDone",
 ] as const
 
 function assertKeysSynchronized(keys: readonly string[]) {

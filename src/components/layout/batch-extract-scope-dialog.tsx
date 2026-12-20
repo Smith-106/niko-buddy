@@ -12,7 +12,7 @@ import type {
   BatchExtractQueueState,
   BatchExtractScopeMode,
   SnapshotScanResult,
-} from "@/lib/novel/snapshot-scanner"
+} from "@/lib/novel/memory"
 import { useImportProgressStore, type ImportProgressTask } from "@/stores/import-progress-store"
 import { BatchDuplicateConflictCard } from "./knowledge-tree-menus"
 import type {

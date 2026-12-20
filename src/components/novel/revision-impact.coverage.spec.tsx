@@ -5,7 +5,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { FileNode } from "@/types/wiki"
-import type { CanonFact, OutlineModelLoadResult } from "@/lib/novel"
+import type { CanonFact } from "@/lib/novel/canon"
+import type { OutlineModelLoadResult } from "@/lib/novel/director"
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
 import {
   extractSuggestedChapterEntities,
@@ -67,19 +68,43 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    loadSubplotBoard: (projectPath: string) => mocks.loadSubplotBoard(projectPath),
+    queryCanonEdges: (projectPath: string, opts: Record<string, unknown>) =>
+      mocks.queryCanonEdges(projectPath, opts),
+  }
+})
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (projectPath: string, chapter: number) =>
       mocks.findChapterFileByNumber(projectPath, chapter),
-    loadOutlineModel: (projectPath: string) => mocks.loadOutlineModel(projectPath),
-    loadForeshadowingTracker: (projectPath: string) => mocks.loadForeshadowingTracker(projectPath),
-    loadSubplotBoard: (projectPath: string) => mocks.loadSubplotBoard(projectPath),
+  }
+})
+vi.mock("@/lib/novel/character", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character")>()
+  return {
+    ...actual,
     loadCharacterStates: (projectPath: string) => mocks.loadCharacterStates(projectPath),
+  }
+})
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
+  return {
+    ...actual,
+    loadOutlineModel: (projectPath: string) => mocks.loadOutlineModel(projectPath),
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: (projectPath: string) => mocks.loadForeshadowingTracker(projectPath),
     loadResourceLedger: (projectPath: string) => mocks.loadResourceLedger(projectPath),
-    queryCanonEdges: (projectPath: string, opts: Record<string, unknown>) =>
-      mocks.queryCanonEdges(projectPath, opts),
   }
 })
 

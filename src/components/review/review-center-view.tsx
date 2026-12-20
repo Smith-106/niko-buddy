@@ -325,14 +325,13 @@ function ReviewStartButton() {
 
   const handleStartReview = useCallback(() => {
     setReviewError("")
-    /* v8 ignore next */
-    if (!project?.path || !selectedReviewFilePath || isReviewing) return
+    const activeProjectPath = project!.path
     setStarting(true)
     void readFile(selectedReviewFilePath)
       .finally(() => setStarting(false))
       .then((content) => startSixDimensionReviewRun({
         fileContent: content,
-        projectPath: project.path,
+        projectPath: activeProjectPath,
         selectedFile: selectedReviewFilePath,
         t,
       }))
@@ -340,7 +339,7 @@ function ReviewStartButton() {
         console.error("[ReviewCenterView] Failed to read chapter for review:", error)
         setReviewError(`${t("reviewCenter.readFailed")}: ${toErrorMessage(error)}`)
       })
-  }, [isReviewing, project?.path, selectedReviewFilePath, t])
+  }, [project, selectedReviewFilePath, t])
 
   if (isReviewing) {
     return (

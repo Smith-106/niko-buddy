@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 import {
   GATE_TIMEOUT_MS,
@@ -15,11 +15,11 @@ export async function classifyGate(
   target: string,
   actor: GateActor = "agent",
 ): Promise<GateDecision> {
-  return invoke<GateDecision>("confirm_gate_classify", { op, target, actor });
+  return invokeTyped("confirm_gate_classify", { op, target, actor });
 }
 
 export async function listPendingGates(): Promise<PendingGate[]> {
-  return invoke<PendingGate[]>("confirm_gate_pending");
+  return invokeTyped("confirm_gate_pending");
 }
 
 export async function resolveGate(
@@ -27,11 +27,11 @@ export async function resolveGate(
   decision: GateDecision,
   note = "",
 ): Promise<GateOutcome> {
-  return invoke<GateOutcome>("confirm_gate_resolve", { requestId, decision, note });
+  return invokeTyped("confirm_gate_resolve", { requestId, decision, note });
 }
 
 export async function fetchLoopState(): Promise<LoopState> {
-  return invoke<LoopState>("confirm_gate_loop_state");
+  return invokeTyped("confirm_gate_loop_state");
 }
 
 /** 人工确认；语义等价于 `resolveGate(id, "allowed")`。 */

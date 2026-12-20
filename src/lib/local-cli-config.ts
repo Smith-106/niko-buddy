@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
 
@@ -12,7 +12,7 @@ export interface LocalCliDetectResult {
   error: string | null
 }
 
-export const LOCAL_CLI_DETECT_TTL_MS = 45_000
+const LOCAL_CLI_DETECT_TTL_MS = 45_000
 
 interface CachedDetectEntry {
   value: LocalCliDetectResult
@@ -68,7 +68,7 @@ export async function detectLocalCliConfig(
     }
   }
   const generation = cacheGeneration
-  const pending = invoke<LocalCliDetectResult>(command).then(
+  const pending = invokeTyped(command).then(
     (result) => {
       if (inFlightDetect.get(command) === pending) {
         inFlightDetect.delete(command)

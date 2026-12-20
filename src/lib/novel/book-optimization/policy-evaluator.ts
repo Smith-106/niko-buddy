@@ -11,17 +11,17 @@
 
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { logger } from "@/lib/utils"
-import type { DeepChapterDecisionGates } from "../deep-chapter-decision-gates"
-import { isNonBlockingQualityUpgrade } from "../deep-chapter-decision-gates"
+import type { DeepChapterDecisionGates } from "../chapter/deep-chapter-decision-gates"
+import { isNonBlockingQualityUpgrade } from "../chapter/deep-chapter-decision-gates"
 import {
   SIX_REVIEW_DIMENSIONS,
   SIX_REVIEW_DIMENSION_ORDER,
   type DimensionReviewResult,
   type SixReviewDimensionKey,
-} from "../dimension-review-adapter"
-import { SLOP_DENSITY_MIN_WORDS, SLOP_DENSITY_PER, slopScore } from "../mechanical-slop-core"
-import { applyInjectionAuditToText } from "../prompt-injection-auditor"
-import { evaluateRevisionVerdictGuard } from "../revision-verdict-guard"
+} from "../review/dimension-review-adapter"
+import { SLOP_DENSITY_MIN_WORDS, SLOP_DENSITY_PER, slopScore } from "../de-ai/mechanical-slop-core"
+import { applyInjectionAuditToText } from "../skills/prompt-injection-auditor"
+import { evaluateRevisionVerdictGuard } from "../review/revision-verdict-guard"
 import {
   BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH,
   BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT,
@@ -31,7 +31,7 @@ import {
 } from "./types"
 
 export const BOOK_OPTIMIZATION_CUSTOM_DE_AI_SKILL_MAX_LENGTH = 4000
-export const BOOK_OPTIMIZATION_BOOK_RULES_HINT_MAX_LENGTH = 4000
+const BOOK_OPTIMIZATION_BOOK_RULES_HINT_MAX_LENGTH = 4000
 
 const UNTRUSTED_DELIMITER_TAG_RE = /<\s*(\/?)\s*(untrusted_[a-z0-9_]+|system)\b([^>]*)>/gi
 
@@ -441,29 +441,20 @@ export interface OptimizationComparisonResult {
  * 2. 检查专名守恒缺失与机械 slop 反弹；
  * 3. 当 P2 开启时计算中位分增益与弱维抬升，判断是否进入平台期早退。
  */
-export function compareOptimizationSnapshots(
+function worsenedComparison(reason: string, medianGain = 0): OptimizationComparisonResult {
+  return { worsened: true, improved: false, plateau: false, medianGain, reason }
+}
+
+function checkHardGateRegression(
   before: BookOptimizationGateSnapshot,
   after: BookOptimizationGateSnapshot,
-  policy: BookOptimizationPolicy,
-  options: { properNounInvariant?: boolean; afterParseFailed?: boolean } = {},
-): OptimizationComparisonResult {
+  options: { properNounInvariant?: boolean; afterParseFailed?: boolean },
+): OptimizationComparisonResult | null {
   if (options.afterParseFailed === true) {
-    return {
-      worsened: true,
-      improved: false,
-      plateau: false,
-      medianGain: 0,
-      reason: "返修后复审解析失败，回退历史最佳稿",
-    }
+    return worsenedComparison("返修后复审解析失败，回退历史最佳稿")
   }
   if (options.properNounInvariant === false) {
-    return {
-      worsened: true,
-      improved: false,
-      plateau: false,
-      medianGain: 0,
-      reason: "返修破坏关键专名/事实保护锁，触发 P0 回退",
-    }
+    return worsenedComparison("返修破坏关键专名/事实保护锁，触发 P0 回退")
   }
   if (before.decisionGates && after.decisionGates) {
     const guard = evaluateRevisionVerdictGuard(
@@ -479,106 +470,73 @@ export function compareOptimizationSnapshots(
       },
       { afterParseFailed: options.afterParseFailed },
     )
-    if (guard.worsened) {
-      return {
-        worsened: true,
-        improved: false,
-        plateau: false,
-        medianGain: 0,
-        reason: guard.reason,
-      }
-    }
+    if (guard.worsened) return worsenedComparison(guard.reason)
   }
-
-  // P0 状态或错误数退化立即拒绝
   if ((before.p0Passed && !after.p0Passed) || after.p0ErrorCount > before.p0ErrorCount) {
-    return {
-      worsened: true,
-      improved: false,
-      plateau: false,
-      medianGain: 0,
-      reason: `P0 一致性退化（错误数 ${before.p0ErrorCount} -> ${after.p0ErrorCount}）`,
-    }
+    return worsenedComparison(`P0 一致性退化（错误数 ${before.p0ErrorCount} -> ${after.p0ErrorCount}）`)
   }
+  return null
+}
+
+function roundScoreDelta(beforeVal?: number, afterVal?: number): number {
+  if (beforeVal === undefined || afterVal === undefined) return 0
+  return Math.round((afterVal - beforeVal) * 100) / 100
+}
+
+export function compareOptimizationSnapshots(
+  before: BookOptimizationGateSnapshot,
+  after: BookOptimizationGateSnapshot,
+  policy: BookOptimizationPolicy,
+  options: { properNounInvariant?: boolean; afterParseFailed?: boolean } = {},
+): OptimizationComparisonResult {
+  const hardFailure = checkHardGateRegression(before, after, options)
+  if (hardFailure) return hardFailure
+
   const p0Improved =
     (!before.p0Passed && after.p0Passed) || after.p0ErrorCount < before.p0ErrorCount
-
-  // P1 退化拦截（仅当 P0 未净改善时）
   const maxSlop = policy.p1.maxSlopPenalty ?? BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT
   const p1Regressed =
-    policy.p1.mode === "block"
-    && ((before.p1Passed && !after.p1Passed)
-      || after.p1ErrorCount > before.p1ErrorCount
-      || (after.slopPenalty > maxSlop && after.slopPenalty > before.slopPenalty + 0.5))
+    policy.p1.mode === "block" &&
+    ((before.p1Passed && !after.p1Passed) ||
+      after.p1ErrorCount > before.p1ErrorCount ||
+      (after.slopPenalty > maxSlop && after.slopPenalty > before.slopPenalty + 0.5))
   if (!p0Improved && p1Regressed) {
-    return {
-      worsened: true,
-      improved: false,
-      plateau: false,
-      medianGain: 0,
-      reason: `P1 去 AI 味退化（slop ${before.slopPenalty.toFixed(2)} -> ${after.slopPenalty.toFixed(2)}）`,
-    }
+    return worsenedComparison(
+      `P1 去 AI 味退化（slop ${before.slopPenalty.toFixed(2)} -> ${after.slopPenalty.toFixed(2)}）`,
+    )
   }
   const p1Improved =
-    policy.p1.mode !== "off"
-    && ((!before.p1Passed && after.p1Passed)
-      || after.p1ErrorCount < before.p1ErrorCount
-      || (before.slopPenalty > maxSlop && before.slopPenalty - after.slopPenalty >= 0.5))
+    policy.p1.mode !== "off" &&
+    ((!before.p1Passed && after.p1Passed) ||
+      after.p1ErrorCount < before.p1ErrorCount ||
+      (before.slopPenalty > maxSlop && before.slopPenalty - after.slopPenalty >= 0.5))
 
   if (policy.p2.enabled && before.p2Evaluated && !after.p2Evaluated) {
-    return {
-      worsened: true,
-      improved: false,
-      plateau: false,
-      medianGain: 0,
-      reason: "返修后 P2 六维评分覆盖不足，无法验证质量未退化，触发回退",
-    }
+    return worsenedComparison("返修后 P2 六维评分覆盖不足，无法验证质量未退化，触发回退")
   }
 
-  const medianGain =
-    before.sixDimMedian !== undefined && after.sixDimMedian !== undefined
-      ? Math.round((after.sixDimMedian - before.sixDimMedian) * 100) / 100
-      : 0
-  const minDimGain =
-    before.minDimensionScore !== undefined && after.minDimensionScore !== undefined
-      ? Math.round((after.minDimensionScore - before.minDimensionScore) * 100) / 100
-      : 0
-
-  // 仅 P0 改善或阻断级 P1 由不通过转为通过时，才允许豁免 P2 轻微波动；
-  // 非阻断 P1（warn/off）或阈值内 slop 波动绝不允许豁免 P2 退化。
+  const medianGain = roundScoreDelta(before.sixDimMedian, after.sixDimMedian)
+  const minDimGain = roundScoreDelta(before.minDimensionScore, after.minDimensionScore)
   const canOverrideP2Dip =
     p0Improved || (policy.p1.mode === "block" && !before.p1Passed && after.p1Passed)
 
-  if (!canOverrideP2Dip && policy.p2.enabled) {
-    if (medianGain < -0.05 || (before.p2Passed && !after.p2Passed)) {
-      return {
-        worsened: true,
-        improved: false,
-        plateau: false,
-        medianGain,
-        reason: `P2 六维质量退化（中位分变化 ${medianGain >= 0 ? "+" : ""}${medianGain.toFixed(2)}）`,
-      }
-    }
+  if (!canOverrideP2Dip && policy.p2.enabled && (medianGain < -0.05 || (before.p2Passed && !after.p2Passed))) {
+    return worsenedComparison(
+      `P2 六维质量退化（中位分变化 ${medianGain >= 0 ? "+" : ""}${medianGain.toFixed(2)}）`,
+      medianGain,
+    )
   }
 
   const p2Improved =
-    (!before.p2Passed && after.p2Passed)
-    || medianGain >= policy.minGain
-    || minDimGain >= policy.minGain
-
+    (!before.p2Passed && after.p2Passed) || medianGain >= policy.minGain || minDimGain >= policy.minGain
   const improved = p0Improved || p1Improved || p2Improved || (!before.overallPassed && after.overallPassed)
   const plateau = !improved && !after.overallPassed
-  return {
-    worsened: false,
-    improved,
-    plateau,
-    medianGain,
-    reason: after.overallPassed
-      ? "已达到全部质量门标准"
-      : improved
-        ? `质量有实质改善（中位分变化 ${medianGain >= 0 ? "+" : ""}${medianGain.toFixed(2)}）`
-        : "本轮返修无实质提升（触发平台期早退）",
-  }
+  const reason = after.overallPassed
+    ? "已达到全部质量门标准"
+    : improved
+      ? `质量有实质改善（中位分变化 ${medianGain >= 0 ? "+" : ""}${medianGain.toFixed(2)}）`
+      : "本轮返修无实质提升（触发平台期早退）"
+  return { worsened: false, improved, plateau, medianGain, reason }
 }
 
 export interface BuildRevisionBriefInput {

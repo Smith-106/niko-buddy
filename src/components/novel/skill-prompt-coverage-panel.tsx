@@ -1,7 +1,7 @@
 import { useMemo } from "react"
 import { Table2 } from "lucide-react"
 
-import { buildSkillPromptCoverage } from "@/lib/novel"
+import { buildSkillPromptCoverage } from "@/lib/novel/skills"
 import type { SkillPromptCoverage } from "@/lib/novel/skills"
 
 /**

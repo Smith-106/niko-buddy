@@ -9,7 +9,7 @@ const createCustomCharacterAuraFromGeneratedSkill = vi.fn()
 const buildGeneratedAuraInputFromBookCharacterMock = vi.fn()
 const loadCharacterAuraStoreMock = vi.fn()
 
-vi.mock("@/lib/novel/character-aura", () => {
+vi.mock("@/lib/novel/character/character-aura", () => {
   return {
     loadCharacterAuraStore: (projectPath: string) => loadCharacterAuraStoreMock(projectPath),
     createCustomCharacterAuraFromGeneratedSkill: (projectPath: string, input: unknown) =>

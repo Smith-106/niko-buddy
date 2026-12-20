@@ -111,24 +111,18 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return { ...actual, scanSnapshotBackfill: mocks.scanBackfill, scanFinalChapterBackfill: mocks.scanBackfill }
+})
+
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: mocks.findChapterFile,
     verifyRebuildOutcome: mocks.verify,
-  }
-})
-
-vi.mock("@/lib/novel/snapshot-scanner", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/snapshot-scanner")>()
-  return { ...actual, scanSnapshotBackfill: mocks.scanBackfill, scanFinalChapterBackfill: mocks.scanBackfill }
-})
-
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
-  return {
-    ...actual,
     extractSnapshotWithLLM: mocks.extractSnapshot,
     prepareChapterIngest: mocks.prepareChapter,
     commitPreparedChapterIngest: mocks.commitPreparedChapterIngest,
@@ -165,7 +159,7 @@ beforeEach(() => {
 
 describe("loadBatchExtractDefaults", () => {
   it("返回 snapshot-scanner 单真源常量", async () => {
-    const scanner = await import("@/lib/novel/snapshot-scanner")
+    const scanner = await import("@/lib/novel/memory")
     const defaults = await loadBatchExtractDefaults()
     expect(defaults).toEqual({
       scope: scanner.DEFAULT_BATCH_EXTRACT_SCOPE,
@@ -673,7 +667,7 @@ describe("batch draft restart recovery", () => {
     const path = `${projectPath}/.qm-drafts/batch-extraction.json`
     const raw = "\uFEFF{bad\r\njson"
     draftFiles.set(path, raw)
-    const { computeCheckpointDigest } = await import("@/lib/novel")
+    const { computeCheckpointDigest } = await import("@/lib/novel/pipeline")
     const fingerprint = await computeCheckpointDigest(raw)
     mocks.writeDraftArtifact.mockImplementationOnce(async (files) => {
       draftFiles.set(files[0][0], files[0][1])
@@ -694,7 +688,7 @@ describe("batch draft restart recovery", () => {
     const path = `${projectPath}/.qm-drafts/batch-extraction.json`
     const raw = "\uFEFF{bad\r\njson"
     draftFiles.set(path, raw)
-    const { computeCheckpointDigest } = await import("@/lib/novel")
+    const { computeCheckpointDigest } = await import("@/lib/novel/pipeline")
     const fingerprint = await computeCheckpointDigest(raw)
     const backup = `${projectPath}/.qm-drafts/batch-extraction.corrupt-${fingerprint}.json`
     mocks.writeDraftArtifact.mockImplementationOnce(async () => {
@@ -711,7 +705,7 @@ describe("batch draft restart recovery", () => {
   it("refuses to quarantine an unsupported schema or different corruption", async () => {
     const projectPath = "/proj-batch-reset-fence"
     const path = `${projectPath}/.qm-drafts/batch-extraction.json`
-    const { computeCheckpointDigest } = await import("@/lib/novel")
+    const { computeCheckpointDigest } = await import("@/lib/novel/pipeline")
     const unknown = '{"schemaVersion":9000}'
     draftFiles.set(path, unknown)
     await expect(resetCorruptBatchExtractionDrafts(projectPath, await computeCheckpointDigest(unknown))).rejects.toThrow("Unsupported")
@@ -732,7 +726,7 @@ describe("batch draft restart recovery", () => {
     if (defect === "invalid source digest") artifact.batch.drafts[0].source.bodySha256 = "invalid"
     if (defect === "accepted without receipt") artifact.batch.drafts[0].status = "accepted"
     if (defect === "invalid prior outcome") artifact.batch.previousOutcomes = [null]
-    const { computeCheckpointDigest } = await import("@/lib/novel")
+    const { computeCheckpointDigest } = await import("@/lib/novel/pipeline")
     artifact.sha256 = await computeCheckpointDigest(JSON.stringify(artifact.batch))
     const damaged = JSON.stringify(artifact)
     draftFiles.set(path, damaged)

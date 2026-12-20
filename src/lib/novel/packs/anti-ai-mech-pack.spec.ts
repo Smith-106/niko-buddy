@@ -11,9 +11,9 @@
  * 执行纪律: 机械层零模型调用；池经 DI stub 注入，不依赖真实语料。
  */
 import { describe, expect, it } from "vitest"
-import type { AntiAiAnalysisReport, StatisticalFactorReport } from "../anti-ai-candidate-pool"
+import type { AntiAiAnalysisReport, StatisticalFactorReport } from "../de-ai/anti-ai-candidate-pool"
 import { createAntiAiMechPack, ANTI_AI_MECH_PACK_ID, type AntiAiPoolLike } from "./anti-ai-mech-pack"
-import { combinePacks, runRuleStack } from "../rule-stack"
+import { combinePacks, runRuleStack } from "../governance/rule-stack"
 
 // ============================================================================
 // Fixture
@@ -55,7 +55,7 @@ function stubPool(result: AntiAiAnalysisReport): AntiAiPoolLike & { calls: () =>
 const SLOP_BLOCK_TEXT = "显然这一切事实上毫无疑问。其实说白了换句话说简单来说。综上所述总而言之不难发现值得一提的是。众所周知不可否认显而易见不言而喻毋庸置疑。值得注意的是需要指出的是在某种程度上多维度深层次。"
 
 describe("anti-ai-mech-pack 包结构", () => {
-  it("包 id 固定 + 5 条规则全属 anti_ai 门", () => {
+  it("包 id 固定 + 6 条规则全属 anti_ai 门", () => {
     const pack = createAntiAiMechPack({ text: "正文" })
     expect(pack.id).toBe(ANTI_AI_MECH_PACK_ID)
     expect(pack.rules.map((r) => r.id)).toEqual([
@@ -63,6 +63,7 @@ describe("anti-ai-mech-pack 包结构", () => {
       "anti-ai-mech.t19-sentence-entropy",
       "anti-ai-mech.t19-punctuation-fingerprint",
       "anti-ai-mech.t19-paragraph-distribution",
+      "anti-ai-mech.t19-self-repetition",
       "anti-ai-mech.slop-tier3",
     ])
     for (const rule of pack.rules) {
@@ -220,5 +221,150 @@ describe("origin 打标 (#34 前置埋点)", () => {
     // origin 是纯元数据：绝不进 message（CWE-532 口径 + message 人类可读定位）
     for (const f of allFindings) expect(f.message).not.toContain("ai_draft")
     expect(pool.calls()).toBe(1)
+  })
+})
+
+import { ANTI_AI_BLOCK_THRESHOLDS, ANTI_AI_THRESHOLDS } from "../anti-ai-thresholds.generated"
+import { AntiAiCandidatePool } from "../de-ai/anti-ai-candidate-pool"
+
+describe("D1.4: 标定阈值单调性与 ANTI_AI_BLOCK_THRESHOLDS + 真实嵌入式候选池接线", () => {
+  it("warn 阈值不得严于 block 阈值，且双因子突破 ANTI_AI_BLOCK_THRESHOLDS 直接升格 P1 error", () => {
+    expect(ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min).toBeGreaterThanOrEqual(ANTI_AI_THRESHOLDS.nGramOverlap.min)
+    expect(ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min).toBeGreaterThanOrEqual(ANTI_AI_THRESHOLDS.punctuationFingerprint.min)
+
+    const blockPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 2,
+      factors: [
+        factor({ factor: "nGramOverlap", value: ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min + 0.05, warn: true }),
+        factor({ factor: "punctuationFingerprint", value: ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min + 0.05, warn: true }),
+      ],
+    }))
+    const pack = createAntiAiMechPack({ text: "窗外下着细雨，他端起茶杯抿了一口，没有说话。", pool: blockPool })
+    const slopRule = pack.rules.find((r) => r.id === "anti-ai-mech.slop-tier3")!
+    const findings = slopRule.run({} as never)
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.severity).toBe("error")
+    expect(findings[0]?.message).toContain("block 阈值")
+  })
+
+  it("单因子突破 ANTI_AI_BLOCK_THRESHOLDS 叠加 TIER3 机械句式升格为 P1 error", () => {
+    const singleBlockPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 1,
+      factors: [
+        factor({ factor: "nGramOverlap", value: ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min + 0.02, warn: true }),
+      ],
+    }))
+    const neutral = [
+      "他推开门走了出去，风很大，吹得衣角猎猎作响。",
+      "桌上的茶凉了半盏，窗外的天色一点点暗了下去。",
+      "他把纸叠好收进口袋，转身下了楼。",
+    ].join("")
+    const pack = createAntiAiMechPack({
+      text: "他深吸一口气，目光交汇的瞬间，空气仿佛凝固。" + neutral.repeat(11),
+      pool: singleBlockPool,
+    })
+    const slopRule = pack.rules.find((r) => r.id === "anti-ai-mech.slop-tier3")!
+    const findings = slopRule.run({} as never)
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.severity).toBe("error")
+    expect(findings[0]?.message).toContain("跨模态协同阻断")
+  })
+
+  it("真实 AntiAiCandidatePool 嵌入式索引接入 createAntiAiMechPack（非 stub）", async () => {
+    const realPool = new AntiAiCandidatePool()
+    await realPool.loadCorpus()
+    const humanText = "老周把铁锅扣在灶台边，抹了把额头上的汗珠，朝门外吼了一嗓子。巷口卖豆腐的推车吱呀过去，狗叫了两声又歇了。屋檐滴水砸进水缸，啪嗒啪嗒响得人心烦。"
+    const pack = createAntiAiMechPack({ text: humanText, pool: realPool, origin: "user_text" })
+    const res = runRuleStack(combinePacks([pack]), { isFinale: false })
+    expect(res.verdicts.anti_ai).toBe("pass")
+    const factorNames = realPool.analyze(humanText).factors.map((f) => f.factor)
+    expect(factorNames).toEqual(
+      expect.arrayContaining(["nGramOverlap", "sentenceEntropy", "punctuationFingerprint", "paragraphLengthDist", "selfRepetition"]),
+    )
+  })
+
+  it("D1.4: 三因子 block 阈值全接入（selfRepetition + nGramOverlap 任二即阻断；单 selfRepetition + TIER3 跨模态协同阻断）", async () => {
+    const cleanText = "他推开门走了出去，风很大，吹得衣角猎猎作响。桌上的茶凉了半盏，窗外的天色暗了下来。".repeat(4)
+    const dualSrNgoPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 2,
+      factors: [
+        factor({ factor: "nGramOverlap", value: ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min + 0.02, warn: true }),
+        factor({ factor: "selfRepetition", value: ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min + 0.03, warn: true }),
+      ],
+    }))
+    const dualPack = createAntiAiMechPack({ text: cleanText, pool: dualSrNgoPool })
+    const dualRes = runRuleStack(combinePacks([dualPack]), { isFinale: false })
+    expect(dualRes.verdicts.anti_ai).toBe("fail")
+    const dualSlopRule = dualPack.rules.find((r) => r.id === "anti-ai-mech.slop-tier3")!
+    const dualFindings = dualSlopRule.run({} as never)
+    expect(dualFindings.some((f) => f.severity === "error" && f.message.includes("block 阈值"))).toBe(true)
+
+    const singleSrPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 1,
+      factors: [
+        factor({ factor: "selfRepetition", value: ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min + 0.03, warn: true }),
+      ],
+    }))
+    const slopPack = createAntiAiMechPack({
+      text: "他深吸一口气，目光交汇的瞬间，空气仿佛凝固。" + cleanText.repeat(11),
+      pool: singleSrPool,
+    })
+    const slopRule = slopPack.rules.find((r) => r.id === "anti-ai-mech.slop-tier3")!
+    const slopFindings = slopRule.run({} as never)
+    expect(slopFindings).toHaveLength(1)
+    expect(slopFindings[0]?.severity).toBe("error")
+    expect(slopFindings[0]?.message).toContain("跨模态协同阻断")
+
+    // 极端单因子 selfRepetition (>= 0.55) 即使零 TIER3 命中也直接 P1 阻断；中度单因子 (0.30) 仍仅告警
+    const extremeSrPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 1,
+      factors: [factor({ factor: "selfRepetition", value: 0.65, warn: true })],
+    }))
+    const extremePack = createAntiAiMechPack({ text: cleanText, pool: extremeSrPool })
+    const extremeRes = runRuleStack(combinePacks([extremePack]), { isFinale: false })
+    expect(extremeRes.verdicts.anti_ai).toBe("fail")
+    expect(extremeRes.allFindings.some((f) => f.severity === "error" && f.message.includes("极端自复读单因子阻断"))).toBe(true)
+
+    const moderateSrPool = stubPool(report({
+      hasWarnings: true,
+      warningCount: 1,
+      factors: [factor({ factor: "selfRepetition", value: 0.30, warn: true })],
+    }))
+    const moderatePack = createAntiAiMechPack({ text: cleanText, pool: moderateSrPool })
+    const moderateRes = runRuleStack(combinePacks([moderatePack]), { isFinale: false })
+    expect(moderateRes.verdicts.anti_ai).toBe("pass")
+
+    // 防绕过回归（D1.4）：在极端复读文本字间交替插入零宽字符（\u200b/\u200c/\u200d）且未提供 features 时，
+    // pool.analyze 必须收到剥离零宽后的归一化正文，仍能检出高 selfRepetition 并触发阻断（零绕过）
+    const baseLoop = "石阶尽头风声忽止，林尘攥紧玄铁断剑望向残月。"
+    const zw = ["\u200b", "\u200c", "\u200d"]
+    const obfuscatedLoop = Array.from(baseLoop.repeat(12))
+      .map((ch, idx) => `${ch}${zw[idx % zw.length]}`)
+      .join("")
+    const realPool = new AntiAiCandidatePool()
+    await realPool.loadCorpus()
+    const obfPack = createAntiAiMechPack({ text: obfuscatedLoop, pool: realPool })
+    const obfRes = runRuleStack(combinePacks([obfPack]), { isFinale: false })
+    expect(obfRes.verdicts.anti_ai).toBe("fail")
+    expect(obfRes.allFindings.some((f) => f.severity === "error" && f.message.includes("极端自复读单因子阻断"))).toBe(true)
+
+    // 防绕过回归（D1.4 R9）：在正文汉字间插入软连字符 U+00AD（含 features 透传与无 features 回退两条路径），
+    // 不得破坏 CJK n-gram 切分或稀释 selfRepetition，必须依然命中阻断
+    const softHyphenLoop = Array.from(baseLoop.repeat(12)).join("\u00AD")
+    const shPackNoFeat = createAntiAiMechPack({ text: softHyphenLoop, pool: realPool })
+    expect(runRuleStack(combinePacks([shPackNoFeat]), { isFinale: false }).verdicts.anti_ai).toBe("fail")
+    const shPackWithFeat = createAntiAiMechPack({
+      text: softHyphenLoop,
+      features: { normalizedText: softHyphenLoop },
+      pool: realPool,
+    })
+    const shResWithFeat = runRuleStack(combinePacks([shPackWithFeat]), { isFinale: false })
+    expect(shResWithFeat.verdicts.anti_ai).toBe("fail")
+    expect(shResWithFeat.allFindings.some((f) => f.severity === "error" && f.message.includes("极端自复读单因子阻断"))).toBe(true)
   })
 })

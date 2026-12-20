@@ -1,5 +1,5 @@
 import type { Conversation, DisplayMessage } from "@/stores/chat-store"
-import { resolveStatusResumeCheckpoint } from "@/lib/novel"
+import { resolveStatusResumeCheckpoint } from "@/lib/novel/control-plane"
 import type { DeepChapterGenerationResumeCheckpoint } from "@/lib/novel/chapter"
 import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 

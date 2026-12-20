@@ -27,7 +27,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "./deep-chapter-decision-gates"
+import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "./chapter/deep-chapter-decision-gates"
 import {
   MAX_STATUS_CAS_RETRIES,
   appendStageMetric,

@@ -120,12 +120,10 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
   const [message, setMessage] = useState("")
   const [saving, setSaving] = useState(false)
 
-  async function persistWritingConfig(nextConfig: ReturnType<typeof normalizeUserSkillConfig>, nextSkillId: string | null) {
-    /* v8 ignore next -- 台账 unified-skill-library-view.tsx L171：persistWritingConfig —— 调用方 handler 已先查 !project||saving（第二道防线） */
-    if (!project || saving) return
+  async function persistWritingConfig(projectPath: string, nextConfig: ReturnType<typeof normalizeUserSkillConfig>, nextSkillId: string | null) {
     setSaving(true)
     try {
-      await saveUserSkillConfig(project.path, nextConfig)
+      await saveUserSkillConfig(projectPath, nextConfig)
       if (nextSkillId) setSelectedWritingSkillId(nextSkillId)
       setActiveView("writingSkillLibrary")
       bumpDataVersion()
@@ -137,12 +135,10 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     }
   }
 
-  async function persistDeAiConfig(nextConfig: ReturnType<typeof normalizeDeAiSkillConfig>, nextSkillId: string) {
-    /* v8 ignore next -- 台账 unified-skill-library-view.tsx L187：persistDeAiConfig —— 同上 */
-    if (!project || saving) return
+  async function persistDeAiConfig(projectPath: string, nextConfig: ReturnType<typeof normalizeDeAiSkillConfig>, nextSkillId: string) {
     setSaving(true)
     try {
-      await saveDeAiSkillConfig(project.path, nextConfig)
+      await saveDeAiSkillConfig(projectPath, nextConfig)
       setSelectedSkillId(nextSkillId)
       setActiveView("skillLibrary")
       bumpDataVersion()
@@ -155,17 +151,15 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
   }
 
   async function handleCreateDeAiSkill() {
-    /* v8 ignore next -- 台账 unified-skill-library-view.tsx L203：handleCreateDeAiSkill —— 与按钮 disabled={disabled}（=!project||saving）逐字等价 */
-    if (!project || saving) return
-    const config = await loadDeAiSkillConfig(project.path)
+    const projectPath = project!.path
+    const config = await loadDeAiSkillConfig(projectPath)
     const now = Date.now()
     const next = createBlankProjectDeAiSkill(config, now)
-    await persistDeAiConfig(next, `project:${now}`)
+    await persistDeAiConfig(projectPath, next, `project:${now}`)
   }
 
   async function handleImportDeAiSkillFile() {
-    /* v8 ignore next -- 台账 unified-skill-library-view.tsx L211：handleImportDeAiSkillFile —— 同上 */
-    if (!project || saving) return
+    const projectPath = project!.path
     try {
       const selected = await pickOpen({
         multiple: false,
@@ -178,29 +172,27 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
         setMessage("导入失败：文件内容不是有效的去AI味技能")
         return
       }
-      const config = await loadDeAiSkillConfig(project.path)
+      const config = await loadDeAiSkillConfig(projectPath)
       const next = normalizeDeAiSkillConfig({
         ...config,
         defaultSkillId: imported.id,
         projectSkills: [imported, ...config.projectSkills],
       })
-      await persistDeAiConfig(next, imported.id)
+      await persistDeAiConfig(projectPath, next, imported.id)
     } catch (err) {
       logger.warn("UnifiedSkillLibrary", "import de-ai skill file failed", { error: toErrorMessage(err) }); setMessage("导入去AI味技能失败")
     }
   }
 
   async function handleCreateWritingSkill() {
-    /* v8 ignore next -- 台账 unified-skill-library-view.tsx L237：handleCreateWritingSkill —— 同上 */
-    if (!project || saving) return
-    const config = await loadUserSkillConfig(project.path)
+    const projectPath = project!.path
+    const config = await loadUserSkillConfig(projectPath)
     const next = createBlankWritingSkill(config)
-    await persistWritingConfig(next, next.selectedSkillId)
+    await persistWritingConfig(projectPath, next, next.selectedSkillId)
   }
 
   async function handleImportWritingSkill() {
-    /* v8 ignore next -- 台账 unified-skill-library-view.tsx L244：handleImportWritingSkill —— 同上 */
-    if (!project || saving) return
+    const projectPath = project!.path
     try {
       const selected = await pickOpen({
         multiple: false,
@@ -209,7 +201,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
       if (!selected || typeof selected !== "string") return
       const content = await readFile(selected)
       const fileName = fileBaseName(selected)
-      const config = await loadUserSkillConfig(project.path)
+      const config = await loadUserSkillConfig(projectPath)
       const next = /\.json$/i.test(fileName)
         ? (() => {
             const imported = importSkillFromJson(content)
@@ -229,7 +221,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
         setMessage("JSON 文件格式不正确，导入失败")
         return
       }
-      await persistWritingConfig(next, next.selectedSkillId)
+      await persistWritingConfig(projectPath, next, next.selectedSkillId)
     } catch (err) {
       logger.warn("UnifiedSkillLibrary", "import writing skill file failed", { error: toErrorMessage(err) }); setMessage("导入失败")
     }

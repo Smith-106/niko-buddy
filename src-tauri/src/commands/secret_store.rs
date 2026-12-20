@@ -190,12 +190,6 @@ pub fn normalize_service(domain: &str) -> Result<String, String> {
     Ok(format!("{SECRET_SERVICE_PREFIX}{lowered}"))
 }
 
-/// 把逻辑账户绑定到本机：`<设备指纹前 16 位>:<账户>`。
-#[allow(dead_code)]
-pub fn bind_account(account: &str) -> Result<String, String> {
-    bind_account_with_prefix(&device_binding_prefix(), account)
-}
-
 /// 构造 `credential_ref`（调用方唯一持有的凭据句柄形态）：`nb:<domain>:<account>`。
 pub fn build_credential_ref(domain: &str, account: &str) -> Result<String, String> {
     let service = normalize_service(domain)?;
@@ -384,7 +378,7 @@ pub const GITHUB_CREDENTIAL_REF_PREFIX: &str = "nb:github:";
 
 /// 构造 GitHub 凭据引用：`nb:github:<account>`。
 ///
-/// account 是逻辑账户（跨设备可移植的句柄），实际存储条目名仍经 [`bind_account`]
+/// account 是逻辑账户（跨设备可移植的句柄），实际存储条目名仍经 `bind_account_with_prefix`
 /// 绑定本机设备指纹——两者混用会让 ref 变得不可移植。
 pub fn github_credential_ref(account: &str) -> Result<String, String> {
     build_credential_ref(GITHUB_SECRET_DOMAIN, account)

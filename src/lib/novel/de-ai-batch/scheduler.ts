@@ -33,26 +33,26 @@ import {
   findChapterFileByNumber,
   flattenMdFiles,
   invalidateChapterCache,
-} from "../chapter-utils"
+} from "../chapter/chapter-utils"
 import { withProjectLock } from "../novel-locks"
-import { buildDeAiRewriteMessages, BUILTIN_DE_AI_SKILL_VERSION, resolveUnifiedDeAiRuntime } from "../de-ai-adapter"
-import { runDeAiDualPass, formatDualPassPromptFragment } from "../de-ai-dual-pass"
-import { classifyIntervention } from "../de-ai-intensity"
-import { lockProtectedSpans, buildPreserveDirective } from "../de-ai-preserve-lock"
-import { runDeAiSelfCheck } from "../de-ai-selfcheck"
-import { overCorrectionReport, slopScore } from "../mechanical-slop-detector"
+import { buildDeAiRewriteMessages, BUILTIN_DE_AI_SKILL_VERSION, resolveUnifiedDeAiRuntime } from "../de-ai/de-ai-adapter"
+import { runDeAiDualPass, formatDualPassPromptFragment } from "../de-ai/de-ai-dual-pass"
+import { classifyIntervention } from "../de-ai/de-ai-intensity"
+import { lockProtectedSpans, buildPreserveDirective } from "../de-ai/de-ai-preserve-lock"
+import { runDeAiSelfCheck } from "../de-ai/de-ai-selfcheck"
+import { overCorrectionReport, slopScore } from "../de-ai/mechanical-slop-detector"
 import {
   echoReportToText,
   chapterStructuralSignature,
   signaturesSimilar,
   type StructuralSignature,
-} from "../narrative-echo-detector"
+} from "../planning/narrative-echo-detector"
 import { loadNovelProjectMeta } from "../project-meta"
 import {
   appendRecoveryDirectives,
   checkPer1kRecovery,
   measurePer1kProfile,
-} from "../voiceprint-target-profile"
+} from "../character/voiceprint-target-profile"
 import { isTransientLlmError, runBatch, runWithBackoff } from "./concurrency"
 import { deleteDeAiBatchDraft, loadDeAiBatchDraftDetailed, saveDeAiBatchDraft } from "./drafts"
 import {

@@ -26,12 +26,9 @@ import {
   runMechanicalGateForMcp,
   type MechanicalGateCompactReport,
 } from "@/lib/mcp/mechanical-gate"
-import {
-  acceptDraftAndIngest,
-  createMainControlAcceptSeam,
-  listChapterDrafts,
-  readDraftChapterNumber,
-} from "@/lib/novel"
+import { listChapterDrafts, readDraftChapterNumber } from "@/lib/novel/chapter"
+import { createMainControlAcceptSeam } from "@/lib/novel/control-plane"
+import { acceptDraftAndIngest } from "@/lib/novel/pipeline"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import {

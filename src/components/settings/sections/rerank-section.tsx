@@ -21,8 +21,7 @@ import { toErrorMessage } from "@/lib/utils"
 const SILICONFLOW_RESOURCE_URL = "https://cloud.siliconflow.cn/i/1lKTd7hi"
 
 function normalizeRerankEndpoint(raw: string, mode: CustomApiMode) {
-  /* v8 ignore next */
-  const trimmed = (raw ?? "").trim()
+  const trimmed = raw.trim()
   if (/^https?:\/\//i.test(trimmed) && /\/rerank\/?$/i.test(trimmed)) {
     const normalized = trimmed.replace(/\/+$/, "")
     return {
@@ -58,6 +57,141 @@ const RECIPE_LABEL_KEYS: Record<SearchRecipeId, string> = {
   balanced: "settings.sections.rerank.recipeBalanced",
 }
 
+interface RerankStatusState {
+  loading: boolean
+  success: boolean
+  message: string
+}
+
+function RerankTestActionBlock({
+  isBusy,
+  testState,
+  modelListState,
+  onTest,
+}: {
+  isBusy: boolean
+  testState: RerankStatusState | null
+  modelListState: RerankStatusState | null
+  onTest: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="space-y-2">
+      <Button type="button" size="sm" variant="outline" disabled={isBusy} onClick={onTest}>
+        {isBusy ? t("settings.sections.shared.testing") : t("settings.sections.shared.testModel")}
+      </Button>
+      {testState?.message ? (
+        <p className={`text-xs ${testState.success ? "text-success-foreground" : "text-destructive"}`}>{testState.message}</p>
+      ) : null}
+      {modelListState?.message ? (
+        <p className={`text-xs ${modelListState.success ? "text-success-foreground" : "text-destructive"}`}>{modelListState.message}</p>
+      ) : null}
+    </div>
+  )
+}
+
+function RerankProviderFields({
+  ids,
+  config,
+  needsApiKey,
+  isBusy,
+  testState,
+  modelListState,
+  modelOptions,
+  onUpdate,
+  onTest,
+}: {
+  ids: string
+  config: RerankConfig
+  needsApiKey: boolean
+  isBusy: boolean
+  testState: RerankStatusState | null
+  modelListState: RerankStatusState | null
+  modelOptions: string[]
+  onUpdate: (patch: Partial<RerankConfig>) => void
+  onTest: () => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <div className="space-y-2">
+        <Label htmlFor={`${ids}-provider`}>{t("settings.sections.rerank.provider")}</Label>
+        <select
+          id={`${ids}-provider`}
+          value={config.provider}
+          onChange={(e) => onUpdate({ provider: e.target.value as LlmConfig["provider"] })}
+          className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+        >
+          {PROVIDER_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.value === "custom" ? t("settings.sections.rerank.providerCustom") : option.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {config.provider === "custom" && (
+        <div className="space-y-2">
+          <Label>{t("settings.sections.rerank.apiMode")}</Label>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { value: "chat_completions", labelKey: "settings.sections.rerank.wireOpenAi" },
+                { value: "anthropic_messages", labelKey: "settings.sections.rerank.wireAnthropic" },
+              ] as const
+            ).map((mode) => {
+              const active = (config.apiMode ?? "chat_completions") === mode.value
+              return (
+                <button
+                  key={mode.value}
+                  type="button"
+                  onClick={() => onUpdate({ apiMode: mode.value as CustomApiMode })}
+                  aria-pressed={active}
+                  className={`rounded-md border px-3 py-1.5 text-sm transition-colors ${active ? "border-primary bg-primary text-primary-foreground" : "border-border hover:bg-accent"}`}
+                >
+                  {t(mode.labelKey)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      {config.provider === "custom" && (
+        <RerankEndpointField
+          value={config.customEndpoint}
+          mode={config.apiMode ?? "chat_completions"}
+          placeholder="https://your-api.example.com/v1"
+          onChange={(value) => onUpdate({ customEndpoint: value })}
+        />
+      )}
+      {config.provider === "ollama" && (
+        <div className="space-y-2">
+          <Label htmlFor={`${ids}-ollama`}>{t("settings.sections.rerank.endpoint")}</Label>
+          <Input id={`${ids}-ollama`} value={config.ollamaUrl} onChange={(e) => onUpdate({ ollamaUrl: e.target.value })} placeholder="http://127.0.0.1:11434" />
+        </div>
+      )}
+      {needsApiKey && (
+        <div className="space-y-2">
+          <Label htmlFor={`${ids}-key`}>{t("settings.sections.rerank.apiKey")}</Label>
+          <Input id={`${ids}-key`} type="password" value={config.apiKey} onChange={(e) => onUpdate({ apiKey: e.target.value })} placeholder={t("settings.sections.rerank.apiKeyPlaceholder")} />
+        </div>
+      )}
+      <RerankTestActionBlock isBusy={isBusy} testState={testState} modelListState={modelListState} onTest={onTest} />
+      <div className="space-y-2">
+        <Label htmlFor={`${ids}-model`}>{t("settings.sections.rerank.model")}</Label>
+        <ModelSelectInput
+          id={`${ids}-model`}
+          value={config.model}
+          options={modelOptions}
+          onChange={(value) => onUpdate({ model: value })}
+          selectPlaceholder={t("settings.sections.shared.modelSelectPlaceholder")}
+          inputPlaceholder={t("settings.sections.shared.modelManualPlaceholder")}
+        />
+        <p className="text-xs text-muted-foreground">{t("settings.sections.rerank.modelHint")}</p>
+      </div>
+    </>
+  )
+}
+
 export function RerankSection({ draft, setDraft }: Props) {
   const { t } = useTranslation()
   const ids = useId()
@@ -65,51 +199,24 @@ export function RerankSection({ draft, setDraft }: Props) {
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const config = draft.rerankConfig
   const [expanded, setExpanded] = useState(false)
-  const [testState, setTestState] = useState<{
-    loading: boolean
-    success: boolean
-    message: string
-  } | null>(null)
+  const [testState, setTestState] = useState<RerankStatusState | null>(null)
   const [modelOptions, setModelOptions] = useState<string[]>([])
-  const [modelListState, setModelListState] = useState<{
-    loading: boolean
-    success: boolean
-    message: string
-  } | null>(null)
+  const [modelListState, setModelListState] = useState<RerankStatusState | null>(null)
 
-  const updateRerankConfig = (patch: Partial<RerankConfig>) => {
-    setDraft("rerankConfig", { ...config, ...patch })
-  }
-
-  const needsApiKey =
-    config.provider !== "ollama" &&
-    config.provider !== "claude-code" &&
-    config.provider !== "codex-cli"
+  const updateRerankConfig = (patch: Partial<RerankConfig>) => setDraft("rerankConfig", { ...config, ...patch })
+  const needsApiKey = config.provider !== "ollama" && config.provider !== "claude-code" && config.provider !== "codex-cli"
   const hasConfig = config.useMainLlm || Boolean(config.model || config.customEndpoint || config.ollamaUrl)
-
-  function handleOpenPanel() {
-    setExpanded((prev) => !prev)
-  }
+  const isBusy = Boolean(testState?.loading || modelListState?.loading)
 
   useEffect(() => {
     setModelOptions([])
     setModelListState(null)
   }, [config.useMainLlm, config.provider, config.apiKey, config.customEndpoint, config.ollamaUrl, config.apiMode])
 
-  const isBusy = testState?.loading || modelListState?.loading
-
   async function handleTestModel() {
-    const hasModel = config.useMainLlm
-      ? llmConfig.model.trim().length > 0
-      : config.model.trim().length > 0
-
+    const hasModel = config.useMainLlm ? llmConfig.model.trim().length > 0 : config.model.trim().length > 0
     if (hasModel) {
-      setTestState({
-        loading: true,
-        success: false,
-        message: t("settings.sections.shared.testing"),
-      })
-
+      setTestState({ loading: true, success: false, message: t("settings.sections.shared.testing") })
       try {
         const result = await testSettingsRerankModel(llmConfig, config)
         setTestState({
@@ -120,310 +227,99 @@ export function RerankSection({ draft, setDraft }: Props) {
             : t("settings.sections.shared.testSuccessWithModel", { model: result.model }),
         })
       } catch (error) {
-        const message = toErrorMessage(error)
-        setTestState({
-          loading: false,
-          success: false,
-          message: t("settings.sections.shared.testFailed", {
-            message,
-          }),
-        })
+        setTestState({ loading: false, success: false, message: t("settings.sections.shared.testFailed", { message: toErrorMessage(error) }) })
         return
       }
     } else {
       setTestState(null)
     }
-
-    setModelListState({
-      loading: true,
-      success: false,
-      message: t("settings.sections.shared.loadingModels"),
-    })
-
+    setModelListState({ loading: true, success: false, message: t("settings.sections.shared.loadingModels") })
     try {
       const modelList = await fetchRerankModelList(llmConfig, config)
       setModelOptions(modelList.models)
-      setModelListState({
-        loading: false,
-        success: true,
-        message: t("settings.sections.shared.modelListSuccess", { count: modelList.models.length }),
-      })
+      setModelListState({ loading: false, success: true, message: t("settings.sections.shared.modelListSuccess", { count: modelList.models.length }) })
     } catch (error) {
-      setModelListState({
-        loading: false,
-        success: false,
-        message: t("settings.sections.shared.modelListFailed", {
-          message: toErrorMessage(error),
-        }),
-      })
+      setModelListState({ loading: false, success: false, message: t("settings.sections.shared.modelListFailed", { message: toErrorMessage(error) }) })
     }
   }
 
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-xl font-semibold">{t("settings.sections.rerank.title")}</h2>
-      </div>
-
-      <div
-        className={`rounded-lg border transition-colors ${
-          config.enabled ? "border-primary/60 bg-primary/5" : "border-border"
-        }`}
-      >
+      <div><h2 className="text-xl font-semibold">{t("settings.sections.rerank.title")}</h2></div>
+      <div className={`rounded-lg border transition-colors ${config.enabled ? "border-primary/60 bg-primary/5" : "border-border"}`}>
         <div className="flex items-center gap-3 px-3 py-2.5">
-          {/* 单一展开按钮：chevron 只是装饰图标，不再单独占一个 Tab 停靠点 */}
           <button
             type="button"
-            onClick={handleOpenPanel}
+            onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
             aria-controls={panelId}
             title={expanded ? t("settings.sections.llm.collapse") : t("settings.sections.llm.expand")}
             className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground" aria-hidden="true">
-              {expanded ? (
-                <ChevronDown className="h-4 w-4" />
-              ) : (
-                <ChevronRight className="h-4 w-4" />
-              )}
+              {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
             </span>
             <span className="block min-w-0 flex-1">
-            <span className="flex items-center gap-2">
-              <span className="truncate text-sm font-medium">{t("settings.sections.rerank.enableLabel")}</span>
-              {hasConfig && !config.enabled && (
-                <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                  {t("settings.sections.llm.configuredBadge")}
-                </span>
-              )}
-              {config.enabled && (
-                <span className="shrink-0 rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-medium text-primary">
-                  {t("settings.sections.llm.activeBadge")}
-                </span>
-              )}
-            </span>
-            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-              {t("settings.sections.rerank.enableHint")}
-            </span>
+              <span className="flex items-center gap-2">
+                <span className="truncate text-sm font-medium">{t("settings.sections.rerank.enableLabel")}</span>
+                {hasConfig && !config.enabled && (
+                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{t("settings.sections.llm.configuredBadge")}</span>
+                )}
+                {config.enabled && (
+                  <span className="shrink-0 rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-medium text-primary">{t("settings.sections.llm.activeBadge")}</span>
+                )}
+              </span>
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">{t("settings.sections.rerank.enableHint")}</span>
             </span>
           </button>
-
           <SettingsSwitch
             checked={config.enabled}
-            onCheckedChange={(next) => {
-              updateRerankConfig({ enabled: next })
-              if (next) setExpanded(true)
-            }}
+            onCheckedChange={(next) => { updateRerankConfig({ enabled: next }); if (next) setExpanded(true) }}
             label={t("settings.sections.rerank.enableLabel")}
           />
         </div>
-
         {expanded && (
           <div id={panelId} className="space-y-4 border-t bg-background/50 px-4 py-3">
-            <p className="text-xs text-muted-foreground">
-              {t("settings.sections.rerank.description")}
-            </p>
-
+            <p className="text-xs text-muted-foreground">{t("settings.sections.rerank.description")}</p>
             <div className="flex items-center justify-between gap-3 rounded-md border p-3">
               <div>
                 <Label id={`${ids}-use-main`}>{t("settings.sections.rerank.useMainLlm")}</Label>
-                <p id={`${ids}-use-main-hint`} className="text-xs text-muted-foreground">
-                  {t("settings.sections.rerank.useMainLlmHint")}
-                </p>
+                <p id={`${ids}-use-main-hint`} className="text-xs text-muted-foreground">{t("settings.sections.rerank.useMainLlmHint")}</p>
               </div>
-              <SettingsSwitch
-                checked={config.useMainLlm}
-                onCheckedChange={(next) => updateRerankConfig({ useMainLlm: next })}
-                labelledBy={`${ids}-use-main`}
-                describedBy={`${ids}-use-main-hint`}
-              />
+              <SettingsSwitch checked={config.useMainLlm} onCheckedChange={(next) => updateRerankConfig({ useMainLlm: next })} labelledBy={`${ids}-use-main`} describedBy={`${ids}-use-main-hint`} />
             </div>
-
             <div className="space-y-2">
               <Label htmlFor={`${ids}-max`}>{t("settings.sections.rerank.maxCandidates")}</Label>
-              <CommitNumberInput
-                id={`${ids}-max`}
-                describedBy={`${ids}-max-hint`}
-                min={3}
-                max={30}
-                value={config.maxCandidates}
-                onCommit={(maxCandidates) => updateRerankConfig({ maxCandidates })}
-                className="w-24"
-              />
-              <p id={`${ids}-max-hint`} className="text-xs text-muted-foreground">
-                {t("settings.sections.rerank.maxCandidatesHint")}
-              </p>
+              <CommitNumberInput id={`${ids}-max`} describedBy={`${ids}-max-hint`} min={3} max={30} value={config.maxCandidates} onCommit={(maxCandidates) => updateRerankConfig({ maxCandidates })} className="w-24" />
+              <p id={`${ids}-max-hint`} className="text-xs text-muted-foreground">{t("settings.sections.rerank.maxCandidatesHint")}</p>
             </div>
-
             <div className="space-y-2">
               <Label htmlFor={`${ids}-recipe`}>{t("settings.sections.rerank.recipe")}</Label>
               <select
                 id={`${ids}-recipe`}
                 aria-describedby={`${ids}-recipe-hint`}
                 value={config.recipe ?? "default"}
-                onChange={(e) => {
-                  if (isSearchRecipeId(e.target.value)) updateRerankConfig({ recipe: e.target.value })
-                }}
+                onChange={(e) => { if (isSearchRecipeId(e.target.value)) updateRerankConfig({ recipe: e.target.value }) }}
                 className="w-full rounded-md border bg-background px-3 py-2 text-sm"
               >
-                {SEARCH_RECIPE_IDS.map((id) => (
-                  <option key={id} value={id}>
-                    {t(RECIPE_LABEL_KEYS[id])}
-                  </option>
-                ))}
+                {SEARCH_RECIPE_IDS.map((id) => <option key={id} value={id}>{t(RECIPE_LABEL_KEYS[id])}</option>)}
               </select>
-              <p id={`${ids}-recipe-hint`} className="text-xs text-muted-foreground">
-                {t("settings.sections.rerank.recipeHint")}
-              </p>
+              <p id={`${ids}-recipe-hint`} className="text-xs text-muted-foreground">{t("settings.sections.rerank.recipeHint")}</p>
             </div>
-
-            {!config.useMainLlm && (
-              <>
-                <div className="space-y-2">
-                  <Label htmlFor={`${ids}-provider`}>{t("settings.sections.rerank.provider")}</Label>
-                  <select
-                    id={`${ids}-provider`}
-                    value={config.provider}
-                    onChange={(e) => updateRerankConfig({ provider: e.target.value as LlmConfig["provider"] })}
-                    className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-                  >
-                    {PROVIDER_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.value === "custom" ? t("settings.sections.rerank.providerCustom") : option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {config.provider === "custom" && (
-                  <div className="space-y-2">
-                    <Label>{t("settings.sections.rerank.apiMode")}</Label>
-                    <div className="flex flex-wrap gap-2">
-                      {(
-                        [
-                          { value: "chat_completions", labelKey: "settings.sections.rerank.wireOpenAi" },
-                          { value: "anthropic_messages", labelKey: "settings.sections.rerank.wireAnthropic" },
-                        ] as const
-                      ).map((mode) => {
-                        const active = (config.apiMode ?? "chat_completions") === mode.value
-                        return (
-                          <button
-                            key={mode.value}
-                            type="button"
-                            onClick={() => updateRerankConfig({ apiMode: mode.value as CustomApiMode })}
-                            aria-pressed={active}
-                            className={`rounded-md border px-3 py-1.5 text-sm transition-colors ${
-                              active
-                                ? "border-primary bg-primary text-primary-foreground"
-                                : "border-border hover:bg-accent"
-                            }`}
-                          >
-                            {t(mode.labelKey)}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {config.provider === "custom" && (
-                  <RerankEndpointField
-                    value={config.customEndpoint}
-                    mode={config.apiMode ?? "chat_completions"}
-                    placeholder="https://your-api.example.com/v1"
-                    onChange={(value) => updateRerankConfig({ customEndpoint: value })}
-                  />
-                )}
-
-                {config.provider === "ollama" && (
-                  <div className="space-y-2">
-                    <Label htmlFor={`${ids}-ollama`}>{t("settings.sections.rerank.endpoint")}</Label>
-                    <Input
-                      id={`${ids}-ollama`}
-                      value={config.ollamaUrl}
-                      onChange={(e) => updateRerankConfig({ ollamaUrl: e.target.value })}
-                      placeholder="http://127.0.0.1:11434"
-                    />
-                  </div>
-                )}
-
-                {needsApiKey && (
-                  <div className="space-y-2">
-                    <Label htmlFor={`${ids}-key`}>{t("settings.sections.rerank.apiKey")}</Label>
-                    <Input
-                      id={`${ids}-key`}
-                      type="password"
-                      value={config.apiKey}
-                      onChange={(e) => updateRerankConfig({ apiKey: e.target.value })}
-                      placeholder={t("settings.sections.rerank.apiKeyPlaceholder")}
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={isBusy}
-                    onClick={() => void handleTestModel()}
-                  >
-                    {isBusy
-                      ? t("settings.sections.shared.testing")
-                      : t("settings.sections.shared.testModel")}
-                  </Button>
-                  {testState?.message ? (
-                    <p className={`text-xs ${testState.success ? "text-success-foreground" : "text-destructive"}`}>
-                      {testState.message}
-                    </p>
-                  ) : null}
-                  {modelListState?.message ? (
-                    <p className={`text-xs ${modelListState.success ? "text-success-foreground" : "text-destructive"}`}>
-                      {modelListState.message}
-                    </p>
-                  ) : null}
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor={`${ids}-model`}>{t("settings.sections.rerank.model")}</Label>
-                  <ModelSelectInput
-                    id={`${ids}-model`}
-                    value={config.model}
-                    options={modelOptions}
-                    onChange={(value) => updateRerankConfig({ model: value })}
-                    selectPlaceholder={t("settings.sections.shared.modelSelectPlaceholder")}
-                    inputPlaceholder={t("settings.sections.shared.modelManualPlaceholder")}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    {t("settings.sections.rerank.modelHint")}
-                  </p>
-                </div>
-              </>
-            )}
-
-            {config.useMainLlm && (
-              <div className="space-y-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={isBusy}
-                  onClick={() => void handleTestModel()}
-                >
-                  {isBusy
-                    ? t("settings.sections.shared.testing")
-                    : t("settings.sections.shared.testModel")}
-                </Button>
-                {testState?.message ? (
-                  <p className={`text-xs ${testState.success ? "text-success-foreground" : "text-destructive"}`}>
-                    {testState.message}
-                  </p>
-                ) : null}
-                {modelListState?.message ? (
-                  <p className={`text-xs ${modelListState.success ? "text-success-foreground" : "text-destructive"}`}>
-                    {modelListState.message}
-                  </p>
-                ) : null}
-              </div>
+            {!config.useMainLlm ? (
+              <RerankProviderFields
+                ids={ids}
+                config={config}
+                needsApiKey={needsApiKey}
+                isBusy={isBusy}
+                testState={testState}
+                modelListState={modelListState}
+                modelOptions={modelOptions}
+                onUpdate={updateRerankConfig}
+                onTest={() => void handleTestModel()}
+              />
+            ) : (
+              <RerankTestActionBlock isBusy={isBusy} testState={testState} modelListState={modelListState} onTest={() => void handleTestModel()} />
             )}
           </div>
         )}

@@ -235,13 +235,6 @@ pub fn local_state(project_path: &Path, manifest_id: &str) -> RevisionState {
     local_state_from_entries(read_journal(project_path), manifest_id)
 }
 
-/// 本地单调版本（无记录为 0）。
-#[cfg(test)]
-#[allow(dead_code)]
-pub fn local_revision(project_path: &Path, manifest_id: &str) -> u64 {
-    local_state(project_path, manifest_id).revision
-}
-
 /// 严格读取指定版本**之前**的最近一次同步态（journal 异常时直接报错）。
 pub fn try_base_state_before(
     project_path: &Path,
@@ -261,35 +254,6 @@ pub fn try_base_state_before(
             revision: entry.revision,
             content_hash: entry.content_hash,
         }))
-}
-
-/// 指定版本**之前**的最近一次同步态（= 该版本所基于的 base）。
-///
-/// 单调版本语义下 rev N 的父态就是 rev N-1：`push` 把本地推到 N 时把
-/// `base_rev` 记成 N-1，于是「同版本异内容」的真分歧可以按
-/// mine / theirs / base 三路展开，而不是只能整体保留两者。
-///
-/// 无更早记录（首次传输）或指纹为空（传输健康行）→ `None`（= 无 base）。
-#[cfg(test)]
-#[allow(dead_code)]
-pub fn base_state_before(
-    project_path: &Path,
-    manifest_id: &str,
-    revision: u64,
-) -> Option<RevisionState> {
-    read_journal(project_path)
-        .into_iter()
-        .filter(|entry| {
-            entry.manifest_id == manifest_id
-                && direction_carries_state(&entry.direction)
-                && entry.revision < revision
-                && !entry.content_hash.is_empty()
-        })
-        .max_by_key(|entry| entry.revision)
-        .map(|entry| RevisionState {
-            revision: entry.revision,
-            content_hash: entry.content_hash,
-        })
 }
 
 // ── 逐项裁决（G2b）：base 指针 / 三路 diff / 逐项 journal / 批次明细 ────────────

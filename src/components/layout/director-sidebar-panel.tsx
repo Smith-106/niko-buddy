@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { hasPersistedDirectorState, loadDirectorPersisted, DIRECTOR_PHASES } from "@/lib/novel"
+import { hasPersistedDirectorState, loadDirectorPersisted, DIRECTOR_PHASES } from "@/lib/novel/director"
 import { useWikiStore } from "@/stores/wiki-store"
 import { Clapperboard } from "lucide-react"
 

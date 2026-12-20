@@ -42,8 +42,16 @@ const novelMocks = vi.hoisted(() => ({
   loadDeAiSkillConfig: vi.fn(),
   saveDeAiSkillConfig: vi.fn(),
 }))
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
+  return {
+    ...actual,
+    loadDeAiSkillConfig: novelMocks.loadDeAiSkillConfig,
+    saveDeAiSkillConfig: novelMocks.saveDeAiSkillConfig,
+  }
+})
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadFavorites: novelMocks.loadFavorites,
@@ -51,13 +59,12 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     loadLinkedSkillContent: novelMocks.loadLinkedSkillContent,
     loadUserSkillConfig: novelMocks.loadUserSkillConfig,
     saveUserSkillConfig: novelMocks.saveUserSkillConfig,
-    loadDeAiSkillConfig: novelMocks.loadDeAiSkillConfig,
-    saveDeAiSkillConfig: novelMocks.saveDeAiSkillConfig,
   }
 })
 
 import { useFavoriteSkillStore } from "./favorite-skill-store"
-import { BUILT_IN_DE_AI_SKILLS, DEFAULT_SKILL_PRIORITY } from "@/lib/novel"
+import { BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
+import { DEFAULT_SKILL_PRIORITY } from "@/lib/novel/skills"
 import type { DeAiSkill } from "@/lib/novel/de-ai"
 import type { UserSkill } from "@/lib/novel/skills"
 

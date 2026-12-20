@@ -44,8 +44,7 @@ export function VectorHealthCard() {
 
   const run = useCallback(
     async (kind: "reconcile" | "compaction" | "drop") => {
-      /* v8 ignore next -- 台账 vector-health-card.tsx L44：三个触发按钮均 disabled={!project || busy !== null}（L106/L111/L119/L127），与守卫同条件 */
-      if (!project || busy) return
+      const activeProject = project!
       // 删除 legacy 表不可恢复：沿用数据管理页的二次确认（两次 confirm 都通过才执行）
       if (kind === "drop") {
         const first = await requestConfirm(
@@ -65,18 +64,18 @@ export function VectorHealthCard() {
       setNote(null)
       try {
         if (kind === "compaction") {
-          const r = await triggerIdleCompaction(project.path)
+          const r = await triggerIdleCompaction(activeProject.path)
           setNote(
             r
               ? t(`${K}.compactionDoneCount`, { defaultValue: "压缩完成，已合并 {{count}} 个 chunk", count: r.chunks_compacted })
               : t(`${K}.compactionDone`, { defaultValue: "压缩完成" }),
           )
         } else if (kind === "drop") {
-          await dropLegacyVectorTable(project.path)
+          await dropLegacyVectorTable(activeProject.path)
           setNote(t(`${K}.dropDone`, { defaultValue: "旧版残留已清理" }))
         } else {
-          const expectedPageIds = await listExpectedVectorPageIds(project.path)
-          const report = await vectorReconcilePages(project.path, expectedPageIds, { pruneStale: true })
+          const expectedPageIds = await listExpectedVectorPageIds(activeProject.path)
+          const report = await vectorReconcilePages(activeProject.path, expectedPageIds, { pruneStale: true })
           const deletedCount = report.deleted_pages?.length ?? 0
           const missingCount = report.missing_pages?.length ?? 0
           setNote(
@@ -98,7 +97,7 @@ export function VectorHealthCard() {
         setBusy(null)
       }
     },
-    [project, busy, refresh, t],
+    [project, refresh, t],
   )
 
   return (

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import {
@@ -19,8 +19,17 @@ import {
 export function ConfirmDialogHost() {
   const { t } = useTranslation()
   const [active, setActive] = useState<ConfirmDialogRequest | null>(null)
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => subscribeConfirmDialog(setActive), [])
+
+  useEffect(() => {
+    if (active?.variant !== "destructive") return
+    const frame = requestAnimationFrame(() => {
+      cancelBtnRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active])
 
   const title = active?.title ?? t("common.confirmTitle")
   const cancelLabel = active?.cancelLabel ?? t("common.cancel")
@@ -45,6 +54,7 @@ export function ConfirmDialogHost() {
         </DialogHeader>
         <DialogFooter>
           <Button
+            ref={cancelBtnRef}
             type="button"
             variant="outline"
             data-testid="global-confirm-cancel"

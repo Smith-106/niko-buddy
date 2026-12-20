@@ -23,8 +23,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/character", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character")>()
   return {
     ...actual,
     loadDismantlingLibrary: async (projectPath: string) => {

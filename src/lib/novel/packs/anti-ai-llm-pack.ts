@@ -23,8 +23,8 @@
  * @license MIT © Niko Buddy
  */
 
-import type { AuditDimensionId } from "../audit-taxonomy"
-import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../rule-stack"
+import type { AuditDimensionId } from "../review/audit-taxonomy"
+import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../governance/rule-stack"
 
 // ============================================================================
 // 类型

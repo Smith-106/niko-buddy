@@ -11,8 +11,8 @@ import { useStudioTabs, type StudioTabPanelProps } from "@/components/ui/studio-
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
 import { cn } from "@/lib/utils"
-import type { DeAiMode, DeAiDetectResult, DeAiSpanApplyResult, DeAiEditError } from "@/lib/novel/de-ai-adapter"
-import { DEFAULT_DE_AI_MODE } from "@/lib/novel/de-ai-adapter"
+import type { DeAiMode, DeAiDetectResult, DeAiSpanApplyResult, DeAiEditError } from "@/lib/novel/de-ai"
+import { DEFAULT_DE_AI_MODE } from "@/lib/novel/de-ai"
 import {
   DE_AI_HIT_CATEGORY_KEYS,
   DE_AI_HIT_SUGGESTION_KEYS,

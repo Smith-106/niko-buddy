@@ -9,8 +9,8 @@ import {
 } from "../pack-format";
 import { CREDENTIAL_KEY_PARTS, buildPack, serializePack, stripCredentialKeys, stripCredentialLines } from "../pack-export";
 import { importNbskillPack, importedSkillsTargetFile } from "../pack-import";
-import { classifyTrustLevel, isTrustLevel, mayEnterCanonTruth } from "../../trust-authority";
-import { normalizeUserSkill } from "../../skill-library";
+import { classifyTrustLevel, isTrustLevel, mayEnterCanonTruth } from "../../governance/trust-authority";
+import { normalizeUserSkill } from "../../skills/skill-library";
 
 function rawPack(overrides: Record<string, unknown> = {}): unknown {
   return {

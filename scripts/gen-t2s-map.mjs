@@ -27,7 +27,7 @@ try {
   }
 } catch {}
 if (BASE.length === 0) {
-  const src = readFileSync(path.join(root, "src/lib/novel/character-aura-utils.ts"), "utf8")
+  const src = readFileSync(path.join(root, "src/lib/novel/character/character-aura-utils.ts"), "utf8")
   const block = src.match(
     /TRADITIONAL_TO_SIMPLIFIED_MAP: Readonly<Record<string, string>> = Object\.freeze\(\{([\s\S]*?)\n\}\)/
   )

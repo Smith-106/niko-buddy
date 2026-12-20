@@ -80,4 +80,15 @@ test("设置页逐分类度量 + 截图", async ({ page }, testInfo) => {
   expect(allUnnamed, "unnamed interactive controls").toEqual([])
   expect(allIconOnly, "icon-only controls without accessible name").toEqual([])
   expect(allOrphanLabels, "orphan <label> elements").toEqual([])
+
+  // D8.1: Verify settings usage-guide always-visible onboarding reset sets forceExpand
+  const usageGuideBtn = nav.locator('button[data-settings-category="usage-guide"]')
+  if ((await usageGuideBtn.count()) > 0) {
+    await usageGuideBtn.click()
+    await expect(page.getByTestId("usage-guide-onboarding")).toBeVisible()
+    await expect(page.getByTestId("usage-guide-onboarding-optin")).toHaveAttribute("role", "switch")
+    await page.getByTestId("usage-guide-onboarding-reset").click()
+    const forceExpand = await page.evaluate(() => localStorage.getItem("niko-buddy-welcome-wizard-force-expand"))
+    expect(forceExpand).toBe("1")
+  }
 })

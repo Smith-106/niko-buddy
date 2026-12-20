@@ -583,8 +583,8 @@ export default {
       }
 
       return jsonResponse({ error: "not found" }, 404, cors)
-    } catch (err) {
-      return jsonResponse({ error: String(err) }, 500, cors)
+    } catch {
+      return jsonResponse({ error: "internal error" }, 500, cors)
     }
   },
 

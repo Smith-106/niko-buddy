@@ -23,7 +23,7 @@
  */
 
 import { readFileSync } from "node:fs"
-import { auditOutlineThrillByChapter } from "../src/lib/novel/outline-thrill-checkpoints.ts"
+import { auditOutlineThrillByChapter } from "../src/lib/novel/planning/outline-thrill-checkpoints.ts"
 
 const DEFAULT_OUTLINE = "C:/QM-BOOK/身体都是租的，你让我修仙？/QM/outlines/story-outline.md"
 

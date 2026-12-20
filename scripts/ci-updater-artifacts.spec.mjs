@@ -3,6 +3,8 @@ import { load } from "js-yaml"
 import {
   checkUpdaterManifest,
   checkUploadedAssets,
+  crossPlatformOptionalAssetNames,
+  parseSha256Sums,
   verifyMinisignSignature,
   windowsAssetNames,
 } from "./verify-windows-release-assets.mjs"
@@ -28,7 +30,9 @@ const PLATFORM_OVERLAYS = [
 const SIGNED_RELEASE_GUARD =
   "github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Smith-106/niko-buddy'"
 const MANUAL_BUILD_GUARD = "github.event_name == 'workflow_dispatch'"
-const SIGNED_BUILD_COMMAND =
+const SIGNED_WIN_BUILD_COMMAND =
+  "        run: npx tauri build --bundles nsis --config src-tauri/tauri.ci.conf.json"
+const SIGNED_UNIX_BUILD_COMMAND =
   "        run: npx tauri build ${{ matrix.tauri_args }} --config src-tauri/tauri.ci.conf.json"
 const UNSIGNED_BUILD_COMMAND =
   "        run: npx tauri build --bundles nsis"
@@ -112,44 +116,67 @@ describe("CI updater artifact production and unsigned manual builds", () => {
 
   it("uses the CI overlay only for the signed build and leaves the manual build keyless", () => {
     const lines = readWorkflowLines()
-    const signed = extractStepBlock(lines, "Build signed Tauri app")
+    const signedWin = extractStepBlock(lines, "Build signed Tauri app (Windows x64)")
+    const signedMac = extractStepBlock(lines, "Build signed Tauri app (macOS Apple Silicon)")
+    const signedLinux = extractStepBlock(lines, "Build signed Tauri app (Linux x64)")
     const unsigned = extractStepBlock(lines, "Build unsigned Tauri app")
 
-    expect(signed).toContain(SIGNED_BUILD_COMMAND)
+    expect(signedWin).toContain(SIGNED_WIN_BUILD_COMMAND)
+    for (const signed of [signedMac, signedLinux]) {
+      expect(signed).toContain(SIGNED_UNIX_BUILD_COMMAND)
+    }
     expect(unsigned).toContain(UNSIGNED_BUILD_COMMAND)
     expect(unsigned).not.toMatch(/\benv:|secrets\.|TAURI_SIGNING_|--config\b/)
-    for (const command of [SIGNED_BUILD_COMMAND, UNSIGNED_BUILD_COMMAND]) {
-      expect(countExactLines(lines, command), command.trim()).toBe(1)
-    }
-    expect(lines.filter((line) => line.startsWith("        run: npx tauri build "))).toHaveLength(2)
-    expect(lines.filter((line) => line.includes("--config "))).toHaveLength(1)
+    expect(countExactLines(lines, SIGNED_WIN_BUILD_COMMAND)).toBe(1)
+    expect(countExactLines(lines, SIGNED_UNIX_BUILD_COMMAND)).toBe(2)
+    expect(countExactLines(lines, UNSIGNED_BUILD_COMMAND)).toBe(1)
+    expect(lines.filter((line) => line.startsWith("        run: npx tauri build "))).toHaveLength(4)
+    expect(lines.filter((line) => line.includes("--config "))).toHaveLength(3)
   })
 
-  it("keeps the three signing env references as placeholders on the signed build only", () => {
+  it("scopes signing secrets strictly per-OS so no runner receives another OS's signing credentials", () => {
     const lines = readWorkflowLines()
-    const block = extractStepBlock(lines, "Build signed Tauri app")
+    const winBlock = extractStepBlock(lines, "Build signed Tauri app (Windows x64)")
+    const macBlock = extractStepBlock(lines, "Build signed Tauri app (macOS Apple Silicon)")
+    const linuxBlock = extractStepBlock(lines, "Build signed Tauri app (Linux x64)")
 
-    expect(block, "Build signed Tauri app step must exist").not.toBeNull()
-    expect(block).toContain("        env:")
-    // 签名块只两个 release 专用 secret（不出 GITHUB_TOKEN），映射标准 Tauri 签名环境。
-    expect(block).not.toContain("GITHUB_TOKEN")
-    expect(block).toContain(
-      "          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_RELEASE_TAURI_KEY }}",
-    )
-    expect(block).toContain(
-      "          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_RELEASE_TAURI_PASSWORD }}",
-    )
-    // Placeholders only: exactly two secret references, and every signing-key
-    // line is the verbatim placeholder form, so no literal value can hide there.
-    expect(block?.match(/secrets\./g) ?? []).toHaveLength(2)
-    const signingKeyLines = (block ?? "")
-      .split("\n")
-      .filter((line) => line.includes("TAURI_SIGNING_PRIVATE_KEY"))
-    expect(signingKeyLines).toStrictEqual([
-      "          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_RELEASE_TAURI_KEY }}",
-      "          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_RELEASE_TAURI_PASSWORD }}",
-    ])
-    expect(lines.filter((line) => line.includes("TAURI_SIGNING_PRIVATE_KEY"))).toStrictEqual(signingKeyLines)
+    for (const [label, block] of [
+      ["windows", winBlock],
+      ["macos", macBlock],
+      ["linux", linuxBlock],
+    ]) {
+      expect(block, `${label} signed build step must exist`).not.toBeNull()
+      expect(block).toContain("        env:")
+      expect(block).not.toContain("GITHUB_TOKEN")
+      expect(block).toContain("          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_RELEASE_TAURI_KEY }}")
+      expect(block).toContain("          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_RELEASE_TAURI_PASSWORD }}")
+    }
+
+    // Windows receives only Windows + Tauri updater secrets (zero APPLE_* secrets)
+    expect(winBlock).toContain("          WINDOWS_CODESIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERT_PASSWORD }}")
+    expect(winBlock).not.toContain("APPLE_")
+    expect(winBlock?.match(/secrets\./g) ?? []).toHaveLength(3)
+
+    // macOS receives only Apple + Tauri updater secrets (zero WINDOWS_CODESIGN_* secrets)
+    for (const appleSecret of [
+      "APPLE_CERTIFICATE",
+      "APPLE_CERTIFICATE_PASSWORD",
+      "APPLE_SIGNING_IDENTITY",
+      "APPLE_ID",
+      "APPLE_PASSWORD",
+      "APPLE_TEAM_ID",
+    ]) {
+      expect(macBlock).toContain(`          ${appleSecret}: \${{ secrets.${appleSecret} }}`)
+    }
+    expect(macBlock).not.toContain("WINDOWS_CODESIGN_")
+    expect(macBlock?.match(/secrets\./g) ?? []).toHaveLength(8)
+
+    // Linux receives ONLY Tauri updater secrets (zero Windows/Apple secrets)
+    expect(linuxBlock).not.toContain("WINDOWS_CODESIGN_")
+    expect(linuxBlock).not.toContain("APPLE_")
+    expect(linuxBlock?.match(/secrets\./g) ?? []).toHaveLength(2)
+
+    expect(lines.filter((line) => line.includes("TAURI_SIGNING_PRIVATE_KEY"))).toHaveLength(6)
   })
 
   it("carries no key material into the workflow source", () => {
@@ -165,15 +192,29 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
   const workflow = load(readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8"))
   const ci = load(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"))
   const allText = readFileSync(new URL("../.github/workflows/build.yml", import.meta.url), "utf8")
-  const build = workflow.jobs.build
+  const buildWin = workflow.jobs["build-windows"]
+  const buildUnix = workflow.jobs["build-unix"]
   const unsigned = workflow.jobs["build-unsigned"]
-  const findBuildStep = (name) => build.steps.find((step) => step.name === name)
+  const findWinStep = (name) => buildWin.steps.find((step) => step.name === name)
+  const findUnixStep = (name) => buildUnix.steps.find((step) => step.name === name)
   const findUnsignedStep = (name) => unsigned.steps.find((step) => step.name === name)
 
-  it("split job guards: signed tag-gated + signing environment; unsigned manual-only and secret-free", () => {
-    expect(build.if).toBe(SIGNED_RELEASE_GUARD)
-    expect(build.needs).toBe("ci-gate")
-    expect(build.environment).toBe("windows-release-signing")
+  it("split job guards: per-OS isolated signing environments & least-privilege permissions; unsigned manual-only and secret-free", () => {
+    expect(buildWin.if).toBe(SIGNED_RELEASE_GUARD)
+    expect(buildWin.needs).toBe("ci-gate")
+    expect(buildWin.environment).toBe("windows-release-signing")
+    expect(buildWin.permissions).toEqual({ contents: "read", "id-token": "write" })
+
+    expect(buildUnix.if).toBe(SIGNED_RELEASE_GUARD)
+    expect(buildUnix.needs).toBe("ci-gate")
+    expect(buildUnix.environment).toBe("${{ matrix.environment }}")
+    expect(buildUnix.permissions).toEqual({ contents: "read" })
+    expect(buildUnix.permissions).not.toHaveProperty("id-token")
+    const unixSerialized = JSON.stringify(buildUnix)
+    expect(unixSerialized).not.toContain("windows-release-signing")
+    expect(unixSerialized).not.toContain("AZURE_CODESIGN")
+    expect(unixSerialized).not.toContain("WINDOWS_CODESIGN_")
+
     expect(unsigned.if).toBe(MANUAL_BUILD_GUARD)
     expect(unsigned.needs).toBe("ci-gate")
     expect(unsigned).not.toHaveProperty("environment")
@@ -187,53 +228,70 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(workflow.jobs["ci-gate"].uses).toBe("./.github/workflows/ci.yml")
     expect(ci.on).toHaveProperty("workflow_call")
     expect(ci.permissions.contents).toBe("read")
-    expect(build.needs).toBe("ci-gate")
+    expect(buildWin.needs).toBe("ci-gate")
+    expect(buildUnix.needs).toBe("ci-gate")
   })
 
   it("checks the signed release version and commit before building", () => {
-    expect(findBuildStep("Checkout")?.with).toMatchObject({
-      "fetch-depth": 0,
-      "persist-credentials": false,
-    })
-    const source = findBuildStep("Check signed release source")
-    const setup = findBuildStep("Setup Node.js")
-    const signedBuild = findBuildStep("Build signed Tauri app")
-    expect(setup).toBeDefined()
-    expect(build.steps.indexOf(source)).toBeGreaterThan(build.steps.indexOf(setup))
-    expect(build.steps.indexOf(signedBuild)).toBeGreaterThan(build.steps.indexOf(source))
-    const cadence = findBuildStep("Check release cadence")
-    expect(cadence).toBeDefined()
-    expect(build.steps.indexOf(cadence)).toBeGreaterThan(build.steps.indexOf(source))
-    expect(build.steps.indexOf(signedBuild)).toBeGreaterThan(build.steps.indexOf(cadence))
-    expect(cadence?.run).toBe("npm run release:cadence")
-    expect(cadence?.env?.GH_TOKEN).toBe("${{ secrets.GITHUB_TOKEN }}")
-    expect(source).toMatchObject({ shell: "bash" })
-    expect(source.run.trimEnd().split("\n")).toEqual([
-      "set -euo pipefail",
-      `version="$(node -p "require('./package.json').version")"`,
-      String.raw`[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]`,
-      'test "$GITHUB_REF_NAME" = "v$version"',
-      'test "$(git rev-parse HEAD)" = "$(git rev-parse \"${GITHUB_SHA}^{commit}\")"',
-      'test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_REF}^{commit}")"',
-      "git merge-base --is-ancestor HEAD refs/remotes/origin/master",
-    ])
-  })
-
-  it("restricts every signed build and staging step to product tag pushes", () => {
-    // tag 守卫上提到 job 级（build.if = SIGNED_RELEASE_GUARD，见 split-guards 断言）；
-    // 步骤级只留 windows-x64 矩阵收窄。
-    for (const name of [
-      "Prepare Windows updater manifest",
-      "Build Windows portable",
-      "Verify Windows release files",
-      "Stage verified release files",
+    for (const [label, job, signedStepName] of [
+      ["build-windows", buildWin, "Build signed Tauri app (Windows x64)"],
+      ["build-unix", buildUnix, "Build signed Tauri app (macOS Apple Silicon)"],
     ]) {
-      expect(findBuildStep(name)?.if, name).toBe(`matrix.label == 'windows-x64'`)
+      const checkout = job.steps.find((s) => s.name === "Checkout")
+      expect(checkout?.with, label).toMatchObject({
+        "fetch-depth": 0,
+        "persist-credentials": false,
+      })
+      const source = job.steps.find((s) => s.name === "Check signed release source")
+      const setup = job.steps.find((s) => s.name === "Setup Node.js")
+      const signedBuild = job.steps.find((s) => s.name === signedStepName)
+      expect(setup, label).toBeDefined()
+      expect(job.steps.indexOf(source)).toBeGreaterThan(job.steps.indexOf(setup))
+      expect(job.steps.indexOf(signedBuild)).toBeGreaterThan(job.steps.indexOf(source))
+      const cadence = job.steps.find((s) => s.name === "Check release cadence")
+      expect(cadence, label).toBeDefined()
+      expect(job.steps.indexOf(cadence)).toBeGreaterThan(job.steps.indexOf(source))
+      expect(job.steps.indexOf(signedBuild)).toBeGreaterThan(job.steps.indexOf(cadence))
+      expect(cadence?.run).toBe('npm run release:cadence -- --simulate-tag "$GITHUB_REF_NAME"')
+      expect(cadence?.env?.GH_TOKEN).toBe("${{ secrets.GITHUB_TOKEN }}")
+      expect(source).toMatchObject({ shell: "bash" })
+      expect(source.run.trimEnd().split("\n")).toEqual([
+        "set -euo pipefail",
+        `version="$(node -p "require('./package.json').version")"`,
+        String.raw`[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]`,
+        'test "$GITHUB_REF_NAME" = "v$version"',
+        'test "$(git rev-parse HEAD)" = "$(git rev-parse \"${GITHUB_SHA}^{commit}\")"',
+        'test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_REF}^{commit}")"',
+        "git merge-base --is-ancestor HEAD refs/remotes/origin/master",
+      ])
     }
   })
 
+  it("restricts platform-specific signed build steps while staging all platforms", () => {
+    for (const name of [
+      "Prepare Windows Authenticode certificate (fail-closed on stable tags unless opted out)",
+      "Verify Windows Authenticode signature",
+      "Prepare Windows updater manifest",
+      "Build Windows portable",
+      "Verify Windows release files",
+    ]) {
+      expect(findWinStep(name), name).toBeDefined()
+    }
+    expect(findWinStep("Azure Login (OIDC for Trusted Signing)")?.if).toBe(
+      `vars.AZURE_CODESIGN_ENDPOINT != ''`,
+    )
+    expect(findWinStep("Stage verified release files")?.with?.name).toBe("windows-release-files")
+
+    expect(findUnixStep("Prepare macOS signing & notarization guard (fail-closed on stable tags unless opted out)")?.if).toBe(
+      `matrix.label == 'macos-arm64'`,
+    )
+    expect(findUnixStep("Package macOS release assets")?.if).toBe(`matrix.label == 'macos-arm64'`)
+    expect(findUnixStep("Package Linux release assets")?.if).toBe(`matrix.label == 'linux-x64'`)
+    expect(findUnixStep("Stage verified release files")?.with?.name).toBe("${{ matrix.artifact_name }}")
+  })
+
   it("uses runner environment variables in release scripts instead of interpolating GitHub context", () => {
-    const manifest = findBuildStep("Prepare Windows updater manifest")
+    const manifest = findWinStep("Prepare Windows updater manifest")
     expect(manifest?.run).toContain('url = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/$($env:GITHUB_REF_NAME)/$assetName"')
     expect(manifest?.run).toMatch(/^\s+notes = \$notes$/m)
     for (const job of Object.values(workflow.jobs)) {
@@ -246,16 +304,18 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
   it("builds and uploads only the unsigned NSIS installer on workflow_dispatch", () => {
     const unsignedBuild = findUnsignedStep("Build unsigned Tauri app")
     expect(unsignedBuild?.run).toBe("npx tauri build --bundles nsis")
-    expect(findUnsignedStep("Upload bundles as workflow artifacts")).toMatchObject({
-      uses: "actions/upload-artifact@v6",
-      with: {
-        name: "niko-buddy-windows-x64",
-        path: "src-tauri/target/release/bundle/nsis/*.exe",
-        "if-no-files-found": "error",
-        "retention-days": 14,
-      },
+    expect(findUnsignedStep("Verify committed Windows PDFium DLL SHA-256")?.run).toContain(
+      "--verify-windows-dll src-tauri/pdfium/pdfium.dll",
+    )
+    const uploadStep = findUnsignedStep("Upload bundles as workflow artifacts")
+    expect(uploadStep?.uses).toMatch(/^actions\/upload-artifact@[0-9a-f]{40}$/)
+    expect(uploadStep?.with).toEqual({
+      name: "niko-buddy-windows-x64",
+      path: "src-tauri/target/release/bundle/nsis/*.exe",
+      "if-no-files-found": "error",
+      "retention-days": 14,
     })
-    expect(findUnsignedStep("Upload bundles as workflow artifacts")).not.toHaveProperty("if")
+    expect(uploadStep).not.toHaveProperty("if")
   })
 
   it("binds an unpublished release to the remote tag before staging and after asset verification", () => {
@@ -267,7 +327,7 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     const createIdx = lines.findIndex((line) => line.startsWith("gh release create "))
     const preflight = lines.findIndex((line) => line.includes("releases?per_page=100"))
     const rejectExisting = lines.findIndex((line) => line.includes("refusing to change it"))
-    const verifyIdx = lines.findIndex((line) => line.startsWith("node scripts/verify-windows-release-assets.mjs release-assets "))
+    const verifyIdx = lines.findIndex((line) => line.startsWith("node scripts/verify-windows-release-assets.mjs --require-all-platforms release-assets "))
     expect(preflight).toBeGreaterThanOrEqual(0)
     expect(rejectExisting).toBeGreaterThan(preflight)
     expect(lines.indexOf("check_remote_tag")).toBeGreaterThan(rejectExisting)
@@ -282,14 +342,39 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(run).not.toContain('git ls-remote')
   })
 
-  it("release draft job is tag-push-only, needs build, writes no assets directly", () => {
+  it("release draft job is tag-push-only, needs build-windows & build-unix, writes no assets directly", () => {
     const job = workflow.jobs["stage-release-draft"]
-    expect(job.needs).toBe("build")
+    expect(job.needs).toEqual(["build-windows", "build-unix"])
     expect(job.if).toBe(SIGNED_RELEASE_GUARD)
     expect(job.permissions.contents).toBe("write")
     expect(allText).toContain('--verify-tag --target "$head_sha" --draft --latest=false')
     expect(allText).not.toMatch(/gh release (upload|edit|delete)/)
     expect(allText).not.toContain("--clobber")
+  })
+
+  it("pins every third-party GitHub Action to an immutable 40-char commit SHA across all workflows", () => {
+    const workflowFiles = [
+      "build.yml",
+      "ci.yml",
+      "checks.yml",
+      "cross-platform-unsigned.yml",
+      "deploy-analytics-worker.yml",
+      "deploy-docs.yml",
+      "real-llm-smoke.yml",
+    ]
+    for (const file of workflowFiles) {
+      const wf = load(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"))
+      for (const [jobName, job] of Object.entries(wf.jobs ?? {})) {
+        if (typeof job.uses === "string" && !job.uses.startsWith("./")) {
+          expect(job.uses, `${file}:${jobName}`).toMatch(/@[0-9a-f]{40}$/)
+        }
+        for (const step of job.steps ?? []) {
+          if (typeof step.uses === "string" && !step.uses.startsWith("./")) {
+            expect(step.uses, `${file}:${jobName}:${step.name ?? step.uses}`).toMatch(/@[0-9a-f]{40}$/)
+          }
+        }
+      }
+    }
   })
 
   it("prevents tag-scoped Rust cache pollution across release and CI workflows", () => {
@@ -305,21 +390,110 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     }
     assertRustCacheSaveGuard(ci, "ci.yml", ["${{ github.ref == 'refs/heads/master' }}"])
     assertRustCacheSaveGuard(checks, "checks.yml", ["${{ github.ref == 'refs/heads/master' }}"])
-    expect(findBuildStep("Rust cache")?.with?.["save-if"]).toBe(false)
+    expect(findWinStep("Rust cache")?.with?.["save-if"]).toBe(false)
+    expect(findUnixStep("Rust cache")?.with?.["save-if"]).toBe(false)
   })
 
-  it("keeps signed release Windows-only while verifying Linux & macOS Rust targets in CI", () => {
+  it("publishes signed cross-platform matrix (Windows/macOS/Linux) with Authenticode, SBOM, SHA256SUMS, and build provenance", () => {
     const checks = load(readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8"))
     const checksRaw = readFileSync(new URL("../.github/workflows/checks.yml", import.meta.url), "utf8")
     expect(checksRaw).not.toContain("macos-latest")
-    expect(allText).not.toContain("macos-latest")
     expect(ci.jobs.check["runs-on"]).toBe("windows-latest")
     expect(ci.jobs.e2e["runs-on"]).toBe("windows-latest")
     expect(checks.jobs["rust-clippy"]["runs-on"]).toBe("windows-latest")
+
+    const unixMatrix = buildUnix.strategy?.matrix?.include ?? []
+    expect(unixMatrix.map((item) => item.label)).toEqual(
+      expect.arrayContaining(["macos-arm64", "linux-x64"]),
+    )
+    expect(unixMatrix.map((item) => item.environment)).toEqual(
+      expect.arrayContaining(["macos-release-signing", "linux-release-signing"]),
+    )
+    expect(buildWin.permissions).toMatchObject({
+      contents: "read",
+      "id-token": "write",
+    })
+    const azureLoginStep = findWinStep("Azure Login (OIDC for Trusted Signing)")
+    const prepCertStep = findWinStep("Prepare Windows Authenticode certificate (fail-closed on stable tags unless opted out)")
+    const prepMacStep = findUnixStep("Prepare macOS signing & notarization guard (fail-closed on stable tags unless opted out)")
+    const buildSignedWinStep = findWinStep("Build signed Tauri app (Windows x64)")
+    const buildSignedMacStep = findUnixStep("Build signed Tauri app (macOS Apple Silicon)")
+    const authenticodeStep = findWinStep("Verify Windows Authenticode signature")
+    expect(azureLoginStep?.uses).toMatch(/^azure\/login@[0-9a-f]{40}$/)
+    expect(prepCertStep).toBeTruthy()
+    expect(prepMacStep).toBeTruthy()
+    expect(buildWin.steps.indexOf(azureLoginStep)).toBeLessThan(buildWin.steps.indexOf(prepCertStep))
+    expect(buildWin.steps.indexOf(prepCertStep)).toBeLessThan(buildWin.steps.indexOf(buildSignedWinStep))
+    expect(buildUnix.steps.indexOf(prepMacStep)).toBeLessThan(buildUnix.steps.indexOf(buildSignedMacStep))
+    // Azure Trusted Signing MUST execute inside signCommand before minisign (no post-build azure/trusted-signing-action)
+    expect(allText).not.toContain("azure/trusted-signing-action")
+    expect(prepCertStep.run).toContain("AZURE_CODESIGN_DLIB_PATH")
+    expect(prepCertStep.run).toContain("1.0.95")
+    expect(prepCertStep.run).toContain("--verify-trusted-signing-nupkg")
+    expect(prepCertStep.run).toContain("--verify-trusted-signing-dlib")
+    expect(prepCertStep.env).toHaveProperty("AZURE_CODESIGN_DLIB_SHA256")
+    expect(prepCertStep.env).toHaveProperty("AZURE_CODESIGN_NUPKG_SHA256")
+    expect(prepMacStep.env).toHaveProperty("APPLE_CERTIFICATE_PASSWORD")
+    expect(authenticodeStep).toBeTruthy()
+    expect(authenticodeStep.run).toContain("verify /pa /v")
+    expect(authenticodeStep.run).toContain("fail-closed")
+    expect(authenticodeStep.run).not.toContain("{ continue }")
+
+    // Mandatory .dmg and .deb packaging (no silent skip) + explicit .dmg codesign/notarytool/stapler
+    const packageMacRun = findUnixStep("Package macOS release assets")?.run ?? ""
+    expect(packageMacRun).toContain("Missing required macOS .dmg bundle")
+    expect(packageMacRun).toContain("codesign --force --timestamp")
+    expect(packageMacRun).toContain("xcrun notarytool submit")
+    expect(packageMacRun).toContain('xcrun stapler staple "$dmg_path"')
+    expect(packageMacRun).toContain('xcrun stapler validate "$dmg_path"')
+    expect(findUnixStep("Package Linux release assets")?.run).toContain("Missing required Linux .deb bundle")
+    expect(findUnixStep("Smoke-verify Linux release binary (no test-bridge symbols, ldd, bundled skills & xvfb runtime launch)")?.run).toContain("Missing required Linux .deb bundle")
+
+    // Pinned PDFium release + SHA-256 verification across all 4 workflows (including Windows DLL)
+    const ciRaw = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")
+    const unsignedCrossRaw = readFileSync(
+      new URL("../.github/workflows/cross-platform-unsigned.yml", import.meta.url),
+      "utf8",
+    )
+    for (const [label, raw] of [
+      ["build.yml", allText],
+      ["ci.yml", ciRaw],
+      ["checks.yml", checksRaw],
+      ["cross-platform-unsigned.yml", unsignedCrossRaw],
+    ]) {
+      expect(raw, `${label} must not use floating latest PDFium URL`).not.toContain("pdfium-binaries/releases/latest/download")
+      expect(raw, `${label} must verify PDFium SHA-256 before tar extraction`).toContain("node scripts/verify-pdfium-archive.mjs")
+    }
+    expect(ciRaw).toContain("--verify-windows-dll src-tauri/pdfium/pdfium.dll")
+    // cross-platform-unsigned.yml must pass inputs.platform via env: rather than inline shell interpolation
+    expect(unsignedCrossRaw).not.toContain("requested platform=${{ inputs.platform }}")
+    expect(unsignedCrossRaw).toContain("REQUESTED_PLATFORM: ${{ inputs.platform }}")
+
+    const stageJob = workflow.jobs["stage-release-draft"]
+    expect(stageJob.permissions).toMatchObject({
+      contents: "write",
+      "id-token": "write",
+      attestations: "write",
+    })
+    const attestStep = stageJob.steps.find((s) => /^actions\/attest-build-provenance@[0-9a-f]{40}$/.test(s.uses ?? ""))
+    expect(attestStep).toBeTruthy()
+    expect(attestStep?.with?.["subject-path"]).toContain("release-assets/latest.json")
+    const sbomStep = stageJob.steps.find((s) => s.name === "Generate CycloneDX SBOM and merge cross-platform manifests")
+    expect(sbomStep?.run).toContain("scripts/gen-sbom.mjs")
+    expect(sbomStep?.run).toContain("--require-full-licenses")
+    expect(sbomStep?.run).toContain("scripts/merge-release-manifests.mjs")
+    expect(stageJob.steps.some((s) => s.run?.includes("npm ci"))).toBe(true)
+    expect(stageJob.steps.some((s) => /^dtolnay\/rust-toolchain@[0-9a-f]{40}$/.test(s.uses ?? ""))).toBe(true)
+    expect(allText).toContain("dotnet nuget verify --all")
+    expect(allText).toContain("Get-AuthenticodeSignature")
+    expect(allText).toContain("--verify-windows-dll src-tauri/pdfium/pdfium.dll")
+    expect(allText).toContain('xcrun stapler validate "$dmg_path"')
+
     const crossJob = ci.jobs["cross-platform-rust-check"]
     expect(crossJob).toBeTruthy()
     expect(crossJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
     const crossRustRun = (crossJob.steps ?? []).map((s) => s.run ?? "").join("\n")
+    expect(crossRustRun).toContain("cargo clippy --all-targets -- -D warnings")
     expect(crossRustRun).toContain("cargo test --lib --tests --features test-vault-stub")
 
     const crossE2eJob = ci.jobs["cross-platform-e2e"]
@@ -327,10 +501,6 @@ describe("release workflow — draft-only staging (YAML structure)", () => {
     expect(crossE2eJob.strategy?.matrix?.os).toEqual(expect.arrayContaining(["ubuntu-22.04", "macos-latest"]))
     expect(crossE2eJob["runs-on"]).toBe("${{ matrix.os }}")
 
-    const unsignedCrossRaw = readFileSync(
-      new URL("../.github/workflows/cross-platform-unsigned.yml", import.meta.url),
-      "utf8",
-    )
     const unsignedCross = load(unsignedCrossRaw)
     expect(Object.keys(unsignedCross.on ?? {})).toEqual(["workflow_dispatch"])
     expect(unsignedCrossRaw).not.toContain("secrets.")
@@ -398,6 +568,72 @@ describe("windowsAssetNames / checkUpdaterManifest / checkUploadedAssets", () =>
     expect(() => checkUploadedAssets(sizes, [[...meta, { ...meta[0] }]])).toThrow()
     expect(() => checkUploadedAssets(sizes, [meta.map((a) => ({ ...a, state: "starter" }))])).toThrow()
     expect(() => checkUploadedAssets(sizes, [meta.map((a) => ({ ...a, digest: "sha256:wrong" }))])).toThrow("Wrong uploaded digest")
+  })
+
+  it("supports cross-platform optional release assets, exact multi-platform URL/signature binding, and SHA256SUMS parsing", () => {
+    const crossNames = [...windowsAssetNames("2.48.2"), ...crossPlatformOptionalAssetNames("2.48.2")]
+    const crossFiles = crossNames.map((name, i) => ({ name, size: 100 + i, sha256: `c${i}` }))
+    const crossPages = [crossNames.map((name, i) => ({ name, state: "uploaded", size: 100 + i, digest: `sha256:c${i}` }))]
+    expect(() => checkUploadedAssets(crossFiles, crossPages)).not.toThrow()
+    const sums = parseSha256Sums(`${"a".repeat(64)}  niko-buddy_2.48.2_windows_X64.exe\n`)
+    expect(sums.get("niko-buddy_2.48.2_windows_X64.exe")).toBe("a".repeat(64))
+
+    const multiManifest = {
+      version: "2.49.0",
+      notes: "Cross-platform release",
+      pub_date: "2026-12-20T10:00:00Z",
+      platforms: {
+        "windows-x86_64": {
+          signature: "WIN_SIG",
+          url: "https://github.com/Org/repo/releases/download/v2.49.0/niko-buddy_2.49.0_windows_X64.exe",
+        },
+        "darwin-aarch64": {
+          signature: "MAC_SIG",
+          url: "https://github.com/Org/repo/releases/download/v2.49.0/niko-buddy_2.49.0_macOS_AppleSilicon.app.tar.gz",
+        },
+        "linux-x86_64": {
+          signature: "LINUX_SIG",
+          url: "https://github.com/Org/repo/releases/download/v2.49.0/niko-buddy_2.49.0_linux_X64.AppImage",
+        },
+      },
+    }
+    expect(() =>
+      checkUpdaterManifest(multiManifest, "WIN_SIG", "Org/repo", "v2.49.0", "2.49.0", {
+        allowMultiPlatform: true,
+        requireAllPlatforms: true,
+        platformSignatures: { "darwin-aarch64": "MAC_SIG", "linux-x86_64": "LINUX_SIG" },
+      }),
+    ).not.toThrow()
+
+    // Rejects wrong macOS filename even under valid release prefix
+    expect(() =>
+      checkUpdaterManifest(
+        {
+          ...multiManifest,
+          platforms: {
+            ...multiManifest.platforms,
+            "darwin-aarch64": {
+              signature: "MAC_SIG",
+              url: "https://github.com/Org/repo/releases/download/v2.49.0/wrong-asset.tar.gz",
+            },
+          },
+        },
+        "WIN_SIG",
+        "Org/repo",
+        "v2.49.0",
+        "2.49.0",
+        { allowMultiPlatform: true, requireAllPlatforms: true },
+      ),
+    ).toThrow("Unexpected updater URL for darwin-aarch64")
+
+    // Rejects mismatched Linux signature against sidecar
+    expect(() =>
+      checkUpdaterManifest(multiManifest, "WIN_SIG", "Org/repo", "v2.49.0", "2.49.0", {
+        allowMultiPlatform: true,
+        requireAllPlatforms: true,
+        platformSignatures: { "darwin-aarch64": "MAC_SIG", "linux-x86_64": "TAMPERED_SIG" },
+      }),
+    ).toThrow("Updater signature for linux-x86_64 differs from sidecar")
   })
 })
 

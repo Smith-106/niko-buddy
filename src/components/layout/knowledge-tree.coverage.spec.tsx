@@ -2,7 +2,7 @@
 import type React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
-import type { BatchExtractQueueState, SnapshotScanResult } from "@/lib/novel/snapshot-scanner"
+import type { BatchExtractQueueState, SnapshotScanResult } from "@/lib/novel/memory"
 import type { WikiPageInfo } from "./knowledge-tree-helpers"
 import type { FileNode, WikiProject } from "@/types/wiki"
 
@@ -84,7 +84,7 @@ vi.mock("./sidebar-panel-import", () => ({
   restoreBatchExtractQueue: (pp: string) => ktMocks.restoreBatchExtractQueue(pp),
 }))
 
-vi.mock("@/lib/novel/snapshot-scanner", () => ({
+vi.mock("@/lib/novel/memory", () => ({
   DEFAULT_BATCH_EXTRACT_SCOPE: "missing",
   DEFAULT_BATCH_SKIP_EXISTING: true,
   DEFAULT_BATCH_FORCE: false,

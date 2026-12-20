@@ -13,10 +13,9 @@ import { Label } from "@/components/ui/label"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { CommitNumberInput, SettingsSwitch } from "../settings-widgets"
 
-export { NOVEL_GROUP_HEADING_CLASS } from "./novel-section-style"
 
 /** Standard toggle switch for novel settings rows（基于 SettingsSwitch）。 */
-export function NovelToggle({
+function NovelToggle({
   checked,
   onChange,
   label,

@@ -3,7 +3,7 @@ import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { TFunction } from "i18next"
-import type { BatchAcceptOutcome } from "@/lib/novel/snapshot-scanner"
+import type { BatchAcceptOutcome } from "@/lib/novel/memory"
 import type { BatchExtractPreviewData } from "./use-batch-extract-dialog"
 
 vi.mock("@/components/ui/dialog", () => ({

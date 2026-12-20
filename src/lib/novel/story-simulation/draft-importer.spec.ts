@@ -6,10 +6,10 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { writeFileAtomic } from "@/commands/fs"
-import { getNextChapterNumber } from "@/lib/novel/chapter-utils"
-import { ingestChapter } from "@/lib/novel/chapter-ingest"
+import { getNextChapterNumber } from "@/lib/novel/chapter/chapter-utils"
+import { ingestChapter } from "@/lib/novel/chapter/chapter-ingest"
 import { logger, todayStamp } from "@/lib/utils"
-import { writeDraft } from "../draft-manager"
+import { writeDraft } from "../chapter/draft-manager"
 import { syncExternalDraftToSessionStatus } from "../novel-session-status"
 import type { StoryDraft, StoryFramework } from "./types"
 import { importDraftToChapters } from "./draft-importer"
@@ -18,15 +18,15 @@ vi.mock("@/commands/fs", () => ({
   writeFileAtomic: vi.fn(async () => undefined),
 }))
 
-vi.mock("@/lib/novel/chapter-utils", () => ({
+vi.mock("@/lib/novel/chapter/chapter-utils", () => ({
   getNextChapterNumber: vi.fn(async () => 7),
 }))
 
-vi.mock("@/lib/novel/chapter-ingest", () => ({
+vi.mock("@/lib/novel/chapter/chapter-ingest", () => ({
   ingestChapter: vi.fn(async () => undefined),
 }))
 
-vi.mock("../draft-manager", () => ({
+vi.mock("../chapter/draft-manager", () => ({
   writeDraft: vi.fn(),
 }))
 

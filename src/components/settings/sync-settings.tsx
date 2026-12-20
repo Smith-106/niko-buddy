@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
-import { DEFAULT_SYNC_ENABLED, SYNC_SCHEDULE_INTERVALS, cloudBackupStatus, configureCloudBackup, isSyncScheduleInterval, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler } from "@/lib/novel"
+import { DEFAULT_SYNC_ENABLED, SYNC_SCHEDULE_INTERVALS, cloudBackupStatus, configureCloudBackup, isSyncScheduleInterval, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler } from "@/lib/novel/tools"
 import type { SyncConfig, SyncConfigFile, SyncScheduleIntervalMinutes, SyncSchedulerStatus } from "@/lib/novel/tools"
 import { isTauri } from "@/lib/platform"
 import { getDeviceId } from "@/lib/device-id"

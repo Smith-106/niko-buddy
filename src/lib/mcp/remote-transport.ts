@@ -11,7 +11,12 @@
  *    并保留 `mcp.remote.audit.blocked` 提示所需的结论。
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import {
+  invokeTyped,
+  type RemotePayload as GeneratedRemotePayload,
+  type RemoteSession as GeneratedRemoteSession,
+  type TransportConfig as GeneratedTransportConfig,
+} from "@/lib/tauri-ipc-contracts.generated"
 
 import { auditRagSource, auditRetrievedChunk, isRagTrustAllowed, type InjectionAuditVerdict, type RagTrustInput, type RagTrustVerdict } from "@/lib/novel/governance"
 import { toErrorMessage } from "@/lib/utils"
@@ -95,11 +100,68 @@ export function requireOptIn(mode: string, allowHttp: boolean): TransportConfig 
     : null;
 }
 
+function toTransportMode(raw: string): TransportMode {
+  return normalizeTransport(raw) ?? DEFAULT_TRANSPORT_MODE
+}
+
+function normalizeServerOverrides(
+  servers: GeneratedTransportConfig["servers"],
+): Record<string, ServerTransportOverride> | undefined {
+  if (!servers) return undefined
+  const out: Record<string, ServerTransportOverride> = {}
+  for (const [id, entry] of Object.entries(servers)) {
+    const mode = entry.transport ? normalizeTransport(entry.transport) : null
+    out[id] = {
+      ...(mode ? { transport: mode } : {}),
+      ...(typeof entry.allow_http === "boolean" ? { allow_http: entry.allow_http } : {}),
+      ...(typeof entry.allow_loopback === "boolean" ? { allow_loopback: entry.allow_loopback } : {}),
+      ...(typeof entry.allow_plaintext_http === "boolean"
+        ? { allow_plaintext_http: entry.allow_plaintext_http }
+        : {}),
+      ...(typeof entry.endpoint === "string" ? { endpoint: entry.endpoint } : {}),
+    }
+  }
+  return out
+}
+
+function normalizeTransportConfig(raw: GeneratedTransportConfig): TransportConfig {
+  const servers = normalizeServerOverrides(raw.servers)
+  return {
+    transport: toTransportMode(raw.transport),
+    allow_http: raw.allow_http,
+    ...(typeof raw.allow_loopback === "boolean" ? { allow_loopback: raw.allow_loopback } : {}),
+    ...(typeof raw.allow_plaintext_http === "boolean"
+      ? { allow_plaintext_http: raw.allow_plaintext_http }
+      : {}),
+    ...(servers ? { servers } : {}),
+  }
+}
+
+function normalizeRemoteSession(raw: GeneratedRemoteSession): RemoteSession {
+  if (!raw || typeof raw.transport !== "string") {
+    return raw as RemoteSession
+  }
+  return {
+    ...raw,
+    transport: toTransportMode(raw.transport),
+  }
+}
+
+function normalizeRemotePayload(raw: GeneratedRemotePayload): RemotePayload {
+  if (!raw || typeof raw.transport !== "string") {
+    return raw as RemotePayload
+  }
+  return {
+    ...raw,
+    transport: toTransportMode(raw.transport),
+  }
+}
+
 // ── 命令包装 ────────────────────────────────────────────────────────────────
 
 /** 读取当前已持久化的传输模式与 opt-in 状态。 */
 export async function getTransportMode(projectPath: string): Promise<TransportConfig> {
-  return invoke<TransportConfig>("mcp_transport_get_mode", { projectPath });
+  return normalizeTransportConfig(await invokeTyped("mcp_transport_get_mode", { projectPath }));
 }
 
 /** 设置传输模式；远程模式未 opt-in 时本地直接拒绝（不打扰后端）。 */
@@ -115,7 +177,13 @@ export async function setTransportMode(
       `${ALLOW_HTTP_FLAG} must be true before enabling remote transport '${transport}'`,
     );
   }
-  const payload: Record<string, unknown> = {
+  const payload: {
+    projectPath: string;
+    transport: string;
+    allowHttp: boolean;
+    allowLoopback?: boolean;
+    allowPlaintextHttp?: boolean;
+  } = {
     projectPath,
     transport: config.transport,
     allowHttp,
@@ -126,7 +194,7 @@ export async function setTransportMode(
   if (options?.allowPlaintextHttp !== undefined) {
     payload.allowPlaintextHttp = options.allowPlaintextHttp;
   }
-  return invoke<TransportConfig>("mcp_transport_set_mode", payload);
+  return normalizeTransportConfig(await invokeTyped("mcp_transport_set_mode", payload));
 }
 
 /** 写入或清除单服务传输覆写；传 `null` 删除该服务覆写条目。 */
@@ -140,11 +208,13 @@ export async function setServerTransportOverride(
     throw new Error("serverId must not be empty");
   }
   if (overrideCfg === null) {
-    return invoke<TransportConfig>("mcp_transport_set_server_override", {
-      projectPath,
-      serverId: id,
-      overrideCfg: null,
-    });
+    return normalizeTransportConfig(
+      await invokeTyped("mcp_transport_set_server_override", {
+        projectPath,
+        serverId: id,
+        overrideCfg: null,
+      }),
+    );
   }
   const cleaned: ServerTransportOverride = {};
   const rawTransport = overrideCfg.transport?.trim();
@@ -164,11 +234,13 @@ export async function setServerTransportOverride(
   }
   const trimmedEndpoint = overrideCfg.endpoint?.trim();
   if (trimmedEndpoint) cleaned.endpoint = trimmedEndpoint;
-  return invoke<TransportConfig>("mcp_transport_set_server_override", {
-    projectPath,
-    serverId: id,
-    overrideCfg: cleaned,
-  });
+  return normalizeTransportConfig(
+    await invokeTyped("mcp_transport_set_server_override", {
+      projectPath,
+      serverId: id,
+      overrideCfg: cleaned,
+    }),
+  );
 }
 
 export interface ConnectRemoteOptions {
@@ -194,7 +266,7 @@ export async function connectRemote(
   if (endpoint) {
     payload.endpoint = endpoint;
   }
-  return invoke<RemoteSession>("mcp_remote_connect", payload);
+  return normalizeRemoteSession(await invokeTyped("mcp_remote_connect", payload));
 }
 
 export async function requestRemote(
@@ -203,33 +275,35 @@ export async function requestRemote(
   payload: string,
   timeoutMs?: number,
 ): Promise<RemotePayload> {
-  return invoke<RemotePayload>("mcp_remote_request", {
-    projectPath,
-    serverId,
-    payload,
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-  });
+  return normalizeRemotePayload(
+    await invokeTyped("mcp_remote_request", {
+      projectPath,
+      serverId,
+      payload,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    }),
+  );
 }
 
 export async function closeRemote(serverId: string, projectPath?: string): Promise<boolean> {
   const trimmedProject = projectPath?.trim();
   const payload = trimmedProject ? { serverId, projectPath: trimmedProject } : { serverId };
-  return invoke<boolean>("mcp_remote_close", payload);
+  return invokeTyped("mcp_remote_close", payload);
 }
 
 /** 将远程 MCP server 的 Bearer Token 写入 OS Credential Vault（绝不落盘明文）。 */
 export async function setRemoteCredential(serverId: string, token: string): Promise<boolean> {
-  return invoke<boolean>("mcp_remote_set_credential", { serverId, token });
+  return invokeTyped("mcp_remote_set_credential", { serverId, token });
 }
 
 /** 查询 OS Credential Vault 是否已配置该远程 MCP server 的 Bearer Token。 */
 export async function hasRemoteCredential(serverId: string): Promise<boolean> {
-  return invoke<boolean>("mcp_remote_has_credential", { serverId });
+  return invokeTyped("mcp_remote_has_credential", { serverId });
 }
 
 /** 从 OS Credential Vault 删除该远程 MCP server 的 Bearer Token。 */
 export async function deleteRemoteCredential(serverId: string): Promise<boolean> {
-  return invoke<boolean>("mcp_remote_delete_credential", { serverId });
+  return invokeTyped("mcp_remote_delete_credential", { serverId });
 }
 
 // ── 先审后入库 ──────────────────────────────────────────────────────────────

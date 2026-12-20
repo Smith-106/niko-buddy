@@ -13,7 +13,7 @@ Object.defineProperty(globalThis, "localStorage", {
     removeItem: () => {},
   },
 })
-const { runAutonomousDraftCampaign } = await import("../src/lib/novel/campaign-runner.ts")
+const { runAutonomousDraftCampaign } = await import("../src/lib/novel/control-plane/campaign-runner.ts")
 import { decryptApiKeysInObject } from "../src/lib/crypto.ts"
 import type { LlmConfig, NovelConfig } from "../src/stores/wiki-store.ts"
 

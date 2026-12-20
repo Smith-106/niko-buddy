@@ -21,10 +21,14 @@ export interface LlmHealth {
   status: LlmHealthStatus
   /** 用户可读的一句话状态（不暴露内部字段名） */
   label: string
+  /** 对应 i18n 翻译键（供 UI 在英文/中文界面本地化渲染） */
+  labelKey: string
   /** 该状态下 LLM 写作任务能否真实执行 */
   canWrite: boolean
   /** 不可用时给用户的下一步提示；usable 时为 null */
   nextStep: string | null
+  /** 不可用下一步提示的 i18n 翻译键；usable 时为 null */
+  nextStepKey: string | null
 }
 
 function isBlank(s: string | undefined | null): boolean {
@@ -65,8 +69,10 @@ export function assessLlmHealth(
     return {
       status: "unconfigured",
       label: "尚未配置模型服务",
+      labelKey: "llmHealth.unconfigured",
       canWrite: false,
       nextStep: UNCONFIGURED_NEXT_STEP,
+      nextStepKey: "llmHealth.unconfiguredNextStep",
     }
   }
   // 已退役的 antigravity-cli 绝对不可写（即使历史探针返回 ok），请改用官方 Antigravity ACP 面板或 Gemini API Key。
@@ -74,8 +80,10 @@ export function assessLlmHealth(
     return {
       status: "unconfigured",
       label: "尚未配置模型服务",
+      labelKey: "llmHealth.unconfigured",
       canWrite: false,
       nextStep: UNCONFIGURED_NEXT_STEP,
+      nextStepKey: "llmHealth.unconfiguredNextStep",
     }
   }
   // 探测结果优先（调用方联网探测过才传入）
@@ -83,20 +91,24 @@ export function assessLlmHealth(
     return {
       status: "auth_failed",
       label: "模型服务未授权",
+      labelKey: "llmHealth.authFailed",
       canWrite: false,
       nextStep: "检查密钥是否正确，或更换模型服务后重试",
+      nextStepKey: "llmHealth.authFailedNextStep",
     }
   }
   if (probeResult === "model") {
     return {
       status: "model_unavailable",
       label: "模型暂不可用",
+      labelKey: "llmHealth.modelUnavailable",
       canWrite: false,
       nextStep: "凭证有效，但所选模型当前不可用——请改选其他模型",
+      nextStepKey: "llmHealth.modelUnavailableNextStep",
     }
   }
   if (probeResult === "ok") {
-    return { status: "usable", label: "模型服务可用", canWrite: true, nextStep: null }
+    return { status: "usable", label: "模型服务可用", labelKey: "llmHealth.usableProbed", canWrite: true, nextStep: null, nextStepKey: null }
   }
 
   // 静态判定（未探测）
@@ -104,7 +116,7 @@ export function assessLlmHealth(
 
   // 始终可用 CLI：零字段也直接 usable（二进制自带默认模型），不存在"未配置"
   if (isAlwaysUsableCli(cfg.provider)) {
-    return { status: "usable", label: "模型服务已就绪", canWrite: true, nextStep: null }
+    return { status: "usable", label: "模型服务已就绪", labelKey: "llmHealth.usableReady", canWrite: true, nextStep: null, nextStepKey: null }
   }
 
   const fullyEmpty = cli
@@ -115,8 +127,10 @@ export function assessLlmHealth(
     return {
       status: "unconfigured",
       label: "尚未配置模型服务",
+      labelKey: "llmHealth.unconfigured",
       canWrite: false,
       nextStep: UNCONFIGURED_NEXT_STEP,
+      nextStepKey: "llmHealth.unconfiguredNextStep",
     }
   }
 
@@ -124,15 +138,19 @@ export function assessLlmHealth(
     return {
       status: "usable",
       label: "模型服务已就绪",
+      labelKey: "llmHealth.usableReady",
       canWrite: true,
       nextStep: null,
+      nextStepKey: null,
     }
   }
 
   return {
     status: "incomplete",
     label: "模型服务配置不完整",
+    labelKey: "llmHealth.incomplete",
     canWrite: false,
     nextStep: "还差一步即可完成配置——请补全模型服务信息",
+    nextStepKey: "llmHealth.incompleteNextStep",
   }
 }

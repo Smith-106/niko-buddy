@@ -62,12 +62,18 @@ vi.mock("@/lib/project-activation", () => ({
   refreshAdoptedProjectFileTree: mocks.refreshAdoptedProjectFileTree,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    invalidateChapterCache: mocks.invalidateChapterCache,
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
     persistNovelConfigPatch: (...args: unknown[]) => mocks.persistNovelConfigPatch(...args),
-    invalidateChapterCache: mocks.invalidateChapterCache,
     loadTraceSnapshot: vi.fn(async () => null),
   }
 })

@@ -15,8 +15,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     readFile: fsMocks.readFile,
   }
 })
-vi.mock("@/lib/novel/canon-dual-write", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon-dual-write")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return { ...actual, getCanonRevision: vi.fn(async () => 3) }
 })
 vi.mock("@/lib/novel/fts-index", async (importOriginal) => {
@@ -27,20 +27,20 @@ vi.mock("@/lib/novel/fts-index", async (importOriginal) => {
     rebuildWikiFtsIndex: vi.fn(async () => ({ indexed: 2, errors: [] as string[] })),
   }
 })
-vi.mock("@/lib/novel/fanfic-canon-import", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/fanfic-canon-import")>()
+vi.mock("@/lib/novel/canon/fanfic-canon-import", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/fanfic-canon-import")>()
   return { ...actual, loadFanficMergeProposal: vi.fn(async () => null) }
 })
-vi.mock("@/lib/novel/interactive-io", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/interactive-io")>()
+vi.mock("@/lib/novel/control-plane/interactive-io", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane/interactive-io")>()
   return { ...actual, loadInteractiveGraph: vi.fn(async () => null) }
 })
-vi.mock("@/lib/novel/interactive-film-graph", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/interactive-film-graph")>()
+vi.mock("@/lib/novel/control-plane/interactive-film-graph", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane/interactive-film-graph")>()
   return { ...actual, validateInteractiveGraph: vi.fn(() => []) }
 })
-vi.mock("@/lib/novel/volume", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/volume")>()
+vi.mock("@/lib/novel/planning/volume", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/volume")>()
   return { ...actual, getChapterVolumes: vi.fn(async () => [{ volumeNumber: 2, title: "卷二", summary: "", chapterRangeStart: 1, chapterRangeEnd: 10 }]) }
 })
 vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
@@ -116,18 +116,19 @@ describe("doctor-extras", () => {
   it("空清单对账诚实展示已跳过，不假报 deleted", async () => {
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(true)
-    expect(r.detail).toContain("已跳过")
+    expect(r.skipped).toBe(true)
+    expect(r.detail).toBe("skipped_no_manifest")
     expect(r.detail).not.toContain("deleted=")
   })
 })
 
-import { getCanonRevision } from "@/lib/novel/canon-dual-write"
+import { getCanonRevision } from "@/lib/novel/canon"
 import { loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
-import { loadFanficMergeProposal } from "@/lib/novel/fanfic-canon-import"
-import { loadInteractiveGraph } from "@/lib/novel/interactive-io"
-import { validateInteractiveGraph } from "@/lib/novel/interactive-film-graph"
+import { loadFanficMergeProposal } from "@/lib/novel/canon/fanfic-canon-import"
+import { loadInteractiveGraph } from "@/lib/novel/control-plane/interactive-io"
+import { validateInteractiveGraph } from "@/lib/novel/control-plane/interactive-film-graph"
 import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
-import { getChapterVolumes } from "@/lib/novel/volume"
+import { getChapterVolumes } from "@/lib/novel/planning/volume"
 import { listDirectory } from "@/commands/fs"
 import { listExpectedVectorPageIds, triggerIdleCompaction, vectorReconcilePages } from "@/lib/embedding"
 

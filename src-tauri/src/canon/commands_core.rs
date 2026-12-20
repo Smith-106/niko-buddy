@@ -18,18 +18,15 @@
 //! - 本文件无死代码豁免属性（M1-M9 纪律：剥离即被引用，无死代码）。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use futures::{StreamExt, TryStreamExt};
-use lancedb::query::{ExecutableQuery, QueryBase};
 
-use crate::canon::backfill::{
-    delete_canon_vectors, partition_canon_vector_updates, upsert_canon_vectors,
-};
+use crate::canon::backfill::partition_canon_vector_updates;
+use crate::canon::backend::CanonStorageBackend;
 use crate::canon::bitemporal::is_txn_retracted;
-use crate::canon::search::{CanonSearch, CanonSearchEngine};
-use crate::canon::search_scoring::{FusedResult, RecallItem};
-use crate::canon::store::CanonStore;
-use crate::canon::store_state::{read_data_column, sql_str};
+use crate::canon::search::CanonSearchEngine;
+use crate::canon::search_scoring::FusedResult;
 use crate::canon::types::{
     CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, CanonEvent, SupersedeRequest,
     CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES,
@@ -37,9 +34,7 @@ use crate::canon::types::{
 
 #[path = "commands_core_helpers.rs"]
 mod core_helpers;
-use core_helpers::{
-    expand_graph_neighborhood_within_budget, recall_fts_all_tables, spawn_background_compaction,
-};
+use core_helpers::{expand_graph_neighborhood_within_budget, spawn_background_compaction};
 
 use super::commands::CanonCommandState;
 pub(crate) use super::commands_types::edge_visible_to_pov;
@@ -56,24 +51,20 @@ pub use super::commands_types::{
 // 核心逻辑（与 `#[tauri::command]` 分离，便于 `cargo test` 直测）
 // ──────────────────────────────────────────────────────────────────────────
 
-/// 按 filter 查询边（时态 + 认知轴过滤，T11 结构化路径）。
-///
-/// DEBT-20260820-13 偿还：首次访问时从持久化存储延迟加载 revision。
-pub async fn canon_query_impl(
+/// 按 filter 查询边（时态 + 认知轴过滤，经由 [`CanonStorageBackend`] 多态执行）。
+pub(crate) async fn canon_query_with_backend(
     state: &CanonCommandState,
     project_id: String,
     filter: CanonEdgeFilter,
+    backend: Arc<dyn CanonStorageBackend>,
 ) -> Result<CanonQueryResponse, String> {
-    let store = CanonStore::open(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
-    // v2.8 P1-2 路由：filter.offset = Some → paged 读（切片 + 全量 total）；
-    // None → 旧行为（全量/limit 截断），total = 返回条数。
     let (edges, total) = if filter.offset.is_some() {
-        store.query_edges_paged(&filter).await?
+        backend.query_edges_paged(&filter).await?
     } else {
-        let edges = store.query_edges(&filter).await?;
+        let edges = backend.query_edges(&filter).await?;
         let total = edges.len();
         (edges, total)
     };
@@ -84,21 +75,33 @@ pub async fn canon_query_impl(
     })
 }
 
+/// 按 filter 查询边（时态 + 认知轴过滤，T11 结构化路径）。
+///
+/// DEBT-20260820-13 偿还：首次访问时从持久化存储延迟加载 revision。
+pub async fn canon_query_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    filter: CanonEdgeFilter,
+) -> Result<CanonQueryResponse, String> {
+    let backend = state.open_backend(&project_id).await?;
+    canon_query_with_backend(state, project_id, filter, backend).await
+}
+
 async fn query_single_edge_filter(
-    store: &CanonStore,
+    backend: &dyn CanonStorageBackend,
     filter: &CanonEdgeFilter,
 ) -> Result<(Vec<CanonEdge>, usize), String> {
     // v2.8 P1-2 路由（与 canon_query_impl 同一规则）：offset = Some → paged。
     if filter.offset.is_some() {
-        store.query_edges_paged(filter).await
+        backend.query_edges_paged(filter).await
     } else {
-        let edges = store.query_edges(filter).await?;
+        let edges = backend.query_edges(filter).await?;
         let total = edges.len();
         Ok((edges, total))
     }
 }
 
-/// 多查询单次 invoke：批量 filter → 批量结果（复用已打开的 CanonStore 并有界并发执行，严格保序）。
+/// 多查询单次 invoke：批量 filter → 批量结果（复用已打开的后端并有界并发执行，严格保序）。
 ///
 /// DEBT-20260820-13 偿还：首次访问时从持久化存储延迟加载 revision。
 pub async fn canon_query_batch_impl(
@@ -106,21 +109,21 @@ pub async fn canon_query_batch_impl(
     project_id: String,
     filters: Vec<CanonEdgeFilter>,
 ) -> Result<CanonQueryBatchResponse, String> {
-    let store = CanonStore::open(&project_id).await?;
+    let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
     let pairs: Vec<(Vec<CanonEdge>, usize)> = if filters.len() <= 1 {
         let mut out = Vec::with_capacity(filters.len());
         for f in &filters {
-            out.push(query_single_edge_filter(&store, f).await?);
+            out.push(query_single_edge_filter(backend.as_ref(), f).await?);
         }
         out
     } else {
-        let store_ref = &store;
+        let backend_ref = backend.as_ref();
         let futs = filters
             .into_iter()
-            .map(|f| async move { query_single_edge_filter(store_ref, &f).await });
+            .map(|f| async move { query_single_edge_filter(backend_ref, &f).await });
         futures::stream::iter(futs)
             .buffered(8)
             .try_collect()
@@ -151,9 +154,9 @@ pub async fn canon_facts_known_by_impl(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CanonFactsKnownByResponse, String> {
-    let store = CanonStore::open(&project_id).await?;
+    let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
     let filter = CanonEdgeFilter {
         known_by: Some(pov),
@@ -164,11 +167,61 @@ pub async fn canon_facts_known_by_impl(
         limit,
         ..Default::default()
     };
-    let (edges, total) = store.query_edges_paged(&filter).await?;
+    let (edges, total) = backend.query_edges_paged(&filter).await?;
     Ok(CanonFactsKnownByResponse {
         edges,
         total,
         max_revision: state.current_revision(&project_id),
+    })
+}
+
+/// 幂等摄取 episode（写路径：串行化 + revision 自增，经由 [`CanonStorageBackend`] 多态执行）。
+pub(crate) async fn canon_ingest_episode_with_backend(
+    state: &CanonCommandState,
+    project_id: String,
+    episode: CanonEpisode,
+    backend: Arc<dyn CanonStorageBackend>,
+) -> Result<CanonWriteResponse, String> {
+    let lock = state.write_lock(&project_id);
+    let _guard = lock.lock().await;
+    // M2-01：重启后首次写前先懒加载磁盘 revision，防止从 0 自增回退覆盖持久化 revision。
+    if !state.is_loaded(&project_id) {
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+    }
+    let next_revision = state.current_revision(&project_id) + 1;
+    let pre_episodes_version = backend
+        .table_version(crate::canon::types::CANON_TABLE_EPISODES)
+        .await?;
+    let inserted = match backend.ingest_episode(episode).await {
+        Ok(v) => v,
+        Err(err) => {
+            state.invalidate_project(&project_id);
+            return Err(err);
+        }
+    };
+    if let Err(err) = backend.save_revision(next_revision).await {
+        let rb = backend
+            .rollback_table_version(
+                crate::canon::types::CANON_TABLE_EPISODES,
+                pre_episodes_version,
+                "canon_ingest_episode_with_backend/save_rev_err",
+            )
+            .await;
+        state.invalidate_project(&project_id);
+        return Err(match rb {
+            Ok(()) => err,
+            Err(rb_err) => format!("{err}; {rb_err}"),
+        });
+    }
+    state.set_revision(&project_id, next_revision);
+    let should_compact = inserted && state.record_writes_and_should_compact(&project_id, 1);
+    drop(_guard);
+    if should_compact {
+        spawn_background_compaction(state, &project_id, backend, "ingest_episode");
+    }
+    Ok(CanonWriteResponse {
+        inserted,
+        max_revision: next_revision,
     })
 }
 
@@ -180,35 +233,8 @@ pub async fn canon_ingest_episode_impl(
     project_id: String,
     episode: CanonEpisode,
 ) -> Result<CanonWriteResponse, String> {
-    let lock = state.write_lock(&project_id);
-    let _guard = lock.lock().await;
-    let store = CanonStore::open(&project_id).await?;
-    // M2-01：重启后首次写前先懒加载磁盘 revision，防止从 0 自增回退覆盖持久化 revision。
-    if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
-    }
-    let next_revision = state.current_revision(&project_id) + 1;
-    let inserted = match store.ingest_episode(episode).await {
-        Ok(v) => v,
-        Err(err) => {
-            state.invalidate_project(&project_id);
-            return Err(err);
-        }
-    };
-    if let Err(err) = store.save_revision(next_revision).await {
-        state.invalidate_project(&project_id);
-        return Err(err);
-    }
-    state.set_revision(&project_id, next_revision);
-    let should_compact = inserted && state.record_writes_and_should_compact(&project_id, 1);
-    drop(_guard);
-    if should_compact {
-        spawn_background_compaction(state, &project_id, store, "ingest_episode");
-    }
-    Ok(CanonWriteResponse {
-        inserted,
-        max_revision: next_revision,
-    })
+    let backend = state.open_backend(&project_id).await?;
+    canon_ingest_episode_with_backend(state, project_id, episode, backend).await
 }
 
 /// 批量 supersede（写路径：串行化 + revision 自增）。
@@ -219,10 +245,11 @@ pub async fn canon_ingest_episode_impl(
 /// 边变更 + 审计事件写入的写放大（P2 护栏，防爆半径）。
 pub(crate) const CANON_SUPERSEDE_HARD_CAP: usize = 4096;
 
-pub async fn canon_supersede_edges_impl(
+pub(crate) async fn canon_supersede_edges_with_backend(
     state: &CanonCommandState,
     project_id: String,
     request: SupersedeRequest,
+    backend: Arc<dyn CanonStorageBackend>,
 ) -> Result<CanonSupersedeResponse, String> {
     // §B 写放大 guard：命令入口早拒（早于 write_lock，零锁开销）
     if request.old_edge_ids.len() + request.new_edges.len() > CANON_SUPERSEDE_HARD_CAP {
@@ -236,10 +263,9 @@ pub async fn canon_supersede_edges_impl(
     }
     let lock = state.write_lock(&project_id);
     let _guard = lock.lock().await;
-    let store = CanonStore::open(&project_id).await?;
     // M2-01：重启后首次写前先懒加载磁盘 revision，确保 next_revision 与 recorded_revision 严格单调递增。
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
     // 入口早检新边时态不变量，避免在非法请求上追加无效审计事件。
     for e in &request.new_edges {
@@ -258,21 +284,21 @@ pub async fn canon_supersede_edges_impl(
     // §B：先落审计日志，再改状态（done-when #3：日志失败即中止变更，零边变更）；
     // 同时记录写前表版本，后续 supersede_edges / save_revision 任一步失败均回滚
     // canon_events 与 edges 表，避免审计日志与边表状态分裂。
-    let pre_events_version = store
+    let pre_events_version = backend
         .table_version(crate::canon::types::CANON_TABLE_EVENTS)
         .await?;
-    let pre_edges_version = store
+    let pre_edges_version = backend
         .table_version(crate::canon::types::CANON_TABLE_EDGES)
         .await?;
     let mut ev = CanonEvent::new_supersede(next_revision, &request);
-    if let Err(err) = store.append_canon_event(&mut ev).await {
+    if let Err(err) = backend.append_canon_event(&mut ev).await {
         state.invalidate_project(&project_id);
         return Err(err);
     }
-    let result = match store.supersede_edges(request).await {
+    let result = match backend.supersede_edges(request).await {
         Ok(r) => r,
         Err(err) => {
-            store
+            let rb = backend
                 .rollback_table_version(
                     crate::canon::types::CANON_TABLE_EVENTS,
                     pre_events_version,
@@ -280,26 +306,40 @@ pub async fn canon_supersede_edges_impl(
                 )
                 .await;
             state.invalidate_project(&project_id);
-            return Err(err);
+            return Err(match rb {
+                Ok(()) => err,
+                Err(rb_err) => format!("{err}; {rb_err}"),
+            });
         }
     };
-    if let Err(err) = store.save_revision(next_revision).await {
-        store
+    if let Err(err) = backend.save_revision(next_revision).await {
+        let mut rb_errs = Vec::new();
+        if let Err(e) = backend
             .rollback_table_version(
                 crate::canon::types::CANON_TABLE_EDGES,
                 pre_edges_version,
                 "canon_supersede_edges_impl/save_rev_err",
             )
-            .await;
-        store
+            .await
+        {
+            rb_errs.push(e);
+        }
+        if let Err(e) = backend
             .rollback_table_version(
                 crate::canon::types::CANON_TABLE_EVENTS,
                 pre_events_version,
                 "canon_supersede_edges_impl/save_rev_err",
             )
-            .await;
+            .await
+        {
+            rb_errs.push(e);
+        }
         state.invalidate_project(&project_id);
-        return Err(err);
+        return Err(if rb_errs.is_empty() {
+            err
+        } else {
+            format!("{err}; {}", rb_errs.join("; "))
+        });
     }
     state.set_revision(&project_id, next_revision);
     let write_delta = (result.capped + result.inserted) as u64;
@@ -307,12 +347,30 @@ pub async fn canon_supersede_edges_impl(
         write_delta > 0 && state.record_writes_and_should_compact(&project_id, write_delta);
     drop(_guard);
     if should_compact {
-        spawn_background_compaction(state, &project_id, store, "supersede_edges");
+        spawn_background_compaction(state, &project_id, backend, "supersede_edges");
     }
     Ok(CanonSupersedeResponse {
         result,
         max_revision: next_revision,
     })
+}
+
+pub async fn canon_supersede_edges_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    request: SupersedeRequest,
+) -> Result<CanonSupersedeResponse, String> {
+    if request.old_edge_ids.len() + request.new_edges.len() > CANON_SUPERSEDE_HARD_CAP {
+        return Err(format!(
+            "supersede too large: {} edges (old {} + new {}) exceeds hard cap {}",
+            request.old_edge_ids.len() + request.new_edges.len(),
+            request.old_edge_ids.len(),
+            request.new_edges.len(),
+            CANON_SUPERSEDE_HARD_CAP
+        ));
+    }
+    let backend = state.open_backend(&project_id).await?;
+    canon_supersede_edges_with_backend(state, project_id, request, backend).await
 }
 
 /// 按章节号查询 episodes（读路径，DEBT-20260621-30b supersede 分歧检测）。
@@ -326,11 +384,11 @@ pub async fn canon_query_episodes_impl(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CanonQueryEpisodesResponse, String> {
-    let store = CanonStore::open(&project_id).await?;
+    let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
-    let (episodes, total) = store
+    let (episodes, total) = backend
         .query_episodes_by_chapter(chapter_number, offset, limit)
         .await?;
     Ok(CanonQueryEpisodesResponse {
@@ -347,9 +405,9 @@ pub async fn canon_get_revision_impl(
     state: &CanonCommandState,
     project_id: String,
 ) -> Result<CanonQueryResponse, String> {
-    let store = CanonStore::open(&project_id).await?;
+    let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
     Ok(CanonQueryResponse {
         edges: Vec::new(),
@@ -371,15 +429,18 @@ pub async fn canon_save_divergence_trace_impl(
 ) -> Result<(), String> {
     let lock = state.write_lock(&project_id);
     let _guard = lock.lock().await;
-    let store = CanonStore::open(&project_id).await?;
-    store.save_divergence_trace(&trace_json).await
+    let backend = state.open_backend(&project_id).await?;
+    backend.save_divergence_trace(&trace_json).await
 }
 
 /// 55 号设计 W2-2 (54⑤ 收尾): 读取 divergence trace JSON (读路径)。
 /// 不存在或不可读时返回空字符串 (与 save 对称的审计读接口)。
-pub async fn canon_load_divergence_trace_impl(project_id: String) -> Result<String, String> {
-    let store = CanonStore::open(&project_id).await?;
-    store.load_divergence_trace().await
+pub async fn canon_load_divergence_trace_impl(
+    state: &CanonCommandState,
+    project_id: String,
+) -> Result<String, String> {
+    let backend = state.open_backend(&project_id).await?;
+    backend.load_divergence_trace().await
 }
 
 /// 批量 upsert 实体（写路径，同步更新 `fts_text`、可选 `canon_vectors` 并自增 revision）。
@@ -398,9 +459,9 @@ pub async fn canon_upsert_entities_impl(
     }
 
     if entities.is_empty() {
-        let store = CanonStore::open(&project_id).await?;
+        let backend = state.open_backend(&project_id).await?;
         if !state.is_loaded(&project_id) {
-            state.lazy_load_revision(&project_id, &store).await?;
+            state.lazy_load_revision(&project_id, backend.as_ref()).await?;
         }
         return Ok(CanonUpsertEntitiesResponse {
             upserted: 0,
@@ -413,30 +474,41 @@ pub async fn canon_upsert_entities_impl(
     let lock = state.write_lock(&project_id);
     let _guard = lock.lock().await;
 
-    let store = CanonStore::open(&project_id).await?;
+    let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
     let next_revision = state.current_revision(&project_id).saturating_add(1);
-    let upserted = match store.upsert_entities(&entities).await {
+    let pre_entities_version = backend
+        .table_version(crate::canon::types::CANON_TABLE_ENTITIES)
+        .await?;
+    let upserted = match backend.upsert_entities(&entities).await {
         Ok(n) => n,
         Err(err) => {
             state.invalidate_project(&project_id);
             return Err(err);
         }
     };
-    if let Err(err) = store.save_revision(next_revision).await {
+    if let Err(err) = backend.save_revision(next_revision).await {
+        let rb = backend
+            .rollback_table_version(
+                crate::canon::types::CANON_TABLE_ENTITIES,
+                pre_entities_version,
+                "canon_upsert_entities_impl/save_rev_err",
+            )
+            .await;
         state.invalidate_project(&project_id);
-        return Err(err);
+        return Err(match rb {
+            Ok(()) => err,
+            Err(rb_err) => format!("{err}; {rb_err}"),
+        });
     }
-    if !vector_rows.is_empty() {
-        if let Err(err) = upsert_canon_vectors(&project_id, &vector_rows).await {
-            log::warn!("[canon] upsert_canon_vectors failed after upsert_entities: {err}");
-        }
-    }
-    if !archived_ids.is_empty() {
-        if let Err(err) = delete_canon_vectors(&project_id, &archived_ids).await {
-            log::warn!("[canon] delete_canon_vectors failed after upsert_entities: {err}");
+    if !vector_rows.is_empty() || !archived_ids.is_empty() {
+        if let Err(err) = backend
+            .sync_entity_vectors(&vector_rows, &archived_ids)
+            .await
+        {
+            log::warn!("[canon] sync_entity_vectors failed after upsert_entities: {err}");
         }
     }
     state.set_revision(&project_id, next_revision);
@@ -444,7 +516,7 @@ pub async fn canon_upsert_entities_impl(
         upserted > 0 && state.record_writes_and_should_compact(&project_id, upserted as u64);
     drop(_guard);
     if should_compact {
-        spawn_background_compaction(state, &project_id, store, "upsert_entities");
+        spawn_background_compaction(state, &project_id, backend, "upsert_entities");
     }
     Ok(CanonUpsertEntitiesResponse {
         upserted,
@@ -541,50 +613,6 @@ fn build_edge_hit(edge: CanonEdge, score: f64) -> Option<CanonSearchHit> {
     })
 }
 
-async fn load_raw_rows_by_ids(
-    search: &CanonSearch,
-    table_name: &str,
-    ids: &HashSet<String>,
-) -> Result<(Vec<String>, bool), String> {
-    if ids.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    let db_table = match search.connection().open_table(table_name).execute().await {
-        Ok(t) => t,
-        Err(err) => {
-            log::warn!(
-                "[canon] load_raw_rows_by_ids open_table {table_name} failed (degraded): {err}"
-            );
-            return Ok((Vec::new(), true));
-        }
-    };
-    let id_list = ids
-        .iter()
-        .map(|id| sql_str(id))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let filter = format!("id IN ({id_list})");
-    let batches = match db_table.query().only_if(filter).execute().await {
-        Ok(stream) => stream
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(|e| format!("canon_search collect {table_name}: {e}"))?,
-        Err(err) => {
-            log::warn!("[canon] load_raw_rows_by_ids query {table_name} failed (degraded): {err}");
-            return Ok((Vec::new(), true));
-        }
-    };
-    let mut out = Vec::new();
-    for batch in &batches {
-        for json in read_data_column(batch)? {
-            if !json.is_empty() {
-                out.push(json);
-            }
-        }
-    }
-    Ok((out, false))
-}
-
 struct LoadedSearchMaps {
     entities: HashMap<String, CanonEntity>,
     episodes: HashMap<String, CanonEpisode>,
@@ -593,7 +621,7 @@ struct LoadedSearchMaps {
 }
 
 async fn load_search_maps(
-    search: &CanonSearch,
+    backend: &dyn CanonStorageBackend,
     fused: &[FusedResult],
 ) -> Result<LoadedSearchMaps, String> {
     let mut entity_ids = HashSet::new();
@@ -617,9 +645,9 @@ async fn load_search_maps(
     }
 
     let ((entity_rows, ent_deg), (episode_rows, ep_deg), (edge_rows, edge_deg)) = tokio::try_join!(
-        load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids),
-        load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids),
-        load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids),
+        backend.load_raw_rows_by_ids(CANON_TABLE_ENTITIES, &entity_ids),
+        backend.load_raw_rows_by_ids(CANON_TABLE_EPISODES, &episode_ids),
+        backend.load_raw_rows_by_ids(CANON_TABLE_EDGES, &edge_ids),
     )?;
     let mut degraded = ent_deg || ep_deg || edge_deg;
 
@@ -751,7 +779,7 @@ fn build_seed_search_hits(
 }
 
 async fn append_graph_neighbor_hits(
-    search: &CanonSearch,
+    backend: &dyn CanonStorageBackend,
     neighbor_ids: &[String],
     hits: &mut Vec<CanonSearchHit>,
     chapter_min: Option<i32>,
@@ -765,8 +793,9 @@ async fn append_graph_neighbor_hits(
     let neighbor_set: HashSet<String> = neighbor_ids.iter().cloned().collect();
     let existing_ids: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
     let base_score = hits.last().map(|h| h.score * 0.5).unwrap_or(0.25);
-    let (rows, mut degraded) =
-        load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &neighbor_set).await?;
+    let (rows, mut degraded) = backend
+        .load_raw_rows_by_ids(CANON_TABLE_ENTITIES, &neighbor_set)
+        .await?;
     for json in rows {
         if hits.len() >= top_k {
             break;
@@ -818,35 +847,6 @@ pub async fn canon_search_with_budget_impl(
     .await
 }
 
-async fn recall_canon_vectors_degraded(
-    project_id: &str,
-    query_embedding: Option<&[f32]>,
-    entity_type_norm: Option<&str>,
-    chapter_max: Option<i32>,
-    recall_limit: usize,
-) -> (Vec<RecallItem>, bool) {
-    let Some(emb) = query_embedding.filter(|v| !v.is_empty()) else {
-        return (Vec::new(), false);
-    };
-    match crate::canon::backfill::recall_canon_vectors(
-        project_id,
-        emb,
-        entity_type_norm,
-        chapter_max,
-        recall_limit,
-    )
-    .await
-    {
-        Ok(hits) => (hits, false),
-        Err(e) => {
-            log::warn!(
-                "[canon] recall_canon_vectors failed for '{project_id}' (degraded, skipping cache): {e}"
-            );
-            (Vec::new(), true)
-        }
-    }
-}
-
 /// 统一混合检索入口（向后兼容签名，不含 POV 过滤）。
 #[allow(clippy::too_many_arguments)]
 pub async fn canon_search_with_budget_and_embedding_impl(
@@ -892,9 +892,9 @@ pub async fn canon_search_with_pov_impl(
     let trimmed = query.trim();
     let top_k = limit.unwrap_or(10).clamp(1, 50);
 
-    let store = CanonStore::open(&project_id).await?;
+    let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
+        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
     }
     let rev = state.current_revision(&project_id);
 
@@ -944,12 +944,10 @@ pub async fn canon_search_with_pov_impl(
         }
     }
 
-    let search = CanonSearch::from_connection(&project_id, store.db.clone());
     let recall_limit = (top_k * 4).clamp(20, 200);
     let ((all_fts, fts_degraded), (vec_hits, vec_degraded)) = tokio::join!(
-        recall_fts_all_tables(&search, trimmed, entity_type_norm.as_deref(), recall_limit),
-        recall_canon_vectors_degraded(
-            &project_id,
+        backend.recall_fts(trimmed, entity_type_norm.as_deref(), recall_limit),
+        backend.recall_vectors(
             query_embedding.as_deref(),
             entity_type_norm.as_deref(),
             chapter_max,
@@ -958,7 +956,7 @@ pub async fn canon_search_with_pov_impl(
     );
 
     let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);
-    let mut maps = load_search_maps(&search, &fused).await?;
+    let mut maps = load_search_maps(backend.as_ref(), &fused).await?;
     let maps_degraded = maps.degraded;
     let mut bundle = build_seed_search_hits(
         fused,
@@ -978,7 +976,7 @@ pub async fn canon_search_with_pov_impl(
             || (bundle.hits.len() < top_k && !bundle.seed_entity_ids.is_empty()));
     let graph_outcome = if need_graph_expansion {
         expand_graph_neighborhood_within_budget(
-            &store,
+            backend.as_ref(),
             &bundle.seed_entity_ids,
             chapter_max,
             budget_ms,
@@ -994,7 +992,7 @@ pub async fn canon_search_with_pov_impl(
     };
 
     let neighbor_degraded = append_graph_neighbor_hits(
-        &search,
+        backend.as_ref(),
         &graph_outcome.neighbor_ids,
         &mut bundle.hits,
         chapter_min,

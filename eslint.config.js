@@ -4,7 +4,7 @@
 //    元素类型分层（首匹配优先，顺序敏感）：
 //      - novel  —— src/lib/novel 领域本体；对外静态公开入口为顶层 barrel
 //        （src/lib/novel/index.ts）与各子目录 barrel（src/lib/novel/*/index.ts），
-//        动态按需加载走受控 `novel-deferred` 21 模块白名单。
+//        所有按需加载统一经 `novel-barrel`（`src/lib/novel/*/index.ts` 领域子入口），`novel-deferred` 白名单已清零。
 //      - shared —— src/lib 其余共享基础层（与 novel 同属领域依赖闭包）。
 //      - app    —— src 下其余一切（UI/IPC/编排层），仅可经 novel-barrel 或
 //        novel-deferred 进入 novel 领域。
@@ -17,6 +17,7 @@
 //    - Tier 2（error，W29 升级硬门）：react-hooks/exhaustive-deps、@typescript-eslint/no-explicit-any
 //      （测试与 src/test-helpers/** 豁免 no-explicit-any；src/**/*.generated.ts 豁免 ban-ts-comment）。
 
+import path from 'node:path';
 import tseslint from 'typescript-eslint';
 import boundaries from 'eslint-plugin-boundaries';
 import reactHooks from 'eslint-plugin-react-hooks';
@@ -41,6 +42,7 @@ export default tseslint.config(
       'playwright.config.ts',
       'vite.config.ts',
       'eslint.config.js',
+      'eslint.typed.config.mjs',
       '.claude/**',
       '.codex-temp/**',
       '.worktrees/**',
@@ -91,6 +93,11 @@ export default tseslint.config(
               name: '@tauri-apps/plugin-http',
               message: 'Use getHttpFetch() or getTauriPluginFetch() from "@/lib/tauri-fetch" instead of importing @tauri-apps/plugin-http directly.',
             },
+            {
+              name: '@tauri-apps/api/core',
+              importNames: ['invoke'],
+              message: 'Use invokeTyped() from "@/lib/tauri-ipc-contracts.generated" instead of bare invoke() (D3.2).',
+            },
           ],
         },
       ],
@@ -101,13 +108,15 @@ export default tseslint.config(
           message: 'Use getHttpFetch() or getTauriPluginFetch() from "@/lib/tauri-fetch" instead of importing @tauri-apps/plugin-http directly.',
         },
       ],
-      // Tier 2（error，W29 清零后升级硬门）：依赖数组完整性与显式 any
+      // Tier 2（error，W29 清零后升级硬门）：依赖数组完整性、显式 any 与复杂度上限（D5.2）
       'react-hooks/exhaustive-deps': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
+      complexity: ['error', 45],
+      'max-depth': ['error', 6],
     },
   },
 
-  // 测试文件与测试脚手架：豁免 no-explicit-any（保留 Tier 1 全部 error 安全/Hooks 底线）
+  // 测试文件与测试脚手架：豁免 no-explicit-any 与复杂度规则（保留 Tier 1 全部 error 安全/Hooks 底线）
   {
     files: [
       'src/**/*.spec.{ts,tsx,js,jsx}',
@@ -116,28 +125,32 @@ export default tseslint.config(
     ],
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
+      complexity: 'off',
+      'max-depth': 'off',
       'no-restricted-globals': 'off',
       'no-restricted-imports': 'off',
       'no-restricted-syntax': 'off',
     },
   },
 
-  // tauri-fetch 本身是出站 HTTP 封装底座，允许内部处理原生 fetch、plugin-http 与回退
+  // tauri-fetch 本身是出站 HTTP 封装底座，仅豁免 browser fetch，仍严格禁止导入 @tauri-apps/plugin-http
   {
     files: ['src/lib/tauri-fetch.ts'],
     rules: {
       'no-restricted-globals': 'off',
-      'no-restricted-imports': 'off',
-      'no-restricted-syntax': 'off',
     },
   },
 
   // 生成物豁免：如 src/lib/novel/t2s-map.generated.ts 头部含生成器产出的 // @ts-nocheck，
-  // 须保留逐字节可复现性（gen:check）而不触发 ban-ts-comment。
+  // 须保留逐字节可复现性（gen:check）而不触发 ban-ts-comment；
+  // src/lib/tauri-ipc-contracts.generated.ts 是 invokeTyped 的唯一底层入口，豁免 bare invoke 限制。
   {
     files: ['src/**/*.generated.ts'],
     rules: {
       '@typescript-eslint/ban-ts-comment': 'off',
+      complexity: 'off',
+      'max-depth': 'off',
+      'no-restricted-imports': 'off',
     },
   },
 
@@ -156,9 +169,12 @@ export default tseslint.config(
     files: ['src/**/*.{ts,tsx,js,jsx}'],
     plugins: { boundaries },
     settings: {
-      // 别名解析（tsconfig.app.json paths: "@/*" -> "./src/*"）
+      // 别名解析（tsconfig.app.json paths: "@/*" -> "./src/*"），显式绑定绝对路径消除 cwd 漂移
       'import/resolver': {
-        typescript: { alwaysTryTypes: true },
+        typescript: {
+          alwaysTryTypes: true,
+          project: path.resolve(import.meta.dirname, 'tsconfig.app.json'),
+        },
       },
       // v7 语义（2026-09-10 T18-G 迁移）：elements 只匹配「目录」，无法用文件粒度描述
       // 「barrel 公开、同目录其它文件私有」。因此元素退到目录粒度，公开面改由 file
@@ -222,36 +238,9 @@ export default tseslint.config(
       'boundaries/files': [
         {
           category: 'novel-barrel',
-          pattern: ['src/lib/novel/index.ts', 'src/lib/novel/*/index.ts'],
-        },
-        {
-          category: 'novel-deferred',
-          pattern: [
-            'src/lib/novel/agent-parser.ts',
-            'src/lib/novel/agent-tools.ts',
-            'src/lib/novel/canon-dual-write.ts',
-            'src/lib/novel/chapter-ingest.ts',
-            'src/lib/novel/context-engine.ts',
-            'src/lib/novel/consensus-writing.ts',
-            'src/lib/novel/de-ai-adapter.ts',
-            'src/lib/novel/deep-chapter-generation.ts',
-            'src/lib/novel/delete-source-memory.ts',
-            'src/lib/novel/memory-center.ts',
-            'src/lib/novel/project-meta.ts',
-            'src/lib/novel/residual-campaign.ts',
-            'src/lib/novel/review-adapter.ts',
-            'src/lib/novel/search-adapter.ts',
-            // G3（TASK-004）：批量提取扫库/范围选择/队列。UI（知识树 / 图谱右键）与
-            // sidebar-panel-import 的批量通道一律 `await import()` 按需加载——走 barrel
-            // 会把整张 novel 模块图拖进延迟路径（见上方 T18 决策）。故登记为受控延迟叶子。
-            'src/lib/novel/snapshot-scanner.ts',
-            'src/lib/novel/book-analysis/analysis-engine.ts',
-            'src/lib/novel/book-analysis/character-disk-store.ts',
-            'src/lib/novel/book-analysis/character-extraction-engine.ts',
-            'src/lib/novel/book-analysis/character-llm-recognizer.ts',
-            'src/lib/novel/book-analysis/simple-extraction-engine.ts',
-            'src/lib/novel/book-analysis/skill-generator.ts',
-          ],
+          // D3.3 架构收口：顶层 god-barrel (src/lib/novel/index.ts) 已彻底移除，仅保留轻量化领域子入口。
+          // D3.1 架构收口：原 novel-deferred 白名单已彻底清零（21 -> 0）并移除，由 check-boundaries.mjs C17 锁死上限为 0。
+          pattern: ['src/lib/novel/*/index.ts'],
         },
         {
           category: 'novel-port',
@@ -314,7 +303,7 @@ export default tseslint.config(
                 {
                   to: {
                     element: { type: 'novel' },
-                    file: { categories: ['novel-barrel', 'novel-deferred', 'novel-port'] },
+                    file: { categories: ['novel-barrel', 'novel-port'] },
                   },
                 },
                 { to: { element: { type: 'novel' } }, dependency: { kind: 'type' } },
@@ -339,7 +328,7 @@ export default tseslint.config(
                 {
                   to: {
                     element: { type: 'novel' },
-                    file: { categories: ['novel-barrel', 'novel-deferred', 'novel-port'] },
+                    file: { categories: ['novel-barrel', 'novel-port'] },
                   },
                 },
               ],
@@ -369,7 +358,7 @@ export default tseslint.config(
                 {
                   to: {
                     element: { type: 'novel' },
-                    file: { categories: ['novel-barrel', 'novel-deferred'] },
+                    file: { categories: ['novel-barrel'] },
                   },
                 },
               ],

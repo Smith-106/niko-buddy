@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
 import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
-import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel"
+import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel/chapter"
 import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { toErrorMessage } from "@/lib/utils"
@@ -247,152 +247,9 @@ export function SnapshotDiffModal({ open, original, modified, onClose }: Snapsho
   )
 }
 
-export function SnapshotViewer({ projectPath, chapterNumber, onClose }: SnapshotViewerProps) {
+function SnapshotReadOnlyBody({ data }: { data: ChapterSnapshot }) {
   const { t } = useTranslation()
-  const [snapshot, setSnapshot] = useState<ChapterSnapshot | null>(null)
-  const [draft, setDraft] = useState<ChapterSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [showJson, setShowJson] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [showHistory, setShowHistory] = useState(false)
-  const [history, setHistory] = useState<SnapshotHistoryEntry[]>([])
-  const [restoring, setRestoring] = useState(false)
-  const [saveMessage, setSaveMessage] = useState("")
-  // TASK-303 版本对比状态：open 时渲染 SnapshotDiffModal，original=历史快照 JSON 文本。
-  const [diffState, setDiffState] = useState<{ open: boolean; original: string }>({ open: false, original: "" })
-
-  // TASK-LE-5 (ISS-20260715-001): 迁移到 @radix-ui/react-dialog。
-  // Radix 内建：role=dialog/aria-modal、Escape 关闭、focus trap、scroll lock、
-  // 背景 aria-hidden(inert)。对比模态打开时它是更高层：Escape/遮罩点击只关对比，
-  // 不再需要手写分流；焦点恢复在渲染期记录、卸载时归还（WCAG 2.4.3/3.2.1）。
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
-  if (previouslyFocusedRef.current === null && typeof document !== "undefined") {
-    previouslyFocusedRef.current = document.activeElement as HTMLElement | null
-  }
-  useEffect(() => {
-    return () => {
-      previouslyFocusedRef.current?.focus()
-    }
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setEditing(false)
-    setSaveMessage("")
-    loadSnapshot(projectPath, chapterNumber)
-      .then((data) => {
-        if (!cancelled) {
-          setSnapshot(data)
-          setDraft(data)
-          setLoading(false)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoading(false)
-      })
-    listSnapshotHistory(projectPath, chapterNumber)
-      .then((items) => {
-        if (!cancelled) setHistory(items)
-      })
-      .catch(() => {
-        if (!cancelled) setHistory([])
-      })
-    return () => { cancelled = true }
-  }, [projectPath, chapterNumber]
-  )
-
-  const refreshHistory = async () => {
-    setHistory(await listSnapshotHistory(projectPath, chapterNumber))
-  }
-
-  const startEditing = (target: ChapterSnapshot) => {
-    setDraft(target)
-    setEditing(true)
-    setSaveMessage("")
-  }
-
-  const cancelEditing = () => {
-    setDraft(snapshot)
-    setEditing(false)
-    setSaveMessage("")
-  }
-
-  const saveEditing = async (targetDraft: ChapterSnapshot) => {
-    /* v8 ignore next */
-    if (saving) return
-    setSaving(true)
-    setSaveMessage("")
-    try {
-      const result = await syncSnapshotToMemory(projectPath, targetDraft)
-      // P2-IMP-08：driftSuspected 非空 → 保存成功文案追加「N 类记忆未同步，建议执行全量重建」
-      // + 触发 IMP-06 告警通道（正常无漂移不追加、不告警）。
-      const driftSuspected = result.driftSuspected ?? []
-      const updatedSnapshot = { ...targetDraft, memorySyncedAt: result.memorySyncedAt }
-      await refreshHistory()
-      setSnapshot(updatedSnapshot)
-      setDraft(updatedSnapshot)
-      setEditing(false)
-      const successMessage = t("novel.snapshot.syncMemorySuccess", { count: result.writtenEntityPaths.length })
-      setSaveMessage(
-        driftSuspected.length > 0
-          ? `${successMessage} ${driftSuspected.length} 类记忆未同步，建议执行全量重建`
-          : successMessage,
-      )
-      if (driftSuspected.length > 0) {
-        void triggerTruthFoldDriftAlarm(projectPath)
-      }
-    } catch (err) {
-      const message = toErrorMessage(err)
-      setSaveMessage(`保存失败：${message}`)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const restoreHistory = async (entry: SnapshotHistoryEntry) => {
-    /* v8 ignore next */
-    if (restoring || saving) return
-    if (!(await requestConfirm("恢复历史快照会恢复快照内容，并自动重建小说记忆。是否继续？"))) return
-    setRestoring(true)
-    setSaveMessage("")
-    try {
-      const restored = await restoreSnapshotHistory(projectPath, chapterNumber, entry.fileName)
-      setSnapshot(restored)
-      setDraft(restored)
-      setEditing(false)
-      await refreshHistory()
-      setSaveMessage("已恢复历史快照，并自动重建小说记忆。")
-    } catch (err) {
-      const message = toErrorMessage(err)
-      setSaveMessage(`恢复失败：${message}`)
-    } finally {
-      setRestoring(false)
-    }
-  }
-
-  // TASK-303: 历史条目无 content 字段，按 entry.path readFile 读取历史 JSON，
-  // 解析后重排为 2 空格缩进，与当前快照文本（JSON.stringify(snapshot, null, 2)）做只读 diff。
-  const compareHistory = async (entry: SnapshotHistoryEntry) => {
-    /* v8 ignore next */
-    if (restoring || saving) return
-    setSaveMessage("")
-    try {
-      const raw = await readFile(entry.path)
-      setDiffState({ open: true, original: JSON.stringify(JSON.parse(raw), null, 2) })
-    } catch (err) {
-      const message = toErrorMessage(err)
-      setSaveMessage(`对比失败：${message}`)
-    }
-  }
-
-  const patchDraft = (updater: (current: ChapterSnapshot) => ChapterSnapshot) => {
-    /* v8 ignore next */
-    setDraft((current) => (current ? updater(current) : current))
-  }
-
-  const renderReadOnly = (data: ChapterSnapshot) => (
+  return (
     <div className="space-y-2">
       <TextSection title={t("novel.snapshot.summary")} content={data.summary} />
       {data.povCharacter ? <TextSection title={t("novel.snapshot.pov")} content={data.povCharacter} /> : null}
@@ -413,8 +270,17 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       <Section title={t("novel.snapshot.graphRelationEdges")} items={data.graphEdges} />
     </div>
   )
+}
 
-  const renderEditor = (data: ChapterSnapshot) => (
+function SnapshotEditorBody({
+  data,
+  patchDraft,
+}: {
+  data: ChapterSnapshot
+  patchDraft: (updater: (current: ChapterSnapshot) => ChapterSnapshot) => void
+}) {
+  const { t } = useTranslation()
+  return (
     <div className="space-y-2">
       <EditableTextSection title={t("novel.snapshot.summary")} value={data.summary} onChange={(value) => patchDraft((c) => updateTextField(c, "summary", value))} />
       <EditablePovSection value={data.povCharacter ?? ""} onChange={(value) => patchDraft((c) => updateTextField(c, "povCharacter", value))} />
@@ -435,155 +301,267 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
       <EditableListSection title={t("novel.snapshot.graphRelationEdges")} value={data.graphEdges} onChange={(value) => patchDraft((c) => updateListField(c, "graphEdges", value))} />
     </div>
   )
+}
 
+function SnapshotViewerHeader({
+  chapterNumber, snapshot, loading, saveMessage, editing, draft, saving, restoring,
+  onToggleHistory, onSave, onCancelEdit, onStartEdit, onClose,
+}: {
+  chapterNumber: number
+  snapshot: ChapterSnapshot | null
+  loading: boolean
+  saveMessage: string
+  editing: boolean
+  draft: ChapterSnapshot | null
+  saving: boolean
+  restoring: boolean
+  onToggleHistory: () => void
+  onSave: (draft: ChapterSnapshot) => void
+  onCancelEdit: () => void
+  onStartEdit: (snapshot: ChapterSnapshot) => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
   return (
-    <DialogRoot
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose()
-      }}
-    >
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <DialogContent
-        asChild
-        aria-describedby={undefined}
-        aria-modal={true}
-        onOpenAutoFocus={(event) => {
-          // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement).focus()
-        }}
-      >
-      <div className="flex max-h-[80vh] w-[min(720px,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-background elevation-3 outline-none" tabIndex={-1}>
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="min-w-0">
-            <DialogTitle asChild>
-              <h3 className="text-lg font-semibold text-foreground">
-                {chapterNumber < 0 && snapshot?.chapterTitle
-                  ? `${snapshot.chapterTitle}快照`
-                  : t("novel.snapshot.title", { number: chapterNumber })}
-              </h3>
-            </DialogTitle>
-            {snapshot && !loading ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {snapshot.memorySyncedAt
-                  ? t("novel.snapshot.memorySyncedAt", { time: formatSyncTime(snapshot.memorySyncedAt) })
-                  : t("novel.snapshot.notSynced")}
-              </p>
-            ) : null}
-            {saveMessage ? <p className="mt-1 text-xs text-muted-foreground">{saveMessage}</p> : null}
-          </div>
-          <div className="flex items-center gap-2">
-            {snapshot && !loading ? (
+    <div className="flex items-center justify-between border-b border-border px-4 py-3">
+      <div className="min-w-0">
+        <DialogTitle asChild>
+          <h3 className="text-lg font-semibold text-foreground">
+            {chapterNumber < 0 && snapshot?.chapterTitle
+              ? `${snapshot.chapterTitle}快照`
+              : t("novel.snapshot.title", { number: chapterNumber })}
+          </h3>
+        </DialogTitle>
+        {snapshot && !loading ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {snapshot.memorySyncedAt
+              ? t("novel.snapshot.memorySyncedAt", { time: formatSyncTime(snapshot.memorySyncedAt) })
+              : t("novel.snapshot.notSynced")}
+          </p>
+        ) : null}
+        {saveMessage ? <p className="mt-1 text-xs text-muted-foreground">{saveMessage}</p> : null}
+      </div>
+      <div className="flex items-center gap-2">
+        {snapshot && !loading ? (
+          <button
+            type="button" onClick={onToggleHistory} disabled={saving || restoring}
+            title={t("novel.snapshot.historyHint")}
+            className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            历史版本
+          </button>
+        ) : null}
+        {snapshot && !loading ? (
+          editing && draft ? (
+            <>
               <button
-                type="button"
-                onClick={() => setShowHistory((value) => !value)}
-                disabled={saving || restoring}
-                title={t("novel.snapshot.historyHint")}
+                type="button" onClick={() => onSave(draft)} disabled={saving}
                 className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
               >
-                历史版本
+                {saving ? "保存中" : "保存"}
               </button>
-            ) : null}
-            {snapshot && !loading ? (
-              editing && draft ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void saveEditing(draft)}
-                    disabled={saving}
-                    className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {saving ? "保存中" : "保存"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={cancelEditing}
-                    disabled={saving}
-                    className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    取消
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => startEditing(snapshot)}
-                  className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-                >
-                  编辑
-                </button>
-              )
-            ) : null}
-            <button
-              onClick={onClose}
-              aria-label={t("novel.snapshot.close")}
-              className="rounded p-1 text-muted-foreground hover:bg-accent"
-            >
-              <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M4 4l8 8M12 4l-8 8" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 overflow-auto px-4 py-4">
-          {loading ? (
-            <p className="text-sm text-muted-foreground">{t("novel.snapshot.loading")}</p>
-          ) : !snapshot ? (
-            <p className="text-sm text-muted-foreground">{t("novel.snapshot.noSnapshot")}</p>
-          ) : (
-            <>
-              <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
-                这些内容会加入小说记忆与后续上下文。AI 生成新章节时会依托这些摘要、人物状态、角色认知、伏笔和时间线进行续写。如果这里有错误，可能会影响后续剧情连贯性，请在保存前检查并修正。保存后会影响后续上下文中读取的快照内容，但不会自动重建实体页、角色认知、伏笔追踪等衍生记忆。
-              </div>
-              {showHistory ? (
-                <div className="mb-4 rounded-md border border-border bg-muted/30 px-3 py-2">
-                  <div className="mb-2 text-sm font-medium text-foreground">{t("novel.snapshot.history")}</div>
-                  {history.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{t("novel.snapshot.noHistory")}</p>
-                  ) : (
-                    <div className="space-y-2">
-                      {history.map((entry) => (
-                        <HistoryEntryRow
-                          key={entry.fileName}
-                          entry={entry}
-                          disabled={restoring || saving}
-                          restoring={restoring}
-                          onCompare={() => void compareHistory(entry)}
-                          onRestore={() => void restoreHistory(entry)}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-              {editing && draft ? renderEditor(draft) : renderReadOnly(snapshot)}
-              <div className="border-t border-border pt-2">
-                <button
-                  onClick={() => setShowJson(!showJson)}
-                  className="text-xs text-muted-foreground hover:text-foreground"
-                >
-                  {showJson ? "▲ " : "▼ "}{t("novel.snapshot.jsonDetails")}
-                </button>
-                {showJson && (
-                  <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
-                    {JSON.stringify(editing && draft ? draft : snapshot, null, 2)}
-                  </pre>
-                )}
-              </div>
+              <button
+                type="button" onClick={onCancelEdit} disabled={saving}
+                className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                取消
+              </button>
             </>
-          )}
-        </div>
+          ) : (
+            <button
+              type="button" onClick={() => onStartEdit(snapshot)}
+              className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
+            >
+              编辑
+            </button>
+          )
+        ) : null}
+        <button onClick={onClose} aria-label={t("novel.snapshot.close")} className="rounded p-1 text-muted-foreground hover:bg-accent">
+          <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
       </div>
-      </DialogContent>
-      <SnapshotDiffModal
-        open={diffState.open}
-        original={diffState.original}
-        modified={snapshot ? JSON.stringify(snapshot, null, 2) : ""}
-        onClose={() => setDiffState((value) => ({ ...value, open: false }))}
-      />
     </div>
+  )
+}
+
+function SnapshotHistorySection({
+  history, restoring, saving, onCompare, onRestore,
+}: {
+  history: SnapshotHistoryEntry[]
+  restoring: boolean
+  saving: boolean
+  onCompare: (entry: SnapshotHistoryEntry) => void
+  onRestore: (entry: SnapshotHistoryEntry) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="mb-4 rounded-md border border-border bg-muted/30 px-3 py-2">
+      <div className="mb-2 text-sm font-medium text-foreground">{t("novel.snapshot.history")}</div>
+      {history.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t("novel.snapshot.noHistory")}</p>
+      ) : (
+        <div className="space-y-2">
+          {history.map((entry) => (
+            <HistoryEntryRow
+              key={entry.fileName} entry={entry} disabled={restoring || saving} restoring={restoring}
+              onCompare={() => onCompare(entry)} onRestore={() => onRestore(entry)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function SnapshotViewer({ projectPath, chapterNumber, onClose }: SnapshotViewerProps) {
+  const { t } = useTranslation()
+  const [snapshot, setSnapshot] = useState<ChapterSnapshot | null>(null)
+  const [draft, setDraft] = useState<ChapterSnapshot | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [showJson, setShowJson] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
+  const [history, setHistory] = useState<SnapshotHistoryEntry[]>([])
+  const [restoring, setRestoring] = useState(false)
+  const [saveMessage, setSaveMessage] = useState("")
+  const [diffState, setDiffState] = useState<{ open: boolean; original: string }>({ open: false, original: "" })
+
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
+  if (previouslyFocusedRef.current === null && typeof document !== "undefined") {
+    previouslyFocusedRef.current = document.activeElement as HTMLElement | null
+  }
+  useEffect(() => () => { previouslyFocusedRef.current?.focus() }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setEditing(false)
+    setSaveMessage("")
+    loadSnapshot(projectPath, chapterNumber)
+      .then((data) => { if (!cancelled) { setSnapshot(data); setDraft(data); setLoading(false) } })
+      .catch(() => { if (!cancelled) setLoading(false) })
+    listSnapshotHistory(projectPath, chapterNumber)
+      .then((items) => { if (!cancelled) setHistory(items) })
+      .catch(() => { if (!cancelled) setHistory([]) })
+    return () => { cancelled = true }
+  }, [projectPath, chapterNumber])
+
+  const refreshHistory = async () => setHistory(await listSnapshotHistory(projectPath, chapterNumber))
+  const startEditing = (target: ChapterSnapshot) => { setDraft(target); setEditing(true); setSaveMessage("") }
+  const cancelEditing = () => { setDraft(snapshot); setEditing(false); setSaveMessage("") }
+
+  const saveEditing = async (targetDraft: ChapterSnapshot) => {
+    setSaving(true)
+    setSaveMessage("")
+    try {
+      const result = await syncSnapshotToMemory(projectPath, targetDraft)
+      const driftSuspected = result.driftSuspected ?? []
+      const updatedSnapshot = { ...targetDraft, memorySyncedAt: result.memorySyncedAt }
+      await refreshHistory()
+      setSnapshot(updatedSnapshot)
+      setDraft(updatedSnapshot)
+      setEditing(false)
+      const successMessage = t("novel.snapshot.syncMemorySuccess", { count: result.writtenEntityPaths.length })
+      setSaveMessage(
+        driftSuspected.length > 0
+          ? `${successMessage} ${driftSuspected.length} 类记忆未同步，建议执行全量重建`
+          : successMessage,
+      )
+      if (driftSuspected.length > 0) void triggerTruthFoldDriftAlarm(projectPath)
+    } catch (err) {
+      setSaveMessage(`保存失败：${toErrorMessage(err)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const restoreHistory = async (entry: SnapshotHistoryEntry) => {
+    if (!(await requestConfirm("恢复历史快照会恢复快照内容，并自动重建小说记忆。是否继续？"))) return
+    setRestoring(true)
+    setSaveMessage("")
+    try {
+      const restored = await restoreSnapshotHistory(projectPath, chapterNumber, entry.fileName)
+      setSnapshot(restored)
+      setDraft(restored)
+      setEditing(false)
+      await refreshHistory()
+      setSaveMessage("已恢复历史快照，并自动重建小说记忆。")
+    } catch (err) {
+      setSaveMessage(`恢复失败：${toErrorMessage(err)}`)
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  const compareHistory = async (entry: SnapshotHistoryEntry) => {
+    setSaveMessage("")
+    try {
+      const raw = await readFile(entry.path)
+      setDiffState({ open: true, original: JSON.stringify(JSON.parse(raw), null, 2) })
+    } catch (err) {
+      setSaveMessage(`对比失败：${toErrorMessage(err)}`)
+    }
+  }
+
+  const patchDraft = (updater: (current: ChapterSnapshot) => ChapterSnapshot) => {
+    setDraft((current) => updater(current!))
+  }
+
+  return (
+    <DialogRoot open onOpenChange={(next) => { if (!next) onClose() }}>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+        <DialogContent
+          asChild aria-describedby={undefined} aria-modal={true}
+          onOpenAutoFocus={(event) => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}
+        >
+          <div className="flex max-h-[80vh] w-[min(720px,calc(100vw-2rem))] flex-col rounded-lg border border-border bg-background elevation-3 outline-none" tabIndex={-1}>
+            <SnapshotViewerHeader
+              chapterNumber={chapterNumber} snapshot={snapshot} loading={loading} saveMessage={saveMessage}
+              editing={editing} draft={draft} saving={saving} restoring={restoring}
+              onToggleHistory={() => setShowHistory((v) => !v)} onSave={(d) => void saveEditing(d)}
+              onCancelEdit={cancelEditing} onStartEdit={startEditing} onClose={onClose}
+            />
+            <div className="flex-1 overflow-auto px-4 py-4">
+              {loading ? (
+                <p className="text-sm text-muted-foreground">{t("novel.snapshot.loading")}</p>
+              ) : !snapshot ? (
+                <p className="text-sm text-muted-foreground">{t("novel.snapshot.noSnapshot")}</p>
+              ) : (
+                <>
+                  <div className="mb-4 rounded-md border border-warning/45 bg-warning/15 px-3 py-2 text-sm text-warning-foreground">
+                    这些内容会加入小说记忆与后续上下文。AI 生成新章节时会依托这些摘要、人物状态、角色认知、伏笔和时间线进行续写。如果这里有错误，可能会影响后续剧情连贯性，请在保存前检查并修正。保存后会影响后续上下文中读取的快照内容，但不会自动重建实体页、角色认知、伏笔追踪等衍生记忆。
+                  </div>
+                  {showHistory ? (
+                    <SnapshotHistorySection
+                      history={history} restoring={restoring} saving={saving}
+                      onCompare={(entry) => void compareHistory(entry)} onRestore={(entry) => void restoreHistory(entry)}
+                    />
+                  ) : null}
+                  {editing && draft ? <SnapshotEditorBody data={draft} patchDraft={patchDraft} /> : <SnapshotReadOnlyBody data={snapshot} />}
+                  <div className="border-t border-border pt-2">
+                    <button onClick={() => setShowJson(!showJson)} className="text-xs text-muted-foreground hover:text-foreground">
+                      {showJson ? "▲ " : "▼ "}{t("novel.snapshot.jsonDetails")}
+                    </button>
+                    {showJson && (
+                      <pre className="mt-2 max-h-[200px] overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs text-muted-foreground">
+                        {JSON.stringify(editing && draft ? draft : snapshot, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+        <SnapshotDiffModal
+          open={diffState.open} original={diffState.original}
+          modified={snapshot ? JSON.stringify(snapshot, null, 2) : ""}
+          onClose={() => setDiffState((value) => ({ ...value, open: false }))}
+        />
+      </div>
     </DialogRoot>
   )
 }

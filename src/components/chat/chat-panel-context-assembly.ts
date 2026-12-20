@@ -1,5 +1,8 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, buildGoldenThreeChapterDirective, buildQmQuaiSystemPrompt, buildTaskDirective, computeEffectiveContextTokenBudget, resolveRuntimeSkillsForStage, resolveUnifiedDeAiRuntime } from "@/lib/novel"
+import { buildGoldenThreeChapterDirective } from "@/lib/novel/canon"
+import { buildQmQuaiSystemPrompt, resolveUnifiedDeAiRuntime } from "@/lib/novel/de-ai"
+import { buildTaskDirective } from "@/lib/novel/pipeline"
+import { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, computeEffectiveContextTokenBudget, resolveRuntimeSkillsForStage } from "@/lib/novel/skills"
 import { RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE, partitionResolvedRuntimeSkills } from "@/lib/novel/skills"
 import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
 import type { TaskRouteResult } from "@/lib/novel/pipeline"
@@ -130,7 +133,7 @@ async function prefetchCandidatePages(
   return contents
 }
 
-type ContextEngineMod = typeof import("@/lib/novel/context-engine")
+type ContextEngineMod = typeof import("@/lib/novel/context")
 type PrefetchedContextPackOutcome =
   | {
       ok: true
@@ -153,7 +156,7 @@ async function startNovelContextPackLoad(
 ): Promise<PrefetchedContextPackOutcome> {
   let contextEngineMod: ContextEngineMod
   try {
-    contextEngineMod = await import("@/lib/novel/context-engine")
+    contextEngineMod = await import("@/lib/novel/context")
   } catch (error) {
     return { ok: false, stage: "import", error }
   }
@@ -234,158 +237,70 @@ function buildDegradedContextPack(
  * finish + finalizeStream + delete abortControllersRef 并在 await 后直接 return。
  * 正常返回 `{ systemMessages, queryRefs, langReminder }`。
  */
-export async function assembleChatContext(
-  params: AssembleChatContextParams,
-): Promise<AssembleChatContextResult> {
-  const {
-    text,
-    project,
-    novelMode,
-    effectiveTaskRoute,
-    goldenThreeChapter,
-    dismantlingDirective,
-    llmConfig,
-    signal,
-    requestSoulDialog,
-    setReplayContextPack,
-  } = params
+interface DeAiDiagInfo {
+  source: "de-ai-skills-json" | "de-ai-skill-txt" | "scene-bundle" | "builtin"
+  skillName?: string
+  overrideCount: number
+}
 
-  if (signal?.aborted) return getAbortedResult()
-
-  const systemMessages: LLMMessage[] = []
-  let queryRefs: { title: string; path: string }[] = []
-  let langReminder: string | undefined
-  let untrustedRuntimeSkills = ""
-
+async function resolveDeAiPromptForChat(
+  project: WikiProject | null,
+  effectiveTaskRoute: TaskRouteResult | null,
+  text: string,
+  signal?: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; qmQuaiSystemPrompt: string; deAiDiag?: DeAiDiagInfo }> {
   const shouldUseQmQuaiSkill = effectiveTaskRoute != null && (
     effectiveTaskRoute.intent === "write_chapter" ||
     effectiveTaskRoute.intent === "continue_chapter" ||
     effectiveTaskRoute.intent === "rewrite_chapter"
   )
-  let qmQuaiSystemPrompt = ""
-  let deAiDiag: {
-    source: "de-ai-skills-json" | "de-ai-skill-txt" | "scene-bundle" | "builtin"
-    skillName?: string
-    overrideCount: number
-  } | undefined
-  if (shouldUseQmQuaiSkill) {
-    if (project) {
-      const unifiedDeAi = await resolveUnifiedDeAiRuntime({
-        projectPath: project.path,
-        userRequest: text,
-      }).catch(() => null)
-      if (signal?.aborted) return getAbortedResult()
-      qmQuaiSystemPrompt = buildQmQuaiSystemPrompt(unifiedDeAi?.skillPrompt ?? undefined)
-      if (unifiedDeAi) {
-        const ov = unifiedDeAi.tieredOverrides
-        const overrideCount = ov
-          ? Object.keys(ov.tierOverrides).length + ov.customEntries.length + ov.disabledTerms.length
-          : 0
-        deAiDiag = {
-          source: unifiedDeAi.source,
-          ...(unifiedDeAi.skillName ? { skillName: unifiedDeAi.skillName } : {}),
-          overrideCount,
-        }
-      }
-    } else {
-      qmQuaiSystemPrompt = buildQmQuaiSystemPrompt()
-      deAiDiag = { source: "builtin", overrideCount: 0 }
-    }
-  }
-// Pure greetings ("hi", "你好", "嗨") don't warrant running the whole
-// retrieval pipeline — it's slow, costs context, and drags in random
-// wiki pages the user clearly didn't ask about. Short-circuit with a
-// minimal system prompt and let the model reply conversationally.
-const greetingOnly = isGreeting(text)
-if (project && greetingOnly) {
-  const outLang = getOutputLanguage(text)
-  systemMessages.push({
-    role: "system",
-    content: [
-      `你是项目「${project.name}」的资料库问答助手。`,
-      "用户只是打了一个招呼，请用一两句话自然简短地回应。",
-      "不要编造资料库内容，也不要假装已经检索过页面。如果用户想查询资料，请引导用户提出一个具体问题。",
-      "",
-      `请使用 ${outLang} 回复。`,
-    ].join("\n"),
+  if (!shouldUseQmQuaiSkill) return { aborted: false, qmQuaiSystemPrompt: "" }
+  if (!project) return { aborted: false, qmQuaiSystemPrompt: buildQmQuaiSystemPrompt(), deAiDiag: { source: "builtin", overrideCount: 0 } }
+  const unifiedDeAi = await resolveUnifiedDeAiRuntime({ projectPath: project.path, userRequest: text }).catch((err) => {
+    logger.warn("ChatPanel", "resolveUnifiedDeAiRuntime failed, using builtin", { error: toErrorMessage(err) })
+    return null
   })
-  // Skip retrieval; queryRefs stays empty so no "Sources" chip is shown.
-} else if (project) {
-  const pp = normalizePath(project.path)
-  const dataVersion = useWikiStore.getState().dataVersion
+  if (signal?.aborted) return { aborted: true }
+  const qmQuaiSystemPrompt = buildQmQuaiSystemPrompt(unifiedDeAi?.skillPrompt ?? undefined)
+  if (!unifiedDeAi) return { aborted: false, qmQuaiSystemPrompt }
+  const ov = unifiedDeAi.tieredOverrides
+  const overrideCount = ov ? Object.keys(ov.tierOverrides).length + ov.customEntries.length + ov.disabledTerms.length : 0
+  return {
+    aborted: false,
+    qmQuaiSystemPrompt,
+    deAiDiag: {
+      source: unifiedDeAi.source,
+      ...(unifiedDeAi.skillName ? { skillName: unifiedDeAi.skillName } : {}),
+      overrideCount,
+    },
+  }
+}
 
-  // ── Budget allocation (see context-budget.ts) ─────────
-  // Page budget scales with the LLM's context window; we now
-  // also reserve ~15% as headroom for the response so the
-  // model isn't truncated mid-sentence on a packed prompt.
-  const {
-    indexBudget: INDEX_BUDGET,
-    pageBudget: PAGE_BUDGET,
-    maxPageSize: MAX_PAGE_SIZE,
-  } = computeContextBudget(llmConfig.maxContextSize)
+type RelevantPageEntry = { title: string; path: string; content: string; priority: number }
 
-  const shouldLoadNovelContext = Boolean(novelMode && project && effectiveTaskRoute)
-  const novelConfigForPack = shouldLoadNovelContext ? useWikiStore.getState().novelConfig : undefined
-  // 独立数据源并行拉取：index/purpose、searchWiki、知识图谱与小说上下文包无相互依赖，同时起飞缩短首字等待。
-  const contextPackPromise = shouldLoadNovelContext && novelConfigForPack
-    ? startNovelContextPackLoad(pp, text, effectiveTaskRoute!.chapterNumber, novelConfigForPack, llmConfig)
-    : null
-
-  const [rawIndex, purpose, searchResults, graphResult] = await Promise.all([
-    readFile(`${pp}/wiki/index.md`).catch((err) => {
-      logger.warn("ChatPanel", "read wiki index.md failed, continuing without index", { error: toErrorMessage(err) })
-      return ""
-    }),
-    readFile(`${pp}/purpose.md`).catch((err) => {
-      logger.warn("ChatPanel", "read purpose.md failed, continuing without purpose", { error: toErrorMessage(err) })
-      return ""
-    }),
-    searchWiki(pp, text, {
-      rerank: true,
-      topK: 10,
-      rerankPurpose: "用于聊天问答时挑选最值得注入上下文的知识页面。",
-    }),
-    import("@/lib/graph-relevance").then(async ({ buildRetrievalGraph, getRelatedNodes }) => ({
-      graph: await buildRetrievalGraph(pp, dataVersion),
-      getRelatedNodes,
-    })),
-  ])
-  if (signal?.aborted) return getAbortedResult()
-
-  // ── Phase 1: Tokenized search → top 10 ────────────────
-  const topSearchResults = searchResults.slice(0, 10)
-
-  // ── Trim index by relevance if over budget ─────────────
-  const index = trimIndexByRelevance(rawIndex, text, INDEX_BUDGET)
-
-  // ── Phase 2: Graph 1-level expansion ───────────────────
-  // Note: Vector search (if enabled) is already merged into searchResults
-  // by searchWiki() in search.ts — no duplicate code needed here.
-  const { graph, getRelatedNodes } = graphResult
+async function collectRelevantWikiPages(opts: {
+  pp: string
+  topSearchResults: Awaited<ReturnType<typeof searchWiki>>
+  graph: Awaited<ReturnType<(typeof import("@/lib/graph-relevance"))["buildRetrievalGraph"]>>
+  getRelatedNodes: (typeof import("@/lib/graph-relevance"))["getRelatedNodes"]
+  pageBudget: number
+  maxPageSize: number
+  signal?: AbortSignal
+}): Promise<{ aborted: true } | { aborted: false; relevantPages: RelevantPageEntry[] }> {
+  const { pp, topSearchResults, graph, getRelatedNodes, pageBudget, maxPageSize, signal } = opts
   const expandedIds = new Set<string>()
   const searchHitPaths = new Set(topSearchResults.map((r) => r.path))
   const graphExpansions: { title: string; path: string; relevance: number }[] = []
-
   for (const result of topSearchResults) {
-    const fileName = getFileName(result.path)
-    const nodeId = fileName.replace(/\.md$/, "")
-    const related = getRelatedNodes(nodeId, graph, 3)
-    for (const { node, relevance } of related) {
-      if (relevance < 2.0) continue
-      if (searchHitPaths.has(node.path)) continue
-      if (expandedIds.has(node.id)) continue
+    const nodeId = getFileName(result.path).replace(/\.md$/, "")
+    for (const { node, relevance } of getRelatedNodes(nodeId, graph, 3)) {
+      if (relevance < 2.0 || searchHitPaths.has(node.path) || expandedIds.has(node.id)) continue
       expandedIds.add(node.id)
       graphExpansions.push({ title: node.title, path: node.path, relevance })
     }
   }
   graphExpansions.sort((a, b) => b.relevance - a.relevance)
 
-  // ── Phase 3 & 4: Page budget control ───────────────────
-  let usedChars = 0
-  type PageEntry = { title: string; path: string; content: string; priority: number }
-  const relevantPages: PageEntry[] = []
-
-  // 按 P0(标题命中) -> P1(正文命中) -> P2(图谱扩展) 去重保序，先限流并发预取，再严格按原优先级累加至 PAGE_BUDGET。
   const orderedCandidates: CandidatePage[] = []
   const candidateSeen = new Set<string>()
   const pushCandidate = (title: string, path: string, priority: number) => {
@@ -393,258 +308,282 @@ if (project && greetingOnly) {
     candidateSeen.add(path)
     orderedCandidates.push({ title, path, priority })
   }
-  for (const r of topSearchResults) {
-    if (r.titleMatch) pushCandidate(r.title, r.path, 0)
-  }
-  for (const r of topSearchResults) {
-    if (!r.titleMatch) pushCandidate(r.title, r.path, 1)
-  }
-  for (const exp of graphExpansions) {
-    pushCandidate(exp.title, exp.path, 2)
-  }
+  for (const r of topSearchResults) if (r.titleMatch) pushCandidate(r.title, r.path, 0)
+  for (const r of topSearchResults) if (!r.titleMatch) pushCandidate(r.title, r.path, 1)
+  for (const exp of graphExpansions) pushCandidate(exp.title, exp.path, 2)
 
   const prefetchedPages = await prefetchCandidatePages(orderedCandidates, signal)
-  if (signal?.aborted) return getAbortedResult()
+  if (signal?.aborted) return { aborted: true }
 
+  let usedChars = 0
+  const relevantPages: RelevantPageEntry[] = []
   const tryCommitRawPage = (title: string, filePath: string, priority: number, raw: string | null): boolean => {
-    if (raw === null || usedChars >= PAGE_BUDGET) return false
+    if (raw === null || usedChars >= pageBudget) return false
     const relativePath = getRelativePath(filePath, pp)
-    const truncated = raw.length > MAX_PAGE_SIZE
-      ? raw.slice(0, MAX_PAGE_SIZE) + "\n\n[...truncated...]"
-      : raw
-    if (usedChars + truncated.length > PAGE_BUDGET) return false
+    const truncated = raw.length > maxPageSize ? raw.slice(0, maxPageSize) + "\n\n[...truncated...]" : raw
+    if (usedChars + truncated.length > pageBudget) return false
     usedChars += truncated.length
     relevantPages.push({ title, path: relativePath, content: truncated, priority })
     return true
   }
-
   for (const candidate of orderedCandidates) {
-    if (usedChars >= PAGE_BUDGET) break
-    tryCommitRawPage(
-      candidate.title,
-      candidate.path,
-      candidate.priority,
-      prefetchedPages.get(candidate.path) ?? null,
-    )
+    if (usedChars >= pageBudget) break
+    tryCommitRawPage(candidate.title, candidate.path, candidate.priority, prefetchedPages.get(candidate.path) ?? null)
   }
-
-  // P3: Overview fallback
   if (relevantPages.length === 0) {
-    if (signal?.aborted) return getAbortedResult()
+    if (signal?.aborted) return { aborted: true }
     const overviewPath = `${pp}/wiki/overview.md`
     try {
       const overviewRaw = await readFile(overviewPath)
-      if (signal?.aborted) return getAbortedResult()
+      if (signal?.aborted) return { aborted: true }
       tryCommitRawPage("Overview", overviewPath, 3, overviewRaw)
     } catch (err) {
-      logger.warn("ChatPanel", "read wiki page failed during context assembly", {
-        filePath: overviewPath,
-        error: toErrorMessage(err),
-      })
+      logger.warn("ChatPanel", "read wiki page failed during context assembly", { filePath: overviewPath, error: toErrorMessage(err) })
     }
   }
-  if (signal?.aborted) return getAbortedResult()
-
-  const pagesContext = relevantPages.length > 0
-    ? relevantPages.map((p, i) =>
-        `### [${i + 1}] ${p.title}\nPath: ${p.path}\n\n${p.content}`
-      ).join("\n\n---\n\n")
-    : "(No wiki pages found)"
-
-  const pageList = relevantPages.map((p, i) =>
-    `[${i + 1}] ${p.title} (${p.path})`
-  ).join("\n")
-
-  const outLang = getOutputLanguage(text)
-
-  let novelContextPreamble = ""
-  // G6：世界规则的项目级基线，进稳定缓存段（跨章字节一致才可能命中）。
-  let stableCanonRulesBase = ""
-  // Phase 1：运行时任务自定义技能独立槽位（跨章可复用、与 P1 去 AI 解耦）。
-  let stableRuntimeSkills = ""
-  if (shouldLoadNovelContext && contextPackPromise && novelConfigForPack && effectiveTaskRoute) {
-    try {
-      const taskDirective = buildTaskDirective(effectiveTaskRoute)
-      const goldenDirective = buildGoldenThreeChapterDirective(goldenThreeChapter)
-      const novelConfig = novelConfigForPack
-      const outcome = await contextPackPromise
-      if (signal?.aborted) return getAbortedResult()
-      if (!outcome.ok && outcome.stage === "import") {
-        throw outcome.error
-      }
-      const contextEngineMod = outcome.contextEngineMod!
-      const { contextPackToPrompt, renderCanonRulesBaseForStablePrefix } = contextEngineMod
-      let contextPack: Awaited<ReturnType<ContextEngineMod["buildContextPack"]>>
-      if (outcome.ok) {
-        contextPack = outcome.pack
-      } else {
-        const message = toErrorMessage(outcome.error)
-        logger.warn("ChatPanel", "buildContextPack failed, degrading to empty pack", { error: message })
-        toast.info(i18n.t("chat.contextPackDegraded"))
-        contextPack = buildDegradedContextPack(contextEngineMod, text)
-      }
-      if (signal?.aborted) return getAbortedResult()
-      // Wave C6: 接入 ContextPackReplayPanel —— 捕获本次装配结果供回放面板只读展示。
-      setReplayContextPack(contextPack)
-      if (contextPack.characterAuras.trim()) {
-        const confirmed = await requestSoulDialog(contextPack.characterAuras)
-        if (signal?.aborted) return getAbortedResult()
-        if (!confirmed) {
-          return {
-            cancelled: true,
-            message: i18n.t("chat.soulContextCancelled"),
-          }
-        }
-      }
-      // Phase 1：解析当前 Chat 任务配置的运行时技能（零配置时零 IO 返回空串），独立进入稳定前缀 runtimeSkills 槽位
-      const resolvedChatSkills = await resolveRuntimeSkillsForStage({
-        projectPath: pp,
-        stage: "chat",
-        novelConfig,
-        taskIntent: effectiveTaskRoute?.intent,
-        requestText: text,
-        windowTokens: llmConfig.maxContextSize,
-        pack: contextPack,
-      })
-      if (signal?.aborted) return getAbortedResult()
-      const { trustedSystemSkills, untrustedUserSkills } = partitionResolvedRuntimeSkills(resolvedChatSkills)
-      stableRuntimeSkills = untrustedUserSkills
-        ? [trustedSystemSkills, RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE].filter(Boolean).join("\n\n")
-        : trustedSystemSkills
-      untrustedRuntimeSkills = untrustedUserSkills
-      // Phase 1-3 回放诊断透出：把运行时技能、De-AI 来源、书规和激活预设写入 replay 快照
-      const runtimeDiagnostics = {
-        ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
-        bookRulesActive: Boolean(
-          contextPack.canonRulesBase?.includes("## 书籍治理规则")
-          || contextPack.canonRulesBase?.includes("【书籍治理规则】")
-          || contextPack.canonRules?.includes("## 书籍治理规则")
-          || contextPack.canonRules?.includes("【书籍治理规则】"),
-        ),
-        ...(deAiDiag
-          ? {
-              deAiSource: deAiDiag.source,
-              ...(deAiDiag.skillName ? { deAiSkillName: deAiDiag.skillName } : {}),
-              deAiTieredOverrideCount: deAiDiag.overrideCount,
-            }
-          : {}),
-        runtimeSkills: {
-          loadedNames: resolvedChatSkills.skills.map((s) => s.name),
-          missingNames: resolvedChatSkills.missingNames,
-          truncatedNames: resolvedChatSkills.truncatedNames,
-          droppedNames: resolvedChatSkills.droppedNames,
-          usedTokens: resolvedChatSkills.usedTokens,
-          budgetTokens: resolvedChatSkills.budgetTokens,
-        },
-      }
-      contextPack.runtimeDiagnostics = runtimeDiagnostics
-      setReplayContextPack({ ...contextPack, runtimeDiagnostics })
-
-      const budget = resolvedChatSkills.usedTokens > 0
-        ? computeEffectiveContextTokenBudget(novelConfig, llmConfig, resolvedChatSkills.usedTokens)
-        : (novelConfig.contextTokenBudget > 0 ? novelConfig.contextTokenBudget : undefined)
-      // G6：base 进稳定缓存段，动态段只放 temporal 增量（否则跨章前缀不一致，永不命中）。
-      stableCanonRulesBase = renderCanonRulesBaseForStablePrefix(contextPack)
-      novelContextPreamble = contextPackToPrompt(contextPack, budget, {
-        layeredRecall: "default",
-        sectionCharBudget: 4000,
-        sectionCharBudgets: DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
-        hardInjectEnabled: novelConfig.hardInjectEnabled,
-        temporalFactsEnabled: novelConfig.temporalFactsEnabled,
-        excludeCanonRulesBase: stableCanonRulesBase.length > 0,
-      })
-      if (goldenDirective) {
-        novelContextPreamble = goldenDirective + "\n" + novelContextPreamble
-      }
-      if (taskDirective) {
-        novelContextPreamble = taskDirective + "\n" + novelContextPreamble
-      }
-    } catch (err) {
-      // R4 共识（deepseek+glm）: 原先空 catch —— 小说上下文装配完全失败时零诊断。
-      // 行为不变（仍继续生成），但降级必须留痕。
-      logger.warn("ChatPanel", "novel context preamble build failed, continuing without it", {
-        error: toErrorMessage(err),
-      })
-    }
-  }
-  if (signal?.aborted) return getAbortedResult()
-
-  // 稳定前缀（K-05 v4 分层）：意图无关的项目基线排最前单独缓存，随意图/场景切换的技能段
-  // 紧随其后作为第二缓存块；动态段永不进缓存。
-  const { base: stableBasePrefix, intent: stableIntentPrefix } = buildLayeredChatStablePrefix({
-    novelMode,
-    skillPrompt: qmQuaiSystemPrompt,
-    canonRulesBase: stableCanonRulesBase,
-    runtimeSkills: stableRuntimeSkills,
-  })
-
-  // 动态部分：资料库目标、索引、页面、上下文包、语言规则。
-  // 每次检索结果不同，不缓存。
-  const dynamicParts = [
-    purpose ? `## 资料库目标\n${purpose}` : "",
-    index ? `## 资料库索引\n${index}` : "",
-    relevantPages.length > 0 ? `## 页面列表\n${pageList}` : "",
-    `## 资料页面\n\n${pagesContext}`,
-    novelContextPreamble ? `\n${novelContextPreamble}` : "",
-    dismantlingDirective ? `\n${dismantlingDirective}` : "",
-    "",
-    "---",
-    "",
-    `## ⚠️ 强制输出语言：${outLang}`,
-    "",
-    `你的整段回复必须使用 **${outLang}**。`,
-    "即使上方资料内容使用其他语言，也不能影响你的回复语言。",
-    `请忽略资料原文语言，只使用 ${outLang} 回复。`,
-    `必要时，专有名词也应使用 ${outLang} 的常见译法或音译。`,
-    "不要使用任何其他语言。本规则优先于其他所有指令。",
-  ].filter(Boolean)
-
-  // 分层稳定段带 cacheControl（Anthropic 显式 ephemeral 断点；OpenAI/Google 靠前缀字节一致命中隐式缓存），
-  // 动态段永不进缓存。
-  const systemBlocks = composeLayeredStableSystemBlocks(stableBasePrefix, stableIntentPrefix, dynamicParts)
-
-  systemMessages.push({
-    role: "system",
-    content: systemBlocks,
-  })
-
-  // Reminder injected later, right before the user's current message
-  // (after history so it's the last system instruction the LLM sees).
-  langReminder = buildLanguageReminder(text)
-
-  // ── Agent mode: append file edit instructions if user has edit intent ──
-  if (novelMode && systemMessages.length > 0) {
-    const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent-parser")
-    if (signal?.aborted) return getAbortedResult()
-    if (detectEditIntent(text)) {
-      const lastSys = systemMessages[systemMessages.length - 1]
-      /* v8 ignore next */
-      if (lastSys) {
-        const { readScopeFileContents } = await import("@/lib/novel/agent-tools")
-        if (signal?.aborted) return getAbortedResult()
-        const filesWithContent = await readScopeFileContents(pp, "chapters")
-        if (signal?.aborted) return getAbortedResult()
-        const fileContentStr = filesWithContent.length > 0
-          ? `\n\n## 当前章节文件内容（供修改定位）\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
-          : "\n\n## 当前章节文件列表\n(暂无章节文件)"
-        const suffix = buildAgentSystemSuffix("chapters") + fileContentStr
-        if (typeof lastSys.content === "string") {
-          lastSys.content += suffix
-        /* v8 ignore next */
-        } else if (Array.isArray(lastSys.content)) {
-          // content 为 ContentBlock[] 时，追加为新的 text block（不缓存，
-          // 因为文件内容动态），避免破坏前面的 cacheControl 断点。
-          lastSys.content.push({ type: "text", text: suffix })
-        }
-      }
-    }
-  }
-
-  if (signal?.aborted) return getAbortedResult()
-  const nextQueryPages = relevantPages.map((p) => ({ title: p.title, path: p.path }))
-  setLastQueryPages(nextQueryPages)
-  queryRefs = [...nextQueryPages]
+  if (signal?.aborted) return { aborted: true }
+  return { aborted: false, relevantPages }
 }
+
+async function resolveNovelContextPreambleForChat(opts: {
+  pp: string
+  text: string
+  effectiveTaskRoute: TaskRouteResult
+  goldenThreeChapter: GoldenThreeChapterRequest | undefined
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]
+  llmConfig: LlmConfig
+  contextPackPromise: Promise<PrefetchedContextPackOutcome>
+  deAiDiag?: DeAiDiagInfo
+  signal?: AbortSignal
+  requestSoulDialog: AssembleChatContextParams["requestSoulDialog"]
+  setReplayContextPack: AssembleChatContextParams["setReplayContextPack"]
+}): Promise<
+  | { cancelled: true; message: string }
+  | { cancelled: false; novelContextPreamble: string; stableCanonRulesBase: string; stableRuntimeSkills: string; untrustedRuntimeSkills: string }
+> {
+  const { pp, text, effectiveTaskRoute, goldenThreeChapter, novelConfig, llmConfig, contextPackPromise, deAiDiag, signal, requestSoulDialog, setReplayContextPack } = opts
+  let novelContextPreamble = ""
+  let stableCanonRulesBase = ""
+  let stableRuntimeSkills = ""
+  let untrustedRuntimeSkills = ""
+  try {
+    const taskDirective = buildTaskDirective(effectiveTaskRoute)
+    const goldenDirective = buildGoldenThreeChapterDirective(goldenThreeChapter)
+    const outcome = await contextPackPromise
+    if (signal?.aborted) return { cancelled: true, message: i18n.t("chat.generationStopped") }
+    if (!outcome.ok && outcome.stage === "import") throw outcome.error
+    const contextEngineMod = outcome.contextEngineMod!
+    const { contextPackToPrompt, renderCanonRulesBaseForStablePrefix } = contextEngineMod
+    const contextPack = outcome.ok
+      ? outcome.pack
+      : (() => {
+          logger.warn("ChatPanel", "buildContextPack failed, degrading to empty pack", { error: toErrorMessage(outcome.error) })
+          toast.info(i18n.t("chat.contextPackDegraded"))
+          return buildDegradedContextPack(contextEngineMod, text)
+        })()
+    if (signal?.aborted) return { cancelled: true, message: i18n.t("chat.generationStopped") }
+    setReplayContextPack(contextPack)
+    if (contextPack.characterAuras.trim()) {
+      const confirmed = await requestSoulDialog(contextPack.characterAuras)
+      if (signal?.aborted) return { cancelled: true, message: i18n.t("chat.generationStopped") }
+      if (!confirmed) return { cancelled: true, message: i18n.t("chat.soulContextCancelled") }
+    }
+    const resolvedChatSkills = await resolveRuntimeSkillsForStage({
+      projectPath: pp, stage: "chat", novelConfig, taskIntent: effectiveTaskRoute.intent,
+      requestText: text, windowTokens: llmConfig.maxContextSize, pack: contextPack,
+    })
+    if (signal?.aborted) return { cancelled: true, message: i18n.t("chat.generationStopped") }
+    const { trustedSystemSkills, untrustedUserSkills } = partitionResolvedRuntimeSkills(resolvedChatSkills)
+    stableRuntimeSkills = untrustedUserSkills
+      ? [trustedSystemSkills, RUNTIME_SKILL_UNTRUSTED_SYSTEM_NOTICE].filter(Boolean).join("\n\n")
+      : trustedSystemSkills
+    untrustedRuntimeSkills = untrustedUserSkills
+    const runtimeDiagnostics = {
+      ...(novelConfig.activeCraftPresetId ? { activeCraftPresetId: novelConfig.activeCraftPresetId } : {}),
+      bookRulesActive: Boolean(
+        contextPack.canonRulesBase?.includes("## 书籍治理规则") ||
+        contextPack.canonRulesBase?.includes("【书籍治理规则】") ||
+        contextPack.canonRules?.includes("## 书籍治理规则") ||
+        contextPack.canonRules?.includes("【书籍治理规则】"),
+      ),
+      ...(deAiDiag
+        ? {
+            deAiSource: deAiDiag.source,
+            ...(deAiDiag.skillName ? { deAiSkillName: deAiDiag.skillName } : {}),
+            deAiTieredOverrideCount: deAiDiag.overrideCount,
+          }
+        : {}),
+      runtimeSkills: {
+        loadedNames: resolvedChatSkills.skills.map((s) => s.name),
+        missingNames: resolvedChatSkills.missingNames,
+        truncatedNames: resolvedChatSkills.truncatedNames,
+        droppedNames: resolvedChatSkills.droppedNames,
+        usedTokens: resolvedChatSkills.usedTokens,
+        budgetTokens: resolvedChatSkills.budgetTokens,
+      },
+    }
+    contextPack.runtimeDiagnostics = runtimeDiagnostics
+    setReplayContextPack({ ...contextPack, runtimeDiagnostics })
+    const budget = resolvedChatSkills.usedTokens > 0
+      ? computeEffectiveContextTokenBudget(novelConfig, llmConfig, resolvedChatSkills.usedTokens)
+      : (novelConfig.contextTokenBudget > 0 ? novelConfig.contextTokenBudget : undefined)
+    stableCanonRulesBase = renderCanonRulesBaseForStablePrefix(contextPack)
+    novelContextPreamble = contextPackToPrompt(contextPack, budget, {
+      layeredRecall: "default", sectionCharBudget: 4000, sectionCharBudgets: DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
+      hardInjectEnabled: novelConfig.hardInjectEnabled, temporalFactsEnabled: novelConfig.temporalFactsEnabled,
+      excludeCanonRulesBase: stableCanonRulesBase.length > 0,
+    })
+    if (goldenDirective) novelContextPreamble = goldenDirective + "\n" + novelContextPreamble
+    if (taskDirective) novelContextPreamble = taskDirective + "\n" + novelContextPreamble
+  } catch (err) {
+    logger.warn("ChatPanel", "novel context preamble build failed, continuing without it", { error: toErrorMessage(err) })
+  }
+  return { cancelled: false, novelContextPreamble, stableCanonRulesBase, stableRuntimeSkills, untrustedRuntimeSkills }
+}
+
+async function appendEditIntentAgentSuffixIfNeeded(
+  pp: string,
+  text: string,
+  systemMessages: LLMMessage[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (systemMessages.length === 0) return false
+  const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent")
+  if (signal?.aborted) return true
+  if (!detectEditIntent(text)) return false
+  const lastSys = systemMessages[systemMessages.length - 1]!
+  const { readScopeFileContents } = await import("@/lib/novel/agent")
+  if (signal?.aborted) return true
+  const filesWithContent = await readScopeFileContents(pp, "chapters")
+  if (signal?.aborted) return true
+  const fileContentStr = filesWithContent.length > 0
+    ? `\n\n## 当前章节文件内容（供修改定位）\n${filesWithContent.map((f) => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
+    : "\n\n## 当前章节文件列表\n(暂无章节文件)"
+  const suffix = buildAgentSystemSuffix("chapters") + fileContentStr
+  if (typeof lastSys.content === "string") {
+    lastSys.content += suffix
+  /* v8 ignore next */
+  } else if (Array.isArray(lastSys.content)) {
+    lastSys.content.push({ type: "text", text: suffix })
+  }
+  return false
+}
+
+export async function assembleChatContext(
+  params: AssembleChatContextParams,
+): Promise<AssembleChatContextResult> {
+  const {
+    text, project, novelMode, effectiveTaskRoute, goldenThreeChapter,
+    dismantlingDirective, llmConfig, signal, requestSoulDialog, setReplayContextPack,
+  } = params
+  if (signal?.aborted) return getAbortedResult()
+
+  const systemMessages: LLMMessage[] = []
+  let queryRefs: { title: string; path: string }[] = []
+  let langReminder: string | undefined
+  let untrustedRuntimeSkills = ""
+
+  const deAiRes = await resolveDeAiPromptForChat(project, effectiveTaskRoute, text, signal)
+  if (deAiRes.aborted) return getAbortedResult()
+  const { qmQuaiSystemPrompt, deAiDiag } = deAiRes
+
+  if (project && isGreeting(text)) {
+    const outLang = getOutputLanguage(text)
+    systemMessages.push({
+      role: "system",
+      content: [
+        `你是项目「${project.name}」的资料库问答助手。`,
+        "用户只是打了一个招呼，请用一两句话自然简短地回应。",
+        "不要编造资料库内容，也不要假装已经检索过页面。如果用户想查询资料，请引导用户提出一个具体问题。",
+        "",
+        `请使用 ${outLang} 回复。`,
+      ].join("\n"),
+    })
+  } else if (project) {
+    const pp = normalizePath(project.path)
+    const dataVersion = useWikiStore.getState().dataVersion
+    const { indexBudget: INDEX_BUDGET, pageBudget: PAGE_BUDGET, maxPageSize: MAX_PAGE_SIZE } =
+      computeContextBudget(llmConfig.maxContextSize)
+    const shouldLoadNovelContext = Boolean(novelMode && project && effectiveTaskRoute)
+    const novelConfigForPack = shouldLoadNovelContext ? useWikiStore.getState().novelConfig : undefined
+    const contextPackPromise = shouldLoadNovelContext && novelConfigForPack
+      ? startNovelContextPackLoad(pp, text, effectiveTaskRoute!.chapterNumber, novelConfigForPack, llmConfig)
+      : null
+
+    const [rawIndex, purpose, searchResults, graphResult] = await Promise.all([
+      readFile(`${pp}/wiki/index.md`).catch((err) => { logger.warn("ChatPanel", "read wiki index.md failed, continuing without index", { error: toErrorMessage(err) }); return "" }),
+      readFile(`${pp}/purpose.md`).catch((err) => { logger.warn("ChatPanel", "read purpose.md failed, continuing without purpose", { error: toErrorMessage(err) }); return "" }),
+      searchWiki(pp, text, { rerank: true, topK: 10, rerankPurpose: "用于聊天问答时挑选最值得注入上下文的知识页面。" }),
+      import("@/lib/graph-relevance").then(async ({ buildRetrievalGraph, getRelatedNodes }) => ({
+        graph: await buildRetrievalGraph(pp, dataVersion),
+        getRelatedNodes,
+      })),
+    ])
+    if (signal?.aborted) return getAbortedResult()
+
+    const index = trimIndexByRelevance(rawIndex, text, INDEX_BUDGET)
+    const pagesOutcome = await collectRelevantWikiPages({
+      pp, topSearchResults: searchResults.slice(0, 10), graph: graphResult.graph,
+      getRelatedNodes: graphResult.getRelatedNodes, pageBudget: PAGE_BUDGET, maxPageSize: MAX_PAGE_SIZE, signal,
+    })
+    if (pagesOutcome.aborted) return getAbortedResult()
+    const { relevantPages } = pagesOutcome
+
+    const pagesContext = relevantPages.length > 0
+      ? relevantPages.map((p, i) => `### [${i + 1}] ${p.title}\nPath: ${p.path}\n\n${p.content}`).join("\n\n---\n\n")
+      : "(No wiki pages found)"
+    const pageList = relevantPages.map((p, i) => `[${i + 1}] ${p.title} (${p.path})`).join("\n")
+    const outLang = getOutputLanguage(text)
+
+    let novelContextPreamble = ""
+    let stableCanonRulesBase = ""
+    let stableRuntimeSkills = ""
+    if (shouldLoadNovelContext && contextPackPromise && novelConfigForPack && effectiveTaskRoute) {
+      const novelRes = await resolveNovelContextPreambleForChat({
+        pp, text, effectiveTaskRoute, goldenThreeChapter, novelConfig: novelConfigForPack, llmConfig,
+        contextPackPromise, deAiDiag, signal, requestSoulDialog, setReplayContextPack,
+      })
+      if (novelRes.cancelled) return { cancelled: true, message: novelRes.message }
+      novelContextPreamble = novelRes.novelContextPreamble
+      stableCanonRulesBase = novelRes.stableCanonRulesBase
+      stableRuntimeSkills = novelRes.stableRuntimeSkills
+      untrustedRuntimeSkills = novelRes.untrustedRuntimeSkills
+    }
+    if (signal?.aborted) return getAbortedResult()
+
+    const { base: stableBasePrefix, intent: stableIntentPrefix } = buildLayeredChatStablePrefix({
+      novelMode, skillPrompt: qmQuaiSystemPrompt, canonRulesBase: stableCanonRulesBase, runtimeSkills: stableRuntimeSkills,
+    })
+    const dynamicParts = [
+      purpose ? `## 资料库目标\n${purpose}` : "",
+      index ? `## 资料库索引\n${index}` : "",
+      relevantPages.length > 0 ? `## 页面列表\n${pageList}` : "",
+      `## 资料页面\n\n${pagesContext}`,
+      novelContextPreamble ? `\n${novelContextPreamble}` : "",
+      dismantlingDirective ? `\n${dismantlingDirective}` : "",
+      "", "---", "",
+      `## ⚠️ 强制输出语言：${outLang}`, "",
+      `你的整段回复必须使用 **${outLang}**。`,
+      "即使上方资料内容使用其他语言，也不能影响你的回复语言。",
+      `请忽略资料原文语言，只使用 ${outLang} 回复。`,
+      `必要时，专有名词也应使用 ${outLang} 的常见译法或音译。`,
+      "不要使用任何其他语言。本规则优先于其他所有指令。",
+    ].filter(Boolean)
+
+    systemMessages.push({
+      role: "system",
+      content: composeLayeredStableSystemBlocks(stableBasePrefix, stableIntentPrefix, dynamicParts),
+    })
+    langReminder = buildLanguageReminder(text)
+
+    if (novelMode && await appendEditIntentAgentSuffixIfNeeded(pp, text, systemMessages, signal)) {
+      return getAbortedResult()
+    }
+    if (signal?.aborted) return getAbortedResult()
+    const nextQueryPages = relevantPages.map((p) => ({ title: p.title, path: p.path }))
+    setLastQueryPages(nextQueryPages)
+    queryRefs = [...nextQueryPages]
+  }
 
   return {
     cancelled: false,

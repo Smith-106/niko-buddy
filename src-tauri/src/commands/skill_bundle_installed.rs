@@ -15,13 +15,15 @@ use crate::canon::write_authority::{
     classify_target, may_write, WriteDecision, WriteSource, WriteTarget,
 };
 
+use super::skill_bundle_io::load_trusted_publisher_keys;
 use super::skill_bundle_manifest::{
     is_forbidden_declarative_entry, manifest_sha256_of, validate_entry_name, validate_manifest,
-    validate_review_receipt, SkillBundleInstalledEntry, SkillBundleManifest,
-    SkillBundleReviewReceipt, SkillBundleReviewResult, MAX_REVIEWER_NOTE_CHARS,
-    SKILL_BUNDLE_MANIFEST_FILE, SKILL_BUNDLE_REVIEW_RECEIPT_FILE, SKILL_BUNDLE_REVIEW_SCHEMA,
-    SKILL_BUNDLE_REVIEW_SCHEMA_VERSION, SKILL_BUNDLE_SKILLS_DIR, SKILL_BUNDLE_TRUST_REVIEWED,
-    SKILL_BUNDLE_TRUST_UNTRUSTED,
+    validate_review_receipt, verify_publisher_signature_bytes, PublisherSignatureOutcome,
+    SkillBundleInstalledEntry, SkillBundleManifest, SkillBundleReviewReceipt,
+    SkillBundleReviewResult, MAX_REVIEWER_NOTE_CHARS, SKILL_BUNDLE_MANIFEST_FILE,
+    SKILL_BUNDLE_REVIEW_RECEIPT_FILE, SKILL_BUNDLE_REVIEW_SCHEMA,
+    SKILL_BUNDLE_REVIEW_SCHEMA_VERSION, SKILL_BUNDLE_SIGNATURE_FILE, SKILL_BUNDLE_SKILLS_DIR,
+    SKILL_BUNDLE_TRUST_REVIEWED, SKILL_BUNDLE_TRUST_UNTRUSTED,
 };
 
 /// 单份人工复核收据文件体积上限（64 KiB），防超大伪造文件占用内存。
@@ -236,7 +238,10 @@ fn verify_declared_bundle_files(
 ) -> Result<String, String> {
     let declared_paths: HashSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     for rel in disk_files {
-        if rel == SKILL_BUNDLE_MANIFEST_FILE || rel == SKILL_BUNDLE_REVIEW_RECEIPT_FILE {
+        if rel == SKILL_BUNDLE_MANIFEST_FILE
+            || rel == SKILL_BUNDLE_REVIEW_RECEIPT_FILE
+            || rel == SKILL_BUNDLE_SIGNATURE_FILE
+        {
             continue;
         }
         validate_entry_name(rel)?;
@@ -451,8 +456,65 @@ fn read_fallback_manifest_metadata(
     )
 }
 
+fn evaluate_installed_signature(
+    installed_dir: &Path,
+    manifest: &SkillBundleManifest,
+    manifest_sha256: &str,
+    trusted_dirs: &[&Path],
+) -> PublisherSignatureOutcome {
+    let sig_path = installed_dir.join(SKILL_BUNDLE_SIGNATURE_FILE);
+    let Ok(meta) = fs::symlink_metadata(&sig_path) else {
+        return PublisherSignatureOutcome {
+            publisher_verified: false,
+            publisher_id: None,
+            signature_status: "unsigned".to_string(),
+        };
+    };
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+        return PublisherSignatureOutcome {
+            publisher_verified: false,
+            publisher_id: None,
+            signature_status: "invalid".to_string(),
+        };
+    }
+    let Ok(raw_sig) = fs::read(&sig_path) else {
+        return PublisherSignatureOutcome {
+            publisher_verified: false,
+            publisher_id: None,
+            signature_status: "invalid".to_string(),
+        };
+    };
+    let Ok(trusted) = load_trusted_publisher_keys(trusted_dirs) else {
+        return PublisherSignatureOutcome {
+            publisher_verified: false,
+            publisher_id: None,
+            signature_status: "invalid".to_string(),
+        };
+    };
+    match verify_publisher_signature_bytes(&raw_sig, manifest, manifest_sha256, &trusted) {
+        Ok(outcome) => outcome,
+        Err(reason) => PublisherSignatureOutcome {
+            publisher_verified: false,
+            publisher_id: None,
+            signature_status: if reason.contains("has been revoked") {
+                "revoked".to_string()
+            } else {
+                "invalid".to_string()
+            },
+        },
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn list_installed_impl(
     dest_root: &str,
+) -> Result<Vec<SkillBundleInstalledEntry>, String> {
+    list_installed_impl_with_trusted_dirs(dest_root, &[])
+}
+
+pub(crate) fn list_installed_impl_with_trusted_dirs(
+    dest_root: &str,
+    extra_trusted_dirs: &[&Path],
 ) -> Result<Vec<SkillBundleInstalledEntry>, String> {
     let root = validate_clean_abs_path(dest_root, "dest_root")?;
     crate::fs_scope::assert_path(&root, crate::fs_scope::Access::Read)?;
@@ -544,6 +606,16 @@ pub(crate) fn list_installed_impl(
                                 (SKILL_BUNDLE_TRUST_UNTRUSTED.to_string(), None, None)
                             }
                         };
+                    let mut trust_dirs: Vec<&Path> = extra_trusted_dirs.to_vec();
+                    if trust_dirs.is_empty() {
+                        trust_dirs.push(root.as_path());
+                    }
+                    let sig_outcome = evaluate_installed_signature(
+                        &installed_dir,
+                        &verified.manifest,
+                        &verified.manifest_sha256,
+                        &trust_dirs,
+                    );
                     entries.push(SkillBundleInstalledEntry {
                         id: verified.manifest.id,
                         name: verified.manifest.name,
@@ -557,6 +629,9 @@ pub(crate) fn list_installed_impl(
                         reviewer_note,
                         skill_ids: verified.skill_ids,
                         integrity_ok: true,
+                        publisher_verified: sig_outcome.publisher_verified,
+                        publisher_id: sig_outcome.publisher_id,
+                        signature_status: sig_outcome.signature_status,
                     });
                 }
                 Err(_) => {
@@ -575,6 +650,9 @@ pub(crate) fn list_installed_impl(
                         reviewer_note: None,
                         skill_ids,
                         integrity_ok: false,
+                        publisher_verified: false,
+                        publisher_id: None,
+                        signature_status: "invalid".to_string(),
                     });
                 }
             }

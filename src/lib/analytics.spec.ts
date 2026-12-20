@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getStore: vi.fn(),
   isTauri: vi.fn(),
   tauriFetch: vi.fn(),
+  getTauriPluginFetch: vi.fn(),
 }))
 
 vi.mock("@/lib/web-store", async (importOriginal) => {
@@ -18,7 +19,13 @@ vi.mock("@/lib/platform", async (importOriginal) => {
     ...actual, isTauri: () => mocks.isTauri() 
   }
 })
-vi.mock("@tauri-apps/plugin-http", () => ({ fetch: mocks.tauriFetch }))
+vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/tauri-fetch")>()
+  return {
+    ...actual,
+    getTauriPluginFetch: (...args: unknown[]) => mocks.getTauriPluginFetch(...args),
+  }
+})
 
 const fetchSpy = vi.fn()
 
@@ -28,6 +35,8 @@ beforeEach(() => {
   mocks.getStore.mockReset()
   mocks.isTauri.mockReset()
   mocks.tauriFetch.mockReset()
+  mocks.getTauriPluginFetch.mockReset()
+  mocks.getTauriPluginFetch.mockResolvedValue(mocks.tauriFetch)
 })
 
 afterEach(() => {
@@ -108,7 +117,7 @@ describe("initAnalytics", () => {
 
     expect(mocks.tauriFetch).toHaveBeenCalledWith(
       expect.stringContaining("/open"),
-      expect.objectContaining({ method: "POST", maxRedirections: 0 }),
+      expect.objectContaining({ method: "POST" }),
     )
     expect(fetchSpy).not.toHaveBeenCalled()
   })
@@ -730,10 +739,10 @@ describe("analytics opt-in, isolation & immediate teardown", () => {
     const importGate = createDeferred<void>()
     let importStarted = false
     vi.resetModules()
-    vi.doMock("@tauri-apps/plugin-http", async () => {
+    mocks.getTauriPluginFetch.mockImplementationOnce(async () => {
       importStarted = true
       await importGate.promise
-      return { fetch: mocks.tauriFetch }
+      return mocks.tauriFetch
     })
 
     mocks.isTauri.mockReturnValueOnce(true).mockReturnValue(false)
@@ -786,7 +795,7 @@ describe("analytics opt-in, isolation & immediate teardown", () => {
       expect(heartbeatsAfterStaleCb).toBe(heartbeatsBeforeStaleCb)
       expect(beaconSpy).not.toHaveBeenCalled()
     } finally {
-      vi.doMock("@tauri-apps/plugin-http", () => ({ fetch: mocks.tauriFetch }))
+      mocks.getTauriPluginFetch.mockResolvedValue(mocks.tauriFetch)
     }
   })
 

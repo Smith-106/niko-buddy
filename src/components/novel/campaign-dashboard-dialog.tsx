@@ -30,7 +30,8 @@ import { Label } from "@/components/ui/label"
 import { Input } from "@/components/ui/input"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
-import { batchAcceptCampaignDrafts, filterAcceptableChapters, invalidateChapterCache, acceptChapterDraft, getDraftGateStatus, resolveChapterDraftAdoptionTarget } from "@/lib/novel"
+import { invalidateChapterCache, acceptChapterDraftWithLifecycle, getDraftGateStatus, resolveChapterDraftAdoptionTarget } from "@/lib/novel/chapter"
+import { batchAcceptCampaignDrafts, filterAcceptableChapters } from "@/lib/novel/control-plane"
 import type { DeepChapterGateVerdict } from "@/lib/novel/chapter"
 import type { CampaignChapterResult, CampaignReport, BatchAcceptResult, ChapterDraft } from "@/lib/novel/control-plane"
 import { toErrorMessage } from "@/lib/utils"
@@ -164,7 +165,7 @@ async function executeAcceptPersistedDraft({
   state.setAcceptingDraftId(draft.id)
   try {
     const formalChapterPath = await resolveChapterDraftAdoptionTarget(targetPath, draft, null)
-    await acceptChapterDraft({
+    await acceptChapterDraftWithLifecycle({
       projectPath: targetPath,
       draftId: draft.id,
       formalChapterPath,

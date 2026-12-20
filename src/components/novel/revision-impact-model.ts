@@ -8,21 +8,11 @@
  * `buildBoundedReplanDraft`，并叠加大纲、伏笔、支线与物品流水的跨章波及信号。
  */
 
-import {
-  analyzeEditImpact,
-  buildBoundedReplanDraft,
-  type BoundedReplanDraft,
-  type CharacterState,
-  type DownstreamChapterRef,
-  type EditImpactResult,
-  type EditRiskLevel,
-  type Foreshadowing,
-  type OutlineModelChapter,
-  type RawCanonEdge,
-  type ResourceEntry,
-  type StaleChapterMark,
-  type Subplot,
-} from "@/lib/novel"
+import type { RawCanonEdge, Subplot } from "@/lib/novel/canon"
+import type { CharacterState } from "@/lib/novel/character"
+import type { OutlineModelChapter } from "@/lib/novel/director"
+import type { Foreshadowing, ResourceEntry } from "@/lib/novel/memory"
+import { analyzeEditImpact, buildBoundedReplanDraft, type BoundedReplanDraft, type DownstreamChapterRef, type EditImpactResult, type EditRiskLevel, type StaleChapterMark } from "@/lib/novel/review"
 
 export type ImpactSimulationMode = "chapter_edit" | "setting_term"
 export type RippleImpactTab = "chapters" | "threads" | "canon" | "replan"

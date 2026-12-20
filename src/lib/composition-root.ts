@@ -243,7 +243,9 @@ async function runInitializeApp(): Promise<void> {
     })
     if (typeof window !== "undefined" && boundPagehideWindow !== window) {
       boundPagehideWindow = window
-      window.addEventListener("pagehide", () => runLifecycleFlushes())
+      window.addEventListener("pagehide", () => {
+        void runLifecycleFlushes()
+      })
     }
     // One-time plaintext→encrypted apiKey migration（空闲非阻塞执行，不拉长首屏启动时间）。
     scheduleIdleTask(() => {

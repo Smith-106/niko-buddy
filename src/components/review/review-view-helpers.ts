@@ -183,7 +183,7 @@ export function useReviewProjectEffects(params: {
   return { cognitionState, breakerStatus, issueState, setIssueState }
 }
 
-export function isPrefixedSideEffectAction(action: string): boolean {
+function isPrefixedSideEffectAction(action: string): boolean {
   return (
     action.startsWith("delete:") ||
     action.startsWith("save:") ||
@@ -321,7 +321,7 @@ export function useReviewHistoryUiState(params: {
   }
 }
 
-export async function appendWikiIndexAndLog(params: {
+async function appendWikiIndexAndLog(params: {
   pp: string
   sectionHeader: string
   entry: string
@@ -344,7 +344,7 @@ export async function appendWikiIndexAndLog(params: {
   await writeFileAtomic(logPath, logContent.trimEnd() + `\n${logLine}\n`)
 }
 
-export async function resolveSaveQueryAction(params: {
+async function resolveSaveQueryAction(params: {
   id: string
   action: string
   pp: string
@@ -388,7 +388,7 @@ export async function resolveSaveQueryAction(params: {
   }
 }
 
-export async function resolveOpenPageAction(params: {
+async function resolveOpenPageAction(params: {
   id: string
   action: string
   pp: string
@@ -419,7 +419,7 @@ export async function resolveOpenPageAction(params: {
   )
 }
 
-export async function resolveCreatePageAction(params: {
+async function resolveCreatePageAction(params: {
   id: string
   action: string
   pp: string

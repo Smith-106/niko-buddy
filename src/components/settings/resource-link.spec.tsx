@@ -67,4 +67,12 @@ describe("ResourceLink", () => {
     fireEvent.click(el!)
     expect(mocks.openExternalUrl).not.toHaveBeenCalled()
   })
+
+  it("logs warning without throwing when openExternalUrl rejects", async () => {
+    mocks.openExternalUrl.mockRejectedValueOnce(new Error("opener unavailable"))
+    render(<ResourceLink href="https://docs.example.com">FailLink</ResourceLink>)
+    fireEvent.click(screen.getByRole("link", { name: "FailLink" }))
+    await Promise.resolve()
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://docs.example.com")
+  })
 })

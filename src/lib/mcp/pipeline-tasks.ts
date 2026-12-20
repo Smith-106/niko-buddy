@@ -10,7 +10,7 @@
  *
  * ## 为什么放在前端
  *
- * 深章管线的唯一实现在 `src/lib/novel/deep-chapter-generation.ts`（TypeScript）。
+ * 深章管线的唯一实现在 `src/lib/novel/chapter/deep-chapter-generation.ts`（TypeScript）。
  * 在 Rust 侧重写一份就是第二套真源——两套管线迟早给出不同结果，而"哪个才是本章
  * 的门控结论"将无从判断。这里只做登记与转发，一行生成逻辑都不复制。
  *

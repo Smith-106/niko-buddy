@@ -32,6 +32,7 @@ export const DELEGATED_GUARD_HELPERS = Object.freeze({
   do_read_file: "commands/fs.rs",
   do_preprocess_file: "commands/fs.rs",
   do_write_file: "commands/fs.rs",
+  do_append_file: "commands/fs.rs",
   do_write_file_atomic: "commands/fs.rs",
   do_list_directory: "commands/fs.rs",
   do_list_directory_with_depth: "commands/fs.rs",

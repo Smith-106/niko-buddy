@@ -56,8 +56,8 @@ vi.mock("@/lib/llm-stream", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/de-ai-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/de-ai-adapter")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
     loadUnifiedDeAiSkillPrompt: (projectPath: string | null, label: string, extra?: unknown) =>

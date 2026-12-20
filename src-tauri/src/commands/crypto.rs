@@ -22,8 +22,7 @@
 //!   app-lock passphrase verification must use the salted PBKDF2-HMAC-SHA256 v2 scheme in `app_lock`.
 
 use sha2::{Digest, Sha256};
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::OnceLock;
 use tauri::Manager;
@@ -56,29 +55,12 @@ fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
     }
 
     let generated = generate_install_salt_hex();
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    match opts.open(&salt_path) {
-        Ok(mut file) => {
-            file.write_all(generated.as_bytes())
-                .map_err(|e| format!("写入安装密钥盐值失败: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("落盘安装密钥盐值失败: {e}"))?;
-            drop(file);
-            crate::mcp_server::acl::restrict_file_to_current_user(&salt_path)?;
-            Ok(generated)
-        }
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-            let existing = std::fs::read_to_string(&salt_path)
-                .map_err(|e| format!("读取并发创建的安装密钥盐值失败: {e}"))?;
-            validate_salt_hex(&existing)
-        }
-        Err(err) => Err(format!("创建安装密钥盐值文件失败: {err}")),
+    if crate::mcp_server::acl::create_restricted_file_exclusive(&salt_path, generated.as_bytes())? {
+        Ok(generated)
+    } else {
+        let existing = std::fs::read_to_string(&salt_path)
+            .map_err(|e| format!("读取并发创建的安装密钥盐值失败: {e}"))?;
+        validate_salt_hex(&existing)
     }
 }
 

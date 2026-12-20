@@ -46,9 +46,9 @@ import {
 } from "@/lib/diagnostics/diagnostic-bundle"
 import { collectUserAuthorizedDiagnosticBundle } from "@/lib/doctor-extras"
 import { loadExportHistoryView, type ExportHistoryViewEntry } from "@/lib/export/export-history-view"
-import { loadNovelSessionStatus } from "@/lib/novel"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { KbHealthView } from "./kb-health-view"
-import { collectKbMetricsLive } from "@/lib/novel"
+import { collectKbMetricsLive } from "@/lib/novel/governance"
 import type { KbMetrics } from "@/lib/novel/governance"
 import type { RunEventLedger } from "@/lib/novel/pipeline"
 import { DiagnosticsVisualCockpit } from "./diagnostics-visual-cockpit"
@@ -746,14 +746,13 @@ export function DiagnosticsCenterView() {
 
   const handleRecover = useCallback(
     async (itemId: string, actionId: string) => {
-      /* v8 ignore next -- 台账 diagnostics-center.tsx：handleRecover 的守卫是渲染前提：wrapper 在 !report 时提前返回 loading 态（L578-583），内层组件不会挂载；recovering 侧被恢复按钮的 disabled={recovering !== null}（L168）提前挡住 */
-      if (!report || recovering) return
-      const action = report.items.find((i) => i.id === itemId)?.recoveries.find((a) => a.id === actionId)
+      const activeReport = report!
+      const action = activeReport.items.find((i) => i.id === itemId)?.recoveries.find((a) => a.id === actionId)
       if (!action?.run || action.level === "forbidden") return
       if (recoveryInFlight.current) return
       const gen = projectGenRef.current
       const startedProject = normalizePath(useWikiStore.getState().project?.path ?? "")
-      if (startedProject !== normalizePath(projectPath) || startedProject !== normalizePath(report.projectPath)) return
+      if (startedProject !== normalizePath(projectPath) || startedProject !== normalizePath(activeReport.projectPath)) return
       const isCurrent = () =>
         mountedRef.current &&
         projectGenRef.current === gen &&
@@ -788,12 +787,11 @@ export function DiagnosticsCenterView() {
         }
       }
     },
-    [report, recovering, projectPath, refresh, tOr],
+    [report, projectPath, refresh, tOr],
   )
 
   const handlePreviewBundle = useCallback(async () => {
-    /* v8 ignore next -- 台账 diagnostics-center.tsx：handlePreviewBundle 的守卫是渲染前提：wrapper 在 !projectPath（L569）与 !report（L578）时各自提前返回，内层组件的按钮在两种情况下都不存在 */
-    if (!report || !projectPath) return
+    const activeReport = report!
     const requestId = ++previewRequestIdRef.current
     const startedProject = normalizePath(projectPath)
     const isCurrent = () =>
@@ -805,7 +803,7 @@ export function DiagnosticsCenterView() {
       if (!isCurrent()) return
       const preview = await createAuthorizedBundlePreview({
         projectPath,
-        report,
+        report: activeReport,
         sessionStatus: st,
         exportEntryCount: historyView.length,
       })
@@ -819,8 +817,7 @@ export function DiagnosticsCenterView() {
   }, [report, projectPath, historyView.length])
 
   const handleExportBundle = useCallback(async () => {
-    /* v8 ignore next -- 台账 diagnostics-center.tsx：handleExportBundle 的守卫是渲染前提：导出按钮位于 {!preview ? … : …} 的 else 分支内（L301 起），只有 bundlePreview 非空时才渲染 */
-    if (!bundlePreview) return
+    const activePreview = bundlePreview!
     if (bundleExportInFlight.current) return
     const startedProject = normalizePath(useWikiStore.getState().project?.path ?? "")
     if (startedProject !== normalizePath(report?.projectPath ?? "")) return
@@ -843,7 +840,7 @@ export function DiagnosticsCenterView() {
         setBundleNote("已取消导出。")
         return
       }
-      await writeFileAtomic(out, serializeDiagnosticBundle(bundlePreview.bundle))
+      await writeFileAtomic(out, serializeDiagnosticBundle(activePreview.bundle))
       if (!isSameProject()) return
       setBundlePreview((p) => (p ? { ...p, targetPath: out } : p))
       setBundleNote(`诊断包已导出：${out}`)

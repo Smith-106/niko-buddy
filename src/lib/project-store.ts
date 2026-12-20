@@ -453,7 +453,7 @@ export async function saveNovelMode(mode: boolean, projectId?: string, projectPa
   await store.set(NOVEL_MODE_KEY, mode)
   if (projectPath) {
     try {
-      const { saveNovelProjectMeta, loadNovelProjectMeta } = await import("@/lib/novel/project-meta")
+      const { saveNovelProjectMeta, loadNovelProjectMeta } = await import("@/lib/novel/kernel")
       const existing = await loadNovelProjectMeta(projectPath)
       if (existing) {
         await saveNovelProjectMeta(projectPath, { ...existing, novelMode: mode })
@@ -467,7 +467,7 @@ export async function saveNovelMode(mode: boolean, projectId?: string, projectPa
 export async function loadNovelMode(projectId?: string, projectPath?: string): Promise<boolean | null> {
   if (projectPath) {
     try {
-      const { loadNovelProjectMeta } = await import("@/lib/novel/project-meta")
+      const { loadNovelProjectMeta } = await import("@/lib/novel/kernel")
       const meta = await loadNovelProjectMeta(projectPath)
       if (meta && typeof meta.novelMode === "boolean") {
         return meta.novelMode
@@ -837,19 +837,20 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
   return config
 }
 
+export interface VaultMigrationReport {
+  readonly vaultAvailable: boolean
+  readonly migratedGroups: number
+  readonly failedCount: number
+}
+
 /**
- * One-time plaintext-to-encrypted apiKey migration.
- * Loads every persisted config holding apiKeys, re-saves any that still carry plaintext
- * (the save* functions now encrypt at the persistence boundary), and flushes the store.
- * Idempotent: the guard inspects the RAW (undecrypted) store values, so already-encrypted
- * configs (every apiKey prefixed `enc::v1::`) short-circuit and are never re-written.
+ * 全量迁移全部 7 组凭据配置至 OS 钥匙串，并返回详细结果（供全局与设置页 VaultStatusBanner 重试使用）。
  */
-export async function migratePlaintextApiKeys(): Promise<void> {
-  // Inspect raw persisted values BEFORE resolution so plaintext and legacy `enc::v1::`
-  // entries migrate cleanly into OS vault pointers (`vault::llm-key:...`) when available,
-  // or into `enc::v1::` fallback otherwise. Already-vaulted entries short-circuit.
+export async function migrateAllSecretsToVault(): Promise<VaultMigrationReport> {
   const store = await getStore()
   const vaultAvailable = await isOsVaultAvailable()
+  let migratedGroups = 0
+  let failedCount = 0
   const [
     rawLlm,
     rawProviders,
@@ -880,8 +881,10 @@ export async function migratePlaintextApiKeys(): Promise<void> {
   for (const [key, raw] of scalarEntries) {
     if (!raw) continue
     const migrated = await migrateConfigSecrets(raw, key, vaultAvailable)
+    failedCount += migrated.failedCount
     if (migrated.changed) {
       await store.set(key, migrated.value)
+      migratedGroups += 1
     }
   }
 
@@ -891,6 +894,7 @@ export async function migratePlaintextApiKeys(): Promise<void> {
     for (const [pid, cfg] of Object.entries(rawProjectReranks)) {
       if (!cfg) continue
       const migrated = await migrateConfigSecrets(cfg, `${PROJECT_RERANK_CONFIG_KEY}.${pid}`, vaultAvailable)
+      failedCount += migrated.failedCount
       if (migrated.changed) {
         nextProjectReranks[pid] = migrated.value
         projectChanged = true
@@ -898,8 +902,21 @@ export async function migratePlaintextApiKeys(): Promise<void> {
     }
     if (projectChanged) {
       await store.set(PROJECT_RERANK_CONFIG_KEY, nextProjectReranks)
+      migratedGroups += 1
     }
   }
+  return { vaultAvailable, migratedGroups, failedCount }
+}
+
+/**
+ * One-time plaintext-to-encrypted apiKey migration.
+ * Loads every persisted config holding apiKeys, re-saves any that still carry plaintext
+ * (the save* functions now encrypt at the persistence boundary), and flushes the store.
+ * Idempotent: the guard inspects the RAW (undecrypted) store values, so already-encrypted
+ * configs (every apiKey prefixed `enc::v1::`) short-circuit and are never re-written.
+ */
+export async function migratePlaintextApiKeys(): Promise<void> {
+  await migrateAllSecretsToVault()
 }
 
 const THEME_KEY = "theme"
@@ -1001,132 +1018,116 @@ function warnDeprecatedWritingModel(
   )
 }
 
-function normalizeNovelConfig(
-  config?: Partial<NovelConfig> | null,
-  /** 迁移日志用的项目标识（项目文件路径 / 项目 ID / 全局），缺省即「未知项目」。 */
-  scope = "未知项目",
-  /** 项目文件路径：留痕 key 的真源，缺省则不按项目归属登记（落到全局哨兵）。 */
-  projectPath?: string,
-): NovelConfig | null {
-  if (!config) return null
-  // P1-IMP-01: 三安全不变量运行时强制（GOV-OBS-05）——任何试图关闭不变量的配置 → fail-loud。
-  // 放在迁移告警之前：不变量不合法的配置直接 throw，不应先打一条「writingModel 已丢弃」的日志。
-  assertInvariantsNotDisabled(pickInvariantOverrides(config))
-  // DEC-R5=A：旧配置里的 writingModel 键——只告警、不阻断，值由下方白名单重建自然丢弃。
-  warnDeprecatedWritingModel(config, scope, projectPath)
+function normalizeNovelConfigOptionalFields(config: Partial<NovelConfig>): Partial<NovelConfig> {
   return {
-    contextTokenBudget: Math.max(
-      0,
-      typeof config.contextTokenBudget === "number" && Number.isFinite(config.contextTokenBudget)
-        ? config.contextTokenBudget
-        : DEFAULT_NOVEL_CONFIG.contextTokenBudget,
-    ),
-    recentSummaryWindow: Math.max(
-      1,
-      Math.min(
-        30,
-        typeof config.recentSummaryWindow === "number" && Number.isFinite(config.recentSummaryWindow)
-          ? Math.floor(config.recentSummaryWindow)
-          : DEFAULT_NOVEL_CONFIG.recentSummaryWindow,
-      ),
-    ),
-    searchTopK: Math.max(
-      1,
-      Math.min(
-        20,
-        typeof config.searchTopK === "number" && Number.isFinite(config.searchTopK)
-          ? Math.floor(config.searchTopK)
-          : DEFAULT_NOVEL_CONFIG.searchTopK,
-      ),
-    ),
-    chapterTargetChars: clampChapterTargetChars(config.chapterTargetChars),
-    autoIngestOnSave: config.autoIngestOnSave ?? DEFAULT_NOVEL_CONFIG.autoIngestOnSave,
-    autoExtractOnImport: config.autoExtractOnImport ?? DEFAULT_NOVEL_CONFIG.autoExtractOnImport,
-    reviewBeforeSave: config.reviewBeforeSave ?? DEFAULT_NOVEL_CONFIG.reviewBeforeSave,
-    deepPreviousChaptersAnalysis: config.deepPreviousChaptersAnalysis ?? DEFAULT_NOVEL_CONFIG.deepPreviousChaptersAnalysis,
-    deepChapterReview: config.deepChapterReview ?? DEFAULT_NOVEL_CONFIG.deepChapterReview,
-    literaryPolishAfterGate: config.literaryPolishAfterGate ?? DEFAULT_NOVEL_CONFIG.literaryPolishAfterGate,
-    // B8: canon 写前门模式透传 (非法值/缺席一律回退 warn；仅显式 "block" 提升为硬拦)。
-    preWriteGateMode: config.preWriteGateMode === "block" ? "block" : "warn",
-    residualCampaignEnabled: config.residualCampaignEnabled ?? DEFAULT_NOVEL_CONFIG.residualCampaignEnabled,
-    residualCampaignIncludeFreezeChapters:
-      config.residualCampaignIncludeFreezeChapters
-      ?? DEFAULT_NOVEL_CONFIG.residualCampaignIncludeFreezeChapters,
-    stageJournalEnabled: config.stageJournalEnabled ?? DEFAULT_NOVEL_CONFIG.stageJournalEnabled,
-    // F11-2：per-project TTL 源稀疏透传（undefined=走全局链；正数=本项目显式覆盖）。
-    // sanitize：仅接受有限正数，其余一律视为缺席（回退全局），避免脏值污染装配。
-    journalTtlMs: sanitizeJournalTtlMs(config.journalTtlMs),
-    reviewReasoningEffort: config.reviewReasoningEffort ?? DEFAULT_NOVEL_CONFIG.reviewReasoningEffort,
-    reviewModel: config.reviewModel ?? DEFAULT_NOVEL_CONFIG.reviewModel,
-    summaryModel: config.summaryModel ?? DEFAULT_NOVEL_CONFIG.summaryModel,
-    extractModel: config.extractModel ?? DEFAULT_NOVEL_CONFIG.extractModel,
-    plannerModel: typeof config.plannerModel === "string"
-      ? config.plannerModel
-      : (DEFAULT_NOVEL_CONFIG.plannerModel ?? ""),
-    polishModel: typeof config.polishModel === "string"
-      ? config.polishModel
-      : (DEFAULT_NOVEL_CONFIG.polishModel ?? ""),
-    canonAuditModel: typeof config.canonAuditModel === "string"
-      ? config.canonAuditModel
-      : (DEFAULT_NOVEL_CONFIG.canonAuditModel ?? ""),
-    // task customization（每任务追加提示词/技能名单）：Partial 输入归一化为完整 Record
-    taskPrompts: { ...DEFAULT_NOVEL_CONFIG.taskPrompts, ...config.taskPrompts },
-    taskSkillNames: { ...DEFAULT_NOVEL_CONFIG.taskSkillNames, ...config.taskSkillNames },
-    consensusEnabled: config.consensusEnabled ?? DEFAULT_NOVEL_CONFIG.consensusEnabled,
-    consensusReviewModels: config.consensusReviewModels ?? DEFAULT_NOVEL_CONFIG.consensusReviewModels,
-    consensusWritingModels: config.consensusWritingModels ?? DEFAULT_NOVEL_CONFIG.consensusWritingModels,
-    consensusDebateRounds: clampConsensusDebateRounds(config.consensusDebateRounds),
-    communitySummaryEnabled: config.communitySummaryEnabled ?? DEFAULT_NOVEL_CONFIG.communitySummaryEnabled,
-    communitySummaryInterval: Math.max(1, Math.min(50, config.communitySummaryInterval ?? DEFAULT_NOVEL_CONFIG.communitySummaryInterval)),
-    communitySummaryAsync: config.communitySummaryAsync ?? DEFAULT_NOVEL_CONFIG.communitySummaryAsync,
-    autoGenerateChapterTitle: config.autoGenerateChapterTitle ?? DEFAULT_NOVEL_CONFIG.autoGenerateChapterTitle,
-    exemplarEnabled: config.exemplarEnabled ?? DEFAULT_NOVEL_CONFIG.exemplarEnabled,
-    // S2a (roadmap R06 / TASK-101): 四维反查生产接线默认 true；显式 false 保留（照 exemplarEnabled 模式）。
-    relatedChaptersEnabled: config.relatedChaptersEnabled ?? DEFAULT_NOVEL_CONFIG.relatedChaptersEnabled,
-    // EPIC-002/ADR-30: scene-breakdown 阶段 1.5 默认 false 向后兼容。
-    sceneBreakdownEnabled: config.sceneBreakdownEnabled ?? DEFAULT_NOVEL_CONFIG.sceneBreakdownEnabled,
-    conditionalRoutingEnabled: config.conditionalRoutingEnabled ?? DEFAULT_NOVEL_CONFIG.conditionalRoutingEnabled,
-    inspectorEnabled: config.inspectorEnabled ?? DEFAULT_NOVEL_CONFIG.inspectorEnabled,
-    // Quality Foundation v1: default true; explicit false in saved config is preserved.
-    temporalFactsEnabled: config.temporalFactsEnabled ?? DEFAULT_NOVEL_CONFIG.temporalFactsEnabled,
-    entityBoostEnabled: config.entityBoostEnabled ?? DEFAULT_NOVEL_CONFIG.entityBoostEnabled,
-    entityBoostWeight: Math.max(0, Math.min(1, config.entityBoostWeight ?? DEFAULT_NOVEL_CONFIG.entityBoostWeight)),
-    stateDeltaLightCheckEnabled: config.stateDeltaLightCheckEnabled ?? DEFAULT_NOVEL_CONFIG.stateDeltaLightCheckEnabled,
-    stateDeltaBlocksTrackA: config.stateDeltaBlocksTrackA ?? DEFAULT_NOVEL_CONFIG.stateDeltaBlocksTrackA,
-    outlineThrillSoftGateEnabled: config.outlineThrillSoftGateEnabled ?? DEFAULT_NOVEL_CONFIG.outlineThrillSoftGateEnabled,
-    // W15 (R4-A02): trustFilterEnabled 默认 true（保留显式 false 可逆回退）
-    trustFilterEnabled: config.trustFilterEnabled ?? DEFAULT_NOVEL_CONFIG.trustFilterEnabled,
-    // E-02 (capability-kb-retrieval): 三 flag 默认 false（接线前零行为变更，可逆上线）
-    dualKbRoutingEnabled: config.dualKbRoutingEnabled ?? DEFAULT_NOVEL_CONFIG.dualKbRoutingEnabled,
-    hardInjectEnabled: config.hardInjectEnabled ?? DEFAULT_NOVEL_CONFIG.hardInjectEnabled,
-    usefulnessRerankEnabled: config.usefulnessRerankEnabled ?? DEFAULT_NOVEL_CONFIG.usefulnessRerankEnabled,
-    // Wave 2 (v2.5.0): @引用开关默认 true；显式 false 保留。
-    referenceEnabled: config.referenceEnabled ?? DEFAULT_NOVEL_CONFIG.referenceEnabled,
-    // 55 号设计 W1-1: genre 透传 (undefined 保留, 旧配置文件无此字段 → 加载 undefined 不报错)。
-    genre: config.genre,
-    // 自动分章计划隐式阶段开关：默认 true，显式 false 保留。
-    autoPlanningEnabled: config.autoPlanningEnabled ?? DEFAULT_NOVEL_CONFIG.autoPlanningEnabled,
-    // F-011 Voice Preservation spelling convention 三字段归一化。
-    dialoguePunctuationStyle: config.dialoguePunctuationStyle ?? DEFAULT_NOVEL_CONFIG.dialoguePunctuationStyle,
-    paragraphIndent: config.paragraphIndent ?? DEFAULT_NOVEL_CONFIG.paragraphIndent,
-    quoteConvention: config.quoteConvention ?? DEFAULT_NOVEL_CONFIG.quoteConvention,
-    // Phase 3：保留单阶段审稿超时覆盖与当前激活工艺预设 ID（避免 normalize 静默丢弃扩展键，并按唯一真源钳制 60s..30min；DEF-055）。
     ...(typeof config.reviewStageTimeoutMs === "number" && Number.isFinite(config.reviewStageTimeoutMs) && config.reviewStageTimeoutMs > 0
       ? { reviewStageTimeoutMs: clampReviewStageTimeoutMs(config.reviewStageTimeoutMs) }
       : {}),
     ...(typeof config.activeCraftPresetId === "string" && config.activeCraftPresetId.trim()
       ? { activeCraftPresetId: config.activeCraftPresetId.trim() }
       : {}),
-    ...(typeof config.routeShellMode === "string" &&
-    (config.routeShellMode === "legacy" ||
+    ...(config.routeShellMode === "legacy" ||
       config.routeShellMode === "route" ||
-      config.routeShellMode === "authoritative")
+      config.routeShellMode === "authoritative"
       ? { routeShellMode: config.routeShellMode }
       : {}),
-    ...(typeof config.antiAiMode === "string" &&
-    (config.antiAiMode === "off" || config.antiAiMode === "warn" || config.antiAiMode === "block")
+    ...(config.antiAiMode === "off" || config.antiAiMode === "warn" || config.antiAiMode === "block"
       ? { antiAiMode: config.antiAiMode }
       : {}),
+  }
+}
+
+const NOVEL_FALLBACK_KEYS = [
+  "autoIngestOnSave",
+  "autoExtractOnImport",
+  "reviewBeforeSave",
+  "deepPreviousChaptersAnalysis",
+  "deepChapterReview",
+  "literaryPolishAfterGate",
+  "residualCampaignEnabled",
+  "residualCampaignIncludeFreezeChapters",
+  "stageJournalEnabled",
+  "consensusEnabled",
+  "communitySummaryEnabled",
+  "communitySummaryAsync",
+  "autoGenerateChapterTitle",
+  "exemplarEnabled",
+  "relatedChaptersEnabled",
+  "sceneBreakdownEnabled",
+  "conditionalRoutingEnabled",
+  "inspectorEnabled",
+  "temporalFactsEnabled",
+  "entityBoostEnabled",
+  "stateDeltaLightCheckEnabled",
+  "stateDeltaBlocksTrackA",
+  "outlineThrillSoftGateEnabled",
+  "trustFilterEnabled",
+  "dualKbRoutingEnabled",
+  "hardInjectEnabled",
+  "usefulnessRerankEnabled",
+  "referenceEnabled",
+  "autoPlanningEnabled",
+  "dialoguePunctuationStyle",
+  "paragraphIndent",
+  "quoteConvention",
+] as const satisfies ReadonlyArray<keyof NovelConfig>
+
+function normalizeNovelBooleanAndStyleFields(
+  config: Partial<NovelConfig>,
+  d: NovelConfig,
+): Partial<NovelConfig> {
+  const out: Partial<NovelConfig> = {
+    preWriteGateMode:
+      config.preWriteGateMode === "block"
+        ? "block"
+        : config.preWriteGateMode === "warn"
+          ? "warn"
+          : (d.preWriteGateMode ?? "block"),
+  }
+  const target = out as Record<string, unknown>
+  for (const key of NOVEL_FALLBACK_KEYS) {
+    target[key] = config[key] ?? d[key]
+  }
+  return out
+}
+
+function normalizeNovelConfig(
+  config?: Partial<NovelConfig> | null,
+  scope = "未知项目",
+  projectPath?: string,
+): NovelConfig | null {
+  if (!config) return null
+  assertInvariantsNotDisabled(pickInvariantOverrides(config))
+  warnDeprecatedWritingModel(config, scope, projectPath)
+  const d = DEFAULT_NOVEL_CONFIG
+  const finiteOr = (v: unknown, fallback: number): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : fallback
+  const stringOr = (v: unknown, fallback: string): string =>
+    typeof v === "string" ? v : fallback
+  return {
+    ...d,
+    ...normalizeNovelBooleanAndStyleFields(config, d),
+    contextTokenBudget: Math.max(0, finiteOr(config.contextTokenBudget, d.contextTokenBudget)),
+    recentSummaryWindow: Math.max(1, Math.min(30, Math.floor(finiteOr(config.recentSummaryWindow, d.recentSummaryWindow)))),
+    searchTopK: Math.max(1, Math.min(20, Math.floor(finiteOr(config.searchTopK, d.searchTopK)))),
+    chapterTargetChars: clampChapterTargetChars(config.chapterTargetChars),
+    journalTtlMs: sanitizeJournalTtlMs(config.journalTtlMs),
+    reviewReasoningEffort: config.reviewReasoningEffort ?? d.reviewReasoningEffort,
+    reviewModel: config.reviewModel ?? d.reviewModel,
+    summaryModel: config.summaryModel ?? d.summaryModel,
+    extractModel: config.extractModel ?? d.extractModel,
+    plannerModel: stringOr(config.plannerModel, d.plannerModel ?? ""),
+    polishModel: stringOr(config.polishModel, d.polishModel ?? ""),
+    canonAuditModel: stringOr(config.canonAuditModel, d.canonAuditModel ?? ""),
+    taskPrompts: { ...d.taskPrompts, ...config.taskPrompts },
+    taskSkillNames: { ...d.taskSkillNames, ...config.taskSkillNames },
+    consensusReviewModels: config.consensusReviewModels ?? d.consensusReviewModels,
+    consensusWritingModels: config.consensusWritingModels ?? d.consensusWritingModels,
+    consensusDebateRounds: clampConsensusDebateRounds(config.consensusDebateRounds),
+    communitySummaryInterval: Math.max(1, Math.min(50, config.communitySummaryInterval ?? d.communitySummaryInterval)),
+    entityBoostWeight: Math.max(0, Math.min(1, config.entityBoostWeight ?? d.entityBoostWeight)),
+    genre: config.genre,
+    ...normalizeNovelConfigOptionalFields(config),
     enableMultiAgentOutline: config.enableMultiAgentOutline === true,
     enableUserMcpTools: config.enableUserMcpTools === true,
     enableProjectLifecycleTools: config.enableProjectLifecycleTools === true,

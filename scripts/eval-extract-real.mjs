@@ -29,7 +29,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 
 import { join, resolve, dirname, basename } from "node:path"
 import { fileURLToPath } from "node:url"
 // C4：digest 单一幂等原语（checkpoint-digest.ts 零相对依赖，Node 24 类型剥离直引）。
-import { computeCheckpointDigestOf } from "../src/lib/novel/checkpoint-digest.ts"
+import { computeCheckpointDigestOf } from "../src/lib/novel/pipeline/checkpoint-digest.ts"
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")

@@ -25,19 +25,20 @@ interface State {
   hasError: boolean
   error: Error | null
   copied: boolean
+  copyFailed: boolean
 }
 
 export class ErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {
     super(props)
-    this.state = { hasError: false, error: null, copied: false }
+    this.state = { hasError: false, error: null, copied: false, copyFailed: false }
   }
 
   static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error, copied: false }
+    return { hasError: true, error, copied: false, copyFailed: false }
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
+  override componentDidCatch(error: Error, info: React.ErrorInfo) {
     logger.error("ErrorBoundary", error.message || "Uncaught React render error", {
       name: error.name,
       stack: error.stack,
@@ -45,34 +46,35 @@ export class ErrorBoundary extends Component<Props, State> {
     })
   }
 
-  componentDidUpdate(prevProps: Props) {
+  override componentDidUpdate(prevProps: Props) {
     if (this.state.hasError && !areResetKeysEqual(prevProps.resetKeys, this.props.resetKeys)) {
-      this.setState({ hasError: false, error: null, copied: false })
+      this.setState({ hasError: false, error: null, copied: false, copyFailed: false })
     }
   }
 
   private copyDetails() {
     const err = this.state.error
     const detail = err ? `${err.name}: ${err.message}\n${err.stack ?? ""}` : "unknown error"
-    const done = () => this.setState({ copied: true })
-    // F15：clipboard API 不可用时不得假报“已复制”——明确失败态
+    const done = () => this.setState({ copied: true, copyFailed: false })
+    const fail = () => this.setState({ copied: false, copyFailed: true })
+    // F15：clipboard API 不可用时不得假报“已复制”——明确失败态并向用户反馈
     if (!navigator.clipboard?.writeText) {
-      this.setState({ copied: false })
+      fail()
       return
     }
     try {
       const maybePromise = navigator.clipboard.writeText(detail) as unknown
       if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
-        void (maybePromise as Promise<void>).then(done, () => this.setState({ copied: false }))
+        void (maybePromise as Promise<void>).then(done, fail)
       } else {
         done()
       }
     } catch {
-      this.setState({ copied: false })
+      fail()
     }
   }
 
-  render() {
+  override render() {
     if (this.state.hasError) {
       if (this.props.fallback !== undefined) return this.props.fallback
       return (
@@ -82,7 +84,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <div className="flex items-center gap-2">
             <button
               className="rounded border px-3 py-1 text-xs hover:bg-muted"
-              onClick={() => this.setState({ hasError: false, error: null, copied: false })}
+              onClick={() => this.setState({ hasError: false, error: null, copied: false, copyFailed: false })}
             >
               {i18n.t("errorBoundary.retry")}
             </button>
@@ -101,6 +103,11 @@ export class ErrorBoundary extends Component<Props, State> {
               {i18n.t("errorBoundary.reloadPage")}
             </button>
           </div>
+          {this.state.copyFailed ? (
+            <p role="status" data-testid="error-boundary-copy-failed" className="text-xs text-destructive">
+              {i18n.t("errorBoundary.copyFailed")}
+            </p>
+          ) : null}
         </div>
       )
     }

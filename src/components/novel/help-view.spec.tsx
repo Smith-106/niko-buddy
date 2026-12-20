@@ -11,8 +11,37 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import zhBundle from "@/i18n/zh.json"
+import enBundle from "@/i18n/en.json"
 import { KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts"
 import { useWikiStore } from "@/stores/wiki-store"
+
+const i18nState = vi.hoisted(() => ({ lang: "zh" as "zh" | "en" }))
+
+vi.mock("react-i18next", () => {
+  const lookup = (bundle: unknown, key: string): string | undefined => {
+    let cur: unknown = bundle
+    for (const seg of key.split(".")) {
+      if (cur == null || typeof cur !== "object") return undefined
+      cur = (cur as Record<string, unknown>)[seg]
+    }
+    return typeof cur === "string" ? cur : undefined
+  }
+  return {
+    initReactI18next: { type: "3rdParty", init: () => {} },
+    useTranslation: () => ({
+      t: (key: string, opts?: Record<string, unknown>) => {
+        const bundle = i18nState.lang === "en" ? enBundle : zhBundle
+        const base = lookup(bundle, key) ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : key)
+        if (!opts) return base
+        let out = base
+        for (const [k, v] of Object.entries(opts)) out = out.split(`{{${k}}}`).join(String(v))
+        return out
+      },
+      i18n: { language: i18nState.lang },
+    }),
+  }
+})
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -90,5 +119,21 @@ describe("HelpView", () => {
     fireEvent.click(screen.getByTestId("help-open-usage-guide"))
     expect(useWikiStore.getState().activeSettingsCategory).toBe("usage-guide")
     expect(useWikiStore.getState().activeView).toBe("settings")
+  })
+
+  it("英文 locale 下渲染完整本地化英文标题、分区与 FAQ", () => {
+    i18nState.lang = "en"
+    try {
+      render(<HelpView projectPath="C:/proj" />)
+      const text = screen.getByTestId("help-view").textContent ?? ""
+      expect(text).toContain("Help")
+      expect(text).toContain("Feature Navigation")
+      expect(text).toContain("Operations Guide")
+      expect(text).toContain("FAQ")
+      expect(text).not.toContain("帮助与常见问题")
+      expect(text).not.toContain("功能导航")
+    } finally {
+      i18nState.lang = "zh"
+    }
   })
 })

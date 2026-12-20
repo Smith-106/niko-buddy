@@ -916,4 +916,34 @@ describe("state-bridge-handlers — atomic reads, workflow/drafts & planning wri
     )
     expect(searchMissingQuery.ok).toBe(false)
   })
+
+  it("dispatches all 12 steward-* ops via injected runStewardOp and triggers onDraftWritten only on write ops", async () => {
+    const runStewardOp = vi.fn(async (op: string, projectPath: string, params: Record<string, unknown>) => ({
+      op,
+      projectPath,
+      params,
+    }))
+    const onDraftWritten = vi.fn()
+    const d = makeDeps({ runStewardOp, onDraftWritten })
+    const stewardOps: StateRequestPayload["op"][] = [
+      "steward-planning-read",
+      "steward-planning-write",
+      "steward-world-read",
+      "steward-world-write",
+      "steward-character-read",
+      "steward-character-write",
+      "steward-review-read",
+      "steward-review-write",
+      "steward-creative-read",
+      "steward-ops-read",
+      "steward-ops-write",
+      "steward-ui-navigate",
+    ]
+    for (const op of stewardOps) {
+      const res = await dispatchStateRequest(req(op, { params: { action: "test" } }), d, defaultFallbackDrafts)
+      expect(res.ok).toBe(true)
+    }
+    expect(runStewardOp).toHaveBeenCalledTimes(12)
+    expect(onDraftWritten).toHaveBeenCalledTimes(5)
+  })
 })

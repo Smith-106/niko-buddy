@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { isTauri } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -40,7 +40,7 @@ export function CliProbeStrip() {
     const results = await Promise.all(
       PROBES.map(async (p) => {
         try {
-          const r = await invoke<{ installed?: boolean; version?: string | null; error?: string | null } | null | undefined>(p.command)
+          const r = await invokeTyped(p.command)
           if (!r || typeof r !== "object" || typeof r.installed !== "boolean") {
             return [p.key, { status: "err", version: null, error: null }] as const
           }

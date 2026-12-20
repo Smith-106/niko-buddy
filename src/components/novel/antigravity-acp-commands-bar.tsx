@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button"
 import type { AcpAvailableCommand, AcpUsageStats } from "@/lib/antigravity-acp-client"
 import { computeContextWindowFill } from "./antigravity-acp-context-helpers"
 
-export function normalizeSlashCommandName(raw: string): string {
+function normalizeSlashCommandName(raw: string): string {
   return raw.trim().replace(/^\/+/, "")
 }
 

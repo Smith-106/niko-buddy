@@ -2,7 +2,7 @@
 /**
  * doctor.mjs — QMAI / Niko Buddy 项目健康体检 CLI 工具
  *
- * 对应 QMAI/src/lib/novel/doctor.ts 契约，提供无头 CLI 诊断：
+ * 对应 QMAI/src/lib/novel/governance/doctor.ts 契约，提供无头 CLI 诊断：
  * 1. 校验 Node.js 版本满足 package.json `engines.node`
  * 2. 动态扫描 src-tauri/src 中的 #[tauri::command] 声明并与 src-tauri/src/lib.rs 注册 1:1 比对
  * 3. 检查可选父目录 .workflow/ 临时文件与分片账本（独立单仓无 .workflow 时 [INFO] 跳过）

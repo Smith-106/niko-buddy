@@ -184,9 +184,7 @@ export function PlotgridView({ defaultViewMode = "matrix", onChapterOpened }: Pl
   const visibleChapters = chapters.filter((n) => n >= fromNum && n <= toNum)
 
   const handleOpenChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 守卫：!project 已提前返回 */
-    if (!project) return
-    const path = await findChapterFileByNumber(project.path, chapterNumber)
+    const path = await findChapterFileByNumber(project!.path, chapterNumber)
     if (path) {
       setSelectedFile(path)
       onChapterOpened?.(path)

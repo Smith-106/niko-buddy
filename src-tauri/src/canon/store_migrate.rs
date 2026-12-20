@@ -14,7 +14,7 @@ use lancedb::table::{CompactionOptions, NewColumnTransform, OptimizeAction};
 use lancedb::Table;
 
 use super::store::CanonStore;
-use super::store_state::{db_path, meta_batch, sql_str};
+use super::store_state::{db_path, sql_str};
 use crate::canon::types::{
     plan_migration, MigrationPlan, SchemaManifest, SchemaVersion, CANON_TABLE_EDGES,
     CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_EVENTS, CANON_TABLE_META,
@@ -100,25 +100,15 @@ impl CanonStore {
         Ok(0)
     }
 
-    /// 持久化 canon revision 到 meta 表（delete-then-insert 幂等）。
+    /// 持久化 canon revision 到 meta 表（预构批 + 版本回滚保护，防止 delete 后 add 失败丢键）。
     pub async fn save_revision(&self, rev: u64) -> Result<(), String> {
-        let table = self
-            .db
-            .open_table(CANON_TABLE_META)
-            .execute()
-            .await
-            .map_err(|e| format!("open meta: {e}"))?;
-        table
-            .delete(&format!("key = {}", sql_str(META_KEY_REVISION)))
-            .await
-            .map_err(|e| format!("meta delete revision: {e}"))?;
-        let batch = meta_batch(META_KEY_REVISION, &rev.to_string())?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|e| format!("meta add revision: {e}"))?;
-        Ok(())
+        Self::replace_meta_key_transactional(
+            &self.db,
+            META_KEY_REVISION,
+            &rev.to_string(),
+            "save_revision",
+        )
+        .await
     }
 
     // ── divergence trace 持久化（DEBT-20260820-15b）──
@@ -158,26 +148,16 @@ impl CanonStore {
         Ok(String::new())
     }
 
-    /// 持久化 divergence trace JSON 到 meta 表（delete-then-insert 幂等）。
+    /// 持久化 divergence trace JSON 到 meta 表（预构批 + 版本回滚保护）。
     /// DEBT-20260820-15b 偿还：改用 META_KEY_DIVERGENCE_TRACE 键（修复与 revision 的键碰撞）。
     pub async fn save_divergence_trace(&self, json: &str) -> Result<(), String> {
-        let table = self
-            .db
-            .open_table(CANON_TABLE_META)
-            .execute()
-            .await
-            .map_err(|e| format!("open meta: {e}"))?;
-        table
-            .delete(&format!("key = {}", sql_str(META_KEY_DIVERGENCE_TRACE)))
-            .await
-            .map_err(|e| format!("meta delete divergence trace: {e}"))?;
-        let batch = meta_batch(META_KEY_DIVERGENCE_TRACE, json)?;
-        table
-            .add(vec![batch])
-            .execute()
-            .await
-            .map_err(|e| format!("meta add divergence trace: {e}"))?;
-        Ok(())
+        Self::replace_meta_key_transactional(
+            &self.db,
+            META_KEY_DIVERGENCE_TRACE,
+            json,
+            "save_divergence_trace",
+        )
+        .await
     }
 
     // ── schema_version 迁移链（LanceDB IO）──

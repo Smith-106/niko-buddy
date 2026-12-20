@@ -11,8 +11,8 @@
  *
  * 为什么投影走 props 而不是在组件内计算：
  *   novel 领域受 eslint-plugin-boundaries 硬门约束（eslint.config.js
- *   `boundaries/dependencies`：app 层只能经 `src/lib/novel/index.ts` barrel 或
- *   novel-deferred 白名单进入 novel）。barrel 已 re-export 本投影模块（`@/lib/novel`），
+ *   `boundaries/dependencies`：app 层只能经领域子 barrel `src/lib/novel/<domain>/index.ts`
+ *   进入 novel）。子 barrel 已 re-export 本投影模块，
  *   面板因此不深导入领域实现；仍保留镜像类型以隔离领域类型变更。
  *
  * 诚实原则（Fix Don't Hide）：
@@ -25,7 +25,7 @@
  * @license MIT © Niko Buddy
  */
 
-import { AGENT_STUDIO_SETTING_CATALOG, projectAgentStudioSettings } from "@/lib/novel"
+import { AGENT_STUDIO_SETTING_CATALOG, projectAgentStudioSettings } from "@/lib/novel/control-plane"
 
 // ── 投影的结构化镜像（barrel 已追加导出；镜像类型保留以便面板不依赖领域类型） ─────
 

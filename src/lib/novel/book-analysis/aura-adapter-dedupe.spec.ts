@@ -5,8 +5,8 @@ import type { BookAnalysisMetadata, CharacterSkill, ExtractedCharacter } from ".
 const createCustomCharacterAuraFromGeneratedSkillMock = vi.fn()
 const loadCharacterAuraStoreMock = vi.fn()
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       loadCharacterAuraStore: (projectPath: string) => loadCharacterAuraStoreMock(projectPath),

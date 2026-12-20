@@ -60,7 +60,7 @@ import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { assessGoldScaleReadiness, type LiteraryGoldAnchor } from "@/lib/novel/de-ai"
 import { canonicalizeContextPackForHash, computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, buildDimensionReviewPrompt } from "@/lib/novel/review"
-import * as checkpointDigest from "@/lib/novel/checkpoint-digest"
+import * as checkpointDigest from "@/lib/novel/pipeline/checkpoint-digest"
 import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG, useWikiStore } from "@/stores/wiki-store"
 
 // ── 夹具 ────────────────────────────────────────────────────────────────────

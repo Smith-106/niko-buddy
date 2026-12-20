@@ -6,7 +6,7 @@ import type { FileNode } from "@/types/wiki"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { buildLanguageDirective } from "@/lib/output-language"
 import { getActivityStorePort, getOptionalWikiState } from "@/lib/novel/host-port"
-import { buildContextPack, contextPackToPrompt } from "@/lib/novel/context-engine"
+import { buildContextPack, contextPackToPrompt } from "@/lib/novel/context"
 import i18n from "@/i18n"
 
 export interface LintResult {
@@ -187,7 +187,7 @@ const LINT_FENCE_LINE = /^\s{0,3}(```+|~~~+)/
  * Blank out closed fenced-code regions before LINT block-marker parsing
  * (same contract as ingest.ts stripFencedCodeSegments). Exported for tests.
  */
-export function stripFencedCodeSegments(text: string): string {
+function stripFencedCodeSegments(text: string): string {
   const lines = text.split("\n")
   const out = [...lines]
   let openIdx: number | null = null

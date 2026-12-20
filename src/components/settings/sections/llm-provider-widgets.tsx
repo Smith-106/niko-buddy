@@ -24,6 +24,7 @@ import { ModelSelectInput } from "../model-select-input"
 import { SavedModelsManager } from "./saved-models-manager"
 import { CommitNumberInput, SettingsSwitch } from "../settings-widgets"
 import { toErrorMessage } from "@/lib/utils"
+import { toast } from "@/lib/toast"
 import {
   ClaudeCliStatusPill,
   CodexCliStatusPill,
@@ -31,12 +32,6 @@ import {
 } from "./llm-provider-cli-pills"
 
 export type { CursorProxyStatusPayload, DetectResult } from "./llm-provider-cli-pills"
-export {
-  ClaudeCliStatusPill,
-  CodexCliStatusPill,
-  CursorProxyStatusBadge,
-  proxyEndpointLabel,
-} from "./llm-provider-cli-pills"
 
 export interface PresetRowProps {
   preset: LlmPreset
@@ -728,7 +723,7 @@ export interface EndpointFieldProps {
  * they're typing; the input doesn't nag — it just shows the preview. On
  * blur, if normalization would change the value, we apply it.
  */
-export function EndpointField({ value, mode, placeholder, onChange }: EndpointFieldProps) {
+function EndpointField({ value, mode, placeholder, onChange }: EndpointFieldProps) {
   const { t } = useTranslation()
   const inputId = useId()
   const preview = useMemo(() => normalizeEndpoint(value, mode), [value, mode])
@@ -808,7 +803,7 @@ export interface ModelPickerProps {
  * model is active without reading the text field. Presets with no
  * `suggestedModels` render the input alone.
  */
-export function ModelPicker({
+function ModelPicker({
   value,
   suggestions,
   fetchedModels,
@@ -1075,7 +1070,9 @@ export function ClaudeCliFailoverCard() {
     void import("@/lib/project-store")
       .then(({ saveLlmConfig }) => saveLlmConfig(updated))
       .catch((err) => {
+        const message = toErrorMessage(err)
         console.warn("[settings] saveLlmConfig failed:", err)
+        toast.error(t("settings.sections.llm.saveFailed", { message }))
       })
   }
   return (

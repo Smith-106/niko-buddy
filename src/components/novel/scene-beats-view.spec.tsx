@@ -4,8 +4,8 @@
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { OutlineModel } from "@/lib/novel"
-import { validateOutlineModel } from "@/lib/novel"
+import type { OutlineModel } from "@/lib/novel/director"
+import { validateOutlineModel } from "@/lib/novel/director"
 import { mergeImportedOutlinePreservingBeats } from "./scene-beats-model"
 import { SceneBeatsView } from "./scene-beats-view"
 

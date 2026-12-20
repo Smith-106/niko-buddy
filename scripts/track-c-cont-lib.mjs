@@ -46,12 +46,12 @@ export function ensureTsHooksRegistered() {
 
 ensureTsHooksRegistered()
 
-const continuationTraining = await import("../src/lib/novel/continuation-training.ts")
-const mechanicalSlopCore = await import("../src/lib/novel/mechanical-slop-core.ts")
-const documentQualityGate = await import("../src/lib/novel/document-quality-gate.ts")
+const continuationTraining = await import("../src/lib/novel/pipeline/continuation-training.ts")
+const mechanicalSlopCore = await import("../src/lib/novel/de-ai/mechanical-slop-core.ts")
+const documentQualityGate = await import("../src/lib/novel/review/document-quality-gate.ts")
 const binocularsContrast = await import("../eval-harness/novel-eval/binoculars-contrast.ts")
 const multiScorer = await import("../eval-harness/novel-eval/multi-scorer.ts")
-const checkpointDigest = await import("../src/lib/novel/checkpoint-digest.ts")
+const checkpointDigest = await import("../src/lib/novel/pipeline/checkpoint-digest.ts")
 
 export {
   continuationTraining,

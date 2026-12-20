@@ -18,8 +18,8 @@
  *     实现策略：只清掉没有出现在任何 binding.auraId 中的孤儿
  */
 
-import { deleteCustomCharacterAura, listCharacterAuras } from "@/lib/novel/character-aura"
-import { loadCharacterAuraStore } from "@/lib/novel/character-aura"
+import { deleteCustomCharacterAura, listCharacterAuras } from "@/lib/novel/character/character-aura"
+import { loadCharacterAuraStore } from "@/lib/novel/character/character-aura"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 const BOOK_TITLE_IN_SOURCE_NOTE = (title: string) =>

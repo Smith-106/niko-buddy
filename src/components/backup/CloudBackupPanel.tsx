@@ -17,7 +17,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { StatusChip } from "@/components/ui/status-visuals"
-import { SYNC_SCHEDULE_INTERVALS, cloudBackupStatus, configureCloudBackup, isSyncScheduleInterval, listCloudConflicts, pullCloudBackup, pushCloudBackup, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler, summarizeConflict, testCloudBackup, validateSyncConfig } from "@/lib/novel"
+import { SYNC_SCHEDULE_INTERVALS, cloudBackupStatus, configureCloudBackup, isSyncScheduleInterval, listCloudConflicts, pullCloudBackup, pushCloudBackup, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler, summarizeConflict, testCloudBackup, validateSyncConfig } from "@/lib/novel/tools"
 import type { GitHubConfig, SyncConfig, SyncConfigFile, SyncConflict, SyncScheduleIntervalMinutes, SyncSchedulerStatus, SyncStatus, SyncTestResult } from "@/lib/novel/tools"
 import {
   GITHUB_SYNC_ENDPOINT,
@@ -66,10 +66,8 @@ const EMPTY_CONFIG: SyncConfig = {
  * `sync_status` 派生出的四字段工作（WebDAV 链路不因新能力缺席而失效）。
  */
 async function optionalRead<T>(read: (() => Promise<T>) | undefined): Promise<T | null> {
-  /* v8 ignore next -- 台账 CloudBackupPanel.tsx L86：optionalRead 的 typeof read !== "function" —— 全仓 3 个调用点（L171/190/193）一律传箭头函数字面量，从不传 undefined；该形参的 undefined 分支是签名允许但无调用方的死守卫 */
-  if (typeof read !== "function") return null
   try {
-    return await read()
+    return await read!()
   } catch (err) {
     logger.warn("CloudBackupPanel", "optionalRead failed", { error: toErrorMessage(err) }); return null
   }
@@ -77,10 +75,8 @@ async function optionalRead<T>(read: (() => Promise<T>) | undefined): Promise<T 
 
 /** 可选增强副作用：失败不影响主流程（例如调度器启停失败不阻碍配置落盘）。 */
 async function optionalCall(action: (() => Promise<unknown>) | undefined): Promise<void> {
-  /* v8 ignore next -- 台账 CloudBackupPanel.tsx L96：optionalCall 同理 —— 唯一调用点 L620 传 async 箭头字面量 */
-  if (typeof action !== "function") return
   try {
-    await action()
+    await action!()
   } catch (err) {
     logger.warn("CloudBackupPanel", "optionalCall failed", { error: toErrorMessage(err) })
   }
@@ -305,9 +301,7 @@ function useCredentialActions({
   const clearCredential = useCallback(
     () =>
       run(async () => {
-        const parsed = parsedCredentialRef
-        /* v8 ignore next -- 台账 CloudBackupPanel.tsx L275：清除按钮整体在 `{parsedCredentialRef !== null && (...)}`（L601）内渲染，同一渲染帧的闭包变量不可能为 null */
-        if (parsed === null) return t("backup.cloud.credentialClearNoRef")
+        const parsed = parsedCredentialRef!
         const removed = await secretDelete(parsed.domain, parsed.account)
         setSecretDraft("")
         setConfig((prev) => ({ ...prev, credentialRef: "" }))

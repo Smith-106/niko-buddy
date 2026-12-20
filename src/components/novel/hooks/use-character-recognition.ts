@@ -88,7 +88,7 @@ export function useCharacterRecognition({
       })
 
       const { llmRecognizeCharacters } = await import(
-        "@/lib/novel/book-analysis/character-llm-recognizer"
+        "@/lib/novel/book-analysis"
       )
       const recognized = await llmRecognizeCharacters({
         chapters: chapterContents,

@@ -104,11 +104,9 @@ export function getGraphNodeRiskStateOptions(type: string): string[] { return RI
 export function getNextGraphNodeRiskStateLabel(type: string, current: string | null): string | null {
   const opts = getGraphNodeRiskStateOptions(type)
   if (opts.length === 0) return null
-  /* v8 ignore next */
-  if (!current) return opts[0] ?? null
+  if (!current) return opts[0]!
   const idx = opts.indexOf(current)
-  /* v8 ignore next */
-  return opts[(idx === -1 ? 0 : idx + 1) % opts.length] ?? null
+  return opts[(idx === -1 ? 0 : idx + 1) % opts.length]!
 }
 
 export function setGraphNodeRiskStateInContent(content: string, state: string): string {

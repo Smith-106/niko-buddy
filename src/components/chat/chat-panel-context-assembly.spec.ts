@@ -48,7 +48,7 @@ vi.mock("@/lib/graph-relevance", () => ({
   getRelatedNodes: mocks.getRelatedNodes,
 }))
 
-vi.mock("@/lib/novel/context-engine", () => ({
+vi.mock("@/lib/novel/context", () => ({
   buildContextPack: mocks.buildContextPack,
   contextPackToPrompt: mocks.contextPackToPrompt,
   renderCanonRulesBaseForStablePrefix: mocks.renderCanonRulesBaseForStablePrefix,

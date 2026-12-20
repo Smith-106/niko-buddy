@@ -30,16 +30,30 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: adoptMocks.listChapterDrafts,
-    adoptMainControlDraft: adoptMocks.adoptMainControlDraft,
     discardChapterDraft: adoptMocks.discardChapterDraft,
     resolveChapterDraftAdoptionTarget: adoptMocks.resolveChapterDraftAdoptionTarget,
     getDraftGateStatus: (draft: ChapterDraft) => adoptMocks.getDraftGateStatus(draft),
     draftNeedsGateReview: (draft: ChapterDraft) => adoptMocks.draftNeedsGateReview(draft),
+    beginDraftConfirmation: vi.fn(async () => ({})),
+    cancelDraftConfirmation: vi.fn(async () => undefined),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    adoptMainControlDraft: adoptMocks.adoptMainControlDraft,
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
     buildIngestActivity: vi.fn(() => ({ id: "act-1", kind: "info", message: "ok", at: 1 })),
     formatDraftAdoptNote: vi.fn((_t: unknown, _o: unknown, p: string) => `adopted:${p}`),
   }

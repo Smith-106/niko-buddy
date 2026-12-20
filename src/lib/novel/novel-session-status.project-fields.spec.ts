@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createBookOptimizationState, saveBookOptimizationState } from "./book-optimization/resume"
 import { createBookOptimizationPresetPolicy } from "./book-optimization/types"
 import { DE_AI_BATCH_SCHEMA } from "./de-ai-batch/types"
-import { buildDecisionGates } from "./deep-chapter-decision-gates"
-import type { DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
+import { buildDecisionGates } from "./chapter/deep-chapter-decision-gates"
+import type { DeepChapterGenerationResumeCheckpoint } from "./chapter/deep-chapter-generation"
 import {
   acceptDeepChapterDraft,
   blockDeepChapterSession,
@@ -24,8 +24,8 @@ import {
   carryProjectScopedStatusFields,
   createBaseStatus,
   type ProjectScopedStatusKey,
-} from "./novel-status-construction"
-import { WRITE_REVIEW_SPLIT_SCHEMA } from "./write-review-split"
+} from "./kernel/novel-status-construction"
+import { WRITE_REVIEW_SPLIT_SCHEMA } from "./chapter/write-review-split"
 
 const fsState = vi.hoisted(() => {
   const fileMap = new Map<string, string>()

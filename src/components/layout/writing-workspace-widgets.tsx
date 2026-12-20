@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { ChevronDown, Sparkles } from "lucide-react"
-import { listChapterDrafts } from "@/lib/novel"
+import { listChapterDrafts } from "@/lib/novel/chapter"
 
 /**
  * 读取项目内待采纳（未写入正式章且未失败丢弃）的草稿数。读失败返回 null（fail-open，不显示徽标）。

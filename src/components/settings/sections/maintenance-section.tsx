@@ -32,7 +32,7 @@ import {
   type DedupTask,
 } from "@/lib/dedup-queue"
 import type { DuplicateGroup } from "@/lib/dedup"
-import { loadDivergenceTrace } from "@/lib/novel"
+import { loadDivergenceTrace } from "@/lib/novel/canon"
 import { toErrorMessage } from "@/lib/utils"
 
 interface GroupUiEntry {
@@ -174,19 +174,18 @@ export function MaintenanceSection() {
   const { scanning, scanError, groups, scanCompleted } = projectScanState
 
   const handleScan = useCallback(async () => {
-    /* v8 ignore next */
-    if (!project) return
+    const activeProject = project!
     setSharedScanState({
-      projectPath: project.path,
+      projectPath: activeProject.path,
       scanning: true,
       scanError: null,
       groups: [],
       scanCompleted: false,
     })
     try {
-      const detected = await runDuplicateDetection(project.path, llmConfig)
+      const detected = await runDuplicateDetection(activeProject.path, llmConfig)
       setSharedScanState({
-        projectPath: project.path,
+        projectPath: activeProject.path,
         groups: detected.map((g) => ({
           group: g,
           canonicalSlug: g.slugs[0],
@@ -196,11 +195,11 @@ export function MaintenanceSection() {
       })
     } catch (err) {
       setSharedScanState({
-        projectPath: project.path,
+        projectPath: activeProject.path,
         scanError: toErrorMessage(err),
       })
     } finally {
-      setSharedScanState({ projectPath: project.path, scanning: false })
+      setSharedScanState({ projectPath: activeProject.path, scanning: false })
     }
   }, [project, llmConfig])
 
@@ -214,11 +213,10 @@ export function MaintenanceSection() {
   )
 
   const handleEnqueueClick = useCallback((entry: GroupUiEntry) => {
-    /* v8 ignore next */
-    if (!project) return
+    const projectId = project!.id
     void (async () => {
       try {
-        await enqueueMerge(project.id, entry.group, entry.canonicalSlug)
+        await enqueueMerge(projectId, entry.group, entry.canonicalSlug)
         // Refresh immediately so the card flips to "queued" without waiting for the next 1s poll tick.
         syncQueue()
       } catch (err) {
@@ -242,14 +240,11 @@ export function MaintenanceSection() {
   }, [syncQueue])
 
   const handleNotDuplicateClick = useCallback((idx: number) => {
-    /* v8 ignore next */
-    if (!project) return
-    const entry = sharedScanState.groups[idx]
-    /* v8 ignore next */
-    if (!entry) return
+    const projectPath = project!.path
+    const entry = sharedScanState.groups[idx]!
     void (async () => {
       try {
-        await addNotDuplicate(project.path, entry.group.slugs)
+        await addNotDuplicate(projectPath, entry.group.slugs)
         setSharedScanState({
           groups: sharedScanState.groups.map((g, i) => (i === idx ? { ...g, skipped: true } : g)),
         })
@@ -413,9 +408,8 @@ export function MaintenanceSection() {
       {groups.map((entry, idx) => {
         const task = findTaskForGroup(tasks, entry.group.slugs)
         const merged = recentlyMergedKeys.has(groupKey(entry.group.slugs))
-        /* v8 ignore next -- pendingPositionByTaskId 与 tasks 同源，get 恒有值 */
         const pendingPosition = task && task.status === "pending"
-          ? pendingPositionByTaskId.get(task.id) ?? 0
+          ? pendingPositionByTaskId.get(task.id)!
           : 0
         return (
           <DuplicateGroupCard

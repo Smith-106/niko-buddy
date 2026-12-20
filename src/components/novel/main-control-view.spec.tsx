@@ -36,29 +36,37 @@ const loadTraceSnapshot = vi.fn(async (_projectPath: string): Promise<unknown | 
 // 旧用例零感知；新用例用 mockRejectedValueOnce / mockResolvedValueOnce 注入读失败与读成功。
 const loadConfirmedPlanRecordMock = vi.fn(
   async (projectPath: string, chapterNumber: number) => {
-    const actual = await vi.importActual<typeof import("@/lib/novel")>("@/lib/novel")
+    const actual = await vi.importActual<typeof import("@/lib/novel/control-plane")>("@/lib/novel/control-plane")
     return actual.loadConfirmedPlanRecord(projectPath, chapterNumber)
   },
 )
 const persistNovelConfigPatchMock = vi.fn(
-  async (input: Parameters<typeof import("@/lib/novel").persistNovelConfigPatch>[0]) => {
-    const actual = await vi.importActual<typeof import("@/lib/novel")>("@/lib/novel")
+  async (input: Parameters<typeof import("@/lib/novel/control-plane").persistNovelConfigPatch>[0]) => {
+    const actual = await vi.importActual<typeof import("@/lib/novel/control-plane")>("@/lib/novel/control-plane")
     return actual.persistNovelConfigPatch(input)
   },
 )
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    listChapterDrafts,
+    writeDraft,
+    invalidateChapterCache,
+    beginDraftConfirmation: vi.fn(async () => ({})),
+    cancelDraftConfirmation: vi.fn(async () => undefined),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
     runMainControlAgent,
     resolveWikiPath,
     resolveDeepChapterRunner,
-    listChapterDrafts,
     adoptMainControlDraft,
     rerunMainControlGates,
-    writeDraft,
-    invalidateChapterCache,
     saveTraceSnapshot,
     loadTraceSnapshot,
     loadConfirmedPlanRecord: loadConfirmedPlanRecordMock,
@@ -187,7 +195,7 @@ afterEach(() => {
   wikiState.setSelectedFile.mockClear()
   persistNovelConfigPatchMock.mockReset()
   persistNovelConfigPatchMock.mockImplementation(async (input) => {
-    const actual = await vi.importActual<typeof import("@/lib/novel")>("@/lib/novel")
+    const actual = await vi.importActual<typeof import("@/lib/novel/control-plane")>("@/lib/novel/control-plane")
     return actual.persistNovelConfigPatch(input)
   })
   wikiState.setFileTree.mockClear()
@@ -3672,7 +3680,7 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
   })
 
   it("后台作业进度条实时展示总管家作业、支持跳转目标视图与取消作业", async () => {
-    const { startStewardJob, resetStewardJobs } = await import("@/lib/novel")
+    const { startStewardJob, resetStewardJobs } = await import("@/lib/novel/control-plane")
     try {
       let release!: () => void
       const gate = new Promise<void>((resolve) => {

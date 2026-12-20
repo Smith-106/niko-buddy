@@ -47,18 +47,18 @@ import {
   type StablePrefix,
 } from "@/lib/stable-prefix"
 import { buildDraftHandleReceipt } from "@/lib/agent/tool-result"
-import { MAIN_CONTROL_SYSTEM_PROMPT } from "@/lib/novel/main-control-helpers"
+import { MAIN_CONTROL_SYSTEM_PROMPT } from "@/lib/novel/control-plane/main-control-helpers"
 import {
   SIX_REVIEW_DIMENSIONS,
   SIX_REVIEW_DIMENSION_ORDER,
   buildDimensionReviewMessages,
   buildDimensionSpecificPromptSuffix,
   buildSharedDimensionReviewPrefix,
-} from "@/lib/novel/dimension-review-adapter"
-import { buildReviseMessages } from "@/lib/novel/main-control-quality"
-import { buildStableContextPrefix } from "@/lib/novel/deep-chapter-prompts"
-import { applyCachePrefix, relocateCanonPoolToSystem } from "@/lib/novel/deep-chapter-resolve"
-import type { ContextPack } from "@/lib/novel/context-engine"
+} from "@/lib/novel/review/dimension-review-adapter"
+import { buildReviseMessages } from "@/lib/novel/control-plane/main-control-quality"
+import { buildStableContextPrefix } from "@/lib/novel/chapter/deep-chapter-prompts"
+import { applyCachePrefix, relocateCanonPoolToSystem } from "@/lib/novel/chapter/deep-chapter-resolve"
+import type { ContextPack } from "@/lib/novel/context"
 import {
   LlmRequestTraceCollector,
   buildLlmRequestCacheTrace,
@@ -158,8 +158,6 @@ const REVIEW_UNIT = "请按章节输出规则审查上面的草稿，指出三�
 
 /** 生成确定性的 CJK 文本（按单元重复后截断，长度精确）。 */
 function cjkText(targetChars: number, unit: string): string {
-  /* v8 ignore next -- 台账 cache-hit-harness.ts L129：cjkText 的全部调用点传的都是字面量 600/900/1500 或 runCacheHitHarness 内固定正数（userCharsPerRound=120 等），targetChars 恒 > 0 */
-  if (targetChars <= 0) return ""
   const repeated = unit.repeat(Math.ceil(targetChars / unit.length) + 1)
   return repeated.slice(0, targetChars)
 }

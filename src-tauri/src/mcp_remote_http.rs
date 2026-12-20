@@ -947,10 +947,11 @@ pub(crate) async fn send_plan_outcome(
     let is_sse = content_type.contains("text/event-stream")
         || (plan.transport == "sse" && !content_type.contains("application/json"));
     let body = if is_sse {
-        crate::mcp_remote_sse::read_sse_response_body(
+        crate::mcp_remote_sse::read_sse_response_body_with_server(
             response,
             req_meta.id,
             plan.max_response_bytes,
+            Some(plan.server_id.as_str()),
         )
         .await?
     } else {

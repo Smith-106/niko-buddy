@@ -5,7 +5,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
-import type { BookRules, StoryCalendarConfig, TimelineEntry, TimelineFile, WorldBlueprint } from "@/lib/novel"
+import type { BookRules, WorldBlueprint } from "@/lib/novel/canon"
+import type { StoryCalendarConfig, TimelineEntry, TimelineFile } from "@/lib/novel/memory"
 import {
   buildChronicleStoryEvents,
   filterChronicleStoryEvents,
@@ -35,8 +36,8 @@ vi.mock("@/stores/wiki-store", () => ({
     }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (...args: [string, number]) => findChapterFileByNumberMock(...args),

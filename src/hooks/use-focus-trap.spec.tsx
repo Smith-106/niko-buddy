@@ -98,4 +98,35 @@ describe("useFocusTrap", () => {
 
     rerender(<TrapFixture active={false} restoreFocus={false} />)
   })
+
+  it("filters out hidden, inert, aria-hidden, closed details, and CSS-hidden elements from Tab cycle", () => {
+    function HiddenFixture() {
+      const ref = useRef<HTMLDivElement | null>(null)
+      useFocusTrap(ref, { active: true, autoFocus: true })
+      return (
+        <div ref={ref} tabIndex={-1} role="dialog">
+          <button type="button" hidden>SelfHidden</button>
+          <div aria-hidden="true">
+            <button type="button">AncestorAriaHidden</button>
+          </div>
+          <details>
+            <summary>DetailsSummary</summary>
+            <button type="button">InsideClosedDetails</button>
+          </details>
+          <button type="button" style={{ display: "none" }}>DisplayNone</button>
+          <button type="button" style={{ visibility: "hidden" }}>VisibilityHidden</button>
+          <button type="button">VisibleEnd</button>
+        </div>
+      )
+    }
+
+    render(<HiddenFixture />)
+    const summary = screen.getByText("DetailsSummary")
+    const visibleEnd = screen.getByText("VisibleEnd")
+    expect(document.activeElement).toBe(summary)
+
+    visibleEnd.focus()
+    fireEvent.keyDown(window, { key: "Tab" })
+    expect(document.activeElement).toBe(summary)
+  })
 })

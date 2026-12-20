@@ -6,8 +6,8 @@ import {
   loadAllReferenceCandidates,
 } from "./providers"
 
-vi.mock("@/lib/novel/bindable-characters", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/bindable-characters")>()
+vi.mock("@/lib/novel/character/bindable-characters", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/bindable-characters")>()
   return {
     ...actual,
       listBindableNovelCharacters: vi.fn(),
@@ -15,8 +15,8 @@ vi.mock("@/lib/novel/bindable-characters", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
       listSnapshots: vi.fn(),

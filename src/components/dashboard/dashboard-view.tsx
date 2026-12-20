@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { loadSnapshot, listSnapshots } from "@/lib/novel/chapter"
 import { getTopEmotionalDebt, loadEmotionLedger } from "@/lib/novel/character"
-import { loadNovelSessionStatus, saveNovelSessionStatus, updateChaseDebtStatus, subscribeStatusJson } from "@/lib/novel/control-plane"
+import { loadNovelSessionStatus, updateNovelSessionStatus, updateChaseDebtStatus, subscribeStatusJson } from "@/lib/novel/control-plane"
 import { runFactCheck, analyzeForeshadowingDebt, loadForeshadowingTracker } from "@/lib/novel/memory"
 import { resolveDefaultModel } from "@/lib/novel/tools"
 import type { ChapterSnapshot } from "@/lib/novel/chapter"
@@ -924,10 +924,11 @@ async function settleDashboardChaseDebt(
   chapterCount: number,
 ) {
   try {
-    const status = await loadNovelSessionStatus(projectPath)
-    if (!status) return
-    const next = updateChaseDebtStatus(status, debtId, newStatus, chapterCount)
-    if (next !== status) await saveNovelSessionStatus(projectPath, next)
+    await updateNovelSessionStatus(projectPath, (status) => {
+      if (!status) return null
+      const next = updateChaseDebtStatus(status, debtId, newStatus, chapterCount)
+      return next !== status ? next : null
+    })
   } catch (err) {
     console.error("[Dashboard] Settle debt failed:", toErrorMessage(err))
   }

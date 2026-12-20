@@ -60,10 +60,8 @@ export function ExternalControlSection() {
   const { status: serverStatus, setError: setServerError } = server
 
   const copyEndpoint = useCallback(async () => {
-    /* v8 ignore next -- 台账 external-control-section.tsx L211：复制端点按钮 disabled={!status}（L348），status 为空时不可点 */
-    if (!serverStatus) return
     try {
-      await navigator.clipboard.writeText(serverStatus.endpoint)
+      await navigator.clipboard.writeText(serverStatus!.endpoint)
       if (!mountedRef.current) return
       setCopied(true)
       if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
@@ -77,10 +75,8 @@ export function ExternalControlSection() {
   }, [serverStatus, setServerError])
 
   const handleOpenAntigravityAcp = useCallback(() => {
-    /* v8 ignore next -- 按钮在 !project 时 disabled，此处为双重守卫 */
-    if (!project) return
     setActiveView("antigravityAcp")
-  }, [project, setActiveView])
+  }, [setActiveView])
 
   const sessions = server.status?.sessions ?? []
 

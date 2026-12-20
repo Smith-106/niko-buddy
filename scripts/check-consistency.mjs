@@ -46,6 +46,7 @@ export const isTestOrHelper = (p) => {
   return (
     isSpec(normalized) ||
     /\.bench\.[cm]?[jt]sx?$/.test(normalized) ||
+    /_tests\.rs$/.test(normalized) ||
     /(?:^|\/)(?:test-helpers|__tests__)\//.test(normalized)
   )
 }
@@ -699,7 +700,7 @@ function extractCommandLiterals(rawExpr, { allowConditional = true } = {}) {
 function aliasesForFile(fileRel) {
   const normalized = String(fileRel).split("\\").join("/")
   if (normalized === "src/commands/fs.ts") return ["invokeFs"]
-  if (normalized === "src/lib/novel/canon-graph-client.ts") return ["invokeCanon"]
+  if (normalized === "src/lib/novel/canon/canon-graph-client.ts") return ["invokeCanon"]
   return []
 }
 
@@ -792,12 +793,12 @@ function parseHandlerRegistrations() {
  * 字符级解析单个 TS/TSX 文件中的所有 IPC 调用点：
  * - 跳过注释、字符串/模板字面量、正则字面量；
  * - 识别 `invoke` 以及受控文件白名单别名（`src/commands/fs.ts` 的 `invokeFs`、
- *   `src/lib/novel/canon-graph-client.ts` 的 `invokeCanon`）；
+ *   `src/lib/novel/canon/canon-graph-client.ts` 的 `invokeCanon`）；
  * - 支持任意嵌套泛型参数（含 `=>` 箭头函数类型）；
  * - 精确标注第 2 实参形态：`argsKind: "none" | "object" | "dynamic"`。
  */
 export function parseTsInvocationsFromSource(code, fileRel = "<memory>", options = {}) {
-  const allowedCallees = new Set(["invoke", ...(options.aliases ?? aliasesForFile(fileRel))])
+  const allowedCallees = new Set(["invoke", "invokeTyped", ...(options.aliases ?? aliasesForFile(fileRel))])
   const sites = []
   let i = 0
   let prevChar = ""
@@ -1244,6 +1245,30 @@ export function main(argv = process.argv.slice(2)) {
 
   const tsFiles = walk(SRC, (n) => /\.(ts|tsx|mts)$/.test(n))
   const rustFiles = walk(RUST, (n) => n.endsWith(".rs"))
+  const tsSourceCache = new Map()
+  const rustSourceCache = new Map()
+  const readTsCached = (file) => {
+    let content = tsSourceCache.get(file)
+    if (content === undefined) {
+      content = readFileSync(file, "utf8")
+      tsSourceCache.set(file, content)
+    }
+    return content
+  }
+  const readRustCached = (file) => {
+    let content = rustSourceCache.get(file)
+    if (content === undefined) {
+      content = readFileSync(file, "utf8")
+      rustSourceCache.set(file, content)
+    }
+    return content
+  }
+  const prodTsEntries = tsFiles
+    .filter((f) => !isTestOrHelper(f) && !/(?:^|\/)__mocks__\//.test(rel(f)))
+    .map((f) => ({ file: rel(f), code: readTsCached(f) }))
+  const prodRustEntries = rustFiles
+    .filter((f) => !isTestOrHelper(f))
+    .map((f) => ({ file: rel(f), code: readRustCached(f) }))
   const commands = parseCommandSignatures(rustFiles)
   const productionInvocations = parseTsInvocations(tsFiles).filter((site) => !isTestOrHelper(site.file))
 
@@ -1439,6 +1464,10 @@ export function main(argv = process.argv.slice(2)) {
     const downloadDoc = downloadSyncBlock.match(/\*\*v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\*\*/)?.[1]
     const docsSiteReadmeText = readFileSync(join(ROOT, "docs-site/README.md"), "utf8")
     const docsSiteReadme = docsSiteReadmeText.match(/当前\s*`([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)`/)?.[1]
+    const claudeMdText = readFileSync(join(ROOT, "CLAUDE.md"), "utf8")
+    const claudeMd = claudeMdText.match(/当前主干版本\*\*：`v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)`/)?.[1]
+    const contributingMdText = readFileSync(join(ROOT, "CONTRIBUTING.md"), "utf8")
+    const contributingMd = contributingMdText.match(/当前\s*`v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)`/)?.[1]
     const sources = {
       "package.json": pkg,
       "tauri.conf.json": tauri,
@@ -1448,11 +1477,66 @@ export function main(argv = process.argv.slice(2)) {
       "README.md": readmeBadge,
       "download.md": downloadDoc,
       "docs-site/README.md": docsSiteReadme,
+      "CLAUDE.md": claudeMd,
+      "CONTRIBUTING.md": contributingMd,
     }
     const distinct = [...new Set(Object.values(sources).filter(Boolean))]
     const details = Object.entries(sources).map(([file, version]) => `${file}=${version ?? "缺失"}`)
     const ok = distinct.length === 1 && Object.values(sources).every(Boolean)
     record("version/single-source", ok, ok ? [`全部 ${Object.keys(sources).length} 处版本源一致: ${pkg}`] : [`版本源不一致: ${details.join(" / ")}`])
+
+    const securityPath = join(ROOT, "SECURITY.md")
+    if (existsSync(securityPath) && typeof pkg === "string") {
+      const m = pkg.match(/^(\d+)\.(\d+)\.\d+/)
+      const expectedBranch = m ? `${m[1]}.${m[2]}` : null
+      const secText = readFileSync(securityPath, "utf8")
+      const supportedBranch = secText.match(/\|\s*`(\d+\.\d+)\.x`\s*\|\s*支持安全修复/)?.[1] ?? null
+      const eolBranch = secText.match(/\|\s*`<\s*(\d+\.\d+)\.0`\s*\|\s*不再维护/)?.[1] ?? null
+      const secOk = Boolean(expectedBranch && supportedBranch === expectedBranch && eolBranch === expectedBranch)
+      record(
+        "version/security-policy-branch",
+        secOk,
+        secOk
+          ? [`SECURITY.md 支持分支 ${supportedBranch}.x 与当前主干 ${pkg} 一致`]
+          : [`SECURITY.md 支持分支漂移: 期望 ${expectedBranch}.x / < ${expectedBranch}.0，实际 ${supportedBranch ?? "缺失"}.x / < ${eolBranch ?? "缺失"}.0`],
+      )
+    }
+  }
+
+  function checkDocsHonesty() {
+    const requiredTargets = [
+      "README.md",
+      "CHANGELOG.md",
+      "src/lib/changelog.ts",
+      "docs-site/src/content/docs/download.md",
+      "RELEASING.md",
+      "CONTRIBUTING.md",
+      "CLAUDE.md",
+    ]
+    const optionalTargets = ["docs/ARCHITECTURE.md", "docs-site/README.md"]
+    const missingRequired = requiredTargets.filter((relPath) => !existsSync(join(ROOT, relPath)))
+    const docsSiteRoot = join(ROOT, "docs-site", "src", "content", "docs")
+    const docsSiteMarkdown = walk(docsSiteRoot, (p) => /\.mdx?$/i.test(p)).map((abs) =>
+      relative(ROOT, abs).split("\\").join("/"),
+    )
+    const targetSet = new Set([
+      ...requiredTargets.filter((relPath) => existsSync(join(ROOT, relPath))),
+      ...optionalTargets.filter((relPath) => existsSync(join(ROOT, relPath))),
+      ...docsSiteMarkdown,
+    ])
+    const entries = [...targetSet]
+      .sort()
+      .map((relPath) => ({ file: relPath, content: readFileSync(join(ROOT, relPath), "utf8") }))
+    const report = validateDocsHonesty(entries)
+    const missingDetails = missingRequired.map((relPath) => `核心公开/治理文档缺失（fail-closed）: ${relPath}`)
+    const allDetails = [...missingDetails, ...report.details]
+    record(
+      "docs/honesty-claims",
+      allDetails.length === 0,
+      allDetails.length === 0
+        ? [`已校验 ${entries.length} 份公开/发布文档，零未经实证的 ISO 满分、自评 10/10 或 100% 满分覆盖率宣称`]
+        : allDetails,
+    )
   }
 
   function checkCapabilities() {
@@ -1462,7 +1546,7 @@ export function main(argv = process.argv.slice(2)) {
     let usesOnCloseRequested = false
     for (const file of tsFiles) {
       if (isTestOrHelper(rel(file))) continue
-      const code = readFileSync(file, "utf8")
+      const code = readTsCached(file)
       for (const m of code.matchAll(/["']@tauri-apps\/plugin-([a-z-]+)["']/g)) usedPlugins.add(m[1])
       if (/\bonCloseRequested\s*\(/.test(code)) usesOnCloseRequested = true
     }
@@ -1473,15 +1557,26 @@ export function main(argv = process.argv.slice(2)) {
     if (usesOnCloseRequested && !declared.includes("core:window:allow-destroy")) {
       issues.push("前端注册了 onCloseRequested 但 capabilities/default.json 缺少 core:window:allow-destroy（Tauri v2 放行关闭会触发 ACL 拒识）")
     }
+    const forbiddenHttpPerms = declared.filter((perm) => perm === "http:default" || perm.startsWith("http:"))
+    if (forbiddenHttpPerms.length > 0) {
+      issues.push(`capabilities/default.json 禁止授权 tauri-plugin-http 旁路权限（发现: ${forbiddenHttpPerms.join(", ")}），所有外网 HTTP 必须走 Rust safe_http_fetch 单一出口`)
+    }
     const libRs = readFileSync(join(ROOT, "src-tauri/src/lib.rs"), "utf8")
     if (/EXIT_CONFIRM_OPEN|确定要退出小说写作助手吗/.test(libRs)) {
       issues.push("src-tauri/src/lib.rs 仍残留硬编码原生退出确认弹窗，与前端 useUnsavedCloseGuard 单真源冲突")
+    }
+    if (/\btauri_plugin_http::init\s*\(/.test(libRs)) {
+      issues.push("src-tauri/src/lib.rs 禁止重新注册 tauri_plugin_http::init()，防止绕过 safe_http_fetch 的 DNS-pinning SSRF 防护")
+    }
+    const pkgJson = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
+    if (pkgJson.dependencies?.["@tauri-apps/plugin-http"] || pkgJson.devDependencies?.["@tauri-apps/plugin-http"]) {
+      issues.push("package.json 禁止声明 @tauri-apps/plugin-http 依赖，所有外网请求必须走 Rust safe_http_fetch")
     }
     record(
       "caps/plugin-permission",
       issues.length === 0,
       issues.length === 0
-        ? [`${usedPlugins.size} 个前端插件权限与窗口关闭 ACL 均在 capabilities 内（单一 i18n 关闭确认真源）`]
+        ? [`${usedPlugins.size} 个前端插件权限与窗口关闭 ACL 均在 capabilities 内（单一 i18n 关闭确认真源 + 无 tauri-plugin-http 旁路）`]
         : issues,
     )
   }
@@ -1521,13 +1616,7 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   function checkNovelJsonWriters() {
-    const tsEntries = walk(SRC, (f) => /\.(tsx?|mts|cts)$/.test(f))
-      .filter((f) => !isTestOrHelper(f) && !/(?:^|\/)__mocks__\//.test(rel(f)))
-      .map((f) => ({ file: rel(f), code: readFileSync(f, "utf8") }))
-    const rustEntries = walk(RUST, (f) => /\.rs$/.test(f))
-      .filter((f) => !isTestOrHelper(f))
-      .map((f) => ({ file: rel(f), code: readFileSync(f, "utf8") }))
-    const report = validateNovelJsonWriters({ tsEntries, rustEntries })
+    const report = validateNovelJsonWriters({ tsEntries: prodTsEntries, rustEntries: prodRustEntries })
     record(
       "novel/single-writer-allowlist",
       report.ok,
@@ -1538,14 +1627,11 @@ export function main(argv = process.argv.slice(2)) {
   }
 
   function checkStatusJsonClosure() {
-    const tsEntries = walk(SRC, (f) => /\.(tsx?|mts|cts)$/.test(f))
-      .filter((f) => !isTestOrHelper(f) && !/(?:^|\/)__mocks__\//.test(rel(f)))
-      .map((f) => ({ file: rel(f), code: readFileSync(f, "utf8") }))
     const statusContractSource = readFileSync(join(SRC, "lib/novel/novel-session-status.ts"), "utf8")
     const workflowDraftToolsSource = loadWorkflowDraftToolsSource(SRC)
-    const controlKernelSource = readFileSync(join(SRC, "lib/novel/control-kernel.ts"), "utf8")
+    const controlKernelSource = readFileSync(join(SRC, "lib/novel/control-plane/control-kernel.ts"), "utf8")
     const report = validateStatusJsonClosure({
-      tsEntries,
+      tsEntries: prodTsEntries,
       statusContractSource,
       workflowDraftToolsSource,
       controlKernelSource,
@@ -1659,6 +1745,7 @@ export function main(argv = process.argv.slice(2)) {
     checkI18n,
     checkViews,
     checkVersion,
+    checkDocsHonesty,
     checkCapabilities,
     checkAtlas,
     checkNovelJsonWriters,
@@ -1694,6 +1781,34 @@ export function main(argv = process.argv.slice(2)) {
   return failures.length === 0 ? 0 : 1
 }
 
+// ── Check #16b: 公开/发布文档诚实度守卫（拦截未经实证的满分宣称）─────────────────
+
+const BANNED_OVERCLAIM_PATTERNS = [
+  { label: "ISO 25010 全项 5/5 满分宣称", re: /ISO\/IEC\s+25010:2023\s*(?:全项\s*5\/5|all\s+5\/5)/i },
+  { label: "38 子特性全部满分宣称", re: /38\s*子特性全部满分/ },
+  { label: "100% 满分覆盖率宣称", re: /100%\s*满分(?:测试)?覆盖率/ },
+  { label: "vitest coverage 100% 全维宣称", re: /vitest\s+coverage\s+100%\s+stmts\/branch\/funcs\/lines/i },
+  { label: "未经独立验证的六维全 10 自评宣称", re: /六维全\s*10|10\.0\s+all\s+six\s+dimensions/i },
+  { label: "未经独立验证的 ISO 26531/14764/12207/21840 全过宣称", re: /ISO\/IEC\/IEEE\s+26531[^\n]{0,140}(?:专项评估全过|评估全过|assessments\s+all\s+pass)/i },
+  { label: "未经独立验证的分项 10 分自评宣称", re: /dev\s*10\s*\/\s*editor-UX\s*10\s*\/\s*QA\s*10|软件开发\s*10\s*\/\s*编辑·UX\s*10\s*\/\s*质量\s*QA\s*10/i },
+]
+
+export function validateDocsHonesty(entries = []) {
+  const details = []
+  for (const entry of entries) {
+    const lines = String(entry.content ?? "").split(/\r?\n/)
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx]
+      for (const rule of BANNED_OVERCLAIM_PATTERNS) {
+        if (rule.re.test(line)) {
+          details.push(`${entry.file}:${idx + 1} 存在禁止的未经实证宣称（${rule.label}）`)
+        }
+      }
+    }
+  }
+  return { ok: details.length === 0, details }
+}
+
 // ── Check #15: .novel/**/*.json 单一写入者 allowlist（TS + Rust）───────────────────
 
 export const NOVEL_JSON_WRITER_ALLOWLIST = {
@@ -1710,32 +1825,32 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
     "src-tauri/src/snapshot_timemachine.rs",
   ],
   ".novel/book-rules.json": [
-    "src/lib/novel/book-rules.ts",
-    "src/lib/novel/craft-preset-applier.ts",
+    "src/lib/novel/planning/book-rules.ts",
+    "src/lib/novel/skills/craft-preset-applier.ts",
   ],
   ".novel/character-states.json": [
-    "src/lib/novel/character-state.ts",
+    "src/lib/novel/character/character-state.ts",
     "src-tauri/src/snapshot_timemachine.rs",
   ],
   ".novel/foreshadowing-tracker.json": [
-    "src/lib/novel/foreshadowing-tracker.ts",
+    "src/lib/novel/planning/foreshadowing-tracker.ts",
     "src-tauri/src/snapshot_timemachine.rs",
   ],
   ".novel/timeline.json": [
-    "src/lib/novel/timeline.ts",
+    "src/lib/novel/planning/timeline.ts",
     "src-tauri/src/snapshot_timemachine.rs",
   ],
   ".novel/facts.json": [
-    "src/lib/novel/chapter-ingest-commit.ts",
-    "src/lib/novel/chapter-ingest-extraction.ts",
+    "src/lib/novel/chapter/chapter-ingest-commit.ts",
+    "src/lib/novel/chapter/chapter-ingest-extraction.ts",
   ],
   ".novel/style-exemplars.json": [
-    "src/lib/novel/style-exemplars-loader.ts",
+    "src/lib/novel/de-ai/style-exemplars-loader.ts",
     "src-tauri/src/commands/exemplar_commands.rs",
   ],
   ".novel/community-summaries/*.json": [
-    "src/lib/novel/community-summary.ts",
-    "src/lib/novel/community-summary-recovery.ts",
+    "src/lib/novel/memory/community-summary.ts",
+    "src/lib/novel/memory/community-summary-recovery.ts",
   ],
   ".novel/drafts/*.json": [
     "src/lib/novel/novel-session-status.ts",
@@ -1758,52 +1873,52 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   // 单一写入者真源 / 投影 / 账本 / 遥测 JSON
   ".novel/status.corrupt-*.json": ["src/lib/novel/novel-session-status.ts"],
   ".novel/projection-status.corrupt-*.json": ["src/lib/novel/projection-status-ledger.ts"],
-  ".novel/aura-evolution.json": ["src/lib/novel/aura-evolution.ts"],
-  ".novel/chapter-summaries.json": ["src/lib/novel/chapter-summaries.ts"],
-  ".novel/chapter-workspace.json": ["src/lib/novel/chapter-workspace.ts"],
-  ".novel/character-workstation.json": ["src/lib/novel/character-workstation-store.ts"],
-  ".novel/cognition-state.json": ["src/lib/novel/character-cognition.ts"],
-  ".novel/continuity-overrides.json": ["src/lib/novel/continuity-overrides-store.ts"],
-  ".novel/director-pipeline.json": ["src/lib/novel/director-pipeline-store.ts"],
-  ".novel/director-stage-artifacts.json": ["src/lib/novel/director-auto-advance.ts"],
-  ".novel/emotion-ledger.json": ["src/lib/novel/emotion-ledger.ts"],
-  ".novel/emotional-arcs.json": ["src/lib/novel/emotional-arcs.ts"],
-  ".novel/encounter-matrix.json": ["src/lib/novel/encounter-matrix.ts"],
+  ".novel/aura-evolution.json": ["src/lib/novel/character/aura-evolution.ts"],
+  ".novel/chapter-summaries.json": ["src/lib/novel/chapter/chapter-summaries.ts"],
+  ".novel/chapter-workspace.json": ["src/lib/novel/chapter/chapter-workspace.ts"],
+  ".novel/character-workstation.json": ["src/lib/novel/character/character-workstation-store.ts"],
+  ".novel/cognition-state.json": ["src/lib/novel/character/character-cognition.ts"],
+  ".novel/continuity-overrides.json": ["src/lib/novel/review/continuity-overrides-store.ts"],
+  ".novel/director-pipeline.json": ["src/lib/novel/planning/director-pipeline-store.ts"],
+  ".novel/director-stage-artifacts.json": ["src/lib/novel/planning/director-auto-advance.ts"],
+  ".novel/emotion-ledger.json": ["src/lib/novel/planning/emotion-ledger.ts"],
+  ".novel/emotional-arcs.json": ["src/lib/novel/planning/emotional-arcs.ts"],
+  ".novel/encounter-matrix.json": ["src/lib/novel/character/encounter-matrix.ts"],
   ".novel/export-history.json": ["src/lib/export/pdf-export-gate.ts"],
-  ".novel/fanfic-merge-pending.json": ["src/lib/novel/fanfic-canon-import.ts"],
-  ".novel/market-radar.json": ["src/lib/novel/market-radar-store.ts"],
-  ".novel/narrative-state.json": ["src/lib/novel/narrative-state.ts"],
-  ".novel/outline-model.json": ["src/lib/novel/outline-model-store.ts"],
-  ".novel/particle-ledger.json": ["src/lib/novel/particle-ledger.ts"],
-  ".novel/play-session.json": ["src/lib/novel/interactive-io.ts"],
-  ".novel/post-accept-proposals.json": ["src/lib/novel/accept-draft-with-ingest.ts"],
+  ".novel/fanfic-merge-pending.json": ["src/lib/novel/canon/fanfic-canon-import.ts"],
+  ".novel/market-radar.json": ["src/lib/novel/planning/market-radar-store.ts"],
+  ".novel/narrative-state.json": ["src/lib/novel/planning/narrative-state.ts"],
+  ".novel/outline-model.json": ["src/lib/novel/planning/outline-model-store.ts"],
+  ".novel/particle-ledger.json": ["src/lib/novel/memory/particle-ledger.ts"],
+  ".novel/play-session.json": ["src/lib/novel/control-plane/interactive-io.ts"],
+  ".novel/post-accept-proposals.json": ["src/lib/novel/chapter/accept-draft-with-ingest.ts"],
   ".novel/project-meta.json": ["src/lib/novel/project-meta.ts"],
-  ".novel/prompt-overrides.json": ["src/lib/novel/prompt-overrides-store.ts"],
-  ".novel/promotions.json": ["src/lib/novel/promotion-bridge.ts"],
-  ".novel/reference-bindings.json": ["src/lib/novel/reference-binding.ts"],
-  ".novel/resource-ledger.json": ["src/lib/novel/resource-ledger.ts"],
-  ".novel/revision-feedback.json": ["src/lib/novel/revision-feedback.ts"],
-  ".novel/segment-summaries.json": ["src/lib/novel/segment-summary.ts"],
-  ".novel/source-taint-ledger.json": ["src/lib/novel/source-taint-tracker.ts"],
-  ".novel/story-compass.json": ["src/lib/novel/story-compass.ts"],
-  ".novel/subplot-board.json": ["src/lib/novel/subplot-board.ts"],
-  ".novel/technique-preference.json": ["src/lib/novel/technique-preference.ts"],
-  ".novel/user-asset-refs.json": ["src/lib/novel/user-asset-domain.ts"],
+  ".novel/prompt-overrides.json": ["src/lib/novel/skills/prompt-overrides-store.ts"],
+  ".novel/promotions.json": ["src/lib/novel/memory/promotion-bridge.ts"],
+  ".novel/reference-bindings.json": ["src/lib/novel/memory/reference-binding.ts"],
+  ".novel/resource-ledger.json": ["src/lib/novel/memory/resource-ledger.ts"],
+  ".novel/revision-feedback.json": ["src/lib/novel/review/revision-feedback.ts"],
+  ".novel/segment-summaries.json": ["src/lib/novel/context/segment-summary.ts"],
+  ".novel/source-taint-ledger.json": ["src/lib/novel/memory/source-taint-tracker.ts"],
+  ".novel/story-compass.json": ["src/lib/novel/planning/story-compass.ts"],
+  ".novel/subplot-board.json": ["src/lib/novel/planning/subplot-board.ts"],
+  ".novel/technique-preference.json": ["src/lib/novel/memory/technique-preference.ts"],
+  ".novel/user-asset-refs.json": ["src/lib/novel/memory/user-asset-domain.ts"],
   ".novel/user-memory.json": ["src/lib/user-memory/store.ts"],
-  ".novel/workflow-config.json": ["src/lib/novel/workflow-config-store.ts"],
-  ".novel/world-blueprint.json": ["src/lib/novel/world-blueprint.ts"],
+  ".novel/workflow-config.json": ["src/lib/novel/control-plane/workflow-config-store.ts"],
+  ".novel/world-blueprint.json": ["src/lib/novel/planning/world-blueprint.ts"],
   ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate.rs"],
-  ".novel/telemetry/main-control-trace.json": ["src/lib/novel/main-control-trace.ts"],
-  ".novel/telemetry/module-heat.json": ["src/lib/novel/module-heat-persist.ts"],
+  ".novel/telemetry/main-control-trace.json": ["src/lib/novel/telemetry/main-control-trace.ts"],
+  ".novel/telemetry/module-heat.json": ["src/lib/novel/telemetry/module-heat-persist.ts"],
 
   // 子目录按 ID 分片或流水账写入域
-  ".novel/asset-library/*.json": ["src/lib/novel/asset-library-store.ts"],
+  ".novel/asset-library/*.json": ["src/lib/novel/memory/asset-library-store.ts"],
   ".novel/de-ai-batch-drafts/*.json": ["src/lib/novel/de-ai-batch/drafts.ts"],
-  ".novel/chapters/*/scenes*.json": ["src/lib/novel/scene-breakdown.ts"],
-  ".novel/chapter-ingest-output/*.json": ["src/lib/novel/chapter-ingest-snapshot-io.ts"],
-  ".novel/sidecars/personas/*.json": ["src/lib/novel/persona-sidecar-runner.ts"],
-  ".novel/snapshots/*.snapshot.json": ["src/lib/novel/chapter-ingest-snapshot-io.ts"],
-  ".novel/snapshots/history/*/*.snapshot.json": ["src/lib/novel/chapter-ingest-snapshot-io.ts"],
+  ".novel/chapters/*/scenes*.json": ["src/lib/novel/chapter/scene-breakdown.ts"],
+  ".novel/chapter-ingest-output/*.json": ["src/lib/novel/chapter/chapter-ingest-snapshot-io.ts"],
+  ".novel/sidecars/personas/*.json": ["src/lib/novel/character/persona-sidecar-runner.ts"],
+  ".novel/snapshots/*.snapshot.json": ["src/lib/novel/chapter/chapter-ingest-snapshot-io.ts"],
+  ".novel/snapshots/history/*/*.snapshot.json": ["src/lib/novel/chapter/chapter-ingest-snapshot-io.ts"],
   ".novel/snapshots/*.meta.json": ["src-tauri/src/mcp_server/writes.rs"],
   ".novel/snapshots/remote-*/manifest.json": ["src-tauri/src/commands/sync_target.rs"],
   ".novel/.conflict-*/manifest.json": ["src-tauri/src/commands/sync_target.rs"],

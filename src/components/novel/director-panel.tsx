@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
-import { DIRECTOR_PHASES, summarizeStageArtifacts } from "@/lib/novel"
+import { DIRECTOR_PHASES, summarizeStageArtifacts } from "@/lib/novel/director"
 import type { DirectorPhase, DirectorPipelineState, DirectorDraftReceipt, DirectorStageArtifacts } from "@/lib/novel/director"
 import { cn } from "@/lib/utils"
 import { CircleCheck, Circle, Loader2, RotateCcw, CircleX, Play, PartyPopper } from "lucide-react"

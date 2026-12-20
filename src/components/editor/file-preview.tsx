@@ -235,12 +235,9 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
     () => ({
       ...TEXT_PREVIEW_BASE_COMPONENTS,
       img: ({ src, alt, ...props }) => {
-        /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
-        const resolvedSrc = typeof src === "string" ? resolveMarkdownImageSrc(src, projectPath) : undefined
-        /* v8 ignore next -- ReactMarkdown supplies image sources as strings. */
-        const rawSrc = typeof src === "string" ? src : undefined
-        /* v8 ignore next -- ReactMarkdown normalizes missing alt to an empty string. */
-        const altText = alt ?? ""
+        const rawSrc = src as string
+        const resolvedSrc = resolveMarkdownImageSrc(rawSrc, projectPath)
+        const altText = alt as string
         return (
           <img
             src={resolvedSrc}
@@ -258,9 +255,7 @@ function TextPreview({ filePath, content, label }: { filePath: string; content: 
 
   useEffect(() => {
     if (!pendingScrollImageSrc) return
-    const root = scrollRootRef.current
-    /* v8 ignore next -- the mounted preview always owns its scroll root. */
-    if (!root) return
+    const root = scrollRootRef.current!
     const escapedSrc = pendingScrollImageSrc
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')

@@ -206,8 +206,6 @@ export function buildUserAwareDeAiPrompt(
   )
   for (const category of categories) {
     const catRules = weightedRules.filter((r) => r.category === category)
-    /* v8 ignore next */
-    if (catRules.length === 0) continue
     lines.push(`### ${category}`)
     for (const r of catRules) {
       lines.push(`- [${r.severity}] ${r.rule}${r.example ? ` (${r.example})` : ""}`)

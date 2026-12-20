@@ -31,8 +31,8 @@ function readTauriConf(): TauriConfShape {
   return JSON.parse(readFileSync(tauriConfPath, "utf8")) as TauriConfShape
 }
 
-describe("tauri.conf.json dual-source OTA updater & strict CSP config (P2-1)", () => {
-  it("configures dual-source HTTPS updater endpoints with primary GitHub Releases + mirror fallback", () => {
+describe("tauri.conf.json official-only OTA updater & strict CSP config (P1-3 / D9.4)", () => {
+  it("configures official GitHub Releases HTTPS updater endpoint without third-party proxies", () => {
     const conf = readTauriConf()
     const updater = conf.plugins?.updater
     expect(updater).toBeDefined()
@@ -40,21 +40,19 @@ describe("tauri.conf.json dual-source OTA updater & strict CSP config (P2-1)", (
     expect(updater?.pubkey?.trim().length).toBeGreaterThan(20)
 
     const endpoints = updater?.endpoints ?? []
-    expect(endpoints.length).toBeGreaterThanOrEqual(2)
-    expect(new Set(endpoints).size).toBe(endpoints.length)
+    expect(endpoints.length).toBe(1)
     expect(endpoints[0]).toBe(
       "https://github.com/Smith-106/niko-buddy/releases/latest/download/latest.json",
     )
-    expect(endpoints[1]).toContain("Smith-106/niko-buddy/releases/latest/download/latest.json")
-    expect(endpoints[1]).not.toBe(endpoints[0])
 
     for (const url of endpoints) {
       expect(url.startsWith("https://")).toBe(true)
       expect(url.endsWith("/latest.json")).toBe(true)
+      expect(url).not.toContain("gh-proxy.com")
     }
   })
 
-  it("keeps app.withGlobalTauri strictly false and forbids unsafe-eval in CSP", () => {
+  it("keeps app.withGlobalTauri strictly false and enforces zero external connect-src in CSP", () => {
     const conf = readTauriConf()
     expect(conf.app?.withGlobalTauri).toBe(false)
 
@@ -64,6 +62,13 @@ describe("tauri.conf.json dual-source OTA updater & strict CSP config (P2-1)", (
     expect(csp.toLowerCase()).not.toContain("unsafe-eval")
     expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/i)
     expect(csp).not.toMatch(/script-src[^;]*\*/i)
+    // P1-3: WebView connect-src must only permit self + Tauri IPC, never arbitrary http:/https:
+    const connectSrcMatch = csp.match(/connect-src([^;]*)/i)
+    expect(connectSrcMatch).not.toBeNull()
+    const connectSrc = connectSrcMatch![1] ?? ""
+    expect(connectSrc).not.toMatch(/(?:^|\s)https:(?:\s|$)/i)
+    expect(connectSrc).not.toMatch(/(?:^|\s)http:(?:\s|$)/i)
+    expect(connectSrc).toContain("ipc:")
   })
 
   it("keeps bundle.createUpdaterArtifacts absent in base config and isolates mcp-test overlay", () => {

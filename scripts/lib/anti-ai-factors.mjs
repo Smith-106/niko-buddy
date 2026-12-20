@@ -9,6 +9,38 @@
 // 文本工具函数 (PAT-G2 孪生: anti-ai-candidate-pool.ts)
 // ============================================================================
 
+import { readFileSync } from "node:fs"
+
+const FALLBACK_DEFAULT_THRESHOLDS = Object.freeze({
+  nGramOverlap: Object.freeze({ min: 0.48, humanRatio: 1.5 }),
+  sentenceEntropy: Object.freeze({ countMin: 8, direction: "low", bound: 0.7 }),
+  punctuationFingerprint: Object.freeze({ min: 0.7, humanRatio: 1.2 }),
+  paragraphLengthDist: Object.freeze({ shortThreshold: 0.2, longThreshold: 0.2 }),
+  selfRepetition: Object.freeze({ min: 0.25 }),
+})
+
+function loadCalibratedDefaultThresholds() {
+  try {
+    const raw = readFileSync(new URL("../../docs/p2/anti-ai-thresholds.json", import.meta.url), "utf8")
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === "object" && parsed.thresholds && typeof parsed.thresholds === "object") {
+      const merged = {}
+      for (const [key, fallback] of Object.entries(FALLBACK_DEFAULT_THRESHOLDS)) {
+        const override = parsed.thresholds[key]
+        merged[key] = override && typeof override === "object"
+          ? { ...fallback, ...override }
+          : { ...fallback }
+      }
+      return merged
+    }
+  } catch {
+    // 离线打包/受限环境下回退到与最新标定值同步的常量默认值
+  }
+  return FALLBACK_DEFAULT_THRESHOLDS
+}
+
+const DEFAULT_THRESHOLDS = loadCalibratedDefaultThresholds()
+
 export function splitSentences(text) {
   if (!text || text.trim().length === 0) return []
   return text.split(/[。！？!?.…]+/).map(s => s.trim()).filter(s => s.length > 0)
@@ -295,6 +327,37 @@ export function rawParagraphLengthDist(text) {
   return { cv, count: paragraphs.length }
 }
 
+/**
+ * 检测器 5: 文本内自重复率 (selfRepetition, PAT-G2 孪生: kernel/self-repetition.ts)
+ * rep_n = 1 - unique_n / total_n (n=2/3/4), 按非空白字符滑窗，零 LLM。
+ */
+function charNGrams(text, n) {
+  const chars = Array.from((text ?? "").replace(/\s+/g, ""))
+  if (chars.length < n) return []
+  const out = []
+  for (let i = 0; i <= chars.length - n; i += 1) {
+    out.push(chars.slice(i, i + n).join(""))
+  }
+  return out
+}
+
+function repN(ngrams) {
+  if (ngrams.length === 0) return 0
+  return 1 - new Set(ngrams).size / ngrams.length
+}
+
+export function rawSelfRepetition(text) {
+  const rep2 = repN(charNGrams(text, 2))
+  const rep3 = repN(charNGrams(text, 3))
+  const rep4 = repN(charNGrams(text, 4))
+  if (rep2 === 0 && rep3 === 0 && rep4 === 0) {
+    return { rep2: 0, rep3: 0, rep4: 0, diversity: 0, logDiversity: 0 }
+  }
+  const diversity = Math.max(0, (1 - rep2) * (1 - rep3) * (1 - rep4))
+  const logDiversity = -Math.log(Math.max(1 - diversity, Math.exp(-20)))
+  return { rep2, rep3, rep4, diversity, logDiversity }
+}
+
 export function runDetection(text, indexes, thresholds, options = {}) {
   const ngo = rawNGramOverlap(text, indexes.ai3GramIndex, indexes.human3GramIndex, {
     ...options,
@@ -310,40 +373,38 @@ export function runDetection(text, indexes, thresholds, options = {}) {
     humanPunctTotal: indexes.humanPunctTotal,
   })
   const pl = rawParagraphLengthDist(text)
+  const sr = rawSelfRepetition(text)
 
-  // T19/T20 阈值判定（T20 起支持外部阈值覆盖；默认值 = T20 标定值，与
-  // src/lib/novel/anti-ai-thresholds.generated.ts 同步，来源 docs/p2/anti-ai-thresholds.json）:
-  // nGramOverlap: aiOverlap > 0.5 且语料篇幅归一化频率 aiRate > humanRate * 1.5
-  const t = thresholds ?? {
-    nGramOverlap: { min: 0.5, humanRatio: 1.5 },
-    sentenceEntropy: { countMin: 8, direction: "low", bound: 0.7 },
-    punctuationFingerprint: { min: 0.7, humanRatio: 1.2 },
-    paragraphLengthDist: { shortThreshold: 0.2, longThreshold: 0.2 },
-  }
-  const ngoMin = t.nGramOverlap?.min ?? 0.5
-  const ngoRatio = t.nGramOverlap?.humanRatio ?? 1.5
+  // T19/T20 阈值判定（T20 起支持外部阈值覆盖；默认值自动同步 docs/p2/anti-ai-thresholds.json
+  // 与 src/lib/novel/anti-ai-thresholds.generated.ts，确保零参调用与生产 TS 池 5 因子完全一致）:
+  const t = thresholds ?? DEFAULT_THRESHOLDS
+  const ngoMin = t.nGramOverlap?.min ?? DEFAULT_THRESHOLDS.nGramOverlap.min
+  const ngoRatio = t.nGramOverlap?.humanRatio ?? DEFAULT_THRESHOLDS.nGramOverlap.humanRatio
   const ngoRateExceedsHuman = ngo.humanRate === 0 ? ngo.aiRate > 0 : ngo.aiRate > ngo.humanRate * ngoRatio
   const ngoWarn = ngo.aiOverlap > ngoMin && ngoRateExceedsHuman
-  // sentenceEntropy: 归一化熵 < 0.7（T20 诊断：真实 AI 熵高，方向可翻转）
-  const seCountMin = t.sentenceEntropy?.countMin ?? 8
-  const seDir = t.sentenceEntropy?.direction ?? "low" // "low"=熵低触发 | "high"=熵高触发
-  const seBound = t.sentenceEntropy?.bound ?? 0.7
+  // sentenceEntropy: 归一化熵 < 0.7（P0 裁决 A 锚定，与生产 TS 池一致）
+  const seCountMin = t.sentenceEntropy?.countMin ?? DEFAULT_THRESHOLDS.sentenceEntropy.countMin
+  const seDir = t.sentenceEntropy?.direction ?? DEFAULT_THRESHOLDS.sentenceEntropy.direction // "low"=熵低触发 | "high"=熵高触发
+  const seBound = t.sentenceEntropy?.bound ?? DEFAULT_THRESHOLDS.sentenceEntropy.bound
   const seWarn = se.count >= seCountMin && (seDir === "low" ? se.normalized < seBound : se.normalized > seBound)
-  // punctuationFingerprint: > 0.85 且 > humanCosine * 1.2
-  const pfMin = t.punctuationFingerprint?.min ?? 0.85
-  const pfRatio = t.punctuationFingerprint?.humanRatio ?? 1.2
+  // punctuationFingerprint: > min 且 > humanCosine * humanRatio
+  const pfMin = t.punctuationFingerprint?.min ?? DEFAULT_THRESHOLDS.punctuationFingerprint.min
+  const pfRatio = t.punctuationFingerprint?.humanRatio ?? DEFAULT_THRESHOLDS.punctuationFingerprint.humanRatio
   const pfWarn = pf.totalPunct > 0 && pf.aiCosine > pfMin && pf.aiCosine > pf.humanCosine * pfRatio
-  // paragraphLengthDist: CV < 0.3 (短文本校正: 3-5 段时阈值 0.35)
-  const plShort = t.paragraphLengthDist?.shortThreshold ?? 0.35
-  const plLong = t.paragraphLengthDist?.longThreshold ?? 0.3
+  // paragraphLengthDist: CV < shortThreshold / longThreshold
+  const plShort = t.paragraphLengthDist?.shortThreshold ?? DEFAULT_THRESHOLDS.paragraphLengthDist.shortThreshold
+  const plLong = t.paragraphLengthDist?.longThreshold ?? DEFAULT_THRESHOLDS.paragraphLengthDist.longThreshold
   const plThreshold = pl.count < 5 ? plShort : plLong
   const plWarn = pl.count >= 3 && pl.cv < plThreshold
+  // selfRepetition: rep2 > min（经真实语料网格标定）
+  const srMin = t.selfRepetition?.min ?? DEFAULT_THRESHOLDS.selfRepetition.min
+  const srWarn = sr.rep2 > srMin
 
-  const warnCount = [ngoWarn, seWarn, pfWarn, plWarn].filter(Boolean).length
+  const warnCount = [ngoWarn, seWarn, pfWarn, plWarn, srWarn].filter(Boolean).length
 
   return {
-    nGramOverlap: ngo, sentenceEntropy: se, punctuationFingerprint: pf, paragraphLengthDist: pl,
-    warns: { nGramOverlap: ngoWarn, sentenceEntropy: seWarn, punctuationFingerprint: pfWarn, paragraphLengthDist: plWarn },
+    nGramOverlap: ngo, sentenceEntropy: se, punctuationFingerprint: pf, paragraphLengthDist: pl, selfRepetition: sr,
+    warns: { nGramOverlap: ngoWarn, sentenceEntropy: seWarn, punctuationFingerprint: pfWarn, paragraphLengthDist: plWarn, selfRepetition: srWarn },
     warnCount,
   }
 }

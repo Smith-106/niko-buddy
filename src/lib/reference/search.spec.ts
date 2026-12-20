@@ -12,8 +12,8 @@ import { parseReferences, resolveReferences } from "./resolve"
 import type { ResolvedReference } from "./types"
 
 // Mock novelMixedSearch
-vi.mock("@/lib/novel/search-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/search-adapter")>()
+vi.mock("@/lib/novel/context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/context")>()
   return {
     ...actual,
       novelMixedSearch: vi.fn(),

@@ -13,8 +13,8 @@ const listCharacterAurasMock = vi.fn()
 const loadCharacterAuraStoreMock = vi.fn()
 const deleteCustomCharacterAuraMock = vi.fn()
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       listCharacterAuras: (projectPath: string) => listCharacterAurasMock(projectPath),

@@ -7,9 +7,7 @@
 export {
   buildChapterPlanView,
   buildChapterPlan,
-  PLAN_DIMENSION_TOP_N,
   PLAN_DIMENSION_CHAR_BUDGET,
-  PLAN_STATE_DELTA_CHAPTERS,
   type ChapterPlanInput,
   type PlanSource,
 } from "./aggregate"
@@ -18,7 +16,6 @@ export {
   appendPlanningBlockToTaskBrief,
   taskBriefHasPlanningBlock,
   PLANNING_BLOCK_MARKER,
-  PLANNING_BLOCK_CAP,
 } from "./prefill"
 export type {
   ChapterPlanView,

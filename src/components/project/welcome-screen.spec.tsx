@@ -15,6 +15,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { WelcomeScreen } from "./welcome-screen"
 import { resetWelcomeWizardStorage } from "./welcome-wizard"
+import { readOnboardingForceExpand } from "@/lib/onboarding-funnel"
 import type { WikiProject } from "@/types/wiki"
 
 const mocks = vi.hoisted(() => {
@@ -133,21 +134,35 @@ describe("WelcomeScreen", () => {
     expect(mocks.t).toHaveBeenCalledWith("novel.app.subtitle")
   })
 
-  it("fires onCreateProject / onOpenProject", () => {
+  it("fires onCreateProject / onOpenProject and clears onboarding forceExpand flag", () => {
     const onCreateProject = vi.fn()
     const onOpenProject = vi.fn()
     renderWelcome({ onCreateProject, onOpenProject })
+
+    localStorage.setItem("niko-buddy-welcome-wizard-force-expand", "1")
+    expect(readOnboardingForceExpand()).toBe(true)
     fireEvent.click(screen.getByText("welcome.newProject"))
     expect(onCreateProject).toHaveBeenCalled()
+    expect(readOnboardingForceExpand()).toBe(false)
+
+    localStorage.setItem("niko-buddy-welcome-wizard-force-expand", "1")
+    expect(readOnboardingForceExpand()).toBe(true)
     fireEvent.click(screen.getByText("welcome.openProject"))
     expect(onOpenProject).toHaveBeenCalled()
+    expect(readOnboardingForceExpand()).toBe(false)
   })
 
-  it("F2 (Round-1): quick-start step 1 is clickable and fires onCreateProject", () => {
+  it("F2 (Round-1): quick-start step 1 is clickable and fires onCreateProject in both wiki and novel modes", () => {
     const onCreateProject = vi.fn()
+    const { unmount } = renderWelcome({ onCreateProject })
+    fireEvent.click(screen.getByText("welcome.quickStart1Wiki"))
+    expect(onCreateProject).toHaveBeenCalledTimes(1)
+    unmount()
+
+    mocks.state.novelMode = true
     renderWelcome({ onCreateProject })
     fireEvent.click(screen.getByText("welcome.quickStart1"))
-    expect(onCreateProject).toHaveBeenCalledTimes(1)
+    expect(onCreateProject).toHaveBeenCalledTimes(2)
   })
 
   it("step 2 button invokes onConfigureLlm when provided and falls back to onCreateProject", () => {
@@ -328,12 +343,16 @@ describe("WelcomeScreen", () => {
   it("恢复确认框：点背板关闭；点确认框内容不关闭", () => {
     renderWelcome()
     fireEvent.click(screen.getByText("welcome.restoreBackup"))
-    const overlay = screen.getByRole("dialog")
-    // 点内部标题（target !== currentTarget）→ 不关闭
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    // 点内部标题 → 不关闭
     fireEvent.click(screen.getByText("welcome.restoreConfirmTitle"))
     expect(screen.getByRole("dialog")).toBeInTheDocument()
-    // 点背板本身（target === currentTarget）→ 关闭
-    fireEvent.click(overlay)
+    // 点 Base UI 背板 → 关闭
+    const backdrop = document.querySelector("[data-slot='dialog-overlay']") as HTMLElement
+    expect(backdrop).toBeTruthy()
+    fireEvent.pointerDown(backdrop)
+    fireEvent.mouseDown(backdrop)
+    fireEvent.click(backdrop)
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(mocks.importBackup).not.toHaveBeenCalled()
   })

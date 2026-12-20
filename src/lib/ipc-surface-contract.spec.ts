@@ -60,11 +60,6 @@ const DYNAMIC_INVOKE_SITES: ReadonlyArray<{ file: string; reason: string }> = [
     reason:
       "PROBES 表驱动并行 invoke（command 经 p.command 变量传入；四字面量 clamp 在 PROBES 常量表，四命令均已注册且 llm-provider-widgets 各有静态调用面），无法在调用点静态提取",
   },
-  {
-    file: "src/commands/fs.ts",
-    reason:
-      "S3 fileLockGuard choke point：withFileLockRetry 包裹 invokeFs，命令名字面量仍静态可审，属受控集中出口",
-  },
 ]
 
 // ── 注册面：解析 lib.rs 的 generate_handler![...] ────────────────────────────
@@ -150,7 +145,10 @@ function extractInvokeSites(): InvokeScan {
         const callee = node.expression
         // fs.ts 的 invokeFs("cmd", ...) 是 S3 fileLockGuard 集中出口，命令名为字面量，视为 invoke 别名（仅限该文件）。
         const isFsAlias = rel === "src/commands/fs.ts" && ts.isIdentifier(callee) && callee.text === "invokeFs"
-        if (ts.isIdentifier(callee) && (callee.text === "invoke" || callee.text === "invokeCanon" || isFsAlias)) {
+        if (
+          ts.isIdentifier(callee) &&
+          (callee.text === "invoke" || callee.text === "invokeTyped" || callee.text === "invokeCanon" || isFsAlias)
+        ) {
           const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1
           const first = node.arguments[0]
           const literals = first ? firstArgLiterals(first, source) : null
@@ -159,8 +157,12 @@ function extractInvokeSites(): InvokeScan {
               if (!called.has(command)) called.set(command, `${rel}:${line}`)
             }
           } else {
-            // 中转透传定义点（`invoke<T>(command, ...)`）无字面量是预期的，不计盲区。
-            if (rel === "src/lib/novel/canon-graph-client.ts" && callee.text === "invoke" && first && first.getText(source) === "command") {
+            // 中转透传定义点（`invoke<T>(command, ...)` / `invokeTyped` 生成壳）无字面量是预期的，不计盲区。
+            const isCanonForwarder =
+              rel === "src/lib/novel/canon/canon-graph-client.ts" && callee.text === "invoke" && first && first.getText(source) === "command"
+            const isTypedForwarder =
+              rel === "src/lib/tauri-ipc-contracts.generated.ts" && callee.text === "invoke" && first && first.getText(source) === "cmd"
+            if (isCanonForwarder || isTypedForwarder) {
               // 透传，不计
             } else {
               unresolved.push(`${rel}:${line}`)

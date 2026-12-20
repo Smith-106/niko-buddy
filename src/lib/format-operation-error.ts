@@ -65,5 +65,6 @@ export function formatOperationError(
   if (effectivePrefixRe.test(detail)) {
     return detail
   }
-  return `${effectivePrefix}：${detail}`
+  const separator = t("common.errorColon", "：")
+  return `${effectivePrefix}${separator}${detail}`
 }

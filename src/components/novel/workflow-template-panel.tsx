@@ -1,7 +1,7 @@
 import { useMemo } from "react"
 import { ListChecks } from "lucide-react"
 
-import { groupWorkflowTemplates, listWorkflowTemplateRegistry } from "@/lib/novel"
+import { groupWorkflowTemplates, listWorkflowTemplateRegistry } from "@/lib/novel/pipeline"
 import type { WorkflowTemplateEntry, WorkflowTemplateGroup } from "@/lib/novel/pipeline"
 
 /**

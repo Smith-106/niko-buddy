@@ -8,7 +8,10 @@ import { refreshProjectState } from "@/lib/project-refresh"
 import { readFile, writeFileAtomic, listDirectory, createDirectory, fileExists } from "@/commands/fs"
 import { type ChatMessage } from "@/lib/llm-client"
 import { streamChatManaged } from "@/lib/llm-stream"
-import { finalizeStructuredMarkdownMessage, isDraftChapterFile, repairMarkdownFormatWithAi, OUTLINE_SECTION_GENERATION_CONFIGS, runDeepOutlineGeneration, resolveNovelModel } from "@/lib/novel"
+import { isDraftChapterFile } from "@/lib/novel/chapter"
+import { finalizeStructuredMarkdownMessage, repairMarkdownFormatWithAi } from "@/lib/novel/de-ai"
+import { OUTLINE_SECTION_GENERATION_CONFIGS, runDeepOutlineGeneration } from "@/lib/novel/director"
+import { resolveNovelModel } from "@/lib/novel/tools"
 import { toast } from "@/lib/toast"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import ReactMarkdown from "react-markdown"
@@ -19,7 +22,7 @@ import { UnpackOutlineDialog } from "@/components/novel/unpack-outline-dialog"
 import { prepareOutlineSaveDraft } from "@/lib/outline-save"
 import { resolveUserVisibleReasoning } from "@/lib/user-visible-reasoning"
 import { createDeepThinkingStreamRenderer } from "@/lib/deep-thinking-stream"
-import { parseAgentResponse } from "@/lib/novel/agent-parser"
+import { parseAgentResponse } from "@/lib/novel/agent"
 import { ChatInput } from "@/components/chat/chat-input"
 import {
   buildWebResearchContext,
@@ -168,7 +171,7 @@ const OutlineAssistantMessage = React.memo(function OutlineAssistantMessage({
   onRegenerate,
 }: OutlineAssistantMessageProps) {
   const [editApplied, setEditApplied] = useState(false)
-  const [editResults, setEditResults] = useState<import("@/lib/novel/agent-tools").FileEditResult[]>([])
+  const [editResults, setEditResults] = useState<import("@/lib/novel/agent").FileEditResult[]>([])
   const [editDismissed, setEditDismissed] = useState(false)
 
   const { thinking, answer } = useMemo(() => separateThinking(displayContent), [displayContent])
@@ -180,23 +183,21 @@ const OutlineAssistantMessage = React.memo(function OutlineAssistantMessage({
     return parseAgentResponse(answer)
   }, [answer])
 
-  const handleApplyEdits = useCallback(async (edits: import("@/lib/novel/agent-parser").FileEditAction[]) => {
-    /* v8 ignore next */
-    if (!projectPath) return []
-    const { applyFileEdits } = await import("@/lib/novel/agent-tools")
-    const results = await applyFileEdits(projectPath, edits)
+  const handleApplyEdits = useCallback(async (edits: import("@/lib/novel/agent").FileEditAction[]) => {
+    const activeProjectPath = projectPath!
+    const { applyFileEdits } = await import("@/lib/novel/agent")
+    const results = await applyFileEdits(activeProjectPath, edits)
     setEditResults(results)
     setEditApplied(true)
-    await refreshProjectState(projectPath)
+    await refreshProjectState(activeProjectPath)
     return results
   }, [projectPath])
 
-  const handleUndoEdit = useCallback(async (result: import("@/lib/novel/agent-tools").FileEditResult) => {
-    /* v8 ignore next */
-    if (!projectPath) return false
-    const { undoFileEdit } = await import("@/lib/novel/agent-tools")
-    const ok = await undoFileEdit(result, projectPath)
-    if (ok) await refreshProjectState(projectPath)
+  const handleUndoEdit = useCallback(async (result: import("@/lib/novel/agent").FileEditResult) => {
+    const activeProjectPath = projectPath!
+    const { undoFileEdit } = await import("@/lib/novel/agent")
+    const ok = await undoFileEdit(result, activeProjectPath)
+    if (ok) await refreshProjectState(activeProjectPath)
     return ok
   }, [projectPath])
 
@@ -304,12 +305,12 @@ async function assembleOutlineContextWithWeb(
 }
 
 async function resolveOutlineEditIntentPayload(prompt: string, projectPath: string) {
-  const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent-parser")
+  const { detectEditIntent, buildAgentSystemSuffix } = await import("@/lib/novel/agent")
   const hasEditIntent = detectEditIntent(prompt)
   const agentSuffix = hasEditIntent ? buildAgentSystemSuffix("outlines") : ""
   let fileListStr = ""
   if (hasEditIntent) {
-    const { readScopeFileContents } = await import("@/lib/novel/agent-tools")
+    const { readScopeFileContents } = await import("@/lib/novel/agent")
     const filesWithContent = await readScopeFileContents(projectPath, "outlines")
     fileListStr = filesWithContent.length > 0
       ? `\n\n## 当前大纲文件内容（供修改定位）\n${filesWithContent.map(f => `### ${f.name}\n\`\`\`\n${f.content}\n\`\`\``).join("\n\n")}`
@@ -397,8 +398,7 @@ async function saveOutlineContentToDisk(projectPath: string, content: string): P
     .filter(Boolean)
   const draft = prepareOutlineSaveDraft(content, existingTitles)
   const outlinePath = await getUniqueOutlinePath(outlinesDir, draft.title)
-  /* v8 ignore next */
-  const fileName = outlinePath.split("/").pop()?.replace(/\.md$/, "") ?? draft.title
+  const fileName = outlinePath.split("/").pop()!.replace(/\.md$/, "") || draft.title
   const body = draft.content.replace(/^#\s+.+(?:\r?\n){1,2}/, "").trim()
   const mdContent = `---\ntype: outline\ntitle: "${fileName}"\n---\n\n# ${fileName}\n\n${body}\n`
   await writeFileAtomic(outlinePath, mdContent)

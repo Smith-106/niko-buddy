@@ -463,6 +463,103 @@ async function applySearchRerank(
   }
 }
 
+async function materializeVectorSearchResult(params: {
+  pp: string
+  query: string
+  requiredPrefix: string | null
+  vrId: string
+  knownIds: Set<string>
+  stemToFile: Map<string, FileNode>
+  results: SearchResult[]
+}): Promise<void> {
+  const { pp, query, requiredPrefix, vrId, knownIds, stemToFile, results } = params
+  const safeId = sanitizeEntitySlug(vrId)
+  if (isDraftChapterFile(`${safeId}.md`) || knownIds.has(vrId) || knownIds.has(safeId)) return
+  const legacyChapterKey = /^\d{3,}$/.test(safeId) ? `chapter-${safeId}` : null
+  if (legacyChapterKey && knownIds.has(legacyChapterKey)) return
+
+  const mappedFile = stemToFile.get(safeId) ?? (legacyChapterKey ? stemToFile.get(legacyChapterKey) : undefined)
+  if (mappedFile && !isDraftChapterFile(mappedFile.name) && !isDraftChapterFile(mappedFile.path)) {
+    try {
+      const content = await readFileCached(mappedFile.path)
+      results.push({
+        path: mappedFile.path,
+        title: extractTitle(content, mappedFile.name),
+        snippet: buildSnippet(content, query),
+        titleMatch: false,
+        score: 0,
+        images: extractImageRefs(content),
+      })
+      knownIds.add(vrId)
+      knownIds.add(getFileStem(mappedFile.path))
+      return
+    } catch (err) {
+      logger.warn("search", "mapped wiki file read failed, falling back to dir probe", { path: mappedFile.path, error: toErrorMessage(err) })
+    }
+  }
+
+  const fallbackPaths = [
+    ...VECTOR_WIKI_DIRS.map((dir) => `${pp}/wiki/${dir}/${safeId}.md`),
+    ...(legacyChapterKey ? [`${pp}/wiki/chapters/${legacyChapterKey}.md`] : []),
+    `${pp}/wiki/${safeId}.md`,
+  ].filter((p) => !isDraftChapterFile(p) && matchesSearchWikiPrefix(p, requiredPrefix))
+
+  for (const tryPath of fallbackPaths) {
+    try {
+      const content = await readFileCached(tryPath)
+      results.push({
+        path: tryPath,
+        title: extractTitle(content, `${safeId}.md`),
+        snippet: buildSnippet(content, query),
+        titleMatch: false,
+        score: 0,
+        images: extractImageRefs(content),
+      })
+      knownIds.add(vrId)
+      return
+    } catch (err) {
+      logger.warn("search", "fallback wiki file probe missed", { tryPath, error: toErrorMessage(err) })
+    }
+  }
+}
+
+async function collectVectorRankingsAndMaterialize(params: {
+  pp: string
+  query: string
+  requiredPrefix: string | null
+  wikiFiles: FileNode[]
+  results: SearchResult[]
+  options: SearchWikiOptions
+}): Promise<Map<string, number>> {
+  const { pp, query, requiredPrefix, wikiFiles, results, options } = params
+  const vectorRank = new Map<string, number>()
+  const offlineMode = options.offlineMode ?? getOptionalWikiState()?.offlineMode ?? false
+  if (options.includeVector === false || offlineMode) return vectorRank
+
+  try {
+    const embCfg = options.embeddingConfig ?? getOptionalWikiState()?.embeddingConfig
+    if (!embCfg?.enabled || !embCfg.model) return vectorRank
+    const { searchByEmbedding } = await import("@/lib/embedding")
+    const vectorResults = await searchByEmbedding(pp, query, embCfg, 10, {
+      ...(options.offlineMode !== undefined ? { offlineMode } : {}),
+      throwOnError: true,
+    })
+    vectorResults.forEach((vr, i) => vectorRank.set(vr.id, i + 1))
+
+    const knownIds = new Set(results.map((r) => getFileStem(r.path)))
+    const stemToFile = buildWikiStemMap(pp, wikiFiles)
+    for (const vr of vectorResults) {
+      await materializeVectorSearchResult({ pp, query, requiredPrefix, vrId: vr.id, knownIds, stemToFile, results })
+    }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : "not available"
+    console.error(`[Vector Search] Skipped: ${reason}`)
+    options.onDegraded?.({ stage: "vector", reason })
+    return new Map()
+  }
+  return vectorRank
+}
+
 export async function searchWiki(
   projectPath: string,
   query: string,
@@ -470,36 +567,13 @@ export async function searchWiki(
 ): Promise<SearchResult[]> {
   if (!query.trim()) return []
   const pp = normalizePath(projectPath)
-
   const tokens = tokenizeQuery(query)
-  // Fallback: if all tokens were filtered out, use the trimmed query as a single token
   const effectiveTokens = tokens.length > 0 ? tokens : [query.trim().toLowerCase()]
   const results: SearchResult[] = []
 
-  // Search wiki pages.
-  //
-  // We deliberately do NOT also search `raw/sources/` here anymore.
-  // Previously this section walked every file under raw/sources/
-  // (including PDFs / DOCX / PPTX) and called `readFile` on each,
-  // which triggers the heavy pdfium / office text-extraction path
-  // — even on cache hits, that's an IPC round-trip per file plus
-  // a cache file read of the now-large combined-markdown output
-  // (text + per-page image refs after the unified extractor
-  // landed). On a project with ~50 PDFs this added 5-15s per
-  // search, which the user reported as "very, very slow."
-  //
-  // The content lost: nothing material. Each ingested raw source
-  // produces a `wiki/sources/<slug>.md` summary which is included
-  // in the wiki/ search below; the full extracted text lives in
-  // the embedding chunks and is reachable via vector search. The
-  // raw-files token pass added recall only for raw files that had
-  // never been ingested (and thus had no wiki summary), which is
-  // not a workflow we want to optimize at the cost of every other
-  // search call.
   const requiredPrefix = resolveSearchWikiPrefix(pp, options)
   let wikiFiles: FileNode[] = []
   try {
-    // G8 (39 号修复): dataVersion 变化 (应用内写 wiki) → 整体失效
     syncWikiCacheDataVersion()
     const allWikiFiles = await listWikiFiles(pp)
     wikiFiles = requiredPrefix
@@ -510,122 +584,11 @@ export async function searchWiki(
     logger.warn("search", "listWikiFiles/searchFiles failed (no wiki directory)", { projectPath: pp, error: toErrorMessage(err) })
   }
 
-  // ── Build the token-side ranking (still based on the score field
-  // populated by searchFiles above). Snapshot it BEFORE the vector
-  // step, so adding vector-only pages doesn't shift token ranks.
-  const tokenSorted = [...results].sort((a, b) => b.score - a.score)
   const tokenRank = new Map<string, number>()
-  tokenSorted.forEach((r, i) => {
-    tokenRank.set(normalizePath(r.path), i + 1) // 1-indexed
-  })
+  ;[...results].sort((a, b) => b.score - a.score).forEach((r, i) => tokenRank.set(normalizePath(r.path), i + 1))
 
-  // ── Vector search: collect ranked list of page-ids and materialize
-  //    pages that token search missed. We do NOT add to results' score
-  //    here — that's done in the RRF step below.
-  let vectorRank = new Map<string, number>()
-  const offlineMode = options.offlineMode ?? getOptionalWikiState()?.offlineMode ?? false
-  if (options.includeVector !== false && !offlineMode) {
-    try {
-      const embCfg = options.embeddingConfig ?? getOptionalWikiState()?.embeddingConfig
-      if (embCfg?.enabled && embCfg.model) {
-        const { searchByEmbedding } = await import("@/lib/embedding")
-        const vectorResults = await searchByEmbedding(pp, query, embCfg, 10, {
-          ...(options.offlineMode !== undefined ? { offlineMode } : {}),
-          throwOnError: true,
-        })
+  const vectorRank = await collectVectorRankingsAndMaterialize({ pp, query, requiredPrefix, wikiFiles, results, options })
 
-        // Build vectorRank by page_id (slug); searchByEmbedding returns
-        // results pre-sorted by descending similarity.
-        vectorResults.forEach((vr, i) => vectorRank.set(vr.id, i + 1))
-
-        // Materialize any vector-result page that token search didn't
-        // already include — without this, `results` has no entry for
-        // them and they can't surface even with a top vector rank.
-        const knownIds = new Set(results.map((r) => getFileStem(r.path)))
-        const stemToFile = buildWikiStemMap(pp, wikiFiles)
-        let added = 0
-        for (const vr of vectorResults) {
-          // SEC-001 (odyssey-review, CWE-22): sanitize vr.id (LanceDB page_id)
-          // before path construction — symmetric with context-engine.ts
-          // runVectorSearchForContent + search-adapter.ts runVectorSearch. PAT-RV3
-          // twin: read path must self-sufficiently sanitize, not rely on the write
-          // path's sanitize invariant (Rust readFile has no project-root containment).
-          const safeId = sanitizeEntitySlug(vr.id)
-          if (isDraftChapterFile(`${safeId}.md`)) continue
-          if (knownIds.has(vr.id) || knownIds.has(safeId)) continue
-          const legacyChapterKey = /^\d{3,}$/.test(safeId) ? `chapter-${safeId}` : null
-          if (legacyChapterKey && knownIds.has(legacyChapterKey)) continue
-
-          // R3-M03: 优先复用已读 wikiFiles 的 stem → FileNode 映射（覆盖顶层 wiki/*.md、
-          // 分卷 wiki/chapters/<vol>/*.md 以及纯数字 stem "003" ↔ "chapter-003.md"）。
-          const mappedFile =
-            stemToFile.get(safeId) ??
-            (legacyChapterKey ? stemToFile.get(legacyChapterKey) : undefined)
-          if (mappedFile && !isDraftChapterFile(mappedFile.name) && !isDraftChapterFile(mappedFile.path)) {
-            try {
-              const content = await readFileCached(mappedFile.path)
-              const title = extractTitle(content, mappedFile.name)
-              results.push({
-                path: mappedFile.path,
-                title,
-                snippet: buildSnippet(content, query),
-                titleMatch: false,
-                score: 0, // overwritten by RRF below
-                images: extractImageRefs(content),
-              })
-              knownIds.add(vr.id)
-              knownIds.add(getFileStem(mappedFile.path))
-              added++
-              continue
-            } catch (err) {
-              logger.warn("search", "mapped wiki file read failed, falling back to dir probe", { path: mappedFile.path, error: toErrorMessage(err) })
-            }
-          }
-
-          // 回退探测：当 wikiFiles 为空或映射未命中时保留既有按目录序探测语义
-          const fallbackPaths = [
-            ...VECTOR_WIKI_DIRS.map((dir) => `${pp}/wiki/${dir}/${safeId}.md`),
-            ...(legacyChapterKey ? [`${pp}/wiki/chapters/${legacyChapterKey}.md`] : []),
-            `${pp}/wiki/${safeId}.md`,
-          ].filter((p) => !isDraftChapterFile(p) && matchesSearchWikiPrefix(p, requiredPrefix))
-          for (const tryPath of fallbackPaths) {
-            try {
-              const content = await readFileCached(tryPath)
-              const title = extractTitle(content, `${safeId}.md`)
-              results.push({
-                path: tryPath,
-                title,
-                snippet: buildSnippet(content, query),
-                titleMatch: false,
-                score: 0, // overwritten by RRF below
-                images: extractImageRefs(content),
-              })
-              knownIds.add(vr.id)
-              added++
-              break
-            } catch (err) {
-              logger.warn("search", "fallback wiki file probe missed", { tryPath, error: toErrorMessage(err) })
-            }
-          }
-        }
-        if (added > 0) {
-        }
-      }
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : "not available"
-      console.error(`[Vector Search] Skipped: ${reason}`)
-      options.onDegraded?.({ stage: "vector", reason })
-      vectorRank = new Map()
-    }
-  } else {
-  }
-
-  // ── RRF fusion: replace each result's score with
-  //   1/(K + token_rank) + 1/(K + vector_rank)
-  //
-  // Pages absent from either list contribute 0 from that side.
-  // Pages absent from BOTH never make it here (we only iterate the
-  // results array, which already contains every candidate).
   for (const r of results) {
     const tRank = tokenRank.get(normalizePath(r.path))
     const stem = getFileStem(r.path)
@@ -633,24 +596,13 @@ export async function searchWiki(
       ? stem.match(/^chapter-(\d{3,})$/i)?.[1]
       : undefined
     const vRank = vectorRank.get(stem) ?? (numericAlias ? vectorRank.get(numericAlias) : undefined)
-    let rrf = 0
-    if (tRank !== undefined) rrf += 1 / (RRF_K + tRank)
-    if (vRank !== undefined) rrf += 1 / (RRF_K + vRank)
-    r.score = rrf
+    r.score = (tRank !== undefined ? 1 / (RRF_K + tRank) : 0) + (vRank !== undefined ? 1 / (RRF_K + vRank) : 0)
   }
 
-  // Sort by RRF score descending. Ties (e.g. two pages both at vector
-  // rank 1 but neither in token list) are broken by alphabetical path
-  // order so output is deterministic for tests.
-  results.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score
-    return a.path.localeCompare(b.path)
-  })
+  results.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.path.localeCompare(b.path)))
 
   const limited = results.slice(0, options.topK ?? MAX_RESULTS)
-  if (!options.rerank || limited.length <= 1) {
-    return limited
-  }
+  if (!options.rerank || limited.length <= 1) return limited
   return applySearchRerank(query, limited, options)
 }
 

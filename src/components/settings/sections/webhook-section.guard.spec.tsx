@@ -22,8 +22,8 @@ const novelMocks = vi.hoisted(() => ({
   verifyWebhookSignature: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools")>()
   return {
     ...actual,
     buildSignedWebhookRequest: novelMocks.buildSignedWebhookRequest,

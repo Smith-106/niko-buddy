@@ -71,10 +71,7 @@ pub fn set_resource_dir_hint(dir: std::path::PathBuf) {
 /// 测试/诊断用：候选路径里是否存在任一 pdfium 动态库（只做文件存在性探测，不 dlopen）。
 /// CI 的 mac/ubuntu 作业会把 pdfium 解压到 `src-tauri/pdfium/libpdfium.dylib|so`，
 /// 因此该探测与 CI 解包布局对齐后即可让渲染类测试在三平台真实运行。
-/// ISS-20260731-002 处置：误报保留——生产零调用，但为 pdf_export 渲染测试的唯一可用性探针
-/// （`pdf_export.rs` tests 经 `pdfium_available()` 调用；生产渲染走同源 `pdfium_candidate_paths`）。
-/// 新增 allow 零容忍：本条为既有抑制，附因保留，不新增。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn pdfium_dynamic_library_present() -> bool {
     !pdfium_candidate_paths().is_empty()
 }

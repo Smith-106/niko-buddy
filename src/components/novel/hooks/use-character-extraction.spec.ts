@@ -75,7 +75,7 @@ const mocks = vi.hoisted(() => {
     llmConfig: { provider: "openai", apiKey: "key-1", model: "gpt-4o" },
     providerConfigs: {},
   }
-  type ResolveModelConfigFn = typeof import("@/lib/novel/model-resolver").resolveModelConfig
+  type ResolveModelConfigFn = typeof import("@/lib/novel/tools/model-resolver").resolveModelConfig
   type ReadFileFn = typeof import("@/commands/fs").readFile
   type JoinPathFn = typeof import("@/lib/path-utils").joinPath
   type ExtractCharactersFromChaptersFn = typeof import("@/lib/novel/book-analysis/character-extraction-engine").extractCharactersFromChapters
@@ -132,8 +132,8 @@ vi.mock("@/stores/book-analysis-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual,
       resolveModelConfig: mocks.resolveModelConfig,
@@ -163,30 +163,14 @@ vi.mock("@/lib/toast", () => ({
   toast: mocks.toast,
 }))
 
-vi.mock("@/lib/novel/book-analysis/character-extraction-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/character-extraction-engine")>()
+vi.mock("@/lib/novel/book-analysis", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis")>()
   return {
     ...actual,
-      extractCharactersFromChapters: mocks.extractCharactersFromChapters,
-    
-  }
-})
-
-vi.mock("@/lib/novel/book-analysis/character-disk-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/character-disk-store")>()
-  return {
-    ...actual,
-      persistCharacterToDisk: mocks.persistCharacterToDisk,
-    
-  }
-})
-
-vi.mock("@/lib/novel/book-analysis/skill-generator", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/skill-generator")>()
-  return {
-    ...actual,
-      generateSkillsForCharacters: mocks.generateSkillsForCharacters,
-    
+    extractCharactersFromChapters: mocks.extractCharactersFromChapters,
+    persistCharacterToDisk: mocks.persistCharacterToDisk,
+    generateSkillsForCharacters: mocks.generateSkillsForCharacters,
+    extractSingleProfile: mocks.extractSingleProfile,
   }
 })
 
@@ -196,15 +180,6 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
     ...actual,
       streamChat: mocks.streamChat,
       streamChatWithFailover: mocks.streamChatWithFailover,
-    
-  }
-})
-
-vi.mock("@/lib/novel/book-analysis/simple-extraction-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/simple-extraction-engine")>()
-  return {
-    ...actual,
-      extractSingleProfile: mocks.extractSingleProfile,
     
   }
 })

@@ -377,4 +377,115 @@ describe("src/commands/canon IPC 包装层", () => {
     })
     expect(res.hits[0]?.id).toBe("ent-vec-1")
   })
+
+  it("覆盖可选实体字段、完整 episode 字段、空查询响应与 rerank 边界归一", async () => {
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 6 })
+    await canonUpsertEntities("E:/Novel", [
+      {
+        id: "character:沈鸢",
+        type: "character",
+        canonical_name: "沈鸢",
+        first_seen_chapter: 2,
+        arc_fundamentals: { lie: "独自承担", want: "找到钥匙", need: "信任同伴" },
+        craft_meta: { archetype: "反英雄" },
+      },
+    ])
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "E:/Novel",
+      entities: [
+        expect.objectContaining({
+          arc_fundamentals: { lie: "独自承担", want: "找到钥匙", need: "信任同伴" },
+          craft_meta: { archetype: "反英雄" },
+        }),
+      ],
+    })
+
+    invokeMock.mockResolvedValueOnce({ inserted: true, max_revision: 7 })
+    await canonIngestEpisode("E:/Novel", {
+      id: "ep-full",
+      chapter_number: 4,
+      entity_id: "character:沈鸢",
+      narrative_stage: "rising",
+      summary: "潜入藏经阁",
+      digest: "d-ep-full",
+      beat_hits: [{ beat_type: "turning_point", intensity: 0.9, position_ratio: 0.5, arc_id: "arc-1", closure_state: "open" }],
+      tension_curve: [0.3, 0.7, 0.9],
+      arc_closure: [{ arc_id: "arc-1", state: "open" }],
+      narrative_mode: "snyder_commercial",
+      archived: false,
+    })
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_ingest_episode", {
+      projectId: "E:/Novel",
+      episode: expect.objectContaining({
+        narrative_stage: "rising",
+        beat_hits: [{ beat_type: "turning_point", intensity: 0.9, position_ratio: 0.5, arc_id: "arc-1", closure_state: "open" }],
+        tension_curve: [0.3, 0.7, 0.9],
+        arc_closure: [{ arc_id: "arc-1", state: "open" }],
+        narrative_mode: "snyder_commercial",
+        archived: false,
+      }),
+    })
+
+    // fromWireQueryResponse 空响应兜底
+    invokeMock.mockResolvedValueOnce({} as unknown as CanonQueryResponse)
+    const emptyRev = await canonGetRevision("E:/Novel")
+    expect(emptyRev).toEqual({ edges: [], total: 0, max_revision: 0 })
+
+    // canonSearch 默认 options 与缺失 hits/truncation_reason 归一
+    invokeMock.mockResolvedValueOnce({
+      hits: undefined,
+      cache_hit: true,
+      max_revision: 8,
+    })
+    const emptySearch = await canonSearch("E:/Novel", "空命中")
+    expect(emptySearch).toEqual({
+      hits: [],
+      cache_hit: true,
+      max_revision: 8,
+      graph_truncated: false,
+      truncation_reason: undefined,
+    })
+
+    // canonRerankLocal 透传 embedding / queryEmbedding / modelPath 且兼容缺失 model_probe
+    invokeMock.mockResolvedValueOnce({
+      ordered_ids: undefined,
+      items: undefined,
+      partial: true,
+      scored_count: undefined,
+      provider: "hybrid",
+      model_probe: {
+        local_files_only: false,
+        model_path: "/models/reranker",
+        model_exists: true,
+        manifest_exists: true,
+        backend: undefined,
+        onnx_runtime_available: true,
+        note: "ready",
+      },
+    })
+    const rerank = await canonRerankLocal({
+      query: "钥匙",
+      candidates: [
+        { id: "c1", title: "C1", snippet: "s1", path: "ch1.md", embedding: [0.1, 0.2] },
+      ],
+      modelPath: "/models/reranker",
+      queryEmbedding: [0.3, 0.4],
+    })
+    expect(rerank).toEqual({
+      ordered_ids: [],
+      items: [],
+      partial: true,
+      scored_count: 0,
+      provider: "hybrid",
+      model_probe: {
+        local_files_only: false,
+        model_path: "/models/reranker",
+        model_exists: true,
+        manifest_exists: true,
+        backend: "rust_sliding_window_lexical",
+        onnx_runtime_available: true,
+        note: "ready",
+      },
+    })
+  })
 })

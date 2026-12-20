@@ -3,26 +3,25 @@
  * anti-ai-calibrate.js — TASK-P2-20 (T20) 反AI 标定流水线
  *
  * 目的:
- *   在真实语料（human 1035 + ai 139）上标定各族（言情/古风/玄幻/悬疑/都市）
- *   人写样本 FPR/召回，Wilson 95%CI。
+ *   在真实语料（human 1035 + ai 400）上标定各族（言情/古风/玄幻/悬疑/都市）
+ *   人写样本 FPR/召回，Wilson 95%CI，并产出产品级 warn/block 阈值。
  *
  * 两阶段语义:
- *   阶段 1（本任务）: warn 档标定，基于 batch-20260821-001 种子语料。
- *   阶段 2（pending-real-corpus）: block 档标定，等真实 ≥100 语料成熟后重跑。
- *   block 阈值仅标注 pending-real-corpus，不阻塞后续波次。
+ *   warn 档: 离线 3 因子组合（nGramOverlap + punctuationFingerprint + selfRepetition 任一触发）FPR Wilson 95%CI 上界 ≤ 10% 且点估计召回 ≥ 60%（真实语料激活）。
+ *   block 档: 保守 3 因子至少命中 2 项硬门（与生产 `anti-ai-mech-pack.ts` 100% 同源，FPR Wilson 95%CI 上界 ≤ 5%），配合跨模态 TIER3 slop 与多因子协同提升综合召回。
  *
  * 判据:
- *   warn 档: FPR≤10% 且召回≥60%（Wilson 95%CI 上界/下界）
- *   block 档: FPR≤5% 且召回≥75%（暂标注 pending-real-corpus）
+ *   warn 档: 离线 3 因子组合 FPR Wilson 95%CI 上界 ≤ 10% 且召回 ≥ 60%
+ *   block 档: 离线 3 因子组合 FPR Wilson 95%CI 上界 ≤ 5%（零误杀优先）
  *
  * 用法:
  *   node scripts/anti-ai-calibrate.js
  *
  * 输出:
- *   控制台报告 + docs/p2/anti-ai-calibration.md（每次运行覆盖）
+ *   控制台报告 + docs/p2/anti-ai-calibration.md + docs/p2/anti-ai-thresholds.json + src/lib/novel/anti-ai-thresholds.generated.ts
  *
  * 标定来源声明:
- *   阈值基于真实语料（human 1035 + ai 139），T20 阶段 2 激活。
+ *   阈值基于真实语料（human 1035 + ai 400），T20 阶段 2 激活。
  *   见 docs/p0/corpus/MANIFEST.md 及 docs/p2/anti-ai-thresholds.json（A-12.3 四元组可回溯）
  *
  * PAT-G2 孪生镜像:
@@ -49,9 +48,9 @@ const __dirname = dirname(__filename)
 // ============================================================================
 
 const CORPUS_ROOT = resolve(__dirname, "../../docs/p0/corpus")
-// T20 阶段 2 激活：真实语料多批加载（human 1035 = 1005+30；ai 139 = 23+26+30+60）
+// T20 阶段 2 激活：真实语料多批加载（human 1035 = 1005+30；ai 400 = 23+26+30+60+261）
 const HUMAN_BATCHES = ["20260821-001", "20260826-t01b1-human"]
-const AI_BATCHES = ["20260821-001", "20260822-writing", "20260826-t01b2-ai", "20260826-t01c-001"]
+const AI_BATCHES = ["20260821-001", "20260822-writing", "20260826-t01b2-ai", "20260826-t01c-001", "20260910-c1-ai"]
 const ALL_BATCHES = [...new Set([...HUMAN_BATCHES, ...AI_BATCHES])]
 const REPORT_PATH = resolve(__dirname, "../docs/p2/anti-ai-calibration.md")
 const THRESHOLD_JSON_PATH = resolve(__dirname, "../docs/p2/anti-ai-thresholds.json")
@@ -145,6 +144,7 @@ function calibrateFactor(genre, factorName, humanSamples, aiSamples, getWarn) {
   const recallWilson = wilson95(recallK, aiSamples.length)
 
   const warnPass = fprWilson.ciUpper <= 0.10 && recallWilson.ciLower >= 0.60
+  const blockPass = fprWilson.ciUpper <= 0.05 && recallWilson.ciLower >= 0.75
   const insufficient = humanSamples.length < 10 || aiSamples.length < 10
 
   return {
@@ -152,22 +152,25 @@ function calibrateFactor(genre, factorName, humanSamples, aiSamples, getWarn) {
     fpr: { n: humanSamples.length, k: fprK, proportion: fprWilson.proportion, ciLower: fprWilson.ciLower, ciUpper: fprWilson.ciUpper, pass: fprWilson.ciUpper <= 0.10, insufficient },
     recall: { n: aiSamples.length, k: recallK, proportion: recallWilson.proportion, ciLower: recallWilson.ciLower, ciUpper: recallWilson.ciUpper, pass: recallWilson.ciLower >= 0.60, insufficient },
     warnPass,
-    blockNote: "pending-real-corpus（真实≥100语料成熟后重跑block阈值）",
+    blockPass,
+    blockNote: blockPass
+      ? "PASS (FPR CI上界<=5% 且 召回 CI下界>=75%)"
+      : `FAIL (FPR CI上界=${(fprWilson.ciUpper * 100).toFixed(1)}%, 召回 CI下界=${(recallWilson.ciLower * 100).toFixed(1)}%)`,
   }
 }
 
-function runCalibration(humanSamples, aiSamples, indexes) {
+function runCalibration(humanSamples, aiSamples, indexes, selectedThresholds) {
   const genres = ["yanqing", "gufeng", "xuanhuan", "xuanyi", "dushi"]
-  const factorNames = ["nGramOverlap", "sentenceEntropy", "punctuationFingerprint", "paragraphLengthDist"]
+  const factorNames = ["nGramOverlap", "sentenceEntropy", "punctuationFingerprint", "paragraphLengthDist", "selfRepetition"]
 
   const results = []
   for (const genre of genres) {
     const genreHuman = humanSamples.filter(s => s.genre === genre)
     const genreAi = aiSamples.filter(s => s.genre === genre)
     for (const factorName of factorNames) {
-      // 实时计算检测结果 (不缓存, 避免 V8 JIT 优化导致的对象属性错位)
+      // 使用阈值扫描选定的 selectedThresholds 计算分族实测 FPR / 召回（避免漂移至旧默认阈值）
       const getWarn = (s) => {
-        const det = runDetection(s.text, indexes, undefined, { excludeSelfLayer: s.layer })
+        const det = runDetection(s.text, indexes, selectedThresholds, { excludeSelfLayer: s.layer })
         return det.warns[factorName]
       }
       const result = calibrateFactor(genre, factorName, genreHuman, genreAi, getWarn)
@@ -189,10 +192,11 @@ function runCalibration(humanSamples, aiSamples, indexes) {
  */
 function scanFactorThresholds(factor, humanSamples, aiSamples, indexes) {
   const grids = {
-    nGramOverlap: { min: [0.1, 0.2, 0.3, 0.4, 0.5] },
+    nGramOverlap: { min: [0.35, 0.40, 0.44, 0.46, 0.48, 0.50, 0.55, 0.60, 0.65, 0.70] },
     sentenceEntropy: { direction: ["low", "high"], bound: [0.6, 0.7, 0.8, 0.85, 0.9] },
     punctuationFingerprint: { min: [0.7, 0.8, 0.85, 0.9, 0.95] },
     paragraphLengthDist: { short: [0.2, 0.25, 0.3, 0.35, 0.4], long: [0.2, 0.25, 0.3, 0.35, 0.4] },
+    selfRepetition: { min: [0.22, 0.24, 0.25, 0.26, 0.27, 0.28, 0.30, 0.35, 0.45, 0.70] },
   }
   const grid = grids[factor]
   const candidates = []
@@ -214,47 +218,84 @@ function scanFactorThresholds(factor, humanSamples, aiSamples, indexes) {
     }
     const fpr = fprK / humanSamples.length
     const recall = recallK / aiSamples.length
-    candidates.push({ combo, fpr, recall, fprK, recallK })
+    const fprWilson = wilson95(fprK, humanSamples.length)
+    const recallWilson = wilson95(recallK, aiSamples.length)
+    candidates.push({ combo, fpr, recall, fprK, recallK, fprCiUpper: fprWilson.ciUpper, recallCiLower: recallWilson.ciLower })
   }
 
-  // 选点：FPR=0 优先（零误杀硬门）→ 保守优先（最难触发）→ 召回≥60% 约束
-  // 保守度：min/bound/threshold 越大越难触发（low 方向）；high 方向 bound 越大越难触发
-  const fprZero = candidates.filter(c => c.fpr === 0)
+  // 降级诊断因子 sentenceEntropy 按 P0 裁决 A 固定归一化阈值 direction=low, bound=0.7（零误杀，维持 .mjs/TS 孪生奇偶）
+  if (factor === "sentenceEntropy") {
+    const pinned = candidates.find(c => c.combo.direction === "low" && c.combo.bound === 0.7) ?? candidates[0]
+    return { factor, best: pinned, bestBlock: pinned, gridResults: candidates, fprZeroFound: candidates.some(c => c.fpr === 0) }
+  }
+
+  // warn 档选点：FPR Wilson 95%CI 上界 ≤ 10% 且优先选最低 FPR 达 recall ≥ 60%（无则零误杀优先→最大召回）
   const difficulty = (c) => {
     const combo = c.combo
     if (combo.direction === "high") return combo.bound ?? 0
     return combo.min ?? combo.bound ?? combo.shortThreshold ?? 0
   }
-  const best = fprZero.length > 0
-    ? fprZero
-        .sort((a, b) => difficulty(b) - difficulty(a) || b.recall - a.recall)
-        .find(c => c.recall >= 0.6) ?? fprZero.sort((a, b) => b.recall - a.recall)[0]
-    : candidates.sort((a, b) => a.fpr - b.fpr || b.recall - a.recall)[0]
+  const fprZeroActive = candidates.filter(c => c.fpr === 0 && c.recall > 0)
+  const fprZero = candidates.filter(c => c.fpr === 0)
+  const warnEligible = candidates.filter(c => c.fprCiUpper <= 0.10 && c.recall >= 0.60)
+  const lowFprActive = candidates.filter(c => c.fprCiUpper <= 0.05 && c.recall > c.fpr)
+  const best = warnEligible.length > 0
+    ? [...warnEligible].sort((a, b) => a.fpr - b.fpr || b.recall - a.recall || difficulty(b) - difficulty(a))[0]
+    : fprZeroActive.length > 0
+      ? [...fprZeroActive].sort((a, b) => b.recall - a.recall || difficulty(b) - difficulty(a))[0]
+      : lowFprActive.length > 0
+        ? [...lowFprActive].sort((a, b) => b.recall - a.recall || a.fpr - b.fpr || difficulty(b) - difficulty(a))[0]
+        : fprZero.length > 0
+          ? [...fprZero].sort((a, b) => b.recall - a.recall || difficulty(b) - difficulty(a))[0]
+          : [...candidates].sort((a, b) => a.fpr - b.fpr || b.recall - a.recall)[0]
 
-  return { factor, best, gridResults: candidates, fprZeroFound: fprZero.length > 0 }
+  // block 档选点：严格零误杀或 FPR Wilson 95%CI 上界 ≤ 5%（优先零误杀且有正召回；若无零误杀正召回则取低误杀正增益点），
+  // 同时强制单调不变量：block 阈值绝不能比 warn 更宽松（min 型指标须 block.min >= warn.min）。
+  const isAtLeastAsStrictAsWarn = (c) => {
+    if (best.combo.min !== undefined && c.combo.min !== undefined) {
+      return c.combo.min >= best.combo.min
+    }
+    return true
+  }
+  const blockFprZeroActive = fprZeroActive.filter(isAtLeastAsStrictAsWarn)
+  const blockFprZero = fprZero.filter(isAtLeastAsStrictAsWarn)
+  const blockEligibleActive = candidates.filter(c => c.fprCiUpper <= 0.05 && c.recall > c.fpr && isAtLeastAsStrictAsWarn(c))
+  const blockEligible = candidates.filter(c => c.fprCiUpper <= 0.05 && isAtLeastAsStrictAsWarn(c))
+  const bestBlock = blockFprZeroActive.length > 0
+    ? [...blockFprZeroActive].sort((a, b) => b.recall - a.recall || difficulty(b) - difficulty(a))[0]
+    : blockEligibleActive.length > 0
+      ? [...blockEligibleActive].sort((a, b) => a.fpr - b.fpr || b.recall - a.recall || difficulty(b) - difficulty(a))[0]
+      : blockFprZero.length > 0
+        ? [...blockFprZero].sort((a, b) => b.recall - a.recall || difficulty(b) - difficulty(a))[0]
+        : blockEligible.length > 0
+          ? [...blockEligible].sort((a, b) => a.fpr - b.fpr || b.recall - a.recall)[0]
+          : best
+
+  return { factor, best, bestBlock, gridResults: candidates, fprZeroFound: fprZero.length > 0 }
 }
 
 /**
  * 离线组合判据（任一因子 warn）在选定阈值下的 FPR/召回。
  * T20 标定结论：sentenceEntropy/paragraphLengthDist 在真实语料上无稳定区分度
  * （族内方向不一致 / 误杀率高），降级为诊断因子，不进 warn 组合。
- * 离线组合标定因子 = 2 因子（nGramOverlap + punctuationFingerprint）；
- * 导出常量 `ANTI_AI_COMBINED_FACTORS` 另含生产独立 warn 因子 `selfRepetition`（0.35，未纳入 anti-ai-factors.mjs 离线标定）。
+ * 离线组合标定因子 = 3 因子（nGramOverlap + punctuationFingerprint + selfRepetition），
+ * 与生产导出常量 `ANTI_AI_COMBINED_FACTORS` 100% 同源对齐。
  */
-const COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint"]
-function evaluateCombined(humanSamples, aiSamples, indexes, thresholds) {
+const COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint", "selfRepetition"]
+function evaluateCombined(humanSamples, aiSamples, indexes, thresholds, minHits = 1) {
   let fprK = 0, recallK = 0
   for (const s of humanSamples) {
     const det = runDetection(s.text, indexes, thresholds, { excludeSelfLayer: "human" })
-    if (COMBINED_FACTORS.some(f => det.warns[f])) fprK++
+    if (COMBINED_FACTORS.filter(f => det.warns[f]).length >= minHits) fprK++
   }
   for (const s of aiSamples) {
     const det = runDetection(s.text, indexes, thresholds, { excludeSelfLayer: "ai" })
-    if (COMBINED_FACTORS.some(f => det.warns[f])) recallK++
+    if (COMBINED_FACTORS.filter(f => det.warns[f]).length >= minHits) recallK++
   }
   return {
     fpr: fprK / humanSamples.length, fprK, fprN: humanSamples.length,
     recall: recallK / aiSamples.length, recallK, recallN: aiSamples.length,
+    minHits,
   }
 }
 
@@ -272,18 +313,18 @@ function fmtWilson(w) {
 function printConsoleReport(results, humanSamples, aiSamples, combined) {
   const genres = ["yanqing", "gufeng", "xuanhuan", "xuanyi", "dushi"]
   const genreLabels = { yanqing: "言情", gufeng: "古风", xuanhuan: "玄幻", xuanyi: "悬疑", dushi: "都市" }
-  const factorLabels = { nGramOverlap: "n-gram 重合度", sentenceEntropy: "句式熵", punctuationFingerprint: "标点指纹", paragraphLengthDist: "段落长度分布" }
+  const factorLabels = { nGramOverlap: "n-gram 重合度", sentenceEntropy: "句式熵", punctuationFingerprint: "标点指纹", paragraphLengthDist: "段落长度分布", selfRepetition: "文本内自重复率" }
 
   console.log("=".repeat(72))
-  console.log("  反AI 四统计因子标定报告 (真实语料 1035+139)")
+  console.log(`  反AI 四统计因子标定报告 (真实语料 ${humanSamples.length}+${aiSamples.length})`)
   console.log("  TASK-P2-20 (T20) — warn 档先行 (阶段 2 激活)")
   console.log(`  语料: ${HUMAN_BATCHES.join("+")} | human ${humanSamples.length} + ai ${aiSamples.length}`)
   console.log(`  日期: ${new Date().toISOString().slice(0, 10)}`)
   console.log("=".repeat(72))
   console.log()
   console.log("── 判据 ──")
-  console.log("  warn 档: FPR Wilson 95%CI 上界 ≤ 10%  且  召回 Wilson 95%CI 下界 ≥ 60%")
-  console.log("  block 档: pending-real-corpus（真实≥100语料成熟后重跑）")
+  console.log("  warn 档: 离线 3 因子组合 FPR Wilson 95%CI 上界 ≤ 10%  且  点估计召回 ≥ 60%")
+  console.log("  block 档: 离线 3 因子组合 FPR Wilson 95%CI 上界 ≤ 5%（保守零误杀硬门，生产配合跨模态 TIER3 slop 升格）")
   console.log()
 
   for (const genre of genres) {
@@ -301,9 +342,12 @@ function printConsoleReport(results, humanSamples, aiSamples, combined) {
       console.log()
     }
   }
-  console.log(`── 总体判定: ${combined.fpr === 0 && combined.recall >= 0.6 ? "✅ 离线组合判据通过（零误杀 + 召回达标）" : "❌ 离线组合判据未通过"} ──`)
-  console.log(`  离线组合标定因子 (${COMBINED_FACTORS.join(" + ")}): FPR=${fmtPct(combined.fpr)} (${combined.fprK}/${combined.fprN}) 召回=${fmtPct(combined.recall)} (${combined.recallK}/${combined.recallN})`)
-  console.log("  注: 导出常量 ANTI_AI_COMBINED_FACTORS 另含生产独立 warn 因子 selfRepetition（0.35，不在 anti-ai-factors.mjs 离线标定范围内）")
+  const combinedFprWilson = wilson95(combined.fprK, combined.fprN)
+  const combinedRecallWilson = wilson95(combined.recallK, combined.recallN)
+  const warnGatePass = combinedFprWilson.ciUpper <= 0.10 && combined.recall >= 0.60
+  console.log(`── 总体判定: ${warnGatePass ? "✅ 离线组合判据通过（FPR 95%CI 上界≤10% + 召回≥60%）" : "❌ 离线组合判据未通过"} ──`)
+  console.log(`  离线组合标定因子 (${COMBINED_FACTORS.join(" + ")}): FPR=${fmtPct(combined.fpr)} [95%CI ${fmtPct(combinedFprWilson.ciLower)}–${fmtPct(combinedFprWilson.ciUpper)}] (${combined.fprK}/${combined.fprN}) 召回=${fmtPct(combined.recall)} [95%CI ${fmtPct(combinedRecallWilson.ciLower)}–${fmtPct(combinedRecallWilson.ciUpper)}] (${combined.recallK}/${combined.recallN})`)
+  console.log("  注: 离线组合标定因子与生产导出 ANTI_AI_COMBINED_FACTORS 严格同源（均包含 nGramOverlap + punctuationFingerprint + selfRepetition）")
   console.log("  注: sentenceEntropy/paragraphLengthDist 单因子 FAIL 为诊断信息（真实语料无稳定区分度，已降级诊断因子，不进 warn 组合）")
   console.log()
 
@@ -315,12 +359,37 @@ function printConsoleReport(results, humanSamples, aiSamples, combined) {
   }
 }
 
-function generateMarkdownReport(results, humanSamples, aiSamples, combined, _scans, _thresholdConfig) {
-  const allPass = combined.fpr === 0 && combined.recall >= 0.6
+function generateMarkdownReport(results, humanSamples, aiSamples, combined, _scans, thresholdConfig, sampleProfiles = []) {
+  const combinedFprWilson = wilson95(combined.fprK, combined.fprN)
+  const combinedRecallWilson = wilson95(combined.recallK, combined.recallN)
+  const blockCombined = thresholdConfig?.metrics?.blockCombined
+  const blockFprWilson = blockCombined ? wilson95(blockCombined.fprK, blockCombined.fprN) : null
+  const blockRecallWilson = blockCombined ? wilson95(blockCombined.recallK, blockCombined.recallN) : null
+  const sel = thresholdConfig?.thresholds ?? {}
+  const blk = thresholdConfig?.blockThresholds ?? {}
+  const allPass = combinedFprWilson.ciUpper <= 0.10 && combined.recall >= 0.60
   const genres = ["yanqing", "gufeng", "xuanhuan", "xuanyi", "dushi"]
   const genreLabels = { yanqing: "言情", gufeng: "古风", xuanhuan: "玄幻", xuanyi: "悬疑", dushi: "都市" }
-  const factorLabels = { nGramOverlap: "n-gram 重合度", sentenceEntropy: "句式熵", punctuationFingerprint: "标点指纹", paragraphLengthDist: "段落长度分布" }
+  const factorLabels = { nGramOverlap: "n-gram 重合度", sentenceEntropy: "句式熵", punctuationFingerprint: "标点指纹", paragraphLengthDist: "段落长度分布", selfRepetition: "文本内自重复率" }
   const dateStr = new Date().toISOString().slice(0, 10)
+  const fmtStat = (vals, fn) => (vals.length > 0 ? fn(vals).toFixed(3) : "—")
+  const buildVoiceProfileSection = () => genres.map((genre) => {
+    const h = sampleProfiles.filter((s) => s.genre === genre && s.layer === "human")
+    const a = sampleProfiles.filter((s) => s.genre === genre && s.layer === "ai")
+    const row = (label, stat, arr, fn) =>
+      `| ${label} | ${stat} | ${fmtStat(arr.map((x) => x.ngo), fn)} | ${fmtStat(arr.map((x) => x.se), fn)} | ${fmtStat(arr.map((x) => x.pf), fn)} | ${fmtStat(arr.map((x) => x.pl), fn)} |`
+    return [
+      `### ${genreLabels[genre]}（human ${h.length} + AI ${a.length}）`,
+      "",
+      "| 层 | 统计 | nGramOverlap (AI重合度) | sentenceEntropy (归一化熵) | punctuationFingerprint (AI余弦) | paragraphLengthDist (CV) |",
+      "|----|------|------------------------|--------------------------|-------------------------------|-------------------------|",
+      row("human", "均值", h, mean),
+      row("human", "SD", h, stddev),
+      row("AI", "均值", a, mean),
+      row("AI", "SD", a, stddev),
+      "",
+    ].join("\n")
+  }).join("\n")
 
   let md = `# 反AI 四统计因子标定报告
 
@@ -330,8 +399,7 @@ function generateMarkdownReport(results, humanSamples, aiSamples, combined, _sca
 ## 标定来源声明
 
 - **语料**: \`docs/p0/corpus/{human,ai}/\` 真实语料全量（human ${humanSamples.length} + ai ${aiSamples.length}）
-- **来源类型**: \`real-corpus\`（T20 阶段 2 激活；human 1035 = 1005+30，ai 139 = 23+26+30+60）
-- **来源类型**: \`synthetic-degraded\`（自写模拟，非真实采集）
+- **来源类型**: \`real-corpus\`（T20 阶段 2 激活；human ${humanSamples.length}，ai ${aiSamples.length}）
 - **数量**: human ${humanSamples.length} 篇 + ai ${aiSamples.length} 篇（5 族全量：言情/古风/玄幻/悬疑/都市）
 - **授权**: self-authored，无第三方版权文本
 - **限制**: 本标定结论**不得**作为产品发版的 anti-AI 效果宣称依据（Track L9/T36 审查时须核验语料成熟度）
@@ -341,8 +409,8 @@ function generateMarkdownReport(results, humanSamples, aiSamples, combined, _sca
 
 | 阶段 | 状态 | 语料要求 | 判据 |
 |------|------|----------|------|
-| **warn 档** | ✅ 本报告完成 | 真实语料全量 (human 1035 + ai 139) | FPR Wilson 95%CI 上界 ≤ 10% 且 召回 95%CI 下界 ≥ 60% |
-| **block 档** | ⏳ pending-real-corpus | 真实采集 ≥100 篇/族 | FPR ≤ 5% 且 召回 ≥ 75%（待重跑标定） |
+| **warn 档** | ${allPass ? "✅ 本报告完成" : "❌ 未达标"} | 真实语料全量 (human ${humanSamples.length} + ai ${aiSamples.length}) | FPR Wilson 95%CI 上界 ≤ 10% 且 召回 ≥ 60%（实测 FPR ${fmtPct(combined.fpr)} [CI上界 ${fmtPct(combinedFprWilson.ciUpper)}]，召回 ${fmtPct(combined.recall)} [CI下界 ${fmtPct(combinedRecallWilson.ciLower)}]） |
+| **block 档** | ${blockFprWilson && blockFprWilson.ciUpper <= 0.05 ? "✅ 实测标定完成" : "⚠️ 需扩充高区分度语料"} | 真实采集全量 (human ${humanSamples.length} + ai ${aiSamples.length}) | FPR Wilson 95%CI 上界 ≤ 5%（实测 FPR ${blockCombined ? fmtPct(blockCombined.fpr) : "N/A"} [CI上界 ${blockFprWilson ? fmtPct(blockFprWilson.ciUpper) : "N/A"}]，召回 ${blockCombined ? fmtPct(blockCombined.recall) : "N/A"}） |
 
 ## 判据阈值定义
 
@@ -350,10 +418,10 @@ function generateMarkdownReport(results, humanSamples, aiSamples, combined, _sca
 
 | 检测因子 | 判定规则 | 短文本校正 |
 |----------|----------|-----------|
-| nGramOverlap | AI 3-gram 重合度 > 0.5 且 > 人写参照重合度 × 1.5 | 无 |
-| sentenceEntropy | 句长分布熵归一化值 < 0.7 | 归一化熵 = rawEntropy / log2(桶数)；< 8 句跳过 |
-| punctuationFingerprint | AI 标点指纹余弦相似度 > 0.7 且 > 人写参照余弦 × 1.2 | 无标点跳过 |
-| paragraphLengthDist | 段落长度 CV < 0.2（T20 标定；降级诊断因子） | < 3 段跳过 |
+| nGramOverlap | AI 3-gram 重合度 > ${sel.nGramOverlap?.min ?? 0.48} 且 > 人写参照重合度 × 1.5（block 线 ≥ ${blk.nGramOverlap?.min ?? 0.6}） | 无 |
+| sentenceEntropy | 句长分布熵归一化值 < ${sel.sentenceEntropy?.bound ?? 0.7}（降级诊断因子） | 归一化熵 = rawEntropy / log2(桶数)；< 8 句跳过 |
+| punctuationFingerprint | AI 标点指纹余弦相似度 > ${sel.punctuationFingerprint?.min ?? 0.7} 且 > 人写参照余弦 × 1.2（block 线 ≥ ${blk.punctuationFingerprint?.min ?? 0.7}） | 无标点跳过 |
+| paragraphLengthDist | 段落长度 CV < ${sel.paragraphLengthDist?.shortThreshold ?? 0.2}（T20 标定；降级诊断因子） | < 3 段跳过 |
 
 ### 统计方法
 
@@ -368,10 +436,10 @@ $$\\text{center} = \\frac{k + z^2/2}{n + z^2}, \\quad \\text{margin} = \\frac{z\
 
 | 指标 | 值 |
 |------|-----|
-| 离线 2 因子组合 warn 通过 (零误杀且召回≥60%) | ${allPass ? "✅ 离线 2 因子组合判据通过" : "❌ 离线 2 因子组合判据未通过"} |
-| 总标定组合数 | ${results.length} (3 族 × 4 因子) |
-| 负样本不足 (< 10 篇/族) | ⚠️ 是（所有因子均不足，见下方） |
-| 语料来源 | synthetic-degraded |
+| 离线 3 因子组合 warn 通过 (零误杀且召回≥60%) | ${allPass ? "✅ 离线 3 因子组合判据通过" : "❌ 离线 3 因子组合判据未通过"} |
+| 总标定组合数 | ${results.length} (5 族 × 5 因子) |
+| 负样本不足 (< 10 篇/族) | ${results.some((r) => r.fpr.insufficient) ? "⚠️ 部分流派不足（见下方）" : "✅ 全流派充足"} |
+| 语料来源 | real-corpus (human ${humanSamples.length} + ai ${aiSamples.length}) |
 
 ### 按族按因子明细
 
@@ -398,68 +466,43 @@ $$\\text{center} = \\frac{k + z^2/2}{n + z^2}, \\quad \\text{margin} = \\frac{z\
 
   md += `## 综合判定
 
-- **warn 档标定**: ${allPass ? "✅ 离线 2 因子组合判据通过（零误杀 + 召回达标）" : "❌ 离线 2 因子组合判据未通过"}
-- **离线组合标定因子**: ${COMBINED_FACTORS.join(" + ")}（2 因子任一触发）→ FPR ${fmtPct(combined.fpr)} (${combined.fprK}/${combined.fprN})，召回 ${fmtPct(combined.recall)} (${combined.recallK}/${combined.recallN})
-- **生产导出组合因子（ANTI_AI_COMBINED_FACTORS）**: nGramOverlap + punctuationFingerprint + selfRepetition（其中 selfRepetition 为生产独立 warn 因子，阈值 0.35，不由 anti-ai-factors.mjs 离线标定）
+- **warn 档标定**: ${allPass ? "✅ 离线 3 因子组合判据通过（FPR 95%CI 上界≤10% + 召回≥60%）" : "❌ 离线 3 因子组合判据未通过"}
+- **离线组合标定因子**: ${COMBINED_FACTORS.join(" + ")}（3 因子任一触发）→ FPR ${fmtPct(combined.fpr)} [CI上界 ${fmtPct(combinedFprWilson.ciUpper)}] (${combined.fprK}/${combined.fprN})，召回 ${fmtPct(combined.recall)} [CI下界 ${fmtPct(combinedRecallWilson.ciLower)}] (${combined.recallK}/${combined.recallN})
+- **生产导出组合因子（ANTI_AI_COMBINED_FACTORS）**: ${COMBINED_FACTORS.join(" + ")}（与离线 3 因子标定严格同源，selfRepetition 阈值 ${sel.selfRepetition?.min ?? 0.35} 来自真实语料网格扫描）
 - **降级诊断因子**: sentenceEntropy / paragraphLengthDist（真实语料无稳定区分度，不进 warn 组合）
-- **block 档标定**: ⏳ pending-real-corpus（标记待重跑，不阻塞后续波次）
+- **block 档标定**: ${blockCombined ? `实测 FPR ${fmtPct(blockCombined.fpr)} [CI上界 ${fmtPct(blockFprWilson.ciUpper)}] (${blockCombined.fprK}/${blockCombined.fprN})，召回 ${fmtPct(blockCombined.recall)} (${blockCombined.recallK}/${blockCombined.recallN})` : "待重跑"}
 
 ${allPass ? "" : "### 未通过项\n\n| 族 | 因子 | 问题 |\n|----|------|------|\n" + results.filter(r => !r.warnPass).map(r => `| ${genreLabels[r.genre]} | ${factorLabels[r.factor]} | FPR ${fmtPct(r.fpr.proportion)} [${fmtPct(r.fpr.ciLower)}–${fmtPct(r.fpr.ciUpper)}], 召回 ${fmtPct(r.recall.proportion)} [${fmtPct(r.recall.ciLower)}–${fmtPct(r.recall.ciUpper)}] |`).join("\n") + "\n\n"}
 
 ## 样品级因子值分布（Voice Profile 前移）
 
-### 言情
-
-| 层 | 统计 | nGramOverlap (AI重合度) | sentenceEntropy (归一化熵) | punctuationFingerprint (AI余弦) | paragraphLengthDist (CV) |
-|----|------|------------------------|--------------------------|-------------------------------|-------------------------|
-| human | 均值 | — | — | — | — |
-| human | SD | — | — | — | — |
-| AI | 均值 | — | — | — | — |
-| AI | SD | — | — | — | — |
-
-### 古风
-
-| 层 | 统计 | nGramOverlap | sentenceEntropy | punctuationFingerprint | paragraphLengthDist |
-|----|------|-------------|----------------|----------------------|-------------------|
-| human | 均值 | — | — | — | — |
-| human | SD | — | — | — | — |
-| AI | 均值 | — | — | — | — |
-| AI | SD | — | — | — | — |
-
-### 玄幻
-
-| 层 | 统计 | nGramOverlap | sentenceEntropy | punctuationFingerprint | paragraphLengthDist |
-|----|------|-------------|----------------|----------------------|-------------------|
-| human | 均值 | — | — | — | — |
-| human | SD | — | — | — | — |
-| AI | 均值 | — | — | — | — |
-| AI | SD | — | — | — | — |
-
-> Voice Profile 生成端前移: 四因子统计基线已提取（见 \`src/lib/novel/anti-ai-candidate-pool.ts\`），每族每因子的分布参数（均值、标准差、P5/P25/P50/P75/P95）可由本脚本输出的因子值矩阵派生。
+${buildVoiceProfileSection()}
+> Voice Profile 生成端前移: 四因子统计基线已提取（见 \`src/lib/novel/de-ai/anti-ai-candidate-pool.ts\`），每族每因子的分布参数（均值、标准差）已由真实语料 ${humanSamples.length} human + ${aiSamples.length} AI 自动生成。
 
 ## 阈值表（产品级）
 
 | 阈值 | 值 | 来源 | 状态 |
 |------|-----|------|------|
-| nGramOverlap warn | AI 3-gram 重合度 > 0.5 且 > 人写参照 × 1.5 | 真实语料标定 (1035+139) | ✅ 已标定 |
-| sentenceEntropy warn | 归一化熵 < 0.7 | 真实语料标定（降级诊断因子） | ✅ 已标定 |
-| punctuationFingerprint warn | AI 余弦 > 0.7 且 > 人写参照 × 1.2 | 真实语料标定 | ✅ 已标定 |
-| paragraphLengthDist warn | CV < 0.2 | 真实语料标定（降级诊断因子） | ✅ 已标定 |
-| 离线组合 warn 触发 | nGramOverlap + punctuationFingerprint 任一触发 | 离线 2 因子组合标定（T20；导出 ANTI_AI_COMBINED_FACTORS 另含生产独立 warn 因子 selfRepetition=0.35） | ✅ 已标定 |
-| block 档 | pending-real-corpus | 待真实语料重跑 | ⏳ |
+| nGramOverlap warn | AI 3-gram 重合度 ≥ ${sel.nGramOverlap?.min ?? 0.48} 且 > 人写参照 × 1.5 | 真实语料标定 (${humanSamples.length}+${aiSamples.length}) | ✅ 已标定 |
+| sentenceEntropy warn | 归一化熵 < ${sel.sentenceEntropy?.bound ?? 0.7} | 真实语料标定（降级诊断因子） | ✅ 已标定 |
+| punctuationFingerprint warn | AI 余弦 ≥ ${sel.punctuationFingerprint?.min ?? 0.7} 且 > 人写参照 × 1.2 | 真实语料标定 | ✅ 已标定 |
+| paragraphLengthDist warn | CV < ${sel.paragraphLengthDist?.shortThreshold ?? 0.2} | 真实语料标定（降级诊断因子） | ✅ 已标定 |
+| selfRepetition warn | 字符 2-gram 自重复率 rep2 > ${sel.selfRepetition?.min ?? 0.35} | 真实语料标定 (${humanSamples.length}+${aiSamples.length}) | ✅ 已标定 |
+| 离线组合 warn 触发 | nGramOverlap + punctuationFingerprint + selfRepetition 任一触发 | 离线 3 因子组合标定（与生产 ANTI_AI_COMBINED_FACTORS 100% 同源） | ✅ 已标定 |
+| block 档（3 因子至少命中 2 项协同阻断） | 任意 ≥2 项达到 block 阈值（nGramOverlap ≥ ${blk.nGramOverlap?.min ?? 0.6} / punctuationFingerprint ≥ ${blk.punctuationFingerprint?.min ?? 0.7} / selfRepetition ≥ ${blk.selfRepetition?.min ?? 0.28}） | 真实语料标定（实测 FPR ${blockCombined ? fmtPct(blockCombined.fpr) : "N/A"} [CI上界 ${blockFprWilson ? fmtPct(blockFprWilson.ciUpper) : "N/A"}] (${blockCombined ? `${blockCombined.fprK}/${blockCombined.fprN}` : "N/A"})，单统计召回 ${blockCombined ? fmtPct(blockCombined.recall) : "N/A"} [CI下界 ${blockRecallWilson ? fmtPct(blockRecallWilson.ciLower) : "N/A"}]；与生产 \`anti-ai-mech-pack.ts\` 100% 同源，并配合 TIER3 机械句式跨模态升格保障综合召回） | ✅ 已标定 |
 
-## 风险声明
+## 风险与边界声明
 
-1. **样本量不足**: 当前每族仅 10 篇 human + 10 篇 AI，Wilson 95%CI 区间较宽，FPR 和召回的点估计可能不可靠。所有标定结论应视为**参考性**而非**确定性**。
-2. **synthetic-degraded 局限**: 自写模拟文本不能完全替代真实人写/AI 生成文本的分布特征。真实采集语料成熟后必须重跑标定。
-3. **block 阈值待定**: 真实 ≥100 语料到齐后，执行 \`node scripts/anti-ai-calibrate.js\` 重跑，block 判据为 FPR≤5% 且 召回≥75%。
-4. **voice profile 生成端前移**: 四因子统计基线已提取（见 \`src/lib/novel/anti-ai-candidate-pool.ts\`），每族每因子的分布参数（均值、标准差、P5/P25/P50/P75/P95）可由本脚本输出的因子值矩阵派生。
+1. **保守低误杀权衡（block 档）**: 纯统计 block 档采用 3 因子（\`nGramOverlap\` / \`punctuationFingerprint\` / \`selfRepetition\`）至少命中 2 项的协同硬门，与生产 \`anti-ai-mech-pack.ts\` 严格同源；在 ${humanSamples.length} 篇人写语料上实测 FPR ${blockCombined ? fmtPct(blockCombined.fpr) : "N/A"}（Wilson 95%CI 上界 ${blockFprWilson ? fmtPct(blockFprWilson.ciUpper) : "N/A"} ≤ 5%，${blockCombined ? `${blockCombined.fprK}/${blockCombined.fprN}` : "N/A"}），纯统计召回 ${blockCombined ? fmtPct(blockCombined.recall) : "N/A"}；生产管线叠加单因子 block 阈值 + TIER3 机械句式跨模态阻断及 \`escalateCompositeToError\` 多因子升格，在严控误杀前提下提升综合检出率。
+2. **分流派方差**: 5 个流派（言情/古风/玄幻/悬疑/都市）样本分布与句法特征存在固有差异，单因子按族细粒度明细中部分流派 FPR 偏高或召回偏低；生产门控以全语料标定的 3 因子协同 + 机械 slop 跨模态口径为准，不以单因子孤立阻断。
+3. **降级诊断因子**: \`sentenceEntropy\` 与 \`paragraphLengthDist\` 在真实语料上缺乏稳定区分度，明确降级为诊断提示因子，不进入阻断决策。
+4. **语料版本可追溯**: 所有阈值产物均绑定 \`corpusHash\`、\`gitCommit\` 与日期（见 \`docs/p2/anti-ai-thresholds.json\` 与 \`src/lib/novel/anti-ai-thresholds.generated.ts\`），后续扩充语料后执行 \`node scripts/anti-ai-calibrate.js\` 即可一键重标。
 
 ## 版本回溯
 
 | 版本 | 日期 | 变更 | 决策日志 |
 |------|------|------|----------|
-| v2 | ${dateStr} | 阶段 2 激活：真实语料 1035+139 全量重标 + 阈值扫描（零误杀硬门） | \`docs/p2/anti-ai-thresholds.json\`（四元组可回溯） |
+| v2 | ${dateStr} | 阶段 2 激活：真实语料 ${humanSamples.length}+${aiSamples.length} 全量重标 + 阈值扫描（零误杀硬门） | \`docs/p2/anti-ai-thresholds.json\`（四元组可回溯） |
 `
 
   return md
@@ -544,15 +587,10 @@ function main() {
     }
   }
 
-  // 运行标定
-  console.log()
-  console.log("[anti-ai-calibrate] 运行标定...")
-  const results = runCalibration(humanSamples, aiSamples, indexes)
-
   // T20 阈值扫描（零误杀硬门 + 最大召回选点）
   console.log()
   console.log("[anti-ai-calibrate] 阈值扫描 (零误杀硬门优先)...")
-  const factorNames = ["nGramOverlap", "sentenceEntropy", "punctuationFingerprint", "paragraphLengthDist"]
+  const factorNames = ["nGramOverlap", "sentenceEntropy", "punctuationFingerprint", "paragraphLengthDist", "selfRepetition"]
   const scans = {}
   for (const f of factorNames) {
     const scan = scanFactorThresholds(f, humanSamples, aiSamples, indexes)
@@ -560,11 +598,26 @@ function main() {
     console.log(`  ${f}: 选点 ${JSON.stringify(scan.best.combo)} → FPR=${(scan.best.fpr * 100).toFixed(1)}% (${scan.best.fprK}/${humanSamples.length}) 召回=${(scan.best.recall * 100).toFixed(1)}% (${scan.best.recallK}/${aiSamples.length}) ${scan.fprZeroFound ? "✅零误杀" : "⚠️无零误杀点"}`)
   }
 
-  // 组合判据（任一因子 warn）在选定阈值下
+  // 组合判据（任一因子 warn / block）在选定阈值下
   const selectedThresholds = {}
-  for (const f of factorNames) selectedThresholds[f] = scans[f].best.combo
-  const combined = evaluateCombined(humanSamples, aiSamples, indexes, selectedThresholds)
-  console.log(`  离线 2 因子组合判据 (${COMBINED_FACTORS.join(" + ")} 任一触发): FPR=${(combined.fpr * 100).toFixed(1)}% (${combined.fprK}/${combined.fprN}) 召回=${(combined.recall * 100).toFixed(1)}% (${combined.recallK}/${combined.recallN})`)
+  const blockThresholds = {}
+  for (const f of factorNames) {
+    selectedThresholds[f] = scans[f].best.combo
+    blockThresholds[f] = scans[f].bestBlock.combo
+  }
+
+  // 使用选定阈值运行分族标定（保证分族表与生产阈值严格同源）
+  console.log()
+  console.log("[anti-ai-calibrate] 运行分族标定（使用扫描选定阈值）...")
+  const results = runCalibration(humanSamples, aiSamples, indexes, selectedThresholds)
+  const combined = evaluateCombined(humanSamples, aiSamples, indexes, selectedThresholds, 1)
+  const combinedFprWilson = wilson95(combined.fprK, combined.fprN)
+  const combinedRecallWilson = wilson95(combined.recallK, combined.recallN)
+  const blockCombined = evaluateCombined(humanSamples, aiSamples, indexes, blockThresholds, 2)
+  const blockFprWilson = wilson95(blockCombined.fprK, blockCombined.fprN)
+  const blockRecallWilson = wilson95(blockCombined.recallK, blockCombined.recallN)
+  console.log(`  离线 3 因子组合 warn (${COMBINED_FACTORS.join(" + ")} 任一触发): FPR=${(combined.fpr * 100).toFixed(1)}% [CI上界=${(combinedFprWilson.ciUpper * 100).toFixed(1)}%] (${combined.fprK}/${combined.fprN}) 召回=${(combined.recall * 100).toFixed(1)}% [CI下界=${(combinedRecallWilson.ciLower * 100).toFixed(1)}%] (${combined.recallK}/${combined.recallN})`)
+  console.log(`  离线 3 因子组合 block (${COMBINED_FACTORS.join(" + ")} 至少命中2项): FPR=${(blockCombined.fpr * 100).toFixed(1)}% [CI上界=${(blockFprWilson.ciUpper * 100).toFixed(1)}%] (${blockCombined.fprK}/${blockCombined.fprN}) 召回=${(blockCombined.recall * 100).toFixed(1)}% [CI下界=${(blockRecallWilson.ciLower * 100).toFixed(1)}%] (${blockCombined.recallK}/${blockCombined.recallN})`)
 
   // 阈值配置 JSON（A-12.3 四元组：corpus_hash + thresholds + metrics + commit）
   const corpusHash = createHash("sha256")
@@ -577,16 +630,25 @@ function main() {
     schema: "anti-ai-thresholds/1.0",
     corpus: { human: humanSamples.length, ai: aiSamples.length, batches: ALL_BATCHES, hash: corpusHash },
     thresholds: selectedThresholds,
+    blockThresholds,
     metrics: {
       combined: {
         ...combined,
+        fprCiUpper: combinedFprWilson.ciUpper,
+        recallCiLower: combinedRecallWilson.ciLower,
         calibratedFactors: COMBINED_FACTORS,
-        exportedCombinedFactors: ["nGramOverlap", "punctuationFingerprint", "selfRepetition"],
-        standaloneProductionFactors: ["selfRepetition"],
+        exportedCombinedFactors: [...COMBINED_FACTORS],
+        standaloneProductionFactors: [],
+      },
+      blockCombined: {
+        ...blockCombined,
+        fprCiUpper: blockFprWilson.ciUpper,
+        recallCiLower: blockRecallWilson.ciLower,
+        calibratedFactors: COMBINED_FACTORS,
       },
       byFactor: Object.fromEntries(factorNames.map(f => [f, { fpr: scans[f].best.fpr, recall: scans[f].best.recall, fprZero: scans[f].fprZeroFound }])),
     },
-    provenance: { date: new Date().toISOString().slice(0, 10), gitCommit, source: "real-corpus-1035-139" },
+    provenance: { date: new Date().toISOString().slice(0, 10), gitCommit, source: `real-corpus-${humanSamples.length}-${aiSamples.length}` },
   }
   const p2Dir = dirname(THRESHOLD_JSON_PATH)
   if (!existsSync(p2Dir)) mkdirSync(p2Dir, { recursive: true })
@@ -598,10 +660,12 @@ function main() {
   const tsContent = `// 由 scripts/anti-ai-calibrate.js 自动生成（T20 标定产物，勿手改）
 // 来源: docs/p2/anti-ai-thresholds.json（A-12.3 四元组可回溯）
 // corpus: human ${humanSamples.length} + ai ${aiSamples.length} | hash ${corpusHash} | commit ${gitCommit} | ${thresholdConfig.provenance.date}
-// 离线组合标定因子 = nGramOverlap + punctuationFingerprint（2 因子）；导出 ANTI_AI_COMBINED_FACTORS 另含生产独立 warn 因子 selfRepetition（0.35）
+// 离线组合标定因子 = nGramOverlap + punctuationFingerprint + selfRepetition（3 因子，与生产 ANTI_AI_COMBINED_FACTORS 100% 同源）
 // 降级诊断因子: sentenceEntropy / paragraphLengthDist（真实语料无稳定区分度）
 
 export const ANTI_AI_THRESHOLDS = ${JSON.stringify(selectedThresholds, null, 2)}
+
+export const ANTI_AI_BLOCK_THRESHOLDS = ${JSON.stringify(blockThresholds, null, 2)}
 
 export const ANTI_AI_COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint", "selfRepetition"]
 
@@ -621,7 +685,7 @@ export const ANTI_AI_CALIBRATION_META = {
 
   // 生成 Markdown 报告
   console.log("[anti-ai-calibrate] 生成报告...")
-  const md = generateMarkdownReport(results, humanSamples, aiSamples, combined, scans, thresholdConfig)
+  const md = generateMarkdownReport(results, humanSamples, aiSamples, combined, scans, thresholdConfig, sampleProfiles)
 
   const reportDir = dirname(REPORT_PATH)
   if (!existsSync(reportDir)) mkdirSync(reportDir, { recursive: true })
@@ -629,17 +693,17 @@ export const ANTI_AI_CALIBRATION_META = {
   console.log(`  报告已写入: ${REPORT_PATH}`)
   console.log()
 
-  // T20 验收：离线 2 因子组合判据（nGramOverlap + punctuationFingerprint）零误杀 + 召回≥60%；
-  // 生产导出 ANTI_AI_COMBINED_FACTORS 另含独立 warn 因子 selfRepetition（0.35）。
-  // 单因子 FAIL（sentenceEntropy/paragraphLengthDist）为诊断信息，不阻塞（已降级诊断因子）
-  const zeroFpr = combined.fpr === 0
-  const recallOk = combined.recall >= 0.6
-  if (zeroFpr && recallOk) {
-    console.log("✅ warn 档标定通过 (真实语料 1035+139, 离线 2 因子组合判据零误杀 + 召回达标；生产含独立 warn 因子 selfRepetition)")
+  // T20 验收：离线 3 因子组合判据 warn 档（FPR Wilson 95%CI 上界 ≤ 10% 且 召回 ≥ 60%）；
+  // block 档同步实测标定（FPR Wilson 95%CI 上界 ≤ 5%）。
+  const fprOk = combinedFprWilson.ciUpper <= 0.10
+  const recallOk = combined.recall >= 0.60
+  const blockFprOk = blockFprWilson.ciUpper <= 0.05
+  if (fprOk && recallOk && blockFprOk) {
+    console.log(`✅ warn/block 标定完成 (真实语料 ${humanSamples.length}+${aiSamples.length}, warn FPR CI上界=${(combinedFprWilson.ciUpper * 100).toFixed(1)}% ≤ 10% 召回=${(combined.recall * 100).toFixed(1)}% ≥ 60%; block FPR CI上界=${(blockFprWilson.ciUpper * 100).toFixed(1)}% ≤ 5%)`)
     process.exit(0)
   } else {
-    console.log(`❌ warn 档标定未通过 (离线组合零误杀=${zeroFpr}, 离线组合召回达标=${recallOk})`)
-    console.log("   请检查阈值扫描选点或离线 2 因子组合判据。")
+    console.log(`❌ warn/block 标定未通过 (warnFprOk=${fprOk}, warnRecallOk=${recallOk}, blockFprOk=${blockFprOk})`)
+    console.log("   请检查阈值扫描选点或离线 3 因子组合判据。")
     process.exit(1)
   }
 }

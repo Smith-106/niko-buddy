@@ -31,7 +31,7 @@ export type EditableRouteField =
   | "polishModel"
   | "canonAuditModel"
 
-export const ROUTE_TASK_TO_FIELD: Record<
+const ROUTE_TASK_TO_FIELD: Record<
   Exclude<TestableNovelModelTask, "writing">,
   EditableRouteField
 > = {

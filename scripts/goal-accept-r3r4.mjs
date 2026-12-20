@@ -66,29 +66,29 @@ function mustContain(id, file, syms) {
 }
 
 // R3: every gap lands in product code (no parallel implementations).
-mustContain("r3-gaps", "QMAI/src/lib/novel/deep-chapter-task-brief.ts",
+mustContain("r3-gaps", "QMAI/src/lib/novel/chapter/deep-chapter-task-brief.ts",
   ["buildChapterContractSection", "parseChapterContractSection", "checkChapterContract"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/deep-chapter-generation.ts", ["applyChapterContractCheck"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/repair-loop.ts",
+mustContain("r3-gaps", "QMAI/src/lib/novel/chapter/deep-chapter-generation.ts", ["applyChapterContractCheck"])
+mustContain("r3-gaps", "QMAI/src/lib/novel/review/repair-loop.ts",
   ["TRIAD_MAX_REWORK", "createChapterTriadState", "triadPlanGate", "triadDraftGate", "triadReviewGate", "advanceChapterTriad"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/mechanical-slop-detector.ts", ["rollupStyleStats", "bookStyleStatsToText"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/related-chapters.ts", ["recentCast", "renderCastIntros"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/dimension-review-adapter.ts",
+mustContain("r3-gaps", "QMAI/src/lib/novel/de-ai/mechanical-slop-detector.ts", ["rollupStyleStats", "bookStyleStatsToText"])
+mustContain("r3-gaps", "QMAI/src/lib/novel/context/related-chapters.ts", ["recentCast", "renderCastIntros"])
+mustContain("r3-gaps", "QMAI/src/lib/novel/review/dimension-review-adapter.ts",
   ["minimalReworkSet", "minimalReworkSetFromDimensionIssues", "dimensionResultsToReviewResults"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/volume.ts", ["checkFinaleAutoComplete"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/story-compass.ts", ["evaluateCompletionChecklist", "checkCompleteBookAllowed"])
-mustContain("r3-gaps", "QMAI/src/lib/novel/context-compact.ts", ["compactContextSections", "buildRestorePack"])
+mustContain("r3-gaps", "QMAI/src/lib/novel/planning/volume.ts", ["checkFinaleAutoComplete"])
+mustContain("r3-gaps", "QMAI/src/lib/novel/planning/story-compass.ts", ["evaluateCompletionChecklist", "checkCompleteBookAllowed"])
+mustContain("r3-gaps", "QMAI/src/lib/novel/context/context-compact.ts", ["compactContextSections", "buildRestorePack"])
 ok("r3-gaps", "R3 8-gap symbols all present in product code")
 
 // R3b: #104 fixes land in product code + spec (not just commit messages).
 // (f1) trimContextPack honors excludeOutline on both prompt paths.
-mustContain("r3b-fixes", "QMAI/src/lib/novel/context-engine.ts",
+mustContain("r3b-fixes", "QMAI/src/lib/novel/context/context-engine.ts",
   ["const excludeOutline = Boolean(options?.excludeOutline)"])
-mustContain("r3b-fixes", "QMAI/src/lib/novel/context-engine.trim.spec.ts",
+mustContain("r3b-fixes", "QMAI/src/lib/novel/context/context-engine.trim.spec.ts",
   ["excludeOutline", "UNIQUE-OUTLINE-103"])
 // (f2) trim fields order aligned to CONTEXT_DROP_ORDER (techniqueBlocks @130).
 // (f3) compactSectionText stale-comment correction.
-mustContain("r3b-fixes", "QMAI/src/lib/novel/context-compact.ts", ["compactSectionText"])
+mustContain("r3b-fixes", "QMAI/src/lib/novel/context/context-compact.ts", ["compactSectionText"])
 ok("r3b-fixes", "R3b #104 fixes present (excludeOutline both paths + spec + compact alias)")
 
 // R4: re-eval chain docs with rating markers.

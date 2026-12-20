@@ -114,8 +114,7 @@ function resolveVisibleSaveStatus(
 
 function computeOutlineSnapshotNumber(selectedFile: string): number {
   const normalizedOutlinePath = normalizePath(selectedFile)
-  /* v8 ignore next */
-  const fileName = normalizedOutlinePath.split("/").pop() ?? "outline"
+  const fileName = normalizedOutlinePath.split("/").pop()!
   const outlineName = fileName.replace(/\.\w+$/, "")
   let hash = 0
   for (let i = 0; i < outlineName.length; i++) {

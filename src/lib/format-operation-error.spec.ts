@@ -35,4 +35,18 @@ describe("format-operation-error.ts", () => {
     circular.self = circular
     expect(formatOperationError(t, circular, "初始化失败")).toBe("初始化失败：未知错误")
   })
+
+  it("D8.1: 英文 locale 下使用半角冒号与空格（无全角中文冒号）", () => {
+    const enDict: Record<string, string> = {
+      "common.operationFailed": "Operation failed",
+      "common.errorColon": ": ",
+      "common.unknownError": "Unknown error",
+    }
+    const tEn = ((k: string, def?: string) => enDict[k] ?? def ?? k) as never
+    expect(formatOperationError(tEn, new Error("disk full"))).toBe("Operation failed: disk full")
+    expect(formatOperationError(tEn, new Error("disk full"), "Incubation failed")).toBe(
+      "Incubation failed: disk full",
+    )
+    expect(formatOperationError(tEn, new Error("disk full"))).not.toContain("：")
+  })
 })

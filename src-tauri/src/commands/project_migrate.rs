@@ -5,6 +5,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// 全局锁序 T3：串行化项目目录迁移，并在锁内获取 T4 (`FILE_MUTATION_LOCK`)，
+/// 与 `backup.rs` 的「释放 T4 -> 调 `migrate_project_dirs`」构成严格无环锁序 T3 -> T4。
+static PROJECT_MIGRATE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub(super) const KNOWLEDGE_DIR: &str = "QM";
 pub(super) const LEGACY_KNOWLEDGE_DIR: &str = "wiki";
@@ -121,6 +126,11 @@ impl MigrationReport {
 
 /// Rename legacy directories to the current naming convention when safe.
 pub fn migrate_project_dirs(root: &Path) -> Result<MigrationReport, String> {
+    let _migrate_guard = PROJECT_MIGRATE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "项目目录迁移锁已中毒".to_string())?;
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
     let planned = migrate_project_dirs_dry_run(root);
     let mut steps = Vec::with_capacity(planned.steps.len());
     let mut completed: Vec<(&'static str, &'static str)> = Vec::new();

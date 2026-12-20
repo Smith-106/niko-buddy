@@ -198,7 +198,7 @@ interface MarkdownErrorBoundaryState {
   prevContent: string
 }
 
-export class MarkdownErrorBoundary extends Component<
+class MarkdownErrorBoundary extends Component<
   MarkdownErrorBoundaryProps,
   MarkdownErrorBoundaryState
 > {

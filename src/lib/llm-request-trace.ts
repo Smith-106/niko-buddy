@@ -538,53 +538,80 @@ export function copyLlmRequestCacheTrace(trace: LlmRequestCacheTrace): LlmReques
   }
 }
 
+const CACHE_TRACE_OPTIONAL_STRINGS = [
+  "traceRunId",
+  "workspaceRole",
+  "toolMaskHash",
+  "promptCacheKey",
+] as const
+
+const CACHE_TRACE_OPTIONAL_NUMBERS = [
+  "effectiveTtlMs",
+  "prefixEstimatedTokens",
+  "stablePrefixVersion",
+  "savedTokens",
+  "firstResponseMs",
+  "startGapMs",
+  "idleGapMs",
+  "inputTokens",
+  "outputTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+] as const
+
+const CACHE_TRACE_VALID_STATUSES = new Set(["success", "error", "cancelled", "network_error"])
+
+function isValidOptionalNonNegNumber(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0)
+}
+
+function isValidOptionalNonEmptyString(value: unknown): boolean {
+  return value === undefined || (typeof value === "string" && value.length > 0)
+}
+
 export function isLlmRequestCacheTrace(value: unknown): value is LlmRequestCacheTrace {
   if (!value || typeof value !== "object") return false
   const source = value as Record<string, unknown>
-  const optionalNumber = (key: string) => source[key] === undefined
-    || (typeof source[key] === "number" && Number.isFinite(source[key]) && source[key] >= 0)
-  const optionalNonEmptyString = (key: string) => source[key] === undefined
-    || (typeof source[key] === "string" && source[key].length > 0)
-  return typeof source.provider === "string"
-    && LLM_REQUEST_TRACE_PROVIDERS.has(source.provider as LlmConfig["provider"])
-    && typeof source.model === "string"
-    && typeof source.apiMode === "string"
-    && source.apiMode.length > 0
-    && optionalNonEmptyString("traceRunId")
-    && optionalNonEmptyString("workspaceRole")
-    && (source.poolId === undefined || source.poolId === "pool_a" || source.poolId === "pool_b")
-    && optionalNonEmptyString("toolMaskHash")
-    && optionalNonEmptyString("promptCacheKey")
-    && optionalNumber("effectiveTtlMs")
-    && (source.prefixDriftReason === undefined
-      || (typeof source.prefixDriftReason === "string"
-        && LLM_PREFIX_DRIFT_REASONS.has(source.prefixDriftReason as LlmPrefixDriftReason)))
-    && (source.prefixFingerprint === undefined
-      || (typeof source.prefixFingerprint === "string" && /^[a-f0-9]{64}$/.test(source.prefixFingerprint)))
-    && typeof source.startedAt === "number"
-    && Number.isFinite(source.startedAt)
-    && source.startedAt >= 0
-    && typeof source.finishedAt === "number"
-    && Number.isFinite(source.finishedAt)
-    && source.finishedAt >= source.startedAt
-    && typeof source.durationMs === "number"
-    && Number.isFinite(source.durationMs)
-    && source.durationMs >= 0
-    && optionalNumber("prefixEstimatedTokens")
-    && optionalNumber("stablePrefixVersion")
-    && optionalNumber("savedTokens")
-    && (source.cacheHit === undefined || typeof source.cacheHit === "boolean")
-    && optionalNumber("firstResponseMs")
-    && optionalNumber("startGapMs")
-    && optionalNumber("idleGapMs")
-    && optionalNumber("inputTokens")
-    && optionalNumber("outputTokens")
-    && optionalNumber("cacheReadTokens")
-    && optionalNumber("cacheWriteTokens")
-    && (source.status === "success"
-      || source.status === "error"
-      || source.status === "cancelled"
-      || source.status === "network_error")
+  if (
+    typeof source.provider !== "string" ||
+    !LLM_REQUEST_TRACE_PROVIDERS.has(source.provider as LlmConfig["provider"]) ||
+    typeof source.model !== "string" ||
+    typeof source.apiMode !== "string" ||
+    source.apiMode.length === 0
+  ) {
+    return false
+  }
+  if (!CACHE_TRACE_OPTIONAL_STRINGS.every((key) => isValidOptionalNonEmptyString(source[key]))) return false
+  if (!CACHE_TRACE_OPTIONAL_NUMBERS.every((key) => isValidOptionalNonNegNumber(source[key]))) return false
+  if (source.poolId !== undefined && source.poolId !== "pool_a" && source.poolId !== "pool_b") return false
+  if (
+    source.prefixDriftReason !== undefined &&
+    (typeof source.prefixDriftReason !== "string" ||
+      !LLM_PREFIX_DRIFT_REASONS.has(source.prefixDriftReason as LlmPrefixDriftReason))
+  ) {
+    return false
+  }
+  if (
+    source.prefixFingerprint !== undefined &&
+    (typeof source.prefixFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(source.prefixFingerprint))
+  ) {
+    return false
+  }
+  if (
+    typeof source.startedAt !== "number" ||
+    !Number.isFinite(source.startedAt) ||
+    source.startedAt < 0 ||
+    typeof source.finishedAt !== "number" ||
+    !Number.isFinite(source.finishedAt) ||
+    source.finishedAt < source.startedAt ||
+    typeof source.durationMs !== "number" ||
+    !Number.isFinite(source.durationMs) ||
+    source.durationMs < 0
+  ) {
+    return false
+  }
+  if (source.cacheHit !== undefined && typeof source.cacheHit !== "boolean") return false
+  return typeof source.status === "string" && CACHE_TRACE_VALID_STATUSES.has(source.status)
 }
 
 /** G4b: 命中统计的汇总口径（单一口径，harness 与界面共用）。 */

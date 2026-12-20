@@ -20,6 +20,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -31,6 +33,18 @@ pub const SKILL_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 /// 清单文件名。
 pub const SKILL_BUNDLE_MANIFEST_FILE: &str = "manifest.json";
+
+/// 可选发布者 Ed25519 密码学签名清单文件名（与 `manifest.json` 同级，覆盖 `manifest_sha256` 与 `content_hash`）。
+pub const SKILL_BUNDLE_SIGNATURE_FILE: &str = "signature.json";
+
+/// 发布者签名 schema 标识。
+pub const SKILL_BUNDLE_SIGNATURE_SCHEMA: &str = "nbskill-sig/1";
+
+/// 本地受信任发布者公钥注册表文件名（仅位于宿主受控的 app_data_dir/skill_bundle 或显式安装根目录，绝不读取外部下载目录，离线零网络）。
+pub const SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE: &str = "trusted-publishers.json";
+
+/// 签名域分隔前缀（防跨协议重放）。
+const SKILL_BUNDLE_SIG_DOMAIN: &str = "niko-buddy:nbskill/1:publisher-sig:v1";
 
 /// 技能根目录名。
 pub const SKILL_BUNDLE_SKILLS_DIR: &str = "skills";
@@ -157,6 +171,157 @@ pub struct SkillBundleExportResult {
     pub total_bytes: u64,
 }
 
+/// 发布者 Ed25519 签名信封（位于归档顶层 `signature.json`）。
+///
+/// 密码学签名验证结果（`publisher_verified`）严格正交于 `trust_level`：
+/// 即使来自受信任发布者，导入仍默认落为 `untrusted` 直到人工复核通过。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillBundlePublisherSignature {
+    pub schema: String,
+    pub algorithm: String,
+    pub publisher_id: String,
+    pub key_id: String,
+    pub public_key_base64: String,
+    pub signature_base64: String,
+    pub manifest_sha256: String,
+    pub signed_at: String,
+}
+
+/// 受信任发布者公钥条目（支持按 `revoked` 字段离线吊销）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedPublisherKey {
+    pub publisher_id: String,
+    pub key_id: String,
+    pub public_key_base64: String,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+/// 发布者签名校验摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublisherSignatureOutcome {
+    pub publisher_verified: bool,
+    pub publisher_id: Option<String>,
+    pub signature_status: String,
+}
+
+/// 构造域分隔的发布者签名原文（覆盖 id / version / content_hash / manifest_sha256）。
+pub fn build_publisher_signing_message(
+    manifest: &SkillBundleManifest,
+    manifest_sha256: &str,
+) -> Vec<u8> {
+    format!(
+        "{SKILL_BUNDLE_SIG_DOMAIN}\nid={}\nversion={}\ncontent_hash={}\nmanifest_sha256={manifest_sha256}\n",
+        manifest.id, manifest.version, manifest.content_hash
+    )
+    .into_bytes()
+}
+
+/// 校验归档内的 Ed25519 发布者签名（fail-closed：签名存在但损坏、篡改或公钥已吊销一律返回 `Err`）。
+pub(crate) fn verify_publisher_signature_bytes(
+    raw_signature: &[u8],
+    manifest: &SkillBundleManifest,
+    manifest_sha256: &str,
+    trusted_keys: &[TrustedPublisherKey],
+) -> Result<PublisherSignatureOutcome, String> {
+    let sig: SkillBundlePublisherSignature = serde_json::from_slice(raw_signature)
+        .map_err(|e| format!("[skill_bundle] signature.json parse failed: {e}"))?;
+    if sig.schema != SKILL_BUNDLE_SIGNATURE_SCHEMA {
+        return Err(format!(
+            "[skill_bundle] unsupported signature schema '{}' (expected '{SKILL_BUNDLE_SIGNATURE_SCHEMA}')",
+            sig.schema
+        ));
+    }
+    if !sig.algorithm.eq_ignore_ascii_case("ed25519") {
+        return Err(format!(
+            "[skill_bundle] unsupported signature algorithm '{}' (expected 'ed25519')",
+            sig.algorithm
+        ));
+    }
+    if sig.publisher_id.trim().is_empty()
+        || sig.key_id.trim().is_empty()
+        || sig.signed_at.trim().is_empty()
+        || sig.publisher_id != sig.publisher_id.trim()
+        || sig.key_id != sig.key_id.trim()
+        || sig.signed_at != sig.signed_at.trim()
+        || sig
+            .publisher_id
+            .chars()
+            .chain(sig.key_id.chars())
+            .chain(sig.signed_at.chars())
+            .any(char::is_control)
+    {
+        return Err(
+            "[skill_bundle] signature metadata (publisher_id/key_id/signed_at) is empty, has surrounding whitespace, or is invalid"
+                .into(),
+        );
+    }
+    if !looks_like_sha256_hex(&sig.manifest_sha256) || sig.manifest_sha256 != manifest_sha256 {
+        return Err(format!(
+            "[skill_bundle] publisher signature manifest_sha256 mismatch (expected {manifest_sha256}, got {})",
+            sig.manifest_sha256
+        ));
+    }
+    let pk_bytes = BASE64_STANDARD
+        .decode(sig.public_key_base64.trim())
+        .map_err(|e| format!("[skill_bundle] invalid base64 public_key: {e}"))?;
+    if pk_bytes.len() != 32 {
+        return Err(format!(
+            "[skill_bundle] invalid Ed25519 public key length {} (expected 32 bytes)",
+            pk_bytes.len()
+        ));
+    }
+    let sig_bytes = BASE64_STANDARD
+        .decode(sig.signature_base64.trim())
+        .map_err(|e| format!("[skill_bundle] invalid base64 signature: {e}"))?;
+    if sig_bytes.len() != 64 {
+        return Err(format!(
+            "[skill_bundle] invalid Ed25519 signature length {} (expected 64 bytes)",
+            sig_bytes.len()
+        ));
+    }
+
+    let message = build_publisher_signing_message(manifest, manifest_sha256);
+    let verifier = UnparsedPublicKey::new(&ED25519, &pk_bytes);
+    verifier.verify(&message, &sig_bytes).map_err(|_| {
+        "[skill_bundle] Ed25519 publisher signature cryptographic verification failed".to_string()
+    })?;
+
+    // 比对本地受信任发布者公钥注册表：全量扫描任意吊销条目优先 fail-closed 拒收，
+    // 防止低优先级目录中的未吊销副本遮蔽宿主 app_data_dir 中的吊销记录；
+    // 未登记键仅标记 verified_untrusted_key。
+    let sig_pk_trimmed = sig.public_key_base64.trim();
+    if trusted_keys.iter().any(|entry| {
+        entry.revoked
+            && ((entry.publisher_id.trim() == sig.publisher_id
+                && entry.key_id.trim() == sig.key_id)
+                || entry.public_key_base64.trim() == sig_pk_trimmed)
+    }) {
+        return Err(format!(
+            "[skill_bundle] publisher key '{}:{}' has been revoked",
+            sig.publisher_id, sig.key_id
+        ));
+    }
+    if trusted_keys.iter().any(|entry| {
+        !entry.revoked
+            && entry.publisher_id.trim() == sig.publisher_id
+            && entry.key_id.trim() == sig.key_id
+            && entry.public_key_base64.trim() == sig_pk_trimmed
+    }) {
+        return Ok(PublisherSignatureOutcome {
+            publisher_verified: true,
+            publisher_id: Some(sig.publisher_id),
+            signature_status: "verified_trusted".to_string(),
+        });
+    }
+
+    Ok(PublisherSignatureOutcome {
+        publisher_verified: false,
+        publisher_id: Some(sig.publisher_id),
+        signature_status: "verified_untrusted_key".to_string(),
+    })
+}
+
 /// 校验结果（`ok = mismatched.is_empty() && rejected.is_empty()`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillBundleVerifyResult {
@@ -167,10 +332,16 @@ pub struct SkillBundleVerifyResult {
     pub content_hash: String,
     /// 哈希不匹配的条目路径。
     pub mismatched: Vec<String>,
-    /// 结构性拒绝原因（schema / allowlist / 扩展名 / sidecar / 版本）。
+    /// 结构性拒绝原因（schema / allowlist / 扩展名 / sidecar / 版本 / 签名）。
     pub rejected: Vec<String>,
     pub entry_count: u32,
     pub total_bytes: u64,
+    /// 是否通过受信任发布者 Ed25519 密码学验签（与 `trust_level` 严格正交）。
+    pub publisher_verified: bool,
+    /// 签名信封声明的发布者标识（未签名时为 `None`）。
+    pub publisher_id: Option<String>,
+    /// 签名状态：`unsigned` / `verified_trusted` / `verified_untrusted_key` / `invalid`。
+    pub signature_status: String,
     /// 清单本体（供导入对话框逐项展示；清单缺失/不可解析时校验直接报错）。
     pub manifest: Option<SkillBundleManifest>,
 }
@@ -192,6 +363,9 @@ pub struct SkillBundleImportResult {
     pub total_bytes: u64,
     pub readable_state: Vec<String>,
     pub writable_artifacts: Vec<String>,
+    pub publisher_verified: bool,
+    pub publisher_id: Option<String>,
+    pub signature_status: String,
     pub warnings: Vec<String>,
 }
 
@@ -228,6 +402,12 @@ pub struct SkillBundleInstalledEntry {
     pub reviewer_note: Option<String>,
     pub skill_ids: Vec<String>,
     pub integrity_ok: bool,
+    #[serde(default)]
+    pub publisher_verified: bool,
+    #[serde(default)]
+    pub publisher_id: Option<String>,
+    #[serde(default)]
+    pub signature_status: String,
 }
 
 /// 人工复核状态更新结果（`skill_bundle_mark_reviewed` 返回）。
@@ -992,5 +1172,157 @@ mod def_w2_manifest_tests {
                 "allowlist extension .{allowed} must not collide with denylist"
             );
         }
+    }
+
+    #[test]
+    fn wave5_ed25519_publisher_signature_verifies_and_fails_closed() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let seed = [42u8; 32];
+        let key_pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("ed25519 seed");
+        let pk_b64 = BASE64_STANDARD.encode(key_pair.public_key().as_ref());
+
+        let manifest = sample_manifest("2.48.0");
+        let raw_manifest = serde_json::to_vec(&manifest).unwrap();
+        let manifest_sha = manifest_sha256_of(&raw_manifest);
+        let msg = build_publisher_signing_message(&manifest, &manifest_sha);
+        let sig_bytes = key_pair.sign(&msg);
+        let sig_envelope = SkillBundlePublisherSignature {
+            schema: SKILL_BUNDLE_SIGNATURE_SCHEMA.to_string(),
+            algorithm: "ed25519".to_string(),
+            publisher_id: "niko-official".to_string(),
+            key_id: "release-2026".to_string(),
+            public_key_base64: pk_b64.clone(),
+            signature_base64: BASE64_STANDARD.encode(sig_bytes.as_ref()),
+            manifest_sha256: manifest_sha.clone(),
+            signed_at: "2026-12-18T00:00:00Z".to_string(),
+        };
+        let raw_sig = serde_json::to_vec(&sig_envelope).unwrap();
+
+        // 1. 受信任发布者公钥：通过验签并标记 verified_trusted
+        let trusted = vec![TrustedPublisherKey {
+            publisher_id: "niko-official".to_string(),
+            key_id: "release-2026".to_string(),
+            public_key_base64: pk_b64.clone(),
+            revoked: false,
+        }];
+        let ok_trusted =
+            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &trusted).unwrap();
+        assert!(ok_trusted.publisher_verified);
+        assert_eq!(ok_trusted.signature_status, "verified_trusted");
+        assert_eq!(ok_trusted.publisher_id.as_deref(), Some("niko-official"));
+
+        // 2. 合法签名但不在本地信任注册表：标记 verified_untrusted_key（不提升为 verified）
+        let ok_untrusted =
+            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &[]).unwrap();
+        assert!(!ok_untrusted.publisher_verified);
+        assert_eq!(ok_untrusted.signature_status, "verified_untrusted_key");
+
+        // 3. 公钥已吊销：fail-closed 拒收
+        let revoked = vec![TrustedPublisherKey {
+            publisher_id: "niko-official".to_string(),
+            key_id: "release-2026".to_string(),
+            public_key_base64: pk_b64.clone(),
+            revoked: true,
+        }];
+        let revoked_err =
+            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &revoked)
+                .unwrap_err();
+        assert!(revoked_err.contains("revoked"));
+
+        // 3b. D9.2：即使前序低优先级注册表存在未吊销副本，后续任意吊销记录（含仅匹配公钥）均 fail-closed 拒收
+        let shadowed_by_id = vec![
+            TrustedPublisherKey {
+                publisher_id: "niko-official".to_string(),
+                key_id: "release-2026".to_string(),
+                public_key_base64: pk_b64.clone(),
+                revoked: false,
+            },
+            TrustedPublisherKey {
+                publisher_id: "niko-official".to_string(),
+                key_id: "release-2026".to_string(),
+                public_key_base64: pk_b64.clone(),
+                revoked: true,
+            },
+        ];
+        assert!(
+            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &shadowed_by_id)
+                .unwrap_err()
+                .contains("revoked")
+        );
+        let shadowed_by_pubkey = vec![
+            TrustedPublisherKey {
+                publisher_id: "niko-official".to_string(),
+                key_id: "release-2026".to_string(),
+                public_key_base64: pk_b64.clone(),
+                revoked: false,
+            },
+            TrustedPublisherKey {
+                publisher_id: "compromised-alias".to_string(),
+                key_id: "other-id".to_string(),
+                public_key_base64: pk_b64,
+                revoked: true,
+            },
+        ];
+        assert!(verify_publisher_signature_bytes(
+            &raw_sig,
+            &manifest,
+            &manifest_sha,
+            &shadowed_by_pubkey
+        )
+        .unwrap_err()
+        .contains("revoked"));
+
+        // 4. 篡改清单内容哈希：密码学验签失败
+        let mut tampered_manifest = manifest.clone();
+        tampered_manifest.content_hash = "f".repeat(64);
+        assert!(verify_publisher_signature_bytes(
+            &raw_sig,
+            &tampered_manifest,
+            &manifest_sha,
+            &trusted
+        )
+        .is_err());
+
+        // 5. 篡改签名字节：密码学验签失败
+        let mut bad_sig = sig_envelope.clone();
+        let mut bad_bytes = sig_bytes.as_ref().to_vec();
+        bad_bytes[0] ^= 0xff;
+        bad_sig.signature_base64 = BASE64_STANDARD.encode(&bad_bytes);
+        assert!(verify_publisher_signature_bytes(
+            &serde_json::to_vec(&bad_sig).unwrap(),
+            &manifest,
+            &manifest_sha,
+            &trusted
+        )
+        .is_err());
+
+        // 6. D9.2: publisher_id / key_id 携带前后空白必须 fail-closed 拒收（禁止空白绕过吊销表）
+        let mut padded_sig = sig_envelope.clone();
+        padded_sig.publisher_id = " niko-official ".to_string();
+        assert!(verify_publisher_signature_bytes(
+            &serde_json::to_vec(&padded_sig).unwrap(),
+            &manifest,
+            &manifest_sha,
+            &trusted
+        )
+        .unwrap_err()
+        .contains("whitespace"));
+
+        // 7. D9.2: 吊销表条目含前后空白时同样通过 trim 归一化拦截
+        let padded_revoked = vec![TrustedPublisherKey {
+            publisher_id: " niko-official ".to_string(),
+            key_id: " release-2026 ".to_string(),
+            public_key_base64: "different-key".to_string(),
+            revoked: true,
+        }];
+        assert!(verify_publisher_signature_bytes(
+            &raw_sig,
+            &manifest,
+            &manifest_sha,
+            &padded_revoked
+        )
+        .unwrap_err()
+        .contains("revoked"));
     }
 }

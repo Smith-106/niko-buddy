@@ -86,10 +86,10 @@ describe("hasUsableLlm", () => {
     expect(hasUsableLlm(makeConfig({ provider: "minimax", apiKey: "k", model: "m" }))).toBe(true)
   })
 
-  it("exercises the exhaustive-switch default via an untyped provider", () => {
-    // The default arm is dead by typing (all union members handled);
-    // reach it at runtime only by bypassing the type system.
-    expect(hasUsableLlm(makeConfig({ provider: "bogus" as never }))).toBe("bogus" as never)
+  it("returns false for unregistered unknown providers instead of leaking raw strings", () => {
+    expect(hasUsableLlm(makeConfig({ provider: "bogus" as never }))).toBe(false)
+    expect(hasUsableLlm(makeConfig({ provider: "cursor-cli", apiKey: "", model: "cursor-1" }))).toBe(true)
+    expect(hasUsableLlm(makeConfig({ provider: "cursor-cli", apiKey: "", model: "" }))).toBe(false)
   })
 
   it("allows local CLI providers to fall back to the machine default model", () => {

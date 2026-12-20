@@ -27,8 +27,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return { ...actual, ...mocks }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools")>()
   const currentAtlas = () => mockAtlas.value ?? actual.MODULE_ATLAS
   const MODULE_ATLAS = new Proxy({} as ModuleAtlas, {
     get: (_target, prop) => Reflect.get(currentAtlas(), prop),
@@ -45,7 +45,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
 
 const { ModuleHeatmapView } = await import("./module-heatmap-view")
 const { recordModuleHit, setModuleHeatSink, MODULE_ATLAS, moduleLabel, listUnwiredModules } =
-  await import("@/lib/novel")
+  await import("@/lib/novel/tools")
 const { useModuleHeatStore } = await import("@/stores/module-heat-store")
 
 beforeEach(() => {
@@ -111,18 +111,18 @@ describe("ModuleHeatmapView", () => {
 
   it("点击节点后下钻显示路径与接线信息", () => {
     render(<ModuleHeatmapView />)
-    const target = MODULE_ATLAS.modules.find((m) => m.p === "src/lib/novel/campaign-runner.ts")
+    const target = MODULE_ATLAS.modules.find((m) => m.p === "src/lib/novel/control-plane/campaign-runner.ts")
     expect(target).toBeTruthy()
-    fireEvent.click(screen.getByTestId(`heatmap-node-${moduleLabel("src/lib/novel/campaign-runner.ts")}`))
+    fireEvent.click(screen.getByTestId(`heatmap-node-${moduleLabel("src/lib/novel/control-plane/campaign-runner.ts")}`))
     const drill = screen.getByTestId("heatmap-drill")
-    expect(drill.textContent).toContain("src/lib/novel/campaign-runner.ts")
+    expect(drill.textContent).toContain("src/lib/novel/control-plane/campaign-runner.ts")
   })
 
   it("埋点后会话日志出现记录且节点显示调用次数", () => {
     const store = useModuleHeatStore.getState()
     store.install()
     recordModuleHit({
-      path: "src/lib/novel/campaign-runner.ts",
+      path: "src/lib/novel/control-plane/campaign-runner.ts",
       at: Date.now(),
       ok: true,
       ms: 12,
@@ -151,7 +151,7 @@ describe("ModuleHeatmapView", () => {
     const store = useModuleHeatStore.getState()
     store.install()
     recordModuleHit({
-      path: "src/lib/novel/campaign-runner.ts",
+      path: "src/lib/novel/control-plane/campaign-runner.ts",
       at: Date.now(),
       ok: true,
     })
@@ -188,7 +188,7 @@ describe("ModuleHeatmapView", () => {
         sessionStartedAt: 1,
         savedAt: 2,
         hits: [
-          { path: "src/lib/novel/campaign-runner.ts", at: Date.now(), ok: true, ms: 7 },
+          { path: "src/lib/novel/control-plane/campaign-runner.ts", at: Date.now(), ok: true, ms: 7 },
         ],
       }),
     )
@@ -213,7 +213,7 @@ describe("ModuleHeatmapView", () => {
         fileVersion: 1,
         sessionStartedAt: 1,
         savedAt: 2,
-        hits: [{ path: "src/lib/novel/campaign-runner.ts", at: Date.now(), ok: true, ms: 3 }],
+        hits: [{ path: "src/lib/novel/control-plane/campaign-runner.ts", at: Date.now(), ok: true, ms: 3 }],
       }),
     )
     try {
@@ -230,7 +230,7 @@ describe("ModuleHeatmapView", () => {
           fileVersion: 1,
           sessionStartedAt: 1,
           savedAt: 2,
-          hits: [{ path: "src/lib/novel/autonomous-incubator.ts", at: Date.now(), ok: true, ms: 4 }],
+          hits: [{ path: "src/lib/novel/control-plane/autonomous-incubator.ts", at: Date.now(), ok: true, ms: 4 }],
         }),
       )
       act(() => {
@@ -256,7 +256,7 @@ describe("ModuleHeatmapView", () => {
     try {
       const store = useModuleHeatStore.getState()
       store.install()
-      recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: Date.now(), ok: true })
+      recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: Date.now(), ok: true })
       render(<ModuleHeatmapView />)
       await waitFor(() => {
         expect(mocks.readFile).toHaveBeenCalledWith("/proj/.novel/telemetry/module-heat.json")
@@ -310,8 +310,8 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 
   it("跨泳道命中：prev 链与分步计数同时覆盖", () => {
     heatStore().install()
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: Date.now() - 1000, ok: true })
-    recordModuleHit({ path: "src/lib/novel/chapter-pipeline.ts", at: Date.now(), ok: true })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: Date.now() - 1000, ok: true })
+    recordModuleHit({ path: "src/lib/novel/chapter/chapter-pipeline.ts", at: Date.now(), ok: true })
     render(<ModuleHeatmapView />)
     // 最新命中在 plan（draft 为上一步），两条泳道都进入当前路径
     expect(screen.getByTestId("heatmap-now")).toBeTruthy()
@@ -333,7 +333,7 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 
   it("60 秒前命中不计入当前路径", () => {
     heatStore().install()
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: Date.now() - 120_000, ok: true })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: Date.now() - 120_000, ok: true })
     render(<ModuleHeatmapView />)
     expect(screen.getByTestId("heatmap-lane-draft").getAttribute("data-active")).toBe("false")
     expect(screen.getByTestId("heatmap-flow-plan").getAttribute("data-flowing")).toBe("false")
@@ -343,7 +343,7 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 
   it("出错命中显示错误红点与失败符号", () => {
     heatStore().install()
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: Date.now(), ok: false, ms: 5, detail: "boom" })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: Date.now(), ok: false, ms: 5, detail: "boom" })
     render(<ModuleHeatmapView />)
     const log = screen.getByTestId("heatmap-session-log")
     expect(log.textContent).toContain("✗")
@@ -436,8 +436,8 @@ describe("ModuleHeatmapView G2/G4 交互与联动", () => {
   it("状态筛选条：全部 / 活跃 / 出错 / 冷门过滤泳道与节点", () => {
     heatStore().install()
     const now = Date.now()
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: now - 10, ok: true, ms: 42 })
-    recordModuleHit({ path: "src/lib/novel/chapter-pipeline.ts", at: now, ok: false, ms: 15 })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: now - 10, ok: true, ms: 42 })
+    recordModuleHit({ path: "src/lib/novel/chapter/chapter-pipeline.ts", at: now, ok: false, ms: 15 })
     render(<ModuleHeatmapView />)
 
     fireEvent.click(screen.getByTestId("heatmap-filter-error"))

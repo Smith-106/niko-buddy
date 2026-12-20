@@ -6,7 +6,9 @@ import { Textarea } from "@/components/ui/textarea"
 import { DirectorPanel, type DirectorPanelProgress } from "@/components/novel/director-panel"
 import { EvidenceDashboardSection } from "@/components/novel/evidence-dashboard-section"
 import { SubgateAlertsSection } from "@/components/novel/subgate-alerts-section"
-import { advanceDirectorAutomatically, buildStageJournalRuntime, collectProjectSnapshot, retryDirector, hasPersistedDirectorState, loadDirectorPersisted, saveDirectorPersisted, saveDirectorIdeaInput, createDirectorPipeline, deriveAndSaveWorldBlueprint, loadStageArtifacts } from "@/lib/novel"
+import { deriveAndSaveWorldBlueprint } from "@/lib/novel/canon"
+import { advanceDirectorAutomatically, collectProjectSnapshot, retryDirector, hasPersistedDirectorState, loadDirectorPersisted, saveDirectorPersisted, saveDirectorIdeaInput, createDirectorPipeline, loadStageArtifacts } from "@/lib/novel/director"
+import { buildStageJournalRuntime } from "@/lib/novel/pipeline"
 import type { DirectorSnapshot, DirectorIdeaInput, DirectorPersistedFile, DirectorStageArtifacts } from "@/lib/novel/director"
 import { useWikiStore } from "@/stores/wiki-store"
 import { assessLlmHealth } from "@/lib/llm-health"
@@ -14,6 +16,7 @@ import { writeFileAtomic, createDirectory, fileExists, listDirectory } from "@/c
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 import { Play, Rocket, PenLine, Settings as SettingsIcon } from "lucide-react"
+import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
 import { missingIdeaFields } from "./director-view-helpers"
 
 export interface DirectorViewProps {
@@ -34,14 +37,18 @@ const AUTO_MARK_ITEMS = [
 
 const RUNLOG_LEVELS = ["all", "info", "success", "error"] as const
 
-const RUNLOG_LEVEL_LABELS: Record<RunLogLevel, string> = {
-  all: "全部",
-  info: "信息",
-  success: "成功",
-  error: "失败",
+const RUNLOG_LEVEL_KEYS: Record<RunLogLevel, { key: string; fallback: string }> = {
+  all: { key: "directorPanel.runlogLevelAll", fallback: "全部" },
+  info: { key: "directorPanel.runlogLevelInfo", fallback: "信息" },
+  success: { key: "directorPanel.runlogLevelSuccess", fallback: "成功" },
+  error: { key: "directorPanel.runlogLevelError", fallback: "失败" },
 }
 
-async function createNextLocalChapter(projectPath: string, ideaTitle: string): Promise<string> {
+async function createNextLocalChapter(
+  projectPath: string,
+  ideaTitle: string,
+  formatDefaultTitle: (num: number) => string,
+): Promise<string> {
   // 章节规范路径为 wiki/chapters/chapter-NNN.md，与知识树/扫描器/正文编辑器同源
   const chaptersDir = `${projectPath}/wiki/chapters`
   await createDirectory(chaptersDir)
@@ -52,7 +59,7 @@ async function createNextLocalChapter(projectPath: string, ideaTitle: string): P
     num += 1
     chapterPath = `${chaptersDir}/chapter-${String(num).padStart(3, "0")}.md`
   }
-  const title = ideaTitle.trim() || `第${num}章`
+  const title = ideaTitle.trim() || formatDefaultTitle(num)
   const escapedTitle = title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
   // 规范章节 frontmatter（type / chapter_number / title / chapter_status）——Draft-first 本地正文，不走 LLM
   const content = [
@@ -68,6 +75,7 @@ async function createNextLocalChapter(projectPath: string, ideaTitle: string): P
     "",
   ].join("\n")
   await writeFileAtomic(chapterPath, content)
+  recordOnboardingMilestone("firstChapterCreatedAt")
   return chapterPath
 }
 
@@ -109,9 +117,7 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
   )
 
   const refreshSnapshot = useCallback(async () => {
-    const current = persistedRef.current
-    /* v8 ignore next -- 台账 director-view.tsx L102（refreshSnapshot）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!current) return
+    const current = persistedRef.current!
     const snap = await collectProjectSnapshot(projectId, current.ideaInput)
     setSnapshot(snap)
   }, [projectId])
@@ -133,9 +139,7 @@ function useDirectorPersistence(projectId: string, onIdeaUpdated: () => void) {
   }, [pipelineState, refreshSnapshot, refreshArtifacts])
 
   const updateIdea = (patch: Partial<DirectorIdeaInput>) => {
-    const current = persistedRef.current
-    /* v8 ignore next -- 台账 director-view.tsx L76（updateIdea）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!current) return
+    const current = persistedRef.current!
     const next = { ...current.ideaInput, ...patch }
     const nextFile = { ...current, ideaInput: next }
     persistedRef.current = nextFile
@@ -169,13 +173,13 @@ function useDirectorAdvance({
   const [advanceCtl, setAdvanceCtl] = useState<AbortController | null>(null)
 
   const handleAdvance = useCallback(async () => {
-    /* v8 ignore next -- 台账 director-view.tsx L120（handleAdvance）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!persisted) return
+    const active = persisted!
     // 批次二·9：立意阶段必填项缺失时直接告诉作者缺什么，不去跑管线换回「未检测到项目实体」这类误导报错。
-    if (persisted.state.currentPhase === "idea") {
-      const missing = missingIdeaFields(persisted.ideaInput, t)
+    if (active.state.currentPhase === "idea") {
+      const missing = missingIdeaFields(active.ideaInput, t)
       if (missing.length > 0) {
-        const msg = t("directorPanel.ideaMissing", { defaultValue: "请先填写：{{fields}}", fields: missing.join("、") })
+        const sep = t("directorPanel.fieldSeparator", { defaultValue: "、" })
+        const msg = t("directorPanel.ideaMissing", { defaultValue: "请先填写：{{fields}}", fields: missing.join(sep) })
         appendLog("info", msg)
         setGap(msg)
         return
@@ -186,13 +190,13 @@ function useDirectorAdvance({
     setBusy(true)
     setGap(null)
     setProgress({ status: "generating", artifacts, error: null })
-    appendLog("info", "开始推进当前阶段")
+    appendLog("info", t("directorPanel.logAdvanceStart", { defaultValue: "开始推进当前阶段" }))
     try {
       const journal = buildStageJournalRuntime(projectId, true)
-      const outcome = await advanceDirectorAutomatically(projectId, persisted.state, persisted.ideaInput, {
+      const outcome = await advanceDirectorAutomatically(projectId, active.state, active.ideaInput, {
         llmConfig, journal, signal: ctl.signal,
       })
-      const file = { ...persisted, state: outcome.state }
+      const file = { ...active, state: outcome.state }
       await saveDirectorPersisted(projectId, file)
       setPersisted(file)
       const stages = await refreshArtifacts()
@@ -204,20 +208,26 @@ function useDirectorAdvance({
         ...(outcome.drafts ? { drafts: outcome.drafts } : {}),
       })
       if (outcome.advanced) {
-        appendLog("success", "推进成功，进入下一阶段")
+        appendLog("success", t("directorPanel.logAdvanceSuccess", { defaultValue: "推进成功，进入下一阶段" }))
       } else {
         const reason = outcome.error ?? outcome.blockedReason ?? outcome.gap ?? null
-        appendLog(outcome.error ? "error" : "info", outcome.error ? `推进失败：${reason}` : `未过门：${reason ?? "原因未知"}`)
+        const unknownReason = t("directorPanel.logUnknownReason", { defaultValue: "原因未知" })
+        appendLog(
+          outcome.error ? "error" : "info",
+          outcome.error
+            ? t("directorPanel.logAdvanceFailed", { defaultValue: "推进失败：{{reason}}", reason: reason ?? unknownReason })
+            : t("directorPanel.logGateBlocked", { defaultValue: "未过门：{{reason}}", reason: reason ?? unknownReason }),
+        )
         setGap(reason)
       }
     } catch (e) {
       if (ctl.signal.aborted) {
-        appendLog("info", "已终止本次推进")
+        appendLog("info", t("directorPanel.logTerminated", { defaultValue: "已终止本次推进" }))
         setGap(t("directorPanel.terminated", { defaultValue: "已终止本次推进，管线状态保持不变。" }))
         setProgress({ status: "idle", artifacts, error: null })
       } else {
         const msg = e instanceof Error ? e.message : String(e)
-        appendLog("error", `推进异常：${msg}`)
+        appendLog("error", t("directorPanel.logAdvanceError", { defaultValue: "推进异常：{{error}}", error: msg }))
         setGap(msg)
         setProgress({ status: "failed", artifacts, error: msg })
       }
@@ -439,7 +449,11 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
           {logOpen ? "▾" : "▸"} {title}
         </button>
         {logOpen && (
-          <div className="ml-auto flex items-center gap-1" role="group" aria-label="级别筛选">
+          <div
+            className="ml-auto flex items-center gap-1"
+            role="group"
+            aria-label={t("directorPanel.runlogFilterAria", { defaultValue: "级别筛选" })}
+          >
             {RUNLOG_LEVELS.map((lv) => (
               <button
                 key={lv}
@@ -449,7 +463,7 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
                 onClick={() => setLogLevel(lv)}
                 className={logLevel === lv ? "rounded border border-primary px-2 py-0.5 text-xs font-medium" : "rounded border px-2 py-0.5 text-xs text-muted-foreground"}
               >
-                {RUNLOG_LEVEL_LABELS[lv]}
+                {t(RUNLOG_LEVEL_KEYS[lv].key, { defaultValue: RUNLOG_LEVEL_KEYS[lv].fallback })}
               </button>
             ))}
           </div>
@@ -458,7 +472,9 @@ function DirectorRunLogSection({ runLog }: { runLog: RunLogEntry[] }) {
       {logOpen && (
         <div id={runlogPanelId} role="region" aria-label={title}>
           {filteredLog.length === 0 ? (
-            <p className="text-xs text-muted-foreground" data-testid="director-runlog-empty">暂无运行记录</p>
+            <p className="text-xs text-muted-foreground" data-testid="director-runlog-empty">
+              {t("directorPanel.runlogEmpty", { defaultValue: "暂无运行记录" })}
+            </p>
           ) : (
             <ol className="flex flex-col gap-1">
               {filteredLog.map((entry, idx) => (
@@ -575,20 +591,19 @@ export function DirectorView({ projectId }: DirectorViewProps) {
   }, [projectId, setPersisted, setStarted])
 
   const handleRetry = useCallback(async () => {
-    /* v8 ignore next -- 台账 director-view.tsx L188（handleRetry）：渲染在 `if (!started || !persisted)` 提前返回之后，无 persisted 时本组件的按钮/输入框一律不渲染 */
-    if (!persisted) return
+    const active = persisted!
     setBusy(true)
     setGap(null)
-    appendLog("info", "重试当前阶段")
+    appendLog("info", t("directorPanel.logRetry", { defaultValue: "重试当前阶段" }))
     try {
-      const file = { ...persisted, state: retryDirector(persisted.state) }
+      const file = { ...active, state: retryDirector(active.state) }
       await saveDirectorPersisted(projectId, file)
       setPersisted(file)
       setProgress({ status: "idle", artifacts, error: null })
     } finally {
       setBusy(false)
     }
-  }, [artifacts, persisted, projectId, appendLog, setPersisted])
+  }, [artifacts, persisted, projectId, appendLog, setPersisted, t])
 
   const handleGenerateBlueprint = useCallback(async () => {
     setBusy(true)
@@ -598,10 +613,10 @@ export function DirectorView({ projectId }: DirectorViewProps) {
       await refreshSnapshot()
       const total = Object.values(bp.layers).reduce((n, arr) => n + (arr?.length ?? 0), 0)
       if (total === 0) {
-        appendLog("info", "世界骨架为空：未检测到项目实体")
+        appendLog("info", t("directorPanel.logBlueprintEmpty", { defaultValue: "世界骨架为空：未检测到项目实体" }))
         setGap(t("directorPanel.blueprintEmpty", { defaultValue: "未检测到项目实体——世界骨架暂为空。请先写作或建立角色/地点/组织等实体后再生成。" }))
       } else {
-        appendLog("success", "已根据实体生成世界骨架草稿")
+        appendLog("success", t("directorPanel.logBlueprintDone", { defaultValue: "已根据实体生成世界骨架草稿" }))
         setGap(t("directorPanel.blueprintDone", { defaultValue: "已根据实体生成世界骨架草稿。" }))
       }
     } finally {
@@ -614,7 +629,9 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     setBusy(true)
     try {
       const pp = project.path.replace(/\\/g, "/").replace(/\/+$/, "")
-      const chapterPath = await createNextLocalChapter(pp, ideaInput.title)
+      const chapterPath = await createNextLocalChapter(pp, ideaInput.title, (num) =>
+        t("directorPanel.defaultChapterTitle", { defaultValue: "第{{num}}章", num }),
+      )
       try {
         setFileTree(await listDirectory(pp))
       } catch (err) {
@@ -626,14 +643,16 @@ export function DirectorView({ projectId }: DirectorViewProps) {
     } finally {
       setBusy(false)
     }
-  }, [project, ideaInput.title, setFileTree, bumpDataVersion, setSelectedFile, setActiveView])
+  }, [project, ideaInput.title, setFileTree, bumpDataVersion, setSelectedFile, setActiveView, t])
+
+  const localizedLlmHealthLabel = t(llmHealth.labelKey, { defaultValue: llmHealth.label })
 
   if (!started || !persisted) {
     return (
       <DirectorHeroView
         busy={busy}
         llmBlocked={llmBlocked}
-        llmHealthLabel={llmHealth.label}
+        llmHealthLabel={localizedLlmHealthLabel}
         onStart={() => void handleStart()}
         onLocalWrite={() => void handleLocalWrite()}
         onUseAntigravityAcp={() => setActiveView("antigravityAcp")}
@@ -647,7 +666,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
       <h1 className="sr-only">{t("directorPanel.title")}</h1>
       {llmBlocked && (
         <DirectorLlmBlockedBanner
-          llmHealthLabel={llmHealth.label}
+          llmHealthLabel={localizedLlmHealthLabel}
           busy={busy}
           onLocalWrite={() => void handleLocalWrite()}
           onUseAntigravityAcp={() => setActiveView("antigravityAcp")}

@@ -213,8 +213,8 @@ vi.mock("@/lib/frontmatter", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-meta", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-meta")>()
+vi.mock("@/lib/novel/chapter/chapter-meta", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-meta")>()
   return {
     ...actual,
       parseChapterMeta: mocks.parseChapterMeta,
@@ -222,8 +222,8 @@ vi.mock("@/lib/novel/chapter-meta", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/revision-feedback", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/revision-feedback")>()
+vi.mock("@/lib/novel/review/revision-feedback", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/revision-feedback")>()
   return {
     ...actual,
       persistRevisionFeedbackForChapter: mocks.persistRevisionFeedbackForChapter,
@@ -232,8 +232,8 @@ vi.mock("@/lib/novel/revision-feedback", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/generation-history", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/generation-history")>()
+vi.mock("@/lib/novel/review/generation-history", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/generation-history")>()
   return {
     ...actual,
       deleteGenerationHistoryEntry: mocks.deleteGenerationHistoryEntry,

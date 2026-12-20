@@ -53,8 +53,8 @@ vi.mock("@tauri-apps/api/path", () => ({
   join: pathMock.join,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
     loadDeAiTieredOverrides: (projectPath: string) =>
@@ -65,7 +65,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
 })
 
 import { DeAiSkillEditor } from "./de-ai-skill-editor"
-import { TIERED_DEAI_TABLE, createEmptyDeAiTieredOverrides } from "@/lib/novel"
+import { TIERED_DEAI_TABLE, createEmptyDeAiTieredOverrides } from "@/lib/novel/de-ai"
 
 function altTier(tier: TieredDeAiTier): TieredDeAiTier {
   if (tier === "1A") return "1B"

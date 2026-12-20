@@ -9,8 +9,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual, readFile: vi.fn(), writeFileAtomic: vi.fn(), fileExists: vi.fn(), createDirectory: vi.fn() 
   }
 })
-vi.mock("@/lib/novel/de-ai-skill-library", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/de-ai-skill-library")>()
+vi.mock("@/lib/novel/de-ai/de-ai-skill-library", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai/de-ai-skill-library")>()
   return {
     ...actual,
       getAllDeAiSkills: vi.fn(),

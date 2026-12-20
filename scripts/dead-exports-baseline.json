@@ -1,0 +1,2795 @@
+{
+  "version": 4,
+  "total": 0,
+  "testOnlyTotal": 1705,
+  "files": {},
+  "testOnlyFiles": {
+    "src/commands/canon.ts": [
+      "canonSearch"
+    ],
+    "src/commands/file-lock-guard.ts": [
+      "FILE_LOCK_BASE_DELAY_MS",
+      "FILE_LOCK_MAX_ATTEMPTS",
+      "isTransientFileLockError"
+    ],
+    "src/commands/sync.ts": [
+      "PICK_MINE",
+      "PICK_THEIRS",
+      "syncEnabled"
+    ],
+    "src/components/canon-editor/canon-revision-viewer.tsx": [
+      "groupByRecordedRevision"
+    ],
+    "src/components/canon-editor/canon-types.ts": [
+      "effectiveCanonCreatedAt",
+      "effectiveCanonExpiredAt",
+      "isCanonEdgeEffectiveAt"
+    ],
+    "src/components/chat/chat-message.tsx": [
+      "CITED_PAGE_IMAGE_CACHE_MAX",
+      "__getCitedImageCacheSizeForTests",
+      "__resetCitedImageCacheForTests",
+      "buildCitedPageCandidates",
+      "citedPageImageCache",
+      "extractCitedImageInfo",
+      "getCitedImageCacheKey",
+      "getOrFetchCitedImageInfo",
+      "readFirstExistingCandidate",
+      "splitStreamingMarkdown"
+    ],
+    "src/components/chat/chat-panel-stream-send.ts": [
+      "applyLongSessionSummaryContext"
+    ],
+    "src/components/chat/context-ring.tsx": [
+      "computeRingGeometry"
+    ],
+    "src/components/dashboard/dashboard-view.tsx": [
+      "buildChapterEcg"
+    ],
+    "src/components/dashboard/debt-board-view.tsx": [
+      "buildEmotionSparkline",
+      "getChaseDebtSpan",
+      "getForeshadowingDebtGauge"
+    ],
+    "src/components/editor/editor-slash-commands.ts": [
+      "EDITOR_SLASH_COMMANDS"
+    ],
+    "src/components/editor/use-editor-slash-commands.ts": [
+      "useEditorSlashCommands"
+    ],
+    "src/components/graph/graph-hover-card.tsx": [
+      "GraphHoverCard"
+    ],
+    "src/components/graph/graph-interactive-filter-panel.tsx": [
+      "countInteractiveFilters",
+      "deriveGraphFilterComposition",
+      "selectVisibleRelationChips"
+    ],
+    "src/components/graph/graph-view-derived.ts": [
+      "FOCUS_AUTO_THRESHOLD"
+    ],
+    "src/components/graph/graph-view-stage.tsx": [
+      "GraphFocusStatusBar"
+    ],
+    "src/components/graph/mindmap-views.tsx": [
+      "MindMapBranch",
+      "collectMindMapParentIds"
+    ],
+    "src/components/graph/sigma-graph-views.tsx": [
+      "__resetGraphLayoutCachesForTests"
+    ],
+    "src/components/layout/batch-extract-scope-dialog.tsx": [
+      "formatBatchOutcomeText"
+    ],
+    "src/components/layout/chapter-draft-pending-approval.tsx": [
+      "resolvePendingApprovalSummary",
+      "resolvePendingApprovalTargetPath"
+    ],
+    "src/components/layout/chat-layout.ts": [
+      "getChapterToolbarOrder",
+      "getChatBarVisibility"
+    ],
+    "src/components/layout/command-palette.tsx": [
+      "buildChapterKeywords"
+    ],
+    "src/components/layout/knowledge-tree-helpers.tsx": [
+      "parseChineseNumber",
+      "resetChapterWriteCoordinatorForTests"
+    ],
+    "src/components/layout/nav-items.ts": [
+      "DEFAULT_COLLAPSED_GROUPS",
+      "readCollapsedGroups"
+    ],
+    "src/components/layout/planned-views.ts": [
+      "PLANNED_VIEWS"
+    ],
+    "src/components/layout/preview-panel-helpers.ts": [
+      "CHAPTER_WRITE_KINDS",
+      "createChapterWriteCoordinator",
+      "getDirName",
+      "getUniqueSiblingPath"
+    ],
+    "src/components/layout/sidebar-breakpoint.ts": [
+      "isBelowBookOptSidebarBreakpoint"
+    ],
+    "src/components/layout/sidebar-panel-import.ts": [
+      "loadBatchExtractDefaults",
+      "previewBatchExtraction"
+    ],
+    "src/components/layout/sidebar-panel.tsx": [
+      "resetSidebarWordCountCache"
+    ],
+    "src/components/layout/use-batch-extract-dialog.ts": [
+      "relocateDuplicateChapter",
+      "runBatchAcceptAction",
+      "runBatchStartAction"
+    ],
+    "src/components/layout/use-unsaved-close-guard.ts": [
+      "clearAllEditorUnsaved",
+      "hasRegisteredUnsavedEdits",
+      "markEditorUnsaved"
+    ],
+    "src/components/layout/view-chrome-policy.ts": [
+      "VIEW_CHROME_POLICY"
+    ],
+    "src/components/layout/workbench-creation-stepper.ts": [
+      "deriveWorkbenchCreationProgress"
+    ],
+    "src/components/layout/workbench-helpers.ts": [
+      "RECENT_VIEWS_KEY",
+      "RECENT_VIEWS_LIMIT"
+    ],
+    "src/components/layout/workbench-rhythm-panel.tsx": [
+      "deriveWorkbenchRhythmData",
+      "resetWorkbenchRhythmCache"
+    ],
+    "src/components/layout/workbench-status-projection.ts": [
+      "hasActiveBookOptimizationBaseline"
+    ],
+    "src/components/mermaid-diagram.tsx": [
+      "sanitizeMermaidSvg"
+    ],
+    "src/components/novel/agent-studio-panel.tsx": [
+      "AgentStudioPanel"
+    ],
+    "src/components/novel/antigravity-acp-handoff-helpers.ts": [
+      "ACP_HANDOFF_ENVELOPE_MAX_BYTES"
+    ],
+    "src/components/novel/antigravity-acp-permission-alert.tsx": [
+      "AcpPermissionHighRiskAlert",
+      "isAllowAlwaysPermissionOption",
+      "isRejectPermissionOption"
+    ],
+    "src/components/novel/antigravity-acp-permission-helpers.ts": [
+      "classifyHighRiskTargetPath",
+      "normalizeCandidatePath"
+    ],
+    "src/components/novel/antigravity-acp-quick-actions.tsx": [
+      "buildWriterQuickActionPrompt",
+      "resolveRecommendedQuickAction"
+    ],
+    "src/components/novel/antigravity-acp-review-scorecard.tsx": [
+      "buildScorecardRevisionPrompt",
+      "computeMedianSixDimScore",
+      "resolveReviewScorecardSnapshot"
+    ],
+    "src/components/novel/antigravity-acp-view-helpers.ts": [
+      "RAW_INPUT_PREVIEW_MAX_CHARS",
+      "extractLatestCompletedStewardAction"
+    ],
+    "src/components/novel/book-analysis-visual-charts.tsx": [
+      "deriveBookAnalysisVisualSeries"
+    ],
+    "src/components/novel/book-quality-charts.tsx": [
+      "deriveBookQualitySeries"
+    ],
+    "src/components/novel/chapter-directory.tsx": [
+      "chapterDirectoryTitle",
+      "groupRowsByVolume",
+      "loadChapterDirectory"
+    ],
+    "src/components/novel/character-workstation-view.tsx": [
+      "CharacterStationSwitcher"
+    ],
+    "src/components/novel/context-pack-replay-panel.tsx": [
+      "buildPackReplay"
+    ],
+    "src/components/novel/corkboard-view.tsx": [
+      "loadCorkboardCards"
+    ],
+    "src/components/novel/diagnostics-visual-cockpit.tsx": [
+      "deriveDiagnosticsVisualData"
+    ],
+    "src/components/novel/foreshadowing-helpers.ts": [
+      "FORESHADOWING_GANTT_ADVANCED_STALE",
+      "FORESHADOWING_GANTT_PLANTED_STALE",
+      "FORESHADOWING_MAX_CHAR_ITEM_CHARS",
+      "FORESHADOWING_MAX_EVENT_ITEM_CHARS",
+      "FORESHADOWING_MAX_LIST_ITEMS",
+      "FORESHADOWING_MAX_NAME_CHARS",
+      "FORESHADOWING_MAX_TEXT_CHARS",
+      "assertForeshadowingCapacity",
+      "generateForeshadowingId",
+      "tryMarkAbandoned"
+    ],
+    "src/components/novel/foreshadowing-visual-model.ts": [
+      "MAX_LEAVES_PER_BRANCH_CANVAS",
+      "MAX_VOLUME_PRESETS",
+      "buildChapterWindowPresets",
+      "buildForeshadowingFlowGraph",
+      "resolveForeshadowingWatermark"
+    ],
+    "src/components/novel/foreshadowing-widgets.tsx": [
+      "ForeshadowingCard"
+    ],
+    "src/components/novel/governance-visual-widgets.tsx": [
+      "GatePipelineTrack",
+      "computeFollowupBarWidths",
+      "computeRadialRingSpec",
+      "deriveFollowupBreakdown",
+      "normalizeStackedSegmentWidths"
+    ],
+    "src/components/novel/main-control-acp-embedded.tsx": [
+      "MAIN_CONTROL_ENGINE_STORAGE_KEY"
+    ],
+    "src/components/novel/plotgrid-subway-map.tsx": [
+      "deriveStoryThreadSixState"
+    ],
+    "src/components/novel/plotgrid-view.tsx": [
+      "derivePlotlineParticipation",
+      "derivePlotlineRows"
+    ],
+    "src/components/novel/safe-markdown-prose.tsx": [
+      "sanitizeMarkdownUrl"
+    ],
+    "src/components/novel/state-ledger-model.ts": [
+      "isCharacterCurrentlyAlive"
+    ],
+    "src/components/novel/status-dashboard-charts.tsx": [
+      "deriveStatusDashboardVisualSeries"
+    ],
+    "src/components/novel/story-chronicle-model.ts": [
+      "resolveCalendarForChapter"
+    ],
+    "src/components/novel/story-chronicle-panels.tsx": [
+      "ChronicleEventQuickAddForm"
+    ],
+    "src/components/novel/story-simulation/simulation-debug-panels.tsx": [
+      "DebugAgentList",
+      "DebugStat"
+    ],
+    "src/components/novel/style-engine-radar-card.tsx": [
+      "extractStyleTraitBadges",
+      "pickLatestChapterFile"
+    ],
+    "src/components/novel/timeline-board.tsx": [
+      "buildTicks",
+      "groupEntriesByChapter"
+    ],
+    "src/components/novel/wish-drive.tsx": [
+      "ACTION_EVIDENCE_STAGES",
+      "buildWishDriveGuide",
+      "validateWishAssembly"
+    ],
+    "src/components/novel/workflow-canvas-helpers.ts": [
+      "DEFAULT_INTERACTIVE_FILM_SAMPLE"
+    ],
+    "src/components/novel/world-library-helpers.ts": [
+      "addCrossRefInBlueprint",
+      "addLayerEntryInBlueprint",
+      "cloneWorldBlueprint",
+      "removeAxiomInBlueprint",
+      "removeCrossRefInBlueprint",
+      "removeLayerEntryInBlueprint",
+      "removeLocationInBlueprint",
+      "removePlaneInBlueprint",
+      "removePowerSystemInBlueprint",
+      "updateCrossRefInBlueprint",
+      "updateEntryMetaInBlueprint",
+      "updateLayerEntryInBlueprint",
+      "updateRealityPolicyInBlueprint",
+      "updateWorldTypeInBlueprint",
+      "upsertAxiomInBlueprint",
+      "upsertLocationInBlueprint",
+      "upsertPlaneInBlueprint",
+      "upsertPowerSystemInBlueprint"
+    ],
+    "src/components/project/welcome-wizard.tsx": [
+      "WELCOME_WIZARD_DISMISSED_KEY",
+      "WELCOME_WIZARD_FUNNEL_KEY",
+      "WELCOME_WIZARD_STEP_KEY",
+      "readOnboardingFunnelMetrics",
+      "resetWelcomeWizardStorage"
+    ],
+    "src/components/review/review-section-panels.tsx": [
+      "ReviewCognitionPanel",
+      "ReviewEmptyState",
+      "ReviewHistorySection",
+      "ReviewItemsQueueSection",
+      "ReviewTopStatusBlocks"
+    ],
+    "src/components/search/search-hitl-controls.tsx": [
+      "computeSearchResultChunkId"
+    ],
+    "src/components/settings/McpTransportSettings.tsx": [
+      "default"
+    ],
+    "src/components/settings/model-select-input.tsx": [
+      "buildModelSelectOptions"
+    ],
+    "src/components/settings/sections/llm-provider-cli-pills.tsx": [
+      "proxyEndpointLabel"
+    ],
+    "src/components/settings/sections/use-external-control.ts": [
+      "buildProfiledEndpoint"
+    ],
+    "src/components/settings/settings-number-helpers.ts": [
+      "parseClampedDecimal",
+      "parseClampedInt"
+    ],
+    "src/components/settings/settings-view-helpers.ts": [
+      "settingsValueEqual"
+    ],
+    "src/components/settings/settings-widgets.tsx": [
+      "parseClampedInt"
+    ],
+    "src/components/settings/sync-settings.tsx": [
+      "default"
+    ],
+    "src/components/skill-library/skill-library-view.tsx": [
+      "SkillLibrarySidebarPanel"
+    ],
+    "src/components/skill-library/writing-skill-library-view.tsx": [
+      "WritingSkillLibrarySidebarPanel"
+    ],
+    "src/components/skill-library/writing-skill-sidebar-panel.tsx": [
+      "WritingSkillLibrarySidebarPanel"
+    ],
+    "src/components/skills/SkillBundleImportDialog.tsx": [
+      "default"
+    ],
+    "src/components/skills/SkillPackPanel.tsx": [
+      "default"
+    ],
+    "src/components/timemachine/SnapshotTimeline.tsx": [
+      "default"
+    ],
+    "src/components/ui/button.tsx": [
+      "buttonVariants"
+    ],
+    "src/components/ui/dialog.tsx": [
+      "DialogClose",
+      "DialogOverlay",
+      "DialogPortal",
+      "DialogTrigger"
+    ],
+    "src/components/ui/scroll-area.tsx": [
+      "ScrollBar"
+    ],
+    "src/components/ui/studio-tabs.tsx": [
+      "getPanelId",
+      "sanitizeStudioTabSegment"
+    ],
+    "src/hooks/use-prefers-reduced-motion.ts": [
+      "prefersReducedMotionNow"
+    ],
+    "src/lib/agent/capability-trace-store.ts": [
+      "appendCapabilityTrace",
+      "capabilityTraceFilePath"
+    ],
+    "src/lib/agent/config.ts": [
+      "TOOL_UNSUPPORTED_PROVIDERS",
+      "apiModeSupportsTools",
+      "effectiveToolsEnabled",
+      "isToolUnsupportedProvider"
+    ],
+    "src/lib/agent/context-trace.ts": [
+      "createContextTrace",
+      "finishTrace",
+      "setContextInfo"
+    ],
+    "src/lib/agent/mcp-trace.ts": [
+      "appendMcpCallTrace"
+    ],
+    "src/lib/agent/required-tools-gate.ts": [
+      "shouldBlockFinalWithoutRequiredTools"
+    ],
+    "src/lib/agent/runner.ts": [
+      "REQUIRED_TOOL_NUDGE_MAX"
+    ],
+    "src/lib/agent/task-breakpoint.ts": [
+      "buildBreakpointResumePrompt",
+      "loadTaskBreakpoint"
+    ],
+    "src/lib/agent/tool-executor.ts": [
+      "resetApprovedToolCalls"
+    ],
+    "src/lib/agent/tool-result.ts": [
+      "buildDraftHandleReceipt",
+      "keepsFullToolResultForModel"
+    ],
+    "src/lib/agent/tools/run-chapter-workflow.ts": [
+      "PLAN_BLUEPRINT_MAX_CHARS",
+      "normalizePlanBlueprint"
+    ],
+    "src/lib/agent/tools/write-chapter.ts": [
+      "resolveChapterWritePath"
+    ],
+    "src/lib/agent/tools/write-outline-node.ts": [
+      "buildOutlineNodeWriteContent",
+      "normalizeOutlineWriteTarget",
+      "validateOutlineWriteTarget"
+    ],
+    "src/lib/agent/workflow-mode.ts": [
+      "DEFAULT_OUTLINE_WORKFLOW_MODE",
+      "getWorkflowModeLabel",
+      "isOutlineWorkflowMode",
+      "resolveOutlineWorkflowMode"
+    ],
+    "src/lib/agent/workflow-trace.ts": [
+      "getWorkflowToolDescription",
+      "getWorkflowToolResultDisplay",
+      "isWebResearchToolName"
+    ],
+    "src/lib/analytics.ts": [
+      "ANALYTICS_ENABLED_KEY",
+      "stopAnalytics"
+    ],
+    "src/lib/antigravity-acp-client.ts": [
+      "ANTIGRAVITY_ACP_EVENT_TOPIC",
+      "cancelAntigravitySubagent"
+    ],
+    "src/lib/app-lock/lock-client.ts": [
+      "APP_LOCK_KEY",
+      "VAULT_ACCOUNT_PREFIX",
+      "VAULT_SERVICE",
+      "backupExcludesCredentials",
+      "passphraseRejectionReason",
+      "toLockState",
+      "vaultDeleteSecret",
+      "vaultGetSecret",
+      "vaultPutSecret",
+      "vaultStatus"
+    ],
+    "src/lib/app-title.ts": [
+      "APP_NAME"
+    ],
+    "src/lib/app-updater.ts": [
+      "runAppUpdateFlow"
+    ],
+    "src/lib/auto-save.ts": [
+      "flushAutoSave"
+    ],
+    "src/lib/azure-openai.ts": [
+      "parseAzureOpenAiEndpoint"
+    ],
+    "src/lib/changelog.ts": [
+      "ENTRIES",
+      "currentVersionChangelog"
+    ],
+    "src/lib/chat-request-budget.ts": [
+      "COMPACT_HIGH_WATERMARK_RATIO",
+      "COMPACT_LOW_WATERMARK_RATIO",
+      "compactMessagesWithHysteresis"
+    ],
+    "src/lib/chunk-fingerprint.ts": [
+      "fingerprintIndexPath",
+      "normalizeChunkContent"
+    ],
+    "src/lib/confirm-dialog.ts": [
+      "resetConfirmDialogForTests",
+      "setConfirmDialogHandler"
+    ],
+    "src/lib/context-budget.ts": [
+      "CJK_CHARS_PER_TOKEN",
+      "NON_CJK_CHARS_PER_TOKEN",
+      "charsPerTokenForText",
+      "hardInjectionCapChars",
+      "selectContextStrategy",
+      "tokenBudgetToCharBudget"
+    ],
+    "src/lib/context-hub/types.ts": [
+      "CONTEXT_CACHE_SCHEMA_VERSION",
+      "isCurrentContextHubStats",
+      "parseContextHubSnapshot",
+      "parseContextHubSnapshotRef"
+    ],
+    "src/lib/credential-ref-helpers.ts": [
+      "VAULT_REF_PREFIX",
+      "buildVaultSecretKey",
+      "hasUnmigratedSecrets",
+      "isVaultRef",
+      "sanitizeVaultSegment"
+    ],
+    "src/lib/crypto.ts": [
+      "countApiKeyStatus",
+      "encryptApiKeysInObject",
+      "getDeviceFingerprint",
+      "safeDecryptApiKey",
+      "safeEncryptApiKey"
+    ],
+    "src/lib/dashboard-issue-actions.ts": [
+      "applyDashboardInsertBeforeToMarkdown",
+      "getDashboardIssueStorePath",
+      "sanitizeDashboardEvidence"
+    ],
+    "src/lib/dedup-runner.ts": [
+      "buildDedupLlmCall",
+      "loadAllEntitySummaries",
+      "loadAllWikiPages"
+    ],
+    "src/lib/dedup-storage.ts": [
+      "saveNotDuplicates"
+    ],
+    "src/lib/dedup.ts": [
+      "buildCharNgrams",
+      "diceSimilarity",
+      "jaccardSimilarity",
+      "normalizeEntityLinkKey",
+      "parseDetectorResponse",
+      "preClusterDuplicateCandidates",
+      "rewriteCrossReferences",
+      "scoreDuplicatePair"
+    ],
+    "src/lib/deep-thinking-stream.ts": [
+      "renderDeepThinkingStream"
+    ],
+    "src/lib/default-paths.ts": [
+      "DEFAULT_INSTALL_DIR_NAME",
+      "DEFAULT_NOVEL_DIR_NAME"
+    ],
+    "src/lib/device-id.ts": [
+      "sanitizeDeviceId"
+    ],
+    "src/lib/diagnostics/diagnostic-bundle.ts": [
+      "sanitizeDeep"
+    ],
+    "src/lib/editor-slash-commands.ts": [
+      "EDITOR_SLASH_COMMANDS"
+    ],
+    "src/lib/endpoint-probe.ts": [
+      "DEFAULT_ENDPOINT_PROBE_CONNECT_TIMEOUT_MS",
+      "DEFAULT_ENDPOINT_PROBE_TIMEOUT_MS",
+      "clearEndpointProbeCacheForTests",
+      "deriveProbeUrl"
+    ],
+    "src/lib/export/export-history-view.ts": [
+      "resolveExportProvenance"
+    ],
+    "src/lib/export/pdf-client.ts": [
+      "CJK_FONT_FILE",
+      "DATA_SECTIONS",
+      "PATH_INSIDE_DATA_SECTION_PREFIX",
+      "isPathInsideDataSection"
+    ],
+    "src/lib/export/pdf-export-gate.ts": [
+      "assertChapterFinalForExport",
+      "deriveVerifiedExportParagraphs",
+      "markExportHistorySourceMissing"
+    ],
+    "src/lib/file-types.ts": [
+      "isTextReadable"
+    ],
+    "src/lib/graph-community-bubbles.ts": [
+      "computeConvexHull"
+    ],
+    "src/lib/graph-filters.ts": [
+      "hasActiveGraphFilters",
+      "isStructuralGraphNode"
+    ],
+    "src/lib/graph-layout.ts": [
+      "GRAPH_LAYOUT_SETTINGS",
+      "GRAPH_VISUAL_SETTINGS"
+    ],
+    "src/lib/graph-readable.ts": [
+      "buildGraphDocument",
+      "buildGraphRiskSummaryItems",
+      "getGraphNodeRiskStateOptions"
+    ],
+    "src/lib/graph-relation-writer.ts": [
+      "appendRelationToMarkdown",
+      "formatRelationMarkdownEntry",
+      "resolveRelationDisplayLabel"
+    ],
+    "src/lib/graph-style.ts": [
+      "EDGE_LABEL_FULL_GRAPH_THRESHOLD"
+    ],
+    "src/lib/graph-visibility.ts": [
+      "shouldHideEdgeByNodeTypes"
+    ],
+    "src/lib/image-caption-pipeline.ts": [
+      "__test"
+    ],
+    "src/lib/ingest.ts": [
+      "FILE_BLOCK_REGEX",
+      "buildAnalysisPrompt",
+      "buildGenerationPrompt",
+      "buildIngestWritePlan",
+      "buildIngestWriteSummary",
+      "languageRule",
+      "parseFileBlocks",
+      "parseReviewBlocks",
+      "sanitizeBackupRelativePath",
+      "startIngest",
+      "stripFencedCodeSegments",
+      "writeFileBlocks"
+    ],
+    "src/lib/language-metadata.ts": [
+      "getLanguageMetadata"
+    ],
+    "src/lib/lifecycle-flush.ts": [
+      "__resetLifecycleFlushesForTest"
+    ],
+    "src/lib/lint.ts": [
+      "parseLintBlocks"
+    ],
+    "src/lib/llm-config/llm-presets.ts": [
+      "matchPreset"
+    ],
+    "src/lib/llm-config/preset-resolver.ts": [
+      "isExplicitUserSelection"
+    ],
+    "src/lib/llm-endpoint-slot.ts": [
+      "__endpointSlotStateForTest"
+    ],
+    "src/lib/llm-providers-anthropic.ts": [
+      "ANTHROPIC_EXTENDED_CACHE_TTL_BETA",
+      "anthropicBodyUsesExtendedTtl"
+    ],
+    "src/lib/llm-providers-google.ts": [
+      "extractGoogleSseError"
+    ],
+    "src/lib/llm-providers-shared.ts": [
+      "promptCacheTraceLabel"
+    ],
+    "src/lib/llm-providers.ts": [
+      "anthropicBodyUsesExtendedTtl",
+      "buildAnthropicUrl",
+      "extractGoogleUsage",
+      "getCustomCompatibleHeaders",
+      "parseGoogleLine",
+      "promptCacheTraceLabel"
+    ],
+    "src/lib/llm-request-attempt.ts": [
+      "MAX_RETRY_AFTER_MS",
+      "computeJitteredBackoffMs",
+      "parseRetryAfterMs"
+    ],
+    "src/lib/llm-request-trace.ts": [
+      "MAX_LLM_REQUEST_CACHE_TRACES",
+      "PROMPT_CACHE_TTL_1H_MS",
+      "PROMPT_CACHE_TTL_24H_MS",
+      "classifyPrefixDrift",
+      "inferPoolIdFromCacheKey",
+      "inferWorkspaceRoleFromCacheKey",
+      "resolvePromptCacheTtlMs",
+      "serializeLlmRequestPayload"
+    ],
+    "src/lib/llm-resilience.ts": [
+      "DEFAULT_KEEPALIVE_COOLDOWN_MS",
+      "DEFAULT_MODEL_HEALTH_TTL_MS",
+      "DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS",
+      "getModelHealthSnapshot"
+    ],
+    "src/lib/llm-schema-adapter.ts": [
+      "toGeminiResponseSchema"
+    ],
+    "src/lib/llm-stream-parsers.ts": [
+      "consumeSseStreamLine",
+      "createSseStreamTracker"
+    ],
+    "src/lib/llm/provider-registry.ts": [
+      "BUILTIN_PROVIDER_NAMES",
+      "ProviderRegistry",
+      "registerBuiltinProviders"
+    ],
+    "src/lib/local-cli-config.ts": [
+      "invalidateLocalCliDetectCache"
+    ],
+    "src/lib/markdown-image-resolver.ts": [
+      "resolveMarkdownImageSrcAsync",
+      "resolveSafeProjectImagePath"
+    ],
+    "src/lib/mcp/adapter.ts": [
+      "mapMcpOperationToToolPolicy"
+    ],
+    "src/lib/mcp/draft-record-review-helpers.ts": [
+      "parseDraftReviewGates",
+      "parseDraftReviewScoresAndMeta"
+    ],
+    "src/lib/mcp/phase3-read-tools-health.ts": [
+      "parseHealthSections"
+    ],
+    "src/lib/mcp/remote-transport.ts": [
+      "ALLOW_HTTP_FLAG",
+      "ALLOW_LOOPBACK_FLAG",
+      "ALLOW_PLAINTEXT_HTTP_FLAG",
+      "defaultTransportConfig",
+      "isRemoteMode",
+      "requestAndAuditRemote",
+      "requireOptIn"
+    ],
+    "src/lib/mcp/runtime.ts": [
+      "defaultUnavailableMcpCaller"
+    ],
+    "src/lib/mcp/settings-catalog.ts": [
+      "EXCLUDED_FALSE_POSITIVES"
+    ],
+    "src/lib/mcp/state-bridge-ops.ts": [
+      "clearInspectJobs"
+    ],
+    "src/lib/mcp/transport/json-rpc.ts": [
+      "JsonRpcTransportError"
+    ],
+    "src/lib/network-status.ts": [
+      "isNetworkOnline",
+      "subscribeNetworkStatus"
+    ],
+    "src/lib/novel-review-action-items.ts": [
+      "buildNovelReviewActionItem",
+      "mapNovelReviewActionSeverity"
+    ],
+    "src/lib/novel/adversarial/author-fingerprint.ts": [
+      "splitSentences"
+    ],
+    "src/lib/novel/agent-tools.ts": [
+      "applyFileEdit"
+    ],
+    "src/lib/novel/batch-replace/diff-model.ts": [
+      "assertBatchReplace",
+      "assertSingleMatchReplace",
+      "joinCrlfSections"
+    ],
+    "src/lib/novel/batch-replace/plan-client.ts": [
+      "GATE_CONFIRM_PREFIX",
+      "GATE_DENIED_PREFIX"
+    ],
+    "src/lib/novel/book-analysis/alias-resolver.ts": [
+      "applyCanonicalNames"
+    ],
+    "src/lib/novel/book-analysis/aura-adapter.ts": [
+      "buildGeneratedAuraInputFromBookCharacter",
+      "buildSimpleSkillContent"
+    ],
+    "src/lib/novel/book-analysis/aura-cleanup.ts": [
+      "isAuraFromBook",
+      "listOrphanAurasForBook"
+    ],
+    "src/lib/novel/book-analysis/character-recognition-engine.ts": [
+      "filterMidFrequencyCandidates",
+      "heuristicRecognizeCharacters",
+      "llmScoreCharacters",
+      "recognizeCharacters"
+    ],
+    "src/lib/novel/book-analysis/llm-json.ts": [
+      "extractJsonArrayCandidate",
+      "extractJsonObjectCandidate"
+    ],
+    "src/lib/novel/book-analysis/simple-extraction-engine.ts": [
+      "extractSimpleProfiles"
+    ],
+    "src/lib/novel/book-analysis/six-dimension-engine.ts": [
+      "reanalyzeSixDimensions"
+    ],
+    "src/lib/novel/book-analysis/six-dimension-prompts.ts": [
+      "buildDecisionLogPrompt",
+      "buildExpressionDnaPrompt",
+      "buildExternalViewsPrompt",
+      "buildPublicMaterialPrompt",
+      "buildSpeechStylePrompt",
+      "buildTimelinePrompt"
+    ],
+    "src/lib/novel/book-analysis/skill-generator.ts": [
+      "generateCharacterSkill",
+      "generateSimpleSkillMarkdown",
+      "isSixDimensionSkill"
+    ],
+    "src/lib/novel/book-analysis/style-extraction-engine.ts": [
+      "styleProfileToMarkdown"
+    ],
+    "src/lib/novel/book-analysis/style-prompts.ts": [
+      "FALLBACK_STYLE_CONSTITUTION"
+    ],
+    "src/lib/novel/book-analysis/web-search.ts": [
+      "__internal",
+      "__setWebSearchFetchForTest",
+      "__setWebSearchSleepForTest",
+      "__setWebSearchTimeoutForTest",
+      "searchDuckDuckGo",
+      "searchWikipedia"
+    ],
+    "src/lib/novel/book-optimization/drafts.ts": [
+      "assertValidBookOptimizationChapterNumber",
+      "deleteBookOptimizationDraft",
+      "loadBookOptimizationDraft"
+    ],
+    "src/lib/novel/book-optimization/policy-evaluator.ts": [
+      "computeSixDimMedian",
+      "escapeUntrustedDelimiterTags",
+      "extractValidSixDimScores"
+    ],
+    "src/lib/novel/book-optimization/scheduler-accept.ts": [
+      "isAllowedBookOptimizationChapterPath"
+    ],
+    "src/lib/novel/book-optimization/scheduler.ts": [
+      "BookOptimizationUnacceptedDraftsError",
+      "createChapterStatePersister"
+    ],
+    "src/lib/novel/book-optimization/types.ts": [
+      "BOOK_OPTIMIZATION_CONCURRENCY_MAX"
+    ],
+    "src/lib/novel/browser-crypto-shim.ts": [
+      "createHash",
+      "randomUUID"
+    ],
+    "src/lib/novel/browser-fs-shim.ts": [
+      "existsSync",
+      "mkdirSync",
+      "mkdtempSync",
+      "readFile",
+      "readFileSync",
+      "readdirSync",
+      "rmSync",
+      "statSync",
+      "writeFileSync"
+    ],
+    "src/lib/novel/browser-path-shim.ts": [
+      "basename",
+      "dirname",
+      "join",
+      "resolve"
+    ],
+    "src/lib/novel/browser-url-shim.ts": [
+      "fileURLToPath"
+    ],
+    "src/lib/novel/canon/canon-backfill.ts": [
+      "SNAPSHOTS_DIR_SEGMENT",
+      "SOURCE_AWARE_MERGE_EVALUATION",
+      "auditPreMigrationFacts",
+      "backfillCanonHistory",
+      "buildBackfillOps",
+      "buildSupersedeOps",
+      "classifyBackfillMerge",
+      "defaultCanonBackfillDeps",
+      "detectSupersedeDivergences",
+      "filterBackfillRange",
+      "loadBackfillSnapshot",
+      "parseChapterSnapshotFileName",
+      "parseDiscoveredChapters",
+      "snapshotsDir"
+    ],
+    "src/lib/novel/canon/canon-pre-write-gate.ts": [
+      "preWriteIntervalsOverlap"
+    ],
+    "src/lib/novel/canon/canon-precision-filter.ts": [
+      "entityBareName",
+      "filterExtractedRelations",
+      "mechanicalVerdict"
+    ],
+    "src/lib/novel/canon/canon-reconcile.ts": [
+      "diffMetric",
+      "divergenceMetric"
+    ],
+    "src/lib/novel/canon/canon-revision-diff.ts": [
+      "supersedeKey"
+    ],
+    "src/lib/novel/canon/entity-boost.ts": [
+      "applyEntityBoost",
+      "normalizeEntityNames"
+    ],
+    "src/lib/novel/canon/facts-store.ts": [
+      "expireFact",
+      "getFactsAt",
+      "isFactActive",
+      "projectToTemporalFacts",
+      "supersedeFact"
+    ],
+    "src/lib/novel/canon/fanfic-canon-import.ts": [
+      "fanficMergePendingPath"
+    ],
+    "src/lib/novel/canon/graph-search-shared.ts": [
+      "collectGraphMatchedNodes",
+      "readGraphRelatedSnippets"
+    ],
+    "src/lib/novel/canon/kb-observability.ts": [
+      "checkAtomicStoreIntegrity",
+      "checkFacadeReady",
+      "checkKbViewStaleness",
+      "checkTruthFoldDrift",
+      "collectKbMetrics"
+    ],
+    "src/lib/novel/canon/kb-routing-pure.ts": [
+      "K11_BLOCKED_COLLECTIONS",
+      "isK11BlockedCollection",
+      "isK11BlockedTrust"
+    ],
+    "src/lib/novel/canon/kb-shadow-collector.ts": [
+      "KB_SHADOW_DIR_REL",
+      "appendShadowLine",
+      "armFlagsOf",
+      "desensitizeQuery",
+      "serializeShadowLine",
+      "shadowSegmentName"
+    ],
+    "src/lib/novel/canon/kb-shadow-wiring.ts": [
+      "defaultKbShadowDeps",
+      "defaultKbShadowRetrieve",
+      "runKbShadowArmRetrieval"
+    ],
+    "src/lib/novel/canon/numeric-fact-checker.ts": [
+      "checkOrdinalMonotonicity",
+      "extractNumericFacts"
+    ],
+    "src/lib/novel/canon/openkb-linter.ts": [
+      "lintOpenKbWiki"
+    ],
+    "src/lib/novel/canon/temporal-facts-audit.ts": [
+      "formatTemporalAuditLine"
+    ],
+    "src/lib/novel/chapter/chapter-import.ts": [
+      "ARCHIVE_LIMITS",
+      "buildImportFingerprint",
+      "buildImportedChapterMarkdown",
+      "extractImportFingerprint",
+      "extractImportedChapterNumber",
+      "importChapterFolder",
+      "sortChapterImportCandidates"
+    ],
+    "src/lib/novel/chapter/chapter-ingest-entity-validation.ts": [
+      "loadEntityLinkIndex"
+    ],
+    "src/lib/novel/chapter/chapter-ingest-extraction.ts": [
+      "parseSnapshotJsonWithRepair"
+    ],
+    "src/lib/novel/chapter/chapter-ingest-fold-registry.ts": [
+      "rebuildFromCommittedSnapshot"
+    ],
+    "src/lib/novel/chapter/chapter-ingest-output.ts": [
+      "applyWikiUpdatePatch",
+      "extractPhysicalEventsFromChapterDraft"
+    ],
+    "src/lib/novel/chapter/chapter-ingest-store-apply.ts": [
+      "appendChapterOnce",
+      "appendFoldNote",
+      "foreshadowNamesMatch",
+      "isDeathStatus",
+      "normalizeForeshadowName",
+      "parseCharacterStateChange",
+      "parseForeshadowingChange",
+      "touchFoldTimestamp"
+    ],
+    "src/lib/novel/chapter/chapter-pipeline.ts": [
+      "createBatchChapterPipeline",
+      "queryResumeCandidates"
+    ],
+    "src/lib/novel/chapter/chapter-request-builder.ts": [
+      "formatEventCandidate"
+    ],
+    "src/lib/novel/chapter/chapter-snapshot-normalize.ts": [
+      "normalizeEntityFlags",
+      "normalizeModalityFacts",
+      "normalizePositiveInteger",
+      "normalizeSnapshotAliasRecord",
+      "normalizeSnapshotDetailRecord",
+      "normalizeSnapshotList",
+      "normalizeSnapshotText",
+      "normalizeValidationWarnings"
+    ],
+    "src/lib/novel/chapter/chapter-structure-plan.ts": [
+      "createEmptyChapterStructurePlan"
+    ],
+    "src/lib/novel/chapter/chapter-window.ts": [
+      "CHAPTER_WINDOW_OMISSION_MARK",
+      "DEFAULT_REVIEW_CHAPTER_MAX_CHARS"
+    ],
+    "src/lib/novel/chapter/chapter-workspace.ts": [
+      "CHAPTER_WORKSPACE_MAX_SNAPSHOTS",
+      "SNAPSHOT_PREVIEW_CHARS",
+      "commitSnapshot",
+      "createEmptyChapterWorkspaceStore",
+      "listSnapshots",
+      "loadChapterWorkspace",
+      "rollbackToSnapshot",
+      "saveChapterWorkspace",
+      "workspaceDiffSummary"
+    ],
+    "src/lib/novel/chapter/deep-chapter-context-assembly.ts": [
+      "SCENE_BREAKDOWN_MAX_ATTEMPTS",
+      "isSceneBreakdownCheckpointComplete"
+    ],
+    "src/lib/novel/chapter/deep-chapter-continuity.ts": [
+      "buildPlotForecastHint",
+      "loadChapterPhysicalSnapshots"
+    ],
+    "src/lib/novel/chapter/deep-chapter-decision-gates.ts": [
+      "collectResettleIssues",
+      "createEmptyDecisionGate",
+      "resolveGateStatus",
+      "resolveGateVerdict",
+      "resolveOverallVerdict"
+    ],
+    "src/lib/novel/chapter/deep-chapter-finalization.ts": [
+      "createLlmTraceRunId"
+    ],
+    "src/lib/novel/chapter/deep-chapter-generation.ts": [
+      "applyCachePrefix",
+      "applyChapterContractCheck",
+      "buildDecisionGates",
+      "collectBlockingIssues",
+      "collectLiteraryPolishIssues",
+      "collectRepairIssues",
+      "createEmptyDecisionGate",
+      "emptyDecisionGates",
+      "evaluateResidualPolicyForInput",
+      "formatContextThinking",
+      "formatReviewIssueList",
+      "formatReviewThinking",
+      "hasResidualOptIn",
+      "resolveGoldenThreeThinkingHints",
+      "resolveStructurePlanForResidual",
+      "runFullReviewWithSixDim",
+      "stageShortLabelForDisplay"
+    ],
+    "src/lib/novel/chapter/deep-chapter-prompts.ts": [
+      "DEEP_CHAPTER_DRAFT_MAX_CHARS",
+      "DEEP_CHAPTER_MAX_OUTPUT_TOKENS",
+      "DEEP_CHAPTER_MIN_CHARS",
+      "DEEP_CHAPTER_TARGET_CHARS",
+      "DEFAULT_CHAPTER_LENGTH_SPEC",
+      "PLAN_BLUEPRINT_MAX_CHARS",
+      "STAGE_PROMPT_SCAFFOLD_TOKENS",
+      "buildDeepChapterLengthRewritePrompt",
+      "countCodePoints",
+      "planBlueprintSection",
+      "truncateToCodePoints"
+    ],
+    "src/lib/novel/chapter/deep-chapter-review-repair-helpers.ts": [
+      "evaluatePostRewriteStyleDrift"
+    ],
+    "src/lib/novel/chapter/deep-chapter-review.ts": [
+      "assertNeverSixDimOutcome"
+    ],
+    "src/lib/novel/chapter/deep-chapter-runtime-support.ts": [
+      "stageShortLabelForDisplay"
+    ],
+    "src/lib/novel/chapter/deep-chapter-stage6-polish.ts": [
+      "collectStage6ProperNouns",
+      "detectStage6MetaCommentaryLeak"
+    ],
+    "src/lib/novel/chapter/deep-chapter-task-brief.ts": [
+      "CHAPTER_CONTRACT_HEADER",
+      "CHAPTER_CONTRACT_WAIVER",
+      "buildChapterContractSection",
+      "buildCompactChapterContractSection",
+      "splitContractLines"
+    ],
+    "src/lib/novel/chapter/deep-chapter-utils.ts": [
+      "fallback",
+      "findRepeatedTailStart",
+      "resolveGoldenThreeThinkingHints",
+      "severityLabel",
+      "sourceIndexFromCompactIndex",
+      "summaryText"
+    ],
+    "src/lib/novel/chapter/rebuild.ts": [
+      "rebuildAllSnapshots",
+      "rebuildVectorIndex"
+    ],
+    "src/lib/novel/chapter/residual-rewrite-policy.ts": [
+      "isDensifyOrShortCompressBanned"
+    ],
+    "src/lib/novel/chapter/scene-breakdown.ts": [
+      "acceptSceneBreakdown",
+      "deleteChapterScenes",
+      "extractSceneCausalChain"
+    ],
+    "src/lib/novel/chapter/status-write-merge.ts": [
+      "DEFAULT_STATUS_WRITE_MIN_INTERVAL_MS"
+    ],
+    "src/lib/novel/chapter/write-review-split.ts": [
+      "WRITE_REVIEW_SPLIT_SCHEMA",
+      "createIdleReviewJob"
+    ],
+    "src/lib/novel/character/aura-evolution.ts": [
+      "appendAuraSnapshot",
+      "applyTimeDecay",
+      "createEmptyAuraEvolutionStore",
+      "diffAuraFields",
+      "saveAuraEvolution",
+      "snapshotAura"
+    ],
+    "src/lib/novel/character/character-aura-context.ts": [
+      "buildCharacterAuraContext"
+    ],
+    "src/lib/novel/character/character-aura-markdown.ts": [
+      "customSourceIndexMarkdown",
+      "generationNotesMarkdown",
+      "localDocumentContentMarkdown",
+      "researchFilesSummaryMarkdown",
+      "searchDocumentContentMarkdown",
+      "urlDocumentContentMarkdown",
+      "workflowStageIndexMarkdown"
+    ],
+    "src/lib/novel/character/character-aura.ts": [
+      "CHARACTER_AURA_BINDING_BLOCK_MESSAGE",
+      "CHARACTER_AURA_INVALID_AURA_MESSAGE",
+      "collectCustomAuraWebSearch",
+      "createCustomCharacterAura",
+      "readCustomAuraLocalDocuments",
+      "readCustomAuraUrls",
+      "safeSkillSlug",
+      "saveCharacterAuraStore",
+      "toPinyin",
+      "toSimplified"
+    ],
+    "src/lib/novel/character/character-cognition.ts": [
+      "buildPovCognition",
+      "fromCanonGraph",
+      "rewriteRateABStats",
+      "saveCognitionState"
+    ],
+    "src/lib/novel/character/character-workstation-store.ts": [
+      "CHARACTER_WORKSTATION_STORE_VERSION",
+      "LEGACY_WORKSTATION_DRAFTS_KEY",
+      "createEmptyCharacterWorkstationStore",
+      "normalizeCharacterWorkstationStore",
+      "parseWorkstationDraftFields"
+    ],
+    "src/lib/novel/character/dismantling.ts": [
+      "buildDismantlingAnalysisPrompt",
+      "buildDismantlingReferenceDirective",
+      "buildDismantlingWebResearchPrompt",
+      "extractDismantlingChapterNumber",
+      "getDismantlingLibraryPath",
+      "selectNextDismantlingBatch",
+      "shouldReadDismantlingOriginalFile"
+    ],
+    "src/lib/novel/character/encounter-matrix.ts": [
+      "encounterMatrixToContextText",
+      "findFirstMeeting"
+    ],
+    "src/lib/novel/character/persona-sidecar-runner.ts": [
+      "isDraftEligibleForPersona",
+      "personaSidecarDir",
+      "personaSidecarPath"
+    ],
+    "src/lib/novel/character/voiceprint-alignment.ts": [
+      "DEFAULT_MAX_ITERATIONS",
+      "DEFAULT_VOICEPRINT_THRESHOLD"
+    ],
+    "src/lib/novel/character/voiceprint-target-profile.ts": [
+      "buildRecoveryDirectives",
+      "countHanChars",
+      "diffPer1kProfile",
+      "isSmallSample",
+      "splitSentences"
+    ],
+    "src/lib/novel/config-invariants.ts": [
+      "SAFETY_INVARIANTS"
+    ],
+    "src/lib/novel/confirm-gate/gate-classify.ts": [
+      "DERIVED_ROOTS",
+      "DESTRUCTIVE_OPS",
+      "GATE_ACTORS",
+      "GATE_CONFIRM_PREFIX",
+      "GATE_DECISIONS",
+      "GATE_DENIED_PREFIX",
+      "LOOP_THRESHOLD",
+      "LOOP_WINDOW_MS",
+      "PROTECTED_PREFIXES",
+      "REBUILD_CLASSES",
+      "classifyRebuildClass",
+      "effectiveDecision",
+      "hitCriteria",
+      "isDestructiveOp",
+      "isProtectedTarget",
+      "normalizeGateTarget",
+      "parseGateError"
+    ],
+    "src/lib/novel/confirm-gate/gate-client.ts": [
+      "resolveGate",
+      "timeoutSeconds"
+    ],
+    "src/lib/novel/context/chunk-annotation.ts": [
+      "annotateChunk",
+      "chunkAnnotationsPath",
+      "getAnnotationHistory",
+      "getChunkAnnotationSummary",
+      "normalizeAnnotationTags",
+      "pruneStaleAnnotations"
+    ],
+    "src/lib/novel/context/context-compact.ts": [
+      "CANON_RULES_BUDGET_EXCEEDED_KEY",
+      "CANON_RULES_BUDGET_EXCEEDED_TEXT",
+      "buildCanonRulesBudgetExceeded",
+      "compactSectionText",
+      "emitBudgetExceeded"
+    ],
+    "src/lib/novel/context/context-data-sources.ts": [
+      "canonRulesDataSource",
+      "chapterOutlineDataSource",
+      "characterAurasDataSource",
+      "cognitionTextDataSource",
+      "fallbackCharacterStatesDataSource",
+      "fallbackForeshadowingStatesDataSource",
+      "fallbackPreviousEndingDataSource",
+      "fallbackRecentSummariesDataSource",
+      "fallbackTimelineDataSource",
+      "graphSearchResultsDataSource",
+      "outlineDataSource",
+      "recentChapterContentsDataSource",
+      "relatedSettingsDataSource",
+      "revisionFeedbackDataSource",
+      "searchResultsDataSource",
+      "segmentSummariesDataSource",
+      "snapshotDataSource",
+      "soulDocDataSource",
+      "storySimulationBindingDataSource",
+      "voiceStyleGuideDataSource",
+      "volumeContextDataSource",
+      "writingStyleDataSource"
+    ],
+    "src/lib/novel/context/context-engine-gaps.ts": [
+      "collectContextGaps",
+      "resetContextGaps",
+      "setContextGapsActive",
+      "setCurrentBuildBudget"
+    ],
+    "src/lib/novel/context/context-engine-outline-helpers.ts": [
+      "numberToChineseChapter"
+    ],
+    "src/lib/novel/context/context-engine-outline.ts": [
+      "pickChapterOutlineByNumber",
+      "readProjectRootFilledOutline",
+      "resolveChapterOutlineProtectedCap"
+    ],
+    "src/lib/novel/context/context-engine-prompt.ts": [
+      "canonRulesDelta",
+      "splitCanonRules"
+    ],
+    "src/lib/novel/context/context-engine-technique-sources.ts": [
+      "orderTechniqueBlocksByPreference",
+      "reorderTechniqueBlocksByPreference"
+    ],
+    "src/lib/novel/context/context-engine.ts": [
+      "__resetTemporalFactsCacheForTests",
+      "applyTemporalFactsToCanonRules",
+      "buildChapterGoal",
+      "buildMustAvoid",
+      "buildMustDo",
+      "buildNextChapterAdvice",
+      "buildRelatedChaptersContext",
+      "canonRulesDelta",
+      "charsPerTokenOfPack",
+      "collectContextGaps",
+      "createContextBuildSession",
+      "extractChapterGoal",
+      "extractChapterNumberFromTask",
+      "extractSceneCharacters",
+      "joinNonEmpty",
+      "loadCommunitySummaryText",
+      "loadProjectionTexts",
+      "loadTemporalFactsCached",
+      "mergeForeshadowingSignals",
+      "narrativeVisibilitySummary",
+      "normalizeRawSnapshots",
+      "orderTechniqueBlocksByPreference",
+      "pickChapterOutlineByNumber",
+      "readChapterOutlineContent",
+      "readOutlineContent",
+      "resetContextGaps",
+      "resolveAuraMatchingText",
+      "resolveChapterGoalSection",
+      "resolveCharacterStates",
+      "resolveDerivedStoreSections",
+      "resolveForeshadowingSection",
+      "resolveSummaryBasics",
+      "resolveTimelineSection",
+      "selectActiveEntities",
+      "selectLookbackChapterNumbers",
+      "splitCanonRules",
+      "truncateActiveEntitiesByBudget"
+    ],
+    "src/lib/novel/context/context-firewall.ts": [
+      "DEFAULT_MIN_TRUST_SCORE"
+    ],
+    "src/lib/novel/context/context-task-brief-builders.ts": [
+      "extractChapterGoal"
+    ],
+    "src/lib/novel/context/context-telemetry.ts": [
+      "buildRoutingROISample",
+      "defaultRoutingTelemetrySink"
+    ],
+    "src/lib/novel/context/retrieval-source-pipeline.ts": [
+      "SOURCE_TIE_PRIORITY",
+      "SOURCE_WEIGHTS",
+      "partitionDirectInjectionPool",
+      "shouldReplaceRepresentative",
+      "toPublicResult"
+    ],
+    "src/lib/novel/context/retrieval-span.ts": [
+      "RETRIEVAL_SPAN_SCHEMA"
+    ],
+    "src/lib/novel/context/retrieval-trace.ts": [
+      "auditRetrievalTraces",
+      "markHitUsed"
+    ],
+    "src/lib/novel/context/search-adapter-helpers.ts": [
+      "clearNativeFtsReadyCache"
+    ],
+    "src/lib/novel/context/search-adapter.ts": [
+      "annotateChunk",
+      "annotationBoost",
+      "assertNoTechLeak",
+      "chunkAnnotationsPath",
+      "filterAuthoritative",
+      "fuseAcrossQueries",
+      "getAnnotationHistory",
+      "getChunkAnnotationSummary",
+      "loadKbCollectionCounts",
+      "loadKbRoutingMatrix",
+      "loadKbRoutingViewBuiltFrom",
+      "pruneStaleAnnotations",
+      "routeByQueryIntent",
+      "runVectorSearch",
+      "tokensForKbMatch"
+    ],
+    "src/lib/novel/context/search-strategy.ts": [
+      "loadKbCollectionCounts",
+      "loadKbCollectionCountsPure",
+      "loadKbRoutingMatrix",
+      "loadKbRoutingMatrixPure",
+      "loadKbRoutingViewBuiltFrom",
+      "loadKbRoutingViewBuiltFromPure",
+      "retrieveKbReferencesPure",
+      "routeByQueryIntentPure"
+    ],
+    "src/lib/novel/context/segment-summary.ts": [
+      "SEGMENT_SIZE",
+      "SEGMENT_SUMMARIES_FILE",
+      "buildSegmentSummaryInput",
+      "groupChapterNumbersBySegment"
+    ],
+    "src/lib/novel/context/vector-search-core.ts": [
+      "VECTOR_WIKI_DIRS",
+      "extractTitle"
+    ],
+    "src/lib/novel/control-plane/agent-capability-matrix.ts": [
+      "roleRequirementsFromDimensions"
+    ],
+    "src/lib/novel/control-plane/agent-studio-projection.ts": [
+      "AGENT_STUDIO_NOT_APPLICABLE",
+      "agentStudioSourcePaths",
+      "compareCodePoints",
+      "sourceFilePath"
+    ],
+    "src/lib/novel/control-plane/campaign-runner.ts": [
+      "CRUISE_FULL_CONFIG",
+      "MAX_CAMPAIGN_CHAPTERS",
+      "MAX_CAMPAIGN_START_CHAPTER",
+      "normalizeCampaignChapterRange",
+      "resolveCampaignDraftAdoptionGate"
+    ],
+    "src/lib/novel/control-plane/chat-edit-mode.ts": [
+      "parseStructuredChapterEdits"
+    ],
+    "src/lib/novel/control-plane/closure-projection.ts": [
+      "CLOSURE_SOURCE_NARRATIVE"
+    ],
+    "src/lib/novel/control-plane/confirmed-plan-store.ts": [
+      "CONFIRMED_PLAN_DIR",
+      "confirmedPlanPath",
+      "loadConfirmedPlan"
+    ],
+    "src/lib/novel/control-plane/control-sentinels.ts": [
+      "DEFAULT_REVIEW_INTERVAL",
+      "EXHAUSTIVE_COMBINATION_COUNT",
+      "EXHAUSTIVE_TIME_BUDGET_MS",
+      "ROUTE_BRANCH_COUNT"
+    ],
+    "src/lib/novel/control-plane/interactive-film-graph.ts": [
+      "exportInteractiveHtml"
+    ],
+    "src/lib/novel/control-plane/interactive-io.ts": [
+      "loadPlaySession",
+      "savePlaySession"
+    ],
+    "src/lib/novel/control-plane/main-control-closure-tools.ts": [
+      "buildIsolatedReviewMessages",
+      "parseIsolatedReviewLlmResponse",
+      "resolveSafeExportTarget"
+    ],
+    "src/lib/novel/control-plane/main-control-confirm.ts": [
+      "POST_APPROVAL_CONTINUATION_TOOLS",
+      "isPostApprovalContinuationEligible"
+    ],
+    "src/lib/novel/control-plane/main-control-draft-actions.ts": [
+      "resolveMainControlDraftTarget"
+    ],
+    "src/lib/novel/control-plane/main-control-gate-rerun.ts": [
+      "buildMainControlGateRows"
+    ],
+    "src/lib/novel/control-plane/main-control-job-hub.ts": [
+      "resetStewardJobs"
+    ],
+    "src/lib/novel/control-plane/main-control-mcp-tools-shared.ts": [
+      "MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS",
+      "asOptionalNonNegativeInt",
+      "asOptionalStringArray"
+    ],
+    "src/lib/novel/control-plane/main-control-mcp-tools.ts": [
+      "MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS"
+    ],
+    "src/lib/novel/control-plane/main-control-quality.ts": [
+      "buildReviseMessages"
+    ],
+    "src/lib/novel/control-plane/main-control-reference-tools.ts": [
+      "DEFAULT_WEKNORA_REF_PACK_PATH"
+    ],
+    "src/lib/novel/control-plane/main-control-settings.ts": [
+      "MAIN_CONTROL_CHAPTER_TARGET_FALLBACK",
+      "MAIN_CONTROL_CHAPTER_TARGET_MAX",
+      "MAIN_CONTROL_CHAPTER_TARGET_MIN",
+      "MAIN_CONTROL_MAX_ROUNDS_DEFAULT"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-character.ts": [
+      "CHARACTER_SOUL_ACTION_TIERS"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-creative.ts": [
+      "RESEARCH_CREATIVE_STUDIO_ACTION_TIERS"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-ops-bridge.ts": [
+      "isSafeTrashStamp"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-planning.ts": [
+      "PLANNING_STUDIO_ACTION_TIERS"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-policy.ts": [
+      "resolveStewardPermission"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-review.ts": [
+      "REVIEW_IMPACT_STUDIO_ACTION_TIERS"
+    ],
+    "src/lib/novel/control-plane/main-control-steward-world.ts": [
+      "WORLD_STUDIO_ACTION_TIERS"
+    ],
+    "src/lib/novel/control-plane/main-control.ts": [
+      "DISALLOWED_MAIN_CONTROL_TOOLS",
+      "MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES",
+      "MAIN_CONTROL_CLOSURE_TOOL_NAMES",
+      "MAIN_CONTROL_DEEP_TOOLS",
+      "MAIN_CONTROL_MCP_WRITE_TOOL_NAMES",
+      "MAIN_CONTROL_PURE_READ_TOOL_MASK",
+      "MAIN_CONTROL_QUALITY_TOOLS",
+      "MAIN_CONTROL_REFERENCE_TOOL_NAMES",
+      "MAIN_CONTROL_STAGE2_TOOL_MASKS",
+      "MAIN_CONTROL_STEWARD_TOOL_NAMES",
+      "MAIN_CONTROL_SYSTEM_PROMPT",
+      "MAIN_CONTROL_TOOLS",
+      "MAIN_CONTROL_TOOL_MASKS",
+      "assertTrustedWorkspaceProjectPath",
+      "classifyMainControlIntent",
+      "createMainControlAntigravitySubagentTools",
+      "createMainControlClosureTools",
+      "createMainControlMcpWriteTools",
+      "createMainControlProjectTools",
+      "isPureReadMainControlGoal",
+      "loadOutlineConversations",
+      "parseDraftReceipts",
+      "resolveMainControlToolMask"
+    ],
+    "src/lib/novel/control-plane/pipeline-motion-projection.ts": [
+      "EXTERNAL_NODES",
+      "PIPELINE_STAGES"
+    ],
+    "src/lib/novel/control-plane/setting-projection.ts": [
+      "buildRelationshipLibraryArtifact",
+      "projectSettingState",
+      "relationshipEntryId"
+    ],
+    "src/lib/novel/control-plane/task-router.ts": [
+      "KB_INTENTS",
+      "KB_INTENT_ALIASES",
+      "KEYWORD_SCORE_RATIO",
+      "MAX_SCORE_MULTIPLIER",
+      "NEGATED_OPENING_RE",
+      "hasChapterNumber",
+      "hasNegatedOpening",
+      "hasTruthyText",
+      "hasUnnegatedKeyword",
+      "hasUnnegatedPatternMatch",
+      "isNegatedBefore",
+      "toKbIntent"
+    ],
+    "src/lib/novel/craft/arc-tracker.ts": [
+      "validateArcProgressionInput"
+    ],
+    "src/lib/novel/craft/beat-model.ts": [
+      "SNYDER_BEATS",
+      "SNYDER_BEAT_COUNT",
+      "THREE_ACTS",
+      "createEmptyBeatModel",
+      "getActById",
+      "getBeatById",
+      "isSnyderBeatId",
+      "resolveAct",
+      "validateBeatModel"
+    ],
+    "src/lib/novel/craft/canon-craft-fields.ts": [
+      "CLOSURE_STATE_VALUES",
+      "CONFLICT_CALIBER_VALUES",
+      "NARRATIVE_MODE_VALUES",
+      "isConflictCaliber"
+    ],
+    "src/lib/novel/craft/nmem-snapshot.ts": [
+      "NMEM_SERVER_VERSION",
+      "NMEM_SNAPSHOT_CAPTURED_AT",
+      "NMEM_SPACE_ID"
+    ],
+    "src/lib/novel/craft/technique-compiler.ts": [
+      "NMEM_DEFAULT_BASE_URL",
+      "PROTAGONIST_REQUIRED_CRAFT_FIELDS",
+      "TECHNIQUE_COMPILER_VERSION",
+      "buildProtagonistCraftWrite",
+      "compileTechniques",
+      "compileWithFallback",
+      "fetchLiveSnapshot",
+      "getHookTypesByMountPoint",
+      "isRegisteredHookType",
+      "measureCraftFieldFillRate",
+      "probeNmemHealth",
+      "validateRegistryTraceability"
+    ],
+    "src/lib/novel/craft/thrill-quantifier.ts": [
+      "DEFAULT_THRILL_CONFIG",
+      "computeTensionCurve",
+      "computeWeightedIntensity",
+      "incrementalQuantifyThrill",
+      "mergeThrillConfig",
+      "quantifyThrill",
+      "validateThrillConfig"
+    ],
+    "src/lib/novel/de-ai-batch/concurrency.ts": [
+      "backoffDelayMs",
+      "createSemaphore"
+    ],
+    "src/lib/novel/de-ai-batch/drafts.ts": [
+      "assertValidDeAiBatchChapterNumber",
+      "deAiBatchDraftPath",
+      "deAiBatchDraftsDirPath",
+      "loadDeAiBatchDraft"
+    ],
+    "src/lib/novel/de-ai-batch/resume.ts": [
+      "saveDeAiBatchState"
+    ],
+    "src/lib/novel/de-ai-batch/scheduler.ts": [
+      "DeAiBatchUnacceptedDraftsError",
+      "createDeAiChapterStatePersister",
+      "discardDeAiBatch",
+      "isAllowedDeAiBatchChapterPath"
+    ],
+    "src/lib/novel/de-ai-batch/types.ts": [
+      "DE_AI_BATCH_DEFAULT_CONCURRENCY"
+    ],
+    "src/lib/novel/de-ai/anti-ai-shadow-telemetry.ts": [
+      "__resetShadowPoolForTest"
+    ],
+    "src/lib/novel/de-ai/anti-ai-telemetry-sink.ts": [
+      "TELEMETRY_FLUSH_BATCH",
+      "TELEMETRY_FLUSH_INTERVAL_MS",
+      "TELEMETRY_RETENTION_DAYS",
+      "TELEMETRY_SCHEMA_VERSION",
+      "__resetAntiAiTelemetrySinkForTest",
+      "antiAiTelemetryDir",
+      "buildSlopAgg",
+      "computeTextMeta",
+      "createAntiAiTelemetrySink",
+      "normalizeOrigin",
+      "pruneExpiredSegments",
+      "segmentFileName",
+      "serializePoolReportLine"
+    ],
+    "src/lib/novel/de-ai/anti-ai-telemetry-wiring.ts": [
+      "defaultTelemetrySinkDeps",
+      "initAntiAiTelemetryIfConsented"
+    ],
+    "src/lib/novel/de-ai/avoid-ai-patterns.ts": [
+      "AVOID_AI_PATTERNS_SCHEMA"
+    ],
+    "src/lib/novel/de-ai/de-ai-adapter.ts": [
+      "DE_AI_CUSTOM_SKILL_MAX_LENGTH",
+      "DE_AI_SLOP_CATEGORY",
+      "DE_AI_SLOP_SUGGESTION",
+      "DE_AI_USER_PROMPT_MAX_LENGTH",
+      "buildDeAiSystemPrompt",
+      "buildQmQuaiRewriteMessages",
+      "extractSkillVersion",
+      "loadCustomDeAiSkill"
+    ],
+    "src/lib/novel/de-ai/de-ai-intensity.ts": [
+      "INTERVENTION_DEFAULTS",
+      "formatInterventionVerdict"
+    ],
+    "src/lib/novel/de-ai/de-ai-percentile.ts": [
+      "calibrateThresholds",
+      "selfTestChineseFprProxy",
+      "valueAtPercentile"
+    ],
+    "src/lib/novel/de-ai/de-ai-preserve-lock.ts": [
+      "preserveLockToText"
+    ],
+    "src/lib/novel/de-ai/de-ai-selfcheck.ts": [
+      "SELFCHECK_PASS_THRESHOLD",
+      "SELFCHECK_WEIGHTS",
+      "selfCheckToText"
+    ],
+    "src/lib/novel/de-ai/de-ai-skill-library.ts": [
+      "isDeAiSkillModified",
+      "loadEffectiveDeAiSkillSafely",
+      "setLastChapterDeAiSkill",
+      "updateProjectDeAiSkill"
+    ],
+    "src/lib/novel/de-ai/de-ai-tiered-table.ts": [
+      "DE_AI_EXTENDED_TABLE",
+      "computeExtendedDeAiStats",
+      "groupTieredDeAiByCategory",
+      "groupTieredDeAiByTier"
+    ],
+    "src/lib/novel/de-ai/evidence-chain.ts": [
+      "appendEvidenceVerification"
+    ],
+    "src/lib/novel/de-ai/literary-gold-scale.ts": [
+      "DEFAULT_GOLD_TARGET_SCORE",
+      "GOLD_THRILL_BANDS",
+      "loadLiteraryGoldAnchors",
+      "mergeGoldAnchorsWithExemplars",
+      "normalizeGoldAnchorsFile"
+    ],
+    "src/lib/novel/de-ai/mechanical-slop-detector.ts": [
+      "CAVITY_CV_HIGH",
+      "CAVITY_CV_LOW",
+      "CAVITY_FILLER_PER_1000",
+      "SLOP_DENSITY_TARGETS",
+      "TIER3_EXTENDED_PATTERN_COUNT",
+      "TIER_1A_AUDIT_WEIGHT",
+      "TIER_1B_AUDIT_WEIGHT"
+    ],
+    "src/lib/novel/de-ai/normalize-source-text.ts": [
+      "SUSPICIOUS_HOMOGLYPH_KEYS"
+    ],
+    "src/lib/novel/de-ai/style-drift-guard.ts": [
+      "loadAndSelectDualModeExemplars"
+    ],
+    "src/lib/novel/de-ai/style-dual-mode.ts": [
+      "evaluateStyleCandidateMetrics"
+    ],
+    "src/lib/novel/de-ai/style-exemplars-loader.ts": [
+      "evaluateStyleDimensions24",
+      "selectDualModeExemplars"
+    ],
+    "src/lib/novel/export-kit/cover-brief.ts": [
+      "buildNodeIllustrationBrief"
+    ],
+    "src/lib/novel/export-kit/cover-image-provider.ts": [
+      "COVER_ASPECT_SIZE",
+      "slugify"
+    ],
+    "src/lib/novel/export-kit/data-domain-registry.ts": [
+      "trashBinPath"
+    ],
+    "src/lib/novel/export-kit/data-manager.ts": [
+      "statDomain"
+    ],
+    "src/lib/novel/export-kit/format-normalizer.ts": [
+      "MAX_EXCLAMATION_PER_CHAPTER",
+      "REPLACEMENT_WHITELIST",
+      "arabicToChineseDigits",
+      "formatMonthDayToChinese",
+      "formatYearToChinese"
+    ],
+    "src/lib/novel/export-kit/json-canvas-interop.ts": [
+      "jsonCanvasToGraph"
+    ],
+    "src/lib/novel/export-kit/markdown-quality-finalizer.ts": [
+      "MARKDOWN_AI_REPAIR_MAX_INPUT_TOKENS",
+      "MARKDOWN_AI_REPAIR_PROMPT_TOKEN_OVERHEAD",
+      "estimateMarkdownRepairTokens",
+      "planMarkdownAiRepair"
+    ],
+    "src/lib/novel/export-kit/trend-radar.ts": [
+      "TrendRadarError",
+      "verifyTrendRadarConservation"
+    ],
+    "src/lib/novel/fts-index.ts": [
+      "buildFtsIndex",
+      "deleteWikiFtsNative",
+      "rebuildWikiFtsNative",
+      "upsertWikiFtsNative"
+    ],
+    "src/lib/novel/governance/auto-arm-status.ts": [
+      "AutoArmStatusError"
+    ],
+    "src/lib/novel/governance/dashboard-evidence.ts": [
+      "deriveBookHealthSummaries",
+      "deriveEvidenceGateStatuses"
+    ],
+    "src/lib/novel/governance/doctor.ts": [
+      "DOCTOR_CHECKS",
+      "formatDoctorReport",
+      "runDoctorDiagnostics"
+    ],
+    "src/lib/novel/governance/gate-retry-diff.ts": [
+      "GateRetryDiffError",
+      "diffGateRunPair"
+    ],
+    "src/lib/novel/governance/gate-run-authority.ts": [
+      "selectAuthoritativeEvents"
+    ],
+    "src/lib/novel/governance/rule-stack.ts": [
+      "RULE_LAYER_PRIORITY",
+      "RULE_LAYER_PRIORITY_ORDER",
+      "RULE_SEVERITIES",
+      "RuleStackIntegrityError",
+      "RuleStackNotFrozenError",
+      "craftFinaleEscalation",
+      "gateProjection",
+      "getRuleLayerPriority",
+      "hardShortCircuit"
+    ],
+    "src/lib/novel/governance/trust-authority.ts": [
+      "TRUST_ORIGINS",
+      "isTrustLevel"
+    ],
+    "src/lib/novel/graph-adapter.ts": [
+      "getCanonicalCharacterName",
+      "supersedeFact"
+    ],
+    "src/lib/novel/host-port.ts": [
+      "resetNovelHostPortsForTest"
+    ],
+    "src/lib/novel/jsonl-rotation.ts": [
+      "DEFAULT_JSONL_RETAIN_LINES",
+      "formatArchiveTimestamp",
+      "formatJsonlLines",
+      "measureJsonlBytes",
+      "planJsonlRotation",
+      "sortArchiveFiles",
+      "verifyAuditHashChain"
+    ],
+    "src/lib/novel/kernel/candidate-selector.ts": [
+      "SLOP_REGRESSION_THRESHOLD",
+      "selectBestCandidate"
+    ],
+    "src/lib/novel/kernel/cruise-arbitration.ts": [
+      "applyArbitrationDirective"
+    ],
+    "src/lib/novel/kernel/cruise-wiring.ts": [
+      "ARBITRATION_TO_KERNEL_STEP",
+      "mapSettlementStepToKernel"
+    ],
+    "src/lib/novel/kernel/dimension-result-scoring.ts": [
+      "normalizeDimensionScore"
+    ],
+    "src/lib/novel/kernel/event-causality.ts": [
+      "closeDeclarationsOnDeath",
+      "traceCausality",
+      "validateChangeConsistency",
+      "validateEventLog"
+    ],
+    "src/lib/novel/kernel/literary-experiment-protocol.ts": [
+      "L9_ROLE",
+      "L9_TEST_CONTROL_ROLE",
+      "LITERARY_EXPERIMENT_DEFAULT_MODEL",
+      "LITERARY_EXPERIMENT_MIN_SAMPLES_SEAL",
+      "bandForMedian",
+      "buildProductionStep0Fixture",
+      "compareLiteraryExperimentSnapshots",
+      "meetsL9OverallGate",
+      "snapshotFromStep0Results",
+      "validateLiteraryExperimentComparability"
+    ],
+    "src/lib/novel/kernel/mechanical-fingerprint.ts": [
+      "fingerprintBand",
+      "fingerprintToText"
+    ],
+    "src/lib/novel/kernel/novel-status-construction.ts": [
+      "PROJECT_SCOPED_STATUS_KEYS",
+      "carryProjectScopedStatusFields"
+    ],
+    "src/lib/novel/kernel/plateau-stop.ts": [
+      "detectPlateau"
+    ],
+    "src/lib/novel/kernel/projection-self-heal.ts": [
+      "SELF_HEAL_SKIP_CLASSES",
+      "SELF_HEAL_SKIP_CLASS_IDS",
+      "SELF_HEAL_SKIP_USER_ASSET_MARKER",
+      "assertSelfHealSkipSetConsistent",
+      "isSelfHealSkipClass",
+      "isUserAssetRefPath",
+      "selfHealSkipReason"
+    ],
+    "src/lib/novel/kernel/replacement-dict.ts": [
+      "COLLOQUIAL_REPLACEMENTS",
+      "PHRASE_REPLACEMENTS",
+      "WORD_REPLACEMENTS",
+      "replacementDictStats"
+    ],
+    "src/lib/novel/kernel/self-assessment.ts": [
+      "assessChapter",
+      "buildFix",
+      "scoreDimension"
+    ],
+    "src/lib/novel/kernel/track-b-multi-objective.ts": [
+      "TRACK_B_DEFAULT_PROTECT",
+      "detectFix1Violation",
+      "evaluateTrackBCandidate"
+    ],
+    "src/lib/novel/kernel/truth-authority-adapter.ts": [
+      "deriveTruthEntries"
+    ],
+    "src/lib/novel/kernel/truth-authority.ts": [
+      "AUTHORITY_WEIGHT",
+      "applyTruthEdit",
+      "resolveAuthoritative"
+    ],
+    "src/lib/novel/kernel/vector-relevance.ts": [
+      "NOVEL_VECTOR_MIN_MATCH_SCORE",
+      "buildNovelVectorSnippet",
+      "getNovelVectorMatchScore"
+    ],
+    "src/lib/novel/kernel/watchdog.ts": [
+      "DEFAULT_STALL_TIMEOUT_MS",
+      "resetWatchdog",
+      "shouldNotify"
+    ],
+    "src/lib/novel/lease-cas.ts": [
+      "DEFAULT_LEASE_TTL_MS",
+      "compareAndSwapState",
+      "createLeaseRegistry",
+      "getProjectRunLeaseRevision",
+      "nextCasRevision",
+      "resetProjectRunLeasesForTest"
+    ],
+    "src/lib/novel/memory/campaign-memory.ts": [
+      "CARRYOVER_BRIEF_CHARS",
+      "CARRYOVER_CONTEXT_MAX_CHARS",
+      "CARRYOVER_HEAD_CHARS",
+      "CARRYOVER_SEGMENT_CHARS",
+      "CARRYOVER_TAIL_CHARS"
+    ],
+    "src/lib/novel/memory/community-summary.ts": [
+      "generateSingleCommunitySummary",
+      "maxConcurrency"
+    ],
+    "src/lib/novel/memory/delete-source-memory.ts": [
+      "getOutlineSnapshotNumberFromPath"
+    ],
+    "src/lib/novel/memory/fact-snapshot.ts": [
+      "verifyFactCheckLlm"
+    ],
+    "src/lib/novel/memory/memory-center.ts": [
+      "buildMemoryCenterSnapshotCards",
+      "buildMemoryCenterStats",
+      "parseMemoryMarkdownPreview"
+    ],
+    "src/lib/novel/memory/particle-ledger.ts": [
+      "particleHistory",
+      "particleLedgerToContextText"
+    ],
+    "src/lib/novel/memory/process-library.ts": [
+      "computeVisibility",
+      "loadForPlanning"
+    ],
+    "src/lib/novel/memory/promotion-bridge.ts": [
+      "PROMOTION_GATE_ALGEBRA",
+      "PROMOTION_TRANSITIONS",
+      "appendPromotionEvent",
+      "computePromotionReplayKey",
+      "enqueuePromotionRetry",
+      "evaluateGate",
+      "foldConflictsPath",
+      "inMemoryCapabilitySink",
+      "promotionEventsPath",
+      "promotionRetryPath",
+      "resolvePromotionEntity",
+      "transitionPromotionState"
+    ],
+    "src/lib/novel/memory/reference-binding.ts": [
+      "bindReference",
+      "bindingsForChapter",
+      "bindingsForMaterial",
+      "bindingsToContextText",
+      "createEmptyReferenceBindingStore",
+      "loadReferenceBindings",
+      "saveReferenceBindings"
+    ],
+    "src/lib/novel/memory/session-summary-types.ts": [
+      "SESSION_SUMMARY_TYPE_LOCAL"
+    ],
+    "src/lib/novel/memory/session-summary.ts": [
+      "isLegacySessionContextSummary"
+    ],
+    "src/lib/novel/memory/snapshot-scanner.ts": [
+      "BATCH_DRAFT_REQUIRES_ACCEPT",
+      "BATCH_EXTRACT_BUDGET_ENFORCED",
+      "SNAPSHOT_BACKFILL_FIELDS",
+      "SNAPSHOT_BACKFILL_REASONS",
+      "batchQueueProgress",
+      "classifySnapshotFields",
+      "listAcceptableDrafts",
+      "normalizeBatchExtractBudget"
+    ],
+    "src/lib/novel/memory/source-taint-tracker.ts": [
+      "createEmptySourceTaintLedger",
+      "rebindChapterSourceTaint",
+      "sourceTaintLockKey"
+    ],
+    "src/lib/novel/memory/technique-preference.ts": [
+      "createPreferenceStore",
+      "preferenceStorePath",
+      "recordFeedback"
+    ],
+    "src/lib/novel/memory/user-asset-domain.ts": [
+      "USER_ASSET_EXECUTABLE_EXTENSIONS",
+      "USER_ASSET_REF_FILE",
+      "USER_ASSET_REF_SCHEMA_VERSION",
+      "assertReferenceOnlyAssets",
+      "findExecutableAssets",
+      "hasExecutableExtension",
+      "hasUserAssetRef",
+      "isProjectLocalAssetPath",
+      "normalizeUserAssetRef",
+      "userAssetRefsPath"
+    ],
+    "src/lib/novel/novel-session-status.ts": [
+      "MAX_STATUS_CAS_RETRIES",
+      "accrueAllChaseDebtInterest",
+      "accrueChaseDebtInterest",
+      "buildLifecycleStatus",
+      "createChaseDebtFromHook",
+      "isStatusCasConflictError",
+      "mergeConcurrentStatusUpdates",
+      "mergeNovelSessionStatusAtomically",
+      "migrateNovelSessionStatus",
+      "novelDraftArtifactPath",
+      "persistCheckpointBase",
+      "saveNovelSessionStatus",
+      "validateAndBackfillNovelSessionStatus"
+    ],
+    "src/lib/novel/packs/anti-ai-llm-pack.ts": [
+      "ANTI_AI_LLM_PACK_ID",
+      "ANTI_AI_LLM_TYPE_TO_DIM"
+    ],
+    "src/lib/novel/packs/anti-ai-mech-pack.ts": [
+      "ANTI_AI_MECH_PACK_ID",
+      "withPoolReportOrigin"
+    ],
+    "src/lib/novel/packs/continuity-pack.ts": [
+      "CONTINUITY_PACK_ID"
+    ],
+    "src/lib/novel/packs/quality-six-dim-pack.ts": [
+      "QUALITY_SIX_DIM_PACK_ID",
+      "SIX_DIM_KEY_GATE"
+    ],
+    "src/lib/novel/packs/shared-text-features.ts": [
+      "SHARED_PUNCTUATION_CHARS",
+      "precomputeTextFeatures"
+    ],
+    "src/lib/novel/pipeline/consensus-aggregate.ts": [
+      "CONSENSUS_DISPUTE_THRESHOLD"
+    ],
+    "src/lib/novel/pipeline/consensus-writing.ts": [
+      "buildEvaluationPrompt",
+      "selectGateEligibleCandidates"
+    ],
+    "src/lib/novel/pipeline/measurement-fingerprint.ts": [
+      "assertThrilProgressClaimAllowed",
+      "validateMeasurementFingerprintComparability"
+    ],
+    "src/lib/novel/pipeline/run-event-ledger-store.ts": [
+      "clearRunEventLedgerStoreCache"
+    ],
+    "src/lib/novel/pipeline/stage-output-journal.ts": [
+      "listResumeCandidates"
+    ],
+    "src/lib/novel/pipeline/workflow-template-registry.ts": [
+      "hasFieldLine"
+    ],
+    "src/lib/novel/planning/aggregate.ts": [
+      "PLAN_DIMENSION_CHAR_BUDGET",
+      "buildChapterPlanView"
+    ],
+    "src/lib/novel/planning/arc-settlement.ts": [
+      "ARC_SETTLEMENT_ORDER",
+      "nextArcSettlementStep"
+    ],
+    "src/lib/novel/planning/book-rules.ts": [
+      "BookRulesSchemaError",
+      "bookRulesWithAuDeviations",
+      "collectUnknownBookRulesFields",
+      "levenshteinDistance",
+      "validateBookRulesSchema"
+    ],
+    "src/lib/novel/planning/director-orchestrator.ts": [
+      "loadDirectorState",
+      "serializeDirectorState"
+    ],
+    "src/lib/novel/planning/director-pipeline.ts": [
+      "directorPipelineSummary",
+      "directorVolumeArcSummary",
+      "phaseGateOutput"
+    ],
+    "src/lib/novel/planning/director-stage-generation.ts": [
+      "directorStageJournalKey"
+    ],
+    "src/lib/novel/planning/emotion-ledger.ts": [
+      "EMOTION_EXACT_RECENT_WINDOW",
+      "EMOTION_HISTORY_DECAY",
+      "EMOTION_HISTORY_WINDOW",
+      "EMOTION_NET_VALUE_MAX",
+      "EMOTION_NET_VALUE_MIN",
+      "applyEmotionDelta",
+      "createEmptyEmotionLedgerStore",
+      "evaluatePlayableEmotionPath",
+      "extractChapterEmotionTone",
+      "formatEmotionContext",
+      "resolveSceneCharacterNames",
+      "retainEmotionLedgerEntries",
+      "saveEmotionLedger"
+    ],
+    "src/lib/novel/planning/foreshadowing-cleanup.ts": [
+      "buildOverview",
+      "cleanupTaskKey",
+      "defaultCleanupAction",
+      "detectCleanupIssues",
+      "isActiveForeshadowingStatus",
+      "keepKey",
+      "looksLikeNoise",
+      "looksLikeStale"
+    ],
+    "src/lib/novel/planning/market-radar-store.ts": [
+      "MarketRadarError",
+      "buildMarketRadarContext",
+      "createEmptyMarketRadarStore",
+      "parseLocalMarketText",
+      "saveMarketRadarStore"
+    ],
+    "src/lib/novel/planning/narrative-echo-detector.ts": [
+      "NGRAM_OVERLAP_MIN",
+      "NarrativeEchoTracker",
+      "fnv1a32",
+      "ngramOverlap",
+      "sentenceNGramSignature"
+    ],
+    "src/lib/novel/planning/narrative-state.ts": [
+      "TEMPORAL_OPEN",
+      "characterView",
+      "declareVisibility",
+      "filterDeceasedObservers",
+      "inferLocationVisibility",
+      "observePublicDeclaration",
+      "retainLocatedInRelations",
+      "retainNarrativeDeclarations",
+      "retainNarrativeEvents",
+      "retainVisibilityDeclarations",
+      "saveNarrativeState",
+      "validateTemporalOrder"
+    ],
+    "src/lib/novel/planning/outline-find-protocol.ts": [
+      "formatTargetChapterLine"
+    ],
+    "src/lib/novel/planning/outline-generation.ts": [
+      "addOutlineFileToSourceList",
+      "buildOutlineRefinementContext",
+      "generateOutlineRefinementFiles",
+      "generateOutlineRefinementSectionFile"
+    ],
+    "src/lib/novel/planning/outline-import.ts": [
+      "importOutlineFolder"
+    ],
+    "src/lib/novel/planning/outline-multi-agent-adapter.ts": [
+      "buildInjectedSkillsBlock",
+      "filterReadOnlyOutlineMcpTools"
+    ],
+    "src/lib/novel/planning/outline-multi-agent-orchestrator.ts": [
+      "DEFAULT_OUTLINE_SUBAGENT_MERGE_MAX_CHARS",
+      "isSimpleOutlineTask",
+      "resumeOutlineMultiAgentWorkflow",
+      "validateOrchestratedOutlineIoContract",
+      "validateOutlineSubAgentPlan"
+    ],
+    "src/lib/novel/planning/outline-quality-check.ts": [
+      "extractChapterOutlineStatus",
+      "runChapterOutlineQualityCheck",
+      "runOutlineModelIoContractCheck",
+      "runVolumeOutlineQualityCheck"
+    ],
+    "src/lib/novel/planning/outline-result-protocol.ts": [
+      "parseOutlineSubAgentResult"
+    ],
+    "src/lib/novel/planning/outline-thrill-checkpoints.ts": [
+      "buildThrillOutlinePromptBlock",
+      "formatThrillSoftGateThinking",
+      "setThrillSoftGateAcknowledged",
+      "splitOutlineIntoChapters",
+      "summarizeThrillSoftGate",
+      "thrillResultsToReviewResults"
+    ],
+    "src/lib/novel/planning/outline-workbench.ts": [
+      "DEFAULT_OUTLINE_FOLDER_PATHS",
+      "LEGACY_OUTLINE_FOLDER_MIGRATIONS",
+      "formatChapterOutlineFileName",
+      "inferOutlineSaveTarget",
+      "isPathInsideOutlineRoot",
+      "planOutlineFileMove",
+      "sanitizeOutlineFileNamePart"
+    ],
+    "src/lib/novel/planning/plot-forecast.ts": [
+      "MAX_FUTURE_BRANCHES",
+      "MIN_FUTURE_BRANCHES",
+      "forecastBranches",
+      "forecastResultsToContextText"
+    ],
+    "src/lib/novel/planning/prefill.ts": [
+      "PLANNING_BLOCK_MARKER",
+      "buildPlanningPrefillBlock",
+      "isEmptyChapterPlanView"
+    ],
+    "src/lib/novel/planning/story-compass.ts": [
+      "retainStoryCompassOpenThreads"
+    ],
+    "src/lib/novel/planning/volume.ts": [
+      "advanceVolumeArc",
+      "createVolumeArcState",
+      "isVolumePage"
+    ],
+    "src/lib/novel/planning/world-blueprint.ts": [
+      "SUBDIR_TO_LAYER_TEST_EXPORT"
+    ],
+    "src/lib/novel/project-meta.ts": [
+      "updateNovelProjectStats"
+    ],
+    "src/lib/novel/projection-store.ts": [
+      "applyArrayFieldCaps",
+      "getStoreArrayFieldCaps",
+      "migrateTruthFileBackward"
+    ],
+    "src/lib/novel/review/arbiter-triage.ts": [
+      "buildHotFixRepairDirective",
+      "estimateCjkTokensBreakdown"
+    ],
+    "src/lib/novel/review/audit-taxonomy.ts": [
+      "ALL_GATE_KEYS",
+      "DEFAULT_REPAIR_SCOPE",
+      "DEFAULT_UPGRADE_THRESHOLD",
+      "GENRE_AUDIT_ACTIVATION",
+      "GENRE_REPAIR_SCOPE",
+      "GENRE_UPGRADE_THRESHOLDS",
+      "getDimensionsByGate",
+      "getGateDimensionCounts"
+    ],
+    "src/lib/novel/review/ced-report.ts": [
+      "estimateWordCount",
+      "mapFindingTypeToCedDimension"
+    ],
+    "src/lib/novel/review/continuity-overrides-store.ts": [
+      "createEmptyContinuityOverrideStore",
+      "saveContinuityOverrides"
+    ],
+    "src/lib/novel/review/deterministic-continuity-core-detectors.ts": [
+      "deriveSubplotLastSeenChapter",
+      "resolveDormantThreshold",
+      "resolveUnresolvedForeshadowingThreshold"
+    ],
+    "src/lib/novel/review/deterministic-continuity-denoise.ts": [
+      "CONTINUITY_CANONICAL_FAMILY",
+      "DEFAULT_DENOISE_CONFIG",
+      "fillCanonicalFamily",
+      "mergeContinuityFindings",
+      "suppressContinuityFindings"
+    ],
+    "src/lib/novel/review/deterministic-continuity-engine.ts": [
+      "CONTINUITY_CANONICAL_FAMILY",
+      "applyOverrides",
+      "classifyTimelineDriftSeverity",
+      "denoiseContinuityFindings",
+      "deriveSubplotLastSeenChapter",
+      "detectTimelineDrift",
+      "fillCanonicalFamily",
+      "isFindingDismissed",
+      "mergeContinuityFindings",
+      "resolveDormantThreshold",
+      "resolveUnresolvedForeshadowingThreshold",
+      "runContinuityEngine",
+      "suppressContinuityFindings"
+    ],
+    "src/lib/novel/review/dimension-review-adapter.ts": [
+      "DIMENSION_REVIEW_JSON_SCHEMA",
+      "DIM_TO_GATE_TYPE",
+      "DimParseError",
+      "MECHANICAL_SCORER_LABEL",
+      "buildDimensionReviewMessages",
+      "buildDimensionSpecificPromptSuffix",
+      "buildSharedDimensionReviewPrefix",
+      "deriveScoreVerdict",
+      "normalizeDimensionScore",
+      "settleDimensionsWithWarmup",
+      "validateDimensionScoreBand",
+      "verifyEvidenceCitations"
+    ],
+    "src/lib/novel/review/physical-continuity-extractor.ts": [
+      "filterPromptSecretKnowledge"
+    ],
+    "src/lib/novel/review/projection-audit.ts": [
+      "loadProjectionAuditLogs",
+      "matchesEvidenceSpanQuery",
+      "persistProjectionAuditLog"
+    ],
+    "src/lib/novel/review/repair-loop.ts": [
+      "TRIAD_MAX_REWORK",
+      "advanceChapterTriad",
+      "createChapterTriadState",
+      "triadDraftGate",
+      "triadPlanGate",
+      "triadReviewGate"
+    ],
+    "src/lib/novel/review/residual-campaign.ts": [
+      "RESIDUAL_CAMPAIGN_ORDER",
+      "RESIDUAL_FREEZE_CHAPTERS",
+      "RESIDUAL_PACING_REGRESSION_THRESHOLD",
+      "WAVE8_RESIDUAL_HOLD_MEDIANS",
+      "evaluateResidualKeep",
+      "isResidualCampaignChapter"
+    ],
+    "src/lib/novel/review/review-adapter.ts": [
+      "CORR108_LEGACY_ANTI_AI_REVIEW_TYPES",
+      "CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES",
+      "REVIEW_AGREEMENT_MIN_QUOTE_LEN",
+      "REVIEW_PAYLOAD_JSON_SCHEMA",
+      "REVIEW_PAYLOAD_TYPE_ENUM",
+      "REVIEW_STAGE_TIMEOUT_DEFAULT_MS",
+      "ReviewParseError",
+      "appendAuditFindings",
+      "buildCanonModalityContext",
+      "buildReviewPrompt",
+      "clampReviewStageTimeoutMs",
+      "computeReviewAgreement",
+      "evaluateReviewFindingsThroughRuleStack",
+      "normalizeForAgreement",
+      "parseReviewPayloadWithGate"
+    ],
+    "src/lib/novel/review/review-audit-triad.ts": [
+      "appendAuditFindings"
+    ],
+    "src/lib/novel/review/review-completion-gate.ts": [
+      "countLocatedFindings"
+    ],
+    "src/lib/novel/review/review-job-lifecycle.ts": [
+      "advanceReviewJobDone"
+    ],
+    "src/lib/novel/review/review-prompt-assembly.ts": [
+      "CORR108_LEGACY_ANTI_AI_REVIEW_TYPES",
+      "CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES",
+      "REVIEW_PAYLOAD_TYPE_ENUM",
+      "buildCanonModalityContext"
+    ],
+    "src/lib/novel/review/review-stage-runner.ts": [
+      "REVIEW_STAGE_TIMEOUT_DEFAULT_MS",
+      "ReviewParseError",
+      "parseReviewChunkResult",
+      "parseReviewPayloadWithGate"
+    ],
+    "src/lib/novel/review/revision-feedback.ts": [
+      "DEFAULT_REVISION_FEEDBACK_WINDOW_CONFIG",
+      "clearRevisionFeedback",
+      "getRevisionDirectives",
+      "loadRevisionFeedbackForProject",
+      "mergeRevisionFeedback",
+      "persistRevisionFeedbackForProject",
+      "setRevisionFeedbackForTesting",
+      "storeRevisionFeedback"
+    ],
+    "src/lib/novel/review/revision-verdict-guard.ts": [
+      "countGateBlockingIssues"
+    ],
+    "src/lib/novel/review/start-review-run.ts": [
+      "resolveReviewChapterTarget"
+    ],
+    "src/lib/novel/review/state-delta-light-check.ts": [
+      "HOOK_OPS",
+      "deriveHookOps",
+      "extractStateDeltaHeuristic",
+      "findCharacter",
+      "isCharacterDead",
+      "lightIssuesToReviewResults",
+      "parseStateDeltaStrict",
+      "parseStructuredStateDelta",
+      "resolveStateDeltaForDraft",
+      "runLightCheck"
+    ],
+    "src/lib/novel/review/trust-grader.ts": [
+      "TRUST_SEED_LOCK",
+      "dispositionOf",
+      "filterByTrust",
+      "gradeTrust",
+      "isRetrievable",
+      "lookupTrustGrade",
+      "synthesizeTrust",
+      "trustKeyOfPath",
+      "validateTrustThresholds"
+    ],
+    "src/lib/novel/skill-pack/pack-export.ts": [
+      "CREDENTIAL_KEY_PARTS",
+      "isCredentialLikeKey",
+      "stripCredentialKeys",
+      "stripCredentialLines"
+    ],
+    "src/lib/novel/skill-pack/pack-format.ts": [
+      "PACK_NAME_PATTERN",
+      "PACK_TOOL_CATEGORIES",
+      "PACK_TOOL_NAME_PATTERN",
+      "PACK_TRUST_LEVELS",
+      "formatIssuePath",
+      "isAllowedToolCategory",
+      "nbskillPackSchema",
+      "packPromptSpecSchema",
+      "packToolSpecSchema"
+    ],
+    "src/lib/novel/skill-pack/pack-import.ts": [
+      "importedSkillsOf",
+      "importedSkillsTargetFile"
+    ],
+    "src/lib/novel/skills/craft-preset-applier.ts": [
+      "CUSTOM_CRAFT_PRESETS_FILE",
+      "NOVEL_CONFIG_RELATIVE_FILE",
+      "PRESET_JOURNAL_FILE",
+      "findCraftPresetById",
+      "mergeFencedPresetHint",
+      "stripFencedPresetHint"
+    ],
+    "src/lib/novel/skills/novel-skill-hooks.ts": [
+      "NOVEL_SKILL_HOOKS_SCHEMA",
+      "registerNovelSkillHook",
+      "setNovelSkillHookRegistry"
+    ],
+    "src/lib/novel/skills/prompt-artifacts.ts": [
+      "PROMPT_ARTIFACT_SCHEMA",
+      "PromptArtifactRegistryError",
+      "artifactToEventRefs",
+      "bindGateRunLineage",
+      "comparePromptVersions",
+      "createPromptArtifactRegistry",
+      "lineageOfGateRunEvent",
+      "missingTestRefs",
+      "registerPromptArtifact",
+      "resolvePromptArtifact"
+    ],
+    "src/lib/novel/skills/prompt-injection-auditor.ts": [
+      "INJECTION_RULE_COUNT",
+      "formatInjectionAuditSummary"
+    ],
+    "src/lib/novel/skills/prompt-overrides-store.ts": [
+      "PROMPT_OVERRIDES_VERSION",
+      "PROMPT_OVERRIDE_IDS",
+      "applyPromptOverride",
+      "getPromptOverrideDescriptor",
+      "isPromptOverrideId",
+      "listPromptOverrideDescriptors",
+      "normalizePromptOverridesStore"
+    ],
+    "src/lib/novel/skills/prompt-registry.ts": [
+      "probeSlotCount",
+      "promptSceneOf"
+    ],
+    "src/lib/novel/skills/runtime-skill-resolver.ts": [
+      "UNTRUSTED_PROJECT_SKILL_TAG",
+      "escapeUntrustedSkillDelimiterTags",
+      "mapRuntimeStageToTaskKey",
+      "wrapUntrustedProjectSkillBlock"
+    ],
+    "src/lib/novel/skills/skill-bundle-client.ts": [
+      "SKILL_BUNDLE_ALLOWED_EXTENSIONS",
+      "SKILL_BUNDLE_EXECUTABLE_EXTENSIONS",
+      "SKILL_BUNDLE_MAX_BYTES",
+      "SKILL_BUNDLE_MAX_ENTRIES",
+      "SKILL_BUNDLE_SCHEMA",
+      "SKILL_BUNDLE_SCHEMA_VERSION",
+      "hasExecutableExtension",
+      "isAllowedBundleEntry",
+      "validateBundleEntryName",
+      "validateManifestShape"
+    ],
+    "src/lib/novel/skills/skill-library.ts": [
+      "filterUserSkills"
+    ],
+    "src/lib/novel/skills/skill-md-exporter.ts": [
+      "SKILL_MD_SCHEMA_ID",
+      "parseSkillMdDocument"
+    ],
+    "src/lib/novel/skills/skill-route-registry.ts": [
+      "CHAPTER_OUTLINE_SUPPORT_SKILLS",
+      "SKILL_ROUTE_DEFINITIONS",
+      "collectExplicitSkills",
+      "findSkillRouteByAlias",
+      "getOutlineSkillNames",
+      "getSkillRouteSkillNames",
+      "getWritingSkillNames",
+      "hasExplicitReferenceId",
+      "resolveAvailableSkillsByNames",
+      "resolveDraftRoute",
+      "uniqueSkillsById"
+    ],
+    "src/lib/novel/skills/skill-route.ts": [
+      "filterSkillsForSkillRoute",
+      "filterSkillsForSkillRoutes",
+      "resolveOutlineTopicSkillRoutes"
+    ],
+    "src/lib/novel/skills/user-skill-store.ts": [
+      "PROJECT_ROOT_TOKEN"
+    ],
+    "src/lib/novel/skills/writer-depth-profiles.ts": [
+      "WRITER_CORE_CAPABILITY_KEYS",
+      "getWriterDepthProfile"
+    ],
+    "src/lib/novel/skills/writing-style-store.ts": [
+      "saveWritingStyleStore"
+    ],
+    "src/lib/novel/story-simulation/framework-binding.ts": [
+      "buildBindingContext",
+      "computeFrameworkSignature",
+      "createBranchCanonBinding",
+      "pruneStaleBranchBindings",
+      "saveBranchCanonBindings"
+    ],
+    "src/lib/novel/story-simulation/simulation-agent-decision.ts": [
+      "MAX_SIMULATION_ROUNDS_PER_NODE"
+    ],
+    "src/lib/novel/story-simulation/simulation-engine.ts": [
+      "agentDecideAndActWithReact",
+      "generateRandomEvent",
+      "isNodeGoalReached",
+      "isNodeGoalReachedWithEmbedding"
+    ],
+    "src/lib/novel/story-simulation/simulation-event-pipeline.ts": [
+      "computeImpacts",
+      "determineObservableBy",
+      "nextEventId"
+    ],
+    "src/lib/novel/telemetry/main-control-trace.ts": [
+      "MAIN_CONTROL_TRACE",
+      "toWorkflowToolCalls",
+      "traceSnapshotPath"
+    ],
+    "src/lib/novel/telemetry/module-heat-persist.ts": [
+      "MODULE_HEAT_SNAPSHOT",
+      "heatSnapshotPath"
+    ],
+    "src/lib/novel/telemetry/module-heat.ts": [
+      "withModuleHeat"
+    ],
+    "src/lib/novel/tools/diagnostic-bundle.ts": [
+      "NOVEL_DIAGNOSTIC_BUNDLE_SCHEMA",
+      "redactDiagnosticString"
+    ],
+    "src/lib/novel/tools/diff.ts": [
+      "computeLcsDiff"
+    ],
+    "src/lib/novel/tools/inspector-query.ts": [
+      "getCachedInspectorFindings",
+      "getCachedInspectorReviewBlock"
+    ],
+    "src/lib/novel/tools/module-atlas.ts": [
+      "moduleEdges",
+      "moduleStageLabel"
+    ],
+    "src/lib/novel/tools/ollama-slm-adapter.ts": [
+      "detectOllamaSlmStatus",
+      "screenDraftWithRuleFallback",
+      "screenDraftWithSlm"
+    ],
+    "src/lib/novel/tools/soul-doc.ts": [
+      "SOUL_DOC_FILENAME"
+    ],
+    "src/lib/novel/tools/sync-client.ts": [
+      "CONFLICT_DEFAULT_RESOLUTION",
+      "CONFLICT_PREFIX",
+      "CREDENTIAL_REF_PREFIX",
+      "FORBIDDEN_REMOTE_SEGMENTS",
+      "LOCAL_SYNC_ENDPOINT",
+      "SYNC_CONFIG_FILE",
+      "SYNC_CONFIG_KEYS",
+      "SYNC_JOURNAL_FILE",
+      "conflictFileName",
+      "decidePull",
+      "isRemoteKeyAllowed"
+    ],
+    "src/lib/novel/tools/visual-lineage.ts": [
+      "VISUAL_ASSET_LINEAGE_SCHEMA",
+      "VisualLineageError"
+    ],
+    "src/lib/novel/tools/work-heatmap-projection.ts": [
+      "WORK_HEATMAP_DEFAULT_BUCKET_MS",
+      "WORK_HEATMAP_MAX_BUCKETS",
+      "WORK_HEATMAP_NOT_APPLICABLE",
+      "parseTimestamp"
+    ],
+    "src/lib/persist.ts": [
+      "__resetPersistCachesForTest",
+      "__resetPersistCorruptionGuardsForTest"
+    ],
+    "src/lib/project-config-gc.ts": [
+      "PER_PROJECT_CONFIG_MAP_KEYS",
+      "scheduledImportKeysForPath"
+    ],
+    "src/lib/project-identity.ts": [
+      "getProjectIdByPath"
+    ],
+    "src/lib/project-mutex.ts": [
+      "__resetProjectLocksForTesting"
+    ],
+    "src/lib/project-reset-registry.ts": [
+      "hasActiveProjectSession",
+      "resetProjectResetRegistryForTest",
+      "shouldSkipColdStartReset"
+    ],
+    "src/lib/prompt-cache-key.ts": [
+      "POOL_B_CACHE_SCOPE",
+      "hashStableCacheInput"
+    ],
+    "src/lib/proxy-config.ts": [
+      "DEFAULT_BYPASS_LIST",
+      "DEFAULT_PROXY_CONFIG",
+      "buildNoProxyValue",
+      "isProxyActive"
+    ],
+    "src/lib/quality/golden-baseline.ts": [
+      "GATE_PRIORITY",
+      "probeDrift",
+      "verifyStructural"
+    ],
+    "src/lib/reasoning-detector.ts": [
+      "countReasoningCharsInLine",
+      "extractReasoningTextFromLine"
+    ],
+    "src/lib/reasoning-replay-debug.ts": [
+      "formatReasoningReplayRiskForError",
+      "isReasoningContentRequiredError",
+      "setReasoningReplayDebugEnabled",
+      "summarizeReasoningReplayRisk"
+    ],
+    "src/lib/reasoning-retry.ts": [
+      "hasUnreplayableToolAssistantReasoning",
+      "stripEmptyReasoningContent"
+    ],
+    "src/lib/reference/providers.ts": [
+      "ALL_REFERENCE_PROVIDERS",
+      "chapterProvider",
+      "characterProvider",
+      "settingProvider"
+    ],
+    "src/lib/reference/resolve.ts": [
+      "chineseNumberToInt",
+      "scoreCandidate"
+    ],
+    "src/lib/reference/search.ts": [
+      "REFERENCE_CACHE_TTL_MS",
+      "REFERENCE_SECTION_CAP",
+      "clearReferenceCache",
+      "formatReferenceSection",
+      "searchReferences"
+    ],
+    "src/lib/rerank-api.ts": [
+      "isDirectRerankEndpoint",
+      "resolveDirectRerankUrl"
+    ],
+    "src/lib/rerank.ts": [
+      "RANK_SCORE_PROVIDERS",
+      "invalidateRerankCache",
+      "isRerankEnabled",
+      "rerankCandidatesWithMeta"
+    ],
+    "src/lib/reset-project-state.ts": [
+      "resetProjectStores"
+    ],
+    "src/lib/review-rewrite-plan.ts": [
+      "buildReviewRewritePlanMessages"
+    ],
+    "src/lib/search.ts": [
+      "invalidateWikiSearchCache"
+    ],
+    "src/lib/secret-client.ts": [
+      "CREDENTIAL_REF_PREFIX",
+      "DEFAULT_SECRET_DOMAIN",
+      "defaultCredentialAccount",
+      "githubCredentialRef",
+      "githubSecretDelete",
+      "githubSecretPut"
+    ],
+    "src/lib/settings-model-test.ts": [
+      "normalizeModelTestError"
+    ],
+    "src/lib/source-lifecycle.ts": [
+      "deleteSourceFile",
+      "deleteSourceFolder",
+      "folderContextForSourcePath",
+      "importSourceFiles",
+      "importSourceFolder"
+    ],
+    "src/lib/source-watch-config.ts": [
+      "SOURCE_WATCH_FILE_TYPE_GROUPS",
+      "getSourceWatchExtension",
+      "hasHiddenPathSegment"
+    ],
+    "src/lib/sources-merge.ts": [
+      "mergeSourcesIntoContent",
+      "mergeSourcesLists"
+    ],
+    "src/lib/sources-tree-delete.ts": [
+      "decideDeleteClick"
+    ],
+    "src/lib/stable-prefix.ts": [
+      "CHAT_BASE_FIELD_ORDER",
+      "CHAT_INTENT_FIELD_ORDER",
+      "CONTINUE_UNFINISHED_FIELD_ORDER",
+      "CONTINUE_UNFINISHED_ROLE_DIRECTIVE",
+      "PROJECT_CANON_POOL_FIELD_ORDER",
+      "STABLE_PREFIX_FIELD_ORDER",
+      "STABLE_PREFIX_FORMAT_HINT",
+      "STABLE_PREFIX_TEXT_BASELINE",
+      "STABLE_PREFIX_VERSION",
+      "STABLE_PREFIX_VERSIONED_TEXTS",
+      "STABLE_SKILL_SECTION_HEADER",
+      "buildChatStablePrefix",
+      "buildStableAnswerRules",
+      "buildStableChapterOutputRules",
+      "buildStablePrefix",
+      "buildStablePrefixTraceFields",
+      "buildStableRoleDirective",
+      "canonicalizeStablePrefix",
+      "hashProjectCanonPool",
+      "hashStablePrefix"
+    ],
+    "src/lib/sweep-reviews.ts": [
+      "extractJsonObject"
+    ],
+    "src/lib/tauri-fetch.ts": [
+      "createRustSafeHttpFetch",
+      "resetHttpFetchForTests",
+      "setAllowHttpLoopbackForTests",
+      "withUrlGuard"
+    ],
+    "src/lib/theme-utils.ts": [
+      "getSystemTheme",
+      "resolveEffectiveTheme"
+    ],
+    "src/lib/toast.tsx": [
+      "setToastApi",
+      "useToast"
+    ],
+    "src/lib/token-estimator.ts": [
+      "IMAGE_BLOCK_TOKEN_ESTIMATE",
+      "buildAnthropicCountTokensRequest",
+      "buildGoogleCountTokensRequest",
+      "estimateMessageTokens",
+      "parseCountTokensResponse"
+    ],
+    "src/lib/user-memory/injector.ts": [
+      "calibrateReviewFromPreferences",
+      "getEffectiveDimensionWeights",
+      "getEffectiveSeverityDeductions"
+    ],
+    "src/lib/user-memory/rules-weight.ts": [
+      "applyUserWeightsToRules",
+      "buildDeAiWeightsFromPreferences",
+      "mapPreferenceToDeAiCategory"
+    ],
+    "src/lib/user-memory/session.ts": [
+      "createTestStore",
+      "ensureUserMemoryFile",
+      "invalidateUserMemoryCache",
+      "saveUserMemoryForProject",
+      "updatePreferenceForProject"
+    ],
+    "src/lib/user-memory/store.ts": [
+      "findPreferenceByKey"
+    ],
+    "src/lib/user-memory/types.ts": [
+      "PREFERENCE_CATEGORIES",
+      "USER_MEMORY_SCHEMA_VERSION",
+      "createPreference"
+    ],
+    "src/lib/utils.ts": [
+      "clearRecentLogs",
+      "getRecentLogs"
+    ],
+    "src/lib/vector-index-filter.ts": [
+      "DEFAULT_MATRYOSHKA_DIM",
+      "isVectorIndexablePath"
+    ],
+    "src/lib/vision-caption.ts": [
+      "CAPTION_PROMPT",
+      "buildCaptionPromptWithContext"
+    ],
+    "src/lib/visual-theme-palette.ts": [
+      "readVisualThemePalette",
+      "resetVisualThemePaletteCache"
+    ],
+    "src/lib/web-research.ts": [
+      "deriveWebResearchQuery",
+      "extractWebUrls",
+      "htmlToPlainText"
+    ],
+    "src/lib/web-store.ts": [
+      "resetWebStoreCacheForTests"
+    ],
+    "src/lib/wiki-filename.ts": [
+      "makeQueryFileName",
+      "makeQuerySlug"
+    ],
+    "src/lib/wiki-fts-sync.ts": [
+      "clearWikiFtsSyncFailures",
+      "getWikiFtsSyncFailures",
+      "getWikiFtsSyncStats",
+      "retryFailedWikiFtsSync"
+    ],
+    "src/lib/wiki-graph.ts": [
+      "extractRelationLinks"
+    ],
+    "src/lib/wiki-page-resolver.ts": [
+      "findInTreeByName"
+    ],
+    "src/lib/wiki-type-style.ts": [
+      "FALLBACK_TYPE_STYLE",
+      "WIKI_TYPE_STYLES"
+    ],
+    "src/lib/wikilink-index.ts": [
+      "clearWikilinkPreviewCache",
+      "extractContextSnippet"
+    ],
+    "src/lib/workspace-layout.ts": [
+      "isWorkspaceView"
+    ],
+    "src/lib/writing-wake-lock.ts": [
+      "acquireWakeLock",
+      "releaseWakeLock",
+      "withWakeLock"
+    ],
+    "src/stores/antigravity-acp-session-persistence.ts": [
+      "ACP_EXTRA_MCP_NAMES_STORAGE_KEY",
+      "ACP_SLOT_SESSIONS_STORAGE_KEY",
+      "clearPersistedAcpSlotSessions",
+      "normalizePersistedWorkspaceKey"
+    ],
+    "src/stores/antigravity-acp-store-helpers.ts": [
+      "STDERR_LOG_LIMIT"
+    ],
+    "src/stores/antigravity-acp-store.ts": [
+      "STDERR_LOG_LIMIT",
+      "disposeAcpEventListener",
+      "flushAcpPendingTextDeltas",
+      "isDraftChapterWriteTool"
+    ],
+    "src/stores/chat-store.ts": [
+      "flushStreamTokens",
+      "resetPendingStreamBuffers"
+    ],
+    "src/stores/module-heat-store.ts": [
+      "FLUSH_TICK_MS",
+      "shouldFlushHeat"
+    ],
+    "src/stores/outline-chat-store.ts": [
+      "resetOutlineChatStreamBuffers"
+    ],
+    "src/stores/store-config-slices.ts": [
+      "selectSourceWatchSlice"
+    ],
+    "src/stores/story-simulation-store.ts": [
+      "calculateBranchScore"
+    ],
+    "src/stores/wiki-store.ts": [
+      "DEFAULT_NOVEL_CONFIG",
+      "DEFAULT_RERANK_CONFIG",
+      "confirmDiscardSettingsDraft"
+    ]
+  }
+}

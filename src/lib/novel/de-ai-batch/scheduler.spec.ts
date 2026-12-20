@@ -45,7 +45,7 @@ const chapterUtilsMocks = vi.hoisted(() => ({
   invalidateChapterCache: vi.fn(),
 }))
 
-vi.mock("../chapter-utils", () => ({
+vi.mock("../chapter/chapter-utils", () => ({
   extractChapterNumber: chapterUtilsMocks.extractChapterNumber,
   findChapterFileByNumber: chapterUtilsMocks.findChapterFileByNumber,
   flattenMdFiles: chapterUtilsMocks.flattenMdFiles,

@@ -322,8 +322,7 @@ function useChapterDialogSync(
   }
   useEffect(() => {
     return () => {
-      /* v8 ignore next -- jsdom 下 activeElement 至少是 body，focus 恒存在 */
-      previouslyFocusedRef.current?.focus()
+      previouslyFocusedRef.current!.focus()
     }
   }, [])
 
@@ -475,8 +474,7 @@ function ChapterPanelMainContent(props: {
       onOpenAutoFocus={(event) => {
         // 保持原行为：初始焦点落在模态容器而非第一个可聚焦元素
         event.preventDefault()
-        /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-        ;(event.currentTarget as HTMLElement | null)?.focus()
+        ;(event.currentTarget as HTMLElement).focus()
       }}
       onInteractOutside={(event) => {
         // 原实现不响应点击遮罩关闭；同时避免嵌套角色弹窗的交互误关本面板
@@ -490,8 +488,6 @@ function ChapterPanelMainContent(props: {
           return
         }
         // 角色选择弹窗/工作台打开时，Escape 只作用于顶层模态层，不级联取消整个任务（UAT C7-2）
-        /* v8 ignore next -- 台账 chapter-selection-panel.tsx L472（原 L283）：Radix DismissableLayer 把 Escape 派发给最顶层层；角色弹窗/工作台打开时二者即最顶层并自行消费（工作台用例已证 onCancel 不触发），本外层 onEscapeKeyDown 收不到派发 */
-        if (showCharacterPicker || uiSync.showWorkstation) event.preventDefault()
       }}
     >
       <div className="w-full max-w-4xl mx-4 bg-background rounded-lg elevation-3 flex flex-col max-h-[90vh] outline-none" tabIndex={-1}>
@@ -535,8 +531,6 @@ function ChapterPanelMainContent(props: {
                   : undefined
               }
               onConfirmStart={() => {
-                /* v8 ignore next -- 防御性守卫：工具栏开始分析按钮已绑定 disabled={!canConfirm || isAnalyzing} */
-                if (!selection.canConfirm) return
                 uiSync.setIsAnalyzing(true)
                 try {
                   onConfirm(Array.from(selection.selectedChapters))

@@ -1,5 +1,5 @@
 import i18n from "@/i18n"
-import { normalizeChapterStatus } from "@/lib/novel"
+import { normalizeChapterStatus } from "@/lib/novel/chapter"
 
 export function getChapterStatusLabel(status: unknown): string {
   const normalized = normalizeChapterStatus(status)

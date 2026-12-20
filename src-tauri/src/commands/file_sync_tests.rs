@@ -1,0 +1,716 @@
+use super::*;
+use crate::commands::file_sync_watch::wildcard_match;
+
+fn temp_root(name: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("llm-wiki-file-sync-{name}-{stamp}"));
+    fs::create_dir_all(root.join("raw/sources")).unwrap();
+    root
+}
+
+fn default_watch_config() -> SourceWatchConfig {
+    SourceWatchConfig::default()
+}
+
+#[test]
+fn md5_detects_same_size_content_changes() {
+    let root = temp_root("same-size");
+    let rel = "raw/sources/a.md";
+    fs::write(root.join(rel), "aaaa").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    enqueue_rescan_changes(&root, "p1", &default_watch_config()).unwrap();
+    let first = read_queue(&root).unwrap().tasks[0].clone();
+    apply_task_to_snapshot(&root, &first).unwrap();
+    write_queue(
+        &root,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![],
+        },
+    )
+    .unwrap();
+
+    fs::write(root.join(rel), "bbbb").unwrap();
+    enqueue_paths(&root, "p1", BTreeSet::from([rel.to_string()])).unwrap();
+    let queue = read_queue(&root).unwrap();
+
+    assert_eq!(queue.tasks.len(), 1);
+    assert_eq!(queue.tasks[0].kind, FileChangeKind::Modified);
+    assert_ne!(queue.tasks[0].hash_before, queue.tasks[0].hash_after);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn repeated_changes_upsert_one_pending_task() {
+    let root = temp_root("dedupe");
+    let rel = "raw/sources/a.md";
+    fs::write(root.join(rel), "one").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    enqueue_paths(&root, "p1", BTreeSet::from([rel.to_string()])).unwrap();
+    fs::write(root.join(rel), "two").unwrap();
+    enqueue_paths(&root, "p1", BTreeSet::from([rel.to_string()])).unwrap();
+
+    let queue = read_queue(&root).unwrap();
+    assert_eq!(queue.tasks.len(), 1);
+    assert_eq!(queue.tasks[0].status, FileChangeStatus::Pending);
+    assert_eq!(queue.tasks[0].path, rel);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn directory_delete_expands_snapshot_children() {
+    let root = temp_root("dir-delete");
+    let a = "raw/sources/folder/a.md";
+    let b = "raw/sources/folder/b.md";
+    fs::create_dir_all(root.join("raw/sources/folder")).unwrap();
+    fs::write(root.join(a), "a").unwrap();
+    fs::write(root.join(b), "b").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    sync_snapshot_paths(&root, BTreeSet::from([a.to_string(), b.to_string()])).unwrap();
+    fs::remove_dir_all(root.join("raw/sources/folder")).unwrap();
+
+    let mut rels = BTreeSet::new();
+    let snapshot = read_snapshot(&root).unwrap();
+    let config = default_watch_config();
+    let rules = SourceWatchRules::new(&config);
+    collect_known_paths(
+        &root,
+        &root.join("raw/sources/folder"),
+        &snapshot,
+        &mut rels,
+        &rules,
+    );
+
+    assert_eq!(rels, BTreeSet::from([a.to_string(), b.to_string()]));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn prefix_rescan_detects_raw_source_mount_style_changes() {
+    let root = temp_root("prefix-rescan");
+    let old = "raw/sources/old.md";
+    let new = "raw/sources/new.md";
+    fs::write(root.join(old), "old").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    sync_snapshot_paths(&root, BTreeSet::from([old.to_string()])).unwrap();
+    fs::remove_file(root.join(old)).unwrap();
+    fs::write(root.join(new), "new").unwrap();
+
+    enqueue_rescan_changes_for_prefixes(&root, "p1", &["raw/sources"], &default_watch_config())
+        .unwrap();
+    let queue = read_queue(&root).unwrap();
+    let by_path = queue
+        .tasks
+        .iter()
+        .map(|task| (task.path.as_str(), task.kind.clone()))
+        .collect::<BTreeMap<_, _>>();
+
+    assert_eq!(by_path.get(old), Some(&FileChangeKind::Deleted));
+    assert_eq!(by_path.get(new), Some(&FileChangeKind::Created));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn app_written_paths_update_snapshot_without_queueing() {
+    let root = temp_root("app-write");
+    let rel = "raw/sources/a.md";
+    let path = root.join(rel);
+    fs::write(&path, "old").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    sync_snapshot_paths(&root, BTreeSet::from([rel.to_string()])).unwrap();
+    fs::write(&path, "new").unwrap();
+    mark_app_write_path(&path);
+
+    let mut app_written_rels = BTreeSet::new();
+    let snapshot = read_snapshot(&root).unwrap();
+    if is_app_write_ignored(&path) {
+        let config = default_watch_config();
+        let rules = SourceWatchRules::new(&config);
+        collect_known_paths(&root, &path, &snapshot, &mut app_written_rels, &rules);
+    }
+    sync_snapshot_paths(&root, app_written_rels).unwrap();
+
+    let queue = read_queue(&root).unwrap();
+    let snapshot = read_snapshot(&root).unwrap();
+    assert!(queue.tasks.is_empty());
+    assert_eq!(
+        snapshot.files.get(rel).and_then(|m| m.hash.clone()),
+        read_meta(&root, rel).unwrap().and_then(|m| m.hash)
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn retry_limit_keeps_failed_task_failed_on_new_changes() {
+    let root = temp_root("retry-limit");
+    let rel = "raw/sources/a.md";
+    fs::write(root.join(rel), "one").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    let mut queue = FileChangeQueue {
+        version: 1,
+        tasks: vec![FileChangeTask {
+            id: "t1".into(),
+            project_id: "p1".into(),
+            path: rel.into(),
+            kind: FileChangeKind::Modified,
+            status: FileChangeStatus::Failed,
+            hash_before: None,
+            hash_after: None,
+            size: None,
+            mtime_ms: None,
+            created_at: 1,
+            updated_at: 1,
+            retry_count: MAX_RETRY_COUNT,
+            error: Some("failed".into()),
+            needs_rerun: false,
+        }],
+    };
+    upsert_task(
+        &mut queue,
+        "p1",
+        rel,
+        FileChangeKind::Modified,
+        None,
+        read_meta(&root, rel).unwrap(),
+        now_ms(),
+    );
+
+    assert_eq!(queue.tasks.len(), 1);
+    assert_eq!(queue.tasks[0].status, FileChangeStatus::Failed);
+    assert_eq!(queue.tasks[0].retry_count, MAX_RETRY_COUNT);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn watch_rules_exclude_temporary_and_app_dirs() {
+    let config = default_watch_config();
+    let rules = SourceWatchRules::new(&config);
+    assert!(should_watch_rel("raw/sources/document.docx", &rules));
+    assert!(should_watch_rel("wiki/concepts/topic.md", &rules));
+    assert!(!should_watch_rel(
+        ".llm-wiki/file-change-queue.json",
+        &rules
+    ));
+    assert!(!should_watch_rel("raw/sources/~$Document.docx", &rules));
+    assert!(!should_watch_rel(
+        "raw/sources/.~lock.Document.odt#",
+        &rules
+    ));
+    assert!(!should_watch_rel("raw/sources/Thumbs.db", &rules));
+    assert!(!should_watch_rel("raw/sources/desktop.ini", &rules));
+    assert!(!should_watch_rel("raw/sources/download.crdownload", &rules));
+    assert!(!should_watch_rel(".vscode/settings.json", &rules));
+    assert!(!should_watch_rel("wiki/media/image.png", &rules));
+}
+
+#[test]
+fn source_watch_config_filters_raw_source_extensions_and_dirs() {
+    let config = SourceWatchConfig {
+        include_extensions: vec!["md".into(), "pdf".into()],
+        exclude_dirs: vec!["drafts".into(), "subdir/drafts".into()],
+        exclude_globs: vec!["*.private.*".into()],
+        ..SourceWatchConfig::default()
+    };
+    let config = normalize_source_watch_config(Some(config));
+    let rules = SourceWatchRules::new(&config);
+
+    assert!(should_watch_rel("raw/sources/final.md", &rules));
+    assert!(!should_watch_rel("raw/sources/data.json", &rules));
+    assert!(!should_watch_rel("raw/sources/drafts/final.md", &rules));
+    assert!(!should_watch_rel(
+        "raw/sources/subdir/drafts/final.md",
+        &rules
+    ));
+    assert!(!should_watch_rel("raw/sources/report.private.md", &rules));
+    assert!(should_watch_rel("wiki/index.md", &rules));
+}
+
+#[test]
+fn source_watch_config_skips_oversized_raw_sources() {
+    let root = temp_root("max-size");
+    let rel = "raw/sources/large.md";
+    fs::write(root.join(rel), vec![b'x'; 2 * 1024 * 1024]).unwrap();
+    let config = SourceWatchConfig {
+        max_file_size_mb: 1,
+        ..SourceWatchConfig::default()
+    };
+    let config = normalize_source_watch_config(Some(config));
+    let rules = SourceWatchRules::new(&config);
+
+    assert_eq!(
+        relative_watch_path(&root, &root.join(rel), &rules, None),
+        None
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn source_watch_defaults_are_loaded_from_shared_json_and_tolerate_missing_fields() {
+    let default = SourceWatchConfig::default();
+    assert!(default.include_extensions.contains(&"md".to_string()));
+    assert!(default.exclude_dirs.contains(&".git".to_string()));
+
+    let partial: SourceWatchConfig =
+        serde_json::from_str(r#"{"enabled":false,"includeExtensions":["md"]}"#).unwrap();
+    assert!(!partial.enabled);
+    assert!(partial.auto_ingest);
+    assert!(partial.exclude_dirs.contains(&".git".to_string()));
+}
+
+#[test]
+fn wildcard_match_is_unicode_character_based() {
+    assert!(wildcard_match("?稿.md", "草稿.md"));
+    assert!(wildcard_match("草*.md", "草稿文件.md"));
+    assert!(!wildcard_match("??.md", "草稿文件.md"));
+}
+
+#[test]
+fn normalize_rel_path_tolerates_current_dir_segments() {
+    let path = Path::new("raw").join(".").join("sources").join("doc.md");
+    assert_eq!(
+        normalize_rel_path(&path),
+        Some("raw/sources/doc.md".to_string())
+    );
+}
+
+#[test]
+fn queue_lock_recovers_after_poison() {
+    let root = temp_root("poison");
+    let lock = queue_lock_for(&root);
+    let _ = std::thread::spawn(move || {
+        let _guard = lock.lock().unwrap();
+        panic!("poison file sync lock");
+    })
+    .join();
+
+    let result = with_queue_lock(&root, || Ok(42));
+    assert_eq!(result.unwrap(), 42);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn concurrent_enqueue_paths_do_not_drop_tasks() {
+    let root = temp_root("concurrent");
+    ensure_sync_dir(&root).unwrap();
+    let mut handles = Vec::new();
+    for i in 0..16 {
+        let root = root.clone();
+        let rel = format!("raw/sources/{i}.md");
+        fs::write(root.join(&rel), format!("content {i}")).unwrap();
+        handles.push(std::thread::spawn(move || {
+            enqueue_paths(&root, "p1", BTreeSet::from([rel])).unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    let queue = with_queue_lock(&root, || read_queue(&root)).unwrap();
+    assert_eq!(queue.tasks.len(), 16);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn path_key_is_stable_after_leaf_deletion() {
+    let root = temp_root("path-key");
+    let path = root.join("raw/sources/a.md");
+    fs::write(&path, "content").unwrap();
+    let before = path_key(&path);
+    fs::remove_file(&path).unwrap();
+    let after = path_key(&path);
+
+    assert_eq!(before, after);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_path_key_is_case_insensitive() {
+    assert_eq!(
+        normalize_path_key(Path::new(r"C:\Proj\raw\sources\File.md")),
+        normalize_path_key(Path::new(r"c:\proj\RAW\sources\file.md"))
+    );
+}
+
+#[test]
+fn process_queue_updates_snapshot_and_removes_done_tasks() {
+    let root = temp_root("process-e2e");
+    let rel = "raw/sources/a.md";
+    fs::write(root.join(rel), "content").unwrap();
+
+    ensure_sync_dir(&root).unwrap();
+    enqueue_paths(&root, "p1", BTreeSet::from([rel.to_string()])).unwrap();
+
+    let mut queue_emits = 0;
+    let mut changed_emits = 0;
+    process_queue_inner(
+        &root,
+        "p1",
+        |_| queue_emits += 1,
+        |tasks| {
+            if !tasks.is_empty() {
+                changed_emits += 1;
+            }
+        },
+    )
+    .unwrap();
+
+    let queue = with_queue_lock(&root, || read_queue(&root)).unwrap();
+    let snapshot = with_queue_lock(&root, || read_snapshot(&root)).unwrap();
+    assert!(queue.tasks.is_empty());
+    assert!(snapshot.files.contains_key(rel));
+    assert!(queue_emits >= 1);
+    assert_eq!(changed_emits, 1);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn process_queue_flushes_changed_tasks_before_returning_error() {
+    let root = temp_root("flush-on-error");
+    ensure_sync_dir(&root).unwrap();
+    let rels = (0..26)
+        .map(|i| {
+            let rel = format!("raw/sources/{i}.md");
+            fs::write(root.join(&rel), format!("content {i}")).unwrap();
+            rel
+        })
+        .collect::<BTreeSet<_>>();
+    enqueue_paths(&root, "p1", rels).unwrap();
+
+    let snapshot_path = root.join(SNAPSHOT_FILE);
+    let mut queue_emits = 0;
+    let mut changed_count = 0;
+    let result = process_queue_inner(
+        &root,
+        "p1",
+        |_| {
+            queue_emits += 1;
+            if queue_emits == 2 {
+                fs::remove_file(&snapshot_path).unwrap();
+                fs::create_dir_all(&snapshot_path).unwrap();
+            }
+        },
+        |tasks| changed_count += tasks.len(),
+    );
+
+    assert!(result.is_err());
+    assert_eq!(changed_count, QUEUE_EMIT_EVERY);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn should_descend_dir_prunes_ignored_trees_and_batched_queue_reuses_hash() {
+    let root = temp_root("prune-and-batch");
+    let config = normalize_source_watch_config(Some(SourceWatchConfig {
+        exclude_dirs: vec!["drafts".into(), "node_modules".into()],
+        ..SourceWatchConfig::default()
+    }));
+    let rules = SourceWatchRules::new(&config);
+
+    assert!(should_descend_dir(&root, &root, &rules));
+    assert!(should_descend_dir(&root, &root.join("QM"), &rules));
+    assert!(should_descend_dir(&root, &root.join("QM/chapters"), &rules));
+    assert!(should_descend_dir(&root, &root.join("wiki"), &rules));
+    assert!(should_descend_dir(&root, &root.join("raw"), &rules));
+    assert!(should_descend_dir(&root, &root.join("raw/sources"), &rules));
+    assert!(should_descend_dir(
+        &root,
+        &root.join("raw/sources/valid"),
+        &rules
+    ));
+
+    assert!(!should_descend_dir(&root, &root.join(".git"), &rules));
+    assert!(!should_descend_dir(&root, &root.join(".hidden"), &rules));
+    assert!(!should_descend_dir(
+        &root,
+        &root.join(".niko-buddy"),
+        &rules
+    ));
+    assert!(!should_descend_dir(&root, &root.join("QM/media"), &rules));
+    assert!(!should_descend_dir(&root, &root.join("wiki/media"), &rules));
+    assert!(!should_descend_dir(
+        &root,
+        &root.join("raw/sources/node_modules"),
+        &rules
+    ));
+    assert!(!should_descend_dir(
+        &root,
+        &root.join("raw/sources/drafts"),
+        &rules
+    ));
+    assert!(!should_descend_dir(&root, &root.join("unrelated"), &rules));
+
+    // 2s racy-mtime 窗口内不得复用旧 hash_after（必须重算真实 MD5）；超出窗口且稳定时复用入队哈希。
+    let reuse_rel = "raw/sources/reuse.md";
+    let reuse_full = root.join(reuse_rel);
+    fs::write(&reuse_full, "reuse-body").unwrap();
+    let fast_fresh = read_meta_fast(&root, reuse_rel).unwrap().unwrap();
+    let racy_task = FileChangeTask {
+        id: "reuse-racy".into(),
+        project_id: "p1".into(),
+        path: reuse_rel.into(),
+        kind: FileChangeKind::Created,
+        status: FileChangeStatus::Processing,
+        hash_before: None,
+        hash_after: Some("sentinel-cached-md5".into()),
+        size: Some(fast_fresh.size),
+        mtime_ms: Some(fast_fresh.mtime_ms),
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        retry_count: 0,
+        error: None,
+        needs_rerun: false,
+    };
+    let rehashed = resolve_task_meta_reuse_or_hash(&root, &racy_task)
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        rehashed.hash.as_deref(),
+        Some("sentinel-cached-md5"),
+        "2s racy 窗口内必须重算真实 MD5 而非复用缓存哈希"
+    );
+
+    let old_time = std::time::SystemTime::now() - Duration::from_secs(5);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&reuse_full)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let fast = read_meta_fast(&root, reuse_rel).unwrap().unwrap();
+    let sentinel_task = FileChangeTask {
+        id: "reuse-1".into(),
+        project_id: "p1".into(),
+        path: reuse_rel.into(),
+        kind: FileChangeKind::Created,
+        status: FileChangeStatus::Processing,
+        hash_before: None,
+        hash_after: Some("sentinel-cached-md5".into()),
+        size: Some(fast.size),
+        mtime_ms: Some(fast.mtime_ms),
+        created_at: now_ms(),
+        updated_at: now_ms(),
+        retry_count: 0,
+        error: None,
+        needs_rerun: false,
+    };
+    let reused = resolve_task_meta_reuse_or_hash(&root, &sentinel_task)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reused.hash.as_deref(), Some("sentinel-cached-md5"));
+
+    // 30 个任务跨批次（PROCESS_BATCH_SIZE = 25）一次性提交并清空队列
+    ensure_sync_dir(&root).unwrap();
+    let rels = (0..30)
+        .map(|i| {
+            let rel = format!("raw/sources/batch-{i}.md");
+            fs::write(root.join(&rel), format!("batch content {i}")).unwrap();
+            rel
+        })
+        .collect::<BTreeSet<_>>();
+    enqueue_paths(&root, "p1", rels).unwrap();
+    let done = process_queue_inner(&root, "p1", |_| {}, |_| {}).unwrap();
+    assert_eq!(done.len(), 30);
+    let queue = with_queue_lock(&root, || read_queue(&root)).unwrap();
+    let snapshot = with_queue_lock(&root, || read_snapshot(&root)).unwrap();
+    assert!(queue.tasks.is_empty());
+    assert_eq!(snapshot.files.len(), 30);
+
+    let _ = fs::remove_dir_all(root);
+}
+
+static WATCHER_GEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn file_sync_commands_reject_out_of_scope_paths_fail_closed() {
+    let _watcher_gen_guard = WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    #[cfg(windows)]
+    let outside = r"C:\Windows\System32\niko-file-sync-scope-deny";
+    #[cfg(not(windows))]
+    let outside = "/etc/niko-file-sync-scope-deny";
+
+    let gen_before = WATCHER_GENERATION.load(Ordering::SeqCst);
+
+    for err in [
+        prepare_project_file_watcher("p1", outside, None, |_| {}, |_| {})
+            .expect_err("start_project_file_watcher must reject out-of-scope"),
+        rescan_project_files_inner("p1", outside, None, |_| {}, |_| {})
+            .expect_err("rescan_project_files must reject out-of-scope"),
+        retry_file_change_task_inner("p1", outside, "task-1", |_| {}, |_| {})
+            .expect_err("retry_file_change_task must reject out-of-scope"),
+        ignore_file_change_task_inner("p1", outside, "task-1", |_| {})
+            .expect_err("ignore_file_change_task must reject out-of-scope"),
+    ] {
+        assert!(
+            err.contains("FS_SCOPE_DENIED"),
+            "expected FS_SCOPE_DENIED, got: {err}"
+        );
+    }
+
+    assert_eq!(
+        WATCHER_GENERATION.load(Ordering::SeqCst),
+        gen_before,
+        "denied watcher start must not bump watcher generation"
+    );
+    assert!(!Path::new(outside).exists());
+}
+
+#[test]
+fn write_json_replaces_existing_file_in_place() {
+    let root = temp_root("write-json-replace");
+    let target = root.join("state.json");
+    let first = serde_json::json!({ "version": 1, "note": "initial" });
+    let second = serde_json::json!({ "version": 2, "note": "updated" });
+
+    write_json(target.clone(), &first).unwrap();
+    write_json(target.clone(), &second).unwrap();
+
+    let text = fs::read_to_string(&target).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed, second);
+
+    let leftover_tmp: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftover_tmp.is_empty(), "expected no leftover .tmp files");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn dedup_event_paths_keeps_first_occurrence_order() {
+    let a = PathBuf::from("raw/sources/a.md");
+    let b = PathBuf::from("raw/sources/b.md");
+    let c = PathBuf::from("QM/c.md");
+
+    let deduped =
+        dedup_event_paths(vec![a.clone(), b.clone(), a.clone(), c.clone(), b.clone()]);
+
+    assert_eq!(deduped, vec![a, b, c]);
+}
+
+#[test]
+fn supplemental_watch_dirs_skips_regular_nested_dirs_under_root() {
+    let root = temp_root("supplemental-watch-regular-dirs");
+    fs::create_dir_all(root.join("raw/sources")).unwrap();
+    fs::create_dir_all(root.join("QM")).unwrap();
+    fs::create_dir_all(root.join("wiki")).unwrap();
+
+    let extra = supplemental_watch_dirs(&root);
+    assert!(
+        extra.is_empty(),
+        "regular nested subdirs already covered by recursive root watch must not duplicate watchers: {extra:?}"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn file_sync_stop_sync_bumps_generation_even_when_poisoned() {
+    let _watcher_gen_guard = WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let before = WATCHER_GENERATION.load(Ordering::SeqCst);
+    let state = Arc::new(FileSyncState::default());
+    let cloned = Arc::clone(&state);
+    let _ = std::thread::spawn(move || {
+        let _guard = cloned.inner.lock().unwrap();
+        panic!("poison file sync mutex");
+    })
+    .join();
+    state.stop_sync();
+    let after = WATCHER_GENERATION.load(Ordering::SeqCst);
+    assert!(after > before);
+}
+
+#[test]
+fn drain_watcher_overflow_only_resets_its_own_flag_and_marks_root() {
+    let root = PathBuf::from("E:/tmp/overflow-project");
+    let flag_a = Arc::new(AtomicBool::new(true));
+    let flag_b = Arc::new(AtomicBool::new(true));
+    let mut pending = BTreeSet::new();
+
+    drain_watcher_overflow(&flag_a, &mut pending, &root);
+
+    assert!(!flag_a.load(Ordering::Relaxed));
+    assert!(flag_b.load(Ordering::Relaxed));
+    assert!(pending.contains(&root));
+}
+
+#[tokio::test]
+async fn rescan_runs_via_spawn_blocking_without_blocking_executor() {
+    let tmp = temp_root("async-spawn-blocking");
+    let path_str = tmp.to_string_lossy().to_string();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        run_guarded("rescan_project_files_test", || {
+            rescan_project_files_inner("p-async", &path_str, None, |_| {}, |_| {})
+        })
+    })
+    .await
+    .expect("spawn_blocking task should join");
+
+    assert!(res.is_ok(), "unexpected error: {res:?}");
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn watcher_commands_enforce_app_lock_gate_in_entry_blocks() {
+    let src = include_str!("file_sync.rs");
+    let prod_section = src.split("\nmod tests {").next().unwrap_or(src);
+    let start_block = prod_section
+        .split("pub async fn start_project_file_watcher(")
+        .nth(1)
+        .and_then(|rest| rest.split("pub async fn stop_project_file_watcher(").next())
+        .expect("start_project_file_watcher block");
+    let stop_block = prod_section
+        .split("pub async fn stop_project_file_watcher(")
+        .nth(1)
+        .and_then(|rest| rest.split("fn rescan_project_files_inner(").next())
+        .expect("stop_project_file_watcher block");
+    assert!(
+        start_block.contains("crate::app_lock::require_unlocked_async().await?"),
+        "missing require_unlocked_async in start_project_file_watcher"
+    );
+    assert!(
+        stop_block.contains("crate::app_lock::require_unlocked_async().await?"),
+        "missing require_unlocked_async in stop_project_file_watcher"
+    );
+}
+
+#[tokio::test]
+async fn watcher_app_lock_gates_reject_when_locked_and_allow_when_unlocked() {
+    // start_project_file_watcher / stop_project_file_watcher 直接接收无法裸构造的
+    // tauri::AppHandle 与 tauri::State<'_, FileSyncState>，结合上方入口源码守卫校验其底层门控行为。
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    assert!(crate::app_lock::require_unlocked().is_err());
+    assert!(crate::app_lock::require_unlocked_async().await.is_err());
+
+    crate::app_lock::__set_unlocked_for_test(true);
+    assert!(crate::app_lock::require_unlocked().is_ok());
+    assert!(crate::app_lock::require_unlocked_async().await.is_ok());
+}

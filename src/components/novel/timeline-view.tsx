@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next"
 import { Clock } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
-import { getTimelineEvents, findChapterFileByNumber } from "@/lib/novel"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { getTimelineEvents } from "@/lib/novel/memory"
 import type { TimelineEntry } from "@/lib/novel/memory"
 import { TimelineBoard } from "./timeline-board"
 
@@ -47,9 +48,7 @@ export function TimelineView({ onChapterOpened }: TimelineViewProps = {}) {
   const visibleEvents = events.filter((e) => inRange(e.chapterNumber))
 
   const handleOpenChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 台账 timeline-view.tsx L45：组件在 L50 `if (!project) return null` 整体不渲染，章节行不存在即不可点 */
-    if (!project) return
-    const path = await findChapterFileByNumber(project.path, chapterNumber)
+    const path = await findChapterFileByNumber(project!.path, chapterNumber)
     if (path) {
       setSelectedFile(path)
       onChapterOpened?.(path)

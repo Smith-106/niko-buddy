@@ -25,8 +25,8 @@ const soulDoc = vi.hoisted(() => ({
   writeSoulDoc: vi.fn(async () => {}),
 }))
 
-vi.mock("@/lib/novel/soul-doc", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/soul-doc")>()
+vi.mock("@/lib/novel/tools/soul-doc", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/soul-doc")>()
   return {
     ...actual,
       readSoulDoc: soulDoc.readSoulDoc,

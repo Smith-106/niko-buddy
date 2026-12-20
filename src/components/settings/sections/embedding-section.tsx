@@ -164,15 +164,13 @@ function useEmbeddingIndexStats(project: WikiProject, embeddingConfig: WikiEmbed
   }, [refreshStats])
 
   const handleReindex = useCallback(async () => {
-    /* v8 ignore next */
-    if (!project || reindexingRef.current) return
     reindexingRef.current = true
     const signal = nextReindexSignal()
     setReindex({ kind: "running", done: 0, total: 0 })
     setReconcileOutcome(null)
     try {
       const count = await embedAllPages(
-        project.path,
+        project!.path,
         embeddingConfig,
         (done, total) => setReindex({ kind: "running", done, total }),
         { signal },

@@ -14,7 +14,7 @@
 
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ensureAcpEventListener, useAntigravityAcpStore, type AcpTranscriptItem, type AntigravityAcpStoreState } from "@/stores/antigravity-acp-store"
@@ -27,7 +27,7 @@ import {
 import { isTauri } from "@/lib/platform"
 import { getFileName } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { detectAntigravityMemoryMode } from "@/lib/novel"
+import { detectAntigravityMemoryMode } from "@/lib/novel/memory"
 import { resolveRecommendedHybridModelKey } from "@/components/settings/sections/novel-antigravity-hybrid-card"
 import { usePendingDraftCount } from "@/components/layout/writing-workspace-widgets"
 import {
@@ -317,7 +317,7 @@ function useAcpLifecycleSync(params: {
   const fetchMcpStatus = useCallback(async (): Promise<LocalMcpStatus | null> => {
     if (!isTauri()) return null
     try {
-      const raw = await invoke<unknown>("mcp_server_status")
+      const raw = await invokeTyped("mcp_server_status")
       return isValidLocalMcpStatus(raw) ? raw : null
     } catch (err) {
       logger.warn("AntigravityAcpView", "fetchMcpStatus failed", { error: toErrorMessage(err) }); return null
@@ -351,7 +351,7 @@ function useAcpLifecycleSync(params: {
     setDetecting(true)
     try {
       const [det, st, mcp] = await Promise.all([
-        invoke<DetectResult | null>("antigravity_cli_detect"),
+        invokeTyped("antigravity_cli_detect"),
         getAntigravityAcpStatus(),
         fetchMcpStatus(),
       ])

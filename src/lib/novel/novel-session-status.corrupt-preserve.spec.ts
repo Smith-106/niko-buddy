@@ -40,6 +40,10 @@ const fsState = vi.hoisted(() => {
     writeFilesAtomic: vi.fn<typeof import("@/commands/fs").writeFilesAtomic>(async (files) => {
       for (const [path, content] of files) fileMap.set(path, content)
     }),
+    listDirectory: vi.fn<typeof import("@/commands/fs").listDirectory>(async () => []),
+    deleteFile: vi.fn<typeof import("@/commands/fs").deleteFile>(async (path) => {
+      fileMap.delete(path)
+    }),
   }
 })
 
@@ -51,6 +55,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     readFile: fsState.readFile,
     writeFileAtomic: fsState.writeFileAtomic,
     writeFilesAtomic: fsState.writeFilesAtomic,
+    listDirectory: fsState.listDirectory,
+    deleteFile: fsState.deleteFile,
   }
 })
 
@@ -150,7 +156,9 @@ describe("CORR-A: loadNovelSessionStatus 损坏回读保全（corrupt-preserve�
   it("合法 JSON 但 schema/枚举校验失败 → 同样先保全再降级（不得静默覆盖）", async () => {
     const projectPath2 = "E:\\Novel2"
     const statusPath2 = novelSessionStatusPath(projectPath2)
-    const rawSchema = JSON.stringify({ schema_version: "2", session_id: 1 })
+    // 使用当前 schema_version "1" 但非法字段类型（session_id 非字符串）触发损坏保全；
+    // 未来高版本（schema_version: "2"）受 D2.1 向前兼容保护，不作为损坏文件生成 .corrupt 备份。
+    const rawSchema = JSON.stringify({ schema_version: "1", session_id: 1 })
     const rawEnum = JSON.stringify({ ...validStatusObject(), status: "foo" })
     fsState.fileMap.set(statusPath, rawSchema)
     fsState.fileMap.set(statusPath2, rawEnum)
@@ -277,5 +285,28 @@ describe("CORR-A: loadNovelSessionStatus 损坏回读保全（corrupt-preserve�
       expect(fsState.writeFileAtomic).not.toHaveBeenCalled()
       expect(fsState.writeFilesAtomic).not.toHaveBeenCalled()
     }
+  })
+
+  it("pruneOldCorruptStatusBackups 超过 10 份时清理最旧副本并容忍单项删除失败与列目录失败", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    fsState.fileMap.set(statusPath, "{corrupt-1")
+    fsState.listDirectory.mockResolvedValueOnce(
+      Array.from({ length: 12 }, (_, i) => ({
+        name: `status.corrupt-2026-01-${String(i + 1).padStart(2, "0")}.json`,
+        path: `${normalizedProjectPath}/.novel/status.corrupt-2026-01-${String(i + 1).padStart(2, "0")}.json`,
+        is_dir: false,
+      })),
+    )
+    fsState.deleteFile
+      .mockRejectedValueOnce(new Error("busy file"))
+      .mockResolvedValueOnce(undefined)
+
+    await expect(loadNovelSessionStatus(projectPath)).resolves.toBeNull()
+    expect(fsState.deleteFile).toHaveBeenCalledTimes(2)
+    expect(warnSpy).toHaveBeenCalled()
+
+    fsState.listDirectory.mockRejectedValueOnce(new Error("list failed"))
+    await expect(loadNovelSessionStatus(projectPath)).resolves.toBeNull()
   })
 })

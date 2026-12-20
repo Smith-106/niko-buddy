@@ -914,6 +914,135 @@ function useWorldStudioNavigation(
   )
 }
 
+function resolveWorldNextStep(args: {
+  t: (key: string) => string
+  projectPath: string | null
+  loading: boolean
+  error: string | null
+  isCorruptError: boolean
+  snapshot: WorldBlueprintSnapshot | null
+}): string | null {
+  const { t, projectPath, loading, error, isCorruptError, snapshot } = args
+  if (!projectPath) return t("novel.worldLibrary.nextStepNoProject")
+  if (loading) return null
+  if (error) return isCorruptError ? t("novel.worldLibrary.nextStepCorrupt") : t("novel.worldLibrary.nextStepError")
+  if (!snapshot) return t("novel.worldLibrary.nextStepEmpty")
+  return snapshot.validation.verdict === "complete"
+    ? t("novel.worldLibrary.nextStepComplete")
+    : t("novel.worldLibrary.nextStepIncomplete")
+}
+
+function WorldLibraryMainContent(props: {
+  projectPath: string | null
+  loading: boolean
+  error: string | null
+  isCorruptError: boolean
+  saving: boolean
+  justSaved: boolean
+  saveError: string | null
+  corruptResetPending: boolean
+  snapshot: WorldBlueprintSnapshot | null
+  mutations: WorldLibraryMutations | null
+  activeSection: WorldEditorialSectionId
+  stats: WorldBlueprintStats
+  filledLayers: number
+  errorCount: number
+  warnCount: number
+  setting: SettingProjection | null
+  settingError: string | null
+  settingLoading: boolean
+  structuredEntries: RelationshipLibrarySnapshotView["entries"]
+  onSelectSection: (section: WorldEditorialSectionId) => void
+  onRequestCorruptReset: () => void
+  onCancelCorruptReset: () => void
+  onConfirmCorruptReset: () => Promise<void>
+  onRetry: () => void
+  onCreateSeed: (worldType: string, mode: "seed" | "empty") => Promise<void>
+  onOpenWorkstation?: () => void
+  onOpenCanonEditor?: () => void
+  onBookRulesSaved: () => void
+}) {
+  const { t } = useTranslation()
+  if (!props.projectPath) {
+    return (
+      <section className="editorial-paper-sheet p-5 sm:p-6">
+        <p className="text-xs text-muted-foreground" data-testid="world-library-no-project">
+          {t("novel.worldLibrary.noProject")}
+        </p>
+      </section>
+    )
+  }
+  if (props.loading) {
+    return (
+      <section className="editorial-paper-sheet p-5 sm:p-6">
+        <div role="status" className="flex flex-col gap-3" data-testid="world-library-loading">
+          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <span>{t("common.loading")}</span>
+          </p>
+          <div className="skeleton-bar h-5 w-44 rounded" />
+          <div className="grid grid-cols-1 gap-2.5 @md/main:grid-cols-2">
+            <div className="skeleton-bar h-20 rounded-xl" />
+            <div className="skeleton-bar h-20 rounded-xl" />
+          </div>
+        </div>
+      </section>
+    )
+  }
+  if (props.error) {
+    return (
+      <section className="editorial-paper-sheet p-5 sm:p-6">
+        <WorldLibraryErrorPanel
+          error={props.error}
+          isCorrupt={props.isCorruptError}
+          saving={props.saving}
+          saveError={props.saveError}
+          resetConfirmPending={props.corruptResetPending}
+          onRequestCorruptReset={props.onRequestCorruptReset}
+          onCancelCorruptReset={props.onCancelCorruptReset}
+          onConfirmCorruptReset={props.onConfirmCorruptReset}
+          onRetry={props.onRetry}
+        />
+      </section>
+    )
+  }
+  if (!props.snapshot || !props.mutations) {
+    return (
+      <section className="editorial-paper-sheet p-5 sm:p-6">
+        <WorldLibraryEmptySeedCard
+          key={props.projectPath}
+          saving={props.saving}
+          saveError={props.saveError}
+          onCreateSeed={props.onCreateSeed}
+        />
+      </section>
+    )
+  }
+  return (
+    <WorldLibrarySnapshotBody
+      {...props.mutations}
+      activeSection={props.activeSection}
+      onSelectSection={props.onSelectSection}
+      snapshot={props.snapshot}
+      stats={props.stats}
+      saving={props.saving}
+      justSaved={props.justSaved}
+      saveError={props.saveError}
+      projectPath={props.projectPath}
+      filledLayers={props.filledLayers}
+      errorCount={props.errorCount}
+      warnCount={props.warnCount}
+      setting={props.setting}
+      settingError={props.settingError}
+      settingLoading={props.settingLoading}
+      structuredEntries={props.structuredEntries}
+      onOpenWorkstation={props.onOpenWorkstation}
+      onOpenCanonEditor={props.onOpenCanonEditor}
+      onBookRulesSaved={props.onBookRulesSaved}
+    />
+  )
+}
+
 export function WorldLibraryView({
   loader = loadWorldBlueprintSnapshot,
   settingLoader = loadSettingProjection,
@@ -946,26 +1075,17 @@ export function WorldLibraryView({
     if (worldLibraryTarget.sectionId && validSections.includes(worldLibraryTarget.sectionId as WorldEditorialSectionId)) {
       setActiveSection(worldLibraryTarget.sectionId as WorldEditorialSectionId)
     } else if (worldLibraryTarget.layerKey) {
-      const group = WORLD_EDITORIAL_LAYER_GROUPS.find((g) =>
-        g.layers.includes(worldLibraryTarget.layerKey as WorldLayer),
-      )
+      const group = WORLD_EDITORIAL_LAYER_GROUPS.find((g) => g.layers.includes(worldLibraryTarget.layerKey as WorldLayer))
       setActiveSection(group ? group.id : "all-layers")
     }
     setWorldLibraryTarget?.(null)
   }, [worldLibraryTarget, setWorldLibraryTarget])
 
-  const readState = useWorldLibraryReadState({
-    projectPath,
-    dataVersion,
-    reloadNonce,
-    selfSavedDataVersionRef,
-    loader,
-    settingLoader,
-    relationshipLoader,
-    onResetPending: resetPendingRef.current,
-  })
   const { snapshot, setSnapshot, loading, error, setError, setting, settingError, settingLoading, structured } =
-    readState
+    useWorldLibraryReadState({
+      projectPath, dataVersion, reloadNonce, selfSavedDataVersionRef,
+      loader, settingLoader, relationshipLoader, onResetPending: resetPendingRef.current,
+    })
 
   const { saving, justSaved, saveError, persistBlueprint } = useWorldLibraryPersistence({
     projectPath,
@@ -1004,27 +1124,10 @@ export function WorldLibraryView({
     (snapshot?.blueprint.layers.history?.length ?? 0) + (snapshot?.blueprint.layers.conflicts?.length ?? 0)
   const blueprintStats = useMemo(() => computeWorldBlueprintStats(snapshot?.blueprint), [snapshot?.blueprint])
   const mutations = snapshot ? buildWorldLibraryMutations(snapshot.blueprint, persistBlueprint) : null
-  const worldNextStep = !projectPath
-    ? t("novel.worldLibrary.nextStepNoProject")
-    : loading
-      ? null
-      : error
-        ? isCorruptError
-          ? t("novel.worldLibrary.nextStepCorrupt")
-          : t("novel.worldLibrary.nextStepError")
-        : !snapshot
-          ? t("novel.worldLibrary.nextStepEmpty")
-          : snapshot.validation.verdict === "complete"
-            ? t("novel.worldLibrary.nextStepComplete")
-            : t("novel.worldLibrary.nextStepIncomplete")
-
+  const worldNextStep = resolveWorldNextStep({ t, projectPath, loading, error, isCorruptError, snapshot })
   const navItems = buildWorldNavItems({
-    t,
-    blueprint: snapshot?.blueprint ?? null,
-    filledLayers,
-    totalLayers: WORLD_LAYERS.length,
-    findingsCount: findings.length,
-    relationsCount: crossRefsCount + edges.length,
+    t, blueprint: snapshot?.blueprint ?? null, filledLayers, totalLayers: WORLD_LAYERS.length,
+    findingsCount: findings.length, relationsCount: crossRefsCount + edges.length,
   })
 
   return (
@@ -1034,9 +1137,7 @@ export function WorldLibraryView({
         <>
           <div className="flex items-center gap-2.5">
             <Globe2 className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
-            <h1 className="text-lg font-semibold tracking-tight text-foreground">
-              {t("novel.worldLibrary.title")}
-            </h1>
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">{t("novel.worldLibrary.title")}</h1>
             <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
               {t("novel.worldLibrary.studioEditable")}
             </span>
@@ -1053,91 +1154,31 @@ export function WorldLibraryView({
         />
       }
       main={
-        !projectPath ? (
-          <section className="editorial-paper-sheet p-5 sm:p-6">
-            <p className="text-xs text-muted-foreground" data-testid="world-library-no-project">
-              {t("novel.worldLibrary.noProject")}
-            </p>
-          </section>
-        ) : loading ? (
-          <section className="editorial-paper-sheet p-5 sm:p-6">
-            <div role="status" className="flex flex-col gap-3" data-testid="world-library-loading">
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                <span>{t("common.loading")}</span>
-              </p>
-              <div className="skeleton-bar h-5 w-44 rounded" />
-              <div className="grid grid-cols-1 gap-2.5 @md/main:grid-cols-2">
-                <div className="skeleton-bar h-20 rounded-xl" />
-                <div className="skeleton-bar h-20 rounded-xl" />
-              </div>
-            </div>
-          </section>
-        ) : error ? (
-          <section className="editorial-paper-sheet p-5 sm:p-6">
-            <WorldLibraryErrorPanel
-              error={error}
-              isCorrupt={isCorruptError}
-              saving={saving}
-              saveError={saveError}
-              resetConfirmPending={corruptResetPending}
-              onRequestCorruptReset={() => setCorruptResetPending(true)}
-              onCancelCorruptReset={() => setCorruptResetPending(false)}
-              onConfirmCorruptReset={handleConfirmCorruptReset}
-              onRetry={() => setReloadNonce((n) => n + 1)}
-            />
-          </section>
-        ) : !snapshot || !mutations ? (
-          <section className="editorial-paper-sheet p-5 sm:p-6">
-            <WorldLibraryEmptySeedCard
-              key={projectPath}
-              saving={saving}
-              saveError={saveError}
-              onCreateSeed={handleCreateSeed}
-            />
-          </section>
-        ) : (
-          <WorldLibrarySnapshotBody
-            {...mutations}
-            activeSection={activeSection}
-            onSelectSection={setActiveSection}
-            snapshot={snapshot}
-            stats={blueprintStats}
-            saving={saving}
-            justSaved={justSaved}
-            saveError={saveError}
-            projectPath={projectPath}
-            filledLayers={filledLayers}
-            errorCount={errors.length}
-            warnCount={warns.length}
-            setting={setting}
-            settingError={settingError}
-            settingLoading={settingLoading}
-            structuredEntries={structuredEntries}
-            onOpenWorkstation={studioNav.onOpenWorkstation}
-            onOpenCanonEditor={studioNav.onOpenCanonEditor}
-            onBookRulesSaved={() => bumpDataVersion?.()}
-          />
-        )
+        <WorldLibraryMainContent
+          projectPath={projectPath} loading={loading} error={error} isCorruptError={isCorruptError}
+          saving={saving} justSaved={justSaved} saveError={saveError} corruptResetPending={corruptResetPending}
+          snapshot={snapshot} mutations={mutations} activeSection={activeSection} stats={blueprintStats}
+          filledLayers={filledLayers} errorCount={errors.length} warnCount={warns.length}
+          setting={setting} settingError={settingError} settingLoading={settingLoading}
+          structuredEntries={structuredEntries} onSelectSection={setActiveSection}
+          onRequestCorruptReset={() => setCorruptResetPending(true)}
+          onCancelCorruptReset={() => setCorruptResetPending(false)}
+          onConfirmCorruptReset={handleConfirmCorruptReset}
+          onRetry={() => setReloadNonce((n) => n + 1)}
+          onCreateSeed={handleCreateSeed}
+          onOpenWorkstation={studioNav.onOpenWorkstation}
+          onOpenCanonEditor={studioNav.onOpenCanonEditor}
+          onBookRulesSaved={() => bumpDataVersion?.()}
+        />
       }
       rightRail={
         <WorldLibraryRightRail
-          hasProject={Boolean(projectPath)}
-          hasSnapshot={Boolean(snapshot)}
-          loading={loading}
-          hasError={Boolean(error)}
-          saving={saving}
-          verdict={snapshot?.validation.verdict ?? null}
-          filledLayers={filledLayers}
-          totalLayers={WORLD_LAYERS.length}
-          crossRefsCount={crossRefsCount}
-          castCount={cast.length}
-          edgesCount={edges.length}
-          historyConflictsCount={historyConflictsCount}
-          activeSection={activeSection}
-          onSelectSection={setActiveSection}
-          onQuickSeed={() => void handleCreateSeed("", "seed")}
-          stats={blueprintStats}
+          hasProject={Boolean(projectPath)} hasSnapshot={Boolean(snapshot)} loading={loading}
+          hasError={Boolean(error)} saving={saving} verdict={snapshot?.validation.verdict ?? null}
+          filledLayers={filledLayers} totalLayers={WORLD_LAYERS.length} crossRefsCount={crossRefsCount}
+          castCount={cast.length} edgesCount={edges.length} historyConflictsCount={historyConflictsCount}
+          activeSection={activeSection} onSelectSection={setActiveSection}
+          onQuickSeed={() => void handleCreateSeed("", "seed")} stats={blueprintStats}
           onOpenStateLedger={studioNav.onOpenStateLedger}
           onOpenStoryChronicle={studioNav.onOpenStoryChronicle}
           onOpenCanonEditor={studioNav.onOpenCanonEditor}

@@ -358,10 +358,9 @@ pub(super) fn check_target_not_symlink_or_reparse(
     }
 }
 
-#[allow(dead_code)]
 enum DeleteLockGuard {
-    Path(PathMutationGuard),
-    Global(FileMutationGuard),
+    Path { _guard: PathMutationGuard },
+    Global { _guard: FileMutationGuard },
 }
 
 pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Result<(), String> {
@@ -370,9 +369,13 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
     for attempt in 0..4 {
         let peek_is_dir = fs::symlink_metadata(p).map(|m| m.is_dir()).unwrap_or(false);
         let mut mutation_guard = if peek_is_dir {
-            DeleteLockGuard::Global(lock_file_mutations()?)
+            DeleteLockGuard::Global {
+                _guard: lock_file_mutations()?,
+            }
         } else {
-            DeleteLockGuard::Path(lock_file_mutation_path(p)?)
+            DeleteLockGuard::Path {
+                _guard: lock_file_mutation_path(p)?,
+            }
         };
         crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
@@ -393,9 +396,11 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
             }
         };
         // 若探测到目标实际为目录但当前持有单路径锁，先释放路径锁再升级为全局屏障锁（避免死锁且保护子树删除）。
-        if is_dir && matches!(mutation_guard, DeleteLockGuard::Path(_)) {
+        if is_dir && matches!(mutation_guard, DeleteLockGuard::Path { .. }) {
             drop(mutation_guard);
-            mutation_guard = DeleteLockGuard::Global(lock_file_mutations()?);
+            mutation_guard = DeleteLockGuard::Global {
+                _guard: lock_file_mutations()?,
+            };
             crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
             assert_safe_fs_path(p)?;
             file_sync::mark_app_write_path(p);

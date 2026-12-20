@@ -45,9 +45,9 @@ export const CORPUS_BASELINE_COUNT = 6
  * 其余 false；真源 = src/stores/wiki-store-config.ts 默认配置）。
  */
 export const EXPECTED_RETRIEVAL_FLAGS = {
-  dualKbRoutingEnabled: false,
+  dualKbRoutingEnabled: true,
   hardInjectEnabled: true,
-  usefulnessRerankEnabled: false,
+  usefulnessRerankEnabled: true,
 } as const
 
 export type RetrievalFlagKey = keyof typeof EXPECTED_RETRIEVAL_FLAGS

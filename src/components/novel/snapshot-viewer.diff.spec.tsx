@@ -5,8 +5,8 @@ import { cleanup, render, waitFor } from "@testing-library/react"
 
 // 隔离 Monaco worker / loader（复用 monaco-diff-editor.spec 的 mock 模式）：
 // node 测试环境下不初始化真实 monaco，仅验证 props 透传契约。
-vi.mock("@/lib/novel/monaco-loader", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/monaco-loader")>()
+vi.mock("@/lib/novel/tools/monaco-loader", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/monaco-loader")>()
   return {
     ...actual,
       configureMonaco: vi.fn(),
@@ -41,8 +41,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 // chapter-ingest：SSR（renderToStaticMarkup）不执行 useEffect，异步加载不触发；mock 保持可导入。
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
       listSnapshotHistory: vi.fn(),

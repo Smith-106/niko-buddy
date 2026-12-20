@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react"
 import type { useTranslation } from "react-i18next"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { resolveDefaultModel } from "@/lib/novel"
+import { resolveDefaultModel } from "@/lib/novel/tools"
 import { readFile } from "@/commands/fs"
 import {
   restoreDashboardRewriteInMarkdown,

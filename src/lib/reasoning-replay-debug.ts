@@ -7,7 +7,7 @@ const MAX_RECENT_LOGS = 40
 const ROUTINE_REPLAY_STAGES = new Set(["agent.round.tool_assistant"])
 
 let reasoningReplayDebugEnabled = false
-let tauriCorePromise: Promise<typeof import("@tauri-apps/api/core")> | null = null
+let ipcContractsPromise: Promise<typeof import("./tauri-ipc-contracts.generated")> | null = null
 
 export interface LogReasoningReplayOptions {
   /** 是否检测到真正的 reasoning_content 回放异常 */
@@ -20,7 +20,7 @@ export function setReasoningReplayDebugEnabled(enabled: boolean): void {
   reasoningReplayDebugEnabled = enabled
 }
 
-export function isReasoningReplayDebugEnabled(): boolean {
+function isReasoningReplayDebugEnabled(): boolean {
   return reasoningReplayDebugEnabled || Boolean(
     (globalThis as Record<string, unknown>).__QMAI_REASONING_REPLAY_DEBUG__,
   )
@@ -31,14 +31,14 @@ export function shouldLogReasoningReplay(stage: string, anomaly = false): boolea
   return !ROUTINE_REPLAY_STAGES.has(stage)
 }
 
-function loadTauriCore(): Promise<typeof import("@tauri-apps/api/core")> {
-  if (!tauriCorePromise) {
-    tauriCorePromise = import("@tauri-apps/api/core").catch((err) => {
-      tauriCorePromise = null
+function loadIpcContracts(): Promise<typeof import("./tauri-ipc-contracts.generated")> {
+  if (!ipcContractsPromise) {
+    ipcContractsPromise = import("./tauri-ipc-contracts.generated").catch((err) => {
+      ipcContractsPromise = null
       throw err
     })
   }
-  return tauriCorePromise
+  return ipcContractsPromise
 }
 
 interface ReasoningMessageProbe {
@@ -92,8 +92,8 @@ function probeReasoningMessages(messages: ChatMessage[]): ReasoningMessageProbe[
 
 function emitToTauriTerminal(line: string): void {
   if (!isTauri()) return
-  void loadTauriCore()
-    .then(({ invoke }) => invoke("log_diagnostic", {
+  void loadIpcContracts()
+    .then(({ invokeTyped }) => invokeTyped("log_diagnostic", {
       message: line,
     }))
     .catch(() => {})

@@ -14,33 +14,33 @@
  * - 门控优先级固定为 `Consistency(P0) > Anti-AI(P1) > Quality(P2)`，高文学分绝不掩盖 P0 失败。
  */
 
-import type { DeepChapterDecisionGates } from "../deep-chapter-decision-gates"
-import type { SixReviewDimensionKey } from "../dimension-review-adapter"
-import { SIX_REVIEW_DIMENSION_ORDER } from "../dimension-review-adapter"
+import type { DeepChapterDecisionGates } from "../chapter/deep-chapter-decision-gates"
+import type { SixReviewDimensionKey } from "../review/dimension-review-adapter"
+import { SIX_REVIEW_DIMENSION_ORDER } from "../review/dimension-review-adapter"
 
 export const BOOK_OPTIMIZATION_SCHEMA = "book-optimization/1.0" as const
 
-export const BOOK_OPTIMIZATION_MAX_CHAPTERS_DEFAULT = 20
+const BOOK_OPTIMIZATION_MAX_CHAPTERS_DEFAULT = 20
 export const BOOK_OPTIMIZATION_MAX_CHAPTERS_HARD_CAP = 60
 
-export const BOOK_OPTIMIZATION_MAX_RETRIES_DEFAULT = 2
-export const BOOK_OPTIMIZATION_MAX_RETRIES_MIN = 1
+const BOOK_OPTIMIZATION_MAX_RETRIES_DEFAULT = 2
+const BOOK_OPTIMIZATION_MAX_RETRIES_MIN = 1
 export const BOOK_OPTIMIZATION_MAX_RETRIES_HARD_CAP = 3
 
-export const BOOK_OPTIMIZATION_CONCURRENCY_MIN = 1
+const BOOK_OPTIMIZATION_CONCURRENCY_MIN = 1
 export const BOOK_OPTIMIZATION_CONCURRENCY_MAX = 3
 
-export const BOOK_OPTIMIZATION_MIN_GAIN_MIN = 0
-export const BOOK_OPTIMIZATION_MIN_GAIN_MAX = 2
-export const BOOK_OPTIMIZATION_MIN_GAIN_DEFAULT = 0.1
-export const BOOK_OPTIMIZATION_TARGET_MEDIAN_MIN = 6.0
-export const BOOK_OPTIMIZATION_TARGET_MEDIAN_MAX = 9.5
-export const BOOK_OPTIMIZATION_TARGET_MEDIAN_DEFAULT = 8.5
-export const BOOK_OPTIMIZATION_MIN_DIM_MIN = 5.0
-export const BOOK_OPTIMIZATION_MIN_DIM_MAX = 9.5
-export const BOOK_OPTIMIZATION_MIN_DIM_DEFAULT = 7.5
-export const BOOK_OPTIMIZATION_SLOP_PENALTY_MIN = 0
-export const BOOK_OPTIMIZATION_SLOP_PENALTY_MAX = 10
+const BOOK_OPTIMIZATION_MIN_GAIN_MIN = 0
+const BOOK_OPTIMIZATION_MIN_GAIN_MAX = 2
+const BOOK_OPTIMIZATION_MIN_GAIN_DEFAULT = 0.1
+const BOOK_OPTIMIZATION_TARGET_MEDIAN_MIN = 6.0
+const BOOK_OPTIMIZATION_TARGET_MEDIAN_MAX = 9.5
+const BOOK_OPTIMIZATION_TARGET_MEDIAN_DEFAULT = 8.5
+const BOOK_OPTIMIZATION_MIN_DIM_MIN = 5.0
+const BOOK_OPTIMIZATION_MIN_DIM_MAX = 9.5
+const BOOK_OPTIMIZATION_MIN_DIM_DEFAULT = 7.5
+const BOOK_OPTIMIZATION_SLOP_PENALTY_MIN = 0
+const BOOK_OPTIMIZATION_SLOP_PENALTY_MAX = 10
 export const BOOK_OPTIMIZATION_SLOP_PENALTY_WARN_DEFAULT = 5.0
 export const BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH = 1200
 
@@ -337,26 +337,28 @@ export function createBookOptimizationPresetPolicy(
   }
 }
 
-/**
- * 归一化并夹紧策略配置：
- * - P0 `requireZeroErrors` 恒定锁定为 `true`；
- * - `consistency_repair` 模式强制走 `executionOrder: "serial"` 与 `concurrency: 1`，避免跨章修复竞态；
- * - 章数上限、返修轮次、分数区间一律按安全边界夹紧。
- */
-export function normalizeBookOptimizationPolicy(
-  raw?: Partial<BookOptimizationPolicy>,
-): BookOptimizationPolicy {
-  const basePreset: "legacy_polish" | "serial_threshold_repair" =
-    raw?.preset === "legacy_polish" ? "legacy_polish" : "serial_threshold_repair"
-  const base = createBookOptimizationPresetPolicy(basePreset)
-  const preset: BookOptimizationPreset =
-    raw?.preset === "legacy_polish" || raw?.preset === "serial_threshold_repair" || raw?.preset === "custom"
-      ? raw.preset
-      : base.preset
-  const scope: BookOptimizationChapterScope =
-    raw?.scope === "all" || raw?.scope === "range" || raw?.scope === "flagged" || raw?.scope === "selected"
-      ? raw.scope
-      : base.scope
+function normalizePolicyScopeRange(raw?: Partial<BookOptimizationPolicy>) {
+  const startChapter = normalizePositiveChapter(raw?.startChapter)
+  const endChapter = normalizePositiveChapter(raw?.endChapter)
+  const swapped = startChapter !== undefined && endChapter !== undefined && startChapter > endChapter
+  const normalizedStart = swapped ? endChapter : startChapter
+  const normalizedEnd = swapped ? startChapter : endChapter
+  const selectedChapters = Array.isArray(raw?.selectedChapters)
+    ? [...new Set(raw.selectedChapters.map(normalizePositiveChapter).filter((n): n is number => n !== undefined))].sort(
+        (a, b) => a - b,
+      )
+    : undefined
+  return {
+    ...(normalizedStart !== undefined ? { startChapter: normalizedStart } : {}),
+    ...(normalizedEnd !== undefined ? { endChapter: normalizedEnd } : {}),
+    ...(selectedChapters && selectedChapters.length > 0 ? { selectedChapters } : {}),
+  }
+}
+
+function normalizePolicyGates(
+  raw: Partial<BookOptimizationPolicy> | undefined,
+  base: BookOptimizationPolicy,
+) {
   const factLockMode: BookOptimizationFactLockMode =
     raw?.p0?.factLockMode === "consistency_repair" || raw?.p0?.factLockMode === "strict"
       ? raw.p0.factLockMode
@@ -392,6 +394,45 @@ export function normalizeBookOptimizationPolicy(
       Math.min(base.p2.minDimensionScore, targetMedianScore),
     ) * 10,
   ) / 10
+  const dimensionFloors = normalizeDimensionFloors(raw?.p2?.dimensionFloors)
+  return {
+    factLockMode,
+    p0: { requireZeroErrors: true as const, factLockMode },
+    p1: {
+      mode: p1Mode,
+      ...(maxSlopPenalty !== undefined ? { maxSlopPenalty } : {}),
+      useDeAiSkill: raw?.p1?.useDeAiSkill ?? base.p1.useDeAiSkill,
+    },
+    p2: {
+      enabled: p2Enabled,
+      targetMedianScore,
+      minDimensionScore,
+      ...(dimensionFloors ? { dimensionFloors } : {}),
+    },
+  }
+}
+
+/**
+ * 归一化并夹紧策略配置：
+ * - P0 `requireZeroErrors` 恒定锁定为 `true`；
+ * - `consistency_repair` 模式强制走 `executionOrder: "serial"` 与 `concurrency: 1`，避免跨章修复竞态；
+ * - 章数上限、返修轮次、分数区间一律按安全边界夹紧。
+ */
+export function normalizeBookOptimizationPolicy(
+  raw?: Partial<BookOptimizationPolicy>,
+): BookOptimizationPolicy {
+  const basePreset: "legacy_polish" | "serial_threshold_repair" =
+    raw?.preset === "legacy_polish" ? "legacy_polish" : "serial_threshold_repair"
+  const base = createBookOptimizationPresetPolicy(basePreset)
+  const preset: BookOptimizationPreset =
+    raw?.preset === "legacy_polish" || raw?.preset === "serial_threshold_repair" || raw?.preset === "custom"
+      ? raw.preset
+      : base.preset
+  const scope: BookOptimizationChapterScope =
+    raw?.scope === "all" || raw?.scope === "range" || raw?.scope === "flagged" || raw?.scope === "selected"
+      ? raw.scope
+      : base.scope
+  const { factLockMode, p0, p1, p2 } = normalizePolicyGates(raw, base)
   const rawOrder: BookOptimizationExecutionOrder =
     raw?.executionOrder === "concurrent" || raw?.executionOrder === "serial"
       ? raw.executionOrder
@@ -402,27 +443,7 @@ export function normalizeBookOptimizationPolicy(
   const concurrency =
     executionOrder === "serial"
       ? 1
-      : clampInteger(
-          raw?.concurrency,
-          BOOK_OPTIMIZATION_CONCURRENCY_MIN,
-          BOOK_OPTIMIZATION_CONCURRENCY_MAX,
-          2,
-        )
-  const startChapter = normalizePositiveChapter(raw?.startChapter)
-  const endChapter = normalizePositiveChapter(raw?.endChapter)
-  const normalizedStart =
-    startChapter !== undefined && endChapter !== undefined && startChapter > endChapter
-      ? endChapter
-      : startChapter
-  const normalizedEnd =
-    startChapter !== undefined && endChapter !== undefined && startChapter > endChapter
-      ? startChapter
-      : endChapter
-  const selectedChapters = Array.isArray(raw?.selectedChapters)
-    ? [...new Set(raw.selectedChapters.map(normalizePositiveChapter).filter((n): n is number => n !== undefined))].sort(
-        (a, b) => a - b,
-      )
-    : undefined
+      : clampInteger(raw?.concurrency, BOOK_OPTIMIZATION_CONCURRENCY_MIN, BOOK_OPTIMIZATION_CONCURRENCY_MAX, 2)
   const extraInstruction =
     typeof raw?.extraInstruction === "string" && raw.extraInstruction.trim()
       ? raw.extraInstruction.trim().slice(0, BOOK_OPTIMIZATION_EXTRA_INSTRUCTION_MAX_LENGTH)
@@ -430,26 +451,10 @@ export function normalizeBookOptimizationPolicy(
   return {
     preset,
     scope,
-    ...(normalizedStart !== undefined ? { startChapter: normalizedStart } : {}),
-    ...(normalizedEnd !== undefined ? { endChapter: normalizedEnd } : {}),
-    ...(selectedChapters && selectedChapters.length > 0 ? { selectedChapters } : {}),
-    p0: {
-      requireZeroErrors: true,
-      factLockMode,
-    },
-    p1: {
-      mode: p1Mode,
-      ...(maxSlopPenalty !== undefined ? { maxSlopPenalty } : {}),
-      useDeAiSkill: raw?.p1?.useDeAiSkill ?? base.p1.useDeAiSkill,
-    },
-    p2: {
-      enabled: p2Enabled,
-      targetMedianScore,
-      minDimensionScore,
-      ...(normalizeDimensionFloors(raw?.p2?.dimensionFloors)
-        ? { dimensionFloors: normalizeDimensionFloors(raw?.p2?.dimensionFloors) }
-        : {}),
-    },
+    ...normalizePolicyScopeRange(raw),
+    p0,
+    p1,
+    p2,
     maxRetriesPerChapter: clampInteger(
       raw?.maxRetriesPerChapter,
       BOOK_OPTIMIZATION_MAX_RETRIES_MIN,
@@ -458,12 +463,7 @@ export function normalizeBookOptimizationPolicy(
     ),
     minGain:
       Math.round(
-        clampNumber(
-          raw?.minGain,
-          BOOK_OPTIMIZATION_MIN_GAIN_MIN,
-          BOOK_OPTIMIZATION_MIN_GAIN_MAX,
-          base.minGain,
-        ) * 100,
+        clampNumber(raw?.minGain, BOOK_OPTIMIZATION_MIN_GAIN_MIN, BOOK_OPTIMIZATION_MIN_GAIN_MAX, base.minGain) * 100,
       ) / 100,
     maxChaptersPerRun: clampInteger(
       raw?.maxChaptersPerRun,

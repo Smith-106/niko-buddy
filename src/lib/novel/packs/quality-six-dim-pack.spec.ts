@@ -9,7 +9,7 @@
  * 执行纪律: ADR-19 零模型调用。
  */
 import { describe, expect, it } from "vitest"
-import type { DimensionReviewIssue, DimensionReviewResult } from "../dimension-review-adapter"
+import type { DimensionReviewIssue, DimensionReviewResult } from "../review/dimension-review-adapter"
 import {
   createQualitySixDimPack,
   QUALITY_SIX_DIM_PACK_ID,
@@ -17,7 +17,7 @@ import {
   type QualitySixDimInputs,
 } from "./quality-six-dim-pack"
 import { precomputeTextFeatures } from "./shared-text-features"
-import { combinePacks, runRuleStack } from "../rule-stack"
+import { combinePacks, runRuleStack } from "../governance/rule-stack"
 
 // ============================================================================
 // Fixture

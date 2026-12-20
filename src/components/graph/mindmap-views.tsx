@@ -186,7 +186,7 @@ export function ZoomControls() {
         aria-label={t("graph.zoomIn")}
         onClick={() => {
           const camera = sigma.getCamera()
-          camera.animatedZoom({ duration: 200 })
+          void camera.animatedZoom({ duration: 200 })
         }}
       >
         <ZoomIn className="h-3.5 w-3.5 shrink-0" />
@@ -199,7 +199,7 @@ export function ZoomControls() {
         aria-label={t("graph.zoomOut")}
         onClick={() => {
           const camera = sigma.getCamera()
-          camera.animatedUnzoom({ duration: 200 })
+          void camera.animatedUnzoom({ duration: 200 })
         }}
       >
         <ZoomOut className="h-3.5 w-3.5 shrink-0" />
@@ -212,7 +212,7 @@ export function ZoomControls() {
         aria-label={t("graph.resetView")}
         onClick={() => {
           const camera = sigma.getCamera()
-          camera.animatedReset({ duration: 300 })
+          void camera.animatedReset({ duration: 300 })
         }}
       >
         <Maximize className="h-3.5 w-3.5 shrink-0" />

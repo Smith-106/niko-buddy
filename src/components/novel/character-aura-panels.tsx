@@ -507,7 +507,7 @@ function AuraCreateImportSection({
   )
 }
 
-export function Detail({ label, value }: { label: string; value: string }) {
+function Detail({ label, value }: { label: string; value: string }) {
   return (
     <div className="mb-3">
       <div className="text-sm font-medium">{label}</div>
@@ -516,7 +516,7 @@ export function Detail({ label, value }: { label: string; value: string }) {
   )
 }
 
-export function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
   return (
     <div>
       <Label>{label}</Label>
@@ -525,7 +525,7 @@ export function Field({ label, value, onChange }: { label: string; value: string
   )
 }
 
-export function TextField({
+function TextField({
   label,
   helper,
   value,

@@ -6,7 +6,8 @@
  */
 
 import type { ReferenceCandidate, ReferenceKind } from "./types"
-import { listBindableNovelCharacters, listSnapshots } from "@/lib/novel"
+import { listSnapshots } from "@/lib/novel/chapter"
+import { listBindableNovelCharacters } from "@/lib/novel/character"
 import { listDirectory, readFile } from "@/commands/fs"
 
 /** 候选装载接口：每类 provider 提供 listCandidates(projectPath) */

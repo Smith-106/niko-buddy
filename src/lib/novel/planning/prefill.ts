@@ -17,7 +17,7 @@ import type { ChapterPlanView, PlanDimensionSlice } from "./types"
 export const PLANNING_BLOCK_MARKER = "【本章确定性范围】"
 
 /** 预填块字符上限 */
-export const PLANNING_BLOCK_CAP = 1200
+const PLANNING_BLOCK_CAP = 1200
 
 /**
  * 渲染单维（逐维封顶结果压成单行）。

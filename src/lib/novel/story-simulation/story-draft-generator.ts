@@ -173,13 +173,13 @@ export async function generateStoryDraft(options: DraftGenerationOptions): Promi
     )
 
     let trimmed = ""
-    let decisionGates: import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates | undefined
-    let reviewResults: import("@/lib/novel/review-adapter").NovelReviewResult[] | undefined
+    let decisionGates: import("@/lib/novel/chapter/deep-chapter-generation").DeepChapterDecisionGates | undefined
+    let reviewResults: import("@/lib/novel/review/review-adapter").NovelReviewResult[] | undefined
 
     const shouldRunDeep = (options.useDeepChapterEngine ?? true) && !!options.projectPath
     if (shouldRunDeep) {
       try {
-        const { runDeepChapterGeneration } = await import("@/lib/novel/deep-chapter-generation")
+        const { runDeepChapterGeneration } = await import("@/lib/novel/chapter/deep-chapter-generation")
         const defaultNovelConfig = (await import("@/lib/novel-config-defaults")).DEFAULT_NOVEL_CONFIG
         const deepResult = await runDeepChapterGeneration(
           {

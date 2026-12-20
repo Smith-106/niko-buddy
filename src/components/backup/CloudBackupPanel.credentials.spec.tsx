@@ -31,7 +31,7 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/tools", () => ({
   cloudBackupStatus: mocks.cloudBackupStatus,
   listCloudConflicts: mocks.listCloudConflicts,
   configureCloudBackup: mocks.configureCloudBackup,

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { LlmCacheStatsCard } from "./llm-cache-stats-card"
 import type { LlmRequestTraceSnapshot } from "@/lib/llm-client"
+import { acquireEndpointSlot } from "@/lib/llm-endpoint-slot"
 
 const mocks = vi.hoisted(() => ({
   getLlmRequestTraceSnapshot: vi.fn<() => LlmRequestTraceSnapshot>(),
@@ -237,5 +238,21 @@ describe("LlmCacheStatsCard", () => {
     expect(banner.textContent).toContain("热池 B 跨模型分裂")
     expect(banner.textContent).toContain("anthropic/claude-sonnet-4-5")
     expect(banner.textContent).toContain("openai/gpt-4o")
+  })
+
+  it("D7.1: 渲染端点并发槽位诊断区块并展示活跃槽位指标", async () => {
+    const release = await acquireEndpointSlot(
+      "https://slot-card.example.com/v1/chat",
+      1,
+      undefined,
+      () => new Error("aborted"),
+    )
+    try {
+      render(<LlmCacheStatsCard />)
+      const diag = screen.getByTestId("llm-endpoint-slot-diagnostics")
+      expect(diag.textContent).toContain("https://slot-card.example.com/v1/chat")
+    } finally {
+      release()
+    }
   })
 })

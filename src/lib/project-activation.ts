@@ -128,7 +128,7 @@ export async function activateProjectLifecycle(
   if (isSwitching && currentProject) {
     try {
       const { stopScheduledImport } = await import("@/lib/scheduled-import")
-      await stopScheduledImport()
+      stopScheduledImport()
     } catch (err) {
       // 降级留痕：停止旧定时导入失败不阻断项目切换，避免旧任务阻塞主流程。
       logger.warn("project-activation", "切换项目前停止旧定时导入失败（非致命）", {

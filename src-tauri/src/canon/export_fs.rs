@@ -155,12 +155,6 @@ pub(crate) fn check_symlink_or_reparse_point(path: &Path) -> Result<bool, String
     crate::agent_gate_policy::check_symlink_or_reparse_point(path)
 }
 
-/// 判定路径是否为符号链接或 Windows 名称代理重解析点（统一委托 `agent_gate_policy`）。
-#[allow(dead_code)]
-pub(crate) fn is_symlink_or_reparse_point(path: &Path) -> bool {
-    crate::agent_gate_policy::is_symlink_or_reparse_point(path)
-}
-
 /// 校验 `root` 及 `root -> target` 链路中全部已存在祖先与目标本体均不含符号链接或 Windows 重解析点。
 pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Result<(), String> {
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, target)

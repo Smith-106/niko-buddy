@@ -29,6 +29,9 @@ const fsState = vi.hoisted(() => {
     writeFileAtomic: vi.fn<typeof import("@/commands/fs").writeFileAtomic>(async (path, content) => {
       fileMap.set(path, content)
     }),
+    writeFilesAtomic: vi.fn<typeof import("@/commands/fs").writeFilesAtomic>(async (files) => {
+      for (const [path, content] of files) await fsState.writeFileAtomic(path, content)
+    }),
   }
 })
 
@@ -39,6 +42,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       createDirectory: fsState.createDirectory,
       readFile: fsState.readFile,
       writeFileAtomic: fsState.writeFileAtomic,
+      writeFilesAtomic: fsState.writeFilesAtomic,
     
   }
 })

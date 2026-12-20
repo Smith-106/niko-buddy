@@ -3,7 +3,7 @@
 
 import i18n from "@/i18n"
 import type { AcpPendingPermission, LocalMcpStaleReason } from "@/lib/antigravity-acp-client"
-import { parseChapterOrdinal } from "@/lib/novel"
+import { parseChapterOrdinal } from "@/lib/novel/chapter"
 import { isValidStewardView } from "@/lib/novel/control-plane"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -130,7 +130,7 @@ export function inferDraftChapterName(
   return formatDefaultChapter(fallbackNextChapter)
 }
 
-export const CANONICAL_STALE_REASONS: ReadonlySet<LocalMcpStaleReason> = new Set([
+const CANONICAL_STALE_REASONS: ReadonlySet<LocalMcpStaleReason> = new Set([
   "mcp_server_stopped",
   "token_rotated",
   "port_changed",

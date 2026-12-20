@@ -3,8 +3,8 @@ import { canContinueUnfinishedDeepChapter } from "@/lib/chat/resume"
 import { convertLatexToUnicode } from "@/lib/latex-to-unicode"
 import type { DisplayMessage } from "@/stores/chat-store"
 
-export const TERMINAL_ASSISTANT_STATUS_RE = /^(?:已停止生成。?|出错[:：]|Generation stopped\.?|Error:)/u
-export const CHAPTER_DRAFT_HEADING_RE = /^\s*#?\s*(?:第\s*\d+\s*章[^\n]*|Chapter\s+\d+[^\n]*)/iu
+const TERMINAL_ASSISTANT_STATUS_RE = /^(?:已停止生成。?|出错[:：]|Generation stopped\.?|Error:)/u
+const CHAPTER_DRAFT_HEADING_RE = /^\s*#?\s*(?:第\s*\d+\s*章[^\n]*|Chapter\s+\d+[^\n]*)/iu
 
 // EC-02 (odyssey-ui): detect terminal error/stop status so the bubble can
 // render with a destructive variant instead of looking like a normal reply.
@@ -13,9 +13,9 @@ export function isTerminalAssistantError(content: string): boolean {
   return TERMINAL_ASSISTANT_STATUS_RE.test(visible)
 }
 
-export const MANAGED_DEEP_CHAPTER_DRAFT_RE = /<!--\s*niko-buddy-deep-chapter-draft:([\s\S]*?)\s*-->/i
+const MANAGED_DEEP_CHAPTER_DRAFT_RE = /<!--\s*niko-buddy-deep-chapter-draft:([\s\S]*?)\s*-->/i
 
-export const MANAGED_CONTEXT_USAGE_RE = /<!--\s*niko-buddy-context-usage:([\s\S]*?)\s*-->/i
+const MANAGED_CONTEXT_USAGE_RE = /<!--\s*niko-buddy-context-usage:([\s\S]*?)\s*-->/i
 
 export type ManagedDeepChapterDraftStatus = "pending" | "ready" | "accepted" | "rejected" | "superseded"
 
@@ -115,7 +115,7 @@ export function canOperateOnDeepChapterDraft(message: DisplayMessage): boolean {
  * 检测文本是否主要是LLM英文思考内容（应隐藏）
  * 特征：主要是英文，包含典型推理词汇，中文字符极少
  */
-export function isLlmEnglishThinking(text: string): boolean {
+function isLlmEnglishThinking(text: string): boolean {
   const trimmed = text.trim()
   /* v8 ignore next */
   if (!trimmed) return false
@@ -161,7 +161,7 @@ export function isLlmEnglishThinking(text: string): boolean {
 /**
  * 检测一行是否是工作流阶段标题
  */
-export function isWorkflowStageHeader(line: string): boolean {
+function isWorkflowStageHeader(line: string): boolean {
   const trimmed = line.trim()
   // 匹配 ## 阶段X... 格式
   if (/^##\s*阶段/.test(trimmed)) return true
@@ -173,7 +173,7 @@ export function isWorkflowStageHeader(line: string): boolean {
 /**
  * 过滤思考块内容，保留中文工作流阶段信息，隐藏LLM英文思考
  */
-export function filterThinkingContent(thinking: string): string | null {
+function filterThinkingContent(thinking: string): string | null {
   const lines = thinking.split("\n")
   const resultLines: string[] = []
   let currentStageHeader: string | null = null

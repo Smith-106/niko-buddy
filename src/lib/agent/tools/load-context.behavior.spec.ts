@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const buildContextPackMock = vi.hoisted(() => vi.fn())
 const contextPackToPromptMock = vi.hoisted(() => vi.fn())
 
-vi.mock("@/lib/novel/context-engine", () => ({
+vi.mock("@/lib/novel/context", () => ({
   buildContextPack: (...args: unknown[]) => buildContextPackMock(...args),
   contextPackToPrompt: (...args: unknown[]) => contextPackToPromptMock(...args),
 }))
@@ -87,13 +87,29 @@ describe("createLoadContextTool", () => {
   })
 
   it("非空字段全空且渲染结果为空时优雅返回空源摘要", async () => {
-    buildContextPackMock.mockResolvedValueOnce({ task: "空任务", outline: "", recentSummaries: [] })
+    buildContextPackMock.mockResolvedValueOnce({
+      task: "空任务",
+      outline: "",
+      recentSummaries: [],
+      emptyObjectSource: {},
+    })
     contextPackToPromptMock.mockReturnValueOnce("")
     const tool = createLoadContextTool(PROJECT, "空任务", { chapterNumber: 2 } as never)
 
     const result = await tool.execute({})
 
     expect(result).toBe("【上下文数据源摘要】当前项目暂无可用非空上下文数据源")
+
+    // 非空对象与原始布尔/数字字段计入非空数据源
+    buildContextPackMock.mockResolvedValueOnce({
+      task: "带对象源",
+      customObject: { key: "val" },
+      customFlag: true,
+    })
+    contextPackToPromptMock.mockReturnValueOnce("正文")
+    const objRes = await tool.execute({})
+    expect(objRes).toContain("customObject")
+    expect(objRes).toContain("customFlag")
   })
 
   it("路由结果缺章节号时传 undefined（上下文包按无章节号路径加载）", async () => {

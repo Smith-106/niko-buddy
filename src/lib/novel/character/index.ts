@@ -6,13 +6,13 @@
  * novel/character 领域公开子入口（显式具名导出，禁止通配符重导出）。
  */
 
-export { BUILT_IN_CHARACTER_AURAS, CHARACTER_AURA_RESEARCH_FILES, bindCharacterAura, buildCharacterAuraContext, createCustomCharacterAuraSkill, deleteCustomCharacterAura, getCharacterAuraBindings, listBindableNovelCharacters, listCharacterAuras, loadCharacterAuraResearchDocument, loadCharacterAuraSkillDocument, unbindCharacterAura, updateCustomCharacterAura } from "../character-aura"
-export type { CharacterAuraGenerationProgress, CharacterAuraResearchFileName } from "../character-aura"
-export { forkBuiltInCharacterAura } from "../character-aura-generation"
-export type { CharacterAura, CharacterAuraBinding, CharacterAuraInput, CharacterAuraStore } from "../character-aura-types"
-export { normalizeCharacterText, toPinyin, toSimplified } from "../character-aura-utils"
-export { appendExemplarABSample, exemplarABStats, loadCognitionState } from "../character-cognition"
-export type { CognitionState, ExemplarABSample } from "../character-cognition"
+export { BUILT_IN_CHARACTER_AURAS, CHARACTER_AURA_RESEARCH_FILES, bindCharacterAura, buildCharacterAuraContext, createCustomCharacterAuraSkill, deleteCustomCharacterAura, getCharacterAuraBindings, listBindableNovelCharacters, listCharacterAuras, loadCharacterAuraResearchDocument, loadCharacterAuraSkillDocument, unbindCharacterAura, updateCustomCharacterAura } from "./character-aura"
+export type { CharacterAuraGenerationProgress, CharacterAuraResearchFileName } from "./character-aura"
+export { forkBuiltInCharacterAura } from "./character-aura-generation"
+export type { CharacterAura, CharacterAuraBinding, CharacterAuraInput, CharacterAuraStore } from "./character-aura-types"
+export { normalizeCharacterText, toPinyin, toSimplified } from "./character-aura-utils"
+export { appendExemplarABSample, exemplarABStats, loadCognitionState } from "./character-cognition"
+export type { CognitionState, ExemplarABSample } from "./character-cognition"
 export {
   characterStatesToContextText,
   createEmptyCharacterStateStore,
@@ -21,22 +21,22 @@ export {
   loadCharacterStates,
   recordCultivationBreakthrough,
   saveCharacterStates,
-} from "../character-state"
+} from "./character-state"
 export type {
   CharacterCultivationProgress,
   CharacterState,
   CharacterStateStore,
   CultivationMilestone,
   EmotionState,
-} from "../character-state"
-export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "../dismantling"
-export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "../dismantling"
-export { calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionLedger } from "../emotion-ledger"
-export type { EmotionLedgerEntry, EmotionLedgerStore } from "../emotion-ledger"
-export { loadEmotionalArcs } from "../emotional-arcs"
-export type { EmotionalArcBeat, EmotionalArcStore } from "../emotional-arcs"
-export { DEFAULT_PERSONA_IDS, PERSONA_CATALOG, runPersonaCritique } from "../persona-sidecar-runner"
-export type { PersonaCritiqueResult, PersonaId } from "../persona-sidecar-runner"
+} from "./character-state"
+export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
+export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
+export { calculateEmotionNetValue, checkEmotionCircuitBreaker, evaluatePlayableEmotionPath, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionLedger } from "../planning/emotion-ledger"
+export type { EmotionLedgerEntry, EmotionLedgerStore } from "../planning/emotion-ledger"
+export { loadEmotionalArcs } from "../planning/emotional-arcs"
+export type { EmotionalArcBeat, EmotionalArcStore } from "../planning/emotional-arcs"
+export { DEFAULT_PERSONA_IDS, PERSONA_CATALOG, runPersonaCritique } from "./persona-sidecar-runner"
+export type { PersonaCritiqueResult, PersonaId } from "./persona-sidecar-runner"
 // AUD-P01：book-analysis 运行时值导出已迁至 `@/lib/novel/book-analysis`，
 // 此处仅保留零运行时成本的 `export type` 兼容既有纯类型消费者。
 export type { SplitChaptersResult, SplitNovelTextChapter } from "../book-analysis/analysis-engine"
@@ -46,5 +46,5 @@ export type { CharacterExtractionInput } from "../book-analysis/character-extrac
 export type { BookAnalysisAuraBindingSummary, BookAnalysisLibraryBook, BookAnalysisLibraryState } from "../book-analysis/library-state"
 export type { SingleProfileInput } from "../book-analysis/simple-extraction-engine"
 export type { AnalyzeWritingStyleOptions } from "../book-analysis/style-extraction-engine"
-export { CHARACTER_WORKSTATION_STORE_VERSION, LEGACY_WORKSTATION_DRAFTS_KEY, createEmptyCharacterWorkstationStore, loadCharacterWorkstationStore, migrateLegacyWorkstationDrafts, normalizeCharacterWorkstationStore, parseWorkstationDraftFields, saveCharacterWorkstationDraft, syncWorkstationDraftToCanonicalEntity, toCharacterWorkstationDraftMap } from "../character-workstation-store"
-export type { CharacterWorkstationDraftEntry, CharacterWorkstationStore, CharacterWorkstationWriteOptions, ParsedWorkstationCharacterFields, SyncWorkstationDraftResult, WorkstationCanonicalTarget } from "../character-workstation-store"
+export { CHARACTER_WORKSTATION_STORE_VERSION, LEGACY_WORKSTATION_DRAFTS_KEY, createEmptyCharacterWorkstationStore, loadCharacterWorkstationStore, migrateLegacyWorkstationDrafts, normalizeCharacterWorkstationStore, parseWorkstationDraftFields, saveCharacterWorkstationDraft, syncWorkstationDraftToCanonicalEntity, toCharacterWorkstationDraftMap } from "./character-workstation-store"
+export type { CharacterWorkstationDraftEntry, CharacterWorkstationStore, CharacterWorkstationWriteOptions, ParsedWorkstationCharacterFields, SyncWorkstationDraftResult, WorkstationCanonicalTarget } from "./character-workstation-store"

@@ -28,9 +28,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const AG1_MAX_CORPUS_ENTRIES = 64
 const CORPUS_BASELINE_COUNT = 6
 const EXPECTED_RETRIEVAL_FLAGS = {
-  dualKbRoutingEnabled: false,
+  dualKbRoutingEnabled: true,
   hardInjectEnabled: true,
-  usefulnessRerankEnabled: false,
+  usefulnessRerankEnabled: true,
 }
 const CLAIM_SRC = String(/收敛结论|已收敛|top3.{0,12}0\.7/.source)
 const EXEMPTION_SRC = String(
@@ -191,7 +191,7 @@ function collectSnapshot() {
     listFilesWithSuffix(join(ROOT, "docs", "p0"), "same-scale-", ".md").length > 0
 
   // AG5：rule-stack 护栏模式。
-  const ruleStack = readText(join("src", "lib", "novel", "rule-stack.ts"))
+  const ruleStack = readText(join("src", "lib", "novel", "governance", "rule-stack.ts"))
 
   return {
     collectionCounts,

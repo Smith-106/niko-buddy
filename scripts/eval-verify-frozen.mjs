@@ -27,7 +27,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join, resolve } from "node:path"
-import { computeCheckpointDigestOf } from "../src/lib/novel/checkpoint-digest.ts"
+import { computeCheckpointDigestOf } from "../src/lib/novel/pipeline/checkpoint-digest.ts"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 

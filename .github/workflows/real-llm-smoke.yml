@@ -1,17 +1,20 @@
-# real-llm-smoke.yml - Budget-controlled pre-release real LLM smoke workflow (P1-B)
+# real-llm-smoke.yml - Budget-controlled nightly + manual real LLM smoke workflow (P1-B / D6.2)
 #
-# Manual-only (`workflow_dispatch`) smoke verification against a real OpenAI-compatible
+# Runs nightly (`schedule`) and on-demand (`workflow_dispatch`) against a real OpenAI-compatible
 # endpoint using strictly bounded single-spec suites:
-#   - Default: `npm run test:llm:smoke` -> `p44-real-provider.real-llm.spec.ts` (minimal calls)
+#   - Default: `npm run test:llm:smoke` -> `real-provider-smoke.real-llm.spec.ts` (minimal calls)
 #   - Optional (`include_cache_probe=true`): `cache-hit-measure.real-llm.spec.ts` (cold+warm probe)
 #
 # Intentionally isolated from the 60-call A/B calibration suite.
 # When repository secrets/variables are not configured, this workflow skips cleanly
 # with exit code 0 and a `::notice::` annotation. No secret values are ever echoed (CWE-532).
 
-name: Real LLM Smoke (Manual)
+name: Real LLM Smoke (Nightly & Manual)
 
 on:
+  schedule:
+    # Daily at 19:00 UTC (03:00 CST) bounded real-provider smoke check
+    - cron: "0 19 * * *"
   workflow_dispatch:
     inputs:
       include_cache_probe:
@@ -51,13 +54,13 @@ jobs:
 
       - name: Checkout
         if: steps.check-config.outputs.configured == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
       - name: Setup Node.js
         if: steps.check-config.outputs.configured == 'true'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
           cache: npm
@@ -66,7 +69,7 @@ jobs:
         if: steps.check-config.outputs.configured == 'true'
         run: npm ci
 
-      - name: Run real LLM smoke (p44-real-provider)
+      - name: Run real LLM smoke (real-provider-smoke)
         if: steps.check-config.outputs.configured == 'true'
         env:
           STEP0_REAL_LLM_KEY: ${{ secrets.SMOKE_LLM_API_KEY }}

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { buildDecisionGates } from "./deep-chapter-decision-gates"
-import type { DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
+import { buildDecisionGates } from "./chapter/deep-chapter-decision-gates"
+import type { DeepChapterGenerationResumeCheckpoint } from "./chapter/deep-chapter-generation"
 
 /**
  * P0 原子提交（R4 模式）失败语义回归：

@@ -18,7 +18,8 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { EvidenceGateCards } from "@/components/novel/evidence-gate-card"
-import { buildDashboardEvidenceSnapshot, createFsRunEventLedgerStoreDeps, createRunEventLedger, loadRunEventLedgerStore } from "@/lib/novel"
+import { buildDashboardEvidenceSnapshot } from "@/lib/novel/governance"
+import { createFsRunEventLedgerStoreDeps, createRunEventLedger, loadRunEventLedgerStore } from "@/lib/novel/pipeline"
 import type { EvidenceSnapshot } from "@/lib/novel/memory"
 import type { RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 

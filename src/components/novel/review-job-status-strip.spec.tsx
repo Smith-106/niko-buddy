@@ -44,8 +44,8 @@ vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/review-job-ui", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-job-ui")>()
+vi.mock("@/lib/novel/review/review-job-ui", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/review-job-ui")>()
   return {
     ...actual,
       getReviewJobUiModel: deps.getReviewJobUiModel,

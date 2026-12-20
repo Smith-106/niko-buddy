@@ -2,8 +2,8 @@
  * literary-dims.ts — T22 文学提升维（offline-eval / Track B / L9 书稿质量评估辅助模块）
  *
  * 定位（P1-E / P1-3 收口迁移至 `src/test-helpers/eval/`）：
- *   从 `src/lib/novel/audit-taxonomy.ts` 迁出：生产 37 维核心审计注册表与查询函数留在
- *   `src/lib/novel/audit-taxonomy.ts`，本模块承接零生产消费者的文学提升维（LITERARY_DIMS），
+ *   从 `src/lib/novel/review/audit-taxonomy.ts` 迁出：生产 37 维核心审计注册表与查询函数留在
+ *   `src/lib/novel/review/audit-taxonomy.ts`，本模块承接零生产消费者的文学提升维（LITERARY_DIMS），
  *   供离线评测与命名空间互斥契约测试消费。
  *
  * 与 37 维无重叠保证:

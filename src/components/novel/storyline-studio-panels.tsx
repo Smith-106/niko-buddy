@@ -17,7 +17,7 @@ import {
   Users,
 } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import type { SubplotStatus } from "@/lib/novel"
+import type { SubplotStatus } from "@/lib/novel/canon"
 import {
   computeSwimlaneSpan,
   splitStorylineCharacters,

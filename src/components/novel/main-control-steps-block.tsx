@@ -2,7 +2,7 @@ import { memo } from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 import { Check, CheckCircle2, CircleAlert, Loader2, ShieldAlert, Square, X } from "lucide-react"
-import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, resolveCanonicalProjectLifecycleAction } from "@/lib/novel"
+import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, resolveCanonicalProjectLifecycleAction } from "@/lib/novel/control-plane"
 import type { MainControlStep } from "@/lib/novel/control-plane"
 
 const PROJECT_LIFECYCLE_TOOL_SET = new Set<string>(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)

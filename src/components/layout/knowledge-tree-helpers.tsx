@@ -24,7 +24,7 @@ export type ChapterRelocationOutcome<T = void> =
   | { status: "fenced" }
   | { status: "relocated" }
 
-export function isChapterAdoptionUnavailableError(
+function isChapterAdoptionUnavailableError(
   error: unknown,
 ): error is ChapterAdoptionUnavailableError {
   return error instanceof ChapterAdoptionUnavailableError
@@ -333,7 +333,7 @@ export async function cleanupDeletedSourceMemory(
   projectPath: string,
   input: { kind: "chapter" | "outline"; pagePath: string; content?: string },
 ): Promise<void> {
-  const { deleteNovelSourceMemory } = await import("@/lib/novel/delete-source-memory")
+  const { deleteNovelSourceMemory } = await import("@/lib/novel/memory")
   await deleteNovelSourceMemory(projectPath, input)
 }
 

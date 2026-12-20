@@ -11,7 +11,13 @@ vi.mock("@/lib/platform", async (importOriginal) => {
     ...actual, isTauri: () => mocks.isTauri() 
   }
 })
-vi.mock("@tauri-apps/plugin-http", () => ({ fetch: mocks.tauriFetch }))
+vi.mock("@/lib/tauri-fetch", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/tauri-fetch")>()
+  return {
+    ...actual,
+    getTauriPluginFetch: vi.fn(async () => mocks.tauriFetch),
+  }
+})
 
 import { submitFeedback, type FeedbackInput } from "./feedback"
 
@@ -103,7 +109,7 @@ describe("submitFeedback", () => {
     expect(mocks.tauriFetch).toHaveBeenCalledTimes(1)
     expect(mocks.tauriFetch).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ method: "POST", maxRedirections: 0 }),
+      expect.objectContaining({ method: "POST" }),
     )
     expect(fetchSpy).not.toHaveBeenCalled()
   })

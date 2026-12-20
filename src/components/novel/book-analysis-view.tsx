@@ -16,124 +16,246 @@ import { useCharacterExtraction, type ChapterSelectionData } from "./hooks/use-c
 import { useCharacterRecognition } from "./hooks/use-character-recognition"
 import { useLibraryOperations } from "./hooks/use-library-operations"
 
-export function BookAnalysisView() {
-  const [inputDialogOpen, setInputDialogOpen] = useState(false)
-  const [viewingResultPath, setViewingResultPath] = useState<string | null>(null)
-  const [chapterSelectionData, setChapterSelectionData] = useState<ChapterSelectionData | null>(null)
-  const [libraryState, setLibraryState] = useState<BookAnalysisLibraryState>({
-    books: [],
-    enabledStyle: null,
-    bindings: [],
-  })
-  const [selectedBookId, setSelectedBookId] = useState<string | null>(null)
-  const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null)
-  const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({
-    version: 1,
-    projects: [],
-    selectedProjectId: null,
-  })
+interface BookAnalysisSplitParams {
+  projectPath: string
+  config: { sourceType: "file"; sourcePath: string; depth?: AnalysisDepth }
+  clearRecognition: () => void
+  startTask: ReturnType<typeof useBookAnalysisStore.getState>["startTask"]
+  setInputDialogOpen: (open: boolean) => void
+  reloadLibraryState: () => Promise<void>
+  setChapterSelectionData: (data: ChapterSelectionData | null) => void
+}
 
-  const currentProject = useWikiStore((s) => s.project)
-  const storeSelectedBookId = useBookAnalysisStore((s) => s.selectedLibraryBookId)
-  const sidebarRefreshCounter = useBookAnalysisStore((s) => s.sidebarRefreshCounter)
-  const pendingRecognitionTaskId = useBookAnalysisStore((s) => s.pendingRecognitionTaskId)
-  const startTask = useBookAnalysisStore((s) => s.startTask)
-  const cancelTask = useBookAnalysisStore((s) => s.cancelTask)
-  const tasks = useBookAnalysisStore((s) => s.tasks)
-  const currentResult = useBookAnalysisStore((s) => s.currentResult)
-  const showResultViewer = useBookAnalysisStore((s) => s.showResultViewer)
-  const setShowResultViewer = useBookAnalysisStore((s) => s.setShowResultViewer)
-
-  // 角色识别 LLM 配置（feature/llm-character-recognizer）
-  const baseLlmConfig = useWikiStore((s) => s.llmConfig)
-  const aiChatModel = useWikiStore((s) => s.aiChatModel)
-  const providerConfigs = useWikiStore((s) => s.providerConfigs)
-  const llmConfig = aiChatModel
-    ? resolveModelConfig(aiChatModel, baseLlmConfig, providerConfigs)
-    : baseLlmConfig
-
-  // 角色识别 store 状态与 actions（feature/character-recognition-and-simple-mode）
-  const recognitionStatus = useBookAnalysisStore((s) => s.recognitionStatus)
-  const recognizedCharacters = useBookAnalysisStore((s) => s.recognizedCharacters)
-  const selectedCharacterIds = useBookAnalysisStore((s) => s.selectedCharacterIds)
-  const setRecognitionStatus = useBookAnalysisStore((s) => s.setRecognitionStatus)
-  const setRecognizedCharacters = useBookAnalysisStore((s) => s.setRecognizedCharacters)
-  const setSelectedCharacterIds = useBookAnalysisStore((s) => s.setSelectedCharacterIds)
-  const clearRecognition = useBookAnalysisStore((s) => s.clearRecognition)
-  const recognitionError = useBookAnalysisStore((s) => s.recognitionError)
-
-  const selectedLibraryBook = useMemo(
-    () => libraryState.books.find((book) => book.id === selectedBookId) ?? libraryState.books[0] ?? null,
-    [libraryState.books, selectedBookId],
-  )
-
-  // 作品库操作钩子
+async function runBookAnalysisSplitTask(params: BookAnalysisSplitParams) {
   const {
-    styleExtracting,
-    addingToSoul,
-    bindingCharacter,
-    bindableCharacters,
+    projectPath,
+    config,
+    clearRecognition,
+    startTask,
+    setInputDialogOpen,
     reloadLibraryState,
-    handleLibraryExtractStyle,
-    handleLibraryToggleStyle,
-    handleLibraryAddSkillsToSoul,
-    handleLibraryBindCharacter,
-    handleLibraryDeleteBook,
-    handleLibraryReextractCharacters,
-  } = useLibraryOperations({
-    currentProjectPath: currentProject?.path ?? null,
-    selectedLibraryBook,
-    libraryState,
-    setLibraryState,
+    setChapterSelectionData,
+  } = params
+  const resolvedDepth = config.depth ?? loadDepthPreference() ?? "standard"
+  if (config.depth) {
+    saveDepthPreference(config.depth)
+  }
+
+  // 新导入：先清空上一本书残留的识别结果（fix：导入 B 仍弹出 A 的角色弹窗）。
+  clearRecognition()
+
+  const abortController = new AbortController()
+  const taskId = startTask(
+    projectPath,
+    {
+      sourceType: config.sourceType,
+      sourcePath: config.sourcePath,
+      selectedChapters: [],
+    },
+    abortController,
+  )
+  setInputDialogOpen(false)
+
+  try {
+    const { splitNovelIntoChapters } = await import("@/lib/novel/book-analysis")
+    const storeState = useWikiStore.getState()
+    const analysisLlmConfig = storeState.aiChatModel
+      ? resolveModelConfig(storeState.aiChatModel, storeState.llmConfig, storeState.providerConfigs)
+      : storeState.llmConfig
+    const updateTaskProgress = useBookAnalysisStore.getState().updateTaskProgress
+    const updateTaskMetadata = useBookAnalysisStore.getState().updateTaskMetadata
+
+    const splitResult = await splitNovelIntoChapters(
+      config.sourcePath,
+      projectPath,
+      analysisLlmConfig,
+      (progress) => {
+        updateTaskProgress(taskId, {
+          stage: progress.stage as BookAnalysisStage,
+          stageLabel: progress.stageLabel,
+          completed: progress.completed,
+          total: progress.total,
+          percentage: progress.percentage,
+          currentItem: progress.currentItem,
+        })
+      },
+      abortController.signal,
+    )
+
+    if (splitResult.success) {
+      updateTaskMetadata(taskId, splitResult.metadata)
+      useBookAnalysisStore.getState().updateTaskBookData(taskId, splitResult.bookId, splitResult.chapters, splitResult.bookPath)
+      useBookAnalysisStore.getState().triggerSidebarRefresh()
+      await reloadLibraryState()
+      setChapterSelectionData({
+        taskId,
+        bookPath: splitResult.bookPath,
+        chapters: splitResult.chapters,
+        metadata: splitResult.metadata,
+        abortController,
+        selectedChapterIds: [],
+        depth: resolvedDepth,
+      })
+    }
+  } catch (error) {
+    const errorTaskFn = useBookAnalysisStore.getState().errorTask
+    const errorMessage = error instanceof Error ? error.message : "分析失败"
+    if (!errorMessage.includes("取消") && !errorMessage.includes("已停止")) {
+      errorTaskFn(taskId, errorMessage)
+    }
+  }
+}
+
+function buildFallbackRecognizedCharacters(
+  book: BookAnalysisLibraryState["books"][number],
+  sourceBook: string,
+): RecognizedCharacter[] {
+  return book.characters.map((c) => ({
+    id: c.id,
+    name: c.name,
+    aliases: c.aliases ?? [],
+    appearances: c.appearanceCount,
+    chapterIndices: [c.firstAppearance - 1],
+    importanceScore: c.importance,
+    category:
+      c.category === "protagonist"
+        ? "主角"
+        : c.category === "supporting"
+        ? "配角"
+        : "次要",
+    sourceBook,
+  }))
+}
+
+function findExtractionProgress(
+  tasks: ReturnType<typeof useBookAnalysisStore.getState>["tasks"],
+  taskId: string,
+) {
+  const task = tasks.find((t) => t.id === taskId)
+  if (!task) return undefined
+  return {
+    stageLabel: task.progress.stageLabel,
+    percentage: task.progress.percentage,
+    currentItem: task.progress.currentItem,
+    isCompleted: task.status === "completed",
+    error: task.status === "error" ? task.error : undefined,
+  }
+}
+
+interface BookAnalysisTaskOverlaysProps {
+  projectPath: string
+  inputDialogOpen: boolean
+  setInputDialogOpen: (open: boolean) => void
+  onStartAnalysis: (config: { sourceType: "file"; sourcePath: string; depth?: AnalysisDepth }) => Promise<void>
+  viewingResultPath: string | null
+  showResultViewer: boolean
+  currentResult: ReturnType<typeof useBookAnalysisStore.getState>["currentResult"]
+  onCloseViewer: () => void
+  showChapterSelection: boolean
+  chapterSelectionData: ChapterSelectionData | null
+  tasks: ReturnType<typeof useBookAnalysisStore.getState>["tasks"]
+  recognitionStatus: ReturnType<typeof useBookAnalysisStore.getState>["recognitionStatus"]
+  recognizedCharacters: RecognizedCharacter[]
+  selectedCharacterIds: string[]
+  recognitionError?: string | null
+  hasExtractedCharacters: boolean
+  onChapterSelectionConfirm: (selectedChapterIds: string[]) => Promise<void>
+  onChapterSelectionCancel: () => void
+  onChapterSelectionBackground: () => void
+  onToggleCharacter: (characterId: string) => void
+  onSelectAllMain: () => void
+  onClearSelection: () => void
+  onDeepExtract: (chapterIds?: string[]) => Promise<void>
+  onSimpleExtract: (chapterIds?: string[]) => Promise<void>
+  onLoadExtractedCharacters: (selectedChapterIds: string[]) => Promise<void>
+}
+
+function BookAnalysisTaskOverlays(props: BookAnalysisTaskOverlaysProps) {
+  const { chapterSelectionData } = props
+  return (
+    <>
+      <BookAnalysisVersionHistory projectPath={props.projectPath} />
+      <BookAnalysisInputDialog
+        open={props.inputDialogOpen}
+        onOpenChange={props.setInputDialogOpen}
+        onSubmit={props.onStartAnalysis}
+      />
+      {(props.viewingResultPath || props.showResultViewer) && (
+        <BookAnalysisResultViewer
+          projectPath={props.viewingResultPath ?? props.projectPath}
+          result={props.currentResult}
+          onClose={props.onCloseViewer}
+        />
+      )}
+      {props.showChapterSelection && chapterSelectionData && (
+        <ChapterSelectionPanel
+          key={chapterSelectionData.taskId}
+          chapters={chapterSelectionData.chapters}
+          onConfirm={props.onChapterSelectionConfirm}
+          onCancel={props.onChapterSelectionCancel}
+          onBackground={props.onChapterSelectionBackground}
+          onAnalyzingChange={() => undefined}
+          recognitionStatus={props.recognitionStatus}
+          recognizedCharacters={props.recognizedCharacters}
+          selectedCharacterIds={props.selectedCharacterIds}
+          recognitionError={props.recognitionError ?? undefined}
+          onToggleCharacter={props.onToggleCharacter}
+          onSelectAllMain={props.onSelectAllMain}
+          onClearSelection={props.onClearSelection}
+          onDeepExtract={props.onDeepExtract}
+          onSimpleExtract={props.onSimpleExtract}
+          extractionPhase={chapterSelectionData.extractionPhase ?? null}
+          extractionProgress={findExtractionProgress(props.tasks, chapterSelectionData.taskId)}
+          onLoadExtractedCharacters={props.onLoadExtractedCharacters}
+          hasExtractedCharacters={props.hasExtractedCharacters}
+        />
+      )}
+    </>
+  )
+}
+
+function useBookAnalysisSyncEffects(params: {
+  projectPath: string | null
+  tasks: ReturnType<typeof useBookAnalysisStore.getState>["tasks"]
+  sidebarRefreshCounter: number
+  reloadLibraryState: () => Promise<void>
+  setDismantlingLibrary: (lib: DismantlingLibrary) => void
+  storeSelectedBookId: string | null
+  selectedBookId: string | null
+  libraryBooks: BookAnalysisLibraryState["books"]
+  setSelectedBookId: (id: string | null) => void
+  setSelectedCharacterId: (id: string | null) => void
+  pendingRecognitionTaskId: string | null
+  chapterSelectionData: ChapterSelectionData | null
+  setChapterSelectionData: (data: ChapterSelectionData | null) => void
+}) {
+  const {
+    projectPath,
+    tasks,
+    sidebarRefreshCounter,
+    reloadLibraryState,
+    setDismantlingLibrary,
+    storeSelectedBookId,
+    selectedBookId,
+    libraryBooks,
     setSelectedBookId,
     setSelectedCharacterId,
-    setChapterSelectionData,
-    llmConfig,
-    startTask,
-  })
-
-  // 角色识别钩子
-  const {
-    handleChapterSelectionConfirm,
-    handleToggleCharacter,
-    handleSelectAllMain,
-    handleClearSelection,
-  } = useCharacterRecognition({
+    pendingRecognitionTaskId,
     chapterSelectionData,
     setChapterSelectionData,
-    recognizedCharacters,
-    selectedCharacterIds,
-    setRecognitionStatus,
-    setRecognizedCharacters,
-    setSelectedCharacterIds,
-    clearRecognition,
-    setRecognitionError: useBookAnalysisStore((s) => s.setRecognitionError),
-    llmConfig,
-  })
-
-  // 角色特征提取钩子
-  const {
-    handleDeepExtract,
-    handleSimpleExtract,
-  } = useCharacterExtraction({
-    chapterSelectionData,
-    setChapterSelectionData,
-    recognizedCharacters,
-    selectedCharacterIds,
-    reloadLibraryState,
-  })
+  } = params
 
   useEffect(() => {
     void reloadLibraryState()
-  }, [currentProject?.path, tasks.length, sidebarRefreshCounter, reloadLibraryState])
+  }, [projectPath, tasks.length, sidebarRefreshCounter, reloadLibraryState])
 
   useEffect(() => {
     let active = true
-    if (!currentProject?.path) {
+    if (!projectPath) {
       setDismantlingLibrary({ version: 1, projects: [], selectedProjectId: null })
       return
     }
-    void loadDismantlingLibrary(currentProject.path)
+    void loadDismantlingLibrary(projectPath)
       .then((loaded) => {
         if (active) setDismantlingLibrary(loaded)
       })
@@ -143,27 +265,22 @@ export function BookAnalysisView() {
     return () => {
       active = false
     }
-  }, [currentProject?.path])
+  }, [projectPath, setDismantlingLibrary])
 
-  // 同步侧栏选中的 bookId（包括清空的情况）
   useEffect(() => {
     if (storeSelectedBookId !== selectedBookId) {
       if (storeSelectedBookId) {
         setSelectedBookId(storeSelectedBookId)
         setSelectedCharacterId(null)
       } else {
-        // 侧栏清空了选中（如删除作品），重新从 libraryState 选择
-        setSelectedBookId(libraryState.books[0]?.id ?? null)
+        setSelectedBookId(libraryBooks[0]?.id ?? null)
         setSelectedCharacterId(null)
       }
     }
-  }, [storeSelectedBookId, selectedBookId, libraryState.books])
+  }, [storeSelectedBookId, selectedBookId, libraryBooks, setSelectedBookId, setSelectedCharacterId])
 
-  // 监听"现在处理"请求：从 task 重建章节选择面板（feature/fix-recognition-reopen）
-  // 触发点：toast「现在处理」按钮 / 侧边栏「现在处理」按钮，均调用 requestReopenChapterSelection
   useEffect(() => {
     if (!pendingRecognitionTaskId) return
-    // 面板已打开则不重复打开
     if (chapterSelectionData) {
       useBookAnalysisStore.getState().consumeReopenRequest()
       return
@@ -184,86 +301,116 @@ export function BookAnalysisView() {
       depth: loadDepthPreference() ?? "standard",
     })
   }, [pendingRecognitionTaskId, tasks, chapterSelectionData, setChapterSelectionData])
+}
 
-  const handleStartAnalysis = async (config: {
-    sourceType: "file"
-    sourcePath: string
-    depth?: AnalysisDepth
-  }) => {
+export function BookAnalysisView() {
+  const [inputDialogOpen, setInputDialogOpen] = useState(false)
+  const [viewingResultPath, setViewingResultPath] = useState<string | null>(null)
+  const [chapterSelectionData, setChapterSelectionData] = useState<ChapterSelectionData | null>(null)
+  const [libraryState, setLibraryState] = useState<BookAnalysisLibraryState>({
+    books: [],
+    enabledStyle: null,
+    bindings: [],
+  })
+  const [selectedBookId, setSelectedBookId] = useState<string | null>(null)
+  const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null)
+  const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({
+    version: 1,
+    projects: [],
+    selectedProjectId: null,
+  })
+
+  const currentProject = useWikiStore((s) => s.project)
+  const baseLlmConfig = useWikiStore((s) => s.llmConfig)
+  const aiChatModel = useWikiStore((s) => s.aiChatModel)
+  const providerConfigs = useWikiStore((s) => s.providerConfigs)
+  const llmConfig = aiChatModel ? resolveModelConfig(aiChatModel, baseLlmConfig, providerConfigs) : baseLlmConfig
+
+  const storeSelectedBookId = useBookAnalysisStore((s) => s.selectedLibraryBookId)
+  const sidebarRefreshCounter = useBookAnalysisStore((s) => s.sidebarRefreshCounter)
+  const pendingRecognitionTaskId = useBookAnalysisStore((s) => s.pendingRecognitionTaskId)
+  const startTask = useBookAnalysisStore((s) => s.startTask)
+  const cancelTask = useBookAnalysisStore((s) => s.cancelTask)
+  const tasks = useBookAnalysisStore((s) => s.tasks)
+  const currentResult = useBookAnalysisStore((s) => s.currentResult)
+  const showResultViewer = useBookAnalysisStore((s) => s.showResultViewer)
+  const setShowResultViewer = useBookAnalysisStore((s) => s.setShowResultViewer)
+  const recognitionStatus = useBookAnalysisStore((s) => s.recognitionStatus)
+  const recognizedCharacters = useBookAnalysisStore((s) => s.recognizedCharacters)
+  const selectedCharacterIds = useBookAnalysisStore((s) => s.selectedCharacterIds)
+  const setRecognitionStatus = useBookAnalysisStore((s) => s.setRecognitionStatus)
+  const setRecognizedCharacters = useBookAnalysisStore((s) => s.setRecognizedCharacters)
+  const setSelectedCharacterIds = useBookAnalysisStore((s) => s.setSelectedCharacterIds)
+  const clearRecognition = useBookAnalysisStore((s) => s.clearRecognition)
+  const recognitionError = useBookAnalysisStore((s) => s.recognitionError)
+  const setRecognitionError = useBookAnalysisStore((s) => s.setRecognitionError)
+
+  const selectedLibraryBook = useMemo(
+    () => libraryState.books.find((book) => book.id === selectedBookId) ?? libraryState.books[0] ?? null,
+    [libraryState.books, selectedBookId],
+  )
+
+  const libraryOps = useLibraryOperations({
+    currentProjectPath: currentProject?.path ?? null,
+    selectedLibraryBook,
+    libraryState,
+    setLibraryState,
+    setSelectedBookId,
+    setSelectedCharacterId,
+    setChapterSelectionData,
+    llmConfig,
+    startTask,
+  })
+  const recognitionOps = useCharacterRecognition({
+    chapterSelectionData,
+    setChapterSelectionData,
+    recognizedCharacters,
+    selectedCharacterIds,
+    setRecognitionStatus,
+    setRecognizedCharacters,
+    setSelectedCharacterIds,
+    clearRecognition,
+    setRecognitionError,
+    llmConfig,
+  })
+  const extractionOps = useCharacterExtraction({
+    chapterSelectionData,
+    setChapterSelectionData,
+    recognizedCharacters,
+    selectedCharacterIds,
+    reloadLibraryState: libraryOps.reloadLibraryState,
+  })
+
+  useBookAnalysisSyncEffects({
+    projectPath: currentProject?.path ?? null,
+    tasks,
+    sidebarRefreshCounter,
+    reloadLibraryState: libraryOps.reloadLibraryState,
+    setDismantlingLibrary,
+    storeSelectedBookId,
+    selectedBookId,
+    libraryBooks: libraryState.books,
+    setSelectedBookId,
+    setSelectedCharacterId,
+    pendingRecognitionTaskId,
+    chapterSelectionData,
+    setChapterSelectionData,
+  })
+
+  const handleStartAnalysis = async (config: { sourceType: "file"; sourcePath: string; depth?: AnalysisDepth }) => {
     if (!currentProject?.path) {
       console.error("没有打开的项目")
       return
     }
-    const resolvedDepth = config.depth ?? loadDepthPreference() ?? "standard"
-    if (config.depth) {
-      saveDepthPreference(config.depth)
-    }
-
-    // 新导入：先清空上一本书残留的识别结果（fix：导入 B 仍弹出 A 的角色弹窗）。
-    clearRecognition()
-
-    const abortController = new AbortController()
-
-    const taskId = startTask(currentProject.path, {
-      sourceType: config.sourceType,
-      sourcePath: config.sourcePath,
-      selectedChapters: [],
-    }, abortController)
-
-    setInputDialogOpen(false)
-
-    try {
-      const { splitNovelIntoChapters } = await import("@/lib/novel/book-analysis/analysis-engine")
-      const storeState = useWikiStore.getState()
-      const analysisLlmConfig = storeState.aiChatModel
-        ? resolveModelConfig(storeState.aiChatModel, storeState.llmConfig, storeState.providerConfigs)
-        : storeState.llmConfig
-      const updateTaskProgress = useBookAnalysisStore.getState().updateTaskProgress
-      const updateTaskMetadata = useBookAnalysisStore.getState().updateTaskMetadata
-
-      const splitResult = await splitNovelIntoChapters(
-        config.sourcePath,
-        currentProject.path,
-        analysisLlmConfig,
-        (progress) => {
-          updateTaskProgress(taskId, {
-            stage: progress.stage as BookAnalysisStage,
-            stageLabel: progress.stageLabel,
-            completed: progress.completed,
-            total: progress.total,
-            percentage: progress.percentage,
-            currentItem: progress.currentItem,
-          })
-        },
-        abortController.signal
-      )
-
-      if (splitResult.success) {
-        updateTaskMetadata(taskId, splitResult.metadata)
-
-        useBookAnalysisStore.getState().updateTaskBookData(taskId, splitResult.bookId, splitResult.chapters, splitResult.bookPath)
-
-        useBookAnalysisStore.getState().triggerSidebarRefresh()
-
-        await reloadLibraryState()
-
-        setChapterSelectionData({
-          taskId,
-          bookPath: splitResult.bookPath,
-          chapters: splitResult.chapters,
-          metadata: splitResult.metadata,
-          abortController,
-          selectedChapterIds: [],
-          depth: resolvedDepth,
-        })
-      }
-    } catch (error) {
-      const errorTaskFn = useBookAnalysisStore.getState().errorTask
-      const errorMessage = error instanceof Error ? error.message : "分析失败"
-      if (!errorMessage.includes("取消") && !errorMessage.includes("已停止")) {
-        errorTaskFn(taskId, errorMessage)
-      }
-    }
+    await runBookAnalysisSplitTask({
+      projectPath: currentProject.path,
+      config,
+      clearRecognition,
+      startTask,
+      setInputDialogOpen,
+      reloadLibraryState: libraryOps.reloadLibraryState,
+      setChapterSelectionData,
+    })
   }
 
   const handleChapterSelectionCancel = () => {
@@ -274,7 +421,6 @@ export function BookAnalysisView() {
     }
   }
 
-  // 后台运行：只关闭面板、不取消任务，让识别/提取继续在后台跑
   const handleChapterSelectionBackground = () => {
     /* v8 ignore next */
     if (!chapterSelectionData) return
@@ -282,7 +428,6 @@ export function BookAnalysisView() {
     setChapterSelectionData(null)
   }
 
-  // 是否有已提取的角色（从磁盘加载）
   const hasExtractedCharacters = useMemo(() => {
     if (!chapterSelectionData?.bookPath) return false
     const bookId = chapterSelectionData.bookPath.split(/[/\\]/).pop() ?? ""
@@ -290,7 +435,6 @@ export function BookAnalysisView() {
     return !!book && (book.recognizedCharacters.length > 0 || book.characters.length > 0)
   }, [chapterSelectionData?.bookPath, libraryState.books])
 
-  // 加载已提取的角色（从磁盘读取，避免重复消耗 token）
   const handleLoadExtractedCharacters = async (selectedChapterIds: string[]) => {
     if (!chapterSelectionData?.bookPath) return
     const bookId = chapterSelectionData.bookPath.split(/[/\\]/).pop() ?? ""
@@ -299,36 +443,14 @@ export function BookAnalysisView() {
       toast.info("没有已提取的角色")
       return
     }
-
-    const fallbackCharacters: RecognizedCharacter[] = book.characters.map((c) => ({
-      id: c.id,
-      name: c.name,
-      aliases: c.aliases ?? [],
-      appearances: c.appearanceCount,
-      chapterIndices: [c.firstAppearance - 1],
-      importanceScore: c.importance,
-      category:
-        c.category === "protagonist"
-          ? "主角"
-          : c.category === "supporting"
-          ? "配角"
-          : "次要",
-      sourceBook: chapterSelectionData.bookPath,
-    }))
-
-    const existingCharacters = book.recognizedCharacters.length > 0
-      ? book.recognizedCharacters
-      : fallbackCharacters
-
-    setChapterSelectionData({
-      ...chapterSelectionData,
-      selectedChapterIds,
-    })
+    const existingCharacters =
+      book.recognizedCharacters.length > 0
+        ? book.recognizedCharacters
+        : buildFallbackRecognizedCharacters(book, chapterSelectionData.bookPath)
+    setChapterSelectionData({ ...chapterSelectionData, selectedChapterIds })
     setRecognizedCharacters(existingCharacters)
     setSelectedCharacterIds(
-      existingCharacters
-        .filter((c) => c.category === "主角" || c.category === "配角")
-        .map((c) => c.id)
+      existingCharacters.filter((c) => c.category === "主角" || c.category === "配角").map((c) => c.id),
     )
     setRecognitionStatus("done")
     toast.info(`已加载 ${existingCharacters.length} 个已提取的角色，可直接选择进行提取`)
@@ -341,137 +463,73 @@ export function BookAnalysisView() {
     try {
       await saveDismantlingLibrary(currentProject.path, normalized)
     } catch (err) {
-      const message = toErrorMessage(err)
-      toast.error(`保存拆文结构记忆失败: ${message}`)
+      toast.error(`保存拆文结构记忆失败: ${toErrorMessage(err)}`)
     }
   }
 
-  const libraryLayout = (
-    <BookAnalysisLibraryLayout
-      state={libraryState}
-      selectedBookId={selectedLibraryBook?.id ?? selectedBookId}
-      selectedCharacterId={selectedCharacterId}
-      extractingStyle={styleExtracting}
-      extractingCharacters={chapterSelectionData !== null}
-      addingToSoul={addingToSoul}
-      bindingCharacter={bindingCharacter}
-      bindableCharacters={bindableCharacters}
-      dismantlingLibrary={dismantlingLibrary}
-      dismantlingProjectOpen={Boolean(currentProject?.path)}
-      onSelectBook={(bookId) => {
-        const book = libraryState.books.find((item) => item.id === bookId)
-        setSelectedBookId(bookId)
-        setSelectedCharacterId(null)
-        clearRecognition()
-        if (book) {
-          useBookAnalysisStore.getState().setSelectedLibraryBookId?.(book.id)
-          useBookAnalysisStore.getState().setCurrentResult(toBookAnalysisResult(book))
-        }
-      }}
-      onSelectCharacter={setSelectedCharacterId}
-      onImportNovel={() => setInputDialogOpen(true)}
-      onExtractStyle={handleLibraryExtractStyle}
-      onToggleStyle={handleLibraryToggleStyle}
-      onAddSelectedSkillsToSoul={handleLibraryAddSkillsToSoul}
-      onBindCharacter={handleLibraryBindCharacter}
-      onReextractCharacters={handleLibraryReextractCharacters}
-      onDeleteBook={(bookId) => handleLibraryDeleteBook(bookId, selectedBookId)}
-      onSaveDismantlingLibrary={handleSaveDismantlingLibrary}
-    />
-  )
-
-  if (tasks.length === 0) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        {libraryLayout}
-        <BookAnalysisVersionHistory projectPath={currentProject?.path ?? ""} />
-
-        <BookAnalysisInputDialog
-          open={inputDialogOpen}
-          onOpenChange={setInputDialogOpen}
-          onSubmit={handleStartAnalysis}
-        />
-
-        {/* feature/fix-viewer-from-sidebar：欢迎页下也允许从侧边栏打开历史结果 viewer */}
-        {(viewingResultPath || showResultViewer) && (
-          <BookAnalysisResultViewer
-            projectPath={viewingResultPath ?? currentProject?.path ?? ""}
-            result={currentResult}
-            onClose={() => {
-              setViewingResultPath(null)
-              setShowResultViewer(false)
-            }}
-          />
-        )}
-      </div>
-    )
-  }
-
-  // 如果有任务，显示任务列表和进度
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {libraryLayout}
-      <BookAnalysisVersionHistory projectPath={currentProject?.path ?? ""} />
-
-      <BookAnalysisInputDialog
-        open={inputDialogOpen}
-        onOpenChange={setInputDialogOpen}
-        onSubmit={handleStartAnalysis}
+      <BookAnalysisLibraryLayout
+        state={libraryState}
+        selectedBookId={selectedLibraryBook?.id ?? selectedBookId}
+        selectedCharacterId={selectedCharacterId}
+        extractingStyle={libraryOps.styleExtracting}
+        extractingCharacters={chapterSelectionData !== null}
+        addingToSoul={libraryOps.addingToSoul}
+        bindingCharacter={libraryOps.bindingCharacter}
+        bindableCharacters={libraryOps.bindableCharacters}
+        dismantlingLibrary={dismantlingLibrary}
+        dismantlingProjectOpen={Boolean(currentProject?.path)}
+        onSelectBook={(bookId) => {
+          const book = libraryState.books.find((item) => item.id === bookId)
+          setSelectedBookId(bookId)
+          setSelectedCharacterId(null)
+          clearRecognition()
+          if (book) {
+            useBookAnalysisStore.getState().setSelectedLibraryBookId?.(book.id)
+            useBookAnalysisStore.getState().setCurrentResult(toBookAnalysisResult(book))
+          }
+        }}
+        onSelectCharacter={setSelectedCharacterId}
+        onImportNovel={() => setInputDialogOpen(true)}
+        onExtractStyle={libraryOps.handleLibraryExtractStyle}
+        onToggleStyle={libraryOps.handleLibraryToggleStyle}
+        onAddSelectedSkillsToSoul={libraryOps.handleLibraryAddSkillsToSoul}
+        onBindCharacter={libraryOps.handleLibraryBindCharacter}
+        onReextractCharacters={libraryOps.handleLibraryReextractCharacters}
+        onDeleteBook={(bookId) => libraryOps.handleLibraryDeleteBook(bookId, selectedBookId)}
+        onSaveDismantlingLibrary={handleSaveDismantlingLibrary}
       />
-
-      {(viewingResultPath || showResultViewer) && (
-        <BookAnalysisResultViewer
-          projectPath={viewingResultPath ?? currentProject?.path ?? ""}
-          result={currentResult}
-          onClose={() => {
-            setViewingResultPath(null)
-            setShowResultViewer(false)
-          }}
-        />
-      )}
-
-      {chapterSelectionData && (
-        <ChapterSelectionPanel
-          key={chapterSelectionData.taskId}
-          chapters={chapterSelectionData.chapters}
-          onConfirm={handleChapterSelectionConfirm}
-          onCancel={handleChapterSelectionCancel}
-          onBackground={handleChapterSelectionBackground}
-          onAnalyzingChange={(analyzing) => {
-            if (analyzing) {
-            } else {
-            }
-          }}
-          // 角色识别 + 角色选择
-          recognitionStatus={recognitionStatus}
-          recognizedCharacters={recognizedCharacters}
-          selectedCharacterIds={selectedCharacterIds}
-          recognitionError={recognitionError}
-          onToggleCharacter={handleToggleCharacter}
-          onSelectAllMain={handleSelectAllMain}
-          onClearSelection={handleClearSelection}
-          onDeepExtract={handleDeepExtract}
-          onSimpleExtract={handleSimpleExtract}
-          // UAT C7-1：关闭“角色选择”弹窗不再 clearRecognition（识别完成态保留，工作台入口不消失）；
-          // 强重置仅保留在导入新书/切书/重新识别三处调用点。
-          // 提取进度
-          extractionPhase={chapterSelectionData.extractionPhase ?? null}
-          extractionProgress={(() => {
-            const task = tasks.find((t) => t.id === chapterSelectionData.taskId)
-            if (!task) return undefined
-            return {
-              stageLabel: task.progress.stageLabel,
-              percentage: task.progress.percentage,
-              currentItem: task.progress.currentItem,
-              isCompleted: task.status === "completed",
-              error: task.status === "error" ? task.error : undefined,
-            }
-          })()}
-          // 已提取角色
-          onLoadExtractedCharacters={handleLoadExtractedCharacters}
-          hasExtractedCharacters={hasExtractedCharacters}
-        />
-      )}
+      <BookAnalysisTaskOverlays
+        projectPath={currentProject?.path ?? ""}
+        inputDialogOpen={inputDialogOpen}
+        setInputDialogOpen={setInputDialogOpen}
+        onStartAnalysis={handleStartAnalysis}
+        viewingResultPath={viewingResultPath}
+        showResultViewer={showResultViewer}
+        currentResult={currentResult}
+        onCloseViewer={() => {
+          setViewingResultPath(null)
+          setShowResultViewer(false)
+        }}
+        showChapterSelection={tasks.length > 0}
+        chapterSelectionData={chapterSelectionData}
+        tasks={tasks}
+        recognitionStatus={recognitionStatus}
+        recognizedCharacters={recognizedCharacters}
+        selectedCharacterIds={selectedCharacterIds}
+        recognitionError={recognitionError}
+        hasExtractedCharacters={hasExtractedCharacters}
+        onChapterSelectionConfirm={recognitionOps.handleChapterSelectionConfirm}
+        onChapterSelectionCancel={handleChapterSelectionCancel}
+        onChapterSelectionBackground={handleChapterSelectionBackground}
+        onToggleCharacter={recognitionOps.handleToggleCharacter}
+        onSelectAllMain={recognitionOps.handleSelectAllMain}
+        onClearSelection={recognitionOps.handleClearSelection}
+        onDeepExtract={extractionOps.handleDeepExtract}
+        onSimpleExtract={extractionOps.handleSimpleExtract}
+        onLoadExtractedCharacters={handleLoadExtractedCharacters}
+      />
     </div>
   )
 }

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { ChapterSnapshot, IngestResult } from "../chapter-ingest-types"
+import type { ChapterSnapshot, IngestResult } from "../chapter/chapter-ingest-types"
 
 const memFs = new Map<string, string>()
 
@@ -19,6 +19,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     }),
     writeFileAtomic: vi.fn(async (path: string, content: string) => {
       memFs.set(path.replace(/\\/g, "/"), content)
+    }),
+    writeFilesAtomic: vi.fn(async (files: Array<[string, string]>) => {
+      for (const [p, c] of files) memFs.set(p.replace(/\\/g, "/"), c)
     }),
     deleteFile: vi.fn(async (path: string) => {
       memFs.delete(path.replace(/\\/g, "/"))

@@ -4,7 +4,7 @@ import type { MemoryCenterFilePreview } from "@/lib/novel/memory"
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
 import { logger, toErrorMessage } from "@/lib/utils"
 
-export function inferModeFromPath(path: string): "knowledge" | "files" {
+function inferModeFromPath(path: string): "knowledge" | "files" {
   const normalized = normalizePath(path)
   if (normalized.includes("/wiki/outlines/")) return "files"
   return "knowledge"

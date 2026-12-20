@@ -12,11 +12,7 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, CheckCircle2, CircleAlert, Loader2, Square } from "lucide-react"
-import {
-  cancelStewardJob,
-  listStewardJobs,
-  subscribeStewardJobs,
-} from "@/lib/novel"
+import { cancelStewardJob, listStewardJobs, subscribeStewardJobs } from "@/lib/novel/control-plane"
 import type { StewardJobRecord } from "@/lib/novel/control-plane"
 import type { AppActiveView } from "@/types/app-config"
 

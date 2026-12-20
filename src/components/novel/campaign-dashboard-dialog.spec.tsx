@@ -101,16 +101,23 @@ vi.mock("@/lib/toast", () => ({
   },
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     getNextChapterNumber: mocks.getNextChapterNumber,
-    runAutonomousDraftCampaign: mocks.runAutonomousDraftCampaign,
-    batchAcceptCampaignDrafts: mocks.batchAcceptCampaignDrafts,
     invalidateChapterCache: mocks.invalidateChapterCache,
     listChapterDrafts: mocks.listChapterDrafts,
     acceptChapterDraft: mocks.acceptChapterDraft,
+    acceptChapterDraftWithLifecycle: mocks.acceptChapterDraft,
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    runAutonomousDraftCampaign: mocks.runAutonomousDraftCampaign,
+    batchAcceptCampaignDrafts: mocks.batchAcceptCampaignDrafts,
   }
 })
 

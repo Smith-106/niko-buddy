@@ -115,7 +115,7 @@ export function isPromptOverflowOrOomError(error: unknown): boolean {
 }
 
 export const DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS = 1024
-export const DEFAULT_PROMPT_BACKOFF_FACTOR = 0.75
+const DEFAULT_PROMPT_BACKOFF_FACTOR = 0.75
 export const DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS = 3
 
 export interface PromptLimitBackoffResult {

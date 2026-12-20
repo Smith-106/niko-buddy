@@ -9,7 +9,7 @@
 
 export const DEFAULT_MATRYOSHKA_DIM = 1024
 
-export const STRUCTURAL_WIKI_PAGE_IDS = new Set([
+const STRUCTURAL_WIKI_PAGE_IDS = new Set([
   "index",
   "log",
   "overview",
@@ -17,9 +17,9 @@ export const STRUCTURAL_WIKI_PAGE_IDS = new Set([
   "schema",
 ])
 
-export const EXCLUDED_VECTOR_SUBDIRS = new Set(["memory"])
+const EXCLUDED_VECTOR_SUBDIRS = new Set(["memory"])
 
-export const EXCLUDED_VECTOR_PAGE_IDS = new Set([
+const EXCLUDED_VECTOR_PAGE_IDS = new Set([
   "chapter-snapshots",
   "foreshadowing-tracker",
   "canon-facts",

@@ -269,6 +269,8 @@ describe("WelcomeWizard ratchet coverage", () => {
     // 无 localStorage 时切换步骤、完成隐藏、重新展开
     fireEvent.click(screen.getByTestId("welcome-wizard-next"))
     expect(screen.getByTestId("welcome-wizard-panel-step-2")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("welcome-wizard-next"))
+    expect(screen.getByTestId("welcome-wizard-panel-step-3")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("welcome-wizard-finish"))
     expect(screen.getByTestId("welcome-wizard-expand")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("welcome-wizard-expand"))

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { fileExists, listDirectory, pickSave } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
@@ -83,7 +83,7 @@ export async function exportBackup(
       })
     }
 
-    const result = await invoke<ExportResult>("export_backup", { params })
+    const result = await invokeTyped("export_backup", { params })
     return result
   } finally {
     safeUnlisten(unlisten)
@@ -92,7 +92,7 @@ export async function exportBackup(
 
 /** Request cancellation of the in-progress export backup. */
 export async function cancelBackup(): Promise<void> {
-  await invoke<void>("cancel_backup")
+  await invokeTyped("cancel_backup")
 }
 
 const BACKUP_ROOT_DOCS = ["soul.md", "schema.md", "purpose.md"] as const

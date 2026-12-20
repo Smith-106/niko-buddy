@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { isAuthoritativeGateRun, projectPipelineMotion } from "@/lib/novel"
+import { projectPipelineMotion } from "@/lib/novel/control-plane"
+import { isAuthoritativeGateRun } from "@/lib/novel/governance"
 import type { PipelineMotionInput, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import type { RunEvent } from "@/lib/novel/pipeline"
 
@@ -46,7 +47,7 @@ const EMPTY_INPUT: PipelineMotionInput = { events: [], traceEntries: [] }
 const DEMO_TS = "2026-10-19T00:00:00.000Z"
 
 /** 内置示例事件流（取证→生成→审稿门返修→v2通过→入库→回流）。 */
-export function buildDemoEvents(): RunEvent[] {
+function buildDemoEvents(): RunEvent[] {
   let seq = 0
   const ev = (kind: RunEvent["kind"], extra?: Partial<RunEvent>): RunEvent =>
     ({ seq: seq++, eventId: `demo:${seq}`, ts: DEMO_TS, actor: "system", kind, ...extra }) as RunEvent
@@ -167,8 +168,6 @@ export function usePipelineReplay({
     }
     const useDemo = replaySourceEvents.length === 0
     const total = useDemo ? demoEvts.length : replaySourceEvents.length
-    /* v8 ignore next -- demoEvents() 恒返回 8 条；replaySourceEvents 非空时 total > 0 */
-    if (total === 0) return
     setDemoMode(useDemo)
     setFrame(0)
     setFinished(false)

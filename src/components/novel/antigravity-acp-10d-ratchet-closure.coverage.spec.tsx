@@ -74,13 +74,25 @@ vi.mock("@/lib/project-store", () => ({
   saveNovelConfig: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
-    loadForeshadowingTracker: (...args: unknown[]) => mockLoadForeshadowingTracker(...args),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
     loadNovelSessionStatus: (...args: unknown[]) => mockLoadNovelSessionStatus(...args),
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: (...args: unknown[]) => mockLoadForeshadowingTracker(...args),
   }
 })
 

@@ -1,5 +1,6 @@
 {
   "bundle": {
+    "targets": ["dmg", "app"],
     "macOS": {
       "frameworks": ["pdfium/libpdfium.dylib"]
     }

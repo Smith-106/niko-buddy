@@ -267,17 +267,17 @@ export interface NovelConfig {
   entityBoostWeight: number
   /** Post-draft StateDelta light-check toggle (default on). */
   stateDeltaLightCheckEnabled: boolean
-  /** When true, light-check errors block Track A; default false = warn-only. */
+  /** When true, light-check errors block Track A; default true in DEFAULT_NOVEL_CONFIG. */
   stateDeltaBlocksTrackA: boolean
   /** Outline thril soft-gate before draft (default on). */
   outlineThrillSoftGateEnabled: boolean
   /** E-06 trust filter toggle (default false). */
   trustFilterEnabled: boolean
-  /** ADR-48 / AG2 locked default: dualKbRoutingEnabled = false. */
+  /** Dual-KB routing toggle (default true in DEFAULT_NOVEL_CONFIG). */
   dualKbRoutingEnabled: boolean
-  /** ADR-48 / AG2 locked default: hardInjectEnabled = true. */
+  /** Hard-inject toggle (default true in DEFAULT_NOVEL_CONFIG). */
   hardInjectEnabled: boolean
-  /** ADR-48 / AG2 locked default: usefulnessRerankEnabled = false. */
+  /** Usefulness rerank toggle (default true in DEFAULT_NOVEL_CONFIG). */
   usefulnessRerankEnabled: boolean
   /** 题材英文稳定码（可选 additive）。 */
   genre?: string
@@ -290,7 +290,7 @@ export interface NovelConfig {
   activeCraftPresetId?: string
   /** route-shell 模式：legacy / route / authoritative（缺省回退 "legacy"）。 */
   routeShellMode?: "legacy" | "route" | "authoritative" | (string & {})
-  /** Anti-AI 门控模式：off / warn / block（缺省回退 "off"）。 */
+  /** Anti-AI 门控模式：off / warn / block（默认 "warn"，与 DEFAULT_NOVEL_CONFIG 统一）。 */
   antiAiMode?: "off" | "warn" | "block" | (string & {})
   /** Opt-in: autonomous incubator runs multi-agent outline orchestration when true. */
   enableMultiAgentOutline?: boolean

@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from "react"
 import { FolderOpen, Plus, Clock, X, Database } from "lucide-react"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store"
+import { clearOnboardingForceExpand } from "@/lib/onboarding-funnel"
 import type { WikiProject } from "@/types/wiki"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import logoImg from "@/assets/niko-buddy-logo.png"
+import { NetworkStatusBanner } from "@/components/layout/network-status-banner"
 import { WelcomeWizard } from "./welcome-wizard"
 
 interface WelcomeScreenProps {
@@ -45,7 +48,10 @@ function RecentProjectsList({
           >
             <button
               type="button"
-              onClick={() => onSelectProject(proj)}
+              onClick={() => {
+                clearOnboardingForceExpand()
+                onSelectProject(proj)
+              }}
               className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <div className="truncate text-sm font-semibold text-foreground">{proj.name}</div>
@@ -105,11 +111,26 @@ function WelcomeHeroColumn({
       </header>
 
       <div className={`flex w-full max-w-sm flex-wrap items-center justify-center gap-3 ${hasRecent ? "lg:justify-start" : ""}`}>
-        <Button size="lg" className="min-w-[9.5rem] flex-1" onClick={onCreateProject}>
+        <Button
+          size="lg"
+          className="min-w-[9.5rem] flex-1"
+          onClick={() => {
+            clearOnboardingForceExpand()
+            onCreateProject()
+          }}
+        >
           <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
           {t("welcome.newProject")}
         </Button>
-        <Button variant="outline" size="lg" className="min-w-[9.5rem] flex-1" onClick={onOpenProject}>
+        <Button
+          variant="outline"
+          size="lg"
+          className="min-w-[9.5rem] flex-1"
+          onClick={() => {
+            clearOnboardingForceExpand()
+            onOpenProject()
+          }}
+        >
           <FolderOpen className="mr-2 h-4 w-4" aria-hidden="true" />
           {t("welcome.openProject")}
         </Button>
@@ -136,36 +157,34 @@ function WelcomeHeroColumn({
 }
 
 function RestoreBackupConfirmDialog({
+  open,
   dialogRef,
   onCancel,
   onConfirm,
   t,
 }: {
+  open: boolean
   dialogRef: React.RefObject<HTMLDivElement | null>
   onCancel: () => void
   onConfirm: () => void
   t: TranslateFn
 }) {
   return (
-    <div
-      ref={dialogRef}
-      tabIndex={-1}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="restore-backup-confirm-title"
-      aria-describedby="restore-backup-confirm-desc"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel()
-      }}
-    >
-      <div className="w-full max-w-sm rounded-lg border bg-background p-5 elevation-3">
-        <h2 id="restore-backup-confirm-title" className="text-base font-semibold">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel() }}>
+      <DialogContent
+        ref={dialogRef}
+        showCloseButton={false}
+        tabIndex={-1}
+        className="w-full max-w-sm gap-0 p-5 sm:max-w-sm"
+        aria-labelledby="restore-backup-confirm-title"
+        aria-describedby="restore-backup-confirm-desc"
+      >
+        <DialogTitle id="restore-backup-confirm-title" className="text-base font-semibold">
           {t("welcome.restoreConfirmTitle")}
-        </h2>
-        <p id="restore-backup-confirm-desc" className="mt-2 text-sm text-muted-foreground">
+        </DialogTitle>
+        <DialogDescription id="restore-backup-confirm-desc" className="mt-2 text-sm text-muted-foreground">
           {t("welcome.restoreConfirmBody")}
-        </p>
+        </DialogDescription>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="outline" size="sm" onClick={onCancel}>
             {t("project.cancel")}
@@ -174,8 +193,8 @@ function RestoreBackupConfirmDialog({
             {t("welcome.restoreConfirmGo")}
           </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -196,22 +215,8 @@ export function WelcomeScreen({
     getRecentProjects().then(setRecentProjects).catch((err) => { logger.warn("welcome-screen", "getRecentProjects failed", { error: toErrorMessage(err) }) })
   }, [])
 
-  useEffect(() => {
-    if (!confirmRestore) return
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return
-      if (e.key === "Escape") {
-        e.preventDefault()
-        e.stopPropagation()
-        setConfirmRestore(false)
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [confirmRestore])
-
   const restoreDialogRef = useRef<HTMLDivElement | null>(null)
-  useFocusTrap(restoreDialogRef, { active: confirmRestore, autoFocus: true })
+  useFocusTrap(restoreDialogRef, { active: confirmRestore, autoFocus: true, onEscape: () => setConfirmRestore(false) })
 
   async function handleRemoveRecent(e: React.MouseEvent, path: string) {
     e.stopPropagation()
@@ -250,6 +255,7 @@ export function WelcomeScreen({
       tabIndex={-1}
       className="editorial-studio-canvas subtle-scroll fixed inset-0 overflow-y-auto outline-none"
     >
+      <NetworkStatusBanner />
       <div
         className={`mx-auto flex min-h-full w-full flex-col justify-center gap-6 px-4 py-8 sm:px-6 ${
           hasRecent ? "max-w-5xl" : "max-w-2xl items-center"
@@ -285,6 +291,7 @@ export function WelcomeScreen({
         {/* J01-T05：恢复前应用内确认——说明操作性质+将进入文件选择；不直接用 alert */}
         {confirmRestore && (
           <RestoreBackupConfirmDialog
+            open={confirmRestore}
             dialogRef={restoreDialogRef}
             onCancel={() => setConfirmRestore(false)}
             onConfirm={() => {

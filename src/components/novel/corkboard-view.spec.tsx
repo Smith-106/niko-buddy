@@ -46,8 +46,8 @@ const ingest = vi.hoisted(() => ({
   loadSnapshot: vi.fn<(projectPath: string, n: number) => Promise<unknown>>(async () => null),
 }))
 
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
       listSnapshots: ingest.listSnapshots,
@@ -60,8 +60,8 @@ const arcs = vi.hoisted(() => ({
   loadEmotionalArcs: vi.fn<(projectPath: string) => Promise<{ beats: Array<{ character: string; chapterNumber: number; emotion: string; intensity: number; trigger: string; notes: string }> }>>(async () => ({ beats: [] })),
 }))
 
-vi.mock("@/lib/novel/emotional-arcs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/emotional-arcs")>()
+vi.mock("@/lib/novel/planning/emotional-arcs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/emotional-arcs")>()
   return {
     ...actual,
       loadEmotionalArcs: arcs.loadEmotionalArcs,

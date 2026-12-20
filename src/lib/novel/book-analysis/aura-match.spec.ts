@@ -3,7 +3,7 @@
 // 目标：s/l/b/f 100%（aura-adapter.spec.ts 不直接 import 本模块）
 import { describe, expect, it } from "vitest"
 import { bookAnalysisAuraKey, isSameBookAnalysisCharacterAura } from "./aura-match"
-import type { CharacterAura } from "@/lib/novel/character-aura"
+import type { CharacterAura } from "@/lib/novel/character/character-aura"
 
 function baseAura(overrides: Partial<CharacterAura> = {}): CharacterAura {
   return {

@@ -603,7 +603,7 @@ pub(crate) fn build_batch_v2_for_spec(
 }
 
 /// Build a v2 batch matching an existing table's vector element type and dim.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) async fn build_matching_batch_v2(
     table: &Table,
     page_id: &str,
@@ -649,7 +649,7 @@ pub(crate) async fn execute_cosine_vector_search_with_spec(
 }
 
 /// Execute an L2-normalized Cosine vector search over `table`.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) async fn execute_cosine_vector_search(
     table: &Table,
     query_embedding: Vec<f32>,
@@ -748,14 +748,14 @@ pub async fn rebuild_chunks_table_f16(
         .await
         .map_err(|e| format!("Overwrite Float16 wiki_chunks_v2 (old table preserved): {e}"))?;
     invalidate_db_conn(project_path).await;
-    let _ = super::vectorstore::compact_chunks(project_path).await?;
+    let _ = super::vectorstore_lancedb::compact_chunks(project_path).await?;
     Ok(flat_rows.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::vectorstore::{
+    use crate::commands::vectorstore_lancedb::{
         compact_chunks, do_vector_search_chunks, do_vector_upsert_chunks, ChunkUpsertInput,
     };
     use arrow_schema::DataType;
@@ -817,6 +817,8 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].chunk_id, "page-f16#0");
         assert!(hits[0].score > 0.99, "cosine top-1 score={}", hits[0].score);
+        assert_eq!(hits[0].embedding.as_ref().map(Vec::len), Some(64));
+        assert!(hits[0].embedding.as_ref().unwrap()[3] > 0.9);
     }
 
     #[tokio::test]

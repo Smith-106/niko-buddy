@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, act } from "@testing-library/react"
 import { render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import { DirectorSidebarPanel } from "./director-sidebar-panel"
-import { DIRECTOR_PHASES } from "@/lib/novel"
+import { DIRECTOR_PHASES } from "@/lib/novel/director"
 
 const mocks = vi.hoisted(() => ({
   projectPath: null as string | null,
@@ -30,8 +30,8 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
   return {
     ...actual,
     hasPersistedDirectorState: mocks.hasPersisted,

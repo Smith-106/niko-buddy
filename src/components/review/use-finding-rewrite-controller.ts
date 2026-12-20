@@ -25,7 +25,6 @@ import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { isAllowedFindingTargetPath } from "./review-rewrite-io"
 
-export { isAllowedFindingTargetPath }
 
 async function syncFindingRewriteSideEffects(
   projectPath: string,

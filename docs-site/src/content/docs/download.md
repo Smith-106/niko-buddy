@@ -8,18 +8,21 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.48.2**（2026-12-18 发布 —— **当前版本，GitHub Releases**）
+**v2.49.0-rc.1**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.48.2](https://github.com/Smith-106/niko-buddy/releases/tag/v2.48.2) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.48.2_windows_X64.exe`（配签名 `niko-buddy_2.48.2_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.48.2_windows_X64_portable.zip`
-  - 自动更新清单：`latest.json`
+- 前往 [GitHub Releases v2.49.0-rc.1](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.1) 获取三平台构建资产：
+  - Windows x64 安装包：`niko-buddy_2.49.0-rc.1_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.1_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.49.0-rc.1_windows_X64_portable.zip`
+  - macOS Apple Silicon：`niko-buddy_2.49.0-rc.1_macOS_AppleSilicon.dmg` / 更新包 `niko-buddy_2.49.0-rc.1_macOS_AppleSilicon.app.tar.gz`（配 `.sig`）
+  - Linux x64：`niko-buddy_2.49.0-rc.1_linux_X64.AppImage`（配 `.sig`）/ `niko-buddy_2.49.0-rc.1_linux_X64.deb`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.1_sbom.cdx.json`
 
-### v2.48.2 更新要点
+### v2.49.0-rc.1 更新要点
 
-- 完整交付 v2.48.x 里程碑全部特性与签名 Windows 安装包（涵盖 Antigravity ACP 驾驶舱 10 维定向加固、Rust/TS MCP Steward 全域工具对等、K-01 至 K-07 七大 Prompt Cache 修复与热池 B 共享正典、多工作区盲审隔离及双栈覆盖率补强）。
-- 将 Windows 真机桌面烟测脚本 scripts/tauri-desktop-smoke.mjs 中的 writer_plugin 版本预期对齐至 1.6.0，并同步 MCP Profile 工具总数矩阵至 WriterSub(83)、Architect(74)、Reviewer(59) 与 FullLegacy(94 至 98)，已在真机 Windows WebView2 实测 13/13 与 Wave 4 Studios 全绿通过。
-- 修复 preview-panel 批量去AI味中止单测中的 50ms 定时器竞态，改为监听 AbortSignal 中止事件确定性结束，彻底消除云端覆盖率门禁在高负载下的偶发失败。
+- 完成架构与模块化重构：将 src/lib/novel/ 拆分为清晰域子目录（chapter / context / review / canon / pipeline / kernel）并由 26 项边界夹具守护；新增 Rust↔TS IPC 强类型契约代码生成（187 命令 + 160 DTO）并纳入 CI；全量 11 个内置 LLM Provider 接入 ProviderRegistry；Rust 侧抽象 CanonBackend trait 解耦 LanceDB 直连。
+- 强化写作主链与检索记忆：默认开启双库路由与 Rust 本地稠密+BM25 混合重排（保留外部 /v1/rerank 扩展），落地单次批量 Embedding POST + LRU 缓存 + AbortSignal 熔断；StateDelta 轻检接入 Track A P0 阻断并补齐回忆/非主语过滤；Draft-first 五态全量落盘与锁内原子回滚闭环；Anti-AI 机械门控统一 NFKC/零宽字符清洗防绕过。
+- 加固安全边界与生态扩展：收紧 WebView CSP 并将外联 HTTP 下沉至 Rust safe_http_fetch 执行 DNS 固定防 SSRF/DNS rebinding；Keyring 降级改为显式 UI 告警；导出/导入双侧递归脱敏；打通 MCP stdio 流水线 notifications/tools/list_changed 广播；新增 Skill Bundle Ed25519 发布者签名与符号链接/Junction 防逃逸；彻底移除第三方更新镜像。
+- 升级工程门禁、交互体验与三端发布链：落地类型感知 ESLint、圈复杂度棘轮、包体预算、冷启动基准、死导出与 Rust 死代码守卫；补齐引导与孵化弹窗全量中英 i18n 并达成 WCAG 2.1 AA 零 moderate 违例；上线 Windows/macOS/Linux 三平台构建与清单元数据合并、CycloneDX 1.5 SBOM、SLSA 构建溯源证明及自动回滚脚本。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -261,7 +264,7 @@ description: 下载 Niko Buddy 最新版本安装包
 
 ### v2.14.1 更新亮点（2026-10-01）
 
-- ✅ **九轮评估整改链（R8→R14）** — wish-drive 文案全 i18n、per-project journal TTL（`sanitizeJournalTtlMs` 唯一真源）、en 全文件零 CJK、违规码仅机读；评分 R10（8.0）→ R14（六维全 10）
+- ✅ **九轮评估整改链（R8→R14）** — wish-drive 文案全 i18n、per-project journal TTL（`sanitizeJournalTtlMs` 唯一真源）、en 全文件零 CJK、违规码仅机读；覆盖 R8–R14 内部评估改进项并通过全量回归
 - ✅ **依赖审计门归零** — `npm audit fix` 清除 1 high（brace-expansion）+ dompurify + hono 漏洞
 - ✅ **验证** — tsc 0 错误；eslint 0 错误；boundaries 4/4；全量 14439 通过 + 2 预存 real-llm 失败（上游 HTTP 426，与 stash 基线同签名）
 - 发布语义：stable（已发布；GitHub Releases 当前 Latest 为 v2.14.2，本节历史版本语义以 release 页实测为准）
@@ -269,7 +272,7 @@ description: 下载 Niko Buddy 最新版本安装包
 ### v2.14.0 更新亮点（2026-09-30）
 
 - ✅ **巨石拆分专轮（F4-1→F4-7）** — 自 context-engine / deep-chapter-generation / chapter-ingest / chat-panel / story-simulation-view 剥离 7 个纯函数子模块（累计 -396 行，逐字搬运 + diff 校验，re-export 保 import 面）
-- ✅ **六轮多维评估收敛** — R1（7.2）→ R6（9.75），软件开发 10 / 编辑·UX 10 / 质量 QA 10，每轮全量回归全绿
+- ✅ **六轮多维评估收敛** — R1–R6 内部工程改进项逐轮收敛，每轮全量回归通过
 - ✅ **写作体验修复** — 内容区 ErrorBoundary、欢迎屏首步直达新建项目、小说演示模板零 API 试写、文档常见坑表
 - 发布语义：prerelease（同周 stable ≤1 约束；验证通过后提升 stable）
 
@@ -280,7 +283,7 @@ description: 下载 Niko Buddy 最新版本安装包
 - ✅ **Rust 原生闲时自适应向量压实** — 在 Rust 端建立低优先级闲时自适应 LanceDB 向量索引压实、碎片整理与垃圾回收，大幅减少资源占用
 - ✅ **自主孵化器与长程战役调度** — 新增项目自主孵化工作台、大纲自动解构分发器与连写下一章操作，健全三权分立与用户写入锁机制
 - ✅ **全生命周期标准体系** — 落地 ISO/IEC 12207 软件处置过程与 ISO 25010/25059 质量度量导出器，全面赋能企业级生命周期管理
-- ✅ **100% 满分测试覆盖率** — 达成核心主链、认知硬隔离与织网交互面板单元测试 100% 覆盖率（语句/分支/函数/行全满分）
+- ✅ **新增模块单元测试补齐** — 为本批次新增叙事推演、认知隔离与织网交互面板补齐单元测试覆盖（全仓覆盖率以 CI `scripts/coverage-baseline.json` 棘轮实测为准）
 - 发布语义：prerelease（同周 stable ≤1 约束；验证通过后提升 stable）
 
 ### v2.12.2 更新亮点（2026-09-28）
@@ -311,11 +314,11 @@ description: 下载 Niko Buddy 最新版本安装包
 
 ### v2.10.0 更新亮点（2026-09-19）
 
-- ✅ **ISO/IEC 25010:2023 全项 5/5** — 9 特性 38 子特性全部满分重评定稿，配套证据文档族（功能完备性/性能/可靠性/灵活性/安全性）落盘
+- ✅ **ISO/IEC 25010:2023 内部自评清单与证据文档族** — 梳理 9 特性配套证据文档族（功能完备性/性能/可靠性/灵活性/安全性）；属历史内部自查记录，现行质量以自动化工程门禁为准
 - ✅ **可维护性 analysability 工具** — `scripts/impact-analysis.mjs` 静态扇入/扇出/符号引用/风险评分；`ipc-contract.spec.ts` 契约测试（60+ 命令 snake_case + 顶层 camelCase）
 - ✅ **交互能力补强** — welcome-screen 首次无项目显示 3 步快速上手引导（learnability/self-descriptiveness）；审计链密码学化（SHA-256 链式 prevHash/entryHash + timestamp/actor，业务字段幂等）
 - ✅ **ISO/IEC/IEEE 29148 需求工程** — 22+ REQ/NFR frontmatter 全属性（version/owner/risk/difficulty）；集中 SRS `.workflow/srs/SRS-niko-buddy.md`（接口/usability/数据库汇聚）+ NFR-usability-001
-- ✅ **多标准符合性** — ISO/IEC/IEEE 26531（CCMS 内容管理）/14764（软件维护）/12207（生命周期过程 30/30）/21840（SoS 治理）专项评估全过
+- ✅ **多标准符合性** — ISO/IEC/IEEE 26531（CCMS 内容管理）/14764（软件维护）/12207（生命周期过程）/21840（SoS 治理）历史内部对照归档（现行质量以 CI 自动化工程门禁为准）
 - ✅ **工程卫生** — kg 知识库 maestro.db VACUUM 回收 18.6G；临时/缓存/构建产物清理
 - 发布语义：prerelease（安装包资产由 tag 触发 CI 自动构建，验证通过后提升 stable）
 
@@ -342,7 +345,7 @@ description: 下载 Niko Buddy 最新版本安装包
 - ✅ **治理审计沉淀** — 7 个 odyssey session（review/defensive/security/improve/IPC/perf/UI）端到端审计 50 findings，边界 spec + knowhow 模板 + issue 池固化
 - 发布语义：prerelease（安装包资产由 tag 触发 CI 自动构建，验证通过后提升 stable）
 
-前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新 Windows 安装包（macOS/Linux planned）。
+前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新版本（Windows x64 / macOS Apple Silicon / Linux x64 三平台构建矩阵）。
 
 ### v2.9.1 更新亮点（2026-09-14，安全修复 + UI 可达性批次）
 
@@ -483,20 +486,25 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.48.2**（2026-12-18 发布）。
+当前版本为 **v2.49.0-rc.1**（2026-12-20 发布）。
 
-下载 [`niko-buddy_2.48.2_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.48.2/niko-buddy_2.48.2_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.49.0-rc.1_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.1/niko-buddy_2.49.0-rc.1_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.48.2_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.48.2/niko-buddy_2.48.2_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.49.0-rc.1_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.1/niko-buddy_2.49.0-rc.1_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+
+## macOS（Apple Silicon）与 Linux（x64）
+
+- macOS Apple Silicon：[`niko-buddy_2.49.0-rc.1_macOS_AppleSilicon.dmg`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.1/niko-buddy_2.49.0-rc.1_macOS_AppleSilicon.dmg)（配自动更新包 `.app.tar.gz` + `.sig`）
+- Linux x64：[`niko-buddy_2.49.0-rc.1_linux_X64.AppImage`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.1/niko-buddy_2.49.0-rc.1_linux_X64.AppImage)（配 `.sig`）或 [`niko-buddy_2.49.0-rc.1_linux_X64.deb`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.1/niko-buddy_2.49.0-rc.1_linux_X64.deb)
 <!-- release-sync:assets:end -->
 
 ## 系统要求
 
 > 全部版本与完整资产列表见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases/latest)（资产命名规范见 `RELEASING.md`）；应用内 Tauri Updater 会在启动时自动检测新版本。
 
-- **操作系统**：Windows 10 及以上（主要支持平台）、macOS（planned）、Linux（planned）
+- **操作系统**：Windows 10/11 (x64，主要支持平台)、macOS Apple Silicon (arm64，由 Release Workflow 构建 `.dmg` / `.app.tar.gz`)、Linux (x64，由 Release Workflow 构建 `.AppImage` / `.deb`)
 - **LLM 服务**：需配置至少一个大语言模型 API（支持 OpenAI 兼容接口、Ollama 等）
 
 ## 自动更新

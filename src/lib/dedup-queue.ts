@@ -125,7 +125,7 @@ export async function enqueueMerge(
 
   queue.push(task)
   await saveQueue(currentProjectPath)
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
   return task.id
 }
 
@@ -142,7 +142,7 @@ export async function retryTask(taskId: string): Promise<void> {
   task.error = null
   task.retryCount = 0
   await saveQueue(currentProjectPath)
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
 }
 
 /**
@@ -164,7 +164,7 @@ export async function cancelTask(taskId: string): Promise<void> {
 
   queue = queue.filter((t) => t.id !== taskId)
   await saveQueue(currentProjectPath)
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
 }
 
 export function getQueue(): readonly DedupTask[] {
@@ -266,7 +266,7 @@ export async function restoreQueue(
 
   const pending = queue.filter((t) => t.status === "pending").length
   if (pending > 0 || restored > 0) {
-    processNext(projectId)
+    void processNext(projectId)
   }
 }
 
@@ -291,7 +291,7 @@ async function processNext(projectId: string): Promise<void> {
     next.status = "failed"
     next.error = "Project not found in registry (was it deleted?)"
     await saveQueue(currentProjectPath)
-    processNext(projectId)
+    void processNext(projectId)
     return
   }
 
@@ -347,5 +347,5 @@ async function processNext(projectId: string): Promise<void> {
   }
 
   processing = false
-  processNext(projectId)
+  void processNext(projectId)
 }

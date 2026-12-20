@@ -1,6 +1,6 @@
 import { listDirectory, readFile } from "@/commands/fs"
-import { loadCharacterAuraStore } from "@/lib/novel/character-aura"
-import { loadWritingStyleStore, type WritingStylePreset } from "@/lib/novel/writing-style-store"
+import { loadCharacterAuraStore } from "@/lib/novel/character/character-aura"
+import { loadWritingStyleStore, type WritingStylePreset } from "@/lib/novel/skills/writing-style-store"
 import { joinPath, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { isSameBookAnalysisCharacterAura } from "./aura-match"

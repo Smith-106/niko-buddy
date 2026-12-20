@@ -18,8 +18,8 @@ import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/comman
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { SelectedCapabilityTrace } from "./capabilities/types"
 
-export const CAPABILITY_TRACE_DIR = "capability-traces"
-export const CAPABILITY_TRACE_FILE = "trace.jsonl"
+const CAPABILITY_TRACE_DIR = "capability-traces"
+const CAPABILITY_TRACE_FILE = "trace.jsonl"
 
 /** 一条能力规划 trace 记录（append-only 一行）。 */
 export interface CapabilityTraceRecord {
@@ -66,7 +66,7 @@ function normalizeProjectId(p: string): string {
   return normalizePath(p).replace(/\/+$/, "")
 }
 
-export function capabilityTraceDirPath(projectId: string): string {
+function capabilityTraceDirPath(projectId: string): string {
   return `${normalizeProjectId(projectId)}/.novel/${CAPABILITY_TRACE_DIR}`
 }
 

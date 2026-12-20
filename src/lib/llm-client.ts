@@ -11,6 +11,7 @@ import {
 } from "./llm-stream-parsers"
 import { defaultRegistry } from "./llm/provider-registry"
 import { isFetchNetworkError } from "./tauri-fetch"
+import { NETWORK_OFFLINE_ERROR_NAME } from "./network-status"
 import {
   fetchWithBrowserFallback,
   readResponseErrorDetail,
@@ -130,6 +131,7 @@ function classifyLlmError(err: unknown): string {
   /* v8 ignore next */
   if (err instanceof Error) {
     if (err.name === "AbortError") return "abort"
+    if (err.name === NETWORK_OFFLINE_ERROR_NAME) return "offline"
     if (err.name === ENDPOINT_UNREACHABLE_ERROR_NAME) return "endpoint_unreachable"
     if (err.name === HEADER_TIMEOUT_ERROR_NAME) return "header_timeout"
     if (err.name === STREAM_IDLE_ERROR_NAME) return "stream_idle"
@@ -147,39 +149,7 @@ function classifyLlmError(err: unknown): string {
 }
 
 // (LLM + continuity metrics moved to ./llm-metrics — M13-1 slice.)
-
-async function streamViaClaudeCodeCli(
-  config: LlmConfig,
-  messages: import("./llm-providers").ChatMessage[],
-  callbacks: StreamCallbacks,
-  signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
-) {
-  const mod = await import("./claude-cli-transport")
-  return mod.streamClaudeCodeCli(config, messages, callbacks, signal, requestOverrides, streamChat)
-}
-
-async function streamViaCodexCli(
-  config: LlmConfig,
-  messages: import("./llm-providers").ChatMessage[],
-  callbacks: StreamCallbacks,
-  signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
-) {
-  const mod = await import("./codex-cli-transport")
-  return mod.streamCodexCli(config, messages, callbacks, signal, requestOverrides)
-}
-
-async function streamViaAntigravityCli(
-  config: LlmConfig,
-  messages: import("./llm-providers").ChatMessage[],
-  callbacks: StreamCallbacks,
-  signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
-) {
-  const mod = await import("./antigravity-cli-transport")
-  return mod.streamAntigravityCli(config, messages, callbacks, signal, requestOverrides)
-}
+// (Subprocess & proxy transport hooks registered polymorphically via defaultRegistry — Wave 8D-2 D3.4.)
 
 /**
  * Fast-fail retry backoff for the HTTP transport. Replaces the old linear
@@ -605,17 +575,92 @@ interface HttpResilienceContext {
   sendRequest: (requestInit: RequestInit) => Promise<Response>; callbacks: StreamCallbacks; onError: (error: Error) => void
 }
 
+function classifyResilienceCatch(
+  err: unknown,
+  ctx: HttpResilienceContext,
+  timeoutError: () => Error,
+): { overflowError: Error; errorDetail: string; syntheticResponse: Response } | null {
+  if (ctx.signal?.aborted || (ctx.combinedSignal?.aborted && !ctx.isTimeoutFired())) {
+    ctx.onError(makeRequestCancelledError())
+    return null
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    ctx.onError(ctx.isTimeoutFired() ? timeoutError() : makeRequestCancelledError())
+    return null
+  }
+  if (isFetchNetworkError(err)) {
+    ctx.onError(
+      ctx.isTimeoutFired()
+        ? timeoutError()
+        : new Error(`网络连接中断，请检查网络、代理或接口地址后重试。接口地址：${redactEndpointUrl(ctx.providerConfig.url)}`),
+    )
+    return null
+  }
+  const normalizedErr = err instanceof Error ? err : new Error(String(err))
+  if (!isPromptOverflowOrOomError(normalizedErr)) {
+    ctx.onError(normalizedErr)
+    return null
+  }
+  return {
+    overflowError: normalizedErr,
+    errorDetail: normalizedErr.message,
+    syntheticResponse: new Response(normalizedErr.message, { status: 500 }),
+  }
+}
+
+function buildPromptBackoffAttempt(
+  ctx: HttpResilienceContext,
+  activeMessages: import("./llm-providers").ChatMessage[],
+  requestInit: RequestInit,
+  basePromptTokens: number,
+  backoffAttempt: number,
+  currentLimit: { inputLength: number; maxLength: number } | null,
+): { nextMessages: import("./llm-providers").ChatMessage[]; nextInit: RequestInit; promptLimitTokens: number } | null {
+  const activeTokens = estimateChatMessagesTokens(activeMessages)
+  const runtimeFloor = basePromptTokens <= 1024 ? Math.max(64, Math.floor(basePromptTokens * 0.25)) : undefined
+  const scheduled = computePromptLimitBackoff(basePromptTokens, backoffAttempt, runtimeFloor)
+  const backoff =
+    activeTokens > 0 && scheduled.prompt_limit_tokens >= activeTokens
+      ? computePromptLimitBackoff(activeTokens, 1, activeTokens <= 1024 ? Math.max(64, Math.floor(activeTokens * 0.25)) : runtimeFloor)
+      : scheduled
+  const nextMessages = currentLimit
+    ? trimChatMessagesToBudget(activeMessages, Math.max(1, Math.floor(currentLimit.maxLength * 0.85 * Math.pow(0.75, backoffAttempt - 1))))
+    : trimChatMessagesToTokenBudget(activeMessages, backoff.prompt_limit_tokens)
+  const learnedCap = currentLimit
+    ? Math.min(backoff.prompt_limit_tokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
+    : backoff.prompt_limit_tokens
+  defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
+  const nextInit = ctx.buildRequestInit(nextMessages)
+  if (nextInit.body === requestInit.body) return null
+  logger.warn("llm-client", "Prompt overflow/OOM backoff retry", {
+    provider: ctx.runtimeConfig.provider,
+    model: ctx.runtimeConfig.model,
+    attempt: backoffAttempt,
+    maxAttempts: DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
+    promptLimitTokens: backoff.prompt_limit_tokens,
+  })
+  if (!currentLimit) {
+    ctx.callbacks.onStatus?.(`上下文超限或显存不足，已自动收缩输入至 prompt_limit_tokens=${backoff.prompt_limit_tokens} 重试（第 ${backoffAttempt}/${DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS} 次）`)
+  }
+  return { nextMessages, nextInit, promptLimitTokens: backoff.prompt_limit_tokens }
+}
+
 async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Promise<Response | null> {
   const rawEst = estimateChatMessagesTokens(ctx.messages)
-  let activeMessages = ctx.promptLimitTokens && ctx.promptLimitTokens > 0 && rawEst > ctx.promptLimitTokens
-    ? trimChatMessagesToTokenBudget(ctx.messages, ctx.promptLimitTokens)
-    : ctx.messages
+  let activeMessages =
+    ctx.promptLimitTokens && ctx.promptLimitTokens > 0 && rawEst > ctx.promptLimitTokens
+      ? trimChatMessagesToTokenBudget(ctx.messages, ctx.promptLimitTokens)
+      : ctx.messages
   let requestInit = ctx.buildRequestInit(activeMessages)
   const est = activeMessages === ctx.messages ? rawEst : estimateChatMessagesTokens(activeMessages)
-  const basePromptTokens = ctx.promptLimitTokens && ctx.promptLimitTokens > 0
-    ? Math.min(ctx.promptLimitTokens, est > 0 ? est : ctx.promptLimitTokens)
-    : (est > 0 ? est : ctx.runtimeConfig.maxContextSize)
-  const timeoutError = () => new Error(`Request timed out after ${Math.round(ctx.timeoutMs / 60000)} min. Try a faster model or a smaller context.`)
+  const basePromptTokens =
+    ctx.promptLimitTokens && ctx.promptLimitTokens > 0
+      ? Math.min(ctx.promptLimitTokens, est > 0 ? est : ctx.promptLimitTokens)
+      : est > 0
+        ? est
+        : ctx.runtimeConfig.maxContextSize
+  const timeoutError = () =>
+    new Error(`Request timed out after ${Math.round(ctx.timeoutMs / 60000)} min. Try a faster model or a smaller context.`)
   let backoffAttempt = 0
   let lastInputLimit: { inputLength: number; maxLength: number } | null = null
   let lastPromptLimit: number | undefined
@@ -629,62 +674,42 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
       if (response.ok) return response
       errorDetail = await readResponseErrorDetail(response)
     } catch (err) {
-      if (ctx.signal?.aborted || (ctx.combinedSignal?.aborted && !ctx.isTimeoutFired())) { ctx.onError(makeRequestCancelledError()); return null }
-      if (err instanceof Error && err.name === "AbortError") { ctx.onError(ctx.isTimeoutFired() ? timeoutError() : makeRequestCancelledError()); return null }
-      if (isFetchNetworkError(err)) {
-        ctx.onError(ctx.isTimeoutFired() ? timeoutError() : new Error(`网络连接中断，请检查网络、代理或接口地址后重试。接口地址：${redactEndpointUrl(ctx.providerConfig.url)}`))
-        return null
-      }
-      const normalizedErr = err instanceof Error ? err : new Error(String(err))
-      if (!isPromptOverflowOrOomError(normalizedErr)) { ctx.onError(normalizedErr); return null }
-      caughtOverflowError = normalizedErr
-      errorDetail = normalizedErr.message
-      response = new Response(errorDetail, { status: 500 })
+      const recovered = classifyResilienceCatch(err, ctx, timeoutError)
+      if (!recovered) return null
+      caughtOverflowError = recovered.overflowError
+      errorDetail = recovered.errorDetail
+      response = recovered.syntheticResponse
     }
 
     const currentLimit = parseInputLengthLimit(errorDetail)
     if (currentLimit) lastInputLimit = currentLimit
-    const overflowOrOom = currentLimit !== null || caughtOverflowError !== null || isPromptOverflowOrOomError({ status: response.status, detail: errorDetail })
+    const overflowOrOom =
+      currentLimit !== null ||
+      caughtOverflowError !== null ||
+      isPromptOverflowOrOomError({ status: response.status, detail: errorDetail })
 
     if (overflowOrOom && backoffAttempt < DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS) {
       backoffAttempt += 1
-      const activeTokens = estimateChatMessagesTokens(activeMessages)
-      const runtimeFloor = basePromptTokens <= 1024 ? Math.max(64, Math.floor(basePromptTokens * 0.25)) : undefined
-      const scheduled = computePromptLimitBackoff(basePromptTokens, backoffAttempt, runtimeFloor)
-      const backoff = activeTokens > 0 && scheduled.prompt_limit_tokens >= activeTokens
-        ? computePromptLimitBackoff(activeTokens, 1, activeTokens <= 1024 ? Math.max(64, Math.floor(activeTokens * 0.25)) : runtimeFloor)
-        : scheduled
-      lastPromptLimit = backoff.prompt_limit_tokens
-      const nextMessages = currentLimit
-        ? trimChatMessagesToBudget(activeMessages, Math.max(1, Math.floor(currentLimit.maxLength * 0.85 * Math.pow(0.75, backoffAttempt - 1))))
-        : trimChatMessagesToTokenBudget(activeMessages, backoff.prompt_limit_tokens)
-      const learnedCap = currentLimit
-        ? Math.min(backoff.prompt_limit_tokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
-        : backoff.prompt_limit_tokens
-      defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
-      const nextInit = ctx.buildRequestInit(nextMessages)
-      if (nextInit.body !== requestInit.body) {
-        logger.warn("llm-client", "Prompt overflow/OOM backoff retry", {
-          provider: ctx.runtimeConfig.provider,
-          model: ctx.runtimeConfig.model,
-          attempt: backoffAttempt,
-          maxAttempts: DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
-          promptLimitTokens: backoff.prompt_limit_tokens,
-        })
-        activeMessages = nextMessages
-        requestInit = nextInit
-        if (!currentLimit) {
-          ctx.callbacks.onStatus?.(`上下文超限或显存不足，已自动收缩输入至 prompt_limit_tokens=${backoff.prompt_limit_tokens} 重试（第 ${backoffAttempt}/${DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS} 次）`)
-        }
+      const retry = buildPromptBackoffAttempt(ctx, activeMessages, requestInit, basePromptTokens, backoffAttempt, currentLimit)
+      if (retry) {
+        lastPromptLimit = retry.promptLimitTokens
+        activeMessages = retry.nextMessages
+        requestInit = retry.nextInit
         continue
       }
     }
 
     if (lastInputLimit) { ctx.onError(new Error(inputLengthLimitMessage(lastInputLimit))); return null }
     if (backoffAttempt > 0 && lastPromptLimit !== undefined) {
-      ctx.onError(new Error(`${errorDetail}（已尝试按 prompt_limit_tokens=${lastPromptLimit} 收缩上下文重试仍失败）`)); return null
+      ctx.onError(new Error(`${errorDetail}（已尝试按 prompt_limit_tokens=${lastPromptLimit} 收缩上下文重试仍失败）`))
+      return null
     }
-    if (!caughtOverflowError && response.status === 404 && (ctx.runtimeConfig.provider === "azure" || (ctx.runtimeConfig.provider === "custom" && isAzureOpenAiEndpoint(ctx.runtimeConfig.customEndpoint)))) {
+    const isAzure404 =
+      !caughtOverflowError &&
+      response.status === 404 &&
+      (ctx.runtimeConfig.provider === "azure" ||
+        (ctx.runtimeConfig.provider === "custom" && isAzureOpenAiEndpoint(ctx.runtimeConfig.customEndpoint)))
+    if (isAzure404) {
       ctx.onError(new Error(`${errorDetail}。Azure OpenAI 返回 404 通常表示部署名称不正确。请确认模型栏填写的是 Azure deployment name，而不是模型 SKU；接口地址填写 https://<resource>.openai.azure.com 或包含 /openai/deployments/<deployment-name> 的地址。`))
       return null
     }
@@ -714,13 +739,6 @@ async function reportStreamSetupError(
 ): Promise<void> {
   onError(err instanceof Error ? err : new Error(String(err)))
   await recordMetric()
-}
-
-function resolveCliStreamFn(provider: LlmConfig["provider"]) {
-  if (provider === "claude-code") return streamViaClaudeCodeCli
-  if (provider === "codex-cli") return streamViaCodexCli
-  if (provider === "antigravity-cli") return streamViaAntigravityCli
-  return null
 }
 
 function wrapCliTelemetryCallbacks(
@@ -825,15 +843,12 @@ async function readHttpSseStream(ctx: HttpSseReadContext): Promise<void> {
   ctx.onDone()
 }
 
-async function streamChatHeld(
-  config: LlmConfig,
+function createStreamTelemetryTracker(
+  resolvedLocal: LlmConfig,
   messages: import("./llm-providers").ChatMessage[],
-  callbacks: StreamCallbacks,
-  signal?: AbortSignal,
-  requestOverrides?: ResilientRequestOverrides,
-): Promise<void> {
-  const wireOverrides = stripResilienceOverrides(requestOverrides)
-  const resolvedLocal = await resolveRuntimeLocalCliConfig(config)
+  wireOverrides: RequestOverrides | undefined,
+  requestOverrides: ResilientRequestOverrides | undefined,
+) {
   const metricsStart = Date.now()
   let metricsErrorKind: string | undefined
   let metricsInputTokens = 0
@@ -842,7 +857,6 @@ async function streamChatHeld(
   let metricsCacheWriteInputTokens: number | undefined
   let metricsFirstResponseAt: number | undefined
 
-  // Prompt 缓存前缀指纹：异步发起、不阻塞上游 HTTP fetch/stream，流结束后在 recordMetric 中汇合落盘。
   const cachePrefixPromise: Promise<{ prefixFingerprint?: string; prefixEstimatedTokens?: number }> =
     Promise.resolve()
       .then(() => buildLlmRequestPrefixDescriptor(resolvedLocal, messages, wireOverrides))
@@ -853,16 +867,35 @@ async function streamChatHeld(
         return {}
       })
 
+  const markFirstResponse = () => {
+    if (metricsFirstResponseAt === undefined) metricsFirstResponseAt = Date.now()
+  }
+
+  const updateUsage = (usage: StreamUsage | null | undefined) => {
+    if (!usage) return
+    if (usage.input > 0) metricsInputTokens = usage.input
+    if (usage.output > 0) metricsOutputTokens = usage.output
+    if (typeof usage.cachedInput === "number" && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
+      metricsCachedInputTokens =
+        metricsCachedInputTokens === undefined ? usage.cachedInput : Math.max(metricsCachedInputTokens, usage.cachedInput)
+    }
+    if (typeof usage.cacheWriteInput === "number" && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput > 0) {
+      metricsCacheWriteInputTokens =
+        metricsCacheWriteInputTokens === undefined
+          ? usage.cacheWriteInput
+          : Math.max(metricsCacheWriteInputTokens, usage.cacheWriteInput)
+    }
+  }
+
   const recordMetric = async (): Promise<void> => {
     const finishedAt = Date.now()
     const cachePrefix = await cachePrefixPromise
-    // 缓存诊断：把 trace 的 startGapMs/idleGapMs 算出来并随 metric 落盘。
-    // 这两个值区分「缓存没命中」与「缓存本就过期」，是分析命中率的必要条件。
     let cacheDiagnostics: import("./llm-metrics").LlmCacheDiagnostics | undefined
     try {
       const trace = buildLlmRequestCacheTrace({
         config: resolvedLocal,
-        ...(requestOverrides?.traceRunId ? { traceRunId: requestOverrides.traceRunId } : {}), ...(requestOverrides ? { overrides: requestOverrides } : {}),
+        ...(requestOverrides?.traceRunId ? { traceRunId: requestOverrides.traceRunId } : {}),
+        ...(requestOverrides ? { overrides: requestOverrides } : {}),
         ...cachePrefix,
         startedAt: metricsStart,
         finishedAt,
@@ -878,6 +911,7 @@ async function streamChatHeld(
           : metricsErrorKind === "abort"
             ? "cancelled"
             : metricsErrorKind === "network"
+              || metricsErrorKind === "offline"
               || metricsErrorKind === "endpoint_unreachable"
               || metricsErrorKind === "timeout"
               || metricsErrorKind === "header_timeout"
@@ -885,14 +919,14 @@ async function streamChatHeld(
               ? "network_error"
               : "error",
       })
-      // record 直接返回带 gap 的记录（旧写法要 record → snapshot → 反查，
-      // 按 startedAt 匹配在同毫秒并发下会取错）
       const stored = llmRequestTraceCollector.record(trace)
       for (const listener of [...llmRequestTraceListeners]) {
         try {
           listener(copyLlmRequestCacheTrace(stored))
-        } catch {
-          // 单个订阅监听器异常隔离，不影响其它订阅者与指标落盘
+        } catch (err) {
+          logger.warn("llm-client", "trace listener threw (isolated)", {
+            error: err instanceof Error ? err.message : String(err),
+          })
         }
       }
       cacheDiagnostics = {
@@ -903,7 +937,10 @@ async function streamChatHeld(
         ...(stored.idleGapMs !== undefined ? { idleGapMs: stored.idleGapMs } : {}),
       }
       if (Object.keys(cacheDiagnostics).length === 0) cacheDiagnostics = undefined
-    } catch {
+    } catch (err) {
+      logger.warn("llm-client", "failed to build request cache trace", {
+        error: err instanceof Error ? err.message : String(err),
+      })
       cacheDiagnostics = undefined
     }
 
@@ -918,85 +955,21 @@ async function streamChatHeld(
       ...(metricsInputTokens > 0 || metricsOutputTokens > 0
         ? { inputTokens: metricsInputTokens, outputTokens: metricsOutputTokens }
         : {}),
-      // 缓存 token 保持顶层（metrics.jsonl 新旧同构）；cache.* 只放新增诊断
       ...(metricsCachedInputTokens !== undefined ? { cachedInputTokens: metricsCachedInputTokens } : {}),
       ...(metricsCacheWriteInputTokens !== undefined ? { cacheWriteInputTokens: metricsCacheWriteInputTokens } : {}),
       ...(cacheDiagnostics ? { cache: cacheDiagnostics } : {}),
     })
   }
-  const { onToken, onDone } = callbacks
-  const onError = (error: Error) => {
-    metricsErrorKind = classifyLlmError(error)
-    callbacks.onError(error)
+
+  return {
+    markFirstResponse,
+    updateUsage,
+    setErrorKind: (kind: string) => { metricsErrorKind = kind },
+    recordMetric,
   }
-  const decoder = new TextDecoder()
+}
 
-  const effectiveProvider = resolveProviderOverride(resolvedLocal)
-  const runtimeConfig: LlmConfig = effectiveProvider === resolvedLocal.provider
-    ? resolvedLocal
-    : { ...resolvedLocal, provider: effectiveProvider }
-
-  const cliStreamFn = resolveCliStreamFn(runtimeConfig.provider)
-  if (cliStreamFn) {
-    const wrappedCallbacks = wrapCliTelemetryCallbacks(
-      callbacks,
-      onError,
-      () => { if (metricsFirstResponseAt === undefined) metricsFirstResponseAt = Date.now() },
-      (usage) => {
-        if (usage.input > 0) metricsInputTokens = usage.input
-        if (usage.output > 0) metricsOutputTokens = usage.output
-        if (typeof usage.cachedInput === "number" && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
-          metricsCachedInputTokens =
-            metricsCachedInputTokens === undefined
-              ? usage.cachedInput
-              : Math.max(metricsCachedInputTokens, usage.cachedInput)
-        }
-        if (typeof usage.cacheWriteInput === "number" && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput > 0) {
-          metricsCacheWriteInputTokens =
-            metricsCacheWriteInputTokens === undefined
-              ? usage.cacheWriteInput
-              : Math.max(metricsCacheWriteInputTokens, usage.cacheWriteInput)
-        }
-      },
-    )
-    try {
-      return await cliStreamFn(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
-    } finally {
-      await recordMetric()
-    }
-  }
-
-  let mutableRuntimeConfig = runtimeConfig
-  if (mutableRuntimeConfig.provider === "cursor-cli") {
-    const mod = await import("./cursor-cli-proxy")
-    let endpoint: string
-    try {
-      endpoint = await mod.ensureCursorProxyRunning(mutableRuntimeConfig)
-    } catch (err) {
-      // BB-0221: pre-stream setup failure must surface through onError,
-      // not as a rejection — chat handlers await streamChat without try.
-      return await reportStreamSetupError(onError, recordMetric, err)
-    }
-    mutableRuntimeConfig = mod.withCursorProxyEndpoint(mutableRuntimeConfig, endpoint)
-  }
-  const providerConfig = defaultRegistry.getProviderConfig(mutableRuntimeConfig)
-
-  // Stream-idle watchdog shared by every attempt of this request: armed once
-  // headers arrive, reset on each chunk, aborts the body read on a stall.
-  // 三档超时取自运行时配置 (UI 可调), 缺省 = 各档硬编码默认 (零行为变更)。
-  const httpTimeouts = resolveHttpTimeouts(mutableRuntimeConfig)
-  // 可选并发门闸：未配置 = 完全不介入。上游账号池容量小的网关才需要开（见 DEBT-20261108-07）。
-  const capacityLimit = clampMaxConcurrency(mutableRuntimeConfig.maxConcurrency)
-  let streamIdleFired = false
-  const streamIdleController = new AbortController()
-  const armStreamIdleTimer = (): ReturnType<typeof setTimeout> =>
-    setTimeout(() => {
-      streamIdleFired = true
-      streamIdleController.abort()
-    }, httpTimeouts.streamIdleMs)
-  let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
-
-  const timeoutMs = DEFAULT_LLM_REQUEST_TIMEOUT_MS
+function createTotalTimeoutSignal(signal: AbortSignal | undefined, timeoutMs: number) {
   let combinedSignal = signal
   let timeoutController: AbortController | undefined
   let timeoutFired = false
@@ -1009,175 +982,174 @@ async function streamChatHeld(
       timeoutFired = true
       timeoutController?.abort()
     }, timeoutMs)
-
     if (signal) {
       onSignalAbort = () => {
         /* v8 ignore next */
         if (timeoutId !== undefined) clearTimeout(timeoutId)
         timeoutController?.abort()
       }
-      if (signal.aborted) {
-        onSignalAbort()
-      } else {
-        signal.addEventListener("abort", onSignalAbort)
-      }
+      if (signal.aborted) onSignalAbort()
+      else signal.addEventListener("abort", onSignalAbort)
     }
     combinedSignal = timeoutController.signal
   }
 
+  return {
+    combinedSignal,
+    isTimeoutFired: () => timeoutFired,
+    cleanup: () => {
+      if (onSignalAbort && signal) signal.removeEventListener("abort", onSignalAbort)
+      if (timeoutId !== undefined) clearTimeout(timeoutId)
+    },
+  }
+}
+
+function reportHttpStreamReadFailure(opts: {
+  err: unknown
+  streamIdleFired: boolean
+  streamIdleMs: number
+  timeoutFired: boolean
+  timeoutMs: number
+  signal?: AbortSignal
+  onError: (error: Error) => void
+}): void {
+  const { err, streamIdleFired, streamIdleMs, timeoutFired, timeoutMs, signal, onError } = opts
+  if (streamIdleFired) {
+    onError(
+      makeNamedError(
+        STREAM_IDLE_ERROR_NAME,
+        `模型输出停滞超过 ${Math.round(streamIdleMs / 1000)} 秒，已中止本次请求。` +
+        `请重试；若反复出现，请检查代理稳定性或更换更快的模型/接口。`,
+      ),
+    )
+    return
+  }
+  if (timeoutFired) {
+    onError(new Error(`Request timed out after ${Math.round(timeoutMs / 60000)} min. Try a faster model or a smaller context.`))
+    return
+  }
+  if (err instanceof Error && (err.name === "AbortError" || signal?.aborted)) {
+    onError(makeRequestCancelledError())
+    return
+  }
+  if (isFetchNetworkError(err)) {
+    onError(new Error("Connection lost during streaming. Try again."))
+    return
+  }
+  onError(err instanceof Error ? err : new Error(String(err)))
+}
+
+async function streamChatHeld(
+  config: LlmConfig,
+  messages: import("./llm-providers").ChatMessage[],
+  callbacks: StreamCallbacks,
+  signal?: AbortSignal,
+  requestOverrides?: ResilientRequestOverrides,
+): Promise<void> {
+  const wireOverrides = stripResilienceOverrides(requestOverrides)
+  const resolvedLocal = await resolveRuntimeLocalCliConfig(config)
+  const telemetry = createStreamTelemetryTracker(resolvedLocal, messages, wireOverrides, requestOverrides)
+  const { onToken, onDone } = callbacks
+  const onError = (error: Error) => {
+    telemetry.setErrorKind(classifyLlmError(error))
+    callbacks.onError(error)
+  }
+  const decoder = new TextDecoder()
+
+  const effectiveProvider = resolveProviderOverride(resolvedLocal)
+  const runtimeConfig: LlmConfig = effectiveProvider === resolvedLocal.provider
+    ? resolvedLocal
+    : { ...resolvedLocal, provider: effectiveProvider }
+
+  const providerReg = defaultRegistry.get(runtimeConfig.provider)
+  if (providerReg?.streamSubprocess) {
+    const wrappedCallbacks = wrapCliTelemetryCallbacks(callbacks, onError, telemetry.markFirstResponse, telemetry.updateUsage)
+    try {
+      return await providerReg.streamSubprocess(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides, streamChat)
+    } finally {
+      await telemetry.recordMetric()
+    }
+  }
+
+  let mutableRuntimeConfig = runtimeConfig
+  if (providerReg?.prepareRuntimeConfig) {
+    try {
+      mutableRuntimeConfig = await providerReg.prepareRuntimeConfig(mutableRuntimeConfig)
+    } catch (err) {
+      return await reportStreamSetupError(onError, telemetry.recordMetric, err)
+    }
+  }
+  const providerConfig = defaultRegistry.getProviderConfig(mutableRuntimeConfig)
+  const httpTimeouts = resolveHttpTimeouts(mutableRuntimeConfig)
+  const capacityLimit = clampMaxConcurrency(mutableRuntimeConfig.maxConcurrency)
+  let streamIdleFired = false
+  const streamIdleController = new AbortController()
+  const armStreamIdleTimer = (): ReturnType<typeof setTimeout> =>
+    setTimeout(() => { streamIdleFired = true; streamIdleController.abort() }, httpTimeouts.streamIdleMs)
+  let streamIdleTimer: ReturnType<typeof setTimeout> | undefined
+
+  const timeoutMs = DEFAULT_LLM_REQUEST_TIMEOUT_MS
+  const timeoutGuard = createTotalTimeoutSignal(signal, timeoutMs)
   const slotHandle: SlotHandle = { release: null }
 
   try {
     const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => {
       const payload = providerConfig.buildBody(nextMessages, wireOverrides)
-      const headers = providerConfig.buildHeaders
-        ? providerConfig.buildHeaders(payload, wireOverrides)
-        : providerConfig.headers
-      return {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: combinedSignal,
-      }
+      const headers = providerConfig.buildHeaders ? providerConfig.buildHeaders(payload, wireOverrides) : providerConfig.headers
+      return { method: "POST", headers, body: JSON.stringify(payload), signal: timeoutGuard.combinedSignal }
     }
-
     const sendRequest = (requestInit: RequestInit): Promise<Response> =>
       sendRequestWithRetries(
         {
-          url: providerConfig.url,
-          capacityLimit,
-          signal,
-          combinedSignal,
-          timeoutFired: () => timeoutFired,
-          streamIdleSignal: streamIdleController.signal,
-          httpTimeouts,
-          slotHandle,
-          capacityRetryDelaysMs: CAPACITY_RETRY_DELAYS_MS,
-          networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS,
-          headerTimeoutErrorName: HEADER_TIMEOUT_ERROR_NAME,
-          isCapacityLimitResponse,
-          combineAbortSignals,
-          waitForRetry,
-          makeRequestCancelledError,
-          makeNamedError,
-          createUnreachableError: (msg) => new EndpointUnreachableError(msg),
+          url: providerConfig.url, capacityLimit, signal, combinedSignal: timeoutGuard.combinedSignal,
+          timeoutFired: timeoutGuard.isTimeoutFired, streamIdleSignal: streamIdleController.signal,
+          httpTimeouts, slotHandle, capacityRetryDelaysMs: CAPACITY_RETRY_DELAYS_MS,
+          networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS, headerTimeoutErrorName: HEADER_TIMEOUT_ERROR_NAME,
+          isCapacityLimitResponse, combineAbortSignals, waitForRetry, makeRequestCancelledError,
+          makeNamedError, createUnreachableError: (msg) => new EndpointUnreachableError(msg),
         },
         requestInit,
       )
 
     const response = await executeHttpRequestWithResilience({
-      runtimeConfig: mutableRuntimeConfig,
-      providerConfig,
-      messages,
+      runtimeConfig: mutableRuntimeConfig, providerConfig, messages,
       promptLimitTokens: resolveEffectivePromptLimit(mutableRuntimeConfig.provider, mutableRuntimeConfig.model, requestOverrides?.promptLimitTokens),
-      timeoutMs,
-      signal,
-      combinedSignal,
-      isTimeoutFired: () => timeoutFired,
-      capacityLimit,
-      slotHandle,
-      buildRequestInit,
-      sendRequest,
-      callbacks,
-      onError,
+      timeoutMs, signal, combinedSignal: timeoutGuard.combinedSignal, isTimeoutFired: timeoutGuard.isTimeoutFired,
+      capacityLimit, slotHandle, buildRequestInit, sendRequest, callbacks, onError,
     })
     if (!response) return
-
-    if (!response.body) {
-      onError(new Error("Response body is null"))
-      return
-    }
+    if (!response.body) { onError(new Error("Response body is null")); return }
 
     const reader = response.body.getReader()
-
-    // Arm the stream-idle watchdog: any gap > streamIdleMs
-    // between chunks aborts the read (stall detection). Reset per chunk.
     streamIdleTimer = armStreamIdleTimer()
     const resetStreamIdleTimer = () => {
       if (streamIdleTimer !== undefined) clearTimeout(streamIdleTimer)
       streamIdleTimer = armStreamIdleTimer()
     }
-
-    const onTokenEmit = (text: string) => {
-      // 首 token 耗时：缓存命中时明显低于未命中，是命中判据之一
-      if (metricsFirstResponseAt === undefined) metricsFirstResponseAt = Date.now()
-      onToken(text)
-    }
+    const onTokenEmit = (text: string) => { telemetry.markFirstResponse(); onToken(text) }
     const recordUsage = (usage: StreamUsage | null | undefined) => {
       if (!usage) return
-      if (usage.input > 0) metricsInputTokens = usage.input
-      if (usage.output > 0) metricsOutputTokens = usage.output
-      // 缓存指标可能为 0（未命中）：既要保留 0 供命中率统计计入 miss，又要避免后续帧的 0 覆盖已有非零值
-      if (typeof usage.cachedInput === "number" && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
-        metricsCachedInputTokens =
-          metricsCachedInputTokens === undefined
-            ? usage.cachedInput
-            : Math.max(metricsCachedInputTokens, usage.cachedInput)
-      }
-      if (typeof usage.cacheWriteInput === "number" && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput > 0) {
-        metricsCacheWriteInputTokens =
-          metricsCacheWriteInputTokens === undefined
-            ? usage.cacheWriteInput
-            : Math.max(metricsCacheWriteInputTokens, usage.cacheWriteInput)
-      }
+      telemetry.updateUsage(usage)
       callbacks.onUsage?.(usage)
     }
 
     try {
       await readHttpSseStream({
-        reader,
-        decoder,
-        providerConfig,
-        callbacks,
-        resetStreamIdleTimer,
-        onTokenEmit,
-        recordUsage,
-        onError,
-        onDone,
-        signal,
-        combinedSignal,
-        isTimeoutFired: () => timeoutFired,
+        reader, decoder, providerConfig, callbacks, resetStreamIdleTimer, onTokenEmit, recordUsage,
+        onError, onDone, signal, combinedSignal: timeoutGuard.combinedSignal, isTimeoutFired: timeoutGuard.isTimeoutFired,
       })
     } catch (err) {
-      if (streamIdleFired) {
-        onError(
-          makeNamedError(
-            STREAM_IDLE_ERROR_NAME,
-            `模型输出停滞超过 ${Math.round(httpTimeouts.streamIdleMs / 1000)} 秒，已中止本次请求。` +
-            `请重试；若反复出现，请检查代理稳定性或更换更快的模型/接口。`,
-          ),
-        )
-        return
-      }
-      // The retained 30-min total budget fires during streaming (headers long
-      // since arrived, chunks kept resetting the idle watchdog): report the
-      // timeout instead of silently treating the abort as a normal end.
-      if (timeoutFired) {
-        onError(new Error(`Request timed out after ${Math.round(timeoutMs / 60000)} min. Try a faster model or a smaller context.`))
-        return
-      }
-      if (err instanceof Error && (err.name === "AbortError" || (signal?.aborted))) {
-        // LL-2: 流读取期间的取消 → 可识别的取消错误，由批处理侧决定失败/回退。
-        onError(makeRequestCancelledError())
-        return
-      }
-      if (isFetchNetworkError(err)) {
-        onError(new Error("Connection lost during streaming. Try again."))
-        return
-      }
-      onError(err instanceof Error ? err : new Error(String(err)))
+      reportHttpStreamReadFailure({
+        err, streamIdleFired, streamIdleMs: httpTimeouts.streamIdleMs,
+        timeoutFired: timeoutGuard.isTimeoutFired(), timeoutMs, signal, onError,
+      })
     } finally {
       reader.releaseLock()
     }
   } finally {
     releaseSlotHandle(slotHandle)
     if (streamIdleTimer !== undefined) clearTimeout(streamIdleTimer)
-    if (onSignalAbort && signal) {
-      signal.removeEventListener("abort", onSignalAbort)
-    }
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId)
-    }
-    await recordMetric()
+    timeoutGuard.cleanup()
+    await telemetry.recordMetric()
   }
 }

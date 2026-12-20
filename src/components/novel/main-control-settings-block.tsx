@@ -17,14 +17,7 @@ import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { NovelConfig } from "@/stores/wiki-store"
 import { saveAiWorkflowMode } from "@/lib/project-store"
-import {
-  MAIN_CONTROL_MAX_ROUNDS_MAX,
-  MAIN_CONTROL_MAX_ROUNDS_MIN,
-  clampChapterTargetChars,
-  clampMainControlMaxRounds,
-  persistNovelConfigPatch,
-  projectMainControlSettings,
-} from "@/lib/novel"
+import { MAIN_CONTROL_MAX_ROUNDS_MAX, MAIN_CONTROL_MAX_ROUNDS_MIN, clampChapterTargetChars, clampMainControlMaxRounds, persistNovelConfigPatch, projectMainControlSettings } from "@/lib/novel/control-plane"
 import type { MainControlAutonomyMode, MainControlPreWriteGateMode } from "@/lib/novel/control-plane"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { toErrorMessage } from "@/lib/utils"

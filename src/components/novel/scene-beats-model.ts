@@ -5,18 +5,7 @@
  * scene-beats-model.ts — 6 要素场景细纲（Beat Sheet）工作台纯函数模型（零 IO、零硬编码 CJK）。
  */
 
-import {
-  assessBeatSheetCompleteness,
-  createEmptySceneBeat,
-  createSceneBeatId,
-  emptyOutlineModel,
-  flattenOutlineChapters,
-  type BeatSheetAssessment,
-  type OutlineModel,
-  type OutlineModelChapter,
-  type OutlineModelVolume,
-  type OutlineSceneBeat,
-} from "@/lib/novel"
+import { assessBeatSheetCompleteness, createEmptySceneBeat, createSceneBeatId, emptyOutlineModel, flattenOutlineChapters, type BeatSheetAssessment, type OutlineModel, type OutlineModelChapter, type OutlineModelVolume, type OutlineSceneBeat } from "@/lib/novel/director"
 
 export interface DiskChapterMeta {
   readonly chapter: number

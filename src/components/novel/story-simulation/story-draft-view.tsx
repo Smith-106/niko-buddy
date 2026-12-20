@@ -4,7 +4,8 @@ import { ArrowLeft, Check, Copy, Download, FileText, BookOpen, Pencil, Save } fr
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { exportDraft, importDraftToChapters, getNextChapterNumber } from "@/lib/novel"
+import { getNextChapterNumber } from "@/lib/novel/chapter"
+import { exportDraft, importDraftToChapters } from "@/lib/novel/director"
 import type { StoryDraft } from "@/lib/novel/director"
 import {
   Dialog,
@@ -91,11 +92,6 @@ function useStoryDraftImport({
 
   const handleImport = async () => {
     if (!projectPath || !currentFramework || !draft) return
-    /* v8 ignore next -- 台账 story-draft-view.tsx L105：handleImport 空选守卫 —— 按钮 disabled={importing || selectedIndices.length === 0} 逐字等价 */
-    if (selectedIndices.length === 0) {
-      setTransientError(t("storySimulation.selectAtLeastOne"), 3000)
-      return
-    }
     setImporting(true)
     try {
       const result = await importDraftToChapters(projectPath, currentFramework, draft, {
@@ -395,9 +391,6 @@ function StoryDraftImportDialog({ draft, state }: StoryDraftImportDialogProps) {
       open={state.showImportDialog}
       onOpenChange={(open) => {
         if (!open) state.handleCloseDialog()
-        /* v8 ignore start -- 台账 story-draft-view.tsx L288：该 Dialog 无 DialogTrigger，受控 open 只由按钮置 true，Radix 不会产出 onOpenChange(true) */
-        else state.setShowImportDialog(true)
-        /* v8 ignore stop */
       }}
     >
       <DialogContent className="max-h-[85vh] overflow-y-auto">
@@ -573,8 +566,6 @@ export function StoryDraftView({ onBack }: StoryDraftViewProps) {
   }
 
   const saveEdit = () => {
-    /* v8 ignore next -- 台账 story-draft-view.tsx L186：saveEdit —— 编辑对话框仅在 editingChapterIdx 非空时渲染 */
-    if (editingChapterIdx === null) return
     const updatedDraft: StoryDraft = {
       ...draft,
       chapters: draft.chapters.map((ch, i) =>

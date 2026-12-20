@@ -18,7 +18,7 @@ import {
   useChunkAnnotationHitl,
   type HitlAnnotationTarget,
 } from "./search-hitl-controls"
-import type { AnnotationPolarity, ChunkAnnotationSummary } from "@/lib/novel/search-adapter"
+import type { AnnotationPolarity, ChunkAnnotationSummary } from "@/lib/novel/context"
 
 const MAX_HISTORY = 20
 // 搜索结果池上限（解除原 20 硬顶）：一次最多取回的候选数，展示层再按 SEARCH_PAGE_SIZE 分页。
@@ -108,7 +108,7 @@ async function runNovelPanelSearch(
     return runWikiPanelSearch(projectPath, query, { rerank: false, includeVector: false })
   }
 
-  const { searchPlot } = await import("@/lib/novel/search-adapter")
+  const { searchPlot } = await import("@/lib/novel/context")
   const novelResults = await searchPlot(projectPath, query, options)
   return novelResults.map((result) => ({
     path: result.path,
@@ -293,6 +293,201 @@ function SearchEmptyBody({
   )
 }
 
+function computeImageHits(results: SearchResult[], query: string): ImageHit[] {
+  if (!query.trim()) return []
+  const fallback = query.trim().toLowerCase()
+  const seen = new Set<string>()
+  const tokens = tokenizeSearchQuery(query)
+  const out: ImageHit[] = []
+  for (const r of results) {
+    for (const img of r.images) {
+      if (seen.has(img.url)) continue
+      seen.add(img.url)
+      const altLower = img.alt.toLowerCase()
+      const altMatchesQuery =
+        tokens.length > 0 ? tokens.some((t) => altLower.includes(t)) : altLower.includes(fallback)
+      out.push({ ...img, sourcePath: r.path, sourceTitle: r.title, altMatchesQuery })
+    }
+  }
+  return out.sort((a, b) => Number(b.altMatchesQuery) - Number(a.altMatchesQuery))
+}
+
+function SearchHeaderBar({
+  novelMode, query, setQuery, searching, doSearch, onClose, searchOpts, toggleSearchOpt,
+}: {
+  novelMode: boolean
+  query: string
+  setQuery: (q: string) => void
+  searching: boolean
+  doSearch: (q: string) => Promise<void>
+  onClose?: () => void
+  searchOpts: NovelSearchUiOptions
+  toggleSearchOpt: (key: keyof NovelSearchUiOptions) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="shrink-0 border-b border-border/75 bg-card/85 px-4 py-3">
+      <h1 className="sr-only">{t(novelMode ? "novel.search.title" : "search.title")}</h1>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void doSearch(query)
+        }}
+      >
+        <div className="relative flex-1">
+          <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          <input
+            type="text" value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return
+              if (e.key === "Enter") {
+                e.preventDefault()
+                void doSearch(query)
+              }
+              if (e.key === "Escape") {
+                if (query) setQuery("")
+                else onClose?.()
+              }
+            }}
+            aria-label={t(novelMode ? "novel.search.placeholder" : "search.placeholder")} placeholder={t(novelMode ? "novel.search.placeholder" : "search.placeholder")}
+            autoFocus
+            className="w-full rounded-md border bg-background py-2 pl-9 pr-8 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              title={t("common.clear", { defaultValue: "清空" })}
+              aria-label={t("common.clear", { defaultValue: "清空" })}
+              className="absolute right-1.5 top-1/2 inline-flex min-h-6 min-w-6 -translate-y-1/2 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        <button
+          type="submit"
+          disabled={searching || !query.trim()}
+          className="shrink-0 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {t("search.submit")}
+        </button>
+        {onClose ? (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            title="关闭"
+            className="shrink-0 rounded-md border px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            关闭
+          </button>
+        ) : null}
+      </form>
+      {novelMode && <SearchFilterChips searchOpts={searchOpts} onToggle={toggleSearchOpt} />}
+    </div>
+  )
+}
+
+function SearchResultsPane({
+  results, pageResults, page, searchPageCount, setPage, query, imageHits,
+  matchingImages, supportingImages, visibleImages, showSupportingImages,
+  setShowSupportingImages, setLightbox, hasProject, hitl, handleOpen,
+}: {
+  results: SearchResult[]
+  pageResults: SearchResult[]
+  page: number
+  searchPageCount: number
+  setPage: React.Dispatch<React.SetStateAction<number>>
+  query: string
+  imageHits: ImageHit[]
+  matchingImages: ImageHit[]
+  supportingImages: ImageHit[]
+  visibleImages: ImageHit[]
+  showSupportingImages: boolean
+  setShowSupportingImages: React.Dispatch<React.SetStateAction<boolean>>
+  setLightbox: (hit: ImageHit) => void
+  hasProject: boolean
+  hitl: ReturnType<typeof useChunkAnnotationHitl>
+  handleOpen: (path: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 px-3 pt-3 pb-1 text-xs tabular-nums text-muted-foreground">
+        {t("search.pageCount", { count: results.length })}
+        {imageHits.length > 0 && (
+          <>
+            {" · "}
+            {t("search.imageMatchCount", { count: matchingImages.length })}
+            {supportingImages.length > 0 && ` · ${t("search.supportingImagesHint", { count: supportingImages.length })}`}
+          </>
+        )}
+      </div>
+      {visibleImages.length > 0 && (
+        <>
+          <div className="shrink-0 px-3 pt-1">
+            <SectionHeader
+              icon={<ImageIcon className="h-3.5 w-3.5" />}
+              label={t("search.imagesSection")}
+              count={visibleImages.length}
+              trailing={
+                supportingImages.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowSupportingImages((s) => !s)}
+                    aria-label={showSupportingImages ? t("search.hideSupporting") : t("search.showAllPlus", { count: supportingImages.length })}
+                    className="text-xs text-muted-foreground hover:text-foreground underline-offset-2 hover:underline"
+                  >
+                    {showSupportingImages ? t("search.hideSupporting") : t("search.showAllPlus", { count: supportingImages.length })}
+                  </button>
+                ) : null
+              }
+            />
+          </div>
+          <div className="max-h-[23rem] shrink-0 overflow-y-auto px-3 pt-2 pb-3">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+              {visibleImages.map((img) => (
+                <ImageHitCard key={img.url} hit={img} query={query} onClick={() => setLightbox(img)} />
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+      <div className="shrink-0 px-3 pt-1">
+        <SectionHeader
+          icon={<FileText className="h-3.5 w-3.5" />}
+          label={t("search.pagesSection")}
+          count={results.length}
+          trailing={
+            hasProject ? (
+              <SearchHitlAliasToolbar disabled={hitl.saving} statusMessage={hitl.statusMessage} onMergeAlias={hitl.mergeTagAlias} />
+            ) : null
+          }
+        />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-3">
+        <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
+          {pageResults.map((result) => (
+            <SearchResultCard
+              key={result.path} result={result} query={query} path={result.path} onOpen={handleOpen}
+              annotationSummary={hasProject ? hitl.getSummary(result) : null}
+              hitlSaving={hitl.saving} onAnnotate={hasProject ? hitl.annotateResult : undefined}
+            />
+          ))}
+        </div>
+      </div>
+      <Pagination
+        page={page + 1} pageCount={searchPageCount} total={results.length}
+        onPrev={() => setPage((p) => Math.max(0, p - 1))}
+        onNext={() => setPage((p) => Math.min(searchPageCount - 1, p + 1))}
+      />
+    </div>
+  )
+}
+
 export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   const { t } = useTranslation()
   const novelMode = useWikiStore((s) => s.novelMode)
@@ -312,15 +507,10 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   const [searching, setSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
   const [lightbox, setLightbox] = useState<ImageHit | null>(null)
-
+  const [showSupportingImages, setShowSupportingImages] = useState(false)
   const [searchOpts, setSearchOpts] = useState<NovelSearchUiOptions>({
-    includeKeyword: true,
-    includeVector: false,
-    includeGraph: false,
-    includeRecentChapters: false,
-    includeCanon: false,
+    includeKeyword: true, includeVector: false, includeGraph: false, includeRecentChapters: false, includeCanon: false,
   })
-
   const hitl = useChunkAnnotationHitl(project ? normalizePath(project.path) : null)
 
   const toggleSearchOpt = useCallback((key: keyof NovelSearchUiOptions) => {
@@ -333,312 +523,92 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
     if (loaded.length > 0) setSearchHistory(loaded)
   }, [project?.id, setSearchHistory])
 
-  const doSearch = useCallback(
-    async (q: string) => {
-      if (!project || !q.trim()) {
-        setResults([])
-        return
-      }
-      setSearching(true)
-      setHasSearched(true)
-      const trimmedQuery = q.trim()
-      const current = useWikiStore.getState().searchHistory
-      const filtered = current.filter((h) => h !== trimmedQuery)
-      const next = [trimmedQuery, ...filtered].slice(0, MAX_HISTORY)
-      saveSearchHistory(project.id, next)
-      setSearchHistory(next)
-      try {
-        const projectPath = normalizePath(project.path)
-        let found: SearchResult[]
-        if (novelMode) {
-          found = await runNovelPanelSearch(projectPath, q, searchOpts)
-        } else {
-          found = await runWikiPanelSearch(projectPath, q, { rerank: true, includeVector: true })
-        }
-        setResults(found)
-        setPage(0)
-      } catch (err) {
-        console.error("[搜索] 失败：", toErrorMessage(err))
-        setResults([])
-      } finally {
-        setSearching(false)
-      }
-    },
-    [project, novelMode, searchOpts, setSearchHistory],
-  )
+  const doSearch = useCallback(async (q: string) => {
+    if (!project || !q.trim()) {
+      setResults([])
+      return
+    }
+    setSearching(true)
+    setHasSearched(true)
+    const trimmedQuery = q.trim()
+    const next = [trimmedQuery, ...useWikiStore.getState().searchHistory.filter((h) => h !== trimmedQuery)].slice(0, MAX_HISTORY)
+    saveSearchHistory(project.id, next)
+    setSearchHistory(next)
+    try {
+      const projectPath = normalizePath(project.path)
+      const found = novelMode
+        ? await runNovelPanelSearch(projectPath, q, searchOpts)
+        : await runWikiPanelSearch(projectPath, q, { rerank: true, includeVector: true })
+      setResults(found)
+      setPage(0)
+    } catch (err) {
+      console.error("[搜索] 失败：", toErrorMessage(err))
+      setResults([])
+    } finally {
+      setSearching(false)
+    }
+  }, [project, novelMode, searchOpts, setSearchHistory])
 
   useEffect(() => {
     if (searchTrigger) {
       setQuery(searchTrigger.query)
-      doSearch(searchTrigger.query)
+      void doSearch(searchTrigger.query)
       setSearchTriggerInStore(null)
     }
   }, [searchTrigger, doSearch, setSearchTriggerInStore])
 
-  const imageHits = useMemo(() => {
-    if (!query.trim()) return [] as ImageHit[]
-    const fallback = query.trim().toLowerCase()
-    const seen = new Set<string>()
-    const tokens = tokenizeSearchQuery(query)
-    const out: ImageHit[] = []
-    for (const r of results) {
-      for (const img of r.images) {
-        if (seen.has(img.url)) continue
-        seen.add(img.url)
-        const altLower = img.alt.toLowerCase()
-        const altMatchesQuery =
-          tokens.length > 0
-            ? tokens.some((t) => altLower.includes(t))
-            : altLower.includes(fallback)
-        out.push({
-          ...img,
-          sourcePath: r.path,
-          sourceTitle: r.title,
-          altMatchesQuery,
-        })
-      }
-    }
-    // Caption-matches first, then preserve RRF order.
-    return out.sort((a, b) => Number(b.altMatchesQuery) - Number(a.altMatchesQuery))
-  }, [results, query])
-
-  const [showSupportingImages, setShowSupportingImages] = useState(false)
+  const imageHits = useMemo(() => computeImageHits(results, query), [results, query])
   const matchingImages = imageHits.filter((h) => h.altMatchesQuery)
   const supportingImages = imageHits.filter((h) => !h.altMatchesQuery)
   const visibleImages = showSupportingImages ? imageHits : matchingImages
-
-  // 搜索结果分页：全量结果已取回，仅切片当前页渲染。
   const searchPageCount = Math.max(1, Math.ceil(results.length / SEARCH_PAGE_SIZE))
   const pageResults = results.slice(page * SEARCH_PAGE_SIZE, (page + 1) * SEARCH_PAGE_SIZE)
 
-  const handleOpen = useCallback(
-    async (path: string) => {
-      try {
-        if (onOpenFile) {
-          await onOpenFile({ path })
-          return
-        }
-        const content = await readFile(path)
-        setActiveView("wiki")
-        setSearchPanelOpen(false)
-        setSelectedFile(path)
-        setFileContent(content)
-        onClose?.()
-      } catch (err) {
-        console.error("Failed to open search result:", err)
+  const handleOpen = useCallback(async (path: string) => {
+    try {
+      if (onOpenFile) {
+        await onOpenFile({ path })
+        return
       }
-    },
-    [onClose, onOpenFile, setActiveView, setFileContent, setSearchPanelOpen, setSelectedFile],
-  )
+      const content = await readFile(path)
+      setActiveView("wiki")
+      setSearchPanelOpen(false)
+      setSelectedFile(path)
+      setFileContent(content)
+      onClose?.()
+    } catch (err) {
+      console.error("Failed to open search result:", err)
+    }
+  }, [onClose, onOpenFile, setActiveView, setFileContent, setSearchPanelOpen, setSelectedFile])
 
   async function handleJumpFromLightbox(hit: ImageHit) {
     await jumpFromLightboxToSource(hit, project?.path, {
-      onOpenFile,
-      onClose,
-      setActiveView,
-      setSearchPanelOpen,
-      setPendingScrollImageSrc,
-      setSelectedFile,
-      setFileContent,
-      closeLightbox: () => setLightbox(null),
+      onOpenFile, onClose, setActiveView, setSearchPanelOpen, setPendingScrollImageSrc,
+      setSelectedFile, setFileContent, closeLightbox: () => setLightbox(null),
     })
   }
 
   return (
     <div className="editorial-studio-canvas flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 border-b border-border/75 bg-card/85 px-4 py-3">
-        <h1 className="sr-only">{t(novelMode ? "novel.search.title" : "search.title")}</h1>
-        <form
-          className="flex items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void doSearch(query)
-          }}
-        >
-          <div className="relative flex-1">
-            <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <input
-              type="text" value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (isImeComposing(e)) return
-                if (e.key === "Enter") {
-                  e.preventDefault()
-                  void doSearch(query)
-                }
-                if (e.key === "Escape") {
-                  if (query) setQuery("")
-                  else onClose?.()
-                }
-              }}
-              aria-label={t(novelMode ? "novel.search.placeholder" : "search.placeholder")} placeholder={t(novelMode ? "novel.search.placeholder" : "search.placeholder")}
-              autoFocus
-              className="w-full rounded-md border bg-background py-2 pl-9 pr-8 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                title={t("common.clear", { defaultValue: "清空" })}
-                aria-label={t("common.clear", { defaultValue: "清空" })}
-                className="absolute right-1.5 top-1/2 inline-flex min-h-6 min-w-6 -translate-y-1/2 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <button
-            type="submit"
-            disabled={searching || !query.trim()}
-            className="shrink-0 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t("search.submit")}
-          </button>
-          {onClose ? (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭"
-              title="关闭"
-              className="shrink-0 rounded-md border px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              关闭
-            </button>
-          ) : null}
-        </form>
-        {novelMode && <SearchFilterChips searchOpts={searchOpts} onToggle={toggleSearchOpt} />}
-      </div>
-
-      {/*
-       * Body. Two independently scrollable regions: images (capped
-       * height = 2 rows of thumbnails) and pages (fills the rest).
-       * Stacked, no outer scroll 鈥?the user asked for "image grid
-       * doesn't push the text list off-screen, both areas scroll
-       * inside themselves."
-       */}
+      <SearchHeaderBar
+        novelMode={novelMode} query={query} setQuery={setQuery} searching={searching}
+        doSearch={doSearch} onClose={onClose} searchOpts={searchOpts} toggleSearchOpt={toggleSearchOpt}
+      />
       {searching || !hasSearched || results.length === 0 ? (
-        <SearchEmptyBody
-          searching={searching}
-          hasSearched={hasSearched}
-          novelMode={novelMode}
-          query={query}
-          t={t}
-        />
+        <SearchEmptyBody searching={searching} hasSearched={hasSearched} novelMode={novelMode} query={query} t={t} />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 px-3 pt-3 pb-1 text-xs tabular-nums text-muted-foreground">
-            {t("search.pageCount", { count: results.length })}
-            {imageHits.length > 0 && (
-              <>
-                {" · "}
-                {t("search.imageMatchCount", { count: matchingImages.length })}
-                {supportingImages.length > 0 && ` · ${t("search.supportingImagesHint", { count: supportingImages.length })}`}
-              </>
-            )}
-          </div>
-
-          {/* 鈹€鈹€ Images: fixed-height thumbnails, 2 rows visible, scrolls inside 鈹€鈹€ */}
-          {visibleImages.length > 0 && (
-            <>
-              <div className="shrink-0 px-3 pt-1">
-                <SectionHeader
-                  icon={<ImageIcon className="h-3.5 w-3.5" />}
-                  label={t("search.imagesSection")}
-                  count={visibleImages.length}
-                  trailing={
-                    supportingImages.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowSupportingImages((s) => !s)}
-                        aria-label={showSupportingImages ? t("search.hideSupporting") : t("search.showAllPlus", { count: supportingImages.length })}
-                        className="text-xs text-muted-foreground hover:text-foreground underline-offset-2 hover:underline"
-                      >
-                        {showSupportingImages
-                          ? t("search.hideSupporting")
-                          : t("search.showAllPlus", { count: supportingImages.length })}
-                      </button>
-                    ) : null
-                  }
-                />
-              </div>
-              {/*
-               * Cap height at 2-rows-worth of cards. Each `ImageHitCard`
-               * is fixed at ~176px tall (120px thumbnail + 2-line
-               * caption + source title + padding); with `gap-2` (8px)
-               * between rows that's ~360px for two rows. We pad to
-               * 23rem (368px) so the bottom edge of the second row
-               * isn't visually flush with the scrollbar / next
-               * section. Anything beyond 2 rows stays accessible via
-               * vertical scroll inside this container ONLY 鈥?the
-               * Pages list below keeps its own scroll independent.
-               */}
-              <div className="max-h-[23rem] shrink-0 overflow-y-auto px-3 pt-2 pb-3">
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                  {visibleImages.map((img) => (
-                    <ImageHitCard
-                      key={img.url}
-                      hit={img}
-                      query={query}
-                      onClick={() => setLightbox(img)}
-                    />
-                  ))}
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* ── Pages: takes remaining vertical space, scrolls inside ── */}
-          <div className="shrink-0 px-3 pt-1">
-            <SectionHeader
-              icon={<FileText className="h-3.5 w-3.5" />}
-              label={t("search.pagesSection")}
-              count={results.length}
-              trailing={
-                project ? (
-                  <SearchHitlAliasToolbar
-                    disabled={hitl.saving}
-                    statusMessage={hitl.statusMessage}
-                    onMergeAlias={hitl.mergeTagAlias}
-                  />
-                ) : null
-              }
-            />
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-3">
-            <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
-              {pageResults.map((result) => (
-                <SearchResultCard
-                  key={result.path}
-                  result={result}
-                  query={query}
-                  path={result.path}
-                  onOpen={handleOpen}
-                  annotationSummary={project ? hitl.getSummary(result) : null}
-                  hitlSaving={hitl.saving}
-                  onAnnotate={project ? hitl.annotateResult : undefined}
-                />
-              ))}
-            </div>
-          </div>
-          <Pagination
-            page={page + 1}
-            pageCount={searchPageCount}
-            total={results.length}
-            onPrev={() => setPage((p) => Math.max(0, p - 1))}
-            onNext={() => setPage((p) => Math.min(searchPageCount - 1, p + 1))}
-          />
-        </div>
+        <SearchResultsPane
+          results={results} pageResults={pageResults} page={page} searchPageCount={searchPageCount}
+          setPage={setPage} query={query} imageHits={imageHits} matchingImages={matchingImages}
+          supportingImages={supportingImages} visibleImages={visibleImages}
+          showSupportingImages={showSupportingImages} setShowSupportingImages={setShowSupportingImages}
+          setLightbox={setLightbox} hasProject={Boolean(project)} hitl={hitl} handleOpen={handleOpen}
+        />
       )}
-
-      {/* Lightbox modal 鈥?only mounted when an image is selected.
-       *  Sits at the SearchView root so it overlays everything inside
-       *  this view but doesn't escape into other views' DOM. */}
       {lightbox && (
         <Lightbox
-          hit={lightbox}
-          projectPath={project?.path ?? null}
-          onClose={() => setLightbox(null)}
-          onJumpToSource={() => handleJumpFromLightbox(lightbox)}
+          hit={lightbox} projectPath={project?.path ?? null}
+          onClose={() => setLightbox(null)} onJumpToSource={() => handleJumpFromLightbox(lightbox)}
         />
       )}
     </div>
@@ -667,8 +637,7 @@ function Lightbox({
   }
   useEffect(() => {
     return () => {
-      /* v8 ignore next -- jsdom 下 activeElement 至少是 body，focus 恒存在 */
-      previouslyFocusedRef.current?.focus()
+      previouslyFocusedRef.current!.focus()
     }
   }, [])
 
@@ -705,8 +674,7 @@ function Lightbox({
         aria-label={hit.alt || t("search.noCaption")}
         onOpenAutoFocus={(event) => {
           event.preventDefault()
-          /* v8 ignore next -- 事件派发时 currentTarget 恒为模态容器 */
-          ;(event.currentTarget as HTMLElement | null)?.focus()
+          ;(event.currentTarget as HTMLElement).focus()
         }}
       >
       <div
@@ -859,8 +827,7 @@ const SearchResultCard = memo(function SearchResultCard({
     options?: { reason?: string; tags?: readonly string[] },
   ) => Promise<void> | void
 }) {
-  /* v8 ignore next */
-  const shortPath = result.path.split("/wiki/").pop() ?? result.path
+  const shortPath = result.path.split("/wiki/").pop()!
 
   return (
     <div className="w-full rounded-lg border p-3 text-left text-sm transition-colors hover:bg-accent/40">

@@ -15,9 +15,4 @@
  * 语义变化仅一处且更严：等待现在有 10s 看门狗（超时熔断抛错），不再
  * 可能无限期等锁；互斥范围只增不减（键归一使更多等价拼写命中同一把锁）。
  */
-export {
-  LOCK_WAIT_TIMEOUT_MS,
-  canonicalLockKey,
-  withProjectLock,
-  __resetLocksForTest as __resetProjectLocksForTesting,
-} from "@/lib/novel/kernel"
+export { withProjectLock, __resetLocksForTest as __resetProjectLocksForTesting } from "@/lib/novel/kernel"

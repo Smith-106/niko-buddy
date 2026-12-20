@@ -507,4 +507,100 @@ describe("JsonRpcClient 覆盖补齐", () => {
     )
     await expect(client.call("tools/call")).rejects.toBeInstanceOf(JsonRpcTransportError)
   })
+
+  it("Wave 8C-1: supports JSON-RPC 2.0 batch response arrays with embedded notifications", async () => {
+    const notifications: Array<{ method: string; params?: unknown; id?: string | number | null }> = []
+    const requestFn = vi.fn().mockResolvedValueOnce(
+      JSON.stringify([
+        { jsonrpc: "2.0", method: "notifications/tools/list_changed" },
+        { jsonrpc: "2.0", id: 1, result: { batched: true } },
+      ]),
+    )
+    const transport: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => null),
+      request: requestFn,
+      close: vi.fn(async () => {}),
+    }
+    const client = new JsonRpcClient(transport, {
+      onNotification: (msg) => notifications.push(msg),
+    })
+    const res = await client.call("tools/list")
+    expect(res).toEqual({ batched: true })
+    expect(notifications).toEqual([{ method: "notifications/tools/list_changed", params: undefined }])
+  })
+
+  it("covers pipelined/serial batch edge cases, empty/malformed frames, and abort/timeout errors", async () => {
+    const notifications: Array<{ method: string; params?: unknown; id?: string | number | null }> = []
+    const requestFn = vi.fn()
+    const pipelinedTransport: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => null),
+      request: requestFn,
+      close: vi.fn(async () => {}),
+    }
+    const client = new JsonRpcClient(pipelinedTransport, {
+      onNotification: (msg) => notifications.push(msg),
+    })
+
+    // Empty batch array
+    requestFn.mockResolvedValueOnce("[]")
+    await expect(client.call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // Batch containing only server notification (no matching id)
+    requestFn.mockResolvedValueOnce(JSON.stringify([null, { jsonrpc: "2.0", method: "notifications/ping", params: { n: 1 } }]))
+    await expect(client.call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // Batch containing unmatched response id
+    requestFn.mockResolvedValueOnce(JSON.stringify([{ jsonrpc: "2.0", id: 999, result: {} }]))
+    await expect(client.call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // Empty string response -> timeout error
+    requestFn.mockResolvedValueOnce("")
+    await expect(client.call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // Non-object JSON scalar -> parse error
+    requestFn.mockResolvedValueOnce("123")
+    await expect(client.call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // Pipelined abort via AbortError
+    const abortErr = new Error("aborted")
+    abortErr.name = "AbortError"
+    requestFn.mockRejectedValueOnce(abortErr)
+    await expect(client.call("tools/list")).rejects.toMatchObject({ name: "AbortError" })
+
+    // Pipelined JsonRpcTransportError passthrough
+    requestFn.mockRejectedValueOnce(new JsonRpcTransportError("passthrough"))
+    await expect(client.call("tools/list")).rejects.toThrow("passthrough")
+
+    // Serial batch response: first batch has only notification (continues), second batch has matching id=1
+    const { transport: serialBatch } = createTransport([
+      JSON.stringify([{ jsonrpc: "2.0", method: "notifications/batch_only" }]),
+      JSON.stringify([{ jsonrpc: "2.0", id: 1, result: { serialBatch: true } }]),
+    ])
+    const serialClient = new JsonRpcClient(serialBatch, {
+      onNotification: (msg) => notifications.push(msg),
+    })
+    await expect(serialClient.call("tools/list")).resolves.toEqual({ serialBatch: true })
+
+    // Serial non-object JSON payload -> parse error
+    const { transport: badJson } = createTransport(["42"])
+    await expect(new JsonRpcClient(badJson).call("tools/list")).rejects.toBeInstanceOf(JsonRpcTransportError)
+
+    // cancelRead rejection during abort logs warning without breaking AbortError
+    let release!: (v: string | null) => void
+    const abortTransport: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(() => new Promise<string | null>((r) => { release = r })),
+      cancelRead: vi.fn().mockRejectedValue(new Error("cancel failed")),
+      close: vi.fn(async () => {}),
+    }
+    const ac = new AbortController()
+    const p = new JsonRpcClient(abortTransport).call("slow", undefined, 5000, ac.signal)
+    await Promise.resolve()
+    await Promise.resolve()
+    ac.abort()
+    await expect(p).rejects.toMatchObject({ name: "AbortError" })
+    release(null)
+  })
 })

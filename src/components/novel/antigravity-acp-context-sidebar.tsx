@@ -18,13 +18,9 @@ import { useTranslation } from "react-i18next"
 import { AlertTriangle, BookOpen, Clock, FileText, History, Layers, RefreshCw, Sparkles, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { AcpRoleSlotId } from "@/lib/antigravity-acp-client"
-import {
-  getActiveForeshadowings,
-  listChapterDrafts,
-  loadForeshadowingTracker,
-  type ChapterDraft,
-  type Foreshadowing,
-} from "@/lib/novel"
+import { listChapterDrafts } from "@/lib/novel/chapter"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { getActiveForeshadowings, loadForeshadowingTracker, type Foreshadowing } from "@/lib/novel/memory"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { AcpSessionHistoryEntry } from "@/stores/antigravity-acp-store"
 import type { FileNode } from "@/types/wiki"

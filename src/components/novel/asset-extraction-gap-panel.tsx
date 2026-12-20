@@ -8,7 +8,7 @@
 import { useMemo } from "react"
 import { FileSearch } from "lucide-react"
 
-import { detectAssetExtractionGaps } from "@/lib/novel"
+import { detectAssetExtractionGaps } from "@/lib/novel/skills"
 import type { ExtractionGapInput, ExtractionGapProjection } from "@/lib/novel/skills"
 
 export interface AssetExtractionGapPanelProps {

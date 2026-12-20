@@ -250,18 +250,18 @@ class ChartErrorBoundary extends Component<
   { onError: () => void; children: ReactNode },
   { failed: boolean }
 > {
-  state = { failed: false }
+  override state = { failed: false }
 
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true }
   }
 
-  componentDidCatch(error: unknown): void {
+  override componentDidCatch(error: unknown): void {
     console.error("[ThrillDashboard] 图表渲染失败:", error)
     this.props.onError()
   }
 
-  render(): ReactNode {
+  override render(): ReactNode {
     return this.state.failed ? null : this.props.children
   }
 }

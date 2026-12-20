@@ -71,7 +71,7 @@ export async function loadBookLibrary(
   return parsed as BookLibrary
 }
 
-export async function saveBookLibrary(projectPath: string, library: BookLibrary): Promise<void> {
+async function saveBookLibrary(projectPath: string, library: BookLibrary): Promise<void> {
   await createDirectory(normalizePath(joinPath(projectPath, "book-analysis")))
   await writeFileAtomic(libraryPath(projectPath), JSON.stringify(library, null, 2))
 }

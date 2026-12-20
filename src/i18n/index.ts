@@ -89,7 +89,7 @@ export function applyLocaleHotUpdate(
   return true
 }
 
-i18n.use(initReactI18next).init({
+void i18n.use(initReactI18next).init({
   resources: {
     zh: { translation: zh },
   },

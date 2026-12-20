@@ -83,8 +83,8 @@ vi.mock("@/lib/dedup-queue", () => ({
   groupKey: mocks.groupKey,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return {
     ...actual,
     loadDivergenceTrace: mocks.loadDivergenceTrace,

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 /**
  * 应用锁 + 凭据库的 TS 契约镜像（F-004）。
@@ -64,35 +64,35 @@ export async function setPassphrase(
 ): Promise<LockState> {
   const payload =
     currentPassphrase !== undefined ? { passphrase, currentPassphrase } : { passphrase };
-  return toLockState(await invoke<unknown>("app_lock_set_passphrase", payload));
+  return toLockState(await invokeTyped("app_lock_set_passphrase", payload));
 }
 
 export async function verifyPassphrase(passphrase: string): Promise<boolean> {
-  return Boolean(await invoke<boolean>("app_lock_verify", { passphrase }));
+  return Boolean(await invokeTyped("app_lock_verify", { passphrase }));
 }
 
 export async function lockState(): Promise<LockState> {
-  return toLockState(await invoke<unknown>("app_lock_state"));
+  return toLockState(await invokeTyped("app_lock_state"));
 }
 
 export async function vaultPutSecret(key: string, secret: string): Promise<string> {
-  return invoke<string>("vault_put_secret", { key, secret });
+  return invokeTyped("vault_put_secret", { key, secret });
 }
 
 export async function vaultGetSecret(key: string): Promise<string | null> {
-  return invoke<string | null>("vault_get_secret", { key });
+  return invokeTyped("vault_get_secret", { key });
 }
 
 export async function vaultHasSecret(key: string): Promise<boolean> {
-  return invoke<boolean>("vault_has_secret", { key });
+  return invokeTyped("vault_has_secret", { key });
 }
 
 export async function vaultStatus(): Promise<boolean> {
-  return invoke<boolean>("vault_status");
+  return invokeTyped("vault_status");
 }
 
 export async function vaultDeleteSecret(key: string): Promise<boolean> {
-  return invoke<boolean>("vault_delete_secret", { key });
+  return invokeTyped("vault_delete_secret", { key });
 }
 
 /**

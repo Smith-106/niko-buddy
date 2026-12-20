@@ -11,8 +11,8 @@ const deps = vi.hoisted(() => ({
 }))
 
 // 隔离 Monaco worker / loader：configureMonaco 在 jsdom 下无需真实初始化
-vi.mock("@/lib/novel/monaco-loader", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/monaco-loader")>()
+vi.mock("@/lib/novel/tools/monaco-loader", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/monaco-loader")>()
   return {
     ...actual,
       configureMonaco: deps.configureMonaco,

@@ -98,8 +98,8 @@ const dockMocks = vi.hoisted(() => ({
   draftNeedsGateReviewOverride: null as ((draft: ChapterDraft) => boolean) | null,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     draftNeedsGateReview: (draft: ChapterDraft) =>
@@ -285,7 +285,9 @@ describe("ChapterDraftDock ratchet w2", () => {
 
     // Press Escape -> confirm closes (L632#0, L633-635)
     fireEvent.keyDown(window, { key: "Escape" })
-    expect(screen.queryByTestId("chapter-draft-confirm")).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByTestId("chapter-draft-confirm")).not.toBeInTheDocument()
+    })
 
     // Re-open confirm panel, then discard the SAME pending draft -> hits L390
     fireEvent.click(screen.getByTestId("chapter-draft-adopt-d-partial"))

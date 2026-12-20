@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { WorkHeatmapPanel } from "./work-heatmap-panel"
-import { projectWorkHeatmap } from "@/lib/novel"
+import { projectWorkHeatmap } from "@/lib/novel/tools"
 
 /** 项目路径可变（默认与原用例一致）；`null` = 未选项目。 */
 const storeState = vi.hoisted(() => ({ projectPath: "C:/proj" as string | null }))
@@ -20,11 +20,10 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
-    // 默认委托真实现（既有用例语义零变化）；新用例才注入实现。
     loadNovelSessionStatus: ((...args: Parameters<typeof actual.loadNovelSessionStatus>) =>
       barrelMock.loadStatus.getMockImplementation()
         ? barrelMock.loadStatus(...args)

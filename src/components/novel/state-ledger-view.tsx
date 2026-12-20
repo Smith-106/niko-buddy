@@ -19,22 +19,10 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
 import { logger, todayStamp, toErrorMessage } from "@/lib/utils"
-import {
-  createEmptyCharacterStateStore,
-  createEmptyResourceLedgerStore,
-  extractChapterNumber,
-  findChapterFileByNumber,
-  flattenMdFiles,
-  isCultivationGenre,
-  isDraftChapterFile,
-  loadBookRulesReadOnly,
-  loadCharacterStates,
-  loadResourceLedger,
-  loadWorldBlueprintReadOnly,
-  reconcileResourceLedgerAcrossChapters,
-  saveCharacterStates,
-  saveResourceLedger,
-} from "@/lib/novel"
+import { loadBookRulesReadOnly, loadWorldBlueprintReadOnly } from "@/lib/novel/canon"
+import { extractChapterNumber, findChapterFileByNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
+import { createEmptyCharacterStateStore, isCultivationGenre, loadCharacterStates, saveCharacterStates } from "@/lib/novel/character"
+import { createEmptyResourceLedgerStore, loadResourceLedger, reconcileResourceLedgerAcrossChapters, saveResourceLedger } from "@/lib/novel/memory"
 import type { WorldPowerSystemSpec } from "@/lib/novel/canon"
 import type { CharacterState, CharacterStateStore, CultivationMilestone } from "@/lib/novel/character"
 import type {

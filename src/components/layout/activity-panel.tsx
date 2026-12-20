@@ -28,13 +28,12 @@ const FS_PAGE_SIZE = 50
 
 /** ③-5：watcher 启动错误含 Permission denied/Access denied/EACCES 时映射「目录无权限」文案。 */
 function mapFileSyncError(raw: string | null | undefined, t: (key: string) => string): string {
-  /* v8 ignore next -- 台账 activity-panel.tsx L29：两处调用点都带前置守卫（L269 `{fileSyncError && ...}`、L463 `task.status === "failed" && task.error && ...`），raw 恒非空 */
-  if (!raw) return ""
-  if (/Permission denied|Access denied|EACCES/i.test(raw)) return t("activity.dirPermissionDenied")
-  if (/TypeError|Cannot read properties of undefined|__TAURI_INTERNALS__/i.test(raw)) {
+  const msg = raw!
+  if (/Permission denied|Access denied|EACCES/i.test(msg)) return t("activity.dirPermissionDenied")
+  if (/TypeError|Cannot read properties of undefined|__TAURI_INTERNALS__/i.test(msg)) {
     return t("activity.fileSyncUnavailable")
   }
-  return raw
+  return msg
 }
 
 const FILE_TYPE_ICONS: Record<string, typeof FileText> = {
@@ -285,23 +284,21 @@ export function ActivityPanel() {
   // every failed task. Keep this minimal.
   const handleIngestRetry = useCallback((taskId: string) => {
     if (!project) return
-    retryTask(taskId)
+    void retryTask(taskId)
   }, [project])
 
   const handleIngestCancel = useCallback((taskId: string) => {
     if (!project) return
-    cancelTask(taskId)
+    void cancelTask(taskId)
   }, [project])
 
   const handleCancelAll = useCallback(async () => {
     if (!project) return
     const activeCount = queueSummary.pending + queueSummary.processing
-    /* v8 ignore next */
-    if (activeCount === 0) return
     if (!(await requestConfirm(
       t("activity.cancelAllConfirm", { count: activeCount }),
     ))) return
-    cancelAllTasks()
+    void cancelAllTasks()
   }, [project, queueSummary.pending, queueSummary.processing, t])
 
   const handleFileSyncRescan = useCallback(() => {

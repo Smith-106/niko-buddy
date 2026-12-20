@@ -332,8 +332,8 @@ async function persistSettingsStorageDomain(
   // Apply proxy env vars live so the next request picks them up
   try {
     if (isTauri()) {
-      const { invoke } = await import("@tauri-apps/api/core")
-      const summary = await invoke<string>("set_proxy_env", { config: newProxy })
+      const { invokeTyped } = await import("@/lib/tauri-ipc-contracts.generated")
+      const summary = await invokeTyped("set_proxy_env", { config: newProxy })
       if (typeof summary === "string" && summary.startsWith("disabled (")) {
         toast.error(
           summary === "disabled (empty url)"
@@ -483,9 +483,7 @@ function SettingsNavSidebar({
                   {t(group.labelKey)}
                 </div>
                 {group.categories.map((id) => {
-                  const c = CATEGORIES.find((category) => category.id === id)
-                  /* v8 ignore next -- 台账 settings-view.tsx L680：侧栏分组是静态常量，其 categories 的每个 id 都存在于 CATEGORIES（当前零漂移），此分支只防未来表漂移 */
-                  if (!c) return null
+                  const c = CATEGORIES.find((category) => category.id === id)!
                   const Icon = c.icon
                   const isActive = c.id === active
                   const isCategoryDirty = SETTINGS_SAVE_MODE[c.id] === "draft" && dirtyDomains.has(settingsDomainOf(c.id))

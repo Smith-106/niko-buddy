@@ -5,12 +5,7 @@ import { cleanup } from "@testing-library/react";
 import { fireEvent, render, screen, waitFor, within } from "@/test-helpers/component-test-utils";
 import { SnapshotTimeline } from "./SnapshotTimeline";
 import DefaultExport from "./SnapshotTimeline";
-import {
-  listSnapshotChain,
-  nextOffset,
-  previewSnapshotPoint,
-  restoreSnapshotAtomic,
-} from "@/lib/novel";
+import { listSnapshotChain, nextOffset, previewSnapshotPoint, restoreSnapshotAtomic } from "@/lib/novel/memory"
 import type { RestoreOutcome, SnapshotChain, SnapshotDiff, SnapshotMeta } from "@/lib/novel/memory"
 
 vi.mock("react-i18next", () => ({
@@ -18,14 +13,14 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>();
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
   return {
     ...actual,
     listSnapshotChain: vi.fn(),
     previewSnapshotPoint: vi.fn(),
     restoreSnapshotAtomic: vi.fn(),
-  };
+  }
 });
 
 const listMock = vi.mocked(listSnapshotChain);

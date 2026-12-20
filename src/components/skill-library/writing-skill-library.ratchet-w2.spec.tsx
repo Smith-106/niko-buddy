@@ -44,8 +44,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadUserAssetRefs: (...args: unknown[]) => mocks.loadUserAssetRefs(...args),
@@ -54,13 +55,6 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     loadAllLinkedSkillsContent: (cfg: UserSkillConfig) => mocks.loadAllLinkedSkillsContent(cfg),
     saveUserSkillConfig: (...args: unknown[]) => mocks.saveUserSkillConfig(...args),
     loadLinkedSkillContent: (...args: unknown[]) => mocks.loadLinkedSkillContent(...args),
-  }
-})
-
-vi.mock("@/lib/novel/skills", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
-  return {
-    ...actual,
     exportSkillBundle: (...args: unknown[]) => mocks.exportSkillBundle(...args),
     listInstalledBundles: (...args: unknown[]) => mocks.listInstalledBundles(...args),
   }

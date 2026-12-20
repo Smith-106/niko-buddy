@@ -153,7 +153,7 @@ export const WRITER_STUDIO_VIEWS: readonly NavView[] = [
   "revisionImpact",
 ] as const
 
-export const WRITER_STUDIOS_DRAWER_KEY = "niko-buddy-writer-studios-open"
+const WRITER_STUDIOS_DRAWER_KEY = "niko-buddy-writer-studios-open"
 
 const WRITER_CORE_SET: ReadonlySet<NavView> = new Set(WRITER_CORE_VIEWS)
 const WRITER_STUDIO_SET: ReadonlySet<NavView> = new Set(WRITER_STUDIO_VIEWS)

@@ -13,7 +13,7 @@ import type {
 import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
 import { parseReferences, resolveReferences } from "./resolve"
 import { loadAllReferenceCandidates } from "./providers"
-import { novelMixedSearch } from "@/lib/novel/search-adapter"
+import { novelMixedSearch } from "@/lib/novel/context"
 import { getUserPreferenceText } from "@/lib/user-memory/store"
 import { loadUserMemoryForProject } from "@/lib/user-memory/session"
 import { clipText } from "@/lib/novel/kernel"
@@ -22,15 +22,15 @@ import { registerProjectResetCallback } from "@/lib/project-reset-registry"
 /** 引用段字符上限（与 relatedChapters 同量级） */
 export const REFERENCE_SECTION_CAP = 2000
 /** 每条 snippet 上限 */
-export const REFERENCE_SNIPPET_CAP = 300
+const REFERENCE_SNIPPET_CAP = 300
 /** 每引用检索 topK */
-export const REFERENCE_TOP_K = 3
+const REFERENCE_TOP_K = 3
 /** LRU 缓存上限 */
-export const REFERENCE_CACHE_MAX = 16
+const REFERENCE_CACHE_MAX = 16
 /** LRU 缓存过期时间（毫秒） */
 export const REFERENCE_CACHE_TTL_MS = 30_000
 /** 并发检索上限（信号量，禁裸 Promise.all 全量） */
-export const REFERENCE_CONCURRENCY_LIMIT = 3
+const REFERENCE_CONCURRENCY_LIMIT = 3
 
 interface CacheEntry {
   key: string

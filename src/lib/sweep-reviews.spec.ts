@@ -23,8 +23,8 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
     ...actual, streamChat: streamChatMock 
   }
 })
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveDefaultModel: modelResolverMock 
   }

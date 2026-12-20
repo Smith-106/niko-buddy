@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { buildChapterPlanView, type ChapterPlanInput } from "./aggregate"
-import type { ForeshadowingStore } from "../foreshadowing-tracker"
-import type { CharacterStateStore } from "../character-state"
-import type { Subplot } from "../subplot-board"
+import type { ForeshadowingStore } from "./foreshadowing-tracker"
+import type { CharacterStateStore } from "../character/character-state"
+import type { Subplot } from "./subplot-board"
 
 function makeForeshadowingStore(): ForeshadowingStore {
   return {
@@ -245,11 +245,11 @@ describe("buildChapterPlanView", () => {
 
 // ============================ P2-IMP-11 四新维 ============================
 
-import type { CognitionState } from "../character-cognition"
-import type { EncounterMatrixStore } from "../encounter-matrix"
-import type { ParticleLedgerStore } from "../particle-ledger"
-import type { ResourceLedgerStore } from "../resource-ledger"
-import type { ChapterSummariesStore } from "../chapter-summaries"
+import type { CognitionState } from "../character/character-cognition"
+import type { EncounterMatrixStore } from "../character/encounter-matrix"
+import type { ParticleLedgerStore } from "../memory/particle-ledger"
+import type { ResourceLedgerStore } from "../memory/resource-ledger"
+import type { ChapterSummariesStore } from "../chapter/chapter-summaries"
 import type { PlanSource } from "./aggregate"
 import { PLAN_DIMENSION_CHAR_BUDGET } from "./aggregate"
 

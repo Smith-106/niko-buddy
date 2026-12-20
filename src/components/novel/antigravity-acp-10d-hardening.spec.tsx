@@ -47,7 +47,8 @@ import { AcpStewardReceiptStrip } from "./antigravity-acp-steward-strip"
 import { MainControlZeroKeyStewardBar } from "./main-control-zero-key-steward-bar"
 import { STEWARD_NAVIGATE_EVENT, runStewardBridgeRequest } from "@/lib/mcp/steward-bridge"
 import { runMechanicalGateForMcp } from "@/lib/mcp/mechanical-gate"
-import { listChapterDrafts, loadNovelSessionStatus } from "@/lib/novel"
+import { listChapterDrafts } from "@/lib/novel/chapter"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 
 vi.mock("@/lib/mcp/steward-bridge", async (importOriginal) => {
@@ -66,11 +67,17 @@ vi.mock("@/lib/mcp/mechanical-gate", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: vi.fn(),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
     loadNovelSessionStatus: vi.fn(),
   }
 })

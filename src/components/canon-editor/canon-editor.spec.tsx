@@ -43,8 +43,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 // canon-editor 自身 IPC 缝合点（canon_query_batch / canon_supersede_edges）的
 // invokeMock 断言不受干扰。buildCanonEdgeFilter 保留真实实现（v2.8 P1-2：
 // buildFilter 委托共享构造器，骨架产物形状由真实构造器保证）。
-vi.mock("@/lib/novel/canon-graph-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon-graph-client")>()
+vi.mock("@/lib/novel/canon/canon-graph-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/canon-graph-client")>()
   return {
     ...actual,
     getFactsKnownByPaged: vi.fn().mockResolvedValue({ facts: [], total: 0, maxRevision: 0 }),
@@ -52,8 +52,8 @@ vi.mock("@/lib/novel/canon-graph-client", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/canon-dual-write", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon-dual-write")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
   return {
     ...actual,
       getCanonRevision: vi.fn().mockResolvedValue(0),

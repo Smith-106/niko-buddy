@@ -6,7 +6,8 @@
  * MIT License — independently implemented.
  */
 
-import { parseAgentResponse, cleanGeneratedChapterContentForSave } from "@/lib/novel"
+import { parseAgentResponse } from "@/lib/novel/agent"
+import { cleanGeneratedChapterContentForSave } from "@/lib/novel/chapter"
 
 /**
  * Remove hidden assistant metadata from raw text:

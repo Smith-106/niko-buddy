@@ -20,6 +20,296 @@ const isNodeRuntime = typeof window === "undefined"
 const hasTauriBridge = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
+/** True when the Tauri IPC invoke function is live (real desktop runtime or IPC mock). */
+const hasRustSafeHttpBridge = (): boolean =>
+  typeof window !== "undefined" &&
+  typeof (window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__
+    ?.invoke === "function"
+
+type RustSafeHttpStreamEvent =
+  | {
+      event: "headers"
+      status: number
+      statusText: string
+      finalUrl: string
+      headers: [string, string][]
+    }
+  | { event: "chunk"; dataBase64: string }
+  | { event: "end" }
+  | { event: "error"; message: string }
+
+let rustSafeHttpSeq = 0
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return ""
+  let binary = ""
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0)
+  const binary = atob(b64)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i)
+  }
+  return out
+}
+
+async function encodeRequestBodyBase64(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<string | undefined> {
+  const body = init?.body
+  if (body === undefined || body === null) {
+    if (input instanceof Request && input.body !== null) {
+      const buf = await input.clone().arrayBuffer()
+      return buf.byteLength > 0 ? bytesToBase64(new Uint8Array(buf)) : undefined
+    }
+    return undefined
+  }
+  if (typeof body === "string") {
+    return bytesToBase64(new TextEncoder().encode(body))
+  }
+  if (body instanceof Uint8Array) {
+    return bytesToBase64(body)
+  }
+  if (body instanceof ArrayBuffer) {
+    return bytesToBase64(new Uint8Array(body))
+  }
+  if (ArrayBuffer.isView(body)) {
+    return bytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength))
+  }
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+    return bytesToBase64(new TextEncoder().encode(body.toString()))
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    const buf = await body.arrayBuffer()
+    return bytesToBase64(new Uint8Array(buf))
+  }
+  return bytesToBase64(new TextEncoder().encode(String(body)))
+}
+
+function collectRequestHeaders(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): [string, string][] {
+  const source = init?.headers ?? (input instanceof Request ? input.headers : undefined)
+  if (!source) return []
+  const merged = new Headers(source)
+  const pairs: [string, string][] = []
+  merged.forEach((value, key) => {
+    pairs.push([key, value])
+  })
+  return pairs
+}
+
+function createAbortError(message = "The operation was aborted."): Error {
+  const err = new Error(message)
+  err.name = "AbortError"
+  return err
+}
+
+/**
+ * Create a Fetch-compatible wrapper backed by Rust `safe_http_fetch` (DNS-pinned SSRF guard +
+ * streaming IPC Channel + `safe_http_cancel` abort propagation).
+ */
+function buildSafeHttpHeadersResponse(
+  evt: Extract<RustSafeHttpStreamEvent, { event: "headers" }>,
+  state: {
+    pendingChunks: Uint8Array[]
+    getPendingError: () => Error | null
+    getPendingEnd: () => boolean
+    setStreamController: (c: ReadableStreamDefaultController<Uint8Array>) => void
+    markStreamClosed: () => void
+    onCancel: () => void
+  },
+): Response {
+  const respHeaders = new Headers()
+  for (const [k, v] of evt.headers) {
+    try {
+      respHeaders.append(k, v)
+    } catch (err) {
+      console.warn("[tauri-fetch] ignored non-standard response header:", k, err)
+    }
+  }
+  const nullBodyStatus = evt.status === 204 || evt.status === 205 || evt.status === 304
+  const bodyStream = nullBodyStatus
+    ? null
+    : new ReadableStream<Uint8Array>({
+        start(controller) {
+          state.setStreamController(controller)
+          for (const chunk of state.pendingChunks.splice(0, state.pendingChunks.length)) {
+            controller.enqueue(chunk)
+          }
+          const err = state.getPendingError()
+          if (err) {
+            state.markStreamClosed()
+            controller.error(err)
+          } else if (state.getPendingEnd()) {
+            state.markStreamClosed()
+            controller.close()
+          }
+        },
+        cancel() {
+          state.markStreamClosed()
+          state.onCancel()
+        },
+      })
+  return new Response(bodyStream, {
+    status: evt.status,
+    statusText: evt.statusText,
+    headers: respHeaders,
+  })
+}
+
+export function createRustSafeHttpFetch(): typeof globalThis.fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    assertSafeUrl(input as string | URL | Request)
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
+
+    const { Channel } = await import("@tauri-apps/api/core")
+    const { invokeTyped } = await import("@/lib/tauri-ipc-contracts.generated")
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+    const headers = collectRequestHeaders(input, init)
+    const bodyBase64 = await encodeRequestBodyBase64(input, init)
+    const requestId = `safe-http-${Date.now()}-${++rustSafeHttpSeq}`
+
+    return await new Promise<Response>((resolveResponse, rejectResponse) => {
+      let settledHeader = false
+      let streamClosed = false
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+      const pendingChunks: Uint8Array[] = []
+      let pendingEnd = false
+      let pendingError: Error | null = null
+
+      const cleanupAbort = (): void => {
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort)
+        }
+      }
+
+      const failRequest = (err: Error): void => {
+        cleanupAbort()
+        if (!settledHeader) {
+          settledHeader = true
+          rejectResponse(err)
+          return
+        }
+        if (streamClosed) return
+        streamClosed = true
+        if (streamController) {
+          try {
+            streamController.error(err)
+          } catch (streamErr) {
+            console.warn("[tauri-fetch] streamController.error ignored on already-closed stream:", streamErr)
+          }
+        } else {
+          pendingError = err
+        }
+      }
+
+      const onAbort = signal
+        ? () => {
+            void invokeTyped("safe_http_cancel", { requestId }).catch((cancelErr) => {
+              console.warn("[tauri-fetch] safe_http_cancel failed on abort:", cancelErr)
+              return false
+            })
+            failRequest(createAbortError())
+          }
+        : undefined
+      if (signal && onAbort) {
+        signal.addEventListener("abort", onAbort, { once: true })
+      }
+
+      const channel = new Channel<RustSafeHttpStreamEvent>()
+      channel.onmessage = (evt) => {
+        if (evt.event === "headers") {
+          if (settledHeader) return
+          settledHeader = true
+          resolveResponse(
+            buildSafeHttpHeadersResponse(evt, {
+              pendingChunks,
+              getPendingError: () => pendingError,
+              getPendingEnd: () => pendingEnd,
+              setStreamController: (c) => { streamController = c },
+              markStreamClosed: () => { streamClosed = true },
+              onCancel: () => {
+                cleanupAbort()
+                void invokeTyped("safe_http_cancel", { requestId }).catch((cancelErr) => {
+                  console.warn("[tauri-fetch] safe_http_cancel failed on stream cancel:", cancelErr)
+                  return false
+                })
+              },
+            }),
+          )
+          return
+        }
+
+        if (evt.event === "chunk") {
+          if (streamClosed) return
+          const bytes = base64ToBytes(evt.dataBase64)
+          if (streamController) {
+            streamController.enqueue(bytes)
+          } else {
+            pendingChunks.push(bytes)
+          }
+          return
+        }
+
+        if (evt.event === "end") {
+          cleanupAbort()
+          if (streamClosed) return
+          streamClosed = true
+          if (streamController) {
+            try {
+              streamController.close()
+            } catch (closeErr) {
+              console.warn("[tauri-fetch] streamController.close ignored on already-closed stream:", closeErr)
+            }
+          } else {
+            pendingEnd = true
+          }
+          return
+        }
+
+        if (evt.event === "error") {
+          failRequest(new Error(evt.message || "network error"))
+        }
+      }
+
+      void invokeTyped("safe_http_fetch", {
+        req: {
+          requestId,
+          url,
+          method,
+          headers,
+          ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
+        },
+        onEvent: channel,
+      }).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/AbortError/i.test(msg)) {
+          console.warn("[tauri-fetch] safe_http_fetch aborted:", msg)
+          failRequest(createAbortError(msg))
+        } else {
+          console.warn("[tauri-fetch] safe_http_fetch failed:", msg)
+          failRequest(err instanceof Error ? err : new Error(msg))
+        }
+      })
+    })
+  }) as typeof globalThis.fetch
+}
+
 // ---------------------------------------------------------------------------
 // SEC-02 (ISS-20260724-006): URL validation guard for outbound HTTP requests.
 // Prevents SSRF / local-network probing by rejecting:
@@ -171,65 +461,38 @@ function parseIpv6Segments(rawHost: string): number[] | null {
   return segments && segments.length === 8 ? segments : null
 }
 
+function matchesHextetPrefix(segments: readonly number[], prefix: readonly number[]): boolean {
+  return prefix.every((val, idx) => segments[idx] === val)
+}
+
+const BLOCKED_IPV6_EXACT_PREFIXES: ReadonlyArray<readonly number[]> = [
+  [0, 0, 0, 0, 0, 0, 0, 1], // ::1 loopback
+  [0, 0, 0, 0, 0, 0, 0, 0], // :: unspecified
+  [0, 0, 0, 0, 0, 0xffff], // ::ffff:0:0/96 IPv4-mapped
+  [0, 0, 0, 0, 0, 0], // ::/96 IPv4-compatible
+  [0, 0, 0, 0, 0xffff, 0], // ::ffff:0:0:0/96 IPv4-translated / SIIT (RFC 2765)
+  [0x2001, 0x0db8], // 2001:db8::/32 Documentation
+  [0x0064, 0xff9b, 0, 0, 0, 0], // 64:ff9b::/96 NAT64 well-known (RFC 6052)
+  [0x0064, 0xff9b, 0x0001], // 64:ff9b:1::/48 NAT64 local-use (RFC 8215)
+  [0x2002], // 2002::/16 6to4 (RFC 3056)
+  [0x2001, 0x0000], // 2001:0000::/32 Teredo (RFC 4380)
+  [0x0100, 0, 0, 0], // 100::/64 Discard-only (RFC 6666)
+]
+
+const BLOCKED_IPV6_FIRST_HEXTET_MASKS: ReadonlyArray<readonly [number, number]> = [
+  [0xff00, 0xff00], // ff00::/8 Multicast
+  [0xfe00, 0xfc00], // fc00::/7 Unique Local (ULA)
+  [0xffc0, 0xfe80], // fe80::/10 Link-Local Unicast
+  [0xffc0, 0xfec0], // fec0::/10 Deprecated Site-Local
+]
+
 /** 与 Rust `commands::web_fetch::is_blocked_v6` 保持 1:1 语义一致。 */
 function isBlockedIpv6(segments: number[]): boolean {
-  const [s0, s1, s2, s3, s4, s5, s6, s7] = segments as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ]
-  const isLoopback =
-    s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0 && s6 === 0 && s7 === 1
-  const isUnspecified =
-    s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0 && s6 === 0 && s7 === 0
-  const isMulticast = (s0 & 0xff00) === 0xff00
-  // ::ffff:0:0/96 (IPv4-mapped) 與 ::/96 (deprecated IPv4-compatible / ::7f00:1)
-  const isIpv4Mapped = s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0xffff
-  const isIpv4Compatible = s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0
-  // ::ffff:0:0:0/96 IPv4-translated / SIIT (RFC 2765)
-  const isIpv4Translated = s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0xffff && s5 === 0
-  // fc00::/7 Unique Local Addresses (ULA)
-  const isUla = (s0 & 0xfe00) === 0xfc00
-  // fe80::/10 Link-Local Unicast
-  const isLinkLocal = (s0 & 0xffc0) === 0xfe80
-  // fec0::/10 Deprecated Site-Local
-  const isSiteLocal = (s0 & 0xffc0) === 0xfec0
-  // 2001:db8::/32 Documentation
-  const isDoc = s0 === 0x2001 && s1 === 0x0db8
-  // 64:ff9b::/96 NAT64 well-known prefix (RFC 6052)
-  const isNat64WellKnown =
-    s0 === 0x0064 && s1 === 0xff9b && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0
-  // 64:ff9b:1::/48 NAT64 local-use prefix (RFC 8215)
-  const isNat64LocalUse = s0 === 0x0064 && s1 === 0xff9b && s2 === 0x0001
-  // 2002::/16 6to4 (RFC 3056)
-  const is6to4 = s0 === 0x2002
-  // 2001:0000::/32 Teredo (RFC 4380)
-  const isTeredo = s0 === 0x2001 && s1 === 0x0000
-  // 100::/64 Discard-only prefix (RFC 6666)
-  const isDiscardOnly = s0 === 0x0100 && s1 === 0 && s2 === 0 && s3 === 0
-
-  return (
-    isLoopback ||
-    isUnspecified ||
-    isMulticast ||
-    isIpv4Mapped ||
-    isIpv4Compatible ||
-    isIpv4Translated ||
-    isUla ||
-    isLinkLocal ||
-    isSiteLocal ||
-    isDoc ||
-    isNat64WellKnown ||
-    isNat64LocalUse ||
-    is6to4 ||
-    isTeredo ||
-    isDiscardOnly
-  )
+  const s0 = segments[0] ?? 0
+  if (BLOCKED_IPV6_FIRST_HEXTET_MASKS.some(([mask, target]) => (s0 & mask) === target)) {
+    return true
+  }
+  return BLOCKED_IPV6_EXACT_PREFIXES.some((prefix) => matchesHextetPrefix(segments, prefix))
 }
 
 export function isPrivateOrReservedHostname(hostname: string): boolean {
@@ -339,6 +602,10 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = [
   "authorization",
   "proxy-authorization",
   "cookie",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+  "x-auth-token",
 ] as const
 
 function isLocalHttpUrl(url: URL): boolean {
@@ -496,25 +763,33 @@ export function getHttpFetch(): Promise<typeof globalThis.fetch> {
       cachedFetchPromise = Promise.resolve(
         withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false),
       )
+    } else if (hasRustSafeHttpBridge()) {
+      cachedFetchPromise = Promise.resolve(createRustSafeHttpFetch())
     } else {
-      cachedFetchPromise = import("@tauri-apps/plugin-http")
-        .then((m) => withUrlGuard(m.fetch as unknown as typeof globalThis.fetch, true))
-        .catch(() =>
-          withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false),
-        )
+      cachedFetchPromise = Promise.resolve(
+        withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false),
+      )
     }
   }
   return cachedFetchPromise
 }
 
 /**
- * Dynamically load `@tauri-apps/plugin-http` and wrap its fetch with SSRF/redirect guards.
- * Always imports the Tauri HTTP plugin without touching `cachedFetchPromise` so callers
- * with custom fallback or epoch guards preserve exact propagation semantics.
+ * Dynamically load the DNS-pinned Rust safe HTTP client wrapped with SSRF/redirect guards.
+ * All Tauri desktop outbound HTTP flows exclusively through Rust `safe_http_fetch`
+ * (tauri-plugin-http has been removed to eliminate IPC bypasses). Always leaves
+ * `cachedFetchPromise` untouched so callers with custom fallback or epoch guards preserve
+ * exact propagation semantics.
  */
 export async function getTauriPluginFetch(): Promise<typeof globalThis.fetch> {
-  const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http")
-  return withUrlGuard(tauriFetch as unknown as typeof globalThis.fetch, true)
+  if (hasRustSafeHttpBridge()) {
+    return createRustSafeHttpFetch()
+  }
+  const browserFetch = getGuardedBrowserFetch()
+  if (browserFetch) {
+    return browserFetch
+  }
+  throw new Error("[SEC-02] Rust safe_http_fetch IPC bridge is unavailable")
 }
 
 /** Obtain a dynamically-bound guarded browser fetch (manual redirects, no SSRF bypass). */

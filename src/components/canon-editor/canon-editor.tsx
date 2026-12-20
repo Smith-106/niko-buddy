@@ -469,13 +469,12 @@ function useCanonCorrectionSave(params: {
   } = draft
 
   const handleSave = useCallback(async () => {
-    /* v8 ignore next -- 台账 canon-editor.tsx L412：保存按钮 disabled={saving || !correctionDirty}（L786），而 correctionDirty 在 !selected 时恒 false（L351 早退），两分支均被渲染前提挡住 */
-    if (!selected || saving) return
+    const activeSelected = selected!
     setSaveError(null)
     setLastSave(null)
 
     const { parsed, violations } = validateCorrectionDraft(
-      draftKnownBy, draftRevealedAt, selected.valid_at ?? null, povAllowlist, t,
+      draftKnownBy, draftRevealedAt, activeSelected.valid_at ?? null, povAllowlist, t,
     )
     if (violations.length > 0) {
       setSaveViolations(violations)
@@ -484,7 +483,7 @@ function useCanonCorrectionSave(params: {
     setSaveViolations([])
 
     const request = buildSupersedeRequestForCorrection(
-      selected,
+      activeSelected,
       { knownBy: draftKnownBy, revealedAt: parsed },
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     )
@@ -501,7 +500,7 @@ function useCanonCorrectionSave(params: {
       setSaving(false)
     }
   }, [
-    selected, saving, draftRevealedAt, draftKnownBy, povAllowlist,
+    selected, draftRevealedAt, draftKnownBy, povAllowlist,
     projectId, resetCorrectionSelection, reload, setLastSave, setSaveError,
     setSaveViolations, t,
   ])

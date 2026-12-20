@@ -18,7 +18,7 @@ export {
   stageCoverage,
   toHeatLog,
   withModuleHeat,
-} from "../module-heat"
+} from "./module-heat"
 export type {
   HeatLogEntry,
   HeatTotals,
@@ -28,11 +28,11 @@ export type {
   StageCoverage,
   UnwiredModule,
   UnwiredReason,
-} from "../module-heat"
+} from "./module-heat"
 export {
   MODULE_HEAT_SNAPSHOT,
   heatSnapshotPath,
   loadHeatSnapshot,
   saveHeatSnapshot,
-} from "../module-heat-persist"
-export type { ModuleHeatSnapshot } from "../module-heat-persist"
+} from "./module-heat-persist"
+export type { ModuleHeatSnapshot } from "./module-heat-persist"

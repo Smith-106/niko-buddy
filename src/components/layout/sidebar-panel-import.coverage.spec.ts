@@ -110,27 +110,27 @@ vi.mock("@/stores/import-progress-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
   return {
     ...actual,
-    previewWholeTxtChapters: mocks.previewWholeTxtChapters,
-    importWholeTxtNovel: mocks.importWholeTxtNovel,
     importOutlineFiles: mocks.importOutlineFiles,
     collectOutlineImportCandidatesFromFolder: mocks.collectOutlineImportCandidatesFromFolder,
     importOutlineCandidates: mocks.importOutlineCandidates,
     createOutlineIngestTask: mocks.createOutlineIngestTask,
     runOutlineIngestTask: mocks.runOutlineIngestTask,
-    invalidateChapterCache: mocks.invalidateChapterCache,
-    findChapterFileByNumber: mocks.findChapterFileByNumber,
-    verifyRebuildOutcome: mocks.verifyRebuildOutcome,
   }
 })
 
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
+    previewWholeTxtChapters: mocks.previewWholeTxtChapters,
+    importWholeTxtNovel: mocks.importWholeTxtNovel,
+    invalidateChapterCache: mocks.invalidateChapterCache,
+    findChapterFileByNumber: mocks.findChapterFileByNumber,
+    verifyRebuildOutcome: mocks.verifyRebuildOutcome,
     prepareChapterIngest: mocks.prepareChapterIngest,
     commitPreparedChapterIngest: mocks.commitPreparedChapterIngest,
   }

@@ -17,7 +17,7 @@ import type { StreamCallbacks } from "@/lib/llm-client"
 import { AgentRunner } from "@/lib/agent/runner"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { createRunChapterWorkflowTool } from "@/lib/agent/tools/run-chapter-workflow"
-import { MAIN_CONTROL_SYSTEM_PROMPT } from "@/lib/novel/main-control-helpers"
+import { MAIN_CONTROL_SYSTEM_PROMPT } from "@/lib/novel/control-plane/main-control-helpers"
 import {
   SIX_REVIEW_DIMENSIONS,
   SIX_REVIEW_DIMENSION_ORDER,
@@ -25,18 +25,18 @@ import {
   buildDimensionSpecificPromptSuffix,
   buildSharedDimensionReviewPrefix,
   settleDimensionsWithWarmup,
-} from "@/lib/novel/dimension-review-adapter"
-import { assertBlindReviewIsolation } from "@/lib/novel/blind-review-isolation"
-import { buildReviseMessages } from "@/lib/novel/main-control-quality"
+} from "@/lib/novel/review/dimension-review-adapter"
+import { assertBlindReviewIsolation } from "@/lib/novel/review/blind-review-isolation"
+import { buildReviseMessages } from "@/lib/novel/control-plane/main-control-quality"
 import {
   buildDeepChapterFinalPolishPrompt,
   buildDeepChapterRevisionPrompt,
   buildStableContextPrefix,
-} from "@/lib/novel/deep-chapter-prompts"
-import { buildIsolatedReviewMessages } from "@/lib/novel/main-control-closure-tools"
-import { filterReadOnlyOutlineMcpTools } from "@/lib/novel/outline-multi-agent-adapter"
-import { applyCachePrefix, relocateCanonPoolToSystem } from "@/lib/novel/deep-chapter-resolve"
-import type { ContextPack } from "@/lib/novel/context-engine"
+} from "@/lib/novel/chapter/deep-chapter-prompts"
+import { buildIsolatedReviewMessages } from "@/lib/novel/control-plane/main-control-closure-tools"
+import { filterReadOnlyOutlineMcpTools } from "@/lib/novel/planning/outline-multi-agent-adapter"
+import { applyCachePrefix, relocateCanonPoolToSystem } from "@/lib/novel/chapter/deep-chapter-resolve"
+import type { ContextPack } from "@/lib/novel/context"
 import {
   buildCanonPoolSystemBlock,
   buildContinueUnfinishedStablePrefix,
@@ -301,7 +301,7 @@ describe("CI Prompt Cache Ratchet (6 Guards)", () => {
         taskBrief: "第8章任务书",
         draftContent: chapterBody,
         reviewResults: [],
-        decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+        decisionGates: {} as import("@/lib/novel/chapter").DeepChapterDecisionGates,
         manualReviewRequired: false,
         retryCount: 0,
         partial: false,

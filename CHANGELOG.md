@@ -7,6 +7,39 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.49.0-rc.1] - 2026-12-20
+
+> 十维工程与架构全量升级候选版（自 `v2.48.2` 起，prerelease 渠道验证）：完成面向生产级架构、检索记忆、安全隐私、质量门禁、交互无障碍与跨平台交付的 Wave 1–9 全维度升级，包含 `src/lib/novel/` 域模块化重组、Rust↔TS IPC 强类型契约生成、双库路由与本地混合重排默认开启、SSRF/CSP/ACL/Skill Ed25519 纵深安全加固，以及 Windows / macOS / Linux 三平台签名发布与 CycloneDX 1.5 SBOM 流水线。
+
+### Added
+
+- **架构模块化与契约代码生成**：
+  - 将 `src/lib/novel/` 拆分为 `chapter/`、`context/`、`review/`、`canon/`、`pipeline/`、`kernel/` 等域子目录，配套 26 项边界夹具守卫与 `docs/ARCHITECTURE.md`；
+  - 新增 `scripts/gen-tauri-ipc-types.mjs` 与 `npm run gen:check`（自动生成并校验 187 条 Tauri IPC 命令与 160 个 DTO 强类型契约）；
+  - `ProviderRegistry` 实际注册全部 11 个内置 LLM Provider 并打通 `resolvePromptCacheStrategy`；Rust 侧新增 `src-tauri/src/canon/backend.rs` 抽象 `CanonBackend` trait 解耦 LanceDB 直连。
+- **工程质量与性能预算硬门禁**：
+  - 新增类型感知 ESLint（`eslint.typed.config.mjs` / `npm run lint:typed`）、圈复杂度棘轮（`check-complexity-ratchet.mjs`）、死导出守卫（`check-dead-exports.mjs`）、Rust 死代码守卫（`check:rust-dead-code`）、包体预算门（`check-bundle-budget.mjs`）、冷启动基准门（`bench-startup.mjs`）与 `CLAUDE.md` 锚点越界校验（`check-claude-anchors.mjs`）；
+  - 新增 `scripts/verify-fast.mjs` 并行内环自检与 `scripts/rollback-release.mjs` 一键重钉 Latest 应急回滚脚本。
+- **跨平台三端发布与供应链安全**：
+  - `.github/workflows/build.yml` 升级为 Windows x64 / macOS Apple Silicon / Linux x64 三平台构建矩阵与清单元数据合并（`merge-release-manifests.mjs`），配套 PDFium 归档 SHA-256 校验（`verify-pdfium-archive.mjs`）、Windows Authenticode 签名脚本（`sign-windows-binary.mjs`）、CycloneDX 1.5 SBOM（`gen-sbom.mjs`）、`SHA256SUMS.txt` 与 SLSA 构建溯源证明。
+
+### Changed
+
+- **写作主链与检索记忆升级**：
+  - Draft-first 五态全量落盘（`draft → confirming → saving → saved/discarded`）、`(chapter, draft)` 同锁域原子回滚与卸载竞态守卫；
+  - Anti-AI 机械门控统一 NFKC / 零宽字符 / 软连字符清洗防绕过并覆盖极高自重复阻断；
+  - 默认开启 `dualKbRoutingEnabled` 与 `usefulnessRerankEnabled`，新增 `embedding-batch.ts` 单次批量 POST + LRU 缓存 + `AbortSignal` 熔断及 Rust `rerank_local.rs` 本地稠密+BM25 混合重排；
+  - `state-delta-light-check.ts` 接入 Track A P0 阻断并补齐回忆/遗物语境过滤、跨子句非主语隔离与跌境豁免。
+- **交互、国际化与无障碍提升**：
+  - 统一复用 `ConfirmGateDialog` 标准确认原语，补齐孵化弹窗与引导流程全量中英 i18n（含 48 项 `novel.incubator.*` 对称键），WCAG 2.1 AA 5 主题审计收紧至零 `moderate` 违例；
+  - 彻底移除第三方 `gh-proxy.com` 更新镜像，统一走官方 GitHub Releases 端点。
+
+### Security
+
+- **WebView CSP 与 Rust SSRF 纵深防线**：收紧 `tauri.conf.json` CSP，外联 HTTP 下沉至 Rust `safe_http_fetch` 执行 DNS 解析后私网段拦截与连接固定，闭环 DNS rebinding 与 WebView 绕过风险；
+- **凭据隔离与备份脱敏**：OS Keyring 降级至 `enc::v2` 时向上层 UI 推送显式告警；备份导出/导入双侧递归清洗凭据/token/`vault::`/`enc::`/URL userinfo；Windows DACL 先设 ACL 再原子落盘；
+- **MCP 与 Skill Bundle 安全闭环**：打通 `mcp_stdio.rs` 流水线 `notifications/tools/list_changed` 通知广播；新增 `scripts/sign-skill-bundle.mjs` Ed25519 发布者签名与 32 MiB/非法文件名拦截，`skill_bundle.rs` 全命令收口宿主目录并覆盖 Windows Junction / Unix symlink 防逃逸测试。
+
 ## [2.48.2] - 2026-12-18
 
 > `v2.48.0` 完整交付与云端真机烟测/单测稳定性收口补丁版（自 `v2.48.1` 起）：完整承载 `v2.48.0`（Antigravity ACP 驾驶舱 10 维定向加固、MCP Steward 全域工具对等与多工作区高 Prompt Cache 命中率协同架构）及 `v2.48.1`（双栈覆盖率补强与多章缓存测试辅助跟踪）的全部内容，并修复 `v2.48.1` 云端门禁中真机桌面烟测的过期断言与批量去 AI 味取消单测在高负载下的时序竞态。
@@ -1285,7 +1318,7 @@
 
 ### Fixed
 
-- **九轮评估整改链（R8→R14）**：wish-drive 文案全 i18n（含 blocked 去码去术语）、per-project journal TTL（`NovelConfig.journalTtlMs`，`sanitizeJournalTtlMs` 唯一真源）、en 全文件零 CJK（含全宽标点半宽化）、违规码仅机读（`data-violation-code` + title）；barrel 5 别名契约化；评分 R10（8.0）→ R14（六维全 10：dev / writing / arch / editor / user / QA）。
+- **九轮内部整改链（R8→R14）**：wish-drive 文案全 i18n（含 blocked 去码去术语）、per-project journal TTL（`NovelConfig.journalTtlMs`，`sanitizeJournalTtlMs` 唯一真源）、en 全文件零 CJK（含全宽标点半宽化）、违规码仅机读（`data-violation-code` + title）；barrel 5 别名契约化（历史内部复盘轮次记录，现行质量以自动化工程门禁为准）。
 - **依赖审计门归零**：`npm audit fix` 清除 1 high（brace-expansion 二次展开 DoS）+ dompurify + hono 漏洞；`npm audit --audit-level=high` 归零通过。
 - **验证**：tsc --build 0 错误；eslint 0 错误；boundaries probe 4/4 全部通过；全量测试 14439 通过 + 2 预存 real-llm 失败（上游 HTTP 426，与 stash 基线逐行同签名）。
 
@@ -1294,7 +1327,7 @@
 ### Added
 
 - **巨石拆分专轮（F4-1→F4-7）**：自 context-engine / deep-chapter-generation / chapter-ingest / chat-panel / story-simulation-view 剥离 7 个纯函数子模块（累计 -396 行，逐字搬运 + brace-match diff 校验，re-export 保 import 面）。
-- **六轮多维评估收敛**：R1（7.2）→ R6（9.75），软件开发 10 / 编辑·UX 10 / 质量 QA 10；F1 内容区 ErrorBoundary、F2 欢迎屏首步直达、F3 小说演示模板零 API 试写、F5 文档常见坑。
+- **六轮内部回归整改（R1→R6）**：F1 内容区 ErrorBoundary、F2 欢迎屏首步直达、F3 小说演示模板零 API 试写、F5 文档常见坑，每轮回归全绿。
 - **验证**：tsc --build 0 错误；eslint 0 错误；boundaries probe 4/4 全部通过；全量测试 1098 文件 / 14406 用例全绿。
 
 ## [2.13.0] - 2026-09-29
@@ -1305,7 +1338,7 @@
 - **端侧轻量 SLM 穿帮极速初筛**：接入本地 Ollama/轻量模型，在草稿初成期快速核查角色认知视窗边界，杜绝全知视角与隐秘剧情外泄。
 - **Rust 端侧闲时自适应压实机制**：在 Rust 原生后端建立低优先级闲时自适应 LanceDB 向量索引压实、碎片整理与垃圾回收。
 - **自主孵化器与长程战役调度**：新增项目自主孵化工作台、大纲自动解构分发器与连写下一章操作，健全三权分立与用户写入锁机制。
-- **全生命周期标准体系与 100% 满分覆盖率**：落地 ISO/IEC 12207 软件处置过程与 ISO 25010/25059 质量度量导出器，达成核心主链与织网组件测试 100% 覆盖率（语句/分支/函数/行全满分）。
+- **生命周期标准框架与新增模块覆盖补齐**：落地 ISO/IEC 12207 软件处置过程与 ISO 25010/25059 质量度量导出器，为本批次新增叙事推演与多视点织网模块补齐单元测试覆盖（全仓覆盖率以 `scripts/coverage-baseline.json` 棘轮实测为准）。
 - **验证**：tsc --build 0 错误；eslint 0 错误；boundaries probe 4/4 全部通过；全量测试全绿。
 
 ## [2.12.2] - 2026-09-28
@@ -1379,11 +1412,11 @@
 
 ### 质量与标准合规（Added — ISO 全维度验收 + 需求工程/SRS 完备化）
 
-- **ISO/IEC 25010:2023 全项 5/5**：9 特性 38 子特性全部满分重评定稿；配套证据文档族落盘（functional-completeness/performance/reliability/flexibility/safety evidence）。
+- **ISO/IEC 25010:2023 内部自评清单与证据文档族落盘**：按 9 特性梳理内部自查与证据文档族（functional-completeness/performance/reliability/flexibility/safety evidence）；属历史内部自查记录，现行质量以自动化工程门禁与独立复核为准。
 - **可维护性 analysability 工具**：`scripts/impact-analysis.mjs` 静态影响面分析（扇入/扇出/符号引用/风险评分）；`ipc-contract.spec.ts` 契约测试（60+ 命令 snake_case + 顶层参数 camelCase）。
 - **交互能力补强**：welcome-screen 首次无项目显示 3 步快速上手引导（learnability/self-descriptiveness）；审计链密码学化（SHA-256 链式 prevHash/entryHash + timestamp/actor，业务字段幂等）。
 - **ISO/IEC/IEEE 29148 需求工程**：22+ REQ/NFR frontmatter 全属性完备（version/owner/risk/difficulty）；`.workflow/srs/SRS-niko-buddy.md` 集中 SRS（接口/usability/数据库需求汇聚）+ NFR-usability-001。
-- **ISO/IEC/IEEE 26531/14764/12207/21840** 专项评估全过：CCMS 内容管理 / 软件维护 / 生命周期过程 30/30 / SoS 治理。
+- **ISO/IEC/IEEE 26531/14764/12207/21840** 内部自查清单落盘：CCMS 内容管理 / 软件维护 / 生命周期 / SoS 治理（属历史内部自查记录，现行质量以自动化工程门禁为准）。
 - **工程卫生**：kg 知识库 maestro.db VACUUM 回收 18.6G；临时/缓存/构建产物清理。
 
 **验证**：typecheck 0 错，全量测试通过；ISO 标准符合性文档族完备（`.workflow/`）。

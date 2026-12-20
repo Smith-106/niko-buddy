@@ -58,7 +58,7 @@ const bookOptimizationDraftArtifactSchema = z
   })
   .passthrough()
 
-export function bookOptimizationDraftsDirPath(projectPath: string): string {
+function bookOptimizationDraftsDirPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.novel/${BOOK_OPTIMIZATION_DRAFTS_DIR}`
 }
 

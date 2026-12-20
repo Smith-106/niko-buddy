@@ -89,7 +89,7 @@ impl SyncConfigFile {
     ///
     /// 非测试构建下唯一调用者是 [`save_config`]；两者共同构成**四字段兼容入口**
     /// （`sync_configure` 现在走 [`save_config_file`]），保留给既有调用面与单测。
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn from_transport(config: &SyncConfig) -> Self {
         SyncConfigFile {
             endpoint: config.endpoint.clone(),
@@ -286,7 +286,7 @@ pub fn load_config_file(project_path: &Path) -> Result<Option<SyncConfigFile>, S
 ///
 /// 四字段兼容入口：`sync_configure` 现在统一走 [`save_config_file`]（需要保留
 /// `github` 块），本函数保留给「只有四字段」的调用面与既有单测。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn save_config(project_path: &Path, config: &SyncConfig) -> Result<(), String> {
     save_config_file(project_path, &SyncConfigFile::from_transport(config))
 }

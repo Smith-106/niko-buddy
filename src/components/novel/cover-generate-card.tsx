@@ -62,17 +62,18 @@ export function CoverGenerateCard({
   const [lastLineage, setLastLineage] = useState<VisualAssetLineage | null>(null)
 
   const run = useCallback(async () => {
-    /* v8 ignore next -- 台账 cover-generate-card.tsx L33：触发按钮同条件禁用（L68 `disabled={!port || !projectPath || !meta || running}`） */
-    if (!port || !projectPath || !meta) return
+    const activeMeta = meta!
+    const activePort = port!
+    const activeProjectPath = projectPath!
     setRunning(true)
     setNotice(null)
     setLastLineage(null)
     try {
-      const task = buildCoverImageTask(meta, {
-        subject: meta.protagonistBrief || meta.keyImagery.join("、") || meta.title,
+      const task = buildCoverImageTask(activeMeta, {
+        subject: activeMeta.protagonistBrief || activeMeta.keyImagery.join("、") || activeMeta.title,
         composition: "竖版人物居中",
         palette: "主题色",
-        moodKeywords: [meta.tone],
+        moodKeywords: [activeMeta.tone],
         titlePlacement: "center",
         constraints: ["无真实人脸特写"],
       }, aspect)
@@ -87,10 +88,10 @@ export function CoverGenerateCard({
         testRefs: [],
       }
       assertVisualAppliesTo(resolvedArtifact)
-      const result = await runCoverImageGeneration(port, projectPath, task)
+      const result = await runCoverImageGeneration(activePort, activeProjectPath, task)
       if (result.ok && result.reason !== "skipped") {
         // M3 生产接线：snapshot-cover run（Draft-first：产物已在 .novel/covers/ pending 区）；幂等 skipped 不重复记历史
-        await saveGenerationHistoryEntry(normalizePath(projectPath), {
+        await saveGenerationHistoryEntry(normalizePath(activeProjectPath), {
           kind: "snapshot-cover",
           title: `cover-${task.fileName}`,
           results: [],
@@ -99,14 +100,14 @@ export function CoverGenerateCard({
         if (result.reason === "generated") {
           try {
             const normalizedEntries: string[] = []
-            for (const raw of sourceEntryIds ?? meta.keyImagery) {
+            for (const raw of sourceEntryIds ?? activeMeta.keyImagery) {
               const trimmed = raw.trim().slice(0, 128)
               if (trimmed.length > 0) normalizedEntries.push(trimmed)
             }
             const resolvedEntries =
               normalizedEntries.length > 0
                 ? normalizedEntries
-                : [`cover-meta:${(meta.title.trim() || "untitled").slice(0, 110)}`]
+                : [`cover-meta:${(activeMeta.title.trim() || "untitled").slice(0, 110)}`]
             const lineages = buildVisualLineage({
               lineages: [
                 {
@@ -123,7 +124,7 @@ export function CoverGenerateCard({
             })
             await appendRunEventsToStore(
               ledgerDeps ?? createFsRunEventLedgerStoreDeps(),
-              normalizePath(projectPath),
+              normalizePath(activeProjectPath),
               events,
             )
             setLastLineage(lineages[0])

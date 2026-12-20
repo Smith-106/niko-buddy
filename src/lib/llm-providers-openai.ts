@@ -253,7 +253,7 @@ function supportsOpenAiPromptCacheKey(config: LlmConfig): boolean {
 }
 
 /** 仅官方 OpenAI 通道且显式开启 1h 长缓存时启用 `prompt_cache_retention: "24h"`，默认 5m 零漂移。 */
-export function shouldSendOpenAiPromptCacheRetention(
+function shouldSendOpenAiPromptCacheRetention(
   config: Pick<LlmConfig, "provider" | "promptCacheTtl">,
   overrides?: Pick<RequestOverrides, "promptCacheTtl">,
 ): boolean {

@@ -25,9 +25,12 @@ vi.mock("@/lib/toast", () => ({
   toast: { error: mocks.toastError, success: vi.fn(), info: vi.fn() },
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
-  return { ...actual, persistNovelConfigPatch: mocks.persistNovelConfigPatch }
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    persistNovelConfigPatch: mocks.persistNovelConfigPatch,
+  }
 })
 
 vi.mock("@/lib/project-store", async (importOriginal) => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { conflictFileName } from "@/lib/novel/sync-client"
+import { conflictFileName } from "@/lib/novel/tools/sync-client"
 import { getDeviceId, sanitizeDeviceId, setDeviceId } from "@/lib/device-id"
 
 const KEY = "niko-buddy.deviceId"

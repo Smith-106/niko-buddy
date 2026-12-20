@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { act, fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import { buildPack } from "@/lib/novel"
+import { buildPack } from "@/lib/novel/export-kit"
 import type { SkillBundleInstalledEntry, UserSkill } from "@/lib/novel/skills"
 import { SkillPackPanel } from "./SkillPackPanel"
 
@@ -27,8 +27,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: tMock }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     listInstalledSkillBundles: (...args: unknown[]) =>

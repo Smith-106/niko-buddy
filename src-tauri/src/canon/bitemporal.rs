@@ -220,14 +220,14 @@ pub fn apply_monotonic_story_cap(
 }
 
 /// 仅标记故事内自然演进失效（写 `invalid_at`，保持 `expired_at` 为 `None` 以保留正史历史）。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn invalidate_in_story(edge: &mut CanonEdge, cap_chapter: i32) -> Result<bool, String> {
     validate_cap_chapter(edge, cap_chapter)?;
     Ok(apply_monotonic_story_cap(edge, cap_chapter, None))
 }
 
 /// 标记现实现改稿撤回（写 `expired_at`，保留故事章节区间供审计回溯）。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn retract_transaction(edge: &mut CanonEdge, txn_secs: i64) -> bool {
     if edge.expired_at.is_some_and(|existing| existing <= txn_secs) {
         return false;

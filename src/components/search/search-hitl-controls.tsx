@@ -7,7 +7,7 @@ import type {
   ChunkAnnotationHistoryAction,
   ChunkAnnotationStore,
   ChunkAnnotationSummary,
-} from "@/lib/novel/search-adapter"
+} from "@/lib/novel/context"
 
 export interface HitlAnnotationTarget {
   path: string
@@ -66,7 +66,7 @@ export function useChunkAnnotationHitl(projectPath: string | null): UseChunkAnno
       setStore(null)
       return
     }
-    void import("@/lib/novel/search-adapter")
+    void import("@/lib/novel/context")
       .then(async (mod) => {
         if (typeof mod.loadChunkAnnotations !== "function") return null
         return mod.loadChunkAnnotations(projectPath)
@@ -130,7 +130,7 @@ export function useChunkAnnotationHitl(projectPath: string | null): UseChunkAnno
       if (!projectPath) return
       setSaving(true)
       try {
-        const mod = await import("@/lib/novel/search-adapter")
+        const mod = await import("@/lib/novel/context")
         if (
           typeof mod.applyHitlChunkAnnotation !== "function" ||
           typeof mod.saveChunkAnnotations !== "function"
@@ -164,7 +164,7 @@ export function useChunkAnnotationHitl(projectPath: string | null): UseChunkAnno
       if (!projectPath || !alias.trim() || !canonical.trim()) return
       setSaving(true)
       try {
-        const mod = await import("@/lib/novel/search-adapter")
+        const mod = await import("@/lib/novel/context")
         if (
           typeof mod.mergeAnnotationTagAliases !== "function" ||
           typeof mod.saveChunkAnnotations !== "function"

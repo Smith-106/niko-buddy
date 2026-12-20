@@ -6,7 +6,7 @@
  * 免得用户填完对话框才被后端拒绝。
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { toErrorMessage } from "@/lib/utils";
 
 /** 数据区目录名；这些目录内的路径一律不可作为导出目标。 */
@@ -126,5 +126,5 @@ export async function exportPdf(
   if (invalid !== null) {
     throw new Error(`${PATH_INSIDE_DATA_SECTION_PREFIX}: 目标路径不可用于导出（${invalid}）`);
   }
-  return invoke<PdfExportReport>("export_pdf", { projectPath, target, title, paragraphs });
+  return invokeTyped("export_pdf", { projectPath, target, title, paragraphs });
 }

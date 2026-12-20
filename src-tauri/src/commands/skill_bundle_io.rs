@@ -16,19 +16,99 @@ use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
 
 use super::skill_bundle_manifest::{
     is_allowed_name, is_executable_name, manifest_sha256_of, validate_entry_name,
-    validate_manifest, version_at_least, BundleFileRef, SkillBundleAllowlist,
-    SkillBundleExportResult, SkillBundleImportResult, SkillBundleManifest, SkillBundleVerifyResult,
+    validate_manifest, verify_publisher_signature_bytes, version_at_least, BundleFileRef,
+    PublisherSignatureOutcome, SkillBundleAllowlist, SkillBundleExportResult,
+    SkillBundleImportResult, SkillBundleManifest, SkillBundleVerifyResult, TrustedPublisherKey,
     MAX_BYTES, MAX_ENTRIES, SKILL_BUNDLE_MANIFEST_FILE, SKILL_BUNDLE_REVIEW_RECEIPT_FILE,
-    SKILL_BUNDLE_SCHEMA, SKILL_BUNDLE_SCHEMA_VERSION, SKILL_BUNDLE_SKILLS_DIR,
-    SKILL_BUNDLE_TRUST_UNTRUSTED,
+    SKILL_BUNDLE_SCHEMA, SKILL_BUNDLE_SCHEMA_VERSION, SKILL_BUNDLE_SIGNATURE_FILE,
+    SKILL_BUNDLE_SKILLS_DIR, SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE, SKILL_BUNDLE_TRUST_UNTRUSTED,
 };
 
 pub(crate) type BundleEntries = Vec<(String, Vec<u8>)>;
+
+/// 原始 ZIP Central Directory 重名扫描（在 `ZipArchive::new` 静默去重前 fail-closed 拦截完全重名或大小写碰撞条目）。
+fn assert_no_raw_duplicate_zip_entries(bundle_path: &Path) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = fs::File::open(bundle_path)
+        .map_err(|e| format!("[skill_bundle] open {} failed: {e}", bundle_path.display()))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("[skill_bundle] stat {} failed: {e}", bundle_path.display()))?
+        .len();
+    if file_len < 22 {
+        return Ok(());
+    }
+    let tail_len = file_len.min(65_557) as usize;
+    let tail_start = file_len - tail_len as u64;
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| format!("[skill_bundle] seek zip EOCD failed: {e}"))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("[skill_bundle] read zip EOCD failed: {e}"))?;
+    let Some(eocd_rel) = (0..=tail_len - 22)
+        .rev()
+        .find(|&i| tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+    else {
+        return Ok(());
+    };
+    let entry_count = u16::from_le_bytes([tail[eocd_rel + 10], tail[eocd_rel + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        tail[eocd_rel + 12],
+        tail[eocd_rel + 13],
+        tail[eocd_rel + 14],
+        tail[eocd_rel + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        tail[eocd_rel + 16],
+        tail[eocd_rel + 17],
+        tail[eocd_rel + 18],
+        tail[eocd_rel + 19],
+    ]) as u64;
+    if entry_count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
+        return Ok(());
+    }
+    if entry_count > MAX_ENTRIES as usize {
+        return Err(format!(
+            "[skill_bundle] archive has {entry_count} entries, exceeds MAX_ENTRIES={MAX_ENTRIES}"
+        ));
+    }
+    if cd_offset.saturating_add(cd_size as u64) > file_len || cd_size > 16 * 1024 * 1024 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("[skill_bundle] seek zip central directory failed: {e}"))?;
+    let mut cd = vec![0u8; cd_size];
+    file.read_exact(&mut cd)
+        .map_err(|e| format!("[skill_bundle] read zip central directory failed: {e}"))?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut cursor = 0usize;
+    for _ in 0..entry_count {
+        if cursor + 46 > cd.len() || cd[cursor..cursor + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let name_len = u16::from_le_bytes([cd[cursor + 28], cd[cursor + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[cursor + 30], cd[cursor + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[cursor + 32], cd[cursor + 33]]) as usize;
+        if cursor + 46 + name_len > cd.len() {
+            break;
+        }
+        let raw_name = String::from_utf8_lossy(&cd[cursor + 46..cursor + 46 + name_len]);
+        if !raw_name.ends_with('/') && !seen.insert(raw_name.to_ascii_lowercase()) {
+            return Err(format!(
+                "[skill_bundle] duplicate zip entry (exact or case-colliding) rejected: {raw_name}"
+            ));
+        }
+        cursor += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(())
+}
 
 /// 读取包内全部文件条目，逐条施加安全守卫。
 ///
 /// 用 `by_index` 而非 `by_name`：要看到**每一个**条目（含可疑名），才谈得上拒绝它们。
 pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, u64), String> {
+    reject_symlink_or_reparse_fail_closed(bundle_path, "bundle archive")?;
+    assert_no_raw_duplicate_zip_entries(bundle_path)?;
     let file = fs::File::open(bundle_path)
         .map_err(|e| format!("[skill_bundle] open {} failed: {e}", bundle_path.display()))?;
     let mut zip = zip::ZipArchive::new(file)
@@ -41,9 +121,13 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
         ));
     }
 
+    const MAX_COMPRESSION_RATIO: u64 = 100;
+    const ENTRY_RATIO_MIN_UNCOMPRESSED: u64 = 64 * 1024;
+    const TOTAL_RATIO_MIN_UNCOMPRESSED: u64 = 1024 * 1024;
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut total: u64 = 0;
+    let mut total_compressed: u64 = 0;
     for index in 0..count {
         let entry = zip
             .by_index(index)
@@ -51,6 +135,7 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
         if entry.is_dir() {
             continue;
         }
+        let compressed_size = entry.compressed_size();
         let raw_name = entry
             .name()
             .map_err(|e| format!("[skill_bundle] invalid entry name #{index}: {e}"))?
@@ -72,9 +157,9 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
                 "[skill_bundle] entry outside extension allowlist: {raw_name}"
             ));
         }
-        if !seen_names.insert(raw_name.clone()) {
+        if !seen_names.insert(raw_name.to_ascii_lowercase()) {
             return Err(format!(
-                "[skill_bundle] duplicate zip entry rejected: {raw_name}"
+                "[skill_bundle] duplicate zip entry (exact or case-colliding) rejected: {raw_name}"
             ));
         }
         let remaining = MAX_BYTES.saturating_sub(total);
@@ -83,12 +168,30 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
             .take(remaining.saturating_add(1))
             .read_to_end(&mut buffer)
             .map_err(|e| format!("[skill_bundle] read entry {raw_name} failed: {e}"))?;
-        if (buffer.len() as u64) > remaining {
+        let unpacked_len = buffer.len() as u64;
+        if unpacked_len > remaining {
             return Err(format!(
                 "[skill_bundle] unpacked size exceeds MAX_BYTES={MAX_BYTES}"
             ));
         }
-        total = total.saturating_add(buffer.len() as u64);
+        if unpacked_len >= ENTRY_RATIO_MIN_UNCOMPRESSED
+            && unpacked_len > compressed_size.max(1).saturating_mul(MAX_COMPRESSION_RATIO)
+        {
+            return Err(format!(
+                "[skill_bundle] zip bomb compression ratio exceeded for entry {raw_name} ({unpacked_len} bytes / {} compressed > {MAX_COMPRESSION_RATIO}x)",
+                compressed_size.max(1)
+            ));
+        }
+        total = total.saturating_add(unpacked_len);
+        total_compressed = total_compressed.saturating_add(compressed_size);
+        if total >= TOTAL_RATIO_MIN_UNCOMPRESSED
+            && total > total_compressed.max(1).saturating_mul(MAX_COMPRESSION_RATIO)
+        {
+            return Err(format!(
+                "[skill_bundle] archive total zip bomb compression ratio exceeded ({total} bytes / {} compressed > {MAX_COMPRESSION_RATIO}x)",
+                total_compressed.max(1)
+            ));
+        }
         entries.push((raw_name, buffer));
     }
     Ok((entries, total))
@@ -121,6 +224,305 @@ pub(crate) fn manifest_bytes(entries: &[(String, Vec<u8>)]) -> Option<&Vec<u8>> 
         .iter()
         .find(|(name, _)| name == SKILL_BUNDLE_MANIFEST_FILE)
         .map(|(_, bytes)| bytes)
+}
+
+fn signature_bytes(entries: &[(String, Vec<u8>)]) -> Option<&Vec<u8>> {
+    entries
+        .iter()
+        .find(|(name, _)| name == SKILL_BUNDLE_SIGNATURE_FILE)
+        .map(|(_, bytes)| bytes)
+}
+
+pub(crate) fn load_trusted_publisher_keys(
+    search_dirs: &[&Path],
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    let mut keys = Vec::new();
+    for dir in search_dirs {
+        let registry_path = dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
+        let meta = match fs::symlink_metadata(&registry_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(format!(
+                    "[skill_bundle] failed to inspect trusted-publishers registry '{}': {e}",
+                    registry_path.display()
+                ));
+            }
+        };
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            return Err(format!(
+                "[skill_bundle] symlink trusted-publishers registry rejected: {}",
+                registry_path.display()
+            ));
+        }
+        if !meta.is_file() {
+            return Err(format!(
+                "[skill_bundle] trusted-publishers registry is not a regular file: {}",
+                registry_path.display()
+            ));
+        }
+        let raw = fs::read(&registry_path).map_err(|e| {
+            format!(
+                "[skill_bundle] failed to read trusted-publishers registry '{}': {e}",
+                registry_path.display()
+            )
+        })?;
+        let mut parsed = serde_json::from_slice::<Vec<TrustedPublisherKey>>(&raw).map_err(|e| {
+            format!(
+                "[skill_bundle] trusted-publishers registry parse failed '{}': {e}",
+                registry_path.display()
+            )
+        })?;
+        keys.append(&mut parsed);
+    }
+    Ok(keys)
+}
+
+fn reject_symlink_or_reparse_fail_closed(path: &Path, label: &str) -> Result<(), String> {
+    let mut cursor = std::path::PathBuf::new();
+    for component in path.components() {
+        cursor.push(component);
+        if matches!(
+            component,
+            std::path::Component::Prefix(_) | std::path::Component::RootDir
+        ) {
+            continue;
+        }
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+                return Err(format!(
+                    "[skill_bundle] symlink {label} rejected: {}",
+                    cursor.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => {
+                return Err(format!(
+                    "[skill_bundle] failed to inspect {label} '{}': {e}",
+                    cursor.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn merge_trusted_publisher_lists(all_keys: Vec<TrustedPublisherKey>) -> Vec<TrustedPublisherKey> {
+    let mut merged: Vec<TrustedPublisherKey> = Vec::new();
+    for key in all_keys {
+        let pid = key.publisher_id.trim().to_string();
+        let kid = key.key_id.trim().to_string();
+        let pk = key.public_key_base64.trim().to_string();
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|k| k.publisher_id == pid && k.key_id == kid)
+        {
+            existing.revoked |= key.revoked;
+        } else {
+            merged.push(TrustedPublisherKey {
+                publisher_id: pid,
+                key_id: kid,
+                public_key_base64: pk,
+                revoked: key.revoked,
+            });
+        }
+    }
+    merged.sort_by(|a, b| a.publisher_id.cmp(&b.publisher_id).then_with(|| a.key_id.cmp(&b.key_id)));
+    merged
+}
+
+pub(crate) fn list_trusted_publishers_merged(
+    search_dirs: &[&Path],
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    for dir in search_dirs {
+        reject_symlink_or_reparse_fail_closed(dir, "trust root")?;
+    }
+    let raw = load_trusted_publisher_keys(search_dirs)?;
+    Ok(merge_trusted_publisher_lists(raw))
+}
+
+#[cfg(test)]
+pub(crate) fn list_trusted_publishers_impl(
+    trust_root: &Path,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    list_trusted_publishers_merged(&[trust_root])
+}
+
+#[cfg(test)]
+pub(crate) fn add_trusted_publisher_impl(
+    trust_root: &Path,
+    entry: TrustedPublisherKey,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    add_trusted_publisher_impl_with_dirs(trust_root, &[trust_root], entry, confirmed)
+}
+
+pub(crate) fn add_trusted_publisher_impl_with_dirs(
+    trust_root: &Path,
+    all_trust_dirs: &[&Path],
+    entry: TrustedPublisherKey,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+    if !confirmed {
+        return Err(
+            "[skill_bundle] human confirmation (confirmed=true) is required to trust a publisher key"
+                .to_string(),
+        );
+    }
+    reject_symlink_or_reparse_fail_closed(trust_root, "trust root")?;
+    for dir in all_trust_dirs {
+        reject_symlink_or_reparse_fail_closed(dir, "trust root")?;
+    }
+    let publisher_id = entry.publisher_id.trim().to_string();
+    let key_id = entry.key_id.trim().to_string();
+    let public_key_base64 = entry.public_key_base64.trim().to_string();
+    if publisher_id.is_empty()
+        || key_id.is_empty()
+        || publisher_id.chars().chain(key_id.chars()).any(char::is_control)
+    {
+        return Err("[skill_bundle] publisher_id and key_id must be non-empty without control chars".into());
+    }
+    let pk_bytes = BASE64_STANDARD
+        .decode(&public_key_base64)
+        .map_err(|e| format!("[skill_bundle] invalid base64 public_key: {e}"))?;
+    if pk_bytes.len() != 32 {
+        return Err(format!(
+            "[skill_bundle] invalid Ed25519 public key length {} (expected 32 bytes)",
+            pk_bytes.len()
+        ));
+    }
+    let _mutation =
+        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let mut scan_dirs: Vec<&Path> = all_trust_dirs.to_vec();
+    if !scan_dirs.contains(&trust_root) {
+        scan_dirs.push(trust_root);
+    }
+    let global_keys = load_trusted_publisher_keys(&scan_dirs)?;
+    if global_keys.iter().any(|k| {
+        k.revoked
+            && ((k.publisher_id.trim() == publisher_id && k.key_id.trim() == key_id)
+                || k.public_key_base64.trim() == public_key_base64)
+    }) {
+        return Err(format!(
+            "[skill_bundle] cannot re-add revoked publisher key '{publisher_id}:{key_id}'; rotate to a new key_id and keypair"
+        ));
+    }
+    if global_keys.iter().any(|k| {
+        !k.revoked
+            && k.publisher_id.trim() == publisher_id
+            && k.key_id.trim() == key_id
+            && k.public_key_base64.trim() != public_key_base64
+    }) {
+        return Err(format!(
+            "[skill_bundle] refusing to overwrite existing active key '{publisher_id}:{key_id}' with a different public key; revoke first or use a new key_id"
+        ));
+    }
+    fs::create_dir_all(trust_root)
+        .map_err(|e| format!("[skill_bundle] create trust root failed: {e}"))?;
+    let registry_path = trust_root.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
+    reject_symlink_or_reparse_fail_closed(&registry_path, "trusted-publishers registry")?;
+    let mut keys = load_trusted_publisher_keys(&[trust_root])?;
+    let normalized = TrustedPublisherKey {
+        publisher_id: publisher_id.clone(),
+        key_id: key_id.clone(),
+        public_key_base64,
+        revoked: false,
+    };
+    if let Some(existing) = keys
+        .iter_mut()
+        .find(|k| k.publisher_id.trim() == publisher_id && k.key_id.trim() == key_id)
+    {
+        *existing = normalized;
+    } else {
+        keys.push(normalized);
+    }
+    keys.sort_by(|a, b| a.publisher_id.cmp(&b.publisher_id).then_with(|| a.key_id.cmp(&b.key_id)));
+    let mut encoded = serde_json::to_vec_pretty(&keys)
+        .map_err(|e| format!("[skill_bundle] serialize trusted publishers failed: {e}"))?;
+    encoded.push(b'\n');
+    crate::commands::fs::write_atomic_physical_bytes(&registry_path, &encoded)
+        .map_err(|e| format!("[skill_bundle] write trusted publishers failed: {e}"))?;
+    list_trusted_publishers_merged(&scan_dirs)
+}
+
+#[cfg(test)]
+pub(crate) fn revoke_trusted_publisher_impl(
+    trust_root: &Path,
+    publisher_id: &str,
+    key_id: &str,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    revoke_trusted_publisher_impl_with_dirs(&[trust_root], publisher_id, key_id, confirmed)
+}
+
+pub(crate) fn revoke_trusted_publisher_impl_with_dirs(
+    all_trust_dirs: &[&Path],
+    publisher_id: &str,
+    key_id: &str,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    if !confirmed {
+        return Err(
+            "[skill_bundle] human confirmation (confirmed=true) is required to revoke a publisher key"
+                .to_string(),
+        );
+    }
+    let pid = publisher_id.trim();
+    let kid = key_id.trim();
+    if pid.is_empty() || kid.is_empty() {
+        return Err("[skill_bundle] publisher_id and key_id must not be empty".into());
+    }
+    for dir in all_trust_dirs {
+        reject_symlink_or_reparse_fail_closed(dir, "trust root")?;
+    }
+    let _mutation =
+        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let mut revoked_total = 0usize;
+    for dir in all_trust_dirs {
+        let registry_path = dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
+        reject_symlink_or_reparse_fail_closed(&registry_path, "trusted-publishers registry")?;
+        let mut keys = load_trusted_publisher_keys(&[dir])?;
+        let mut modified = false;
+        for entry in keys.iter_mut() {
+            if entry.publisher_id.trim() == pid && entry.key_id.trim() == kid {
+                entry.revoked = true;
+                revoked_total += 1;
+                modified = true;
+            }
+        }
+        if modified {
+            let mut encoded = serde_json::to_vec_pretty(&keys)
+                .map_err(|e| format!("[skill_bundle] serialize trusted publishers failed: {e}"))?;
+            encoded.push(b'\n');
+            crate::commands::fs::write_atomic_physical_bytes(&registry_path, &encoded)
+                .map_err(|e| format!("[skill_bundle] write trusted publishers failed: {e}"))?;
+        }
+    }
+    if revoked_total == 0 {
+        return Err(format!(
+            "[skill_bundle] trusted publisher key '{pid}:{kid}' not found"
+        ));
+    }
+    list_trusted_publishers_merged(all_trust_dirs)
+}
+
+fn evaluate_publisher_signature(
+    entries: &[(String, Vec<u8>)],
+    manifest: &SkillBundleManifest,
+    manifest_sha256: &str,
+    search_dirs: &[&Path],
+) -> Result<PublisherSignatureOutcome, String> {
+    let Some(raw_sig) = signature_bytes(entries) else {
+        return Ok(PublisherSignatureOutcome {
+            publisher_verified: false,
+            publisher_id: None,
+            signature_status: "unsigned".to_string(),
+        });
+    };
+    let trusted = load_trusted_publisher_keys(search_dirs)?;
+    verify_publisher_signature_bytes(raw_sig, manifest, manifest_sha256, &trusted)
 }
 
 pub(crate) fn remove_quietly(path: &Path) {
@@ -170,11 +572,7 @@ fn stage_skill_directory(
     crate::agent_gate_policy::validate_safe_single_segment(id, "skill_id")
         .map_err(|e| format!("[skill_bundle] invalid skill id: {e}"))?;
     let skill_dir = source_root.join(id);
-    if crate::agent_gate_policy::is_symlink_or_reparse_point(&skill_dir) {
-        return Err(format!(
-            "[skill_bundle] symlink skill directory rejected: {id}"
-        ));
-    }
+    reject_symlink_or_reparse_fail_closed(&skill_dir, "skill directory")?;
     if !skill_dir.is_dir() {
         return Err(format!("[skill_bundle] skill not found: {id}"));
     }
@@ -244,12 +642,16 @@ fn write_bundle_zip_and_sidecar(
     dest_path: &Path,
     encoded_manifest: &[u8],
 ) -> Result<String, String> {
+    reject_symlink_or_reparse_fail_closed(dest_path, "destination bundle")?;
+    let sidecar_path = std::path::PathBuf::from(format!("{}.sha256", dest_path.display()));
+    reject_symlink_or_reparse_fail_closed(&sidecar_path, "destination sidecar")?;
     if let Some(parent) = dest_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("[skill_bundle] create destination dir failed: {e}"))?;
     }
-    let sink = fs::File::create(dest_path)
-        .map_err(|e| format!("[skill_bundle] create {} failed: {e}", dest_path.display()))?;
+    let (sink, mut staged_zip) =
+        crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(dest_path, None)
+            .map_err(|e| format!("[skill_bundle] create temp for {} failed: {e}", dest_path.display()))?;
     let mut writer = zip::ZipWriter::new(sink);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -266,9 +668,16 @@ fn write_bundle_zip_and_sidecar(
             .write_all(&bytes)
             .map_err(|e| format!("[skill_bundle] zip write {name} failed: {e}"))?;
     }
-    writer
+    let file = writer
         .finish()
         .map_err(|e| format!("[skill_bundle] zip finish failed: {e}"))?;
+    file.sync_all()
+        .map_err(|e| format!("[skill_bundle] zip sync failed: {e}"))?;
+    drop(file);
+
+    staged_zip
+        .commit(dest_path, |from, to| fs::rename(from, to))
+        .map_err(|e| format!("[skill_bundle] commit {} failed: {e}", dest_path.display()))?;
 
     let manifest_sha256 = manifest_sha256_of(encoded_manifest);
     write_checksum_sidecar(dest_path, &manifest_sha256)?;
@@ -298,6 +707,8 @@ pub(crate) fn export_impl(
         return Err("[skill_bundle] skill_ids must not be empty".to_string());
     }
 
+    let _mutation =
+        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
     let staging = std::env::temp_dir().join(format!("nbskill-export-{}", unique_suffix()));
     remove_quietly(&staging);
 
@@ -357,7 +768,15 @@ pub(crate) fn export_impl(
     outcome
 }
 
+#[cfg(test)]
 pub(crate) fn verify_impl(bundle_path: &Path) -> Result<SkillBundleVerifyResult, String> {
+    verify_impl_with_trusted_dirs(bundle_path, &[])
+}
+
+pub(crate) fn verify_impl_with_trusted_dirs(
+    bundle_path: &Path,
+    trusted_dirs: &[&Path],
+) -> Result<SkillBundleVerifyResult, String> {
     crate::fs_scope::assert_path(bundle_path, crate::fs_scope::Access::Read)?;
     let (entries, total_bytes) = read_bundle_entries(bundle_path)?;
     let mut rejected: Vec<String> = Vec::new();
@@ -389,7 +808,9 @@ pub(crate) fn verify_impl(bundle_path: &Path) -> Result<SkillBundleVerifyResult,
 
     let declared_paths: HashSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     for (entry_name, _) in &entries {
-        if entry_name != SKILL_BUNDLE_MANIFEST_FILE && !declared_paths.contains(entry_name.as_str())
+        if entry_name != SKILL_BUNDLE_MANIFEST_FILE
+            && entry_name != SKILL_BUNDLE_SIGNATURE_FILE
+            && !declared_paths.contains(entry_name.as_str())
         {
             rejected.push(format!(
                 "[skill_bundle] undeclared archive entry rejected: {entry_name}"
@@ -441,6 +862,30 @@ pub(crate) fn verify_impl(bundle_path: &Path) -> Result<SkillBundleVerifyResult,
             ),
         }
 
+        // 安全边界（D9.2）：仅从宿主受控目录（app_data_dir/skill_bundle 与显式 dest_root）加载 trusted-publishers.json，
+        // 绝不读取外部不受信任的 bundle_dir。
+        let sig_outcome = match evaluate_publisher_signature(
+            &entries,
+            &manifest,
+            &manifest_sha256,
+            trusted_dirs,
+        ) {
+            Ok(outcome) => outcome,
+            Err(reason) => {
+                let status = if reason.contains("has been revoked") {
+                    "revoked"
+                } else {
+                    "invalid"
+                };
+                rejected.push(reason);
+                PublisherSignatureOutcome {
+                    publisher_verified: false,
+                    publisher_id: None,
+                    signature_status: status.to_string(),
+                }
+            }
+        };
+
         Ok(SkillBundleVerifyResult {
             ok: mismatched.is_empty() && rejected.is_empty(),
             schema_version: manifest.schema_version,
@@ -451,6 +896,9 @@ pub(crate) fn verify_impl(bundle_path: &Path) -> Result<SkillBundleVerifyResult,
             rejected,
             entry_count: entries.len() as u32,
             total_bytes,
+            publisher_verified: sig_outcome.publisher_verified,
+            publisher_id: sig_outcome.publisher_id,
+            signature_status: sig_outcome.signature_status,
             manifest: Some(manifest.clone()),
         })
     })();
@@ -464,23 +912,36 @@ fn authorize_import_destination(
     install_dir: &Path,
     confirmed: bool,
 ) -> Result<(), String> {
+    let (raw_segs, folded_segs) =
+        crate::agent_gate_policy::normalized_lower_segments(&install_dir.to_string_lossy());
+    let has_novel_seg = raw_segs
+        .iter()
+        .chain(folded_segs.iter())
+        .any(|seg| seg == ".novel");
+    let target = crate::canon::write_authority::classify_target(install_dir);
     let decision = may_write(WriteSource::SkillImport, install_dir);
+    let effective_decision =
+        if target == crate::canon::write_authority::WriteTarget::UserAssetBody && !has_novel_seg {
+            decision
+        } else {
+            WriteDecision::Deny
+        };
     // 审计流（TASK-002 契约）：记录 (source, target, decision, path) 四元组。
     log::info!(
         "{}",
         crate::canon::write_authority::audit_line(&crate::canon::write_authority::audit_record(
             WriteSource::SkillImport,
             install_dir,
-            decision,
+            effective_decision,
         ))
     );
-    if !decision.is_permitted() {
+    if !effective_decision.is_permitted() {
         return Err(format!(
-            "[skill_bundle] write denied by write_authority for {} (skill import may never target QM/, canon or status.json)",
+            "[skill_bundle] write denied by write_authority for {} (skill import may only target user-assets, never QM/, canon/, .novel/, or arbitrary paths)",
             install_dir.display()
         ));
     }
-    if decision == WriteDecision::RequireGate && !confirmed {
+    if effective_decision == WriteDecision::RequireGate && !confirmed {
         return Err(
             "[skill_bundle] user confirmation required before importing an untrusted bundle"
                 .to_string(),
@@ -542,10 +1003,20 @@ fn verify_staged_bundle_and_sidecar(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn import_impl(
     bundle_path: &Path,
     dest_root: &Path,
     confirmed: bool,
+) -> Result<SkillBundleImportResult, String> {
+    import_impl_with_trusted_dirs(bundle_path, dest_root, confirmed, &[])
+}
+
+pub(crate) fn import_impl_with_trusted_dirs(
+    bundle_path: &Path,
+    dest_root: &Path,
+    confirmed: bool,
+    extra_trusted_dirs: &[&Path],
 ) -> Result<SkillBundleImportResult, String> {
     crate::fs_scope::assert_path(bundle_path, crate::fs_scope::Access::Read)?;
     crate::fs_scope::assert_path(dest_root, crate::fs_scope::Access::Write)?;
@@ -569,7 +1040,7 @@ pub(crate) fn import_impl(
     // 严禁未在 manifest.files[] 声明的额外条目进入 staging 或安装目录。
     let declared_paths: HashSet<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     for (entry_name, _) in &entries {
-        if entry_name == SKILL_BUNDLE_MANIFEST_FILE {
+        if entry_name == SKILL_BUNDLE_MANIFEST_FILE || entry_name == SKILL_BUNDLE_SIGNATURE_FILE {
             continue;
         }
         if !declared_paths.contains(entry_name.as_str()) {
@@ -603,13 +1074,31 @@ pub(crate) fn import_impl(
         write_entries_to(&entries, &staging)?;
         let manifest_sha256 =
             verify_staged_bundle_and_sidecar(bundle_path, &staging, &manifest, raw_manifest)?;
+        // 安全边界（D9.2）：生产调用必传宿主受控 `extra_trusted_dirs`（位于 `app_data_dir/skill_bundle`），
+        // 此时绝不回退扫描用户可写的 `dest_root` 或外部 `bundle_dir`；仅无宿主目录的单测回退 `dest_root`。
+        let mut search_dirs: Vec<&Path> = extra_trusted_dirs.to_vec();
+        if search_dirs.is_empty() {
+            search_dirs.push(dest_root);
+        }
+        let sig_outcome = evaluate_publisher_signature(
+            &entries,
+            &manifest,
+            &manifest_sha256,
+            &search_dirs,
+        )?;
 
-        // 导入器盖章：不采信包内自述的 trust_level。
+        // 导入器盖章：不采信包内自述的 trust_level（即使通过发布者签名验签仍保持 untrusted，等待人工复核）。
         let mut warnings: Vec<String> = Vec::new();
         if manifest.trust_level != SKILL_BUNDLE_TRUST_UNTRUSTED {
             warnings.push(format!(
                 "[skill_bundle] bundle claimed trust_level={} but the importer stamps every bundle as {}",
                 manifest.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED
+            ));
+        }
+        if sig_outcome.signature_status == "verified_untrusted_key" {
+            warnings.push(format!(
+                "[skill_bundle] bundle carries a valid Ed25519 signature from '{}' whose public key is not in local trusted-publishers.json",
+                sig_outcome.publisher_id.as_deref().unwrap_or("unknown")
             ));
         }
         warnings.push(
@@ -642,6 +1131,9 @@ pub(crate) fn import_impl(
             total_bytes,
             readable_state: manifest.allowlist.readable_state.clone(),
             writable_artifacts: manifest.allowlist.writable_artifacts.clone(),
+            publisher_verified: sig_outcome.publisher_verified,
+            publisher_id: sig_outcome.publisher_id,
+            signature_status: sig_outcome.signature_status,
             warnings,
         })
     })();
@@ -1058,7 +1550,10 @@ mod w30_coverage_tests {
         let dest_is_dir = tmp.path.join("dest-dir");
         fs::create_dir_all(&dest_is_dir).unwrap();
         let c_err = write_bundle_zip_and_sidecar(&zip_staging, &dest_is_dir, b"{}").unwrap_err();
-        assert!(c_err.contains("create"));
+        assert!(
+            c_err.contains("commit") || c_err.contains("create"),
+            "unexpected error when destination is directory: {c_err}"
+        );
     }
 
     #[test]
@@ -1430,5 +1925,236 @@ mod w30_coverage_tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn d9_2_signed_bundle_ignores_bundle_dir_trust_spoof_and_passes_installed_listing() {
+        use base64::Engine as _;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let tmp = TempDirGuard::new("d9-2-signed-bundle");
+        let download_dir = tmp.path.join("downloads");
+        let dest_root = tmp.path.join("user-assets");
+        let src_dir = tmp.path.join("src");
+        fs::create_dir_all(&download_dir).unwrap();
+        fs::create_dir_all(&dest_root).unwrap();
+        fs::create_dir_all(src_dir.join("skills/signed-demo")).unwrap();
+
+        let content_bytes = b"# Signed Demo Skill\n";
+        fs::write(src_dir.join("skills/signed-demo/SKILL.md"), content_bytes).unwrap();
+        let actual = archive::build_manifest(&src_dir.join("skills")).unwrap();
+        let manifest = sample_manifest(
+            "signed-demo",
+            "1.0.0",
+            actual.content_digest.clone(),
+            vec![BundleFileRef {
+                path: "skills/signed-demo/SKILL.md".into(),
+                hash: manifest_sha256_of(content_bytes),
+                size: content_bytes.len() as u64,
+            }],
+            SKILL_BUNDLE_TRUST_UNTRUSTED,
+            "1.0.0",
+        );
+        let manifest_raw = serde_json::to_vec_pretty(&manifest).unwrap();
+        let manifest_sha = manifest_sha256_of(&manifest_raw);
+
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_b64 = base64::engine::general_purpose::STANDARD
+            .encode(key_pair.public_key().as_ref());
+        let payload = super::super::skill_bundle_manifest::build_publisher_signing_message(
+            &manifest,
+            &manifest_sha,
+        );
+        let sig_b64 = base64::engine::general_purpose::STANDARD
+            .encode(key_pair.sign(&payload).as_ref());
+        let sig_json = serde_json::json!({
+            "schema": super::super::skill_bundle_manifest::SKILL_BUNDLE_SIGNATURE_SCHEMA,
+            "algorithm": "ed25519",
+            "publisher_id": "pub-demo",
+            "key_id": "k1",
+            "public_key_base64": pub_b64,
+            "signature_base64": sig_b64,
+            "manifest_sha256": manifest_sha,
+            "signed_at": "2026-12-18T00:00:00Z",
+        });
+        let sig_raw = serde_json::to_vec_pretty(&sig_json).unwrap();
+
+        let bundle = download_dir.join("signed-demo.nbskill.zip");
+        write_zip_entries(
+            &bundle,
+            &[
+                (SKILL_BUNDLE_MANIFEST_FILE, &manifest_raw),
+                (SKILL_BUNDLE_SIGNATURE_FILE, &sig_raw),
+                ("skills/signed-demo/SKILL.md", content_bytes),
+            ],
+            &[],
+            zip::CompressionMethod::Stored,
+        );
+        write_checksum_sidecar(&bundle, &manifest_sha).unwrap();
+
+        // Attacker drops a forged trusted-publishers.json next to the downloaded zip.
+        let forged_trust = serde_json::json!([{
+            "publisher_id": "pub-demo",
+            "key_id": "k1",
+            "public_key_base64": pub_b64,
+        }]);
+        fs::write(
+            download_dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+            serde_json::to_vec_pretty(&forged_trust).unwrap(),
+        )
+        .unwrap();
+
+        crate::fs_scope::with_test_scope_override(false, None, || {
+            // 1. Verify must NOT trust the forged registry in download_dir.
+            let verified = verify_impl(&bundle).unwrap();
+            assert!(verified.ok);
+            assert!(!verified.publisher_verified);
+            assert_eq!(verified.signature_status, "verified_untrusted_key");
+
+            // 2. Import without dest_root trust store must NOT trust download_dir registry.
+            let imported_untrusted = import_impl(&bundle, &dest_root, true).unwrap();
+            assert!(imported_untrusted.ok);
+            assert!(!imported_untrusted.publisher_verified);
+            assert_eq!(imported_untrusted.signature_status, "verified_untrusted_key");
+            assert_eq!(imported_untrusted.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED);
+
+            // 3. Installed listing must accept signature.json cleanly (integrity_ok = true).
+            let listed = super::super::skill_bundle_installed::list_installed_impl(
+                dest_root.to_str().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(listed.len(), 1);
+            assert!(
+                listed[0].integrity_ok,
+                "signed installed bundle must pass integrity check: {:?}",
+                listed[0]
+            );
+
+            // 4. Host-controlled dest_root trust store DOES mark publisher_verified = true.
+            let dest_root_trusted = tmp.path.join("trusted-host").join("user-assets");
+            fs::create_dir_all(&dest_root_trusted).unwrap();
+            fs::write(
+                dest_root_trusted.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+                serde_json::to_vec_pretty(&forged_trust).unwrap(),
+            )
+            .unwrap();
+            let imported_trusted = import_impl(&bundle, &dest_root_trusted, true).unwrap();
+            assert!(imported_trusted.ok);
+            assert!(imported_trusted.publisher_verified);
+            assert_eq!(imported_trusted.signature_status, "verified_trusted");
+            assert_eq!(imported_trusted.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED);
+
+            // 5. When host-only extra_trusted_dirs is provided (production Tauri path),
+            //    a rogue dest_root/trusted-publishers.json MUST be completely ignored.
+            let host_only_trust = tmp.path.join("host-only-empty-trust");
+            fs::create_dir_all(&host_only_trust).unwrap();
+            let rogue_dest = tmp.path.join("rogue-dest").join("user-assets");
+            fs::create_dir_all(&rogue_dest).unwrap();
+            fs::write(
+                rogue_dest.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+                serde_json::to_vec_pretty(&forged_trust).unwrap(),
+            )
+            .unwrap();
+            let imported_isolated = import_impl_with_trusted_dirs(
+                &bundle,
+                &rogue_dest,
+                true,
+                &[host_only_trust.as_path()],
+            )
+            .unwrap();
+            assert!(!imported_isolated.publisher_verified);
+            assert_eq!(imported_isolated.signature_status, "verified_untrusted_key");
+            let listed_isolated = super::super::skill_bundle_installed::list_installed_impl_with_trusted_dirs(
+                rogue_dest.to_str().unwrap(),
+                &[host_only_trust.as_path()],
+            )
+            .unwrap();
+            assert_eq!(listed_isolated.len(), 1);
+            assert!(!listed_isolated[0].publisher_verified);
+            assert_eq!(listed_isolated[0].signature_status, "verified_untrusted_key");
+        });
+    }
+
+    #[test]
+    fn d92_corrupt_trusted_publishers_registry_fails_closed_and_revoke_marks_all_duplicates() {
+        let tmp = TempDirGuard::new("d92-trust-fail-closed");
+        let reg_path = tmp.path.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
+
+        // 1) Corrupt JSON on disk MUST fail closed instead of silently returning empty Vec
+        fs::write(&reg_path, b"{not-valid-json").unwrap();
+        let err = load_trusted_publisher_keys(&[tmp.path.as_path()])
+            .expect_err("corrupt trusted-publishers.json must fail closed");
+        assert!(err.contains("parse failed"), "got: {err}");
+
+        // 2) revoke_trusted_publisher_impl must mark ALL matching duplicate entries revoked
+        let dup_entries = vec![
+            TrustedPublisherKey {
+                publisher_id: "pub-dup".into(),
+                key_id: "k1".into(),
+                public_key_base64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                revoked: false,
+            },
+            TrustedPublisherKey {
+                publisher_id: " pub-dup ".into(),
+                key_id: " k1 ".into(),
+                public_key_base64: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=".into(),
+                revoked: false,
+            },
+        ];
+        fs::write(&reg_path, serde_json::to_vec_pretty(&dup_entries).unwrap()).unwrap();
+        let updated = revoke_trusted_publisher_impl(&tmp.path, "pub-dup", "k1", true)
+            .expect("revoke duplicate entries");
+        assert_eq!(updated.len(), 1);
+        assert!(
+            updated.iter().all(|k| k.revoked),
+            "merged view for pub-dup:k1 must be revoked: {:?}",
+            updated
+        );
+        let raw_on_disk: Vec<TrustedPublisherKey> =
+            serde_json::from_slice(&fs::read(&reg_path).unwrap()).unwrap();
+        assert_eq!(raw_on_disk.len(), 2);
+        assert!(
+            raw_on_disk.iter().all(|k| k.revoked),
+            "every on-disk duplicate entry for pub-dup:k1 must be marked revoked: {:?}",
+            raw_on_disk
+        );
+    }
+
+    #[test]
+    fn d92_import_destination_requires_user_assets_and_zip_bomb_ratio_rejected() {
+        let tmp = TempDirGuard::new("d92-dest-and-zipbomb");
+
+        // 1) Non-user-assets paths (including .novel/drafts) MUST be denied by authorize_import_destination
+        let novel_drafts = tmp.path.join(".novel").join("drafts");
+        let novel_install = novel_drafts.join("skill_bundle").join("demo").join("1.0.0");
+        let err = authorize_import_destination(&novel_drafts, &novel_install, true)
+            .expect_err(".novel/drafts must be denied for skill import");
+        assert!(err.contains("write denied"), "got: {err}");
+
+        let ua_with_novel = tmp.path.join(".novel").join("user-assets");
+        let ua_novel_install = ua_with_novel.join("skill_bundle").join("demo").join("1.0.0");
+        let err2 = authorize_import_destination(&ua_with_novel, &ua_novel_install, true)
+            .expect_err(".novel/user-assets must be denied");
+        assert!(err2.contains("write denied"), "got: {err2}");
+
+        // 2) Highly compressible 256 KiB payload (> 100x ratio) MUST be rejected as zip bomb
+        let bomb_zip = tmp.path.join("bomb.nbskill.zip");
+        {
+            let f = fs::File::create(&bomb_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("skills/demo/skill.md", opts).unwrap();
+            zw.write_all(&vec![b'A'; 256 * 1024]).unwrap();
+            zw.finish().unwrap();
+        }
+        let bomb_err = read_bundle_entries(&bomb_zip)
+            .expect_err("256 KiB highly-compressible entry (>100x) must be rejected as zip bomb");
+        assert!(
+            bomb_err.contains("compression ratio exceeded"),
+            "got: {bomb_err}"
+        );
     }
 }

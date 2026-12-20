@@ -391,7 +391,6 @@ export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, o
   const handleEditOne = useCallback((index: number) => {
     setItemStates((prev) => {
       const next = [...prev]
-      /* v8 ignore next */
       const current = next[index] ?? { status: applied ? "applied" : "pending" }
       next[index] = { ...current, status: "editing", editedReplace: current.editedReplace ?? edits[index].replace }
       return next
@@ -434,8 +433,6 @@ export const FileEditPreview = memo(function FileEditPreview({ edits, onApply, o
         pendingEdits.push({ edit, index: i })
       }
     }
-    /* v8 ignore next */
-    if (pendingEdits.length === 0) return
     applyingRef.current = true
     setItemStates((prev) => {
       const next = [...prev]

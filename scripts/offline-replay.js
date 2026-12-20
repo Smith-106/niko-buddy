@@ -5,7 +5,7 @@
  * offline-replay.js — T31 P4 垂直切片全验收 driver（TASK-P4-31 / A-10 全项）。
  *
  * 职责:
- *   1. 驱动机械证据 spec `src/lib/novel/offline-replay-t31-vertical-slice.spec.ts`
+ *   1. 驱动机械证据 spec `src/lib/novel/kernel/offline-replay-t31-vertical-slice.spec.ts`
  *      （A-10.1 authoritative 端到端 / A-10.3 崩溃注入×5 / A-10.4 重放×2 一致 /
  *      A-05.3 迁移前事实可查询），收集逐项 PASS/FAIL 证据。
  *   2. 以 T02 同源纯函数（offline-replay-config.ts 的 replayStates/scoreReplay）
@@ -39,8 +39,8 @@ import {
 
 const SCRIPT_DIR = fileURLToPath(new URL(".", import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")
-const SPEC_REL = "src/lib/novel/offline-replay-t31-vertical-slice.spec.ts"
-const T36_AB_SPEC_REL = "src/lib/novel/offline-replay-t36-ab-pair.spec.ts"
+const SPEC_REL = "src/lib/novel/kernel/offline-replay-t31-vertical-slice.spec.ts"
+const T36_AB_SPEC_REL = "src/lib/novel/de-ai/offline-replay-t36-ab-pair.spec.ts"
 const VITEST_ENTRY = join(NIKO_BUDDY_ROOT, "node_modules", "vitest", "vitest.mjs")
 
 /** 验收项清单（与 spec 证据 id 一一对应）。 */

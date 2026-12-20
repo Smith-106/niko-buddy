@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import {
   AUDIT_EXCEPTIONS,
+  DEFAULT_AUDIT_TARGETS,
   evaluateAuditReport,
   parseAndValidateAuditReport,
   runAuditGate,
@@ -46,8 +47,12 @@ function makeDeps(exec) {
 describe("audit-gate.mjs contract (F15 + E5-02 offline fail-closed regression net)", () => {
   it("passes (exit 0) when only the known braces exception is present and revalidate confirms 3.0.3", () => {
     const report = makeReport({
-      braces: { severity: "high", via: [{ url: BRACES_URL }] },
-      "eslint-plugin-boundaries": { severity: "high", via: ["braces"] },
+      braces: { severity: "high", via: [{ url: BRACES_URL }], nodes: ["node_modules/braces"] },
+      "eslint-plugin-boundaries": {
+        severity: "high",
+        via: ["braces"],
+        nodes: ["node_modules/eslint-plugin-boundaries"],
+      },
     })
     const exec = vi.fn((command) => {
       if (command === "npm view braces version --json") return JSON.stringify("3.0.3")
@@ -89,8 +94,8 @@ describe("audit-gate.mjs contract (F15 + E5-02 offline fail-closed regression ne
 
   it("rejects (exit 1) the retired Zod high advisory even when its via chain includes braces", () => {
     const report = makeReport({
-      braces: { severity: "high", via: [{ url: BRACES_URL }] },
-      zod: { severity: "high", via: ["braces", { url: ZOD_URL }] },
+      braces: { severity: "high", via: [{ url: BRACES_URL }], nodes: ["node_modules/braces"] },
+      zod: { severity: "high", via: ["braces", { url: ZOD_URL }], nodes: ["node_modules/zod"] },
     })
     const exec = vi.fn((command) => {
       if (command === "npm view braces version --json") return JSON.stringify("3.0.3")
@@ -204,5 +209,60 @@ describe("audit-gate.mjs contract (F15 + E5-02 offline fail-closed regression ne
       "high pkg-a <- no-advisory-url",
       "high pkg-b <- no-advisory-url",
     ])
+  })
+
+  it("covers analytics-worker and docs-site in DEFAULT_AUDIT_TARGETS and fails closed if worker audit finds high vuln", () => {
+    expect(DEFAULT_AUDIT_TARGETS.map((t) => t.label)).toEqual(["root", "analytics-worker", "docs-site"])
+    const clean = makeReport({})
+    const badWorker = makeReport({
+      "worker-vuln": { severity: "high", via: [{ url: ZOD_URL }] },
+    })
+    const exec = vi.fn((command) => {
+      if (command === "npm view braces version --json") return JSON.stringify("3.0.3")
+      if (command === "npm audit --json") return JSON.stringify(clean)
+      if (command === "npm --prefix analytics-worker audit --json") {
+        throw Object.assign(new Error("worker vuln"), { status: 1, stdout: JSON.stringify(badWorker) })
+      }
+      if (command === "npm --prefix docs-site audit --json") return JSON.stringify(clean)
+      throw new Error(`unexpected command: ${command}`)
+    })
+    const { deps, errors } = makeDeps(exec)
+    expect(runAuditGate({ ...deps, targets: DEFAULT_AUDIT_TARGETS })).toBe(1)
+    expect(errors.join("\n")).toContain("[analytics-worker]")
+    expect(errors.join("\n")).toContain(ZOD_URL)
+  })
+
+  it("fails closed when a devOnly exception leaks into production or lockfile devNodes are unavailable", () => {
+    const prodBracesReport = makeReport({
+      braces: { severity: "high", via: [{ url: BRACES_URL }], nodes: ["node_modules/braces"] },
+    })
+    // 1) devNodes missing/null -> evaluateAuditReport MUST fail closed (never exempt devOnly)
+    const missingMapRes = evaluateAuditReport(prodBracesReport, {
+      exceptions: AUDIT_EXCEPTIONS,
+      targetLabel: "root",
+      devNodes: null,
+    })
+    expect(missingMapRes.ok).toBe(false)
+    expect(missingMapRes.excepted).toEqual([])
+
+    // 2) braces becomes a production dependency (dev=false) -> MUST fail closed
+    const prodMapRes = evaluateAuditReport(prodBracesReport, {
+      exceptions: AUDIT_EXCEPTIONS,
+      targetLabel: "root",
+      devNodes: new Map([["node_modules/braces", false]]),
+    })
+    expect(prodMapRes.ok).toBe(false)
+    expect(prodMapRes.offenders[0]).toContain("braces")
+
+    // 3) Missing lockfile in runAuditGate MUST fail closed with exit 1
+    const exec = vi.fn(() => JSON.stringify(makeReport({})))
+    const { deps, errors } = makeDeps(exec)
+    expect(
+      runAuditGate({
+        ...deps,
+        targets: [{ label: "broken", command: "npm audit --json", lockfile: "nonexistent-lockfile.json" }],
+      }),
+    ).toBe(1)
+    expect(errors.join("\n")).toContain("lockfile missing")
   })
 })

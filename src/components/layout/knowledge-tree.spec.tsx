@@ -128,9 +128,13 @@ vi.mock("./sidebar-panel-import", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/snapshot-scanner", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/snapshot-scanner")>()
-  return { ...actual, scanFinalChapterBackfill: (...args: Parameters<typeof actual.scanFinalChapterBackfill>) => mocks.scanBackfill(...args) }
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    scanFinalChapterBackfill: (...args: Parameters<typeof actual.scanFinalChapterBackfill>) => mocks.scanBackfill(...args),
+    deleteNovelSourceMemory: mocks.deleteNovelSourceMemory,
+  }
 })
 
 vi.mock("@/stores/import-progress-store", async (importOriginal) => {
@@ -170,18 +174,9 @@ vi.mock("@/lib/trash", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/delete-source-memory", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/delete-source-memory")>()
-  return {
-    ...actual,
-      deleteNovelSourceMemory: mocks.deleteNovelSourceMemory,
-    
-  }
-})
-
 import { KnowledgeTree, RawSourcesSection, BatchExtractScopeDialog } from "./knowledge-tree"
 import { getChapterWriteCoordinator, getDirName, getUniquePagePath, resetChapterWriteCoordinatorForTests } from "./knowledge-tree-helpers"
-import { CorruptBatchDraftArtifactError, type BatchExtractQueueState } from "@/lib/novel/snapshot-scanner"
+import { CorruptBatchDraftArtifactError, type BatchExtractQueueState } from "@/lib/novel/memory"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {

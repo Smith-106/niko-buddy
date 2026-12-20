@@ -17,7 +17,7 @@ import {
   PROTECTED_COMPACT_FIELDS,
   compactContextSections,
   type BudgetExceededRecord,
-} from "./novel/context-compact"
+} from "./novel/context/context-compact"
 
 /** 一份「挤爆」的上下文段表：规则超预留槽 + 大量可压缩语料。 */
 function crowdedSections(canonRules: string) {

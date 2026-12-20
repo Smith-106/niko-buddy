@@ -4,7 +4,7 @@ import { ArrowUpRight, X } from "lucide-react"
 import type { MotionNodeDetail, MotionNodeProjection, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import { PIPELINE_TO_HEATMAP_STAGE } from "./use-pipeline-replay"
 
-export const STAGE_CAPSULES: ReadonlyArray<{ id: string; label: string }> = [
+const STAGE_CAPSULES: ReadonlyArray<{ id: string; label: string }> = [
   { id: "goal", label: "目标" },
   { id: "evidence", label: "取证" },
   { id: "outline", label: "大纲" },

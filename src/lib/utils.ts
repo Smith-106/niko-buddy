@@ -203,8 +203,8 @@ let rustDiagnosticBridgeWarned = false
 function bridgeDiagnosticLogToRust(level: LogLevel, line: string): void {
   if (level === "info") return
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return
-  void import("@tauri-apps/api/core")
-    .then(({ invoke }) => invoke("log_diagnostic", { message: line, level }))
+  void import("@/lib/tauri-ipc-contracts.generated")
+    .then(({ invokeTyped }) => invokeTyped("log_diagnostic", { message: line, level }))
     .catch((err) => {
       // Best-effort bridge; never throw from logger.
       if (!rustDiagnosticBridgeWarned) {

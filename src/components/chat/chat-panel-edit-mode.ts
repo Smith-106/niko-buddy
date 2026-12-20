@@ -1,12 +1,6 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import {
-  findChapterFileByNumber,
-  normalizeChapterEditFile,
-  readSelectedChapterNumberForFile,
-  resolveChatEditTarget,
-  validateStructuredChapterEditResult,
-  writeDraft,
-} from "@/lib/novel"
+import { findChapterFileByNumber, normalizeChapterEditFile, readSelectedChapterNumberForFile, writeDraft } from "@/lib/novel/chapter"
+import { resolveChatEditTarget, validateStructuredChapterEditResult } from "@/lib/novel/control-plane"
 import { readFile } from "@/commands/fs"
 import {
   ChapterAdoptionUnavailableError,
@@ -240,9 +234,7 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
 
     for (const chapter of chapterPayloads) {
       if (!isStillActive()) return
-      /* v8 ignore next */
-      if (!chapter.chapterPath || !chapter.writeIntent) continue
-      const chapterPath = chapter.chapterPath
+      const chapterPath = chapter.chapterPath!
       const rawResult = validatedEdits.files.find((item) => item.chapterNumber === chapter.chapterNumber)?.content
       if (!rawResult) {
         finishWithMessage(`第${chapter.chapterNumber}章缺少修改结果，已停止写回。`)
@@ -267,7 +259,7 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
       }
       const chapterName = getFileStem(chapterPath).trim() || `第${chapter.chapterNumber}章`
       if (!isStillActive()) return
-      const admission = coordinator.admitMutation(chapter.writeIntent, [chapterPath], async () => {
+      const admission = coordinator.admitMutation(chapter.writeIntent!, [chapterPath], async () => {
         if (!isStillActive()) return
         await writeDraft(pp, chapterName, draftBody, {
           sourceConversationId: capturedConvId,

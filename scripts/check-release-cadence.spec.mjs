@@ -210,14 +210,52 @@ describe("release cadence gate", () => {
     const patchLimitGate = evaluateTarget(tooManyPatches, "v2.48.3", [], { policy })
     expect(patchLimitGate.rules.map((r) => r.rule)).toEqual(["thirty-day-patch"])
 
-    // auditExemptions 如实统计豁免分布
+    // patch 超过单日上限（patchDailyLimit=2）会被 same-day-patch 拦截
+    const dailyBurstPatches = [
+      rel("v2.48.1", "2026-12-17T01:00:00Z"),
+      rel("v2.48.2", "2026-12-17T03:00:00Z"),
+      rel("v2.48.3", "2026-12-17T06:00:00Z"),
+    ]
+    const dailyBurstGate = evaluateTarget(dailyBurstPatches, "v2.48.3", [], {
+      policy: { ...policy, patchDailyLimit: 2, patchSeventyTwoHourLimit: 4, patchThirtyDayLimit: 8 },
+    })
+    expect(dailyBurstGate.rules.map((r) => r.rule)).toEqual(["same-day-patch"])
+
+    // patch 超过 72 小时上限（patchSeventyTwoHourLimit=4）会被 seventy-two-hour-patch 拦截
+    const burst72hPatches = [
+      rel("v2.48.1", "2026-12-15T01:00:00Z"),
+      rel("v2.48.2", "2026-12-15T12:00:00Z"),
+      rel("v2.48.3", "2026-12-16T01:00:00Z"),
+      rel("v2.48.4", "2026-12-16T12:00:00Z"),
+      rel("v2.48.5", "2026-12-17T01:00:00Z"),
+    ]
+    const burst72hGate = evaluateTarget(burst72hPatches, "v2.48.5", [], {
+      policy: { ...policy, patchDailyLimit: 2, patchSeventyTwoHourLimit: 4, patchThirtyDayLimit: 8 },
+    })
+    expect(burst72hGate.rules.map((r) => r.rule)).toEqual(["seventy-two-hour-patch"])
+
+    // auditExemptions 如实统计豁免分布并强制执行 v2.48.0+ 历史冻结棘轮
     const summary = auditExemptions(
       [{ tag: "v2.47.0", scope: ["weekly-stable", "thirty-day-stable"] }],
       sameDayPatch,
+      { freezeExemptionsFrom: "v2.48.0", frozenHistoricalExemptionCount: 1 },
     )
     expect(summary.totalEntries).toBe(1)
     expect(summary.byRule["weekly-stable"]).toBe(1)
     expect(summary.exemptionRatio).toBe(0.5)
+    expect(summary.violations).toEqual([])
+
+    const inflated = auditExemptions(
+      [
+        { tag: "v2.47.0", scope: ["weekly-stable"] },
+        { tag: "v2.48.0", scope: ["weekly-stable"] },
+      ],
+      sameDayPatch,
+      { freezeExemptionsFrom: "v2.48.0", frozenHistoricalExemptionCount: 1 },
+    )
+    expect(inflated.violations.length).toBe(2)
+    expect(inflated.violations[0]).toContain("冻结上限")
+    expect(inflated.violations[1]).toContain("v2.48.0")
   })
 })
 
@@ -251,6 +289,65 @@ describe("evaluateDraftPromotion：草稿晋升模拟（不发布）", () => {
     // 已发布目标不属于草稿晋升
     const published = evaluateDraftPromotion([rel("v2.24.0", "2026-11-01T00:00:00Z")], "v2.24.0", fullAssets, "2026-11-20T00:00:00Z")
     expect(published.assetProblems).toEqual(["Expected one unpublished stable release draft"])
+  })
+
+  it("accepts cross-platform release draft assets while still rejecting unknown or duplicate assets", () => {
+    const releases = [
+      rel("v2.47.0", "2026-11-01T00:00:00Z", { isLatest: true }),
+      rel("v2.48.2", null, { isDraft: true }),
+    ]
+    const crossAssets = [
+      "latest.json",
+      "niko-buddy_2.48.2_windows_X64.exe",
+      "niko-buddy_2.48.2_windows_X64.exe.sig",
+      "niko-buddy_2.48.2_windows_X64_portable.zip",
+      "niko-buddy_2.48.2_macOS_AppleSilicon.app.tar.gz",
+      "niko-buddy_2.48.2_macOS_AppleSilicon.app.tar.gz.sig",
+      "niko-buddy_2.48.2_macOS_AppleSilicon.dmg",
+      "niko-buddy_2.48.2_linux_X64.AppImage",
+      "niko-buddy_2.48.2_linux_X64.AppImage.sig",
+      "niko-buddy_2.48.2_linux_X64.deb",
+      "SHA256SUMS.txt",
+      "niko-buddy_2.48.2_sbom.cdx.json",
+    ]
+    const ok = evaluateDraftPromotion(releases, "v2.48.2", crossAssets, "2026-12-20T00:00:00Z")
+    expect(ok.assetProblems).toEqual([])
+    const rogue = evaluateDraftPromotion(releases, "v2.48.2", [...crossAssets, "rogue.bin"], "2026-12-20T00:00:00Z")
+    expect(rogue.assetProblems).toEqual(["Unexpected draft asset set"])
+
+    // Post-v2.48.2 stable releases enforce mandatory cross-platform + SBOM + SHA256SUMS assets
+    const nextReleases = [
+      rel("v2.48.2", "2026-12-18T00:00:00Z", { isLatest: true }),
+      rel("v2.49.0", null, { isDraft: true }),
+    ]
+    const windowsOnlyNext = [
+      "latest.json",
+      "niko-buddy_2.49.0_windows_X64.exe",
+      "niko-buddy_2.49.0_windows_X64.exe.sig",
+      "niko-buddy_2.49.0_windows_X64_portable.zip",
+    ]
+    const missingCross = evaluateDraftPromotion(nextReleases, "v2.49.0", windowsOnlyNext, "2026-12-28T00:00:00Z")
+    expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_macOS_AppleSilicon.dmg")
+    expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_linux_X64.deb")
+    expect(missingCross.assetProblems).toContain("Missing SHA256SUMS.txt")
+    expect(missingCross.assetProblems).toContain("Missing niko-buddy_2.49.0_sbom.cdx.json")
+
+    const fullNextAssets = [
+      ...windowsOnlyNext,
+      "niko-buddy_2.49.0_macOS_AppleSilicon.app.tar.gz",
+      "niko-buddy_2.49.0_macOS_AppleSilicon.app.tar.gz.sig",
+      "niko-buddy_2.49.0_macOS_AppleSilicon.dmg",
+      "niko-buddy_2.49.0_linux_X64.AppImage",
+      "niko-buddy_2.49.0_linux_X64.AppImage.sig",
+      "niko-buddy_2.49.0_linux_X64.deb",
+      "SHA256SUMS.txt",
+      "niko-buddy_2.49.0_sbom.cdx.json",
+    ]
+    expect(evaluateDraftPromotion(nextReleases, "v2.49.0", fullNextAssets, "2026-12-28T00:00:00Z").assetProblems).toEqual([])
+    expect(evaluateLatestAssets(rel("v2.49.0", "2026-12-28T00:00:00Z", { isLatest: true }), windowsOnlyNext)).toContain(
+      "缺跨平台发布资产 niko-buddy_2.49.0_macOS_AppleSilicon.dmg",
+    )
+    expect(evaluateLatestAssets(rel("v2.49.0", "2026-12-28T00:00:00Z", { isLatest: true }), fullNextAssets)).toEqual([])
   })
 
   it("paginated draft read: cross-page stable draft → ID-bound assets, 上传不完整 fail-closed", () => {
@@ -691,6 +788,43 @@ describe("paginated published releases & base-ref resolution", () => {
       expect(parsed.ok).toBe(true)
       expect(parsed.gate.patchFastTrack).toBe(true)
       expect(parsed.gate.rules).toEqual([])
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
+  it("enforces same-day-total-stable cap when minor + patches exceed 2 stables in one UTC day", () => {
+    const policy = { semverTiersFrom: "v2.48.0", patchFastTrack: true, patchDailyLimit: 2 }
+    const mixedDay = [
+      { tagName: "v2.48.0", isDraft: false, isPrerelease: false, publishedAt: "2026-12-18T01:00:00Z" },
+      { tagName: "v2.48.1", isDraft: false, isPrerelease: false, publishedAt: "2026-12-18T05:00:00Z" },
+      { tagName: "v2.48.2", isDraft: false, isPrerelease: false, publishedAt: "2026-12-18T09:00:00Z" },
+    ]
+    const gate = evaluateTarget(mixedDay, "v2.48.2", [], { policy })
+    expect(gate.rules.map((r) => r.rule)).toContain("same-day-total-stable")
+  })
+
+  it("supports --simulate-tag for prospective pre-release cadence validation", () => {
+    const sha = "b".repeat(40)
+    const run = vi.fn((cmd, args) => {
+      if (cmd === "git") return args[0] === "merge-base" ? "" : sha
+      if (args.includes(`repos/${repo}/releases?per_page=100`)) {
+        return JSON.stringify([
+          [{ id: 480, tag_name: "v2.48.0", draft: false, prerelease: false, published_at: "2026-12-01T00:00:00Z" }],
+        ])
+      }
+      if (args.includes(`repos/${repo}/releases/latest`)) {
+        return JSON.stringify({ tag_name: "v2.48.0" })
+      }
+      throw new Error(`unexpected: ${cmd} ${args.join(" ")}`)
+    })
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {})
+    try {
+      expect(main(["--simulate-tag", "v2.48.1", "--json"], run, { now: "2026-12-18T12:00:00Z" })).toBe(0)
+      const parsed = JSON.parse(logSpy.mock.calls.at(-1)[0])
+      expect(parsed.ok).toBe(true)
+      expect(parsed.simulated).toBe(true)
+      expect(parsed.tag).toBe("v2.48.1")
     } finally {
       logSpy.mockRestore()
     }

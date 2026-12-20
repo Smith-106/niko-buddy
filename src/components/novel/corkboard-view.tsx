@@ -285,9 +285,7 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
   const refresh = useCallback(() => setLocalVersion((v) => v + 1), [])
 
   const handleOpenChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 守卫：!project 已提前返回 */
-    if (!project) return
-    const path = await findChapterFileByNumber(project.path, chapterNumber)
+    const path = await findChapterFileByNumber(project!.path, chapterNumber)
     if (path) {
       setSelectedFile(path)
       onChapterOpened?.(path)
@@ -295,17 +293,16 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
   }, [onChapterOpened, project, setSelectedFile])
 
   const handleCreateScene = useCallback(async () => {
-    /* v8 ignore next -- 守卫：!project 已提前返回 */
-    if (!project) return
+    const projectPath = project!.path
     setBusyChapter(-1)
     setNotice(null)
     try {
-      const next = await getNextChapterNumber(project.path)
-      const chapterPath = `${project.path}/wiki/chapters/chapter-${String(next).padStart(3, "0")}.md`
+      const next = await getNextChapterNumber(projectPath)
+      const chapterPath = `${projectPath}/wiki/chapters/chapter-${String(next).padStart(3, "0")}.md`
       const title = t("novel.corkboard.newSceneTitle", { num: next, defaultValue: `第${next}章` })
       const content = ["---", "type: chapter", `title: "${title}"`, `chapter_number: ${next}`, "chapter_status: draft", "---", "", `# ${title}`, ""].join("\n")
       await writeFileAtomic(chapterPath, content)
-      invalidateChapterCache(project.path)
+      invalidateChapterCache(projectPath)
       setNotice(t("novel.corkboard.created", { num: next, defaultValue: `已创建 ${title}` }))
       refresh()
     } catch (err) {
@@ -317,18 +314,17 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
   }, [project, refresh, t])
 
   const handleDeleteChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 守卫：!project 已提前返回 */
-    if (!project) return
+    const projectPath = project!.path
     setBusyChapter(chapterNumber)
     setNotice(null)
     try {
-      const path = await findChapterFileByNumber(project.path, chapterNumber)
+      const path = await findChapterFileByNumber(projectPath, chapterNumber)
       if (!path) {
         setNotice(t("novel.corkboard.chapterNotFound", { num: chapterNumber, defaultValue: `未找到第${chapterNumber}章文件` }))
         return
       }
       await deleteFile(path)
-      invalidateChapterCache(project.path)
+      invalidateChapterCache(projectPath)
       setNotice(t("novel.corkboard.deleted", { num: chapterNumber, defaultValue: `已删除第${chapterNumber}章文件` }))
       setPendingDelete(null)
       refresh()
@@ -367,11 +363,9 @@ export function CorkboardView({ onChapterOpened }: CorkboardViewProps = {}) {
   }, [cards])
 
   const handleApplyDraft = useCallback(async () => {
-    /* v8 ignore next */
-    if (!project || !reorderDraft) return
-    const saved: CorkboardReorderDraft = { ...reorderDraft, status: "saved", updatedAt: new Date().toISOString() }
+    const saved: CorkboardReorderDraft = { ...reorderDraft!, status: "saved", updatedAt: new Date().toISOString() }
     try {
-      await saveCorkboardDraft(project.path, saved)
+      await saveCorkboardDraft(project!.path, saved)
       setReorderDraft(saved)
       setNotice(t("novel.corkboard.draftSaved", { defaultValue: "已保存排序草案至 .niko-buddy/corkboard-draft.json（正式章节未改写）" }))
     } catch (err) {

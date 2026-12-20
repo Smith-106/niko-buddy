@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { setupDomGlobals } from "@/test-helpers/component-test-utils"
-import type { CraftPresetDefinition, CraftPresetJournalEntry } from "@/lib/novel/craft-preset-applier"
-import type { UserSkill } from "@/lib/novel/skill-library"
+import type { CraftPresetDefinition, CraftPresetJournalEntry } from "@/lib/novel/skills/craft-preset-applier"
+import type { UserSkill } from "@/lib/novel/skills/skill-library"
 import type { NovelConfig } from "@/stores/wiki-store"
 import {
   NovelCraftPresetPanel,
@@ -81,7 +81,7 @@ vi.mock("react-i18next", () => ({
   }),
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/skills", () => ({
   BUILT_IN_CRAFT_PRESETS: [mocks.builtinPreset, mocks.secondPreset],
   applyCraftPresetToProject: mocks.applyCraftPresetToProject,
   computeMissingPresetSkills: mocks.computeMissingPresetSkills,

@@ -219,7 +219,7 @@ export async function enqueueIngest(
   const id = upsertQueuedIngestTask(projectId, sourcePath, folderContext)
   await saveQueue(currentProjectPath)
 
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
 
   return id
 }
@@ -244,7 +244,7 @@ export async function enqueueBatch(
   }
 
   await saveQueue(currentProjectPath)
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
 
   return ids
 }
@@ -261,7 +261,7 @@ export async function retryTask(taskId: string): Promise<void> {
   task.status = "pending"
   task.error = null
   await saveQueue(currentProjectPath)
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
 }
 
 /**
@@ -293,7 +293,7 @@ export async function cancelTask(taskId: string): Promise<void> {
   queue = queue.filter((t) => t.id !== taskId)
   await saveQueue(currentProjectPath)
 
-  processNext(currentProjectId)
+  void processNext(currentProjectId)
 }
 
 /**
@@ -472,7 +472,7 @@ export async function restoreQueue(
   const pending = queue.filter((t) => t.status === "pending").length
 
   if (pending > 0 || restored > 0) {
-    processNext(projectId)
+    void processNext(projectId)
   }
 }
 
@@ -532,7 +532,7 @@ async function processNext(projectId: string): Promise<void> {
     next.status = "failed"
     next.error = "Project not found in registry (was it deleted?)"
     await saveQueue(currentProjectPath)
-    processNext(projectId)
+    void processNext(projectId)
     return
   }
 
@@ -549,7 +549,7 @@ async function processNext(projectId: string): Promise<void> {
     next.error = "LLM not configured — set API key in Settings"
     processing = false
     await saveQueue(pp)
-    processNext(projectId)
+    void processNext(projectId)
     return
   }
 
@@ -604,5 +604,5 @@ async function processNext(projectId: string): Promise<void> {
   }
 
   processing = false
-  processNext(projectId)
+  void processNext(projectId)
 }

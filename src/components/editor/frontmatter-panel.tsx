@@ -285,72 +285,63 @@ function RelatedChip({
   )
 }
 
+const SOURCE_EXTENSION_ICONS: Record<string, typeof FileIcon> = {
+  pdf: FileTextIcon,
+  xlsx: FileSpreadsheet,
+  xls: FileSpreadsheet,
+  csv: FileSpreadsheet,
+  tsv: FileSpreadsheet,
+  ods: FileSpreadsheet,
+  json: FileJson,
+  jsonl: FileJson,
+  yaml: FileJson,
+  yml: FileJson,
+  ndjson: FileJson,
+  py: FileCode,
+  js: FileCode,
+  ts: FileCode,
+  tsx: FileCode,
+  jsx: FileCode,
+  rs: FileCode,
+  go: FileCode,
+  java: FileCode,
+  c: FileCode,
+  cpp: FileCode,
+  rb: FileCode,
+  php: FileCode,
+  png: FileImage,
+  jpg: FileImage,
+  jpeg: FileImage,
+  gif: FileImage,
+  webp: FileImage,
+  bmp: FileImage,
+  svg: FileImage,
+  mp4: Film,
+  webm: Film,
+  mov: Film,
+  avi: Film,
+  mkv: Film,
+  mp3: Music,
+  wav: Music,
+  ogg: Music,
+  flac: Music,
+  m4a: Music,
+  md: FileTextIcon,
+  mdx: FileTextIcon,
+  txt: FileTextIcon,
+  rtf: FileTextIcon,
+  html: FileTextIcon,
+  htm: FileTextIcon,
+  xml: FileTextIcon,
+  docx: FileTextIcon,
+  doc: FileTextIcon,
+  pptx: FileTextIcon,
+  ppt: FileTextIcon,
+}
+
 function iconForSource(name: string) {
-  /* v8 ignore next */
   const ext = name.split(".").pop()?.toLowerCase() ?? ""
-  switch (ext) {
-    case "pdf":
-      return FileTextIcon
-    case "xlsx":
-    case "xls":
-    case "csv":
-    case "tsv":
-    case "ods":
-      return FileSpreadsheet
-    case "json":
-    case "jsonl":
-    case "yaml":
-    case "yml":
-    case "ndjson":
-      return FileJson
-    case "py":
-    case "js":
-    case "ts":
-    case "tsx":
-    case "jsx":
-    case "rs":
-    case "go":
-    case "java":
-    case "c":
-    case "cpp":
-    case "rb":
-    case "php":
-      return FileCode
-    case "png":
-    case "jpg":
-    case "jpeg":
-    case "gif":
-    case "webp":
-    case "bmp":
-    case "svg":
-      return FileImage
-    case "mp4":
-    case "webm":
-    case "mov":
-    case "avi":
-    case "mkv":
-      return Film
-    case "mp3":
-    case "wav":
-    case "ogg":
-    case "flac":
-    case "m4a":
-      return Music
-    case "md":
-    case "mdx":
-    case "txt":
-    case "rtf":
-    case "html":
-    case "htm":
-    case "xml":
-    case "docx":
-    case "doc":
-    case "pptx":
-    case "ppt":
-      return FileTextIcon
-    default:
-      return FileIcon
-  }
+  return SOURCE_EXTENSION_ICONS[ext] ?? FileIcon
 }
 
 function stringValue(v: FrontmatterValue | undefined): string | null {

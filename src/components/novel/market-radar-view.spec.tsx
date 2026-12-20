@@ -33,8 +33,8 @@ const storeMocks = vi.hoisted(() => ({
   bumpDataVersion: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/export-kit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/export-kit")>()
   return {
     ...actual,
     loadMarketRadarStore: novelMocks.loadMarketRadarStore,

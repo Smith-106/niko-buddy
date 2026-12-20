@@ -1,15 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import {
-  MODULE_ATLAS,
-  aggregateHeat,
-  buildAtlasIndex,
-  heatTotals,
-  listUnwiredModules,
-  moduleLabel,
-  stageCoverage,
-  toHeatLog,
-} from "@/lib/novel"
+import { MODULE_ATLAS, aggregateHeat, buildAtlasIndex, heatTotals, listUnwiredModules, moduleLabel, stageCoverage, toHeatLog } from "@/lib/novel/tools"
 import { useModuleHeatStore } from "@/stores/module-heat-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import {

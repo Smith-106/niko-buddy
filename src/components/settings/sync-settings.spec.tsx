@@ -61,7 +61,7 @@ vi.mock("@/lib/device-id", async (importOriginal) => {
   return { ...actual, getDeviceId: mocks.getDeviceId }
 })
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/tools", () => ({
   DEFAULT_SYNC_ENABLED: false,
   SYNC_SCHEDULE_INTERVALS: [15, 30, 60],
   isSyncScheduleInterval: (value: number) => [15, 30, 60].includes(value),

@@ -2,19 +2,20 @@
   "schema": "anti-ai-thresholds/1.0",
   "corpus": {
     "human": 1035,
-    "ai": 139,
+    "ai": 400,
     "batches": [
       "20260821-001",
       "20260826-t01b1-human",
       "20260822-writing",
       "20260826-t01b2-ai",
-      "20260826-t01c-001"
+      "20260826-t01c-001",
+      "20260910-c1-ai"
     ],
-    "hash": "0b04f81f30d1"
+    "hash": "e7eae8eea114"
   },
   "thresholds": {
     "nGramOverlap": {
-      "min": 0.5
+      "min": 0.48
     },
     "sentenceEntropy": {
       "direction": "low",
@@ -26,21 +27,73 @@
     "paragraphLengthDist": {
       "shortThreshold": 0.2,
       "longThreshold": 0.2
+    },
+    "selfRepetition": {
+      "min": 0.25
+    }
+  },
+  "blockThresholds": {
+    "nGramOverlap": {
+      "min": 0.6
+    },
+    "sentenceEntropy": {
+      "direction": "low",
+      "bound": 0.7
+    },
+    "punctuationFingerprint": {
+      "min": 0.7
+    },
+    "paragraphLengthDist": {
+      "shortThreshold": 0.2,
+      "longThreshold": 0.2
+    },
+    "selfRepetition": {
+      "min": 0.28
     }
   },
   "metrics": {
     "combined": {
+      "fpr": 0.03961352657004831,
+      "fprK": 41,
+      "fprN": 1035,
+      "recall": 0.7175,
+      "recallK": 287,
+      "recallN": 400,
+      "minHits": 1,
+      "fprCiUpper": 0.05329871383491932,
+      "recallCiLower": 0.6714715471495262,
+      "calibratedFactors": [
+        "nGramOverlap",
+        "punctuationFingerprint",
+        "selfRepetition"
+      ],
+      "exportedCombinedFactors": [
+        "nGramOverlap",
+        "punctuationFingerprint",
+        "selfRepetition"
+      ],
+      "standaloneProductionFactors": []
+    },
+    "blockCombined": {
       "fpr": 0,
       "fprK": 0,
       "fprN": 1035,
-      "recall": 1,
-      "recallK": 139,
-      "recallN": 139
+      "recall": 0.02,
+      "recallK": 8,
+      "recallN": 400,
+      "minHits": 2,
+      "fprCiUpper": 0.003697965118069973,
+      "recallCiLower": 0.010168264597915496,
+      "calibratedFactors": [
+        "nGramOverlap",
+        "punctuationFingerprint",
+        "selfRepetition"
+      ]
     },
     "byFactor": {
       "nGramOverlap": {
-        "fpr": 0,
-        "recall": 1,
+        "fpr": 0.012560386473429951,
+        "recall": 0.6175,
         "fprZero": true
       },
       "sentenceEntropy": {
@@ -50,19 +103,24 @@
       },
       "punctuationFingerprint": {
         "fpr": 0,
-        "recall": 0.33093525179856115,
+        "recall": 0.055,
         "fprZero": true
       },
       "paragraphLengthDist": {
         "fpr": 0.1294685990338164,
         "recall": 0,
         "fprZero": false
+      },
+      "selfRepetition": {
+        "fpr": 0.030917874396135265,
+        "recall": 0.11,
+        "fprZero": true
       }
     }
   },
   "provenance": {
-    "date": "2026-09-06",
-    "gitCommit": "d7196e97",
-    "source": "real-corpus-1035-139"
+    "date": "2026-12-20",
+    "gitCommit": "dead7281",
+    "source": "real-corpus-1035-400"
   }
 }

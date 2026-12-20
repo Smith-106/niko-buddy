@@ -125,7 +125,7 @@ export interface CreateProjectDepthProfilePickerProps {
 }
 
 /** P1-1：新建小说项目开箱深度能力档位单选（与流派预设联动，默认一键 100% 激活核心写作能力）。 */
-export function CreateProjectDepthProfilePicker({
+function CreateProjectDepthProfilePicker({
   selected,
   recommendedId,
   onSelect,

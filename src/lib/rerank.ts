@@ -10,6 +10,7 @@ import { toErrorMessage } from "@/lib/utils"
 /** 分数语义 / provider 隔离枚举（互不混用原始分数尺度）。 */
 export const RANK_SCORE_PROVIDERS = {
   LOCAL_LEXICAL: "local_lexical",
+  LOCAL_HYBRID_SEMANTIC: "local_hybrid_semantic",
   DIRECT_HTTP: "direct_http",
   LLM_JSON: "llm_json",
   RRF_FALLBACK: "rrf_fallback",
@@ -24,6 +25,7 @@ export interface RerankCandidate {
   snippet: string
   source?: string
   path?: string
+  embedding?: number[]
 }
 
 interface RerankResponseItem {
@@ -52,6 +54,8 @@ export interface RerankOptions {
   localTimeoutMs?: number
   /** 强制仅使用本地文件探针（offlineMode 下强制为 true）。 */
   localFilesOnly?: boolean
+  /** 可选查询稠密向量（存在时触发本地混合语义+BM25 重排）。 */
+  queryEmbedding?: number[]
   /** DEF-048: 可选元信息回调，供上层感知 partial / degraded 回退状态而不改变 rerankCandidates 返回类型。 */
   onResultMeta?: (meta: Pick<RankedRerankResult<RerankCandidate>, "provider" | "partial" | "scoredCount" | "degraded">) => void
 }
@@ -199,7 +203,9 @@ async function runLocalRustRerank<T extends RerankCandidate>(
         snippet: c.snippet,
         source: c.source ?? null,
         path: c.path ?? null,
+        ...(c.embedding ? { embedding: c.embedding } : {}),
       })),
+      ...(options.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
       modelPath: options.localModelPath,
       timeoutMs: options.localTimeoutMs,
       localFilesOnly: offlineMode ? true : (options.localFilesOnly ?? true),
@@ -228,7 +234,10 @@ async function runLocalRustRerank<T extends RerankCandidate>(
     }
     return {
       candidates: finalCandidates,
-      provider: RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
+      provider:
+        resp.provider === RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC
+          ? RANK_SCORE_PROVIDERS.LOCAL_HYBRID_SEMANTIC
+          : RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
       partial: resp.partial,
       scoredCount: resp.scored_count,
       scoresById,
@@ -355,14 +364,59 @@ async function runLlmJsonRerank<T extends RerankCandidate>(
   }
 }
 
+function emitRerankResultMeta<T extends RerankCandidate>(
+  options: RerankOptions,
+  result: RankedRerankResult<T>,
+): RankedRerankResult<T> {
+  options.onResultMeta?.({
+    provider: result.provider,
+    partial: result.partial,
+    scoredCount: result.scoredCount,
+    degraded: result.degraded,
+  })
+  return result
+}
+
+function shouldUseLocalRustRerank(
+  options: RerankOptions,
+  rerankConfig: ReturnType<typeof getOptionalWikiState> extends infer S
+    ? S extends { rerankConfig?: infer R } ? R : undefined
+    : undefined,
+  tauriRuntime: boolean,
+  offlineMode: boolean,
+): boolean {
+  if (options.useLocalRustRerank === true) return true
+  return (
+    options.useLocalRustRerank !== false &&
+    tauriRuntime &&
+    (offlineMode || rerankConfig?.recipe === "local" || Boolean(options.localModelPath))
+  )
+}
+
+function buildRerankCacheSignature<T extends RerankCandidate>(
+  wantsLocalRust: boolean,
+  tauriRuntime: boolean,
+  query: string,
+  candidates: T[],
+  options: RerankOptions,
+): { cacheKey: string; candidatesKey: string } {
+  const modeTag = wantsLocalRust && tauriRuntime ? "local_rust" : "remote"
+  const qLen = options.queryEmbedding?.length ?? 0
+  const matchedEmbeds = qLen > 0
+    ? candidates.filter((c) => c.embedding?.length === qLen).length
+    : 0
+  const embedTag = qLen > 0 ? `q${qLen}:c${matchedEmbeds}` : "lex"
+  const candidatesKey = candidates.map((c) => c.path ?? c.title).join("|")
+  const cacheKey = `${modeTag}::${embedTag}::${query}::${candidatesKey}::${options.purpose ?? ""}::${options.topK ?? "all"}`
+  return { cacheKey, candidatesKey }
+}
+
 export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
   query: string,
   candidates: T[],
   options: RerankOptions = {},
 ): Promise<RankedRerankResult<T>> {
-  if (candidates.length <= 1) {
-    return buildRrfFallbackResult(candidates, options.topK)
-  }
+  if (candidates.length <= 1) return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK))
 
   const offlineMode = options.offlineMode ?? getOptionalWikiState()?.offlineMode ?? false
   const storeState = options.llmConfig && options.rerankConfig ? null : (getOptionalWikiState() ?? null)
@@ -370,17 +424,12 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
   const tauriRuntime = isTauri()
 
   if (options.useLocalRustRerank !== true && rerankConfig?.enabled === false) {
-    return buildRrfFallbackResult(candidates, options.topK)
+    return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK))
   }
 
-  const wantsLocalRust =
-    options.useLocalRustRerank === true ||
-    (options.useLocalRustRerank !== false &&
-      tauriRuntime &&
-      (offlineMode || rerankConfig?.recipe === "local" || Boolean(options.localModelPath)))
-
+  const wantsLocalRust = shouldUseLocalRustRerank(options, rerankConfig, tauriRuntime, offlineMode)
   if (offlineMode && !(wantsLocalRust && tauriRuntime)) {
-    return buildRrfFallbackResult(candidates, options.topK)
+    return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK))
   }
 
   const dataVersion = getOptionalWikiState()?.dataVersion ?? 0
@@ -389,16 +438,20 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     rerankCacheDataVersion = dataVersion
   }
 
-  const modeTag = wantsLocalRust && tauriRuntime ? "local_rust" : "remote"
-  const candidatesKey = candidates.map((c) => c.path ?? c.title).join("|")
-  const cacheKey = `${modeTag}::${query}::${candidatesKey}::${options.purpose ?? ""}::${options.topK ?? "all"}`
+  const { cacheKey, candidatesKey } = buildRerankCacheSignature(
+    wantsLocalRust,
+    tauriRuntime,
+    query,
+    candidates,
+    options,
+  )
   const cached = rerankCache.get(cacheKey)
   if (cached && Date.now() - cached.cachedAt < RERANK_CACHE_TTL_MS) {
     const cachedResult = cached.result as RankedRerankResult<T>
-    return {
+    return emitRerankResultMeta(options, {
       ...cachedResult,
       candidates: cachedResult.candidates.slice(0, options.topK ?? cachedResult.candidates.length),
-    }
+    })
   }
 
   const maxCandidates = rerankConfig?.maxCandidates ?? candidates.length
@@ -408,47 +461,19 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     const localResult = await runLocalRustRerank(query, candidates, candidateLimit, options, offlineMode)
     if (localResult) {
       writeCacheEntry(cacheKey, candidatesKey, localResult)
-      options.onResultMeta?.({
-        provider: localResult.provider,
-        partial: localResult.partial,
-        scoredCount: localResult.scoredCount,
-        degraded: localResult.degraded,
-      })
-      return localResult
+      return emitRerankResultMeta(options, localResult)
     }
-    const fallback = buildRrfFallbackResult(candidates, options.topK, true)
-    options.onResultMeta?.({
-      provider: fallback.provider,
-      partial: fallback.partial,
-      scoredCount: fallback.scoredCount,
-      degraded: fallback.degraded,
-    })
-    return fallback
+    return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK, true))
   }
 
   if (offlineMode) {
-    const fallback = buildRrfFallbackResult(candidates, options.topK)
-    options.onResultMeta?.({
-      provider: fallback.provider,
-      partial: fallback.partial,
-      scoredCount: fallback.scoredCount,
-      degraded: fallback.degraded,
-    })
-    return fallback
+    return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK))
   }
 
-  const rawLlmConfig = options.llmConfig ?? storeState!.llmConfig
-  const llmConfig = resolveDefaultModel(rawLlmConfig)
+  const llmConfig = resolveDefaultModel(options.llmConfig ?? storeState!.llmConfig)
   const modelConfig = rerankConfig ? resolveRerankModel(llmConfig, rerankConfig) : null
   if (!modelConfig) {
-    const fallback = buildRrfFallbackResult(candidates, options.topK)
-    options.onResultMeta?.({
-      provider: fallback.provider,
-      partial: fallback.partial,
-      scoredCount: fallback.scoredCount,
-      degraded: fallback.degraded,
-    })
-    return fallback
+    return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK))
   }
 
   const remoteResult = isRerankCapableEndpoint(modelConfig)
@@ -456,23 +481,10 @@ export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
     : await runLlmJsonRerank(modelConfig, query, candidates, candidateLimit, options)
 
   if (!remoteResult) {
-    const fallback = buildRrfFallbackResult(candidates, options.topK, true)
-    options.onResultMeta?.({
-      provider: fallback.provider,
-      partial: fallback.partial,
-      scoredCount: fallback.scoredCount,
-      degraded: fallback.degraded,
-    })
-    return fallback
+    return emitRerankResultMeta(options, buildRrfFallbackResult(candidates, options.topK, true))
   }
   writeCacheEntry(cacheKey, candidatesKey, remoteResult)
-  options.onResultMeta?.({
-    provider: remoteResult.provider,
-    partial: remoteResult.partial,
-    scoredCount: remoteResult.scoredCount,
-    degraded: remoteResult.degraded,
-  })
-  return remoteResult
+  return emitRerankResultMeta(options, remoteResult)
 }
 
 export async function rerankCandidates<T extends RerankCandidate>(

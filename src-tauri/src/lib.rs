@@ -167,6 +167,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
     app.manage(commands::codex_cli::CodexCliState::default());
     app.manage(commands::mcp_stdio::McpStdioState::default());
+    app.manage(commands::safe_http::SafeHttpState::default());
     app.manage(commands::cursor_cli::CursorProxyState::default());
     app.manage(commands::file_sync::FileSyncState::default());
     // G2a：手动 / 后台调度器状态（间隔触发 push/pull；全局开关关闭即停机）。
@@ -210,6 +211,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     app.manage(trusted_workspaces);
+    // D9.1：注册远程 MCP SSE/Streamable HTTP 服务端主动通知事件桥。
+    mcp_remote_sse::set_remote_notification_app_handle(app.handle().clone());
     // 启动增量/全量向量对账由前端 src/lib/embedding.ts 经 vector_run_startup_reconcile 携带真实 project_path 触发。
     Ok(())
 }
@@ -237,6 +240,9 @@ fn cleanup_on_exit(app: &tauri::AppHandle) {
     }
     if let Some(mcp_stdio) = app.try_state::<commands::mcp_stdio::McpStdioState>() {
         mcp_stdio.stop_sync();
+    }
+    if let Some(safe_http) = app.try_state::<commands::safe_http::SafeHttpState>() {
+        safe_http.stop_sync();
     }
     if let Some(cursor) = app.try_state::<commands::cursor_cli::CursorProxyState>() {
         cursor.stop_sync();
@@ -395,11 +401,8 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        // Rust-backed fetch so third-party LLM APIs that reject
-        // browser-origin headers via CORS preflight (MiniMax, Volcengine
-        // Ark's api/coding/v3, etc.) still work. Requests leave the app
-        // from Rust, never the webview.
-        .plugin(tauri_plugin_http::init())
+        // D4.3: All outbound HTTP is routed exclusively through DNS-pinned Rust
+        // `safe_http_request`; tauri-plugin-http is intentionally NOT loaded.
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
@@ -510,6 +513,7 @@ macro_rules! register_app_commands {
             snapshot_timemachine::snapshot_restore_atomic,
             commands::fs::read_file,
             commands::fs::write_file,
+            commands::fs::append_file,
             commands::fs::write_file_atomic,
             commands::fs::write_files_atomic,
             commands::fs::list_directory,
@@ -536,6 +540,9 @@ macro_rules! register_app_commands {
             commands::skill_bundle::skill_bundle_verify,
             commands::skill_bundle::skill_bundle_import,
             commands::skill_bundle::skill_bundle_list_installed,
+            commands::skill_bundle::skill_bundle_list_trusted_publishers,
+            commands::skill_bundle::skill_bundle_add_trusted_publisher,
+            commands::skill_bundle::skill_bundle_revoke_trusted_publisher,
             commands::skill_bundle::skill_bundle_mark_reviewed,
             commands::skill_bundle::skill_bundle_export_declarative_skill_md,
             commands::sync_target::sync_configure,
@@ -643,6 +650,8 @@ macro_rules! register_app_commands {
             canon::commands::canon_rerank_local,
             canon::commands::canon_upsert_entities,
             commands::web_fetch::safe_fetch_web_page,
+            commands::safe_http::safe_http_fetch,
+            commands::safe_http::safe_http_cancel,
             commands::reference_pack::reference_pack_inspect,
             commands::reference_pack::reference_pack_search,
             commands::wiki_fts::wiki_fts_rebuild,

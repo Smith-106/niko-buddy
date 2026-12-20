@@ -1023,87 +1023,86 @@ async function handleReferencePackOp(
   }
 }
 
+type StateOpDispatcher = (
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+) => Promise<StateResponse>
+
+const STATE_OP_DISPATCH_TABLE: Record<string, StateOpDispatcher> = {
+  schema: (p, d) => handleSettingsOp(p, d),
+  list: (p, d) => handleSettingsOp(p, d),
+  set: (p, d) => handleSettingsOp(p, d),
+  get: (p, d) => handleSettingsOp(p, d),
+  project: (p, d) => handleProjectAndChapterOp(p, d),
+  "project-activate": (p, d) => handleProjectAndChapterOp(p, d),
+  "project-state": (p, d) => handleProjectAndChapterOp(p, d),
+  "chapter-list": (p, d) => handleProjectAndChapterOp(p, d),
+  "chapter-read": (p, d) => handleProjectAndChapterOp(p, d),
+  "pipeline-start": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "pipeline-start-batch": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "director-advance": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "outline-generate": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "character-upsert": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "pipeline-status": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "director-check": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "outline-write": (p, d) => handlePipelineAndDirectorOp(p, d),
+  "draft-write": (p, d, f) => handleDraftOp(p, d, f),
+  "draft-list": (p, d, f) => handleDraftOp(p, d, f),
+  "draft-read": (p, d, f) => handleDraftOp(p, d, f),
+  "gate-check-mechanical": (p, d, f) => handleMechanicalGateOp(p, d, f),
+  "context-inspect": (p, d, f) => handleInspectionOp(p, d, f),
+  "context-inspect-start": (p, d, f) => handleInspectionOp(p, d, f),
+  "context-inspect-poll": (p, d, f) => handleInspectionOp(p, d, f),
+  "context-prepare-start": (p, d, f) => handleInspectionOp(p, d, f),
+  "context-prepare-poll": (p, d, f) => handleInspectionOp(p, d, f),
+  "workflow-next": (p, d, f) => handleWorkflowAndDraftOp(p, d, f),
+  "draft-patch": (p, d, f) => handleWorkflowAndDraftOp(p, d, f),
+  "draft-record-review": (p, d, f) => handleWorkflowAndDraftOp(p, d, f),
+  "rules-get": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "formal-path": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "foreshadowing-list": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "character-read": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "outline-read": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "style-exemplars": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "chapter-search": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "draft-diff": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "audit-longform-health": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "skills-list": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "skills-get": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "deduction-list": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "deduction-read": (p, d, f) => handleAtomicReadOp(p, d, f),
+  "director-upsert-world": (p, d) => handlePlanningWriteOp(p, d),
+  "director-commit-phase": (p, d) => handlePlanningWriteOp(p, d),
+  "rules-upsert-book-rules": (p, d) => handlePlanningWriteOp(p, d),
+  "compass-update": (p, d) => handlePlanningWriteOp(p, d),
+  "foreshadowing-upsert": (p, d) => handlePlanningWriteOp(p, d),
+  "subplot-upsert": (p, d) => handlePlanningWriteOp(p, d),
+  "workflow-settle-arc": (p, d) => handlePlanningWriteOp(p, d),
+  "steward-planning-read": (p, d) => handleStewardOp(p, d),
+  "steward-planning-write": (p, d) => handleStewardOp(p, d),
+  "steward-world-read": (p, d) => handleStewardOp(p, d),
+  "steward-world-write": (p, d) => handleStewardOp(p, d),
+  "steward-character-read": (p, d) => handleStewardOp(p, d),
+  "steward-character-write": (p, d) => handleStewardOp(p, d),
+  "steward-review-read": (p, d) => handleStewardOp(p, d),
+  "steward-review-write": (p, d) => handleStewardOp(p, d),
+  "steward-creative-read": (p, d) => handleStewardOp(p, d),
+  "steward-ops-read": (p, d) => handleStewardOp(p, d),
+  "steward-ops-write": (p, d) => handleStewardOp(p, d),
+  "steward-ui-navigate": (p, d) => handleStewardOp(p, d),
+  "reference-pack-inspect": (p, d) => handleReferencePackOp(p, d),
+  "reference-pack-search": (p, d) => handleReferencePackOp(p, d),
+}
+
 export async function dispatchStateRequest(
   payload: StateRequestPayload,
   deps: StateBridgeDeps,
   fallbackListDrafts: DraftLister,
 ): Promise<StateResponse> {
-  switch (payload.op) {
-    case "schema":
-    case "list":
-    case "set":
-    case "get":
-      return handleSettingsOp(payload, deps)
-    case "project":
-    case "project-activate":
-    case "project-state":
-    case "chapter-list":
-    case "chapter-read":
-      return handleProjectAndChapterOp(payload, deps)
-    case "pipeline-start":
-    case "pipeline-start-batch":
-    case "director-advance":
-    case "outline-generate":
-    case "character-upsert":
-    case "pipeline-status":
-    case "director-check":
-    case "outline-write":
-      return handlePipelineAndDirectorOp(payload, deps)
-    case "draft-write":
-    case "draft-list":
-    case "draft-read":
-      return handleDraftOp(payload, deps, fallbackListDrafts)
-    case "gate-check-mechanical":
-      return handleMechanicalGateOp(payload, deps, fallbackListDrafts)
-    case "context-inspect":
-    case "context-inspect-start":
-    case "context-inspect-poll":
-    case "context-prepare-start":
-    case "context-prepare-poll":
-      return handleInspectionOp(payload, deps, fallbackListDrafts)
-    case "workflow-next":
-    case "draft-patch":
-    case "draft-record-review":
-      return handleWorkflowAndDraftOp(payload, deps, fallbackListDrafts)
-    case "rules-get":
-    case "formal-path":
-    case "foreshadowing-list":
-    case "character-read":
-    case "outline-read":
-    case "style-exemplars":
-    case "chapter-search":
-    case "draft-diff":
-    case "audit-longform-health":
-    case "skills-list":
-    case "skills-get":
-    case "deduction-list":
-    case "deduction-read":
-      return handleAtomicReadOp(payload, deps, fallbackListDrafts)
-    case "director-upsert-world":
-    case "director-commit-phase":
-    case "rules-upsert-book-rules":
-    case "compass-update":
-    case "foreshadowing-upsert":
-    case "subplot-upsert":
-    case "workflow-settle-arc":
-      return handlePlanningWriteOp(payload, deps)
-    case "steward-planning-read":
-    case "steward-planning-write":
-    case "steward-world-read":
-    case "steward-world-write":
-    case "steward-character-read":
-    case "steward-character-write":
-    case "steward-review-read":
-    case "steward-review-write":
-    case "steward-creative-read":
-    case "steward-ops-read":
-    case "steward-ops-write":
-    case "steward-ui-navigate":
-      return handleStewardOp(payload, deps)
-    case "reference-pack-inspect":
-    case "reference-pack-search":
-      return handleReferencePackOp(payload, deps)
-    default:
-      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  const dispatcher = STATE_OP_DISPATCH_TABLE[payload.op]
+  if (!dispatcher) {
+    return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
   }
+  return dispatcher(payload, deps, fallbackListDrafts)
 }

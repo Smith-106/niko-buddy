@@ -8,7 +8,7 @@
  * both `vault::` and `enc::v1::` entries.
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { isTauri } from "@/lib/platform"
 import {
   decryptString,
@@ -23,6 +23,69 @@ import { logger, toErrorMessage } from "@/lib/utils"
 const VAULT_LLM_KEY_PREFIX = "llm-key:"
 
 export { VAULT_REF_PREFIX, isVaultRef }
+
+export interface VaultDegradationState {
+  degraded: boolean
+  reason: string | null
+  failedKeyCount: number
+  lastDegradedAt: string | null
+}
+
+type VaultDegradationListener = (state: VaultDegradationState) => void
+
+let vaultDegradationState: VaultDegradationState = {
+  degraded: false,
+  reason: null,
+  failedKeyCount: 0,
+  lastDegradedAt: null,
+}
+
+const vaultDegradationListeners = new Set<VaultDegradationListener>()
+
+function notifyVaultDegradationListeners(): void {
+  const snapshot: VaultDegradationState = { ...vaultDegradationState }
+  for (const listener of vaultDegradationListeners) {
+    try {
+      listener(snapshot)
+    } catch (err) {
+      logger.warn("credential-ref", "vault degradation listener threw", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
+}
+
+export function getVaultDegradationState(): VaultDegradationState {
+  return { ...vaultDegradationState }
+}
+
+export function subscribeVaultDegradation(listener: VaultDegradationListener): () => void {
+  vaultDegradationListeners.add(listener)
+  return () => {
+    vaultDegradationListeners.delete(listener)
+  }
+}
+
+export function clearVaultDegradationState(): void {
+  if (!vaultDegradationState.degraded && vaultDegradationState.failedKeyCount === 0) return
+  vaultDegradationState = {
+    degraded: false,
+    reason: null,
+    failedKeyCount: 0,
+    lastDegradedAt: null,
+  }
+  notifyVaultDegradationListeners()
+}
+
+function recordVaultDegradation(reason: string): void {
+  vaultDegradationState = {
+    degraded: true,
+    reason,
+    failedKeyCount: vaultDegradationState.failedKeyCount + 1,
+    lastDegradedAt: new Date().toISOString(),
+  }
+  notifyVaultDegradationListeners()
+}
 
 /** Sanitize a single key segment into `[A-Za-z0-9._-]` accepted by `credential_vault::account_for`. */
 export function sanitizeVaultSegment(segment: string): string {
@@ -45,7 +108,7 @@ export function buildVaultSecretKey(storeKey: string, fieldPath: string): string
 export async function isOsVaultAvailable(): Promise<boolean> {
   if (!isTauri()) return false
   try {
-    return Boolean(await invoke<boolean>("vault_status"))
+    return Boolean(await invokeTyped("vault_status"))
   } catch {
     return false
   }
@@ -58,14 +121,24 @@ async function storeSecretWithFallback(
 ): Promise<string> {
   if (vaultAvailable) {
     try {
-      await invoke<string>("vault_put_secret", { key: vaultKey, secret: plaintext })
+      await invokeTyped("vault_put_secret", { key: vaultKey, secret: plaintext })
       return `${VAULT_REF_PREFIX}${vaultKey}`
     } catch (err) {
+      const detail = toErrorMessage(err)
+      logger.warn("credential-ref", "vault_put_secret failed, falling back to enc::v2 encryption", {
+        vaultKey,
+        error: detail,
+      })
       console.warn(
         "[credential-ref] vault_put_secret failed, falling back to device-bound encryption:",
-        toErrorMessage(err),
+        detail,
       )
+      recordVaultDegradation(detail)
     }
+  } else if (isTauri()) {
+    const detail = "OS keyring unavailable; stored with device-bound enc::v2 fallback"
+    logger.warn("credential-ref", detail, { vaultKey })
+    recordVaultDegradation(detail)
   }
   return encryptString(plaintext)
 }
@@ -109,7 +182,7 @@ async function sealWalk<T>(
         if (vaultAvailable) {
           const vaultKey = buildVaultSecretKey(storeKey, nextPath)
           try {
-            await invoke<boolean>("vault_delete_secret", {
+            await invokeTyped("vault_delete_secret", {
               key: vaultKey,
             })
           } catch (err) {
@@ -165,13 +238,18 @@ async function resolveApiKeyString(rawVal: string): Promise<string> {
     const vaultKey = rawVal.slice(VAULT_REF_PREFIX.length)
     if (!vaultKey || !isTauri()) return ""
     try {
-      return (await invoke<string | null>("vault_get_secret", { key: vaultKey })) ?? ""
+      return (await invokeTyped("vault_get_secret", { key: vaultKey })) ?? ""
     } catch (err) {
-      console.warn("[credential-ref] vault_get_secret failed:", toErrorMessage(err))
+      const detail = toErrorMessage(err)
+      console.warn("[credential-ref] vault_get_secret failed:", detail)
+      recordVaultDegradation(`vault-read-failed: ${detail}`)
       return ""
     }
   }
   if (isEncrypted(rawVal)) {
+    if (isTauri()) {
+      recordVaultDegradation("persisted-enc-fallback")
+    }
     try {
       return await decryptString(rawVal)
     } catch (err) {
@@ -258,11 +336,12 @@ export async function migrateConfigSecrets<T>(
   raw: T,
   storeKey: string,
   vaultAvailable: boolean,
-): Promise<{ changed: boolean; value: T }> {
+): Promise<{ changed: boolean; value: T; failedCount: number }> {
   if (!hasUnmigratedSecrets(raw, vaultAvailable)) {
-    return { changed: false, value: raw }
+    return { changed: false, value: raw, failedCount: 0 }
   }
   let changed = false
+  let failedCount = 0
 
   async function walk<U>(node: U, pathPrefix: string): Promise<U> {
     if (node === null || node === undefined || typeof node !== "object") return node
@@ -285,18 +364,25 @@ export async function migrateConfigSecrets<T>(
             const plaintext = await decryptString(val)
             if (!plaintext) continue
             const vaultKey = buildVaultSecretKey(storeKey, nextPath)
-            await invoke<string>("vault_put_secret", { key: vaultKey, secret: plaintext })
+            await invokeTyped("vault_put_secret", { key: vaultKey, secret: plaintext })
             out[key] = `${VAULT_REF_PREFIX}${vaultKey}`
             changed = true
           } catch (err) {
+            const detail = toErrorMessage(err)
+            failedCount += 1
+            recordVaultDegradation(detail)
             console.warn(
               "[credential-ref] keeping legacy encrypted secret after migration failure:",
-              toErrorMessage(err),
+              detail,
             )
           }
         } else {
           const vaultKey = buildVaultSecretKey(storeKey, nextPath)
-          out[key] = await storeSecretWithFallback(vaultKey, val, vaultAvailable)
+          const stored = await storeSecretWithFallback(vaultKey, val, vaultAvailable)
+          if (vaultAvailable && !isVaultRef(stored)) {
+            failedCount += 1
+          }
+          out[key] = stored
           changed = true
         }
       } else if (typeof val === "object" && val !== null) {
@@ -307,5 +393,5 @@ export async function migrateConfigSecrets<T>(
   }
 
   const nextVal = await walk(raw, "")
-  return { changed, value: nextVal }
+  return { changed, value: nextVal, failedCount }
 }

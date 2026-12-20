@@ -16,7 +16,7 @@ Object.defineProperty(globalThis, "localStorage", {
   },
 })
 
-const { runAutonomousNovelIncubator } = await import("../src/lib/novel/autonomous-incubator.ts")
+const { runAutonomousNovelIncubator } = await import("../src/lib/novel/control-plane/autonomous-incubator.ts")
 const projectPath = "C:/QM-BOOK/身体都是租的，你让我修仙？"
 const state = JSON.parse(readFileSync("C:/Users/niko/AppData/Roaming/com.niko-buddy.app/app-state.json", "utf8")) as { llmConfig?: LlmConfig }
 const llmConfig = await decryptApiKeysInObject(state.llmConfig)

@@ -5,7 +5,7 @@
  * 与 Vitest 同源直引，避免传递引入路径别名依赖。
  */
 
-import { slopScore } from "../../src/lib/novel/mechanical-slop-core"
+import { slopScore } from "../../src/lib/novel/de-ai/mechanical-slop-core"
 
 export interface BinocularsContrastOptions {
   windowSize?: number

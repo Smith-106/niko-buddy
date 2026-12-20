@@ -194,7 +194,7 @@ fn apply_cursor_proxy_chat_only_env(cmd: &mut Command) {
 /// profile *after* `cmd.env` is applied, so a profile `export CURSOR_BRIDGE_MODE=agent`
 /// (or a `cd`) would win. Re-assert host/port, the chat-only env and the cwd
 /// inside the command itself, after profile sourcing.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 fn unix_proxy_cmdline(
     launcher: &str,
     extra_args: &[String],
@@ -613,7 +613,7 @@ fn apply_cursor_auth_env(cmd: &mut Command) {
     apply_cursor_auth_env_values(cmd, &values);
 }
 
-#[allow(dead_code)] // 68 号 E1：预留 shell 引用（调用链经 cursor_proxy_ensure 仅在部分平台编译）
+#[cfg(any(unix, test))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }

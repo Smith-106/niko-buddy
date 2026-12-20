@@ -5,8 +5,8 @@ const mocks = vi.hoisted(() => ({
   cleanGeneratedChapterContentForSave: vi.fn((s: string) => s.trim()),
 }))
 
-vi.mock("@/lib/novel/agent-parser", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/agent-parser")>()
+vi.mock("@/lib/novel/agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/agent")>()
   return {
     ...actual,
       parseAgentResponse: mocks.parseAgentResponse,
@@ -14,12 +14,11 @@ vi.mock("@/lib/novel/agent-parser", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-content-cleanup", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-content-cleanup")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
-      cleanGeneratedChapterContentForSave: mocks.cleanGeneratedChapterContentForSave,
-    
+    cleanGeneratedChapterContentForSave: mocks.cleanGeneratedChapterContentForSave,
   }
 })
 

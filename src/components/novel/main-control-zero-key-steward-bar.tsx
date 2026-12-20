@@ -4,7 +4,7 @@
 import { useCallback, useState } from "react"
 import type { TFunction } from "i18next"
 import { Activity, CheckCircle2, Database, FileCheck2, ListChecks, Loader2, X } from "lucide-react"
-import { listChapterDrafts, readDraftChapterNumber } from "@/lib/novel"
+import { listChapterDrafts, readDraftChapterNumber } from "@/lib/novel/chapter"
 import { runMechanicalGateForMcp } from "@/lib/mcp/mechanical-gate"
 import { runStewardBridgeRequest } from "@/lib/mcp/steward-bridge"
 import { logger, toErrorMessage } from "@/lib/utils"

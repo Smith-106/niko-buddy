@@ -114,6 +114,47 @@ function isErrorSseEventType(sseEventType?: string): boolean {
  * OpenAI Chat / Compatible / Gemini (`error` 对象及数组包裹), OpenAI Responses API
  * (`response.failed` / `response.error` / `response.status === "failed"`), 以及 SSE `event: error` 行。
  */
+function extractInlineErrorField(obj: Record<string, unknown>): string | null {
+  if (obj.error === undefined || obj.error === null || obj.error === false) return null
+  if (typeof obj.error === "string") {
+    const msg = extractNonEmptyString(obj.error)
+    if (!msg) return null
+    const extra = formatErrorCode(obj.code) ?? extractNonEmptyString(obj.type) ?? undefined
+    return extra && extra !== "error" ? `SSE stream error (${extra}): ${msg}` : `SSE stream error: ${msg}`
+  }
+  if (typeof obj.error === "object" && !Array.isArray(obj.error)) {
+    return formatStructuredErrorObject(obj.error as Record<string, unknown>) ?? "SSE stream error: upstream error payload"
+  }
+  return null
+}
+
+function extractResponseFailureError(
+  obj: Record<string, unknown>,
+  objType: string | undefined,
+): string | null {
+  const responseObj =
+    obj.response && typeof obj.response === "object" && !Array.isArray(obj.response)
+      ? (obj.response as Record<string, unknown>)
+      : null
+  const isResponseFailed =
+    objType === "response.failed" ||
+    objType === "response.error" ||
+    extractNonEmptyString(responseObj?.status)?.toLowerCase() === "failed"
+  if (!isResponseFailed) return null
+  const tag = objType ?? "response.failed"
+  const respErr = responseObj?.error
+  if (respErr && typeof respErr === "object" && !Array.isArray(respErr)) {
+    return formatStructuredErrorObject(respErr as Record<string, unknown>, tag) ?? `SSE stream error (${tag})`
+  }
+  if (typeof respErr === "string" && respErr.trim()) return `SSE stream error (${tag}): ${respErr.trim()}`
+  const incompleteReason =
+    responseObj?.incomplete_details && typeof responseObj.incomplete_details === "object"
+      ? extractNonEmptyString((responseObj.incomplete_details as Record<string, unknown>).reason)
+      : null
+  if (incompleteReason) return `SSE stream error (${tag}): ${incompleteReason}`
+  return formatStructuredErrorObject(obj, tag) ?? `SSE stream error (${tag})`
+}
+
 export function extractSseErrorEvent(parsed: unknown, sseEventType?: string): string | null {
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
@@ -127,79 +168,31 @@ export function extractSseErrorEvent(parsed: unknown, sseEventType?: string): st
 
   const errorEvent = isErrorSseEventType(sseEventType)
   const normalizedEvent = sseEventType?.trim().toLowerCase()
-
   if (!parsed || typeof parsed !== "object") {
     if (!errorEvent) return null
     const text = extractNonEmptyString(parsed)
-    return text
-      ? `SSE stream error (${normalizedEvent}): ${text}`
-      : `SSE stream error (${normalizedEvent})`
+    return text ? `SSE stream error (${normalizedEvent}): ${text}` : `SSE stream error (${normalizedEvent})`
   }
 
   const obj = parsed as Record<string, unknown>
-
-  if (obj.error !== undefined && obj.error !== null && obj.error !== false) {
-    if (typeof obj.error === "string") {
-      const msg = extractNonEmptyString(obj.error)
-      if (msg) {
-        const extra = formatErrorCode(obj.code) ?? extractNonEmptyString(obj.type) ?? undefined
-        return extra && extra !== "error" ? `SSE stream error (${extra}): ${msg}` : `SSE stream error: ${msg}`
-      }
-    } else if (typeof obj.error === "object" && !Array.isArray(obj.error)) {
-      return formatStructuredErrorObject(obj.error as Record<string, unknown>)
-        ?? "SSE stream error: upstream error payload"
-    }
-  }
+  const inlineError = extractInlineErrorField(obj)
+  if (inlineError) return inlineError
 
   const objType = extractNonEmptyString(obj.type)?.toLowerCase()
-  if (objType === "error") {
-    return formatStructuredErrorObject(obj, "error") ?? "SSE stream error (error)"
+  if (objType === "error") return formatStructuredErrorObject(obj, "error") ?? "SSE stream error (error)"
+
+  const responseFailure = extractResponseFailureError(obj, objType)
+  if (responseFailure) return responseFailure
+
+  if (!errorEvent) return null
+  const formatted = formatStructuredErrorObject(obj, normalizedEvent)
+  if (formatted) return formatted
+  try {
+    return `SSE stream error (${normalizedEvent}): ${JSON.stringify(obj).slice(0, 300)}`
+  } catch (err) {
+    console.warn("[llm-stream-parsers] failed to serialize SSE error payload:", err instanceof Error ? err.message : String(err))
+    return `SSE stream error (${normalizedEvent})`
   }
-
-  const responseObj =
-    obj.response && typeof obj.response === "object" && !Array.isArray(obj.response)
-      ? (obj.response as Record<string, unknown>)
-      : null
-  const isResponseFailed =
-    objType === "response.failed" ||
-    objType === "response.error" ||
-    extractNonEmptyString(responseObj?.status)?.toLowerCase() === "failed"
-
-  if (isResponseFailed) {
-    const tag = objType ?? "response.failed"
-    const respErr = responseObj?.error
-    if (respErr && typeof respErr === "object" && !Array.isArray(respErr)) {
-      return formatStructuredErrorObject(respErr as Record<string, unknown>, tag)
-        ?? `SSE stream error (${tag})`
-    }
-    if (typeof respErr === "string" && respErr.trim()) {
-      return `SSE stream error (${tag}): ${respErr.trim()}`
-    }
-    const incompleteReason =
-      responseObj?.incomplete_details && typeof responseObj.incomplete_details === "object"
-        ? extractNonEmptyString((responseObj.incomplete_details as Record<string, unknown>).reason)
-        : null
-    if (incompleteReason) {
-      return `SSE stream error (${tag}): ${incompleteReason}`
-    }
-    return formatStructuredErrorObject(obj, tag) ?? `SSE stream error (${tag})`
-  }
-
-  if (errorEvent) {
-    const formatted = formatStructuredErrorObject(obj, normalizedEvent)
-    if (formatted) return formatted
-    try {
-      return `SSE stream error (${normalizedEvent}): ${JSON.stringify(obj).slice(0, 300)}`
-    } catch (err) {
-      console.warn(
-        "[llm-stream-parsers] failed to serialize SSE error payload:",
-        err instanceof Error ? err.message : String(err),
-      )
-      return `SSE stream error (${normalizedEvent})`
-    }
-  }
-
-  return null
 }
 
 export function createSseStreamTracker(): SseStreamTracker {

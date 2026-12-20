@@ -10,6 +10,8 @@ import { CliProbeStrip } from "./cli-probe-strip"
 import { ClaudeCliFailoverCard, PresetRow } from "./llm-provider-widgets"
 import { CustomProviderCards } from "./custom-provider-cards"
 import { LlmCacheStatsCard } from "../llm-cache-stats-card"
+import { VaultStatusBanner } from "./vault-status-banner"
+import { migrateAllSecretsToVault } from "@/lib/project-store"
 import { toErrorMessage } from "@/lib/utils"
 import { useDebouncedPersist } from "@/hooks/use-debounced-persist"
 
@@ -53,9 +55,55 @@ function buildLegacyAntigravityClearPlan(params: {
   }
 }
 
-export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolean } = {}) {
+function AntigravityMigrationCard(props: {
+  hasLegacyConfig: boolean
+  hasProject: boolean
+  onOpenAcp: () => void
+  onOpenMcp: () => void
+  onClearLegacy: () => void
+}) {
   const { t } = useTranslation()
-  const project = useWikiStore((s) => s.project)
+  const { hasLegacyConfig, hasProject, onOpenAcp, onOpenMcp, onClearLegacy } = props
+  const reqTitle = !hasProject ? t("settings.sections.llm.antigravityGuide.requiresProject") : undefined
+  if (hasLegacyConfig) {
+    return (
+      <div role="status" data-testid="antigravity-legacy-migration-banner" className="rounded-lg border border-warning/50 bg-warning/10 p-4 space-y-2">
+        <div className="text-sm font-semibold">{t("settings.sections.llm.antigravityMigration.title")}</div>
+        <p className="text-xs text-muted-foreground">{t("settings.sections.llm.antigravityMigration.description")}</p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button type="button" disabled={!hasProject} title={reqTitle} data-testid="antigravity-migration-open-acp" onClick={onOpenAcp} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
+            {t("settings.sections.llm.antigravityMigration.openAcp")}
+          </button>
+          <button type="button" disabled={!hasProject} title={reqTitle} data-testid="antigravity-migration-open-mcp" onClick={onOpenMcp} className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50">
+            {t("settings.sections.llm.antigravityMigration.openMcp")}
+          </button>
+          <button type="button" data-testid="antigravity-migration-clear" onClick={onClearLegacy} className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent">
+            {t("settings.sections.llm.antigravityMigration.clearLegacy")}
+          </button>
+        </div>
+        {!hasProject && <p data-testid="antigravity-migration-requires-project-hint" className="text-xs text-muted-foreground">{t("settings.sections.llm.antigravityGuide.requiresProject")}</p>}
+      </div>
+    )
+  }
+  return (
+    <div role="region" aria-label={t("settings.sections.llm.antigravityGuide.title")} data-testid="antigravity-subscription-info-card" className="rounded-lg border border-border/60 bg-muted/20 p-4 space-y-2">
+      <div className="text-sm font-semibold">{t("settings.sections.llm.antigravityGuide.title")}</div>
+      <p className="text-xs text-muted-foreground">{t("settings.sections.llm.antigravityGuide.description")}</p>
+      <div className="flex flex-wrap gap-2 pt-1">
+        <button type="button" disabled={!hasProject} title={reqTitle} data-testid="antigravity-guide-open-acp" onClick={onOpenAcp} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
+          {t("settings.sections.llm.antigravityGuide.openAcp")}
+        </button>
+        <button type="button" disabled={!hasProject} title={reqTitle} data-testid="antigravity-guide-open-mcp" onClick={onOpenMcp} className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50">
+          {t("settings.sections.llm.antigravityGuide.openMcp")}
+        </button>
+      </div>
+      {!hasProject && <p data-testid="antigravity-guide-requires-project-hint" className="text-xs text-muted-foreground">{t("settings.sections.llm.antigravityGuide.requiresProject")}</p>}
+    </div>
+  )
+}
+
+function useLlmProviderPersistence() {
+  const { t } = useTranslation()
   const providerConfigs = useWikiStore((s) => s.providerConfigs)
   const setProviderConfigs = useWikiStore((s) => s.setProviderConfigs)
   const activePresetId = useWikiStore((s) => s.activePresetId)
@@ -66,47 +114,10 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
   const setAiChatModel = useWikiStore((s) => s.setAiChatModel)
   const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel)
   const setDefaultLlmModel = useWikiStore((s) => s.setDefaultLlmModel)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
 
-  const legacyAntigravityOverride = providerConfigs["antigravity-cli"]
-  const hasLegacyAntigravityConfig =
-    llmConfig.provider === "antigravity-cli" ||
-    activePresetId === "antigravity-cli" ||
-    legacyAntigravityOverride?.enabled === true ||
-    (legacyAntigravityOverride?.savedModels?.length ?? 0) > 0 ||
-    (typeof aiChatModel === "string" && aiChatModel.startsWith("antigravity-cli/")) ||
-    (typeof defaultLlmModel === "string" && defaultLlmModel.startsWith("antigravity-cli/"))
-
-  function dismissLegacyAntigravityConfig() {
-    const plan = buildLegacyAntigravityClearPlan({ providerConfigs, activePresetId, llmConfig, aiChatModel, defaultLlmModel })
-    setProviderConfigs(plan.nextConfigs)
-    setActivePresetId(plan.nextActive)
-    if (plan.clearedLlm) setLlmConfig(plan.clearedLlm)
-    if (plan.shouldClearChatModel) setAiChatModel("")
-    if (plan.shouldClearDefaultModel) setDefaultLlmModel("")
-    persist(plan.nextConfigs, plan.nextActive)
-      .then(async () => {
-        if (plan.clearedLlm || plan.shouldClearChatModel || plan.shouldClearDefaultModel) {
-          const { saveLlmConfig, saveAiChatModel, saveDefaultLlmModel } = await import("@/lib/project-store")
-          if (plan.clearedLlm) await saveLlmConfig(plan.clearedLlm)
-          if (plan.shouldClearChatModel) await saveAiChatModel("")
-          if (plan.shouldClearDefaultModel) await saveDefaultLlmModel("")
-        }
-      })
-      .catch((err) => {
-        toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
-      })
-  }
-
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [savedId, setSavedId] = useState<string | null>(null)
   const savedIdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (savedIdTimer.current !== null) clearTimeout(savedIdTimer.current) }, [])
-
-  function toggleExpand(id: string) {
-    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
-  }
 
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve())
 
@@ -147,7 +158,6 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     setProviderConfigs(next)
     if (nextActive !== activePresetId) setActivePresetId(nextActive)
     debouncedPersist.schedule({ configs: next, active: nextActive })
-    // If this preset is active, refresh the resolved LlmConfig live.
     if (id === nextActive) {
       setLlmConfig(resolveConfig(preset, merged, llmConfig))
     }
@@ -174,6 +184,69 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
     enqueuePersist(next, nextActive)
   }
 
+  function dismissLegacyAntigravityConfig() {
+    const plan = buildLegacyAntigravityClearPlan({ providerConfigs, activePresetId, llmConfig, aiChatModel, defaultLlmModel })
+    setProviderConfigs(plan.nextConfigs)
+    setActivePresetId(plan.nextActive)
+    if (plan.clearedLlm) setLlmConfig(plan.clearedLlm)
+    if (plan.shouldClearChatModel) setAiChatModel("")
+    if (plan.shouldClearDefaultModel) setDefaultLlmModel("")
+    persist(plan.nextConfigs, plan.nextActive)
+      .then(async () => {
+        if (plan.clearedLlm || plan.shouldClearChatModel || plan.shouldClearDefaultModel) {
+          const { saveLlmConfig, saveAiChatModel, saveDefaultLlmModel } = await import("@/lib/project-store")
+          if (plan.clearedLlm) await saveLlmConfig(plan.clearedLlm)
+          if (plan.shouldClearChatModel) await saveAiChatModel("")
+          if (plan.shouldClearDefaultModel) await saveDefaultLlmModel("")
+        }
+      })
+      .catch((err) => {
+        toast.error(t("settings.sections.llm.saveFailed", { message: toErrorMessage(err) }))
+      })
+  }
+
+  const legacyAntigravityOverride = providerConfigs["antigravity-cli"]
+  const hasLegacyAntigravityConfig =
+    llmConfig.provider === "antigravity-cli" ||
+    activePresetId === "antigravity-cli" ||
+    legacyAntigravityOverride?.enabled === true ||
+    (legacyAntigravityOverride?.savedModels?.length ?? 0) > 0 ||
+    (typeof aiChatModel === "string" && aiChatModel.startsWith("antigravity-cli/")) ||
+    (typeof defaultLlmModel === "string" && defaultLlmModel.startsWith("antigravity-cli/"))
+
+  return {
+    providerConfigs,
+    activePresetId,
+    savedId,
+    hasLegacyAntigravityConfig,
+    persist,
+    updateOverride,
+    toggleEnabled,
+    dismissLegacyAntigravityConfig,
+  }
+}
+
+export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolean } = {}) {
+  const { t } = useTranslation()
+  const project = useWikiStore((s) => s.project)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+  const {
+    providerConfigs,
+    activePresetId,
+    savedId,
+    hasLegacyAntigravityConfig,
+    persist,
+    updateOverride,
+    toggleEnabled,
+    dismissLegacyAntigravityConfig,
+  } = useLlmProviderPersistence()
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+
+  function toggleExpand(id: string) {
+    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
   return (
     <div className="w-full min-w-0 space-y-6">
       {!hideHeader && (
@@ -184,6 +257,16 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
           </p>
         </div>
       )}
+
+      <VaultStatusBanner
+        onRetryMigrate={async () => {
+          await persist(providerConfigs, activePresetId)
+          const report = await migrateAllSecretsToVault()
+          if (report.failedCount > 0) {
+            throw new Error(`vault migration incomplete (${report.failedCount} key(s) failed)`)
+          }
+        }}
+      />
 
       {!project && (
         <div
@@ -201,102 +284,13 @@ export function LlmProviderSection({ hideHeader = false }: { hideHeader?: boolea
       )}
 
       {/* 合规迁移引导：检测到旧版 antigravity-cli 配置时显式提示，不静默失败 */}
-      {hasLegacyAntigravityConfig ? (
-        <div
-          role="status"
-          data-testid="antigravity-legacy-migration-banner"
-          className="rounded-lg border border-warning/50 bg-warning/10 p-4 space-y-2"
-        >
-          <div className="text-sm font-semibold">
-            {t("settings.sections.llm.antigravityMigration.title")}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {t("settings.sections.llm.antigravityMigration.description")}
-          </p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              disabled={!project}
-              title={!project ? t("settings.sections.llm.antigravityGuide.requiresProject") : undefined}
-              data-testid="antigravity-migration-open-acp"
-              onClick={() => setActiveView("antigravityAcp")}
-              className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t("settings.sections.llm.antigravityMigration.openAcp")}
-            </button>
-            <button
-              type="button"
-              disabled={!project}
-              title={!project ? t("settings.sections.llm.antigravityGuide.requiresProject") : undefined}
-              data-testid="antigravity-migration-open-mcp"
-              onClick={() => setActiveSettingsCategory("external-control")}
-              className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t("settings.sections.llm.antigravityMigration.openMcp")}
-            </button>
-            <button
-              type="button"
-              data-testid="antigravity-migration-clear"
-              onClick={() => dismissLegacyAntigravityConfig()}
-              className="rounded-md border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
-            >
-              {t("settings.sections.llm.antigravityMigration.clearLegacy")}
-            </button>
-          </div>
-          {!project && (
-            <p
-              data-testid="antigravity-migration-requires-project-hint"
-              className="text-xs text-muted-foreground"
-            >
-              {t("settings.sections.llm.antigravityGuide.requiresProject")}
-            </p>
-          )}
-        </div>
-      ) : (
-        <div
-          role="region"
-          aria-label={t("settings.sections.llm.antigravityGuide.title")}
-          data-testid="antigravity-subscription-info-card"
-          className="rounded-lg border border-border/60 bg-muted/20 p-4 space-y-2"
-        >
-          <div className="text-sm font-semibold">
-            {t("settings.sections.llm.antigravityGuide.title")}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {t("settings.sections.llm.antigravityGuide.description")}
-          </p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              disabled={!project}
-              title={!project ? t("settings.sections.llm.antigravityGuide.requiresProject") : undefined}
-              data-testid="antigravity-guide-open-acp"
-              onClick={() => setActiveView("antigravityAcp")}
-              className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t("settings.sections.llm.antigravityGuide.openAcp")}
-            </button>
-            <button
-              type="button"
-              disabled={!project}
-              title={!project ? t("settings.sections.llm.antigravityGuide.requiresProject") : undefined}
-              data-testid="antigravity-guide-open-mcp"
-              onClick={() => setActiveSettingsCategory("external-control")}
-              className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t("settings.sections.llm.antigravityGuide.openMcp")}
-            </button>
-          </div>
-          {!project && (
-            <p
-              data-testid="antigravity-guide-requires-project-hint"
-              className="text-xs text-muted-foreground"
-            >
-              {t("settings.sections.llm.antigravityGuide.requiresProject")}
-            </p>
-          )}
-        </div>
-      )}
+      <AntigravityMigrationCard
+        hasLegacyConfig={hasLegacyAntigravityConfig}
+        hasProject={Boolean(project)}
+        onOpenAcp={() => setActiveView("antigravityAcp")}
+        onOpenMcp={() => setActiveSettingsCategory("external-control")}
+        onClearLegacy={dismissLegacyAntigravityConfig}
+      />
 
       {/* Custom Provider Cards - 放在顶部 */}
       <CustomProviderCards />

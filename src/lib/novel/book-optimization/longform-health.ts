@@ -15,26 +15,26 @@
 
 import { logger, toErrorMessage } from "@/lib/utils"
 import { listScopeFiles } from "../agent-tools"
-import { parseChapterOrdinal } from "../chapter-typography"
-import { isDraftChapterFile } from "../chapter-utils"
-import { EMOTION_CB_THRESHOLD } from "../deep-chapter-runtime-support"
-import { listChapterDrafts, readDraftChapterNumber } from "../draft-manager"
+import { parseChapterOrdinal } from "../chapter/chapter-typography"
+import { isDraftChapterFile } from "../chapter/chapter-utils"
+import { EMOTION_CB_THRESHOLD } from "../chapter/deep-chapter-runtime-support"
+import { listChapterDrafts, readDraftChapterNumber } from "../chapter/draft-manager"
 import type { ChapterDraft } from "../lifecycle-types"
 import {
   checkEmotionCircuitBreaker,
   getCircuitBreakerStatus,
   loadEmotionLedger,
   type EmotionLedgerStore,
-} from "../emotion-ledger"
-import { analyzeForeshadowingDebt } from "../foreshadowing-debt"
+} from "../planning/emotion-ledger"
+import { analyzeForeshadowingDebt } from "../planning/foreshadowing-debt"
 import {
   getForeshadowingWatermark,
   loadForeshadowingTracker,
   type ForeshadowingStore,
-} from "../foreshadowing-tracker"
+} from "../planning/foreshadowing-tracker"
 import { loadNovelSessionStatus, type NovelSessionStatus } from "../novel-session-status"
-import { runContinuityMechanicalPreflight, type NovelReviewResult } from "../review-adapter"
-import { loadSubplotBoard, type SubplotBoardStore } from "../subplot-board"
+import { runContinuityMechanicalPreflight, type NovelReviewResult } from "../review/review-adapter"
+import { loadSubplotBoard, type SubplotBoardStore } from "../planning/subplot-board"
 
 export interface LongformHealthWarningDeps {
   listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>

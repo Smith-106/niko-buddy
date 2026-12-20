@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { X, Loader2, Trash2, History } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
-import { loadSimulationResults, deleteSimulationResult } from "@/lib/novel"
+import { loadSimulationResults, deleteSimulationResult } from "@/lib/novel/director"
 import type { SimulationResultStatus } from "@/lib/novel/director"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -24,6 +25,80 @@ interface ResultItem {
   summary: string
   hasDraft: boolean
   status: SimulationResultStatus
+}
+
+function HistoryResultRow({
+  result,
+  deletingId,
+  onSelectResult,
+  onContinueResult,
+  onDelete,
+}: {
+  result: ResultItem
+  deletingId: string | null
+  onSelectResult: (resultId: string) => void
+  onContinueResult?: (resultId: string) => void
+  onDelete: (e: React.MouseEvent, resultId: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="group flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent">
+      <button
+        type="button"
+        className="flex-1 min-w-0 text-left"
+        onClick={() => onSelectResult(result.id)}
+        aria-label={result.summary}
+      >
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-medium text-foreground">
+            {new Date(result.createdAt).toLocaleString("zh-CN", {
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </span>
+          {result.hasDraft && (
+            <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
+              {t("storySimulation.badgeDraft")}
+            </span>
+          )}
+          {result.status === "degraded" && (
+            <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive">
+              {t("storySimulation.badgeDegraded")}
+            </span>
+          )}
+          {(result.status === "partial" || result.status === "cancelled") && (
+            <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-xs text-warning-foreground">
+              {t("storySimulation.badgePartial")}
+            </span>
+          )}
+        </div>
+        <span className="block truncate text-xs text-muted-foreground">
+          {result.summary.slice(0, 40)}
+        </span>
+      </button>
+      {(result.status === "partial" || result.status === "cancelled") && onContinueResult && (
+        <button
+          type="button"
+          className="shrink-0 rounded px-2 py-1 text-xs text-primary opacity-0 transition-opacity hover:bg-primary/10 group-hover:opacity-100 focus-visible:opacity-100"
+          onClick={() => onContinueResult(result.id)}
+        >
+          {t("storySimulation.continueSimulation")}
+        </button>
+      )}
+      <button
+        type="button"
+        className="shrink-0 rounded p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+        onClick={(e) => onDelete(e, result.id)}
+        disabled={deletingId === result.id}
+        title={t("storySimulation.deleteResult")}
+        aria-label={t("storySimulation.deleteResult")}
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  )
 }
 
 export function HistoryResultsModal({
@@ -99,17 +174,20 @@ export function HistoryResultsModal({
   if (!open) return null
 
   return (
-    <div
-      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="sim-history-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
-    >
-      <div className="mx-4 flex max-h-[70vh] w-full max-w-md flex-col rounded-lg bg-background elevation-3">
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
+      <DialogContent
+        ref={dialogRef}
+        showCloseButton={false}
+        tabIndex={-1}
+        aria-labelledby="sim-history-modal-title"
+        onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+        className="flex max-h-[70vh] w-full max-w-md flex-col gap-0 overflow-hidden p-0 sm:max-w-md"
+      >
         {/* 头部 */}
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-muted-foreground" />
-            <h2 id="sim-history-modal-title" className="font-semibold">{t("storySimulation.historyTitle")}</h2>
+            <DialogTitle id="sim-history-modal-title" className="font-semibold">{t("storySimulation.historyTitle")}</DialogTitle>
             {results.length > 0 && (
               <span className="text-xs text-muted-foreground">
                 ({results.length})
@@ -146,66 +224,15 @@ export function HistoryResultsModal({
               {results
                 .slice(page * STORY_PAGE_SIZE, (page + 1) * STORY_PAGE_SIZE)
                 .map((result) => (
-                <div
-                  key={result.id}
-                  className="group flex w-full items-center gap-2 rounded px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent"
-                >
-                  <button
-                    type="button"
-                    className="flex-1 min-w-0 text-left"
-                    onClick={() => onSelectResult(result.id)}
-                    aria-label={result.summary}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate font-medium text-foreground">
-                        {new Date(result.createdAt).toLocaleString("zh-CN", {
-                          month: "2-digit",
-                          day: "2-digit",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                      {result.hasDraft && (
-                        <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
-                          {t("storySimulation.badgeDraft")}
-                        </span>
-                      )}
-                      {result.status === "degraded" && (
-                        <span className="shrink-0 rounded bg-destructive/10 px-1.5 py-0.5 text-xs text-destructive">
-                          {t("storySimulation.badgeDegraded")}
-                        </span>
-                      )}
-                      {(result.status === "partial" || result.status === "cancelled") && (
-                        <span className="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-xs text-warning-foreground">
-                          {t("storySimulation.badgePartial")}
-                        </span>
-                      )}
-                    </div>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {result.summary.slice(0, 40)}
-                    </span>
-                  </button>
-                  {(result.status === "partial" || result.status === "cancelled") && onContinueResult && (
-                    <button
-                      type="button"
-                      className="shrink-0 rounded px-2 py-1 text-xs text-primary opacity-0 transition-opacity hover:bg-primary/10 group-hover:opacity-100 focus-visible:opacity-100"
-                      onClick={() => onContinueResult(result.id)}
-                    >
-                      {t("storySimulation.continueSimulation")}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="shrink-0 rounded p-1.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                    onClick={(e) => void handleDelete(e, result.id)}
-                    disabled={deletingId === result.id}
-                    title={t("storySimulation.deleteResult")}
-                    aria-label={t("storySimulation.deleteResult")}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+                  <HistoryResultRow
+                    key={result.id}
+                    result={result}
+                    deletingId={deletingId}
+                    onSelectResult={onSelectResult}
+                    onContinueResult={onContinueResult}
+                    onDelete={(e, id) => void handleDelete(e, id)}
+                  />
+                ))}
             </div>
           )}
           <Pagination
@@ -216,7 +243,7 @@ export function HistoryResultsModal({
             onNext={() => setPage((p) => Math.min(Math.ceil(results.length / STORY_PAGE_SIZE) - 1, p + 1))}
           />
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

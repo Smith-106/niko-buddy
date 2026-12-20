@@ -86,13 +86,18 @@ const PROBE_FILE = path.join(root, 'src', '__boundaries_probe__', 'probe.ts')
 
 const CASES = [
   {
-    name: 'barrel 导入必须放行',
+    name: '领域子入口静态导入必须放行（novel/agent）',
     expectation: 'allow',
-    code: "import { applyFileEdits } from '@/lib/novel'\n\nexport const probe = applyFileEdits\n",
+    code: "import { applyFileEdits } from '@/lib/novel/agent'\n\nexport const probe = applyFileEdits\n",
   },
   {
-    name: '受控延迟公开面（动态叶子）必须放行',
+    name: '领域子入口动态导入必须放行（novel/agent）',
     expectation: 'allow',
+    code: "export async function probe() {\n  const { applyFileEdits } = await import('@/lib/novel/agent')\n  return applyFileEdits\n}\n",
+  },
+  {
+    name: '已清零的原 deferred 叶子动态深导入必须命中',
+    expectation: 'flag',
     code: "export async function probe() {\n  const { applyFileEdits } = await import('@/lib/novel/agent-tools')\n  return applyFileEdits\n}\n",
   },
   {
@@ -135,7 +140,7 @@ const CASES = [
     name: 'C9 infra 命令层不得依赖 novel 领域',
     expectation: 'flag',
     filePath: path.join(root, 'src', 'commands', '__boundaries_probe__', 'probe.ts'),
-    code: "import '@/lib/novel'",
+    code: "import '@/lib/novel/agent'",
   },
   {
     name: 'C10 infra 命令层不得依赖 stores',
@@ -196,7 +201,7 @@ const CASES = [
     code: "import { SidebarPanel } from '@/components/layout/sidebar-panel'",
   },
   {
-    name: 'C17 eslint 豁免白名单封顶（novel-deferred<=21, shared-legacy-store<=1, shared-legacy-novel<=0）且零死路径',
+    name: 'C17 eslint 豁免白名单封顶（novel-deferred<=0, shared-legacy-store<=1, shared-legacy-novel<=0）且零死路径',
     expectation: 'absent',
     check: async () => {
       const { default: eslintConfig } = await import('../eslint.config.js')
@@ -205,8 +210,8 @@ const CASES = [
       const deferred = groups.find((g) => g.category === 'novel-deferred')?.pattern ?? []
       const legacy = groups.find((g) => g.category === 'shared-legacy-store')?.pattern ?? []
       const legacyNovel = groups.find((g) => g.category === 'shared-legacy-novel')?.pattern ?? []
-      if (deferred.length > 21) {
-        return `novel-deferred 白名单膨胀至 ${deferred.length}（上限 21）`
+      if (deferred.length > 0) {
+        return `novel-deferred 白名单膨胀至 ${deferred.length}（上限 0）`
       }
       if (legacy.length > 1) {
         return `shared-legacy-store 白名单膨胀至 ${legacy.length}（上限 1）`
@@ -222,7 +227,7 @@ const CASES = [
     },
   },
   {
-    name: 'C18 禁止在 tauri-fetch.ts 与测试外直接导入 @tauri-apps/plugin-http',
+    name: 'C18 禁止任何生产代码（含 tauri-fetch.ts）导入 @tauri-apps/plugin-http',
     expectation: 'absent',
     check: async (eslint) => {
       const prodProbe = path.join(root, 'src', '__boundaries_probe__', 'http_probe.ts')
@@ -233,7 +238,7 @@ const CASES = [
       const hitStatic = staticRes.flatMap((r) => r.messages).some((m) => m.ruleId === 'no-restricted-imports')
       const hitDyn = dynRes.flatMap((r) => r.messages).some((m) => m.ruleId === 'no-restricted-syntax')
       const baseBlocked = baseRes.flatMap((r) => r.messages).some((m) => m.ruleId === 'no-restricted-imports' || m.ruleId === 'no-restricted-syntax')
-      if (!hitStatic || !hitDyn || baseBlocked) {
+      if (!hitStatic || !hitDyn || !baseBlocked) {
         return `HTTP 网关门禁异常 (hitStatic=${hitStatic}, hitDyn=${hitDyn}, baseBlocked=${baseBlocked})`
       }
       return null
@@ -258,15 +263,85 @@ const CASES = [
     code: "import { computeMyersDiff } from '@/lib/novel/tools'\n\nexport const probe = computeMyersDiff\n",
   },
   {
-    name: 'C22 ui 通用组件层不得逆向依赖 novel 顶层入口（@/lib/novel）',
+    name: 'C22 ui 通用组件层不得逆向依赖 novel 领域子入口（@/lib/novel/agent）',
     expectation: 'disallow',
     filePath: path.join(root, 'src', 'components', 'ui', '__boundaries_probe__', 'probe.ts'),
-    code: "import { applyFileEdits } from '@/lib/novel'\n\nexport const probe = applyFileEdits\n",
+    code: "import { applyFileEdits } from '@/lib/novel/agent'\n\nexport const probe = applyFileEdits\n",
   },
   {
     name: 'C23 app 视图层允许导入 ui 通用组件（@/components/ui/button）',
     expectation: 'allow',
     code: "import { Button } from '@/components/ui/button'\n\nexport const probe = Button\n",
+  },
+  {
+    name: 'C24 顶层 god-barrel src/lib/novel/index.ts 已永久消除且全仓禁止引用 @/lib/novel',
+    expectation: 'absent',
+    check: () => {
+      const godBarrelPath = path.join(root, 'src', 'lib', 'novel', 'index.ts')
+      if (fs.existsSync(godBarrelPath)) {
+        return '发现已退役的顶层 god-barrel src/lib/novel/index.ts 复活，请移除并统一使用 @/lib/novel/<domain>'
+      }
+      const violations = []
+      const walkAll = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) {
+            walkAll(full)
+          } else if (/\.(ts|tsx)$/.test(entry.name)) {
+            const txt = fs.readFileSync(full, 'utf-8')
+            if (/from\s+['"]@\/lib\/novel['"]|import\(\s*['"]@\/lib\/novel['"]\s*\)/.test(txt)) {
+              violations.push(path.relative(root, full).replace(/\\/g, '/'))
+            }
+          }
+        }
+      }
+      walkAll(path.join(root, 'src'))
+      return violations.length === 0
+        ? null
+        : `发现 ${violations.length} 个文件仍引用顶层 god-barrel @/lib/novel：${violations.slice(0, 5).join(', ')}`
+    },
+  },
+  {
+    name: 'C25 src/lib/novel/ 根目录生产文件数封顶（<=50，防止扁平化回退）',
+    expectation: 'absent',
+    check: () => {
+      const novelDir = path.join(root, 'src', 'lib', 'novel')
+      const rootProdFiles = fs
+        .readdirSync(novelDir, { withFileTypes: true })
+        .filter((e) => e.isFile() && /\.(ts|tsx)$/.test(e.name) && !/\.(spec|test)\.(ts|tsx)$/.test(e.name))
+        .map((e) => e.name)
+      const MAX_ROOT_PROD = 50
+      return rootProdFiles.length <= MAX_ROOT_PROD
+        ? null
+        : `src/lib/novel/ 根目录生产文件数为 ${rootProdFiles.length}（上限 ${MAX_ROOT_PROD}），请归类到对应领域子目录`
+    },
+  },
+  {
+    name: 'C26 禁止生产代码经动态 import("@tauri-apps/api/core") 解构裸 invoke（须走 invokeTyped）',
+    expectation: 'absent',
+    check: () => {
+      const violations = []
+      const walkAll = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) {
+            if (entry.name === 'test-helpers' || entry.name === '__fixtures__') continue
+            walkAll(full)
+          } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(spec|test|bench)\.(ts|tsx)$/.test(entry.name)) {
+            const rel = path.relative(root, full).replace(/\\/g, '/')
+            if (rel === 'src/lib/tauri-ipc-contracts.generated.ts') continue
+            const txt = fs.readFileSync(full, 'utf-8')
+            if (/import\(\s*['"]@tauri-apps\/api\/core['"]\s*\)[\s\S]{0,120}\binvoke\b|\binvoke\b[\s\S]{0,80}import\(\s*['"]@tauri-apps\/api\/core['"]\s*\)/.test(txt)) {
+              violations.push(rel)
+            }
+          }
+        }
+      }
+      walkAll(path.join(root, 'src'))
+      return violations.length === 0
+        ? null
+        : `发现 ${violations.length} 个生产文件经动态 import("@tauri-apps/api/core") 绕过 invokeTyped：${violations.join(', ')}`
+    },
   },
 ]
 

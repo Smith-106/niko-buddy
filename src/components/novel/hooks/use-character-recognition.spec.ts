@@ -83,8 +83,8 @@ vi.mock("@/lib/novel/book-analysis/recognized-character-store", async (importOri
   }
 })
 
-vi.mock("@/lib/novel/book-analysis/character-llm-recognizer", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/character-llm-recognizer")>()
+vi.mock("@/lib/novel/book-analysis", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis")>()
   return {
     ...actual,
       llmRecognizeCharacters: mocks.llmRecognizeCharacters,

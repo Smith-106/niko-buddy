@@ -38,7 +38,7 @@ import type { HydratedWorkspaceAcpSessions } from "./antigravity-acp-session-per
 export type AcpResumableSource = "disconnect" | "persisted"
 
 export const STDERR_LOG_LIMIT = 100
-export const SESSION_HISTORY_LIMIT = 12
+const SESSION_HISTORY_LIMIT = 12
 
 export interface AcpSessionHistoryEntry {
   sessionId: string

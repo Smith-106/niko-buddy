@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-12-17（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**181**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-18（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**187**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（181）
+## 注册命令（187）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -79,6 +79,7 @@
 | `retry_file_change_task` | file_sync | ✓ |
 | `start_project_file_watcher` | file_sync | ✓ |
 | `stop_project_file_watcher` | file_sync | ✓ |
+| `append_file` | fs | ✓ |
 | `copy_directory` | fs | ✓ |
 | `copy_file` | fs | ✓ |
 | `create_directory` | fs | ✓ |
@@ -145,14 +146,19 @@
 | `open_project_folder` | project | ✓ |
 | `reference_pack_inspect` | reference_pack | ✓ |
 | `reference_pack_search` | reference_pack | ✓ |
+| `safe_http_cancel` | safe_http | ✓ |
+| `safe_http_fetch` | safe_http | ✓ |
 | `secret_available` | secret_store | ✓ |
 | `secret_delete` | secret_store | ✓ |
 | `secret_put` | secret_store | ✓ |
+| `skill_bundle_add_trusted_publisher` | skill_bundle | ✓ |
 | `skill_bundle_export` | skill_bundle | ✓ |
 | `skill_bundle_export_declarative_skill_md` | skill_bundle | ✓ |
 | `skill_bundle_import` | skill_bundle | ✓ |
 | `skill_bundle_list_installed` | skill_bundle | ✓ |
+| `skill_bundle_list_trusted_publishers` | skill_bundle | ✓ |
 | `skill_bundle_mark_reviewed` | skill_bundle | ✓ |
+| `skill_bundle_revoke_trusted_publisher` | skill_bundle | ✓ |
 | `skill_bundle_verify` | skill_bundle | ✓ |
 | `snapshot_list_chain` | snapshot_timemachine | ✓ |
 | `snapshot_preview_point` | snapshot_timemachine | ✓ |

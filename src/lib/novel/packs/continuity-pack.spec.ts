@@ -12,12 +12,12 @@
  * 执行纪律: ADR-19 机械层零模型调用（纯函数夹具，无 IO 无模型）。
  */
 import { describe, expect, it } from "vitest"
-import type { Foreshadowing } from "../foreshadowing-tracker"
-import type { Subplot } from "../subplot-board"
-import type { CharacterState } from "../character-state"
-import type { TimelineDriftEvent } from "../deterministic-continuity-engine"
+import type { Foreshadowing } from "../planning/foreshadowing-tracker"
+import type { Subplot } from "../planning/subplot-board"
+import type { CharacterState } from "../character/character-state"
+import type { TimelineDriftEvent } from "../review/deterministic-continuity-engine"
 import { createContinuityPack, EMPTY_CONTINUITY_INPUT, CONTINUITY_PACK_ID } from "./continuity-pack"
-import { combinePacks, runRuleStack } from "../rule-stack"
+import { combinePacks, runRuleStack } from "../governance/rule-stack"
 
 // ============================================================================
 // Fixture（镜像 deterministic-continuity-engine.spec 夹具口径）

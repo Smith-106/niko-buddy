@@ -1,5 +1,5 @@
-import type { CharacterAura, GeneratedCharacterAuraSkillInput } from "@/lib/novel/character-aura"
-import { createCustomCharacterAuraFromGeneratedSkill, loadCharacterAuraStore } from "@/lib/novel/character-aura"
+import type { CharacterAura, GeneratedCharacterAuraSkillInput } from "@/lib/novel/character/character-aura"
+import { createCustomCharacterAuraFromGeneratedSkill, loadCharacterAuraStore } from "@/lib/novel/character/character-aura"
 import { logger } from "@/lib/utils"
 import { bookAnalysisAuraKey, isSameBookAnalysisCharacterAura } from "./aura-match"
 import type { BookAnalysisMetadata, CharacterSkill, ExtractedCharacter, PersonalityProfile } from "./types"

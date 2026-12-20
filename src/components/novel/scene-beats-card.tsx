@@ -8,11 +8,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Trash2 } from "lucide-react"
-import {
-  SCENE_BEAT_FUNCTIONS,
-  type OutlineSceneBeat,
-  type SceneBeatFunction,
-} from "@/lib/novel"
+import { SCENE_BEAT_FUNCTIONS, type OutlineSceneBeat, type SceneBeatFunction } from "@/lib/novel/director"
 import { splitCharacterNames } from "./scene-beats-model"
 
 export interface SceneBeatCardProps {

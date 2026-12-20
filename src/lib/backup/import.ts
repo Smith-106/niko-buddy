@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { pickOpen } from "@/commands/fs"
 import { loadRegistry, upsertProjectInfo } from "@/lib/project-identity"
@@ -67,7 +67,35 @@ export async function importBackup(
       })
     }
 
-    const result = await invoke<ImportResult>("import_backup", { params })
+    const rawResult = await invokeTyped("import_backup", { params })
+    const validAppState =
+      rawResult.appState === null ||
+      (typeof rawResult.appState === "object" && !Array.isArray(rawResult.appState))
+    const validLocalStorage =
+      rawResult.localStorageData === null ||
+      (typeof rawResult.localStorageData === "object" &&
+        !Array.isArray(rawResult.localStorageData) &&
+        Object.values(rawResult.localStorageData as Record<string, unknown>).every((v) => typeof v === "string"))
+    const result: ImportResult =
+      validAppState && validLocalStorage
+        ? (rawResult as ImportResult)
+        : {
+            ...rawResult,
+            appState:
+              rawResult.appState && typeof rawResult.appState === "object" && !Array.isArray(rawResult.appState)
+                ? (rawResult.appState as Record<string, unknown>)
+                : null,
+            localStorageData:
+              rawResult.localStorageData &&
+              typeof rawResult.localStorageData === "object" &&
+              !Array.isArray(rawResult.localStorageData)
+                ? Object.fromEntries(
+                    Object.entries(rawResult.localStorageData as Record<string, unknown>).filter(
+                      (entry): entry is [string, string] => typeof entry[1] === "string",
+                    ),
+                  )
+                : null,
+          }
 
     if (!result.success) {
       return result

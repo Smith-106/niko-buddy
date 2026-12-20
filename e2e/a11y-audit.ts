@@ -9,6 +9,8 @@ export interface AxeAuditOptions {
   include?: string[]
   exclude?: string[]
   disableRules?: string[]
+  /** 是否将 moderate 级 WCAG 2.1 AA 违规纳入阻断门禁（默认 true，收紧无障碍质量基线）。 */
+  includeModerate?: boolean
 }
 
 export interface ModerateAxeSummary {
@@ -49,8 +51,12 @@ export async function collectSeriousAxeViolations(
     builder = builder.disableRules(options.disableRules)
   }
   const results = await builder.analyze()
+  const failOnModerate = options.includeModerate !== false
   const serious = results.violations.filter(
-    (v) => v.impact === "critical" || v.impact === "serious",
+    (v) =>
+      v.impact === "critical" ||
+      v.impact === "serious" ||
+      (failOnModerate && v.impact === "moderate"),
   )
   const moderate = results.violations.filter((v) => v.impact === "moderate")
   if (moderate.length > 0) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { TFunction } from "i18next"
-import { listPendingTrainingProposalRules, reviewPendingTrainingProposalRules } from "@/lib/novel"
+import { listPendingTrainingProposalRules, reviewPendingTrainingProposalRules } from "@/lib/novel/control-plane"
 import type { PendingTrainingRuleCandidate } from "@/lib/novel/pipeline"
 import { toErrorMessage } from "@/lib/utils"
 

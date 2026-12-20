@@ -3,10 +3,12 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vites
 import { render, screen, fireEvent, waitFor } from "@/test-helpers/component-test-utils"
 import { cleanup } from "@testing-library/react"
 import { DirectorView } from "./director-view"
-import { createDirectorPipeline } from "@/lib/novel"
+import enJson from "@/i18n/en.json"
+import { createDirectorPipeline } from "@/lib/novel/director"
 import type { DirectorPipelineState, DirectorPersistedFile } from "@/lib/novel/director"
 
 const mocks = vi.hoisted(() => ({
+  useEnglishLocale: false,
   fileExists: vi.fn(),
   readFile: vi.fn(),
   writeFileAtomic: vi.fn<(path: string, content: string) => Promise<void>>(async () => {}),
@@ -22,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 function resetMocks() {
+  mocks.useEnglishLocale = false
   mocks.fileExists.mockReset()
   mocks.readFile.mockReset()
   mocks.writeFileAtomic.mockReset()
@@ -38,15 +41,58 @@ function resetMocks() {
   mocks.project = { id: "p1", name: "测试之书", path: "C:/proj/book" }
 }
 
+const INTERPOLATED_DIRECTOR_KEYS = new Set([
+  "directorPanel.defaultChapterTitle",
+  "directorPanel.fieldSeparator",
+  "directorPanel.logAdvanceStart",
+  "directorPanel.logAdvanceSuccess",
+  "directorPanel.logAdvanceFailed",
+  "directorPanel.logGateBlocked",
+  "directorPanel.logUnknownReason",
+  "directorPanel.logTerminated",
+  "directorPanel.logAdvanceError",
+  "directorPanel.logRetry",
+  "directorPanel.logBlueprintEmpty",
+  "directorPanel.logBlueprintDone",
+])
+
+function lookupEnKey(key: string): string | undefined {
+  let cur: unknown = enJson
+  for (const part of key.split(".")) {
+    if (cur && typeof cur === "object" && part in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>)[part]
+    } else {
+      return undefined
+    }
+  }
+  return typeof cur === "string" ? cur : undefined
+}
+
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
-  useTranslation: () => ({ t: (k: string) => k }),
+  useTranslation: () => ({
+    t: (k: string, opts?: Record<string, unknown>) => {
+      if (mocks.useEnglishLocale) {
+        const raw = lookupEnKey(k) ?? (typeof opts?.defaultValue === "string" ? opts.defaultValue : k)
+        if (!opts) return raw
+        return raw.replace(/\{\{(\w+)\}\}/g, (_m, name: string) =>
+          opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+        )
+      }
+      if (!INTERPOLATED_DIRECTOR_KEYS.has(k)) return k
+      const base = typeof opts?.defaultValue === "string" ? opts.defaultValue : k
+      if (!opts) return base
+      return base.replace(/\{\{(\w+)\}\}/g, (_m, name: string) =>
+        opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+      )
+    },
+  }),
 }))
 
 const advanceMock = vi.hoisted(() => ({ fn: vi.fn() }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
   return {
     ...actual,
     advanceDirectorAutomatically: (...args: unknown[]) => advanceMock.fn(...args),
@@ -191,6 +237,21 @@ describe("DirectorView（60 号设计：开书导演主视图）", () => {
     expect(advanceMock.fn).not.toHaveBeenCalled()
   })
 
+  it("D8.1: 英文 locale 下缺项提示使用 ', ' 分隔符（不含中文顿号 '、'）", async () => {
+    mocks.useEnglishLocale = true
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(
+      JSON.stringify(makeFile({ ideaInput: { title: "", genre: "", coreConflict: "" } })),
+    )
+    render(<DirectorView projectId="/proj" />)
+    await waitFor(() => expect(screen.getByTestId("director-advance")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("director-advance"))
+    await waitFor(() => expect(screen.getByTestId("director-gap")).toBeInTheDocument())
+    const gapText = screen.getByTestId("director-gap").textContent ?? ""
+    expect(gapText).toContain(", ")
+    expect(gapText).not.toContain("、")
+  })
+
   it("填立意后推进 idea → 走自动生成链路，状态前移 world running 且展示产物摘要", async () => {
     mocks.fileExists.mockResolvedValue(true)
     const file = makeFile()
@@ -206,7 +267,7 @@ describe("DirectorView（60 号设计：开书导演主视图）", () => {
       return JSON.stringify(file)
     })
     advanceMock.fn.mockImplementation(async (_projectPath: string, state: DirectorPipelineState) => {
-      const { advanceDirectorPhase } = await import("@/lib/novel")
+      const { advanceDirectorPhase } = await import("@/lib/novel/director")
       const result = advanceDirectorPhase(state, {
         idea: { title: "雾都", genre: "悬疑", coreConflict: "C" },
         worldComplete: false,
@@ -357,7 +418,7 @@ describe("DirectorView 覆盖增补（产物读取降级）", () => {
     mocks.readFile.mockResolvedValue(JSON.stringify(makeFile({ state: fullDoneState() })))
     // 产物文件存在但读盘失败的等价形态：loadStageArtifacts 抛错（已在生产侧 try/catch 外的
     // 调用点用 .catch 兑底）。断言降级为空产物而不是空自崩。
-    const novel = await import("@/lib/novel")
+    const novel = await import("@/lib/novel/director")
     const spy = vi.spyOn(novel, "loadStageArtifacts").mockRejectedValue(new Error("EIO: artifacts unreadable"))
 
     render(<DirectorView projectId="/proj" />)

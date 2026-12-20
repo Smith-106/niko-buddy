@@ -169,8 +169,8 @@ vi.mock("@/lib/graph-node-page", () => ({
   buildEditableGraphNodePage: mocks.buildEditableGraphNodePage,
 }))
 
-vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-tracker")>()
+vi.mock("@/lib/novel/planning/foreshadowing-tracker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/foreshadowing-tracker")>()
   return {
     ...actual,
       loadForeshadowingTracker: mocks.loadForeshadowingTracker,

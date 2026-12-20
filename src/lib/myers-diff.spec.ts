@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest"
 import { computeMyersDiff, type DiffChange } from "./myers-diff"
-import { computeMyersDiff as novelReexportedComputeMyersDiff } from "./novel/diff"
+import { computeMyersDiff as novelReexportedComputeMyersDiff } from "./novel/tools/diff"
 
 function reconstructOriginalLines(changes: readonly DiffChange[]): string {
   return changes
@@ -52,7 +52,7 @@ describe("myers-diff (REV2-027 shared pure algorithm)", () => {
     expect(changes[changes.length - 1]).toEqual({ type: "equal", text: suffix.join("\n") })
   })
 
-  it("re-exports the exact same computeMyersDiff reference from src/lib/novel/diff.ts", () => {
+  it("re-exports the exact same computeMyersDiff reference from src/lib/novel/tools/diff.ts", () => {
     expect(novelReexportedComputeMyersDiff).toBe(computeMyersDiff)
   })
 })

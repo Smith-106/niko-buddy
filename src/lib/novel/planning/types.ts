@@ -8,10 +8,10 @@
  * 既有手写 plan 字面量（外部 spec fixture）零改动。
  */
 
-import type { ForeshadowingDebtReport } from "../foreshadowing-debt"
-import type { ForeshadowFinding } from "../related-chapters"
-import type { ThreadArcDerived } from "../story-thread-arcs"
-import type { ParticleKind } from "../particle-ledger"
+import type { ForeshadowingDebtReport } from "./foreshadowing-debt"
+import type { ForeshadowFinding } from "../context/related-chapters"
+import type { ThreadArcDerived } from "./story-thread-arcs"
+import type { ParticleKind } from "../memory/particle-ledger"
 
 /** 单维数据状态：ok = 正常（含合法空数据）；degraded = 数据源不可用（可见标记） */
 export type PlanDimensionStatus = "ok" | "degraded"

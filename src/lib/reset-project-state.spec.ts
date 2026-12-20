@@ -46,7 +46,7 @@ vi.mock("@/lib/ingest-queue", () => ({
 // 在全量并发下冷 transform 可击穿 15s（2026-09-24 实证）。纯桩后执行路径零重型
 // 加载；"background modules fail to load" 用例 doMock 的是 dedup-queue 等动态
 // 模块，与此桩无关。
-vi.mock("@/lib/novel/context-engine", () => ({
+vi.mock("@/lib/novel/context", () => ({
   clearTemporalFactsCache: mocks.clearTemporalFactsCache,
 }))
 

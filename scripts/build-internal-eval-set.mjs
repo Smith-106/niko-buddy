@@ -8,7 +8,7 @@
 //   - 主指标 = 义务召回率（gold 条目是否被召回到 topK）；**不使用 MRR/NDCG**（spec:project:arch-decisions-071 Step1）。
 //
 // 两层分工（同 R-1/R1-d 先例）：本脚本 = IO/规则层（展开 fixture、解析 qrels、断言、--check）；
-// 判定核 = src/lib/novel/internal-eval-set.spec.ts（TS，真实跑 routeByQueryIntent/tokensForKbMatch/rankByBm25）。
+// 判定核 = src/lib/novel/kernel/internal-eval-set.spec.ts（TS，真实跑 routeByQueryIntent/tokensForKbMatch/rankByBm25）。
 // token 非退化断言在 TS 侧（本脚本无法 import TS）；本脚本做结构代理断言（非空 + ≥2 CJK 字符）。
 //
 // 用法：

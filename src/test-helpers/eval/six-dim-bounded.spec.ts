@@ -9,7 +9,7 @@
  * 执行纪律: ADR-19 零模型调用——evaluate 为测试注入的受控 stub。
  */
 import { describe, expect, it } from "vitest"
-import type { DimensionReviewIssue, DimensionReviewResult } from "@/lib/novel/dimension-review-adapter"
+import type { DimensionReviewIssue, DimensionReviewResult } from "@/lib/novel/review/dimension-review-adapter"
 import {
   DEFAULT_SIX_DIM_CONCURRENCY,
   deriveSixDimVerdict,

@@ -13,7 +13,8 @@
 
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { createFsRunEventLedgerStoreDeps, deriveSubGateAlerts, loadRunEventLedgerStore } from "@/lib/novel"
+import { deriveSubGateAlerts } from "@/lib/novel/governance"
+import { createFsRunEventLedgerStoreDeps, loadRunEventLedgerStore } from "@/lib/novel/pipeline"
 import type { SubGateAlertItem } from "@/lib/novel/governance"
 import type { RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 

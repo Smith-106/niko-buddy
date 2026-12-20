@@ -45,7 +45,7 @@ vi.mock("@/lib/backup/import", () => ({
   importBackup: mocks.importBackup,
 }))
 
-vi.mock("@/lib/novel/canon-backfill", () => ({
+vi.mock("@/lib/novel/canon/canon-backfill", () => ({
   runCanonHistoryBackfill: mocks.runCanonHistoryBackfill,
 }))
 

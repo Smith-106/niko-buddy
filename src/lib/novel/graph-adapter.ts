@@ -4,14 +4,14 @@ import { mergeArrayFieldsIntoContent } from "@/lib/sources-merge"
 import { logger, toErrorMessage, uniqueNonEmpty } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { withProjectLock } from "./novel-locks"
-import { resolveEntityPath } from "./entity-subdir-resolver"
-import { sanitizeEntitySlug } from "./entity-slug"
-import { NOVEL_RELATION_LABELS, type NovelNodeType } from "./graph-labels"
-import type { ChapterSnapshot } from "./chapter-ingest"
-import type { NarrativeEvent } from "./event-causality"
-import type { WikiUpdatePatch, WikiUpdateEntry } from "./chapter-ingest-output"
-import { looksLikeStableNovelEntityLabel } from "./memory-rebuild"
-import { applyPrecisionGateToSnapshot } from "./canon-precision-filter"
+import { resolveEntityPath } from "./canon/entity-subdir-resolver"
+import { sanitizeEntitySlug } from "./kernel/entity-slug"
+import { NOVEL_RELATION_LABELS, type NovelNodeType } from "./kernel/graph-labels"
+import type { ChapterSnapshot } from "./chapter/chapter-ingest"
+import type { NarrativeEvent } from "./kernel/event-causality"
+import type { WikiUpdatePatch, WikiUpdateEntry } from "./chapter/chapter-ingest-output"
+import { looksLikeStableNovelEntityLabel } from "./memory/memory-rebuild"
+import { applyPrecisionGateToSnapshot } from "./canon/canon-precision-filter"
 
 export interface NovelGraphNode {
   id: string
@@ -26,8 +26,8 @@ export interface NovelGraphEdge {
   confidence?: number
 }
 
-export { sanitizeEntitySlug } from "./entity-slug"
-export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, type NovelNodeType } from "./graph-labels"
+export { sanitizeEntitySlug } from "./kernel/entity-slug"
+export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, type NovelNodeType } from "./kernel/graph-labels"
 
 function normalizeCharacterAliases(snapshot: ChapterSnapshot): Record<string, string[]> | undefined {
   if (!snapshot.characterAliases) return undefined

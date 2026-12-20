@@ -231,8 +231,8 @@ vi.mock("@/lib/path-utils", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-utils")>()
+vi.mock("@/lib/novel/chapter/chapter-utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-utils")>()
   return {
     ...actual,
       flattenMdFiles: mocks.flattenMdFiles,
@@ -242,8 +242,8 @@ vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/outline-import", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-import")>()
+vi.mock("@/lib/novel/planning/outline-import", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-import")>()
   return {
     ...actual,
       OUTLINE_IMPORT_EXTENSIONS: mocks.OUTLINE_IMPORT_EXTENSIONS,
@@ -254,8 +254,8 @@ vi.mock("@/lib/novel/outline-import", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-import", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-import")>()
+vi.mock("@/lib/novel/chapter/chapter-import", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-import")>()
   return {
     ...actual,
       CHAPTER_IMPORT_EXTENSIONS: mocks.CHAPTER_IMPORT_EXTENSIONS,
@@ -284,17 +284,12 @@ vi.mock("@/lib/open-external-url", () => ({
   openExternalUrl: mocks.openExternalUrl,
 }))
 
-vi.mock("@/lib/novel/memory-center", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/memory-center")>()
-  return {
-    ...actual,
-      loadMemoryCenterData: mocks.loadMemoryCenterData,
-    
-  }
-})
+vi.mock("@/lib/novel/memory", () => ({
+  loadMemoryCenterData: mocks.loadMemoryCenterData,
+}))
 
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
       ingestChapter: mocks.ingestChapter,
@@ -302,8 +297,8 @@ vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/outline-generation")>()
+vi.mock("@/lib/novel/planning/outline-generation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/outline-generation")>()
   return {
     ...actual,
       createOutlineIngestTask: mocks.createOutlineIngestTask,
@@ -563,6 +558,7 @@ describe("SidebarPanel 视图路由", () => {
     )
     const { setState } = renderSidebar({ activeView: "lint", novelMode: true, project: DEFAULT_PROJECT })
     expect(screen.getByText("正在加载记忆中心...")).toBeInTheDocument()
+    await waitFor(() => expect(mocks.loadMemoryCenterData).toHaveBeenCalledTimes(1))
 
     act(() => {
       resolveData({

@@ -57,17 +57,7 @@ import {
   type PendingSlotTextDelta,
 } from "./antigravity-acp-store-helpers"
 
-export {
-  isDraftChapterWriteTool,
-  SESSION_HISTORY_LIMIT,
-  STDERR_LOG_LIMIT,
-  type AcpResumableSource,
-  type AcpRoleSlotState,
-  type AcpSessionHistoryEntry,
-  type AcpTranscriptItem,
-  type AcpTranscriptTool,
-  type AntigravityAcpStoreState,
-} from "./antigravity-acp-store-helpers"
+export { isDraftChapterWriteTool, STDERR_LOG_LIMIT, type AcpResumableSource, type AcpRoleSlotState, type AcpSessionHistoryEntry, type AcpTranscriptItem, type AcpTranscriptTool, type AntigravityAcpStoreState } from "./antigravity-acp-store-helpers"
 
 const ACP_STREAM_BATCH_MS = 24
 

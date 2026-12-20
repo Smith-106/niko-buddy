@@ -22,7 +22,7 @@ import {
   STEWARD_NAVIGATE_EVENT,
   runStewardBridgeRequest,
 } from "@/lib/mcp/steward-bridge"
-import { mergeConcurrentStatusUpdates } from "@/lib/novel/novel-session-status-merge"
+import { mergeConcurrentStatusUpdates } from "@/lib/novel/pipeline/novel-session-status-merge"
 import type { NovelSessionStatus } from "@/lib/novel/novel-session-status"
 import { deriveExternalMcpCandidates } from "@/components/novel/antigravity-acp-ecosystem-helpers"
 import {
@@ -50,6 +50,8 @@ vi.mock("@/lib/novel/chapter", async (importOriginal) => {
   return {
     ...actual,
     writeDraft: (...args: unknown[]) => mockWriteDraft(...args),
+    listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
+    readDraftChapterNumber: () => 1,
   }
 })
 
@@ -62,14 +64,6 @@ vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
-  return {
-    ...actual,
-    listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
-    readDraftChapterNumber: () => 1,
-  }
-})
 
 vi.mock("@/lib/mcp/mechanical-gate", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mcp/mechanical-gate")>()

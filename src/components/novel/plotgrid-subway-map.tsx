@@ -27,7 +27,7 @@ export type StoryThreadSixState =
   | "cliffhanger"
   | "resolved"
 
-export const STORY_THREAD_SIX_STATE_META: Readonly<
+const STORY_THREAD_SIX_STATE_META: Readonly<
   Record<
     StoryThreadSixState,
     { readonly key: string; readonly defaultLabel: string; readonly color: string; readonly badgeClass: string }

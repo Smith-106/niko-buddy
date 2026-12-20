@@ -9,10 +9,10 @@
  */
 
 import type { AcpUsageStats } from "@/lib/antigravity-acp-client"
-import { parseChapterOrdinal } from "@/lib/novel"
+import { parseChapterOrdinal } from "@/lib/novel/chapter"
 import type { FileNode } from "@/types/wiki"
 
-export const ACP_DEFAULT_CONTEXT_WINDOW_TOKENS = 256_000
+const ACP_DEFAULT_CONTEXT_WINDOW_TOKENS = 256_000
 
 export interface ContextWindowFillInfo {
   usedTokens: number

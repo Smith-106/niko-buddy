@@ -19,7 +19,8 @@ const BASE_URL = `http://localhost:${PORT}`;
 export default defineConfig({
   testDir: "./e2e",
   timeout: 45_000,
-  retries: process.env.CI ? 2 : 0,
+  forbidOnly: !!process.env.CI,
+  retries: 0,
   reporter: "list",
   use: {
     baseURL: BASE_URL,

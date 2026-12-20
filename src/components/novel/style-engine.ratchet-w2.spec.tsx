@@ -22,8 +22,18 @@ const styleMocks = vi.hoisted(() => ({
   deleteStyleExemplar: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
+  return {
+    ...actual,
+    loadStyleExemplars: (...args: unknown[]) => styleMocks.loadStyleExemplars(...args),
+    markStyleExemplar: (...args: unknown[]) => styleMocks.markStyleExemplar(...args),
+    updateStyleExemplar: (...args: unknown[]) => styleMocks.updateStyleExemplar(...args),
+    deleteStyleExemplar: (...args: unknown[]) => styleMocks.deleteStyleExemplar(...args),
+  }
+})
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadWritingStyleStore: (...args: unknown[]) => styleMocks.loadWritingStyleStore(...args),
@@ -33,10 +43,6 @@ vi.mock("@/lib/novel", async (importOriginal) => {
       styleMocks.duplicateWritingStylePreset(...args),
     deleteWritingStylePreset: (...args: unknown[]) => styleMocks.deleteWritingStylePreset(...args),
     setEnabledWritingStyle: (...args: unknown[]) => styleMocks.setEnabledWritingStyle(...args),
-    loadStyleExemplars: (...args: unknown[]) => styleMocks.loadStyleExemplars(...args),
-    markStyleExemplar: (...args: unknown[]) => styleMocks.markStyleExemplar(...args),
-    updateStyleExemplar: (...args: unknown[]) => styleMocks.updateStyleExemplar(...args),
-    deleteStyleExemplar: (...args: unknown[]) => styleMocks.deleteStyleExemplar(...args),
   }
 })
 

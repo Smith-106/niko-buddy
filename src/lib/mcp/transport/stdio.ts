@@ -1,6 +1,14 @@
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
+import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { StdioTransport } from "./json-rpc"
+
+const MCP_STDIO_NOTIFICATION_EVENT = "mcp:stdio-notification"
+
+interface McpStdioNotificationEventPayload {
+  pid: number
+  line: string
+}
 
 interface TauriStdioTransportOptions {
   command: string
@@ -42,22 +50,97 @@ export class TauriStdioTransport implements StdioTransport {
   private startPromise: Promise<number> | null = null
   private closed = false
   private activeReads = 0
+  private readonly notificationHandlers = new Set<(rawLine: string) => void>()
+  private readonly bufferedEarlyEvents: McpStdioNotificationEventPayload[] = []
+  private unlistenNotifications: UnlistenFn | null = null
+  private notificationListenerPromise: Promise<void> | null = null
 
   constructor(private readonly options: TauriStdioTransportOptions) {}
 
+  onNotification(handler: (rawLine: string) => void): () => void {
+    this.notificationHandlers.add(handler)
+    return () => {
+      this.notificationHandlers.delete(handler)
+    }
+  }
+
+  private dispatchNotificationLine(line: string): void {
+    for (const handler of this.notificationHandlers) {
+      try {
+        handler(line)
+      } catch (err) {
+        logger.warn("MCP/Stdio", "stdio notification handler failed", {
+          pid: this.pid,
+          error: toErrorMessage(err),
+        })
+      }
+    }
+  }
+
+  private async ensureNotificationListener(): Promise<void> {
+    if (this.unlistenNotifications || this.closed) return
+    if (!this.notificationListenerPromise) {
+      this.notificationListenerPromise = Promise.resolve(
+        listen<McpStdioNotificationEventPayload>(
+          MCP_STDIO_NOTIFICATION_EVENT,
+          (event) => {
+            const payload = event.payload
+            if (!payload || typeof payload.pid !== "number" || typeof payload.line !== "string") {
+              return
+            }
+            if (this.pid === null) {
+              if (this.bufferedEarlyEvents.length < 128) {
+                this.bufferedEarlyEvents.push(payload)
+              }
+              return
+            }
+            if (payload.pid !== this.pid) return
+            this.dispatchNotificationLine(payload.line)
+          },
+        ),
+      )
+        .then((unlisten) => {
+          if (typeof unlisten !== "function") return
+          if (this.closed) {
+            unlisten()
+            return
+          }
+          this.unlistenNotifications = unlisten
+        })
+        .catch((err) => {
+          // Non-Tauri unit test environments may not mock `@tauri-apps/api/event`.
+          logger.warn("MCP/Stdio", "failed to subscribe to mcp:stdio-notification event", {
+            error: toErrorMessage(err),
+          })
+          this.notificationListenerPromise = null
+        })
+    }
+    await this.notificationListenerPromise
+  }
+
+  private flushBufferedEarlyEvents(pid: number): void {
+    if (this.bufferedEarlyEvents.length === 0) return
+    const pending = this.bufferedEarlyEvents.splice(0, this.bufferedEarlyEvents.length)
+    for (const item of pending) {
+      if (item.pid === pid) {
+        this.dispatchNotificationLine(item.line)
+      }
+    }
+  }
+
   private async spawnWithAutoRegister(): Promise<number> {
     try {
-      return await invoke<number>("mcp_stdio_spawn", {
+      return await invokeTyped("mcp_stdio_spawn", {
         options: this.options,
       })
     } catch (error) {
       if (!isNotRegisteredError(error)) {
         throw error
       }
-      await invoke<McpStdioRegisteredEntry>("mcp_stdio_register", {
+      await invokeTyped("mcp_stdio_register", {
         options: this.options,
       })
-      return await invoke<number>("mcp_stdio_spawn", {
+      return await invokeTyped("mcp_stdio_spawn", {
         options: this.options,
       })
     }
@@ -69,10 +152,11 @@ export class TauriStdioTransport implements StdioTransport {
     }
     if (this.pid !== null) return this.pid
     if (!this.startPromise) {
-      const attempt = this.spawnWithAutoRegister()
+      const attempt = this.ensureNotificationListener()
+        .then(() => this.spawnWithAutoRegister())
         .then(async (pid) => {
           if (this.closed) {
-            await invoke<void>("mcp_stdio_kill", { pid }).catch((err) => {
+            await invokeTyped("mcp_stdio_kill", { pid }).catch((err) => {
               logger.warn("MCP/Stdio", "mcp_stdio_kill cleanup after closed start failed", {
                 pid,
                 error: toErrorMessage(err),
@@ -81,6 +165,7 @@ export class TauriStdioTransport implements StdioTransport {
             throw new Error("MCP stdio 传输已关闭")
           }
           this.pid = pid
+          this.flushBufferedEarlyEvents(pid)
           return pid
         })
         .catch((error) => {
@@ -96,14 +181,14 @@ export class TauriStdioTransport implements StdioTransport {
 
   async send(data: string): Promise<void> {
     const pid = await this.start()
-    await invoke<void>("mcp_stdio_write", { pid, data })
+    await invokeTyped("mcp_stdio_write", { pid, data })
   }
 
   async receive(timeoutMs?: number): Promise<string | null> {
     const pid = await this.start()
     this.activeReads += 1
     try {
-      return await invoke<string | null>("mcp_stdio_read", { pid, timeoutMs })
+      return await invokeTyped("mcp_stdio_read", { pid, timeoutMs })
     } finally {
       this.activeReads = Math.max(0, this.activeReads - 1)
     }
@@ -111,7 +196,7 @@ export class TauriStdioTransport implements StdioTransport {
 
   async cancelRead(): Promise<boolean> {
     if (this.pid === null || this.activeReads <= 0) return false
-    return await invoke<boolean>("mcp_stdio_cancel_read", { pid: this.pid })
+    return await invokeTyped("mcp_stdio_cancel_read", { pid: this.pid })
   }
 
   async request(
@@ -127,7 +212,7 @@ export class TauriStdioTransport implements StdioTransport {
     if (signal?.aborted) {
       throw createStdioAbortError()
     }
-    const reqPromise = invoke<string>("mcp_stdio_request", { pid, requestId, data, timeoutMs })
+    const reqPromise = invokeTyped("mcp_stdio_request", { pid, requestId, data, timeoutMs })
     if (!signal) {
       return await reqPromise
     }
@@ -139,7 +224,7 @@ export class TauriStdioTransport implements StdioTransport {
           return
         }
         abortListener = () => {
-          void invoke<boolean>("mcp_stdio_cancel_request", { pid, requestId }).catch((err) => {
+          void invokeTyped("mcp_stdio_cancel_request", { pid, requestId }).catch((err) => {
             logger.warn("MCP/Stdio", "mcp_stdio_cancel_request failed during abort", {
               pid,
               requestId,
@@ -160,6 +245,12 @@ export class TauriStdioTransport implements StdioTransport {
 
   async close(): Promise<void> {
     this.closed = true
+    this.bufferedEarlyEvents.length = 0
+    if (this.unlistenNotifications) {
+      this.unlistenNotifications()
+      this.unlistenNotifications = null
+    }
+    this.notificationListenerPromise = null
     const pendingStart = this.startPromise
     if (this.pid === null && pendingStart !== null) {
       await pendingStart.catch((err) => {
@@ -175,7 +266,7 @@ export class TauriStdioTransport implements StdioTransport {
     this.pid = null
     this.startPromise = null
     if (hadActiveReads) {
-      await invoke<boolean>("mcp_stdio_cancel_read", { pid }).catch((err) => {
+      await invokeTyped("mcp_stdio_cancel_read", { pid }).catch((err) => {
         logger.warn("MCP/Stdio", "mcp_stdio_cancel_read failed during close", {
           pid,
           error: toErrorMessage(err),
@@ -183,6 +274,6 @@ export class TauriStdioTransport implements StdioTransport {
         return false
       })
     }
-    await invoke<void>("mcp_stdio_kill", { pid })
+    await invokeTyped("mcp_stdio_kill", { pid })
   }
 }

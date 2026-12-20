@@ -21,13 +21,14 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import { readFile } from "@/commands/fs"
-import { buildLibraryArtifact, loadAssetLibrarySnapshot, CHANNELS } from "@/lib/novel"
+import { CHANNELS } from "@/lib/novel/director"
+import { buildLibraryArtifact, loadAssetLibrarySnapshot } from "@/lib/novel/skills"
 import type { ChannelGenre } from "@/lib/novel/director"
 import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 
 // 覆盖补齐：装载失败分支经 barrel 注入（默认透传真实实现，既有用例行为不变）。
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadAssetLibrarySnapshot: vi.fn((...args: Parameters<typeof actual.loadAssetLibrarySnapshot>) =>

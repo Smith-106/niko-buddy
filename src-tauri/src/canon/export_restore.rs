@@ -4,6 +4,7 @@
 //! Canon 备份包解包校验与两阶段原子替换回滚逻辑（从 `canon/export.rs` 拆分）。
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;
@@ -23,6 +24,85 @@ use super::export_fs::{
     SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
 };
 use super::export_types::{CanonBackupComponentCounts, ManifestComponents, ProjectBackupManifest};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CanonSanitizeKind {
+    StrictJson,
+    LenientJson,
+    Jsonl,
+}
+
+pub(super) fn canon_entry_sanitize_kind(entry_name: &str) -> Option<CanonSanitizeKind> {
+    let lower = entry_name.to_ascii_lowercase();
+    if lower.starts_with(STATUS_PREFIX) {
+        if lower.ends_with(".json") {
+            return Some(CanonSanitizeKind::StrictJson);
+        }
+        if lower.ends_with(".jsonl") {
+            return Some(CanonSanitizeKind::Jsonl);
+        }
+    }
+    if lower.starts_with(DRAFTS_PREFIX) || lower.starts_with(SNAPSHOTS_PREFIX) {
+        if lower.ends_with(".json") {
+            return Some(CanonSanitizeKind::LenientJson);
+        }
+        if lower.ends_with(".jsonl") {
+            return Some(CanonSanitizeKind::Jsonl);
+        }
+    }
+    None
+}
+
+pub(super) fn read_and_sanitize_canon_entry(
+    entry_name: &str,
+    path: &Path,
+) -> Result<Vec<u8>, String> {
+    let Some(kind) = canon_entry_sanitize_kind(entry_name) else {
+        return fs::read(path)
+            .map_err(|e| err_ctx(format!("读取 {} 失败", path.display()).as_str(), e));
+    };
+    let cap = crate::commands::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
+    let file = fs::File::open(path)
+        .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
+    let mut raw = Vec::new();
+    std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| err_ctx(format!("读取 {} 失败", path.display()).as_str(), e))?;
+    match kind {
+        CanonSanitizeKind::StrictJson => {
+            crate::commands::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
+                &raw, entry_name, true,
+            )
+        }
+        CanonSanitizeKind::LenientJson => {
+            crate::commands::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
+                &raw, entry_name, false,
+            )
+        }
+        CanonSanitizeKind::Jsonl => {
+            crate::commands::backup_sanitize::sanitize_backup_jsonl_bytes(&raw, entry_name)
+        }
+    }
+}
+
+/// 恢复提交前二次脱敏暂存目录中的 `status/`、`drafts/`、`snapshots/` JSON/JSONL，防止外部构造包携带凭据落盘（D4.2）。
+pub(super) fn sanitize_staged_canon_files(staging_root: &Path) -> Result<(), String> {
+    let roots = staged_roots(staging_root)?;
+    let entries = enumerate_entries(&roots)?;
+    for (entry_name, path) in entries {
+        if canon_entry_sanitize_kind(&entry_name).is_none() {
+            continue;
+        }
+        let sanitized = read_and_sanitize_canon_entry(&entry_name, &path)?;
+        fs::write(&path, sanitized).map_err(|e| {
+            err_ctx(
+                format!("写入脱敏暂存文件 {} 失败", path.display()).as_str(),
+                e,
+            )
+        })?;
+    }
+    Ok(())
+}
 
 /// 统计条目中 7 个组件各自包含的文件数。
 pub(super) fn count_entries_by_component(
@@ -82,6 +162,7 @@ pub(super) struct StageArchiveParams<'a> {
     pub(super) staging_root: &'a Path,
     pub(super) expected_checksum: Option<&'a str>,
     pub(super) passphrase: Option<&'a str>,
+    pub(super) allow_unverified_container: bool,
 }
 
 fn read_and_validate_manifest(
@@ -229,9 +310,16 @@ pub(super) fn stage_verified_archive(
         Some(false) => {
             return Err("SHA-256 校验和不匹配：备份文件可能已被篡改或损坏，已中止恢复".to_string())
         }
-        None => warnings.push(
-            "无法找到 .sha256 校验和文件且未提供期望值，将仅依赖包内内容摘要校验".to_string(),
+        None if params.allow_unverified_container => warnings.push(
+            "无法找到 .sha256 校验和文件且未提供期望值，已在显式允许未校验容器模式下继续，仅依赖包内内容摘要校验"
+                .to_string(),
         ),
+        None => {
+            return Err(
+                "安全拦截：缺少 .sha256 容器校验和文件且未提供 expectedChecksum，默认拒绝恢复未校验备份（如需强制恢复请显式开启 allowUnverifiedContainer）"
+                    .to_string(),
+            )
+        }
     }
 
     // ── 开包 + 条目数上限 + manifest ──

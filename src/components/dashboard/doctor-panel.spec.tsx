@@ -6,11 +6,12 @@ import { DoctorPanel } from "./doctor-panel"
 const mocks = vi.hoisted(() => ({
   t: vi.fn((k: string) => k),
   projectPath: "/p/book" as string | null,
+  setProject: vi.fn(),
   runDoctor: vi.fn(async () => ({
     verdict: "ok",
     findings: [
-      { severity: "ok", name: "status.json", message: "存在" },
-      { severity: "warn", name: "fts", message: "索引未就绪" },
+      { id: "status-json", severity: "ok", name: "status.json", message: "存在" },
+      { id: "fts-index", severity: "warn", name: "fts", message: "索引未就绪" },
     ],
   })),
   collectDoctorExtras: vi.fn(async () => ({
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
     playGraphErrors: 0,
   })),
   safeRebuildFtsIndex: vi.fn(async () => ({ indexed: 1, errors: [] as string[] })),
-  safeRunVectorReconcile: vi.fn(async () => ({ ok: true, detail: "deleted=0" })),
+  safeRunVectorReconcile: vi.fn(async () => ({ ok: true, detail: "deleted=0" }) as { ok: boolean; detail: string; skipped?: boolean }),
   safeTriggerVectorCompaction: vi.fn(async () => ({ ok: true, detail: "ok" })),
 }))
 
@@ -33,13 +34,13 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: { project: { path: string | null } | null }) => unknown) =>
-        selector({ project: { path: mocks.projectPath } }),
+      useWikiStore: (selector: (s: { project: { path: string | null } | null; setProject: typeof mocks.setProject }) => unknown) =>
+        selector({ project: { path: mocks.projectPath }, setProject: mocks.setProject }),
     
   }
 })
-vi.mock("@/lib/novel/doctor", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/doctor")>()
+vi.mock("@/lib/novel/governance/doctor", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/governance/doctor")>()
   return { ...actual, runProjectDoctor: mocks.runDoctor }
 })
 vi.mock("@/lib/doctor-extras", () => ({
@@ -84,15 +85,18 @@ describe("DoctorPanel", () => {
     await waitFor(() => expect(mocks.runDoctor.mock.calls.length).toBeGreaterThan(before))
   })
 
-  it("verdict 映射：critical→严重，degraded→退化，healthy→健康", async () => {
+  it("verdict 映射：critical/degraded/healthy 全部走 i18n 键且空发现渲染 noProblems", async () => {
     mocks.projectPath = "/p/book"
-    for (const [verdict, label] of [["critical", "严重"], ["degraded", "退化"], ["healthy", "健康"]] as const) {
+    for (const [verdict, key] of [
+      ["critical", "novel.doctor.verdictCritical"],
+      ["degraded", "novel.doctor.verdictDegraded"],
+      ["healthy", "novel.doctor.verdictHealthy"],
+    ] as const) {
       mocks.runDoctor.mockResolvedValueOnce({ verdict, findings: [] })
       const { unmount } = render(<DoctorPanel />)
-      expect(await screen.findByText(label)).toBeTruthy()
-      // 全空发现：提示无需处理，且不渲染“项正常”计数行
-      expect(screen.getByText("没有需要立刻处理的诊断")).toBeTruthy()
-      expect(screen.queryByText(/项正常/)).toBeNull()
+      expect(await screen.findByText(key)).toBeTruthy()
+      expect(screen.getByText("novel.doctor.noProblems")).toBeTruthy()
+      expect(screen.queryByText("novel.doctor.okCount")).toBeNull()
       unmount()
     }
   })
@@ -102,17 +106,18 @@ describe("DoctorPanel", () => {
     mocks.runDoctor.mockResolvedValueOnce({
       verdict: "critical",
       findings: [
-        { severity: "error", name: "fts", message: "索引缺失" },
-        { severity: "ok", name: "status.json", message: "存在" },
-        { severity: "ok", name: "备份", message: "有" },
+        { id: "fts-index", severity: "error", name: "fts", message: "索引缺失" },
+        { id: "status-json", severity: "ok", name: "status.json", message: "存在" },
+        { id: "chapter-backups", severity: "ok", name: "备份", message: "有" },
       ],
     })
     render(<DoctorPanel />)
     expect(await screen.findByText("fts")).toBeTruthy()
     expect(screen.getByText(/索引缺失/)).toBeTruthy()
-    expect(screen.getByText(/2 项正常/)).toBeTruthy()
+    expect(screen.getByText("novel.doctor.okCount")).toBeTruthy()
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.okCount", { count: 2 })
     // sr-only 保留英文 verdict 供测试定位
-    expect(document.body.innerHTML).toContain("（critical）")
+    expect(document.body.innerHTML).toContain("(critical)")
   })
 
   it("一键重建 FTS 索引：调重建、写 healNote、重跑诊断", async () => {
@@ -120,8 +125,9 @@ describe("DoctorPanel", () => {
     render(<DoctorPanel />)
     await screen.findByText(/status\.json/)
     const runsBefore = mocks.runDoctor.mock.calls.length
-    fireEvent.click(screen.getByText("一键重建FTS索引"))
-    expect(await screen.findByText("FTS重建 indexed=1 errors=0")).toBeTruthy()
+    fireEvent.click(screen.getByText("novel.doctor.rebuildFts"))
+    expect(await screen.findByText("novel.doctor.ftsHealNote")).toBeTruthy()
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.ftsHealNote", { indexed: 1, errors: 0 })
     expect(mocks.safeRebuildFtsIndex).toHaveBeenCalledWith("/p/book")
     await waitFor(() => expect(mocks.runDoctor.mock.calls.length).toBeGreaterThan(runsBefore))
   })
@@ -130,11 +136,13 @@ describe("DoctorPanel", () => {
     mocks.projectPath = "/p/book"
     render(<DoctorPanel />)
     await screen.findByText(/status\.json/)
-    fireEvent.click(screen.getByText("向量压缩"))
-    expect(await screen.findByText("向量压缩 ok=true ok")).toBeTruthy()
+    fireEvent.click(screen.getByText("novel.doctor.vectorCompact"))
+    expect(await screen.findByText("novel.doctor.compactHealNote")).toBeTruthy()
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.compactHealNote", { ok: "true", detail: "ok" })
     expect(mocks.safeTriggerVectorCompaction).toHaveBeenCalledWith("/p/book")
-    fireEvent.click(screen.getByText("向量对账"))
-    expect(await screen.findByText("向量对账 ok=true deleted=0")).toBeTruthy()
+    fireEvent.click(screen.getByText("novel.doctor.vectorReconcile"))
+    expect(await screen.findByText("novel.doctor.reconcileHealNote")).toBeTruthy()
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.reconcileHealNote", { ok: "true", detail: "deleted=0" })
     expect(mocks.safeRunVectorReconcile).toHaveBeenCalledWith("/p/book")
   })
 
@@ -143,7 +151,7 @@ describe("DoctorPanel", () => {
     mocks.safeRebuildFtsIndex.mockRejectedValueOnce(new Error("fts 炸了"))
     render(<DoctorPanel />)
     await screen.findByText(/status\.json/)
-    fireEvent.click(screen.getByText("一键重建FTS索引"))
+    fireEvent.click(screen.getByText("novel.doctor.rebuildFts"))
     expect(await screen.findByText("fts 炸了")).toBeTruthy()
   })
 
@@ -155,13 +163,161 @@ describe("DoctorPanel", () => {
     )
     render(<DoctorPanel />)
     await screen.findByText(/status\.json/)
-    fireEvent.click(screen.getByText("一键重建FTS索引"))
+    fireEvent.click(screen.getByText("novel.doctor.rebuildFts"))
     // healing 非空：当前按钮显示进度，其余修复按钮禁用（与 heal 首行守卫同一状态机）
-    expect(await screen.findByText("重建中…")).toBeTruthy()
-    expect((screen.getByText("向量压缩") as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByText("向量对账") as HTMLButtonElement).disabled).toBe(true)
+    expect(await screen.findByText("novel.doctor.rebuildingFts")).toBeTruthy()
+    expect((screen.getByText("novel.doctor.vectorCompact") as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText("novel.doctor.vectorReconcile") as HTMLButtonElement).disabled).toBe(true)
     release({ indexed: 2, errors: [] })
-    expect(await screen.findByText("FTS重建 indexed=2 errors=0")).toBeTruthy()
+    expect(await screen.findByText("novel.doctor.ftsHealNote")).toBeTruthy()
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.ftsHealNote", { indexed: 2, errors: 0 })
     expect(mocks.safeRebuildFtsIndex).toHaveBeenCalledTimes(1)
+  })
+
+  it("渲染国际化引导诊断摘要并支持一键重启向导（含 resetCount 与完成通知）", async () => {
+    mocks.projectPath = "/p/book"
+    const persistedFunnel = {
+      startedAt: "2026-12-18T00:00:00.000Z",
+      visitedSteps: [0, 1, 2],
+      selectedTone: "fantasy",
+      selectedDepthProfile: "balanced_pro",
+      completedAt: "2026-12-18T00:05:00.000Z",
+      collapsedCount: 0,
+      completedCount: 1,
+      resetCount: 0,
+    }
+    localStorage.setItem("niko-buddy-welcome-wizard-funnel", JSON.stringify(persistedFunnel))
+    mocks.collectDoctorExtras.mockResolvedValueOnce({
+      canonDualWriteEnabled: true,
+      ftsIndexReady: true,
+      budgetTasks: [],
+      budgetCompleted: [],
+      volumeArc: null,
+      fanficMergePending: null,
+      translationDraftCount: 0,
+      playGraphErrors: 0,
+      onboardingFunnel: persistedFunnel,
+    } as never)
+    render(<DoctorPanel />)
+    const summary = await screen.findByTestId("doctor-onboarding-summary")
+    expect(summary.textContent).toContain("novel.doctor.onboardingSummary")
+    expect(mocks.t).toHaveBeenCalledWith("welcome.wizard.toneFantasy")
+    expect(mocks.t).toHaveBeenCalledWith("novel.settings.writerDepthProfiles.balanced_pro.label")
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingCompleted")
+    fireEvent.click(screen.getByTestId("doctor-onboarding-reset"))
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingInProgress")
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingResetDone")
+    expect(mocks.t).toHaveBeenCalledWith(
+      "novel.doctor.onboardingSummary",
+      expect.objectContaining({ completedCount: 1, skippedCount: 0, rate: "100%", resetCount: 1 }),
+    )
+  })
+
+  it("老用户未初始化漏斗时依然渲染重置引导入口并支持跳过状态摘要", async () => {
+    mocks.projectPath = "/p/book"
+    mocks.collectDoctorExtras.mockResolvedValueOnce({
+      canonDualWriteEnabled: true,
+      ftsIndexReady: true,
+      budgetTasks: [],
+      budgetCompleted: [],
+      volumeArc: null,
+      fanficMergePending: null,
+      translationDraftCount: 0,
+      playGraphErrors: 0,
+      onboardingFunnel: null,
+    } as never)
+    const { unmount } = render(<DoctorPanel />)
+    expect(await screen.findByText("novel.doctor.onboardingNotStarted")).toBeTruthy()
+    expect(screen.getByTestId("doctor-onboarding-reset")).toBeTruthy()
+    unmount()
+
+    const skippedFunnel = {
+      startedAt: "2026-12-18T00:00:00.000Z",
+      visitedSteps: [0],
+      selectedTone: "fantasy",
+      selectedDepthProfile: "balanced_pro",
+      skippedAt: "2026-12-18T00:01:00.000Z",
+      collapsedCount: 0,
+      skippedCount: 1,
+    }
+    mocks.collectDoctorExtras.mockResolvedValueOnce({
+      canonDualWriteEnabled: true,
+      ftsIndexReady: true,
+      budgetTasks: [],
+      budgetCompleted: [],
+      volumeArc: null,
+      fanficMergePending: null,
+      translationDraftCount: 0,
+      playGraphErrors: 0,
+      onboardingFunnel: skippedFunnel,
+    } as never)
+    render(<DoctorPanel />)
+    await screen.findByTestId("doctor-onboarding-summary")
+    expect(mocks.t).toHaveBeenCalledWith("novel.doctor.onboardingSkipped")
+  })
+
+  it("支持结构化 i18n 诊断项、行内一键修复、跳过对账本地化、里程碑与返回欢迎屏", async () => {
+    mocks.projectPath = "/p/book"
+    mocks.runDoctor.mockResolvedValueOnce({
+      verdict: "degraded",
+      findings: [
+        {
+          id: "fts-index",
+          severity: "warn",
+          name: "FTS 索引",
+          message: "fallback",
+          nameKey: "novel.doctor.checks.ftsIndex.name",
+          messageKey: "novel.doctor.checks.ftsIndex.missing",
+          actionKind: "rebuild-fts",
+        },
+        {
+          id: "status-json",
+          severity: "ok",
+          name: "status.json",
+          message: "ok",
+          nameKey: "novel.doctor.checks.statusJson.name",
+          messageKey: "novel.doctor.checks.statusJson.ok",
+        },
+      ],
+    } as never)
+    mocks.collectDoctorExtras.mockResolvedValueOnce({
+      canonDualWriteEnabled: true,
+      ftsIndexReady: false,
+      budgetTasks: [],
+      budgetCompleted: [],
+      volumeArc: null,
+      fanficMergePending: null,
+      translationDraftCount: 0,
+      playGraphErrors: 0,
+      onboardingFunnel: {
+        startedAt: "2026-12-18T00:00:00.000Z",
+        visitedSteps: [0, 1, 2],
+        selectedTone: "fantasy",
+        selectedDepthProfile: "balanced_pro",
+        completedAt: "2026-12-18T00:05:00.000Z",
+        collapsedCount: 0,
+        completedCount: 1,
+        firstProjectCreatedAt: "2026-12-18T00:06:00.000Z",
+      },
+    } as never)
+    mocks.safeRunVectorReconcile.mockResolvedValueOnce({
+      ok: true,
+      skipped: true,
+      detail: "skipped_no_manifest",
+    })
+    render(<DoctorPanel />)
+    expect(await screen.findByText("novel.doctor.checks.ftsIndex.name")).toBeTruthy()
+    expect(screen.getByTestId("doctor-onboarding-milestones")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("doctor-quick-heal-fts"))
+    expect(await screen.findByRole("status")).toBeTruthy()
+    expect(mocks.safeRebuildFtsIndex).toHaveBeenCalledWith("/p/book")
+
+    fireEvent.click(screen.getByText("novel.doctor.vectorReconcile"))
+    await waitFor(() =>
+      expect(mocks.t).toHaveBeenCalledWith("novel.doctor.reconcileSkipped"),
+    )
+
+    fireEvent.click(screen.getByTestId("doctor-onboarding-open-welcome"))
+    expect(mocks.setProject).toHaveBeenCalledWith(null)
   })
 })

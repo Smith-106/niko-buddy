@@ -1,23 +1,9 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import {
-  blockDeepChapterSession,
-  buildGoldenThreeChapterDirective,
-  buildQmQuaiSystemPrompt,
-  buildStageJournalRuntime,
-  buildTaskDirective,
-  completeDeepChapterSession,
-  createNovelSessionId,
-  detectGoldenThreeChapterRequest,
-  loadNovelSessionStatus,
-  loadWorkflowConfig,
-  novelSessionStatusPath,
-  pauseDeepChapterSession,
-  persistDeepChapterCheckpoint,
-  resolveEffectiveWorkflowNovelConfig,
-  resolveNovelModel,
-  routeTask,
-  startDeepChapterSession,
-} from "@/lib/novel"
+import { buildGoldenThreeChapterDirective, detectGoldenThreeChapterRequest } from "@/lib/novel/canon"
+import { blockDeepChapterSession, completeDeepChapterSession, createNovelSessionId, loadNovelSessionStatus, novelSessionStatusPath, pauseDeepChapterSession, persistDeepChapterCheckpoint, startDeepChapterSession } from "@/lib/novel/control-plane"
+import { buildQmQuaiSystemPrompt } from "@/lib/novel/de-ai"
+import { buildStageJournalRuntime, buildTaskDirective, loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, routeTask } from "@/lib/novel/pipeline"
+import { resolveNovelModel } from "@/lib/novel/tools"
 import {
   appendContinueUnfinishedDeepChapterContext,
   buildContinueUnfinishedDeepChapterPrompt,
@@ -173,35 +159,380 @@ async function runContinueUnfinishedStream(opts: {
   return streamError
 }
 
+interface ContinueUnfinishedMutableState {
+  accumulated: string
+  hasStreamedBody: boolean
+  latestCheckpoint: ReturnType<typeof extractContinueUnfinishedDeepChapterContext> extends infer R
+    ? R extends { checkpoint?: infer C } ? C : undefined
+    : undefined
+  novelSessionId: string | undefined
+  continueSessionDebug: Record<string, unknown> | null
+}
+
+async function runCheckpointDeepChapterResume(opts: {
+  pp: string
+  convId: string
+  sessionId: number
+  originalRequest: string
+  resumeCheckpoint: NonNullable<ContinueUnfinishedMutableState["latestCheckpoint"]>
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]
+  effectiveChatLlmConfig: LlmConfig
+  deepStream: ReturnType<typeof createDeepThinkingStreamRenderer>
+  controller: AbortController
+  state: ContinueUnfinishedMutableState
+  ctx: Pick<
+    ChatContinueUnfinishedContext,
+    | "setStreamingContent"
+    | "finalizeStream"
+    | "streamSessionGuardRef"
+    | "activeStreamSessionsRef"
+    | "abortControllersRef"
+    | "novelManagedStopRef"
+  >
+}): Promise<void> {
+  const { pp, convId, sessionId, originalRequest, resumeCheckpoint, novelConfig, effectiveChatLlmConfig, deepStream, controller, state, ctx } = opts
+  const sessionDebug: Record<string, unknown> = {
+    flow: "continue-unfinished-deep-chapter",
+    projectPath: pp,
+    statusPath: novelSessionStatusPath(pp),
+    conversationId: convId,
+    chapterNumber: resumeCheckpoint.chapterNumber ?? null,
+    originalRequest,
+  }
+  state.continueSessionDebug = sessionDebug
+  ctx.novelManagedStopRef.current[convId] = true
+  const resumeRoute = routeTask(originalRequest)
+  const goldenResume = detectGoldenThreeChapterRequest(originalRequest, resumeRoute?.chapterNumber)
+  const [dismantlingDirective, workflowConfig] = await Promise.all([
+    loadEnabledDismantlingDirective(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadEnabledDismantlingDirective failed", { error: toErrorMessage(err) }); return "" }),
+    loadWorkflowConfig(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadWorkflowConfig failed", { error: toErrorMessage(err) }); return null }),
+  ])
+  const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
+  const { runDeepChapterGeneration } = await import("@/lib/novel/chapter")
+  const consensusActiveResume =
+    effectiveNovelConfig.consensusEnabled && effectiveNovelConfig.consensusWritingModels.some((m) => m.trim())
+  const runGenerationResume = consensusActiveResume
+    ? (await import("@/lib/novel/pipeline")).runDeepChapterGenerationConsensus
+    : runDeepChapterGeneration
+  const sessionState = await startDeepChapterSession({
+    projectPath: pp,
+    conversationId: convId,
+    userRequest: originalRequest,
+    chapterNumber: resumeRoute?.chapterNumber,
+    resumeCheckpoint,
+  })
+  state.novelSessionId = sessionState.session_id
+  sessionDebug.start = {
+    sessionId: sessionState.session_id,
+    status: sessionState.status,
+    activeStepIndex: sessionState.active_step_index,
+    updatedAt: sessionState.updated_at,
+  }
+
+  const { resolveResidualCampaignFields } = await import("@/lib/novel/pipeline")
+  const residualCampaignFields = resolveResidualCampaignFields({
+    enabled: !!effectiveNovelConfig.residualCampaignEnabled,
+    chapterNumber: resumeRoute?.chapterNumber,
+    config: effectiveNovelConfig,
+  })
+  const stageJournalRuntimeResume = buildStageJournalRuntime(pp, effectiveNovelConfig.stageJournalEnabled, effectiveNovelConfig.journalTtlMs)
+  const generationResult = await runGenerationResume(
+    {
+      projectPath: pp,
+      userRequest: originalRequest,
+      chapterNumber: resumeRoute?.chapterNumber,
+      goldenThreeChapter: goldenResume?.enabled ? goldenResume : undefined,
+      dismantlingStructureDirective: dismantlingDirective,
+      llmConfig: effectiveChatLlmConfig,
+      novelConfig: effectiveNovelConfig,
+      genre: effectiveNovelConfig.genre,
+      resumeCheckpoint,
+      ...(stageJournalRuntimeResume ? { stageJournal: stageJournalRuntimeResume } : {}),
+      ...(residualCampaignFields
+        ? {
+            residualOverallMedian: residualCampaignFields.residualOverallMedian,
+            residualRewriteMode: residualCampaignFields.residualRewriteMode,
+            residualLengthPreserving: residualCampaignFields.residualLengthPreserving,
+            chapterStructurePlan: residualCampaignFields.chapterStructurePlan,
+          }
+        : {}),
+    },
+    {
+      onThinking: (content) => {
+        if (!ctx.streamSessionGuardRef.current.isActive(convId, sessionId)) return
+        state.accumulated = deepStream.updateThinking(content)
+        ctx.setStreamingContent(state.accumulated, convId)
+      },
+      onFinalContent: (content) => {
+        if (!ctx.streamSessionGuardRef.current.isActive(convId, sessionId)) return
+        state.hasStreamedBody ||= Boolean(content.trim())
+        state.accumulated = deepStream.appendFinal(content)
+        ctx.setStreamingContent(state.accumulated, convId)
+      },
+      onCheckpoint: async (checkpoint) => {
+        state.latestCheckpoint = checkpoint
+        sessionDebug.lastCheckpointStage = checkpoint.stage
+        try {
+          const checkpointState = await persistDeepChapterCheckpoint({
+            projectPath: pp,
+            conversationId: convId,
+            userRequest: originalRequest,
+            chapterNumber: resumeRoute?.chapterNumber,
+            sessionId: state.novelSessionId!,
+            checkpoint,
+          })
+          sessionDebug.checkpointWrite = {
+            status: checkpointState.status,
+            activeStepIndex: checkpointState.active_step_index,
+            draftStatus: checkpointState.draft.draft_status,
+            updatedAt: checkpointState.updated_at,
+          }
+        } catch (error) {
+          const checkpointPersistError = toErrorMessage(error)
+          sessionDebug.checkpointWrite = { error: checkpointPersistError }
+          throw new Error(`CHECKPOINT_PERSIST_FAILED: ${checkpointPersistError}`)
+        }
+      },
+    },
+    undefined,
+    controller.signal,
+  )
+  await finalizeCheckpointResumeSession({
+    pp, convId, sessionId, originalRequest, chapterNumber: resumeRoute?.chapterNumber,
+    generationResult, sessionDebug, deepStream, state, ctx,
+  })
+}
+
+async function finalizeCheckpointResumeSession(opts: {
+  pp: string
+  convId: string
+  sessionId: number
+  originalRequest: string
+  chapterNumber: number | undefined
+  generationResult: Awaited<ReturnType<(typeof import("@/lib/novel/chapter"))["runDeepChapterGeneration"]>>
+  sessionDebug: Record<string, unknown>
+  deepStream: ReturnType<typeof createDeepThinkingStreamRenderer>
+  state: ContinueUnfinishedMutableState
+  ctx: Pick<
+    ChatContinueUnfinishedContext,
+    "finalizeStream" | "streamSessionGuardRef" | "activeStreamSessionsRef" | "abortControllersRef"
+  >
+}): Promise<void> {
+  const { pp, convId, sessionId, originalRequest, chapterNumber, generationResult, sessionDebug, deepStream, state, ctx } = opts
+  const hasFinalContent = Boolean(generationResult.finalContent.trim())
+  const baseParams = {
+    projectPath: pp,
+    conversationId: convId,
+    userRequest: originalRequest,
+    chapterNumber,
+    sessionId: state.novelSessionId!,
+    checkpoint: state.latestCheckpoint,
+    ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
+  }
+  const finalState = generationResult.manualReviewRequired
+    ? await blockDeepChapterSession({ ...baseParams, errorMessage: `MANUAL_REVIEW_REQUIRED: retry_count=${generationResult.retryCount}` })
+    : generationResult.partial || !hasFinalContent
+      ? await pauseDeepChapterSession({
+          ...baseParams,
+          errorMessage: hasFinalContent
+            ? "写到一半的正文已留下，可以再次用「继续未完成」接着写。"
+            : "模型没有返回可保存的正文。",
+        })
+      : await completeDeepChapterSession({
+          ...baseParams,
+          finalContent: generationResult.finalContent,
+          reviewResults: generationResult.reviewResults,
+          decisionGates: generationResult.decisionGates,
+          finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
+          ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
+          contextUsage: generationResult.contextUsage,
+        })
+  sessionDebug.finalWrite = {
+    status: finalState.status,
+    activeStepIndex: finalState.active_step_index,
+    draftStatus: finalState.draft.draft_status,
+    updatedAt: finalState.updated_at,
+  }
+  if (!ctx.streamSessionGuardRef.current.isActive(convId, sessionId)) return
+  ctx.streamSessionGuardRef.current.finish(convId, sessionId, () => {
+    const finalizedContent = hasFinalContent
+      ? deepStream.replaceFinal(generationResult.finalContent)
+      : (state.hasStreamedBody && state.accumulated) || "继续未完成失败：模型没有返回内容。"
+    ctx.finalizeStream(
+      appendManagedDeepChapterDraftMarker(finalizedContent, {
+        conversationId: convId,
+        sessionId: state.novelSessionId,
+        draftStatus: generationResult.manualReviewRequired || generationResult.partial || !hasFinalContent ? "pending" : "ready",
+      }),
+      [],
+      convId,
+    )
+    delete ctx.activeStreamSessionsRef.current[convId]
+    delete ctx.abortControllersRef.current[convId]
+  })
+}
+
+async function buildFallbackContinuationPromptBlocks(opts: {
+  project: WikiProject | null
+  originalRequest: string | undefined
+  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]
+  setReplayContextPack: ChatContinueUnfinishedContext["setReplayContextPack"]
+}): Promise<{
+  continuationSystemContent: Parameters<typeof streamChat>[1][number]["content"]
+  continueContextUsage: import("@/lib/context-usage").ContextUsage | undefined
+}> {
+  let continueStablePrefix = buildContinueUnfinishedStablePrefix({ skillPrompt: "" })
+  let continueDynamicParts: string[] = []
+  let continueContextUsage: import("@/lib/context-usage").ContextUsage | undefined
+  if (opts.project && opts.originalRequest?.trim()) {
+    try {
+      const pp = normalizePath(opts.project.path)
+      const resumeRoute = routeTask(opts.originalRequest)
+      const goldenResume = detectGoldenThreeChapterRequest(opts.originalRequest, resumeRoute?.chapterNumber)
+      const taskDirective = resumeRoute ? buildTaskDirective(resumeRoute) : ""
+      const goldenDirective = buildGoldenThreeChapterDirective(goldenResume)
+      const { buildContextPack, contextPackToPrompt } = await import("@/lib/novel/context")
+      const contextPack = await buildContextPack(pp, opts.originalRequest, resumeRoute?.chapterNumber).catch((err) => {
+        logger.warn("ChatPanelContinueUnfinished", "buildContextPack failed, degrading to empty pack", { error: toErrorMessage(err) })
+        return {
+          task: opts.originalRequest!,
+          chapterGoal: "", outline: "", recentSummaries: [], previousChapterEnding: "",
+          characterStates: "", soulDoc: "", characterAuras: "", cognitionStates: "",
+          foreshadowingStates: "", timeline: "", relatedSettings: "", canonRules: "",
+          writingStyle: "", searchResults: "", graphSearchResults: "", mustDo: "",
+          mustAvoid: "", nextChapterAdvice: "", revisionDirectives: "", contextUsage: undefined,
+        }
+      })
+      opts.setReplayContextPack(contextPack)
+      const budget = opts.novelConfig.contextTokenBudget > 0 ? opts.novelConfig.contextTokenBudget : undefined
+      const dismantlingDirective = await loadEnabledDismantlingDirective(pp).catch((err) => {
+        logger.warn("ChatPanelContinueUnfinished", "loadEnabledDismantlingDirective fallback path failed", { error: toErrorMessage(err) })
+        return ""
+      })
+      continueContextUsage = contextPack.contextUsage
+      continueDynamicParts = [
+        taskDirective,
+        goldenDirective,
+        "",
+        "## 原始深度章节上下文包",
+        contextPackToPrompt(contextPack, budget, {
+          layeredRecall: "default",
+          sectionCharBudget: 4000,
+          hardInjectEnabled: opts.novelConfig.hardInjectEnabled,
+          temporalFactsEnabled: opts.novelConfig.temporalFactsEnabled,
+        }),
+        dismantlingDirective,
+      ]
+      continueStablePrefix = buildContinueUnfinishedStablePrefix({ skillPrompt: buildQmQuaiSystemPrompt() })
+    } catch (err) {
+      console.warn("构建继续未完成上下文包失败:", err)
+    }
+  }
+  return {
+    continuationSystemContent: composeStableSystemBlocks(continueStablePrefix, continueDynamicParts),
+    continueContextUsage,
+  }
+}
+
+async function handleContinueUnfinishedCatch(opts: {
+  err: unknown
+  project: WikiProject | null
+  convId: string
+  sessionId: number
+  originalRequest: string | undefined
+  rootResumeContext: string
+  controller: AbortController
+  state: ContinueUnfinishedMutableState
+  ctx: Pick<
+    ChatContinueUnfinishedContext,
+    "finalizeStream" | "streamSessionGuardRef" | "activeStreamSessionsRef" | "abortControllersRef"
+  >
+}): Promise<void> {
+  const { err, project, convId, sessionId, originalRequest, rootResumeContext, controller, state, ctx } = opts
+  const message = toErrorMessage(err)
+  let pausePersistError: string | null = null
+  /* v8 ignore next */
+  if (project && originalRequest?.trim()) {
+    if (!state.novelSessionId) {
+      state.novelSessionId = createNovelSessionId()
+      if (state.continueSessionDebug) {
+        state.continueSessionDebug.syntheticSessionId = state.novelSessionId
+      }
+    }
+  }
+  /* v8 ignore next */
+  if (project && originalRequest?.trim() && state.novelSessionId) {
+    try {
+      const pausedState = await pauseDeepChapterSession({
+        projectPath: normalizePath(project.path),
+        conversationId: convId,
+        userRequest: originalRequest,
+        chapterNumber: routeTask(originalRequest)?.chapterNumber,
+        sessionId: state.novelSessionId,
+        checkpoint: state.latestCheckpoint,
+        errorMessage: controller.signal.aborted || message === "已停止生成" ? "已停止生成" : message,
+      })
+      if (state.continueSessionDebug) {
+        state.continueSessionDebug.pauseWrite = {
+          status: pausedState.status,
+          activeStepIndex: pausedState.active_step_index,
+          draftStatus: pausedState.draft.draft_status,
+          updatedAt: pausedState.updated_at,
+          lastError: pausedState.current_task.last_error ?? null,
+        }
+      }
+    } catch (persistError) {
+      pausePersistError = toErrorMessage(persistError)
+      /* v8 ignore next */
+      if (state.continueSessionDebug) {
+        state.continueSessionDebug.pauseWrite = { error: pausePersistError }
+      }
+      console.warn("继续未完成暂停状态落盘失败:", persistError)
+    }
+  }
+  ctx.streamSessionGuardRef.current.finish(convId, sessionId, () => {
+    const persistenceDetails = pausePersistError ? `\n\n状态写回异常：暂停状态没能保存：${pausePersistError}` : ""
+    const visibleFailure = `${state.accumulated ? `${state.accumulated}\n\n` : ""}出错：继续未完成失败：${message}${persistenceDetails}`
+    const inheritedResumeContext = [
+      rootResumeContext,
+      "",
+      "## 最近一次继续未完成失败时的输出",
+      stripContinueUnfinishedDeepChapterContext(visibleFailure),
+    ].join("\n")
+    const continueFailureContent = appendContinueUnfinishedDeepChapterContext(visibleFailure, {
+      originalRequest,
+      resumeContext: inheritedResumeContext,
+      rootResumeContext,
+      checkpoint: state.latestCheckpoint,
+    })
+    ctx.finalizeStream(
+      state.continueSessionDebug
+        ? appendHiddenNovelSessionDebug(continueFailureContent, {
+            ...state.continueSessionDebug,
+            errorMessage: message,
+            abortRequested: controller.signal.aborted,
+          })
+        : continueFailureContent,
+      undefined,
+      convId,
+    )
+    delete ctx.activeStreamSessionsRef.current[convId]
+    delete ctx.abortControllersRef.current[convId]
+  })
+}
+
 export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext): Promise<void> {
   const {
-    assistantMessage,
-    isStreaming,
-    createConversation,
-    addMessage,
-    startStreaming,
-    setStreamingContent,
-    finalizeStream,
-    project,
-    setReplayContextPack,
-    effectiveChatLlmConfig,
-    streamSessionGuardRef,
-    activeStreamSessionsRef,
-    abortControllersRef,
-    novelManagedStopRef,
+    assistantMessage, isStreaming, createConversation, addMessage, startStreaming,
+    setStreamingContent, finalizeStream, project, setReplayContextPack, effectiveChatLlmConfig,
+    streamSessionGuardRef, activeStreamSessionsRef, abortControllersRef, novelManagedStopRef,
   } = ctx
-
   if (isStreaming) return
-
 
   const storeState = useChatStore.getState()
   let convId = assistantMessage.conversationId?.trim()
-  if (!convId) {
-    convId = storeState.activeConversationId ?? createConversation()
-  }
-  if (storeState.activeConversationId !== convId) {
-    storeState.setActiveConversation(convId)
-  }
+  if (!convId) convId = storeState.activeConversationId ?? createConversation()
+  if (storeState.activeConversationId !== convId) storeState.setActiveConversation(convId)
 
   const active = useChatStore.getState().messages.filter((message) => message.conversationId === convId)
   const persistedResume = extractContinueUnfinishedDeepChapterContext(assistantMessage.content)
@@ -236,316 +567,36 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
   abortControllersRef.current[convId] = controller
 
   const deepStream = createDeepThinkingStreamRenderer()
-  let accumulated = deepStream.updateThinking("## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。")
-  let hasStreamedBody = false
-  let latestCheckpoint = resumeCheckpoint
-  let novelSessionId: string | undefined
-  let continueSessionDebug: Record<string, unknown> | null = null
-  setStreamingContent(accumulated, convId)
+  const state: ContinueUnfinishedMutableState = {
+    accumulated: deepStream.updateThinking("## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。"),
+    hasStreamedBody: false,
+    latestCheckpoint: resumeCheckpoint,
+    novelSessionId: undefined,
+    continueSessionDebug: null,
+  }
+  setStreamingContent(state.accumulated, convId)
 
   try {
     const novelConfig = useWikiStore.getState().novelConfig
     const writingConfig = resolveNovelModel(effectiveChatLlmConfig, novelConfig, "writing")
 
     if (project && originalRequest?.trim() && resumeCheckpoint) {
-      const pp = normalizePath(project.path)
-      const sessionDebug: Record<string, unknown> = {
-        flow: "continue-unfinished-deep-chapter",
-        projectPath: pp,
-        statusPath: novelSessionStatusPath(pp),
-        conversationId: convId,
-        chapterNumber: resumeCheckpoint.chapterNumber ?? null,
-        originalRequest,
-      }
-      continueSessionDebug = sessionDebug
-      novelManagedStopRef.current[convId] = true
-      const resumeRoute = routeTask(originalRequest)
-      const goldenResume = detectGoldenThreeChapterRequest(originalRequest, resumeRoute?.chapterNumber)
-      const [dismantlingDirective, workflowConfig] = await Promise.all([
-        loadEnabledDismantlingDirective(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadEnabledDismantlingDirective failed", { error: toErrorMessage(err) }); return "" }),
-        loadWorkflowConfig(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadWorkflowConfig failed", { error: toErrorMessage(err) }); return null }),
-      ])
-      const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
-      const { runDeepChapterGeneration } = await import("@/lib/novel/deep-chapter-generation")
-      // 多模型共识旁路（同首次生成）：恢复续写懒加载共识执行器
-      const consensusActiveResume =
-        effectiveNovelConfig.consensusEnabled && effectiveNovelConfig.consensusWritingModels.some((m) => m.trim())
-      const runGenerationResume = consensusActiveResume
-        ? (await import("@/lib/novel/consensus-writing")).runDeepChapterGenerationConsensus
-        : runDeepChapterGeneration
-      let checkpointPersistError: string | null = null
-      const sessionState = await startDeepChapterSession({
-        projectPath: pp,
-        conversationId: convId,
-        userRequest: originalRequest,
-        chapterNumber: resumeRoute?.chapterNumber,
-        resumeCheckpoint,
-      })
-      novelSessionId = sessionState.session_id
-      sessionDebug.start = {
-        sessionId: sessionState.session_id,
-        status: sessionState.status,
-        activeStepIndex: sessionState.active_step_index,
-        updatedAt: sessionState.updated_at,
-      }
-
-      const { resolveResidualCampaignFields } = await import("@/lib/novel/residual-campaign")
-      const residualCampaignFields = resolveResidualCampaignFields({
-        enabled: !!effectiveNovelConfig.residualCampaignEnabled,
-        chapterNumber: resumeRoute?.chapterNumber,
-        config: effectiveNovelConfig,
-      })
-      // F10-2：续跑路径与首次生成同 helper 装配（开关+TTL 只此一处）。
-      const stageJournalRuntimeResume = buildStageJournalRuntime(pp, effectiveNovelConfig.stageJournalEnabled, effectiveNovelConfig.journalTtlMs)
-      const generationResult = await runGenerationResume(
-        {
-          projectPath: pp,
-          userRequest: originalRequest,
-          chapterNumber: resumeRoute?.chapterNumber,
-          goldenThreeChapter: goldenResume?.enabled ? goldenResume : undefined,
-          dismantlingStructureDirective: dismantlingDirective,
-          llmConfig: effectiveChatLlmConfig,
-          novelConfig: effectiveNovelConfig,
-          // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
-          genre: effectiveNovelConfig.genre,
-          resumeCheckpoint,
-          // R9（Round-9 用户可感知开关）+ F10-2：续跑路径与首次生成同 helper 装配。
-          ...(stageJournalRuntimeResume ? { stageJournal: stageJournalRuntimeResume } : {}),
-          ...(residualCampaignFields
-            ? {
-                residualOverallMedian: residualCampaignFields.residualOverallMedian,
-                residualRewriteMode: residualCampaignFields.residualRewriteMode,
-                residualLengthPreserving: residualCampaignFields.residualLengthPreserving,
-                chapterStructurePlan: residualCampaignFields.chapterStructurePlan,
-              }
-            : {}),
-        },
-        {
-          onThinking: (content) => {
-            if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
-            accumulated = deepStream.updateThinking(content)
-            setStreamingContent(accumulated, convId)
-          },
-          onFinalContent: (content) => {
-            if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
-            hasStreamedBody ||= Boolean(content.trim())
-            accumulated = deepStream.appendFinal(content)
-            setStreamingContent(accumulated, convId)
-          },
-          onCheckpoint: async (checkpoint) => {
-            latestCheckpoint = checkpoint
-            sessionDebug.lastCheckpointStage = checkpoint.stage
-            try {
-              const checkpointState = await persistDeepChapterCheckpoint({
-                projectPath: pp,
-                conversationId: convId,
-                userRequest: originalRequest,
-                chapterNumber: resumeRoute?.chapterNumber,
-                sessionId: novelSessionId!,
-                checkpoint,
-              })
-              sessionDebug.checkpointWrite = {
-                status: checkpointState.status,
-                activeStepIndex: checkpointState.active_step_index,
-                draftStatus: checkpointState.draft.draft_status,
-                updatedAt: checkpointState.updated_at,
-              }
-              checkpointPersistError = null
-            } catch (error) {
-              checkpointPersistError = toErrorMessage(error)
-              sessionDebug.checkpointWrite = { error: checkpointPersistError }
-              throw new Error(`CHECKPOINT_PERSIST_FAILED: ${checkpointPersistError}`)
-            }
-          },
-        },
-        undefined,
-        controller.signal,
-      )
-      const hasFinalContent = Boolean(generationResult.finalContent.trim())
-      if (generationResult.manualReviewRequired) {
-        const blockedState = await blockDeepChapterSession({
-          projectPath: pp,
-          conversationId: convId,
-          userRequest: originalRequest,
-          chapterNumber: resumeRoute?.chapterNumber,
-          sessionId: novelSessionId,
-          checkpoint: latestCheckpoint,
-          errorMessage: `MANUAL_REVIEW_REQUIRED: retry_count=${generationResult.retryCount}`,
-          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
-        })
-        sessionDebug.finalWrite = {
-          status: blockedState.status,
-          activeStepIndex: blockedState.active_step_index,
-          draftStatus: blockedState.draft.draft_status,
-          updatedAt: blockedState.updated_at,
-        }
-      } else if (generationResult.partial || !hasFinalContent) {
-        // Continue-unfinished itself stalled mid-generation and preserved a
-        // partial. Re-pause (draft_status "pending") so the user can retry
-        // continue-unfinished again, rather than persisting a still-truncated
-        // chapter as completed/ready. See DeepChapterGenerationResult.partial.
-        const pausedState = await pauseDeepChapterSession({
-          projectPath: pp,
-          conversationId: convId,
-          userRequest: originalRequest,
-          chapterNumber: resumeRoute?.chapterNumber,
-          sessionId: novelSessionId,
-          checkpoint: latestCheckpoint,
-          errorMessage: hasFinalContent
-            ? "写到一半的正文已留下，可以再次用「继续未完成」接着写。"
-            : "模型没有返回可保存的正文。",
-          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
-        })
-        sessionDebug.finalWrite = {
-          status: pausedState.status,
-          activeStepIndex: pausedState.active_step_index,
-          draftStatus: pausedState.draft.draft_status,
-          updatedAt: pausedState.updated_at,
-        }
-      } else {
-        const completedState = await completeDeepChapterSession({
-          projectPath: pp,
-          conversationId: convId,
-          userRequest: originalRequest,
-          chapterNumber: resumeRoute?.chapterNumber,
-          sessionId: novelSessionId,
-          checkpoint: latestCheckpoint,
-          finalContent: generationResult.finalContent,
-          reviewResults: generationResult.reviewResults,
-          decisionGates: generationResult.decisionGates,
-          finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
-          ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
-          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
-          // Wave 5 (v2.5.0): 上下文用量快照落盘（additive，缺省不落盘）。
-          contextUsage: generationResult.contextUsage,
-        })
-        sessionDebug.finalWrite = {
-          status: completedState.status,
-          activeStepIndex: completedState.active_step_index,
-          draftStatus: completedState.draft.draft_status,
-          updatedAt: completedState.updated_at,
-        }
-      }
-
-      if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
-      streamSessionGuardRef.current.finish(convId, sessionId, () => {
-        const finalizedContent = hasFinalContent
-          ? deepStream.replaceFinal(generationResult.finalContent)
-          : (hasStreamedBody && accumulated) || "继续未完成失败：模型没有返回内容。"
-        finalizeStream(
-          appendManagedDeepChapterDraftMarker(
-            finalizedContent,
-            {
-              conversationId: convId,
-              sessionId: novelSessionId,
-              draftStatus: generationResult.manualReviewRequired || generationResult.partial || !hasFinalContent
-                ? "pending"
-                : "ready",
-            },
-          ),
-          [],
-          convId,
-        )
-        delete activeStreamSessionsRef.current[convId]
-        delete abortControllersRef.current[convId]
+      await runCheckpointDeepChapterResume({
+        pp: normalizePath(project.path), convId, sessionId, originalRequest, resumeCheckpoint,
+        novelConfig, effectiveChatLlmConfig, deepStream, controller, state, ctx,
       })
       return
     }
 
-    // 稳定段字段（角色定位）与 chat 主组装点同源同版本（@/lib/stable-prefix），
-    // 不另起一套提示词拼装 —— 否则就是双轨：两个组装点各自漂移，版本号失去意义。
-    // 断点续写语义不变：文本仍为原先那三行，只是被归入 cacheControl 段。
-    let continueStablePrefix = buildContinueUnfinishedStablePrefix({ skillPrompt: "" })
-    let continueDynamicParts: string[] = []
-    // Wave 5 (v2.5.0): continue-unfinished 路径无 generationResult，用量快照
-    // 从本路径自建的 contextPack 承接（additive，构建失败时 undefined 不渲染）。
-    let continueContextUsage: import("@/lib/context-usage").ContextUsage | undefined
-
-    if (project && originalRequest?.trim()) {
-      try {
-        const pp = normalizePath(project.path)
-        const resumeRoute = routeTask(originalRequest)
-        const goldenResume = detectGoldenThreeChapterRequest(originalRequest, resumeRoute?.chapterNumber)
-        const taskDirective = resumeRoute ? buildTaskDirective(resumeRoute) : ""
-        const goldenDirective = buildGoldenThreeChapterDirective(goldenResume)
-        const { buildContextPack, contextPackToPrompt } = await import("@/lib/novel/context-engine")
-         const contextPack = await buildContextPack(pp, originalRequest, resumeRoute?.chapterNumber).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "buildContextPack failed, degrading to empty pack", { error: toErrorMessage(err) }); return {
-           task: originalRequest,
-           chapterGoal: "",
-           outline: "",
-           recentSummaries: [],
-           previousChapterEnding: "",
-           characterStates: "",
-           soulDoc: "",
-           characterAuras: "",
-           cognitionStates: "",
-           foreshadowingStates: "",
-           timeline: "",
-           relatedSettings: "",
-           canonRules: "",
-           writingStyle: "",
-           searchResults: "",
-           graphSearchResults: "",
-           mustDo: "",
-           mustAvoid: "",
-           nextChapterAdvice: "",
-           revisionDirectives: "",
-           contextUsage: undefined,
-         } })
-         // Wave C6: 接入 ContextPackReplayPanel —— 捕获 continue-unfinished 路径的装配结果供回放面板只读展示。
-         setReplayContextPack(contextPack)
-         const budget = novelConfig.contextTokenBudget > 0 ? novelConfig.contextTokenBudget : undefined
-         const dismantlingDirective = await loadEnabledDismantlingDirective(pp).catch((err) => { logger.warn("ChatPanelContinueUnfinished", "loadEnabledDismantlingDirective fallback path failed", { error: toErrorMessage(err) }); return "" })
-         continueContextUsage = contextPack.contextUsage
-         // 稳定段 = 技能 + 角色定位（顺序：角色在前，见 CONTINUE_UNFINISHED_FIELD_ORDER）；
-         // 其余（任务/黄金三章指令、上下文包、拆解指令）随请求变化，一律进动态段。
-         // 先在局部量里算完再一起赋值：与拆分前「末尾一次性赋值」的 all-or-nothing
-         // 语义一致 —— 中途抛错就只留基础角色定位，不会半套上下文混进去。
-         const nextDynamicParts = [
-           taskDirective,
-           goldenDirective,
-           "",
-           "## 原始深度章节上下文包",
-           contextPackToPrompt(contextPack, budget, {
-             layeredRecall: "default", sectionCharBudget: 4000,
-             hardInjectEnabled: novelConfig.hardInjectEnabled, temporalFactsEnabled: novelConfig.temporalFactsEnabled,
-           }),
-           dismantlingDirective,
-         ]
-         const nextStablePrefix = buildContinueUnfinishedStablePrefix({
-           skillPrompt: buildQmQuaiSystemPrompt(),
-         })
-         continueDynamicParts = nextDynamicParts
-         continueStablePrefix = nextStablePrefix
-      } catch (err) {
-        console.warn("构建继续未完成上下文包失败:", err)
-      }
-    }
-
-    // 稳定段带 cacheControl、动态段不缓存；两段拼起来与拆分前 join("\n") 逐字节等价。
-    const continuationSystemContent = composeStableSystemBlocks(
-      continueStablePrefix,
-      continueDynamicParts,
-    )
-
+    const { continuationSystemContent, continueContextUsage } = await buildFallbackContinuationPromptBlocks({
+      project, originalRequest, novelConfig, setReplayContextPack,
+    })
     const streamError = await runContinueUnfinishedStream({
-      writingConfig,
-      continuationSystemContent,
-      prompt,
-      convId,
-      sessionId,
-      signal: controller.signal,
-      projectId: project?.id,
-      projectPath: project?.path,
-      deepStream,
-      streamSessionGuardRef,
-      setStreamingContent,
-      onAccumulated: (next) => {
-        accumulated = next
-      },
-      onStreamedBody: () => {
-        hasStreamedBody = true
-      },
+      writingConfig, continuationSystemContent, prompt, convId, sessionId,
+      signal: controller.signal, projectId: project?.id, projectPath: project?.path,
+      deepStream, streamSessionGuardRef, setStreamingContent,
+      onAccumulated: (next) => { state.accumulated = next },
+      onStreamedBody: () => { state.hasStreamedBody = true },
     })
 
     if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
@@ -555,12 +606,8 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
       finalizeStream(
         appendContextUsageMarker(
           appendManagedDeepChapterDraftMarker(
-            (hasStreamedBody && accumulated) || "继续未完成失败：模型没有返回内容。",
-            {
-              conversationId: convId,
-              sessionId: novelSessionId,
-              draftStatus: "pending",
-            },
+            (state.hasStreamedBody && state.accumulated) || "继续未完成失败：模型没有返回内容。",
+            { conversationId: convId, sessionId: state.novelSessionId, draftStatus: "pending" },
           ),
           continueContextUsage,
         ),
@@ -571,86 +618,12 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
       delete abortControllersRef.current[convId]
     })
   } catch (err) {
-    const message = toErrorMessage(err)
-    let pausePersistError: string | null = null
-    /* v8 ignore next */
-    if (project && originalRequest?.trim()) {
-      if (!novelSessionId) {
-        novelSessionId = createNovelSessionId()
-        if (continueSessionDebug) {
-          continueSessionDebug.syntheticSessionId = novelSessionId
-        }
-      }
-    }
-    /* v8 ignore next */
-    if (project && originalRequest?.trim() && novelSessionId) {
-      try {
-        const pausedState = await pauseDeepChapterSession({
-          projectPath: normalizePath(project.path),
-          conversationId: convId,
-          userRequest: originalRequest,
-          chapterNumber: routeTask(originalRequest)?.chapterNumber,
-          sessionId: novelSessionId,
-          checkpoint: latestCheckpoint,
-          errorMessage: controller.signal.aborted || message === "已停止生成" ? "已停止生成" : message,
-        })
-        if (continueSessionDebug) {
-          continueSessionDebug.pauseWrite = {
-            status: pausedState.status,
-            activeStepIndex: pausedState.active_step_index,
-            draftStatus: pausedState.draft.draft_status,
-            updatedAt: pausedState.updated_at,
-            lastError: pausedState.current_task.last_error ?? null,
-          }
-        }
-      } catch (persistError) {
-        pausePersistError = toErrorMessage(persistError)
-        /* v8 ignore next */
-        if (continueSessionDebug) {
-          continueSessionDebug.pauseWrite = { error: pausePersistError }
-        }
-        console.warn("继续未完成暂停状态落盘失败:", persistError)
-      }
-    }
-    streamSessionGuardRef.current.finish(convId, sessionId, () => {
-      const persistenceDetails = pausePersistError ? `\n\n状态写回异常：暂停状态没能保存：${pausePersistError}` : ""
-      const visibleFailure = `${accumulated ? `${accumulated}\n\n` : ""}出错：继续未完成失败：${message}${persistenceDetails}`
-      const inheritedResumeContext = [
-        rootResumeContext,
-        "",
-        "## 最近一次继续未完成失败时的输出",
-        stripContinueUnfinishedDeepChapterContext(visibleFailure),
-      ].join("\n")
-      const continueFailureContent = appendContinueUnfinishedDeepChapterContext(visibleFailure, {
-        originalRequest,
-        resumeContext: inheritedResumeContext,
-        rootResumeContext,
-        checkpoint: latestCheckpoint,
-      })
-      finalizeStream(
-        continueSessionDebug
-          ? appendHiddenNovelSessionDebug(
-            continueFailureContent,
-            {
-              ...continueSessionDebug,
-              errorMessage: message,
-              abortRequested: controller.signal.aborted,
-            },
-          )
-          : continueFailureContent,
-        undefined,
-        convId,
-      )
-      delete activeStreamSessionsRef.current[convId]
-      delete abortControllersRef.current[convId]
+    await handleContinueUnfinishedCatch({
+      err, project, convId, sessionId, originalRequest, rootResumeContext, controller, state, ctx,
     })
   } finally {
     delete novelManagedStopRef.current[convId]
-    if (activeStreamSessionsRef.current[convId] === sessionId) {
-      delete activeStreamSessionsRef.current[convId]
-    }
-    if (abortControllersRef.current[convId] === controller) {
-      delete abortControllersRef.current[convId]
-    }
+    if (activeStreamSessionsRef.current[convId] === sessionId) delete activeStreamSessionsRef.current[convId]
+    if (abortControllersRef.current[convId] === controller) delete abortControllersRef.current[convId]
   }
 }

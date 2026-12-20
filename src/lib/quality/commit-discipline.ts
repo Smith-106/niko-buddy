@@ -47,9 +47,3 @@ export function checkCommitDiscipline(scope: CommitScope): CommitDisciplineResul
   }
   return { ok: reasons.length === 0, reasons }
 }
-
-/** 单章闭环最小单元（草稿→accept→回填→status.json 单次更新）。 */
-export const DRAFT_FIRST_CLOSED_LOOP = {
-  unit: "单章 Draft-first 闭环",
-  steps: ["pending -> ready -> accepted", "回填正式正文 + 正式记忆（同事务）", "status.json 单次更新"],
-} as const

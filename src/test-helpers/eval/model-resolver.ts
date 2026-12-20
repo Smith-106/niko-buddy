@@ -4,7 +4,7 @@
  * model-resolver.ts — T33 角色化绑定 + fallback 链解析（offline-eval / scheduling-gate / T36 判官池契约辅助模块）
  *
  * 定位（P0-3 收口迁移至 `src/test-helpers/eval/`）：
- *   生产路由运行于 `src/lib/novel/model-resolver.ts`；移除空壳路由适配层后，本模块仅由
+ *   生产路由运行于 `src/lib/novel/tools/model-resolver.ts`；移除空壳路由适配层后，本模块仅由
  *   `scheduling-gate.ts`、`offline-replay-t36-ab-pair.spec.ts` 与 `provider-registry.spec.ts`
  *   等离线评测与契约测试消费，按 QMAI 既有 `src/test-helpers/eval/` 约定归档于此。
  *

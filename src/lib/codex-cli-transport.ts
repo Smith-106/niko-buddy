@@ -10,7 +10,7 @@
  * @license MIT © Niko Buddy
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { safeUnlisten } from "./safe-unlisten"
 import type { LlmConfig } from "@/stores/wiki-store"
@@ -253,7 +253,7 @@ export async function streamCodexCli(
   // Abort handler
   const abortListener = () => {
     aborted = true
-    void invoke("codex_cli_kill", { streamId }).catch((err) => { logger.warn("CodexCliTransport", "codex_cli_kill failed on abort", { streamId, error: toErrorMessage(err) }) })
+    void invokeTyped("codex_cli_kill", { streamId }).catch((err) => { logger.warn("CodexCliTransport", "codex_cli_kill failed on abort", { streamId, error: toErrorMessage(err) }) })
     finishWith(onDone)
   }
   if (aborted) {
@@ -309,11 +309,11 @@ export async function streamCodexCli(
       isolateLocalConfig: config.localCliIsolation === true,
       timeoutMinutes: config.codexCliTimeoutMinutes,
     }
-    await invoke("codex_cli_spawn", payload)
+    await invokeTyped("codex_cli_spawn", payload)
 
     if (aborted || signal?.aborted) {
       aborted = true
-      await invoke("codex_cli_kill", { streamId }).catch((err) => { logger.warn("CodexCliTransport", "codex_cli_kill failed after spawn abort", { streamId, error: toErrorMessage(err) }) })
+      await invokeTyped("codex_cli_kill", { streamId }).catch((err) => { logger.warn("CodexCliTransport", "codex_cli_kill failed after spawn abort", { streamId, error: toErrorMessage(err) }) })
       finishWith(onDone)
       return
     }

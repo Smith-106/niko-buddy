@@ -1,4 +1,4 @@
-import type { CharacterAura } from "@/lib/novel/character-aura"
+import type { CharacterAura } from "@/lib/novel/character/character-aura"
 import type {
   AgentMemory,
   AgentRelation,

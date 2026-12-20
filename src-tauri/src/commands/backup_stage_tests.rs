@@ -683,7 +683,7 @@ fn commit_staged_entries_preserves_unrestorable_backup_and_handles_missing_creat
     assert_eq!(preserved_a, [orig_0_bak]);
     assert!(!target.join("stolen.md").exists());
 
-    // B. 先新建文件，后一条针对同目标先备份移走再失败 -> 回滚删除 created_files 命中 NotFound 忽略分支。
+    // B. 重复（含大小写冲突）目标条目必须在落盘前 fail-closed 拦截，杜绝回滚阶段复活新建文件。
     let backup_root_b = dir.join("backups-b");
     let s_dup = staging.join("s_dup.md");
     fs::write(&s_dup, "FIRST").expect("write s_dup");
@@ -693,12 +693,13 @@ fn commit_staged_entries_preserves_unrestorable_backup_and_handles_missing_creat
         &backup_root_b,
         &[
             (s_dup, dup_target.clone(), false),
-            (staging.join("missing2.md"), dup_target, false),
+            (staging.join("missing2.md"), dup_target.clone(), false),
         ],
     )
-    .expect_err("second entry failure must roll back cleanly");
-    assert!(err_b.contains("创建目标文件失败"), "{err_b}");
+    .expect_err("duplicate live_dest must be rejected fail-closed");
+    assert!(err_b.contains("重复或大小写冲突"), "{err_b}");
     assert!(preserved_b.is_empty());
+    assert!(!dup_target.exists(), "duplicate rejection must not create or resurrect target");
 }
 
 #[cfg(unix)]
@@ -797,5 +798,106 @@ fn stage_and_commit_end_to_end_roundtrip() {
     assert_eq!(
         fs::read_to_string(target.join("QM").join("meta.json")).unwrap(),
         r#"{"version":1}"#
+    );
+}
+
+#[test]
+fn stage_zip_entries_rejects_case_colliding_duplicates() {
+    let dir = TempDir::new("stage-case-dup");
+    let target = dir.join("live");
+    fs::create_dir_all(&target).expect("create live");
+    let zip_path = dir.join("dup.zip");
+    create_zip(
+        &zip_path,
+        &[],
+        &[
+            ("QM/ch1.md", b"FIRST" as &[u8]),
+            ("QM/CH1.MD", b"SECOND" as &[u8]),
+        ],
+    );
+    let planned = vec![
+        ("QM/ch1.md".to_string(), target.join("QM").join("ch1.md"), false),
+        ("QM/CH1.MD".to_string(), target.join("QM").join("CH1.MD"), false),
+    ];
+    let staging_files = dir.join("staging-files");
+    let mut archive = open_zip(&zip_path);
+    let err = stage_zip_entries_to_dir(
+        &mut archive,
+        &planned,
+        &target,
+        &staging_files,
+        1024 * 1024,
+        4 * 1024 * 1024,
+    )
+    .expect_err("case-colliding duplicate must be rejected");
+    assert!(err.contains("重复或大小写冲突"), "{err}");
+}
+
+#[test]
+fn full_import_rolls_back_committed_projects_when_global_commit_fails() {
+    use super::super::backup::{
+        do_export_backup, do_import_backup, ExportParams, ImportParams, ImportStrategy,
+        ProjectBackupInfo,
+    };
+
+    let dir = TempDir::new("full-global-fail-rb");
+    let src_proj = dir.join("src-proj");
+    fs::create_dir_all(src_proj.join("QM")).expect("mkdir src QM");
+    fs::write(src_proj.join("QM").join("ch1.md"), "FROM-BACKUP").expect("write src ch1");
+    fs::write(src_proj.join("QM").join("ch2.md"), "EXTRA-FROM-BACKUP").expect("write src ch2");
+
+    let app_state_src = dir.join("app-state-src.json");
+    fs::write(&app_state_src, r#"{"theme":"dark"}"#).expect("write app-state");
+
+    let zip_path = dir.join("full.zip");
+
+    let exported = do_export_backup(
+        ExportParams {
+            save_path: zip_path.to_string_lossy().to_string(),
+            projects: vec![ProjectBackupInfo {
+                id: "p1".to_string(),
+                path: src_proj.to_string_lossy().to_string(),
+                name: "Book 1".to_string(),
+            }],
+            local_storage_data: serde_json::json!({}),
+        },
+        &app_state_src,
+        |_| {},
+    )
+    .expect("export ok");
+    assert!(exported.success);
+
+    // Full 策略恢复到 manifest 记录的原路径 `src_proj`；修改现役内容并删除 ch2，
+    // 确保 Phase 2 真正覆写/新增后，Phase 3 失败能把 `src_proj` 完整原子回滚。
+    fs::write(src_proj.join("QM").join("ch1.md"), "ORIGINAL-LIVE").expect("mutate live ch1");
+    fs::remove_file(src_proj.join("QM").join("ch2.md")).expect("remove live ch2");
+
+    // 故意用普通文件占位 app_state_dir，令 Phase 3 写入 global/app-state.json 失败，验证已提交项目被原子回滚。
+    let blocked_app_state_dir = dir.join("blocked-state-dir");
+    fs::write(&blocked_app_state_dir, "blocking-file").expect("write blocking file");
+
+    let err = do_import_backup(
+        ImportParams {
+            zip_path: zip_path.to_string_lossy().to_string(),
+            strategy: ImportStrategy::Full,
+            projects: None,
+            allow_legacy_unverified: false,
+        },
+        &blocked_app_state_dir,
+        |_| {},
+    )
+    .expect_err("global commit failure must error");
+    assert!(
+        err.contains("创建数据目录失败") || err.contains("写入 app-state.json 失败"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(src_proj.join("QM").join("ch1.md")).expect("read live ch1"),
+        "ORIGINAL-LIVE",
+        "global commit failure must roll back overwritten project files"
+    );
+    assert!(
+        !src_proj.join("QM").join("ch2.md").exists(),
+        "global commit failure must remove newly extracted project files"
     );
 }

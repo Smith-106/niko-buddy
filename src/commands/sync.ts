@@ -12,7 +12,7 @@
  * 不是「单个传输目标的启用位」。它关闭时，后台调度器与一切自动触发全停
  * （Rust 侧显式门禁 `sync_scheduler::evaluate_gate`），默认值恒为 `false`。
  */
-import { invoke } from "@tauri-apps/api/core";
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated";
 
 /** GitHub 私有仓传输目标在 `endpoint` 字段里的字面量（与 Rust `GITHUB_ENDPOINT` 同值）。 */
 export const GITHUB_SYNC_ENDPOINT = "github" as const
@@ -215,31 +215,31 @@ export interface RawSyncSchedulerStatus {
 }
 
 export async function syncConfigureCommand(projectPath: string, config: RawSyncConfig): Promise<void> {
-  return invoke<void>("sync_configure", { projectPath, config });
+  return invokeTyped("sync_configure", { projectPath, config });
 }
 /** 读回落盘配置（含 `github` / `local` / `schedule` 块）；未配置 → null。 */
 export async function syncConfigReadCommand(projectPath: string): Promise<RawSyncConfig | null> {
-  return invoke<RawSyncConfig | null>("sync_config_read", { projectPath });
+  return (await invokeTyped("sync_config_read", { projectPath })) as RawSyncConfig | null;
 }
 export async function syncTestCommand(projectPath: string): Promise<RawSyncTestResult> {
-  return invoke<RawSyncTestResult>("sync_test", { projectPath });
+  return invokeTyped("sync_test", { projectPath });
 }
 export async function syncStatusCommand(projectPath: string): Promise<RawSyncStatus> {
-  return invoke<RawSyncStatus>("sync_status", { projectPath });
+  return invokeTyped("sync_status", { projectPath });
 }
 export async function syncPushCommand(projectPath: string, artifactPath: string, deviceId: string): Promise<RawSyncPushResult> {
-  return invoke<RawSyncPushResult>("sync_push", { projectPath, artifactPath, deviceId });
+  return invokeTyped("sync_push", { projectPath, artifactPath, deviceId });
 }
 export async function syncPullCommand(projectPath: string, manifestId: string, deviceId: string): Promise<RawSyncPullResult> {
-  return invoke<RawSyncPullResult>("sync_pull", { projectPath, manifestId, deviceId });
+  return (await invokeTyped("sync_pull", { projectPath, manifestId, deviceId })) as RawSyncPullResult;
 }
 export async function syncConflictsCommand(projectPath: string): Promise<RawSyncConflict[]> {
-  return invoke<RawSyncConflict[]>("sync_conflicts", { projectPath });
+  return (await invokeTyped("sync_conflicts", { projectPath })) as RawSyncConflict[];
 }
 
 /** 批次明细（只读）：逐批次返回传输结果与逐项结果（含 base 语义）。 */
 export async function syncBatchesCommand(projectPath: string): Promise<RawSyncBatch[]> {
-  return invoke<RawSyncBatch[]>("sync_batches", { projectPath });
+  return invokeTyped("sync_batches", { projectPath });
 }
 
 /**
@@ -254,7 +254,7 @@ export async function applyPerItemDecisionCommand(
   actor: string,
   items: RawSyncItemDecisionRequest[],
 ): Promise<RawSyncItemDecisionResult[]> {
-  return invoke<RawSyncItemDecisionResult[]>("sync_apply_per_item_decision", {
+  return invokeTyped("sync_apply_per_item_decision", {
     projectPath,
     manifestId: batch.manifest_id,
     revision: batch.revision,
@@ -273,7 +273,7 @@ export async function applyPerItemDecisionCommand(
  * 未配置 / 无产物」的判定不会在手动与自动之间漂移。
  */
 export async function syncNowCommand(projectPath: string, deviceId: string): Promise<RawSyncTickResult> {
-  return invoke<RawSyncTickResult>("sync_now", { projectPath, deviceId });
+  return invokeTyped("sync_now", { projectPath, deviceId });
 }
 
 /** 启动后台调度（全局开关关闭时 Rust 侧直接拒绝启动）。 */
@@ -282,7 +282,7 @@ export async function syncSchedulerStartCommand(
   deviceId: string,
   intervalMinutes?: SyncScheduleIntervalMinutes,
 ): Promise<RawSyncSchedulerStatus> {
-  return invoke<RawSyncSchedulerStatus>("sync_scheduler_start", {
+  return invokeTyped("sync_scheduler_start", {
     projectPath,
     deviceId,
     intervalMinutes,
@@ -291,10 +291,10 @@ export async function syncSchedulerStartCommand(
 
 /** 停止后台调度（代际递增 → 旧循环自行退出）。 */
 export async function syncSchedulerStopCommand(): Promise<RawSyncSchedulerStatus> {
-  return invoke<RawSyncSchedulerStatus>("sync_scheduler_stop");
+  return invokeTyped("sync_scheduler_stop");
 }
 
 /** 读取调度器状态（上次 / 下次时间、上次结果）。 */
 export async function syncSchedulerStatusCommand(): Promise<RawSyncSchedulerStatus> {
-  return invoke<RawSyncSchedulerStatus>("sync_scheduler_status");
+  return invokeTyped("sync_scheduler_status");
 }

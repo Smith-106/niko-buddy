@@ -711,6 +711,35 @@ function detectFoundationMissing(params: {
   return foundationMissing
 }
 
+function deriveRouteStage(params: {
+  status: NovelSessionStatus | null
+  activeDraft?: ChapterDraft
+  activeDraftArmedReady: boolean
+  resolvedDecisionGates?: DeepChapterDecisionGates
+  gates: RouteGates
+  targetChapter: number
+}): RouteControlState["stage"] {
+  const { status, activeDraft, activeDraftArmedReady, resolvedDecisionGates, gates, targetChapter } = params
+  if (activeDraft) {
+    if (activeDraft.status === "saved" || activeDraftArmedReady) return "done"
+    if (activeDraft.partial === true) return "revision"
+    if (
+      resolvedDecisionGates?.overall === "fail"
+      && gates.quality === "fail"
+      && gates.consistency === "pass"
+      && gates.anti_ai === "pass"
+    ) {
+      return "revision"
+    }
+    return "review"
+  }
+  const cp = status?.current_task.checkpoint_stage
+  if (status && status.current_task.chapter_number === targetChapter && (cp === "after_context" || cp === "after_task_brief")) {
+    return "draft"
+  }
+  return "context"
+}
+
 function resolveWorkflowStageAndGates(params: {
   status: NovelSessionStatus | null
   activeDraft?: ChapterDraft
@@ -723,14 +752,10 @@ function resolveWorkflowStageAndGates(params: {
   const resolvedDecisionGates: DeepChapterDecisionGates | undefined = primaryMatchesActiveDraft
     ? status?.decision_gates
     : externalDraftState?.decision_gates
-  const resolvedDraftStatus: NovelDraftStatus | null = activeDraft
-    ? (primaryMatchesActiveDraft
-        ? (status?.draft.draft_status ?? null)
-        : (externalDraftState?.draft_status ?? null))
+  const resolvedDraftStatus: NovelDraftStatus | null = activeDraft && !primaryMatchesActiveDraft
+    ? (externalDraftState?.draft_status ?? null)
     : (status?.draft.draft_status ?? null)
-  const resolvedAutoArm = primaryMatchesActiveDraft
-    ? status?.draft_auto_arm
-    : externalDraftState?.draft_auto_arm
+  const resolvedAutoArm = primaryMatchesActiveDraft ? status?.draft_auto_arm : externalDraftState?.draft_auto_arm
 
   const gates: RouteGates = resolvedDecisionGates
     ? {
@@ -738,11 +763,7 @@ function resolveWorkflowStageAndGates(params: {
         anti_ai: mapDecisionGateToRouteVerdict(resolvedDecisionGates.anti_ai),
         quality: mapDecisionGateToRouteVerdict(resolvedDecisionGates.quality),
       }
-    : {
-        consistency: "pending",
-        anti_ai: "pending",
-        quality: "pending",
-      }
+    : { consistency: "pending", anti_ai: "pending", quality: "pending" }
 
   const antiAiMode = normalizeKernelAntiAiMode(status?.anti_ai_mode)
   const hasBlockingGateFailure =
@@ -767,41 +788,16 @@ function resolveWorkflowStageAndGates(params: {
     || activeDraft?.adoptionGate?.status === "manual_review",
   )
 
-  let stage: RouteControlState["stage"]
-  if (activeDraft) {
-    if (activeDraft.status === "saved" || activeDraftArmedReady) {
-      stage = "done"
-    } else if (activeDraft.partial === true) {
-      stage = "revision"
-    } else if (
-      resolvedDecisionGates?.overall === "fail"
-      && gates.quality === "fail"
-      && gates.consistency === "pass"
-      && gates.anti_ai === "pass"
-    ) {
-      stage = "revision"
-    } else {
-      stage = "review"
-    }
-  } else if (
-    status
-    && status.current_task.chapter_number === targetChapter
-    && (status.current_task.checkpoint_stage === "after_context"
-      || status.current_task.checkpoint_stage === "after_task_brief")
-  ) {
-    stage = "draft"
-  } else {
-    stage = "context"
-  }
-
-  return {
-    resolvedDraftStatus,
+  const stage = deriveRouteStage({
+    status,
+    activeDraft,
+    activeDraftArmedReady,
+    resolvedDecisionGates,
     gates,
-    antiAiMode,
-    hasPendingMandatoryGate,
-    manualReviewRequired,
-    stage,
-  }
+    targetChapter,
+  })
+
+  return { resolvedDraftStatus, gates, antiAiMode, hasPendingMandatoryGate, manualReviewRequired, stage }
 }
 
 function buildRoutingControlState(params: {

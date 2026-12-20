@@ -21,8 +21,8 @@ const listPendingTrainingProposalRules = vi.fn<
 >()
 const reviewPendingTrainingProposalRules = vi.fn()
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
     listPendingTrainingProposalRules,

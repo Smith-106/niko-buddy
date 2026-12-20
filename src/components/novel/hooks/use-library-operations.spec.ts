@@ -17,11 +17,11 @@ const mocks = vi.hoisted(() => {
   type AnalyzeWritingStyleFn = typeof import("@/lib/novel/book-analysis/style-extraction-engine").analyzeWritingStyle
   type ImportBookAnalysisSkillsAsAurasFn = typeof import("@/lib/novel/book-analysis/aura-adapter").importBookAnalysisSkillsAsAuras
   type DeleteOrphanAurasForBookFn = typeof import("@/lib/novel/book-analysis/aura-cleanup").deleteOrphanAurasForBook
-  type BindCharacterAuraFn = typeof import("@/lib/novel/character-aura").bindCharacterAura
-  type ListBindableNovelCharactersFn = typeof import("@/lib/novel/character-aura").listBindableNovelCharacters
-  type ListCharacterAurasFn = typeof import("@/lib/novel/character-aura").listCharacterAuras
-  type SetEnabledWritingStyleFn = typeof import("@/lib/novel/writing-style-store").setEnabledWritingStyle
-  type UpsertWritingStylePresetFn = typeof import("@/lib/novel/writing-style-store").upsertWritingStylePreset
+  type BindCharacterAuraFn = typeof import("@/lib/novel/character/character-aura").bindCharacterAura
+  type ListBindableNovelCharactersFn = typeof import("@/lib/novel/character/character-aura").listBindableNovelCharacters
+  type ListCharacterAurasFn = typeof import("@/lib/novel/character/character-aura").listCharacterAuras
+  type SetEnabledWritingStyleFn = typeof import("@/lib/novel/skills/writing-style-store").setEnabledWritingStyle
+  type UpsertWritingStylePresetFn = typeof import("@/lib/novel/skills/writing-style-store").upsertWritingStylePreset
   type RefreshProjectStateFn = typeof import("@/lib/project-refresh").refreshProjectState
   type ReadFileFn = typeof import("@/commands/fs").readFile
   type ListDirectoryFn = typeof import("@/commands/fs").listDirectory
@@ -124,8 +124,8 @@ vi.mock("@/lib/novel/book-analysis/aura-cleanup", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       bindCharacterAura: mocks.bindCharacterAura,
@@ -134,8 +134,8 @@ vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/writing-style-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/writing-style-store")>()
+vi.mock("@/lib/novel/skills/writing-style-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills/writing-style-store")>()
   return {
     ...actual,
       setEnabledWritingStyle: mocks.setEnabledWritingStyle,

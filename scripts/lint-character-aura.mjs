@@ -5,8 +5,8 @@ import process from "process"
 const ROOT = process.argv[2] || process.cwd()
 const NVWA = resolve(ROOT, "skills", "soulskill")
 const CHARACTER_AURA_PATHS = [
-  "src/lib/novel/character-aura.ts",
-  "src/lib/novel/character-aura-builtin.ts",
+  "src/lib/novel/character/character-aura.ts",
+  "src/lib/novel/character/character-aura-builtin.ts",
 ]
 
 const CURLY_LEFT = "\u201C"

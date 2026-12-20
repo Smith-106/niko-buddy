@@ -32,6 +32,7 @@ import {
   WRITER_GENRE_TONES,
   type WriterGenreTone,
 } from "./welcome-wizard"
+import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
 
 const WIZARD_TONE_LABEL_KEYS: Record<WriterGenreTone, string> = {
   fantasy: "welcome.wizard.toneFantasy",
@@ -70,10 +71,10 @@ interface CreateProjectDialogProps {
 }
 
 /** J01-T03 (F-003)：空名项目的无冲突暂名生成。
- * 首个空名用「未命名项目」；父目录已存在同名则追加序号「未命名项目 2/3/…」。
+ * 首个空名用本地化「未命名项目 / Untitled Project」；父目录已存在同名则追加序号「… 2/3/…」。
  * 列目录失败（如目录刚创建为空/权限）按无冲突处理，直接返回基础名。 */
-async function resolveUntitledName(parentDir: string): Promise<string> {
-  const base = "未命名项目"
+async function resolveUntitledName(parentDir: string, baseName = "未命名项目"): Promise<string> {
+  const base = baseName.trim() || "未命名项目"
   let existingNames: Set<string>
   try {
     const nodes = await listDirectory(parentDir)
@@ -204,10 +205,9 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
 
       // J01-T03 (F-003)：空名→生成不冲突暂名「未命名项目 N」，后续可改名/题目工坊回填。
       // 冲突检测以父目录现有条目为准；序号从 2 起（首个直接「未命名项目」）。
-      const finalName = rawName.length > 0
-        ? rawName
-        : await resolveUntitledName(parentDir)
+      const finalName = rawName || await resolveUntitledName(parentDir, t("project.untitledName", { defaultValue: "未命名项目" }))
       const project = await createProject(finalName, parentDir)
+      recordOnboardingMilestone("firstProjectCreatedAt")
       const pp = normalizePath(project.path)
 
       const template = getTemplate(selectedTemplateId)

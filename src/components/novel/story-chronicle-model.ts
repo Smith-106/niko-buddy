@@ -9,12 +9,7 @@
  * - 未精确命中时仅诚实展示「自第 N 章锚点起所属区间」（`exact: false`），绝不伪造插值日期。
  */
 
-import type {
-  StoryCalendarAnchor,
-  StoryCalendarConfig,
-  TimelineEntry,
-  TimelineEventImportance,
-} from "@/lib/novel"
+import type { StoryCalendarAnchor, StoryCalendarConfig, TimelineEntry, TimelineEventImportance } from "@/lib/novel/memory"
 import type { WorldTimelineEvent } from "./world-history-timeline"
 
 export type ChronicleTrackFilter = "dual" | "world" | "story"

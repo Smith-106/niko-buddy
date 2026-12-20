@@ -30,7 +30,7 @@ import type {
 } from "@/lib/novel/canon"
 
 export const CORRUPT_BLUEPRINT_ERROR = i18n.t("novel.worldLibrary.corruptBlueprint")
-export const DEFAULT_WORLD_TYPE = "fantasy"
+const DEFAULT_WORLD_TYPE = "fantasy"
 
 export interface WorldCrossRef {
   from: WorldLayer

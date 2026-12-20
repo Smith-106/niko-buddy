@@ -184,4 +184,52 @@ describe("antigravity-acp-client 10D optional args & parsers coverage", () => {
       expect.objectContaining({ type: "other" }),
     )
   })
+
+  it("covers null/malformed wire response guards and slot/plugin normalization branches", async () => {
+    mockInvoke.mockResolvedValueOnce(null)
+    expect(await getAntigravityAcpStatus()).toBeNull()
+
+    mockInvoke.mockResolvedValueOnce({
+      connected: true,
+      activeSlot: "writer",
+      slots: {
+        writer: { slot: "writer", connected: true, localMcpProfile: "writer-safe", localMcpStaleReason: "project_changed" },
+        invalid_slot: { slot: "bad", connected: false },
+      },
+      resumableSlots: {
+        reviewer: { slot: "reviewer", sessionId: "s-rev", cwd: "C:/book", updatedAt: 1 },
+        unknown_slot: { slot: "bad", sessionId: "x", cwd: "C:/book", updatedAt: 1 },
+      },
+      localMcpProfile: "full-legacy",
+      localMcpStaleReason: "manual_reconnect_required",
+    })
+    const status = await getAntigravityAcpStatus()
+    expect(status.activeSlot).toBe("writer")
+    expect(status.slots?.writer?.slot).toBe("writer")
+    expect(status.resumableSlots?.reviewer?.sessionId).toBe("s-rev")
+
+    mockInvoke.mockResolvedValueOnce(null)
+    expect(await createAntigravityAcpSession("C:/book")).toBeNull()
+
+    mockInvoke.mockResolvedValueOnce(null)
+    expect(await getWriterPluginStatus("C:/book")).toBeNull()
+
+    mockInvoke.mockResolvedValueOnce({
+      installed: true,
+      projectState: "weird_state",
+    })
+    expect((await getWriterPluginStatus("C:/book")).projectState).toBe("not_synced")
+
+    mockInvoke.mockResolvedValueOnce(null)
+    expect(await syncProjectWriterPlugin("C:/book")).toBeNull()
+
+    mockInvoke.mockResolvedValueOnce(null)
+    expect(await sendAntigravityAcpPrompt({ sessionId: "s1", text: "hi" })).toBeNull()
+
+    mockInvoke.mockResolvedValueOnce({ stopReason: "end_turn", usage: ["not-record"] })
+    expect((await sendAntigravityAcpPrompt({ sessionId: "s1", text: "hi" })).usage).toBeNull()
+
+    mockInvoke.mockResolvedValueOnce({ stopReason: "end_turn", usage: { inputTokens: 10 } })
+    expect((await sendAntigravityAcpPrompt({ sessionId: "s1", text: "hi" })).usage).toEqual({ inputTokens: 10 })
+  })
 })

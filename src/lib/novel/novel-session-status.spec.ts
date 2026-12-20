@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { logger } from "@/lib/utils"
-import { buildDecisionGates } from "./deep-chapter-decision-gates"
-import { cloneDecisionGates } from "./novel-status-construction"
-import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
-import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
-import type { NovelReviewResult } from "./review-adapter"
+import { buildDecisionGates } from "./chapter/deep-chapter-decision-gates"
+import { cloneDecisionGates } from "./kernel/novel-status-construction"
+import type { DeepChapterDecisionGates, DeepChapterGenerationResumeCheckpoint } from "./chapter/deep-chapter-generation"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "./review/dimension-review-adapter"
+import type { NovelReviewResult } from "./review/review-adapter"
 
 const fsState = vi.hoisted(() => {
   const fileMap = new Map<string, string>()
@@ -30,6 +30,22 @@ const fsState = vi.hoisted(() => {
         fileMap.set(path, content)
       }
     }),
+    listDirectory: vi.fn<typeof import("@/commands/fs").listDirectory>(async (dir) => {
+      const prefix = dir.endsWith("/") ? dir : `${dir}/`
+      const out: Array<{ name: string; path: string; is_dir: boolean }> = []
+      for (const p of fileMap.keys()) {
+        if (p.startsWith(prefix)) {
+          const rest = p.slice(prefix.length)
+          if (!rest.includes("/")) {
+            out.push({ name: rest, path: p, is_dir: false })
+          }
+        }
+      }
+      return out
+    }),
+    deleteFile: vi.fn<typeof import("@/commands/fs").deleteFile>(async (path) => {
+      fileMap.delete(path)
+    }),
   }
 })
 
@@ -41,6 +57,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       readFile: fsState.readFile,
       writeFileAtomic: fsState.writeFileAtomic,
       writeFilesAtomic: fsState.writeFilesAtomic,
+      listDirectory: fsState.listDirectory,
+      deleteFile: fsState.deleteFile,
   }
 })
 
@@ -69,6 +87,7 @@ import {
   loadNovelDraftArtifact,
   loadNovelSessionStatus,
   markSessionInterrupted,
+  migrateNovelSessionStatus,
   novelDraftArtifactPath,
   novelSessionStatusPath,
   pauseDeepChapterSession,
@@ -96,8 +115,16 @@ import {
   type StageMetricEntry,
 } from "./novel-session-status"
 import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
-import { acceptFindingRewriteDraft, rejectFindingRewriteDraft, writeFindingRewriteDraft } from "./novel-session-status"
-import { computeCheckpointDigest } from "./checkpoint-digest"
+import {
+  acceptFindingRewriteDraft,
+  markExternalDraftAcceptedInStatus,
+  recordArcSettlement,
+  rejectFindingRewriteDraft,
+  setCanonMigrationMode,
+  syncExternalDraftToSessionStatus,
+  writeFindingRewriteDraft,
+} from "./novel-session-status"
+import { computeCheckpointDigest } from "./pipeline/checkpoint-digest"
 
 const formalDoc = (chapterNumber: number, content: string) =>
   `---
@@ -173,9 +200,9 @@ describe("novel-session-status", () => {
     expect((saved.current_task as Record<string, unknown>).conversation_id).toBe("conv-1")
     expect((saved.current_task as Record<string, unknown>).user_request).toBe("generate chapter 3")
     expect(fsState.fileMap.has(draftPath)).toBe(false)
-    expect(fsState.writeFileAtomic).toHaveBeenCalledWith(
-      statusPath,
-      expect.stringContaining('"conversation_id": "conv-1"'),
+    expect(fsState.writeFilesAtomic).toHaveBeenCalledWith(
+      [[statusPath, expect.stringContaining('"conversation_id": "conv-1"')]],
+      [null],
     )
   })
 
@@ -1261,7 +1288,7 @@ describe("novel-session-status", () => {
   it("fails fast when status.json cannot be read back after writing", async () => {
     const originalReadFile = fsState.readFile.getMockImplementation()
     fsState.readFile.mockImplementation(async (path: string) => {
-      if (path === statusPath) {
+      if (path === statusPath && fsState.fileMap.has(statusPath)) {
         throw new Error(`EACCES: ${path}`)
       }
       if (!originalReadFile) {
@@ -1299,8 +1326,8 @@ describe("novel-session-status 分支补足", () => {
   })
 
   it("writeVerifiedJson: 回读不是有效 JSON → 抛错", async () => {
-    fsState.writeFileAtomic.mockImplementationOnce(async (path: string) => {
-      fsState.fileMap.set(path, "{not-json")
+    fsState.writeFilesAtomic.mockImplementationOnce(async () => {
+      fsState.fileMap.set(statusPath, "{not-json")
     })
     await expect(startDeepChapterSession({
       projectPath,
@@ -1311,8 +1338,8 @@ describe("novel-session-status 分支补足", () => {
   })
 
   it("writeVerifiedJson: 回读校验失败 → 抛错", async () => {
-    fsState.writeFileAtomic.mockImplementationOnce(async (path: string, _content: string) => {
-      fsState.fileMap.set(path, JSON.stringify({ session_id: "other-session", current_task: {}, status: "x", draft: {} }))
+    fsState.writeFilesAtomic.mockImplementationOnce(async () => {
+      fsState.fileMap.set(statusPath, JSON.stringify({ session_id: "other-session", current_task: {}, status: "x", draft: {} }))
     })
     await expect(startDeepChapterSession({
       projectPath,
@@ -2982,7 +3009,7 @@ describe("commitDraftAndStatusBatch 写入回读三态（fail-loud）", () => {
     let calls = 0
     fsState.readFile.mockImplementation(async (path) => {
       calls += 1
-      if (calls === 1) throw new Error(`ENOENT: ${path}`)
+      if (calls <= 2) throw new Error(`ENOENT: ${path}`)
       throw new Error("disk gone")
     })
     await expect(persistDeepChapterCheckpoint(persistInput(session.session_id))).rejects.toThrow(
@@ -2995,7 +3022,7 @@ describe("commitDraftAndStatusBatch 写入回读三态（fail-loud）", () => {
     let calls = 0
     fsState.readFile.mockImplementation(async (path) => {
       calls += 1
-      if (calls === 1) throw new Error(`ENOENT: ${path}`)
+      if (calls <= 2) throw new Error(`ENOENT: ${path}`)
       return "not-json{{{"
     })
     await expect(persistDeepChapterCheckpoint(persistInput(session.session_id))).rejects.toThrow(
@@ -3008,7 +3035,7 @@ describe("commitDraftAndStatusBatch 写入回读三态（fail-loud）", () => {
     let calls = 0
     fsState.readFile.mockImplementation(async (path) => {
       calls += 1
-      if (calls === 1) throw new Error(`ENOENT: ${path}`)
+      if (calls <= 2) throw new Error(`ENOENT: ${path}`)
       return JSON.stringify({ draft_id: "someone-else" })
     })
     await expect(persistDeepChapterCheckpoint(persistInput(session.session_id))).rejects.toThrow(
@@ -3529,7 +3556,7 @@ describe("N-5b: acceptDeepChapterDraft chase_debt 正式结算与 parseNovelDraf
       await vi.waitFor(() =>
         expect(warnSpy).toHaveBeenCalledWith(
           "Novel Session",
-          "status.json watcher reload failed (non-fatal)",
+          "status.json watcher onStatus failed (non-fatal)",
           { error: "watcher callback boom" },
         ),
       )
@@ -3539,5 +3566,284 @@ describe("N-5b: acceptDeepChapterDraft chase_debt 正式结算与 parseNovelDraf
       warnSpy.mockRestore()
       tauriEventMocks.isTauri.mockReturnValue(false)
     }
+  })
+
+  it("D2.1: migrateNovelSessionStatus 支持 v0/unversioned 向前迁移且对未来 schema_version=2 拒绝覆写且不误标 corrupt", async () => {
+    expect(migrateNovelSessionStatus(null)).toEqual({ status: "invalid" })
+    expect(migrateNovelSessionStatus({ schema_version: true })).toEqual({ status: "invalid" })
+    expect(migrateNovelSessionStatus({ schema_version: "1", session_id: "s1" })).toEqual({
+      status: "ok",
+      data: { schema_version: "1", session_id: "s1" },
+    })
+    expect(migrateNovelSessionStatus({ schema_version: "0", session_id: "s0" })).toEqual({
+      status: "ok",
+      data: { schema_version: "1", session_id: "s0" },
+      migratedFrom: "0",
+    })
+    expect(migrateNovelSessionStatus({ session_id: "su" })).toEqual({
+      status: "ok",
+      data: { schema_version: "1", session_id: "su" },
+      migratedFrom: "unversioned",
+    })
+    expect(migrateNovelSessionStatus({ schema_version: "2", session_id: "s2" })).toEqual({
+      status: "unsupported_version",
+      foundVersion: "2",
+      supportedVersion: "1",
+    })
+
+    // 未来 schema_version="2" 加载返回 null、不落 .corrupt-* 备份文件，且写操作直接拒绝
+    const futureRaw = JSON.stringify({
+      schema_version: "2",
+      session_id: "novel-future-1",
+      created_at: "2026-12-18T00:00:00.000Z",
+      updated_at: "2026-12-18T00:00:00.000Z",
+      status: "running",
+      active_step_index: 1,
+      current_task: { conversation_id: "c1", user_request: "req", status: "running" },
+      draft: { draft_id: "c1", file_path: "p", draft_status: "pending" },
+    })
+    fsState.fileMap.set(statusPath, futureRaw)
+    expect(await loadNovelSessionStatus(projectPath)).toBeNull()
+    expect([...fsState.fileMap.keys()].some((k) => k.includes("status.corrupt-"))).toBe(false)
+    await expect(
+      updateNovelSessionStatus(projectPath, (cur) => cur),
+    ).rejects.toThrow(/schema_version=2/)
+    await expect(
+      acceptDeepChapterDraft({
+        projectPath,
+        conversationId: "c1",
+        userRequest: "req",
+        formalChapterPath: `${normalizedProjectPath}/wiki/chapters/ch1.md`,
+        finalChapterContent: "body",
+        writeVerifiedChapter: async () => async () => {},
+      }),
+    ).rejects.toThrow(/schema_version=2/)
+  })
+
+  it("D2.1: persist/complete/pause/reject 四个生命周期写入口均传递 CAS expectedContents 至 writeFilesAtomic", async () => {
+    const session = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-cas",
+      userRequest: "write ch1",
+      chapterNumber: 1,
+    })
+    const checkpoint: DeepChapterGenerationResumeCheckpoint = {
+      version: 1,
+      stage: "after_draft",
+      originalRequest: "write ch1",
+      taskBrief: "brief",
+      draftContent: "正文草稿",
+      reviewResults: [],
+      retryCount: 0,
+      chapterNumber: 1,
+      decisionGates: buildDecisionGates([], 0),
+    }
+
+    fsState.writeFilesAtomic.mockClear()
+    await persistDeepChapterCheckpoint({
+      projectPath,
+      conversationId: "conv-cas",
+      userRequest: "write ch1",
+      chapterNumber: 1,
+      sessionId: session.session_id,
+      checkpoint,
+    })
+    expect(fsState.writeFilesAtomic).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.arrayContaining([expect.stringContaining(session.session_id)]),
+    )
+
+    fsState.writeFilesAtomic.mockClear()
+    await pauseDeepChapterSession({
+      projectPath,
+      conversationId: "conv-cas",
+      userRequest: "write ch1",
+      chapterNumber: 1,
+      sessionId: session.session_id,
+      checkpoint,
+      errorMessage: "paused by user",
+    })
+    expect(fsState.writeFilesAtomic).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.arrayContaining([expect.stringContaining(session.session_id)]),
+    )
+
+    fsState.writeFilesAtomic.mockClear()
+    await completeDeepChapterSession({
+      projectPath,
+      conversationId: "conv-cas",
+      userRequest: "write ch1",
+      chapterNumber: 1,
+      sessionId: session.session_id,
+      checkpoint,
+      finalContent: "完稿正文",
+      reviewResults: [],
+      decisionGates: buildDecisionGates([], 0),
+      finalConsistencyReviewed: true,
+    })
+    expect(fsState.writeFilesAtomic).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.arrayContaining([expect.stringContaining(session.session_id)]),
+    )
+
+    fsState.writeFilesAtomic.mockClear()
+    await rejectDeepChapterDraft({
+      projectPath,
+      conversationId: "conv-cas",
+      userRequest: "write ch1",
+      chapterNumber: 1,
+      sessionId: session.session_id,
+    })
+    expect(fsState.writeFilesAtomic).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.arrayContaining([expect.stringContaining(session.session_id)]),
+    )
+  })
+
+  it("D2.1: startDeepChapterSession 与 saveNovelSessionStatus 遇未来版本或空串 schema_version 均 fail-closed 拒写", async () => {
+    const futureRaw = JSON.stringify({
+      schema_version: "2",
+      session_id: "future-sess",
+      created_at: "2026-12-01T00:00:00.000Z",
+      updated_at: "2026-12-01T00:00:00.000Z",
+      status: "running",
+      active_step_index: 1,
+      current_task: { task_id: "t", conversation_id: "c", user_request: "r", status: "running" },
+      draft: { draft_id: "c", file_path: "/d.json", draft_status: "pending" },
+      decision_gates: buildDecisionGates([], 0),
+    })
+    fsState.fileMap.set(novelSessionStatusPath(projectPath), futureRaw)
+    await expect(startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-new",
+      userRequest: "write ch2",
+      chapterNumber: 2,
+    })).rejects.toThrow(/schema_version=2/)
+    expect(fsState.fileMap.get(novelSessionStatusPath(projectPath))).toBe(futureRaw)
+
+    const emptyVerRaw = JSON.stringify({ schema_version: "", session_id: "empty-ver" })
+    fsState.fileMap.set(novelSessionStatusPath(projectPath), emptyVerRaw)
+    await expect(startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-empty",
+      userRequest: "write ch2",
+      chapterNumber: 2,
+    })).rejects.toThrow(/schema_version=/)
+    expect(fsState.fileMap.get(novelSessionStatusPath(projectPath))).toBe(emptyVerRaw)
+  })
+
+  it("D2.1: 损坏 status.json 备份超过 10 份时自动修剪最旧备份并容忍 deleteFile/listDirectory 异常", async () => {
+    const dir = `${normalizedProjectPath}/.novel`
+    for (let i = 0; i < 11; i++) {
+      const idx = String(i).padStart(2, "0")
+      fsState.fileMap.set(`${dir}/status.corrupt-2026-01-01T00-00-${idx}-000Z.json`, "{bad")
+    }
+    fsState.fileMap.set(novelSessionStatusPath(projectPath), "{corrupt-trigger")
+
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const errSpy = vi.spyOn(logger, "error").mockImplementation(() => {})
+    try {
+      // 首次触发：11 + 1 = 12 份，应删除最旧 2 份（00 与 01），其中 00 模拟 deleteFile 失败记 warn
+      fsState.deleteFile.mockRejectedValueOnce(new Error("EPERM unlink"))
+      const loaded = await loadNovelSessionStatus(projectPath)
+      expect(loaded).toBeNull()
+      expect(warnSpy).toHaveBeenCalledWith(
+        "Novel Session",
+        "failed to prune aged corrupt status backup",
+        expect.objectContaining({ error: "EPERM unlink" }),
+      )
+      expect(fsState.fileMap.has(`${dir}/status.corrupt-2026-01-01T00-00-01-000Z.json`)).toBe(false)
+
+      // listDirectory 失败时优雅降级记 warn
+      fsState.listDirectory.mockRejectedValueOnce(new Error("EACCES list"))
+      await loadNovelSessionStatus(projectPath)
+      expect(warnSpy).toHaveBeenCalledWith(
+        "Novel Session",
+        "pruneOldCorruptStatusBackups skipped",
+        { error: "EACCES list" },
+      )
+    } finally {
+      warnSpy.mockRestore()
+      errSpy.mockRestore()
+    }
+  })
+
+  it("D2.1: finding-rewrite 草稿状态冲突拒绝反转，且 subscribeStatusJson 忽略异项目事件", async () => {
+    await writeFindingRewriteDraft(projectPath, "fr-conflict", {
+      chapterId: "ch1",
+      originalText: "旧句",
+      replacementText: "新句",
+      findingId: "f-1",
+    })
+    await acceptFindingRewriteDraft(projectPath, "fr-conflict")
+    // 幂等重复 accept 通过
+    await acceptFindingRewriteDraft(projectPath, "fr-conflict")
+    // 已 accept 再 reject 触发冲突拒绝
+    await expect(rejectFindingRewriteDraft(projectPath, "fr-conflict")).rejects.toThrow(
+      "Finding rewrite draft status conflict: accepted -> rejected",
+    )
+
+    let rawListener: ((ev: { payload?: { projectId?: string } }) => void) | undefined
+    tauriEventMocks.isTauri.mockReturnValue(true)
+    tauriEventMocks.listen.mockImplementationOnce(async (_event, cb) => {
+      rawListener = cb as (ev: { payload?: { projectId?: string } }) => void
+      return () => {}
+    })
+    const onStatus = vi.fn()
+    try {
+      const unsub = await subscribeStatusJson(projectPath, onStatus)
+      // 异项目事件直接忽略，不触发重载回调
+      rawListener?.({ payload: { projectId: "E:/OtherNovel" } })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(onStatus).not.toHaveBeenCalled()
+      unsub()
+    } finally {
+      tauriEventMocks.isTauri.mockReturnValue(false)
+    }
+  })
+
+  it("bridges external draft sync, acceptance, canon migration mode, and arc settlement wrappers", async () => {
+    const wrapProjectPath = "E:/TestNovelWrap"
+    await startDeepChapterSession({
+      projectPath: wrapProjectPath,
+      conversationId: "conv-wrap",
+      userRequest: "write chapter 1",
+      chapterNumber: 1,
+    })
+
+    const synced = await syncExternalDraftToSessionStatus({
+      projectPath: wrapProjectPath,
+      draftId: "ext_d1",
+      draftPath: `${wrapProjectPath}/.qm-drafts/ext_d1.md`,
+      chapterName: "第1章",
+      chapterNumber: 1,
+      nowIso: "2026-12-20T00:00:00.000Z",
+    })
+    expect(synced).not.toBeNull()
+
+    const accepted = await markExternalDraftAcceptedInStatus({
+      projectPath: wrapProjectPath,
+      draftId: "ext_d1",
+      formalChapterPath: `${wrapProjectPath}/wiki/chapters/第1章.md`,
+      chapterNumber: 1,
+      chapterName: "第1章",
+      nowIso: "2026-12-20T00:05:00.000Z",
+    })
+    expect(accepted).not.toBeNull()
+
+    const migrated = await setCanonMigrationMode(wrapProjectPath, "sqlite_primary", {
+      createIfMissing: true,
+      now: "2026-12-20T00:10:00.000Z",
+    })
+    expect(migrated?.canon_migration).toBe("sqlite_primary")
+
+    const settled = await recordArcSettlement({
+      projectPath: wrapProjectPath,
+      settlementKey: "arc-1",
+      arcReview: true,
+      arcSummary: true,
+      now: "2026-12-20T00:15:00.000Z",
+    })
+    expect(settled?.arc_settlement_completed?.["arc-1"]?.arc_review).toBe(true)
   })
 })

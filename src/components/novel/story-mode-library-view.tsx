@@ -19,7 +19,7 @@
  * 中文标签直书（与 asset-library-view 同款约定，零新增 i18n 键）。
  *
  * barrel 说明：`@/lib/novel` 未导出 `GateKey` / `GATE_MAPPING`
- * （`src/lib/novel/audit-taxonomy.ts`），且本视图标签为刻意展示变体
+ * （`src/lib/novel/review/audit-taxonomy.ts`），且本视图标签为刻意展示变体
  * （设定一致性/反 AI 味/文学质量，spec 锁定），与 GATE_MAPPING.label 不逐字绑定；
  * 故保留本地 `GATE_LABEL` 映射（MINOR-5 定案，非漂移）。
  *
@@ -30,7 +30,8 @@ import { useEffect, useState } from "react"
 import { AlertTriangle, BookOpen, CheckCircle2, Loader2, Lock } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot, normalizeAdvanceMode } from "@/lib/novel"
+import { normalizeAdvanceMode } from "@/lib/novel/director"
+import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot } from "@/lib/novel/skills"
 import type { AdvanceMode } from "@/lib/novel/director"
 import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"

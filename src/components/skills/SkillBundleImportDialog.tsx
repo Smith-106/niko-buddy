@@ -12,10 +12,12 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { SKILL_BUNDLE_TRUST_UNTRUSTED, importSkillBundle, summarizeImportGate, verifySkillBundle } from "@/lib/novel"
+import { SKILL_BUNDLE_TRUST_UNTRUSTED, importSkillBundle, summarizeImportGate, verifySkillBundle } from "@/lib/novel/skills"
 import type { SkillBundleImportResult, SkillBundleVerifyResult } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
+import { SkillSignatureBadge } from "./SkillPackPanel"
 
 export interface SkillBundleImportDialogProps {
   /** 是否打开。 */
@@ -26,6 +28,69 @@ export interface SkillBundleImportDialogProps {
   destRoot: string | null
   onClose: () => void
   onImported?: (result: SkillBundleImportResult) => void
+}
+
+function SkillBundleManifestDetails({
+  verify,
+  t,
+}: {
+  verify: SkillBundleVerifyResult
+  t: (key: string) => string
+}) {
+  const manifest = verify.manifest
+  if (!manifest) return null
+  return (
+    <>
+      <dl className="mb-3 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+        <dt className="text-muted-foreground">id</dt>
+        <dd className="font-mono">{manifest.id}</dd>
+        <dt className="text-muted-foreground">name</dt>
+        <dd>{manifest.name}</dd>
+        <dt className="text-muted-foreground">version</dt>
+        <dd className="font-mono">{manifest.version}</dd>
+        <dt className="text-muted-foreground">schema</dt>
+        <dd className="font-mono">
+          {manifest.schema} (v{manifest.schema_version})
+        </dd>
+        <dt className="text-muted-foreground">min_nb_version</dt>
+        <dd className="font-mono">{manifest.min_nb_version}</dd>
+        <dt className="text-muted-foreground">source</dt>
+        <dd>{manifest.source}</dd>
+        <dt className="text-muted-foreground">signature</dt>
+        <dd data-testid="skillbundle-signature-status" className="text-xs">
+          <SkillSignatureBadge
+            signatureStatus={verify.signature_status}
+            publisherVerified={verify.publisher_verified}
+            publisherId={verify.publisher_id}
+            testId="skillbundle-verify-sig-badge"
+          />
+        </dd>
+      </dl>
+
+      <section className="mb-3 text-sm">
+        <h3 className="mb-1 font-medium">{t("skillbundle.import.readableState")}</h3>
+        <ul className="ml-4 list-disc">
+          {manifest.allowlist.readable_state.length === 0 ? (
+            <li>{t("skillbundle.import.noneDeclared")}</li>
+          ) : (
+            manifest.allowlist.readable_state.map((key) => <li key={key}>{key}</li>)
+          )}
+        </ul>
+        <h3 className="mt-2 mb-1 font-medium">{t("skillbundle.import.writableArtifacts")}</h3>
+        <ul className="ml-4 list-disc">
+          {manifest.allowlist.writable_artifacts.length === 0 ? (
+            <li>{t("skillbundle.import.noneDeclared")}</li>
+          ) : (
+            manifest.allowlist.writable_artifacts.map((artifact) => (
+              <li key={artifact} className="font-mono">
+                {artifact}
+              </li>
+            ))
+          )}
+        </ul>
+      </section>
+    </>
+  )
 }
 
 export function SkillBundleImportDialog({
@@ -57,7 +122,7 @@ export function SkillBundleImportDialog({
     setError(null)
     setImported(null)
     setConfirmed(false)
-    verifySkillBundle(bundlePath)
+    verifySkillBundle(bundlePath, destRoot ?? undefined)
       .then((result) => {
         if (!cancelled) setVerify(result)
       })
@@ -74,7 +139,7 @@ export function SkillBundleImportDialog({
     return () => {
       cancelled = true
     }
-  }, [open, bundlePath])
+  }, [open, bundlePath, destRoot])
 
   const dialogRef = useRef<HTMLDivElement | null>(null)
   useFocusTrap(dialogRef, { active: open, autoFocus: true, onEscape: busy ? undefined : onClose })
@@ -82,7 +147,6 @@ export function SkillBundleImportDialog({
   if (!open) return null
 
   const gate = verify ? summarizeImportGate(verify) : null
-  const manifest = verify?.manifest
   const canImport = Boolean(gate?.canImport && destRoot && confirmed && !imported)
 
   const handleImport = async () => {
@@ -101,16 +165,18 @@ export function SkillBundleImportDialog({
   }
 
   return (
-    <div
-      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="skillbundle-import-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onClick={(e) => { if (!busy && e.target === e.currentTarget) onClose() }}
-    >
-      <div className="flex max-h-[85vh] w-full max-w-[640px] flex-col overflow-hidden rounded-lg bg-background elevation-3">
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose() }}>
+      <DialogContent
+        ref={dialogRef}
+        showCloseButton={false}
+        tabIndex={-1}
+        aria-labelledby="skillbundle-import-title"
+        className="flex max-h-[85vh] w-full max-w-[640px] flex-col gap-0 overflow-hidden p-0 sm:max-w-[640px]"
+      >
         <div className="shrink-0 px-6 pt-5 pb-3">
-          <h2 id="skillbundle-import-title" className="text-lg font-semibold">
+          <DialogTitle id="skillbundle-import-title" className="text-lg font-semibold">
             {t("skillbundle.import.title")}
-          </h2>
+          </DialogTitle>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-3">
@@ -131,49 +197,7 @@ export function SkillBundleImportDialog({
           </div>
         )}
 
-        {manifest && (
-          <dl className="mb-3 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-muted-foreground">id</dt>
-            <dd className="font-mono">{manifest.id}</dd>
-            <dt className="text-muted-foreground">name</dt>
-            <dd>{manifest.name}</dd>
-            <dt className="text-muted-foreground">version</dt>
-            <dd className="font-mono">{manifest.version}</dd>
-            <dt className="text-muted-foreground">schema</dt>
-            <dd className="font-mono">
-              {manifest.schema} (v{manifest.schema_version})
-            </dd>
-            <dt className="text-muted-foreground">min_nb_version</dt>
-            <dd className="font-mono">{manifest.min_nb_version}</dd>
-            <dt className="text-muted-foreground">source</dt>
-            <dd>{manifest.source}</dd>
-          </dl>
-        )}
-
-        {manifest && (
-          <section className="mb-3 text-sm">
-            <h3 className="mb-1 font-medium">{t("skillbundle.import.readableState")}</h3>
-            <ul className="ml-4 list-disc">
-              {manifest.allowlist.readable_state.length === 0 ? (
-                <li>{t("skillbundle.import.noneDeclared")}</li>
-              ) : (
-                manifest.allowlist.readable_state.map((key) => <li key={key}>{key}</li>)
-              )}
-            </ul>
-            <h3 className="mt-2 mb-1 font-medium">{t("skillbundle.import.writableArtifacts")}</h3>
-            <ul className="ml-4 list-disc">
-              {manifest.allowlist.writable_artifacts.length === 0 ? (
-                <li>{t("skillbundle.import.noneDeclared")}</li>
-              ) : (
-                manifest.allowlist.writable_artifacts.map((artifact) => (
-                  <li key={artifact} className="font-mono">
-                    {artifact}
-                  </li>
-                ))
-              )}
-            </ul>
-          </section>
-        )}
+        {verify && <SkillBundleManifestDetails verify={verify} t={t} />}
 
         {verify && verify.rejected.length > 0 && (
           <section className="mb-3 text-sm">
@@ -220,6 +244,9 @@ export function SkillBundleImportDialog({
         {imported && (
           <section className="mb-4 rounded border border-success/40 bg-success/10 p-3 text-sm">
             <p className="font-mono">{imported.installed_dir}</p>
+            <div data-testid="skillbundle-imported-signature" className="mt-1 text-xs">
+              <SkillSignatureBadge signatureStatus={imported.signature_status} publisherVerified={imported.publisher_verified} publisherId={imported.publisher_id} testId="skillbundle-imported-sig-badge" />
+            </div>
             {imported.warnings.length > 0 ? (
               <details className="mt-1">
                 <summary className="cursor-pointer text-muted-foreground">
@@ -244,8 +271,8 @@ export function SkillBundleImportDialog({
             {t("skillbundle.import.submit")}
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 

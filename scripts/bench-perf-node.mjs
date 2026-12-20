@@ -39,9 +39,9 @@ if (isDirectCliInvocation()) {
   })
 }
 
-const { rankByBm25, rankScopedCanonDocsWithPrf } = await import("../src/lib/novel/bm25-ranking.ts")
-const { measureSeedBundleGenreSeparability, retrieveCraftRules } = await import("../src/lib/novel/canon-scope-policy.ts")
-const { retrieveKbReferences } = await import("../src/lib/novel/kb-routing-pure.ts")
+const { rankByBm25, rankScopedCanonDocsWithPrf } = await import("../src/lib/novel/context/bm25-ranking.ts")
+const { measureSeedBundleGenreSeparability, retrieveCraftRules } = await import("../src/lib/novel/canon/canon-scope-policy.ts")
+const { retrieveKbReferences } = await import("../src/lib/novel/canon/kb-routing-pure.ts")
 const { loadGovSeedSet } = await import("../src/test-helpers/eval/eval-gate.ts")
 const { buildCanonPool, computeObligationCoverage, DEFAULT_EVAL_TOP_K } = await import("./eval-gov-metrics.mjs")
 

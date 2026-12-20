@@ -10,7 +10,7 @@
  */
 
 import { canonQueryBatch } from "@/commands/canon"
-import type { CanonEdgeFilter, CanonQueryBatchResponse } from "../canon-wire-types"
+import type { CanonEdgeFilter, CanonQueryBatchResponse } from "./canon-wire-types"
 
 /**
  * 调用 `canon_query_batch`：一批 filter → 一批结果 + `totals` + `max_revision`。

@@ -6,12 +6,29 @@ const acpMocks = vi.hoisted(() => ({
   isTauri: vi.fn(() => false),
   invoke: vi.fn(),
   getAntigravityAcpStatus: vi.fn<() => Promise<unknown>>(async () => null),
+  switchAntigravityAcpSlot: vi.fn<(slot: string) => Promise<unknown>>(async () => null),
   getWriterPluginStatus: vi.fn<() => Promise<unknown>>(async () => null),
   isWriterPluginStatus: vi.fn((_raw: unknown) => false),
   ensureAcpEventListener: vi.fn<() => Promise<void>>(async () => {}),
   applyStatusSnapshot: vi.fn(),
   setError: vi.fn(),
+  consumeSlotHandoff: vi.fn<() => string | null>(() => null),
+  setActiveSlot: vi.fn(),
+  setSlotComposerText: vi.fn(),
+  setComposerText: vi.fn(),
+  setMcpProfile: vi.fn(),
+  setAllowWriterFullLegacy: vi.fn(),
+  setDraftDrawerOpen: vi.fn(),
+  setContextSidebarOpen: vi.fn(),
+  setAttachContextMode: vi.fn(),
+  toggleEnabledExtraMcpName: vi.fn(),
+  clearTranscript: vi.fn(),
   capturedFetchMcpStatus: null as (() => Promise<unknown>) | null,
+  capturedHeaderProps: null as Record<string, unknown> | null,
+  capturedOpsProps: null as Record<string, unknown> | null,
+  capturedTranscriptProps: null as Record<string, unknown> | null,
+  capturedSlotBarProps: null as Record<string, unknown> | null,
+  storeStateRef: null as Record<string, unknown> | null,
   wikiState: {
     project: null as { path: string; name: string } | null,
     fileTree: undefined as unknown[] | undefined,
@@ -23,9 +40,11 @@ const acpMocks = vi.hoisted(() => ({
     setFileTree: vi.fn(),
     setActiveView: vi.fn(),
     setActiveSettingsCategory: vi.fn(),
+    setNovelConfig: vi.fn(),
     llmConfig: undefined,
-    novelConfig: undefined,
+    novelConfig: undefined as Record<string, unknown> | undefined,
     embeddingConfig: undefined,
+    mcpConfig: undefined as { servers: unknown[] } | undefined,
     providerConfigs: undefined,
     defaultLlmModel: undefined as string | undefined,
     aiChatModel: undefined as string | undefined,
@@ -44,11 +63,12 @@ vi.mock("@/lib/platform", () => ({ isTauri: () => acpMocks.isTauri() }))
 vi.mock("@/lib/antigravity-acp-client", () => ({
   ACP_ROLE_SLOTS: ["writer", "reviewer", "architect"],
   getAntigravityAcpStatus: () => acpMocks.getAntigravityAcpStatus(),
+  switchAntigravityAcpSlot: (slot: string) => acpMocks.switchAntigravityAcpSlot(slot),
   getWriterPluginStatus: () => acpMocks.getWriterPluginStatus(),
   isWriterPluginStatus: (raw: unknown) => acpMocks.isWriterPluginStatus(raw),
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/memory", () => ({
   detectAntigravityMemoryMode: vi.fn(() => ({ mode: "manual" })),
 }))
 
@@ -62,14 +82,14 @@ vi.mock("@/stores/wiki-store", () => ({
 
 vi.mock("@/stores/antigravity-acp-store", () => {
   const storeState = {
-    status: null,
+    status: null as Record<string, unknown> | null,
     activeSlot: "writer",
     slots: {
-      writer: { hasRecentDraftWrite: false, pendingPermissions: [] },
-      reviewer: { hasRecentDraftWrite: false, pendingPermissions: [] },
-      architect: { hasRecentDraftWrite: false, pendingPermissions: [] },
+      writer: { hasRecentDraftWrite: false, pendingPermissions: [], transcript: [] as unknown[] },
+      reviewer: { hasRecentDraftWrite: false, pendingPermissions: [], transcript: [] as unknown[] },
+      architect: { hasRecentDraftWrite: false, pendingPermissions: [], transcript: [] as unknown[] },
     },
-    transcript: [],
+    transcript: [] as unknown[],
     composerText: "",
     prompting: false,
     stderrLogs: [],
@@ -79,12 +99,23 @@ vi.mock("@/stores/antigravity-acp-store", () => {
     hasRecentDraftWrite: false,
     recentDraftWriteSummary: null,
     lastLocalMcpSkipReason: null,
-    activeSessionId: null,
+    activeSessionId: null as string | null,
     activeAssistantId: null,
     authRequired: false,
     error: null,
-    mcpProfile: "minimal",
-    localMcpProfile: "minimal",
+    mcpProfile: "writer-sub",
+    localMcpProfile: "writer-sub",
+    allowWriterFullLegacy: false,
+    draftDrawerOpen: false,
+    contextSidebarOpen: false,
+    attachContextMode: "none",
+    enabledExtraMcpNames: [] as string[],
+    cumulativeUsage: null,
+    lastUsage: null,
+    currentMode: null,
+    planEntries: [],
+    sessionHistory: [],
+    savedDraftMsgMap: {},
     parentCodeRepoWarning: null,
     resumableSessionId: null,
     resumableCwd: null,
@@ -94,14 +125,23 @@ vi.mock("@/stores/antigravity-acp-store", () => {
     applySessionCreated: vi.fn(),
     beginPromptTurn: vi.fn(),
     finishPromptTurn: vi.fn(),
-    setActiveSlot: vi.fn(),
-    setSlotComposerText: vi.fn(),
-    setComposerText: vi.fn(),
+    consumeSlotHandoff: () => acpMocks.consumeSlotHandoff(),
+    setActiveSlot: acpMocks.setActiveSlot,
+    setSlotComposerText: acpMocks.setSlotComposerText,
+    setComposerText: acpMocks.setComposerText,
     setConfigOptions: vi.fn(),
-    setMcpProfile: vi.fn(),
+    setMcpProfile: acpMocks.setMcpProfile,
+    setAllowWriterFullLegacy: acpMocks.setAllowWriterFullLegacy,
+    setDraftDrawerOpen: acpMocks.setDraftDrawerOpen,
+    setContextSidebarOpen: acpMocks.setContextSidebarOpen,
+    setAttachContextMode: acpMocks.setAttachContextMode,
+    toggleEnabledExtraMcpName: acpMocks.toggleEnabledExtraMcpName,
+    hydrateEnabledExtraMcpNames: vi.fn(),
+    recordSavedDraftForMessage: vi.fn(),
+    dismissAllDraftWriteBanners: vi.fn(),
     setAuthRequired: vi.fn(),
     setError: acpMocks.setError,
-    clearTranscript: vi.fn(),
+    clearTranscript: acpMocks.clearTranscript,
     clearStderr: vi.fn(),
     dismissDraftWriteBanner: vi.fn(),
     markRecentDraftWrite: vi.fn(),
@@ -110,21 +150,44 @@ vi.mock("@/stores/antigravity-acp-store", () => {
     clearPersistedSlotResume: vi.fn(),
     handleAcpEvent: vi.fn(),
   }
+  acpMocks.storeStateRef = storeState
+  const useStore = Object.assign(
+    (selector: (s: typeof storeState) => unknown) => selector(storeState),
+    { getState: () => storeState },
+  )
   return {
     ensureAcpEventListener: () => acpMocks.ensureAcpEventListener(),
-    useAntigravityAcpStore: (selector: (s: typeof storeState) => unknown) => selector(storeState),
+    useAntigravityAcpStore: useStore,
   }
 })
 
 vi.mock("./antigravity-acp-quick-actions", () => ({
   inferChapterContext: vi.fn(() => null),
 }))
-vi.mock("./antigravity-acp-slot-bar", () => ({ AntigravityAcpSlotBar: () => null }))
+vi.mock("./antigravity-acp-slot-bar", () => ({
+  AntigravityAcpSlotBar: (props: Record<string, unknown>) => {
+    acpMocks.capturedSlotBarProps = props
+    return null
+  },
+}))
 vi.mock("./antigravity-snapshot-ingest-dialog", () => ({ AntigravitySnapshotIngestDialog: () => null }))
-vi.mock("./antigravity-acp-ops-strips", () => ({ AntigravityAcpOpsPanel: () => null }))
-vi.mock("./antigravity-acp-transcript-pane", () => ({ AntigravityAcpTranscriptPane: () => null }))
+vi.mock("./antigravity-acp-ops-strips", () => ({
+  AntigravityAcpOpsPanel: (props: Record<string, unknown>) => {
+    acpMocks.capturedOpsProps = props
+    return null
+  },
+}))
+vi.mock("./antigravity-acp-transcript-pane", () => ({
+  AntigravityAcpTranscriptPane: (props: Record<string, unknown>) => {
+    acpMocks.capturedTranscriptProps = props
+    return null
+  },
+}))
 vi.mock("./antigravity-acp-view-sections", () => ({
-  AntigravityAcpHeader: () => null,
+  AntigravityAcpHeader: (props: Record<string, unknown>) => {
+    acpMocks.capturedHeaderProps = props
+    return null
+  },
   AntigravityAcpStatusCapsule: () => null,
   collectSnapshotCandidates: () => ({}),
   computeAcpOpsStatusMeta: () => ({
@@ -160,11 +223,17 @@ vi.mock("./use-antigravity-acp-actions", () => ({
       handleConnectAndStart: vi.fn(),
       handleSwitchSlot: vi.fn(),
       handleHandOffToReviewerSlot: vi.fn(),
+      handleHandOffReviewerToWriterSlot: vi.fn(),
+      handleHandOffArchitectToWriterSlot: vi.fn(),
+      handlePrepareParallelAudit: vi.fn(),
+      handleConfigChange: vi.fn(),
+      handleLoadHistorySession: vi.fn(),
     }
   },
   useAntigravityAcpMessageActions: () => ({
     openExternalControlSettings: vi.fn(),
     openManualSnapshotIngest: vi.fn(),
+    openModelRoutes: vi.fn(),
     openNovelExtractSettings: vi.fn(),
     handleCancel: vi.fn(),
     handleConfigChange: vi.fn(),
@@ -201,7 +270,21 @@ beforeEach(() => {
   vi.clearAllMocks()
   acpMocks.isTauri.mockReturnValue(false)
   acpMocks.capturedFetchMcpStatus = null
+  acpMocks.capturedHeaderProps = null
+  acpMocks.capturedOpsProps = null
+  acpMocks.capturedTranscriptProps = null
+  acpMocks.capturedSlotBarProps = null
+  acpMocks.consumeSlotHandoff.mockReturnValue(null)
+  acpMocks.switchAntigravityAcpSlot.mockResolvedValue(null)
   acpMocks.invoke.mockResolvedValue({ installed: true, acp_supported: true })
+  if (acpMocks.storeStateRef) {
+    acpMocks.storeStateRef.status = null
+    acpMocks.storeStateRef.activeSlot = "writer"
+    acpMocks.storeStateRef.transcript = []
+    acpMocks.storeStateRef.allowWriterFullLegacy = false
+    acpMocks.storeStateRef.enabledExtraMcpNames = []
+    acpMocks.storeStateRef.attachContextMode = "none"
+  }
   acpMocks.getAntigravityAcpStatus.mockResolvedValue(null)
   acpMocks.getWriterPluginStatus.mockResolvedValue(null)
   acpMocks.ensureAcpEventListener.mockResolvedValue(undefined)
@@ -307,6 +390,103 @@ describe("AntigravityAcpView branch coverage", () => {
     })
     expect(acpMocks.setError).not.toHaveBeenCalled()
 
+    warnSpy.mockRestore()
+  })
+
+  it("Wave 8D-5B: covers fetchMcpStatus error, slot handoff switch failure, clipboard export/handoff, keyboard shortcuts, and view callbacks", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+
+    acpMocks.isTauri.mockReturnValue(true)
+    acpMocks.wikiState.project = { path: "E:/BookA", name: "BookA" }
+    acpMocks.wikiState.selectedFile = "E:/BookA/wiki/chapters/ch1.md"
+    acpMocks.wikiState.fileContent = "第一章内容"
+    acpMocks.wikiState.mcpConfig = {
+      servers: [
+        { id: "ext1", name: "ext1", enabled: true, transport: "http", endpoint: "https://ext.example.com/mcp", tools: [] },
+      ],
+    }
+    acpMocks.storeStateRef!.status = { connected: true, activeSlot: "writer", httpMcpEnabled: true, cwd: "E:/BookA" }
+    acpMocks.storeStateRef!.transcript = [{ id: "m1", role: "assistant", text: "正文建议" }]
+    acpMocks.storeStateRef!.enabledExtraMcpNames = ["ext1"]
+    acpMocks.storeStateRef!.attachContextMode = "selected_file"
+    acpMocks.consumeSlotHandoff.mockReturnValueOnce("reviewer")
+    acpMocks.switchAntigravityAcpSlot.mockRejectedValueOnce(new Error("switch err"))
+    acpMocks.getAntigravityAcpStatus.mockResolvedValueOnce({
+      connected: true,
+      activeSlot: "writer",
+      httpMcpEnabled: true,
+      cwd: "E:/BookA",
+    })
+    acpMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_status") return Promise.reject(new Error("mcp status err"))
+      return Promise.resolve({ installed: true, acp_supported: true })
+    })
+
+    const view = render(<AntigravityAcpView embedded />)
+    await waitFor(() => expect(acpMocks.setActiveSlot).toHaveBeenCalledWith("reviewer"))
+
+    // Keyboard shortcuts
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", altKey: true }))
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", altKey: true }))
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", altKey: true }))
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", ctrlKey: true, shiftKey: true }))
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, shiftKey: true }))
+    })
+    expect(acpMocks.setDraftDrawerOpen).toHaveBeenCalled()
+    expect(acpMocks.setContextSidebarOpen).toHaveBeenCalled()
+
+    // Header / Ops / Transcript / SlotBar callbacks
+    const hdr = acpMocks.capturedHeaderProps as Record<string, (...a: unknown[]) => void>
+    const ops = acpMocks.capturedOpsProps as Record<string, (...a: unknown[]) => void>
+    const tr = acpMocks.capturedTranscriptProps as Record<string, (...a: unknown[]) => void>
+    const sb = acpMocks.capturedSlotBarProps as Record<string, (...a: unknown[]) => void>
+
+    await act(async () => {
+      hdr.onExportTranscript()
+      hdr.onCopyNativeHandoff()
+      hdr.onClearTranscript()
+      hdr.onRefresh()
+      hdr.onDisconnect()
+      hdr.onConnect()
+      hdr.onConnectAndStart()
+      ops.onAllowWriterFullLegacyChange(false)
+      ops.handleMcpProfileChange("writer-sub")
+      ops.onToggleExternalMcp("ext1", false)
+      tr.onDismissError()
+      tr.onDismissResumableSession()
+      tr.onFallbackContinueSession()
+      tr.onPrefillFixPrompt("修复节奏")
+      tr.onSelectChapterFile("E:/BookA/wiki/chapters/ch2.md")
+      tr.setAttachContext(false)
+      tr.setAttachContextMode("none")
+      tr.setDraftDrawerOpen(true)
+      tr.onToggleOpsExpanded()
+      sb.onHandOffToReviewer()
+      sb.onHandOffReviewerToWriter()
+      sb.onHandOffArchitectToWriter()
+      sb.onPrepareParallelAudit()
+      await Promise.resolve()
+    })
+
+    // Clipboard failure paths
+    writeText.mockRejectedValueOnce(new Error("clip exp err")).mockRejectedValueOnce(new Error("clip hand err"))
+    await act(async () => {
+      hdr.onExportTranscript()
+      hdr.onCopyNativeHandoff()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(acpMocks.setError).toHaveBeenCalledWith("clip exp err"))
+
+    // Project path switch cleanup branch
+    acpMocks.wikiState.project = { path: "E:/BookB", name: "BookB" }
+    view.rerender(<AntigravityAcpView />)
+    view.unmount()
     warnSpy.mockRestore()
   })
 })

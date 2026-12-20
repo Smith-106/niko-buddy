@@ -114,12 +114,16 @@ describe("runAppUpdateFlow — full-coverage extensions", () => {
     bindings.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     bindings.message.mockResolvedValue(undefined)
 
-    const result = await runAppUpdateFlow(bindings)
+    const events: string[] = []
+    const result = await runAppUpdateFlow(bindings, {
+      onStatus: (ev) => events.push(ev.phase),
+    })
 
     expect(result).toEqual({ status: "downloaded", prompted: true, version: "2.2.29" })
     expect(update.download).toHaveBeenCalled()
     expect(update.install).not.toHaveBeenCalled()
-    expect(bindings.message).toHaveBeenCalledTimes(1)
+    expect(bindings.message).not.toHaveBeenCalled()
+    expect(events).toEqual(["downloading", "downloaded"])
   })
 
   it("installs and reports installed when the user confirms installation", async () => {
@@ -199,6 +203,29 @@ describe("runAppUpdateFlow — full-coverage extensions", () => {
     expect(result).toEqual({ status: "installed", prompted: true, version: "2.2.29" })
   })
 
+  it("does NOT misclassify generic network closed/disconnected install errors as installed", async () => {
+    const bindings = createBindings()
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const update = {
+      version: "2.2.29",
+      body: "",
+      download: vi.fn().mockResolvedValue(undefined),
+      install: vi.fn().mockRejectedValue(new Error("connection closed unexpectedly")),
+    }
+    bindings.check.mockResolvedValue(update)
+    bindings.confirm.mockResolvedValue(true)
+    bindings.message.mockResolvedValue(undefined)
+
+    const result = await runAppUpdateFlow(bindings)
+
+    expect(result).toEqual({ status: "downloaded", prompted: true, version: "2.2.29" })
+    expect(bindings.message).toHaveBeenCalledWith(
+      expect.stringContaining("安装更新失败：connection closed unexpectedly"),
+      expect.anything(),
+    )
+    errorSpy.mockRestore()
+  })
+
   it("reports a real install failure and returns downloaded", async () => {
     const bindings = createBindings()
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
@@ -256,9 +283,7 @@ describe("runAppUpdateFlow — full-coverage extensions", () => {
     }
     bindings.check.mockResolvedValue(update)
     bindings.confirm.mockResolvedValue(true)
-    bindings.message
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("dialog closed"))
+    bindings.message.mockRejectedValueOnce(new Error("dialog closed"))
 
     const result = await runAppUpdateFlow(bindings)
 

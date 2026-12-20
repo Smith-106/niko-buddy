@@ -28,7 +28,7 @@ export interface RewriteDialogState {
   candidateContent: string
 }
 
-export const FACT_CHECK_TYPE_LABEL_KEYS: Record<FactCheckResult["type"], string> = {
+const FACT_CHECK_TYPE_LABEL_KEYS: Record<FactCheckResult["type"], string> = {
   character_jump: "dashboard.factCheckType.character_jump",
   location_conflict: "dashboard.factCheckType.location_conflict",
   item_holder_change: "dashboard.factCheckType.item_holder_change",
@@ -37,11 +37,6 @@ export const FACT_CHECK_TYPE_LABEL_KEYS: Record<FactCheckResult["type"], string>
   setting_conflict: "dashboard.factCheckType.setting_conflict",
   relationship_reversal: "dashboard.factCheckType.relationship_reversal",
   causality_break: "dashboard.factCheckType.causality_break",
-}
-
-export const DEBT_LEVEL_LABEL_KEYS: Record<"critical" | "warning", string> = {
-  critical: "dashboard.debtLevel.critical",
-  warning: "dashboard.debtLevel.warning",
 }
 
 export function mapReviewSeverity(severity: NovelReviewResult["severity"]): DashSeverity {

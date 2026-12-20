@@ -5,8 +5,8 @@
  * 本模块不做网络请求，也不新增存储位置——写盘交给既有 fs 写入命令（由调用方执行）。
  */
 
-import type { UserSkill } from "../skill-library";
-import type { TrustLevel } from "../trust-authority";
+import type { UserSkill } from "../skills/skill-library";
+import type { TrustLevel } from "../governance/trust-authority";
 import {
   NBSKILL_PACK_KIND,
   NBSKILL_PACK_SCHEMA_VERSION,
@@ -177,10 +177,6 @@ export function buildPack(
   };
 
   const cleanedPack = stripCredentialKeys(pack);
-  /* v8 ignore next -- 台账 pack-export.ts L154-155：同一 stripCredentialKeys 已在上游 tools 循环（L129-137）剔除含凭据键的工具，prompts 只含 id/body，pack 其余键（schemaVersion/kind/name/version/author/trustLevel）均不匹配 CREDENTIAL_KEY_PARTS */
-  if (cleanedPack.stripped.length > 0) {
-    warnings.push({ code: "stripped_pack_fields", fields: cleanedPack.stripped });
-  }
 
   return {
     fileName: packFileName(options.name),

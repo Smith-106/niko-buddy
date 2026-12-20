@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   assertBlindInputsLeakFree,
   TrainingRuleSafetyError,
-} from "../../src/lib/novel/continuation-training"
+} from "../../src/lib/novel/pipeline/continuation-training"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const QMAI_ROOT = resolve(HERE, "../..")

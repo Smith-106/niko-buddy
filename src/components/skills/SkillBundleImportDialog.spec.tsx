@@ -16,8 +16,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: mocks.t }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     verifySkillBundle: mocks.verifySkillBundle,
@@ -216,11 +216,15 @@ describe("SkillBundleImportDialog", () => {
     const onClose = vi.fn()
     renderDialog({ onClose })
 
-    const dialog = await screen.findByRole("dialog")
-    fireEvent.click(dialog)
-    expect(onClose).toHaveBeenCalledTimes(1)
-
+    await screen.findByText("演示包")
     fireEvent.click(screen.getByText("演示包"))
+    expect(onClose).toHaveBeenCalledTimes(0)
+
+    const backdrop = document.querySelector("[data-slot='dialog-overlay']") as HTMLElement
+    expect(backdrop).toBeTruthy()
+    fireEvent.pointerDown(backdrop)
+    fireEvent.mouseDown(backdrop)
+    fireEvent.click(backdrop)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

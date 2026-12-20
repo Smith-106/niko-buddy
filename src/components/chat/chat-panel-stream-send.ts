@@ -2,17 +2,11 @@ import { useMemo } from "react"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useChatStore, chatMessagesToLLM, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  buildSessionContextSummary,
-  detectGoldenThreeChapterRequest,
-  detectLastGeneratedChapterNumber,
-  isChatEditRequest,
-  isSessionSummaryFresh,
-  normalizeSessionContextSummary,
-  resolveTargetChapterNumberForChat,
-  routeTask,
-  selectContextHistoryMessages,
-} from "@/lib/novel"
+import { detectGoldenThreeChapterRequest } from "@/lib/novel/canon"
+import { detectLastGeneratedChapterNumber, resolveTargetChapterNumberForChat } from "@/lib/novel/chapter"
+import { isChatEditRequest } from "@/lib/novel/control-plane"
+import { buildSessionContextSummary, isSessionSummaryFresh, normalizeSessionContextSummary, selectContextHistoryMessages } from "@/lib/novel/memory"
+import { routeTask } from "@/lib/novel/pipeline"
 import type { SessionContextSummary } from "@/lib/novel/memory"
 import { streamChat, streamChatWithFailover, type ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
@@ -79,7 +73,7 @@ export interface RunStandardChatStreamParams {
   onStatus?: (status: string) => void
 }
 
-export const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
+const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
 
 /** 脱敏传输层报错中的 URL 与认证头，避免在用户气泡暴露密钥信息 */
 export function sanitizeStreamErrorMessage(err: unknown): string {

@@ -95,12 +95,7 @@ async function fetchReviewHistoryForProject(params: {
   setRewriteError: (msg: string | null) => void
 }): Promise<void> {
   const { project, reviewHistoryPathRef, t, setReviewHistory, setRewriteError } = params
-  /* v8 ignore next 4 -- 上游 useReviewHistoryUiState/runNovelReviewAction 均已守卫 project 非空 */
-  if (!project) {
-    setReviewHistory([])
-    return
-  }
-  const requestPath = project.path
+  const requestPath = project!.path
   try {
     const history = await listGenerationHistory(requestPath, "review")
     if (reviewHistoryPathRef.current !== requestPath) return
@@ -189,11 +184,9 @@ async function deleteReviewHistoryItem(params: {
   loadReviewHistory: () => Promise<void>
 }): Promise<void> {
   const { project, entry, t, setRewriteError, setExpandedHistoryId, loadReviewHistory } = params
-  /* v8 ignore next */
-  if (!project) return
   const confirmed = await requestConfirm(t("novel.history.deleteConfirm"))
   if (!confirmed) return
-  await deleteGenerationHistoryEntry(project.path, entry.filePath).catch((err) => {
+  await deleteGenerationHistoryEntry(project!.path, entry.filePath).catch((err) => {
     setRewriteError(formatOperationError(t, err))
   })
   setExpandedHistoryId((current) => (current === entry.id ? null : current))

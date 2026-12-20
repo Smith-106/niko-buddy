@@ -1,7 +1,29 @@
 # Cargo-deny license & supply-chain gate for Niko Buddy (ADR-005 GPL-3.0-only open-source policy)
 # Verify every Cargo transitive dependency is compatible with GPL-3.0-only distribution
 # and originates exclusively from crates.io.
-# Run: cargo deny --manifest-path src-tauri/Cargo.toml check licenses sources
+# Run: cargo deny --manifest-path src-tauri/Cargo.toml check advisories licenses sources
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "workspace"
+ignore = [
+    # Direct `zip` dependency in src-tauri/Cargo.toml is already pinned to `zip = "9"` (patched).
+    # Legacy transitive `zip 4.6.1` (pinned by `tauri-plugin-updater 2.12.0` -> `zip = "^4"`, only extracts
+    # minisign-Ed25519-verified update archives) and `zip 8.6.0` (pinned by `docx-rs 0.4.22` -> `zip = "^8.6.0"`,
+    # only reads in-memory XML entries via `by_name`, never calls `ZipArchive::extract`, `ZipStreamReader`,
+    # AES decryption, or legacy Shrink/Reduce/Implode decoders) cannot be upgraded until upstream bumps zip.
+    { id = "RUSTSEC-2026-0367", reason = "Transitive zip 4.6.1/8.6.0 only (tauri-plugin-updater/docx-rs); direct zip is 9.x and ZipArchive::extract is never called on untrusted archives" },
+    { id = "RUSTSEC-2026-0368", reason = "Transitive zip 4.6.1/8.6.0 only; neither tauri-plugin-updater nor docx-rs extracts untrusted symlink entries via ZipArchive::extract" },
+    { id = "RUSTSEC-2026-0369", reason = "Transitive zip 4.6.1/8.6.0 only; Unix permission extraction through symlinks is unreachable via tauri-plugin-updater (signed) or docx-rs (in-memory)" },
+    { id = "RUSTSEC-2026-0429", reason = "Transitive zip 4.6.1/8.6.0 only; ZipArchive::extract is not invoked on untrusted archives" },
+    { id = "RUSTSEC-2026-0545", reason = "Transitive zip 4.6.1/8.6.0 only; neither tauri-plugin-updater nor docx-rs decrypts untrusted AES-encrypted ZIP entries" },
+    { id = "RUSTSEC-2026-0546", reason = "Transitive zip 8.6.0 only (docx-rs); docx-rs never calls ZipArchive::extract to disk" },
+    { id = "RUSTSEC-2026-0547", reason = "Transitive zip 8.6.0 only (docx-rs); legacy-zip feature (Shrink/Reduce/Implode) is not enabled" },
+    { id = "RUSTSEC-2026-0548", reason = "Transitive zip 4.6.1/8.6.0 only; ZipStreamReader is not used; direct zip code uses zip 9.x + raw central-directory duplicate scanner" },
+    # `chrono 0.4.x` is currently pinned across LanceDB/Arrow/DataFusion transitive stack and workspace; tracked for jiff migration.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice; required by LanceDB/DataFusion/Arrow transitive stack, tracked for upstream migration" },
+]
 
 [graph]
 targets = [
@@ -10,7 +32,7 @@ targets = [
     "x86_64-apple-darwin",
     "x86_64-unknown-linux-gnu",
 ]
-all-features = false
+all-features = true
 no-default-features = false
 
 [licenses]

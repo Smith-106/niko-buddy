@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Loader2, RotateCcw } from "lucide-react"
-import { BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadBookRules, saveBookRules } from "@/lib/novel"
+import { BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadBookRules, saveBookRules } from "@/lib/novel/canon"
 import type { BookRules, FanficMode } from "@/lib/novel/canon"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"

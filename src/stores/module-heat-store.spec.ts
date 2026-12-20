@@ -17,7 +17,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 const { useModuleHeatStore, shouldFlushHeat, startModuleHeatFlushLoop, FLUSH_TICK_MS } =
   await import("./module-heat-store")
 const { recordModuleHit, setModuleHeatSink, heatTotals, MODULE_ATLAS, toHeatLog, moduleLabel } =
-  await import("@/lib/novel")
+  await import("@/lib/novel/tools")
 
 /** 手工放行的 promise 闸门：用来把「回填读盘」「写盘」卡在中间，观察中途状态。 */
 function deferred<T>() {
@@ -44,11 +44,11 @@ beforeEach(() => {
 describe("module-heat-store", () => {
   it("install 后 recordModuleHit 落入会话窗口", () => {
     useModuleHeatStore.getState().install()
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: 1, ok: true })
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: 2, ok: false, detail: "x" })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: 1, ok: true })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: 2, ok: false, detail: "x" })
     expect(useModuleHeatStore.getState().hits).toHaveLength(2)
     const heat = useModuleHeatStore.getState().heatMap()
-    expect(heat.get("src/lib/novel/campaign-runner.ts")).toMatchObject({ count: 2, errors: 1 })
+    expect(heat.get("src/lib/novel/control-plane/campaign-runner.ts")).toMatchObject({ count: 2, errors: 1 })
   })
 
   it("install 幂等，重复调用不会重复注册", () => {
@@ -64,8 +64,8 @@ describe("module-heat-store", () => {
     useModuleHeatStore.getState().install()
     useModuleHeatStore.getState().install()
     useModuleHeatStore.getState().install()
-    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: 1, ok: true })
-    recordModuleHit({ path: "src/lib/novel/autonomous-incubator.ts", at: 2, ok: false })
+    recordModuleHit({ path: "src/lib/novel/control-plane/campaign-runner.ts", at: 1, ok: true })
+    recordModuleHit({ path: "src/lib/novel/control-plane/autonomous-incubator.ts", at: 2, ok: false })
     const state = useModuleHeatStore.getState()
     expect(state.installed).toBe(true)
     expect(state.hits).toHaveLength(2)
@@ -79,19 +79,19 @@ describe("module-heat-store", () => {
         fileVersion: 1,
         sessionStartedAt: 1,
         savedAt: 2,
-        hits: [{ path: "src/lib/novel/campaign-runner.ts", at: 10, ok: true, ms: 5 }],
+        hits: [{ path: "src/lib/novel/control-plane/campaign-runner.ts", at: 10, ok: true, ms: 5 }],
       }),
     )
     useModuleHeatStore.getState().install()
-    recordModuleHit({ path: "src/lib/novel/autonomous-incubator.ts", at: 20, ok: true })
+    recordModuleHit({ path: "src/lib/novel/control-plane/autonomous-incubator.ts", at: 20, ok: true })
     await useModuleHeatStore.getState().hydrate("/proj")
     expect(mocks.readFile).toHaveBeenCalledWith("/proj/.novel/telemetry/module-heat.json")
     const state = useModuleHeatStore.getState()
     // B6：回填标记是 per-project 的项目路径，不再是全局布年。
     expect(state.hydratedFor).toBe("/proj")
     expect(state.hits.map((hit) => hit.path)).toEqual([
-      "src/lib/novel/campaign-runner.ts",
-      "src/lib/novel/autonomous-incubator.ts",
+      "src/lib/novel/control-plane/campaign-runner.ts",
+      "src/lib/novel/control-plane/autonomous-incubator.ts",
     ])
     // 快照本来就在盘上，不算「未落盘命中」
     expect(state.pendingSinceFlush).toBe(1)
@@ -162,7 +162,7 @@ describe("module-heat-store", () => {
         fileVersion: 1,
         sessionStartedAt: 1,
         savedAt: 2,
-        hits: ["bogus", { path: "src/lib/novel/module-heat.ts", at: 5, ok: true }],
+        hits: ["bogus", { path: "src/lib/novel/telemetry/module-heat.ts", at: 5, ok: true }],
       }),
     )
     await useModuleHeatStore.getState().hydrate("/proj")

@@ -1,4 +1,7 @@
-import { invoke } from "@tauri-apps/api/core"
+import {
+  invokeTyped,
+  type TauriIpcCommandName,
+} from "@/lib/tauri-ipc-contracts.generated"
 import type { FileNode, WikiProject } from "@/types/wiki"
 import { ensureProjectId, upsertProjectInfo } from "@/lib/project-identity"
 import { withFileLockRetry } from "./file-lock-guard"
@@ -40,9 +43,9 @@ export function toFsError(command: string, err: unknown): FsError {
   return new FsError(command, message, err)
 }
 
-async function invokeFs<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function wrapFsError<T>(command: TauriIpcCommandName, task: Promise<T>): Promise<T> {
   try {
-    return args === undefined ? await invoke<T>(command) : await invoke<T>(command, args)
+    return await task
   } catch (err) {
     throw toFsError(command, err)
   }
@@ -54,26 +57,40 @@ interface RawProject {
 }
 
 export async function readFile(path: string, options?: { exactUtf8?: boolean }): Promise<string> {
-  return invokeFs<string>("read_file", { path, ...(options?.exactUtf8 ? { exactUtf8: true } : {}) })
+  return wrapFsError(
+    "read_file",
+    invokeTyped("read_file", { path, ...(options?.exactUtf8 ? { exactUtf8: true } : {}) }),
+  )
 }
 
 export async function writeFile(path: string, contents: string): Promise<void> {
-  return invokeFs<void>("write_file", { path, contents })
+  return wrapFsError("write_file", invokeTyped("write_file", { path, contents }))
+}
+
+export async function appendFile(path: string, contents: string): Promise<void> {
+  return withFileLockRetry(() =>
+    wrapFsError("append_file", invokeTyped("append_file", { path, contents })),
+  )
 }
 
 export async function writeFileAtomic(path: string, contents: string): Promise<void> {
   // Windows 并发 rename 瞬态错误（sharing violation/EBUSY）：TS 侧 choke point 重试。
-  return withFileLockRetry(() => invokeFs<void>("write_file_atomic", { path, contents }))
+  return withFileLockRetry(() =>
+    wrapFsError("write_file_atomic", invokeTyped("write_file_atomic", { path, contents })),
+  )
 }
 
 export async function listDirectory(
   path: string,
   options?: { maxDepth?: number },
 ): Promise<FileNode[]> {
-  return invokeFs<FileNode[]>("list_directory", {
-    path,
-    ...(options?.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
-  })
+  return wrapFsError(
+    "list_directory",
+    invokeTyped("list_directory", {
+      path,
+      ...(options?.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
+    }) as unknown as Promise<FileNode[]>,
+  )
 }
 
 export async function copyFile(
@@ -81,59 +98,68 @@ export async function copyFile(
   destination: string,
   options?: { exclusive?: boolean }
 ): Promise<void> {
-  return invokeFs("copy_file", {
-    source,
-    destination,
-    ...(options?.exclusive ? { exclusive: true } : {}),
-  })
+  return wrapFsError(
+    "copy_file",
+    invokeTyped("copy_file", {
+      source,
+      destination,
+      ...(options?.exclusive ? { exclusive: true } : {}),
+    }),
+  )
 }
 
 export async function copyDirectory(
   source: string,
   destination: string
 ): Promise<string[]> {
-  return invokeFs<string[]>("copy_directory", { source, destination })
+  return wrapFsError("copy_directory", invokeTyped("copy_directory", { source, destination }))
 }
 
 export async function preprocessFile(path: string): Promise<string> {
-  return invokeFs<string>("preprocess_file", { path })
+  return wrapFsError("preprocess_file", invokeTyped("preprocess_file", { path }))
 }
 
 export async function deleteFile(path: string, expectedContent?: string): Promise<void> {
-  return invokeFs("delete_file", { path, ...(expectedContent === undefined ? {} : { expectedContent }) })
+  return wrapFsError(
+    "delete_file",
+    invokeTyped("delete_file", { path, ...(expectedContent === undefined ? {} : { expectedContent }) }),
+  )
 }
 
 export async function findRelatedWikiPages(
   projectPath: string,
   sourceName: string
 ): Promise<string[]> {
-  return invokeFs<string[]>("find_related_wiki_pages", { projectPath, sourceName })
+  return wrapFsError(
+    "find_related_wiki_pages",
+    invokeTyped("find_related_wiki_pages", { projectPath, sourceName }),
+  )
 }
 
 export async function createDirectory(path: string): Promise<void> {
-  return invokeFs<void>("create_directory", { path })
+  return wrapFsError("create_directory", invokeTyped("create_directory", { path }))
 }
 
 export async function fileExists(path: string): Promise<boolean> {
-  return invokeFs<boolean>("file_exists", { path })
+  return wrapFsError("file_exists", invokeTyped("file_exists", { path }))
 }
 
 /** 目录判定（DI-1）：必须走 Rust `metadata.file_type().is_dir()`，
  *  不得用 getFileSize 推断（Windows 上目录 len()=Ok(0) 可被误判为文件）。 */
 export async function pathIsDirectory(path: string): Promise<boolean> {
-  return invokeFs<boolean>("path_is_directory", { path })
+  return wrapFsError("path_is_directory", invokeTyped("path_is_directory", { path }))
 }
 
 export async function getFileModifiedTime(path: string): Promise<number> {
-  return invokeFs<number>("get_file_modified_time", { path })
+  return wrapFsError("get_file_modified_time", invokeTyped("get_file_modified_time", { path }))
 }
 
 export async function getFileSize(path: string): Promise<number> {
-  return invokeFs<number>("get_file_size", { path })
+  return wrapFsError("get_file_size", invokeTyped("get_file_size", { path }))
 }
 
 export async function getFileMd5(path: string): Promise<string> {
-  return invokeFs<string>("get_file_md5", { path })
+  return wrapFsError("get_file_md5", invokeTyped("get_file_md5", { path }))
 }
 
 export interface FileBase64 {
@@ -142,50 +168,46 @@ export interface FileBase64 {
 }
 
 export async function readFileAsBase64(path: string): Promise<FileBase64> {
-  return invokeFs<FileBase64>("read_file_as_base64", { path })
+  return wrapFsError("read_file_as_base64", invokeTyped("read_file_as_base64", { path }))
 }
 
 export async function createProject(
   name: string,
   path: string,
 ): Promise<WikiProject> {
-  let raw: RawProject
-  try {
-    raw = await invoke<RawProject>("create_project", { name, path })
-  } catch (err) {
-    throw toFsError("create_project", err)
-  }
+  const raw: RawProject = await wrapFsError(
+    "create_project",
+    invokeTyped("create_project", { name, path }),
+  )
   const id = await ensureProjectId(raw.path)
   await upsertProjectInfo(id, raw.path, raw.name)
   return { id, name: raw.name, path: raw.path }
 }
 
 export async function openProject(path: string): Promise<WikiProject> {
-  let raw: RawProject
-  try {
-    raw = await invoke<RawProject>("open_project", { path })
-  } catch (err) {
-    throw toFsError("open_project", err)
-  }
+  const raw: RawProject = await wrapFsError(
+    "open_project",
+    invokeTyped("open_project", { path }),
+  )
   const id = await ensureProjectId(raw.path)
   await upsertProjectInfo(id, raw.path, raw.name)
   return { id, name: raw.name, path: raw.path }
 }
 
 export async function openProjectFolder(path: string): Promise<void> {
-  return invokeFs<void>("open_project_folder", { path })
+  return wrapFsError("open_project_folder", invokeTyped("open_project_folder", { path }))
 }
 
 export async function openFileLocation(path: string): Promise<void> {
-  return invokeFs<void>("open_file_location", { path })
+  return wrapFsError("open_file_location", invokeTyped("open_file_location", { path }))
 }
 
 export async function getExecutableDir(): Promise<string> {
-  return invokeFs<string>("get_executable_dir")
+  return wrapFsError("get_executable_dir", invokeTyped("get_executable_dir"))
 }
 
 export async function getResourceDir(): Promise<string> {
-  return invokeFs<string>("get_resource_dir")
+  return wrapFsError("get_resource_dir", invokeTyped("get_resource_dir"))
 }
 
 /**
@@ -198,7 +220,13 @@ export async function writeFilesAtomic(
 ): Promise<void> {
   if (files.length === 0) return
   // 不能自动重放：错误可能包含补偿冲突，重试会把之后的修改当成新基线。
-  return invokeFs<void>("write_files_atomic", { files, ...(expectedContents === undefined ? {} : { expectedContents }) })
+  return wrapFsError(
+    "write_files_atomic",
+    invokeTyped("write_files_atomic", {
+      files,
+      ...(expectedContents === undefined ? {} : { expectedContents: [...expectedContents] }),
+    }),
+  )
 }
 
 export interface PickDialogFilter {
@@ -224,9 +252,12 @@ export async function pickOpen(options: PickOpenOptions & { multiple: true }): P
 export async function pickOpen(options?: PickOpenOptions & { multiple?: false }): Promise<string | null>
 export async function pickOpen(options?: PickOpenOptions): Promise<string | string[] | null>
 export async function pickOpen(options?: PickOpenOptions): Promise<string | string[] | null> {
-  return invokeFs<string | string[] | null>("fs_pick_open", { options: options ?? null })
+  return wrapFsError(
+    "fs_pick_open",
+    invokeTyped("fs_pick_open", { options: options ?? null }) as unknown as Promise<string | string[] | null>,
+  )
 }
 
 export async function pickSave(options?: PickSaveOptions): Promise<string | null> {
-  return invokeFs<string | null>("fs_pick_save", { options: options ?? null })
+  return wrapFsError("fs_pick_save", invokeTyped("fs_pick_save", { options: options ?? null }))
 }

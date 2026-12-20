@@ -207,14 +207,21 @@ export function stripJsSource(source, { stripStrings = true } = {}) {
 const CONFIRM_CALL_RE = /window\.confirm\s*\(|(?<![.\w$])confirm\s*\(/
 const DATA_STATE_RE = /data-\[state=/
 const HTML_LANG_ZH_CN_RE = /<html\b[^>]*\blang="zh-CN"/
+const HAND_ROLLED_ARIA_MODAL_RE = /\baria-modal\s*=\s*["']true["']/
+const HAND_ROLLED_ARIA_MODAL_ALLOWLIST = new Set([
+  "src/components/ui/dialog.tsx",
+  "src/components/lock/AppLockOverlay.tsx",
+  "src/components/layout/preview-cognition-overlays.tsx",
+])
 
 /**
- * 纯校验函数：检查确认框调用、Base UI `data-[state=` 残留与 `index.html` 语言属性。
+ * 纯校验函数：检查确认框调用、Base UI `data-[state=` 残留、手写 `aria-modal="true"` 棘轮与 `index.html` 语言属性。
  */
 export function validateUxGuards({ srcEntries = [], uiEntries = [], indexHtml = "" }) {
   const details = []
   let scannedSrcFiles = 0
   let scannedUiFiles = 0
+  let handRolledAriaModalCount = 0
 
   for (const entry of [...srcEntries].sort((a, b) => a.relPath.localeCompare(b.relPath))) {
     if (!isUxGuardTargetFile(entry.relPath)) continue
@@ -226,6 +233,18 @@ export function validateUxGuards({ srcEntries = [], uiEntries = [], indexHtml = 
         details.push(
           `禁止原生阻塞确认框 (${entry.relPath}:${idx + 1})：请改用 @/lib/confirm-dialog 的 requestConfirm()`,
         )
+      }
+    }
+    if (!HAND_ROLLED_ARIA_MODAL_ALLOWLIST.has(entry.relPath)) {
+      const noComments = stripJsSource(entry.content, { stripStrings: false })
+      const rawLines = noComments.split("\n")
+      for (let idx = 0; idx < rawLines.length; idx += 1) {
+        if (HAND_ROLLED_ARIA_MODAL_RE.test(rawLines[idx]) && !/\[role="dialog"\]\[aria-modal="true"\]/.test(rawLines[idx])) {
+          handRolledAriaModalCount += 1
+          details.push(
+            `禁止新增手写模态弹窗 aria-modal="true" (${entry.relPath}:${idx + 1})：请复用 @/components/ui/dialog 的 Base UI <Dialog>`,
+          )
+        }
       }
     }
   }
@@ -254,6 +273,7 @@ export function validateUxGuards({ srcEntries = [], uiEntries = [], indexHtml = 
     summary: {
       scannedSrcFiles,
       scannedUiFiles,
+      handRolledAriaModalCount,
       htmlLangOk: HTML_LANG_ZH_CN_RE.test(indexHtml),
       violations: details.length,
     },

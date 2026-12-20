@@ -4,7 +4,7 @@
  * 遵循 `src/commands/exemplar.ts` 既定边界：业务层经此 wrapper 调用 Tauri
  * `invoke("safe_fetch_web_page", ...)`，不在 `src/lib/**` 直接散落裸 `invoke`。
  */
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 /** Rust `commands::web_fetch::SafeWebPageResponse` 响应结构。 */
 export interface SafeWebPageResponse {
@@ -21,5 +21,5 @@ export async function safeFetchWebPageViaRust(
   url: string,
   maxRedirects: number,
 ): Promise<SafeWebPageResponse> {
-  return invoke<SafeWebPageResponse>("safe_fetch_web_page", { url, maxRedirects })
+  return invokeTyped("safe_fetch_web_page", { url, maxRedirects })
 }

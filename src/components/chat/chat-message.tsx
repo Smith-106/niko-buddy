@@ -27,7 +27,7 @@ import { MermaidDiagram, unwrapMermaidPre } from "@/components/mermaid-diagram"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { canContinueUnfinishedDeepChapter } from "@/lib/chat/resume"
 import { getCopyableAssistantContent } from "@/lib/chat-copy-content"
-import { parseAgentResponse } from "@/lib/novel"
+import { parseAgentResponse } from "@/lib/novel/agent"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 interface ChatMessageProps {
@@ -621,7 +621,7 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
       const info = await getOrFetchCitedImageInfo(pp, page.path)
       return [page.path, info] as const
     }
-    Promise.all(missPages.map((page) => fetchMiss(page))).then((missEntries) => {
+    void Promise.all(missPages.map((page) => fetchMiss(page))).then((missEntries) => {
       if (cancelled) return
       const next: Record<string, CitedImageInfo> = {}
       for (const [path, info] of [...cachedEntries, ...missEntries]) next[path] = info
@@ -842,40 +842,8 @@ function extractCitedPages(text: string): CitedPage[] {
 
 export const ChatMessage = memo(ChatMessageImpl)
 
-export function splitStreamingMarkdown(text: string): { stablePrefix: string; activeTail: string } {
-  if (!text.includes("\n")) return { stablePrefix: "", activeTail: text }
-  let fenceChar = "", fenceLen = 0, inHtmlComment = false, inMath = false, latexDepth = 0, thinkDepth = 0, contentEnd = -1, splitPrefixEnd = -1, splitTailStart = 0
-  const thinkRe = /<(\/?)think(?:ing)?>/gi
-  for (let pos = 0, len = text.length; pos < len; ) {
-    const nl = text.indexOf("\n", pos), lineEnd = nl === -1 ? len : nl, nextPos = nl === -1 ? len : nl + 1
-    const trimmedEnd = lineEnd > pos && text[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd, line = text.slice(pos, trimmedEnd); pos = nextPos
-    if (!line.trim()) { if (nl !== -1 && contentEnd >= 0 && !fenceChar && !inHtmlComment && !inMath && latexDepth === 0 && thinkDepth === 0) { splitPrefixEnd = contentEnd; splitTailStart = nextPos } continue }
-    contentEnd = trimmedEnd
-    if (fenceChar) { const close = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line); if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) { fenceChar = ""; fenceLen = 0 } continue }
-    if (thinkDepth === 0 && !inHtmlComment && !inMath) { const open = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line); if (open && !(open[1][0] === "`" && open[2].includes("`"))) { fenceChar = open[1][0]; fenceLen = open[1].length; continue } }
-    for (let i = 0, l = line.length; i < l; ) {
-      if (thinkDepth > 0) {
-        thinkRe.lastIndex = i; const hit = thinkRe.exec(line); if (!hit) break
-        thinkDepth = hit[1] ? Math.max(0, thinkDepth - 1) : thinkDepth + 1; i = hit.index + hit[0].length; continue
-      }
-      if (inHtmlComment) { const c = line.indexOf("-->", i); if (c === -1) break; inHtmlComment = false; i = c + 3; continue }
-      const ch = line[i]
-      if (ch === "\\" && i + 1 < l) {
-        const env = /^\\(begin|end)\{[^}]+\}/.exec(line.slice(i))
-        if (env) { latexDepth = env[1] === "begin" ? latexDepth + 1 : Math.max(0, latexDepth - 1); i += env[0].length; continue }
-        i += 2; continue
-      }
-      if (!inMath && ch === "`") { let k = 1; while (line[i + k] === "`") k++; const e = line.indexOf("`".repeat(k), i + k); i = e === -1 ? i + k : e + k; continue }
-      if (ch === "<") {
-        if (!inMath && line.startsWith("<!--", i)) { if (line.startsWith("<!-->", i)) { i += 5; continue } if (line.startsWith("<!--->", i)) { i += 6; continue } inHtmlComment = true; i += 4; continue }
-        const th = /^<(\/?)think(?:ing)?>/i.exec(line.slice(i)); if (th) { thinkDepth = th[1] ? Math.max(0, thinkDepth - 1) : thinkDepth + 1; i += th[0].length; continue }
-      }
-      if (ch === "$" && line[i + 1] === "$") { inMath = !inMath; i += 2; continue }
-      i += 1
-    }
-  }
-  return splitPrefixEnd < 0 ? { stablePrefix: "", activeTail: text } : { stablePrefix: text.slice(0, splitPrefixEnd), activeTail: text.slice(splitTailStart) }
-}
+import { splitStreamingMarkdown } from "./streaming-markdown-splitter"
+export { splitStreamingMarkdown }
 
 const StableStreamingPrefix = memo(function StableStreamingPrefix({ content }: { content: string }) { return <MarkdownContent content={content} preSeparated /> })
 
@@ -920,21 +888,21 @@ export function StreamingMessage({ content }: { content: string }) {
 
 const AgentAwareContent = memo(function AgentAwareContent({ content, projectPath }: { content: string; projectPath?: string | null }) {
   const [applied, setApplied] = useState(false)
-  const [results, setResults] = useState<import("@/lib/novel/agent-tools").FileEditResult[]>([])
+  const [results, setResults] = useState<import("@/lib/novel/agent").FileEditResult[]>([])
   const [dismissed, setDismissed] = useState(false)
   const parsed = useMemo(() => parseAgentResponse(content), [content])
   const activeProjectPath = projectPath || ""
 
-  const handleApply = useCallback(async (edits: import("@/lib/novel/agent-parser").FileEditAction[]) => {
-    const { applyFileEdits } = await import("@/lib/novel/agent-tools")
+  const handleApply = useCallback(async (edits: import("@/lib/novel/agent").FileEditAction[]) => {
+    const { applyFileEdits } = await import("@/lib/novel/agent")
     const editResults = await applyFileEdits(activeProjectPath, edits)
     setResults(editResults)
     setApplied(true)
     await refreshProjectState(activeProjectPath)
     return editResults
   }, [activeProjectPath])
-  const handleUndo = useCallback(async (result: import("@/lib/novel/agent-tools").FileEditResult) => {
-    const { undoFileEdit } = await import("@/lib/novel/agent-tools")
+  const handleUndo = useCallback(async (result: import("@/lib/novel/agent").FileEditResult) => {
+    const { undoFileEdit } = await import("@/lib/novel/agent")
     const ok = await undoFileEdit(result, activeProjectPath)
     if (ok) await refreshProjectState(activeProjectPath)
     return ok

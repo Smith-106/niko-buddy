@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest"
 import type { FileNode } from "@/types/wiki"
-import { EMPTY_BOOK_RULES } from "../book-rules"
+import { EMPTY_BOOK_RULES } from "../planning/book-rules"
 import { collectLongformHealthWarnings } from "./longform-health"
 import { runBookOptimizationPreflight } from "./preflight"
 import { createBookOptimizationPresetPolicy } from "./types"

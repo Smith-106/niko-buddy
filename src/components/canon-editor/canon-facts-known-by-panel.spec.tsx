@@ -28,8 +28,8 @@ import type { CanonFact } from "@/lib/novel/canon"
 const getFactsKnownByPagedMock = vi.hoisted(() => vi.fn())
 const mockT = vi.hoisted(() => (key: string) => key)
 
-vi.mock("@/lib/novel/canon-graph-client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/canon-graph-client")>()
+vi.mock("@/lib/novel/canon/canon-graph-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/canon-graph-client")>()
   return {
     ...actual,
       getFactsKnownByPaged: getFactsKnownByPagedMock,

@@ -17,7 +17,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
-import { parseOutlineToChapters, unpackOutlineToChapterFiles } from "@/lib/novel"
+import { parseOutlineToChapters, unpackOutlineToChapterFiles } from "@/lib/novel/chapter"
 import type { UnpackOutlineResult } from "@/lib/novel/chapter"
 import { toErrorMessage } from "@/lib/utils"
 

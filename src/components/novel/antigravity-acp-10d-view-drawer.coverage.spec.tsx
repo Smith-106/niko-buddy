@@ -16,14 +16,26 @@ const mockReleaseOwnedAdoptions = vi.fn()
 let capturedAdoptAndIngest: ((input: Record<string, unknown>) => Promise<unknown>) | null = null
 let capturedOnAdopted: ((path: string) => void) | null = null
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
+    createMainControlAcceptSeam: (...args: unknown[]) => mockCreateMainControlAcceptSeam(...args),
+    loadNovelSessionStatus: (...args: unknown[]) => mockLoadNovelSessionStatus(...args),
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
   return {
     ...actual,
     acceptDraftAndIngest: (...args: unknown[]) => mockAcceptDraftAndIngest(...args),
-    createMainControlAcceptSeam: (...args: unknown[]) => mockCreateMainControlAcceptSeam(...args),
-    listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),
-    loadNovelSessionStatus: (...args: unknown[]) => mockLoadNovelSessionStatus(...args),
   }
 })
 

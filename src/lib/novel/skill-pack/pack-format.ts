@@ -13,7 +13,7 @@ import { z } from "zod";
 
 export const NBSKILL_PACK_SCHEMA_VERSION = 1;
 export const NBSKILL_PACK_SCHEMA_VERSION_V2 = 2;
-export const NBSKILL_PACK_SUPPORTED_SCHEMA_VERSIONS = [1, 2] as const;
+const NBSKILL_PACK_SUPPORTED_SCHEMA_VERSIONS = [1, 2] as const;
 export const NBSKILL_PACK_EXTENSION = ".nbskill.json";
 export const NBSKILL_PACK_KIND = "nbskill";
 

@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { renderToStaticMarkup } from "react-dom/server"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
-import type { DeAiMode } from "@/lib/novel/de-ai-adapter"
+import type { DeAiMode } from "@/lib/novel/de-ai"
 
 // mock UI 基础设施，避免 jsdom 下 Radix portal / 事件问题
 const mockDialog = vi.fn((_props: { onOpenChange?: (next: boolean) => void }) => null)

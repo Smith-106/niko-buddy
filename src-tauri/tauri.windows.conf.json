@@ -1,7 +1,9 @@
 {
   "bundle": {
+    "targets": ["nsis"],
     "resources": ["pdfium/pdfium.dll", "../skills"],
     "windows": {
+      "signCommand": "node ../scripts/sign-windows-binary.mjs \"%1\"",
       "webviewInstallMode": {
         "type": "skip"
       },

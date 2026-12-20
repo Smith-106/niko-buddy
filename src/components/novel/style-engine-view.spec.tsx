@@ -17,16 +17,23 @@ import type { StyleExemplar } from "@/lib/novel/de-ai"
 import type { WritingStylePreset } from "@/lib/novel/skills"
 
 // 覆盖补齐：load 失败分支经 barrel 注入（默认透传真实实现，既有用例行为不变）。
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
-    loadWritingStyleStore: vi.fn((...args: [string]) => actual.loadWritingStyleStore(...args)),
     loadStyleExemplars: vi.fn((...args: [string]) => actual.loadStyleExemplars(...args)),
   }
 })
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
+  return {
+    ...actual,
+    loadWritingStyleStore: vi.fn((...args: [string]) => actual.loadWritingStyleStore(...args)),
+  }
+})
 
-import { loadStyleExemplars, loadWritingStyleStore } from "@/lib/novel"
+import { loadStyleExemplars } from "@/lib/novel/de-ai"
+import { loadWritingStyleStore } from "@/lib/novel/skills"
 import { useWikiStore } from "@/stores/wiki-store"
 
 const fsMocks = vi.hoisted(() => ({

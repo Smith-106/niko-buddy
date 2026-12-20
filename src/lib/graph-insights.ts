@@ -172,13 +172,12 @@ export function detectKnowledgeGaps(
   }
 
   const bridges = nodes
-    .filter(/* v8 ignore next -- communityAdj pre-seeded for every node; lookup never undefined */(n) => !structuralIds.has(n.id) && (communityAdj.get(n.id)?.size ?? 0) >= 3)
-    .sort(/* v8 ignore next -- communityAdj pre-seeded for every node; lookup never undefined */(a, b) => (communityAdj.get(b.id)?.size ?? 0) - (communityAdj.get(a.id)?.size ?? 0))
+    .filter((n) => !structuralIds.has(n.id) && communityAdj.get(n.id)!.size >= 3)
+    .sort((a, b) => communityAdj.get(b.id)!.size - communityAdj.get(a.id)!.size)
     .slice(0, 3)
 
   for (const bridge of bridges) {
-    // v8 ignore next -- bridge comes from filtered nodes; communityAdj lookup never undefined
-    const commCount = communityAdj.get(bridge.id)?.size ?? 0
+    const commCount = communityAdj.get(bridge.id)!.size
     gaps.push({
       type: "bridge-node",
       title: `关键桥梁：${bridge.label}`,

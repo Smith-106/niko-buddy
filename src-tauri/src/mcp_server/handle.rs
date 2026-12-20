@@ -68,7 +68,7 @@ impl McpServerHandle {
 
     /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口、`WriterSub` Bearer token 与授予权限域。
     /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn running_connection_info_with_scope(
         &self,
     ) -> Option<(u16, String, session::SessionScope)> {
@@ -88,7 +88,7 @@ impl McpServerHandle {
 
     /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口与 Bearer token。
     /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn running_connection_info(&self) -> Option<(u16, String)> {
         self.running_connection_info_with_scope()
             .map(|(port, token, _scope)| (port, token))

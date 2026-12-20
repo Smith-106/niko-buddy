@@ -88,15 +88,24 @@ pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
 
 pub(super) const UPSERT_CHUNK_SIZE: usize = 200;
 
-pub(super) async fn rollback_table_to_version(table: &lancedb::Table, version: u64, context: &str) {
+pub(crate) async fn rollback_table_to_version(
+    table: &lancedb::Table,
+    version: u64,
+    context: &str,
+) -> Result<(), String> {
     match table.checkout(version).await {
-        Ok(()) => {
-            if let Err(err) = table.restore().await {
-                log::error!("[canon] rollback restore({version}) failed during {context}: {err}");
+        Ok(()) => match table.restore().await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let msg = format!("[canon] rollback restore({version}) failed during {context}: {err}");
+                log::error!("{msg}");
+                Err(msg)
             }
-        }
+        },
         Err(err) => {
-            log::error!("[canon] rollback checkout({version}) failed during {context}: {err}");
+            let msg = format!("[canon] rollback checkout({version}) failed during {context}: {err}");
+            log::error!("{msg}");
+            Err(msg)
         }
     }
 }

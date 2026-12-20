@@ -78,26 +78,30 @@ vi.mock("@/lib/has-usable-llm", () => ({
   hasUsableLlm: actionMocks.hasUsableLlm,
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/pipeline", () => ({
   formatMemoryIngest: actionMocks.formatMemoryIngest,
-  isFinalChapter: actionMocks.isFinalChapter,
   readBackMemoryIngest: actionMocks.readBackMemoryIngest,
+}))
+vi.mock("@/lib/novel/tools", () => ({
   resolveNovelModel: actionMocks.resolveNovelModel,
-  resolveReviewModel: actionMocks.resolveReviewModel,
+}))
+vi.mock("@/lib/novel/director", () => ({
   startOutlineIngestTask: actionMocks.startOutlineIngestTask,
+}))
+
+vi.mock("@/lib/novel/review", () => ({
+  reviewChapter: actionMocks.reviewChapter,
+  resolveReviewModel: actionMocks.resolveReviewModel,
+}))
+
+vi.mock("@/lib/novel/chapter", () => ({
+  ingestChapter: actionMocks.ingestChapter,
+  isFinalChapter: actionMocks.isFinalChapter,
   updateChapterStatus: actionMocks.updateChapterStatus,
   verifyRebuildOutcome: actionMocks.verifyRebuildOutcome,
 }))
 
-vi.mock("@/lib/novel/review-adapter", () => ({
-  reviewChapter: actionMocks.reviewChapter,
-}))
-
-vi.mock("@/lib/novel/chapter-ingest", () => ({
-  ingestChapter: actionMocks.ingestChapter,
-}))
-
-vi.mock("@/lib/novel/canon-dual-write", () => ({
+vi.mock("@/lib/novel/canon", () => ({
   defaultCanonDualWriteDeps: () => ({}),
 }))
 

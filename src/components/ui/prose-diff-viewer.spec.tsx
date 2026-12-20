@@ -114,4 +114,27 @@ describe("computeProseDiff & ProseDiffViewer", () => {
     expect(screen.getByTestId("prose-diff-stats").textContent).toMatch(/1\s*\/\s*2/)
     expect(container.querySelector('[data-hunk-row="row-0"]')?.className).toContain("ring-1")
   })
+
+  it("covers pure inserts, pure deletes, multi-row hunks, empty-line modify, and large-paragraph fallback", () => {
+    const pureInsert = computeProseDiff("首段\n末段", "首段\n新增一\n新增二\n末段")
+    expect(pureInsert.rows.filter((r) => r.type === "insert")).toHaveLength(2)
+    expect(pureInsert.stats.addedChars).toBeGreaterThan(0)
+    expect(pureInsert.stats.totalHunks).toBe(1)
+
+    const pureDelete = computeProseDiff("首段\n删去一\n删去二\n末段", "首段\n末段")
+    expect(pureDelete.rows.filter((r) => r.type === "delete")).toHaveLength(2)
+    expect(pureDelete.stats.deletedChars).toBeGreaterThan(0)
+    expect(pureDelete.stats.totalHunks).toBe(1)
+
+    const emptyToText = computeProseDiff("\n锚点行", "补写首行\n锚点行")
+    expect(emptyToText.rows.some((r) => r.type === "modify")).toBe(true)
+
+    const hugeOrig = "甲".repeat(900)
+    const hugeMod = "乙".repeat(900)
+    const hugeDiff = computeProseDiff(hugeOrig, hugeMod)
+    expect(hugeDiff.rows[0]?.inlineSegments).toEqual([
+      { type: "delete", text: hugeOrig },
+      { type: "insert", text: hugeMod },
+    ])
+  })
 })

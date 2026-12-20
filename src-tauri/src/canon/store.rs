@@ -109,9 +109,10 @@ mod store_cache;
 #[cfg(test)]
 pub(crate) use store_cache::cold_open_count_for_test;
 pub(crate) use store_cache::invalidate_canon_store_cache;
+pub(super) use store_cache::rollback_table_to_version;
 use store_cache::{
     clear_pending_backfill_marker_async, commit_canon_store_cache_if_epoch, migrate_lock,
-    pending_backfill_marker_exists_async, pending_backfill_marker_path, rollback_table_to_version,
+    pending_backfill_marker_exists_async, pending_backfill_marker_path,
     write_pending_backfill_marker_async, CANON_STORE_CACHE_EPOCH, UPSERT_CHUNK_SIZE,
 };
 #[cfg(test)]
@@ -339,12 +340,16 @@ impl CanonStore {
         table_name: &str,
         version: u64,
         context: &str,
-    ) {
+    ) -> Result<(), String> {
         match self.db.open_table(table_name).execute().await {
             Ok(table) => rollback_table_to_version(&table, version, context).await,
-            Err(err) => log::error!(
-                "[canon] open {table_name} for rollback({version}) failed during {context}: {err}"
-            ),
+            Err(err) => {
+                let msg = format!(
+                    "[canon] open {table_name} for rollback({version}) failed during {context}: {err}"
+                );
+                log::error!("{msg}");
+                Err(msg)
+            }
         }
     }
 
@@ -365,8 +370,11 @@ impl CanonStore {
             .await
             .map_err(|x| format!("entities delete: {x}"))?;
         if let Err(x) = table.add(vec![batch]).execute().await {
-            rollback_table_to_version(&table, pre_version, "upsert_entity").await;
-            return Err(format!("entities add: {x}"));
+            let rb = rollback_table_to_version(&table, pre_version, "upsert_entity").await;
+            return Err(match rb {
+                Ok(()) => format!("entities add: {x}"),
+                Err(rb_err) => format!("entities add: {x}; {rb_err}"),
+            });
         }
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -461,12 +469,18 @@ impl CanonStore {
             .map_err(|x| format!("entities batch version: {x}"))?;
         for (delete_filter, batch) in prepared_chunks {
             if let Err(x) = table.delete(&delete_filter).await {
-                rollback_table_to_version(&table, pre_version, "upsert_entities/delete").await;
-                return Err(format!("entities delete batch: {x}"));
+                let rb = rollback_table_to_version(&table, pre_version, "upsert_entities/delete").await;
+                return Err(match rb {
+                    Ok(()) => format!("entities delete batch: {x}"),
+                    Err(rb_err) => format!("entities delete batch: {x}; {rb_err}"),
+                });
             }
             if let Err(x) = table.add(vec![batch]).execute().await {
-                rollback_table_to_version(&table, pre_version, "upsert_entities/add").await;
-                return Err(format!("entities add batch: {x}"));
+                let rb = rollback_table_to_version(&table, pre_version, "upsert_entities/add").await;
+                return Err(match rb {
+                    Ok(()) => format!("entities add batch: {x}"),
+                    Err(rb_err) => format!("entities add batch: {x}; {rb_err}"),
+                });
             }
         }
         let count = merged_entities.len();
@@ -512,12 +526,18 @@ impl CanonStore {
                 .map_err(|x| format!("edges batch version: {x}"))?;
             for (delete_filter, batch) in prepared {
                 if let Err(x) = table.delete(&delete_filter).await {
-                    rollback_table_to_version(&table, pre_version, "upsert_edges/delete").await;
-                    return Err(format!("edges delete batch: {x}"));
+                    let rb = rollback_table_to_version(&table, pre_version, "upsert_edges/delete").await;
+                    return Err(match rb {
+                        Ok(()) => format!("edges delete batch: {x}"),
+                        Err(rb_err) => format!("edges delete batch: {x}; {rb_err}"),
+                    });
                 }
                 if let Err(x) = table.add(vec![batch]).execute().await {
-                    rollback_table_to_version(&table, pre_version, "upsert_edges/add").await;
-                    return Err(format!("edges add batch: {x}"));
+                    let rb = rollback_table_to_version(&table, pre_version, "upsert_edges/add").await;
+                    return Err(match rb {
+                        Ok(()) => format!("edges add batch: {x}"),
+                        Err(rb_err) => format!("edges add batch: {x}; {rb_err}"),
+                    });
                 }
             }
         }
@@ -564,8 +584,11 @@ impl CanonStore {
             .await
             .map_err(|x| format!("edges delete: {x}"))?;
         if let Err(x) = table.add(vec![batch]).execute().await {
-            rollback_table_to_version(&table, pre_version, "invalidate_edge").await;
-            return Err(format!("edges re-add: {x}"));
+            let rb = rollback_table_to_version(&table, pre_version, "invalidate_edge").await;
+            return Err(match rb {
+                Ok(()) => format!("edges re-add: {x}"),
+                Err(rb_err) => format!("edges re-add: {x}; {rb_err}"),
+            });
         }
         Ok(true)
     }
@@ -647,13 +670,13 @@ impl CanonStore {
         match outcome {
             Ok(res) => Ok(res),
             Err(err) => {
-                self.rollback_table_version(
-                    CANON_TABLE_EDGES,
-                    pre_edges_version,
-                    "supersede_edges",
-                )
-                .await;
-                Err(err)
+                let rb = self
+                    .rollback_table_version(CANON_TABLE_EDGES, pre_edges_version, "supersede_edges")
+                    .await;
+                Err(match rb {
+                    Ok(()) => err,
+                    Err(rb_err) => format!("{err}; {rb_err}"),
+                })
             }
         }
     }
@@ -864,8 +887,11 @@ impl CanonStore {
             .await
             .map_err(|x| format!("episodes delete: {x}"))?;
         if let Err(x) = table.add(vec![batch]).execute().await {
-            rollback_table_to_version(&table, pre_version, "ingest_episode").await;
-            return Err(format!("episodes add: {x}"));
+            let rb = rollback_table_to_version(&table, pre_version, "ingest_episode").await;
+            return Err(match rb {
+                Ok(()) => format!("episodes add: {x}"),
+                Err(rb_err) => format!("episodes add: {x}; {rb_err}"),
+            });
         }
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(true)

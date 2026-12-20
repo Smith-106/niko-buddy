@@ -21,8 +21,8 @@ const mocks = vi.hoisted(() => ({
   commitInteractiveChapterSnapshot: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
   return {
     ...actual,
     prepareInteractiveChapterSnapshot: (...args: unknown[]) =>

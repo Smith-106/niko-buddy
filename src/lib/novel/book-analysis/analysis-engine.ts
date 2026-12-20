@@ -13,7 +13,7 @@ import { createDirectory, writeFile, readFile, listDirectory } from "@/commands/
 import { normalizePath, joinPath } from "@/lib/path-utils"
 import { fingerprintFileSample } from "./content-fingerprint"
 import { findBookLibraryEntry, upsertBookLibraryEntry } from "./library-store"
-import { readNormalizedImportSource } from "../chapter-import"
+import { readNormalizedImportSource } from "../chapter/chapter-import"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import { logger, toErrorMessage } from "@/lib/utils"
 

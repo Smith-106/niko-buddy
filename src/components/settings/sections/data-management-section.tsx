@@ -121,13 +121,11 @@ function useProjectMaintenanceActions(projectPath?: string) {
   const [canonBackfillError, setCanonBackfillError] = useState("")
 
   async function handleCanonBackfill() {
-    /* v8 ignore next -- 按钮在无 project 时 disabled，守卫不可达 */
-    if (!projectPath) return
     setIsBackfillingCanon(true)
     setCanonBackfillReport(null)
     setCanonBackfillError("")
     try {
-      const report = await runCanonHistoryBackfill(projectPath)
+      const report = await runCanonHistoryBackfill(projectPath!)
       setCanonBackfillReport(report)
     } catch (err) {
       setCanonBackfillError(String(err))

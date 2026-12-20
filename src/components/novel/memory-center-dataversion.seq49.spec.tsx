@@ -78,8 +78,8 @@ const memoryCenter = vi.hoisted(() => ({
   })),
 }))
 
-vi.mock("@/lib/novel/memory-center", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/memory-center")>()
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
   return { ...actual, loadMemoryCenterData: memoryCenter.loadMemoryCenterData }
 })
 

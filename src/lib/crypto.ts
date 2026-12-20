@@ -10,7 +10,7 @@
  * @license MIT © Niko Buddy
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { isTauri } from "@/lib/platform"
 import { bytesToHex, safeStorageGet, toErrorMessage } from "@/lib/utils"
 
@@ -40,7 +40,7 @@ export async function getDeviceFingerprint(): Promise<string> {
   if (isTauri()) {
     if (cachedFingerprint) return cachedFingerprint
     try {
-      const fp = await invoke<string>("get_device_fingerprint_cmd")
+      const fp = await invokeTyped("get_device_fingerprint_cmd")
       if (fp && fp.length >= 64) {
         cachedFingerprint = fp
         return cachedFingerprint
@@ -128,7 +128,7 @@ async function getWebFallbackInstallSalt(): Promise<string> {
 async function getDeviceKeyMaterialV2(): Promise<string> {
   if (isTauri()) {
     if (cachedKeyMaterialV2) return cachedKeyMaterialV2
-    const km = await invoke<string>("get_device_key_material_v2_cmd")
+    const km = await invokeTyped("get_device_key_material_v2_cmd")
     if (!km || km.length < 64) {
       throw new Error(`Device v2 key material unavailable or invalid (len=${km?.length ?? 0})`)
     }

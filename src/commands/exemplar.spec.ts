@@ -47,13 +47,35 @@ describe("exemplar command wrappers", () => {
 
   it("loadStyleExemplarsViaRust 返回 exemplar 记录数组", async () => {
     mocks.invoke.mockResolvedValue(RECORDS)
-    await expect(loadStyleExemplarsViaRust("/p")).resolves.toBe(RECORDS)
+    await expect(loadStyleExemplarsViaRust("/p")).resolves.toEqual(RECORDS)
     expect(mocks.invoke).toHaveBeenCalledWith("load_style_exemplars", { projectPath: "/p" })
   })
 
   it("loadStyleExemplarsViaRust 缺失文件时优雅降级为 []", async () => {
     mocks.invoke.mockResolvedValue([])
     await expect(loadStyleExemplarsViaRust("/p")).resolves.toEqual([])
+  })
+
+  it("loadStyleExemplarsViaRust 对未知 markType 降级为 style 且省略空 note", async () => {
+    mocks.invoke.mockResolvedValue([
+      {
+        exemplarId: "e2",
+        chapterId: "ch-2",
+        text: "无备注样本",
+        markType: "unknown-kind",
+        note: null,
+        createdAt: "2026-07-21T00:00:00.000Z",
+      },
+    ])
+    await expect(loadStyleExemplarsViaRust("/p")).resolves.toEqual([
+      {
+        exemplarId: "e2",
+        chapterId: "ch-2",
+        text: "无备注样本",
+        markType: "style",
+        createdAt: "2026-07-21T00:00:00.000Z",
+      },
+    ])
   })
 
   it("invoke 拒绝时异常原样传播", async () => {

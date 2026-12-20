@@ -2,7 +2,7 @@
  * de-ai-hit-labels.ts — 去AI味检测命中项的展示标签映射（RV-005 i18n）
  *
  * 背景：`DeAiDetectionHit.category` / `.suggestion` 的取值来自中文分级表与机械层词库
- * （`src/lib/novel/de-ai-tiered-table.ts` / `de-ai-adapter.ts`），是**数据**而非界面文案；
+ * （`src/lib/novel/de-ai/de-ai-tiered-table.ts` / `de-ai-adapter.ts`），是**数据**而非界面文案；
  * 界面若直接渲染这些中文值，英文 locale 下会出现中文泄漏。
  *
  * 做法（不改 lib 数据、不改解析契约）：lib 值当 id 用，本表把它们映射到 i18n key，

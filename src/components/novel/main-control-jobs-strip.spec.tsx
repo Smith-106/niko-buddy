@@ -13,7 +13,7 @@ import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
 import {
   resetStewardJobs,
   startStewardJob,
-} from "@/lib/novel/main-control-job-hub"
+} from "@/lib/novel/control-plane/main-control-job-hub"
 import { MainControlJobsStrip } from "./main-control-jobs-strip"
 
 expect.extend(jestDomMatchers)
@@ -25,9 +25,9 @@ vi.mock("react-i18next", () => ({
   }),
 }))
 
-vi.mock("@/lib/novel", async () => {
-  const hub = await vi.importActual<typeof import("@/lib/novel/main-control-job-hub")>(
-    "@/lib/novel/main-control-job-hub",
+vi.mock("@/lib/novel/control-plane", async () => {
+  const hub = await vi.importActual<typeof import("@/lib/novel/control-plane/main-control-job-hub")>(
+    "@/lib/novel/control-plane/main-control-job-hub",
   )
   return {
     cancelStewardJob: hub.cancelStewardJob,

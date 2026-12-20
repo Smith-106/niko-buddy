@@ -370,19 +370,30 @@ const novelMocks = vi.hoisted(() => ({
   resolveDeepChapterRunner: vi.fn(),
   rerunMainControlGates: vi.fn(),
 }))
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
-    loadForeshadowingTracker: novelMocks.loadForeshadowingTracker,
-    // 包一层：cancelled 守卫唯一的外部可观察效果就是「卸载后不再调用它」。
-    analyzeForeshadowingDebt: vi.fn(actual.analyzeForeshadowingDebt),
-    acceptDraftAndIngest: novelMocks.acceptDraftAndIngest,
     createMainControlAcceptSeam: novelMocks.createMainControlAcceptSeam,
     runMainControlAgent: novelMocks.runMainControlAgent,
     createMainControlQualityDeps: novelMocks.createMainControlQualityDeps,
     resolveDeepChapterRunner: novelMocks.resolveDeepChapterRunner,
     rerunMainControlGates: novelMocks.rerunMainControlGates,
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: novelMocks.loadForeshadowingTracker,
+    analyzeForeshadowingDebt: vi.fn(actual.analyzeForeshadowingDebt),
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    acceptDraftAndIngest: novelMocks.acceptDraftAndIngest,
   }
 })
 
@@ -844,7 +855,7 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
     })
     await act(async () => {})
     // cancelled 守卫的可观察效果：晚 resolve 后不得再进入债务分析（也就不会再 setState）。
-    const { analyzeForeshadowingDebt } = await import("@/lib/novel")
+    const { analyzeForeshadowingDebt } = await import("@/lib/novel/memory")
     expect(vi.mocked(analyzeForeshadowingDebt)).not.toHaveBeenCalled()
   })
 

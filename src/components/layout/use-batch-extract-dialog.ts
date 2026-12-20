@@ -10,7 +10,7 @@ import type {
   BatchExtractBudgetPlan,
   BatchExtractQueueState,
   SnapshotScanResult,
-} from "@/lib/novel/snapshot-scanner"
+} from "@/lib/novel/memory"
 import { getFileName, normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
@@ -34,7 +34,7 @@ import {
   setAsideUncertainBatchDrafts,
 } from "./sidebar-panel-import"
 
-export type SnapshotScannerModule = typeof import("@/lib/novel/snapshot-scanner")
+export type SnapshotScannerModule = typeof import("@/lib/novel/memory")
 
 export interface BatchExtractScanScope {
   open: boolean

@@ -209,7 +209,7 @@ describe("registerAllBuiltInTools · virtual_tool_context 装配", () => {
 
   it("W2-2 NEW-3: 将 options.novelConfig 与 buildContextOptions 转发到 load_context", async () => {
     const { DEFAULT_NOVEL_CONFIG } = await import("@/stores/wiki-store")
-    const { MAIN_CONTROL_TOOLS } = await import("@/lib/novel/main-control")
+    const { MAIN_CONTROL_TOOLS } = await import("@/lib/novel/control-plane/main-control")
     expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
     loadContextSpy.mockClear()
     const registry = new ToolRegistry()

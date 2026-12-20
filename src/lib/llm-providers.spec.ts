@@ -16,6 +16,8 @@ import {
   parseGoogleLine,
   extractGoogleUsage,
 } from "./llm-providers"
+import { registerPromptCacheStrategyLookup } from "./llm-providers-shared"
+import { defaultRegistry } from "./llm/provider-registry"
 import { buildResponsesBody } from "./llm-providers-openai"
 import { logger } from "@/lib/utils"
 import type { LlmConfig, ReasoningMode } from "@/stores/wiki-store"
@@ -2147,5 +2149,36 @@ describe("TC-003：工具转换 WeakMap 缓存与 Google 纯文本工具输出�
     expect(a3.tools[0].description).toBe("原地更新描述")
     expect(g3.tools[0].functionDeclarations[0].description).toBe("原地更新描述")
     expect(r3.tools[0].description).toBe("原地更新描述")
+  })
+
+  it("resolvePromptCacheStrategy falls back to built-in provider switch when registry lookup misses", () => {
+    registerPromptCacheStrategyLookup(() => undefined)
+    try {
+      expect(resolvePromptCacheStrategy({ provider: "anthropic" })).toBe("explicit")
+      expect(resolvePromptCacheStrategy({ provider: "minimax" })).toBe("explicit")
+      expect(resolvePromptCacheStrategy({ provider: "custom", apiMode: "anthropic_messages" })).toBe("explicit")
+      expect(resolvePromptCacheStrategy({ provider: "custom" })).toBe("implicit")
+      expect(resolvePromptCacheStrategy({ provider: "openai" })).toBe("implicit")
+      expect(resolvePromptCacheStrategy({ provider: "azure" })).toBe("implicit")
+      expect(resolvePromptCacheStrategy({ provider: "google" })).toBe("implicit")
+      expect(resolvePromptCacheStrategy({ provider: "cursor-cli" })).toBe("implicit")
+      expect(resolvePromptCacheStrategy({ provider: "ollama" })).toBe("none")
+      expect(resolvePromptCacheStrategy({ provider: "claude-code" })).toBe("none")
+      expect(resolvePromptCacheStrategy({ provider: "codex-cli" })).toBe("none")
+      expect(resolvePromptCacheStrategy({ provider: "antigravity-cli" })).toBe("none")
+      expect(
+        resolvePromptCacheStrategy({
+          provider: "unknown-fallback-provider" as unknown as LlmConfig["provider"],
+        }),
+      ).toBe("none")
+    } finally {
+      registerPromptCacheStrategyLookup((config) => {
+        const reg = defaultRegistry.get(config.provider)
+        if (!reg?.promptCacheStrategy) return undefined
+        return typeof reg.promptCacheStrategy === "function"
+          ? reg.promptCacheStrategy(config)
+          : reg.promptCacheStrategy
+      })
+    }
   })
 })

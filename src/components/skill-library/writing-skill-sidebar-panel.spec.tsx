@@ -23,8 +23,8 @@ const joinMock = vi.hoisted(() => vi.fn())
 vi.mock("@tauri-apps/api/path", () => ({ join: joinMock }))
 
 const linkedControl = vi.hoisted(() => ({ failNext: false }))
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadAllLinkedSkillsContent: (...args: [Parameters<typeof actual.loadAllLinkedSkillsContent>[0]]) => {

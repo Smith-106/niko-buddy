@@ -8,7 +8,16 @@
  * @license MIT © Niko Buddy
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import {
+  invokeTyped,
+  type AcpPendingPermission as GeneratedAcpPendingPermission,
+  type AcpPromptResult as GeneratedAcpPromptResult,
+  type AcpSessionResult as GeneratedAcpSessionResult,
+  type AcpSlotStatusSnapshot as GeneratedAcpSlotStatusSnapshot,
+  type AcpStatusSnapshot as GeneratedAcpStatusSnapshot,
+  type WriterPluginStatus as GeneratedWriterPluginStatus,
+  type WriterPluginSyncResult as GeneratedWriterPluginSyncResult,
+} from "@/lib/tauri-ipc-contracts.generated"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -480,6 +489,65 @@ export function parseAcpUsage(raw: unknown): AcpUsageStats | null {
   }
 }
 
+function parseAcpToolCallUpdate(update: Record<string, unknown>): ParsedSessionUpdate {
+  const toolCallId =
+    typeof update.toolCallId === "string" && update.toolCallId
+      ? update.toolCallId
+      : typeof update.id === "string"
+        ? update.id
+        : "tool"
+  const title =
+    typeof update.title === "string" && update.title.trim()
+      ? update.title
+      : typeof update.name === "string" && update.name.trim()
+        ? update.name
+        : null
+  const status = typeof update.status === "string" ? update.status : "in_progress"
+  const toolKind =
+    typeof update.kind === "string" && update.kind.trim() ? update.kind.trim() : undefined
+  const rawInput = summarizeToolPayload(update.rawInput) ?? undefined
+  const rawOutput = summarizeToolPayload(update.rawOutput ?? update.content) ?? undefined
+  const locations = extractToolLocations(update.locations)
+  return {
+    type: "tool_call",
+    toolCallId,
+    title,
+    status,
+    ...(toolKind !== undefined ? { kind: toolKind } : {}),
+    ...(rawInput !== undefined ? { rawInput } : {}),
+    ...(rawOutput !== undefined ? { rawOutput } : {}),
+    ...(locations !== undefined ? { locations } : {}),
+  }
+}
+
+function parseAcpPlanEntries(rawEntries: unknown[]): AcpPlanEntry[] {
+  const entries: AcpPlanEntry[] = []
+  for (const rawEntry of rawEntries) {
+    if (entries.length >= PLAN_ENTRIES_MAX) break
+    const rec = asRecord(rawEntry)
+    const content = typeof rec?.content === "string" ? rec.content.trim() : ""
+    if (!rec || !content) continue
+    const status = typeof rec.status === "string" && rec.status.trim() ? rec.status.trim() : "pending"
+    const priority = typeof rec.priority === "string" && rec.priority.trim() ? rec.priority.trim() : null
+    entries.push({ content, status, priority })
+  }
+  return entries
+}
+
+function parseAcpAvailableCommands(rawCommands: unknown[]): AcpAvailableCommand[] {
+  const commands: AcpAvailableCommand[] = []
+  for (const rawCmd of rawCommands) {
+    if (commands.length >= AVAILABLE_COMMANDS_MAX) break
+    const rec = asRecord(rawCmd)
+    const name = typeof rec?.name === "string" ? rec.name.trim() : ""
+    if (!rec || !name) continue
+    const description =
+      typeof rec.description === "string" && rec.description.trim() ? rec.description.trim() : null
+    commands.push({ name, description })
+  }
+  return commands
+}
+
 /** Parse one ACP `session/update` notification payload into a normalized UI event. */
 export function parseAcpSessionUpdate(params: Record<string, unknown>): ParsedSessionUpdate | null {
   const update = asRecord(params.update)
@@ -492,90 +560,31 @@ export function parseAcpSessionUpdate(params: Record<string, unknown>): ParsedSe
         : ""
   if (!kind) return null
 
-  if (kind === "agent_message_chunk") {
+  if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
     const text = extractTextFromContent(update.content ?? update.text)
-    return text ? { type: "agent_message_chunk", text } : null
-  }
-  if (kind === "agent_thought_chunk") {
-    const text = extractTextFromContent(update.content ?? update.text)
-    return text ? { type: "agent_thought_chunk", text } : null
+    return text ? { type: kind, text } : null
   }
   if (kind === "tool_call" || kind === "tool_call_update") {
-    const toolCallId =
-      typeof update.toolCallId === "string" && update.toolCallId
-        ? update.toolCallId
-        : typeof update.id === "string"
-          ? update.id
-          : "tool"
-    const title =
-      typeof update.title === "string" && update.title.trim()
-        ? update.title
-        : typeof update.name === "string" && update.name.trim()
-          ? update.name
-          : null
-    const status = typeof update.status === "string" ? update.status : "in_progress"
-    const toolKind =
-      typeof update.kind === "string" && update.kind.trim() ? update.kind.trim() : undefined
-    const rawInput = summarizeToolPayload(update.rawInput) ?? undefined
-    const rawOutput = summarizeToolPayload(update.rawOutput ?? update.content) ?? undefined
-    const locations = extractToolLocations(update.locations)
-    return {
-      type: "tool_call",
-      toolCallId,
-      title,
-      status,
-      ...(toolKind !== undefined ? { kind: toolKind } : {}),
-      ...(rawInput !== undefined ? { rawInput } : {}),
-      ...(rawOutput !== undefined ? { rawOutput } : {}),
-      ...(locations !== undefined ? { locations } : {}),
-    }
+    return parseAcpToolCallUpdate(update)
   }
   if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
-    return {
-      type: "config_option_update",
-      configOptions: parseAcpConfigOptions(update.configOptions),
-    }
+    return { type: "config_option_update", configOptions: parseAcpConfigOptions(update.configOptions) }
   }
   if (kind === "plan" && Array.isArray(update.entries)) {
-    const entries: AcpPlanEntry[] = []
-    for (const rawEntry of update.entries) {
-      if (entries.length >= PLAN_ENTRIES_MAX) break
-      const rec = asRecord(rawEntry)
-      if (!rec) continue
-      const content = typeof rec.content === "string" ? rec.content.trim() : ""
-      if (!content) continue
-      const status =
-        typeof rec.status === "string" && rec.status.trim() ? rec.status.trim() : "pending"
-      const priority =
-        typeof rec.priority === "string" && rec.priority.trim() ? rec.priority.trim() : null
-      entries.push({ content, status, priority })
-    }
-    return { type: "plan", entries }
+    return { type: "plan", entries: parseAcpPlanEntries(update.entries) }
   }
   if (kind === "current_mode_update") {
-    const modeId =
+    const rawMode =
       typeof update.currentModeId === "string" && update.currentModeId.trim()
-        ? update.currentModeId.trim()
-        : typeof update.modeId === "string" && update.modeId.trim()
-          ? update.modeId.trim()
+        ? update.currentModeId
+        : typeof update.modeId === "string"
+          ? update.modeId
           : ""
+    const modeId = rawMode.trim()
     return modeId ? { type: "current_mode_update", modeId } : null
   }
   if (kind === "available_commands_update" && Array.isArray(update.availableCommands)) {
-    const commands: AcpAvailableCommand[] = []
-    for (const rawCmd of update.availableCommands) {
-      if (commands.length >= AVAILABLE_COMMANDS_MAX) break
-      const rec = asRecord(rawCmd)
-      if (!rec) continue
-      const name = typeof rec.name === "string" ? rec.name.trim() : ""
-      if (!name) continue
-      const description =
-        typeof rec.description === "string" && rec.description.trim()
-          ? rec.description.trim()
-          : null
-      commands.push({ name, description })
-    }
-    return { type: "available_commands_update", commands }
+    return { type: "available_commands_update", commands: parseAcpAvailableCommands(update.availableCommands) }
   }
   return { type: "other", sessionUpdate: kind }
 }
@@ -606,8 +615,182 @@ export function isAcpAuthRequiredError(message: string): boolean {
   return false
 }
 
+function normalizeAcpSlotId(value: string | null | undefined): AcpRoleSlotId | undefined {
+  return isAcpRoleSlotId(value) ? value : undefined
+}
+
+function normalizeMcpProfile(value: string | null | undefined): McpToolProfile | null {
+  return typeof value === "string" && (MCP_TOOL_PROFILES as readonly string[]).includes(value)
+    ? (value as McpToolProfile)
+    : null
+}
+
+function normalizeLocalMcpStaleReason(value: string | null | undefined): LocalMcpStaleReason | null {
+  switch (value) {
+    case "mcp_server_stopped":
+    case "token_rotated":
+    case "port_changed":
+    case "scope_changed":
+    case "server_restarted":
+      return value
+    default:
+      return null
+  }
+}
+
+function normalizeLocalMcpSkipReason(
+  value: string | null | undefined,
+): AcpSessionResult["localMcpSkipReason"] {
+  switch (value) {
+    case "http_mcp_disabled":
+    case "agent_unsupported":
+    case "mcp_server_not_running":
+      return value
+    default:
+      return null
+  }
+}
+
+function normalizePendingPermission(raw: GeneratedAcpPendingPermission): AcpPendingPermission {
+  const { slot, ...rest } = raw
+  return {
+    ...rest,
+    ...(slot !== undefined ? { slot: normalizeAcpSlotId(slot) ?? null } : {}),
+  }
+}
+
+type GeneratedResumableSlotEntry = NonNullable<
+  GeneratedAcpStatusSnapshot["resumableSlots"]
+>[string]
+
+function normalizeSlotSnapshot(raw: GeneratedAcpSlotStatusSnapshot): AcpSlotStatusSnapshot {
+  return {
+    ...raw,
+    slot: normalizeAcpSlotId(raw.slot) ?? "writer",
+    pendingPermissions: (raw.pendingPermissions ?? []).map(normalizePendingPermission),
+    localMcpProfile: normalizeMcpProfile(raw.localMcpProfile),
+    localMcpStaleReason: normalizeLocalMcpStaleReason(raw.localMcpStaleReason),
+  }
+}
+
+function normalizeResumableSlot(raw: GeneratedResumableSlotEntry): AcpResumableSlotInfo {
+  return {
+    ...raw,
+    slot: normalizeAcpSlotId(raw.slot) ?? "writer",
+    mcpProfile: normalizeMcpProfile(raw.mcpProfile),
+  }
+}
+
+function normalizeAcpStatusSnapshot(raw: GeneratedAcpStatusSnapshot): AcpStatusSnapshot {
+  if (!raw || typeof raw !== "object") {
+    return raw as unknown as AcpStatusSnapshot
+  }
+  const {
+    activeSlot,
+    slots,
+    resumableSlots,
+    localMcpProfile,
+    localMcpStaleReason,
+    pendingPermissions,
+    ...rest
+  } = raw
+  const out: AcpStatusSnapshot = {
+    ...rest,
+    pendingPermissions: (pendingPermissions ?? []).map(normalizePendingPermission),
+  }
+  if (activeSlot !== undefined) {
+    out.activeSlot = normalizeAcpSlotId(activeSlot)
+  }
+  if (slots !== undefined) {
+    const normalizedSlots: Partial<Record<AcpRoleSlotId, AcpSlotStatusSnapshot>> = {}
+    for (const [k, v] of Object.entries(slots)) {
+      const slotKey = normalizeAcpSlotId(k)
+      if (slotKey && v) normalizedSlots[slotKey] = normalizeSlotSnapshot(v)
+    }
+    out.slots = normalizedSlots
+  }
+  if (resumableSlots !== undefined) {
+    const normalizedResumable: Partial<Record<AcpRoleSlotId, AcpResumableSlotInfo>> = {}
+    for (const [k, v] of Object.entries(resumableSlots)) {
+      const slotKey = normalizeAcpSlotId(k)
+      if (slotKey && v) normalizedResumable[slotKey] = normalizeResumableSlot(v)
+    }
+    out.resumableSlots = normalizedResumable
+  }
+  if (localMcpProfile !== undefined) {
+    out.localMcpProfile = normalizeMcpProfile(localMcpProfile)
+  }
+  if (localMcpStaleReason !== undefined) {
+    out.localMcpStaleReason = normalizeLocalMcpStaleReason(localMcpStaleReason)
+  }
+  return out
+}
+
+function normalizeAcpSessionResult(raw: GeneratedAcpSessionResult): AcpSessionResult {
+  if (!raw || typeof raw !== "object") {
+    return raw as unknown as AcpSessionResult
+  }
+  const { slot, localMcpProfile, localMcpSkipReason, ...rest } = raw
+  const out: AcpSessionResult = {
+    ...rest,
+  }
+  if (slot !== undefined) {
+    out.slot = normalizeAcpSlotId(slot)
+  }
+  if (localMcpProfile !== undefined) {
+    out.localMcpProfile = normalizeMcpProfile(localMcpProfile)
+  }
+  if (localMcpSkipReason !== undefined) {
+    out.localMcpSkipReason = normalizeLocalMcpSkipReason(localMcpSkipReason)
+  }
+  return out
+}
+
+function normalizeWriterPluginProjectState(value: string): WriterPluginProjectState {
+  if (value === "synced" || value === "needs_update" || value === "not_synced") {
+    return value
+  }
+  return "not_synced"
+}
+
+function normalizeWriterPluginStatus(raw: GeneratedWriterPluginStatus): WriterPluginStatus {
+  if (!raw || typeof raw !== "object") {
+    return raw as unknown as WriterPluginStatus
+  }
+  return {
+    ...raw,
+    projectState: normalizeWriterPluginProjectState(raw.projectState),
+  }
+}
+
+function normalizeWriterPluginSyncResult(
+  raw: GeneratedWriterPluginSyncResult,
+): WriterPluginSyncResult {
+  if (!raw || typeof raw !== "object") {
+    return raw as unknown as WriterPluginSyncResult
+  }
+  return {
+    ...raw,
+    status: normalizeWriterPluginStatus(raw.status),
+  }
+}
+
+function normalizeAcpPromptResult(raw: GeneratedAcpPromptResult): AcpPromptResult {
+  if (!raw || typeof raw !== "object") {
+    return raw as unknown as AcpPromptResult
+  }
+  const usage =
+    raw.usage && typeof raw.usage === "object" && !Array.isArray(raw.usage)
+      ? (raw.usage as Record<string, unknown>)
+      : null
+  return {
+    ...raw,
+    usage,
+  }
+}
+
 export async function getAntigravityAcpStatus(): Promise<AcpStatusSnapshot> {
-  return invoke<AcpStatusSnapshot>("antigravity_acp_status")
+  return normalizeAcpStatusSnapshot(await invokeTyped("antigravity_acp_status"))
 }
 
 export async function connectAntigravityAcp(options?: {
@@ -626,15 +809,15 @@ export async function connectAntigravityAcp(options?: {
   if (options?.slot !== undefined) {
     payload.slot = options.slot
   }
-  return invoke<AcpStatusSnapshot>("antigravity_acp_connect", payload)
+  return normalizeAcpStatusSnapshot(await invokeTyped("antigravity_acp_connect", payload))
 }
 
 export async function disconnectAntigravityAcp(slot?: AcpRoleSlotId): Promise<void> {
   if (slot !== undefined) {
-    await invoke("antigravity_acp_disconnect", { slot })
+    await invokeTyped("antigravity_acp_disconnect", { slot })
     return
   }
-  await invoke("antigravity_acp_disconnect")
+  await invokeTyped("antigravity_acp_disconnect")
 }
 
 export async function authenticateAntigravityAcp(
@@ -642,9 +825,9 @@ export async function authenticateAntigravityAcp(
   slot?: AcpRoleSlotId,
 ): Promise<unknown> {
   if (slot !== undefined) {
-    return invoke("antigravity_acp_authenticate", { methodId, slot })
+    return invokeTyped("antigravity_acp_authenticate", { methodId, slot })
   }
-  return invoke("antigravity_acp_authenticate", { methodId })
+  return invokeTyped("antigravity_acp_authenticate", { methodId })
 }
 
 export async function createAntigravityAcpSession(
@@ -675,7 +858,7 @@ export async function createAntigravityAcpSession(
   if (extraMcpServers && extraMcpServers.length > 0) {
     payload.extraMcpServers = extraMcpServers
   }
-  return invoke<AcpSessionResult>("antigravity_acp_new_session", payload)
+  return normalizeAcpSessionResult(await invokeTyped("antigravity_acp_new_session", payload))
 }
 
 export async function loadAntigravityAcpSession(
@@ -708,37 +891,41 @@ export async function loadAntigravityAcpSession(
   if (extraMcpServers && extraMcpServers.length > 0) {
     payload.extraMcpServers = extraMcpServers
   }
-  return invoke<AcpSessionResult>("antigravity_acp_load_session", payload)
+  return normalizeAcpSessionResult(await invokeTyped("antigravity_acp_load_session", payload))
 }
 
 export async function switchAntigravityAcpSlot(
   slot: AcpRoleSlotId,
 ): Promise<AcpStatusSnapshot> {
-  return invoke<AcpStatusSnapshot>("antigravity_acp_switch_slot", { slot })
+  return normalizeAcpStatusSnapshot(await invokeTyped("antigravity_acp_switch_slot", { slot }))
 }
 
 export async function getWriterPluginStatus(
   projectPath?: string | null,
 ): Promise<WriterPluginStatus> {
-  return invoke<WriterPluginStatus>("writer_plugin_status", {
-    projectPath: projectPath ?? null,
-  })
+  return normalizeWriterPluginStatus(
+    await invokeTyped("writer_plugin_status", {
+      projectPath: projectPath ?? null,
+    }),
+  )
 }
 
 export async function syncProjectWriterPlugin(
   projectPath: string,
   includeClaudeMd?: boolean,
 ): Promise<WriterPluginSyncResult> {
-  return invoke<WriterPluginSyncResult>("writer_plugin_sync_project", {
-    projectPath,
-    includeClaudeMd: includeClaudeMd ?? null,
-  })
+  return normalizeWriterPluginSyncResult(
+    await invokeTyped("writer_plugin_sync_project", {
+      projectPath,
+      includeClaudeMd: includeClaudeMd ?? null,
+    }),
+  )
 }
 
 export async function installGlobalWriterPlugin(
   enable?: boolean,
 ): Promise<WriterPluginGlobalResult> {
-  return invoke<WriterPluginGlobalResult>("writer_plugin_install_global", {
+  return invokeTyped("writer_plugin_install_global", {
     enable: enable ?? null,
   })
 }
@@ -765,7 +952,7 @@ export async function sendAntigravityAcpPrompt(params: {
   if (params.slot !== undefined) {
     payload.slot = params.slot
   }
-  return invoke<AcpPromptResult>("antigravity_acp_prompt", payload)
+  return normalizeAcpPromptResult(await invokeTyped("antigravity_acp_prompt", payload))
 }
 
 export async function cancelAntigravityAcpTurn(
@@ -773,10 +960,10 @@ export async function cancelAntigravityAcpTurn(
   slot?: AcpRoleSlotId,
 ): Promise<void> {
   if (slot !== undefined) {
-    await invoke("antigravity_acp_cancel", { sessionId, slot })
+    await invokeTyped("antigravity_acp_cancel", { sessionId, slot })
     return
   }
-  await invoke("antigravity_acp_cancel", { sessionId })
+  await invokeTyped("antigravity_acp_cancel", { sessionId })
 }
 
 export async function setAntigravityAcpConfigOption(
@@ -786,14 +973,14 @@ export async function setAntigravityAcpConfigOption(
   slot?: AcpRoleSlotId,
 ): Promise<unknown> {
   if (slot !== undefined) {
-    return invoke("antigravity_acp_set_config_option", {
+    return invokeTyped("antigravity_acp_set_config_option", {
       sessionId,
       configId,
       value,
       slot,
     })
   }
-  return invoke("antigravity_acp_set_config_option", {
+  return invokeTyped("antigravity_acp_set_config_option", {
     sessionId,
     configId,
     value,
@@ -806,14 +993,14 @@ export async function respondAntigravityAcpPermission(
   confirmHighRiskOverride?: boolean,
 ): Promise<void> {
   if (confirmHighRiskOverride) {
-    await invoke("antigravity_acp_respond_permission", {
+    await invokeTyped("antigravity_acp_respond_permission", {
       requestId,
       optionId,
       confirmHighRiskOverride: true,
     })
     return
   }
-  await invoke("antigravity_acp_respond_permission", {
+  await invokeTyped("antigravity_acp_respond_permission", {
     requestId,
     optionId,
   })
@@ -894,7 +1081,7 @@ function createSubagentRunId(): string {
 export async function cancelAntigravitySubagent(runId: string): Promise<boolean> {
   const normalizedRunId = runId.trim()
   if (!normalizedRunId) return false
-  return invoke<boolean>("antigravity_subagent_cancel", { runId: normalizedRunId })
+  return invokeTyped("antigravity_subagent_cancel", { runId: normalizedRunId })
 }
 
 /**
@@ -924,7 +1111,7 @@ export async function runAntigravitySubagent(
         })
       : null
 
-  const invokePromise = invoke<AntigravitySubagentResult>("antigravity_subagent_run", {
+  const invokePromise = invokeTyped("antigravity_subagent_run", {
     task: request.task,
     role: request.role ?? null,
     workspacePath: request.workspacePath ?? null,

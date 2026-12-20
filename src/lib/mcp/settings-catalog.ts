@@ -266,8 +266,6 @@ export const SETTINGS_BY_KEY: ReadonlyMap<string, SettingsEntry> = new Map(
  * （备份恢复路径 `commands/backup.rs` 直接 `store.set(key, value)`）。
  * 因此这里不列具体键，P1 需要时按运行时实际内容枚举。
  */
-export const APP_STATE_STORAGE_NOTE =
-  "app-state.json 是自由键值库，无固定 schema；键在运行时产生，需按实际内容枚举。"
 
 /**
  * 凭据类别（`secretRef`）。

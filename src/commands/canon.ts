@@ -1,7 +1,15 @@
 /**
  * Canon 知识图谱 IPC 包装层 — 对应 Rust `canon_*` 命令，提供静态可审计的强类型封装。
  */
-import { invoke } from "@tauri-apps/api/core"
+import {
+  invokeTyped,
+  type CanonEdge as GeneratedCanonEdge,
+  type CanonEdgeFilter as GeneratedCanonEdgeFilter,
+  type CanonEntity as GeneratedCanonEntity,
+  type CanonEpisode as GeneratedCanonEpisode,
+  type CanonQueryResponse as GeneratedCanonQueryResponse,
+  type SupersedeRequest as GeneratedCanonSupersedeRequest,
+} from "@/lib/tauri-ipc-contracts.generated"
 
 import type {
   ArcStage,
@@ -60,20 +68,84 @@ export type CanonEdgeFilterDto = CanonEdgeFilter
 /** `canon_query` / `canon_get_revision` / `canon_supersede_edges` 中的边 DTO（同源复用 `RawCanonEdge`）。 */
 export type CanonEdgeDto = RawCanonEdge
 
+function toWireCanonEntity(entity: CanonEntityUpsertDto): GeneratedCanonEntity {
+  return {
+    ...entity,
+    ...(entity.arc_fundamentals !== undefined ? { arc_fundamentals: entity.arc_fundamentals } : {}),
+    ...(entity.craft_meta !== undefined ? { craft_meta: entity.craft_meta } : {}),
+  } as GeneratedCanonEntity
+}
+
+function toWireCanonEdge(edge: RawCanonEdge): GeneratedCanonEdge {
+  return {
+    ...edge,
+  } as GeneratedCanonEdge
+}
+
+function fromWireCanonEdge(edge: GeneratedCanonEdge): RawCanonEdge {
+  return { ...edge }
+}
+
+function fromWireQueryResponse(res: GeneratedCanonQueryResponse): CanonQueryResponse {
+  return {
+    edges: Array.isArray(res?.edges) ? res.edges.map(fromWireCanonEdge) : [],
+    total: res?.total ?? 0,
+    max_revision: res?.max_revision ?? 0,
+  }
+}
+
+function toWireEdgeFilter(filter: CanonEdgeFilterDto): GeneratedCanonEdgeFilter {
+  return { ...filter }
+}
+
+function toWireCanonEpisode(episode: CanonEpisodeDto): GeneratedCanonEpisode {
+  const {
+    narrative_stage,
+    summary,
+    digest,
+    beat_hits,
+    tension_curve,
+    arc_closure,
+    narrative_mode,
+    archived,
+    ...rest
+  } = episode
+  return {
+    ...rest,
+    ...(narrative_stage != null ? { narrative_stage } : {}),
+    ...(summary != null ? { summary } : {}),
+    ...(digest != null ? { digest } : {}),
+    ...(beat_hits != null ? { beat_hits } : {}),
+    ...(tension_curve != null ? { tension_curve } : {}),
+    ...(arc_closure != null ? { arc_closure } : {}),
+    ...(narrative_mode != null ? { narrative_mode } : {}),
+    ...(archived != null ? { archived } : {}),
+  }
+}
+
+function toWireSupersedeRequest(request: CanonSupersedeRequestDto): GeneratedCanonSupersedeRequest {
+  return {
+    ...request,
+    old_edge_ids: request.old_edge_ids,
+    new_edges: request.new_edges.map(toWireCanonEdge),
+    cap_chapter: request.cap_chapter,
+  }
+}
+
 /** 批量 upsert `canon_entities` 并刷新检索索引。 */
 export async function canonUpsertEntities(
   projectId: string,
   entities: CanonEntityUpsertDto[],
 ): Promise<CanonUpsertEntitiesResponse> {
-  return invoke<CanonUpsertEntitiesResponse>("canon_upsert_entities", {
+  return invokeTyped("canon_upsert_entities", {
     projectId,
-    entities,
+    entities: entities.map(toWireCanonEntity),
   })
 }
 
 /** 查询当前项目持久化正典图谱的最大修订版本号。 */
 export async function canonGetRevision(projectId: string): Promise<CanonQueryResponse> {
-  return invoke<CanonQueryResponse>("canon_get_revision", { projectId })
+  return fromWireQueryResponse(await invokeTyped("canon_get_revision", { projectId }))
 }
 
 /** 持久化保存双写对账分歧追踪 JSON。 */
@@ -81,12 +153,12 @@ export async function canonSaveDivergenceTrace(
   projectId: string,
   traceJson: string,
 ): Promise<void> {
-  return invoke<void>("canon_save_divergence_trace", { projectId, traceJson })
+  return invokeTyped("canon_save_divergence_trace", { projectId, traceJson })
 }
 
 /** 读取最近一次双写对账分歧追踪 JSON。 */
 export async function canonLoadDivergenceTrace(projectId: string): Promise<string> {
-  return invoke<string>("canon_load_divergence_trace", { projectId })
+  return invokeTyped("canon_load_divergence_trace", { projectId })
 }
 
 /** 按条件查询正典图谱边集合。 */
@@ -94,7 +166,12 @@ export async function canonQuery(
   projectId: string,
   filter: CanonEdgeFilterDto,
 ): Promise<CanonQueryResponse> {
-  return invoke<CanonQueryResponse>("canon_query", { projectId, filter })
+  return fromWireQueryResponse(
+    await invokeTyped("canon_query", {
+      projectId,
+      filter: toWireEdgeFilter(filter),
+    }),
+  )
 }
 
 /** 批量条件查询正典图谱（对应 Rust `canon_query_batch`）。 */
@@ -102,7 +179,15 @@ export async function canonQueryBatch(
   projectId: string,
   filters: CanonEdgeFilterDto[],
 ): Promise<CanonQueryBatchResponse> {
-  return invoke<CanonQueryBatchResponse>("canon_query_batch", { projectId, filters })
+  const res = await invokeTyped("canon_query_batch", {
+    projectId,
+    filters: filters.map(toWireEdgeFilter),
+  })
+  return {
+    results: res.results.map((group) => group.map(fromWireCanonEdge)),
+    totals: res.totals,
+    max_revision: res.max_revision,
+  }
 }
 
 /** 写入一笔正典章节事件（episode）。 */
@@ -110,7 +195,10 @@ export async function canonIngestEpisode(
   projectId: string,
   episode: CanonEpisodeDto,
 ): Promise<CanonWriteResponse> {
-  return invoke<CanonWriteResponse>("canon_ingest_episode", { projectId, episode })
+  return invokeTyped("canon_ingest_episode", {
+    projectId,
+    episode: toWireCanonEpisode(episode),
+  })
 }
 
 /** 按超代规则封顶旧边并写入新边。 */
@@ -118,9 +206,9 @@ export async function canonSupersedeEdges(
   projectId: string,
   request: CanonSupersedeRequestDto,
 ): Promise<CanonSupersedeResponse> {
-  return invoke<CanonSupersedeResponse>("canon_supersede_edges", {
+  return invokeTyped("canon_supersede_edges", {
     projectId,
-    request,
+    request: toWireSupersedeRequest(request),
   })
 }
 
@@ -171,7 +259,7 @@ export interface CanonSearchOptions {
   queryEmbedding?: number[]
 }
 
-export function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): CanonSearchResult {
+function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): CanonSearchResult {
   return {
     hits: (raw.hits ?? []).map((h) => ({
       id: h.id,
@@ -195,7 +283,7 @@ export async function canonSearch(
   query: string,
   options: CanonSearchOptions = {},
 ): Promise<CanonSearchResult> {
-  const raw = await invoke<CanonSearchResponseDto>("canon_search", {
+  const raw = await invokeTyped("canon_search", {
     projectId,
     query,
     entityType: options.entityType ?? null,
@@ -215,6 +303,8 @@ export interface CanonRerankLocalCandidateDto {
   snippet: string
   source?: string | null
   path?: string | null
+  /** 可选候选语义嵌入向量（与 `queryEmbedding` 同维时触发 Hybrid BM25+Dense 余弦语义重排）。 */
+  embedding?: number[] | null
 }
 
 /** `canon_rerank_local` 本地重排离线诊断 Wire DTO（纯 Rust 词法后端，不含 ONNX Runtime）。 */
@@ -270,9 +360,11 @@ export interface CanonRerankLocalRequest {
   modelPath?: string
   timeoutMs?: number
   localFilesOnly?: boolean
+  /** 可选查询语义嵌入向量（存在且与候选 `embedding` 维度匹配时触发 Hybrid 语义+BM25 重排）。 */
+  queryEmbedding?: number[] | null
 }
 
-export function normalizeCanonRerankLocalResponse(
+function normalizeCanonRerankLocalResponse(
   raw: CanonRerankLocalResponseDto,
 ): CanonRerankLocalResult {
   const probe = raw.model_probe
@@ -298,7 +390,7 @@ export function normalizeCanonRerankLocalResponse(
 export async function canonRerankLocal(
   request: CanonRerankLocalRequest,
 ): Promise<CanonRerankLocalResult> {
-  const raw = await invoke<CanonRerankLocalResponseDto>("canon_rerank_local", {
+  const raw = await invokeTyped("canon_rerank_local", {
     query: request.query,
     candidates: request.candidates.map((c) => ({
       id: c.id,
@@ -306,10 +398,12 @@ export async function canonRerankLocal(
       snippet: c.snippet,
       source: c.source ?? null,
       path: c.path ?? null,
+      ...(c.embedding !== undefined ? { embedding: c.embedding } : {}),
     })),
     modelPath: request.modelPath ?? null,
     timeoutMs: request.timeoutMs ?? null,
     localFilesOnly: request.localFilesOnly ?? null,
+    ...(request.queryEmbedding !== undefined ? { queryEmbedding: request.queryEmbedding } : {}),
   })
   return normalizeCanonRerankLocalResponse(raw)
 }

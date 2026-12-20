@@ -176,7 +176,7 @@ pub(crate) fn wiki_fts_db_path_from_root(
 }
 
 /// Return `<project>/.niko-buddy/wiki-fts.sqlite` validated under fs_scope & symlink guards.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn wiki_fts_db_path(project_path: &str, access: Access) -> Result<PathBuf, String> {
     let project_root = validate_project_root(project_path, access)?;
     wiki_fts_db_path_from_root(&project_root, access)
@@ -259,7 +259,7 @@ fn resolve_wiki_file_path_inner(
 }
 
 /// Map an incoming `/wiki/...`, `/QM/...`, or relative path into a validated physical + virtual path.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn resolve_wiki_file_path(
     project_path: &str,
     file_path: &str,

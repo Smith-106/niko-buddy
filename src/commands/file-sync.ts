@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import type { SourceWatchConfig } from "@/types/app-config"
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 
@@ -42,7 +42,7 @@ export function startProjectFileWatcher(
   projectPath: string,
   sourceWatchConfig?: SourceWatchConfig,
 ): Promise<FileChangeQueue> {
-  return invoke<FileChangeQueue>("start_project_file_watcher", {
+  return invokeTyped("start_project_file_watcher", {
     projectId,
     projectPath,
     sourceWatchConfig: normalizeSourceWatchConfig(sourceWatchConfig),
@@ -50,7 +50,7 @@ export function startProjectFileWatcher(
 }
 
 export function stopProjectFileWatcher(): Promise<void> {
-  return invoke<void>("stop_project_file_watcher")
+  return invokeTyped("stop_project_file_watcher")
 }
 
 export function rescanProjectFiles(
@@ -58,7 +58,7 @@ export function rescanProjectFiles(
   projectPath: string,
   sourceWatchConfig?: SourceWatchConfig,
 ): Promise<FileChangeRescanResult> {
-  return invoke<FileChangeRescanResult>("rescan_project_files", {
+  return invokeTyped("rescan_project_files", {
     projectId,
     projectPath,
     sourceWatchConfig: normalizeSourceWatchConfig(sourceWatchConfig),
@@ -70,7 +70,7 @@ export function retryFileChangeTask(
   projectPath: string,
   taskId: string,
 ): Promise<FileChangeQueue> {
-  return invoke<FileChangeQueue>("retry_file_change_task", { projectId, projectPath, taskId })
+  return invokeTyped("retry_file_change_task", { projectId, projectPath, taskId })
 }
 
 export function ignoreFileChangeTask(
@@ -78,5 +78,5 @@ export function ignoreFileChangeTask(
   projectPath: string,
   taskId: string,
 ): Promise<FileChangeQueue> {
-  return invoke<FileChangeQueue>("ignore_file_change_task", { projectId, projectPath, taskId })
+  return invokeTyped("ignore_file_change_task", { projectId, projectPath, taskId })
 }

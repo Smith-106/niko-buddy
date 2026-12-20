@@ -84,7 +84,7 @@ export interface DeAiBatchState {
   perChapter: Record<number, DeAiChapterState>
   /** P1-4 跨章回纹 (36 号接线): 已处理章节的结构签名 (章节号 → 签名),
    *  供断点恢复后重建 NarrativeEchoTracker (Track B soft, 不阻断改写)。 */
-  echoSignatures?: Record<number, import("../narrative-echo-detector").StructuralSignature>
+  echoSignatures?: Record<number, import("../planning/narrative-echo-detector").StructuralSignature>
 }
 
 export interface DeAiBatchProgress {
@@ -146,7 +146,7 @@ export interface DeAiBatchOptions {
    * 配置后 de-ai 改写 prompt 追加欠靶恢复指令 + 改写后复测 recovery 记录;
    * 未配置 → 零行为变更 (fragment 逐字节同现状)。
    */
-  targetProfile?: import("../voiceprint-target-profile").Per1kTargetProfile
+  targetProfile?: import("../character/voiceprint-target-profile").Per1kTargetProfile
 }
 
 /** 草稿工件内容（.novel/de-ai-batch-drafts/{chapterNumber}.json）。 */

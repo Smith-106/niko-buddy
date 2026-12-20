@@ -15,21 +15,22 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.48.2-blue?style=flat-square" alt="Version" />
-  <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/version-2.49.0-rc.1-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(arm64)%20%7C%20Linux-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.48.2（2026-12-18 发布，当前主干版本）
+## v2.49.0-rc.1（2026-12-20 发布，当前主干版本）
 
-**当前主干版本（2026-12-18 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.48.2_windows_X64.exe`、便携版 `niko-buddy_2.48.2_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.1_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.1_windows_X64_portable.zip`、macOS Apple Silicon `niko-buddy_2.49.0-rc.1_macOS_AppleSilicon.dmg`、Linux x64 `niko-buddy_2.49.0-rc.1_linux_X64.AppImage`，配 `SHA256SUMS.txt` 与 CycloneDX SBOM）。
 
-- 完整交付 v2.48.x 里程碑全部特性与签名 Windows 安装包（涵盖 Antigravity ACP 驾驶舱 10 维定向加固、Rust/TS MCP Steward 全域工具对等、K-01 至 K-07 七大 Prompt Cache 修复与热池 B 共享正典、多工作区盲审隔离及双栈覆盖率补强）。
-- 将 Windows 真机桌面烟测脚本 scripts/tauri-desktop-smoke.mjs 中的 writer_plugin 版本预期对齐至 1.6.0，并同步 MCP Profile 工具总数矩阵至 WriterSub(83)、Architect(74)、Reviewer(59) 与 FullLegacy(94 至 98)，已在真机 Windows WebView2 实测 13/13 与 Wave 4 Studios 全绿通过。
-- 修复 preview-panel 批量去AI味中止单测中的 50ms 定时器竞态，改为监听 AbortSignal 中止事件确定性结束，彻底消除云端覆盖率门禁在高负载下的偶发失败。
+- 完成架构与模块化重构：将 src/lib/novel/ 拆分为清晰域子目录（chapter / context / review / canon / pipeline / kernel）并由 26 项边界夹具守护；新增 Rust↔TS IPC 强类型契约代码生成（187 命令 + 160 DTO）并纳入 CI；全量 11 个内置 LLM Provider 接入 ProviderRegistry；Rust 侧抽象 CanonBackend trait 解耦 LanceDB 直连。
+- 强化写作主链与检索记忆：默认开启双库路由与 Rust 本地稠密+BM25 混合重排（保留外部 /v1/rerank 扩展），落地单次批量 Embedding POST + LRU 缓存 + AbortSignal 熔断；StateDelta 轻检接入 Track A P0 阻断并补齐回忆/非主语过滤；Draft-first 五态全量落盘与锁内原子回滚闭环；Anti-AI 机械门控统一 NFKC/零宽字符清洗防绕过。
+- 加固安全边界与生态扩展：收紧 WebView CSP 并将外联 HTTP 下沉至 Rust safe_http_fetch 执行 DNS 固定防 SSRF/DNS rebinding；Keyring 降级改为显式 UI 告警；导出/导入双侧递归脱敏；打通 MCP stdio 流水线 notifications/tools/list_changed 广播；新增 Skill Bundle Ed25519 发布者签名与符号链接/Junction 防逃逸；彻底移除第三方更新镜像。
+- 升级工程门禁、交互体验与三端发布链：落地类型感知 ESLint、圈复杂度棘轮、包体预算、冷启动基准、死导出与 Rust 死代码守卫；补齐引导与孵化弹窗全量中英 i18n 并达成 WCAG 2.1 AA 零 moderate 违例；上线 Windows/macOS/Linux 三平台构建与清单元数据合并、CycloneDX 1.5 SBOM、SLSA 构建溯源证明及自动回滚脚本。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
@@ -269,7 +270,7 @@ Niko Buddy 不是普通的 AI 聊天写作工具。它是一套**长篇小说记
 
 ### 冗余 A 级精简
 
-删掉 `token-estimator.ts`（只被自己的 spec 引用的别名，唯一估算口径本就是 `context-compact.estimateCompactTokens`）。公开模块出口现已收敛至唯一顶层 barrel `src/lib/novel/index.ts`（历史上过渡保留的 `src/lib/novel/mod.ts` 已在 Round 3 退役；外部层统一经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 白名单导入）。
+删掉 `token-estimator.ts`（只被自己的 spec 引用的别名，唯一估算口径本就是 `context-compact.estimateCompactTokens`）。历史阶段曾以 `src/lib/novel/index.ts` 与 `novel-deferred` 作为过渡收口（现行主干已将顶层 god-barrel 与 `novel-deferred` 白名单彻底清零，统一收敛至狭义领域子 barrel `src/lib/novel/<domain>/index.ts`）。
 
 ## v2.17.1 历史能力
 
@@ -314,8 +315,8 @@ Draft-first 是硬边界：白名单只有只读工具 + `write_chapter(draftMod
 | — | v2.14.4 | Round15 评估驱动整改 + 供应链卫生 + 仓库清理 | F15 切分闭引号前瞻/EPUB 书名接线/跳过计数/复制失败态 + 许可表补齐归零/门精确豁免 + 删 2MB 冗余 logo（stable，2026-10-04 批准提升） |
 | — | v2.14.3 | EPUB 元数据注入 + 中文兜底切分 + UX 反馈补齐 | EpubMeta 可选注入 + 缺省每次新 UUID v4 + docx/epub 共用中文句读兜底切分 + ScheduledScanSummary/toast 反馈/error-boundary 复制刷新/i18n 对称（prerelease） |
 | — | v2.14.2 | 技能库卡片溢出修复 | UnifiedSkillLibrary + SkillLibrary 卡片按钮补 w-full min-w-0，名称/说明 truncate 恢复约束 + 全量测试通过 + tsc 0 错 |
-| — | v2.14.0 | 巨石拆分专轮 + 六维评估收敛 | context-engine/deep-chapter-generation/story-simulation-view 纯函数剥离 7 子模块（-396 行）+ R1→R6 多维评估 9.75 收敛 + 全量 14406 用例全绿 |
-| — | v2.13.0 | 多主角并行织网视图与端侧SLM防穿帮 | 多视点并行织网 (Multi-POV Mesh) + 独立前情切片与视窗隔离 + 本地 Ollama SLM 穿帮极速初筛 + Rust 原生闲时自适应向量压实 + 自主孵化器长程调度 + ISO 12207/25010/25059 全生命周期质量度量导出 + 100% 满分覆盖率 |
+| — | v2.14.0 | 巨石拆分专轮 + 六轮内部回归收敛 | context-engine/deep-chapter-generation/story-simulation-view 纯函数剥离 7 子模块（-396 行）+ R1→R6 内部回归整改收敛 + 全量 14406 用例全绿 |
+| — | v2.13.0 | 多主角并行织网视图与端侧SLM防穿帮 | 多视点并行织网 (Multi-POV Mesh) + 独立前情切片与视窗隔离 + 本地 Ollama SLM 穿帮极速初筛 + Rust 原生闲时自适应向量压实 + 自主孵化器长程调度 + ISO 12207/25010/25059 质量度量导出 + 新增模块单测补齐 |
 | — | v2.12.2 | UI健壮性与无障碍优化 | 消除button嵌套/React水合告警 + 弹窗Escape/遮罩关闭防死锁 + aria/title补全 + 语义token统一 + 双语字典扩充 |
 | — | v2.12.1 | 三债清零批次 | 类型债零any + UI债349键i18n/aria/语义token/嵌套修复 + 测试债180新spec（test:mocks 1070/14155+graph75全绿） |
 | — | v2.12.0 | 写作主链能力批次 + 导出闭环 | 章节契约/评审举证硬门/verdict解耦 + 指南针/完结清单/上下文压缩 + style_stats rollup/最小返工集/四维度重评 + 三权分立单章编排 repair-loop + PDF导出确认门/导出历史闭环 + confirm批准执行通道/status interrupted态/本地写作路径/凭据恢复/onboarding纵切面 |
@@ -332,8 +333,8 @@ Draft-first 是硬边界：白名单只有只读工具 + `write_chapter(draftMod
 | 10 | v2.8.2 | provider 修复 + 过程债务收敛 | GLM 思考链下发修复（f06b5242）+ provider 层 max_tokens 6000 下限（734a80c9，修复 0 字节/`finish_reason=length`/无评分）；T18 公共导入面收束（458 处导入入单 barrel）+ eslint 棘轮 162→100→0 且 `--max-warnings` 删除；过程债务批次（Python 归零 / PS1 下沉 Node / `.test.ts` 白名单归零 / bench 解耦 / retry sunset 钉 v2.9.0 / eval 沙箱去 new Function / analytics-worker CI 门）；e2e 冷启动根治（ubuntu 4.25→0.25min、windows 失败 6.21min→成功 1.91min）；C1/C2 证据 hash 清单入库（prerelease） |
 | 11 | v2.8.3 | 三模型共识缺陷猎取（R1–R4） | 四轮 deepseek-v4-flash + GLM-5.3-flash + qwen3.8-flash 共识审计：7 个未复核高流量面全覆盖（193 findings / 185 LINE-OK / 62 共识点）+ 累计修复 69 项确认缺陷（含 preview-panel / graph-view 两处数据丢失路径）+ 错误面统一 `formatOperationError` + i18n zh/en 双侧 2659 一致 + 反证与评审债反转（全量 12793 tests / e2e 84 全绿） |
 | 12 | v2.9.0 | 任务级自定义 + 六维质量改进 + agent 链强化 | 五类任务（正文/大纲/六维审查/摘要/设定提取）可配置追加提示词与技能名单覆盖（设置→小说→任务提示词与技能，空配置逐字节等价 + 三层等价设计回归 spec）+ odyssey-improve 六维 0C/1H/4M/3L：lib→components 反向依赖 7→0 清零（llm-presets/preset-resolver 下沉 llm-config、chat-resume 下沉 lib/chat）+ 共识门控链可观测化 + 未接线 pre-plugin 链死代码清理 + 测试债 issue 化并偿还首项（story-simulation-store 冒烟 spec） |
-| 14 | v2.9.3 | 实体物理分层 + 治理审计沉淀 | wiki/entities 走 entity-subdir-resolver 按 entity_subtype 落 5 子目录（335 实体迁入，扁平字面量路径废弃→spec wiki-entities-resolver-contract）+ graph-relevance frontmatter 收敛 canonical（REV-005）+ detective-board `hsl(var(--primary))` 非法 CSS 修复（UI-001）+ 7 个 odyssey session 全库审计 50 findings 沉淀 spec/knowhow/issue 池（prerelease） |
 | 13 | v2.9.1 | 安全修复 + UI 可达性批次 | 互动影游导出页运行时 XSS（CWE-79，FIX-HIGH）修复（f59b1361）+ npm audit fix 7 漏洞（2H/4M/1L）+ CI 依赖审计回归门（0544de22）+ 全局焦点环/禁用态基线 + 键盘可达卡片区 + role 语义修复（94e3eb5d）+ ARIA 嵌套 6 处包裹层重构（role=button 卡内交互控件平级化）+ mermaid 灯箱焦点回移（ee945de6）+ preview 存在性检查响亮报错（0691a58a）+ dashboard 域 H/M/L 处置（37153b3c）（prerelease） |
+| 14 | v2.9.3 | 实体物理分层 + 治理审计沉淀 | wiki/entities 走 entity-subdir-resolver 按 entity_subtype 落 5 子目录（335 实体迁入，扁平字面量路径废弃→spec wiki-entities-resolver-contract）+ graph-relevance frontmatter 收敛 canonical（REV-005）+ detective-board `hsl(var(--primary))` 非法 CSS 修复（UI-001）+ 7 个 odyssey session 全库审计 50 findings 沉淀 spec/knowhow/issue 池（prerelease） |
 
 > 五波全链收官审计 PASS（A1-A8），详见 [`../docs/niko-buddy-codex-delivery/13-v27-series-final-audit-20260828.md`](../docs/niko-buddy-codex-delivery/13-v27-series-final-audit-20260828.md)。stretch gate 指标为自述目标，证据 deferred（见 16-final-acceptance-framework）。
 
@@ -690,7 +691,7 @@ AI 生成的章节默认为草稿状态。草稿支持预览、编辑、重新�
 **Rust 后端与本地存储：**
 
 - **向量存储**：采用 LanceDB 本地向量数据库，章节摄取后的记忆向量直接落盘于项目目录，无需外部服务。
-- **IPC 通信**：前端通过 Tauri 的 invoke 调用 src-tauri/src/commands/ 中注册的 Rust 命令（如 vector_search_chunks），所有文件、向量、PDF 操作均在 Rust 侧执行，前端不直接触碰文件系统。注意：`chapter_ingest` 实际在 TypeScript 层实现（`src/lib/novel/chapter-ingest.ts`），不属于 Rust IPC 命令。
+- **IPC 通信**：前端通过 Tauri 的 invoke 调用 src-tauri/src/commands/ 中注册的 Rust 命令（如 vector_search_chunks），所有文件、向量、PDF 操作均在 Rust 侧执行，前端不直接触碰文件系统。注意：`chapter_ingest` 实际在 TypeScript 层实现（`src/lib/novel/chapter/chapter-ingest.ts`），不属于 Rust IPC 命令。
 - **PDF 解析**：基于 PDFium 提取参考素材文本，供拆书库与大纲生成消费。
 - **进程与代理**：Rust 侧负责后台 LLM 任务调度、默认模型统筹与本地代理转发。
 
@@ -727,7 +728,7 @@ sequenceDiagram
 
 ### 环境要求
 
-- **操作系统**：Windows 10+（当前正式发版平台）；macOS / Linux 规划中，是否正式发版以 Releases 实际资产为准
+- **操作系统**：Windows 10+（x64）、macOS 12+（Apple Silicon；Intel Mac 见源码自建）与 Linux（x64 AppImage / deb）；各历史标签实际附带资产以 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 为准
 - **LLM 服务**：需配置至少一个大语言模型 API（支持 OpenAI 兼容接口、Ollama 等）
 
 ### 构建期 LLM 环境变量（可选）
@@ -747,11 +748,11 @@ sequenceDiagram
 
 | 变量 | 说明 | 来源 |
 |------|------|------|
-| `ANTHROPIC_API_KEY` | Claude 直连场景的 Anthropic API key | `src/lib/llm-config/preset-resolver.ts:179` |
-| `NOVEL_LOG_JSON` | 启用 JSON 结构化日志（替代纯文本日志输出） | `src/lib/utils.ts:120` |
-| `QMAI_CLAUDE_STARTUP_TIMEOUT_SECS` | Claude CLI 启动超时（秒） | `src-tauri/src/commands/claude_cli_launch.rs:33-45` |
-| `PDFIUM_DYNAMIC_LIB_PATH` | PDF 引擎动态库路径（四级回退定位 PDFium） | `src-tauri/src/commands/fs_pdf.rs:106-108` |
-| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 代理配置（网络请求走系统代理） | `src-tauri/src/proxy.rs:109-119` |
+| `ANTHROPIC_API_KEY` | Claude 直连场景的 Anthropic API key | `src/lib/llm-config/preset-resolver.ts:206-207` |
+| `NOVEL_LOG_JSON` | 启用 JSON 结构化日志（替代纯文本日志输出） | `src/lib/utils.ts:218` |
+| `QMAI_CLAUDE_STARTUP_TIMEOUT_SECS` | Claude CLI 启动超时（秒） | `src-tauri/src/commands/claude_cli_launch.rs:29-45` |
+| `PDFIUM_DYNAMIC_LIB_PATH` | PDF 引擎动态库路径（四级回退定位 PDFium） | `src-tauri/src/commands/fs_pdf.rs:107-109` |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 代理配置（网络请求走系统代理） | `src-tauri/src/proxy.rs:250-260` |
 
 ### 离线模式（v2.7.4 起，39 号 G10）
 
@@ -760,7 +761,7 @@ sequenceDiagram
 - **适用**：无 embedding 服务或离线写作场景；非 LLM 离线（LLM 调用仍按模型配置联网）。隔离网络环境可将 `VITE_QMAI_LLM_ENDPOINT` 指向本地 Ollama 或内网网关。
 
 > 注：v2.7.8 是 v2.7 系列收官（notes-only，安装包沿用 v2.7.7），属历史记录，不代表当前版本。
-> 注：CI 发布构建当前只有 Windows x64 一个活跃 matrix 目标（[build.yml](.github/workflows/build.yml) 的 `matrix.include` 仅 `windows-x64` / `windows-latest`；2026-10-14 用户指令锁定 Windows-only，macOS/Linux 条目已移除，条件步骤不等于活跃目标）；macOS/Linux 是否正式发版以 Releases 实际资产为准。
+> 注：现行 CI 签名发布矩阵（[build.yml](.github/workflows/build.yml)）已覆盖 `windows-x64`（NSIS + 便携版）、`macos-arm64`（Apple Silicon `.dmg` + `.app.tar.gz` 更新包）与 `linux-x64`（AppImage + `.deb`），统一合并三端 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM；其中历史 `v2.48.2` 及此前公开标签仅含 Windows 安装包，三端签名产物自后续发布标签起正式随 Release 上线（macOS Intel 用户可通过源码构建）。
 > 当前版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处 manifest 为唯一真源；**本段不硬编码版本三元组**，本文件其余段落出现的版本编号均为叙述性摘选（顶部徽章/版本摘要不构成版本权威）。
 > 源码 tip ≠ 已发布安装包：源码层与发行包仍是不同层，当前主干版本以三份 manifest（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml`）为唯一真源，当前发布状态与交付资产以上方当前主干版本节（`release-sync:current`）与 [Releases](https://github.com/Smith-106/niko-buddy/releases) 为准。
 
@@ -768,16 +769,16 @@ sequenceDiagram
 
 **方式一：下载安装包（推荐）**
 
-前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新 Windows 安装包（macOS/Linux 规划中，部分 Rust 命令已做平台 no-op 处理，见 v2.4.11 wake-lock）。
+前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载对应平台最新安装包（Windows x64 NSIS / 便携版；后续发版标签起同步提供 macOS Apple Silicon `.dmg` 与 Linux x64 `.AppImage`/`.deb`）。
 
 ### 最快上手（5 分钟）
 
-1. 从 GitHub Releases 下载 Windows 安装包，完成安装并启动。
-2. 首次启动后，进入 设置 到 模型，点击 添加模型，填入 LLM API 地址与密钥（支持 OpenAI 兼容接口；也可填 Ollama 本地地址）。建议设置 默认模型 统筹后台任务。
-3. 新建小说项目，写一句指令（如 写第 1 章开头），AI 即生成草稿。
-4. 满意后点 确认保存，该章自动进入正式库并触发记忆摄取。
+1. 从 GitHub Releases 下载对应平台安装包，完成安装并启动。
+2. 首次启动欢迎屏会展示 **3 步 Writer-first 新手向导**（选择写作基调与深度预设并建书/打开 → 连接模型或零 Key **Antigravity (ACP)** / CLI 本地登录态 → 确认 Draft-first 安全边界与高频快捷键）；也可直接点击「新建小说」在建项弹窗内联配置模型（支持 OpenAI 兼容、Anthropic、Google、Ollama 本地模型），或先跳过模型直接进入本地编辑器。
+3. 在写作区或主控台下达写作指令（如「写第 1 章开头」），AI 生成草稿并自动运行一致性与去 AI 味机械门控。
+4. 审阅草稿满意后点 **确认采纳**（两步确认），正式入库并自动触发角色/剧情记忆摄取。
 
-> 详细图文指引见 文档站 到 快速开始。
+> 详细图文指引见 `docs-site` 快速开始（[quickstart.md](docs-site/src/content/docs/quickstart.md)）或应用内「帮助」视图。
 
 ### 基本使用流程
 
@@ -809,28 +810,22 @@ QMAI/
 │   │   ├── sources/              # 原始资料与大纲管理
 │   │   └── ui/                   # 通用 UI 组件
 │   ├── lib/                      # 业务逻辑库
-│   │   ├── novel/                # 小说核心模块
+│   │   ├── novel/                # 小说核心模块（按领域子目录分层，根目录生产文件封顶 <=50）
 │   │   │   ├── book-analysis/    # 拆书库（角色提取、文风提取、别名匹配等）
-│   │   │   ├── context-engine.ts # 上下文引擎（+ context-data-sources.ts / context-derived-stores.ts）
-│   │   │   ├── chapter-ingest.ts # 章节摄取（+ chapter-snapshot-normalize.ts）
-│   │   │   ├── deep-chapter-generation.ts # 章节生成（+ deep-chapter-task-brief.ts）
-│   │   │   ├── character-aura.ts  # 角色光环（+ bindable-characters.ts）
-│   │   │   ├── deterministic-continuity-engine.ts # 确定性连续性引擎（+ emotion-ledger.ts）
-│   │   │   ├── mechanical-slop-detector.ts # 机械 AI 味检测
-│   │   │   ├── scene-breakdown.ts # 场景拆解（阶段 1.5）
-│   │   │   ├── review-adapter.ts # 审查适配器（含角色一致性）
-│   │   │   ├── model-resolver.ts # 默认模型解析
-│   │   │   ├── de-ai-adapter.ts  # 去AI化
-│   │   │   ├── interactive-film-graph.ts # 互动影游图+ink/HTML 导出（v2.7.8）
-│   │   │   ├── play-runtime.ts  # Play 试玩状态机（v2.7.8）
-│   │   │   ├── translation-workbench.ts # 翻译术语表+runner（v2.7.8）
-│   │   │   ├── fanfic-canon-import.ts # 同人正典合并导入器（v2.7.8）
-│   │   │   ├── cover-image-provider.ts # 封面生成执行器（v2.7.8）
-│   │   │   ├── webhook-notifier.ts # Webhook 守护+HMAC 签名（v2.7.8）
-│   │   │   ├── fts-index.ts    # FTS5 bigram 检索索引（v2.7.8）
-│   │   │   ├── prompt-injection-auditor.ts # RAG 注入审计 layer-8（v2.7.8）
-│   │   │   ├── doctor.ts       # 项目医生整链诊断（v2.7.8）
-│   │   │   └── ...
+│   │   │   ├── canon/            # 正典双写、实体向量同步与可观测性
+│   │   │   ├── chapter/          # 章节生成、场景拆解、草稿状态机与摄取回填
+│   │   │   ├── character/        # 角色光环、状态快照与绑定解析
+│   │   │   ├── context/          # 上下文引擎、预算裁剪与双库检索召回
+│   │   │   ├── control-plane/    # 主控总管家、战役编排与观测投影
+│   │   │   ├── de-ai/            # 机械 AI 味检测与去 AI 化适配
+│   │   │   ├── export-kit/       # TXT/DOCX/EPUB/PDF 书稿导出与排版规范化
+│   │   │   ├── governance/       # 项目医生整链诊断、安全门与治理工具
+│   │   │   ├── memory/           # 快照扫描、双时态记忆与社区摘要
+│   │   │   ├── pipeline/         # 状态契约校验与运行事件账本
+│   │   │   ├── planning/         # 大纲真源模型、多智能体大纲与伏笔债务
+│   │   │   ├── review/           # 六维审校、确定性连续性引擎与信任分级
+│   │   │   ├── skills/           # 写作技能库、路由注册与深度档位
+│   │   │   └── ...               # 其余专题子域（互动影游、翻译、同人、Webhook 等）
 │   │   ├── llm-client.ts         # LLM 客户端
 │   │   ├── embedding.ts          # 嵌入向量
 │   │   ├── search.ts             # 搜索引擎
@@ -859,7 +854,7 @@ QMAI/
 
 ### 前置依赖
 
-- Node.js `>=22.18`（本地最低要求，真源见 `package.json` `engines.node`；CI 主门禁运行于 Node `24`，`analytics-worker` 独立工作区运行于 Node `22`）
+- Node.js `>=23.6`（本地最低要求，真源见 `package.json` `engines.node`；CI 主门禁与 `analytics-worker` 独立工作区均运行于 Node `24`）
 - Rust (stable)
 - [Tauri 2 开发环境](https://v2.tauri.app/start/prerequisites/)
 
@@ -899,8 +894,8 @@ npm run build:github-release
 - **测试**：`npm test` 串联三个子命令——`test:mocks`（`scripts/lint-character-aura.mjs` + Vitest mock 套件，排除 real-llm/bench 等，graph-view 单测以串行第二跑补齐）+ `test:llm`（real-llm 凭证块）+ `test:cargo`（Rust 测试）；用例总数与通过/跳过数**不硬编码**，取决于实际调用的命令、排除项与环境，历史基线仅作参考（[`../docs/p0/t00-baseline.md`](../docs/p0/t00-baseline.md)，相对 QMAI/ 的 hub 根路径）；新增功能需附带或更新对应测试，PR 合并前须全绿。
 - **凭证门控 skipped 块**：凭证门控用例缺 env 时自动跳过，**skipped ≠ PASS**（EXIT=0 只说明被跳过而非通过）；通用运行不给固定 passed/skipped 计数，实际数字随调用命令、排除项与环境变化：
   - `src/lib/iss002-real-llm-token.spec.ts` — 需 `ISS002_REAL_LLM_KEY` + `ISS002_REAL_LLM_BASE`（可选 `ISS002_REAL_LLM_MODEL`）
-  - `src/lib/novel/export-app-context-pack.real-fs.spec.ts` — 需 `EXPORT_APP_PACK=1` + `EXPORT_APP_PACK_PROJECT` + `EXPORT_APP_PACK_CHAPTER` + `EXPORT_APP_PACK_OUT`
-  - `src/lib/novel/step0-ab-calibration.real-llm.spec.ts` — 需 `STEP0_REAL_LLM_KEY` + `STEP0_REAL_LLM_BASE`（可选 `STEP0_REAL_LLM_MODEL`）；注意 `.env.test.local` 若含 STEP0 凭证则默认跑批中实际运行
+  - `src/lib/novel/export-kit/export-app-context-pack.real-fs.spec.ts` — 需 `EXPORT_APP_PACK=1` + `EXPORT_APP_PACK_PROJECT` + `EXPORT_APP_PACK_CHAPTER` + `EXPORT_APP_PACK_OUT`
+  - `src/lib/novel/kernel/step0-ab-calibration.real-llm.spec.ts` — 需 `STEP0_REAL_LLM_KEY` + `STEP0_REAL_LLM_BASE`（可选 `STEP0_REAL_LLM_MODEL`）；注意 `.env.test.local` 若含 STEP0 凭证则默认跑批中实际运行
   - 设置对应 env 即可激活该块（烧真实 LLM token / 真实 fs 写盘，CI 默认不触发）
 - **测试覆盖率**：`test:mocks` **不采集覆盖率**，覆盖率须显式跑 `npm run test:coverage`（通过 `scripts/run-coverage.mjs` 分片执行并单独串联 `graph-view.spec.tsx` 与串行扫描用例，汇总合并 V8 覆盖率；回归棘轮入口为 `npm run test:coverage:ratchet`，对照 `scripts/coverage-baseline.json`）；统计范围（`include`/`exclude` 白名单）与 statements/branches/functions/lines 四维阈值以 `vite.config.ts` 的 `test.coverage` 为唯一真源，本文件不复制阈值数字、也不声明任何当前实测覆盖率；新增源码须同步补齐测试或如实登记于 `docs/unreachable-branch-ledger.md`。
 - **类型检查**：`npm run typecheck`（= `tsc --build --force --pretty`）须零错误；**禁止裸 `tsc --noEmit`**——根 tsconfig 为纯 references 结构（`files: []`），裸 `--noEmit` 是空操作假阴性。
@@ -909,7 +904,7 @@ npm run build:github-release
 - **评测基线门（v2.6.3+）**：交付了双轨评测基线门，二者语义独立、不可互相替代：
   - **B 门（synthetic 合成基线）**：`npm run eval:baseline` —— 跑 `scripts/eval-baseline.mjs`，合成语料机械回归对照；预期 `PASS → ESTABLISHED → PASS`。合成基线合法留存作为机械回归基准。
   - **C 门（real 真实语料基线）**：`npm run eval:l3` —— 8 人真实语料 / 6 章 / 80 gold，真实 ContextPack + 同步 L3 连续性引擎聚合；预期 `2 / 2 PASS`。real 基线由本门独立承接，与 vitest 主跑互不混计（real-llm 用例由命名排除表自动跳过）。语料缺失场景（如跨书 crossbook_leak）显式 `SKIP + 告警`，绝不静默 PASS。
-  - 快照修复后冻结 digest `3d51e1ad0cb2`（`src/lib/novel/eval/fixtures/frozen/3d51e1ad0cb2/`），degraded 章节 5→0、OO 221→0；快照为追加式不删，digest 一经冻结不可变。
+  - 快照修复后冻结 digest `3d51e1ad0cb2`（`eval-harness/novel-eval/fixtures/frozen/3d51e1ad0cb2/`），degraded 章节 5→0、OO 221→0；快照为追加式不删，digest 一经冻结不可变。
 
 ---
 

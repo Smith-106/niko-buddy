@@ -24,7 +24,7 @@ import type {
   BatchExtractQueueState,
   BatchExtractScopeMode,
   SnapshotScanResult,
-} from "@/lib/novel/snapshot-scanner"
+} from "@/lib/novel/memory"
 import {
   commitRenamePageCore,
   deleteFolderCore,
@@ -883,7 +883,7 @@ function useBatchExtractScanEffect(params: UseBatchExtractScanEffectParams) {
     void (async () => {
       let scanner: SnapshotScannerModule | undefined
       try {
-        scanner = await import("@/lib/novel/snapshot-scanner")
+        scanner = await import("@/lib/novel/memory")
         const restored = await restoreBatchExtractQueue(projectPath)
         if (cancelled) return
         setQueue(restored)

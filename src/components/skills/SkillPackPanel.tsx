@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { NBSKILL_PACK_EXTENSION, SKILL_BUNDLE_TRUST_REVIEWED, TRUST_LEVELS, buildPack, canExportDeclarativeSkillMd, exportDeclarativeSkillMd, importNbskillPack, listInstalledSkillBundles, mayEnterCanonTruth, serializePack, setSkillBundleReviewStatus } from "@/lib/novel"
+import { NBSKILL_PACK_EXTENSION, buildPack, importNbskillPack, serializePack } from "@/lib/novel/export-kit"
+import { TRUST_LEVELS, mayEnterCanonTruth } from "@/lib/novel/governance"
+import { SKILL_BUNDLE_TRUST_REVIEWED, canExportDeclarativeSkillMd, exportDeclarativeSkillMd, listInstalledSkillBundles, setSkillBundleReviewStatus } from "@/lib/novel/skills"
 import type { ImportResult, PackExportWarning, PackValidationCode } from "@/lib/novel/export-kit"
 import type { TrustLevel } from "@/lib/novel/governance"
-import type { SkillBundleInstalledEntry, UserSkill } from "@/lib/novel/skills"
+import type { SkillBundleInstalledEntry, TrustedPublisherKey, UserSkill } from "@/lib/novel/skills"
 import { isTauri, pickDirectory } from "@/lib/platform";
 import { logger, toErrorMessage } from "@/lib/utils";
+import { SkillTrustedPublishersSection } from "./SkillTrustedPublishersSection";
 
 /**
  * 展示层文案键。
@@ -53,6 +56,8 @@ export interface SkillPackPanelProps {
   bundleRefreshToken?: number;
   /** 受控已安装技能包列表（测试或宿主直传时跳过挂载期 IPC 拉取）。 */
   installedBundles?: readonly SkillBundleInstalledEntry[];
+  /** 受控受信任发布者列表（测试或宿主直传时跳过挂载期 IPC 拉取）。 */
+  trustedPublishers?: readonly TrustedPublisherKey[];
   /** 可选导出目录选择器覆盖（测试或宿主注入）。 */
   onPickExportDir?: () => Promise<string | null>;
   /** 非 Tauri 环境的默认导出目录覆盖。 */
@@ -261,6 +266,44 @@ function SkillPackImportFeedback({ result }: { result: ImportResult | null }) {
   );
 }
 
+export function SkillSignatureBadge({
+  signatureStatus,
+  publisherVerified,
+  publisherId,
+  testId,
+}: {
+  signatureStatus?: string;
+  publisherVerified?: boolean;
+  publisherId?: string | null;
+  testId: string;
+}) {
+  const { t } = useTranslation();
+  const sigStatus = signatureStatus ?? "unsigned";
+  let text: string;
+  let className: string;
+  if (sigStatus === "verified_trusted" && publisherVerified) {
+    text = t("skillbundle.declarative.sigVerifiedTrusted", { publisher: publisherId ?? "" });
+    className = "rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-success-foreground";
+  } else if (sigStatus === "verified_untrusted_key") {
+    text = t("skillbundle.declarative.sigVerifiedUntrustedKey", { publisher: publisherId ?? "" });
+    className = "rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-warning-foreground";
+  } else if (sigStatus === "revoked") {
+    text = t("skillbundle.declarative.sigRevoked");
+    className = "rounded border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-destructive";
+  } else if (sigStatus === "invalid") {
+    text = t("skillbundle.declarative.sigInvalid");
+    className = "rounded border border-destructive/40 bg-destructive/10 px-1.5 py-0.5 text-destructive";
+  } else {
+    text = t("skillbundle.declarative.sigUnsigned");
+    className = "rounded border px-1.5 py-0.5 text-muted-foreground";
+  }
+  return (
+    <span data-testid={testId} className={className}>
+      {text}
+    </span>
+  );
+}
+
 function SkillBundleDeclarativeItem(props: {
   bundle: SkillBundleInstalledEntry;
   attested: boolean;
@@ -294,18 +337,26 @@ function SkillBundleDeclarativeItem(props: {
             {t("skillbundle.declarative.fileCount", { count: bundle.file_count })}
           </span>
         </div>
-        <span
-          data-testid={`skillbundle-trust-badge-${bundle.id}`}
-          className={
-            isReviewed
-              ? "rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-success-foreground"
-              : "rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-warning-foreground"
-          }
-        >
-          {isReviewed
-            ? t("skillbundle.declarative.trustReviewed")
-            : t("skillbundle.declarative.trustUntrusted")}
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <SkillSignatureBadge
+            signatureStatus={bundle.signature_status}
+            publisherVerified={bundle.publisher_verified}
+            publisherId={bundle.publisher_id}
+            testId={`skillbundle-sig-badge-${bundle.id}`}
+          />
+          <span
+            data-testid={`skillbundle-trust-badge-${bundle.id}`}
+            className={
+              isReviewed
+                ? "rounded border border-success/40 bg-success/10 px-1.5 py-0.5 text-success-foreground"
+                : "rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-warning-foreground"
+            }
+          >
+            {isReviewed
+              ? t("skillbundle.declarative.trustReviewed")
+              : t("skillbundle.declarative.trustUntrusted")}
+          </span>
+        </div>
       </div>
 
       {!isReviewed ? (
@@ -585,6 +636,7 @@ export function SkillPackPanel({
   projectPath,
   bundleRefreshToken,
   installedBundles,
+  trustedPublishers,
   onPickExportDir,
   defaultExportDir,
 }: SkillPackPanelProps) {
@@ -709,6 +761,13 @@ export function SkillPackPanel({
       <SkillPackImportFeedback result={result} />
 
       {showDeclarativeSection ? <SkillBundleDeclarativeSection state={declarativeState} /> : null}
+      {showDeclarativeSection || trustedPublishers !== undefined ? (
+        <SkillTrustedPublishersSection
+          bundleDestRoot={bundleDestRoot}
+          refreshToken={bundleRefreshToken}
+          initialPublishers={trustedPublishers}
+        />
+      ) : null}
     </section>
   );
 }

@@ -1470,11 +1470,13 @@ describe("installStateBridge", () => {
     const off = await installStateBridge()
     expect(tauriListen).toHaveBeenCalledWith("mcp:state-request", expect.any(Function))
     expect(off).toBe(unlisten)
-    await captured({ payload: { id: "r1", op: "schema" } })
-    expect(tauriInvoke).toHaveBeenCalledWith(
-      "mcp_state_respond",
-      expect.objectContaining({ id: "r1", ok: true, error: null }),
-    )
+    captured({ payload: { id: "r1", op: "schema" } })
+    await vi.waitFor(() => {
+      expect(tauriInvoke).toHaveBeenCalledWith(
+        "mcp_state_respond",
+        expect.objectContaining({ id: "r1", ok: true, error: null }),
+      )
+    })
     const arg = tauriInvoke.mock.calls[0][1] as { value: unknown[] }
     expect(Array.isArray(arg.value)).toBe(true)
     expect(arg.value.length).toBe(SETTINGS_CATALOG.length)
@@ -1482,11 +1484,13 @@ describe("installStateBridge", () => {
 
   it("缺 id 的请求回 error 响应", async () => {
     await installStateBridge()
-    await captured({ payload: { id: "", op: "schema" } })
-    expect(tauriInvoke).toHaveBeenCalledWith(
-      "mcp_state_respond",
-      expect.objectContaining({ id: "", ok: false }),
-    )
+    captured({ payload: { id: "", op: "schema" } })
+    await vi.waitFor(() => {
+      expect(tauriInvoke).toHaveBeenCalledWith(
+        "mcp_state_respond",
+        expect.objectContaining({ id: "", ok: false }),
+      )
+    })
   })
 
   it("回传失败时记日志而不抛", async () => {
@@ -1494,8 +1498,10 @@ describe("installStateBridge", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {})
     try {
       await installStateBridge()
-      await captured({ payload: { id: "r1", op: "schema" } })
-      expect(err).toHaveBeenCalledWith("[mcp-state-bridge] 回传响应失败", "rust gone")
+      captured({ payload: { id: "r1", op: "schema" } })
+      await vi.waitFor(() => {
+        expect(err).toHaveBeenCalledWith("[mcp-state-bridge] 回传响应失败", "rust gone")
+      })
       expect(err.mock.calls[0]?.[1]).not.toBeInstanceOf(Error)
     } finally {
       err.mockRestore()
@@ -1509,8 +1515,10 @@ describe("installStateBridge", () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {})
     try {
       await installStateBridge()
-      await captured({ payload: { id: "r1", op: "schema" } })
-      expect(err).toHaveBeenCalledTimes(1)
+      captured({ payload: { id: "r1", op: "schema" } })
+      await vi.waitFor(() => {
+        expect(err).toHaveBeenCalledTimes(1)
+      })
       const [prefix, detail] = err.mock.calls[0] ?? []
       expect(prefix).toBe("[mcp-state-bridge] 回传响应失败")
       expect(typeof detail).toBe("string")

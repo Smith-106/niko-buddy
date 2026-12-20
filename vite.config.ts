@@ -19,10 +19,11 @@ const pkgJson = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "packa
 
 // Vite 构建期拆分与预加载排除规则（同时兼容 POSIX `/` 与 Windows `\` 路径分隔符）
 const EXCLUDED_PRELOAD_CHUNK_RE =
-  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|canon|community-summary|thrill-echarts)[-.]/
+  /(?:^|[\\/])(?:milkdown-vendor|katex-vendor|graphology-vendor|xyflow-vendor|monaco-vendor|echarts-vendor|cytoscape-vendor|pinyin-vendor|canon|community-summary|thrill-echarts)[-.]/
 
 const REACT_VENDOR_RE = /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/
-const UI_CORE_VENDOR_RE = /[\\/]node_modules[\\/](?:clsx|tailwind-merge|zustand|i18next|react-i18next)[\\/]/
+const UI_CORE_VENDOR_RE =
+  /[\\/]node_modules[\\/](?:clsx|tailwind-merge|zustand|i18next|react-i18next|lucide-react|@tauri-apps)[\\/]/
 const MILKDOWN_VENDOR_RE = /[\\/]node_modules[\\/](?:@milkdown|prosemirror-[^\\/]+|@prosemirror)[\\/]/
 const KATEX_VENDOR_RE = /[\\/]node_modules[\\/](?:katex|remark-math|rehype-katex)[\\/]/
 const GRAPHOLOGY_VENDOR_RE = /[\\/]node_modules[\\/](?:@react-sigma|sigma|graphology(?:-[^\\/]+)?)[\\/]/
@@ -30,6 +31,7 @@ const XYFLOW_VENDOR_RE = /[\\/]node_modules[\\/](?:@xyflow)[\\/]/
 const MONACO_VENDOR_RE = /[\\/]node_modules[\\/](?:@monaco-editor|monaco-editor|state-local)[\\/]/
 const ECHARTS_VENDOR_RE = /[\\/]node_modules[\\/](?:echarts|zrender)[\\/]/
 const CYTOSCAPE_VENDOR_RE = /[\\/]node_modules[\\/](?:cytoscape(?:-[^\\/]+)?)[\\/]/
+const PINYIN_VENDOR_RE = /[\\/]node_modules[\\/]pinyin-pro[\\/]/
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
@@ -69,21 +71,27 @@ export default defineConfig(async () => ({
       },
     },
     rolldownOptions: {
+      preserveEntrySignatures: false as const,
       output: {
         // 使用 Rolldown 原生 codeSplitting + priority 优先级：
         // 高优先级 react-vendor (100) / ui-core-vendor (90) 防止底层库被吸入业务/重型 vendor，
         // 同时保持默认依赖归并避免跨 chunk 循环初始化（如 monaco-vendor <-> canon 导致 TDZ 崩溃）。
         codeSplitting: {
+          inlineChunks: {
+            maxSize: 192 * 1024,
+          },
           groups: [
+            { name: "preload-helper", test: /vite[\\/]preload-helper/, priority: 110, includeDependenciesRecursively: false },
             { name: "react-vendor", test: REACT_VENDOR_RE, priority: 100 },
-            { name: "ui-core-vendor", test: UI_CORE_VENDOR_RE, priority: 90 },
-            { name: "milkdown-vendor", test: MILKDOWN_VENDOR_RE, priority: 50 },
-            { name: "katex-vendor", test: KATEX_VENDOR_RE, priority: 50 },
-            { name: "graphology-vendor", test: GRAPHOLOGY_VENDOR_RE, priority: 50 },
-            { name: "xyflow-vendor", test: XYFLOW_VENDOR_RE, priority: 50 },
-            { name: "monaco-vendor", test: MONACO_VENDOR_RE, priority: 50 },
-            { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50 },
-            { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50 },
+            { name: "ui-core-vendor", test: UI_CORE_VENDOR_RE, priority: 90, includeDependenciesRecursively: false },
+            { name: "milkdown-vendor", test: MILKDOWN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "katex-vendor", test: KATEX_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "graphology-vendor", test: GRAPHOLOGY_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "xyflow-vendor", test: XYFLOW_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "monaco-vendor", test: MONACO_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "echarts-vendor", test: ECHARTS_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "cytoscape-vendor", test: CYTOSCAPE_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
+            { name: "pinyin-vendor", test: PINYIN_VENDOR_RE, priority: 50, includeDependenciesRecursively: false },
           ],
         },
       },
@@ -199,15 +207,12 @@ export default defineConfig(async () => ({
       reporter: ["text", "json-summary"],
       reportsDirectory: "coverage",
       thresholds: {
-        // 58 号 C 共识：100/100/100/100 结构性不可达（57A 实测 lines 82%）
-        // → 分层阈值：全局基线 + 核心写作主链高保护
-        // 注：vitest 支持对象 key 为 glob；此处保留全局四维基线，
-        //     核心模块高保护在政策文档中以定向测量命令执行
-        //
-        // 2026-11-07 棘轮门（用户裁决，覆盖率战役收口后）：四维贴近实测值设门，锁住战役成果，
-        // 任何维度回退即 exit 非零 —— 不再是「已知恒红」的战役期临时值。
-        // 历史不可达分支登记详见 docs/unreachable-branch-ledger.md。
-        // 下调仍受 58 号 C 共识约束：四维不得低于 80/75/80/80。
+        // 覆盖率门禁三层口径说明（诚实对齐，避免文档与配置语义冲突）：
+        // 1. 58 号 C 共识底线：全仓四维绝不得下调低于 80/75/80/80；
+        // 2. CI 日常防回退棘轮（权威硬门）：`npm run test:coverage:ratchet` 读取
+        //    `scripts/coverage-baseline.json`（只升不降，每次改动不得低于已锁定实测基线）；
+        // 3. 本处 `vite.config.ts` 阈值（99.9/97/99.5/99.9）：用于定向高保护战役收口目标上限；
+        //    历史不可达分支登记详见 `docs/unreachable-branch-ledger.md`。
         statements: 99.9,
         branches: 97,
         functions: 99.5,

@@ -6,12 +6,186 @@
 //! Ensures mid-archive failures (corrupted CRC, truncated stream, oversized entry,
 //! Windows file locks) leave the live project directory completely untouched.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
+pub(crate) struct Sha256WriteTap<'a, W: Write> {
+    inner: &'a mut W,
+    hasher: Sha256,
+}
+
+impl<'a, W: Write> Sha256WriteTap<'a, W> {
+    pub(crate) fn new(inner: &'a mut W) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    pub(crate) fn finish_hex(self) -> String {
+        format!("{:x}", self.hasher.finalize())
+    }
+}
+
+impl<W: Write> Write for Sha256WriteTap<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn verify_entry_sha256(
+    expected_hashes: Option<&BTreeMap<String, String>>,
+    entry_name: &str,
+    actual_hex: &str,
+) -> Result<(), String> {
+    let Some(map) = expected_hashes else {
+        return Ok(());
+    };
+    let Some(expected) = map.get(entry_name) else {
+        return Err(format!(
+            "安全拦截：备份条目 \"{entry_name}\" 未在 manifest.entry_sha256 中声明"
+        ));
+    };
+    if !expected.eq_ignore_ascii_case(actual_hex) {
+        return Err(format!(
+            "安全拦截：备份条目 \"{entry_name}\" SHA-256 完整性校验失败（期望 {expected}，实际 {actual_hex}）"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn stream_file_to_zip_bounded<W: Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
+    src_path: &Path,
+    zip_name: &str,
+    total_bytes: &mut u64,
+    entry_hashes: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let file = fs::File::open(src_path)
+        .map_err(|e| format!("打开文件失败 {}: {e}", src_path.display()))?;
+    let mut reader = std::io::Read::take(
+        std::io::BufReader::new(file),
+        super::backup::MAX_BACKUP_ENTRY_BYTES.saturating_add(1),
+    );
+    zip.start_file(zip_name, opts)
+        .map_err(|e| format!("创建 zip 文件条目失败: {e}"))?;
+    let mut tap = Sha256WriteTap::new(zip);
+    let copied = std::io::copy(&mut reader, &mut tap)
+        .map_err(|e| format!("写入 zip 失败: {e}"))?;
+    if copied > super::backup::MAX_BACKUP_ENTRY_BYTES {
+        return Err(format!(
+            "安全拦截：导出文件 \"{}\" 超过单文件大小上限 {} 字节",
+            zip_name,
+            super::backup::MAX_BACKUP_ENTRY_BYTES
+        ));
+    }
+    *total_bytes = total_bytes.saturating_add(copied);
+    if *total_bytes > super::backup::MAX_BACKUP_TOTAL_BYTES {
+        return Err(format!(
+            "安全拦截：备份导出总大小超过安全上限 {} 字节",
+            super::backup::MAX_BACKUP_TOTAL_BYTES
+        ));
+    }
+    entry_hashes.insert(zip_name.to_string(), tap.finish_hex());
+    Ok(())
+}
+
+pub(crate) fn peek_import_target_paths(params: &super::backup::ImportParams) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(ref projects) = params.projects {
+        for p in projects {
+            let trimmed = p.target_path.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    if matches!(params.strategy, super::backup::ImportStrategy::Full) {
+        if let Ok(file) = fs::File::open(Path::new(&params.zip_path)) {
+            if let Ok(mut archive) = zip::ZipArchive::new(file) {
+                if let Ok(Some(bytes)) = super::backup::extract_file_from_zip(
+                    &mut archive,
+                    "manifest.json",
+                    super::backup::MAX_BACKUP_METADATA_BYTES,
+                ) {
+                    if let Ok(manifest) = serde_json::from_slice::<super::backup::BackupManifest>(&bytes) {
+                        for p in manifest.projects {
+                            let trimmed = p.path.trim();
+                            if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
+                                out.push(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn collect_restore_targets(
+    params: &super::backup::ImportParams,
+    manifest_projects: &[super::backup::ProjectBackupInfo],
+) -> Vec<(String, String, String)> {
+    match &params.strategy {
+        super::backup::ImportStrategy::Full => manifest_projects
+            .iter()
+            .map(|p| (p.id.clone(), p.path.clone(), p.name.clone()))
+            .collect(),
+        super::backup::ImportStrategy::Selective => params
+            .projects
+            .as_ref()
+            .map(|ps| {
+                ps.iter()
+                    .map(|p| {
+                        let name = manifest_projects
+                            .iter()
+                            .find(|m| m.id == p.id)
+                            .map(|m| m.name.clone())
+                            .unwrap_or_else(|| "已恢复项目".to_string());
+                        (p.id.clone(), p.target_path.clone(), name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        super::backup::ImportStrategy::GlobalOnly => vec![],
+    }
+}
+
+pub(crate) fn parse_import_manifest(
+    manifest_bytes: Option<Vec<u8>>,
+    warnings: &mut Vec<String>,
+) -> Result<super::backup::BackupManifest, String> {
+    let bytes = manifest_bytes
+        .ok_or_else(|| "安全拦截：备份文件缺少 manifest.json，拒绝导入".to_string())?;
+    let manifest: super::backup::BackupManifest =
+        serde_json::from_slice(&bytes).map_err(|e| format!("解析 manifest.json 失败: {e}"))?;
+    if manifest.backup_version > 1 {
+        warnings.push(format!(
+            "备份版本 {} 可能不兼容当前版本",
+            manifest.backup_version
+        ));
+    }
+    Ok(manifest)
+}
+
 /// Stage all planned zip entries into `staging_files_root` before touching the live target.
+#[cfg(test)]
 pub(crate) fn stage_zip_entries_to_dir(
     archive: &mut zip::ZipArchive<fs::File>,
     planned: &[(String, PathBuf, bool)],
@@ -20,11 +194,36 @@ pub(crate) fn stage_zip_entries_to_dir(
     max_entry_bytes: u64,
     max_total_bytes: u64,
 ) -> Result<Vec<(PathBuf, PathBuf, bool)>, String> {
+    stage_zip_entries_to_dir_with_integrity(
+        archive,
+        planned,
+        canonical_target,
+        staging_files_root,
+        max_entry_bytes,
+        max_total_bytes,
+        None,
+    )
+}
+
+/// Stage all planned zip entries into `staging_files_root`, enforcing optional manifest SHA-256
+/// integrity checks on raw archive bytes and import-time credential sanitization for
+/// `.niko-buddy/*.json` / `.novel/*.json` before touching the live target.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_zip_entries_to_dir_with_integrity(
+    archive: &mut zip::ZipArchive<fs::File>,
+    planned: &[(String, PathBuf, bool)],
+    canonical_target: &Path,
+    staging_files_root: &Path,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+    expected_hashes: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<(PathBuf, PathBuf, bool)>, String> {
     fs::create_dir_all(staging_files_root)
         .map_err(|e| format!("创建导入暂存目录失败 {}: {e}", staging_files_root.display()))?;
 
     let mut total_bytes: u64 = 0;
     let mut staged = Vec::with_capacity(planned.len());
+    let mut seen_file_dests: HashSet<String> = HashSet::new();
 
     for (name, live_dest, is_dir_entry) in planned {
         crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, live_dest)
@@ -40,6 +239,14 @@ pub(crate) fn stage_zip_entries_to_dir(
                 .map_err(|e| format!("创建暂存目录失败 {}: {e}", staged_path.display()))?;
             staged.push((staged_path, live_dest.clone(), true));
             continue;
+        }
+
+        let norm_dest = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        if !seen_file_dests.insert(norm_dest) {
+            return Err(format!(
+                "安全拦截：备份包含重复或大小写冲突的目标文件条目 \"{}\"",
+                name
+            ));
         }
 
         if let Some(parent) = live_dest.parent() {
@@ -68,7 +275,9 @@ pub(crate) fn stage_zip_entries_to_dir(
         let mut out_file = fs::File::create(&staged_path)
             .map_err(|e| format!("创建暂存文件失败 {}: {e}", staged_path.display()))?;
         let mut limited = zip_file.take(limit.saturating_add(1));
-        let copy_res = std::io::copy(&mut limited, &mut out_file);
+        let mut tap = Sha256WriteTap::new(&mut out_file);
+        let copy_res = std::io::copy(&mut limited, &mut tap);
+        let actual_sha256 = tap.finish_hex();
         drop(out_file);
         let copied = match copy_res {
             Ok(n) => n,
@@ -84,11 +293,507 @@ pub(crate) fn stage_zip_entries_to_dir(
                 name
             ));
         }
+        if let Some(expected_map) = expected_hashes {
+            let Some(expected) = expected_map.get(name) else {
+                let _ = fs::remove_file(&staged_path);
+                return Err(format!(
+                    "安全拦截：备份条目 \"{}\" 未在 manifest.entry_sha256 中声明",
+                    name
+                ));
+            };
+            if !expected.eq_ignore_ascii_case(&actual_sha256) {
+                let _ = fs::remove_file(&staged_path);
+                return Err(format!(
+                    "安全拦截：备份条目 \"{}\" SHA-256 完整性校验失败（期望 {}，实际 {}）",
+                    name, expected, actual_sha256
+                ));
+            }
+        }
+        // 导入侧脱敏（D4.2）：对 `.niko-buddy/*.json(l)` / `.novel/*.json(l)` 强制 fail-closed 脱敏，
+        // 超限或 JSON/JSONL 损坏一律拒绝写入，杜绝凭据/proxyConfig 绕过脱敏落盘。
+        let is_project_json = super::backup::should_sanitize_project_config_json(name);
+        let is_project_jsonl = super::backup::should_sanitize_project_jsonl(name);
+        if is_project_json || is_project_jsonl {
+            if copied > super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES {
+                let _ = fs::remove_file(&staged_path);
+                return Err(format!(
+                    "安全拦截：导入配置文件 \"{}\" 超过脱敏体积上限 ({} > {} 字节)，拒绝未脱敏写入",
+                    name,
+                    copied,
+                    super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES
+                ));
+            }
+            let raw = fs::read(&staged_path).map_err(|e| {
+                let _ = fs::remove_file(&staged_path);
+                format!("读取导入暂存配置失败 {}: {e}", live_dest.display())
+            })?;
+            let sanitized = if is_project_jsonl {
+                super::backup_sanitize::sanitize_backup_jsonl_bytes(&raw, name)
+            } else {
+                super::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(&raw, name, true)
+            }
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&staged_path);
+            })?;
+            fs::write(&staged_path, sanitized).map_err(|e| {
+                let _ = fs::remove_file(&staged_path);
+                format!("写入导入脱敏暂存文件失败 {}: {e}", staged_path.display())
+            })?;
+        }
         total_bytes = total_bytes.saturating_add(copied);
         staged.push((staged_path, live_dest.clone(), false));
     }
 
     Ok(staged)
+}
+
+/// Rollback journal for a single committed project, enabling cross-project atomic rollback
+/// during multi-project `ImportStrategy::Full` commits.
+pub(crate) struct CommittedProjectJournal {
+    pub(crate) staging_root: PathBuf,
+    backups: Vec<(PathBuf, PathBuf)>,
+    created_files: Vec<PathBuf>,
+}
+
+impl CommittedProjectJournal {
+    pub(crate) fn rollback_and_cleanup(&self) -> Result<(), Vec<PathBuf>> {
+        let mut preserved: Vec<PathBuf> = Vec::new();
+        let mut preserved_set = HashSet::new();
+        for path in self.created_files.iter().rev() {
+            crate::commands::file_sync::mark_app_write_path(path);
+            if let Err(e) = fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    log::error!(
+                        "[backup] multi-project rollback remove created file failed ({}): {e}",
+                        path.display()
+                    );
+                    preserved.push(path.clone());
+                    preserved_set.insert(path.clone());
+                }
+            }
+            crate::commands::file_sync::mark_app_write_path(path);
+        }
+        for (live_dest, bak) in self.backups.iter().rev() {
+            crate::commands::file_sync::mark_app_write_path(live_dest);
+            if let Err(e) = fs::rename(bak, live_dest) {
+                log::error!(
+                    "[backup] multi-project rollback restore failed ({} -> {}): {e}",
+                    bak.display(),
+                    live_dest.display()
+                );
+                preserved.push(bak.clone());
+                preserved_set.insert(bak.clone());
+            }
+            crate::commands::file_sync::mark_app_write_path(live_dest);
+        }
+        if preserved_set.is_empty() {
+            let _ = fs::remove_dir_all(&self.staging_root);
+            Ok(())
+        } else {
+            Err(preserved)
+        }
+    }
+
+    pub(crate) fn finalize_cleanup(&self) {
+        let _ = fs::remove_dir_all(&self.staging_root);
+    }
+}
+
+pub(crate) struct PreparedGlobalBackup {
+    app_state: Option<serde_json::Value>,
+    app_state_serialized: Option<String>,
+    local_storage_data: Option<serde_json::Value>,
+}
+
+pub(crate) fn stage_global_backup_data_with_integrity(
+    archive: &mut zip::ZipArchive<fs::File>,
+    expected_hashes: Option<&BTreeMap<String, String>>,
+) -> Result<PreparedGlobalBackup, String> {
+    let mut app_state = None;
+    let mut app_state_serialized = None;
+    if let Some(state_bytes) = super::backup::extract_file_from_zip(
+        archive,
+        "global/app-state.json",
+        super::backup::MAX_BACKUP_METADATA_BYTES,
+    )? {
+        verify_entry_sha256(
+            expected_hashes,
+            "global/app-state.json",
+            &sha256_hex(&state_bytes),
+        )?;
+        let mut state_json: serde_json::Value = serde_json::from_slice(&state_bytes)
+            .map_err(|e| format!("解析 app-state.json 失败: {e}"))?;
+        let obj = state_json
+            .as_object_mut()
+            .ok_or_else(|| "app-state.json 格式错误，应为 JSON 对象".to_string())?;
+        obj.remove("proxyConfig");
+        obj.remove("proxy_config");
+        super::backup_sanitize::sanitize_backup_json(&mut state_json);
+        let state_str = serde_json::to_string_pretty(&state_json)
+            .map_err(|e| format!("序列化 app-state 失败: {e}"))?;
+        app_state = Some(state_json);
+        app_state_serialized = Some(state_str);
+    }
+
+    let mut local_storage_data = None;
+    if let Some(ls_bytes) = super::backup::extract_file_from_zip(
+        archive,
+        "global/local-storage.json",
+        super::backup::MAX_BACKUP_METADATA_BYTES,
+    )? {
+        verify_entry_sha256(
+            expected_hashes,
+            "global/local-storage.json",
+            &sha256_hex(&ls_bytes),
+        )?;
+        let mut ls_json: serde_json::Value = serde_json::from_slice(&ls_bytes)
+            .map_err(|e| format!("解析 local-storage.json 失败: {e}"))?;
+        if let Some(obj) = ls_json.as_object_mut() {
+            obj.remove("proxyConfig");
+            obj.remove("proxy_config");
+        }
+        super::backup_sanitize::sanitize_local_storage_value(&mut ls_json);
+        local_storage_data = Some(ls_json);
+    }
+
+    Ok(PreparedGlobalBackup {
+        app_state,
+        app_state_serialized,
+        local_storage_data,
+    })
+}
+
+pub(crate) fn commit_global_backup_data<F: Fn(&super::backup::BackupProgressPayload)>(
+    prepared: PreparedGlobalBackup,
+    app_state_dir: &Path,
+    on_progress: &F,
+) -> Result<(Option<serde_json::Value>, Option<serde_json::Value>), String> {
+    on_progress(&super::backup::BackupProgressPayload {
+        operation: "import".into(),
+        stage: "restoring".into(),
+        current: 0,
+        total: 1,
+        message: "正在恢复全局配置...".into(),
+    });
+    if let Some(state_str) = prepared.app_state_serialized {
+        fs::create_dir_all(app_state_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+        let state_path = app_state_dir.join("app-state.json");
+        super::backup::assert_path_chain_has_no_symlink(&state_path, "应用状态文件")?;
+        crate::mcp_server::acl::write_restricted_file_atomic(&state_path, state_str.as_bytes())
+            .map_err(|e| format!("写入 app-state.json 失败: {e}"))?;
+    }
+    Ok((prepared.app_state, prepared.local_storage_data))
+}
+
+pub(crate) struct PreparedProjectStaging {
+    pub(crate) canonical_target: PathBuf,
+    pub(crate) staging_root: PathBuf,
+    pub(crate) staging_backup_root: PathBuf,
+    pub(crate) staged: Vec<(PathBuf, PathBuf, bool)>,
+}
+
+pub(crate) fn prepare_project_staging_from_zip(
+    archive: &mut zip::ZipArchive<fs::File>,
+    zip_prefix: &str,
+    target_dir: &Path,
+    expected_hashes: Option<&BTreeMap<String, String>>,
+) -> Result<Option<PreparedProjectStaging>, String> {
+    if archive.len() > super::backup::MAX_BACKUP_ENTRIES {
+        return Err(format!(
+            "安全拦截：备份归档包含 {} 个条目，超过安全上限 {}",
+            archive.len(),
+            super::backup::MAX_BACKUP_ENTRIES
+        ));
+    }
+    super::backup::assert_path_chain_has_no_symlink(target_dir, "恢复目标目录")?;
+
+    let names: Vec<String> = archive
+        .file_names()
+        .map(|res| res.map(|s| s.into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("备份归档存在非法条目名，已拒绝恢复: {e}"))?
+        .into_iter()
+        .filter(|n| n.starts_with(zip_prefix))
+        .collect();
+
+    let canonical_target = target_dir
+        .canonicalize()
+        .map_err(|e| format!("无法解析目标目录: {e}"))?;
+
+    let mut planned = Vec::with_capacity(names.len());
+    for name in names {
+        if let Some((safe_dest, is_dir_entry)) =
+            super::backup::resolve_safe_zip_dest(&canonical_target, &name, zip_prefix)?
+        {
+            planned.push((name, safe_dest, is_dir_entry));
+        }
+    }
+
+    if planned.is_empty() {
+        return Ok(None);
+    }
+
+    let staging_root = canonical_target.join(format!(
+        ".nb-import-staging-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let staging_files_root = staging_root.join("files");
+    let staging_backup_root = staging_root.join("backups");
+
+    // 阶段 1：先全部解压至同卷暂存目录并完成大小、SHA-256 完整性与凭据脱敏校验，失败时零污染现役目录。
+    let staged = match stage_zip_entries_to_dir_with_integrity(
+        archive,
+        &planned,
+        &canonical_target,
+        &staging_files_root,
+        super::backup::MAX_BACKUP_ENTRY_BYTES,
+        super::backup::MAX_BACKUP_TOTAL_BYTES,
+        expected_hashes,
+    ) {
+        Ok(items) => items,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(e);
+        }
+    };
+
+    Ok(Some(PreparedProjectStaging {
+        canonical_target,
+        staging_root,
+        staging_backup_root,
+        staged,
+    }))
+}
+
+pub(crate) type RestoredProjectsBatch = (
+    Vec<super::backup::ProjectRestoreResult>,
+    Vec<(PathBuf, String)>,
+    Vec<CommittedProjectJournal>,
+);
+
+pub(crate) fn restore_projects_from_zip<F: Fn(&super::backup::BackupProgressPayload)>(
+    archive: &mut zip::ZipArchive<fs::File>,
+    restore_targets: &[(String, String, String)],
+    expected_hashes: Option<&BTreeMap<String, String>>,
+    atomic_all_or_nothing: bool,
+    on_progress: &F,
+) -> Result<RestoredProjectsBatch, String> {
+    if atomic_all_or_nothing && !restore_targets.is_empty() {
+        return restore_projects_two_phase_atomic(
+            archive,
+            restore_targets,
+            expected_hashes,
+            on_progress,
+        );
+    }
+
+    let mut project_results = Vec::new();
+    let mut extracted_for_migration = Vec::new();
+    let total = restore_targets.len().max(1);
+
+    for (idx, (project_id, target_path, project_name)) in restore_targets.iter().enumerate() {
+        on_progress(&super::backup::BackupProgressPayload {
+            operation: "import".into(),
+            stage: "restoring".into(),
+            current: idx + 1,
+            total,
+            message: format!("正在恢复项目: {}", project_name),
+        });
+
+        let zip_prefix = format!("projects/{}/", project_id);
+        let target = super::backup::validate_and_prepare_restore_target(target_path)?;
+        match super::backup::extract_dir_from_zip_with_integrity(
+            archive,
+            &zip_prefix,
+            &target,
+            expected_hashes,
+        ) {
+            Ok(_count) => {
+                extracted_for_migration.push((target, project_name.clone()));
+                project_results.push(super::backup::ProjectRestoreResult {
+                    id: project_id.clone(),
+                    path: target_path.clone(),
+                    name: project_name.clone(),
+                    success: true,
+                    error: None,
+                });
+            }
+            Err(e) => {
+                project_results.push(super::backup::ProjectRestoreResult {
+                    id: project_id.clone(),
+                    path: target_path.clone(),
+                    name: project_name.clone(),
+                    success: false,
+                    error: Some(e),
+                });
+            }
+        }
+    }
+
+    Ok((project_results, extracted_for_migration, Vec::new()))
+}
+
+fn cleanup_staged_batch(staged_batch: &[(usize, PathBuf, Option<PreparedProjectStaging>)]) {
+    for (_, _, prep) in staged_batch {
+        if let Some(p) = prep {
+            let _ = fs::remove_dir_all(&p.staging_root);
+        }
+    }
+}
+
+/// D4.2 多项目 `ImportStrategy::Full` 两阶段原子提交：
+/// Phase 1 将全部项目解压至各自暂存目录并完成路径/SHA-256/脱敏校验，任一失败即清理全部暂存、零污染现役目录；
+/// Phase 2 逐项提交并保留回滚日志，任一失败自动回滚此前已提交项目；成功时将日志交由调用方在全局配置落盘后再清理。
+fn restore_projects_two_phase_atomic<F: Fn(&super::backup::BackupProgressPayload)>(
+    archive: &mut zip::ZipArchive<fs::File>,
+    restore_targets: &[(String, String, String)],
+    expected_hashes: Option<&BTreeMap<String, String>>,
+    on_progress: &F,
+) -> Result<RestoredProjectsBatch, String> {
+    let total = restore_targets.len().max(1);
+    let mut staged_batch: Vec<(usize, PathBuf, Option<PreparedProjectStaging>)> = Vec::new();
+    let mut failed_stage: Option<(usize, String)> = None;
+
+    for (idx, (project_id, target_path, project_name)) in restore_targets.iter().enumerate() {
+        on_progress(&super::backup::BackupProgressPayload {
+            operation: "import".into(),
+            stage: "restoring".into(),
+            current: idx + 1,
+            total,
+            message: format!("正在暂存校验项目: {}", project_name),
+        });
+        let zip_prefix = format!("projects/{}/", project_id);
+        let target = match super::backup::validate_and_prepare_restore_target(target_path) {
+            Ok(t) => t,
+            Err(e) => {
+                cleanup_staged_batch(&staged_batch);
+                return Err(e);
+            }
+        };
+        match prepare_project_staging_from_zip(archive, &zip_prefix, &target, expected_hashes) {
+            Ok(prep) => staged_batch.push((idx, target, prep)),
+            Err(e) => {
+                failed_stage = Some((idx, e));
+                break;
+            }
+        }
+    }
+
+    if let Some((fail_idx, fail_err)) = failed_stage {
+        cleanup_staged_batch(&staged_batch);
+        let results = restore_targets
+            .iter()
+            .enumerate()
+            .map(|(idx, (id, path, name))| super::backup::ProjectRestoreResult {
+                id: id.clone(),
+                path: path.clone(),
+                name: name.clone(),
+                success: false,
+                error: Some(if idx == fail_idx {
+                    fail_err.clone()
+                } else {
+                    "因多项目批量恢复校验失败已整体中止，未改动现役目录".to_string()
+                }),
+            })
+            .collect();
+        return Ok((results, Vec::new(), Vec::new()));
+    }
+
+    let mut committed_journals: Vec<CommittedProjectJournal> = Vec::new();
+    let mut extracted_for_migration = Vec::new();
+    let mut failed_commit: Option<(usize, String, Vec<PathBuf>)> = None;
+
+    for (idx, target, prep_opt) in &staged_batch {
+        if let Some(prep) = prep_opt {
+            match commit_staged_entries_with_journal(
+                &prep.canonical_target,
+                &prep.staging_root,
+                &prep.staging_backup_root,
+                &prep.staged,
+            ) {
+                Ok((_written, journal)) => {
+                    committed_journals.push(journal);
+                    extracted_for_migration.push((target.clone(), restore_targets[*idx].2.clone()));
+                }
+                Err((err_msg, preserved)) => {
+                    failed_commit = Some((*idx, err_msg, preserved));
+                    break;
+                }
+            }
+        } else {
+            extracted_for_migration.push((target.clone(), restore_targets[*idx].2.clone()));
+        }
+    }
+
+    if let Some((fail_idx, fail_err, failed_preserved)) = failed_commit {
+        let mut rollback_preserved: Vec<String> = failed_preserved
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        for journal in committed_journals.iter().rev() {
+            if let Err(preserved) = journal.rollback_and_cleanup() {
+                rollback_preserved.extend(preserved.into_iter().map(|p| p.display().to_string()));
+            }
+        }
+        for (idx, _, prep_opt) in &staged_batch {
+            if let Some(prep) = prep_opt {
+                if *idx > fail_idx {
+                    let _ = fs::remove_dir_all(&prep.staging_root);
+                } else if *idx == fail_idx {
+                    let _ = fs::remove_dir_all(prep.staging_root.join("files"));
+                    if failed_preserved.is_empty() {
+                        let _ = fs::remove_dir_all(&prep.staging_root);
+                    }
+                }
+            }
+        }
+        let fail_err_with_preserved = if failed_preserved.is_empty() {
+            fail_err
+        } else {
+            let paths: Vec<String> = failed_preserved
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            format!("{fail_err}（保留备份路径：{}）", paths.join(", "))
+        };
+        let rollback_note = if rollback_preserved.is_empty() {
+            "因后续项目提交失败已事务回滚".to_string()
+        } else {
+            format!(
+                "因后续项目提交失败已尝试回滚，但部分备份保留于：{}",
+                rollback_preserved.join(", ")
+            )
+        };
+        let results = restore_targets
+            .iter()
+            .enumerate()
+            .map(|(idx, (id, path, name))| super::backup::ProjectRestoreResult {
+                id: id.clone(),
+                path: path.clone(),
+                name: name.clone(),
+                success: false,
+                error: Some(if idx == fail_idx {
+                    fail_err_with_preserved.clone()
+                } else {
+                    rollback_note.clone()
+                }),
+            })
+            .collect();
+        return Ok((results, Vec::new(), Vec::new()));
+    }
+
+    let results = restore_targets
+        .iter()
+        .map(|(id, path, name)| super::backup::ProjectRestoreResult {
+            id: id.clone(),
+            path: path.clone(),
+            name: name.clone(),
+            success: true,
+            error: None,
+        })
+        .collect();
+    Ok((results, extracted_for_migration, committed_journals))
 }
 
 /// Commit verified staged entries into `canonical_target`, rolling back backups on failure.
@@ -98,6 +803,40 @@ pub(crate) fn commit_staged_entries_with_rollback(
     backup_root: &Path,
     staged: &[(PathBuf, PathBuf, bool)],
 ) -> Result<usize, (String, Vec<PathBuf>)> {
+    let staging_root = backup_root
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| backup_root.to_path_buf());
+    commit_staged_entries_with_journal(canonical_target, &staging_root, backup_root, staged)
+        .map(|(written, _journal)| written)
+}
+
+/// Commit verified staged entries and return a [`CommittedProjectJournal`] so multi-project
+/// `Full` imports can roll back earlier committed projects if a later project fails.
+pub(crate) fn commit_staged_entries_with_journal(
+    canonical_target: &Path,
+    staging_root: &Path,
+    backup_root: &Path,
+    staged: &[(PathBuf, PathBuf, bool)],
+) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
+    let mut seen_file_dests: HashSet<String> = HashSet::new();
+    for (_, live_dest, is_dir_entry) in staged {
+        if !*is_dir_entry {
+            let norm = live_dest
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if !seen_file_dests.insert(norm) {
+                return Err((
+                    format!(
+                        "安全拦截：提交列表包含重复或大小写冲突的目标文件 {}",
+                        live_dest.display()
+                    ),
+                    vec![],
+                ));
+            }
+        }
+    }
     if let Err(e) = fs::create_dir_all(backup_root) {
         return Err((
             format!("创建回滚备份目录失败 {}: {e}", backup_root.display()),
@@ -203,7 +942,14 @@ pub(crate) fn commit_staged_entries_with_rollback(
         return Err((err_msg, preserved));
     }
 
-    Ok(written)
+    Ok((
+        written,
+        CommittedProjectJournal {
+            staging_root: staging_root.to_path_buf(),
+            backups,
+            created_files,
+        },
+    ))
 }
 
 #[cfg(test)]

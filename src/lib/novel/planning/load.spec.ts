@@ -21,8 +21,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 const povMock = vi.hoisted(() => ({ fail: false }))
 
-vi.mock("../character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../character-cognition")>()
+vi.mock("../character/character-cognition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../character/character-cognition")>()
   return {
     ...actual,
     resolveChapterPovCharacter: async (projectPath: string, chapterNumber: number) => {

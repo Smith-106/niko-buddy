@@ -9,7 +9,7 @@
  *       weekly-stable       同 ISO 周（周一为周首，UTC 时区）stable ≤ 1
  *       same-day-duplicate  同日 stable = 0
  *       thirty-day-stable   被审版本发布时间往前推 30 天内 stable ≤ 4
- *   - 资产：latest.json + 安装包 *.exe 必有同名 .sig；*_portable.exe 按设计无 sig。
+ *   - 资产：latest.json + 安装包 *.exe 必有同名 .sig；*_portable.zip（v2.37.0+，历史版本为 *_portable.exe）按设计无 sig。
  *   - 主干：被审版本 tag 必须是主干基准（默认探测 refs/remotes/smith/master → refs/remotes/origin/master，可用 --base-ref 覆盖）祖先（本地无 tag 或基准不可解析则 FAIL（fail-closed））。
  *   - 豁免：release-cadence-exemptions.json 登记且 scope 覆盖该规则的 tag 判通过，
  *     并打印豁免依据（RELEASING 要求用户明确批准 + 理由 + 范围）。
@@ -27,6 +27,9 @@ const DEFAULT_REPO = "Smith-106/niko-buddy"
 const EXEMPTIONS_PATH = join(ROOT, "release-cadence-exemptions.json")
 const DAY_MS = 24 * 60 * 60 * 1000
 const THIRTY_DAY_LIMIT = 4
+const SAME_DAY_TOTAL_STABLE_LIMIT = 2
+const PATCH_DAILY_LIMIT = 2
+const PATCH_SEVENTY_TWO_HOUR_LIMIT = 4
 const PATCH_THIRTY_DAY_LIMIT = 8
 
 /**
@@ -58,23 +61,43 @@ export function compareSemverTags(a, b) {
   return 0
 }
 
-/** 审计豁免登记表的历史体量与按规则分布（可见性治理，不静默隐藏）。 */
-export function auditExemptions(exemptions = [], releases = []) {
+/** 审计豁免登记表的历史体量、按规则分布与冻结上限（v2.48.0+ 禁止豁免膨胀）。 */
+export function auditExemptions(exemptions = [], releases = [], policy = null) {
   const stables = stableReleases(releases)
   const byRule = {}
+  const postFreezeTags = []
+  const freezeFrom = typeof policy?.freezeExemptionsFrom === "string" ? policy.freezeExemptionsFrom : null
   for (const ex of exemptions) {
     const scopes = Array.isArray(ex?.scope) && ex.scope.length > 0 ? ex.scope : ["all"]
     for (const rule of scopes) {
       byRule[rule] = (byRule[rule] ?? 0) + 1
     }
+    if (freezeFrom && typeof ex?.tag === "string" && compareSemverTags(ex.tag, freezeFrom) >= 0) {
+      postFreezeTags.push(ex.tag)
+    }
   }
   const uniqueTags = new Set(exemptions.map((e) => e?.tag).filter(Boolean))
+  const violations = []
+  if (
+    typeof policy?.frozenHistoricalExemptionCount === "number" &&
+    exemptions.length > policy.frozenHistoricalExemptionCount
+  ) {
+    violations.push(
+      `豁免登记表超出历史冻结上限：当前 ${exemptions.length} 条 > 冻结上限 ${policy.frozenHistoricalExemptionCount} 条`,
+    )
+  }
+  if (postFreezeTags.length > 0) {
+    violations.push(
+      `豁免登记表包含冻结线 ${freezeFrom} 及之后的标签：${postFreezeTags.join(", ")}`,
+    )
+  }
   return {
     totalEntries: exemptions.length,
     uniqueExemptedTags: uniqueTags.size,
     stableTotal: stables.length,
     exemptionRatio: stables.length > 0 ? Number((uniqueTags.size / stables.length).toFixed(4)) : 0,
     byRule,
+    violations,
   }
 }
 
@@ -143,6 +166,14 @@ export function evaluateTarget(releases, targetTag, exemptions = [], options = {
   const at = new Date(target.publishedAt)
   const tier = classifySemverRelease(targetTag)
   const patchFastTrack = shouldUsePatchFastTrack(targetTag, options)
+  const patchDailyLimit =
+    typeof options.policy?.patchDailyLimit === "number" && options.policy.patchDailyLimit > 0
+      ? options.policy.patchDailyLimit
+      : PATCH_DAILY_LIMIT
+  const patchSeventyTwoHourLimit =
+    typeof options.policy?.patchSeventyTwoHourLimit === "number" && options.policy.patchSeventyTwoHourLimit > 0
+      ? options.policy.patchSeventyTwoHourLimit
+      : PATCH_SEVENTY_TWO_HOUR_LIMIT
   const patchThirtyDayLimit =
     typeof options.policy?.patchThirtyDayLimit === "number" && options.policy.patchThirtyDayLimit > 0
       ? options.policy.patchThirtyDayLimit
@@ -173,6 +204,38 @@ export function evaluateTarget(releases, targetTag, exemptions = [], options = {
     return t >= windowStart && t <= at
   })
   if (patchFastTrack) {
+    const day = localDay(target.publishedAt)
+    const patchSameDay = stables.filter(
+      (r) => localDay(r.publishedAt) === day && classifySemverRelease(r.tagName) === "patch",
+    )
+    const sameDayTotal = stables.filter((r) => localDay(r.publishedAt) === day)
+    const sameDayTotalLimit =
+      typeof options.policy?.sameDayTotalStableLimit === "number" && options.policy.sameDayTotalStableLimit > 0
+        ? options.policy.sameDayTotalStableLimit
+        : SAME_DAY_TOTAL_STABLE_LIMIT
+    if (patchSameDay.length > patchDailyLimit) {
+      push(
+        "same-day-patch",
+        `${day} 当日 patch stable ${patchSameDay.length} 个（上限 ${patchDailyLimit}）：${patchSameDay.map((r) => r.tagName).join(", ")}`,
+      )
+    } else if (sameDayTotal.length > sameDayTotalLimit) {
+      push(
+        "same-day-total-stable",
+        `${day} 当日 stable 总计 ${sameDayTotal.length} 个（含 minor/major+patch，上限 ${sameDayTotalLimit}）：${sameDayTotal.map((r) => r.tagName).join(", ")}`,
+      )
+    }
+    const window72hStart = new Date(at.getTime() - 3 * DAY_MS)
+    const patchIn72h = stables.filter((r) => {
+      if (classifySemverRelease(r.tagName) !== "patch") return false
+      const t = new Date(r.publishedAt)
+      return t >= window72hStart && t <= at
+    })
+    if (patchIn72h.length > patchSeventyTwoHourLimit) {
+      push(
+        "seventy-two-hour-patch",
+        `发布前 72 小时 patch stable ${patchIn72h.length} 个（上限 ${patchSeventyTwoHourLimit}）：${patchIn72h.map((r) => r.tagName).join(", ")}`,
+      )
+    }
     const patchInWindow = inWindow.filter((r) => classifySemverRelease(r.tagName) === "patch")
     if (patchInWindow.length > patchThirtyDayLimit) {
       push(
@@ -253,6 +316,13 @@ export function evaluateLatestAssets(latest, assetNames, { allowPrerelease = fal
         if (!names.includes(expectedPortable)) {
           problems.push(`缺便携版资产 ${expectedPortable}`)
         }
+        if (requiresCrossPlatformAssets(latest.tagName)) {
+          for (const reqAsset of requiredCrossPlatformAssetList(version)) {
+            if (!names.includes(reqAsset)) {
+              problems.push(`缺跨平台发布资产 ${reqAsset}`)
+            }
+          }
+        }
       }
     }
   }
@@ -332,6 +402,29 @@ export function readDraftAssetPages(pages) {
   })
 }
 
+export const CROSS_PLATFORM_REQUIRED_AFTER_TAG = "v2.48.2"
+
+export function requiresCrossPlatformAssets(tagName) {
+  return typeof tagName === "string" && /^v\d+\.\d+\.\d+$/.test(tagName) && compareSemverTags(tagName, CROSS_PLATFORM_REQUIRED_AFTER_TAG) > 0
+}
+
+export function requiredCrossPlatformAssetList(version) {
+  return [
+    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz`,
+    `niko-buddy_${version}_macOS_AppleSilicon.app.tar.gz.sig`,
+    `niko-buddy_${version}_macOS_AppleSilicon.dmg`,
+    `niko-buddy_${version}_linux_X64.AppImage`,
+    `niko-buddy_${version}_linux_X64.AppImage.sig`,
+    `niko-buddy_${version}_linux_X64.deb`,
+    "SHA256SUMS.txt",
+    `niko-buddy_${version}_sbom.cdx.json`,
+  ]
+}
+
+export function allowedCrossPlatformAssetNames(version) {
+  return new Set(requiredCrossPlatformAssetList(version))
+}
+
 /** 模拟晋升未发布的 stable 草稿，不修改发行列表。 */
 export function evaluateDraftPromotion(
   releases,
@@ -351,10 +444,18 @@ export function evaluateDraftPromotion(
   }
   const version = targetTag.slice(1)
   const exe = `niko-buddy_${version}_windows_X64.exe`
-  const expected = ["latest.json", exe, `${exe}.sig`, expectedPortableAssetName(version)]
+  const baseExpected = ["latest.json", exe, `${exe}.sig`, expectedPortableAssetName(version)]
+  const crossAssets = requiredCrossPlatformAssetList(version)
+  const requireCrossPlatform = requiresCrossPlatformAssets(targetTag)
+  const expected = requireCrossPlatform ? [...baseExpected, ...crossAssets] : baseExpected
+  const allowedAll = new Set([...baseExpected, ...crossAssets])
   const names = assetNames ?? []
   const assetProblems = expected.filter((name) => !names.includes(name)).map((name) => `Missing ${name}`)
-  if (names.length !== expected.length && assetProblems.length === 0) assetProblems.push("Unexpected draft asset set")
+  const hasDuplicates = new Set(names).size !== names.length
+  const hasUnexpected = names.some((name) => !allowedAll.has(name))
+  if ((hasDuplicates || hasUnexpected) && assetProblems.length === 0) {
+    assetProblems.push("Unexpected draft asset set")
+  }
   const projected = releases.map((r) => (r === target ? { ...r, isDraft: false, publishedAt } : r))
   return { gate: evaluateTarget(projected, targetTag, exemptions, options), assetProblems }
 }
@@ -474,6 +575,7 @@ function parseArgs(argv) {
   return {
     repo: pick("--repo") ?? DEFAULT_REPO,
     tag: pick("--tag"),
+    simulateTag: pick("--simulate-tag"),
     baseRef: pick("--base-ref"),
     json: argv.includes("--json"),
     draftPromotion: argv.includes("--draft-promotion"),
@@ -498,7 +600,19 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
   } catch (err) {
     return emitEarlyError(2, err instanceof Error ? err.message : String(err))
   }
-  const { repo, tag, baseRef, json, draftPromotion } = args
+  const { repo, tag, simulateTag, baseRef, json, draftPromotion } = args
+  if (simulateTag && (tag || draftPromotion)) {
+    return emitEarlyError(2, "--simulate-tag cannot be combined with --tag or --draft-promotion", {
+      repo,
+      simulateTag,
+    })
+  }
+  if (simulateTag && !/^v\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(simulateTag)) {
+    return emitEarlyError(2, `--simulate-tag requires a valid SemVer tag vX.Y.Z[-pre] (got: ${simulateTag})`, {
+      repo,
+      simulateTag,
+    })
+  }
   if (draftPromotion && (!tag || !/^v\d+\.\d+\.\d+$/.test(tag) || repo !== DEFAULT_REPO)) {
     return emitEarlyError(2, "--draft-promotion requires a stable --tag vX.Y.Z for Smith-106/niko-buddy", {
       repo,
@@ -523,12 +637,12 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
     const msg = err instanceof Error ? err.message : String(err)
     return emitEarlyError(2, `[cadence] 无法读取 release 列表（${repo}）：${msg}`, {
       repo,
-      tag: tag ?? null,
+      tag: simulateTag ?? tag ?? null,
       draftPromotion,
     })
   }
 
-  const targetTag = tag ?? releases.find((r) => r.isLatest)?.tagName
+  const targetTag = simulateTag ?? tag ?? releases.find((r) => r.isLatest)?.tagName
   if (!targetTag) {
     return emitEarlyError(2, "[cadence] 找不到被审 release（无 Latest 且未指定 --tag）", {
       repo,
@@ -537,7 +651,25 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
     })
   }
   let target = releases.find((r) => r.tagName === targetTag) ?? null
-  if (!target && tag) {
+  if (simulateTag) {
+    if (target) {
+      return emitEarlyError(1, `[cadence] Simulated tag already exists as a release: ${simulateTag}`, {
+        repo,
+        tag: simulateTag,
+        simulateTag: true,
+      })
+    }
+    const simulatedNow = typeof options?.now === "string" ? options.now : new Date().toISOString()
+    const isPre = classifySemverRelease(simulateTag) === "prerelease"
+    target = {
+      tagName: simulateTag,
+      isDraft: false,
+      isPrerelease: isPre,
+      publishedAt: simulatedNow,
+      isLatest: false,
+    }
+    releases = [...releases, target]
+  } else if (!target && tag) {
     const fallback = lookupSingleReleaseByTag(repo, tag, {
       draftPromotion,
       latestTagName,
@@ -557,11 +689,14 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
     })
   }
   const { exemptions, policy } = readExemptions()
+  const exemptionAudit = auditExemptions(exemptions, releases, policy)
   let gate = evaluateTarget(releases, targetTag, exemptions, { policy })
   const history = auditHistory(releases)
 
   let assetProblems = []
-  if (draftPromotion) {
+  if (simulateTag) {
+    // 预发布模拟模式：release 尚未创建，跳过远端资产检查，仅校验节奏、豁免冻结与主干祖先关系。
+  } else if (draftPromotion) {
     const promotionTime = new Date().toISOString()
     // No asset lookup by draft tag; bind the asset read to the unpublished release ID.
     const candidate = evaluateDraftPromotion(releases, targetTag, [], promotionTime, exemptions, { policy })
@@ -600,7 +735,7 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
     trunkFailed = `${targetTag}: 本地无此 tag，主干校验失败`
   }
 
-  if (!trunkFailed && (draftPromotion ? !gate.missing : Boolean(target))) {
+  if (!trunkFailed && !simulateTag && (draftPromotion ? !gate.missing : Boolean(target))) {
     const ref = `refs/tags/${targetTag}`
     try {
       const localTag = run("git", ["rev-parse", "--verify", ref])
@@ -615,7 +750,7 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
 
   const real = gate.rules.filter((r) => !r.exempted)
   const exempted = gate.rules.filter((r) => r.exempted)
-  const failed = real.length + assetProblems.length + (trunkFailed ? 1 : 0)
+  const failed = real.length + assetProblems.length + (trunkFailed ? 1 : 0) + exemptionAudit.violations.length
 
   if (json) {
     console.log(JSON.stringify({
@@ -624,8 +759,10 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
       repo,
       tag: targetTag,
       draftPromotion,
+      simulated: Boolean(simulateTag),
       gate,
       history,
+      exemptionAudit,
       assetProblems,
       trunkWarnings,
       trunkFailed,
@@ -638,6 +775,7 @@ export function main(argv = process.argv.slice(2), run = sh, options = {}) {
     console.log(`[cadence] INFO 最近 stable：${history.recent.join(", ") || "无"}`)
     for (const r of exempted) console.log(`[cadence] EXEMPT ${r.rule} ${targetTag} -- ${r.reason ?? "已登记豁免"}（批准于 ${r.approvedAt ?? "?"}）`)
     for (const w of trunkWarnings) console.log(`[cadence] WARN ${w}`)
+    for (const v of exemptionAudit.violations) console.log(`[cadence] FAIL exemption-freeze -- ${v}`)
     for (const p of assetProblems) console.log(`[cadence] FAIL latest-assets ${targetTag} -- ${p}`)
     if (trunkFailed) console.log(`[cadence] FAIL trunk ${targetTag} -- ${trunkFailed}`)
     for (const r of real) console.log(`[cadence] FAIL ${r.rule} ${targetTag} -- ${r.detail}`)

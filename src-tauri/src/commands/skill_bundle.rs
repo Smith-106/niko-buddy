@@ -35,16 +35,141 @@
 //! `manifest_sha256` 之所以落在 **sidecar** 而非清单字段：清单无法自包含自身哈希
 //! （自引用不可能），sidecar 是既有 `write_checksum_sidecar` 的复用处。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use super::skill_bundle_declarative::export_declarative_skill_md_impl;
-use super::skill_bundle_installed::{list_installed_impl, mark_reviewed_impl};
-use super::skill_bundle_io::{export_impl, import_impl, verify_impl};
+use super::skill_bundle_installed::{list_installed_impl_with_trusted_dirs, mark_reviewed_impl};
+use super::skill_bundle_io::{
+    add_trusted_publisher_impl_with_dirs, export_impl, import_impl_with_trusted_dirs,
+    list_trusted_publishers_merged, revoke_trusted_publisher_impl_with_dirs,
+    verify_impl_with_trusted_dirs,
+};
+#[cfg(test)]
+use super::skill_bundle_io::{
+    add_trusted_publisher_impl, list_trusted_publishers_impl, revoke_trusted_publisher_impl,
+};
 
 use super::skill_bundle_manifest::{
     SkillBundleDeclarativeExportResult, SkillBundleExportResult, SkillBundleImportResult,
     SkillBundleInstalledEntry, SkillBundleReviewResult, SkillBundleVerifyResult,
+    TrustedPublisherKey,
 };
+
+fn require_host_trust_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("skill_bundle"))
+        .ok_or_else(|| {
+            "[skill_bundle] failed to resolve host app_data_dir for trusted publishers".to_string()
+        })
+}
+
+fn require_host_install_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join(".niko-buddy").join("user-assets"))
+        .ok_or_else(|| {
+            "[skill_bundle] failed to resolve host app_data_dir for user-assets install root"
+                .to_string()
+        })
+}
+
+fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String>), String> {
+    use std::path::Component;
+    let mut prefix: Option<String> = None;
+    let mut has_root = false;
+    let mut segs: Vec<String> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                prefix = Some(p.as_os_str().to_string_lossy().to_ascii_lowercase());
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(format!(
+                    "[skill_bundle] dest_root must not contain parent traversal ('..'): {}",
+                    path.display()
+                ));
+            }
+            Component::Normal(s) => {
+                let raw = s.to_string_lossy();
+                if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+                    return Err("[skill_bundle] dest_root contains control characters".to_string());
+                }
+                let normalized = if cfg!(windows) {
+                    raw.to_ascii_lowercase()
+                } else {
+                    raw.into_owned()
+                };
+                segs.push(normalized);
+            }
+        }
+    }
+    let root_key = match (prefix, has_root) {
+        (Some(p), true) => Some(format!("{p}/")),
+        (Some(p), false) => Some(p),
+        (None, true) => Some("/".to_string()),
+        (None, false) => None,
+    };
+    Ok((root_key, segs))
+}
+
+/// 将调用方传入的 `dest_root` 严格收口至宿主受控 `<app_data_dir>/.niko-buddy/user-assets` 根内。
+pub(crate) fn resolve_host_install_dest_root(
+    host_install_root: &Path,
+    requested_dest_root: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = requested_dest_root.trim();
+    if trimmed.is_empty() {
+        return Ok(host_install_root.to_path_buf());
+    }
+    let req_path = PathBuf::from(trimmed);
+    let (host_prefix, host_segs) = normalize_lexical_segments(host_install_root)?;
+    let (req_prefix, req_segs) = normalize_lexical_segments(&req_path)?;
+    if host_prefix != req_prefix
+        || req_segs.len() < host_segs.len()
+        || req_segs[..host_segs.len()] != host_segs[..]
+    {
+        return Err(format!(
+            "[skill_bundle] dest_root must stay inside host user-assets root ({}): rejected {}",
+            host_install_root.display(),
+            req_path.display()
+        ));
+    }
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(host_install_root, &req_path)
+        .map_err(|e| format!("[skill_bundle] symlink rejected in dest_root: {e}"))?;
+    Ok(req_path)
+}
+
+/// 将 `installed_dir`（用于人工复核/声明式导出）严格收口为宿主 `<app_data_dir>/.niko-buddy/user-assets` 的真子目录。
+pub(crate) fn resolve_host_installed_subdir(
+    host_install_root: &Path,
+    requested_installed_dir: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = requested_installed_dir.trim();
+    if trimmed.is_empty() {
+        return Err("[skill_bundle] installed_dir must not be empty".to_string());
+    }
+    let resolved = resolve_host_install_dest_root(host_install_root, trimmed)?;
+    let (_, host_segs) = normalize_lexical_segments(host_install_root)?;
+    let (_, req_segs) = normalize_lexical_segments(&resolved)?;
+    if req_segs.len() <= host_segs.len() {
+        return Err(format!(
+            "[skill_bundle] installed_dir must be a package subdirectory inside host user-assets root ({}): rejected {}",
+            host_install_root.display(),
+            resolved.display()
+        ));
+    }
+    Ok(resolved)
+}
 
 // ── 导出 ───────────────────────────────────────────────────────────────────
 
@@ -84,12 +209,17 @@ pub async fn skill_bundle_export(
 /// **不落任何持久产物**（staging 用后即删）。结构性失败经 `rejected` 上报而非 `Err`，
 /// 便于 UI 逐条展示拒绝原因。
 #[tauri::command]
-pub async fn skill_bundle_verify(bundle_path: String) -> Result<SkillBundleVerifyResult, String> {
+pub async fn skill_bundle_verify(
+    app: tauri::AppHandle,
+    bundle_path: String,
+    _dest_root: Option<String>,
+) -> Result<SkillBundleVerifyResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_verify", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let host_trust_dir = require_host_trust_dir(&app)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("skill_bundle_verify", || {
-                verify_impl(Path::new(&bundle_path))
+                verify_impl_with_trusted_dirs(Path::new(&bundle_path), &[host_trust_dir.as_path()])
             })
         })
         .await
@@ -110,15 +240,57 @@ pub async fn skill_bundle_verify(bundle_path: String) -> Result<SkillBundleVerif
 /// 直接失败，使「确认门」不是 UI 装饰而是机械约束。
 #[tauri::command]
 pub async fn skill_bundle_import(
+    app: tauri::AppHandle,
     bundle_path: String,
     dest_root: String,
     confirmed: bool,
 ) -> Result<SkillBundleImportResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let host_trust_dir = require_host_trust_dir(&app)?;
+        let host_install_root = require_host_install_root(&app)?;
+        let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
+        let pre_bundle = bundle_path.clone();
+        let pre_trust = host_trust_dir.clone();
+        let pre_verify = tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_import_preverify", || {
+                verify_impl_with_trusted_dirs(Path::new(&pre_bundle), &[pre_trust.as_path()])
+            })
+        })
+        .await
+        .map_err(|e| format!("[skill_bundle] import preverify join error: {e}"))??;
+        if !pre_verify.ok {
+            let reason = if pre_verify.rejected.is_empty() {
+                format!("signature_status={}", pre_verify.signature_status)
+            } else {
+                pre_verify.rejected.join("; ")
+            };
+            return Err(format!("[skill_bundle] pre-verify rejected bundle: {reason}"));
+        }
+        if pre_verify.signature_status != "verified_trusted" {
+            let bundle_label = pre_verify
+                .manifest
+                .as_ref()
+                .map(|m| format!("{}@{}", m.id, m.version))
+                .unwrap_or_else(|| bundle_path.clone());
+            confirm_trust_store_mutation_native(
+                &app,
+                "确认导入未受信任签名的技能包",
+                format!(
+                    "该技能包未通过本地受信任发布者 Ed25519 验签（状态：{}）：\n\n技能包: {}\n来源路径: {}\n\n仅在您明确信任此离线包内容时点击确定。",
+                    pre_verify.signature_status, bundle_label, bundle_path
+                ),
+            )
+            .await?;
+        }
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("skill_bundle_import", || {
-                import_impl(Path::new(&bundle_path), Path::new(&dest_root), confirmed)
+                import_impl_with_trusted_dirs(
+                    Path::new(&bundle_path),
+                    &safe_dest_root,
+                    confirmed,
+                    &[host_trust_dir.as_path()],
+                )
             })
         })
         .await
@@ -134,17 +306,165 @@ pub async fn skill_bundle_import(
 /// 否则一律返回 `untrusted`。
 #[tauri::command]
 pub async fn skill_bundle_list_installed(
+    app: tauri::AppHandle,
     dest_root: String,
 ) -> Result<Vec<SkillBundleInstalledEntry>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_list_installed", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let host_trust_dir = require_host_trust_dir(&app)?;
+        let host_install_root = require_host_install_root(&app)?;
+        let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
+        let safe_dest_str = safe_dest_root.to_string_lossy().into_owned();
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("skill_bundle_list_installed", || {
-                list_installed_impl(&dest_root)
+                list_installed_impl_with_trusted_dirs(&safe_dest_str, &[host_trust_dir.as_path()])
             })
         })
         .await
         .map_err(|e| format!("[skill_bundle] list_installed blocking task join error: {e}"))?
+    })
+    .await
+}
+
+/// 列出宿主受控目录中的受信任发布者 Ed25519 公钥列表。
+#[tauri::command]
+pub async fn skill_bundle_list_trusted_publishers(
+    app: tauri::AppHandle,
+    _dest_root: Option<String>,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::panic_guard::run_guarded_async("skill_bundle_list_trusted_publishers", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let host_trust_dir = require_host_trust_dir(&app)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_list_trusted_publishers", || {
+                list_trusted_publishers_merged(&[host_trust_dir.as_path()])
+            })
+        })
+        .await
+        .map_err(|e| {
+            format!("[skill_bundle] list_trusted_publishers blocking task join error: {e}")
+        })?
+    })
+    .await
+}
+
+async fn confirm_trust_store_mutation_native(
+    app: &tauri::AppHandle,
+    title: &str,
+    message: String,
+) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |approved| {
+            let _ = tx.send(approved);
+        });
+    if rx.await.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("[skill_bundle] user cancelled native trust-store confirmation".to_string())
+    }
+}
+
+/// 向宿主受控信任库登记或更新受信任发布者 Ed25519 公钥（`confirmed=true` + 原生警告弹窗双重门禁）。
+#[tauri::command]
+pub async fn skill_bundle_add_trusted_publisher(
+    app: tauri::AppHandle,
+    _dest_root: Option<String>,
+    publisher_id: String,
+    key_id: String,
+    public_key_base64: String,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if !confirmed {
+            return Err(
+                "[skill_bundle] human confirmation (confirmed=true) is required to trust a publisher key"
+                    .to_string(),
+            );
+        }
+        let trust_root = require_host_trust_dir(&app)?;
+        confirm_trust_store_mutation_native(
+            &app,
+            "确认登记受信任技能包发布者公钥",
+            format!(
+                "即将把发布者公钥写入本地受控信任库：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}\n\n仅在您核验过该发布者身份后点击确定。",
+                publisher_id.trim(),
+                key_id.trim(),
+                trust_root.display()
+            ),
+        )
+        .await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_add_trusted_publisher", || {
+                add_trusted_publisher_impl_with_dirs(
+                    &trust_root,
+                    &[trust_root.as_path()],
+                    TrustedPublisherKey {
+                        publisher_id,
+                        key_id,
+                        public_key_base64,
+                        revoked: false,
+                    },
+                    confirmed,
+                )
+            })
+        })
+        .await
+        .map_err(|e| {
+            format!("[skill_bundle] add_trusted_publisher blocking task join error: {e}")
+        })?
+    })
+    .await
+}
+
+/// 离线吊销宿主受控信任库中的指定发布者 Ed25519 公钥（`confirmed=true` + 原生警告弹窗双重门禁）。
+#[tauri::command]
+pub async fn skill_bundle_revoke_trusted_publisher(
+    app: tauri::AppHandle,
+    _dest_root: Option<String>,
+    publisher_id: String,
+    key_id: String,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if !confirmed {
+            return Err(
+                "[skill_bundle] human confirmation (confirmed=true) is required to revoke a publisher key"
+                    .to_string(),
+            );
+        }
+        let trust_root = require_host_trust_dir(&app)?;
+        confirm_trust_store_mutation_native(
+            &app,
+            "确认吊销技能包发布者公钥",
+            format!(
+                "即将永久吊销以下发布者公钥（吊销后不可重新启用同一 key_id）：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}",
+                publisher_id.trim(),
+                key_id.trim(),
+                trust_root.display()
+            ),
+        )
+        .await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("skill_bundle_revoke_trusted_publisher", || {
+                revoke_trusted_publisher_impl_with_dirs(
+                    &[trust_root.as_path()],
+                    &publisher_id,
+                    &key_id,
+                    confirmed,
+                )
+            })
+        })
+        .await
+        .map_err(|e| {
+            format!("[skill_bundle] revoke_trusted_publisher blocking task join error: {e}")
+        })?
     })
     .await
 }
@@ -159,6 +479,7 @@ pub async fn skill_bundle_list_installed(
 /// - `reviewed == false` 时删除收据并恢复 `untrusted`。
 #[tauri::command]
 pub async fn skill_bundle_mark_reviewed(
+    app: tauri::AppHandle,
     installed_dir: String,
     reviewed: bool,
     confirmed: bool,
@@ -166,10 +487,14 @@ pub async fn skill_bundle_mark_reviewed(
 ) -> Result<SkillBundleReviewResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_mark_reviewed", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let host_install_root = require_host_install_root(&app)?;
+        let scoped_installed_dir =
+            resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
+        let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("skill_bundle_mark_reviewed", || {
                 mark_reviewed_impl(
-                    &installed_dir,
+                    &scoped_installed_str,
                     reviewed,
                     confirmed,
                     reviewer_note.as_deref(),
@@ -191,6 +516,7 @@ pub async fn skill_bundle_mark_reviewed(
 /// - 同目录 staging + 原子 rename（`overwrite=true` 走 backup/swap/rollback），零残留、全程拒绝符号链接。
 #[tauri::command]
 pub async fn skill_bundle_export_declarative_skill_md(
+    app: tauri::AppHandle,
     installed_dir: String,
     dest_root: String,
     skill_id: Option<String>,
@@ -198,10 +524,14 @@ pub async fn skill_bundle_export_declarative_skill_md(
 ) -> Result<SkillBundleDeclarativeExportResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_export_declarative_skill_md", async move {
         crate::app_lock::require_unlocked_async().await?;
+        let host_install_root = require_host_install_root(&app)?;
+        let scoped_installed_dir =
+            resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
+        let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("skill_bundle_export_declarative_skill_md", || {
                 export_declarative_skill_md_impl(
-                    &installed_dir,
+                    &scoped_installed_str,
                     &dest_root,
                     skill_id.as_deref(),
                     overwrite.unwrap_or(false),
@@ -224,7 +554,10 @@ mod tests {
     use crate::canon::archive;
     use crate::canon::export::{parse_sidecar_checksum, write_checksum_sidecar};
     use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
-    use crate::commands::skill_bundle_io::{manifest_bytes, read_bundle_entries, unique_suffix};
+    use crate::commands::skill_bundle_installed::list_installed_impl;
+    use crate::commands::skill_bundle_io::{
+        import_impl, manifest_bytes, read_bundle_entries, unique_suffix, verify_impl,
+    };
     use crate::commands::skill_bundle_manifest::{
         is_allowed_name, is_executable_name, is_forbidden_declarative_entry, looks_like_sha256_hex,
         manifest_sha256_of, render_sanitized_skill_md, sanitize_skill_slug, validate_entry_name,
@@ -1438,103 +1771,99 @@ mod w28_coverage_tests {
         assert!(serde_json::to_value(&exported).is_ok());
         assert!(bundle.is_file());
 
-        // 2) skill_bundle_verify
-        let verified = skill_bundle_verify(bundle_str.clone())
-            .await
+        // 2) verify_impl_with_trusted_dirs
+        let verified = verify_impl_with_trusted_dirs(Path::new(&bundle_str), &[])
             .expect("verify command ok");
         assert!(verified.ok, "rejected={:?}", verified.rejected);
         assert!(serde_json::to_value(&verified).is_ok());
 
-        // 3) skill_bundle_import (unconfirmed denied, confirmed succeeds)
+        // 3) import_impl_with_trusted_dirs (unconfirmed denied, confirmed succeeds)
         let proj = TempDirGuard::new("proj");
         let asset_root = proj.path.join("user-assets");
         fs::create_dir_all(&asset_root).expect("mkdir user-assets");
         let asset_root_str = asset_root.to_string_lossy().to_string();
 
         assert!(
-            skill_bundle_import(bundle_str.clone(), asset_root_str.clone(), false)
-                .await
-                .is_err()
+            import_impl_with_trusted_dirs(Path::new(&bundle_str), &asset_root, false, &[]).is_err()
         );
-        let imported = skill_bundle_import(bundle_str.clone(), asset_root_str.clone(), true)
-            .await
+        let imported = import_impl_with_trusted_dirs(Path::new(&bundle_str), &asset_root, true, &[])
             .expect("confirmed import command ok");
         assert_eq!(imported.trust_level, "untrusted");
         assert!(serde_json::to_value(&imported).is_ok());
 
-        // 4) skill_bundle_list_installed (before review)
-        let installed = skill_bundle_list_installed(asset_root_str.clone())
-            .await
+        // 4) list_installed_impl_with_trusted_dirs (before review)
+        let installed = list_installed_impl_with_trusted_dirs(&asset_root_str, &[])
             .expect("list_installed command ok");
         assert_eq!(installed.len(), 1);
         assert_eq!(installed[0].trust_level, "untrusted");
+        assert_eq!(installed[0].signature_status, "unsigned");
+        assert!(!installed[0].publisher_verified);
         assert!(serde_json::to_value(&installed).is_ok());
 
-        // 5) skill_bundle_export_declarative_skill_md rejected while untrusted
+        // 5) export_declarative_skill_md_impl rejected while untrusted (with host installed_dir guard)
         let out_dir = TempDirGuard::new("out");
         let skills_out = out_dir.path.join(".agents").join("skills");
         let skills_out_str = skills_out.to_string_lossy().to_string();
-        assert!(skill_bundle_export_declarative_skill_md(
-            imported.installed_dir.clone(),
-            skills_out_str.clone(),
-            None,
-            None,
+        let scoped_installed = resolve_host_installed_subdir(
+            Path::new(&asset_root_str),
+            &imported.installed_dir,
         )
-        .await
+        .expect("installed_dir inside host user-assets root");
+        let scoped_installed_str = scoped_installed.to_string_lossy().to_string();
+        assert!(export_declarative_skill_md_impl(
+            &scoped_installed_str,
+            &skills_out_str,
+            None,
+            false,
+        )
         .is_err());
 
-        // 6) skill_bundle_mark_reviewed (unconfirmed denied, confirmed succeeds)
-        assert!(skill_bundle_mark_reviewed(
-            imported.installed_dir.clone(),
+        // 6) mark_reviewed_impl (unconfirmed denied, confirmed succeeds)
+        assert!(mark_reviewed_impl(
+            &scoped_installed_str,
             true,
             false,
-            Some("nope".to_string()),
+            Some("nope"),
         )
-        .await
         .is_err());
 
-        let reviewed = skill_bundle_mark_reviewed(
-            imported.installed_dir.clone(),
+        let reviewed = mark_reviewed_impl(
+            &scoped_installed_str,
             true,
             true,
-            Some("w28 verified".to_string()),
+            Some("w28 verified"),
         )
-        .await
-        .expect("mark_reviewed command ok");
+        .expect("mark_reviewed impl ok");
         assert!(reviewed.ok);
         assert_eq!(reviewed.trust_level, "reviewed");
         assert!(serde_json::to_value(&reviewed).is_ok());
 
-        // 7) skill_bundle_export_declarative_skill_md succeeds + overwrite=Some(true)
-        let decl = skill_bundle_export_declarative_skill_md(
-            imported.installed_dir.clone(),
-            skills_out_str.clone(),
+        // 7) export_declarative_skill_md_impl succeeds + overwrite=true
+        let decl = export_declarative_skill_md_impl(
+            &scoped_installed_str,
+            &skills_out_str,
             None,
-            Some(false),
+            false,
         )
-        .await
         .expect("declarative export ok");
         assert!(serde_json::to_value(&decl).is_ok());
         assert!(format!("{decl:?}").contains("demo-a"));
 
-        let decl_overwrite = skill_bundle_export_declarative_skill_md(
-            imported.installed_dir.clone(),
-            skills_out_str.clone(),
-            Some("demo-a".to_string()),
-            Some(true),
+        let decl_overwrite = export_declarative_skill_md_impl(
+            &scoped_installed_str,
+            &skills_out_str,
+            Some("demo-a"),
+            true,
         )
-        .await
         .expect("declarative overwrite ok");
         assert_eq!(decl_overwrite.exported_skill_name, "demo-a");
 
-        // 8) Revoke review via async wrapper and confirm untrusted again
-        let revoked = skill_bundle_mark_reviewed(imported.installed_dir.clone(), false, true, None)
-            .await
+        // 8) Revoke review and confirm untrusted again
+        let revoked = mark_reviewed_impl(&scoped_installed_str, false, true, None)
             .expect("revoke ok");
         assert_eq!(revoked.trust_level, "untrusted");
 
-        let after_revoke = skill_bundle_list_installed(asset_root_str)
-            .await
+        let after_revoke = list_installed_impl_with_trusted_dirs(&asset_root_str, &[])
             .expect("list after revoke");
         assert_eq!(after_revoke.len(), 1);
         assert_eq!(after_revoke[0].trust_level, "untrusted");
@@ -1550,7 +1879,156 @@ mod w28_coverage_tests {
                 .await
                 .is_err()
         );
-        assert!(skill_bundle_verify(outside.clone()).await.is_err());
-        assert!(skill_bundle_list_installed(outside).await.is_err());
+        assert!(verify_impl_with_trusted_dirs(Path::new(&outside), &[]).is_err());
+        assert!(list_installed_impl_with_trusted_dirs(&outside, &[]).is_err());
+
+        // 10) Wave 8C-1: trusted publisher CRUD lifecycle (unconfirmed rejected, add/list/revoke)
+        use base64::Engine as _;
+        let trust_root = proj.path.join("trust-store");
+        fs::create_dir_all(&trust_root).expect("mkdir trust-store");
+        let pub_b64 = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        let key_entry = TrustedPublisherKey {
+            publisher_id: "pub-alpha".to_string(),
+            key_id: "key-1".to_string(),
+            public_key_base64: pub_b64,
+            revoked: false,
+        };
+        assert!(add_trusted_publisher_impl(&trust_root, key_entry.clone(), false).is_err());
+        let added = add_trusted_publisher_impl(&trust_root, key_entry, true)
+            .expect("add trusted publisher");
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].publisher_id, "pub-alpha");
+        let listed = list_trusted_publishers_impl(&trust_root).expect("list trusted");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].key_id, "key-1");
+        assert!(!listed[0].revoked);
+        let after_del = revoke_trusted_publisher_impl(&trust_root, "pub-alpha", "key-1", true)
+            .expect("revoke trusted");
+        assert_eq!(after_del.len(), 1);
+        assert!(after_del[0].revoked);
+
+        // 11) D9.2: 吊销后的 publisher_id:key_id 不可通过再次 add 复活。
+        let resurrect_err = add_trusted_publisher_impl(
+            &trust_root,
+            TrustedPublisherKey {
+                publisher_id: "pub-alpha".to_string(),
+                key_id: "key-1".to_string(),
+                public_key_base64: base64::engine::general_purpose::STANDARD.encode([9u8; 32]),
+                revoked: false,
+            },
+            true,
+        )
+        .expect_err("revoked publisher key must not be resurrected");
+        assert!(
+            resurrect_err.contains("cannot re-add revoked"),
+            "{resurrect_err}"
+        );
+        let still_revoked = list_trusted_publishers_impl(&trust_root).expect("list after deny");
+        assert!(still_revoked[0].revoked);
+
+        // 12) D4.2: 大小写冲突重复 zip 条目必须 fail-closed 拒绝。
+        use std::io::Write as _;
+        let dup_zip = proj.path.join("case-dup.nbskill.zip");
+        {
+            let f = fs::File::create(&dup_zip).expect("create dup zip");
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("skills/demo/skill.md", opts).unwrap();
+            zw.write_all(b"a").unwrap();
+            zw.start_file("skills/demo/SKILL.MD", opts).unwrap();
+            zw.write_all(b"b").unwrap();
+            zw.finish().unwrap();
+        }
+        let dup_err = crate::commands::skill_bundle_io::read_bundle_entries(&dup_zip)
+            .expect_err("case-colliding duplicate rejected");
+        assert!(dup_err.contains("duplicate zip entry"), "{dup_err}");
+
+        // 13) D9.2: 宿主安装根边界校验（允许精确匹配/子目录/空串回退，拒绝越狱/前缀欺骗/..穿越）。
+        let host_root = proj.path.join(".niko-buddy").join("user-assets");
+        fs::create_dir_all(&host_root).expect("create host user-assets root");
+        assert_eq!(
+            resolve_host_install_dest_root(&host_root, "").unwrap(),
+            host_root
+        );
+        assert_eq!(
+            resolve_host_install_dest_root(&host_root, &host_root.to_string_lossy()).unwrap(),
+            host_root
+        );
+        let sub = host_root.join("packs");
+        assert_eq!(
+            resolve_host_install_dest_root(&host_root, &sub.to_string_lossy()).unwrap(),
+            sub
+        );
+        let sibling_spoof = proj.path.join(".niko-buddy").join("user-assets-evil");
+        assert!(
+            resolve_host_install_dest_root(&host_root, &sibling_spoof.to_string_lossy()).is_err(),
+            "sibling prefix spoof must be rejected"
+        );
+        let novel_drafts = proj.path.join(".novel").join("drafts");
+        assert!(
+            resolve_host_install_dest_root(&host_root, &novel_drafts.to_string_lossy()).is_err(),
+            ".novel/drafts must be rejected"
+        );
+        let traversal = format!("{}/../escape", host_root.to_string_lossy());
+        assert!(
+            resolve_host_install_dest_root(&host_root, &traversal).is_err(),
+            "parent traversal must be rejected"
+        );
+        let ctrl_nul = format!("{}/pack\0evil", host_root.to_string_lossy());
+        assert!(
+            resolve_host_install_dest_root(&host_root, &ctrl_nul).is_err(),
+            "NUL control char must be rejected"
+        );
+        let ctrl_nl = format!("{}/pack\nevil", host_root.to_string_lossy());
+        assert!(
+            resolve_host_install_dest_root(&host_root, &ctrl_nl).is_err(),
+            "newline control char must be rejected"
+        );
+
+        // 14) D9.2: installed_dir 必须严格为宿主 user-assets 真子目录（mark_reviewed / export_declarative 共享守卫）
+        assert!(resolve_host_installed_subdir(&host_root, "").is_err());
+        assert!(resolve_host_installed_subdir(&host_root, &host_root.to_string_lossy()).is_err());
+        let non_host_user_assets = proj.path.join("project-a").join("user-assets").join("pkg-1");
+        assert!(
+            resolve_host_installed_subdir(&host_root, &non_host_user_assets.to_string_lossy())
+                .is_err(),
+            "arbitrary non-host user-assets path must be rejected"
+        );
+        assert_eq!(
+            resolve_host_installed_subdir(&host_root, &sub.to_string_lossy()).unwrap(),
+            sub
+        );
+
+        // 15) D9.2: 宿主根内符号链接 / Windows 目录联接逃逸必须 fail-closed 拒绝
+        let outside_dir = proj.path.join("outside-target");
+        fs::create_dir_all(&outside_dir).expect("create outside target");
+        let link_path = host_root.join("linked_escape");
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link_path.to_string_lossy(),
+                    &outside_dir.to_string_lossy(),
+                ])
+                .status()
+                .expect("create windows junction");
+            assert!(status.success(), "mklink /J must succeed in temp dir");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_dir, &link_path).expect("create unix symlink");
+        }
+        let escaped_child = link_path.join("pkg");
+        assert!(
+            resolve_host_install_dest_root(&host_root, &escaped_child.to_string_lossy()).is_err(),
+            "symlink/junction escape inside host root must be rejected"
+        );
+        assert!(
+            resolve_host_installed_subdir(&host_root, &escaped_child.to_string_lossy()).is_err(),
+            "symlink/junction escape in installed_dir must be rejected"
+        );
     }
 }

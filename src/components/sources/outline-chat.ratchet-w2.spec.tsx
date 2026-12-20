@@ -145,13 +145,25 @@ vi.mock("@/lib/llm-stream", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
     finalizeStructuredMarkdownMessage: mocks.finalizeStructuredMarkdownMessage,
     repairMarkdownFormatWithAi: mocks.repairMarkdownFormatWithAi,
+  }
+})
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
+  return {
+    ...actual,
     runDeepOutlineGeneration: mocks.runDeepOutlineGeneration,
+  }
+})
+vi.mock("@/lib/novel/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools")>()
+  return {
+    ...actual,
     resolveNovelModel: mocks.resolveNovelModel,
   }
 })
@@ -166,13 +178,10 @@ vi.mock("@/lib/web-research", () => ({
   buildWebResearchContext: mocks.buildWebResearchContext,
 }))
 
-vi.mock("@/lib/novel/agent-parser", () => ({
+vi.mock("@/lib/novel/agent", () => ({
   detectEditIntent: mocks.detectEditIntent,
   buildAgentSystemSuffix: mocks.buildAgentSystemSuffix,
   parseAgentResponse: mocks.parseAgentResponse,
-}))
-
-vi.mock("@/lib/novel/agent-tools", () => ({
   readScopeFileContents: mocks.readScopeFileContents,
   applyFileEdits: mocks.applyFileEdits,
   undoFileEdit: mocks.undoFileEdit,

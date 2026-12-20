@@ -5,7 +5,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
 
 import { describe, expect, it, vi } from "vitest"
 import type { FileDiffModel } from "./diff-model"
-import type { PreWriteGateInput } from "../canon-pre-write-gate"
+import type { PreWriteGateInput } from "../canon/canon-pre-write-gate"
 import { BATCH_REPLACE_OP, GATE_CONFIRM_PREFIX, GATE_DENIED_PREFIX, previewBatchReplace, applyBatchReplace, isGateRequireConfirm, isGateDenied, isTransactionRolledBack, buildEdgesFromPlan, preflightCanonEdgeGate, isPlanBlockedByCanonGate } from "./plan-client"
 describe("plan-client.ts smoke", () => {
   it("exports BATCH_REPLACE_OP", () => {

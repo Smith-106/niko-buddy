@@ -54,9 +54,8 @@ export function DeAiBatchDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => {
-        /* v8 ignore next -- 受控 Dialog 不会以 true 回调 */
-        if (!next && !locked) onClose()
+      onOpenChange={() => {
+        if (!locked) onClose()
       }}
     >
       <DialogContent className="sm:max-w-2xl" showCloseButton={!locked}>

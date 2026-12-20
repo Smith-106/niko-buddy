@@ -162,8 +162,8 @@ vi.mock("@/lib/project-refresh", async (importOriginal) => {
     ...actual, refreshProjectState: mocks.refreshProjectState 
   }
 })
-vi.mock("@/lib/novel/agent-tools", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/agent-tools")>()
+vi.mock("@/lib/novel/agent", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/agent")>()
   return {
     ...actual, applyFileEdits: mocks.applyFileEdits, undoFileEdit: mocks.undoFileEdit,
   }

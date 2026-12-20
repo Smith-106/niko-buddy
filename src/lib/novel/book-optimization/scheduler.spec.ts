@@ -4,13 +4,16 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/types/app-config"
-import type { DeepChapterDecisionGates } from "../deep-chapter-decision-gates"
-import type { ChapterSnapshot, IngestResult } from "../chapter-ingest-types"
+import type { DeepChapterDecisionGates } from "../chapter/deep-chapter-decision-gates"
+import type { ChapterSnapshot, IngestResult } from "../chapter/chapter-ingest-types"
 
 const memFs = new Map<string, string>()
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
+  const writeFileAtomic = vi.fn(async (path: string, content: string) => {
+    memFs.set(path.replace(/\\/g, "/"), content)
+  })
   return {
     ...actual,
     readFile: vi.fn(async (path: string) => {
@@ -19,8 +22,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       if (val === undefined) throw new Error(`ENOENT: ${key}`)
       return val
     }),
-    writeFileAtomic: vi.fn(async (path: string, content: string) => {
-      memFs.set(path.replace(/\\/g, "/"), content)
+    writeFileAtomic,
+    writeFilesAtomic: vi.fn(async (files: Array<[string, string]>) => {
+      for (const [p, c] of files) await writeFileAtomic(p, c)
     }),
     writeFile: vi.fn(async (path: string, content: string) => {
       memFs.set(path.replace(/\\/g, "/"), content)

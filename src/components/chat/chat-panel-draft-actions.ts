@@ -3,23 +3,9 @@ import type { TFunction } from "i18next"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useChatStore, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  acceptDraftAndIngest,
-  buildManagedChapterDocument,
-  chapterMarkdownHasBody,
-  commitAcceptedDeepChapterDraft,
-  detectGeneratedTargetChapterNumber,
-  findChapterFileByNumber,
-  formatMemoryIngest,
-  formatPostAcceptAnalysisSummary,
-  getManagedDraftAdoptionGate,
-  invalidateChapterCache,
-  readManagedChapterForWrite,
-  rejectDeepChapterDraft,
-  requireManagedDeepChapterDraft,
-  rerunMainControlGates,
-  resolveChapterTitle,
-} from "@/lib/novel"
+import { buildManagedChapterDocument, chapterMarkdownHasBody, commitAcceptedDeepChapterDraft, detectGeneratedTargetChapterNumber, findChapterFileByNumber, invalidateChapterCache, readManagedChapterForWrite, resolveChapterTitle } from "@/lib/novel/chapter"
+import { getManagedDraftAdoptionGate, rejectDeepChapterDraft, requireManagedDeepChapterDraft, rerunMainControlGates } from "@/lib/novel/control-plane"
+import { acceptDraftAndIngest, formatMemoryIngest, formatPostAcceptAnalysisSummary } from "@/lib/novel/pipeline"
 import { normalizePath } from "@/lib/path-utils"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { getCopyableAssistantContent } from "@/lib/chat-copy-content"

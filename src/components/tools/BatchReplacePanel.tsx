@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { applyBatchReplace, buildCanonEdgeFilter, isGateDenied, isGateRequireConfirm, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace, queryCanonEdges } from "@/lib/novel"
+import { buildCanonEdgeFilter, queryCanonEdges } from "@/lib/novel/canon"
+import { applyBatchReplace, isGateDenied, isGateRequireConfirm, isTransactionRolledBack, preflightCanonEdgeGate, previewBatchReplace } from "@/lib/novel/review"
 import type { PreWriteGateCode } from "@/lib/novel/canon"
 import type { ReplaceRule } from "@/lib/novel/review"
-import { assessSafety, changedFilesOnly, summarize } from "@/lib/novel"
+import { assessSafety, changedFilesOnly, summarize } from "@/lib/novel/review"
 import type { DiffSummary, FileDiffModel, SafetyIssue, SafetyIssueCode } from "@/lib/novel/review"
 import { useWikiStore } from "@/stores/wiki-store";
 

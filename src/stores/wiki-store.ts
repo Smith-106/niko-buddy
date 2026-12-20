@@ -12,6 +12,8 @@ import { markProjectSessionActive } from "@/lib/project-reset-registry"
 import type { TrashItem } from "@/lib/trash"
 import { CHAT_DOCK_POSITION_KEY, FOCUS_MODE_KEY, OFFLINE_MODE_KEY, UI_FONT_SIZE_SCALE_KEY } from "./wiki-store-config"
 import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { hasUsableLlm } from "@/lib/has-usable-llm"
+import { recordOnboardingMilestone } from "@/lib/onboarding-funnel"
 import { DEFAULT_MULTIMODAL_CONCURRENCY, DEFAULT_OLLAMA_URL } from "@/lib/novel-config-defaults"
 
 import type { AppActiveView } from "@/types/app-config"
@@ -631,7 +633,12 @@ export const useWikiStore = create<WikiState>((set, get) => ({
   setGraphEdgeLabelsAlwaysVisible: (graphEdgeLabelsAlwaysVisible: boolean) => set({ graphEdgeLabelsAlwaysVisible }),
   setGraphStats: (graphStats) => set({ graphStats }),
   setRefreshGraph: (refreshGraph) => set({ refreshGraph }),
-  setLlmConfig: (llmConfig) => set({ llmConfig }),
+  setLlmConfig: (llmConfig) => {
+    set({ llmConfig })
+    if (hasUsableLlm(llmConfig)) {
+      recordOnboardingMilestone("llmConfiguredAt")
+    }
+  },
   setAiChatModel: (aiChatModel) => set({ aiChatModel }),
   setDefaultLlmModel: (defaultLlmModel) => set({ defaultLlmModel }),
   setProviderConfigs: (providerConfigs) => set({ providerConfigs }),

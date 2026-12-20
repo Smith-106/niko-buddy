@@ -85,7 +85,7 @@ pub(crate) fn read_zip_file_with_budget(
         .map_err(|e| format!("ZIP entry '{name}' is not valid UTF-8: {e}"))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn read_zip_file(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Option<String> {
     let limits = archive_limits();
     let mut total = 0u64;

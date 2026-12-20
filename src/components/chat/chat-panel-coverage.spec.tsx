@@ -654,7 +654,7 @@ describe("ChatPanel — 补覆盖：继续未完成分支", () => {
   })
 
   it("上下文重建：routeTask 返回 null → taskDirective 空", async () => {
-    mocks.routeTask.mockReturnValue(rawForDefense<import("@/lib/novel").TaskRouteResult>(null))
+    mocks.routeTask.mockReturnValue(rawForDefense<import("@/lib/novel/pipeline").TaskRouteResult>(null))
     setupContinueConv()
     renderPanel()
     fireEvent.click(screen.getByTestId("continue-unfinished"))

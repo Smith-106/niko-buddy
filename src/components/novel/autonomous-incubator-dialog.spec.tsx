@@ -2,8 +2,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { AutonomousIncubatorDialog } from "./autonomous-incubator-dialog"
+import zhJson from "@/i18n/zh.json"
+import enJson from "@/i18n/en.json"
+
+function lookupLocale(dict: Record<string, unknown>, key: string): string | undefined {
+  let cur: unknown = dict
+  for (const part of key.split(".")) {
+    if (cur && typeof cur === "object" && part in (cur as Record<string, unknown>)) {
+      cur = (cur as Record<string, unknown>)[part]
+    } else {
+      return undefined
+    }
+  }
+  return typeof cur === "string" ? cur : undefined
+}
 
 const mocks = vi.hoisted(() => ({
+  locale: "zh" as "zh" | "en",
   projectPath: "/mock/project",
   projectOverride: undefined as { path: string } | null | undefined,
   llmConfigOverride: undefined as { provider: string; apiKey: string; model: string } | undefined,
@@ -13,6 +28,25 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastInfo: vi.fn(),
+}))
+
+vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => {} },
+  useTranslation: () => ({
+    i18n: { language: mocks.locale },
+    t: (key: string, arg2?: string | Record<string, unknown>) => {
+      const dict = (mocks.locale === "en" ? enJson : zhJson) as Record<string, unknown>
+      const opts = typeof arg2 === "object" && arg2 !== null ? arg2 : undefined
+      const fallback = typeof arg2 === "string" ? arg2 : typeof opts?.defaultValue === "string" ? opts.defaultValue : key
+      let text = lookupLocale(dict, key) ?? fallback
+      if (opts) {
+        text = text.replace(/\{\{(\w+)\}\}/g, (_m, name: string) =>
+          opts[name] !== undefined ? String(opts[name]) : `{{${name}}}`,
+        )
+      }
+      return text
+    },
+  }),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -28,7 +62,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     }) => unknown) =>
       selector({
         project: mocks.projectOverride !== undefined ? mocks.projectOverride : { path: mocks.projectPath },
-        llmConfig: mocks.llmConfigOverride ?? { provider: "mock", apiKey: "key", model: "m" },
+        llmConfig: mocks.llmConfigOverride ?? { provider: "openai", apiKey: "key", model: "m" },
         novelConfig: {},
         setFileTree: vi.fn(),
         setActiveView: mocks.setActiveView,
@@ -52,8 +86,8 @@ vi.mock("@/lib/toast", () => ({
   },
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
     runEndToEndAutonomousNovelProduction: mocks.runEndToEndAutonomousNovelProduction,
@@ -63,6 +97,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
 describe("AutonomousIncubatorDialog (全自动小说冷启动孵化器组件)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.locale = "zh"
     mocks.runEndToEndAutonomousNovelProduction.mockResolvedValue({
       incubation: {
         projectPath: "/mock/project",
@@ -353,5 +388,85 @@ describe("AutonomousIncubatorDialog (全自动小说冷启动孵化器组件)", 
 
     fireEvent.click(screen.getByTestId("incubator-use-acp"))
     expect(mocks.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+  })
+
+  it("D8.1: 英文 locale 下全弹窗与 LLM 阻断报错均为纯英文且不含全角中文冒号", () => {
+    mocks.locale = "en"
+    mocks.llmConfigOverride = { provider: "openai", apiKey: "", model: "" }
+    render(<AutonomousIncubatorDialog open={true} onOpenChange={vi.fn()} />)
+
+    expect(screen.getByText("Autonomous Novel Incubator")).toBeTruthy()
+    expect(screen.getByText("Start Autonomous Incubation")).toBeTruthy()
+    expect(screen.getByText("Configure Model Service")).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText(/cyberpunk metropolis/i), {
+      target: { value: "English locale incubation attempt" },
+    })
+    fireEvent.click(screen.getByText("Start Autonomous Incubation"))
+
+    const errMsg = mocks.toastError.mock.calls[0]?.[0] as string
+    expect(errMsg).toContain("Operation failed: ")
+    expect(errMsg).not.toContain("：")
+    expect(errMsg).not.toMatch(/[\u4e00-\u9fff]/)
+    expect(screen.getByTestId("incubator-llm-guard-alert").textContent).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it("D8.1 R9: 英文 locale 下运行态进度回调与完成态结果卡片均为纯英文（不泄露底层中文进度串）", async () => {
+    mocks.locale = "en"
+    mocks.llmConfigOverride = { provider: "openai", apiKey: "sk-test", model: "gpt-4o" }
+    let captured: { onProgress: (info: { stage: string; message: string }) => void } | null = null
+    let resolveRun!: (v: unknown) => void
+    mocks.runEndToEndAutonomousNovelProduction.mockImplementationOnce(
+      (opts: { onProgress: (info: { stage: string; message: string }) => void }) => {
+        captured = opts
+        return new Promise((res) => { resolveRun = res })
+      },
+    )
+    render(<AutonomousIncubatorDialog open={true} onOpenChange={vi.fn()} />)
+    fireEvent.change(screen.getByPlaceholderText(/cyberpunk metropolis/i), {
+      target: { value: "English end-to-end incubation" },
+    })
+    fireEvent.click(screen.getByText("Start Autonomous Incubation"))
+    expect(await screen.findByText("Starting autonomous incubation engine...")).toBeTruthy()
+
+    await act(async () => {
+      captured!.onProgress({ stage: "characters", message: "[3/6] 正在自主孵化核心角色..." })
+    })
+    expect(await screen.findByText("[3/6] Generating Core Character Dossiers...")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+
+    await act(async () => {
+      captured!.onProgress({ stage: "campaign", message: "正在巡航第 1 章..." })
+    })
+    expect(await screen.findByText("Running autonomous chapter cruise...")).toBeTruthy()
+
+    await act(async () => {
+      captured!.onProgress({ stage: "complete", message: "全部完成" })
+    })
+    expect(await screen.findByText("Autonomous incubation completed")).toBeTruthy()
+
+    await act(async () => {
+      resolveRun({
+        incubation: {
+          projectPath: "/mock/project",
+          title: "Cyber Era",
+          genre: "Sci-Fi",
+          soulDoc: "soul",
+          worldBlueprint: {},
+          characters: [{ name: "Lin", role: "Lead", profile: "p1", filePath: "/x" }],
+          outlineContent: "outline",
+          unpackedSkeletons: { totalParsed: 5, createdCount: 5, skippedCount: 0, createdFiles: [], chapters: [] },
+          activeBinding: {},
+        },
+        campaign: {
+          completedChapters: 2,
+          totalWords: 4800,
+        },
+      })
+    })
+    expect(await screen.findByText('"Cyber Era" incubation completed!')).toBeTruthy()
+    expect(screen.getByText("Finish & Start Writing")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+    expect(document.body.textContent).not.toContain("：")
   })
 })

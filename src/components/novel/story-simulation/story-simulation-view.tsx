@@ -5,13 +5,8 @@ import i18n from "@/i18n";
 
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store";
 import { useStorySimulationStore, type SavedSimulationResult } from "@/stores/story-simulation-store";
-import {
-  appendStageMetric,
-  loadSimulationResults,
-  runSimulation,
-  saveSimulationResult,
-  serializeSimulationState,
-} from "@/lib/novel";
+import { appendStageMetric } from "@/lib/novel/control-plane"
+import { loadSimulationResults, runSimulation, saveSimulationResult, serializeSimulationState } from "@/lib/novel/director"
 import type {
   ExtractionResult,
   NovelAgent,
@@ -141,9 +136,9 @@ interface ConfirmSimulationFlowParams {
 }
 
 async function savePartialSimulationResult(params: PartialSaveParams): Promise<void> {
-  const { projectPath, currentFramework, partialReason } = params;
-  /* v8 ignore next -- 台账 story-simulation-view.tsx L287：三处调用点（L661/695/765）都在 runSimulation 之后的中止分支，而进入推演必先过 L505 的同一个 projectPath/currentFramework 守卫 */
-  if (!projectPath || !currentFramework) return;
+  const { partialReason } = params;
+  const projectPath = params.projectPath!;
+  const currentFramework = params.currentFramework!;
   const state = useStorySimulationStore.getState();
   const savedTimelineEvents = state.timelineEvents;
   if (savedTimelineEvents.length === 0 && state.debugTraces.length === 0) return;

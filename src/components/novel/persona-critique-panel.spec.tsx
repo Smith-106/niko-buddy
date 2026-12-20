@@ -51,8 +51,8 @@ vi.mock("@/lib/has-usable-llm", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/persona-sidecar-runner", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/persona-sidecar-runner")>()
+vi.mock("@/lib/novel/character/persona-sidecar-runner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/persona-sidecar-runner")>()
   return {
     ...actual,
       DEFAULT_PERSONA_IDS: ["critic", "empath", "devil", "reader"],

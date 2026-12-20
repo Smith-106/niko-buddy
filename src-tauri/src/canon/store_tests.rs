@@ -45,7 +45,8 @@ async fn aud_r03_rollback_table_version_restores_pre_mutation_edges() {
         .unwrap();
     store
         .rollback_table_version(CANON_TABLE_EDGES, pre_ver, "test-rollback")
-        .await;
+        .await
+        .expect("rollback must succeed");
 
     let edges = store
         .query_edges(&CanonEdgeFilter::default())

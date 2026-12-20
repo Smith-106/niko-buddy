@@ -5,7 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, within } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
-import type { Foreshadowing, OutlineModel, SubplotBoardStore } from "@/lib/novel"
+import type { SubplotBoardStore } from "@/lib/novel/canon"
+import type { OutlineModel } from "@/lib/novel/director"
+import type { Foreshadowing } from "@/lib/novel/memory"
 import {
   appendSubplotProgressInStore,
   buildStorylineKpis,
@@ -56,16 +58,34 @@ vi.mock("@/stores/wiki-store", () => ({
     }),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/canon", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon")>()
+  return {
+    ...actual,
+    loadSubplotBoard: () => mocks.loadSubplotBoard(),
+    saveSubplotBoard: (p: string, s: SubplotBoardStore) => mocks.saveSubplotBoard(p, s),
+  }
+})
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: (p: string, n: number) => mocks.findChapterFileByNumber(p, n),
-    loadSubplotBoard: () => mocks.loadSubplotBoard(),
-    saveSubplotBoard: (p: string, s: SubplotBoardStore) => mocks.saveSubplotBoard(p, s),
-    loadOutlineModel: () => mocks.loadOutlineModel(),
-    loadForeshadowingTracker: () => mocks.loadForeshadowingTracker(),
     listSnapshots: () => mocks.listSnapshots(),
+  }
+})
+vi.mock("@/lib/novel/director", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/director")>()
+  return {
+    ...actual,
+    loadOutlineModel: () => mocks.loadOutlineModel(),
+  }
+})
+vi.mock("@/lib/novel/memory", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/memory")>()
+  return {
+    ...actual,
+    loadForeshadowingTracker: () => mocks.loadForeshadowingTracker(),
   }
 })
 

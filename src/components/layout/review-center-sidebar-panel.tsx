@@ -99,6 +99,97 @@ function ReviewCenterTopNavButtons({
   )
 }
 
+function useReviewChapterOptions(
+  projectPath: string | undefined,
+  selectedFile: string | null,
+  setSelectedReviewFilePath: (path: string) => void,
+) {
+  const [chapterOptions, setChapterOptions] = useState<Array<{ path: string; label: string }>>([])
+
+  useEffect(() => {
+    if (!projectPath) {
+      setChapterOptions([])
+      setSelectedReviewFilePath("")
+      return
+    }
+    let cancelled = false
+    void listDirectory(`${projectPath}/wiki/chapters`)
+      .then(async (tree) => {
+        if (cancelled) return
+        const files = flattenMdFiles(tree)
+        const options = await Promise.all(
+          files.map(async (file) => {
+            try {
+              const content = await readFile(file.path)
+              const parsed = parseFrontmatter(content)
+              const fmTitle = typeof parsed.frontmatter?.title === "string" ? parsed.frontmatter.title.trim() : ""
+              const headingTitle = parsed.body.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? ""
+              return { path: file.path, label: fmTitle || headingTitle || file.name.replace(/\.md$/i, "") }
+            } catch (err) {
+              logger.warn("review-center-sidebar", "failed to read chapter title, falling back to filename", {
+                path: file.path,
+                error: toErrorMessage(err),
+              })
+              return { path: file.path, label: file.name.replace(/\.md$/i, "") }
+            }
+          }),
+        )
+        setChapterOptions(options)
+        const currentReviewFilePath = useWikiStore.getState().selectedReviewFilePath
+        if (selectedFile && options.some((option) => option.path === selectedFile)) {
+          setSelectedReviewFilePath(selectedFile)
+        } else if (currentReviewFilePath && options.some((option) => option.path === currentReviewFilePath)) {
+          setSelectedReviewFilePath(currentReviewFilePath)
+        } else {
+          setSelectedReviewFilePath(options[0]?.path ?? "")
+        }
+      })
+      .catch((err) => {
+        logger.warn("review-center-sidebar", "failed to list chapters directory for review center", {
+          error: toErrorMessage(err),
+        })
+        if (cancelled) return
+        setChapterOptions([])
+        setSelectedReviewFilePath("")
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath, selectedFile, setSelectedReviewFilePath])
+
+  return chapterOptions
+}
+
+function deriveReviewSummaryMetrics(dimensionResults: ReturnType<typeof useWikiStore.getState>["reviewRun"] extends infer R ? R extends { dimensionResults?: infer D } ? D : undefined : undefined) {
+  const dimensionCounts: Record<string, number> = {}
+  for (const dim of SIX_DIMENSIONS) {
+    dimensionCounts[dim.key] = dimensionResults?.[dim.key]?.issues.length ?? 0
+  }
+  const totalBySeverity = { blocking: 0, high: 0, medium: 0, low: 0 }
+  for (const key of SIX_REVIEW_DIMENSION_ORDER) {
+    for (const issue of dimensionResults?.[key]?.issues ?? []) {
+      if (issue.severity === "error") {
+        totalBySeverity.high++
+        if (key === "consistency") totalBySeverity.blocking++
+      } else if (issue.severity === "warning") totalBySeverity.medium++
+      else totalBySeverity.low++
+    }
+  }
+  const scores = SIX_REVIEW_DIMENSION_ORDER
+    .map((key) => dimensionResults?.[key]?.score)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+    .sort((a, b) => a - b)
+  const mid = Math.floor(scores.length / 2)
+  const sixDimMedian =
+    scores.length === 0 ? null : scores.length % 2 === 1 ? scores[mid] : (scores[mid - 1] + scores[mid]) / 2
+  return {
+    dimensionCounts,
+    totalBySeverity,
+    scoringModels: summarizeScoringModels(dimensionResults),
+    sixDimMedian,
+  }
+}
+
 export function ReviewCenterSidebarPanel() {
   const { t } = useTranslation()
   const selectedReviewDimension = useWikiStore((s) => s.selectedReviewDimension)
@@ -111,24 +202,22 @@ export function ReviewCenterSidebarPanel() {
   const thrilSoftGateAcknowledgedByChapter = useWikiStore((s) => s.thrilSoftGateAcknowledgedByChapter)
   const setThrillSoftGateAcknowledged = useWikiStore((s) => s.setThrillSoftGateAcknowledged)
   const outlineThrillSoftGateEnabled = useWikiStore((s) => s.novelConfig.outlineThrillSoftGateEnabled !== false)
-  const [chapterOptions, setChapterOptions] = useState<Array<{ path: string; label: string }>>([])
   const [outlinePreviewText, setOutlinePreviewText] = useState("")
 
+  const chapterOptions = useReviewChapterOptions(project?.path, selectedFile, setSelectedReviewFilePath)
+
   const selectedChapterNumber = useMemo(() => {
-    const m = selectedReviewFilePath.match(/(?:^|[\\/])(\d+)(?:[\\/]|$)/)
-      ?? selectedReviewFilePath.match(/chapter[-_]?(\d+)/i)
-      ?? selectedReviewFilePath.match(/(?:^|[^\d])(\d{1,3})(?:\.md)?$/i)
+    const m =
+      selectedReviewFilePath.match(/(?:^|[\\/])(\d+)(?:[\\/]|$)/) ??
+      selectedReviewFilePath.match(/chapter[-_]?(\d+)/i) ??
+      selectedReviewFilePath.match(/(?:^|[^\d])(\d{1,3})(?:\.md)?$/i)
     if (!m?.[1]) return null
     const n = Number(m[1])
     return Number.isFinite(n) ? n : null
   }, [selectedReviewFilePath])
 
-  const thrilAcknowledged = isThrillSoftGateAcknowledged(
-    thrilSoftGateAcknowledgedByChapter,
-    selectedChapterNumber,
-  )
+  const thrilAcknowledged = isThrillSoftGateAcknowledged(thrilSoftGateAcknowledgedByChapter, selectedChapterNumber)
 
-  // M2: load chapter outline for live thril soft-gate (wiki first, then root FILLED)
   useEffect(() => {
     if (!project?.path || selectedChapterNumber == null) {
       setOutlinePreviewText("")
@@ -154,104 +243,10 @@ export function ReviewCenterSidebarPanel() {
     [outlinePreviewText, selectedChapterNumber, outlineThrillSoftGateEnabled, thrilSoftGateAcknowledgedByChapter],
   )
 
-  useEffect(() => {
-    if (!project?.path) {
-      setChapterOptions([])
-      setSelectedReviewFilePath("")
-      return
-    }
-
-    let cancelled = false
-
-    void listDirectory(`${project.path}/wiki/chapters`)
-      .then(async (tree) => {
-        if (cancelled) return
-        const files = flattenMdFiles(tree)
-        const options = await Promise.all(files.map(async (file) => {
-          try {
-            const content = await readFile(file.path)
-            const parsed = parseFrontmatter(content)
-            const fmTitle = typeof parsed.frontmatter?.title === "string" ? parsed.frontmatter.title.trim() : ""
-            const headingTitle = parsed.body.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? ""
-            const baseTitle = fmTitle || headingTitle || file.name.replace(/\.md$/i, "")
-            const label = baseTitle
-            return {
-              path: file.path,
-              label,
-            }
-          } catch (err) {
-            logger.warn("review-center-sidebar", "failed to read chapter title, falling back to filename", {
-              path: file.path,
-              error: toErrorMessage(err),
-            })
-            return {
-              path: file.path,
-              label: file.name.replace(/\.md$/i, ""),
-            }
-          }
-        }))
-        setChapterOptions(options)
-        const currentReviewFilePath = useWikiStore.getState().selectedReviewFilePath
-        if (selectedFile && options.some((option) => option.path === selectedFile)) {
-          setSelectedReviewFilePath(selectedFile)
-        } else if (currentReviewFilePath && options.some((option) => option.path === currentReviewFilePath)) {
-          setSelectedReviewFilePath(currentReviewFilePath)
-        } else {
-          setSelectedReviewFilePath(options[0]?.path ?? "")
-        }
-      })
-      .catch((err) => {
-        logger.warn("review-center-sidebar", "failed to list chapters directory for review center", {
-          error: toErrorMessage(err),
-        })
-        if (cancelled) return
-        setChapterOptions([])
-        setSelectedReviewFilePath("")
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [project?.path, selectedFile, setSelectedReviewFilePath])
-
-  const dimensionCounts = useMemo(() => {
-    const counts: Record<string, number> = {}
-    for (const dim of SIX_DIMENSIONS) {
-      counts[dim.key] = reviewRun?.dimensionResults?.[dim.key]?.issues.length ?? 0
-    }
-    return counts
-  }, [reviewRun?.dimensionResults])
-
-  const totalBySeverity = useMemo(() => {
-    const counts = { blocking: 0, high: 0, medium: 0, low: 0 }
-    for (const key of SIX_REVIEW_DIMENSION_ORDER) {
-      for (const issue of reviewRun?.dimensionResults?.[key]?.issues ?? []) {
-        if (issue.severity === "error") {
-          counts.high++
-          // 阻塞 = P0 门控（Consistency）的 error 级问题。此前该字段声明后从不累加，
-          // 侧栏「阻塞:N」恒为 0（findings-2 W-08），作者会把“没问题”当成“门控通过”。
-          if (key === "consistency") counts.blocking++
-        } else if (issue.severity === "warning") counts.medium++
-        else counts.low++
-      }
-    }
-    return counts
-  }, [reviewRun?.dimensionResults])
-
-  const scoringModels = useMemo(
-    () => summarizeScoringModels(reviewRun?.dimensionResults),
+  const { dimensionCounts, totalBySeverity, scoringModels, sixDimMedian } = useMemo(
+    () => deriveReviewSummaryMetrics(reviewRun?.dimensionResults),
     [reviewRun?.dimensionResults],
   )
-
-  const sixDimMedian = useMemo(() => {
-    const scores = SIX_REVIEW_DIMENSION_ORDER
-      .map((key) => reviewRun?.dimensionResults?.[key]?.score)
-      .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
-      .sort((a, b) => a - b)
-    if (scores.length === 0) return null
-    const mid = Math.floor(scores.length / 2)
-    return scores.length % 2 === 1 ? scores[mid] : (scores[mid - 1] + scores[mid]) / 2
-  }, [reviewRun?.dimensionResults])
 
   return (
     <div className="flex h-full flex-col">
@@ -268,7 +263,8 @@ export function ReviewCenterSidebarPanel() {
             {t("reviewCenter.chapterTarget")}
           </div>
           <select
-            aria-label={t("reviewCenter.chapterTarget")} value={selectedReviewFilePath}
+            aria-label={t("reviewCenter.chapterTarget")}
+            value={selectedReviewFilePath}
             onChange={(event) => setSelectedReviewFilePath(event.target.value)}
             disabled={chapterOptions.length === 0 || (reviewRun?.running ?? false)}
             className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -298,10 +294,7 @@ export function ReviewCenterSidebarPanel() {
           onSelect={setSelectedReviewDimension}
         />
 
-        <ReviewCenterTopNavButtons
-          selectedReviewDimension={selectedReviewDimension}
-          onSelect={setSelectedReviewDimension}
-        />
+        <ReviewCenterTopNavButtons selectedReviewDimension={selectedReviewDimension} onSelect={setSelectedReviewDimension} />
 
         <ReviewDiagnosticsDisclosure
           outlineThrillSoftGateEnabled={outlineThrillSoftGateEnabled}

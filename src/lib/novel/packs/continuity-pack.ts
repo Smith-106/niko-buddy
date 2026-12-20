@@ -33,9 +33,9 @@ import {
   type ContinuityInput,
   type ContinuityOverrideStore,
   type ReadonlyStore,
-} from "../deterministic-continuity-engine"
-import type { AuditDimensionId } from "../audit-taxonomy"
-import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../rule-stack"
+} from "../review/deterministic-continuity-engine"
+import type { AuditDimensionId } from "../review/audit-taxonomy"
+import type { RawRuleFinding, RuleDefinition, RulePackDefinition, RuleSeverity } from "../governance/rule-stack"
 
 // ============================================================================
 // 类型

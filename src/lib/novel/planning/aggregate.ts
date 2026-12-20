@@ -29,39 +29,39 @@ import type {
   PlanDimensionSlice,
   StateDeltaPlanItem,
 } from "./types"
-import { analyzeForeshadowingDebt } from "../foreshadowing-debt"
-import type { ForeshadowingStore } from "../foreshadowing-tracker"
+import { analyzeForeshadowingDebt } from "./foreshadowing-debt"
+import type { ForeshadowingStore } from "./foreshadowing-tracker"
 import {
   findOverdueForeshadowing,
   buildAppearancesFromSnapshots,
   extractOutlineKeywords,
-} from "../related-chapters"
-import type { CharacterStateStore } from "../character-state"
-import { deriveAllThreadArcStates, countOpenThreadArcs } from "../story-thread-arcs"
-import type { Subplot } from "../subplot-board"
-import { loadForeshadowingTracker } from "../foreshadowing-tracker"
-import { loadCharacterStates } from "../character-state"
-import { loadSubplotBoard } from "../subplot-board"
-import { listSnapshots, loadSnapshot } from "../chapter-ingest"
+} from "../context/related-chapters"
+import type { CharacterStateStore } from "../character/character-state"
+import { deriveAllThreadArcStates, countOpenThreadArcs } from "./story-thread-arcs"
+import type { Subplot } from "./subplot-board"
+import { loadForeshadowingTracker } from "./foreshadowing-tracker"
+import { loadCharacterStates } from "../character/character-state"
+import { loadSubplotBoard } from "./subplot-board"
+import { listSnapshots, loadSnapshot } from "../chapter/chapter-ingest"
 // P2-IMP-11：四新维源 —— 全部只读复用既有投影 loader 与单一可见性契约。
-import { assembleProcessView } from "../process-library"
-import { loadCognitionState, resolveChapterPovCharacter, type CognitionState } from "../character-cognition"
+import { assembleProcessView } from "../memory/process-library"
+import { loadCognitionState, resolveChapterPovCharacter, type CognitionState } from "../character/character-cognition"
 import {
   createEmptyEncounterMatrixStore,
   loadEncounterMatrix,
   type EncounterMatrixStore,
-} from "../encounter-matrix"
-import { loadResourceLedger, type ResourceLedgerStore } from "../resource-ledger"
+} from "../character/encounter-matrix"
+import { loadResourceLedger, type ResourceLedgerStore } from "../memory/resource-ledger"
 import {
   createEmptyParticleLedgerStore,
   loadParticleLedger,
   type ParticleLedgerStore,
-} from "../particle-ledger"
+} from "../memory/particle-ledger"
 import {
   loadChapterSummaries,
   recentChapterSummaries,
   type ChapterSummariesStore,
-} from "../chapter-summaries"
+} from "../chapter/chapter-summaries"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
@@ -101,7 +101,7 @@ export interface ChapterPlanInput {
 }
 
 /** 逐维默认 topN（面板/prefill 共用；options 可覆盖） */
-export const PLAN_DIMENSION_TOP_N = {
+const PLAN_DIMENSION_TOP_N = {
   cognition: 6,
   stateDelta: 8,
   encounter: 10,
@@ -109,7 +109,7 @@ export const PLAN_DIMENSION_TOP_N = {
 } as const
 
 /** 近章状态变更默认取近 N 章（Grok 调用规则 1「近 3 章」口径） */
-export const PLAN_STATE_DELTA_CHAPTERS = 3
+const PLAN_STATE_DELTA_CHAPTERS = 3
 
 /** 单维渲染字符预算默认值（逐维独立封顶 — TencentDB L0-L3 分层预算模式） */
 export const PLAN_DIMENSION_CHAR_BUDGET = 320

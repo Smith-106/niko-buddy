@@ -22,7 +22,7 @@
 
 import { readFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "./frontmatter"
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import { getNovelHostPorts, isNovelHostPortsRegistered } from "@/lib/novel/host-port"
 import type { EmbeddingConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
@@ -503,7 +503,7 @@ async function vectorUpsertChunks(
   chunks: ChunkUpsertInput[],
 ): Promise<void> {
   const pp = normalizePath(projectPath)
-  await invoke("vector_upsert_chunks", {
+  await invokeTyped("vector_upsert_chunks", {
     projectPath: pp,
     pageId,
     chunks: chunks.map((c) => ({
@@ -537,6 +537,7 @@ interface ChunkSearchResult {
   chunk_text: string
   heading_path: string
   score: number
+  embedding?: number[]
 }
 
 async function vectorSearchChunks(
@@ -545,7 +546,7 @@ async function vectorSearchChunks(
   topK: number,
 ): Promise<ChunkSearchResult[]> {
   const pp = normalizePath(projectPath)
-  return await invoke("vector_search_chunks", {
+  return await invokeTyped("vector_search_chunks", {
     projectPath: pp,
     queryEmbedding: queryEmbedding.map((v) => Math.fround(v)),
     topK,
@@ -554,7 +555,7 @@ async function vectorSearchChunks(
 
 async function vectorDeletePage(projectPath: string, pageId: string): Promise<void> {
   const pp = normalizePath(projectPath)
-  await invoke("vector_delete_page", {
+  await invokeTyped("vector_delete_page", {
     projectPath: pp,
     pageId,
   })
@@ -562,7 +563,7 @@ async function vectorDeletePage(projectPath: string, pageId: string): Promise<vo
 
 export async function countVectorChunks(projectPath: string): Promise<number> {
   const pp = normalizePath(projectPath)
-  return await invoke("vector_count_chunks", {
+  return await invokeTyped("vector_count_chunks", {
     projectPath: pp,
   })
 }
@@ -570,22 +571,44 @@ export async function countVectorChunks(projectPath: string): Promise<number> {
 export interface IdleCompactionReport {
   chunks_compacted: number
   old_fragments_cleared: number
+  fragments_removed?: number
+  fragments_added?: number
+  files_removed?: number
+  files_added?: number
+  bytes_removed?: number
+  old_versions_removed?: number
 }
 
 /**
- * 触发 Rust 后端低优先级闲时自适应压实机制 (Idle-Time Adaptive Compaction)
+ * 触发 Rust 后端低优先级闲时自适应压实机制 (Idle-Time Adaptive Compaction)。
+ * 将 Rust `ChunkCompactionReport` 适配为前端统计视图（并向后兼容旧 mock 字段）。
  */
 export async function triggerIdleCompaction(projectPath: string): Promise<IdleCompactionReport | null> {
   const pp = normalizePath(projectPath)
-  return await invoke<IdleCompactionReport | null>("vector_trigger_idle_compaction", {
+  const raw = await invokeTyped("vector_trigger_idle_compaction", {
     projectPath: pp,
   })
+  if (!raw) return null
+  const legacy = raw as Partial<IdleCompactionReport>
+  const fragmentsRemoved = typeof raw.fragments_removed === "number" ? raw.fragments_removed : undefined
+  const oldVersionsRemoved = typeof raw.old_versions_removed === "number" ? raw.old_versions_removed : undefined
+  if (typeof legacy.chunks_compacted === "number" && fragmentsRemoved === undefined) {
+    return {
+      chunks_compacted: legacy.chunks_compacted,
+      old_fragments_cleared: typeof legacy.old_fragments_cleared === "number" ? legacy.old_fragments_cleared : 0,
+    }
+  }
+  return {
+    ...raw,
+    chunks_compacted: fragmentsRemoved ?? 0,
+    old_fragments_cleared: oldVersionsRemoved ?? 0,
+  }
 }
 
 export async function legacyVectorRowCount(projectPath: string): Promise<number> {
   try {
     const pp = normalizePath(projectPath)
-    return await invoke("vector_legacy_row_count", {
+    return await invokeTyped("vector_legacy_row_count", {
       projectPath: pp,
     })
   } catch (err) {
@@ -596,7 +619,7 @@ export async function legacyVectorRowCount(projectPath: string): Promise<number>
 
 export async function dropLegacyVectorTable(projectPath: string): Promise<void> {
   const pp = normalizePath(projectPath)
-  await invoke("vector_drop_legacy", {
+  await invokeTyped("vector_drop_legacy", {
     projectPath: pp,
   })
 }
@@ -916,7 +939,7 @@ export async function vectorReconcilePages(
   expectedPageIds: string[],
   options?: { pruneStale?: boolean },
 ): Promise<PageReconcileReport> {
-  return invoke<PageReconcileReport>("vector_reconcile_pages", {
+  return invokeTyped("vector_reconcile_pages", {
     projectPath: normalizePath(projectPath),
     expectedPageIds,
     ...(options?.pruneStale !== undefined ? { pruneStale: options.pruneStale } : {}),
@@ -1045,7 +1068,7 @@ export async function embedAllPages(
     lastReconcileOutcome = { status: "skipped", failedPageIds: failedPageIds.slice().sort() }
   } else {
     try {
-      const report = await invoke<VectorReconcileReport>("vector_run_startup_reconcile", {
+      const report = await invokeTyped("vector_run_startup_reconcile", {
         projectPath: pp,
         expected,
       })
@@ -1080,6 +1103,8 @@ export interface PageSearchResult {
   id: string
   score: number
   matchedChunks?: Array<{ text: string; headingPath: string; score: number }>
+  /** 主命中分块在 LanceDB 中的存储向量（供本地混合重排复用，避免 N+1 远端嵌入调用）。 */
+  embedding?: number[]
 }
 
 export async function searchByEmbedding(
@@ -1087,7 +1112,12 @@ export async function searchByEmbedding(
   query: string,
   cfg: EmbeddingConfig,
   topK: number = 10,
-  options?: { offlineMode?: boolean; onError?: (err: unknown) => void; throwOnError?: boolean },
+  options?: {
+    offlineMode?: boolean
+    onError?: (err: unknown) => void
+    throwOnError?: boolean
+    onQueryEmbedding?: (embedding: number[]) => void
+  },
 ): Promise<PageSearchResult[]> {
   if (!cfg.enabled || !cfg.model) return []
 
@@ -1099,6 +1129,7 @@ export async function searchByEmbedding(
     options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : undefined,
   )
   if (!queryEmb) return []
+  options?.onQueryEmbedding?.(queryEmb)
 
   let rawChunks: ChunkSearchResult[] = []
   try {
@@ -1129,55 +1160,34 @@ export async function searchByEmbedding(
     chunks.sort((a, b) => b.score - a.score)
     const top = chunks[0].score
     const tail = chunks.slice(1).reduce((sum, c) => sum + c.score, 0)
-    // Cap the tail contribution so many-weak-chunks can't drown a
-    // single-strong-chunk page. 0.3 weight is empirical; adjust later
-    // with real data.
     const blended = top + Math.min(tail * 0.3, Math.max(0, 1 - top))
+    const topEmbedding = Array.isArray(chunks[0].embedding) && chunks[0].embedding.length > 0 ? chunks[0].embedding : undefined
     ranked.push({
-      id: pageId,
-      score: blended,
-      matchedChunks: chunks.slice(0, 3).map((c) => ({
-        text: c.chunk_text,
-        headingPath: c.heading_path,
-        score: c.score,
-      })),
+      id: pageId, score: blended,
+      matchedChunks: chunks.slice(0, 3).map((c) => ({ text: c.chunk_text, headingPath: c.heading_path, score: c.score })),
+      ...(topEmbedding ? { embedding: topEmbedding } : {}),
     })
   }
   ranked.sort((a, b) => b.score - a.score)
-
   return ranked.slice(0, topK)
 }
 
-/**
- * Remove a page's embeddings from the v2 index. Called from the
- * source-delete flow so orphaned chunks don't pollute future searches.
- */
-export async function removePageEmbedding(
-  projectPath: string,
-  pageId: string,
-): Promise<void> {
-  try {
-    await vectorDeletePage(projectPath, pageId)
-  } catch (err) {
+/** Remove a page's embeddings from the v2 index and clear its fingerprints. */
+export async function removePageEmbedding(projectPath: string, pageId: string): Promise<void> {
+  try { await vectorDeletePage(projectPath, pageId) } catch (err) {
     logger.warn("Embedding", "vectorDeletePage failed", { pageId, error: toErrorMessage(err) })
   }
-  // Drop the page's fingerprints (A12) so its freed chunks can re-embed
-  // elsewhere; vector deletion frees the slot regardless.
   try {
     await withFingerprintIndexQueue(projectPath, async () => {
       const index = await ChunkFingerprintIndex.load(projectPath)
       index.removeByPage(pageId)
       await index.save(projectPath)
     })
-  } catch (err) {
-    logger.warn("Embedding", "fingerprint index removeByPage failed", { pageId, error: toErrorMessage(err) })
-  }
+  } catch (err) { logger.warn("Embedding", "fingerprint index removeByPage failed", { pageId, error: toErrorMessage(err) }) }
 }
 
-/**
- * Total chunks in the v2 index. Surfaces "N chunks indexed" status
- * in Settings.
- */
+export { fetchEmbeddingsBatch, clearEmbeddingBatchCache, getEmbeddingBatchCacheSize } from "./embedding-batch"
+/** Total chunks in the v2 index. */
 export async function getEmbeddingCount(projectPath: string): Promise<number> {
   try {
     return await countVectorChunks(projectPath)

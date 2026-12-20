@@ -45,7 +45,7 @@ import type { DeepThinkingStreamRenderer } from "@/lib/deep-thinking-stream"
 import type { StreamSessionGuard } from "@/components/chat/stream-session"
 import type { ContextBudget } from "@/lib/context-budget"
 import type { LlmPreset } from "@/lib/llm-config/llm-presets"
-type NovelApi = typeof import("@/lib/novel")
+type NovelApi = typeof import("@/lib/novel/control-plane") & typeof import("@/lib/novel/chapter")
 type ManagedDraftArtifact = Awaited<ReturnType<NovelApi["requireManagedDeepChapterDraft"]>>
 import {
   applyChatPanelMockDefaults,
@@ -895,8 +895,8 @@ vi.mock("@/lib/ingest", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/task-router", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/task-router")>()
+vi.mock("@/lib/novel/control-plane/task-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane/task-router")>()
   return {
     ...actual,
       routeTask: mocks.routeTask,
@@ -924,8 +924,8 @@ vi.mock("@/commands/exemplar", () => ({
   deleteStyleExemplarViaRust: mocks.deleteStyleExemplarViaRust,
 }))
 
-vi.mock("@/lib/novel/character-cognition", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-cognition")>()
+vi.mock("@/lib/novel/character/character-cognition", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-cognition")>()
   return {
     ...actual,
       appendExemplarABSample: mocks.appendExemplarABSample,
@@ -942,8 +942,8 @@ vi.mock("@/lib/search", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-utils")>()
+vi.mock("@/lib/novel/chapter/chapter-utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-utils")>()
   return {
     ...actual,
       detectLastGeneratedChapterNumber: mocks.detectLastGeneratedChapterNumber,
@@ -956,8 +956,8 @@ vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/de-ai-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/de-ai-adapter")>()
+vi.mock("@/lib/novel/de-ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/de-ai")>()
   return {
     ...actual,
       buildQmQuaiSystemPrompt: mocks.buildQmQuaiSystemPrompt,
@@ -966,8 +966,8 @@ vi.mock("@/lib/novel/de-ai-adapter", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-content-cleanup", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-content-cleanup")>()
+vi.mock("@/lib/novel/chapter/chapter-content-cleanup", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-content-cleanup")>()
   return {
     ...actual,
       cleanGeneratedChapterContentWithTitle: mocks.cleanGeneratedChapterContentWithTitle,
@@ -1030,15 +1030,15 @@ vi.mock("@/lib/has-usable-llm", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual, resolveNovelModel: mocks.resolveNovelModel 
   }
 })
 
-vi.mock("@/lib/novel/review-model", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/review-model")>()
+vi.mock("@/lib/novel/review/review-model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/review/review-model")>()
   return {
     ...actual, resolveReviewModel: mocks.resolveReviewModel 
   }
@@ -1065,8 +1065,8 @@ vi.mock("@/lib/llm-config/llm-presets", async (importOriginal) => {
 
 vi.mock("@/lib/project-store", () => ({ saveAiChatModel: mocks.saveAiChatModel }))
 
-vi.mock("@/lib/novel/golden-three-chapters", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/golden-three-chapters")>()
+vi.mock("@/lib/novel/canon/golden-three-chapters", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon/golden-three-chapters")>()
   return {
     ...actual,
       buildGoldenThreeChapterDirective: mocks.buildGoldenThreeChapterDirective,
@@ -1093,8 +1093,8 @@ vi.mock("@/components/chat/chat-shared", () => ({
 
 vi.mock("@/lib/chat-copy-content", () => ({ getCopyableAssistantContent: mocks.getCopyableAssistantContent }))
 
-vi.mock("@/lib/novel/chat-edit-mode", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chat-edit-mode")>()
+vi.mock("@/lib/novel/control-plane/chat-edit-mode", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane/chat-edit-mode")>()
   return {
     ...actual,
       isChatEditRequest: mocks.isChatEditRequest,
@@ -1104,22 +1104,22 @@ vi.mock("@/lib/novel/chat-edit-mode", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-backup", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-backup")>()
+vi.mock("@/lib/novel/chapter/chapter-backup", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-backup")>()
   return {
     ...actual, backupChapterFile: mocks.backupChapterFile 
   }
 })
 
-vi.mock("@/lib/novel/chapter-meta", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-meta")>()
+vi.mock("@/lib/novel/chapter/chapter-meta", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-meta")>()
   return {
     ...actual, updateChapterStatus: mocks.updateChapterStatus 
   }
 })
 
-vi.mock("@/lib/novel/chapter-save-strategy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-save-strategy")>()
+vi.mock("@/lib/novel/chapter/chapter-save-strategy", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-save-strategy")>()
   return {
     ...actual,
       decideChapterSaveStrategy: mocks.decideChapterSaveStrategy,
@@ -1128,23 +1128,22 @@ vi.mock("@/lib/novel/chapter-save-strategy", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-edit-file", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-edit-file")>()
+vi.mock("@/lib/novel/chapter/chapter-edit-file", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-edit-file")>()
   return {
     ...actual, normalizeChapterEditFile: mocks.normalizeChapterEditFile 
   }
 })
 
-vi.mock("@/lib/novel/formal-writeback", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/formal-writeback")>()
+vi.mock("@/lib/novel/chapter/formal-writeback", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/formal-writeback")>()
   return {
     ...actual, commitAcceptedDeepChapterDraft: mocks.commitAcceptedDeepChapterDraft 
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => ({
-  ...(await importOriginal<NovelApi>()),
-  readManagedChapterForWrite: mocks.readManagedChapterForWrite,
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/novel/control-plane")>()),
   requireManagedDeepChapterDraft: mocks.requireManagedDeepChapterDraft,
   getManagedDraftAdoptionGate: mocks.getManagedDraftAdoptionGate,
   rerunMainControlGates: mocks.rerunMainControlGates,
@@ -1169,11 +1168,21 @@ vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
   }
 })
 
-// 动态 import 模块
-vi.mock("@/lib/novel/deep-chapter-generation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/deep-chapter-generation")>()
+// 动态 import 模块（已全量收敛至领域子入口，零 novel-deferred 白名单）
+vi.mock("@/lib/novel/chapter/chapter-ingest", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-ingest")>()
   return {
-    ...actual, runDeepChapterGeneration: mocks.runDeepChapterGeneration 
+    ...actual,
+    ingestChapter: mocks.ingestChapter,
+  }
+})
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
+  return {
+    ...actual,
+    readManagedChapterForWrite: mocks.readManagedChapterForWrite,
+    runDeepChapterGeneration: mocks.runDeepChapterGeneration,
+    ingestChapter: mocks.ingestChapter,
   }
 })
 vi.mock("@/lib/novel/planning", async (importOriginal) => {
@@ -1182,21 +1191,40 @@ vi.mock("@/lib/novel/planning", async (importOriginal) => {
     ...actual, buildChapterPlan: mocks.buildChapterPlan 
   }
 })
-vi.mock("@/lib/novel/residual-campaign", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/residual-campaign")>()
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
   return {
     ...actual, resolveResidualCampaignFields: mocks.resolveResidualCampaignFields 
   }
 })
-vi.mock("@/lib/novel/context-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/context-engine")>()
-  return {
-    ...actual,
-      buildContextPack: mocks.buildContextPack,
-      contextPackToPrompt: mocks.contextPackToPrompt,
-    
-  }
-})
+vi.mock("@/lib/novel/context", () => ({
+  buildContextPack: mocks.buildContextPack,
+  contextPackToPrompt: mocks.contextPackToPrompt,
+  renderCanonRulesBaseForStablePrefix: () => "",
+  createEmptyContextPackWithGap: (task: string, ref: string, reason = "datasource_error") => ({
+    task,
+    chapterGoal: "",
+    outline: "",
+    recentSummaries: [],
+    previousChapterEnding: "",
+    characterStates: "",
+    soulDoc: "",
+    characterAuras: "",
+    cognitionStates: "",
+    foreshadowingStates: "",
+    timeline: "",
+    relatedSettings: "",
+    canonRules: "",
+    writingStyle: "",
+    searchResults: "",
+    graphSearchResults: "",
+    mustDo: "",
+    mustAvoid: "",
+    nextChapterAdvice: "",
+    revisionDirectives: "",
+    gaps: [{ type: "load_failed", ref, reason, originalLength: 0, retainedLength: 0 }],
+  }),
+}))
 vi.mock("@/lib/graph-relevance", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/graph-relevance")>()
   return {
@@ -1206,29 +1234,13 @@ vi.mock("@/lib/graph-relevance", async (importOriginal) => {
     
   }
 })
-vi.mock("@/lib/novel/agent-parser", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/agent-parser")>()
-  return {
-    ...actual,
-      detectEditIntent: mocks.detectEditIntent,
-      buildAgentSystemSuffix: mocks.buildAgentSystemSuffix,
-    
-  }
-})
-vi.mock("@/lib/novel/agent-tools", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/agent-tools")>()
-  return {
-    ...actual, readScopeFileContents: mocks.readScopeFileContents 
-  }
-})
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
-  return {
-    ...actual, ingestChapter: mocks.ingestChapter 
-  }
-})
-vi.mock("@/lib/novel/deep-chapter-prompts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/deep-chapter-prompts")>()
+vi.mock("@/lib/novel/agent", () => ({
+  detectEditIntent: mocks.detectEditIntent,
+  buildAgentSystemSuffix: mocks.buildAgentSystemSuffix,
+  readScopeFileContents: mocks.readScopeFileContents,
+}))
+vi.mock("@/lib/novel/chapter/deep-chapter-prompts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/deep-chapter-prompts")>()
   return {
     ...actual, resolveChapterLengthSpec: mocks.resolveChapterLengthSpec 
   }

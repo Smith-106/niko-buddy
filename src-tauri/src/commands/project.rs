@@ -346,6 +346,24 @@ pub(crate) fn open_project_with_optional_app(
     path: &str,
 ) -> Result<WikiProject, String> {
     let project = prepare_project_open(path)?;
+    match super::fs_atomic_batch::recover_interrupted_batch_journals(Path::new(&project.path)) {
+        Ok(report) if report.journals_processed > 0 => {
+            log::info!(
+                "[project] recovered {} interrupted batch journal(s) (restored={}, removed={}) in '{}'",
+                report.journals_processed,
+                report.files_restored,
+                report.files_removed,
+                project.path
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!(
+                "[project] batch recovery scan warning for '{}': {e}",
+                project.path
+            );
+        }
+    }
     if let Some(app_handle) = app {
         apply_project_runtime_hooks(app_handle, &project.path);
     }
@@ -1390,7 +1408,7 @@ mod migration_tests {
     }
 
     #[test]
-    fn capabilities_default_http_scope_denies_ssrf_targets_and_preserves_local_ollama_http() {
+    fn capabilities_default_forbids_legacy_http_plugin_ipc_bypass() {
         let cap_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
         let raw = fs::read_to_string(&cap_path).expect("read capabilities/default.json");
         let parsed: serde_json::Value =
@@ -1399,72 +1417,23 @@ mod migration_tests {
             .get("permissions")
             .and_then(|v| v.as_array())
             .expect("permissions array");
-        let http_entry = permissions
-            .iter()
-            .find(|p| p.get("identifier").and_then(|id| id.as_str()) == Some("http:default"))
-            .expect("http:default scoped permission");
-
-        let allow_urls: Vec<&str> = http_entry
-            .get("allow")
-            .and_then(|v| v.as_array())
-            .expect("http:default allow array")
-            .iter()
-            .filter_map(|e| e.get("url").and_then(|u| u.as_str()))
-            .collect();
-        let deny_urls: Vec<&str> = http_entry
-            .get("deny")
-            .and_then(|v| v.as_array())
-            .expect("http:default deny array")
-            .iter()
-            .filter_map(|e| e.get("url").and_then(|u| u.as_str()))
-            .collect();
-
+        let has_http_plugin_perm = permissions.iter().any(|p| {
+            p.as_str().is_some_and(|s| s.starts_with("http:"))
+                || p.get("identifier")
+                    .and_then(|id| id.as_str())
+                    .is_some_and(|s| s.starts_with("http:"))
+        });
         assert!(
-            !allow_urls.contains(&"https://**"),
-            "http:default allow 不得包含非标准 URLPattern 通配 https://**"
+            !has_http_plugin_perm,
+            "D4.3: capabilities/default.json must NOT grant http:* permissions; all outbound HTTP must flow exclusively through DNS-pinned safe_http_request"
         );
-        for required_allow in [
-            "http://localhost:*",
-            "http://(127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}):*",
-            "http://(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}):*",
-            "http://(172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}):*",
-            "http://(192\\.168\\.\\d{1,3}\\.\\d{1,3}):*",
-            "http://(\\[::1\\]):*",
-            "http://*.local:*",
-        ] {
-            assert!(
-                allow_urls.contains(&required_allow),
-                "http:default allow 必须保留本地 Ollama/LAN 白名单: {required_allow}"
-            );
-        }
 
-        for required_deny in [
-            "https://localhost",
-            "https://localhost:*",
-            "https://*.local",
-            "https://*.internal",
-            "https://(127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(192\\.168\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(169\\.254\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(\\[::1\\])",
-            "http://(169\\.254\\.\\d{1,3}\\.\\d{1,3})",
-            "http://(100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})",
-            "http://(0\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
-            "http://*.internal",
-            "https://(2(?:2[4-9]|[34]\\d|5[0-5])\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
-            "http://(2(?:2[4-9]|[34]\\d|5[0-5])\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
-            "https://(\\[[fF]{2}[0-9a-fA-F:]*\\])",
-            "https://(\\[2002:[^\\]]*\\])",
-            "https://(\\[0*:0*:0*:0*:0*:[fF]{4}:[^\\]]+\\])",
-        ] {
-            assert!(
-                deny_urls.contains(&required_deny),
-                "http:default deny 必须封堵 SSRF 内网/回环/元数据网段: {required_deny}"
-            );
-        }
+        let lib_rs_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs");
+        let lib_rs = fs::read_to_string(&lib_rs_path).expect("read src/lib.rs");
+        assert!(
+            !lib_rs.contains("tauri_plugin_http::init"),
+            "D4.3: src/lib.rs must NOT initialize tauri_plugin_http"
+        );
     }
 
     #[test]

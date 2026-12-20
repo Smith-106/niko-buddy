@@ -8,7 +8,7 @@
  *   这一步不替代 Rust 的门，只是把冲突暴露在 UI 上、避免用户走完确认流程才发现要回滚。
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 
 import {
   DEFAULT_PRE_WRITE_GATE_MODE,
@@ -16,7 +16,7 @@ import {
   type PreWriteGateConfig,
   type PreWriteGateInput,
   type PreWriteGateResult,
-} from "../canon-pre-write-gate";
+} from "../canon/canon-pre-write-gate";
 import type { FileDiffModel } from "./diff-model";
 import { toErrorMessage } from "@/lib/utils"
 
@@ -57,7 +57,7 @@ function toWireRule(rule: ReplaceRule) {
 
 /** 只读预览（Rust 侧零副作用）。 */
 export async function previewBatchReplace(req: BatchReplaceRequest): Promise<FileDiffModel[]> {
-  const raw = await invoke<FileDiffModel[]>("batch_replace_preview", {
+  const raw = await invokeTyped("batch_replace_preview", {
     projectPath: req.projectPath,
     files: req.files,
     rule: toWireRule(req.rule),
@@ -70,7 +70,7 @@ export async function previewBatchReplace(req: BatchReplaceRequest): Promise<Fil
  * 前端应走既有确认对话框后重试同一调用。
  */
 export async function applyBatchReplace(req: BatchReplaceRequest): Promise<ApplyReport> {
-  return invoke<ApplyReport>("batch_replace_apply", {
+  return invokeTyped("batch_replace_apply", {
     projectPath: req.projectPath,
     files: req.files,
     rule: toWireRule(req.rule),

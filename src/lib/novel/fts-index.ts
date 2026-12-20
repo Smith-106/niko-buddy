@@ -14,9 +14,9 @@
 
 import { readFile, listDirectory, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { flattenMdFilesBase } from "./chapter-utils"
-import { tokenizeForBm25 } from "./bm25-ranking"
-import type { RebuildProgressCallback } from "./rebuild"
+import { flattenMdFilesBase } from "./chapter/chapter-utils"
+import { tokenizeForBm25 } from "./context/bm25-ranking"
+import type { RebuildProgressCallback } from "./chapter/rebuild"
 import { toErrorMessage } from "@/lib/utils"
 import {
   deleteWikiFtsNative,
@@ -24,7 +24,7 @@ import {
   rebuildWikiFtsNative,
   searchWikiFtsNative,
   upsertWikiFtsNative,
-} from "./wiki-fts-native"
+} from "./context/wiki-fts-native"
 
 export {
   deleteWikiFtsNative,
@@ -39,7 +39,7 @@ export type {
   WikiFtsRebuildResult,
   WikiFtsStats,
   WikiFtsUpsertResult,
-} from "./wiki-fts-native"
+} from "./context/wiki-fts-native"
 
 /** 索引格式版本位（chunk-fingerprint v2 同款纪律：格式变更 bump）。 */
 export const FTS_INDEX_VERSION = 1
@@ -176,7 +176,7 @@ export function ftsIndexPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/${FTS_FILE}`
 }
 
-export async function saveFtsIndex(projectPath: string, idx: FtsIndex): Promise<void> {
+async function saveFtsIndex(projectPath: string, idx: FtsIndex): Promise<void> {
   await writeFileAtomic(ftsIndexPath(projectPath), JSON.stringify(idx))
 }
 

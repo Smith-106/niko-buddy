@@ -65,8 +65,8 @@ vi.mock("@/lib/novel/memory", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     deleteChapterSnapshots: mocks.deleteChapterSnapshots,

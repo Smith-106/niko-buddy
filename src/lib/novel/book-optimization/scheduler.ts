@@ -18,12 +18,12 @@ import {
   bookRulesToPromptFragment,
   loadBookRulesReadOnly,
   type BookRules,
-} from "../book-rules"
-import { findChapterFileByNumber } from "../chapter-utils"
-import { loadUnifiedDeAiSkillPrompt } from "../de-ai-adapter"
+} from "../planning/book-rules"
+import { findChapterFileByNumber } from "../chapter/chapter-utils"
+import { loadUnifiedDeAiSkillPrompt } from "../de-ai/de-ai-adapter"
 import { isTransientLlmError, runBatch, runWithBackoff } from "../de-ai-batch/concurrency"
-import { formatDualPassPromptFragment, runDeAiDualPass } from "../de-ai-dual-pass"
-import { buildPreserveDirective, lockProtectedSpans } from "../de-ai-preserve-lock"
+import { formatDualPassPromptFragment, runDeAiDualPass } from "../de-ai/de-ai-dual-pass"
+import { buildPreserveDirective, lockProtectedSpans } from "../de-ai/de-ai-preserve-lock"
 import { clearBookOptimizationDrafts, listBookOptimizationDrafts, saveBookOptimizationDraft } from "./drafts"
 import {
   buildOptimizationRevisionBrief,

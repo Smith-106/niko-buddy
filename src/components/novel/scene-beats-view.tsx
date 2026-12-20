@@ -28,23 +28,8 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
 import { useWikiStore } from "@/stores/wiki-store"
 import { logger, todayStamp, toErrorMessage } from "@/lib/utils"
-import {
-  assessBeatSheetCompleteness,
-  createEmptySceneBeat,
-  emptyOutlineModel,
-  extractChapterNumber,
-  findChapterFileByNumber,
-  flattenMdFiles,
-  isDraftChapterFile,
-  loadOutlineModel,
-  parseOutlineMarkdownToModel,
-  saveOutlineModel,
-  upsertChapterSceneBeats,
-  type BeatSheetAssessment,
-  type OutlineModel,
-  type OutlineModelLoadResult,
-  type OutlineSceneBeat,
-} from "@/lib/novel"
+import { extractChapterNumber, findChapterFileByNumber, flattenMdFiles, isDraftChapterFile } from "@/lib/novel/chapter"
+import { assessBeatSheetCompleteness, createEmptySceneBeat, emptyOutlineModel, loadOutlineModel, parseOutlineMarkdownToModel, saveOutlineModel, upsertChapterSceneBeats, type BeatSheetAssessment, type OutlineModel, type OutlineModelLoadResult, type OutlineSceneBeat } from "@/lib/novel/director"
 import {
   buildBeatChapterSummaries,
   buildFourBeatTemplate,

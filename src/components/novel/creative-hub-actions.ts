@@ -27,7 +27,7 @@ function createActionTarget(view: CreativeHubTargetView, labelKey: string): Crea
 }
 
 /** 诊断项 id → 修复视图目标 */
-export const CREATIVE_FINDING_ACTION_MAP: Readonly<Record<string, CreativeHubActionTarget>> = {
+const CREATIVE_FINDING_ACTION_MAP: Readonly<Record<string, CreativeHubActionTarget>> = {
   "status-json": createActionTarget("director", "creativeHub.actions.initDirector"),
   "canon-dual-write": createActionTarget("canonEditor", "creativeHub.actions.canonCorrection"),
   "fts-index": createActionTarget("search", "creativeHub.actions.rebuildFtsIndex"),
@@ -50,7 +50,7 @@ export function resolveFindingActionTarget(findingId: string): CreativeHubAction
 }
 
 /** 门控名 → 修复视图目标 */
-export const CREATIVE_GATE_ACTION_MAP: Readonly<Record<string, CreativeHubActionTarget>> = {
+const CREATIVE_GATE_ACTION_MAP: Readonly<Record<string, CreativeHubActionTarget>> = {
   consistency: createActionTarget("reviewCenter", "creativeHub.actions.gateConsistency"),
   anti_ai: createActionTarget("antiAiRules", "creativeHub.actions.gateAntiAi"),
   quality: createActionTarget("reviewCenter", "creativeHub.actions.gateQuality"),

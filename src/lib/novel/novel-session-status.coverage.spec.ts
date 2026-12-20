@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { buildDecisionGates } from "./deep-chapter-decision-gates"
-import type { DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
-import type { NovelReviewResult } from "./review-adapter"
+import { buildDecisionGates } from "./chapter/deep-chapter-decision-gates"
+import type { DeepChapterGenerationResumeCheckpoint } from "./chapter/deep-chapter-generation"
+import type { NovelReviewResult } from "./review/review-adapter"
 
 const fsState = vi.hoisted(() => {
   const fileMap = new Map<string, string>()
@@ -43,8 +43,8 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }))
 
-vi.mock("./novel-session-status-validation", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./novel-session-status-validation")>()
+vi.mock("./pipeline/novel-session-status-validation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pipeline/novel-session-status-validation")>()
   return {
     ...actual,
     parseNovelDraftArtifact: (raw: string) => {

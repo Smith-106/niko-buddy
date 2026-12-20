@@ -165,7 +165,8 @@ fn open_readonly_pack(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open_with_flags(path, flags)
         .map_err(|e| format!("REFERENCE_PACK_OPEN_FAILED: '{}': {e}", path.display()))?;
     conn.execute_batch(
-        "PRAGMA query_only = ON;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA query_only = ON;
          PRAGMA trusted_schema = OFF;
          PRAGMA mmap_size = 0;
          PRAGMA cache_size = -16384;

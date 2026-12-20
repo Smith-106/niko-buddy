@@ -157,59 +157,27 @@ function toGoogleArgs(rawArgs: string): Record<string, unknown> {
   }
 }
 
-export function buildGoogleBody(
-  messages: ChatMessage[],
-  overrides?: RequestOverrides,
-): Record<string, unknown> {
-  const systemMessages = messages.filter((m) => m.role === "system")
-  const conversationMessages = messages.filter((m) => m.role !== "system")
-
-  const contents: Array<{ role: string; parts: unknown[] }> = []
-
-  for (const m of conversationMessages) {
-    // tool 结果 → 单独一个 user 回合，parts 为 functionResponse
-    if (m.role === "tool" || m.tool_call_id) {
-      let response: Record<string, unknown> = { result: typeof m.content === "string" ? m.content : flattenGoogleSystemParts(m.content) }
-      if (typeof m.content === "string") {
-        const trimmed = m.content.trim()
-        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-          try {
-            const parsed = JSON.parse(trimmed)
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) response = parsed as Record<string, unknown>
-          } catch (err) {
-            logger.warn("llm-providers-google", "tool message content is not JSON, treating as plain text", {
-              error: toErrorMessage(err),
-            })
-          }
-        }
-      }
-      contents.push({
-        role: "user",
-        parts: [{ functionResponse: { name: m.name ?? "unknown", response } }],
-      })
-      continue
-    }
-
-    const parts: unknown[] = [...toGoogleParts(m.content)]
-    // assistant 的 tool_calls → functionCall parts
-    if (m.role === "assistant" && m.tool_calls?.length) {
-      for (const call of m.tool_calls) {
-        parts.push({
-          functionCall: { name: call.function.name, args: toGoogleArgs(call.function.arguments) },
-        })
-      }
-    }
-    if (parts.length === 0) continue
-    contents.push({ role: m.role === "assistant" ? "model" : "user", parts })
+function parseGoogleToolResponsePayload(content: ChatMessage["content"]): Record<string, unknown> {
+  const fallback: Record<string, unknown> = {
+    result: typeof content === "string" ? content : flattenGoogleSystemParts(content),
   }
+  if (typeof content !== "string") return fallback
+  const trimmed = content.trim()
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return fallback
+  try {
+    const parsed = JSON.parse(trimmed)
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : fallback
+  } catch (err) {
+    logger.warn("llm-providers-google", "tool message content is not JSON, treating as plain text", {
+      error: toErrorMessage(err),
+    })
+    return fallback
+  }
+}
 
-  const systemInstruction =
-    systemMessages.length > 0
-      ? {
-          parts: systemMessages.map((m) => ({ text: flattenGoogleSystemParts(m.content) })),
-        }
-      : undefined
-
+function buildGoogleGenerationConfig(overrides?: RequestOverrides): Record<string, unknown> {
   const generationConfig: Record<string, unknown> = {}
   if (overrides?.temperature !== undefined) generationConfig.temperature = overrides.temperature
   if (overrides?.top_p !== undefined) generationConfig.topP = overrides.top_p
@@ -218,20 +186,54 @@ export function buildGoogleBody(
   if (overrides?.stop !== undefined) {
     generationConfig.stopSequences = Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop]
   }
-  if (overrides?.reasoning?.mode === "off") {
+  const reasoning = overrides?.reasoning
+  if (reasoning?.mode === "off") {
     generationConfig.thinkingConfig = { thinkingBudget: 0 }
-  } else if (overrides?.reasoning && overrides.reasoning.mode !== "auto") {
+  } else if (reasoning && reasoning.mode !== "auto") {
     const budget =
-      overrides.reasoning.mode === "custom" && overrides.reasoning.budgetTokens !== undefined
-        ? overrides.reasoning.budgetTokens
-        : overrides.reasoning.mode === "low"
+      reasoning.mode === "custom" && reasoning.budgetTokens !== undefined
+        ? reasoning.budgetTokens
+        : reasoning.mode === "low"
           ? 1024
-          : overrides.reasoning.mode === "medium"
+          : reasoning.mode === "medium"
             ? 4096
             : 8192
     generationConfig.thinkingConfig = { thinkingBudget: budget }
   }
+  return generationConfig
+}
 
+export function buildGoogleBody(
+  messages: ChatMessage[],
+  overrides?: RequestOverrides,
+): Record<string, unknown> {
+  const systemMessages = messages.filter((m) => m.role === "system")
+  const conversationMessages = messages.filter((m) => m.role !== "system")
+  const contents: Array<{ role: string; parts: unknown[] }> = []
+
+  for (const m of conversationMessages) {
+    if (m.role === "tool" || m.tool_call_id) {
+      contents.push({
+        role: "user",
+        parts: [{ functionResponse: { name: m.name ?? "unknown", response: parseGoogleToolResponsePayload(m.content) } }],
+      })
+      continue
+    }
+    const parts: unknown[] = [...toGoogleParts(m.content)]
+    if (m.role === "assistant" && m.tool_calls?.length) {
+      for (const call of m.tool_calls) {
+        parts.push({ functionCall: { name: call.function.name, args: toGoogleArgs(call.function.arguments) } })
+      }
+    }
+    if (parts.length === 0) continue
+    contents.push({ role: m.role === "assistant" ? "model" : "user", parts })
+  }
+
+  const systemInstruction =
+    systemMessages.length > 0
+      ? { parts: systemMessages.map((m) => ({ text: flattenGoogleSystemParts(m.content) })) }
+      : undefined
+  const generationConfig = buildGoogleGenerationConfig(overrides)
   const googleTools = overrides?.tools?.length
     ? [{ functionDeclarations: toGoogleFunctionDeclarations(overrides.tools) }]
     : []

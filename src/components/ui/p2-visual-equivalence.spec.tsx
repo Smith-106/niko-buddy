@@ -253,7 +253,7 @@ describe("P2-8 window.alert 迁移应用内 toast", () => {
     // 导入/toast 逻辑已随 REFACTOR_AUDIT §二 拆分下沉至 sidebar-panel-import.ts（R3 已 i18n 化）。
     const sidebar = readSrc("src/components/layout/sidebar-panel-import.ts")
     expect(sidebar).toContain('toast.info(t("sidebar.noImportableChapters", { defaultValue: "没有找到可导入的章节文档。" }))')
-    expect(sidebar).toContain("toast.error(`导入失败：${message}`)")
+    expect(sidebar).toContain('toast.error(t("novel.outlineImport.importFailed", { message, defaultValue: `导入失败：${message}` }))')
     const welcome = readSrc("src/components/project/welcome-screen.tsx")
     expect(welcome).toContain('toast.success(t("welcome.restoreSuccessSummary"')
     expect(welcome).toContain('toast.error(t("welcome.restoreFailedWithError"')

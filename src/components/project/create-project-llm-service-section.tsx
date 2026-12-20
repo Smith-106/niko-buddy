@@ -34,7 +34,7 @@ export function CreateProjectLlmServiceSection({
         <span className="flex items-center gap-2">
           <span className={llmTone}>●</span>
           <span>{t("project.llmService")}</span>
-          <span className={`text-xs ${llmTone}`}>{llmHealth.label}</span>
+          <span className={`text-xs ${llmTone}`}>{t(llmHealth.labelKey, { defaultValue: llmHealth.label })}</span>
         </span>
         <span className="text-xs text-muted-foreground">
           {t(expanded ? "project.llmServiceCollapse" : "project.llmServiceExpand")}
@@ -48,7 +48,7 @@ export function CreateProjectLlmServiceSection({
           className="mt-2 flex flex-col gap-2 border-t pt-2 text-xs text-muted-foreground"
         >
           {!llmHealth.canWrite && llmHealth.nextStep && (
-            <p>{llmHealth.nextStep}</p>
+            <p>{llmHealth.nextStepKey ? t(llmHealth.nextStepKey, { defaultValue: llmHealth.nextStep }) : llmHealth.nextStep}</p>
           )}
           <div className="flex items-center gap-2">
             <Button

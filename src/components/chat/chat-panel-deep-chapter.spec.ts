@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   resolveEffectiveWorkflowNovelConfig: vi.fn((cfg: NovelConfig) => cfg),
 }))
 
-vi.mock("@/lib/novel", () => ({
+vi.mock("@/lib/novel/control-plane", () => ({
   loadNovelSessionStatus: mocks.loadNovelSessionStatus,
   resolveInterruptedSessionResumeCheckpoint: mocks.resolveInterruptedSessionResumeCheckpoint,
   startDeepChapterSession: mocks.startDeepChapterSession,
@@ -34,23 +34,20 @@ vi.mock("@/lib/novel", () => ({
   blockDeepChapterSession: mocks.blockDeepChapterSession,
   pauseDeepChapterSession: mocks.pauseDeepChapterSession,
   completeDeepChapterSession: mocks.completeDeepChapterSession,
-  buildStageJournalRuntime: mocks.buildStageJournalRuntime,
   novelSessionStatusPath: mocks.novelSessionStatusPath,
   createNovelSessionId: mocks.createNovelSessionId,
-  loadWorkflowConfig: mocks.loadWorkflowConfig,
-  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
 }))
 
-vi.mock("@/lib/novel/deep-chapter-generation", () => ({
+vi.mock("@/lib/novel/chapter", () => ({
   runDeepChapterGeneration: mocks.runDeepChapterGeneration,
 }))
 
-vi.mock("@/lib/novel/consensus-writing", () => ({
+vi.mock("@/lib/novel/pipeline", () => ({
   runDeepChapterGenerationConsensus: mocks.runDeepChapterGenerationConsensus,
-}))
-
-vi.mock("@/lib/novel/residual-campaign", () => ({
   resolveResidualCampaignFields: vi.fn(() => null),
+  buildStageJournalRuntime: mocks.buildStageJournalRuntime,
+  loadWorkflowConfig: mocks.loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
 }))
 
 const LLM_CONFIG: LlmConfig = {

@@ -38,8 +38,8 @@ const timeline = vi.hoisted(() => ({
   getTimelineEvents: vi.fn<(projectPath: string) => Promise<TimelineEntry[]>>(async () => []),
 }))
 
-vi.mock("@/lib/novel/timeline", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/timeline")>()
+vi.mock("@/lib/novel/planning/timeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/timeline")>()
   return {
     ...actual,
       getTimelineEvents: timeline.getTimelineEvents,
@@ -48,15 +48,15 @@ vi.mock("@/lib/novel/timeline", async (importOriginal) => {
 })
 
 // 覆盖补齐：handleOpenChapter 经 barrel 注入（默认 null=找不到章节；既有用例行为不变）。
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     findChapterFileByNumber: vi.fn(async () => null),
   }
 })
 
-import { findChapterFileByNumber } from "@/lib/novel"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
 
 import { TimelineView } from "./timeline-view"
 

@@ -29,7 +29,7 @@ export const STREAM_CHAT_FACADE_EXEMPT_FILES = new Set([
 
 export const STREAM_CHAT_RAW_ALLOWLIST = new Set([
   "src/lib/claude-cli-transport.ts",
-  "src/lib/novel/novel-model-test.ts",
+  "src/lib/novel/tools/novel-model-test.ts",
   "src/lib/settings-model-test.ts",
   "src/lib/vision-caption.ts",
 ])
@@ -40,11 +40,11 @@ export const STREAM_CHAT_PAIRED_FAILOVER_FILES = new Set([
   "src/components/chat/chat-panel-stream-send.ts",
   "src/components/layout/use-preview-de-ai.ts",
   "src/components/novel/hooks/use-character-extraction.ts",
-  "src/lib/novel/autonomous-incubator.ts",
-  "src/lib/novel/deep-chapter-generation.ts",
-  "src/lib/novel/dimension-review-adapter.ts",
-  "src/lib/novel/outline-multi-agent-adapter.ts",
-  "src/lib/novel/review-stage-runner.ts",
+  "src/lib/novel/control-plane/autonomous-incubator.ts",
+  "src/lib/novel/chapter/deep-chapter-generation.ts",
+  "src/lib/novel/review/dimension-review-adapter.ts",
+  "src/lib/novel/planning/outline-multi-agent-adapter.ts",
+  "src/lib/novel/review/review-stage-runner.ts",
 ])
 
 const ALLOW_RAW_COMMENT_RE = /\/\/\s*stream-chat-allow-raw:\s*\S+/

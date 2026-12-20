@@ -71,7 +71,7 @@ impl RefreshCooldown {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn cooldown_duration(&self) -> Duration {
         self.cooldown
     }
@@ -99,7 +99,7 @@ impl RefreshCooldown {
     }
 
     /// Query remaining wait duration for `slot` at `now` without mutating state.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn remaining_at(&self, slot: AcpRoleSlot, now: Instant) -> Option<Duration> {
         let guard = match self.last_attempts.lock() {
             Ok(g) => g,
@@ -173,7 +173,7 @@ impl SlotRuntime {
         *guard = reason;
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn last_exit_reason(&self) -> Option<String> {
         let guard = match self.last_exit_reason.lock() {
             Ok(g) => g,

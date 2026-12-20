@@ -14,7 +14,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { StoryModeLibraryView } from "./story-mode-library-view"
-import { buildLibraryArtifact } from "@/lib/novel"
+import { buildLibraryArtifact } from "@/lib/novel/skills"
 
 const fs = vi.hoisted(() => ({
   readFile: vi.fn<(path: string) => Promise<string>>(async () => {
@@ -33,8 +33,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 /** 快照装载器的注入点；无实现时委托 barrel 真实现（既有用例语义零变化）。 */
 const barrelMock = vi.hoisted(() => ({ loadSnapshot: vi.fn() }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   return {
     ...actual,
     loadAssetLibrarySnapshot: ((...args: Parameters<typeof actual.loadAssetLibrarySnapshot>) =>

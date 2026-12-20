@@ -40,8 +40,8 @@ vi.mock("@/lib/project-activation", () => ({
   refreshAdoptedProjectFileTree: (...args: unknown[]) => mockRefreshTree(...args),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: (...args: unknown[]) => mockListChapterDrafts(...args),

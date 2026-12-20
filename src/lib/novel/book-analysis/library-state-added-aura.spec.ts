@@ -19,8 +19,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/writing-style-store", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/writing-style-store")>()
+vi.mock("@/lib/novel/skills/writing-style-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills/writing-style-store")>()
   return {
     ...actual,
       loadWritingStyleStore: vi.fn(async () => ({ version: 1, enabledStyleId: null, styles: [] })),
@@ -28,8 +28,8 @@ vi.mock("@/lib/novel/writing-style-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/character-aura", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/character-aura")>()
+vi.mock("@/lib/novel/character/character-aura", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/character-aura")>()
   return {
     ...actual,
       loadCharacterAuraStore: vi.fn(async () => ({

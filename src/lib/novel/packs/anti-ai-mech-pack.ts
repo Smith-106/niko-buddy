@@ -2,30 +2,31 @@
  * anti-ai-mech-pack.ts — T24 反 AI 机械规则包 (Anti-AI P1, 零模型调用)
  *
  * 蓝图 §6 T24 (TASK-P3-24) 要求 1: packs/anti-ai-mech-pack.ts
- *   「接线 T19 anti-ai-candidate-pool 四统计因子 warn 态 + mechanical-slop TIER3」。
+ *   「接线 T19 anti-ai-candidate-pool 五统计因子（含自复读）+ mechanical-slop TIER3 与标定 block 阻断」。
  *
  * 接线内容:
- *   A) T19 四统计因子（nGramOverlap / sentenceEntropy / punctuationFingerprint /
- *      paragraphLengthDist）→ 各自一条 warn 态规则（标定前只 warn 不 block，
- *      守 T19 口径）；pool.analyze() 每 pack 实例**至多求值一次**（memo），
- *      四条规则共享同一 AntiAiAnalysisReport（共享特征预计算语义）。
- *   B) mechanical-slop TIER3 机械句式 → slop_mechanical 维；classifySlop()==="block"
- *      时升格 error（保持 review-adapter 现行阻断语义），有命中未达阻断 → warning。
+ *   A) T19 五统计因子（nGramOverlap / sentenceEntropy / punctuationFingerprint /
+ *      paragraphLengthDist / selfRepetition）→ 各自一条 warn 态规则，统一消费经防绕过
+ *      归一化后的正文（剥离零宽/Bidi/同形字，防止插入零宽字符绕过 nGram 与自复读统计）；
+ *      pool.analyze() 每 pack 实例**至多求值一次**（memo），共享同一 AntiAiAnalysisReport。
+ *   B) mechanical-slop TIER3 机械句式 + 标定 block 阈值协同/极端单因子自复读阻断 →
+ *      slop_mechanical 维；满足阻断条件时升格 P1 error，有命中未达阻断 → warning。
  *
  * ADR-19 边界: 本包零模型调用。T19 候选池经依赖注入（AntiAiPoolLike 结构化最小
  * 接口 + type-only 导入），**不做运行时 import**——anti-ai-candidate-pool.ts 含
  * 模块级 __dirname 语料路径解析（node 环境专用），renderer bundle 不安全；
  * 生产接线点由后续任务在持有语料访问权的层构造池实例传入。未注入 pool 时
- * 四因子规则恒空产出（惰性降级，不抛错不阻断）。
+ * 五统计因子规则恒空产出（惰性降级，不抛错不阻断）。
  *
  * 组合语义: 未冻结 RulePackDefinition，须经 T23 combinePacks() 冻结后运行。
  *
  * @license MIT © Niko Buddy
  */
 
-import { classifySlop, slopScore } from "../mechanical-slop-detector"
-import type { AntiAiAnalysisReport, AntiAiTextOrigin } from "../anti-ai-candidate-pool"
-import type { RawRuleFinding, RuleDefinition, RulePackDefinition } from "../rule-stack"
+import { ANTI_AI_BLOCK_THRESHOLDS } from "../anti-ai-thresholds.generated"
+import { classifySlop, normalizeText, slopScore } from "../de-ai/mechanical-slop-detector"
+import type { AntiAiAnalysisReport, AntiAiTextOrigin } from "../de-ai/anti-ai-candidate-pool"
+import type { RawRuleFinding, RuleDefinition, RulePackDefinition } from "../governance/rule-stack"
 
 // ============================================================================
 // 类型
@@ -48,7 +49,7 @@ export interface AntiAiMechPackInput {
     readonly normalizedText: string
     readonly bypassCount?: number
   }
-  /** T19 候选池（可注入 stub；缺省无池 → 四因子规则空产出）。 */
+  /** T19 候选池（可注入 stub；缺省无池 → 五统计因子规则空产出）。 */
   readonly pool?: AntiAiPoolLike
   /**
    * 文本来源声明（20260823 #34 前置埋点，getPoolReport origin 标注）。
@@ -60,6 +61,11 @@ export interface AntiAiMechPackInput {
   /** #34 sink 暴露钩子：memo 首次计算后回调一次（含 origin 装饰后报告）；
    *  短路未求值（无 pool/无文本/consistency P0 硬短跳过 anti_ai）则不回调。*/
   readonly onPoolReport?: (report: AntiAiAnalysisReport | null) => void
+  /**
+   * 可选多因子协同阻断开关：设为 true 且 ≥3 项统计因子（含 nGramOverlap + punctuationFingerprint）
+   * 同时命中时升格为 P1 error；默认 false 时仅在「核心统计双因子 + 机械 slop TIER3 跨模态协同命中」时升格。
+   */
+  readonly escalateCompositeToError?: boolean
 }
 
 /** anti-ai-mech-pack 唯一包 id。 */
@@ -69,23 +75,154 @@ export const ANTI_AI_MECH_PACK_ID = "pack.anti-ai-mech"
 // 工厂
 // ============================================================================
 
+function computeAntiAiStatSignals(statReport: AntiAiAnalysisReport | null) {
+  const warnedFactors = statReport?.factors.filter((f) => f.warn) ?? []
+  const nGramFactor = statReport?.factors.find((f) => f.factor === "nGramOverlap")
+  const punctFactor = statReport?.factors.find((f) => f.factor === "punctuationFingerprint")
+  const selfRepFactor = statReport?.factors.find((f) => f.factor === "selfRepetition")
+  const nGramBlockHit =
+    nGramFactor?.warn === true &&
+    typeof nGramFactor.value === "number" &&
+    nGramFactor.value >= ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min
+  const punctBlockHit =
+    punctFactor?.warn === true &&
+    typeof punctFactor.value === "number" &&
+    punctFactor.value >= ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min
+  const selfRepBlockHit =
+    selfRepFactor?.warn === true &&
+    typeof selfRepFactor.value === "number" &&
+    selfRepFactor.value >= ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min
+  const blockHits: Array<{ factor: string; value: number; threshold: number }> = []
+  if (nGramBlockHit) {
+    blockHits.push({
+      factor: "nGramOverlap",
+      value: nGramFactor!.value,
+      threshold: ANTI_AI_BLOCK_THRESHOLDS.nGramOverlap.min,
+    })
+  }
+  if (punctBlockHit) {
+    blockHits.push({
+      factor: "punctuationFingerprint",
+      value: punctFactor!.value,
+      threshold: ANTI_AI_BLOCK_THRESHOLDS.punctuationFingerprint.min,
+    })
+  }
+  if (selfRepBlockHit) {
+    blockHits.push({
+      factor: "selfRepetition",
+      value: selfRepFactor!.value,
+      threshold: ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min,
+    })
+  }
+  const hasCoreDual =
+    warnedFactors.some((f) => f.factor === "nGramOverlap") &&
+    warnedFactors.some((f) => f.factor === "punctuationFingerprint")
+  // 极端单因子自复读阻断阈值（>= 1.95x 标定 FPR=0 block 基线 0.28 → 0.55，阻断病理复读循环且零人类误杀）
+  const selfRepExtremeThreshold = Math.min(0.95, Math.max(0.55, ANTI_AI_BLOCK_THRESHOLDS.selfRepetition.min * 1.95))
+  const extremeSelfRepValue =
+    selfRepBlockHit && selfRepFactor!.value >= selfRepExtremeThreshold ? selfRepFactor!.value : null
+  return {
+    warnedFactors,
+    blockHits,
+    hasAnyBlockHit: blockHits.length >= 1,
+    hasDualBlockHit: blockHits.length >= 2,
+    hasCoreDual,
+    extremeSelfRepValue,
+    selfRepExtremeThreshold,
+  }
+}
+
+function evaluateSlopTier3Rule(
+  input: AntiAiMechPackInput,
+  text: string,
+  hasText: boolean,
+  getPoolReport: () => AntiAiAnalysisReport | null,
+): readonly RawRuleFinding[] {
+  if (!hasText) return []
+  // 共享预计算复用：调用方已预计算 features 时直接消费规范化文本
+  // （省一次全文 normalizeText 扫描；幂等重入安全，结果与传原文一致）；
+  // 未提供时回退原文，与 review-adapter 现行调用完全同口径。
+  const scanText = input.features?.normalizedText ?? text
+  const report = slopScore(scanText)
+  if (classifySlop(report) === "block") {
+    const bypass = input.features?.bypassCount ?? report.bypassCount ?? 0
+    return [{
+      dimensionId: "slop_mechanical",
+      severity: "error",
+      message: `机械 slop 阻断: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${report.tier1Hits.length} tier2:${report.tier2Hits.length} tier3:${report.tier3Hits.length} 命中${bypass > 0 ? `, bypass:${bypass}` : ""})`,
+    }]
+  }
+  const {
+    warnedFactors,
+    blockHits,
+    hasAnyBlockHit,
+    hasDualBlockHit,
+    hasCoreDual,
+    extremeSelfRepValue,
+    selfRepExtremeThreshold,
+  } = computeAntiAiStatSignals(getPoolReport())
+
+  if (report.tier3Hits.length === 0) {
+    if (hasDualBlockHit) {
+      const detail = blockHits.map((h) => `${h.factor}=${h.value.toFixed(2)}>=${h.threshold}`).join(", ")
+      return [{
+        dimensionId: "slop_mechanical",
+        severity: "error",
+        message: `反AI 统计标定 block 阈值协同阻断 (${detail})`,
+      }]
+    }
+    if (extremeSelfRepValue !== null) {
+      return [{
+        dimensionId: "slop_mechanical",
+        severity: "error",
+        message: `反AI 极端自复读单因子阻断 (selfRepetition=${extremeSelfRepValue.toFixed(2)}>=${selfRepExtremeThreshold.toFixed(2)})`,
+      }]
+    }
+    if (input.escalateCompositeToError && hasCoreDual && warnedFactors.length >= 3) {
+      return [{
+        dimensionId: "slop_mechanical",
+        severity: "error",
+        message: `反AI 统计多因子协同阻断: ${warnedFactors.length} 项统计因子同时触发 (${warnedFactors.map((f) => f.factor).join(" + ")})`,
+      }]
+    }
+    return []
+  }
+  if (hasCoreDual || hasAnyBlockHit) {
+    return [{
+      dimensionId: "slop_mechanical",
+      severity: "error",
+      message: `反AI 跨模态协同阻断 (统计${hasCoreDual ? "双因子" : "block阈值"} + 机械句式 TIER3 ${report.tier3Hits.length} 类): ${report.tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
+    }]
+  }
+  return [{
+    dimensionId: "slop_mechanical",
+    severity: "warning",
+    message: `机械句式 TIER3 命中 ${report.tier3Hits.length} 类 (共 ${report.tier3Hits.reduce((s, h) => s + h.count, 0)} 次): ${report.tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
+  }]
+}
+
 /**
- * 构建反 AI 机械规则包（5 条规则，全属 anti_ai 门）:
- *   - t19 四因子各一条（warn 态，dimensionId 见各规则注记）;
- *   - slop TIER3 一条（slop_mechanical，block→error / 命中→warning）。
+ * 构建反 AI 机械规则包（6 条规则，全属 anti_ai 门）:
+ *   - t19 五统计因子各一条（warn 态，dimensionId 见各规则注记）;
+ *   - slop TIER3 + 标定 block 协同/极端自复读阻断一条（slop_mechanical，阻断→error / 命中→warning）。
  */
 export function createAntiAiMechPack(input: AntiAiMechPackInput): RulePackDefinition {
   const text = input.text ?? ""
   const hasText = text.trim().length > 0
 
-  // 共享预计算（anti-AI 域）: 池分析 memo —— 四因子规则共享同一份报告，
+  // 共享预计算（anti-AI 域）: 池分析 memo —— 所有因子规则共享同一份报告，
   // 无论 runRuleStack 执行几条规则、短路与否，analyze 至多调用一次。
+  // 统一使用防绕过归一化文本（复用 features.normalizedText 或回退 normalizeText），
+  // 阻断零宽字符（\u200b/\u200c/\u200d）/Bidi/同形字稀释 nGram 与 selfRepetition。
   let poolReport: AntiAiAnalysisReport | null = null
   let poolReportComputed = false
   const getPoolReport = (): AntiAiAnalysisReport | null => {
     if (!input.pool || !hasText) return null
     if (!poolReportComputed) {
-      const raw = input.pool.analyze(text)
+      const baseNormalized = input.features?.normalizedText ?? normalizeText(text).text
+      // 剥离软连字符 U+00AD 及不可见格式控制符，阻断对 CJK n-gram 切分与句/段长统计的绕过（保留全角中文标点）
+      const normalizedForPool = baseNormalized.replace(/[\u00AD\u034F\u2061-\u2064]/g, "")
+      const raw = input.pool.analyze(normalizedForPool)
       // origin 装饰（#34 前置埋点）：有标注时浅拷贝打标，缺省保原引用
       // （memo 至多一次语义与对象共享不变；analyze 本体保持 text→report 纯函数）
       poolReport = input.origin ? { ...raw, origin: input.origin } : raw
@@ -143,32 +280,17 @@ export function createAntiAiMechPack(input: AntiAiMechPackInput): RulePackDefini
       run: () => factorFinding(getPoolReport(), "paragraphLengthDist", "statistical_ai_signature"),
     },
     {
+      id: "anti-ai-mech.t19-self-repetition",
+      gate: "anti_ai",
+      // 章内自复读（rep2/相邻段落高重合）→ 统计 AI 签名维（与 3 因子校准一致）
+      dimensionId: "statistical_ai_signature",
+      run: () => factorFinding(getPoolReport(), "selfRepetition", "statistical_ai_signature"),
+    },
+    {
       id: "anti-ai-mech.slop-tier3",
       gate: "anti_ai",
       dimensionId: "slop_mechanical",
-      run: (): readonly RawRuleFinding[] => {
-        if (!hasText) return []
-        // 共享预计算复用：调用方已预计算 features 时直接消费规范化文本
-        // （省一次全文 normalizeText 扫描；幂等重入安全，结果与传原文一致）；
-        // 未提供时回退原文，与 review-adapter 现行调用完全同口径。
-        const scanText = input.features?.normalizedText ?? text
-        const report = slopScore(scanText)
-        const verdict = classifySlop(report)
-        if (verdict === "block") {
-          const bypass = input.features?.bypassCount ?? report.bypassCount ?? 0
-          return [{
-            dimensionId: "slop_mechanical",
-            severity: "error",
-            message: `机械 slop 阻断: penalty ${report.slopPenalty.toFixed(1)}/10 (tier1:${report.tier1Hits.length} tier2:${report.tier2Hits.length} tier3:${report.tier3Hits.length} 命中${bypass > 0 ? `, bypass:${bypass}` : ""})`,
-          }]
-        }
-        if (report.tier3Hits.length === 0) return []
-        return [{
-          dimensionId: "slop_mechanical",
-          severity: "warning",
-          message: `机械句式 TIER3 命中 ${report.tier3Hits.length} 类 (共 ${report.tier3Hits.reduce((s, h) => s + h.count, 0)} 次): ${report.tier3Hits.slice(0, 5).map((h) => h.kw).join(" / ")}`,
-        }]
-      },
+      run: (): readonly RawRuleFinding[] => evaluateSlopTier3Rule(input, text, hasText, getPoolReport),
     },
   ]
 

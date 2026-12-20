@@ -210,114 +210,96 @@ function describeReadWebPageCall(call: WorkflowToolCall): string {
   return label ? `读取网页「${label}」` : "读取网页"
 }
 
+const STATIC_WORKFLOW_TOOL_DESCRIPTIONS: Record<string, string> = {
+  list_chapters: "整理资料范围",
+  list_outlines: "整理资料范围",
+  list_memories: "整理资料范围",
+  list_deductions: "整理资料范围",
+  route_task: "识别任务意图",
+  load_context: "加载小说上下文",
+  trim_context: "整理上下文长度",
+  run_chapter_workflow: "运行章节工作流",
+  chapter_context: "读取章节上下文",
+  chapter_previous_analysis: "分析前情章节",
+  chapter_task_brief: "生成写作任务书",
+  chapter_draft: "生成章节正文初稿",
+  chapter_expansion: "正文扩写补足",
+  chapter_review: "执行 AI 审稿",
+  chapter_revision: "自动返修章节正文",
+  chapter_post_revision_review: "返修后角色一致性复审",
+  chapter_final_polish: "简单审查与去AI味",
+  chapter_execution_report: "检查章节执行清单",
+  chapter_execution_repair: "返修执行清单失败项",
+  chapter_execution_recheck: "复检章节执行清单",
+  chapter_plan_compliance: "检查章节计划履约度",
+  chapter_plan_deviation_repair: "返修章节计划偏离点",
+  chapter_plan_deviation_recheck: "复检章节计划履约度",
+  chapter_complete: "完成多任务写作循环",
+}
+
+const DYNAMIC_WORKFLOW_TOOL_DESCRIBERS: Record<string, (call: WorkflowToolCall) => string> = {
+  read_chapter: (c) => {
+    const t = getStringParam(c.params, "name", "title", "path")
+    return t ? `读取章节《${getPathLabel(t)}》` : "读取章节"
+  },
+  read_outline: (c) => {
+    const t = getStringParam(c.params, "name", "title", "path")
+    return t ? `读取大纲《${getPathLabel(t)}》` : "读取大纲"
+  },
+  read_memory: (c) => {
+    const t = getStringParam(c.params, "name", "title", "path")
+    return t ? `读取记忆「${getPathLabel(t)}」` : "读取记忆"
+  },
+  read_deduction: (c) => {
+    const t = getStringParam(c.params, "name", "title", "path")
+    return t ? `读取推演「${getPathLabel(t)}」` : "读取推演"
+  },
+  read_chat_history: (c) => {
+    const t = getStringParam(c.params, "conversationTitle", "conversationId", "name")
+    return t ? `读取 AI 会话「${t}」` : "读取 AI 会话"
+  },
+  read_outline_history: (c) => {
+    const t = getStringParam(c.params, "conversationTitle", "conversationId", "name")
+    return t ? `读取 AI 大纲「${t}」` : "读取 AI 大纲"
+  },
+  search_chapters: (c) => {
+    const kw = getStringParam(c.params, "keyword", "query")
+    return kw ? `搜索章节关键词「${kw}」` : "搜索章节资料"
+  },
+  web_search: describeWebSearchCall,
+  read_web_page: describeReadWebPageCall,
+  summarize_search_results: (c) => {
+    const q = getStringParam(c.params, "query")
+    return q ? `整理「${q}」的搜索摘要` : "整理搜索结果摘要"
+  },
+  write_chapter: (c) => {
+    const t = getStringParam(c.params, "name", "title", "path")
+    return t ? `生成章节写入草稿《${getPathLabel(t)}》` : "生成章节写入草稿"
+  },
+  write_outline_node: (c) => {
+    const node = getStringParam(c.params, "nodeTitle")
+    const outline = getStringParam(c.params, "outlineName", "name")
+    if (node && outline) return `生成大纲节点写入草稿「${node}」到「${outline}」`
+    return node ? `生成大纲节点写入草稿「${node}」` : "生成大纲节点写入草稿"
+  },
+  write_memory: (c) => {
+    const t = getStringParam(c.params, "name", "title", "path")
+    return t ? `生成记忆写入草稿「${getPathLabel(t)}」` : "生成记忆写入草稿"
+  },
+  apply_skill: (c) => {
+    const t = getStringParam(c.params, "skillName", "skillId", "name")
+    return t ? `应用技能「${t}」` : "应用写作技能"
+  },
+  delegate_antigravity_subagent: (c) => {
+    const role = getStringParam(c.params, "role")
+    return role ? `委派 Antigravity 子智能体（${role}）` : "委派 Antigravity 子智能体"
+  },
+}
+
 export function getWorkflowToolDescription(call: WorkflowToolCall): string {
-  switch (call.name) {
-    case "read_chapter": {
-      const target = getStringParam(call.params, "name", "title", "path")
-      return target ? `读取章节《${getPathLabel(target)}》` : "读取章节"
-    }
-    case "read_outline": {
-      const target = getStringParam(call.params, "name", "title", "path")
-      return target ? `读取大纲《${getPathLabel(target)}》` : "读取大纲"
-    }
-    case "read_memory": {
-      const target = getStringParam(call.params, "name", "title", "path")
-      return target ? `读取记忆「${getPathLabel(target)}」` : "读取记忆"
-    }
-    case "read_deduction": {
-      const target = getStringParam(call.params, "name", "title", "path")
-      return target ? `读取推演「${getPathLabel(target)}」` : "读取推演"
-    }
-    case "read_chat_history": {
-      const target = getStringParam(call.params, "conversationTitle", "conversationId", "name")
-      return target ? `读取 AI 会话「${target}」` : "读取 AI 会话"
-    }
-    case "read_outline_history": {
-      const target = getStringParam(call.params, "conversationTitle", "conversationId", "name")
-      return target ? `读取 AI 大纲「${target}」` : "读取 AI 大纲"
-    }
-    case "search_chapters": {
-      const keyword = getStringParam(call.params, "keyword", "query")
-      return keyword ? `搜索章节关键词「${keyword}」` : "搜索章节资料"
-    }
-    case "web_search":
-      return describeWebSearchCall(call)
-    case "read_web_page":
-      return describeReadWebPageCall(call)
-    case "summarize_search_results": {
-      const query = getStringParam(call.params, "query")
-      return query ? `整理「${query}」的搜索摘要` : "整理搜索结果摘要"
-    }
-    case "list_chapters":
-    case "list_outlines":
-    case "list_memories":
-    case "list_deductions":
-      return "整理资料范围"
-    case "write_chapter": {
-      const target = getStringParam(call.params, "name", "title", "path")
-      return target ? `生成章节写入草稿《${getPathLabel(target)}》` : "生成章节写入草稿"
-    }
-    case "write_outline_node": {
-      const node = getStringParam(call.params, "nodeTitle")
-      const outline = getStringParam(call.params, "outlineName", "name")
-      if (node && outline) return `生成大纲节点写入草稿「${node}」到「${outline}」`
-      return node ? `生成大纲节点写入草稿「${node}」` : "生成大纲节点写入草稿"
-    }
-    case "write_memory": {
-      const target = getStringParam(call.params, "name", "title", "path")
-      return target ? `生成记忆写入草稿「${getPathLabel(target)}」` : "生成记忆写入草稿"
-    }
-    case "apply_skill": {
-      const target = getStringParam(call.params, "skillName", "skillId", "name")
-      return target ? `应用技能「${target}」` : "应用写作技能"
-    }
-    case "route_task":
-      return "识别任务意图"
-    case "load_context":
-      return "加载小说上下文"
-    case "trim_context":
-      return "整理上下文长度"
-    case "run_chapter_workflow":
-      return "运行章节工作流"
-    case "delegate_antigravity_subagent": {
-      const role = getStringParam(call.params, "role")
-      return role ? `委派 Antigravity 子智能体（${role}）` : "委派 Antigravity 子智能体"
-    }
-    case "chapter_context":
-      return "读取章节上下文"
-    case "chapter_previous_analysis":
-      return "分析前情章节"
-    case "chapter_task_brief":
-      return "生成写作任务书"
-    case "chapter_draft":
-      return "生成章节正文初稿"
-    case "chapter_expansion":
-      return "正文扩写补足"
-    case "chapter_review":
-      return "执行 AI 审稿"
-    case "chapter_revision":
-      return "自动返修章节正文"
-    case "chapter_post_revision_review":
-      return "返修后角色一致性复审"
-    case "chapter_final_polish":
-      return "简单审查与去AI味"
-    case "chapter_execution_report":
-      return "检查章节执行清单"
-    case "chapter_execution_repair":
-      return "返修执行清单失败项"
-    case "chapter_execution_recheck":
-      return "复检章节执行清单"
-    case "chapter_plan_compliance":
-      return "检查章节计划履约度"
-    case "chapter_plan_deviation_repair":
-      return "返修章节计划偏离点"
-    case "chapter_plan_deviation_recheck":
-      return "复检章节计划履约度"
-    case "chapter_complete":
-      return "完成多任务写作循环"
-    default:
-      return call.name
-  }
+  const dynamic = DYNAMIC_WORKFLOW_TOOL_DESCRIBERS[call.name]
+  if (dynamic) return dynamic(call)
+  return STATIC_WORKFLOW_TOOL_DESCRIPTIONS[call.name] ?? call.name
 }
 
 function mergeStatus(calls: WorkflowToolCall[], fallback: AgentWorkflowStepStatus = "done"): AgentWorkflowStepStatus {

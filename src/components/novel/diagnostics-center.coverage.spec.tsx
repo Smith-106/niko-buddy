@@ -85,11 +85,17 @@ vi.mock("@/lib/export/export-history-view", () => ({
   loadExportHistoryView: diagMocks.loadExportHistoryView,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
   return {
     ...actual,
     loadNovelSessionStatus: diagMocks.loadNovelSessionStatus,
+  }
+})
+vi.mock("@/lib/novel/governance", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/governance")>()
+  return {
+    ...actual,
     collectKbMetricsLive: diagMocks.collectKbMetricsLive,
   }
 })

@@ -10,6 +10,7 @@ export interface AntiAiWarns {
   sentenceEntropy: boolean
   punctuationFingerprint: boolean
   paragraphLengthDist: boolean
+  selfRepetition: boolean
 }
 
 export interface DetectionOptions {
@@ -27,6 +28,7 @@ export interface DetectionResult {
   sentenceEntropy: { normalized: number; entropy: number; count: number }
   punctuationFingerprint: { aiCosine: number; humanCosine: number; totalPunct: number }
   paragraphLengthDist: { cv: number; count: number }
+  selfRepetition: { rep2: number; rep3: number; rep4: number; diversity: number; logDiversity: number }
   warns: AntiAiWarns
   warnCount: number
 }

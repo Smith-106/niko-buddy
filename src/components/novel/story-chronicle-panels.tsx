@@ -18,13 +18,8 @@ import {
   Trash2,
 } from "lucide-react"
 import { EditorialEmptyState } from "@/components/ui/editorial-empty-state"
-import type {
-  EraConstraints,
-  StoryCalendarAnchor,
-  StoryCalendarConfig,
-  TimelineEntry,
-  TimelineEventImportance,
-} from "@/lib/novel"
+import type { EraConstraints } from "@/lib/novel/canon"
+import type { StoryCalendarAnchor, StoryCalendarConfig, TimelineEntry, TimelineEventImportance } from "@/lib/novel/memory"
 import type { WorldTimelineEvent } from "./world-history-timeline"
 import {
   createDefaultCalendarConfig,

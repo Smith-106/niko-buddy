@@ -31,7 +31,7 @@ function createWikiFtsNativeProxy<T extends Record<string, unknown>>(target: T):
   })
 }
 
-vi.mock("@/lib/novel/wiki-fts-native", () =>
+vi.mock("@/lib/novel/context/wiki-fts-native", () =>
   createWikiFtsNativeProxy({
     upsertWikiFtsNative: mocks.upsertWikiFtsNative,
     deleteWikiFtsNative: mocks.deleteWikiFtsNative,

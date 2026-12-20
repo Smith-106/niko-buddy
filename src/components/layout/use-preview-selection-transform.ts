@@ -13,7 +13,8 @@ import { formatOperationError } from "@/lib/format-operation-error"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { streamChatManaged } from "@/lib/llm-stream"
-import { buildDeAiRewriteMessages, resolveDefaultModel } from "@/lib/novel"
+import { buildDeAiRewriteMessages } from "@/lib/novel/de-ai"
+import { resolveDefaultModel } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import { DE_AI_SELECTION_TIMEOUT_MS, selectionTimeoutMessage } from "./preview-panel-helpers"
@@ -112,7 +113,7 @@ export function usePreviewSelectionTransform(params: UsePreviewSelectionTransfor
 
     let customDeAiSkill: string | null = null
     try {
-      const { loadUnifiedDeAiSkillPrompt } = await import("@/lib/novel/de-ai-adapter")
+      const { loadUnifiedDeAiSkillPrompt } = await import("@/lib/novel/de-ai")
       customDeAiSkill = await loadUnifiedDeAiSkillPrompt(
         project?.path ?? null,
         action === "de-ai" ? "去AI味" : "润色",

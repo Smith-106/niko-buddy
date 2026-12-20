@@ -17,14 +17,14 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Activity, RefreshCw } from "lucide-react"
 
-import { loadNovelSessionStatus } from "@/lib/novel"
-import { projectWorkHeatmap, toWorkHeatmapInput } from "@/lib/novel"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { projectWorkHeatmap, toWorkHeatmapInput } from "@/lib/novel/tools"
 import type { WorkHeatmapInput, WorkHeatmapProjection } from "@/lib/novel/tools"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 
 /** 默认刷新周期（毫秒）：够"看得见在动"，又不至于一直拉盘。 */
-export const WORK_HEATMAP_DEFAULT_REFRESH_MS = 5000
+const WORK_HEATMAP_DEFAULT_REFRESH_MS = 5000
 
 const STAGE_PLAIN: Readonly<Record<string, string>> = {
   write_llm: "模型写作",

@@ -11,7 +11,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { buildLibraryArtifact } from "@/lib/novel"
+import { buildLibraryArtifact } from "@/lib/novel/skills"
 import { TitleStudioView } from "./title-studio-view"
 
 /** 装载行为开关：real 走真 loadAssetLibraryArtifact；pending/reject 注入迟到与失败。 */
@@ -23,8 +23,8 @@ const loadBehavior = vi.hoisted(() => ({
   dirtyArtifact: null as Record<string, unknown> | null,
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/skills", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/skills")>()
   const real = actual.loadAssetLibraryArtifact.bind(actual)
   return {
     ...actual,

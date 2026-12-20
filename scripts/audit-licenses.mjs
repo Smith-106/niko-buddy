@@ -262,7 +262,7 @@ function auditCargoMetadata(rootDir) {
   const manifestPath = join(rootDir, "src-tauri", "Cargo.toml");
   const raw = execFileSync(
     "cargo",
-    ["metadata", "--manifest-path", manifestPath, "--locked", "--format-version", "1"],
+    ["metadata", "--manifest-path", manifestPath, "--locked", "--all-features", "--format-version", "1"],
     { cwd: rootDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   const meta = JSON.parse(raw);
@@ -322,18 +322,32 @@ function parseArgs(argv) {
 const isMain =
   process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);
 
+function auditRequiredNpmLockfile(lockfilePath, rootDir, label) {
+  if (!existsSync(lockfilePath)) {
+    throw new Error(`[audit-licenses] FAIL (fail-closed): missing required lockfile for ${label}: ${lockfilePath}`);
+  }
+  return auditNpmLockfile(lockfilePath, rootDir);
+}
+
 if (isMain) {
   const { outPath, skipCargo } = parseArgs(process.argv);
-  const rootNpm = auditNpmLockfile(join(REPO_ROOT, "package-lock.json"), REPO_ROOT);
-  const workerLockPath = join(REPO_ROOT, "analytics-worker", "package-lock.json");
-  const workerNpm = existsSync(workerLockPath)
-    ? auditNpmLockfile(workerLockPath, join(REPO_ROOT, "analytics-worker"))
-    : null;
+  const rootNpm = auditRequiredNpmLockfile(join(REPO_ROOT, "package-lock.json"), REPO_ROOT, "root");
+  const workerNpm = auditRequiredNpmLockfile(
+    join(REPO_ROOT, "analytics-worker", "package-lock.json"),
+    join(REPO_ROOT, "analytics-worker"),
+    "analytics-worker",
+  );
+  const docsNpm = auditRequiredNpmLockfile(
+    join(REPO_ROOT, "docs-site", "package-lock.json"),
+    join(REPO_ROOT, "docs-site"),
+    "docs-site",
+  );
   const cargo = skipCargo ? null : auditCargoMetadata(REPO_ROOT);
 
   const totalFailures =
     rootNpm.failures.length +
-    (workerNpm?.failures.length ?? 0) +
+    workerNpm.failures.length +
+    docsNpm.failures.length +
     (cargo?.failures.length ?? 0);
 
   const report = {
@@ -343,6 +357,7 @@ if (isMain) {
     totalFailures,
     rootNpm,
     workerNpm,
+    docsNpm,
     cargo,
   };
 
@@ -353,12 +368,13 @@ if (isMain) {
   }
 
   console.log(
-    `[audit-licenses] policy=GPL-3.0-only verdict=${report.verdict} rootNpm=${rootNpm.totalPackages} (runtime=${rootNpm.runtimePackages}) workerNpm=${workerNpm?.totalPackages ?? 0} cargo=${cargo?.totalCrates ?? "skipped"} failures=${totalFailures}`,
+    `[audit-licenses] policy=GPL-3.0-only verdict=${report.verdict} rootNpm=${rootNpm.totalPackages} (runtime=${rootNpm.runtimePackages}) workerNpm=${workerNpm.totalPackages} docsNpm=${docsNpm.totalPackages} cargo=${cargo?.totalCrates ?? "skipped"} failures=${totalFailures}`,
   );
   if (totalFailures > 0) {
     console.error("[audit-licenses] Failures:", JSON.stringify({
       rootNpm: rootNpm.failures,
-      workerNpm: workerNpm?.failures ?? [],
+      workerNpm: workerNpm.failures,
+      docsNpm: docsNpm.failures,
       cargo: cargo?.failures ?? [],
     }, null, 2));
     process.exit(1);

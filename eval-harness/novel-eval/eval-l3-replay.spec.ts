@@ -1,8 +1,8 @@
 /** C4 冒烟覆盖：eval-harness/novel-eval/eval-l3-replay.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
 import { buildContinuityInputFromEvalCase, replayL3 } from "./eval-l3-replay"
-import { runContinuityEngine } from "../../src/lib/novel/deterministic-continuity-engine"
-import type { ContextPack } from "../../src/lib/novel/context-engine"
+import { runContinuityEngine } from "../../src/lib/novel/review/deterministic-continuity-engine"
+import type { ContextPack } from "../../src/lib/novel/context/context-engine"
 describe("eval-l3-replay.ts smoke", () => {
   it("exports replayL3", () => {
     expect(replayL3).toBeDefined()
@@ -10,7 +10,7 @@ describe("eval-l3-replay.ts smoke", () => {
 })
 
 // ── 行为加深（statements 100% 专项）：回放委托 + critical/mechanical 过滤口径 ──
-import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
+import type { ContinuityFinding } from "../../src/lib/novel/review/deterministic-continuity-engine"
 import type { EvalCase } from "./eval-schema"
 
 const caseItem: EvalCase = {

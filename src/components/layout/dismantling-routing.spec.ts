@@ -29,7 +29,7 @@ describe("dismantling library routing", () => {
   })
 
   it("拆文数据层保留", () => {
-    const libSource = readFileSync(resolve(root, "src/lib/novel/dismantling.ts"), "utf8")
+    const libSource = readFileSync(resolve(root, "src/lib/novel/character/dismantling.ts"), "utf8")
     expect(libSource).toContain("normalizeDismantlingLibrary")
     expect(libSource).toContain("splitDismantlingTextIntoChapters")
   })

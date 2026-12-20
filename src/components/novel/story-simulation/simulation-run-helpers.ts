@@ -1,20 +1,7 @@
 import type { RefObject } from "react";
 import type { TFunction } from "i18next";
-import {
-  buildAgents,
-  deserializeSimulationSnapshot,
-  extractStoryContent,
-  generateDynamicEventPool,
-  generateSimulationReport,
-  generateStoryDraft,
-  generateStoryFramework,
-  loadInterviews,
-  loadSimulationResults,
-  resolveDefaultModel,
-  saveFramework,
-  saveSimulationResult,
-  serializeSimulationState,
-} from "@/lib/novel";
+import { buildAgents, deserializeSimulationSnapshot, extractStoryContent, generateDynamicEventPool, generateSimulationReport, generateStoryDraft, generateStoryFramework, loadInterviews, loadSimulationResults, saveFramework, saveSimulationResult, serializeSimulationState } from "@/lib/novel/director"
+import { resolveDefaultModel } from "@/lib/novel/tools"
 import type {
   ExtractionResult,
   NovelAgent,

@@ -1,6 +1,6 @@
-import type { CharacterAura } from "@/lib/novel/character-aura"
-import type { CognitionState } from "@/lib/novel/character-cognition"
-import type { ForeshadowingStore } from "@/lib/novel/foreshadowing-tracker"
+import type { CharacterAura } from "@/lib/novel/character/character-aura"
+import type { CognitionState } from "@/lib/novel/character/character-cognition"
+import type { ForeshadowingStore } from "@/lib/novel/planning/foreshadowing-tracker"
 import type { LlmConfig } from "@/types/app-config"
 
 // ── 仿真模式 ──
@@ -348,9 +348,9 @@ export interface DraftChapter {
   /** 原始 AI 生成内容（编辑前的备份），未编辑时为 undefined */
   rawContent?: string
   /** 核心深章门控评决结果（使用深章引擎时填充） */
-  decisionGates?: import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates
+  decisionGates?: import("@/lib/novel/chapter/deep-chapter-generation").DeepChapterDecisionGates
   /** 审查结果列表 */
-  reviewResults?: import("@/lib/novel/review-adapter").NovelReviewResult[]
+  reviewResults?: import("@/lib/novel/review/review-adapter").NovelReviewResult[]
 }
 
 // ── 框架绑定 ──

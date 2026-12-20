@@ -57,4 +57,18 @@ describe("apply-skill 静态 schema 字节稳定性", () => {
     const applyOut = await tool.execute({ skillName: "写作规范_2" })
     expect(applyOut).toContain("规则正文 2")
   })
+
+  it("loadDeAiSkillsSafe 捕获 getAllDeAiSkills 异常并回退为空清单", async () => {
+    const throwingConfig = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("corrupt de-ai config")
+        },
+      },
+    ) as never
+    const tool = createApplySkillTool(() => throwingConfig, () => [])
+    const out = await tool.execute({})
+    expect(out).toBe("当前没有可用的写作 Skill。")
+  })
 })

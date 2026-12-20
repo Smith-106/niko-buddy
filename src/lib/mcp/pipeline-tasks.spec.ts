@@ -10,8 +10,8 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { decideDraftAdoptionGate as DecideDraftAdoptionGateFn } from "@/lib/novel/deep-chapter-decision-gates"
-import { resolveEffectiveWorkflowNovelConfig as realResolveEffectiveWorkflowNovelConfig, type WorkflowConfig } from "@/lib/novel/workflow-config-store"
+import type { decideDraftAdoptionGate as DecideDraftAdoptionGateFn } from "@/lib/novel/chapter/deep-chapter-decision-gates"
+import { resolveEffectiveWorkflowNovelConfig as realResolveEffectiveWorkflowNovelConfig, type WorkflowConfig } from "@/lib/novel/control-plane/workflow-config-store"
 
 const runDeepChapterGeneration = vi.hoisted(() => vi.fn())
 const loadWorkflowConfig = vi.hoisted(() => vi.fn<() => Promise<WorkflowConfig | null>>(async () => null))
@@ -38,7 +38,7 @@ import { getPipelineTask, resetPipelineTasks, startDirectorAdvanceTask, startOut
 
 beforeAll(async () => {
   ;({ decideDraftAdoptionGate: realDecideDraftAdoptionGate } = await import(
-    "@/lib/novel/deep-chapter-decision-gates"
+    "@/lib/novel/chapter/deep-chapter-decision-gates"
   ))
 }, 60_000)
 

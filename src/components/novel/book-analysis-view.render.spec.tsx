@@ -194,8 +194,8 @@ vi.mock("@/stores/book-analysis-store", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/model-resolver")>()
+vi.mock("@/lib/novel/tools/model-resolver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/tools/model-resolver")>()
   return {
     ...actual,
       resolveModelConfig: mocks.resolveModelConfig,
@@ -216,8 +216,8 @@ vi.mock("@/lib/toast", () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError, info: mocks.toastInfo },
 }))
 
-vi.mock("@/lib/novel/book-analysis/analysis-engine", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis/analysis-engine")>()
+vi.mock("@/lib/novel/book-analysis", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis")>()
   return {
     ...actual,
       splitNovelIntoChapters: mocks.splitNovelIntoChapters,
@@ -234,8 +234,8 @@ const dismantlingMocks = vi.hoisted(() => ({
   saveDismantlingLibrary: vi.fn<(projectPath: string, library: DismantlingLibrary) => Promise<void>>(async () => {}),
 }))
 
-vi.mock("@/lib/novel/dismantling", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/dismantling")>()
+vi.mock("@/lib/novel/character/dismantling", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/character/dismantling")>()
   return {
     ...actual,
     loadDismantlingLibrary: dismantlingMocks.loadDismantlingLibrary,

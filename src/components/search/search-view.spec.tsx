@@ -78,7 +78,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("@/stores/wiki-store", () => ({ useWikiStore: mocks.useWikiStore }))
 vi.mock("@/commands/fs", () => ({ readFile: mocks.readFile }))
 vi.mock("@/lib/search", () => ({ searchWiki: mocks.searchWiki }))
-vi.mock("@/lib/novel/search-adapter", () => ({
+vi.mock("@/lib/novel/context", () => ({
   searchPlot: mocks.searchPlot,
   loadChunkAnnotations: mocks.loadChunkAnnotations,
   saveChunkAnnotations: mocks.saveChunkAnnotations,

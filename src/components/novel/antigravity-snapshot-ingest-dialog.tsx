@@ -24,6 +24,7 @@ import {
   type MouseEvent,
 } from "react"
 import { useTranslation } from "react-i18next"
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
 import {
   AlertTriangle,
@@ -32,7 +33,8 @@ import {
   Loader2,
   X,
 } from "lucide-react"
-import { buildInteractiveIngestPrompt, commitInteractiveChapterSnapshot, isDraftChapterFile, parseChapterOrdinal, prepareInteractiveChapterSnapshot } from "@/lib/novel"
+import { isDraftChapterFile, parseChapterOrdinal } from "@/lib/novel/chapter"
+import { buildInteractiveIngestPrompt, commitInteractiveChapterSnapshot, prepareInteractiveChapterSnapshot } from "@/lib/novel/memory"
 import type { CommitInteractiveSnapshotResult, PreparedInteractiveChapterSnapshot } from "@/lib/novel/memory"
 import type { FileNode } from "@/types/wiki"
 import {
@@ -455,6 +457,82 @@ function SnapshotIngestDialogFooter({
   )
 }
 
+function SnapshotIngestDialogHeader({
+  t,
+  titleId,
+  descId,
+  committing,
+  onClose,
+}: {
+  t: ReturnType<typeof useTranslation>["t"]
+  titleId: string
+  descId: string
+  committing: boolean
+  onClose: () => void
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
+      <div className="space-y-1">
+        <div className="flex items-center gap-2">
+          <Database className="h-4 w-4 text-primary" aria-hidden="true" />
+          <DialogTitle id={titleId} className="text-base font-semibold">{t("antigravityAcp.snapshotIngest.title")}</DialogTitle>
+        </div>
+        <DialogDescription id={descId} className="text-xs text-muted-foreground">{t("antigravityAcp.snapshotIngest.description")}</DialogDescription>
+      </div>
+      <button type="button" onClick={onClose} disabled={committing} aria-label={t("antigravityAcp.snapshotIngest.close")} data-testid="snapshot-ingest-close-btn" className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50">
+        <X className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
+function SnapshotIngestDialogBody(props: {
+  t: ReturnType<typeof useTranslation>["t"]
+  chapterSelectId: string
+  jsonInputId: string
+  projectPath: string
+  candidates: FormalChapterCandidate[]
+  selectedPath: string
+  selectedCandidate: FormalChapterCandidate | null
+  rawJsonText: string
+  validating: boolean
+  committing: boolean
+  isPreviewStale: boolean
+  errorMsg: string | null
+  preparedState: ValidatedSnapshotState | null
+  banner: ReturnType<typeof deriveCommitBannerMeta>
+  onSelectPath: (path: string) => void
+  onPrefillPrompt: () => void
+  onJsonChange: (text: string) => void
+  onValidate: () => void
+}) {
+  const { t, banner, preparedState } = props
+  return (
+    <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+      <SnapshotIngestStep1Section t={t} chapterSelectId={props.chapterSelectId} candidates={props.candidates} selectedPath={props.selectedPath} selectedCandidate={props.selectedCandidate} validating={props.validating} committing={props.committing} onSelectPath={props.onSelectPath} onPrefillPrompt={props.onPrefillPrompt} />
+      <SnapshotIngestStep2Section t={t} jsonInputId={props.jsonInputId} projectPath={props.projectPath} selectedCandidate={props.selectedCandidate} rawJsonText={props.rawJsonText} validating={props.validating} committing={props.committing} onJsonChange={props.onJsonChange} onValidate={props.onValidate} />
+      {props.isPreviewStale && (
+        <div role="status" aria-live="polite" data-testid="snapshot-ingest-stale-notice" className="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/15 px-3 py-2 text-xs text-warning-foreground">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("antigravityAcp.snapshotIngest.staleNotice")}</span>
+        </div>
+      )}
+      {props.errorMsg && (
+        <div role="alert" data-testid="snapshot-ingest-error" className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="break-words">{props.errorMsg}</span>
+        </div>
+      )}
+      {preparedState && (
+        <SnapshotIngestPreviewSection t={t} chapterNumber={preparedState.chapterNumber} chapterPath={preparedState.chapterPath} prepared={preparedState.prepared} />
+      )}
+      {banner.committedIngest && banner.committedIngest.snapshot && banner.committedMemoryStatus && (
+        <SnapshotIngestResultBanner t={t} chapterNumber={banner.committedIngest.snapshot.chapterNumber} ingestStatus={banner.committedMemoryStatus.ingest} hasPartialCommitWarnings={banner.hasPartialCommitWarnings} canonOutcomeLabel={banner.canonOutcomeLabel} canonOutcomeDetail={banner.canonOutcomeDetail} partialDetails={banner.partialDetails} />
+      )}
+    </div>
+  )
+}
+
 export function AntigravitySnapshotIngestDialog({
   open,
   onOpenChange,
@@ -557,46 +635,48 @@ export function AntigravitySnapshotIngestDialog({
   const canCommit = Boolean(isPreviewFresh && !hasCommittedCurrentPreview && !validating && !committing && projectPath.trim())
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]" onMouseDown={handleBackdropClick} data-testid="acp-snapshot-ingest-backdrop">
-      <div ref={lifecycle.dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descId} tabIndex={-1} data-testid="acp-snapshot-ingest-dialog" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border bg-background elevation-3 outline-none">
-        <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Database className="h-4 w-4 text-primary" aria-hidden="true" />
-              <h2 id={titleId} className="text-base font-semibold">{t("antigravityAcp.snapshotIngest.title")}</h2>
-            </div>
-            <p id={descId} className="text-xs text-muted-foreground">{t("antigravityAcp.snapshotIngest.description")}</p>
-          </div>
-          <button type="button" onClick={handleClose} disabled={committing} aria-label={t("antigravityAcp.snapshotIngest.close")} data-testid="snapshot-ingest-close-btn" className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50">
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
-          <SnapshotIngestStep1Section t={t} chapterSelectId={chapterSelectId} candidates={candidates} selectedPath={selectedPath} selectedCandidate={selectedCandidate} validating={validating} committing={committing} onSelectPath={(path) => { setSelectedPath(path); setErrorMsg(null); setCommitResult(null) }} onPrefillPrompt={handlePrefillPrompt} />
-          <SnapshotIngestStep2Section t={t} jsonInputId={jsonInputId} projectPath={projectPath} selectedCandidate={selectedCandidate} rawJsonText={rawJsonText} validating={validating} committing={committing} onJsonChange={(text) => { setRawJsonText(text); setErrorMsg(null); setCommitResult(null) }} onValidate={() => void handleValidate()} />
-          {isPreviewStale && (
-            <div role="status" aria-live="polite" data-testid="snapshot-ingest-stale-notice" className="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/15 px-3 py-2 text-xs text-warning-foreground">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{t("antigravityAcp.snapshotIngest.staleNotice")}</span>
-            </div>
-          )}
-          {errorMsg && (
-            <div role="alert" data-testid="snapshot-ingest-error" className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="break-words">{errorMsg}</span>
-            </div>
-          )}
-          {preparedState && (
-            <SnapshotIngestPreviewSection t={t} chapterNumber={preparedState.chapterNumber} chapterPath={preparedState.chapterPath} prepared={preparedState.prepared} />
-          )}
-          {banner.committedIngest && banner.committedIngest.snapshot && banner.committedMemoryStatus && (
-            <SnapshotIngestResultBanner t={t} chapterNumber={banner.committedIngest.snapshot.chapterNumber} ingestStatus={banner.committedMemoryStatus.ingest} hasPartialCommitWarnings={banner.hasPartialCommitWarnings} canonOutcomeLabel={banner.canonOutcomeLabel} canonOutcomeDetail={banner.canonOutcomeDetail} partialDetails={banner.partialDetails} />
-          )}
-        </div>
-
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !committing) handleClose() }}>
+      <DialogContent
+        initialFocus={false}
+        finalFocus={false}
+        ref={(el) => {
+          lifecycle.dialogRef.current = el
+          if (el && open) el.focus()
+        }}
+        showCloseButton={false}
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+        tabIndex={-1}
+        data-testid="acp-snapshot-ingest-dialog"
+        overlayProps={{
+          onMouseDown: handleBackdropClick,
+          "data-testid": "acp-snapshot-ingest-backdrop",
+        } as Record<string, unknown>}
+        className="flex max-h-[88vh] w-full max-w-2xl flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+      >
+        <SnapshotIngestDialogHeader t={t} titleId={titleId} descId={descId} committing={committing} onClose={handleClose} />
+        <SnapshotIngestDialogBody
+          t={t}
+          chapterSelectId={chapterSelectId}
+          jsonInputId={jsonInputId}
+          projectPath={projectPath}
+          candidates={candidates}
+          selectedPath={selectedPath}
+          selectedCandidate={selectedCandidate}
+          rawJsonText={rawJsonText}
+          validating={validating}
+          committing={committing}
+          isPreviewStale={isPreviewStale}
+          errorMsg={errorMsg}
+          preparedState={preparedState}
+          banner={banner}
+          onSelectPath={(path) => { setSelectedPath(path); setErrorMsg(null); setCommitResult(null) }}
+          onPrefillPrompt={handlePrefillPrompt}
+          onJsonChange={(text) => { setRawJsonText(text); setErrorMsg(null); setCommitResult(null) }}
+          onValidate={() => void handleValidate()}
+        />
         <SnapshotIngestDialogFooter t={t} committing={committing} canCommit={canCommit} onClose={handleClose} onCommit={() => void handleCommit()} />
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   )
 }

@@ -75,6 +75,47 @@ function averageDimensionScores(
 }
 
 /** 从预检报告、状态真源与草稿产物聚合全书可视化序列。 */
+function resolveNumericOrNull(val: unknown): number | null {
+  return typeof val === "number" ? val : null
+}
+
+function buildChapterQualityPoint(
+  chapterNumber: number,
+  pre: BookOptimizationPreflightReport["items"][number] | undefined,
+  entry: BookOptimizationState["perChapter"][number] | undefined,
+  draft: BookOptimizationDraftArtifact | undefined,
+) {
+  const beforeSnap = draft?.before ?? entry?.before
+  const afterSnap = draft?.after ?? entry?.after
+  const beforeMedian = resolveNumericOrNull(beforeSnap?.sixDimMedian)
+  const afterMedian = resolveNumericOrNull(afterSnap?.sixDimMedian)
+  const beforeSlop = resolveNumericOrNull(beforeSnap?.slopPenalty) ?? resolveNumericOrNull(pre?.slopPenalty)
+  const afterSlop = resolveNumericOrNull(afterSnap?.slopPenalty)
+  const p0Errors = afterSnap?.p0ErrorCount ?? beforeSnap?.p0ErrorCount ?? pre?.bookRulesErrors ?? 0
+  const improved =
+    (beforeMedian !== null && afterMedian !== null && afterMedian > beforeMedian) ||
+    (beforeSlop !== null && afterSlop !== null && afterSlop < beforeSlop)
+
+  return {
+    beforeRadar: beforeSnap?.sixDimScores,
+    afterRadar: afterSnap?.sixDimScores,
+    hasScore: beforeMedian !== null || afterMedian !== null,
+    improved,
+    hasP0Error: p0Errors > 0,
+    point: {
+      chapterNumber,
+      title: draft?.title ?? pre?.title ?? `Ch.${chapterNumber}`,
+      beforeMedian,
+      afterMedian,
+      beforeSlop,
+      afterSlop,
+      p0Errors,
+      status: entry?.status ?? draft?.status ?? (pre?.flagged ? "flagged" : "clean"),
+      hasDraft: Boolean(draft),
+    } satisfies BookQualityChapterPoint,
+  }
+}
+
 export function deriveBookQualitySeries(args: {
   preflight: BookOptimizationPreflightReport | null
   state: BookOptimizationState | null
@@ -102,47 +143,18 @@ export function deriveBookQualitySeries(args: {
   let p0ErrorChapters = 0
 
   const chapters: BookQualityChapterPoint[] = sorted.map((chapterNumber) => {
-    const pre = preflightByCh.get(chapterNumber)
-    const entry = state?.perChapter[chapterNumber]
-    const draft = draftByCh.get(chapterNumber)
-    const beforeSnap = draft?.before ?? entry?.before
-    const afterSnap = draft?.after ?? entry?.after
-
-    if (beforeSnap?.sixDimScores) beforeRadarList.push(beforeSnap.sixDimScores)
-    if (afterSnap?.sixDimScores) afterRadarList.push(afterSnap.sixDimScores)
-
-    const beforeMedian = typeof beforeSnap?.sixDimMedian === "number" ? beforeSnap.sixDimMedian : null
-    const afterMedian = typeof afterSnap?.sixDimMedian === "number" ? afterSnap.sixDimMedian : null
-    if (beforeMedian !== null || afterMedian !== null) hasScores = true
-
-    const beforeSlop =
-      typeof beforeSnap?.slopPenalty === "number"
-        ? beforeSnap.slopPenalty
-        : typeof pre?.slopPenalty === "number"
-          ? pre.slopPenalty
-          : null
-    const afterSlop = typeof afterSnap?.slopPenalty === "number" ? afterSnap.slopPenalty : null
-    const p0Errors = afterSnap?.p0ErrorCount ?? beforeSnap?.p0ErrorCount ?? pre?.bookRulesErrors ?? 0
-
-    if (p0Errors > 0) p0ErrorChapters += 1
-    if (
-      (beforeMedian !== null && afterMedian !== null && afterMedian > beforeMedian) ||
-      (beforeSlop !== null && afterSlop !== null && afterSlop < beforeSlop)
-    ) {
-      improvedCount += 1
-    }
-
-    return {
+    const built = buildChapterQualityPoint(
       chapterNumber,
-      title: draft?.title ?? pre?.title ?? `Ch.${chapterNumber}`,
-      beforeMedian,
-      afterMedian,
-      beforeSlop,
-      afterSlop,
-      p0Errors,
-      status: entry?.status ?? draft?.status ?? (pre?.flagged ? "flagged" : "clean"),
-      hasDraft: Boolean(draft),
-    }
+      preflightByCh.get(chapterNumber),
+      state?.perChapter[chapterNumber],
+      draftByCh.get(chapterNumber),
+    )
+    if (built.beforeRadar) beforeRadarList.push(built.beforeRadar)
+    if (built.afterRadar) afterRadarList.push(built.afterRadar)
+    if (built.hasScore) hasScores = true
+    if (built.hasP0Error) p0ErrorChapters += 1
+    if (built.improved) improvedCount += 1
+    return built.point
   })
 
   return {

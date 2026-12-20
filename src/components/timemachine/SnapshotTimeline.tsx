@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { TIMELINE_PAGE_SIZE, changedWorldStates, diffTotals, formatBytes, formatFieldDiff, hasNextPage, isEmptyDiff, listSnapshotChain, nextOffset, previewSnapshotPoint, restoreSnapshotAtomic, touchesTruthSurface, truncateValue } from "@/lib/novel"
+import { TIMELINE_PAGE_SIZE, changedWorldStates, diffTotals, formatBytes, formatFieldDiff, hasNextPage, isEmptyDiff, listSnapshotChain, nextOffset, previewSnapshotPoint, restoreSnapshotAtomic, touchesTruthSurface, truncateValue } from "@/lib/novel/memory"
 import type { RestoreOutcome, SnapshotChain, SnapshotDiff, SnapshotMeta } from "@/lib/novel/memory"
 
 import { formatOperationError } from "@/lib/format-operation-error";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 
@@ -12,6 +13,160 @@ export interface SnapshotTimelineProps {
   projectPath: string;
   /** 恢复完成后通知宿主（例如刷新状态面板）。 */
   onRestored?: (outcome: RestoreOutcome) => void;
+}
+
+function SnapshotPointRow({
+  point,
+  isLeft,
+  isRight,
+  onSelectLeft,
+  onSelectRight,
+  onRestore,
+}: {
+  point: SnapshotMeta;
+  isLeft: boolean;
+  isRight: boolean;
+  onSelectLeft: () => void;
+  onSelectRight: () => void;
+  onRestore: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <li
+      data-testid="snapshot-point"
+      className={`flex items-center justify-between rounded px-2 py-1 text-sm ${
+        isLeft || isRight ? "bg-warning/15" : "hover:bg-muted"
+      }`}
+    >
+      <button type="button" className="inline-flex min-h-6 items-center text-left" onClick={onSelectLeft}>
+        <span className="font-mono">{point.id}</span>
+        {point.chapter_span ? (
+          <span className="ml-2 text-muted-foreground">
+            {t("timemachine.chapterSpan", { span: point.chapter_span })}
+          </span>
+        ) : null}
+        <span className="ml-2 text-muted-foreground">{formatBytes(point.size_bytes)}</span>
+      </button>
+      <span className="flex items-center gap-2">
+        <button type="button" className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent" onClick={onSelectRight}>
+          {t("timemachine.compareSelect")}
+        </button>
+        <button
+          type="button"
+          data-testid={`snapshot-restore-${point.id}`}
+          className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent"
+          onClick={onRestore}
+        >
+          {t("timemachine.restore.action")}
+        </button>
+      </span>
+    </li>
+  );
+}
+
+function SnapshotDiffSection({
+  diff,
+  leftId,
+  rightId,
+  totals,
+  changed,
+}: {
+  diff: SnapshotDiff;
+  leftId: string | null;
+  rightId: string | null;
+  totals: ReturnType<typeof diffTotals> | null;
+  changed: ReturnType<typeof changedWorldStates>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <section aria-label={t("timemachine.compareTitle")} data-testid="snapshot-diff">
+      <p className="text-sm">
+        {t("timemachine.compareTitle")} {leftId} {t("timemachine.diff.before")}
+        {rightId ? ` / ${rightId}` : ` ${t("timemachine.diff.after")}`}
+      </p>
+      {isEmptyDiff(diff) ? (
+        <p className="text-sm text-muted-foreground">{t("timemachine.diff.empty")}</p>
+      ) : (
+        <>
+          <p className="text-xs text-muted-foreground" data-testid="snapshot-diff-totals">
+            {t("timemachine.diff.totals", {
+              status: totals?.statusChanges ?? 0,
+              projection: totals?.projectionChanges ?? 0,
+              world: totals?.worldStateChanges ?? 0,
+            })}
+          </p>
+          <ul className="mt-1 space-y-0.5 text-xs">
+            {[...diff.status_diff, ...diff.projection_status_diff]
+              .slice(0, 20)
+              .map((f) => (
+                <li key={f.path} className="font-mono">
+                  {truncateValue(formatFieldDiff(f))}
+                </li>
+              ))}
+            {changed.flatMap((s) =>
+              s.changed.slice(0, 10).map((c) => (
+                <li key={`${s.state}:${c.path}`} className="font-mono">
+                  [{s.state}] {truncateValue(formatFieldDiff(c))}
+                </li>
+              )),
+            )}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+function SnapshotRestoreConfirmDialog({
+  pendingConfirm,
+  diff,
+  busy,
+  dialogRef,
+  onCancel,
+  onConfirm,
+}: {
+  pendingConfirm: SnapshotMeta;
+  diff: SnapshotDiff | null;
+  busy: boolean;
+  dialogRef: React.RefObject<HTMLDivElement | null>;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Dialog open onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
+      <DialogContent
+        ref={dialogRef}
+        showCloseButton={false}
+        tabIndex={-1}
+        aria-labelledby="snapshot-restore-confirm-title"
+        data-testid="snapshot-restore-confirm"
+        className="w-full max-w-md gap-2 p-4 sm:max-w-md"
+      >
+        <DialogTitle id="snapshot-restore-confirm-title" className="text-sm font-semibold">
+          {t("timemachine.restore.confirm", { id: pendingConfirm.id })}
+        </DialogTitle>
+        {diff && touchesTruthSurface(diff) ? (
+          <p className="text-xs text-warning-foreground" data-testid="snapshot-truth-surface-warning">
+            {t("timemachine.restore.truthSurface")}
+          </p>
+        ) : null}
+        <div className="mt-2 flex gap-2">
+          <button type="button" disabled={busy} onClick={onCancel}>
+            {t("common.close")}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="snapshot-restore-confirm-run"
+            onClick={onConfirm}
+          >
+            {t("timemachine.restore.action")}
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /**
@@ -154,41 +309,17 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
       ) : null}
 
       <ol className="flex-1 space-y-1 overflow-auto" data-testid="snapshot-chain">
-        {(chain?.points ?? []).map((point) => {
-          const isLeft = point.id === leftId;
-          const isRight = point.id === rightId;
-          return (
-            <li
-              key={point.id}
-              data-testid="snapshot-point"
-              className={`flex items-center justify-between rounded px-2 py-1 text-sm ${
-                isLeft || isRight ? "bg-warning/15" : "hover:bg-muted"
-              }`}
-            >
-              <button type="button" className="inline-flex min-h-6 items-center text-left" onClick={() => setLeftId(point.id)}>
-                <span className="font-mono">{point.id}</span>
-                {point.chapter_span ? (
-                  <span className="ml-2 text-muted-foreground">
-                    {t("timemachine.chapterSpan", { span: point.chapter_span })}
-                  </span>
-                ) : null}
-                <span className="ml-2 text-muted-foreground">{formatBytes(point.size_bytes)}</span>
-              </button>
-              <span className="flex items-center gap-2">
-                <button type="button" className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent" onClick={() => setRightId(point.id)}>
-                  {t("timemachine.compareSelect")}
-                </button>
-                <button
-                  type="button" data-testid={`snapshot-restore-${point.id}`}
-                  className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent"
-                  onClick={() => setPendingConfirm(point)}
-                >
-                  {t("timemachine.restore.action")}
-                </button>
-              </span>
-            </li>
-          );
-        })}
+        {(chain?.points ?? []).map((point) => (
+          <SnapshotPointRow
+            key={point.id}
+            point={point}
+            isLeft={point.id === leftId}
+            isRight={point.id === rightId}
+            onSelectLeft={() => setLeftId(point.id)}
+            onSelectRight={() => setRightId(point.id)}
+            onRestore={() => setPendingConfirm(point)}
+          />
+        ))}
       </ol>
 
       {chain && hasNextPage(chain) ? (
@@ -202,70 +333,18 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
       ) : null}
 
       {diff ? (
-        <section aria-label={t("timemachine.compareTitle")} data-testid="snapshot-diff">
-          <p className="text-sm">
-            {t("timemachine.compareTitle")} {leftId} {t("timemachine.diff.before")}
-            {rightId ? ` / ${rightId}` : ` ${t("timemachine.diff.after")}`}
-          </p>
-          {isEmptyDiff(diff) ? (
-            <p className="text-sm text-muted-foreground">{t("timemachine.diff.empty")}</p>
-          ) : (
-            <>
-              <p className="text-xs text-muted-foreground" data-testid="snapshot-diff-totals">
-                {t("timemachine.diff.totals", {
-                  status: totals?.statusChanges ?? 0,
-                  projection: totals?.projectionChanges ?? 0,
-                  world: totals?.worldStateChanges ?? 0,
-                })}
-              </p>
-              <ul className="mt-1 space-y-0.5 text-xs">
-                {[...diff.status_diff, ...diff.projection_status_diff]
-                  .slice(0, 20)
-                  .map((f) => (
-                    <li key={f.path} className="font-mono">
-                      {truncateValue(formatFieldDiff(f))}
-                    </li>
-                  ))}
-                {changed.flatMap((s) =>
-                  s.changed.slice(0, 10).map((c) => (
-                    <li key={`${s.state}:${c.path}`} className="font-mono">
-                      [{s.state}] {truncateValue(formatFieldDiff(c))}
-                    </li>
-                  )),
-                )}
-              </ul>
-            </>
-          )}
-        </section>
+        <SnapshotDiffSection diff={diff} leftId={leftId} rightId={rightId} totals={totals} changed={changed} />
       ) : null}
 
       {pendingConfirm ? (
-        <div
-          ref={confirmDialogRef} tabIndex={-1} role="dialog" aria-modal="true"
-          aria-labelledby="snapshot-restore-confirm-title"
-          data-testid="snapshot-restore-confirm"
-          className="rounded border p-3"
-        >
-          <p id="snapshot-restore-confirm-title">{t("timemachine.restore.confirm", { id: pendingConfirm.id })}</p>
-          {diff && touchesTruthSurface(diff) ? (
-            <p className="text-xs text-warning-foreground" data-testid="snapshot-truth-surface-warning">
-              {t("timemachine.restore.truthSurface")}
-            </p>
-          ) : null}
-          <div className="mt-2 flex gap-2">
-            <button type="button" disabled={busy} onClick={() => setPendingConfirm(null)}>
-              {t("common.close")}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              data-testid="snapshot-restore-confirm-run"
-              onClick={() => void runRestore(pendingConfirm)}
-            >
-              {t("timemachine.restore.action")}
-            </button>
-          </div>
-        </div>
+        <SnapshotRestoreConfirmDialog
+          pendingConfirm={pendingConfirm}
+          diff={diff}
+          busy={busy}
+          dialogRef={confirmDialogRef}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => void runRestore(pendingConfirm)}
+        />
       ) : null}
 
       {restoreResult ? (

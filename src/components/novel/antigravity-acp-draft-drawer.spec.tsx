@@ -36,15 +36,29 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
     listChapterDrafts: (...args: unknown[]) => mocks.listChapterDrafts(...(args as [])),
     resolveChapterDraftAdoptionTarget: (...args: unknown[]) =>
       mocks.resolveChapterDraftAdoptionTarget(...(args as [])),
-    acceptDraftAndIngest: (...args: unknown[]) => mocks.acceptDraftAndIngest(...args),
+    beginDraftConfirmation: vi.fn(async () => ({})),
+    cancelDraftConfirmation: vi.fn(async () => ({})),
+  }
+})
+vi.mock("@/lib/novel/control-plane", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/control-plane")>()
+  return {
+    ...actual,
     createMainControlAcceptSeam: (...args: unknown[]) => mocks.createMainControlAcceptSeam(...args),
+  }
+})
+vi.mock("@/lib/novel/pipeline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline")>()
+  return {
+    ...actual,
+    acceptDraftAndIngest: (...args: unknown[]) => mocks.acceptDraftAndIngest(...args),
   }
 })
 

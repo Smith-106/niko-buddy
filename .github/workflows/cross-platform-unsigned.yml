@@ -1,7 +1,7 @@
 name: Cross-Platform Unsigned Package Smoke
 
 # 手动 opt-in 跨平台未签名安装包构建流（macOS Apple Silicon / Linux x64）。
-# 正式签名发布流仍在 build.yml（Windows-only signed + draft-only），本工作流：
+# 正式三平台签名发布流在 build.yml（Windows x64 / macOS Apple Silicon / Linux x64，draft-only），本工作流：
 # 1. 仅支持 workflow_dispatch 手动触发，不响应 tag push，不创建/修改 GitHub Release；
 # 2. 零签名密钥、零 environment、零 secrets 引用，仅上传 14 天测试 artifact；
 # 3. 与 ci.yml 的 cross-platform-rust-check 形成「静态编译测试 + 安装包产物验证」闭环。
@@ -61,18 +61,21 @@ jobs:
     steps:
       - name: Skip unselected platform
         if: inputs.platform != 'all' && inputs.platform != matrix.platform
-        run: echo "Skipping ${{ matrix.label }} for requested platform=${{ inputs.platform }}"
+        env:
+          REQUESTED_PLATFORM: ${{ inputs.platform }}
+          MATRIX_LABEL: ${{ matrix.label }}
+        run: echo "Skipping ${MATRIX_LABEL} for requested platform=${REQUESTED_PLATFORM}"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: inputs.platform == 'all' || inputs.platform == matrix.platform
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: inputs.platform == 'all' || inputs.platform == matrix.platform
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: inputs.platform == 'all' || inputs.platform == matrix.platform
         with:
           workspaces: src-tauri
@@ -96,24 +99,29 @@ jobs:
         shell: bash
         run: protoc --version
 
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        with:
+          node-version: 24
+          cache: npm
+
       - name: Install PDFium binary
         if: inputs.platform == 'all' || inputs.platform == matrix.platform
+        env:
+          PDFIUM_RELEASE_TAG: chromium/8206
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/pdfium" src-tauri/pdfium
           curl -L --fail --retry 5 --retry-delay 2 \
             -o "$RUNNER_TEMP/pdfium.tgz" \
-            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_asset }}"
+            "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_RELEASE_TAG}/${{ matrix.pdfium_asset }}"
+          node scripts/verify-pdfium-archive.mjs "${{ matrix.pdfium_asset }}" "$RUNNER_TEMP/pdfium.tgz"
           tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
           cp "$RUNNER_TEMP/pdfium/lib/${{ matrix.pdfium_library }}" "src-tauri/pdfium/${{ matrix.pdfium_library }}"
+          test -s "src-tauri/pdfium/${{ matrix.pdfium_library }}"
+          file "src-tauri/pdfium/${{ matrix.pdfium_library }}"
           ls -la src-tauri/pdfium
-
-      - uses: actions/setup-node@v5
-        if: inputs.platform == 'all' || inputs.platform == matrix.platform
-        with:
-          node-version: 24
-          cache: npm
 
       - name: Install frontend dependencies
         if: inputs.platform == 'all' || inputs.platform == matrix.platform
@@ -125,7 +133,7 @@ jobs:
 
       - name: Upload unsigned cross-platform artifacts
         if: inputs.platform == 'all' || inputs.platform == matrix.platform
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: niko-buddy-${{ matrix.label }}-unsigned
           path: ${{ matrix.artifact_path }}

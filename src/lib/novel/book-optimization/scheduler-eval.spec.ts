@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
-import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "../deep-chapter-decision-gates"
+import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "../chapter/deep-chapter-decision-gates"
 
 const mocks = vi.hoisted(() => ({
   buildContextPack: vi.fn(),
@@ -18,11 +18,11 @@ vi.mock("@/lib/llm-stream", () => ({
   streamChatManaged: mocks.streamChatManaged,
 }))
 
-vi.mock("../context-engine", () => ({
+vi.mock("../context/context-engine", () => ({
   buildContextPack: mocks.buildContextPack,
 }))
 
-vi.mock("../chapter-gate-evaluation", () => ({
+vi.mock("../chapter/chapter-gate-evaluation", () => ({
   evaluateChapterGates: mocks.evaluateChapterGates,
 }))
 

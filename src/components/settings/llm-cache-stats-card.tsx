@@ -13,6 +13,10 @@ import {
   type LlmPrefixDriftReason,
 } from "@/lib/llm-request-trace"
 import {
+  getEndpointSlotDiagnostics,
+  type EndpointSlotDiagnosticsSnapshot,
+} from "@/lib/llm-endpoint-slot"
+import {
   summarizeCacheByWorkspace,
   type CacheHealthLevel,
   type WorkspaceCacheDiagnostics,
@@ -163,6 +167,105 @@ function PoolBCrossModelBanner({
   )
 }
 
+function CacheSummaryGrid({
+  summary,
+  t,
+}: {
+  summary: LlmCacheHitStats
+  t: (key: string, opts?: Record<string, unknown>) => string
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
+      <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
+        <div className="text-xs text-muted-foreground">
+          {t("settings.llmCacheStats.hitRate", { defaultValue: "命中率" })}
+        </div>
+        <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-hit-rate">
+          {summary.hitRatePct.toFixed(1)}%
+        </div>
+        <div className="text-xs text-muted-foreground">
+          {t("settings.llmCacheStats.hitsRatio", {
+            defaultValue: "{{hits}} / {{requests}} 次命中",
+            hits: summary.hits,
+            requests: summary.requests,
+          })}
+        </div>
+      </div>
+
+      <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
+        <div className="text-xs text-muted-foreground">
+          {t("settings.llmCacheStats.savedTokens", { defaultValue: "节省输入" })}
+        </div>
+        <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-saved-tokens">
+          {summary.savedTokens.toLocaleString()}
+        </div>
+        <div className="text-xs text-muted-foreground">
+          {t("settings.llmCacheStats.savedPct", {
+            defaultValue: "占总输入 {{pct}}%",
+            pct: summary.savedInputPct.toFixed(1),
+          })}
+        </div>
+      </div>
+
+      <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
+        <div className="text-xs text-muted-foreground">
+          {t("settings.llmCacheStats.totalInput", { defaultValue: "累计输入" })}
+        </div>
+        <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-total-input">
+          {summary.inputTokens.toLocaleString()}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EndpointSlotDiagnosticsSection({
+  slotDiagnostics,
+  t,
+}: {
+  slotDiagnostics: EndpointSlotDiagnosticsSnapshot
+  t: (key: string, opts?: Record<string, unknown>) => string
+}) {
+  if (slotDiagnostics.totalAcquired === 0 && slotDiagnostics.endpoints.length === 0) return null
+  return (
+    <div
+      className="space-y-1.5 border-t border-border/40 pt-2.5"
+      data-testid="llm-endpoint-slot-diagnostics"
+    >
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-muted-foreground">
+          {t("settings.llmCacheStats.endpointSlotsTitle")}
+        </span>
+        <span className="tabular-nums text-muted-foreground">
+          {t("settings.llmCacheStats.endpointSlotsSummary", {
+            acquired: slotDiagnostics.totalAcquired,
+            aborted: slotDiagnostics.totalAborted,
+          })}
+        </span>
+      </div>
+      {slotDiagnostics.endpoints.length > 0 && (
+        <ul className="space-y-1">
+          {slotDiagnostics.endpoints.map((entry) => (
+            <li
+              key={entry.endpoint}
+              className="flex items-center justify-between gap-2 rounded border border-border/40 bg-background/50 px-2.5 py-1 text-xs"
+            >
+              <span className="truncate font-mono text-[11px]">{entry.endpoint}</span>
+              <span className="shrink-0 tabular-nums text-muted-foreground">
+                {t("settings.llmCacheStats.endpointSlotRow", {
+                  inFlight: entry.inFlight,
+                  queued: entry.queued,
+                  peak: entry.peakQueued,
+                })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export interface LlmCacheStatsCardProps {
   /** 测试或外部面板可直接注入只读快照；未传时从会话 trace 缓冲读取。 */
   snapshot?: LlmRequestTraceSnapshot
@@ -173,11 +276,15 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
   const [localSnapshot, setLocalSnapshot] = useState<LlmRequestTraceSnapshot>(() =>
     getLlmRequestTraceSnapshot(),
   )
+  const [slotDiagnostics, setSlotDiagnostics] = useState<EndpointSlotDiagnosticsSnapshot>(() =>
+    getEndpointSlotDiagnostics(),
+  )
 
   const snapshot = controlledSnapshot ?? localSnapshot
 
   const handleRefresh = useCallback(() => {
     setLocalSnapshot(getLlmRequestTraceSnapshot())
+    setSlotDiagnostics(getEndpointSlotDiagnostics())
   }, [])
 
   const summary = useMemo(
@@ -239,47 +346,7 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
         </p>
       ) : (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-2 @sm:grid-cols-3">
-            <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
-              <div className="text-xs text-muted-foreground">
-                {t("settings.llmCacheStats.hitRate", { defaultValue: "命中率" })}
-              </div>
-              <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-hit-rate">
-                {summary.hitRatePct.toFixed(1)}%
-              </div>
-              <div className="text-xs text-muted-foreground">
-                {t("settings.llmCacheStats.hitsRatio", {
-                  defaultValue: "{{hits}} / {{requests}} 次命中",
-                  hits: summary.hits,
-                  requests: summary.requests,
-                })}
-              </div>
-            </div>
-
-            <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
-              <div className="text-xs text-muted-foreground">
-                {t("settings.llmCacheStats.savedTokens", { defaultValue: "节省输入" })}
-              </div>
-              <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-saved-tokens">
-                {summary.savedTokens.toLocaleString()}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                {t("settings.llmCacheStats.savedPct", {
-                  defaultValue: "占总输入 {{pct}}%",
-                  pct: summary.savedInputPct.toFixed(1),
-                })}
-              </div>
-            </div>
-
-            <div className="rounded-md border border-border/50 bg-background/70 px-3 py-2">
-              <div className="text-xs text-muted-foreground">
-                {t("settings.llmCacheStats.totalInput", { defaultValue: "累计输入" })}
-              </div>
-              <div className="text-base font-semibold tabular-nums" data-testid="llm-cache-total-input">
-                {summary.inputTokens.toLocaleString()}
-              </div>
-            </div>
-          </div>
+          <CacheSummaryGrid summary={summary} t={t} />
 
           <ProviderStatsList entries={providerEntries} t={t} />
 
@@ -310,6 +377,8 @@ export function LlmCacheStatsCard({ snapshot: controlledSnapshot }: LlmCacheStat
           )}
         </div>
       )}
+
+      <EndpointSlotDiagnosticsSection slotDiagnostics={slotDiagnostics} t={t} />
     </div>
   )
 }

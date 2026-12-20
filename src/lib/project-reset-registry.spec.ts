@@ -50,7 +50,7 @@ vi.mock("@/lib/dedup-queue", () => ({ pauseQueue: mocks.dedupPauseQueue }))
 vi.mock("@/lib/graph-relevance", () => ({ clearGraphCache: mocks.clearGraphCache }))
 vi.mock("@/lib/project-file-sync", () => ({ stopProjectFileSync: mocks.stopProjectFileSync }))
 vi.mock("@/lib/scheduled-import", () => ({ stopScheduledImport: mocks.stopScheduledImport }))
-vi.mock("@/lib/novel/context-engine", () => ({
+vi.mock("@/lib/novel/context", () => ({
   clearTemporalFactsCache: mocks.clearTemporalFactsCache,
 }))
 vi.mock("@/lib/mcp/pipeline-tasks", () => ({ resetPipelineTasks: mocks.resetPipelineTasks }))

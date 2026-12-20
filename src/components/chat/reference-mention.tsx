@@ -88,8 +88,7 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
       })()
     }, 300)
     return () => {
-      /* v8 ignore next -- early-return 分支不注册 cleanup，ref 恒非空 */
-      if (debounceRef.current) clearTimeout(debounceRef.current)
+      clearTimeout(debounceRef.current!)
     }
   }, [trigger, projectPath, value])
 
@@ -152,10 +151,9 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
 
   const selectCandidate = useCallback((candidate: ReferenceCandidate) => {
     // 把 @query 替换为 @候选名（保留在文本中，build-time 重新解析）
-    /* v8 ignore next -- 下拉仅在 trigger 存在时打开，守卫不可达 */
-    if (!trigger) return
-    const before = value.slice(0, trigger.index)
-    const after = value.slice(trigger.index + 1 + trigger.query.length)
+    const activeTrigger = trigger!
+    const before = value.slice(0, activeTrigger.index)
+    const after = value.slice(activeTrigger.index + 1 + activeTrigger.query.length)
     const next = `${before}@${candidate.name}${after}`
     suppressedValueRef.current = next
     if (onSelectMention) {
@@ -227,10 +225,8 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
       {resolved.length > 0 && (
         <div className="mb-1.5 flex flex-wrap gap-1.5">
           {resolved.map((ref) => {
-            /* v8 ignore next -- kind 恒为三值之一 */
-            const chipStyle = KIND_STYLES[ref.kind] ?? KIND_STYLES.character
-            /* v8 ignore next -- kind 恒为三值之一 */
-            const chipLabel = t(KIND_LABEL_KEYS[ref.kind] ?? "chat.reference.kind.fallback")
+            const chipStyle = KIND_STYLES[ref.kind]!
+            const chipLabel = t(KIND_LABEL_KEYS[ref.kind]!)
             return (
               <span
                 key={ref.id}

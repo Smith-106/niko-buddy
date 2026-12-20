@@ -41,8 +41,8 @@ const ingest = vi.hoisted(() => ({
   listSnapshots: vi.fn<(projectPath: string) => Promise<number[]>>(async () => []),
 }))
 
-vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-ingest")>()
+vi.mock("@/lib/novel/chapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter")>()
   return {
     ...actual,
       listSnapshots: ingest.listSnapshots,
@@ -58,8 +58,8 @@ const chapterFile = vi.hoisted(() => ({
   findChapterFileByNumber: vi.fn<(projectPath: string, chapterNumber: number) => Promise<string | null>>(async () => null),
 }))
 
-vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/chapter-utils")>()
+vi.mock("@/lib/novel/chapter/chapter-utils", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/chapter/chapter-utils")>()
   return {
     ...actual,
       findChapterFileByNumber: chapterFile.findChapterFileByNumber,
@@ -67,8 +67,8 @@ vi.mock("@/lib/novel/chapter-utils", async (importOriginal) => {
   }
 })
 
-vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-tracker")>()
+vi.mock("@/lib/novel/planning/foreshadowing-tracker", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/planning/foreshadowing-tracker")>()
   return {
     ...actual,
       loadForeshadowingTracker: tracker.loadForeshadowingTracker,

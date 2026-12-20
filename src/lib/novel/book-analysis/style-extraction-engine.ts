@@ -23,14 +23,8 @@ import {
   extractDualModeSamples,
   type DualModeExemplarPair,
   type StyleDimensions24Report,
-} from "../style-dual-mode"
-export {
-  evaluateStyleDimensions24,
-  extractDualModeSamples,
-  selectDualModeExemplars,
-  type DualModeExemplarPair,
-  type StyleDimensions24Report,
-} from "../style-dual-mode"
+} from "../de-ai/style-dual-mode"
+export { type DualModeExemplarPair, type StyleDimensions24Report } from "../de-ai/style-dual-mode"
 
 export interface BookStyleProfileWithDualMode extends BookStyleProfile {
   dualModeSamples?: DualModeExemplarPair

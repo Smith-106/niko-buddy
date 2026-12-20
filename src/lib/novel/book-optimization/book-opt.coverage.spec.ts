@@ -6,16 +6,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type { FileNode } from "@/types/wiki"
-import { EMPTY_BOOK_RULES, type BookRules } from "../book-rules"
-import type { ChapterSnapshot, IngestResult } from "../chapter-ingest-types"
-import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "../deep-chapter-decision-gates"
-import { SIX_REVIEW_DIMENSIONS, type DimensionReviewResult, type SixReviewDimensionKey } from "../dimension-review-adapter"
-import type { EmotionLedgerStore } from "../emotion-ledger"
-import type { ForeshadowingStore } from "../foreshadowing-tracker"
+import { EMPTY_BOOK_RULES, type BookRules } from "../planning/book-rules"
+import type { ChapterSnapshot, IngestResult } from "../chapter/chapter-ingest-types"
+import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "../chapter/deep-chapter-decision-gates"
+import { SIX_REVIEW_DIMENSIONS, type DimensionReviewResult, type SixReviewDimensionKey } from "../review/dimension-review-adapter"
+import type { EmotionLedgerStore } from "../planning/emotion-ledger"
+import type { ForeshadowingStore } from "../planning/foreshadowing-tracker"
 import type { ChapterDraft } from "../lifecycle-types"
 import type { NovelSessionStatus } from "../novel-session-status"
-import type { NovelReviewResult } from "../review-adapter"
-import type { SubplotBoardStore } from "../subplot-board"
+import type { NovelReviewResult } from "../review/review-adapter"
+import type { SubplotBoardStore } from "../planning/subplot-board"
 
 const memFs = new Map<string, string>()
 
@@ -54,6 +54,13 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       const override = fsHooks.writeFileAtomic?.(path, content)
       if (override !== undefined) return override
       memFs.set(normPath(path), content)
+    }),
+    writeFilesAtomic: vi.fn(async (files: Array<[string, string]>) => {
+      for (const [p, c] of files) {
+        const override = fsHooks.writeFileAtomic?.(p, c)
+        if (override !== undefined) await override
+        else memFs.set(normPath(p), c)
+      }
     }),
     deleteFile: vi.fn(async (path: string) => {
       const override = fsHooks.deleteFile?.(path)
@@ -98,12 +105,12 @@ vi.mock("@/lib/llm-stream", async (importOriginal) => {
   }
 })
 
-vi.mock("../context-engine", () => ({
+vi.mock("../context/context-engine", () => ({
   buildContextPack: mocks.buildContextPack,
   contextPackToPrompt: vi.fn(() => ""),
 }))
 
-vi.mock("../chapter-gate-evaluation", () => ({
+vi.mock("../chapter/chapter-gate-evaluation", () => ({
   evaluateChapterGates: mocks.evaluateChapterGates,
 }))
 
@@ -115,8 +122,8 @@ vi.mock("../host-port", async (importOriginal) => {
   }
 })
 
-vi.mock("../de-ai-adapter", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../de-ai-adapter")>()
+vi.mock("../de-ai/de-ai-adapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../de-ai/de-ai-adapter")>()
   return {
     ...actual,
     loadUnifiedDeAiSkillPrompt: mocks.loadUnifiedDeAiSkillPrompt,
@@ -722,7 +729,7 @@ describe("preflight coverage", () => {
       readFile: async (p) => files.get(p) ?? "",
       listSnapshots: async () => [],
       loadBookRulesReadOnly: async () => ({ loaded: false, rules: EMPTY_BOOK_RULES }),
-      lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../openkb-linter").lintProjectOpenKbWiki>>,
+      lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../canon/openkb-linter").lintProjectOpenKbWiki>>,
       runAuditLongformHealth: async () => [],
     })
     expect(offReport.items.every((item) => !item.flagged)).toBe(true)
@@ -739,7 +746,7 @@ describe("preflight coverage", () => {
         },
         loadBookRulesReadOnly: async () => ({ loaded: false, rules: EMPTY_BOOK_RULES }),
         listSnapshots: async () => [],
-        lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../openkb-linter").lintProjectOpenKbWiki>>,
+        lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../canon/openkb-linter").lintProjectOpenKbWiki>>,
         runAuditLongformHealth: async () => [],
       }),
     ).rejects.toThrow("读取章节目录失败")
@@ -756,7 +763,7 @@ describe("preflight coverage", () => {
           loadError: "invalid json",
         }),
         listSnapshots: async () => [],
-        lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../openkb-linter").lintProjectOpenKbWiki>>,
+        lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../canon/openkb-linter").lintProjectOpenKbWiki>>,
         runAuditLongformHealth: async () => [],
       }),
     ).rejects.toThrow("书籍规则加载失败（Fail-Closed）")
@@ -771,7 +778,7 @@ describe("preflight coverage", () => {
           schemaErrors: [{ path: "prohibitions", key: "prohibitions", message: "must be array" }],
         }),
         listSnapshots: async () => [],
-        lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../openkb-linter").lintProjectOpenKbWiki>>,
+        lintProjectOpenKbWiki: async () => null as unknown as Awaited<ReturnType<typeof import("../canon/openkb-linter").lintProjectOpenKbWiki>>,
         runAuditLongformHealth: async () => [],
       }),
     ).rejects.toThrow("书籍规则 Schema 校验失败（Fail-Closed）")
@@ -1195,7 +1202,7 @@ describe("scheduler-eval coverage", () => {
     const rules = makeSampleBookRules()
     const policy = createBookOptimizationPresetPolicy("serial_threshold_repair")
     const prePack = { summary: "cached", entries: [], tokenCount: 10 } as unknown as Awaited<
-      ReturnType<typeof import("../context-engine").buildContextPack>
+      ReturnType<typeof import("../context/context-engine").buildContextPack>
     >
     mocks.getOptionalWikiState.mockReturnValue({ novelConfig: { ...DEFAULT_NOVEL_CONFIG, genre: "奇幻" } })
 

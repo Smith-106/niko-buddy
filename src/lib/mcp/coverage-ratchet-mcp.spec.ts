@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ContextPack } from "@/lib/novel/context"
-import type { DirectorSnapshot } from "@/lib/novel/director-orchestrator"
+import type { DirectorSnapshot } from "@/lib/novel/planning/director-orchestrator"
 import { BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
 import {
   getWikiStorePort,

@@ -22,7 +22,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const BASELINE_REL_PATH = "scripts/v8-ignore-baseline.json"
 const EXCLUDED_DIRS = new Set(["node_modules", ".git", "target", "dist"])
 const COMMENT_RE = /(?:\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)/g
-const V8_IGNORE_RE = /v8 ignore/g
+const V8_IGNORE_RE = /(?:v8|c8|istanbul)\s+ignore/g
 
 const toPosixRel = (rootDir, absPath) => relative(rootDir, absPath).split("\\").join("/")
 
@@ -59,7 +59,7 @@ function sortObjectKeys(obj) {
  * 模板插值 `${...}` 内注释与 JSX 注释。
  */
 export function countV8IgnoresInSource(content, fileName = "file.ts") {
-  if (!content.includes("v8 ignore")) return 0
+  if (!/(?:v8|c8|istanbul)\s+ignore/.test(content)) return 0
   const scriptKind = fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const sourceFile = ts.createSourceFile(fileName, content, ts.ScriptTarget.Latest, false, scriptKind)
   const maskSpans = []

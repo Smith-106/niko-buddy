@@ -15,11 +15,13 @@ import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 
 const ROOT = path.resolve(import.meta.dirname, "..")
 const args = process.argv.slice(2)
 const shouldBuild = args.includes("--build")
 const skipBuild = args.includes("--skip-build")
+const releaseProductionMode = args.includes("--release-production")
 const portFlagIdx = args.indexOf("--port")
 const wsPort = portFlagIdx >= 0 ? Number(args[portFlagIdx + 1]) : 9223
 const binaryFlagIdx = args.indexOf("--binary")
@@ -27,7 +29,7 @@ const defaultBinary = path.join(
   ROOT,
   "src-tauri",
   "target",
-  "debug",
+  releaseProductionMode ? "release" : "debug",
   process.platform === "win32" ? "niko-buddy.exe" : "niko-buddy",
 )
 const binaryPath = binaryFlagIdx >= 0 ? path.resolve(ROOT, args[binaryFlagIdx + 1]) : defaultBinary
@@ -161,7 +163,7 @@ const MCP_TEST_MARKER_SPECS = [
  * and `mcp-test` (`mcp-bridge` / `mcp-test-cap`) markers instead of being overwritten
  * by an ordinary `cargo test` build.
  */
-function inspectBinaryMcpTestFeatures(filePath) {
+export function inspectBinaryMcpTestFeatures(filePath) {
   const found = {
     smokeIdentifier: false,
     mcpBridge: false,
@@ -211,6 +213,153 @@ function inspectBinaryMcpTestFeatures(filePath) {
     ...found,
     isReady: found.smokeIdentifier && found.mcpBridge,
     missing,
+  }
+}
+
+/**
+ * Verify a shipped production `--release` binary contains ZERO test-bridge
+ * symbols (`com.niko-buddy.smoke-test`, `mcp-bridge`, `mcp-test-cap`).
+ */
+export function assertReleaseBinaryClean(filePath) {
+  const inspection = inspectBinaryMcpTestFeatures(filePath)
+  if (!inspection.exists) {
+    throw new Error(`Production release binary not found at ${filePath}`)
+  }
+  const leaked = []
+  if (inspection.smokeIdentifier) leaked.push(SMOKE_IDENTIFIER)
+  if (inspection.mcpBridge) leaked.push("mcp-bridge")
+  if (inspection.mcpTestCap) leaked.push("mcp-test-cap")
+  if (leaked.length > 0) {
+    throw new Error(
+      `Production release binary at ${filePath} unexpectedly embeds test-only markers: ${leaked.join(", ")}`,
+    )
+  }
+  return inspection
+}
+
+async function runReleaseProductionSmoke() {
+  if (shouldBuild) {
+    log("building production --release binary (--no-bundle, zero test features)...")
+    const tauriArgs = ["tauri", "build", "--no-bundle"]
+    const res =
+      process.platform === "win32"
+        ? spawnSync("cmd.exe", ["/d", "/s", "/c", "npx", ...tauriArgs], { cwd: ROOT, stdio: "inherit" })
+        : spawnSync("npx", tauriArgs, { cwd: ROOT, stdio: "inherit" })
+    if (res.status !== 0) {
+      throw new Error(`production tauri build --no-bundle failed with exit code ${res.status ?? "unknown"}`)
+    }
+  }
+  assertReleaseBinaryClean(binaryPath)
+  log(`[PASS] release binary marker audit clean (zero smokeIdentifier/mcp-bridge/mcp-test-cap): ${binaryPath}`)
+
+  await assertPortAvailable(wsPort, "mcp-bridge WebSocket (must stay closed in release)")
+
+  const tempRoot = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "niko-release-smoke-")),
+  )
+  const webviewDataDir = path.join(tempRoot, "webview2-data")
+  const isolatedHome = path.join(tempRoot, "home")
+  const isolatedRoaming = path.join(isolatedHome, "AppData", "Roaming")
+  const isolatedLocal = path.join(isolatedHome, "AppData", "Local")
+  for (const dir of [webviewDataDir, isolatedHome, isolatedRoaming, isolatedLocal]) {
+    fs.mkdirSync(dir, { recursive: true })
+  }
+  const childEnv = { ...process.env }
+  for (const key of LLM_KEY_ENV_VARS) delete childEnv[key]
+  childEnv.WEBVIEW2_USER_DATA_FOLDER = webviewDataDir
+  childEnv.APPDATA = isolatedRoaming
+  childEnv.LOCALAPPDATA = isolatedLocal
+  childEnv.USERPROFILE = isolatedHome
+  childEnv.HOME = isolatedHome
+
+  const childState = { exited: false, code: null, signal: null, logs: "" }
+  let child = null
+  try {
+    const releaseLaunchStartedAt = Date.now()
+    log(`launching production release binary ${binaryPath} (isolated tempRoot=${tempRoot})...`)
+    child = spawn(binaryPath, [], {
+      cwd: ROOT,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: false,
+      env: childEnv,
+    })
+    child.stdout?.on("data", (chunk) => {
+      childState.logs += chunk.toString("utf8")
+    })
+    child.stderr?.on("data", (chunk) => {
+      childState.logs += chunk.toString("utf8")
+    })
+    child.on("exit", (code, signal) => {
+      childState.exited = true
+      childState.code = code
+      childState.signal = signal
+    })
+    // D6.4 / D7.4: 验证真实生产二进制原生窗口就绪（MainWindowHandle != 0 + 标题含 Niko Buddy）与 WebView2 初始化及冷启动预算
+    const coldStartBudgetMs = Number(process.env.RELEASE_COLD_START_BUDGET_MS ?? 15000)
+    let windowReadyMs = null
+    if (process.platform === "win32" && child.pid) {
+      await waitUntil(
+        () => {
+          if (childState.exited) {
+            throw new Error(
+              `Production release binary exited prematurely (code=${childState.code}, signal=${childState.signal})\nLogs:\n${childState.logs.slice(-1500)}`,
+            )
+          }
+          const probe = spawnSync(
+            "powershell",
+            [
+              "-NoProfile",
+              "-Command",
+              `$p = Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue; if ($p -and $p.MainWindowHandle -ne 0) { Write-Output ($p.MainWindowHandle.ToString() + '|' + $p.MainWindowTitle) }`,
+            ],
+            { encoding: "utf8", timeout: 5000 },
+          )
+          const line = (probe.stdout || "").trim()
+          const [hwnd = "0", title = ""] = line.split("|")
+          if (hwnd && hwnd !== "0" && /Niko Buddy/i.test(title)) {
+            windowReadyMs = Date.now() - releaseLaunchStartedAt
+            return line
+          }
+          return false
+        },
+        "production release native Win32 window ready (MainWindowHandle != 0 and title matches /Niko Buddy/i)",
+        coldStartBudgetMs,
+        250,
+      )
+      assert.ok(
+        windowReadyMs !== null && windowReadyMs <= coldStartBudgetMs,
+        `Production release cold-start exceeded budget (${windowReadyMs}ms > ${coldStartBudgetMs}ms)`,
+      )
+      const webviewEntries = fs.existsSync(webviewDataDir) ? fs.readdirSync(webviewDataDir) : []
+      assert.ok(
+        webviewEntries.length > 0,
+        `Production release WebView2 data dir remained empty (${webviewDataDir})`,
+      )
+    } else {
+      await sleep(4000)
+    }
+    assert.equal(
+      childState.exited,
+      false,
+      `Production release binary exited prematurely (code=${childState.code}, signal=${childState.signal})\nLogs:\n${childState.logs.slice(-1500)}`,
+    )
+    assert.doesNotMatch(
+      childState.logs,
+      /thread '[^']+' panicked|FATAL/i,
+      `Production release binary emitted panic/fatal log during startup:\n${childState.logs.slice(-1500)}`,
+    )
+    await assertPortAvailable(wsPort, "mcp-bridge WebSocket (must stay closed while release binary runs)")
+    log(
+      `[PASS] production release binary native window ready (${windowReadyMs ?? "non-win32"}ms <= ${coldStartBudgetMs}ms), WebView2 initialized, zero panics, zero mcp-bridge port exposure`,
+    )
+  } finally {
+    killProcessTree(child?.pid)
+    await sleep(400)
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true })
+    } catch {
+      // best-effort temp cleanup
+    }
   }
 }
 
@@ -1637,6 +1786,10 @@ async function main() {
   if (shouldBuild && skipBuild) {
     throw new Error("Cannot pass both --build and --skip-build.")
   }
+  if (releaseProductionMode) {
+    await runReleaseProductionSmoke()
+    return
+  }
 
   // Always assert required localhost ports are free BEFORE build or spawn
   await assertPortAvailable(MCP_HTTP_PORT, "MCP HTTP server")
@@ -3013,6 +3166,43 @@ async function main() {
     await runPipelineMotionSmoke(ui)
     await runModuleHeatmapSmoke(ui)
 
+    // 12b. D8.3 Real Desktop WebView2 Accessibility Audit across core views (landmarks, lang, skip-link, zero unnamed visible controls without placeholder fallback)
+    const a11yViews = ["wiki", "director", "settings"]
+    for (const a11yView of a11yViews) {
+      await ui.navigateToView(a11yView, 15000)
+      const desktopA11y = await ui.evalJs(`
+        (() => {
+          const htmlLang = (document.documentElement.getAttribute("lang") || "").trim();
+          const hasMainLandmark = Boolean(document.querySelector('main#main-content, main[id="main-content"], [role="main"]'));
+          const hasSkipLink = Boolean(document.querySelector('a[href="#main-content"]'));
+          const interactive = Array.from(document.querySelectorAll("button, a[href], input, select, textarea"));
+          const unnamed = [];
+          for (const el of interactive) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0 || el.offsetParent === null) continue;
+            const aria = (el.getAttribute("aria-label") || "").trim();
+            const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+            const title = (el.getAttribute("title") || "").trim();
+            const text = (el.innerText || el.textContent || "").trim();
+            const hasLabel = Boolean(el.labels && el.labels.length > 0);
+            if (!aria && !labelledBy && !title && !text && !hasLabel) {
+              unnamed.push(el.tagName.toLowerCase() + (el.getAttribute("data-testid") ? "[" + el.getAttribute("data-testid") + "]" : ""));
+            }
+          }
+          return { htmlLang, hasMainLandmark, hasSkipLink, unnamedCount: unnamed.length, unnamedSample: unnamed.slice(0, 5) };
+        })()
+      `)
+      assert.ok(desktopA11y && desktopA11y.htmlLang.length > 0, `Check #12b (${a11yView}) missing <html lang>: ${JSON.stringify(desktopA11y)}`)
+      assert.equal(desktopA11y.hasMainLandmark, true, `Check #12b (${a11yView}) missing <main id="main-content"> landmark`)
+      assert.equal(desktopA11y.hasSkipLink, true, `Check #12b (${a11yView}) missing skip-to-content link`)
+      assert.equal(
+        desktopA11y.unnamedCount,
+        0,
+        `Check #12b (${a11yView}) found unnamed visible controls in real WebView2: ${JSON.stringify(desktopA11y.unnamedSample)}`,
+      )
+    }
+    log(`[PASS] 12b/13 real WebView2 multi-view accessibility audit (${a11yViews.join("/")}: lang+main+skipLink+strict unnamed=0)`)
+
     log(
       `[PASS] 12/13 deduction.{list,read} + default-writer(83)/full-legacy(94->98)/profiles(83/74/59) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
     )
@@ -3077,6 +3267,35 @@ async function main() {
     )
     assert.equal(guardDialogCount, 1, `Expected exactly 1 unsaved-close-guard-dialog, got ${guardDialogCount}`)
     assert.equal(childState.exited, false, "Check #13a app must NOT exit while unsaved close guard is open")
+    // D8.3 Real WebView2 focus-trap + Escape dismiss verification on unsaved-close-guard-dialog
+    const dialogFocusInside = await ui.evalJs(`
+      (() => {
+        const dlg = document.querySelector('[data-testid="unsaved-close-guard-dialog"]');
+        if (!dlg) return false;
+        const buttons = Array.from(dlg.querySelectorAll("button"));
+        if (buttons.length >= 2) {
+          buttons[buttons.length - 1].focus();
+          dlg.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        }
+        return dlg.contains(document.activeElement);
+      })()
+    `)
+    assert.equal(dialogFocusInside, true, "Check #13a focus must stay trapped inside unsaved-close-guard-dialog")
+    await ui.evalJs(`
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      return true;
+    `)
+    await waitUntil(
+      () => ui.evalJs('!document.querySelector(\'[data-testid="unsaved-close-guard-dialog"]\')'),
+      "Check #13a unsaved-close-guard-dialog dismissed on Escape",
+      10000,
+    )
+    await ui.clickSelector(closeBtnSelector, "Check #13a re-open close guard to verify stay button")
+    await waitUntil(
+      () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="unsaved-close-guard-stay"]\'))'),
+      "Check #13a unsaved-close-guard-stay visible",
+      15000,
+    )
     await ui.assertNoSmokeErrors("Check #13a unsaved close guard shown")
 
     await ui.clickSelector('[data-testid="unsaved-close-guard-stay"]', "Check #13a stay button")
@@ -3146,7 +3365,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`[desktop-smoke] [FAIL] ${err?.stack || err}`)
-  process.exit(1)
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((err) => {
+    console.error(`[desktop-smoke] [FAIL] ${err?.stack || err}`)
+    process.exit(1)
+  })
+}

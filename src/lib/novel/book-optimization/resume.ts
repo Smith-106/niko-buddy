@@ -11,7 +11,7 @@
  *   确保旧书场景同样具备崩溃恢复能力且不制造悬挂草稿假象。
  */
 
-import { emptyDecisionGates } from "../deep-chapter-decision-gates"
+import { emptyDecisionGates } from "../chapter/deep-chapter-decision-gates"
 import {
   buildNextStatus,
   createNovelSessionId,

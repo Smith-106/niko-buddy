@@ -1,12 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { TFunction } from "i18next";
-import {
-  exportInterview,
-  interviewAgent,
-  resolveDefaultModel,
-  saveInterview,
-  serializeSimulationState,
-} from "@/lib/novel";
+import { exportInterview, interviewAgent, saveInterview, serializeSimulationState } from "@/lib/novel/director"
+import { resolveDefaultModel } from "@/lib/novel/tools"
 import type {
   AgentChatMessage,
   NovelAgent,

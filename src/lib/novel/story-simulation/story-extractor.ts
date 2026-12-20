@@ -7,24 +7,24 @@
  */
 
 import { readFile, listDirectory } from "@/commands/fs"
-import { resolveEntityPath } from "../entity-subdir-resolver"
+import { resolveEntityPath } from "../canon/entity-subdir-resolver"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import { readSoulDoc } from "@/lib/novel/soul-doc"
-import { loadCognitionState } from "@/lib/novel/character-cognition"
-import { loadForeshadowingTracker } from "@/lib/novel/foreshadowing-tracker"
-import { getTimelineEvents } from "@/lib/novel/timeline"
+import { readSoulDoc } from "@/lib/novel/tools/soul-doc"
+import { loadCognitionState } from "@/lib/novel/character/character-cognition"
+import { loadForeshadowingTracker } from "@/lib/novel/planning/foreshadowing-tracker"
+import { getTimelineEvents } from "@/lib/novel/planning/timeline"
 import {
   loadCharacterStates,
   characterStatesToContextText,
-} from "@/lib/novel/character-state"
-import { loadSnapshot } from "@/lib/novel/chapter-ingest"
+} from "@/lib/novel/character/character-state"
+import { loadSnapshot } from "@/lib/novel/chapter/chapter-ingest"
 import {
   listCharacterAuras,
   getCharacterAuraBindings,
   loadCharacterAuraSkillDocument,
-} from "@/lib/novel/character-aura"
+} from "@/lib/novel/character/character-aura"
 import { streamChatManaged } from "@/lib/llm-stream"
 import type { LlmConfig } from "@/types/app-config"
 import type {
@@ -405,8 +405,6 @@ async function extractCharactersFromChapters(
     }
   >
 > {
-  /* v8 ignore next -- 台账 story-extractor.ts L404：唯一调用点（L514）外层条件是 chapterContents.length > 0，此处是第二道防线 */
-  if (chapterContents.length === 0) return new Map()
 
   const chaptersText = chapterContents
     .map((ch) => {

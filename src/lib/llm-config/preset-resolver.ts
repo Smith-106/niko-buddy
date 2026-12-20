@@ -11,7 +11,7 @@ import type { LlmPreset } from "./llm-presets"
  * HTTP 三档超时的合法区间 (毫秒)。UI 输入与 resolveConfig / streamChat 共用
  * 同一套边界, 避免三处各自写死导致漂移。
  */
-export const HTTP_TIMEOUT_LIMITS = {
+const HTTP_TIMEOUT_LIMITS = {
   httpConnectTimeoutMs: { min: 5_000, max: 300_000 },
   httpHeaderTimeoutMs: { min: 5_000, max: 300_000 },
   httpStreamIdleMs: { min: 30_000, max: 600_000 },

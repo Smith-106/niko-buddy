@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight } from "lucide-react"
-import { moduleLabel } from "@/lib/novel"
+import { moduleLabel } from "@/lib/novel/tools"
 import type { HeatLogEntry, ModuleAtlas, ModuleAtlasEntry, ModuleHeat, UnwiredModule } from "@/lib/novel/tools"
 import {
   STAGE_TO_PIPELINE_STAGE,

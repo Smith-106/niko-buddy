@@ -37,7 +37,7 @@ import { readFileSync, existsSync, writeFileSync } from "node:fs"
 import { join, resolve, dirname } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 // C4：直引单一幂等原语（checkpoint-digest.ts 零相对依赖，Node 24 类型剥离安全）。
-import { computeCheckpointDigestOf } from "../src/lib/novel/checkpoint-digest.ts"
+import { computeCheckpointDigestOf } from "../src/lib/novel/pipeline/checkpoint-digest.ts"
 // C8：合成语料唯一真源（仅 import type → strip 后零依赖）。
 import { synthCorpus, EVAL_SCENARIOS } from "../eval-harness/novel-eval/eval-corpus-synth.ts"
 

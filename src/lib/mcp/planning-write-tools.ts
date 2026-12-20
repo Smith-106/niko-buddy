@@ -392,6 +392,85 @@ export interface RulesUpsertBookRulesResult {
 
 // parseRulesUpsertBookRulesParams 已拆至 ./planning-write-parsers 并由顶部具名 re-export
 
+function mergeListField(
+  incoming: string[] | undefined,
+  existing: string[] | undefined,
+  mode: "merge" | "replace",
+): string[] {
+  if (incoming === undefined) return [...(existing ?? [])]
+  return mode === "merge" && existing ? mergeUniqueStrings(existing, incoming) : incoming
+}
+
+function mergeBookRulesProtagonist(
+  patch: { name: string; personalityLock?: string[]; behavioralConstraints?: string[] } | undefined,
+  base: BookRules["protagonist"] | undefined,
+  mode: "merge" | "replace",
+): BookRules["protagonist"] | undefined {
+  if (patch) {
+    const prev = mode === "merge" ? base : undefined
+    return {
+      name: patch.name,
+      personalityLock: mergeListField(patch.personalityLock, prev?.personalityLock, mode),
+      behavioralConstraints: mergeListField(patch.behavioralConstraints, prev?.behavioralConstraints, mode),
+    }
+  }
+  if (mode === "merge" && base) {
+    return {
+      name: base.name,
+      personalityLock: [...base.personalityLock],
+      behavioralConstraints: [...base.behavioralConstraints],
+    }
+  }
+  return undefined
+}
+
+function mergeBookRulesEraConstraints(
+  patch:
+    | {
+        enabled: boolean
+        anachronismTerms?: string[]
+        period?: string
+        region?: string
+        severity?: "error" | "warn"
+        exemptContexts?: string[]
+      }
+    | undefined,
+  base: BookRules["eraConstraints"] | undefined,
+  mode: "merge" | "replace",
+): BookRules["eraConstraints"] | undefined {
+  if (patch) {
+    const prev = mode === "merge" ? base : undefined
+    const period = patch.period ?? (mode === "merge" ? prev?.period : undefined)
+    const region = patch.region ?? (mode === "merge" ? prev?.region : undefined)
+    const severity = patch.severity ?? (mode === "merge" ? prev?.severity : undefined)
+    const exemptContexts =
+      patch.exemptContexts !== undefined
+        ? mergeListField(patch.exemptContexts, prev?.exemptContexts, mode)
+        : mode === "merge" && prev?.exemptContexts?.length
+          ? [...prev.exemptContexts]
+          : undefined
+    return {
+      enabled: patch.enabled,
+      anachronismTerms: mergeListField(patch.anachronismTerms, prev?.anachronismTerms, mode),
+      ...(period ? { period } : {}),
+      ...(region ? { region } : {}),
+      ...(severity ? { severity } : {}),
+      ...(exemptContexts && exemptContexts.length > 0 ? { exemptContexts } : {}),
+    }
+  }
+  if (mode === "merge" && base) {
+    return {
+      enabled: base.enabled,
+      anachronismTerms: [...base.anachronismTerms],
+      ...(base.period ? { period: base.period } : {}),
+      ...(base.region ? { region: base.region } : {}),
+      ...(base.severity ? { severity: base.severity } : {}),
+      ...(base.exemptContexts?.length ? { exemptContexts: [...base.exemptContexts] } : {}),
+    }
+  }
+  return undefined
+}
+
 export async function runRulesUpsertBookRules(
   projectPath: string,
   params: Record<string, unknown>,
@@ -419,55 +498,18 @@ export async function runRulesUpsertBookRules(
 
     const merged: BookRules = {
       version: version ?? base.version ?? "1.0",
-      prohibitions:
-        prohibitions !== undefined
-          ? mode === "merge"
-            ? mergeUniqueStrings(base.prohibitions, prohibitions)
-            : prohibitions
-          : [...base.prohibitions],
-      allowedDeviations:
-        allowedDeviations !== undefined
-          ? mode === "merge"
-            ? mergeUniqueStrings(base.allowedDeviations, allowedDeviations)
-            : allowedDeviations
-          : [...base.allowedDeviations],
+      prohibitions: mergeListField(prohibitions, base.prohibitions, mode),
+      allowedDeviations: mergeListField(allowedDeviations, base.allowedDeviations, mode),
     }
 
-    if (protagonistPatch) {
-      const prev = mode === "merge" ? base.protagonist : undefined
-      merged.protagonist = {
-        name: protagonistPatch.name,
-        personalityLock:
-          protagonistPatch.personalityLock !== undefined
-            ? mode === "merge" && prev
-              ? mergeUniqueStrings(prev.personalityLock, protagonistPatch.personalityLock)
-              : protagonistPatch.personalityLock
-            : [...(prev?.personalityLock ?? [])],
-        behavioralConstraints:
-          protagonistPatch.behavioralConstraints !== undefined
-            ? mode === "merge" && prev
-              ? mergeUniqueStrings(prev.behavioralConstraints, protagonistPatch.behavioralConstraints)
-              : protagonistPatch.behavioralConstraints
-            : [...(prev?.behavioralConstraints ?? [])],
-      }
-    } else if (mode === "merge" && base.protagonist) {
-      merged.protagonist = {
-        name: base.protagonist.name,
-        personalityLock: [...base.protagonist.personalityLock],
-        behavioralConstraints: [...base.protagonist.behavioralConstraints],
-      }
-    }
+    const nextProtagonist = mergeBookRulesProtagonist(protagonistPatch, base.protagonist, mode)
+    if (nextProtagonist) merged.protagonist = nextProtagonist
 
     if (genreLockPatch) {
       const prev = mode === "merge" ? base.genreLock : undefined
       merged.genreLock = {
         primary: genreLockPatch.primary,
-        forbidden:
-          genreLockPatch.forbidden !== undefined
-            ? mode === "merge" && prev
-              ? mergeUniqueStrings(prev.forbidden, genreLockPatch.forbidden)
-              : genreLockPatch.forbidden
-            : [...(prev?.forbidden ?? [])],
+        forbidden: mergeListField(genreLockPatch.forbidden, prev?.forbidden, mode),
       }
     } else if (mode === "merge" && base.genreLock) {
       merged.genreLock = {
@@ -476,44 +518,8 @@ export async function runRulesUpsertBookRules(
       }
     }
 
-    if (eraConstraintsPatch) {
-      const prev = mode === "merge" ? base.eraConstraints : undefined
-      const period = eraConstraintsPatch.period ?? (mode === "merge" ? prev?.period : undefined)
-      const region = eraConstraintsPatch.region ?? (mode === "merge" ? prev?.region : undefined)
-      const severity = eraConstraintsPatch.severity ?? (mode === "merge" ? prev?.severity : undefined)
-      const exemptContexts =
-        eraConstraintsPatch.exemptContexts !== undefined
-          ? mode === "merge" && prev?.exemptContexts
-            ? mergeUniqueStrings(prev.exemptContexts, eraConstraintsPatch.exemptContexts)
-            : eraConstraintsPatch.exemptContexts
-          : mode === "merge" && prev?.exemptContexts?.length
-            ? [...prev.exemptContexts]
-            : undefined
-      merged.eraConstraints = {
-        enabled: eraConstraintsPatch.enabled,
-        anachronismTerms:
-          eraConstraintsPatch.anachronismTerms !== undefined
-            ? mode === "merge" && prev
-              ? mergeUniqueStrings(prev.anachronismTerms, eraConstraintsPatch.anachronismTerms)
-              : eraConstraintsPatch.anachronismTerms
-            : [...(prev?.anachronismTerms ?? [])],
-        ...(period ? { period } : {}),
-        ...(region ? { region } : {}),
-        ...(severity ? { severity } : {}),
-        ...(exemptContexts && exemptContexts.length > 0 ? { exemptContexts } : {}),
-      }
-    } else if (mode === "merge" && base.eraConstraints) {
-      merged.eraConstraints = {
-        enabled: base.eraConstraints.enabled,
-        anachronismTerms: [...base.eraConstraints.anachronismTerms],
-        ...(base.eraConstraints.period ? { period: base.eraConstraints.period } : {}),
-        ...(base.eraConstraints.region ? { region: base.eraConstraints.region } : {}),
-        ...(base.eraConstraints.severity ? { severity: base.eraConstraints.severity } : {}),
-        ...(base.eraConstraints.exemptContexts?.length
-          ? { exemptContexts: [...base.eraConstraints.exemptContexts] }
-          : {}),
-      }
-    }
+    const nextEra = mergeBookRulesEraConstraints(eraConstraintsPatch, base.eraConstraints, mode)
+    if (nextEra) merged.eraConstraints = nextEra
 
     const effectiveFanfic = fanficMode ?? (mode === "merge" ? base.fanficMode : undefined)
     if (effectiveFanfic) {

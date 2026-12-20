@@ -336,7 +336,7 @@ function useSidebarMemoryCenter(
   const [memoryError, setMemoryError] = useState<string | null>(null)
 
   const loadMemoryCenter = useCallback(async (targetPath: string) => {
-    const { loadMemoryCenterData } = await import("@/lib/novel/memory-center")
+    const { loadMemoryCenterData } = await import("@/lib/novel/memory")
     return loadMemoryCenterData(targetPath)
   }, [])
 

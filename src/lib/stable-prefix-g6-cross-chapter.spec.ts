@@ -3,8 +3,8 @@ import {
   STABLE_PREFIX_VERSION,
   buildChatStablePrefix,
 } from "./stable-prefix"
-import { canonRulesDelta, splitCanonRules } from "./novel/context-engine-prompt"
-import type { ContextPack } from "./novel/context-engine-types"
+import { canonRulesDelta, splitCanonRules } from "./novel/context/context-engine-prompt"
+import type { ContextPack } from "./novel/context/context-engine-types"
 
 /**
  * G6 跨章缓存回归。

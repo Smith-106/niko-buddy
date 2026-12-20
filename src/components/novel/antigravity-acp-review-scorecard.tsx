@@ -17,13 +17,8 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Award, CheckCircle2, RefreshCw, ShieldAlert, ShieldCheck, Wrench } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import {
-  listChapterDrafts,
-  loadNovelSessionStatus,
-  type DeepChapterDecisionGates,
-  type ExternalDraftStatusEntry,
-  type NovelSessionStatus,
-} from "@/lib/novel"
+import { listChapterDrafts, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
+import { loadNovelSessionStatus, type ExternalDraftStatusEntry, type NovelSessionStatus } from "@/lib/novel/control-plane"
 import {
   SIX_REVIEW_DIMENSION_ORDER,
   type DimensionReviewResult,

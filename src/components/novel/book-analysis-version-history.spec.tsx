@@ -28,8 +28,8 @@ const novelMock = vi.hoisted(() => ({
   loadResult: vi.fn(),
 }))
 
-vi.mock("@/lib/novel", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/novel")>()
+vi.mock("@/lib/novel/book-analysis", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/book-analysis")>()
   return {
     ...actual,
     loadBookAnalysisResult: novelMock.loadResult,

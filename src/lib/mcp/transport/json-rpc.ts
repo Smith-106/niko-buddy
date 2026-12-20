@@ -5,6 +5,7 @@ export interface StdioTransport {
   send(data: string): Promise<void>
   receive(timeoutMs?: number): Promise<string | null>
   request?(requestId: string, data: string, timeoutMs?: number, signal?: AbortSignal): Promise<string>
+  onNotification?(handler: (rawLine: string) => void): () => void
   cancelRead?: () => Promise<boolean | void>
   close(): Promise<void>
 }
@@ -64,6 +65,7 @@ export class JsonRpcClient {
   private nextId = 1
   private serialTail: Promise<void> = Promise.resolve()
   private readonly notificationHandlers = new Set<JsonRpcNotificationHandler>()
+  private readonly unsubscribeTransportNotification: (() => void) | null = null
 
   constructor(
     private readonly transport: StdioTransport,
@@ -72,6 +74,74 @@ export class JsonRpcClient {
     if (options?.onNotification) {
       this.notificationHandlers.add(options.onNotification)
     }
+    if (typeof transport.onNotification === "function") {
+      this.unsubscribeTransportNotification = transport.onNotification((rawLine) => {
+        this.handleTransportNotificationLine(rawLine)
+      })
+    }
+  }
+
+  private handleTransportNotificationLine(rawLine: string): void {
+    const trimmed = rawLine.trim()
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return
+    let items: unknown[]
+    try {
+      const raw: unknown = JSON.parse(trimmed)
+      if (Array.isArray(raw)) {
+        items = raw
+      } else if (typeof raw === "object" && raw !== null) {
+        items = [raw]
+      } else {
+        return
+      }
+    } catch (err) {
+      logger.warn("MCP/JsonRpc", "忽略无法解析的 JSON-RPC 通知行", {
+        error: toErrorMessage(err),
+      })
+      return
+    }
+    for (const item of items) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) continue
+      const parsed = item as Record<string, unknown>
+      const hasMethod = typeof parsed.method === "string"
+      const hasOutcome = "result" in parsed || "error" in parsed
+      if (!hasMethod || hasOutcome) continue
+      this.emitNotification({
+        method: parsed.method as string,
+        ...(parsed.params !== undefined ? { params: parsed.params } : {}),
+        ...(parsed.id !== undefined ? { id: parsed.id as string | number | null } : {}),
+      })
+    }
+  }
+
+  private resolveBatchOrObjectFrame(
+    raw: unknown,
+    id: number,
+  ): { matched: Record<string, unknown> | null; emittedNotification: boolean; serverMethod?: string } {
+    const items = Array.isArray(raw) ? raw : [raw]
+    let matched: Record<string, unknown> | null = null
+    let emittedNotification = false
+    let serverMethod: string | undefined
+    for (const item of items) {
+      if (typeof item !== "object" || item === null || Array.isArray(item)) continue
+      const obj = item as Record<string, unknown>
+      const hasMethod = typeof obj.method === "string"
+      const hasOutcome = "result" in obj || "error" in obj
+      if (hasMethod && !hasOutcome) {
+        emittedNotification = true
+        serverMethod ??= obj.method as string
+        this.emitNotification({
+          method: obj.method as string,
+          ...(obj.params !== undefined ? { params: obj.params } : {}),
+          ...(obj.id !== undefined ? { id: obj.id as string | number | null } : {}),
+        })
+        continue
+      }
+      if (obj.id === id) {
+        matched = obj
+      }
+    }
+    return { matched, emittedNotification, serverMethod }
   }
 
   onNotification(handler: JsonRpcNotificationHandler): () => void {
@@ -171,17 +241,35 @@ export class JsonRpcClient {
       throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
     }
 
-    let parsed: Record<string, unknown>
+    let raw: unknown
     try {
-      const raw: unknown = JSON.parse(line)
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      raw = JSON.parse(line)
+      if (typeof raw !== "object" || raw === null) {
         throw new Error("non-object jsonrpc payload")
       }
-      parsed = raw as Record<string, unknown>
     } catch {
       throw new JsonRpcTransportError(`MCP 返回格式无法解析：${method}`)
     }
 
+    if (Array.isArray(raw)) {
+      if (raw.length === 0) {
+        throw new JsonRpcTransportError(`MCP 返回空批处理响应：${method}`)
+      }
+      const resolved = this.resolveBatchOrObjectFrame(raw, id)
+      if (resolved.matched) {
+        return this.extractResponseResult<T>(resolved.matched, method, id)
+      }
+      if (resolved.emittedNotification) {
+        throw new JsonRpcTransportError(
+          `MCP 收到服务端消息而非响应（method=${method}, serverMethod=${String(resolved.serverMethod ?? "")}）`,
+        )
+      }
+      throw new JsonRpcTransportError(
+        `MCP 批处理响应中未找到匹配 ID（method=${method}, expected=${id}）`,
+      )
+    }
+
+    const parsed = raw as Record<string, unknown>
     const hasMethod = typeof parsed.method === "string"
     const hasOutcome = "result" in parsed || "error" in parsed
     if (hasMethod && !hasOutcome) {
@@ -280,16 +368,25 @@ export class JsonRpcClient {
           throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
         }
 
-        let parsed: Record<string, unknown>
+        let raw: unknown
         try {
-          const raw: unknown = JSON.parse(line)
-          if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+          raw = JSON.parse(line)
+          if (typeof raw !== "object" || raw === null) {
             throw new Error("non-object jsonrpc payload")
           }
-          parsed = raw as Record<string, unknown>
         } catch {
           throw new JsonRpcTransportError(`MCP 返回格式无法解析：${method}`)
         }
+
+        if (Array.isArray(raw)) {
+          const resolved = this.resolveBatchOrObjectFrame(raw, id)
+          if (resolved.matched) {
+            return this.extractResponseResult<T>(resolved.matched, method, id)
+          }
+          continue
+        }
+
+        const parsed = raw as Record<string, unknown>
 
         const hasMethod = typeof parsed.method === "string"
         const hasOutcome = "result" in parsed || "error" in parsed
@@ -333,6 +430,7 @@ export class JsonRpcClient {
   }
 
   async close(): Promise<void> {
+    this.unsubscribeTransportNotification?.()
     await this.transport.close()
   }
 }

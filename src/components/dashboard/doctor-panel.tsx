@@ -12,7 +12,23 @@ import {
   safeRunVectorReconcile,
   safeTriggerVectorCompaction,
 } from "@/lib/doctor-extras"
+import {
+  computeOnboardingCompletionRate,
+  readOnboardingFunnelMetrics,
+  restartOnboardingWizard,
+  type OnboardingFunnelMetrics,
+  type WriterGenreTone,
+} from "@/lib/onboarding-funnel"
 import { toErrorMessage } from "@/lib/utils"
+import { toast } from "@/lib/toast"
+
+const TONE_LABEL_KEYS: Record<WriterGenreTone, string> = {
+  fantasy: "welcome.wizard.toneFantasy",
+  mystery: "welcome.wizard.toneMystery",
+  scifi: "welcome.wizard.toneScifi",
+  realistic: "welcome.wizard.toneRealistic",
+  general: "welcome.wizard.toneGeneral",
+}
 
 /**
  * DoctorPanel — 项目医生整链诊断面板（65 号共识 G2 挂载：形态轴 F7 消费侧）。
@@ -21,7 +37,16 @@ import { toErrorMessage } from "@/lib/utils"
  * 从现有 store 状态聚合（canonDualWriteEnabled / ftsIndexReady / budgetTasks）；
  * 零 LLM。需要处理的发现单独列出，正常项收成一行，不再整段预格式化文本。
  */
-function DoctorFindings({ report }: { readonly report: DoctorReport }) {
+function DoctorFindings({
+  report,
+  healing,
+  onQuickHeal,
+}: {
+  readonly report: DoctorReport
+  readonly healing?: string | null
+  readonly onQuickHeal?: (kind: "fts" | "reconcile") => void
+}) {
+  const { t } = useTranslation()
   const { problems, ok } = useMemo(() => {
     const nextProblems: DoctorReport["findings"] = []
     const nextOk: DoctorReport["findings"] = []
@@ -32,40 +57,147 @@ function DoctorFindings({ report }: { readonly report: DoctorReport }) {
     return { problems: nextProblems, ok: nextOk }
   }, [report.findings])
   const verdict =
-    report.verdict === "critical" ? "严重" : report.verdict === "degraded" ? "退化" : report.verdict === "healthy" ? "健康" : report.verdict
+    report.verdict === "critical"
+      ? t("novel.doctor.verdictCritical")
+      : report.verdict === "degraded"
+        ? t("novel.doctor.verdictDegraded")
+        : report.verdict === "healthy"
+          ? t("novel.doctor.verdictHealthy")
+          : report.verdict
   const verdictBadgeClass =
     report.verdict === "critical"
       ? "border-destructive/40 bg-destructive/15 text-destructive"
       : report.verdict === "degraded"
         ? "border-warning/40 bg-warning/15 text-warning-foreground"
         : "border-success/40 bg-success/15 text-success-foreground"
+  const formatFindingName = (finding: DoctorReport["findings"][number]) =>
+    finding.nameKey ? t(finding.nameKey, { defaultValue: finding.name }) : finding.name
+  const formatFindingMessage = (finding: DoctorReport["findings"][number]) =>
+    finding.messageKey
+      ? t(finding.messageKey, { ...(finding.messageParams ?? {}), defaultValue: finding.message })
+      : finding.message
   return (
     <div className="space-y-2 text-sm">
       <div className="flex items-center gap-2">
         <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${verdictBadgeClass}`}>
           {verdict}
-          <span className="sr-only">（{report.verdict}）</span>
+          <span className="sr-only"> ({report.verdict})</span>
         </span>
       </div>
       {problems.length === 0 ? (
-        <p className="text-muted-foreground">没有需要立刻处理的诊断</p>
+        <p className="text-muted-foreground">{t("novel.doctor.noProblems")}</p>
       ) : (
         <ul className="space-y-1.5">
           {problems.map((finding) => (
-            <li key={finding.id} className="rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs">
-              <span className="font-medium text-foreground">{finding.name}</span>
-              <span className="text-muted-foreground">：{finding.message}</span>
+            <li key={finding.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background/70 px-2.5 py-1.5 text-xs">
+              <div>
+                <span className="font-medium text-foreground">{formatFindingName(finding)}</span>
+                <span className="text-muted-foreground">: {formatFindingMessage(finding)}</span>
+              </div>
+              {finding.actionKind === "rebuild-fts" && onQuickHeal ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-xs"
+                  data-testid="doctor-quick-heal-fts"
+                  disabled={Boolean(healing)}
+                  onClick={() => onQuickHeal("fts")}
+                >
+                  {healing === "fts" ? t("novel.doctor.rebuildingFts") : t("novel.doctor.rebuildFts")}
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>
       )}
       {ok.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1 text-xs tabular-nums text-muted-foreground">
-          <span>{ok.length} 项正常：</span>
-          {ok?.map((finding) => (
-            <span key={finding.name} className="inline-flex items-center rounded border border-border/50 bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{finding.name}</span>
-          ))}
+          <span>{t("novel.doctor.okCount", { count: ok.length })}</span>
+          {ok?.map((finding) => {
+            const label = formatFindingName(finding)
+            return (
+              <span key={finding.id || finding.name} className="inline-flex items-center rounded border border-border/50 bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{label}</span>
+            )
+          })}
         </div>
+      ) : null}
+    </div>
+  )
+}
+
+function DoctorOnboardingRow({
+  onboardingFunnel,
+  onReset,
+  onReturnWelcome,
+}: {
+  onboardingFunnel: OnboardingFunnelMetrics | null
+  onReset: () => void
+  onReturnWelcome?: () => void
+}) {
+  const { t } = useTranslation()
+  const summaryText = onboardingFunnel
+    ? (() => {
+        const summary = computeOnboardingCompletionRate(onboardingFunnel)
+        const rate = summary.completionRate === null ? "—" : `${Math.round(summary.completionRate * 100)}%`
+        return t("novel.doctor.onboardingSummary", {
+          status: onboardingFunnel.completedAt
+            ? t("novel.doctor.onboardingCompleted")
+            : onboardingFunnel.skippedAt
+              ? t("novel.doctor.onboardingSkipped")
+              : t("novel.doctor.onboardingInProgress"),
+          steps: onboardingFunnel.visitedSteps.length,
+          tone: t(TONE_LABEL_KEYS[onboardingFunnel.selectedTone]),
+          depth: t(`novel.settings.writerDepthProfiles.${onboardingFunnel.selectedDepthProfile}.label`),
+          completedCount: summary.completed,
+          skippedCount: summary.skipped,
+          rate,
+          resetCount: onboardingFunnel.resetCount ?? 0,
+        })
+      })()
+    : t("novel.doctor.onboardingNotStarted")
+  const milestoneCount = onboardingFunnel
+    ? [
+        onboardingFunnel.llmConfiguredAt,
+        onboardingFunnel.firstProjectCreatedAt,
+        onboardingFunnel.firstChapterCreatedAt,
+      ].filter(Boolean).length
+    : 0
+  return (
+    <div
+      data-testid="doctor-onboarding-summary"
+      className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums"
+    >
+      <span>{summaryText}</span>
+      {onboardingFunnel && milestoneCount > 0 ? (
+        <span
+          data-testid="doctor-onboarding-milestones"
+          className="inline-flex items-center rounded border border-border/50 bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+        >
+          {t("novel.doctor.onboardingMilestones", { count: milestoneCount, total: 3 })}
+        </span>
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="h-6 px-2 text-xs"
+        data-testid="doctor-onboarding-reset"
+        onClick={onReset}
+      >
+        {t("novel.doctor.onboardingReset")}
+      </Button>
+      {onReturnWelcome ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="h-6 px-2 text-xs"
+          data-testid="doctor-onboarding-open-welcome"
+          onClick={onReturnWelcome}
+        >
+          {t("novel.doctor.onboardingOpenWelcome")}
+        </Button>
       ) : null}
     </div>
   )
@@ -74,7 +206,11 @@ function DoctorFindings({ report }: { readonly report: DoctorReport }) {
 export function DoctorPanel() {
   const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path)
+  const setProject = useWikiStore((s) => (s as { setProject?: (p: null) => void }).setProject)
   const [report, setReport] = useState<DoctorReport | null>(null)
+  const [onboardingFunnel, setOnboardingFunnel] = useState<OnboardingFunnelMetrics | null>(
+    () => readOnboardingFunnelMetrics(),
+  )
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [healing, setHealing] = useState<string | null>(null)
@@ -83,20 +219,19 @@ export function DoctorPanel() {
 
   const runDiagnosis = useCallback(async (pp: string) => {
     const extras = await collectDoctorExtras(pp)
+    setOnboardingFunnel(extras.onboardingFunnel ?? null)
     return runProjectDoctor(pp, extras)
   }, [])
 
   const run = useCallback(async () => {
-    /* v8 ignore next -- 台账 doctor-panel.tsx：run 的 !projectPath 守卫不可达 —— 两个调用点都已前提阻断：挂载 effect 在下方 `if (!projectPath) return` 先判；刷新按钮 disabled={running || !projectPath} 使无项目时点击不触发。无项目时页面只渲染空态提示 */
-    if (!projectPath) return
     const seq = ++runSeqRef.current
     setRunning(true)
     setError(null)
     try {
-      const r = await runDiagnosis(projectPath)
+      const r = await runDiagnosis(projectPath!)
       if (seq === runSeqRef.current) setReport(r)
     } catch (err) {
-      if (seq === runSeqRef.current) setError(`${t("novel.doctor.failed")}：${toErrorMessage(err)}`)
+      if (seq === runSeqRef.current) setError(`${t("novel.doctor.failed")}: ${toErrorMessage(err)}`)
     } finally {
       if (seq === runSeqRef.current) setRunning(false)
     }
@@ -104,23 +239,22 @@ export function DoctorPanel() {
 
   const heal = useCallback(
     async (kind: "fts" | "compaction" | "reconcile") => {
-      /* v8 ignore next -- 台账 doctor-panel.tsx：heal 的 !projectPath || healing 守卫不可达 —— 三个调用点（FTS/向量压缩/向量对账按钮）全部 `disabled={!projectPath || healing !== null}`，两个析取项都被 disabled 属性提前挡住 */
-      if (!projectPath || healing) return
       setHealing(kind)
       setHealNote(null)
       try {
         if (kind === "fts") {
-          const r = await safeRebuildFtsIndex(projectPath)
-          setHealNote(`FTS重建 indexed=${r.indexed} errors=${r.errors.length}`)
+          const r = await safeRebuildFtsIndex(projectPath!)
+          setHealNote(t("novel.doctor.ftsHealNote", { indexed: r.indexed, errors: r.errors.length }))
         } else if (kind === "compaction") {
-          const r = await safeTriggerVectorCompaction(projectPath)
-          setHealNote(`向量压缩 ok=${r.ok} ${r.detail}`)
+          const r = await safeTriggerVectorCompaction(projectPath!)
+          setHealNote(t("novel.doctor.compactHealNote", { ok: String(r.ok), detail: r.detail }))
         } else {
-          const r = await safeRunVectorReconcile(projectPath)
-          setHealNote(`向量对账 ok=${r.ok} ${r.detail}`)
+          const r = await safeRunVectorReconcile(projectPath!)
+          const detail = r.skipped ? t("novel.doctor.reconcileSkipped") : r.detail
+          setHealNote(t("novel.doctor.reconcileHealNote", { ok: String(r.ok), detail }))
         }
         const seq = ++runSeqRef.current
-        const r = await runDiagnosis(projectPath)
+        const r = await runDiagnosis(projectPath!)
         if (seq === runSeqRef.current) setReport(r)
       } catch (err) {
         setHealNote(toErrorMessage(err))
@@ -128,7 +262,7 @@ export function DoctorPanel() {
         setHealing(null)
       }
     },
-    [projectPath, healing, runDiagnosis],
+    [projectPath, runDiagnosis, t],
   )
 
   // 项目打开/切换后自动跑一次（只读诊断，无副作用）；无项目时渲染空态提示
@@ -163,24 +297,49 @@ export function DoctorPanel() {
           </p>
         )}
         {report ? (
-          <DoctorFindings report={report} />
+          <DoctorFindings
+            report={report}
+            healing={healing}
+            onQuickHeal={projectPath ? (kind) => void heal(kind) : undefined}
+          />
         ) : (
           <p className="text-sm text-muted-foreground">{projectPath ? t("novel.doctor.empty") : t("novel.doctor.noProject")}</p>
         )}
         {projectPath ? (
           <div className="flex flex-wrap gap-2 pt-1">
             <Button size="sm" variant="outline" disabled={!projectPath || healing !== null} onClick={() => void heal("fts")}>
-              {healing === "fts" ? "重建中…" : "一键重建FTS索引"}
+              {healing === "fts" ? t("novel.doctor.rebuildingFts") : t("novel.doctor.rebuildFts")}
             </Button>
             <Button size="sm" variant="outline" disabled={!projectPath || healing !== null} onClick={() => void heal("compaction")}>
-              {healing === "compaction" ? "压缩中…" : "向量压缩"}
+              {healing === "compaction" ? t("novel.doctor.compacting") : t("novel.doctor.vectorCompact")}
             </Button>
             <Button size="sm" variant="outline" disabled={!projectPath || healing !== null} onClick={() => void heal("reconcile")}>
-              {healing === "reconcile" ? "对账中…" : "向量对账"}
+              {healing === "reconcile" ? t("novel.doctor.reconciling") : t("novel.doctor.vectorReconcile")}
             </Button>
           </div>
         ) : null}
-        {healNote ? <p className="text-xs text-muted-foreground">{healNote}</p> : null}
+        <DoctorOnboardingRow
+          onboardingFunnel={onboardingFunnel}
+          onReset={() => {
+            const next = restartOnboardingWizard()
+            setOnboardingFunnel(next)
+            toast.success(t("novel.doctor.onboardingResetDone"))
+          }}
+          onReturnWelcome={
+            projectPath && setProject
+              ? () => {
+                  const next = restartOnboardingWizard()
+                  setOnboardingFunnel(next)
+                  setProject(null)
+                }
+              : undefined
+          }
+        />
+        {healNote ? (
+          <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+            {healNote}
+          </p>
+        ) : null}
         {projectPath ? <CapabilityReplayDrawer /> : null}
       </div>
     </div>

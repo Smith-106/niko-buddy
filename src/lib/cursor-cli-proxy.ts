@@ -6,7 +6,7 @@
  * returned so callers can point OpenAI-compatible requests at the live URL.
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { invokeTyped } from "@/lib/tauri-ipc-contracts.generated"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { isTauri } from "@/lib/platform"
 import type { LocalCliDetectResult } from "./local-cli-config"
@@ -36,7 +36,7 @@ export async function detectCursorCli(): Promise<LocalCliDetectResult> {
       error: "仅桌面端支持本地 CLI 检测",
     }
   }
-  return invoke<LocalCliDetectResult>("cursor_cli_detect")
+  return invokeTyped("cursor_cli_detect")
 }
 
 /** Stop the managed cursor-api-proxy if the app started it. */
@@ -44,7 +44,7 @@ export async function stopCursorProxy(): Promise<void> {
   if (!isTauri()) {
     throw new Error("Cursor CLI 仅桌面端可用。请在 Tauri 应用中使用。")
   }
-  await invoke<void>("cursor_proxy_stop")
+  await invokeTyped("cursor_proxy_stop")
 }
 
 export async function getCursorProxyStatus(): Promise<CursorProxyStatus> {
@@ -56,7 +56,7 @@ export async function getCursorProxyStatus(): Promise<CursorProxyStatus> {
       error: "仅桌面端可托管 cursor-api-proxy",
     }
   }
-  return invoke<CursorProxyStatus>("cursor_proxy_status")
+  return invokeTyped("cursor_proxy_status")
 }
 
 /**
@@ -72,7 +72,7 @@ export async function ensureCursorProxyRunning(
   if (!isTauri()) {
     throw new Error("Cursor CLI 仅桌面端可用。请在 Tauri 应用中使用，或手动启动 cursor-api-proxy。")
   }
-  const status = await invoke<CursorProxyStatus>("cursor_proxy_ensure", {
+  const status = await invokeTyped("cursor_proxy_ensure", {
     forceRestart: options?.forceRestart ?? false,
   })
   if (!status.healthy) {

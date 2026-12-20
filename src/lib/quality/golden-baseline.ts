@@ -18,7 +18,7 @@
 export const GATE_PRIORITY = ["Consistency(P0)", "Anti-AI(P1)", "Quality(P2)"] as const
 
 /** 结构性约束清单（黄金基线只锁这些——不锁文风细节）。 */
-export const STRUCTURAL_CONSTRAINTS = {
+const STRUCTURAL_CONSTRAINTS = {
   gatePriority: GATE_PRIORITY,
   draftFirst: "pending -> ready -> accepted（草稿不直写正文）",
   singleSource: ".novel/status.json 唯一真源（禁平行状态文件）",

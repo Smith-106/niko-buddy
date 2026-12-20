@@ -22,7 +22,7 @@ const ALL_EXEMPLAR_MARK_TYPES: readonly StyleExemplarMarkType[] = [
   "consistency",
 ]
 
-export const MARK_TYPE_LABEL_KEYS: Record<StyleExemplarMarkType, string> = {
+const MARK_TYPE_LABEL_KEYS: Record<StyleExemplarMarkType, string> = {
   style: "novel.styleEngine.markTypes.style",
   voice: "novel.styleEngine.markTypes.voice",
   pacing: "novel.styleEngine.markTypes.pacing",
@@ -115,11 +115,11 @@ export function emptyExemplarForm(): ExemplarFormState {
   return { open: false, editingId: null, chapterId: "", markType: "style", text: "", note: "" }
 }
 
-export function exemplarFormForCreate(): ExemplarFormState {
+function exemplarFormForCreate(): ExemplarFormState {
   return { ...emptyExemplarForm(), open: true }
 }
 
-export function exemplarFormForEdit(exemplar: StyleExemplar): ExemplarFormState {
+function exemplarFormForEdit(exemplar: StyleExemplar): ExemplarFormState {
   return {
     open: true,
     editingId: exemplar.exemplarId,
