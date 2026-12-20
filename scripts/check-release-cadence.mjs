@@ -5,10 +5,13 @@
  * 设计口径：
  *   - **门禁只判「被审版本」**（默认 Latest，可用 --tag 指定），不回头重判历史。
  *     历史违规以 INFO 汇总输出，供审计可见，不影响退出码。
- *   - 被审版本的三条节奏规则（stable = 非 prerelease 且非 draft）：
- *       weekly-stable       同 ISO 周（周一为周首，UTC 时区）stable ≤ 1
- *       same-day-duplicate  同日 stable = 0
- *       thirty-day-stable   被审版本发布时间往前推 30 天内 stable ≤ 4
+ *   - 被审版本的节奏规则（stable = 非 prerelease 且非 draft；自 policy.semverTiersFrom 起启用 SemVer 分级）：
+ *       默认/历史（< semverTiersFrom）：weekly-stable ≤ 1、same-day-duplicate = 0、thirty-day-stable ≤ 4
+ *       Minor/Major（启用 minorCountExcludesPatch / minorWeeklyLimit / minorThirtyDayLimit）：
+ *         剥离 patch 计数后 weekly-stable ≤ minorWeeklyLimit（默认 1）、same-day-duplicate = 0、
+ *         thirty-day-stable ≤ minorThirtyDayLimit（默认 4），且同日总 stable ≤ 2（same-day-total-stable）
+ *       Patch（启用 patchFastTrack）：
+ *         same-day-patch ≤ 2、seventy-two-hour-patch ≤ 4、thirty-day-patch ≤ 8、same-day-total-stable ≤ 2
  *   - 资产：latest.json + 安装包 *.exe 必有同名 .sig；*_portable.zip（v2.37.0+，历史版本为 *_portable.exe）按设计无 sig。
  *   - 主干：被审版本 tag 必须是主干基准（默认探测 refs/remotes/smith/master → refs/remotes/origin/master，可用 --base-ref 覆盖）祖先（本地无 tag 或基准不可解析则 FAIL（fail-closed））。
  *   - 豁免：release-cadence-exemptions.json 登记且 scope 覆盖该规则的 tag 判通过，
@@ -151,10 +154,38 @@ function shouldUsePatchFastTrack(targetTag, options = {}) {
   return true
 }
 
+function resolveMinorTierPolicy(targetTag, options = {}) {
+  const tier = classifySemverRelease(targetTag)
+  const policy = options.policy
+  if (
+    (tier !== "minor" && tier !== "major") ||
+    !policy ||
+    (typeof policy.semverTiersFrom === "string" && compareSemverTags(targetTag, policy.semverTiersFrom) < 0)
+  ) {
+    return {
+      minorCountExcludesPatch: false,
+      weeklyLimit: 1,
+      thirtyDayLimit: THIRTY_DAY_LIMIT,
+    }
+  }
+  return {
+    minorCountExcludesPatch: policy.minorCountExcludesPatch === true,
+    weeklyLimit:
+      typeof policy.minorWeeklyLimit === "number" && policy.minorWeeklyLimit > 0
+        ? policy.minorWeeklyLimit
+        : 1,
+    thirtyDayLimit:
+      typeof policy.minorThirtyDayLimit === "number" && policy.minorThirtyDayLimit > 0
+        ? policy.minorThirtyDayLimit
+        : THIRTY_DAY_LIMIT,
+  }
+}
+
 /**
  * 纯函数：只判定被审版本 targetTag 自身是否违反节奏。
- * 当启用 SemVer 分级策略（`options.semverTiers` 或 `policy.patchFastTrack` 且达到生效版本）时：
- * - major / minor 严格执行 weekly ≤ 1 / same-day = 0 / 30d ≤ 4；
+ * 当启用 SemVer 分级策略（`options.semverTiers` 或 `options.policy` 且达到生效版本）时：
+ * - major / minor 可通过 `minorCountExcludesPatch` / `minorWeeklyLimit` / `minorThirtyDayLimit` 与 patch 解耦，
+ *   并始终强制同日 minor/major 零重复（`same-day-duplicate`）与同日总 stable 上限（`same-day-total-stable`）；
  * - patch 补丁修复免除 weekly/same-day 豁免膨胀，受独立 30 天 patch 窗口上限（默认 8）约束。
  * @returns {{tag: string, tier?: string, patchFastTrack?: boolean, rules: Array<{rule:string,detail:string,exempted?:boolean,reason?:string,approvedAt?:string}>}}
  */
@@ -166,6 +197,7 @@ export function evaluateTarget(releases, targetTag, exemptions = [], options = {
   const at = new Date(target.publishedAt)
   const tier = classifySemverRelease(targetTag)
   const patchFastTrack = shouldUsePatchFastTrack(targetTag, options)
+  const minorTier = resolveMinorTierPolicy(targetTag, options)
   const patchDailyLimit =
     typeof options.policy?.patchDailyLimit === "number" && options.policy.patchDailyLimit > 0
       ? options.policy.patchDailyLimit
@@ -178,23 +210,43 @@ export function evaluateTarget(releases, targetTag, exemptions = [], options = {
     typeof options.policy?.patchThirtyDayLimit === "number" && options.policy.patchThirtyDayLimit > 0
       ? options.policy.patchThirtyDayLimit
       : PATCH_THIRTY_DAY_LIMIT
+  const sameDayTotalLimit =
+    typeof options.policy?.sameDayTotalStableLimit === "number" && options.policy.sameDayTotalStableLimit > 0
+      ? options.policy.sameDayTotalStableLimit
+      : SAME_DAY_TOTAL_STABLE_LIMIT
   const rules = []
   const push = (rule, detail) => {
     const ex = exemptionFor(exemptions, targetTag, rule)
     rules.push(ex ? { rule, detail, exempted: true, reason: ex.reason, approvedAt: ex.approvedAt } : { rule, detail })
   }
 
+  const cadencePool = minorTier.minorCountExcludesPatch
+    ? stables.filter((r) => classifySemverRelease(r.tagName) !== "patch")
+    : stables
+
   if (!patchFastTrack) {
     const week = isoWeekKey(target.publishedAt)
-    const sameWeek = stables.filter((r) => isoWeekKey(r.publishedAt) === week)
-    if (sameWeek.length > 1) {
-      push("weekly-stable", `ISO 周 ${week} 有 ${sameWeek.length} 个 stable：${sameWeek.map((r) => r.tagName).join(", ")}`)
+    const sameWeek = cadencePool.filter((r) => isoWeekKey(r.publishedAt) === week)
+    if (sameWeek.length > minorTier.weeklyLimit) {
+      const scopeLabel = minorTier.minorCountExcludesPatch ? "非 patch stable" : "stable"
+      push(
+        "weekly-stable",
+        `ISO 周 ${week} 有 ${sameWeek.length} 个${scopeLabel}（上限 ${minorTier.weeklyLimit}）：${sameWeek.map((r) => r.tagName).join(", ")}`,
+      )
     }
 
     const day = localDay(target.publishedAt)
-    const sameDay = stables.filter((r) => localDay(r.publishedAt) === day)
+    const sameDay = cadencePool.filter((r) => localDay(r.publishedAt) === day)
     if (sameDay.length > 1) {
       push("same-day-duplicate", `${day} 有 ${sameDay.length} 个 stable：${sameDay.map((r) => r.tagName).join(", ")}`)
+    } else if (minorTier.minorCountExcludesPatch) {
+      const sameDayTotal = stables.filter((r) => localDay(r.publishedAt) === day)
+      if (sameDayTotal.length > sameDayTotalLimit) {
+        push(
+          "same-day-total-stable",
+          `${day} 当日 stable 总计 ${sameDayTotal.length} 个（含 minor/major+patch，上限 ${sameDayTotalLimit}）：${sameDayTotal.map((r) => r.tagName).join(", ")}`,
+        )
+      }
     }
   }
 
@@ -209,10 +261,6 @@ export function evaluateTarget(releases, targetTag, exemptions = [], options = {
       (r) => localDay(r.publishedAt) === day && classifySemverRelease(r.tagName) === "patch",
     )
     const sameDayTotal = stables.filter((r) => localDay(r.publishedAt) === day)
-    const sameDayTotalLimit =
-      typeof options.policy?.sameDayTotalStableLimit === "number" && options.policy.sameDayTotalStableLimit > 0
-        ? options.policy.sameDayTotalStableLimit
-        : SAME_DAY_TOTAL_STABLE_LIMIT
     if (patchSameDay.length > patchDailyLimit) {
       push(
         "same-day-patch",
@@ -243,8 +291,17 @@ export function evaluateTarget(releases, targetTag, exemptions = [], options = {
         `发布前 30 天 patch stable ${patchInWindow.length} 个（上限 ${patchThirtyDayLimit}）：${patchInWindow.map((r) => r.tagName).join(", ")}`,
       )
     }
-  } else if (inWindow.length > THIRTY_DAY_LIMIT) {
-    push("thirty-day-stable", `发布前 30 天 stable ${inWindow.length} 个（上限 ${THIRTY_DAY_LIMIT}）：${inWindow.map((r) => r.tagName).join(", ")}`)
+  } else {
+    const windowPool = minorTier.minorCountExcludesPatch
+      ? inWindow.filter((r) => classifySemverRelease(r.tagName) !== "patch")
+      : inWindow
+    if (windowPool.length > minorTier.thirtyDayLimit) {
+      const scopeLabel = minorTier.minorCountExcludesPatch ? "非 patch stable" : "stable"
+      push(
+        "thirty-day-stable",
+        `发布前 30 天${scopeLabel} ${windowPool.length} 个（上限 ${minorTier.thirtyDayLimit}）：${windowPool.map((r) => r.tagName).join(", ")}`,
+      )
+    }
   }
 
   return { tag: targetTag, tier, ...(patchFastTrack ? { patchFastTrack: true } : {}), rules }

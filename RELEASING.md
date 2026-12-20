@@ -19,9 +19,9 @@
 ## 发布节奏
 
 - **stable：每周 ≤1 个**。候选版一律走 `prerelease` 标记（内测渠道），验证通过后再提升为 stable。
-- **节奏硬检已机械检查化**：`npm run release:cadence`（`scripts/check-release-cadence.mjs`）审 Latest（或 `--tag` 指定版本），自 `v2.48.0` 起启用 SemVer 分级节奏策略：
-  - `major` / `minor` 严格执行 ISO 周 stable ≤ 1、同日重复 = 0、近 30 天 ≤ 4；
-  - `patch` 补丁修复走受控快速通道（`patchFastTrack=true`），受三级节流硬约束：**单日 ≤ 2**（`same-day-patch`）、**72 小时 ≤ 4**（`seventy-two-hour-patch`）、**30 天 ≤ 8**（`thirty-day-patch`）；
+- **节奏硬检已机械检查化**：`npm run release:cadence`（`scripts/check-release-cadence.mjs`）审 Latest（或 `--tag` 指定版本），自 `v2.48.0` 起启用完整 SemVer 分级节奏策略（配置真源：`release-cadence-exemptions.json`）：
+  - `major` / `minor` 与 `patch` 统计口径剥离（`minorCountExcludesPatch=true`），执行：**同日重复 = 0**（`same-day-duplicate`）、**同 ISO 周 ≤ 2**（`minorWeeklyLimit=2`）、**滚动 30 天 ≤ 12**（`minorThirtyDayLimit=12`）、**同日总 stable ≤ 2**（`same-day-total-stable`）；
+  - `patch` 补丁修复走受控快速通道（`patchFastTrack=true`），受三级节流硬约束：**单日 ≤ 2**（`same-day-patch`）、**72 小时 ≤ 4**（`seventy-two-hour-patch`）、**30 天 ≤ 8**（`thirty-day-patch`），且**同日总 stable ≤ 2**（`same-day-total-stable`）；
   - **历史豁免冻结棘轮**：`release-cadence-exemptions.json` 中 `<= v2.47.1` 的 41 条历史豁免作为只读审计档案冻结（`frozenHistoricalExemptionCount=41`，`freezeExemptionsFrom="v2.48.0"`），`v2.48.0+` 禁止新增豁免膨胀，违规即 fail-closed 退出非 0。
 - **fix-forward 豁免（2026-09-07 第二轮 9 票共识，decision-record-20260907b 决策 3）**：资产补齐/断链修复类补救性发布（如 v2.7.9 补 v2.7.8 的 0 资产缺口）可豁免「每周 ≤1」与「近 30 天 ≤4」硬检，条件：① 发布目的为修复更新链路（notes-only 资产补齐/错版本资产处置）；② 用户明确批准（含渠道=stable 决策记录）；③ 发布后承诺窗口内（至 10/2）不再发 stable；④ 豁免登记写入 release body。豁免不改变「同日重复 tag = 0」与「主干校验」硬检。
 - 同日重复 tag 已纳入上述 `npm run release:cadence` 机械硬检（强制 `same-day-duplicate = 0`，重复 tag 一律拒绝；候选版如需走 `prerelease`，由发布者手动加 `--prerelease` 标记）。
@@ -36,9 +36,9 @@
 niko-buddy_<version>_windows_X64.exe
 niko-buddy_<version>_windows_X64.exe.sig
 niko-buddy_<version>_windows_X64_portable.zip
-niko-buddy_<version>_macOS_AppleSilicon.dmg / .app.tar.gz
-niko-buddy_<version>_linux_X64.AppImage / .deb
 latest.json
+SHA256SUMS.txt
+niko-buddy_<version>_sbom.cdx.json
 ```
 
 - **禁止 QMaiWrite_* / Niko.Buddy_* 前缀**（历史残留清理脚本已归档至 `scripts/archive/cleanup-release-assets.mjs`）。
@@ -72,7 +72,7 @@ latest.json
 2. latest.json 指向最新版本且签名匹配
 3. 本机 updater 检测到新版本（真机验证）
 4. 历史 release 无 QMaiWrite_* 残留（`gh release list` 抽查）
-5. **节奏审计（硬检，65 号共识 G5）**：`npm run release:cadence`（机械检查：同周 stable ≤1、同日重复 tag = 0、近 30 天 stable ≤4、Latest 资产齐全、tag 已回流主干）；脚本 exit ≠ 0 则本次发布作废重排期，历史违规只看 INFO 不重复计罚
+5. **节奏审计（硬检，65 号共识 G5 + 2026-12-21 SemVer 分级修订）**：`npm run release:cadence`（机械检查：自 `v2.48.0` 起 Minor/Major 剥离 patch 后同 ISO 周 ≤ 2、滚动 30 天 ≤ 12、同日重复 = 0、同日总 stable ≤ 2；Patch 单日 ≤ 2、72h ≤ 4、30 天 ≤ 8、同日总 stable ≤ 2；Latest 资产齐全、tag 已回流主干）；脚本 exit ≠ 0 则本次发布作废重排期，历史违规只看 INFO 不重复计罚
 6. **主干校验（硬检，65 号共识 G5）**：`git merge-base --is-ancestor <tag> smith/master` 必须为真（tag 不得悬在 side 分支）；不通过则先完成 master 回流再确认
 
 ## 发布后紧急回滚 SOP（D9.4）

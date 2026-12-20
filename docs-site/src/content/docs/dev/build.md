@@ -54,14 +54,12 @@ npm run build:github-release
 | `npm run build:portable` | `release-portable/`（可选 `--zip` 打出整目录 `.zip`） | 便携版（含 `pdfium.dll` 与 `skills/`），免安装 |
 | `npm run build:github-release` | `release-github/` 下全套资产 | GitHub Release 上传 |
 
-GitHub Release 签名发布矩阵（以 `.github/workflows/build.yml` 与 `RELEASING.md` 为准）覆盖三端产物：
+GitHub Release 签名发布矩阵（以 `.github/workflows/build.yml` 与 `RELEASING.md` 为准）当前收敛为 **Windows x64 单平台**交付：
 
 - **Windows x64**：`niko-buddy_<version>_windows_X64.exe`（NSIS 安装包 + `.sig`）与 `niko-buddy_<version>_windows_X64_portable.zip`（便携版，含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/`）
-- **macOS Apple Silicon (arm64)**：`niko-buddy_<version>_macOS_AppleSilicon.dmg` 与 `.app.tar.gz`（含 `.sig` 更新签名；Intel Mac 可通过源码自建）
-- **Linux x64**：`.AppImage`（含 `.sig`）与 `.deb` 安装包
-- **统一发布元数据**：合并三端平台的 `latest.json`（Tauri Updater 更新清单）、`SHA256SUMS.txt` 与 CycloneDX SBOM（`sbom.cdx.json`）
+- **统一发布元数据**：`latest.json`（Tauri Updater 更新清单）、`SHA256SUMS.txt` 与 CycloneDX 1.5 SBOM（`niko-buddy_<version>_sbom.cdx.json`）
 
-（历史 `v2.48.2` 及更早公开标签仅含 Windows 安装包，三端签名产物自后续带签名密钥的 tag 发布起正式随 Release 上线；资产命名以 `RELEASING.md` 的「资产命名（唯一规范）」为准，禁止 `QMaiWrite_*` / `Niko.Buddy_*` 前缀。）
+（macOS / Linux 暂不提供官方预构建 Release 安装包，仅支持开发者本地从源码自行构建；资产命名以 `RELEASING.md` 的「资产命名（唯一规范）」为准，禁止 `QMaiWrite_*` / `Niko.Buddy_*` 前缀。）
 
 ## 签名密钥
 

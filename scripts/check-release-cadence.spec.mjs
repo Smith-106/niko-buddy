@@ -815,4 +815,63 @@ describe("paginated published releases & base-ref resolution", () => {
       logSpy.mockRestore()
     }
   })
+
+  it("supports SemVer minor cadence decoupling (excludes patch, weekly<=2, 30d<=12, same-day-duplicate=0)", () => {
+    const policy = {
+      semverTiersFrom: "v2.48.0",
+      patchFastTrack: true,
+      patchDailyLimit: 2,
+      patchSeventyTwoHourLimit: 4,
+      patchThirtyDayLimit: 8,
+      minorCountExcludesPatch: true,
+      minorWeeklyLimit: 2,
+      minorThirtyDayLimit: 12,
+    }
+
+    // 同一 ISO 周内有 2 个 minor + 2 个 patch：剥离 patch 后 minor 计数 = 2 <= 2，放行
+    const weekWithPatches = [
+      rel("v2.47.0", "2026-12-16T00:00:00Z"),
+      rel("v2.47.1", "2026-12-17T00:00:00Z"),
+      rel("v2.48.2", "2026-12-18T00:00:00Z"),
+      rel("v2.49.0", "2026-12-20T00:00:00Z"),
+    ]
+    expect(evaluateTarget(weekWithPatches, "v2.49.0", [], { policy }).rules).toEqual([])
+
+    // 同一 ISO 周内第 3 个 minor 被 weekly-stable 拦截
+    const threeMinorsInWeek = [
+      rel("v2.48.0", "2026-12-15T00:00:00Z"),
+      rel("v2.49.0", "2026-12-17T00:00:00Z"),
+      rel("v2.50.0", "2026-12-19T00:00:00Z"),
+    ]
+    expect(evaluateTarget(threeMinorsInWeek, "v2.50.0", [], { policy }).rules.map((r) => r.rule)).toContain("weekly-stable")
+
+    // 同日 2 个 minor 依然被 same-day-duplicate 严格拦截
+    const sameDayMinors = [
+      rel("v2.48.0", "2026-12-20T01:00:00Z"),
+      rel("v2.49.0", "2026-12-20T06:00:00Z"),
+    ]
+    expect(evaluateTarget(sameDayMinors, "v2.49.0", [], { policy }).rules.map((r) => r.rule)).toContain("same-day-duplicate")
+
+    // 30 天内第 13 个 minor 被 thirty-day-stable 拦截
+    const thirteenMinors = Array.from({ length: 13 }, (_, idx) => {
+      const day = String(idx + 1).padStart(2, "0")
+      return rel(`v2.${48 + idx}.0`, `2026-12-${day}T00:00:00Z`)
+    })
+    expect(evaluateTarget(thirteenMinors, "v2.60.0", [], { policy }).rules.map((r) => r.rule)).toContain("thirty-day-stable")
+
+    // 低于 semverTiersFrom 的历史 tag 不享受新配额（同周 2 个 minor 仍报 weekly-stable）
+    const historicalMinors = [
+      rel("v2.46.0", "2026-12-01T00:00:00Z"),
+      rel("v2.47.0", "2026-12-03T00:00:00Z"),
+    ]
+    expect(evaluateTarget(historicalMinors, "v2.47.0", [], { policy }).rules.map((r) => r.rule)).toContain("weekly-stable")
+
+    // 同一天 1 minor + 2 patch 触发 same-day-total-stable
+    const overloadedDay = [
+      rel("v2.48.1", "2026-12-20T01:00:00Z"),
+      rel("v2.48.2", "2026-12-20T03:00:00Z"),
+      rel("v2.49.0", "2026-12-20T06:00:00Z"),
+    ]
+    expect(evaluateTarget(overloadedDay, "v2.49.0", [], { policy }).rules.map((r) => r.rule)).toContain("same-day-total-stable")
+  })
 })

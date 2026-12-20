@@ -342,7 +342,7 @@ description: 下载 Niko Buddy 最新版本安装包
 - ✅ **治理审计沉淀** — 7 个 odyssey session（review/defensive/security/improve/IPC/perf/UI）端到端审计 50 findings，边界 spec + knowhow 模板 + issue 池固化
 - 发布语义：prerelease（安装包资产由 tag 触发 CI 自动构建，验证通过后提升 stable）
 
-前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新版本（Windows x64 / macOS Apple Silicon / Linux x64 三平台构建矩阵）。
+前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新版本（官方预构建安装包当前仅提供 Windows x64）。
 
 ### v2.9.1 更新亮点（2026-09-14，安全修复 + UI 可达性批次）
 

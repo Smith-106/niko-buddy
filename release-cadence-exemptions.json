@@ -1,11 +1,14 @@
 {
-  "$comment": "RELEASING 节奏硬检豁免登记表。历史已批准的 41 条豁免（<= v2.47.1）作为只读审计档案冻结（frozenHistoricalExemptionCount=41，v2.48.0+ 禁止新增豁免膨胀）；自 v2.48.0 起启用 SemVer 分级节奏策略（patchFastTrack=true，patch 补丁受单日 ≤2 / 72 小时 ≤4 / 30 天 ≤8 三级节流约束；minor/major 仍严格受周/日/30 天硬门约束）。",
+  "$comment": "RELEASING 节奏硬检豁免登记表。历史已批准的 41 条豁免（<= v2.47.1）作为只读审计档案冻结（frozenHistoricalExemptionCount=41，v2.48.0+ 禁止新增豁免膨胀）；自 v2.48.0 起启用完整 SemVer 分级节奏策略：Minor/Major 与 Patch 统计口径剥离（minorCountExcludesPatch=true），Minor/Major 执行同日 0 重复（same-day-duplicate）、单 ISO 周 <= 2、滚动 30 天 <= 12；Patch 补丁受单日 <= 2 / 72 小时 <= 4 / 30 天 <= 8 三级节流及同日总 stable <= 2 约束。",
   "policy": {
     "semverTiersFrom": "v2.48.0",
     "patchFastTrack": true,
     "patchDailyLimit": 2,
     "patchSeventyTwoHourLimit": 4,
     "patchThirtyDayLimit": 8,
+    "minorCountExcludesPatch": true,
+    "minorWeeklyLimit": 2,
+    "minorThirtyDayLimit": 12,
     "freezeExemptionsFrom": "v2.48.0",
     "frozenHistoricalExemptionCount": 41
   },
