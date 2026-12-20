@@ -65,15 +65,18 @@ describe("sync-release-docs", () => {
     expect(synced).not.toContain("releases/download/v2.37.0/niko-buddy_2.37.0_macOS_AppleSilicon.dmg")
     expect(applyDownloadDocSync(synced, sampleEntry)).toBe(synced)
 
-    // Post-v2.48.2 releases emit direct Linux download links (macOS not published)
+    // Post-v2.48.2 releases emit Windows x64 + supply-chain assets only (no macOS/Linux)
     const nextSynced = applyDownloadDocSync(rawDownload, {
       version: "2.49.0",
       date: "2026-12-28",
-      highlights: { zh: ["首个双端正式标签。"] },
+      highlights: { zh: ["首个附带 SBOM 与 SHA256SUMS 的 Windows x64 正式标签。"] },
     })
     expect(nextSynced).not.toContain("macOS_AppleSilicon.dmg")
-    expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_linux_X64.AppImage")
-    expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_linux_X64.deb")
+    expect(nextSynced).not.toContain("linux_X64.AppImage")
+    expect(nextSynced).not.toContain("linux_X64.deb")
+    expect(nextSynced).toContain("releases/download/v2.49.0/niko-buddy_2.49.0_windows_X64.exe")
+    expect(nextSynced).toContain("SHA256SUMS.txt")
+    expect(nextSynced).toContain("niko-buddy_2.49.0_sbom.cdx.json")
   })
 
   it("detects drift in check mode and synchronizes files in write mode", async () => {

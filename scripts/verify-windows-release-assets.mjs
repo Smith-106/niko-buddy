@@ -21,9 +21,6 @@ export function windowsAssetNames(version) {
 
 export function crossPlatformOptionalAssetNames(version) {
   return [
-    `niko-buddy_${version}_linux_X64.AppImage`,
-    `niko-buddy_${version}_linux_X64.AppImage.sig`,
-    `niko-buddy_${version}_linux_X64.deb`,
     "SHA256SUMS.txt",
     `niko-buddy_${version}_sbom.cdx.json`,
   ]
@@ -54,15 +51,12 @@ export function isZipMagicHeader(bytes) {
 
 export const SUPPORTED_UPDATER_PLATFORMS = new Set([
   "windows-x86_64",
-  "linux-x86_64",
 ])
 
 export function expectedPlatformAssetName(platformKey, version) {
   switch (platformKey) {
     case "windows-x86_64":
       return `niko-buddy_${version}_windows_X64.exe`
-    case "linux-x86_64":
-      return `niko-buddy_${version}_linux_X64.AppImage`
     default:
       return null
   }
@@ -180,9 +174,6 @@ async function hashFile(filePath, algorithm) {
 
 export function requiredCrossPlatformAssetNames(version) {
   return [
-    `niko-buddy_${version}_linux_X64.AppImage`,
-    `niko-buddy_${version}_linux_X64.AppImage.sig`,
-    `niko-buddy_${version}_linux_X64.deb`,
     "SHA256SUMS.txt",
     `niko-buddy_${version}_sbom.cdx.json`,
   ]
@@ -248,13 +239,7 @@ async function main() {
   const manifest = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8"))
   const sidecar = readFileSync(join(dir, names[1]), "utf8").trim()
   const platformSignatures = {}
-  const extraSignedPairs = [
-    [
-      "linux-x86_64",
-      `niko-buddy_${version}_linux_X64.AppImage`,
-      `niko-buddy_${version}_linux_X64.AppImage.sig`,
-    ],
-  ]
+  const extraSignedPairs = []
   for (const [platformKey, _bundleName, sigName] of extraSignedPairs) {
     if (fileByName.has(sigName)) {
       platformSignatures[platformKey] = readFileSync(join(dir, sigName), "utf8").trim()

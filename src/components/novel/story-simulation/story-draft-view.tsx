@@ -524,11 +524,16 @@ export function StoryDraftView({ onBack }: StoryDraftViewProps) {
   const setTransientInfoMessage = useStorySimulationStore((s) => s.setTransientInfoMessage)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [exporting, setExporting] = useState(false)
   const [editingChapterIdx, setEditingChapterIdx] = useState<number | null>(null)
   const [editContent, setEditContent] = useState("")
   const [editTitle, setEditTitle] = useState("")
   const importState = useStoryDraftImport({ draft, projectPath, currentFramework, setTransientError, setActiveView })
+
+  useEffect(() => () => {
+    clearTimeout(copyTimerRef.current)
+  }, [])
 
   if (!draft) return null
 
@@ -537,7 +542,8 @@ export function StoryDraftView({ onBack }: StoryDraftViewProps) {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000)
     } catch (err) {
       logger.warn("StoryDraftView", "failed to copy draft chapters to clipboard", {
         error: toErrorMessage(err),

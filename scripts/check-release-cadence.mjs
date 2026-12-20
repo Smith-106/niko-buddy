@@ -410,9 +410,6 @@ export function requiresCrossPlatformAssets(tagName) {
 
 export function requiredCrossPlatformAssetList(version) {
   return [
-    `niko-buddy_${version}_linux_X64.AppImage`,
-    `niko-buddy_${version}_linux_X64.AppImage.sig`,
-    `niko-buddy_${version}_linux_X64.deb`,
     "SHA256SUMS.txt",
     `niko-buddy_${version}_sbom.cdx.json`,
   ]

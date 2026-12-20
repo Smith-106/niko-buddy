@@ -7,6 +7,18 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.49.0-rc.4] - 2026-12-20
+
+> 纯 Windows x64 单平台发布收敛与卸载定时器修复候选版（prerelease 渠道验证）：按掌舵人决策移除 Linux x64 发布打包与跨平台 CI 矩阵（不发布 macOS / Linux），保留 Windows x64 全量签名与供应链产物，并修复 `StoryDraftView` 复制定时器在组件卸载后的未捕获异常。
+
+### Changed
+
+- **发布与交付收敛为纯 Windows x64**：从 `.github/workflows/build.yml` 移除 `build-unix` 与 Linux 资产上传，从 `.github/workflows/ci.yml` 移除 `cross-platform-rust-check` 与 `cross-platform-e2e`，删除未使用的 `linux-release-signing` GitHub 环境，并同步收口 `verify-windows-release-assets.mjs`、`check-release-cadence.mjs`、`sync-release-docs.mjs`、`README.md`、`RELEASING.md` 与 `docs-site` 下载页平台说明。每个 Release 聚焦交付 6 项 Windows x64 产物：NSIS 安装包 `.exe`、`.exe.sig`、整目录便携版 `.zip`、`latest.json`、`SHA256SUMS.txt` 与 CycloneDX 1.5 SBOM。
+
+### Fixed
+
+- **修复 `StoryDraftView` 卸载后定时器泄漏**：在 `src/components/novel/story-simulation/story-draft-view.tsx` 中用 `useRef` 托管复制成功提示定时器并在卸载 `useEffect` 及重复触发前执行 `clearTimeout`，彻底消除组件卸载后 `dispatchSetState` 触发的 `ReferenceError: window is not defined` 竞态。
+
 ## [2.49.0-rc.3] - 2026-12-20
 
 > Windows x64 + Linux x64 双平台发布收敛与云端全门禁清零候选版（prerelease 渠道验证）：按掌舵人决策移除 macOS 发布目标与 macOS 云端 Runner，修复 `coverage-gate` 测试竞态并补强语句覆盖，重标定重构外提 `*_tests.rs` 后的 Linux 纯生产 Rust 覆盖率基线。

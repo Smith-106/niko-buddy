@@ -15,21 +15,21 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.49.0-rc.3-blue?style=flat-square" alt="Version" />
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(arm64)%20%7C%20Linux-blue?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/version-2.49.0-rc.4-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
 
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0-rc.3（2026-12-20 发布，当前主干版本）
+## v2.49.0-rc.4（2026-12-20 发布，当前主干版本）
 
-**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.3_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.3_windows_X64_portable.zip`、Linux x64 `niko-buddy_2.49.0-rc.3_linux_X64.AppImage`，配 `SHA256SUMS.txt` 与 CycloneDX SBOM）。
+**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.4_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.4_windows_X64_portable.zip`，配 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM）。
 
-- 将发布渠道与 CI 矩阵收敛为 Windows x64 与 Linux x64 双平台（移除 macOS 构建发布与 macOS 云端 Runner），完整保留 Windows/Linux 签名更新清单、CycloneDX 1.5 SBOM、SHA256SUMS 与 SLSA 构建溯源。
-- 为 skill_bundle_io 软链守卫补齐系统规范软链放行，修复活动停靠栏确认面板 Escape 单测在 React 18 被动副作用下的竞态抖动，并补强 director-agent、anti-ai-candidate-pool 与本地重排嵌入分支单测覆盖。
-- 在十维重构将 26 个内联 #[cfg(test)] 模块外提为 *_tests.rs（被 cargo-llvm-cov 默认测试正则自动排除、零测试删减）后，重标定 Linux 纯生产 Rust 覆盖率防回退基线。
+- 将发布流水线与桌面端验证收敛为纯 Windows x64 单平台（移除 Linux 发布打包、Linux 签名环境与跨平台 CI 矩阵），完整保留 Windows 签名 NSIS 安装包、整目录便携 ZIP、latest.json、SHA256SUMS.txt、CycloneDX 1.5 SBOM 与 SLSA 溯源证明。
+- 修复 StoryDraftView 复制提示定时器未在组件卸载时清理导致的状态更新泄漏与 Vitest 卸载竞态异常。
+- 同步更新 README、RELEASING 与下载页平台说明，使文档承诺与实际 Windows x64 交付产物严格一致。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
@@ -727,7 +727,7 @@ sequenceDiagram
 
 ### 环境要求
 
-- **操作系统**：Windows 10+（x64）、macOS 12+（Apple Silicon；Intel Mac 见源码自建）与 Linux（x64 AppImage / deb）；各历史标签实际附带资产以 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 为准
+- **操作系统**：Windows 10/11（x64）；各标签实际附带资产以 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 为准
 - **LLM 服务**：需配置至少一个大语言模型 API（支持 OpenAI 兼容接口、Ollama 等）
 
 ### 构建期 LLM 环境变量（可选）
@@ -760,7 +760,7 @@ sequenceDiagram
 - **适用**：无 embedding 服务或离线写作场景；非 LLM 离线（LLM 调用仍按模型配置联网）。隔离网络环境可将 `VITE_QMAI_LLM_ENDPOINT` 指向本地 Ollama 或内网网关。
 
 > 注：v2.7.8 是 v2.7 系列收官（notes-only，安装包沿用 v2.7.7），属历史记录，不代表当前版本。
-> 注：现行 CI 签名发布矩阵（[build.yml](.github/workflows/build.yml)）已覆盖 `windows-x64`（NSIS + 便携版）、`macos-arm64`（Apple Silicon `.dmg` + `.app.tar.gz` 更新包）与 `linux-x64`（AppImage + `.deb`），统一合并三端 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX SBOM；其中历史 `v2.48.2` 及此前公开标签仅含 Windows 安装包，三端签名产物自后续发布标签起正式随 Release 上线（macOS Intel 用户可通过源码构建）。
+> 注：现行 CI 签名发布流水线（[build.yml](.github/workflows/build.yml)）专注交付 `windows-x64`（NSIS 安装包 + `.sig` + 整目录便携版 ZIP），并附带 `latest.json`、`SHA256SUMS.txt` 与 CycloneDX 1.5 SBOM（不发布 macOS / Linux 安装包）。
 > 当前版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处 manifest 为唯一真源；**本段不硬编码版本三元组**，本文件其余段落出现的版本编号均为叙述性摘选（顶部徽章/版本摘要不构成版本权威）。
 > 源码 tip ≠ 已发布安装包：源码层与发行包仍是不同层，当前主干版本以三份 manifest（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml`）为唯一真源，当前发布状态与交付资产以上方当前主干版本节（`release-sync:current`）与 [Releases](https://github.com/Smith-106/niko-buddy/releases) 为准。
 
@@ -768,7 +768,7 @@ sequenceDiagram
 
 **方式一：下载安装包（推荐）**
 
-前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载对应平台最新安装包（Windows x64 NSIS / 便携版；后续发版标签起同步提供 macOS Apple Silicon `.dmg` 与 Linux x64 `.AppImage`/`.deb`）。
+前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新 Windows x64 安装包（NSIS 安装包或整目录便携版 ZIP）。
 
 ### 最快上手（5 分钟）
 

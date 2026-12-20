@@ -1,4 +1,4 @@
-name: Niko Buddy Cross-Platform Release
+name: Niko Buddy Windows Release
 
 on:
   push:
@@ -17,8 +17,8 @@ concurrency:
 # ci-gate 委托 ci.yml workflow_call（同仓 reusable workflow 在 caller commit 运行），
 # 门定义单份化；签名构建作业依赖 ci-gate 全绿后才启动。
 # 安全最小权限隔离（D6.3）：
-# - build-windows 独占 windows-release-signing 环境与 id-token: write（Azure Trusted Signing OIDC）；
-# - build-unix 绑定 linux-release-signing，仅持 contents: read（不发布 macOS 资产）。
+# - 仅构建并发布 Windows x64 资产（不发布 macOS / Linux）；
+# - build-windows 独占 windows-release-signing 环境与 id-token: write（Azure Trusted Signing OIDC）。
 jobs:
   ci-gate:
     name: Release CI Gate
@@ -312,235 +312,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build-unix:
-    needs: ci-gate
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Smith-106/niko-buddy'
-    name: Build signed ${{ matrix.display_label }}
-    environment: ${{ matrix.environment }}
-    permissions:
-      contents: read
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux-x64
-            display_label: Linux x64
-            environment: linux-release-signing
-            runner: ubuntu-22.04
-            rust_targets: ""
-            tauri_args: "--bundles appimage,deb"
-            pdfium_asset: "pdfium-linux-x64.tgz"
-            pdfium_library: "libpdfium.so"
-            artifact_name: linux-release-files
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Install Rust stable
-        if: matrix.rust_targets == ''
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - name: Install Rust stable with targets
-        if: matrix.rust_targets != ''
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          targets: ${{ matrix.rust_targets }}
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: src-tauri
-          save-if: false
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            libxdo-dev \
-            patchelf \
-            protobuf-compiler \
-            wget \
-            xdg-utils \
-            xvfb
-
-      - name: Verify protoc
-        shell: bash
-        run: protoc --version
-
-      - name: Setup Node.js
-        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install PDFium binary
-        env:
-          PDFIUM_RELEASE_TAG: chromium/8206
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/pdfium" src-tauri/pdfium
-          curl -L --fail --retry 5 --retry-delay 2 \
-            -o "$RUNNER_TEMP/pdfium.tgz" \
-            "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_RELEASE_TAG}/${{ matrix.pdfium_asset }}"
-          node scripts/verify-pdfium-archive.mjs "${{ matrix.pdfium_asset }}" "$RUNNER_TEMP/pdfium.tgz"
-          tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
-          cp "$RUNNER_TEMP/pdfium/lib/${{ matrix.pdfium_library }}" "src-tauri/pdfium/${{ matrix.pdfium_library }}"
-          test -s "src-tauri/pdfium/${{ matrix.pdfium_library }}"
-          file "src-tauri/pdfium/${{ matrix.pdfium_library }}"
-          ls -la src-tauri/pdfium
-
-      - name: Check signed release source
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          test "$GITHUB_REF_NAME" = "v$version"
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_REF}^{commit}")"
-          git merge-base --is-ancestor HEAD refs/remotes/origin/master
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Check release cadence
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm run release:cadence -- --simulate-tag "$GITHUB_REF_NAME"
-
-      - name: Prepare release notes
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          mkdir -p release-assets
-          node scripts/release-notes.mjs "$version" --out release-assets/release-notes.txt
-
-      - name: Build signed Tauri app (Linux x64)
-        if: matrix.label == 'linux-x64'
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_RELEASE_TAURI_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_RELEASE_TAURI_PASSWORD }}
-        run: npx tauri build ${{ matrix.tauri_args }} --config src-tauri/tauri.ci.conf.json
-
-      - name: Smoke-verify Linux release binary (no test-bridge symbols, ldd, bundled skills & xvfb runtime launch)
-        if: matrix.label == 'linux-x64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bin_path="$(find src-tauri/target -path '*/release/niko-buddy' -type f -print -quit)"
-          test -x "$bin_path"
-          file "$bin_path" | grep -q "ELF"
-          if ldd "$bin_path" | grep -q "not found"; then
-            echo "Unresolved shared library in Linux release binary:" >&2
-            ldd "$bin_path" | grep "not found" >&2
-            exit 1
-          fi
-          if strings "$bin_path" | grep -E 'mcp-bridge|mcp-test-cap|com\.niko-buddy\.smoke-test'; then
-            echo "Found forbidden debug/test symbol in Linux release binary" >&2
-            exit 1
-          fi
-          deb_path="$(find src-tauri/target -path '*/release/bundle/deb/*.deb' -type f -print -quit)"
-          if [ -z "$deb_path" ]; then
-            echo "Missing required Linux .deb bundle during smoke verification (fail-closed)" >&2
-            exit 1
-          fi
-          dpkg-deb -c "$deb_path" | grep -q "libpdfium.so"
-          dpkg-deb -c "$deb_path" | grep -q "skills/"
-          sandbox_home="$(mktemp -d "${RUNNER_TEMP}/nb-linux-smoke-XXXXXX")"
-          log_file="${sandbox_home}/smoke.log"
-          HOME="$sandbox_home" XDG_CONFIG_HOME="${sandbox_home}/.config" XDG_DATA_HOME="${sandbox_home}/.local/share" \
-            xvfb-run -a "$bin_path" >"$log_file" 2>&1 &
-          app_pid=$!
-          sleep 4
-          if ! kill -0 "$app_pid" 2>/dev/null; then
-            echo "Linux release binary exited prematurely under xvfb:" >&2
-            cat "$log_file" >&2 || true
-            exit 1
-          fi
-          if grep -E "thread '[^']+' panicked|FATAL" "$log_file"; then
-            kill "$app_pid" 2>/dev/null || true
-            echo "Linux release binary emitted panic/fatal log:" >&2
-            cat "$log_file" >&2 || true
-            exit 1
-          fi
-          if ss -ltn | grep -q ':9223 '; then
-            kill "$app_pid" 2>/dev/null || true
-            echo "Linux release binary unexpectedly listened on mcp-bridge port 9223" >&2
-            exit 1
-          fi
-          kill "$app_pid" 2>/dev/null || true
-          wait "$app_pid" 2>/dev/null || true
-          rm -rf "$sandbox_home"
-
-      - name: Package Linux release assets
-        if: matrix.label == 'linux-x64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          mkdir -p release-assets
-
-          appimage_path="$(find src-tauri/target -path '*/release/bundle/appimage/*.AppImage' -print -quit)"
-          appimage_sig="$(find src-tauri/target -path '*/release/bundle/appimage/*.AppImage.sig' -print -quit)"
-          if [ -z "$appimage_path" ] || [ -z "$appimage_sig" ]; then
-            echo "Missing signed Linux AppImage or .sig bundle" >&2
-            exit 1
-          fi
-          asset_name="niko-buddy_${version}_linux_X64.AppImage"
-          cp "$appimage_path" "release-assets/${asset_name}"
-          cp "$appimage_sig" "release-assets/${asset_name}.sig"
-
-          deb_path="$(find src-tauri/target -path '*/release/bundle/deb/*.deb' -print -quit)"
-          if [ -z "$deb_path" ]; then
-            echo "Missing required Linux .deb bundle (fail-closed)" >&2
-            exit 1
-          fi
-          cp "$deb_path" "release-assets/niko-buddy_${version}_linux_X64.deb"
-
-          node -e '
-            const fs = require("node:fs");
-            const version = process.argv[1];
-            const assetName = process.argv[2];
-            const sig = fs.readFileSync(`release-assets/${assetName}.sig`, "utf8").trim();
-            const notes = fs.readFileSync("release-assets/release-notes.txt", "utf8");
-            const frag = {
-              version,
-              notes,
-              pub_date: new Date().toISOString(),
-              platforms: {
-                "linux-x86_64": {
-                  signature: sig,
-                  url: `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.GITHUB_REF_NAME}/${assetName}`
-                }
-              }
-            };
-            fs.writeFileSync("release-assets/linux-x64.latest.fragment.json", JSON.stringify(frag, null, 2) + "\n");
-          ' "$version" "$asset_name"
-
-      - name: Stage verified release files
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: release-assets/
-          if-no-files-found: error
-          retention-days: 14
-
   build-unsigned:
     needs: ci-gate
     if: github.event_name == 'workflow_dispatch'
@@ -587,11 +358,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # 发布草稿仅在同仓 tag push 且三平台 build 完成后由本 job 创建：
+  # 发布草稿仅在同仓 tag push 且 Windows x64 构建完成后由本 job 创建：
   # --draft 保证无人为提升前永不公开（automated Latest 不可能）；
   # 已存在 release 直接拒绝，不 clobber/upload/edit。手动提升走外部授权流程。
   stage-release-draft:
-    needs: [build-windows, build-unix]
+    needs: [build-windows]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Smith-106/niko-buddy'
     runs-on: ubuntu-latest
     permissions:
@@ -616,11 +387,7 @@ jobs:
         with:
           name: windows-release-files
           path: release-assets
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          name: linux-release-files
-          path: release-assets
-      - name: Generate CycloneDX SBOM and merge cross-platform manifests
+      - name: Generate CycloneDX SBOM and merge release manifests
         shell: bash
         run: |
           set -euo pipefail
@@ -641,8 +408,6 @@ jobs:
           subject-path: |
             release-assets/*.exe
             release-assets/*.zip
-            release-assets/*.AppImage
-            release-assets/*.deb
             release-assets/*.cdx.json
             release-assets/latest.json
             release-assets/SHA256SUMS.txt
@@ -682,9 +447,6 @@ jobs:
             "release-assets/niko-buddy_${version}_windows_X64.exe"
             "release-assets/niko-buddy_${version}_windows_X64.exe.sig"
             "release-assets/niko-buddy_${version}_windows_X64_portable.zip"
-            "release-assets/niko-buddy_${version}_linux_X64.AppImage"
-            "release-assets/niko-buddy_${version}_linux_X64.AppImage.sig"
-            "release-assets/niko-buddy_${version}_linux_X64.deb"
             "release-assets/latest.json"
             "release-assets/SHA256SUMS.txt"
             "release-assets/niko-buddy_${version}_sbom.cdx.json"

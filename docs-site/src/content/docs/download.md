@@ -8,19 +8,18 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.49.0-rc.3**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
+**v2.49.0-rc.4**（2026-12-20 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.49.0-rc.3](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.3) 获取构建资产（Windows x64 + Linux x64）：
-  - Windows x64 安装包：`niko-buddy_2.49.0-rc.3_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.3_windows_X64.exe.sig`）
-  - Windows x64 便携版：`niko-buddy_2.49.0-rc.3_windows_X64_portable.zip`
-  - Linux x64：`niko-buddy_2.49.0-rc.3_linux_X64.AppImage`（配 `.sig`）/ `niko-buddy_2.49.0-rc.3_linux_X64.deb`
-  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.3_sbom.cdx.json`
+- 前往 [GitHub Releases v2.49.0-rc.4](https://github.com/Smith-106/niko-buddy/releases/tag/v2.49.0-rc.4) 获取构建资产（Windows x64）：
+  - Windows x64 安装包：`niko-buddy_2.49.0-rc.4_windows_X64.exe`（配签名 `niko-buddy_2.49.0-rc.4_windows_X64.exe.sig`）
+  - Windows x64 便携版：`niko-buddy_2.49.0-rc.4_windows_X64_portable.zip`
+  - 校验与供应链：`latest.json`、`SHA256SUMS.txt`、`niko-buddy_2.49.0-rc.4_sbom.cdx.json`
 
-### v2.49.0-rc.3 更新要点
+### v2.49.0-rc.4 更新要点
 
-- 将发布渠道与 CI 矩阵收敛为 Windows x64 与 Linux x64 双平台（移除 macOS 构建发布与 macOS 云端 Runner），完整保留 Windows/Linux 签名更新清单、CycloneDX 1.5 SBOM、SHA256SUMS 与 SLSA 构建溯源。
-- 为 skill_bundle_io 软链守卫补齐系统规范软链放行，修复活动停靠栏确认面板 Escape 单测在 React 18 被动副作用下的竞态抖动，并补强 director-agent、anti-ai-candidate-pool 与本地重排嵌入分支单测覆盖。
-- 在十维重构将 26 个内联 #[cfg(test)] 模块外提为 *_tests.rs（被 cargo-llvm-cov 默认测试正则自动排除、零测试删减）后，重标定 Linux 纯生产 Rust 覆盖率防回退基线。
+- 将发布流水线与桌面端验证收敛为纯 Windows x64 单平台（移除 Linux 发布打包、Linux 签名环境与跨平台 CI 矩阵），完整保留 Windows 签名 NSIS 安装包、整目录便携 ZIP、latest.json、SHA256SUMS.txt、CycloneDX 1.5 SBOM 与 SLSA 溯源证明。
+- 修复 StoryDraftView 复制提示定时器未在组件卸载时清理导致的状态更新泄漏与 Vitest 卸载竞态异常。
+- 同步更新 README、RELEASING 与下载页平台说明，使文档承诺与实际 Windows x64 交付产物严格一致。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -484,24 +483,20 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.49.0-rc.3**（2026-12-20 发布）。
+当前版本为 **v2.49.0-rc.4**（2026-12-20 发布）。
 
-下载 [`niko-buddy_2.49.0-rc.3_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.49.0-rc.4_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.4/niko-buddy_2.49.0-rc.4_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.49.0-rc.3_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
-
-## macOS（Apple Silicon）与 Linux（x64）
-
-- Linux x64：[`niko-buddy_2.49.0-rc.3_linux_X64.AppImage`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_linux_X64.AppImage)（配 `.sig`）或 [`niko-buddy_2.49.0-rc.3_linux_X64.deb`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.3/niko-buddy_2.49.0-rc.3_linux_X64.deb)
+下载 [`niko-buddy_2.49.0-rc.4_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.49.0-rc.4/niko-buddy_2.49.0-rc.4_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求
 
 > 全部版本与完整资产列表见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases/latest)（资产命名规范见 `RELEASING.md`）；应用内 Tauri Updater 会在启动时自动检测新版本。
 
-- **操作系统**：Windows 10/11 (x64，主要支持平台)、macOS Apple Silicon (arm64，由 Release Workflow 构建 `.dmg` / `.app.tar.gz`)、Linux (x64，由 Release Workflow 构建 `.AppImage` / `.deb`)
+- **操作系统**：Windows 10/11 (x64)
 - **LLM 服务**：需配置至少一个大语言模型 API（支持 OpenAI 兼容接口、Ollama 等）
 
 ## 自动更新

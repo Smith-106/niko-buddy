@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 7740,
-  "loc": 473870
+  "loc": 473893
  },
  "modules": [
   {
@@ -7722,7 +7722,7 @@
   {
    "p": "src/components/novel/story-simulation/story-draft-view.tsx",
    "s": 16,
-   "l": 604,
+   "l": 610,
    "r": true,
    "o": false,
    "x": false,
@@ -11912,7 +11912,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 3290,
+   "l": 3307,
    "r": true,
    "o": false,
    "x": false,

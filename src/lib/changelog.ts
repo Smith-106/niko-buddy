@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.49.0-rc.4（2026-12-20）：发布渠道与 CI 收敛为纯 Windows x64 单平台（移除 Linux 发布作业与跨平台冗余矩阵），并修复 StoryDraftView 复制提示定时器在组件卸载后触发的未捕获异常。
+    version: "2.49.0-rc.4",
+    date: "2026-12-20",
+    highlights: {
+      en: [
+        "Focused release publishing and CI desktop verification exclusively on Windows x64 (removed Linux release packaging, Linux signing environment, and cross-platform CI jobs) while keeping signed NSIS installer, portable ZIP, latest.json, SHA256SUMS, CycloneDX 1.5 SBOM, and SLSA provenance.",
+        "Cleared the clipboard feedback timeout on StoryDraftView unmount to eliminate post-unmount React state updates and unhandled Vitest teardown ReferenceErrors.",
+        "Updated README, RELEASING, and docs-site download documentation to reflect Windows x64 delivery accurately without unshipped platform claims.",
+      ],
+      zh: [
+        "将发布流水线与桌面端验证收敛为纯 Windows x64 单平台（移除 Linux 发布打包、Linux 签名环境与跨平台 CI 矩阵），完整保留 Windows 签名 NSIS 安装包、整目录便携 ZIP、latest.json、SHA256SUMS.txt、CycloneDX 1.5 SBOM 与 SLSA 溯源证明。",
+        "修复 StoryDraftView 复制提示定时器未在组件卸载时清理导致的状态更新泄漏与 Vitest 卸载竞态异常。",
+        "同步更新 README、RELEASING 与下载页平台说明，使文档承诺与实际 Windows x64 交付产物严格一致。",
+      ],
+    },
+  },
+  {
     // 2.49.0-rc.3（2026-12-20）：发布渠道收敛至 Windows x64 + Linux x64（移除 macOS 发布与 macOS 云端构建），修复活动停靠栏确认框 Escape 测试竞态与符号链接系统别名守卫，重标定 Linux 纯生产 Rust 覆盖率基线并补齐 TS 语句覆盖。
     version: "2.49.0-rc.3",
     date: "2026-12-20",
