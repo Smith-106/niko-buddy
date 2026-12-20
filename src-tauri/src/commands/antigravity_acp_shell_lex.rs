@@ -823,3 +823,7 @@ fn has_sed_in_place_signal_depth(text: &str, depth: usize) -> bool {
 pub(crate) fn has_sed_in_place_signal_structured(text: &str) -> bool {
     has_sed_in_place_signal_depth(text, 0)
 }
+
+#[cfg(test)]
+#[path = "antigravity_acp_shell_lex_tests.rs"]
+mod tests;

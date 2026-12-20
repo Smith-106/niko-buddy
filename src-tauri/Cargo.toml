@@ -98,7 +98,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 # GATE-I3 发布纵切面验收：MCP Bridge 依赖常驻 lock，但代码经 #[cfg(debug_assertions)]
 # 门控（lib.rs），release 剥离不编译——发布产物无 webview 调试控制面，最小攻击面。
 # dev 构建经 WebSocket 9223 供 mcp-server-tauri 驱动真实 webview 验真 IPC 链路。
-tauri-plugin-mcp-bridge = { version = "0.13", optional = true }
+tauri-plugin-mcp-bridge = { version = "0.13.3", optional = true }
 keyring = "4.2.0"
 
 [features]
