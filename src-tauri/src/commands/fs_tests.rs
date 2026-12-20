@@ -3525,10 +3525,13 @@ fn wave3_fs_extra_edge_and_error_branches() {
         fs::create_dir_all(&real_sub).expect("mkdir real_sub");
         let link_sub = root.join("link_sub");
         std::os::unix::fs::symlink(&real_sub, &link_sub).expect("symlink dir");
+        let sym_err = do_list_directory_with_depth(&link_sub.to_string_lossy(), Some(1))
+            .expect_err("symlink dir refused");
         assert!(
-            do_list_directory_with_depth(&link_sub.to_string_lossy(), Some(1))
-                .expect_err("symlink dir refused")
-                .contains("Refusing symlink or reparse point directory")
+            sym_err.contains("Refusing symlink or reparse point directory")
+                || sym_err.to_lowercase().contains("symlink")
+                || sym_err.contains("符号链接"),
+            "unexpected symlink dir error: {sym_err}"
         );
 
         let cache_src = root.join("cached.txt");

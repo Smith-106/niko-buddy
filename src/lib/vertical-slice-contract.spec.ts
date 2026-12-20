@@ -33,7 +33,7 @@ function extractRustCommands() {
   const map = new Map<string, { params: string; ret: string; file: string }>()
   for (const f of walk(TAURI_SRC)) {
     const txt = readFileSync(f, "utf-8")
-    const re = /#\[tauri::command[^\]]*\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*([^\{]+))?/g
+    const re = /#\[tauri::command[^\]]*\]\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)(?:\s*<[^>]*>)?\s*\(([^)]*)\)\s*(?:->\s*([^\{]+))?/g
     let m: RegExpExecArray | null
     while ((m = re.exec(txt)) !== null) {
       map.set(m[1], { params: m[2].trim(), ret: (m[3] ?? "").trim(), file: f })
