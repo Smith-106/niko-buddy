@@ -30,6 +30,18 @@ use crate::canon::types::{
     CANON_TABLE_EPISODES, CANON_TABLE_EVENTS,
 };
 
+#[inline]
+fn err_table<T, E: std::fmt::Display>(
+    res: Result<T, E>,
+    prefix: &str,
+    table: &str,
+) -> Result<T, String> {
+    match res {
+        Ok(v) => Ok(v),
+        Err(e) => Err(format!("{prefix} {table}: {e}")),
+    }
+}
+
 /// 异步 trait 返回类型别名（免外部 `async-trait` 宏依赖，支持 `dyn CanonStorageBackend`）。
 pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -299,10 +311,11 @@ impl CanonStorageBackend for LanceDbCanonBackend {
                 .join(", ");
             let filter = format!("id IN ({id_list})");
             let batches = match db_table.query().only_if(filter).execute().await {
-                Ok(stream) => stream
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(|e| format!("canon_search collect {table_name}: {e}"))?,
+                Ok(stream) => err_table(
+                    stream.try_collect::<Vec<_>>().await,
+                    "canon_search collect",
+                    table_name,
+                )?,
                 Err(err) => {
                     log::warn!(
                         "[canon] load_raw_rows_by_ids query {table_name} failed (degraded): {err}"
@@ -477,6 +490,7 @@ async fn recall_fts_all_tables_lancedb(
     entity_type_norm: Option<&str>,
     recall_limit: usize,
 ) -> (Vec<RecallItem>, bool) {
+    let trimmed = trimmed.trim();
     if trimmed.is_empty() {
         return (Vec::new(), false);
     }
@@ -563,6 +577,22 @@ impl InMemoryCanonBackend {
             inner: RwLock::new(InMemoryCanonInner::default()),
         }
     }
+
+    #[inline]
+    fn read_inner(&self) -> Result<std::sync::RwLockReadGuard<'_, InMemoryCanonInner>, String> {
+        match self.inner.read() {
+            Ok(guard) => Ok(guard),
+            Err(_) => Err("InMemoryCanonBackend lock poisoned".to_string()),
+        }
+    }
+
+    #[inline]
+    fn write_inner(&self) -> Result<std::sync::RwLockWriteGuard<'_, InMemoryCanonInner>, String> {
+        match self.inner.write() {
+            Ok(guard) => Ok(guard),
+            Err(_) => Err("InMemoryCanonBackend lock poisoned".to_string()),
+        }
+    }
 }
 
 impl Default for InMemoryCanonBackend {
@@ -588,10 +618,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         entities: &'a [CanonEntity],
     ) -> BackendFuture<'a, Result<usize, String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             for entity in entities {
                 guard.state.upsert_entity(entity.clone());
             }
@@ -601,10 +628,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
 
     fn upsert_edge<'a>(&'a self, edge: CanonEdge) -> BackendFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             guard.state.upsert_edge(edge);
             let snap = guard.state.edges.clone();
             guard.edges_history.push(snap);
@@ -617,10 +641,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         filter: &'a CanonEdgeFilter,
     ) -> BackendFuture<'a, Result<Vec<CanonEdge>, String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             Ok(guard.state.query_edges(filter))
         })
     }
@@ -630,10 +651,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         filter: &'a CanonEdgeFilter,
     ) -> BackendFuture<'a, Result<(Vec<CanonEdge>, usize), String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             let mut full_filter = filter.clone();
             full_filter.offset = None;
             full_filter.limit = None;
@@ -656,10 +674,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         limit: Option<usize>,
     ) -> BackendFuture<'a, Result<(Vec<CanonEpisode>, usize), String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             let mut matched: Vec<CanonEpisode> = guard
                 .state
                 .episodes
@@ -684,10 +699,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         req: SupersedeRequest,
     ) -> BackendFuture<'a, Result<SupersedeResult, String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             let res = guard.state.supersede_edges(req);
             let snap = guard.state.edges.clone();
             guard.edges_history.push(snap);
@@ -697,30 +709,21 @@ impl CanonStorageBackend for InMemoryCanonBackend {
 
     fn ingest_episode<'a>(&'a self, ep: CanonEpisode) -> BackendFuture<'a, Result<bool, String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             Ok(guard.state.ingest_episode(ep))
         })
     }
 
     fn load_revision(&self) -> BackendFuture<'_, Result<u64, String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             Ok(guard.revision)
         })
     }
 
     fn save_revision(&self, revision: u64) -> BackendFuture<'_, Result<(), String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             guard.revision = revision;
             Ok(())
         })
@@ -728,10 +731,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
 
     fn save_divergence_trace<'a>(&'a self, json: &'a str) -> BackendFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             guard.divergence_trace = json.to_string();
             Ok(())
         })
@@ -739,10 +739,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
 
     fn load_divergence_trace(&self) -> BackendFuture<'_, Result<String, String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             Ok(guard.divergence_trace.clone())
         })
     }
@@ -752,10 +749,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         ev: &'a mut CanonEvent,
     ) -> BackendFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             if ev.event_id.is_empty() {
                 ev.event_id = format!(
                     "mem-ev-{}-{}",
@@ -774,10 +768,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
 
     fn table_version<'a>(&'a self, table_name: &'a str) -> BackendFuture<'a, Result<u64, String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             let ver = match table_name {
                 CANON_TABLE_EDGES => guard.edges_history.len().saturating_sub(1) as u64,
                 CANON_TABLE_EVENTS => guard.events_history.len().saturating_sub(1) as u64,
@@ -794,10 +785,10 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         _context: &'a str,
     ) -> BackendFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "mock backend lock poisoned during rollback".to_string())?;
+            let mut guard = match self.inner.write() {
+                Ok(guard) => guard,
+                Err(_) => return Err("mock backend lock poisoned during rollback".to_string()),
+            };
             let idx = version as usize;
             match table_name {
                 CANON_TABLE_EDGES => {
@@ -831,10 +822,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
             if ids.is_empty() {
                 return Ok((Vec::new(), false));
             }
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             let mut out = Vec::new();
             match table_name {
                 CANON_TABLE_ENTITIES => {
@@ -876,10 +864,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         archived_ids: &'a [String],
     ) -> BackendFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let mut guard = self
-                .inner
-                .write()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let mut guard = self.write_inner()?;
             for row in vector_rows {
                 guard.vectors.insert(row.entity_id.clone(), row.clone());
             }
@@ -1060,10 +1045,7 @@ impl CanonStorageBackend for InMemoryCanonBackend {
         bi_filter: &'a BitemporalFilter,
     ) -> BackendFuture<'a, Result<Vec<CanonEdge>, String>> {
         Box::pin(async move {
-            let guard = self
-                .inner
-                .read()
-                .map_err(|_| "InMemoryCanonBackend lock poisoned".to_string())?;
+            let guard = self.read_inner()?;
             let raw = guard.state.query_edges(&filter.for_bitemporal_raw());
             Ok(filter_edges_bitemporal(&raw, bi_filter))
         })
@@ -1079,248 +1061,5 @@ pub async fn open_canon_backend(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::canon::commands::CanonCommandState;
-    use crate::canon::commands_core::{
-        canon_ingest_episode_with_backend, canon_query_with_backend,
-        canon_supersede_edges_with_backend,
-    };
-    use crate::canon::types::{EdgeKind, CURRENT_SCHEMA_VERSION};
-
-    fn sample_entity() -> CanonEntity {
-        CanonEntity::new("ent-hero", "character", "林清", 1)
-    }
-
-    fn sample_edge(id: &str, predicate: &str) -> CanonEdge {
-        CanonEdge::new(
-            id,
-            "ent-hero",
-            "realm-foundation",
-            predicate,
-            EdgeKind::Attribute,
-        )
-    }
-
-    fn sample_episode() -> CanonEpisode {
-        CanonEpisode::new("ep-ch1", 1, "ent-hero", "sha256:abc123")
-    }
-
-    /// 同一多态契约测试集：对任意 `dyn CanonStorageBackend` 验证实体/边/分页/元数据/事件幂等语义完全等价。
-    async fn exercise_polymorphic_contract(backend: &dyn CanonStorageBackend) {
-        assert_eq!(backend.schema_version(), CURRENT_SCHEMA_VERSION);
-        let written = backend
-            .upsert_entities(&[sample_entity()])
-            .await
-            .expect("upsert_entities");
-        assert_eq!(written, 1);
-
-        backend
-            .upsert_edge(sample_edge("edge-1", "at_realm"))
-            .await
-            .expect("upsert_edge");
-
-        let found = backend
-            .query_edges(&CanonEdgeFilter {
-                entity_ids: Some(vec!["ent-hero".into()]),
-                ..Default::default()
-            })
-            .await
-            .expect("query_edges");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].id, "edge-1");
-
-        let (paged, total) = backend
-            .query_edges_paged(&CanonEdgeFilter {
-                entity_ids: Some(vec!["ent-hero".into()]),
-                offset: Some(0),
-                limit: Some(10),
-                ..Default::default()
-            })
-            .await
-            .expect("query_edges_paged");
-        assert_eq!(total, 1);
-        assert_eq!(paged.len(), 1);
-
-        let first_ingest = backend
-            .ingest_episode(sample_episode())
-            .await
-            .expect("first ingest");
-        assert!(first_ingest);
-        let dup_ingest = backend
-            .ingest_episode(sample_episode())
-            .await
-            .expect("dup ingest");
-        assert!(!dup_ingest);
-
-        let (eps, ep_total) = backend
-            .query_episodes_by_chapter(1, Some(0), Some(10))
-            .await
-            .expect("query_episodes_by_chapter");
-        assert_eq!(ep_total, 1);
-        assert_eq!(eps.len(), 1);
-
-        backend.save_revision(7).await.expect("save_revision");
-        assert_eq!(backend.load_revision().await.expect("load_revision"), 7);
-
-        backend
-            .save_divergence_trace("{\"ok\":true}")
-            .await
-            .expect("save_divergence_trace");
-        assert_eq!(
-            backend
-                .load_divergence_trace()
-                .await
-                .expect("load_divergence_trace"),
-            "{\"ok\":true}"
-        );
-    }
-
-    #[tokio::test]
-    async fn in_memory_and_lancedb_backends_satisfy_identical_polymorphic_contract() {
-        let mem: Arc<dyn CanonStorageBackend> = Arc::new(InMemoryCanonBackend::new());
-        assert_eq!(mem.backend_name(), "in_memory");
-        exercise_polymorphic_contract(mem.as_ref()).await;
-
-        let dir = std::env::temp_dir().join(format!(
-            "niko_buddy_canon_backend_test_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("create_dir_all");
-        let lance: Arc<dyn CanonStorageBackend> = open_canon_backend(dir.to_str().unwrap())
-            .await
-            .expect("open_canon_backend");
-        assert_eq!(lance.backend_name(), "lancedb");
-        exercise_polymorphic_contract(lance.as_ref()).await;
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn command_handlers_execute_polymorphically_against_in_memory_backend() {
-        let state = CanonCommandState::default();
-        let backend: Arc<dyn CanonStorageBackend> = Arc::new(InMemoryCanonBackend::new());
-        let project_id = "mem://project-poly".to_string();
-
-        let ingest_res = canon_ingest_episode_with_backend(
-            &state,
-            project_id.clone(),
-            sample_episode(),
-            backend.clone(),
-        )
-        .await
-        .expect("ingest over in-memory backend");
-        assert!(ingest_res.inserted);
-        assert_eq!(ingest_res.max_revision, 1);
-
-        let mut e1 = sample_edge("e-poly-1", "holds_relic");
-        e1.valid_at = Some(1);
-        let sup_res = canon_supersede_edges_with_backend(
-            &state,
-            project_id.clone(),
-            SupersedeRequest {
-                old_edge_ids: vec![],
-                cap_chapter: 1,
-                new_edges: vec![e1],
-                caused_by: Some("polymorphic-test".into()),
-            },
-            backend.clone(),
-        )
-        .await
-        .expect("supersede over in-memory backend");
-        assert_eq!(sup_res.result.inserted, 1);
-        assert_eq!(sup_res.max_revision, 2);
-
-        let query_res = canon_query_with_backend(
-            &state,
-            project_id,
-            CanonEdgeFilter {
-                entity_ids: Some(vec!["ent-hero".into()]),
-                ..Default::default()
-            },
-            backend,
-        )
-        .await
-        .expect("query over in-memory backend");
-        assert_eq!(query_res.total, 1);
-        assert_eq!(query_res.edges[0].id, "e-poly-1");
-        assert_eq!(query_res.max_revision, 2);
-    }
-
-    #[tokio::test]
-    async fn injected_in_memory_factory_runs_upsert_and_hybrid_search_without_lancedb() {
-        use crate::canon::commands_core::{canon_search_with_pov_impl, canon_upsert_entities_impl};
-
-        let shared_mem: Arc<dyn CanonStorageBackend> = Arc::new(InMemoryCanonBackend::new());
-        let factory_backend = Arc::clone(&shared_mem);
-        let state = CanonCommandState::with_backend_factory(Arc::new(move |_project_id| {
-            let b = Arc::clone(&factory_backend);
-            Box::pin(async move { Ok(b) })
-        }));
-
-        let mut hero = CanonEntity::new("ent-mem-1", "character", "沈青霜", 2);
-        hero.wish = vec!["寻回玄铁剑".into()];
-        hero.embedding = Some(vec![1.0, 0.0, 0.0, 0.0]);
-        let upsert = canon_upsert_entities_impl(&state, "mem://factory-proj".into(), vec![hero])
-            .await
-            .expect("upsert via injected factory");
-        assert_eq!(upsert.upserted, 1);
-        assert_eq!(upsert.max_revision, 1);
-
-        let search = canon_search_with_pov_impl(
-            &state,
-            "mem://factory-proj".into(),
-            "完全无关语义查询".into(),
-            None,
-            None,
-            None,
-            Some(5),
-            Some(500),
-            Some(vec![1.0, 0.0, 0.0, 0.0]),
-            None,
-        )
-        .await
-        .expect("hybrid search via injected factory");
-        assert!(!search.degraded);
-        assert_eq!(search.hits.len(), 1);
-        assert_eq!(search.hits[0].id, "ent-mem-1");
-
-        // D3.4: divergence trace 与 invalidate_project 均经由注入后端，不触碰 LanceDB
-        use crate::canon::commands_core::{
-            canon_load_divergence_trace_impl, canon_save_divergence_trace_impl,
-        };
-        let invalidations = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let inv_clone = Arc::clone(&invalidations);
-        let factory_backend2 = Arc::clone(&shared_mem);
-        let state_with_inv = CanonCommandState::with_backend_factory_and_invalidator(
-            Arc::new(move |_project_id| {
-                let b = Arc::clone(&factory_backend2);
-                Box::pin(async move { Ok(b) })
-            }),
-            Arc::new(move |pid| {
-                inv_clone.lock().unwrap().push(pid.to_string());
-            }),
-        );
-        let trace_payload = r#"[{"digest":"mem-d34","reasons":["injected"]}]"#.to_string();
-        canon_save_divergence_trace_impl(
-            &state_with_inv,
-            "mem://factory-proj".into(),
-            trace_payload.clone(),
-        )
-        .await
-        .expect("save divergence trace via injected factory");
-        let loaded_trace =
-            canon_load_divergence_trace_impl(&state_with_inv, "mem://factory-proj".into())
-                .await
-                .expect("load divergence trace via injected factory");
-        assert_eq!(loaded_trace, trace_payload);
-        state_with_inv.invalidate_project("mem://factory-proj");
-        assert_eq!(
-            invalidations.lock().unwrap().as_slice(),
-            &["mem://factory-proj".to_string()]
-        );
-    }
-}
+#[path = "backend_tests.rs"]
+mod backend_tests;

@@ -642,28 +642,5 @@ impl crate::mcp_server::registry::McpTool for DirectorCommitPhaseTool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mcp_server::protocol::INVALID_PARAMS;
-
-    #[test]
-    fn def_w2_061_director_advance_rejects_non_string_brief() {
-        for bad in [json!(42), json!(false), json!(["a"]), json!({"k": "v"})] {
-            let err = build_director_advance_params(&json!({ "brief": bad }))
-                .expect_err("non-string brief must fail");
-            assert_eq!(err.code, INVALID_PARAMS);
-            assert!(err.message.contains("`brief`"), "{}", err.message);
-        }
-
-        let absent = build_director_advance_params(&json!({})).expect("absent brief ok");
-        assert!(absent.get("brief").is_none());
-
-        let null_val =
-            build_director_advance_params(&json!({ "brief": null })).expect("null brief ok");
-        assert!(null_val.get("brief").is_none());
-
-        let valid = build_director_advance_params(&json!({ "brief": "暗黑权谋" }))
-            .expect("string brief ok");
-        assert_eq!(valid["brief"], json!("暗黑权谋"));
-    }
-}
+#[path = "world_mutations_outline_tests.rs"]
+mod tests;

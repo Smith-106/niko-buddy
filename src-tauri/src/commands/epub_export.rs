@@ -176,13 +176,13 @@ fn build_epub_zip_bytes(
             "mimetype",
             options.compression_method(zip::CompressionMethod::Stored),
         )
-        .map_err(|e| format!("EPUB 导出失败：mimetype 写入错误: {e}"))?;
+        .ctx("EPUB 导出失败：mimetype 写入错误")?;
         zip.write_all(b"application/epub+zip")
-            .map_err(|e| format!("EPUB 导出失败：mimetype 写入错误: {e}"))?;
+            .ctx("EPUB 导出失败：mimetype 写入错误")?;
 
         // 2) container.xml
         zip.start_file("META-INF/container.xml", options)
-            .map_err(|e| format!("EPUB 导出失败：container.xml 写入错误: {e}"))?;
+            .ctx("EPUB 导出失败：container.xml 写入错误")?;
         zip.write_all(
             br#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -191,18 +191,18 @@ fn build_epub_zip_bytes(
   </rootfiles>
 </container>"#,
         )
-        .map_err(|e| format!("EPUB 导出失败：container.xml 写入错误: {e}"))?;
+        .ctx("EPUB 导出失败：container.xml 写入错误")?;
 
         // 3) content.opf + nav.xhtml（manifest + spine 按章节顺序；nav 文档满足 EPUB3 规范）
         let (opf, nav) = build_epub_opf_and_nav(chapters, meta);
         zip.start_file("OEBPS/content.opf", options)
-            .map_err(|e| format!("EPUB 导出失败：content.opf 写入错误: {e}"))?;
+            .ctx("EPUB 导出失败：content.opf 写入错误")?;
         zip.write_all(opf.as_bytes())
-            .map_err(|e| format!("EPUB 导出失败：content.opf 写入错误: {e}"))?;
+            .ctx("EPUB 导出失败：content.opf 写入错误")?;
         zip.start_file("OEBPS/nav.xhtml", options)
-            .map_err(|e| format!("EPUB 导出失败：nav.xhtml 写入错误: {e}"))?;
+            .ctx("EPUB 导出失败：nav.xhtml 写入错误")?;
         zip.write_all(nav.as_bytes())
-            .map_err(|e| format!("EPUB 导出失败：nav.xhtml 写入错误: {e}"))?;
+            .ctx("EPUB 导出失败：nav.xhtml 写入错误")?;
 
         // 4) 章节 XHTML（标题转义 + 空行切段；单段超长按中文句读兜底切分）
         for (i, chapter) in chapters.iter().enumerate() {
@@ -224,16 +224,15 @@ fn build_epub_zip_bytes(
                 paragraphs.join("\n")
             );
             zip.start_file(format!("OEBPS/chapters/ch{i}.xhtml"), options)
-                .map_err(|e| format!("EPUB 导出失败：章节 {i} 写入错误: {e}"))?;
+                .ctx(&format!("EPUB 导出失败：章节 {i} 写入错误"))?;
             zip.write_all(xhtml.as_bytes())
-                .map_err(|e| format!("EPUB 导出失败：章节 {i} 写入错误: {e}"))?;
+                .ctx(&format!("EPUB 导出失败：章节 {i} 写入错误"))?;
             if let Some(report) = progress {
                 report(i + 1, chapters.len());
             }
         }
 
-        zip.finish()
-            .map_err(|e| format!("EPUB 导出失败：ZIP 收尾错误: {e}"))?;
+        zip.finish().ctx("EPUB 导出失败：ZIP 收尾错误")?;
     }
     Ok(cursor.into_inner())
 }
@@ -266,10 +265,10 @@ pub fn build_and_write_epub_with_meta(
             .ctx_sep("EPUB 导出失败", "：")?;
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("EPUB 导出失败：无法创建目录 {}: {e}", parent.display()))?;
+                .ctx(&format!("EPUB 导出失败：无法创建目录 {}", parent.display()))?;
         }
         crate::commands::fs::write_atomic_physical_bytes(target, &bytes)
-            .map_err(|e| format!("EPUB 导出失败：无法写入文件 {export_path}: {e}"))?;
+            .ctx(&format!("EPUB 导出失败：无法写入文件 {export_path}"))?;
     }
 
     Ok(EpubExportResult {
@@ -309,8 +308,8 @@ fn escape_xml(input: &str) -> String {
 /// 导出命令（与 export_novel_docx 同构，emit `epub-export-progress` 供进度条）。
 /// meta 可选：前端传入书籍标题/作者/语言/标识；缺省走默认（identifier 每次新 UUID）。
 #[tauri::command]
-pub async fn export_novel_epub(
-    app: AppHandle,
+pub async fn export_novel_epub<R: tauri::Runtime>(
+    app: AppHandle<R>,
     chapters: Vec<NovelChapter>,
     export_path: String,
     meta: Option<EpubMeta>,
@@ -319,7 +318,7 @@ pub async fn export_novel_epub(
         crate::app_lock::require_unlocked_async().await?;
         if !export_path.trim().is_empty() {
             crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)
-                .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+                .ctx_sep("EPUB 导出失败", "：")?;
         }
         let m = meta.unwrap_or(EpubMeta {
             title: None,
@@ -358,242 +357,5 @@ pub async fn export_novel_epub(
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Read;
-
-    fn chapters_fixture() -> Vec<NovelChapter> {
-        vec![
-            NovelChapter {
-                title: "第一章 开端".to_string(),
-                body: "雨停了。\n\n他推开门。\n\n光透了进来。".to_string(),
-            },
-            NovelChapter {
-                title: "第二章 真相".to_string(),
-                body: "他看见了 <真相> & 秘密。".to_string(),
-            },
-        ]
-    }
-
-    #[test]
-    fn epub_export_writes_valid_zip_with_mimetype_first() {
-        let dir = std::env::temp_dir().join(format!("niko-epub-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("out.epub");
-        let result = build_and_write_epub(&chapters_fixture(), path.to_str().unwrap()).unwrap();
-        assert!(result.success);
-        assert_eq!(result.chapter_count, 2);
-
-        // 回读 ZIP：mimetype 必须是首条目且 stored
-        let file = std::fs::File::open(&path).unwrap();
-        let mut zip = zip::ZipArchive::new(file).unwrap();
-        assert_eq!(zip.len(), 6); // mimetype + container + opf + nav + 2 章
-        let mut names: Vec<String> = zip
-            .file_names()
-            .map(|res| res.unwrap().into_owned())
-            .collect();
-        assert_eq!(names[0], "mimetype");
-        assert_eq!(
-            zip.by_index(0).unwrap().compression(),
-            zip::CompressionMethod::Stored
-        );
-        let mut mt = String::new();
-        zip.by_name("mimetype")
-            .unwrap()
-            .read_to_string(&mut mt)
-            .unwrap();
-        assert_eq!(mt, "application/epub+zip");
-
-        // container.xml 指向 content.opf
-        let mut container = String::new();
-        zip.by_name("META-INF/container.xml")
-            .unwrap()
-            .read_to_string(&mut container)
-            .unwrap();
-        assert!(container.contains("OEBPS/content.opf"));
-
-        // nav.xhtml 存在且 manifest 声明 properties="nav"（EPUB3 规范）
-        let mut nav = String::new();
-        zip.by_name("OEBPS/nav.xhtml")
-            .unwrap()
-            .read_to_string(&mut nav)
-            .unwrap();
-        assert!(nav.contains("epub:type=\"toc\""));
-        assert!(nav.contains("chapters/ch0.xhtml"));
-        let mut opf = String::new();
-        zip.by_name("OEBPS/content.opf")
-            .unwrap()
-            .read_to_string(&mut opf)
-            .unwrap();
-        assert!(opf.contains("properties=\"nav\""));
-
-        // 章节 XHTML：标题转义 + 段落切分
-        let mut ch1 = String::new();
-        zip.by_name("OEBPS/chapters/ch0.xhtml")
-            .unwrap()
-            .read_to_string(&mut ch1)
-            .unwrap();
-        assert!(ch1.contains("<h1>第一章 开端</h1>"));
-        assert!(ch1.contains("<p>雨停了。</p>"));
-        let mut ch2 = String::new();
-        zip.by_name("OEBPS/chapters/ch1.xhtml")
-            .unwrap()
-            .read_to_string(&mut ch2)
-            .unwrap();
-        assert!(ch2.contains("&lt;真相&gt; &amp; 秘密"));
-        names.clear();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn epub_export_rejects_empty_chapters() {
-        let err = build_and_write_epub(&[], "unused.epub").unwrap_err();
-        assert!(err.contains("章节列表为空"));
-    }
-
-    #[test]
-    fn epub_export_default_identifier_is_unique_per_run() {
-        // 缺省 identifier 每次生成新 UUID v4：同一作者多次导出不撞号（编辑 E4）。
-        let dir = std::env::temp_dir().join(format!("niko-epub-uuid-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p1 = dir.join("a.epub");
-        let p2 = dir.join("b.epub");
-        build_and_write_epub(&chapters_fixture(), p1.to_str().unwrap()).unwrap();
-        build_and_write_epub(&chapters_fixture(), p2.to_str().unwrap()).unwrap();
-        let read_opf = |p: &std::path::Path| -> String {
-            let file = std::fs::File::open(p).unwrap();
-            let mut zip = zip::ZipArchive::new(file).unwrap();
-            let mut opf = String::new();
-            zip.by_name("OEBPS/content.opf")
-                .unwrap()
-                .read_to_string(&mut opf)
-                .unwrap();
-            opf
-        };
-        let opf1 = read_opf(&p1);
-        let opf2 = read_opf(&p2);
-        assert!(
-            !opf1.contains("niko-buddy-export"),
-            "默认 identifier 不再是固定字符串"
-        );
-        assert_ne!(opf1, opf2, "两次默认导出 identifier 必须不同");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn epub_export_reports_per_chapter_progress() {
-        // P1-11：构建侧按章上报 (1..=n, n)，None 时不报。
-        let dir = std::env::temp_dir().join(format!("niko-epub-progress-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("progress.epub");
-        let meta = EpubMeta {
-            title: None,
-            author: None,
-            language: None,
-            identifier: None,
-        };
-        let seen = std::cell::RefCell::new(Vec::new());
-        build_and_write_epub_with_meta(
-            &chapters_fixture(),
-            path.to_str().unwrap(),
-            &meta,
-            Some(&|current: usize, total: usize| {
-                seen.borrow_mut().push((current, total));
-            }),
-        )
-        .unwrap();
-        let chapters = chapters_fixture();
-        let expected: Vec<(usize, usize)> =
-            (1..=chapters.len()).map(|i| (i, chapters.len())).collect();
-        assert_eq!(*seen.borrow(), expected);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn epub_export_with_meta_injects_title_author_language() {
-        let dir = std::env::temp_dir().join(format!("niko-epub-meta-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("meta.epub");
-        let meta = EpubMeta {
-            title: Some("测试书名".to_string()),
-            author: Some("测试作者".to_string()),
-            language: Some("zh-TW".to_string()),
-            identifier: Some("urn:uuid:fixed-test-id".to_string()),
-        };
-        build_and_write_epub_with_meta(&chapters_fixture(), path.to_str().unwrap(), &meta, None)
-            .unwrap();
-        let file = std::fs::File::open(&path).unwrap();
-        let mut zip = zip::ZipArchive::new(file).unwrap();
-        let mut opf = String::new();
-        zip.by_name("OEBPS/content.opf")
-            .unwrap()
-            .read_to_string(&mut opf)
-            .unwrap();
-        assert!(opf.contains("<dc:title>测试书名</dc:title>"));
-        assert!(opf.contains("<dc:creator>测试作者</dc:creator>"));
-        assert!(opf.contains("<dc:language>zh-TW</dc:language>"));
-        assert!(opf.contains("urn:uuid:fixed-test-id"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn escape_xml_strips_illegal_xml10_control_chars_and_escapes_apostrophe() {
-        let raw = "A\x00B\x08C\tD\nE\x0BF\x0CG\rH\x1FI\u{FFFE}J\u{FFFF}K 'single' & <tag> \"q\"";
-        let escaped = escape_xml(raw);
-        assert_eq!(
-            escaped,
-            "ABC\tD\nEFG\rHIJK &apos;single&apos; &amp; &lt;tag&gt; &quot;q&quot;"
-        );
-    }
-
-    #[test]
-    fn epub_export_rejects_data_section_targets() {
-        let base = std::env::temp_dir().join(format!("niko-epub-guard-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let project = base.join("book-proj");
-        std::fs::create_dir_all(project.join(".novel")).unwrap();
-
-        for bad in [
-            project.join("QM/book.epub").to_string_lossy().to_string(),
-            project.join("wiki/book.epub").to_string_lossy().to_string(),
-            project
-                .join("backups/book.epub")
-                .to_string_lossy()
-                .to_string(),
-            ".novel/book.epub".to_string(),
-            ".niko-buddy/book.epub".to_string(),
-            "../escape.epub".to_string(),
-        ] {
-            assert!(
-                build_and_write_epub(&chapters_fixture(), &bad).is_err(),
-                "expected epub export to reject {bad:?}"
-            );
-        }
-
-        // 项目外合法目录（如 wiki/book.epub）应放行并成功写入
-        let ext_wiki = base.join("wiki");
-        std::fs::create_dir_all(&ext_wiki).unwrap();
-        let ok_path = ext_wiki.join("book.epub");
-        let res = build_and_write_epub(&chapters_fixture(), ok_path.to_str().unwrap())
-            .expect("项目外 wiki/book.epub 应放行");
-        assert!(res.success);
-        assert!(ok_path.is_file());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn epub_export_enforces_fs_scope() {
-        let base = std::env::temp_dir().join(format!("niko-epub-scope-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let unscoped_target = base.join("unscoped.epub");
-
-        let err = crate::fs_scope::with_test_scope_override(true, None, || {
-            build_and_write_epub(&chapters_fixture(), &unscoped_target.to_string_lossy())
-        })
-        .expect_err("unscoped epub target must fail fs_scope");
-        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
-        assert!(!unscoped_target.exists());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
+#[path = "epub_export_tests.rs"]
+mod tests;

@@ -2,7 +2,7 @@ use super::*;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-static CANCEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static CANCEL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
 fn import_strategy_accepts_camel_and_legacy_kebab() {

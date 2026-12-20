@@ -912,3 +912,368 @@ fn full_import_rolls_back_committed_projects_when_global_commit_fails() {
         "global commit failure must remove newly extracted project files"
     );
 }
+
+#[test]
+fn covers_tap_verify_stream_peek_collect_and_parse_manifest_branches() {
+    use super::super::backup::{
+        BackupManifest, ImportParams, ImportStrategy, ProjectBackupInfo, ProjectRestoreInfo,
+    };
+
+    // Sha256WriteTap write + flush + finish_hex
+    let mut out = Vec::new();
+    let hex_digest = {
+        let mut tap = Sha256WriteTap::new(&mut out);
+        tap.write_all(b"hello-tap").unwrap();
+        tap.flush().unwrap();
+        tap.finish_hex()
+    };
+    assert_eq!(out, b"hello-tap");
+    assert_eq!(hex_digest, sha256_hex(b"hello-tap"));
+
+    // verify_entry_sha256: None / missing / mismatch / case-insensitive match
+    verify_entry_sha256(None, "a", "x").unwrap();
+    let mut hashes = BTreeMap::new();
+    hashes.insert("a".to_string(), hex_digest.to_ascii_uppercase());
+    verify_entry_sha256(Some(&hashes), "a", &hex_digest).unwrap();
+    assert!(verify_entry_sha256(Some(&hashes), "missing", &hex_digest)
+        .unwrap_err()
+        .contains("未在 manifest.entry_sha256 中声明"));
+    assert!(verify_entry_sha256(Some(&hashes), "a", &"0".repeat(64))
+        .unwrap_err()
+        .contains("完整性校验失败"));
+
+    // stream_file_to_zip_bounded: missing / ok / total limit
+    let dir = TempDir::new("stream-bounded");
+    let src_file = dir.join("item.txt");
+    fs::write(&src_file, b"payload").unwrap();
+    let zip_path = dir.join("out.zip");
+    let mut zw = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut total = 0u64;
+    let mut map = BTreeMap::new();
+    assert!(stream_file_to_zip_bounded(
+        &mut zw,
+        opts,
+        &dir.join("nope"),
+        "n",
+        &mut total,
+        &mut map
+    )
+    .unwrap_err()
+    .contains("打开文件失败"));
+    stream_file_to_zip_bounded(&mut zw, opts, &src_file, "ok.txt", &mut total, &mut map).unwrap();
+    assert_eq!(
+        map.get("ok.txt").map(String::as_str),
+        Some(sha256_hex(b"payload").as_str())
+    );
+    let mut full_total = super::super::backup::MAX_BACKUP_TOTAL_BYTES;
+    assert!(stream_file_to_zip_bounded(
+        &mut zw,
+        opts,
+        &src_file,
+        "big.txt",
+        &mut full_total,
+        &mut map
+    )
+    .unwrap_err()
+    .contains("总大小超过安全上限"));
+    zw.finish().unwrap();
+
+    // peek_import_target_paths + collect_restore_targets + parse_import_manifest
+    let manifest_zip = dir.join("manifest.zip");
+    let m_json = serde_json::json!({
+        "backup_version": 2,
+        "credentials_included": false,
+        "app_version": "2.49.0",
+        "created_at": "2026-12-20T00:00:00Z",
+        "projects": [
+            { "id": "p1", "path": "/tmp/p1", "name": "One" },
+            { "id": "p2", "path": "/tmp/p2", "name": "Two" }
+        ]
+    })
+    .to_string();
+    create_zip(&manifest_zip, &[], &[("manifest.json", m_json.as_bytes())]);
+
+    let full_params = ImportParams {
+        zip_path: manifest_zip.to_string_lossy().to_string(),
+        strategy: ImportStrategy::Full,
+        projects: Some(vec![
+            ProjectRestoreInfo {
+                id: "p1".into(),
+                target_path: "  /tmp/p1  ".into(),
+            },
+            ProjectRestoreInfo {
+                id: "blank".into(),
+                target_path: "   ".into(),
+            },
+        ]),
+        allow_legacy_unverified: false,
+    };
+    assert_eq!(
+        peek_import_target_paths(&full_params),
+        vec!["/tmp/p1", "/tmp/p2"]
+    );
+
+    let m_projects = vec![ProjectBackupInfo {
+        id: "p1".into(),
+        path: "/m/p1".into(),
+        name: "ManifestOne".into(),
+    }];
+    assert_eq!(collect_restore_targets(&full_params, &m_projects).len(), 1);
+    let sel_params = ImportParams {
+        zip_path: String::new(),
+        strategy: ImportStrategy::Selective,
+        projects: Some(vec![
+            ProjectRestoreInfo {
+                id: "p1".into(),
+                target_path: "/t/p1".into(),
+            },
+            ProjectRestoreInfo {
+                id: "unknown".into(),
+                target_path: "/t/u".into(),
+            },
+        ]),
+        allow_legacy_unverified: false,
+    };
+    let sel = collect_restore_targets(&sel_params, &m_projects);
+    assert_eq!(sel[0].2, "ManifestOne");
+    assert_eq!(sel[1].2, "已恢复项目");
+    let global_params = ImportParams {
+        zip_path: String::new(),
+        strategy: ImportStrategy::GlobalOnly,
+        projects: None,
+        allow_legacy_unverified: false,
+    };
+    assert!(collect_restore_targets(&global_params, &m_projects).is_empty());
+
+    let mut warns = Vec::new();
+    assert!(parse_import_manifest(None, &mut warns).is_err());
+    assert!(parse_import_manifest(Some(b"{bad".to_vec()), &mut warns).is_err());
+    let parsed: BackupManifest =
+        parse_import_manifest(Some(m_json.into_bytes()), &mut warns).unwrap();
+    assert_eq!(parsed.backup_version, 2);
+    assert!(warns.iter().any(|w| w.contains("可能不兼容")));
+}
+
+#[test]
+fn covers_integrity_sanitize_global_backup_journal_and_two_phase_rollback() {
+    let dir = TempDir::new("stage-cov-2");
+    let live = dir.join("live");
+    fs::create_dir_all(&live).unwrap();
+
+    // 1. stage_zip_entries_to_dir_with_integrity: 缺声明、sha 不匹配、jsonl 脱敏、非法 json 清理
+    let zip_path = dir.join("integrity.zip");
+    let good_jsonl = b"{\"ok\":1}\n";
+    let bad_json = b"{broken";
+    create_zip(
+        &zip_path,
+        &[],
+        &[
+            ("a.txt", b"aaa"),
+            ("projects/p1/.novel/events.jsonl", good_jsonl),
+            ("projects/p1/.novel/status.json", bad_json),
+        ],
+    );
+    let mut archive = open_zip(&zip_path);
+    let empty_hashes = BTreeMap::new();
+    let err_undecl = stage_zip_entries_to_dir_with_integrity(
+        &mut archive,
+        &[("a.txt".into(), live.join("a.txt"), false)],
+        &live,
+        &dir.join("st-undecl"),
+        1024,
+        4096,
+        Some(&empty_hashes),
+    )
+    .unwrap_err();
+    assert!(err_undecl.contains("未在 manifest.entry_sha256 中声明"));
+
+    let mut wrong_hashes = BTreeMap::new();
+    wrong_hashes.insert("a.txt".into(), "0".repeat(64));
+    let err_mismatch = stage_zip_entries_to_dir_with_integrity(
+        &mut archive,
+        &[("a.txt".into(), live.join("a.txt"), false)],
+        &live,
+        &dir.join("st-mm"),
+        1024,
+        4096,
+        Some(&wrong_hashes),
+    )
+    .unwrap_err();
+    assert!(err_mismatch.contains("完整性校验失败"));
+
+    let staged_jsonl = stage_zip_entries_to_dir_with_integrity(
+        &mut archive,
+        &[(
+            "projects/p1/.novel/events.jsonl".into(),
+            live.join(".novel/events.jsonl"),
+            false,
+        )],
+        &live,
+        &dir.join("st-jsonl"),
+        1024,
+        4096,
+        None,
+    )
+    .expect("valid jsonl sanitized");
+    assert_eq!(staged_jsonl.len(), 1);
+
+    let err_bad_json = stage_zip_entries_to_dir_with_integrity(
+        &mut archive,
+        &[(
+            "projects/p1/.novel/status.json".into(),
+            live.join(".novel/status.json"),
+            false,
+        )],
+        &live,
+        &dir.join("st-bad-json"),
+        1024,
+        4096,
+        None,
+    )
+    .unwrap_err();
+    assert!(!dir.join("st-bad-json/.novel/status.json").exists());
+    assert!(!err_bad_json.is_empty());
+
+    // 2. stage_global_backup_data_with_integrity: 非对象/非法 JSON/剥离 proxyConfig
+    let g_bad_type = dir.join("g-bad-type.zip");
+    create_zip(&g_bad_type, &[], &[("global/app-state.json", b"[1,2]")]);
+    let mut ag = open_zip(&g_bad_type);
+    assert!(stage_global_backup_data_with_integrity(&mut ag, None)
+        .err()
+        .expect("non-object app-state must fail")
+        .contains("应为 JSON 对象"));
+
+    let g_bad_json = dir.join("g-bad-json.zip");
+    create_zip(
+        &g_bad_json,
+        &[],
+        &[("global/local-storage.json", b"{not-json")],
+    );
+    let mut ag2 = open_zip(&g_bad_json);
+    assert!(stage_global_backup_data_with_integrity(&mut ag2, None)
+        .err()
+        .expect("invalid local-storage json must fail")
+        .contains("解析 local-storage.json 失败"));
+
+    let g_ok = dir.join("g-ok.zip");
+    create_zip(
+        &g_ok,
+        &[],
+        &[
+            (
+                "global/app-state.json",
+                br#"{"proxyConfig":{"x":1},"proxy_config":{"y":2},"k":"v"}"#,
+            ),
+            (
+                "global/local-storage.json",
+                br#"{"proxyConfig":1,"proxy_config":2,"ui":"light"}"#,
+            ),
+        ],
+    );
+    let mut ag3 = open_zip(&g_ok);
+    let prepared = stage_global_backup_data_with_integrity(&mut ag3, None).unwrap();
+    assert!(prepared.app_state.unwrap().get("proxyConfig").is_none());
+    assert!(prepared
+        .local_storage_data
+        .unwrap()
+        .get("proxy_config")
+        .is_none());
+
+    // 3. CommittedProjectJournal::rollback_and_cleanup 错误分支与保留路径
+    let j_root = dir.join("j-root");
+    let j_dir_as_file = dir.join("dir-cannot-unlink");
+    fs::create_dir_all(&j_root).unwrap();
+    fs::create_dir_all(&j_dir_as_file).unwrap();
+    let j_missing_bak = dir.join("missing.bak");
+    let failing_journal = CommittedProjectJournal {
+        staging_root: j_root.clone(),
+        backups: vec![(dir.join("live-dest"), j_missing_bak.clone())],
+        created_files: vec![j_dir_as_file.clone(), dir.join("already-gone")],
+    };
+    let preserved = failing_journal.rollback_and_cleanup().unwrap_err();
+    assert!(preserved.contains(&j_dir_as_file));
+    assert!(preserved.contains(&j_missing_bak));
+
+    // 4. restore_projects_from_zip (非原子 + 两阶段原子暂存失败/提交失败/回滚)
+    let multi_zip = dir.join("multi.zip");
+    create_zip(
+        &multi_zip,
+        &[],
+        &[
+            ("projects/p1/QM/ch1.md", b"NEW-P1"),
+            ("projects/p2/QM/ch1.md", b"NEW-P2"),
+            ("projects/p3/QM/ch1.md", b"NEW-P3"),
+        ],
+    );
+    let p1 = dir.join("p1");
+    let p2 = dir.join("p2");
+    let p3 = dir.join("p3");
+    fs::create_dir_all(p1.join("QM")).unwrap();
+    fs::create_dir_all(p2.join("QM")).unwrap();
+    fs::create_dir_all(p3.join("QM")).unwrap();
+    fs::write(p1.join("QM/ch1.md"), b"ORIG-P1").unwrap();
+    // p2/QM/ch1.md 为目录，触发 Phase 2 提交失败与 p1 回滚
+    fs::create_dir_all(p2.join("QM/ch1.md")).unwrap();
+
+    let targets = vec![
+        ("p1".into(), p1.to_string_lossy().to_string(), "P1".into()),
+        ("p2".into(), p2.to_string_lossy().to_string(), "P2".into()),
+        ("p3".into(), p3.to_string_lossy().to_string(), "P3".into()),
+    ];
+    let mut am = open_zip(&multi_zip);
+    let (rb_results, _, rb_journals) =
+        restore_projects_from_zip(&mut am, &targets, None, true, &|_| {}).unwrap();
+    assert!(rb_journals.is_empty());
+    assert!(rb_results.iter().all(|r| !r.success));
+    assert_eq!(fs::read_to_string(p1.join("QM/ch1.md")).unwrap(), "ORIG-P1");
+
+    // 非原子模式：p2 失败但 p1 成功
+    let (non_atomic, _, _) =
+        restore_projects_from_zip(&mut am, &targets[..2], None, false, &|_| {}).unwrap();
+    assert!(non_atomic[0].success);
+    assert!(!non_atomic[1].success);
+
+    // Phase 1 校验失败分支（expected_hashes 不匹配）
+    let (stage_fail, _, _) =
+        restore_projects_from_zip(&mut am, &targets[..2], Some(&empty_hashes), true, &|_| {})
+            .unwrap();
+    assert!(stage_fail.iter().all(|r| !r.success));
+    assert!(stage_fail[1]
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("整体中止"));
+
+    // prepare_project_staging_from_zip: 无匹配前缀 -> Ok(None)
+    assert!(
+        prepare_project_staging_from_zip(&mut am, "projects/none/", &p1, None)
+            .unwrap()
+            .is_none()
+    );
+
+    // rollback_failed_commit_batch: 含 failed_preserved 与失败 journal
+    let j_fail2 = CommittedProjectJournal {
+        staging_root: dir.join("j2"),
+        backups: vec![(dir.join("l2"), dir.join("m2.bak"))],
+        created_files: vec![],
+    };
+    let batch_res = rollback_failed_commit_batch(
+        &targets[..2],
+        &[],
+        &[j_fail2],
+        1,
+        "boom".into(),
+        &[dir.join("kept.bak")],
+    );
+    assert!(batch_res[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("部分备份保留于"));
+    assert!(batch_res[1]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("保留备份路径"));
+}

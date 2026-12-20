@@ -50,18 +50,13 @@ use super::antigravity_acp_session::{
 #[cfg(test)]
 use super::antigravity_acp_session::{load_session_on_container, new_session_on_container};
 use super::antigravity_acp_types::{
-    AcpEventTarget, AcpExtraMcpServerSpec, PendingPermissionEntry, PendingPermissionMap,
-    AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
+    emit_acp_event, AcpEventTarget, AcpExtraMcpServerSpec, PendingPermissionEntry,
+    PendingPermissionMap, AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
 };
 use crate::err_ctx::OptionCtxExt;
 #[cfg(not(test))]
 use crate::err_ctx::ResultCtxExt;
 use crate::mcp_server::McpServerHandle;
-
-fn emit_acp_runtime_event<R: tauri::Runtime>(app: &AppHandle<R>, payload: Value) {
-    use tauri::Emitter;
-    let _ = app.emit("antigravity-acp:event", payload);
-}
 
 // Re-export crate-internal & runtime surface so internal callers (`lib.rs`,
 // `antigravity_acp_resilience.rs`, `antigravity_subagent.rs`, `writer_plugin.rs`)
@@ -166,8 +161,8 @@ fn record_connected_slot_state(
 }
 
 #[tauri::command]
-pub async fn antigravity_acp_connect(
-    app: AppHandle,
+pub async fn antigravity_acp_connect<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     cwd: Option<String>,
     enable_http_mcp: Option<bool>,
@@ -178,9 +173,10 @@ pub async fn antigravity_acp_connect(
         let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
         let http_mcp = enable_http_mcp.unwrap_or(false);
         let effective_cwd = resolve_validated_connect_cwd(cwd).await?;
+        let event_target = AcpEventTarget::from_app_handle(app);
 
         let (effective_cwd_str, parent_code_repo_warning) = spawn_and_initialize_slot_connection(
-            &app,
+            &event_target,
             &state,
             target_slot,
             &effective_cwd,
@@ -213,7 +209,7 @@ pub async fn antigravity_acp_disconnect<R: tauri::Runtime>(
             Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
             None => None,
         };
-        let emit_fn = |payload: Value| emit_acp_runtime_event(&app, payload);
+        let emit_fn = |payload: Value| emit_acp_event(&app, payload);
         disconnect_inner_with_emitter(&state, target_slot, Some(&emit_fn)).await;
         Ok(())
     })
@@ -404,8 +400,8 @@ async fn prompt_cmd_inner(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn antigravity_acp_new_session(
-    app: AppHandle,
+pub async fn antigravity_acp_new_session<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     mcp_handle: State<'_, McpServerHandle>,
     cwd: String,
@@ -432,9 +428,9 @@ pub async fn antigravity_acp_new_session(
         )
         .await?;
 
-        ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
+        let event_target = AcpEventTarget::from_app_handle(app);
+        ensure_slot_connected_for_session(&event_target, &state, target_slot, &trimmed_cwd).await?;
         let container = state.slot_container(target_slot);
-        let event_target = AcpEventTarget::App(app);
 
         new_session_on_container_with_extra_mcp(
             &state,
@@ -455,8 +451,8 @@ pub async fn antigravity_acp_new_session(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn antigravity_acp_load_session(
-    app: AppHandle,
+pub async fn antigravity_acp_load_session<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     mcp_handle: State<'_, McpServerHandle>,
     session_id: String,
@@ -480,9 +476,9 @@ pub async fn antigravity_acp_load_session(
             )
             .await?;
 
-        ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
+        let event_target = AcpEventTarget::from_app_handle(app);
+        ensure_slot_connected_for_session(&event_target, &state, target_slot, &trimmed_cwd).await?;
         let container = state.slot_container(target_slot);
-        let event_target = AcpEventTarget::App(app);
 
         load_session_on_container_with_extra_mcp(
             &state,
@@ -503,8 +499,8 @@ pub async fn antigravity_acp_load_session(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn antigravity_acp_prompt(
-    app: AppHandle,
+pub async fn antigravity_acp_prompt<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     mcp_handle: State<'_, McpServerHandle>,
     session_id: String,
@@ -515,7 +511,7 @@ pub async fn antigravity_acp_prompt(
 ) -> Result<AcpPromptResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_prompt", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let event_target = AcpEventTarget::App(app);
+        let event_target = AcpEventTarget::from_app_handle(app);
         prompt_cmd_inner(
             &state,
             &mcp_handle,
@@ -600,7 +596,7 @@ pub async fn antigravity_acp_cancel<R: tauri::Runtime>(
         // Cancel ONLY outstanding permission prompts belonging to `sid` (never touching other live slots).
         let drained = drain_session_permissions(&pending_perms, &stdin, &sid).await;
         for item in drained {
-            emit_acp_runtime_event(
+            emit_acp_event(
                 &app,
                 build_permission_resolved_event(
                     &item.request_id,
@@ -817,7 +813,7 @@ pub async fn antigravity_acp_respond_permission<R: tauri::Runtime>(
             }
         }
 
-        emit_acp_runtime_event(
+        emit_acp_event(
             &app,
             build_permission_resolved_event(
                 &req_key,

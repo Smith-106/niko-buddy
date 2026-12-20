@@ -105,7 +105,10 @@ pub(crate) async fn find_agy_command() -> Result<PathBuf, String> {
     )
 }
 
-async fn probe_agy_version(path: &Path) -> Result<Option<String>, String> {
+async fn probe_agy_version_with_timeout(
+    path: &Path,
+    timeout: Duration,
+) -> Result<Option<String>, String> {
     let mut cmd = Command::new(path);
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
@@ -116,8 +119,7 @@ async fn probe_agy_version(path: &Path) -> Result<Option<String>, String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let output =
-        tokio::time::timeout(Duration::from_secs(VERSION_TIMEOUT_SECS), cmd.output()).await;
+    let output = tokio::time::timeout(timeout, cmd.output()).await;
     match output {
         Ok(Ok(out)) if out.status.success() => {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -134,9 +136,14 @@ async fn probe_agy_version(path: &Path) -> Result<Option<String>, String> {
         Ok(Ok(out)) => Err(format!("`agy --version` exited with {}", out.status)),
         Ok(Err(e)) => Err(format!("Failed to spawn `agy`: {e}")),
         Err(_) => Err(format!(
-            "`agy --version` timed out after {VERSION_TIMEOUT_SECS}s"
+            "`agy --version` timed out after {}s",
+            timeout.as_secs()
         )),
     }
+}
+
+async fn probe_agy_version(path: &Path) -> Result<Option<String>, String> {
+    probe_agy_version_with_timeout(path, Duration::from_secs(VERSION_TIMEOUT_SECS)).await
 }
 
 fn contains_ascii_word(haystack: &str, word: &str) -> bool {
@@ -277,6 +284,32 @@ async fn probe_agy_acp_supported(path: &Path) -> (bool, Option<String>) {
     probe_agy_acp_supported_with_timeout(path, Duration::from_secs(ACP_HELP_TIMEOUT_SECS)).await
 }
 
+async fn detect_agy_at_path(path: &Path) -> DetectResult {
+    let path_str = path.to_string_lossy().to_string();
+    let (version_res, (acp_supported, acp_error)) =
+        tokio::join!(probe_agy_version(path), probe_agy_acp_supported(path));
+    match version_res {
+        Ok(version) => DetectResult {
+            installed: true,
+            version,
+            path: Some(path_str),
+            fallback_path: None,
+            model: None,
+            error: acp_error,
+            acp_supported,
+        },
+        Err(err) => DetectResult {
+            installed: false,
+            version: None,
+            path: Some(path_str),
+            fallback_path: None,
+            model: None,
+            error: Some(err),
+            acp_supported: false,
+        },
+    }
+}
+
 pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
     let path = match find_agy_command().await {
         Ok(p) => p,
@@ -292,30 +325,7 @@ pub async fn do_antigravity_cli_detect() -> Result<DetectResult, String> {
             });
         }
     };
-
-    let path_str = path.to_string_lossy().to_string();
-    let (version_res, (acp_supported, acp_error)) =
-        tokio::join!(probe_agy_version(&path), probe_agy_acp_supported(&path));
-    match version_res {
-        Ok(version) => Ok(DetectResult {
-            installed: true,
-            version,
-            path: Some(path_str),
-            fallback_path: None,
-            model: None,
-            error: acp_error,
-            acp_supported,
-        }),
-        Err(err) => Ok(DetectResult {
-            installed: false,
-            version: None,
-            path: Some(path_str),
-            fallback_path: None,
-            model: None,
-            error: Some(err),
-            acp_supported: false,
-        }),
-    }
+    Ok(detect_agy_at_path(&path).await)
 }
 
 #[tauri::command]
@@ -328,126 +338,5 @@ pub async fn antigravity_cli_detect() -> Result<DetectResult, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn find_agy_in_home_resolves_default_installer_location() {
-        let dir =
-            std::env::temp_dir().join(format!("niko-agy-detect-test-{}", uuid::Uuid::new_v4()));
-        let bin_dir = dir.join(".gemini").join("antigravity").join("bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        #[cfg(windows)]
-        let expected = bin_dir.join("agy.exe");
-        #[cfg(not(windows))]
-        let expected = bin_dir.join("agy");
-        std::fs::write(&expected, b"stub").unwrap();
-
-        let found = find_agy_in_home(&dir);
-        assert_eq!(found.as_deref(), Some(expected.as_path()));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn find_agy_in_home_returns_none_when_missing() {
-        let dir =
-            std::env::temp_dir().join(format!("niko-agy-missing-test-{}", uuid::Uuid::new_v4()));
-        assert!(find_agy_in_home(&dir).is_none());
-    }
-
-    #[test]
-    fn parse_acp_help_supported_distinguishes_supported_and_unsupported_outputs() {
-        assert!(parse_acp_help_supported(
-            true,
-            "Usage: agy acp [options]\n  --process-per-session  Run per session",
-            ""
-        ));
-        assert!(parse_acp_help_supported(
-            true,
-            "",
-            "Starts the Agent Client Protocol server over stdio"
-        ));
-        assert!(parse_acp_help_supported(
-            true,
-            "Options:\n  --process-per-session",
-            ""
-        ));
-
-        assert!(!parse_acp_help_supported(false, "Usage: agy acp", ""));
-        assert!(!parse_acp_help_supported(true, "", ""));
-        assert!(!parse_acp_help_supported(true, "   \n\t ", ""));
-        assert!(!parse_acp_help_supported(
-            true,
-            "Error: unknown command 'acp'",
-            ""
-        ));
-        assert!(!parse_acp_help_supported(
-            true,
-            "",
-            "unrecognized subcommand: acp"
-        ));
-        assert!(!parse_acp_help_supported(
-            true,
-            "Usage: agy [command]\nCommands:\n  login\n  status\n  pacp-helper",
-            ""
-        ));
-    }
-
-    #[test]
-    fn def_w2_078_evaluate_acp_probe_output_preserves_diagnostics() {
-        let (ok, err) = evaluate_acp_probe_output(
-            true,
-            "exit code: 0",
-            "Usage: agy acp [options]\n  --process-per-session",
-            "",
-        );
-        assert!(ok);
-        assert!(err.is_none());
-
-        let (ok, err) = evaluate_acp_probe_output(false, "exit code: 2", "", "unknown flag --help");
-        assert!(!ok);
-        let msg = err.expect("non-zero exit should report diagnostic error");
-        assert!(msg.contains("exit code: 2"), "{msg}");
-        assert!(msg.contains("unknown flag --help"), "{msg}");
-
-        let (ok, err) = evaluate_acp_probe_output(true, "exit code: 0", "   \n", "");
-        assert!(!ok);
-        let msg = err.expect("empty output should report diagnostic error");
-        assert!(msg.contains("empty output"), "{msg}");
-
-        let (ok, err) =
-            evaluate_acp_probe_output(true, "exit code: 0", "Error: unknown command 'acp'", "");
-        assert!(!ok);
-        let msg = err.expect("unsupported output should report diagnostic error");
-        assert!(
-            msg.contains("did not advertise official ACP support"),
-            "{msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn def_w2_078_probe_acp_reports_spawn_error_and_timeout() {
-        let missing_bin =
-            std::env::temp_dir().join(format!("niko-missing-agy-{}", uuid::Uuid::new_v4()));
-        let (supported, err) =
-            probe_agy_acp_supported_with_timeout(&missing_bin, Duration::from_secs(2)).await;
-        assert!(!supported);
-        let spawn_msg = err.expect("spawn failure must carry diagnostic error");
-        assert!(
-            spawn_msg.contains("Failed to spawn `agy acp --help`"),
-            "{spawn_msg}"
-        );
-
-        let elapsed = tokio::time::timeout(
-            Duration::from_millis(1),
-            std::future::pending::<std::io::Result<std::process::Output>>(),
-        )
-        .await;
-        let (supported_to, timeout_err) =
-            classify_acp_probe_result(elapsed, Duration::from_secs(10));
-        assert!(!supported_to);
-        let timeout_msg = timeout_err.expect("timeout must carry diagnostic error");
-        assert!(timeout_msg.contains("timed out after 10s"), "{timeout_msg}");
-    }
-}
+#[path = "antigravity_cli_tests.rs"]
+mod tests;

@@ -942,3 +942,124 @@ fn verify_rollback_target_removed_covers_missing_existing_and_unix_error() {
         );
     }
 }
+
+#[test]
+fn wave2a_copy_and_delete_edge_branches() {
+    let dir = TempDir::new("wave2a-transfer");
+    let src_file = dir.join("src.txt");
+    fs::write(&src_file, "alpha").expect("write src");
+
+    // 1) copy_file: 源为目录 / 源缺失 / exclusive 目标已存在普通文件 / exclusive 目标是目录 / overwrite 父路径是文件。
+    let src_dir = dir.join("src_dir");
+    fs::create_dir_all(&src_dir).expect("mkdir src_dir");
+    let dir_err = do_copy_file(
+        &src_dir.to_string_lossy(),
+        &dir.join("out.txt").to_string_lossy(),
+        false,
+    )
+    .expect_err("copying dir as file must fail");
+    #[cfg(unix)]
+    assert!(dir_err.contains("is a directory"), "{dir_err}");
+    #[cfg(windows)]
+    assert!(
+        dir_err.contains("is a directory") || dir_err.contains("Failed to read copy source"),
+        "{dir_err}"
+    );
+
+    assert!(do_copy_file(
+        &dir.join("missing.txt").to_string_lossy(),
+        &dir.join("out.txt").to_string_lossy(),
+        false
+    )
+    .expect_err("missing src must fail")
+    .contains("Failed to read copy source"));
+
+    let existing_dest = dir.join("existing.txt");
+    fs::write(&existing_dest, "keep").expect("write existing");
+    do_copy_file(
+        &src_file.to_string_lossy(),
+        &existing_dest.to_string_lossy(),
+        true,
+    )
+    .expect("exclusive copy to existing file should succeed as no-op");
+    assert_eq!(fs::read_to_string(&existing_dest).unwrap(), "keep");
+
+    let dest_dir = dir.join("dest_is_dir");
+    fs::create_dir_all(&dest_dir).expect("mkdir dest_is_dir");
+    assert!(do_copy_file(
+        &src_file.to_string_lossy(),
+        &dest_dir.to_string_lossy(),
+        true
+    )
+    .expect_err("exclusive copy to dir must fail")
+    .contains("not a regular file"));
+
+    let file_as_parent = dir.join("blocker");
+    fs::write(&file_as_parent, "x").expect("write blocker");
+    let under_blocker = file_as_parent.join("child.txt");
+    let err_overwrite_parent = do_copy_file(
+        &src_file.to_string_lossy(),
+        &under_blocker.to_string_lossy(),
+        false,
+    )
+    .expect_err("overwrite under file must fail");
+    assert!(!err_overwrite_parent.is_empty());
+    let err_excl_parent = do_copy_file(
+        &src_file.to_string_lossy(),
+        &under_blocker.to_string_lossy(),
+        true,
+    )
+    .expect_err("exclusive under file must fail");
+    assert!(!err_excl_parent.is_empty());
+
+    // 2) copy_directory: 源是普通文件 / 目标位于源内部 / 跳过 dotfile 与 symlink。
+    let err_not_dir = do_copy_directory(
+        &src_file.to_string_lossy(),
+        &dir.join("copy_out").to_string_lossy(),
+    )
+    .expect_err("copy_directory on file must fail");
+    assert!(err_not_dir.contains("not a directory"), "{err_not_dir}");
+
+    let err_into_self = do_copy_directory(
+        &src_dir.to_string_lossy(),
+        &src_dir.join("nested").to_string_lossy(),
+    )
+    .expect_err("copy into self must fail");
+    assert!(err_into_self.contains("into itself"), "{err_into_self}");
+
+    fs::write(src_dir.join(".ignored"), "skip").expect("write dotfile");
+    fs::write(src_dir.join("real.md"), "ok").expect("write real");
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(&src_file, src_dir.join("sym.md"));
+    }
+    let copy_dest = dir.join("copied_dir");
+    let copied = do_copy_directory(&src_dir.to_string_lossy(), &copy_dest.to_string_lossy())
+        .expect("copy_directory ok");
+    assert_eq!(copied.len(), 1);
+    assert!(copy_dest.join("real.md").is_file());
+    assert!(!copy_dest.join(".ignored").exists());
+
+    // 3) delete_path_locked_with_retries: 不存在目标报错；删除目录与普通文件。
+    let err_del_missing = delete_path_locked_with_retries(&dir.join("nope.txt"), "nope.txt")
+        .expect_err("missing delete must fail");
+    assert!(
+        err_del_missing.contains("Failed to delete"),
+        "{err_del_missing}"
+    );
+
+    let del_dir = dir.join("to_remove_dir");
+    fs::create_dir_all(&del_dir).expect("mkdir del_dir");
+    fs::write(del_dir.join("a.txt"), "a").expect("write a");
+    delete_path_locked_with_retries(&del_dir, "to_remove_dir").expect("delete dir ok");
+    assert!(!del_dir.exists());
+
+    let del_file = dir.join("to_remove.txt");
+    fs::write(&del_file, "bye").expect("write del_file");
+    delete_path_locked_with_retries(&del_file, "to_remove.txt").expect("delete file ok");
+    assert!(!del_file.exists());
+
+    // 4) resolve_copy_dest_path 对未创建多层子目录正常解析。
+    let resolved = resolve_copy_dest_path(&dir.join("new_a").join("new_b")).expect("resolve ok");
+    assert!(resolved.ends_with("new_b"));
+}

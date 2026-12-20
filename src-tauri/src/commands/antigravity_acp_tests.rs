@@ -4486,3 +4486,387 @@ async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() 
     responder.abort();
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn wave2b_event_target_poisoned_sink_emitter_and_stop_sync_kills_child() {
+    // 1) TestSink recovers cleanly from a poisoned Mutex.
+    let sink = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let sink_to_poison = Arc::clone(&sink);
+    let _ = std::panic::catch_unwind(move || {
+        let _guard = sink_to_poison.lock().unwrap();
+        panic!("intentional poison");
+    });
+    let target = AcpEventTarget::TestSink(Arc::clone(&sink));
+    target.emit(json!({ "kind": "poison_ok" }));
+    let recovered = sink
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0]["kind"], "poison_ok");
+
+    // 2) Emitter variant dispatches payloads to the supplied closure.
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let cap_clone = Arc::clone(&captured);
+    let emitter_target = AcpEventTarget::Emitter(Arc::new(move |payload| {
+        cap_clone.lock().unwrap().push(payload);
+    }));
+    emitter_target.emit(json!({ "kind": "emitter_ok" }));
+    assert_eq!(captured.lock().unwrap().len(), 1);
+
+    // 3) stop_sync terminates a live spawned child process (covers child.start_kill()).
+    let state = AntigravityAcpState::default();
+    let (stdin_w, _stdin_r) = tokio::io::duplex(1024);
+    #[cfg(windows)]
+    let child = tokio::process::Command::new("cmd")
+        .args(["/C", "ping -n 10 127.0.0.1 >nul"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn dummy windows child");
+    #[cfg(not(windows))]
+    let child = tokio::process::Command::new("sleep")
+        .arg("30")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn dummy unix child");
+
+    let container = state.slot_container(AcpRoleSlot::Writer);
+    let epoch = container.bump_epoch();
+    *container.conn.lock().await = Some(ActiveAcpConnection {
+        epoch,
+        child: Some(child),
+        stdin: Arc::new(Mutex::new(Box::new(stdin_w))),
+        next_id: AtomicU64::new(1),
+        pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+        pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+        binary_path: "/fake/agy".to_string(),
+        agent_name: None,
+        agent_version: None,
+        protocol_version: Some(1),
+        auth_methods: Vec::new(),
+        slots: HashMap::new(),
+        active_slot: AcpRoleSlot::Writer,
+        resetting_slots: Arc::new(std::sync::Mutex::new(HashSet::new())),
+        connect_cwd: None,
+        connect_parent_code_repo_warning: None,
+        http_mcp_enabled: false,
+        supports_http_mcp: None,
+        supports_load_session: None,
+        stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
+    });
+
+    state.stop_sync();
+    assert!(container.conn.lock().await.is_none());
+}
+
+#[test]
+fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+    use tauri::Manager;
+
+    struct ResetAppLockOnDrop;
+    impl Drop for ResetAppLockOnDrop {
+        fn drop(&mut self) {
+            crate::app_lock::__set_unlocked_for_test(false);
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _reset_lock = ResetAppLockOnDrop;
+
+    let temp_dir = std::env::temp_dir().join(format!("niko-acp-w2b-ipc-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+    let temp_str = temp_dir.to_string_lossy().to_string();
+
+    let (app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_connect,
+                antigravity_acp_new_session,
+                antigravity_acp_load_session,
+                antigravity_acp_prompt,
+                antigravity_acp_cancel,
+                antigravity_acp_set_config_option,
+                antigravity_acp_respond_permission,
+                antigravity_acp_disconnect,
+            ])
+    });
+
+    // 1) [app_lock] rejection on the 4 newly unblocked generic <R: Runtime> commands.
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime");
+        let app_handle = app.handle().clone();
+        let cwd_for_lock = temp_str.clone();
+        rt.block_on(async move {
+            let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+            let acp_state = app_handle.state::<AntigravityAcpState>();
+            let mcp_state = app_handle.state::<McpServerHandle>();
+
+            assert!(antigravity_acp_connect(
+                app_handle.clone(),
+                acp_state.clone(),
+                Some(cwd_for_lock.clone()),
+                Some(false),
+                None,
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+            assert!(antigravity_acp_new_session(
+                app_handle.clone(),
+                acp_state.clone(),
+                mcp_state.clone(),
+                cwd_for_lock.clone(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+            assert!(antigravity_acp_load_session(
+                app_handle.clone(),
+                acp_state.clone(),
+                mcp_state.clone(),
+                "s1".to_string(),
+                cwd_for_lock,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+            assert!(antigravity_acp_prompt(
+                app_handle.clone(),
+                acp_state,
+                mcp_state,
+                "s1".to_string(),
+                "hello".to_string(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+
+            // Also cover AcpEventTarget::from_app_handle + emit_acp_event under MockRuntime.
+            let target = AcpEventTarget::from_app_handle(app_handle.clone());
+            target.emit(json!({ "kind": "mock_runtime_emit" }));
+            emit_acp_event(&app_handle, json!({ "kind": "direct_emit" }));
+        });
+    }
+
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    // 2) Unlocked validation / disconnected paths on all 4 commands via IPC dispatch.
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({ "slot": "invalid" })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({ "cwd": "relative/not-abs", "slot": "writer" })
+    )
+    .is_err());
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_new_session",
+        json!({ "cwd": temp_str })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("not connected"));
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_new_session",
+        json!({ "cwd": temp_str, "slot": "invalid" })
+    )
+    .is_err());
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_load_session",
+        json!({ "sessionId": "s1", "cwd": temp_str })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("not connected"));
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_load_session",
+        json!({ "sessionId": "  ", "cwd": temp_str })
+    )
+    .is_err());
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_prompt",
+        json!({ "sessionId": "s1", "text": "hello" })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("not connected"));
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_prompt",
+        json!({ "sessionId": "s1", "text": "   " })
+    )
+    .is_err());
+
+    // 3) Connected IPC round-trips for new_session / load_session / prompt / cancel / respond_permission.
+    let rt = tokio::runtime::Runtime::new().expect("multi-thread runtime");
+    let _rt_guard = rt.enter();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let state_ref = app.state::<AntigravityAcpState>();
+    let (w_in, mut w_out, w_task) = rt.block_on(install_test_slot_connection(
+        &state_ref,
+        AcpRoleSlot::Writer,
+        "sess-init-ipc",
+        &temp_str,
+        Some(true),
+        None,
+        Arc::clone(&events),
+    ));
+
+    let responder = rt.spawn(async move {
+        let mut reader = BufReader::new(w_in);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+            if let Some(id) = msg.get("id").cloned() {
+                let reply = match method {
+                    "session/new" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "sessionId": "sess-new-ipc", "configOptions": [] }
+                    }),
+                    "session/load" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "sessionId": "sess-load-ipc", "configOptions": [] }
+                    }),
+                    "session/prompt" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "stopReason": "end_turn" }
+                    }),
+                    "session/set_config_option" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "ok": true }
+                    }),
+                    _ => {
+                        line.clear();
+                        continue;
+                    }
+                };
+                w_out
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                w_out.flush().await.unwrap();
+            }
+            line.clear();
+        }
+    });
+
+    let created = invoke_ipc_json(
+        &win,
+        "antigravity_acp_new_session",
+        json!({ "cwd": temp_str, "attachLocalMcp": false }),
+    )
+    .expect("ipc new_session ok");
+    assert_eq!(created["sessionId"], json!("sess-new-ipc"));
+
+    let loaded = invoke_ipc_json(
+        &win,
+        "antigravity_acp_load_session",
+        json!({ "sessionId": "sess-load-ipc", "cwd": temp_str, "attachLocalMcp": false }),
+    )
+    .expect("ipc load_session ok");
+    assert_eq!(loaded["sessionId"], json!("sess-load-ipc"));
+
+    let prompted = invoke_ipc_json(
+        &win,
+        "antigravity_acp_prompt",
+        json!({ "sessionId": "sess-load-ipc", "text": "draft a scene" }),
+    )
+    .expect("ipc prompt ok");
+    assert_eq!(prompted["stopReason"], json!("end_turn"));
+
+    // set_config_option with non-array configOptions returns Ok cleanly.
+    let cfg_no_opts = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "sess-load-ipc", "configId": "mode", "value": "fast" }),
+    )
+    .expect("set_config_option ok");
+    assert_eq!(cfg_no_opts["ok"], json!(true));
+
+    // cancel: explicit slot with mismatched sessionId errors; slot=None unmatched warns & returns Ok.
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "wrong-sess", "slot": "writer" })
+    )
+    .is_err());
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "ghost-sess" }),
+    )
+    .expect("unmatched cancel should be ignored cleanly");
+
+    // take_pending_permission_entry branches: trimmed key, unique raw n:/s:, ambiguous n:+s: fail-closed.
+    rt.block_on(async {
+        let perms: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+        let make_entry = |id: &str| PendingPermissionEntry {
+            rpc_id: json!(id),
+            info: parse_permission_request(id.to_string(), &json!({ "sessionId": "s" })),
+        };
+        {
+            let mut g = perms.lock().await;
+            g.insert("n:10".to_string(), make_entry("n:10"));
+            g.insert("n:20".to_string(), make_entry("n:20"));
+            g.insert("s:20".to_string(), make_entry("s:20"));
+            g.insert("s:30".to_string(), make_entry("s:30"));
+        }
+        // Ambiguous raw "20" fails closed.
+        assert!(take_pending_permission_entry(&perms, "20").await.is_none());
+        // Trimmed exact match "  n:10  " hits "n:10".
+        let (k1, _) = take_pending_permission_entry(&perms, "  n:10  ")
+            .await
+            .expect("trimmed exact match");
+        assert_eq!(k1, "n:10");
+        // Unique raw "30" matches "s:30".
+        let (k2, _) = take_pending_permission_entry(&perms, "30")
+            .await
+            .expect("unique raw match");
+        assert_eq!(k2, "s:30");
+    });
+
+    invoke_ipc_json(&win, "antigravity_acp_disconnect", json!({})).unwrap();
+    state_ref.stop_sync();
+    w_task.abort();
+    responder.abort();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

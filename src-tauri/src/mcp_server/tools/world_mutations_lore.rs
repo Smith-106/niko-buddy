@@ -1055,3 +1055,7 @@ impl crate::mcp_server::registry::McpTool for WorkflowSettleArcTool {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "world_mutations_lore_tests.rs"]
+mod tests;

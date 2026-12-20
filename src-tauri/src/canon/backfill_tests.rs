@@ -4,19 +4,33 @@
 //! `canon::backfill` 向量分区（last-write-wins）与归档实体物理清向量单元测试（P0-3b）。
 
 use super::{
-    delete_canon_vectors, is_valid_canon_embedding, maintain_canon_health,
-    partition_canon_vector_updates, purge_archived_canon_vectors, upsert_canon_vectors,
-    CanonVectorRow, CANON_TABLE_VECTORS,
+    align_batch_to_schema, backfill_and_index_post_migrate, backfill_null_fts_text,
+    backfill_table_kind, canon_distance_to_score, canon_vectors_batch, collect_archived_entity_ids,
+    delete_canon_vectors, ensure_all_canon_fts_indices, err_entity, err_table,
+    is_valid_canon_embedding, maintain_canon_health, partition_canon_vector_updates,
+    purge_archived_canon_vectors, read_id_and_data_rows, recall_canon_vectors,
+    upsert_canon_vectors, CanonTableKind, CanonVectorRow, ParsedCanonRow, CANON_TABLE_EDGES,
+    CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_VECTORS,
 };
 use crate::canon::commands::CanonCommandState;
-use crate::canon::commands_core::canon_upsert_entities_impl;
+use crate::canon::commands_core::{canon_search_impl, canon_upsert_entities_impl};
+use crate::canon::search::{CanonFtsTable, CanonSearch};
 use crate::canon::store::CanonStore;
-use crate::canon::types::CanonEntity;
-use crate::commands::vectorstore_ann::get_or_connect_db;
-use arrow_array::{Array, StringArray};
+use crate::canon::store_state::{
+    edge_fts_text, edges_batch, entities_batch_many, entity_fts_text, episode_fts_text,
+    episodes_batch,
+};
+use crate::canon::types::{CanonEdge, CanonEntity, CanonEpisode, EdgeKind, CURRENT_SCHEMA_VERSION};
+use crate::commands::vectorstore_ann::{get_or_connect_db, invalidate_db_conn};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Float32Array, Int32Array, RecordBatch, StringArray,
+};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::TryStreamExt;
+use lancedb::index::IndexType;
 use lancedb::query::ExecutableQuery;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn tmp_vec_project() -> PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -469,6 +483,540 @@ async fn def_w2_049_and_051_canon_vectors_reject_invalid_vectors_and_dim_mismatc
         .await
         .expect_err("dim mismatch on recall must return Err to trigger degraded flag");
     assert!(err.contains("does not match"), "got: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn schema_with_fts_last(base: SchemaRef) -> SchemaRef {
+    let mut fields: Vec<Field> = base
+        .fields()
+        .iter()
+        .filter(|f| f.name() != "fts_text")
+        .map(|f| f.as_ref().clone())
+        .collect();
+    fields.push(Field::new("fts_text", DataType::Utf8, true));
+    Arc::new(Schema::new(fields))
+}
+
+fn batches_with_null_fts_last(
+    batch: RecordBatch,
+    corrupt_extra_id: Option<&str>,
+) -> (SchemaRef, Vec<RecordBatch>) {
+    let target_schema = schema_with_fts_last(batch.schema());
+    let src_schema = batch.schema();
+    let num_rows = batch.num_rows();
+    let cols: Vec<ArrayRef> = target_schema
+        .fields()
+        .iter()
+        .map(|f| {
+            if f.name() == "fts_text" {
+                let nulls: Vec<Option<&str>> = vec![None; num_rows];
+                Arc::new(StringArray::from(nulls)) as ArrayRef
+            } else {
+                let idx = src_schema.index_of(f.name()).unwrap();
+                batch.column(idx).clone()
+            }
+        })
+        .collect();
+    let base_batch = RecordBatch::try_new(target_schema.clone(), cols).unwrap();
+    let Some(bad_id) = corrupt_extra_id else {
+        return (target_schema, vec![base_batch]);
+    };
+    let bad_cols: Vec<ArrayRef> = target_schema
+        .fields()
+        .iter()
+        .map(|f| match f.name().as_str() {
+            "id" => Arc::new(StringArray::from(vec![Some(bad_id)])) as ArrayRef,
+            "data" => Arc::new(StringArray::from(vec![Some("{corrupt json")])) as ArrayRef,
+            "fts_text" => Arc::new(StringArray::from(vec![Option::<&str>::None])) as ArrayRef,
+            "first_seen_chapter" | "chapter_number" => {
+                Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef
+            }
+            _ => match f.data_type() {
+                DataType::Utf8 => Arc::new(StringArray::from(vec![Some("bad")])) as ArrayRef,
+                DataType::Int32 => Arc::new(Int32Array::from(vec![None::<i32>])) as ArrayRef,
+                DataType::Int64 => {
+                    Arc::new(arrow_array::Int64Array::from(vec![None::<i64>])) as ArrayRef
+                }
+                DataType::Float32 => Arc::new(Float32Array::from(vec![None::<f32>])) as ArrayRef,
+                DataType::Boolean => Arc::new(BooleanArray::from(vec![Some(false)])) as ArrayRef,
+                other => panic!("unexpected dtype {other:?}"),
+            },
+        })
+        .collect();
+    let bad_batch = RecordBatch::try_new(target_schema.clone(), bad_cols).unwrap();
+    (target_schema, vec![base_batch, bad_batch])
+}
+
+#[tokio::test]
+async fn backfill_migrated_null_fts_text_and_prebuild_tantivy() {
+    let dir = tmp_vec_project();
+    let pp = dir.to_string_lossy().to_string();
+
+    let store = CanonStore::open(&pp).await.unwrap();
+    assert_eq!(store.manifest().version, CURRENT_SCHEMA_VERSION);
+    drop(store);
+
+    let db = get_or_connect_db(&pp).await.unwrap();
+    for t in [
+        CANON_TABLE_ENTITIES,
+        CANON_TABLE_EDGES,
+        CANON_TABLE_EPISODES,
+    ] {
+        db.drop_table(t, &[]).await.unwrap();
+    }
+    invalidate_db_conn(&pp).await;
+    let db = get_or_connect_db(&pp).await.unwrap();
+
+    let mut ent = CanonEntity::new("ent-mig", "character", "沈青霜", 2);
+    ent.wish = vec!["寻回太古剑匣".into()];
+    let ent_expected = entity_fts_text(&ent);
+    let (_, ent_batches) =
+        batches_with_null_fts_last(entities_batch_many(&[ent]).unwrap(), Some("ent-corrupt"));
+    db.create_table(CANON_TABLE_ENTITIES, ent_batches)
+        .execute()
+        .await
+        .unwrap();
+
+    let mut edge = CanonEdge::new(
+        "edge-mig",
+        "ent-mig",
+        "青霜古宗",
+        "guards",
+        EdgeKind::WorldFact,
+    );
+    edge.valid_at = Some(2);
+    edge.reference_time = Some(2);
+    edge.known_by = vec!["secret_pov_watcher".into()];
+    edge.digest = "secret_edge_digest_no_leak".into();
+    edge.beat_label = Some("伏笔".into());
+    let edge_expected = edge_fts_text(&edge);
+    let (_, edge_batches) = batches_with_null_fts_last(edges_batch(&edge).unwrap(), None);
+    db.create_table(CANON_TABLE_EDGES, edge_batches)
+        .execute()
+        .await
+        .unwrap();
+
+    let mut ep = CanonEpisode::new("ep-mig", 4, "ent-mig", "ep_secret_digest");
+    ep.summary = "古剑宗山门封印松动".into();
+    let ep_expected = episode_fts_text(&ep);
+    let (_, ep_batches) = batches_with_null_fts_last(episodes_batch(&ep).unwrap(), None);
+    db.create_table(CANON_TABLE_EPISODES, ep_batches)
+        .execute()
+        .await
+        .unwrap();
+
+    assert!(!ent_expected.is_empty() && !edge_expected.is_empty() && !ep_expected.is_empty());
+
+    let report = maintain_canon_health(&pp).await.unwrap();
+    assert_eq!(report.entities_backfilled, 1);
+    assert_eq!(report.edges_backfilled, 1);
+    assert_eq!(report.episodes_backfilled, 1);
+    assert_eq!(
+        report.skipped_rows, 1,
+        "corrupt row must be isolated and skipped"
+    );
+    assert_eq!(report.fts_indices_built, 3);
+    assert!(report.compacted);
+
+    for (tbl_name, allowed_nulls) in [
+        (CANON_TABLE_ENTITIES, 1usize),
+        (CANON_TABLE_EDGES, 0usize),
+        (CANON_TABLE_EPISODES, 0usize),
+    ] {
+        let tbl = db.open_table(tbl_name).execute().await.unwrap();
+        let null_count = tbl
+            .count_rows(Some("fts_text IS NULL".into()))
+            .await
+            .unwrap();
+        assert_eq!(null_count, allowed_nulls, "{tbl_name} null count mismatch");
+        let indices = tbl.list_indices().await.unwrap();
+        assert!(
+            indices
+                .iter()
+                .any(|idx| idx.index_type == IndexType::FTS && idx.columns == vec!["fts_text"]),
+            "{tbl_name} missing FTS index on fts_text: {indices:?}"
+        );
+    }
+
+    let search = CanonSearch::open(&pp).await.unwrap();
+    let ent_hits = search
+        .fts_query(CanonFtsTable::Entities, "太古剑匣", 5)
+        .await
+        .unwrap();
+    assert!(ent_hits.iter().any(|h| h.id == "ent-mig"));
+    let leak_hits = search
+        .fts_query(CanonFtsTable::Edges, "secret_pov_watcher", 5)
+        .await
+        .unwrap();
+    assert!(
+        leak_hits.is_empty(),
+        "F-13 known_by must never enter fts_text"
+    );
+    let leak_digest = search
+        .fts_query(CanonFtsTable::Edges, "secret_edge_digest_no_leak", 5)
+        .await
+        .unwrap();
+    assert!(
+        leak_digest.is_empty(),
+        "F-13 digest must never enter fts_text"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn canon_vector_recall_fuses_with_canon_search_impl() {
+    let dir = tmp_vec_project();
+    let pp = dir.to_string_lossy().to_string();
+    let state = CanonCommandState::default();
+
+    let store = CanonStore::open(&pp).await.unwrap();
+    let mut ent = CanonEntity::new("ent-vec-only", "character", "顾清河", 3);
+    ent.wish = vec!["隐居南山药谷".into()];
+    store.upsert_entity(ent).await.unwrap();
+
+    let mut v = vec![0.0_f32; 32];
+    v[5] = 4.0;
+    let inserted = upsert_canon_vectors(
+        &pp,
+        &[CanonVectorRow {
+            entity_id: "ent-vec-only".into(),
+            entity_type: "character".into(),
+            canonical_name: "顾清河".into(),
+            first_seen_chapter: 3,
+            valid_at: Some(3),
+            invalid_at: None,
+            archived: false,
+            vector: v.clone(),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(inserted, 1);
+
+    let fts_only = canon_search_impl(
+        &state,
+        pp.clone(),
+        "完全无关词组".into(),
+        None,
+        None,
+        Some(10),
+        Some(5),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(fts_only.hits.is_empty());
+
+    let hybrid = canon_search_impl(
+        &state,
+        pp,
+        "完全无关词组".into(),
+        None,
+        None,
+        Some(10),
+        Some(5),
+        Some(v),
+    )
+    .await
+    .unwrap();
+    assert!(!hybrid.cache_hit);
+    assert_eq!(hybrid.hits.len(), 1);
+    assert_eq!(hybrid.hits[0].id, "ent-vec-only");
+    assert_eq!(hybrid.hits[0].kind, "entity");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn backfill_unit_helpers_cover_error_and_edge_branches() {
+    // err_table / err_entity 覆盖 Ok 与 Err 路径
+    assert_eq!(err_table::<i32, &str>(Ok(1), "Open", "t", ""), Ok(1));
+    assert_eq!(
+        err_table::<i32, &str>(Err("boom"), "Open", "canon_entities", " error"),
+        Err("Open canon_entities error: boom".to_string())
+    );
+    assert_eq!(err_entity::<i32, &str>(Ok(2), "e1", " is invalid"), Ok(2));
+    assert_eq!(
+        err_entity::<i32, &str>(Err("bad"), "e1", " is invalid"),
+        Err("Canon vector 'e1' is invalid: bad".to_string())
+    );
+
+    // align_batch_to_schema 缺失目标列报错
+    let src_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
+    let batch = RecordBatch::try_new(
+        src_schema,
+        vec![Arc::new(StringArray::from(vec!["a"])) as ArrayRef],
+    )
+    .unwrap();
+    let missing_target = Schema::new(vec![Field::new("nope", DataType::Utf8, false)]);
+    let err = align_batch_to_schema(batch.clone(), &missing_target).unwrap_err();
+    assert!(err.contains("missing from generated batch"), "got: {err}");
+
+    // read_id_and_data_rows 覆盖缺失 id/data、null、空 id、重复 id
+    assert!(read_id_and_data_rows(&[batch])
+        .unwrap_err()
+        .contains("'data'"));
+    let only_data_schema = Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, false)]));
+    let only_data = RecordBatch::try_new(
+        only_data_schema,
+        vec![Arc::new(StringArray::from(vec!["{}"])) as ArrayRef],
+    )
+    .unwrap();
+    assert!(read_id_and_data_rows(&[only_data])
+        .unwrap_err()
+        .contains("'id'"));
+
+    let mixed_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, true),
+        Field::new("data", DataType::Utf8, true),
+    ]));
+    let mixed = RecordBatch::try_new(
+        mixed_schema,
+        vec![
+            Arc::new(StringArray::from(vec![
+                None,
+                Some("x"),
+                Some(""),
+                Some("ok"),
+                Some("ok"),
+            ])) as ArrayRef,
+            Arc::new(StringArray::from(vec![
+                Some("{}"),
+                None,
+                Some("{}"),
+                Some("{\"a\":1}"),
+                Some("{\"a\":2}"),
+            ])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    let rows = read_id_and_data_rows(&[mixed]).unwrap();
+    assert_eq!(rows, vec![("ok".to_string(), "{\"a\":1}".to_string())]);
+
+    // ParsedCanonRow::parse 空白字符串分支
+    assert!(ParsedCanonRow::parse(CanonTableKind::Entities, "   ").is_err());
+
+    // canon_distance_to_score 负值钳位到 0.0
+    assert!((canon_distance_to_score(-0.5).unwrap() - 1.0).abs() < 1e-9);
+
+    // canon_vectors_batch 维度不匹配报错
+    let mismatch = canon_vectors_batch(
+        &[CanonVectorRow {
+            entity_id: "e-dim".into(),
+            entity_type: "character".into(),
+            canonical_name: "甲".into(),
+            first_seen_chapter: 1,
+            valid_at: None,
+            invalid_at: None,
+            archived: false,
+            vector: vec![1.0, 2.0],
+        }],
+        4,
+    )
+    .unwrap_err();
+    assert!(mismatch.contains("does not match batch dim"));
+
+    // partition_canon_vector_updates: 已有 Upsert 时后续 None / 无效向量不覆盖原 Upsert
+    let mut e1 = CanonEntity::new("keep-up", "character", "甲", 1);
+    e1.embedding = Some(vec32(2.0));
+    let e2 = CanonEntity::new("keep-up", "character", "甲", 2);
+    let mut e3 = CanonEntity::new("keep-up", "character", "甲", 3);
+    e3.embedding = Some(vec![0.0_f32; 32]);
+    let mut batch = vec![e1, e2, e3];
+    let (upserts, deletes) = partition_canon_vector_updates(&mut batch);
+    assert!(deletes.is_empty());
+    assert_eq!(upserts.len(), 1);
+    assert_eq!(upserts[0].entity_id, "keep-up");
+}
+
+#[tokio::test]
+async fn backfill_and_vector_helpers_cover_empty_missing_and_filter_branches() {
+    let dir = tmp_vec_project();
+    let pp = dir.to_string_lossy().to_string();
+
+    // 空库（无表）回填、建索引、post_migrate 均返回 0
+    let rep_empty = backfill_null_fts_text(&pp).await.unwrap();
+    assert_eq!(rep_empty.entities_backfilled, 0);
+    assert_eq!(ensure_all_canon_fts_indices(&pp).await.unwrap(), 0);
+    let rep_post = backfill_and_index_post_migrate(&pp).await.unwrap();
+    assert_eq!(rep_post.fts_indices_built, 0);
+
+    // 缺失 fts_text 与 archived 列的旧表跳过
+    let db = get_or_connect_db(&pp).await.unwrap();
+    let legacy_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, false),
+        Field::new("data", DataType::Utf8, false),
+    ]));
+    let legacy_batch = RecordBatch::try_new(
+        legacy_schema,
+        vec![
+            Arc::new(StringArray::from(vec!["l1"])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["{}"])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![legacy_batch])
+        .execute()
+        .await
+        .unwrap();
+    let tables = db.table_names().execute().await.unwrap();
+    assert_eq!(
+        backfill_table_kind(&db, &tables, CanonTableKind::Entities)
+            .await
+            .unwrap(),
+        (0, 0)
+    );
+    assert_eq!(ensure_all_canon_fts_indices(&pp).await.unwrap(), 0);
+    assert!(collect_archived_entity_ids(&db, &tables)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(collect_archived_entity_ids(&db, &[])
+        .await
+        .unwrap()
+        .is_empty());
+
+    // upsert_canon_vectors 空行与零维行
+    assert_eq!(upsert_canon_vectors(&pp, &[]).await.unwrap(), 0);
+    let empty_vec_err = upsert_canon_vectors(
+        &pp,
+        &[CanonVectorRow {
+            entity_id: "e0".into(),
+            entity_type: "character".into(),
+            canonical_name: "空".into(),
+            first_seen_chapter: 1,
+            valid_at: None,
+            invalid_at: None,
+            archived: false,
+            vector: vec![],
+        }],
+    )
+    .await
+    .unwrap_err();
+    assert!(empty_vec_err.contains("empty vector"));
+
+    // recall_canon_vectors 早退与缺表
+    assert!(recall_canon_vectors(&pp, &[], None, None, 5)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(recall_canon_vectors(&pp, &vec32(1.0), None, None, 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        recall_canon_vectors(&pp, &vec32(1.0), Some("episode"), None, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        recall_canon_vectors(&pp, &vec32(1.0), Some("edge"), None, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(recall_canon_vectors(&pp, &vec32(1.0), None, None, 5)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // 仅含坏行的 NULL fts_text 表 -> Ok((0, skipped))
+    db.drop_table(CANON_TABLE_ENTITIES, &[]).await.unwrap();
+    let ent_only_bad = CanonEntity::new("seed", "character", "种子", 1);
+    let (_, mut bad_pair) = batches_with_null_fts_last(
+        entities_batch_many(&[ent_only_bad]).unwrap(),
+        Some("only-bad"),
+    );
+    let only_bad_batch = bad_pair.pop().unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![only_bad_batch])
+        .execute()
+        .await
+        .unwrap();
+    let tables = db.table_names().execute().await.unwrap();
+    assert_eq!(
+        backfill_table_kind(&db, &tables, CanonTableKind::Entities)
+            .await
+            .unwrap(),
+        (0, 1)
+    );
+
+    // canon_vectors 缺少 FixedSizeList 列时 recall fail-closed 报错
+    let bad_vec_schema = Arc::new(Schema::new(vec![
+        Field::new("entity_id", DataType::Utf8, false),
+        Field::new("entity_type", DataType::Utf8, false),
+    ]));
+    let bad_vec_batch = RecordBatch::try_new(
+        bad_vec_schema,
+        vec![
+            Arc::new(StringArray::from(vec!["v1"])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["character"])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_VECTORS, vec![bad_vec_batch])
+        .execute()
+        .await
+        .unwrap();
+    assert!(recall_canon_vectors(&pp, &vec32(1.0), None, None, 5)
+        .await
+        .unwrap_err()
+        .contains("missing a valid FixedSizeList"));
+
+    // 重建合法 canon_vectors 测试空表 delete/purge 与 chapter_max/entity_type/limit 过滤
+    db.drop_table(CANON_TABLE_VECTORS, &[]).await.unwrap();
+    invalidate_db_conn(&pp).await;
+    upsert_canon_vectors(
+        &pp,
+        &[
+            CanonVectorRow {
+                entity_id: "c1".into(),
+                entity_type: "character".into(),
+                canonical_name: "甲".into(),
+                first_seen_chapter: 1,
+                valid_at: None,
+                invalid_at: None,
+                archived: false,
+                vector: vec32(1.0),
+            },
+            CanonVectorRow {
+                entity_id: "i1".into(),
+                entity_type: "item".into(),
+                canonical_name: "剑".into(),
+                first_seen_chapter: 2,
+                valid_at: Some(2),
+                invalid_at: None,
+                archived: false,
+                vector: vec32(1.0),
+            },
+            CanonVectorRow {
+                entity_id: "c2".into(),
+                entity_type: "character".into(),
+                canonical_name: "乙".into(),
+                first_seen_chapter: 5,
+                valid_at: None,
+                invalid_at: None,
+                archived: false,
+                vector: vec32(1.0),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let filtered = recall_canon_vectors(&pp, &vec32(1.0), Some("character"), Some(3), 1)
+        .await
+        .unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, "entity::c1");
+    assert_eq!(filtered[0].reference_chapter, Some(1));
+
+    // 清空表后 delete / purge 在 before == 0 时返回 Ok(0)
+    delete_canon_vectors(&pp, &["c1".into(), "i1".into(), "c2".into()])
+        .await
+        .unwrap();
+    assert_eq!(delete_canon_vectors(&pp, &["c1".into()]).await.unwrap(), 0);
+    assert_eq!(purge_archived_canon_vectors(&pp).await.unwrap(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

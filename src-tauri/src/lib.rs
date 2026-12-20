@@ -94,12 +94,16 @@ async fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
     .await
 }
 
-fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn setup_app_inner<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
+    register_remote_handle: impl FnOnce(&tauri::AppHandle<R>),
+) -> Result<(), Box<dyn std::error::Error>> {
     // Let the PDF extractor find the bundled pdfium dynamic
     // library via Tauri's platform-correct resource path.
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
-        reinforce_window_focus(&window);
+        on_focus(&window);
     }
     if let Ok(dir) = app.path().resource_dir() {
         commands::fs::set_resource_dir_hint(dir);
@@ -215,13 +219,19 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
     app.manage(trusted_workspaces);
     // D9.1：注册远程 MCP SSE/Streamable HTTP 服务端主动通知事件桥。
-    mcp_remote_sse::set_remote_notification_app_handle(app.handle().clone());
+    register_remote_handle(app.handle());
     // 启动增量/全量向量对账由前端 src/lib/embedding.ts 经 vector_run_startup_reconcile 携带真实 project_path 触发。
     Ok(())
 }
 
+fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    setup_app_inner(app, reinforce_window_focus, |handle| {
+        mcp_remote_sse::set_remote_notification_app_handle(handle.clone());
+    })
+}
+
 /// 应用退出时同步中止所有后台子进程树、监听器和调度器（确保 `run()` 体积受控且无孤儿进程残留）。
-fn cleanup_on_exit(app: &tauri::AppHandle) {
+fn cleanup_on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     status_watcher::stop_status_watcher(app);
     if let Some(mcp) = app.try_state::<mcp_server::McpServerHandle>() {
@@ -416,7 +426,7 @@ fn assert_startup_hard_rules() {
         .unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
 }
 
-fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+fn handle_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         #[cfg(target_os = "macos")]
         {
@@ -432,11 +442,15 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
 }
 
-fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+fn handle_run_event_inner<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event: tauri::RunEvent,
+    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
+) {
     if let tauri::RunEvent::Ready = event {
         use tauri::Manager;
         if let Some(window) = app.get_webview_window("main") {
-            reinforce_window_focus(&window);
+            on_focus(&window);
         }
     }
     #[cfg(target_os = "macos")]
@@ -459,6 +473,10 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         cleanup_on_exit(app);
     }
     let _ = (app, event); // suppress unused warnings on non-macOS
+}
+
+fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    handle_run_event_inner(app, event, reinforce_window_focus);
 }
 
 fn exit_on_build_error<T>(err: tauri::Error) -> T {
@@ -694,63 +712,5 @@ pub fn run() {
 pub(crate) mod tauri_test_harness;
 
 #[cfg(test)]
-mod log_filter_tests {
-    use super::parse_log_level_filter;
-
-    #[test]
-    fn aud_o03_parse_log_level_filter_handles_bare_and_directive_strings() {
-        assert_eq!(
-            parse_log_level_filter("debug"),
-            Some(log::LevelFilter::Debug)
-        );
-        assert_eq!(parse_log_level_filter("WARN"), Some(log::LevelFilter::Warn));
-        assert_eq!(
-            parse_log_level_filter("hyper=warn,error"),
-            Some(log::LevelFilter::Error)
-        );
-        assert_eq!(parse_log_level_filter("invalid_level"), None);
-    }
-}
-
-#[cfg(test)]
-mod navigation_guard_tests {
-    use super::is_allowed_webview_navigation;
-
-    #[test]
-    fn aud_s08_webview_navigation_allowlist_blocks_untrusted_origins() {
-        for allowed in [
-            "about:blank",
-            "tauri://localhost/index.html",
-            "http://tauri.localhost/",
-            "https://tauri.localhost/app",
-        ] {
-            let url = tauri::Url::parse(allowed).expect("valid allowed url");
-            assert!(
-                is_allowed_webview_navigation(&url),
-                "expected allowed navigation for {allowed}"
-            );
-        }
-
-        for blocked in [
-            "https://example.com/",
-            "http://evil.com/phish",
-            "https://tauri.localhost.evil.com/",
-            "file:///C:/Windows/System32/calc.exe",
-            "javascript:alert(1)",
-            "data:text/html,<h1>x</h1>",
-            "http://127.0.0.1:8080/admin",
-        ] {
-            let url = tauri::Url::parse(blocked).expect("valid blocked url");
-            assert!(
-                !is_allowed_webview_navigation(&url),
-                "expected blocked navigation for {blocked}"
-            );
-        }
-
-        #[cfg(debug_assertions)]
-        {
-            let dev_url = tauri::Url::parse("http://localhost:2420/").expect("dev url");
-            assert!(is_allowed_webview_navigation(&dev_url));
-        }
-    }
-}
+#[path = "lib_tests.rs"]
+mod lib_tests;

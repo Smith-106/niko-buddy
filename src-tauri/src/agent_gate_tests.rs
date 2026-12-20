@@ -1197,3 +1197,130 @@ fn set_gate_project_root_preserves_halt_on_equivalent_spelling_and_clears_remote
         "切换不同项目根时必须清空远程凭据缓存"
     );
 }
+
+#[test]
+fn gate_enums_error_formatting_and_resolve_edge_branches() {
+    let _serial = serial();
+    let _tree = use_tree("wave2a-gate-edges");
+
+    assert_eq!(GateActor::User.as_str(), "user");
+    assert_eq!(GateActor::Agent.as_str(), "agent");
+    assert_eq!(GateActor::Cli.as_str(), "cli");
+    assert_eq!(GateActor::External.as_str(), "external");
+    assert_eq!(GateActor::parse("user"), GateActor::User);
+    assert_eq!(GateActor::parse("cli"), GateActor::Cli);
+    assert_eq!(GateActor::parse("external"), GateActor::External);
+    assert_eq!(GateActor::parse("unknown"), GateActor::Agent);
+
+    assert_eq!(Decision::Allowed.as_str(), "allowed");
+    assert_eq!(Decision::RequireConfirm.as_str(), "require_confirm");
+    assert_eq!(Decision::Denied.as_str(), "denied");
+    assert_eq!(Decision::ResumeAfterHalt.as_str(), "resume_after_halt");
+
+    let allowed_out = outcome(
+        Decision::Allowed,
+        RebuildClass::Rebuildable,
+        vec![],
+        None,
+        "ok",
+    );
+    assert_eq!(gate_error(&allowed_out), "");
+    let resume_out = outcome(
+        Decision::ResumeAfterHalt,
+        RebuildClass::Irreversible,
+        vec![],
+        None,
+        "resume",
+    );
+    assert_eq!(gate_error(&resume_out), "");
+
+    // 无熔断态下调用 ResumeAfterHalt 必须报错。
+    let err_no_halt = resolve_impl("missing-halt", Decision::ResumeAfterHalt, "n")
+        .expect_err("no halt must fail");
+    assert!(err_no_halt.contains("no halted loop"), "{err_no_halt}");
+
+    // 触发熔断后：classify_impl 返回 Denied，错误 id 解除熔断报错。
+    assert!(!detect_tool_loop("op|target.md", now_ms()));
+    assert!(!detect_tool_loop("op|target.md", now_ms()));
+    assert!(detect_tool_loop("op|target.md", now_ms()));
+    let halted_classify = classify_impl("write", "QM/ch1.md", GateActor::Agent);
+    assert_eq!(halted_classify.decision, Decision::Denied);
+    assert!(halted_classify.reason.contains("halted"));
+
+    let err_mismatch = resolve_impl("wrong-halt-id", Decision::ResumeAfterHalt, "n")
+        .expect_err("wrong halt id must fail");
+    assert!(err_mismatch.contains("mismatch"), "{err_mismatch}");
+
+    // 未知 request_id 与非法 decision（RequireConfirm）必须报错。
+    let err_unknown =
+        resolve_impl("no-such-req", Decision::Allowed, "n").expect_err("unknown id must fail");
+    assert!(
+        err_unknown.contains("unknown gate request"),
+        "{err_unknown}"
+    );
+
+    let halt_id = loop_state_impl().halt_request_id.expect("halt id");
+    resolve_impl(&halt_id, Decision::ResumeAfterHalt, "clear").expect("resume ok");
+
+    let pending_out = gate_authorize("deleteFile", "chapters/ch1.md", GateActor::Agent);
+    let req_id = pending_out.request_id.expect("pending request id");
+    let err_bad_dec = resolve_impl(&req_id, Decision::RequireConfirm, "n")
+        .expect_err("RequireConfirm invalid for resolve");
+    assert!(
+        err_bad_dec.contains("human confirm or reject"),
+        "{err_bad_dec}"
+    );
+}
+
+#[test]
+fn confirm_gate_tauri_commands_roundtrip_unlocked_and_reject_locked() {
+    let _serial = serial();
+    let _tree = use_tree("wave2a-gate-ipc");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+
+    // 1) 锁定态必须拒绝全部 4 个 Tauri 命令（不与 vault_test_serial 嵌套）。
+    rt.block_on(async {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        assert!(confirm_gate_classify("write".into(), "a.md".into(), None)
+            .await
+            .is_err());
+        assert!(confirm_gate_pending().await.is_err());
+        assert!(confirm_gate_resolve("req".into(), Decision::Allowed, None)
+            .await
+            .is_err());
+        assert!(confirm_gate_loop_state().await.is_err());
+    });
+
+    // 2) 解锁态正常调用全部 4 个 Tauri 命令。
+    crate::app_lock::__set_unlocked_for_test(true);
+    let dec = rt
+        .block_on(confirm_gate_classify(
+            "deleteFile".into(),
+            "chapters/ch1.md".into(),
+            Some("agent".into()),
+        ))
+        .expect("classify ok");
+    assert_eq!(dec, Decision::RequireConfirm);
+
+    let pending_list = rt.block_on(confirm_gate_pending()).expect("pending ok");
+    let _ = pending_list;
+
+    let loop_st = rt
+        .block_on(confirm_gate_loop_state())
+        .expect("loop state ok");
+    assert!(!loop_st.halted);
+
+    let auth = gate_authorize("deleteFile", "chapters/ch2.md", GateActor::Agent);
+    let req_id = auth.request_id.expect("request id");
+    let resolved = rt
+        .block_on(confirm_gate_resolve(
+            req_id,
+            Decision::Denied,
+            Some("rejected in test".into()),
+        ))
+        .expect("resolve ok");
+    assert_eq!(resolved.decision, Decision::Denied);
+}

@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::AppHandle;
 use tokio::io::BufReader;
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::Mutex;
@@ -39,11 +38,10 @@ use super::antigravity_acp_sanitize::{
     append_stderr_tail, read_bounded_line, redact_sensitive_text, sanitize_session_raw_result,
 };
 use super::antigravity_acp_types::{
-    emit_acp_event, AcpAuthMethod, AcpEventTarget, AcpExtraMcpServerSpec, AcpRoleSlot,
-    AcpSessionResult, AcpSlotSession, AcpStdinWriter, ActiveAcpConnection, AntigravityAcpState,
-    PendingPermissionMap, PendingRpcMap, SlotResetGuard, StderrRing, INITIALIZE_TIMEOUT_SECS,
-    MAX_ACP_STDOUT_LINE_BYTES, MAX_STDERR_LINE_BYTES, SESSION_OP_TIMEOUT_SECS,
-    STDERR_RING_CAPACITY,
+    AcpAuthMethod, AcpEventTarget, AcpExtraMcpServerSpec, AcpRoleSlot, AcpSessionResult,
+    AcpSlotSession, AcpStdinWriter, ActiveAcpConnection, AntigravityAcpState, PendingPermissionMap,
+    PendingRpcMap, SlotResetGuard, StderrRing, INITIALIZE_TIMEOUT_SECS, MAX_ACP_STDOUT_LINE_BYTES,
+    MAX_STDERR_LINE_BYTES, SESSION_OP_TIMEOUT_SECS, STDERR_RING_CAPACITY,
 };
 use super::antigravity_cli::find_agy_command;
 use super::cli_resolver::child_path_env;
@@ -81,7 +79,7 @@ async fn spawn_acp_child_process(
 }
 
 fn spawn_slot_stderr_task(
-    app: AppHandle,
+    event_target: AcpEventTarget,
     stderr: ChildStderr,
     stderr_ring: StderrRing,
     conn_epoch: Arc<AtomicU64>,
@@ -106,14 +104,11 @@ fn spawn_slot_stderr_task(
                     ring.push_back(redacted.clone());
                 }
                 log::debug!("[antigravity-acp stderr:{slot_name}] {redacted}");
-                emit_acp_event(
-                    &app,
-                    json!({
-                        "kind": "stderr",
-                        "slot": slot_name,
-                        "message": redacted,
-                    }),
-                );
+                event_target.emit(json!({
+                    "kind": "stderr",
+                    "slot": slot_name,
+                    "message": redacted,
+                }));
             }
         }
     });
@@ -232,17 +227,36 @@ async fn initialize_and_register_slot_connection(
 }
 
 pub(crate) async fn spawn_and_initialize_slot_connection(
-    app: &AppHandle,
+    event_target: &AcpEventTarget,
     state: &AntigravityAcpState,
     target_slot: AcpRoleSlot,
     effective_cwd: &Path,
     http_mcp: bool,
 ) -> Result<(String, Option<String>), String> {
+    let bin = find_agy_command().await?;
+    spawn_and_initialize_slot_connection_with_bin(
+        event_target,
+        state,
+        target_slot,
+        effective_cwd,
+        http_mcp,
+        &bin,
+    )
+    .await
+}
+
+pub(crate) async fn spawn_and_initialize_slot_connection_with_bin(
+    event_target: &AcpEventTarget,
+    state: &AntigravityAcpState,
+    target_slot: AcpRoleSlot,
+    effective_cwd: &Path,
+    http_mcp: bool,
+    bin: &Path,
+) -> Result<(String, Option<String>), String> {
     let container = state.slot_container(target_slot);
     disconnect_slot_container(container, None, true).await;
     let my_epoch = container.bump_epoch();
 
-    let bin = find_agy_command().await?;
     let bin_str = bin.to_string_lossy().to_string();
     let args = build_acp_args(http_mcp);
     let effective_cwd_str = effective_cwd.to_string_lossy().to_string();
@@ -252,7 +266,7 @@ pub(crate) async fn spawn_and_initialize_slot_connection(
             .await
             .unwrap_or(None);
 
-    let mut child = spawn_acp_child_process(&bin, &args, effective_cwd, http_mcp).await?;
+    let mut child = spawn_acp_child_process(bin, &args, effective_cwd, http_mcp).await?;
 
     let exit_tree = child.id().and_then(process_tree::attach_pid);
     if !container.install_exit_guard_if_epoch(my_epoch, exit_tree) {
@@ -280,7 +294,7 @@ pub(crate) async fn spawn_and_initialize_slot_connection(
         Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_CAPACITY)));
 
     spawn_slot_stderr_task(
-        app.clone(),
+        event_target.clone(),
         stderr,
         Arc::clone(&stderr_ring),
         Arc::clone(&container.conn_epoch),
@@ -299,7 +313,7 @@ pub(crate) async fn spawn_and_initialize_slot_connection(
         conn: Arc::clone(&container.conn),
         exit_guard: Arc::clone(&container.exit_guard),
         runtime: Arc::clone(&container.runtime),
-        event_target: AcpEventTarget::App(app.clone()),
+        event_target: event_target.clone(),
     };
     tokio::spawn(async move {
         run_stdout_demux_loop(
@@ -342,7 +356,7 @@ pub(crate) fn resolve_slot_spawn_cwd(
 }
 
 pub(crate) async fn ensure_slot_connected_for_session(
-    app: &AppHandle,
+    event_target: &AcpEventTarget,
     state: &AntigravityAcpState,
     target_slot: AcpRoleSlot,
     fallback_cwd: &str,
@@ -380,7 +394,7 @@ pub(crate) async fn ensure_slot_connected_for_session(
 
     let effective_cwd = resolve_slot_spawn_cwd(cfg.connect_cwd.as_deref(), fallback_cwd)?;
     spawn_and_initialize_slot_connection(
-        app,
+        event_target,
         state,
         target_slot,
         &effective_cwd,

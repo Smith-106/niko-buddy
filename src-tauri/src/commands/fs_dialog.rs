@@ -200,6 +200,151 @@ async fn pick_multiple_via_callback(
         .map(Some)
 }
 
+trait FileDialogLauncher {
+    #[cfg(desktop)]
+    fn pick_folders(
+        self,
+        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
+    );
+    #[cfg(desktop)]
+    fn pick_folder(
+        self,
+        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
+    );
+    fn pick_files(
+        self,
+        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
+    );
+    fn pick_file(
+        self,
+        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
+    );
+    fn save_file(
+        self,
+        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
+    );
+}
+
+impl<R: tauri::Runtime> FileDialogLauncher for tauri_plugin_dialog::FileDialogBuilder<R> {
+    #[cfg(desktop)]
+    fn pick_folders(
+        self,
+        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
+    ) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_folders(self, on_done);
+    }
+
+    #[cfg(desktop)]
+    fn pick_folder(
+        self,
+        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
+    ) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_folder(self, on_done);
+    }
+
+    fn pick_files(
+        self,
+        on_done: impl FnOnce(Option<Vec<tauri_plugin_dialog::FilePath>>) + Send + 'static,
+    ) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_files(self, on_done);
+    }
+
+    fn pick_file(
+        self,
+        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
+    ) {
+        tauri_plugin_dialog::FileDialogBuilder::pick_file(self, on_done);
+    }
+
+    fn save_file(
+        self,
+        on_done: impl FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send + 'static,
+    ) {
+        tauri_plugin_dialog::FileDialogBuilder::save_file(self, on_done);
+    }
+}
+
+async fn run_fs_pick_open<L: FileDialogLauncher>(
+    launcher: L,
+    is_dir: bool,
+    is_multiple: bool,
+) -> Result<Option<FsPickOpenResult>, String> {
+    if is_dir {
+        #[cfg(desktop)]
+        {
+            if is_multiple {
+                let Some(paths) = pick_multiple_via_callback(|tx| {
+                    launcher.pick_folders(move |res| {
+                        let _ = tx.send(res);
+                    });
+                })
+                .await?
+                else {
+                    return Ok(None);
+                };
+                let granted = grant_picked_open_paths(paths, true)?;
+                return Ok(Some(FsPickOpenResult::Multiple(granted)));
+            }
+            let Some(path) = pick_single_via_callback(|tx| {
+                launcher.pick_folder(move |res| {
+                    let _ = tx.send(res);
+                });
+            })
+            .await?
+            else {
+                return Ok(None);
+            };
+            let granted = grant_picked_open_path(&path, true)?;
+            return Ok(Some(FsPickOpenResult::Single(granted)));
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = (launcher, is_multiple);
+            return Err("Directory picker is only supported on desktop".to_string());
+        }
+    }
+
+    if is_multiple {
+        let Some(paths) = pick_multiple_via_callback(|tx| {
+            launcher.pick_files(move |res| {
+                let _ = tx.send(res);
+            });
+        })
+        .await?
+        else {
+            return Ok(None);
+        };
+        let granted = grant_picked_open_paths(paths, false)?;
+        return Ok(Some(FsPickOpenResult::Multiple(granted)));
+    }
+
+    let Some(path) = pick_single_via_callback(|tx| {
+        launcher.pick_file(move |res| {
+            let _ = tx.send(res);
+        });
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let granted = grant_picked_open_path(&path, false)?;
+    Ok(Some(FsPickOpenResult::Single(granted)))
+}
+
+async fn run_fs_pick_save<L: FileDialogLauncher>(launcher: L) -> Result<Option<String>, String> {
+    let Some(path) = pick_single_via_callback(|tx| {
+        launcher.save_file(move |res| {
+            let _ = tx.send(res);
+        });
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let granted = grant_picked_save_path(&path)?;
+    Ok(Some(granted))
+}
+
 pub(super) async fn do_fs_pick_open(
     app: tauri::AppHandle,
     options: Option<FsPickOpenOptions>,
@@ -214,66 +359,7 @@ pub(super) async fn do_fs_pick_open(
         opts.filters.as_deref(),
         is_dir,
     );
-
-    if is_dir {
-        #[cfg(desktop)]
-        {
-            if is_multiple {
-                let Some(paths) = pick_multiple_via_callback(|tx| {
-                    builder.pick_folders(move |res| {
-                        let _ = tx.send(res);
-                    });
-                })
-                .await?
-                else {
-                    return Ok(None);
-                };
-                let granted = grant_picked_open_paths(paths, true)?;
-                return Ok(Some(FsPickOpenResult::Multiple(granted)));
-            }
-            let Some(path) = pick_single_via_callback(|tx| {
-                builder.pick_folder(move |res| {
-                    let _ = tx.send(res);
-                });
-            })
-            .await?
-            else {
-                return Ok(None);
-            };
-            let granted = grant_picked_open_path(&path, true)?;
-            return Ok(Some(FsPickOpenResult::Single(granted)));
-        }
-        #[cfg(not(desktop))]
-        {
-            return Err("Directory picker is only supported on desktop".to_string());
-        }
-    }
-
-    if is_multiple {
-        let Some(paths) = pick_multiple_via_callback(|tx| {
-            builder.pick_files(move |res| {
-                let _ = tx.send(res);
-            });
-        })
-        .await?
-        else {
-            return Ok(None);
-        };
-        let granted = grant_picked_open_paths(paths, false)?;
-        return Ok(Some(FsPickOpenResult::Multiple(granted)));
-    }
-
-    let Some(path) = pick_single_via_callback(|tx| {
-        builder.pick_file(move |res| {
-            let _ = tx.send(res);
-        });
-    })
-    .await?
-    else {
-        return Ok(None);
-    };
-    let granted = grant_picked_open_path(&path, false)?;
-    Ok(Some(FsPickOpenResult::Single(granted)))
+    run_fs_pick_open(builder, is_dir, is_multiple).await
 }
 
 pub(super) async fn do_fs_pick_save(
@@ -288,15 +374,9 @@ pub(super) async fn do_fs_pick_save(
         opts.filters.as_deref(),
         false,
     );
-    let Some(path) = pick_single_via_callback(|tx| {
-        builder.save_file(move |res| {
-            let _ = tx.send(res);
-        });
-    })
-    .await?
-    else {
-        return Ok(None);
-    };
-    let granted = grant_picked_save_path(&path)?;
-    Ok(Some(granted))
+    run_fs_pick_save(builder).await
 }
+
+#[cfg(test)]
+#[path = "fs_dialog_tests.rs"]
+mod tests;

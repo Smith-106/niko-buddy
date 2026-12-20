@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 /// 归档 schema 版本（§DA-03：格式演进必须向后兼容，major 不识别即拒收）。
 pub const ARCHIVE_SCHEMA_VERSION: u32 = 1;
 
@@ -80,15 +82,15 @@ pub fn block_hash(bytes: &[u8]) -> String {
 
 /// 流式计算单文件的内容哈希与长度（不驻留整文件内存）。
 fn block_hash_of_file(path: &Path) -> Result<(u64, String), String> {
-    let mut file = fs::File::open(path)
-        .map_err(|e| format!("[archive] open {} failed: {e}", path.display()))?;
+    let mut file =
+        fs::File::open(path).ctx(&format!("[archive] open {} failed", path.display()))?;
     let mut hasher = Sha256::new();
     let mut size: u64 = 0;
     let mut buf = vec![0u8; 128 * 1024];
     loop {
         let read = file
             .read(&mut buf)
-            .map_err(|e| format!("[archive] read {} failed: {e}", path.display()))?;
+            .ctx(&format!("[archive] read {} failed", path.display()))?;
         if read == 0 {
             break;
         }
@@ -108,14 +110,14 @@ fn enumerate_files(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     }
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for entry in WalkDir::new(root).follow_links(false) {
-        let entry = entry.map_err(|e| format!("[archive] walk failed: {e}"))?;
+        let entry = entry.ctx("[archive] walk failed")?;
         if !entry.file_type().is_file() {
             continue;
         }
         let path = entry.path().to_path_buf();
         let relative = path
             .strip_prefix(root)
-            .map_err(|e| format!("[archive] strip_prefix failed: {e}"))?
+            .ctx("[archive] strip_prefix failed")?
             .to_string_lossy()
             .replace('\\', "/");
         // 隐藏/系统杂质（.DS_Store、._* 资源分叉、.git 内部文件等）不入归档清单：
@@ -225,7 +227,7 @@ fn block_path(dest: &Path, hash: &str) -> PathBuf {
 pub fn pack_blocks(root: &Path, manifest: &ArchiveManifest, dest: &Path) -> Result<(), String> {
     validate_manifest(manifest)?;
     fs::create_dir_all(dest.join(ARCHIVE_BLOCKS_DIR))
-        .map_err(|e| format!("[archive] create {} failed: {e}", dest.display()))?;
+        .ctx(&format!("[archive] create {} failed", dest.display()))?;
 
     // 源侧索引：块哈希 → 首个提供该内容的源文件。
     let files = enumerate_files(root)?;
@@ -246,32 +248,28 @@ pub fn pack_blocks(root: &Path, manifest: &ArchiveManifest, dest: &Path) -> Resu
                 }
             }
         }
-        let source = source_for.get(&block.hash).ok_or_else(|| {
-            format!(
-                "[archive] manifest block {} has no matching source file under {}",
-                block.hash,
-                root.display()
-            )
-        })?;
-        let bytes = fs::read(source)
-            .map_err(|e| format!("[archive] read {} failed: {e}", source.display()))?;
+        let source = source_for.get(&block.hash).ok_or_msg(&format!(
+            "[archive] manifest block {} has no matching source file under {}",
+            block.hash,
+            root.display()
+        ))?;
+        let bytes = fs::read(source).ctx(&format!("[archive] read {} failed", source.display()))?;
         let mut out = fs::File::create(&target)
-            .map_err(|e| format!("[archive] create {} failed: {e}", target.display()))?;
+            .ctx(&format!("[archive] create {} failed", target.display()))?;
         out.write_all(&bytes)
-            .map_err(|e| format!("[archive] write {} failed: {e}", target.display()))?;
+            .ctx(&format!("[archive] write {} failed", target.display()))?;
         out.sync_all()
-            .map_err(|e| format!("[archive] sync {} failed: {e}", target.display()))?;
+            .ctx(&format!("[archive] sync {} failed", target.display()))?;
     }
 
     // manifest 最后写（commit point）。
-    let encoded = serde_json::to_string_pretty(manifest)
-        .map_err(|e| format!("[archive] serialize manifest failed: {e}"))?;
+    let encoded =
+        serde_json::to_string_pretty(manifest).ctx("[archive] serialize manifest failed")?;
     let mut sink = fs::File::create(dest.join(ARCHIVE_MANIFEST_FILE))
-        .map_err(|e| format!("[archive] create manifest failed: {e}"))?;
+        .ctx("[archive] create manifest failed")?;
     sink.write_all(encoded.as_bytes())
-        .map_err(|e| format!("[archive] write manifest failed: {e}"))?;
-    sink.sync_all()
-        .map_err(|e| format!("[archive] sync manifest failed: {e}"))?;
+        .ctx("[archive] write manifest failed")?;
+    sink.sync_all().ctx("[archive] sync manifest failed")?;
     Ok(())
 }
 
@@ -280,10 +278,10 @@ pub fn pack_blocks(root: &Path, manifest: &ArchiveManifest, dest: &Path) -> Resu
 #[cfg(test)]
 pub fn load_manifest(dest: &Path) -> Result<ArchiveManifest, String> {
     let path = dest.join(ARCHIVE_MANIFEST_FILE);
-    let raw = fs::read_to_string(&path)
-        .map_err(|e| format!("[archive] read {} failed: {e}", path.display()))?;
-    let manifest: ArchiveManifest = serde_json::from_str(&raw)
-        .map_err(|e| format!("[archive] parse {} failed: {e}", path.display()))?;
+    let raw =
+        fs::read_to_string(&path).ctx(&format!("[archive] read {} failed", path.display()))?;
+    let manifest: ArchiveManifest =
+        serde_json::from_str(&raw).ctx(&format!("[archive] parse {} failed", path.display()))?;
     validate_manifest(&manifest)?;
     Ok(manifest)
 }
@@ -315,10 +313,12 @@ pub fn verify_manifest(dest: &Path, manifest: &ArchiveManifest) -> Result<Vec<St
         let mut actual: Vec<BlockRef> = Vec::new();
         let blocks_dir = dest.join(ARCHIVE_BLOCKS_DIR);
         if blocks_dir.is_dir() {
-            let entries = fs::read_dir(&blocks_dir)
-                .map_err(|e| format!("[archive] read_dir {} failed: {e}", blocks_dir.display()))?;
+            let entries = fs::read_dir(&blocks_dir).ctx(&format!(
+                "[archive] read_dir {} failed",
+                blocks_dir.display()
+            ))?;
             for entry in entries {
-                let entry = entry.map_err(|e| format!("[archive] read_dir entry failed: {e}"))?;
+                let entry = entry.ctx("[archive] read_dir entry failed")?;
                 if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
                     continue;
                 }
@@ -345,241 +345,5 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct TempTree {
-        root: PathBuf,
-    }
-
-    // 同进程内递增序号：TempTree 唯一性由构造器保证，不再依赖时钟精度。
-    // 2026-09-16 根修：两个并行测试在同一时钟分辨率单元内 new 同名 tag（如 "src"）时，
-    // 纯 nanos 命名产生同名目录 → 测试间 fixture 串台（dedupes_identical_blocks 曾
-    // 因此间歇假红：detects_corrupt_block 的 only.md 混入其枚举，15B 块 3≠2）。
-    static TEMP_TREE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    impl TempTree {
-        fn new(tag: &str) -> Self {
-            let seq = TEMP_TREE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let unique = format!(
-                "niko-archive-{}-{}-{}-{}",
-                tag,
-                seq,
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            );
-            let root = std::env::temp_dir().join(unique);
-            fs::create_dir_all(&root).expect("create temp root");
-            TempTree { root }
-        }
-
-        fn write(&self, relative: &str, contents: &[u8]) -> PathBuf {
-            let path = self.root.join(relative);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).expect("create parent");
-            }
-            fs::write(&path, contents).expect("write fixture");
-            path
-        }
-    }
-
-    impl Drop for TempTree {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    #[test]
-    fn manifest_roundtrip() {
-        let source = TempTree::new("src");
-        let dest = TempTree::new("dst");
-        source.write("a.md", b"alpha");
-        source.write("nested/b.md", b"beta");
-
-        let manifest = build_manifest(&source.root).expect("build manifest");
-        assert_eq!(manifest.schema_version, ARCHIVE_SCHEMA_VERSION);
-        assert_eq!(manifest.blocks.len(), 2);
-        assert_eq!(manifest.id, manifest.content_digest);
-        validate_manifest(&manifest).expect("manifest must be internally consistent");
-
-        pack_blocks(&source.root, &manifest, &dest.root).expect("pack blocks");
-        // manifest 与 blocks 分文件存放。
-        assert!(dest.root.join(ARCHIVE_MANIFEST_FILE).is_file());
-        assert!(dest.root.join(ARCHIVE_BLOCKS_DIR).is_dir());
-
-        // 序列化往返不丢信息（DA-03：schemaVersion + 向后兼容）。
-        let reloaded = load_manifest(&dest.root).expect("reload manifest");
-        assert_eq!(reloaded, manifest);
-        assert_eq!(reloaded.blocks, manifest.blocks);
-
-        // 校验通过 → 空列表。
-        let mismatched = verify_manifest(&dest.root, &manifest).expect("verify");
-        assert!(
-            mismatched.is_empty(),
-            "expected clean verify, got {mismatched:?}"
-        );
-
-        // 幂等重打包（断点续传路径：已存在且正确的块被跳过）。
-        pack_blocks(&source.root, &manifest, &dest.root).expect("re-pack must be idempotent");
-        assert!(verify_manifest(&dest.root, &manifest)
-            .expect("verify again")
-            .is_empty());
-    }
-
-    #[test]
-    fn detects_corrupt_block() {
-        let source = TempTree::new("src");
-        let dest = TempTree::new("dst");
-        source.write("only.md", b"genuine content");
-        let manifest = build_manifest(&source.root).expect("build manifest");
-        pack_blocks(&source.root, &manifest, &dest.root).expect("pack blocks");
-        assert!(verify_manifest(&dest.root, &manifest)
-            .expect("verify clean")
-            .is_empty());
-
-        // 篡改块内容（保持文件名不变）→ 必须命中该块。
-        let victim = manifest.blocks[0].hash.clone();
-        fs::write(
-            dest.root.join(ARCHIVE_BLOCKS_DIR).join(&victim),
-            b"tampered!",
-        )
-        .expect("corrupt block");
-        let mismatched = verify_manifest(&dest.root, &manifest).expect("verify corrupt");
-        assert_eq!(mismatched, vec![victim.clone()]);
-
-        // 删除块 → 同样命中（缺失计入不匹配）。
-        fs::remove_file(dest.root.join(ARCHIVE_BLOCKS_DIR).join(&victim)).expect("remove block");
-        let missing = verify_manifest(&dest.root, &manifest).expect("verify missing");
-        assert_eq!(missing, vec![victim]);
-
-        // 块集合被增删（且**无单块损坏**）→ 以 content_digest 条目报告。
-        // 另起一份完整归档（前一份已被删块，会叠加块级噪声）。
-        let intact = TempTree::new("dst-intact");
-        pack_blocks(&source.root, &manifest, &intact.root).expect("pack intact blocks");
-        let extra = intact
-            .root
-            .join(ARCHIVE_BLOCKS_DIR)
-            .join(block_hash(b"extra"));
-        fs::write(&extra, b"extra").expect("write extra block");
-        let drifted = verify_manifest(&intact.root, &manifest).expect("verify drift");
-        assert_eq!(drifted.len(), 1, "digest drift reported once: {drifted:?}");
-        assert!(drifted[0].starts_with("content_digest:"));
-    }
-
-    // 运维注记（2026-09-14 已根治）：本用例曾在 mac CI 单次失败——根因是 macOS runner
-    // 临时目录混入系统杂质（.DS_Store 类）被旧版 enumerate_files 收进 manifest（块数 3≠2），
-    // 非内容寻址不确定性。现 enumerate_files 已过滤点前缀组件（见 excludes_hidden_files），
-    // 断言消息仍自带诊断负载（manifest 块集合 hash 前缀+字节数 / 块目录实况）备未来回归。
-    #[test]
-    fn dedupes_identical_blocks() {
-        let source = TempTree::new("src");
-        let dest = TempTree::new("dst");
-        source.write("one.md", b"same bytes");
-        source.write("two.md", b"same bytes");
-        source.write("three.md", b"different");
-
-        let manifest = build_manifest(&source.root).expect("build manifest");
-        // 3 个文件 → 2 个唯一块（失败消息携带块集合诊断：hash 前缀 + 字节数）。
-        // 2026-09-16 CI 再现 15B 非隐藏杂质块（6b7bef9ce57b，与 v2.9.1 波次同签名）——
-        // 点前缀过滤未拦（杂质非点文件）；断言改为失败时列出全部枚举文件（路径+hash+字节），
-        // 下次出现即报杂质实名，定向修复。
-        if manifest.blocks.len() != 2 {
-            let files = enumerate_files(&source.root).expect("enumerate for diagnostics");
-            let diag: Vec<String> = files
-                .iter()
-                .filter_map(|(relative, path)| {
-                    block_hash_of_file(path)
-                        .ok()
-                        .map(|(size, hash)| format!("{relative} {hash} {size}B"))
-                })
-                .collect();
-            panic!(
-                "identical contents must dedupe to one block; expected 2 unique blocks, got {}; \
-                 blocks={:#?}; enumerated files:\n{}",
-                manifest.blocks.len(),
-                manifest
-                    .blocks
-                    .iter()
-                    .map(|b| (&b.hash[..12.min(b.hash.len())], b.size))
-                    .collect::<Vec<_>>(),
-                diag.join("\n")
-            );
-        }
-
-        pack_blocks(&source.root, &manifest, &dest.root).expect("pack blocks");
-        let written: Vec<(String, u64)> = fs::read_dir(dest.root.join(ARCHIVE_BLOCKS_DIR))
-            .expect("read blocks dir")
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let meta = entry.metadata().ok()?;
-                meta.is_file()
-                    .then(|| (entry.file_name().to_string_lossy().into_owned(), meta.len()))
-            })
-            .collect();
-        assert_eq!(
-            written.len(),
-            2,
-            "only unique blocks are written; on-disk={written:#?}"
-        );
-
-        // 空目录 → 空块集合，且仍产出可校验的 manifest。
-        let empty = TempTree::new("empty");
-        let empty_manifest = build_manifest(&empty.root).expect("build empty manifest");
-        assert!(empty_manifest.blocks.is_empty());
-        validate_manifest(&empty_manifest).expect("empty manifest must validate");
-    }
-
-    // 隐藏/系统杂质不入归档清单：任何路径组件以 '.' 开头即被 enumerate_files 跳过
-    // （macOS runner 杂质曾致 dedupes_identical_blocks 假红，见该用例运维注记）。
-    #[test]
-    fn excludes_hidden_files() {
-        let source = TempTree::new("hidden");
-        let dest = TempTree::new("hidden-dst");
-        source.write("chapter.md", b"visible content");
-        source.write(".DS_Store", b"macos runner junk");
-        source.write("sub/._resource", b"resource fork junk");
-
-        let manifest = build_manifest(&source.root).expect("build manifest");
-        assert_eq!(
-            manifest.blocks.len(),
-            1,
-            "hidden files must not enter the manifest; blocks={:#?}",
-            manifest
-                .blocks
-                .iter()
-                .map(|b| (&b.hash[..12.min(b.hash.len())], b.size))
-                .collect::<Vec<_>>()
-        );
-
-        pack_blocks(&source.root, &manifest, &dest.root).expect("pack blocks");
-        let written: Vec<(String, u64)> = fs::read_dir(dest.root.join(ARCHIVE_BLOCKS_DIR))
-            .expect("read blocks dir")
-            .filter_map(|entry| {
-                let entry = entry.ok()?;
-                let meta = entry.metadata().ok()?;
-                meta.is_file()
-                    .then(|| (entry.file_name().to_string_lossy().into_owned(), meta.len()))
-            })
-            .collect();
-        assert_eq!(
-            written.len(),
-            1,
-            "only the visible file's block is written; on-disk={written:#?}"
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_schema_major() {
-        let source = TempTree::new("src");
-        source.write("a.md", b"alpha");
-        let mut manifest = build_manifest(&source.root).expect("build manifest");
-        manifest.schema_version = ARCHIVE_SCHEMA_VERSION + 1;
-        assert!(
-            validate_manifest(&manifest).is_err(),
-            "unknown major must be rejected"
-        );
-    }
-}
+#[path = "archive_tests.rs"]
+mod tests;

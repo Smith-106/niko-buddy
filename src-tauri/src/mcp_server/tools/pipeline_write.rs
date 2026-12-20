@@ -966,40 +966,5 @@ impl crate::mcp_server::registry::McpTool for DraftRecordReviewTool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mcp_server::protocol::INVALID_PARAMS;
-
-    #[test]
-    fn def_w2_061_pipeline_run_chapter_rejects_non_string_workflow_mode() {
-        for bad in [
-            json!(123),
-            json!(true),
-            json!(["fast"]),
-            json!({"mode": "strict"}),
-            json!("turbo"),
-        ] {
-            let err = build_pipeline_run_chapter_params(&json!({
-                "userRequest": "推进主线冲突",
-                "workflowMode": bad,
-            }))
-            .expect_err("invalid or non-string workflowMode must fail");
-            assert_eq!(err.code, INVALID_PARAMS);
-            assert!(err.message.contains("workflowMode"), "{}", err.message);
-        }
-
-        let with_null = build_pipeline_run_chapter_params(&json!({
-            "userRequest": "推进主线冲突",
-            "workflowMode": null,
-        }))
-        .expect("null workflowMode falls back to default");
-        assert!(with_null.get("workflowMode").is_none());
-
-        let with_valid = build_pipeline_run_chapter_params(&json!({
-            "userRequest": "推进主线冲突",
-            "workflowMode": "strict",
-        }))
-        .expect("valid workflowMode ok");
-        assert_eq!(with_valid["workflowMode"], json!("strict"));
-    }
-}
+#[path = "pipeline_write_tests.rs"]
+mod tests;

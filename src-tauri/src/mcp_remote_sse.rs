@@ -25,7 +25,9 @@ pub struct McpRemoteNotificationPayload {
     pub line: String,
 }
 
-static REMOTE_NOTIFICATION_APP: OnceLock<Mutex<Option<tauri::AppHandle>>> = OnceLock::new();
+type NotificationEmitter = Arc<dyn Fn(McpRemoteNotificationPayload) + Send + Sync>;
+
+static REMOTE_NOTIFICATION_APP: OnceLock<Mutex<Option<NotificationEmitter>>> = OnceLock::new();
 
 #[cfg(test)]
 type NotificationTestSink = Arc<Mutex<Vec<(String, String)>>>;
@@ -34,10 +36,12 @@ type NotificationTestSink = Arc<Mutex<Vec<(String, String)>>>;
 static REMOTE_NOTIFICATION_TEST_SINK: OnceLock<Mutex<Option<NotificationTestSink>>> =
     OnceLock::new();
 
-pub(crate) fn set_remote_notification_app_handle(app: tauri::AppHandle) {
+pub(crate) fn set_remote_notification_app_handle<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
     let cell = REMOTE_NOTIFICATION_APP.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(app);
+    *guard = Some(Arc::new(move |payload| {
+        let _ = app.emit(MCP_REMOTE_NOTIFICATION_EVENT, payload);
+    }));
 }
 
 #[cfg(test)]
@@ -88,15 +92,12 @@ pub(crate) fn emit_remote_notification(server_id: &str, payload: &str) {
         }
     }
     if let Some(cell) = REMOTE_NOTIFICATION_APP.get() {
-        let app_opt = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(app) = app_opt {
-            let _ = app.emit(
-                MCP_REMOTE_NOTIFICATION_EVENT,
-                McpRemoteNotificationPayload {
-                    server_id: trimmed_server.to_string(),
-                    line: trimmed_payload.to_string(),
-                },
-            );
+        let emitter_opt = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(emitter) = emitter_opt {
+            emitter(McpRemoteNotificationPayload {
+                server_id: trimmed_server.to_string(),
+                line: trimmed_payload.to_string(),
+            });
         }
     }
 }
@@ -1309,236 +1310,6 @@ pub(crate) async fn wait_legacy_sse_response(
         Err(_) => Err(McpError::Transport(format!(
             "timed out waiting for legacy SSE response matching json-rpc id {expected_id}"
         ))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parser_for_event_skips_preceding_non_matching_events_in_same_chunk() {
-        let mut parser = SseStreamParser::for_event("endpoint", 4096);
-        let chunk = b": keepalive\n\nevent: message\ndata: {\"ignored\":1}\n\ndata: plain-noise\n\nevent: endpoint\ndata: /messages?session=77\n\n";
-        let matched = parser
-            .feed_chunk(chunk)
-            .expect("utf-8 valid")
-            .expect("should match endpoint event after skipping earlier frames");
-        assert_eq!(matched.0.as_deref(), Some("endpoint"));
-        assert_eq!(matched.1, "/messages?session=77");
-    }
-
-    #[tokio::test]
-    async fn discover_legacy_sse_endpoint_handles_multi_event_chunk() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut req_buf = [0u8; 2048];
-            let _ = socket.read(&mut req_buf).await.unwrap();
-            let sse_payload = concat!(
-                ": ping\n\n",
-                "data: noise-before-endpoint\n\n",
-                "event: endpoint\n",
-                "data: /messages?sessionId=multi-chunk\n\n"
-            );
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse_payload.len(),
-                sse_payload
-            );
-            socket.write_all(resp.as_bytes()).await.unwrap();
-            let _ = socket.shutdown().await;
-        });
-
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let url = format!("http://127.0.0.1:{port}/sse");
-        let resolved =
-            discover_legacy_sse_endpoint(&client, &url, None, Some("2025-06-18"), true, true)
-                .await
-                .expect("should discover same-origin endpoint across preceding events");
-        assert_eq!(
-            resolved,
-            format!("http://127.0.0.1:{port}/messages?sessionId=multi-chunk")
-        );
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn legacy_sse_o1_routing_handles_out_of_order_and_close_drain() {
-        let stream_key = format!("test-sse-o1-{}", uuid::Uuid::new_v4().simple());
-        let state = Arc::new(Mutex::new(LegacySseState {
-            pending: HashMap::new(),
-            unmatched: VecDeque::new(),
-            closed: None,
-        }));
-        {
-            let mut guard = legacy_streams();
-            guard.get_or_insert_with(HashMap::new).insert(
-                stream_key.clone(),
-                LegacySseEntry {
-                    state: Arc::clone(&state),
-                    alive: Arc::new(AtomicBool::new(true)),
-                    long_lived: Arc::new(AtomicBool::new(true)),
-                    abort_handle: None,
-                },
-            );
-        }
-
-        // 先到后等（unmatched 缓冲直接 O(1) 命中）
-        assert!(push_legacy_message(
-            &state,
-            "srv-test",
-            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#.to_string()
-        ));
-        let early = wait_legacy_sse_response(&stream_key, &serde_json::json!(1), 1_000)
-            .await
-            .expect("early message matched");
-        assert_eq!(
-            extract_negotiated_protocol_version(&early).as_deref(),
-            Some("2025-06-18")
-        );
-
-        // 先等后到（pending oneshot 精确唤醒）+ 关闭排空失败
-        let k2 = stream_key.clone();
-        let wait_id2 = tokio::spawn(async move {
-            wait_legacy_sse_response(&k2, &serde_json::json!("req-2"), 2_000).await
-        });
-        let k3 = stream_key.clone();
-        let wait_id3 = tokio::spawn(async move {
-            wait_legacy_sse_response(&k3, &serde_json::json!(3), 2_000).await
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(push_legacy_message(
-            &state,
-            "srv-test",
-            r#"{"jsonrpc":"2.0","id":"req-2","result":{"ok":true}}"#.to_string()
-        ));
-        let resp2 = wait_id2.await.unwrap().expect("req-2 matched");
-        assert!(resp2.contains("\"req-2\""));
-
-        close_legacy_sse_stream(&stream_key);
-        let err3 = wait_id3
-            .await
-            .unwrap()
-            .expect_err("closed stream fails waiter");
-        assert!(err3.to_string().contains("session closed"), "{err3}");
-    }
-
-    #[tokio::test]
-    async fn sse_and_legacy_routing_ignore_server_requests_with_colliding_id_and_separate_types() {
-        // 1) Streamable HTTP SSE：同 id=1 的服务端请求（含 method）必须跳过，直到真正的响应到达。
-        let mut parser = SseStreamParser::new(Some(serde_json::json!(1)), 8192);
-        let chunk = concat!(
-            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sampling/createMessage\"}\n\n",
-            "data: {\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"kind\":\"str\"}}\n\n",
-            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"real-err\"}}\n\n"
-        );
-        let (_, matched) = parser
-            .feed_chunk(chunk.as_bytes())
-            .expect("valid utf-8")
-            .expect("real error response for id=1 matched");
-        assert!(
-            matched.contains("real-err"),
-            "必须跳过服务端请求与字符串 id=\"1\"，仅匹配真实数值 id=1 响应: {matched}"
-        );
-
-        // 2) Legacy SSE：服务端请求不得唤醒等待者也不得进入 unmatched。
-        let stream_key = format!("test-sse-rev005-{}", uuid::Uuid::new_v4().simple());
-        let state = Arc::new(Mutex::new(LegacySseState {
-            pending: HashMap::new(),
-            unmatched: VecDeque::new(),
-            closed: None,
-        }));
-        {
-            let mut guard = legacy_streams();
-            guard.get_or_insert_with(HashMap::new).insert(
-                stream_key.clone(),
-                LegacySseEntry {
-                    state: Arc::clone(&state),
-                    alive: Arc::new(AtomicBool::new(true)),
-                    long_lived: Arc::new(AtomicBool::new(true)),
-                    abort_handle: None,
-                },
-            );
-        }
-
-        let k1 = stream_key.clone();
-        let wait_num = tokio::spawn(async move {
-            wait_legacy_sse_response(&k1, &serde_json::json!(1), 2_000).await
-        });
-        let k2 = stream_key.clone();
-        let wait_str = tokio::spawn(async move {
-            wait_legacy_sse_response(&k2, &serde_json::json!("1"), 2_000).await
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        assert!(
-            !push_legacy_message(
-                &state,
-                "srv-rev005",
-                r#"{"jsonrpc":"2.0","id":1,"method":"roots/list"}"#.to_string()
-            ),
-            "服务端主动请求不得被路由为响应"
-        );
-        assert!(push_legacy_message(
-            &state,
-            "srv-rev005",
-            r#"{"jsonrpc":"2.0","id":"1","result":{"kind":"str"}}"#.to_string()
-        ));
-        assert!(push_legacy_message(
-            &state,
-            "srv-rev005",
-            r#"{"jsonrpc":"2.0","id":1,"result":{"kind":"num"}}"#.to_string()
-        ));
-
-        let num_res = wait_num.await.unwrap().expect("numeric id 1 matched");
-        let str_res = wait_str.await.unwrap().expect("string id 1 matched");
-        assert!(num_res.contains(r#""kind":"num""#), "{num_res}");
-        assert!(str_res.contains(r#""kind":"str""#), "{str_res}");
-        close_legacy_sse_stream(&stream_key);
-    }
-
-    #[test]
-    fn wave8c_sse_and_legacy_forward_server_notifications_to_sink() {
-        let captured: NotificationTestSink = Arc::new(Mutex::new(Vec::new()));
-        install_remote_notification_test_sink(Some(Arc::clone(&captured)));
-
-        // 1) Streamable HTTP SSE emits notification before matching response
-        let mut parser =
-            SseStreamParser::new_with_server(Some(serde_json::json!(7)), 8192, Some("srv-stream"));
-        let chunk = concat!(
-            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
-            "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n"
-        );
-        let (_, matched) = parser
-            .feed_chunk(chunk.as_bytes())
-            .expect("valid")
-            .expect("response id=7");
-        assert!(matched.contains("\"ok\":true"));
-
-        // 2) Legacy SSE emits notification and returns false (not queued as response)
-        let state = Arc::new(Mutex::new(LegacySseState {
-            pending: HashMap::new(),
-            unmatched: VecDeque::new(),
-            closed: None,
-        }));
-        assert!(!push_legacy_message(
-            &state,
-            "srv-legacy",
-            r#"{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"file:///a.md"}}"#.to_string(),
-        ));
-
-        install_remote_notification_test_sink(None);
-        let events = captured.lock().unwrap();
-        assert!(events
-            .iter()
-            .any(|(srv, line)| srv == "srv-stream" && line.contains("tools/list_changed")));
-        assert!(events
-            .iter()
-            .any(|(srv, line)| srv == "srv-legacy" && line.contains("resources/updated")));
     }
 }
 

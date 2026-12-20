@@ -19,6 +19,8 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 const DEFAULT_MAX_REDIRECTS: usize = 5;
 const HARD_MAX_REDIRECTS: usize = 5;
 const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -107,6 +109,10 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn is_public_ip(ip: IpAddr) -> bool {
+    !is_blocked_ip(ip)
+}
+
 enum ParsedHost {
     Ip(IpAddr),
     Domain(String),
@@ -117,7 +123,7 @@ fn parse_url_host(url: &reqwest::Url) -> Result<ParsedHost, String> {
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| "URL 缺少主机名".to_string())?;
+        .ok_or_msg("URL 缺少主机名")?;
     let trimmed = raw_host.trim_end_matches('.');
     if trimmed.is_empty() {
         return Err("URL 主机名无效".into());
@@ -175,10 +181,10 @@ pub fn validate_public_web_url(raw: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
-/// Resolves `location` against `current` and validates the redirect target against SSRF rules.
-pub fn validate_redirect_location(
+fn validate_redirect_location_with(
     current: &reqwest::Url,
     location: &str,
+    validate_url: fn(&str) -> Result<reqwest::Url, String>,
 ) -> Result<reqwest::Url, String> {
     let trimmed = location.trim();
     if trimmed.is_empty() {
@@ -187,14 +193,22 @@ pub fn validate_redirect_location(
     let next = current
         .join(trimmed)
         .map_err(|e| format!("无法解析重定向目标 '{trimmed}': {e}"))?;
-    validate_public_web_url(next.as_str())
+    validate_url(next.as_str())
 }
 
-/// Fetches a public web page using `resolver` for DNS lookups, validating every resolved IP
-/// and every redirect hop without following redirects automatically.
-pub async fn fetch_public_web_page_with_resolver<F, Fut>(
+/// Resolves `location` against `current` and validates the redirect target against SSRF rules.
+pub fn validate_redirect_location(
+    current: &reqwest::Url,
+    location: &str,
+) -> Result<reqwest::Url, String> {
+    validate_redirect_location_with(current, location, validate_public_web_url)
+}
+
+async fn fetch_web_page_with_policy<F, Fut>(
     raw_url: &str,
     max_redirects: usize,
+    validate_url: fn(&str) -> Result<reqwest::Url, String>,
+    is_ip_allowed: fn(IpAddr) -> bool,
     mut resolver: F,
 ) -> Result<SafeWebPageResponse, String>
 where
@@ -202,13 +216,13 @@ where
     Fut: Future<Output = Result<Vec<SocketAddr>, String>>,
 {
     let hop_limit = max_redirects.min(HARD_MAX_REDIRECTS);
-    let mut current_url = validate_public_web_url(raw_url)?;
+    let mut current_url = validate_url(raw_url)?;
 
     for hop in 0..=hop_limit {
-        let validated = validate_public_web_url(current_url.as_str())?;
+        let validated = validate_url(current_url.as_str())?;
         let port = validated
             .port_or_known_default()
-            .ok_or_else(|| "无法确定目标端口".to_string())?;
+            .ok_or_msg("无法确定目标端口")?;
 
         let mut builder = reqwest::Client::builder()
             .no_proxy()
@@ -222,7 +236,7 @@ where
                 return Err(format!("域名 {domain} DNS 解析结果为空，拒绝请求"));
             }
             for addr in &addrs {
-                if is_blocked_ip(addr.ip()) {
+                if !is_ip_allowed(addr.ip()) {
                     return Err(format!(
                         "域名 {domain} 解析到受限地址 {}（防 DNS 重绑定 SSRF 拦截）",
                         addr.ip()
@@ -246,9 +260,7 @@ where
             }
         }
 
-        let client = builder
-            .build()
-            .map_err(|e| format!("构建 HTTP 客户端失败: {e}"))?;
+        let client = builder.build().ctx("构建 HTTP 客户端失败")?;
 
         let mut response = client
             .get(validated.as_str())
@@ -268,10 +280,10 @@ where
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
-                .ok_or_else(|| "收到 3xx 重定向但缺少 Location 响应头（SSRF 拦截）".to_string())?
+                .ok_or_msg("收到 3xx 重定向但缺少 Location 响应头（SSRF 拦截）")?
                 .to_str()
                 .map_err(|_| "重定向 Location 响应头非有效 UTF-8（SSRF 拦截）".to_string())?;
-            current_url = validate_redirect_location(&validated, location)?;
+            current_url = validate_redirect_location_with(&validated, location, validate_url)?;
             continue;
         }
 
@@ -320,6 +332,27 @@ where
     Err(format!("重定向次数超过上限（{hop_limit}），已中止"))
 }
 
+/// Fetches a public web page using `resolver` for DNS lookups, validating every resolved IP
+/// and every redirect hop without following redirects automatically.
+pub async fn fetch_public_web_page_with_resolver<F, Fut>(
+    raw_url: &str,
+    max_redirects: usize,
+    resolver: F,
+) -> Result<SafeWebPageResponse, String>
+where
+    F: FnMut(String, u16) -> Fut,
+    Fut: Future<Output = Result<Vec<SocketAddr>, String>>,
+{
+    fetch_web_page_with_policy(
+        raw_url,
+        max_redirects,
+        validate_public_web_url,
+        is_public_ip,
+        resolver,
+    )
+    .await
+}
+
 /// Public Tauri command used by `read_web_page` in desktop runtime to block SSRF,
 /// DNS rebinding, and unsafe HTTP redirects.
 #[tauri::command]
@@ -342,201 +375,5 @@ pub async fn safe_fetch_web_page(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn is_blocked_ip_covers_all_required_private_and_reserved_cidrs() {
-        let blocked = [
-            "10.0.0.1",
-            "10.255.255.254",
-            "172.16.0.1",
-            "172.31.255.254",
-            "192.168.0.1",
-            "192.168.1.254",
-            "127.0.0.1",
-            "127.255.255.1",
-            "169.254.169.254",
-            "169.254.0.1",
-            "100.64.0.1",
-            "100.127.255.254",
-            "0.0.0.0",
-            "0.1.2.3",
-            "::1",
-            "::",
-            "fc00::1",
-            "fd12:3456::1",
-            "fe80::1",
-            "febf::1",
-            "::ffff:127.0.0.1",
-            "::ffff:169.254.169.254",
-            "::ffff:8.8.8.8",
-            "64:ff9b::127.0.0.1",
-            "64:ff9b::8.8.8.8",
-            "64:ff9b:1::1",
-            "2002:7f00:1::1",
-            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
-            "::ffff:0:127.0.0.1",
-            "100::1",
-        ];
-        for raw in blocked {
-            let ip: IpAddr = raw.parse().unwrap();
-            assert!(is_blocked_ip(ip), "expected blocked IP: {raw}");
-        }
-
-        let allowed = [
-            "1.1.1.1",
-            "8.8.8.8",
-            "93.184.216.34",
-            "100.63.255.1",
-            "100.128.0.1",
-            "2606:4700:4700::1111",
-        ];
-        for raw in allowed {
-            let ip: IpAddr = raw.parse().unwrap();
-            assert!(!is_blocked_ip(ip), "expected public IP: {raw}");
-        }
-    }
-
-    #[test]
-    fn validate_public_web_url_blocks_obfuscated_loopback_private_and_userinfo() {
-        let bad = [
-            "file:///etc/passwd",
-            "ftp://example.com/a",
-            "http://user:pass@example.com/",
-            "http://localhost/admin",
-            "https://sub.localhost./",
-            "https://ollama.local/v1",
-            "https://metadata.internal/latest",
-            "http://127.0.0.1/",
-            "http://169.254.169.254/latest/meta-data",
-            "http://2130706433/",
-            "http://0x7f000001/",
-            "http://0177.0.0.1/",
-            "http://127.1/",
-            "https://[::1]/",
-            "https://[::ffff:127.0.0.1]/",
-            "https://[fe80::1]/",
-            "https://[fd00::1]/",
-            "https://[64:ff9b::127.0.0.1]/",
-            "https://[64:ff9b:1::1]/",
-            "https://[2002:7f00:1::1]/",
-            "https://[2001::1]/",
-            "https://[::ffff:0:127.0.0.1]/",
-            "https://[100::1]/",
-        ];
-        for raw in bad {
-            assert!(
-                validate_public_web_url(raw).is_err(),
-                "expected URL rejection: {raw}"
-            );
-        }
-        assert!(validate_public_web_url("https://example.com/article?id=1").is_ok());
-        assert!(validate_public_web_url("http://93.184.216.34/page").is_ok());
-    }
-
-    #[tokio::test]
-    async fn dns_rebinding_mixed_or_private_resolution_fails_closed_before_connect() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hits_bg = Arc::clone(&hits);
-        let server = tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                hits_bg.fetch_add(1, Ordering::SeqCst);
-                let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                    .await;
-            }
-        });
-
-        let public_ip: IpAddr = "93.184.216.34".parse().unwrap();
-        let private_ip: IpAddr = "127.0.0.1".parse().unwrap();
-        let url = format!("http://rebind-test.example:{port}/secret");
-        let err = fetch_public_web_page_with_resolver(&url, 3, move |_domain, p| async move {
-            Ok(vec![
-                SocketAddr::new(public_ip, p),
-                SocketAddr::new(private_ip, p),
-            ])
-        })
-        .await
-        .unwrap_err();
-        assert!(err.contains("SSRF"), "{err}");
-        assert_eq!(hits.load(Ordering::SeqCst), 0);
-
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn redirect_location_to_loopback_and_metadata_is_blocked() {
-        let base = reqwest::Url::parse("https://public.example/start").unwrap();
-        assert!(validate_redirect_location(&base, "http://127.0.0.1:8080/internal").is_err());
-        assert!(
-            validate_redirect_location(&base, "http://169.254.169.254/latest/meta-data").is_err()
-        );
-        assert!(validate_redirect_location(&base, "https://[::ffff:10.0.0.1]/secret").is_err());
-        assert!(validate_redirect_location(&base, "file:///etc/passwd").is_err());
-        assert!(validate_redirect_location(&base, "/relative/safe").is_ok());
-    }
-
-    #[tokio::test]
-    async fn live_redirect_hop_validation_blocks_302_without_contacting_target_or_following() {
-        // Simulates a single hop response from a bound socket by reading raw request and returning 302.
-        let secret_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let secret_port = secret_listener.local_addr().unwrap().port();
-        let secret_hits = Arc::new(AtomicUsize::new(0));
-        let secret_hits_bg = Arc::clone(&secret_hits);
-        let secret_task = tokio::spawn(async move {
-            while let Ok((mut sock, _)) = secret_listener.accept().await {
-                secret_hits_bg.fetch_add(1, Ordering::SeqCst);
-                let _ = sock
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret")
-                    .await;
-            }
-        });
-
-        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let redirect_port = redirect_listener.local_addr().unwrap().port();
-        let redirect_task = tokio::spawn(async move {
-            if let Ok((mut sock, _)) = redirect_listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = sock.read(&mut buf).await;
-                let resp = format!(
-                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{secret_port}/secret\r\nContent-Length: 0\r\n\r\n"
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        // Build direct client with Policy::none against our local redirector to assert no auto-follow,
-        // then feed Location to validate_redirect_location (real HTTP response 302 path).
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        let resp = client
-            .get(format!("http://127.0.0.1:{redirect_port}/go"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status().as_u16(), 302);
-        let loc = resp
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let base = reqwest::Url::parse("https://public.example/go").unwrap();
-        let err = validate_redirect_location(&base, loc).unwrap_err();
-        assert!(err.contains("SSRF"), "{err}");
-        assert_eq!(secret_hits.load(Ordering::SeqCst), 0);
-
-        secret_task.abort();
-        redirect_task.abort();
-    }
-}
+#[path = "web_fetch_tests.rs"]
+mod tests;

@@ -1,0 +1,606 @@
+use super::*;
+
+struct TempTree {
+    root: PathBuf,
+}
+
+impl TempTree {
+    fn new(tag: &str) -> TempTree {
+        let mut root = std::env::temp_dir();
+        root.push(format!(
+            "nb-timemachine-{}-{}-{}",
+            tag,
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join(".novel/snapshots")).expect("mkdir");
+        TempTree { root }
+    }
+
+    fn write(&self, rel: &str, body: &str) {
+        let p = abs(&self.root, rel);
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(p, body).expect("write");
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn fixture(tag: &str) -> TempTree {
+    let t = TempTree::new(tag);
+    let snap = ".novel/snapshots/ch-10-20";
+    t.write(
+        &format!("{}/status.json", snap),
+        r#"{"currentChapter":10,"title":"旧标题"}"#,
+    );
+    t.write(
+        &format!("{}/projection-status.json", snap),
+        r#"{"projections":[{"id":"a","status":"ready"}]}"#,
+    );
+    t.write(
+        &format!("{}/character-states.json", snap),
+        r#"{"hero":{"mood":"平静"}}"#,
+    );
+    t.write(
+        ".novel/status.json",
+        r#"{"currentChapter":25,"title":"新标题"}"#,
+    );
+    t.write(
+        ".novel/projection-status.json",
+        r#"{"projections":[{"id":"a","status":"stale"}]}"#,
+    );
+    t.write(
+        ".novel/character-states.json",
+        r#"{"hero":{"mood":"焦躁"}}"#,
+    );
+    t
+}
+
+#[test]
+fn chain_lists_snapshots_and_pages() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("chain");
+    let chain = snapshot::snapshot_list_chain(&t.root, 0, 0);
+    assert_eq!(chain.total, 1);
+    assert_eq!(chain.points[0].id, "ch-10-20");
+    assert_eq!(chain.points[0].chapter_span.as_deref(), Some("10-20"));
+    assert!(chain.points[0].file_count >= 3);
+    assert_eq!(chain.page_size, PAGE_SIZE);
+
+    let empty = snapshot::snapshot_list_chain(&t.root, 5, 0);
+    assert!(empty.points.is_empty());
+    assert_eq!(empty.total, 1);
+}
+
+#[test]
+fn preview_reports_field_level_diff() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("preview");
+    let diff = snapshot::snapshot_preview_point(&t.root, "ch-10-20");
+    assert!(diff
+        .status_diff
+        .iter()
+        .any(|d| d.path == "title" && d.before.contains("旧标题") && d.after.contains("新标题")));
+    assert!(diff
+        .projection_status_diff
+        .iter()
+        .any(|d| d.path.contains("status")));
+    assert_eq!(diff.world_state_diffs.len(), 1, "only characters exists");
+    assert_eq!(diff.world_state_diffs[0].state, "characters");
+    assert_ne!(
+        diff.world_state_diffs[0].before_hash,
+        diff.world_state_diffs[0].after_hash
+    );
+}
+
+#[test]
+fn restore_is_atomic() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("restore");
+    let diff = snapshot::snapshot_preview_point(&t.root, "ch-10-20");
+    let token = diff
+        .confirm_token
+        .expect("preview must issue a single-use confirm_token");
+    let out = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token).expect("restore");
+    assert_eq!(out.gate_decision, "allowed");
+    assert!(!out.rolled_back);
+    assert_eq!(out.restored.len(), 3);
+
+    let status = std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("status");
+    assert!(
+        status.contains("旧标题"),
+        "truth surface must come from the snapshot"
+    );
+    let chars =
+        std::fs::read_to_string(abs(&t.root, ".novel/character-states.json")).expect("characters");
+    assert!(chars.contains("平静"));
+
+    // 落盘必须收尾干净：不留 .tmp / .bak。
+    let leftover: Vec<String> = std::fs::read_dir(abs(&t.root, ".novel"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(TMP_SUFFIX) || n.ends_with(".bak"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "temp files must be cleaned: {:?}",
+        leftover
+    );
+}
+
+#[test]
+fn restore_rolls_back_when_rename_fails() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("rollback");
+    let token = snapshot::snapshot_preview_point(&t.root, "ch-10-20")
+        .confirm_token
+        .expect("preview token");
+    // 让其中一个目标无法被 rename 覆盖：把它变成目录。
+    let poisoned = abs(&t.root, PROJECTION_STATUS_FILE);
+    std::fs::remove_file(&poisoned).expect("remove file");
+    std::fs::create_dir_all(&poisoned).expect("make dir");
+    std::fs::write(poisoned.join("keep"), b"x").expect("write child");
+
+    let original = std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("status");
+    let err = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token)
+        .expect_err("restore must abort");
+    assert!(err.contains("rolled back"), "unexpected error: {}", err);
+
+    let after = std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("status");
+    assert_eq!(
+        original, after,
+        "a failed restore must leave the truth surface untouched"
+    );
+
+    // 若前置目标此前不存在、本次新建后因后续 rename 失败触发回滚，也必须清理新建文件。
+    let t2 = fixture("rollback-created");
+    let status_path = abs(&t2.root, STATUS_FILE);
+    std::fs::remove_file(&status_path).expect("remove status");
+    let token2 = snapshot::snapshot_preview_point(&t2.root, "ch-10-20")
+        .confirm_token
+        .expect("preview token 2");
+    let poisoned2 = abs(&t2.root, PROJECTION_STATUS_FILE);
+    std::fs::remove_file(&poisoned2).expect("remove file");
+    std::fs::create_dir_all(&poisoned2).expect("make dir");
+    std::fs::write(poisoned2.join("keep"), b"x").expect("write child");
+    let err2 = snapshot::snapshot_restore_atomic(&t2.root, "ch-10-20", &token2)
+        .expect_err("restore must abort");
+    assert!(err2.contains("rolled back"), "unexpected error: {err2}");
+    assert!(
+        !status_path.exists(),
+        "rollback must remove targets that did not exist before restore"
+    );
+}
+
+#[test]
+fn restore_requires_confirmation_token() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("token");
+    let err =
+        snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", "  ").expect_err("must refuse");
+    assert!(
+        err.contains("confirmation token"),
+        "unexpected error: {}",
+        err
+    );
+}
+
+#[test]
+fn restore_rejects_forged_replayed_and_traversal_inputs() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("forged-token");
+    crate::agent_gate::set_gate_project_root(
+        std::fs::canonicalize(&t.root).unwrap_or_else(|_| t.root.clone()),
+    );
+    crate::agent_gate::__reset_state_for_test();
+
+    // 1. 伪造 token（未经 preview 签发）不得伪造 GateActor::User，必须触发 GATE_REQUIRE_CONFIRM。
+    let forged_err = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", "user-confirmed")
+        .expect_err("forged token must require confirmation");
+    assert!(
+        forged_err.starts_with(crate::agent_gate::GATE_CONFIRM_PREFIX),
+        "forged token must trigger GATE_REQUIRE_CONFIRM, got: {forged_err}"
+    );
+    let status_after_forged = std::fs::read_to_string(abs(&t.root, STATUS_FILE)).expect("status");
+    assert!(
+        status_after_forged.contains("新标题"),
+        "forged token must not modify status.json"
+    );
+
+    // 2. 合法 token 消费一次后不可重放。
+    let token = snapshot::snapshot_preview_point(&t.root, "ch-10-20")
+        .confirm_token
+        .expect("preview token");
+    snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token).expect("first restore succeeds");
+    let replay_err = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token)
+        .expect_err("replayed token must not bypass gate");
+    assert!(
+        replay_err.starts_with(crate::agent_gate::GATE_CONFIRM_PREFIX),
+        "replayed token must trigger GATE_REQUIRE_CONFIRM, got: {replay_err}"
+    );
+
+    // 3. 穿越 / 保留名 snapshot_id 拒绝。
+    for bad_id in ["../evil", "a/b", "CON", "ch-10-20."] {
+        assert!(snapshot::snapshot_preview_point(&t.root, bad_id)
+            .confirm_token
+            .is_none());
+        assert!(snapshot::snapshot_restore_atomic(&t.root, bad_id, "tok").is_err());
+    }
+}
+
+#[test]
+fn restore_calls_canon_verify() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("verify");
+    // 放一个非法 zip，让既有 canon 校验命令**真实失败**，以此证明调用路径存在。
+    t.write("backups/auto/broken.zip", "not a zip");
+    let token = snapshot::snapshot_preview_point(&t.root, "ch-10-20")
+        .confirm_token
+        .expect("preview token");
+    let restored = snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &token).expect("restore");
+    assert!(restored.verify.is_none(), "core restore stays sync");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let verify = rt.block_on(snapshot::verify_after_restore(&t.root));
+    assert!(
+        !verify.verified,
+        "an invalid container must not verify: {}",
+        verify.detail
+    );
+    assert!(
+        verify.detail.contains("canon verify"),
+        "the existing canon verify command must be the one that ran: {}",
+        verify.detail
+    );
+}
+
+#[test]
+fn snapshot_commands_enforce_fs_scope() {
+    let t = fixture("ipc-scope");
+    let proj = t.root.to_string_lossy().to_string();
+
+    let err_list = crate::fs_scope::with_test_scope_override(true, None, || {
+        tauri::async_runtime::block_on(snapshot_list_chain(proj.clone(), None, None))
+    })
+    .expect_err("unregistered snapshot_list_chain must fail fs_scope");
+    assert!(err_list.contains("FS_SCOPE_DENIED"), "got: {err_list}");
+
+    let err_prev = crate::fs_scope::with_test_scope_override(true, None, || {
+        tauri::async_runtime::block_on(snapshot_preview_point(proj.clone(), "ch-10-20".to_string()))
+    })
+    .expect_err("unregistered snapshot_preview_point must fail fs_scope");
+    assert!(err_prev.contains("FS_SCOPE_DENIED"), "got: {err_prev}");
+
+    let err_rest = crate::fs_scope::with_test_scope_override(true, None, || {
+        tauri::async_runtime::block_on(snapshot_restore_atomic(
+            proj,
+            "ch-10-20".to_string(),
+            "tok".to_string(),
+        ))
+    })
+    .expect_err("unregistered snapshot_restore_atomic must fail fs_scope");
+    assert!(err_rest.contains("FS_SCOPE_DENIED"), "got: {err_rest}");
+}
+
+#[test]
+fn rollback_preserves_backup_and_reports_failure_when_rename_fails() {
+    let t = fixture("rollback-preserve-bak");
+    let target_dir_blocking_rename = t.root.join(".novel").join("blocked-target");
+    std::fs::create_dir_all(&target_dir_blocking_rename).expect("mkdir target");
+    std::fs::write(target_dir_blocking_rename.join("sentinel.txt"), "keep")
+        .expect("write sentinel");
+
+    let backup = t.root.join(".novel").join(".nb-snap-test.bak");
+    let tmp = t.root.join(".novel").join(".nb-snap-test.tmp");
+    std::fs::write(&backup, "original-bytes").expect("write bak");
+    std::fs::write(&tmp, "staged-tmp").expect("write tmp");
+
+    let tracker = AtomicRestoreTracker {
+        restored: vec![".novel/blocked-target".to_string()],
+        staged: vec![(target_dir_blocking_rename.clone(), backup.clone())],
+        created_targets: Vec::new(),
+        created_tmps: vec![tmp.clone()],
+    };
+
+    let failures = tracker.rollback();
+    assert!(
+        !failures.is_empty(),
+        "rollback must report failure when rename onto target fails"
+    );
+    assert!(
+        backup.exists(),
+        "rollback failure must preserve .bak file instead of deleting it"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&backup).expect("read preserved bak"),
+        "original-bytes"
+    );
+    assert!(
+        !tmp.exists(),
+        "temporary staging file should still be cleaned up"
+    );
+}
+
+#[test]
+fn restore_challenge_evicts_oldest_when_capacity_exceeded() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let synth_root = PathBuf::from("__w2c2_synth_challenge_root__");
+    let first = issue_restore_challenge(&synth_root, "snap-0");
+    // Ensure `first` is strictly oldest even when the loop runs within 1ms.
+    if let Some(entry) = lock_recover(restore_challenges()).get_mut(&first) {
+        entry.expires_at_ms = entry.expires_at_ms.saturating_sub(10_000);
+    }
+    let mut last = String::new();
+    for i in 1..=(MAX_RESTORE_CHALLENGES + 4) {
+        last = issue_restore_challenge(&synth_root, &format!("snap-{i}"));
+    }
+    {
+        let map = lock_recover(restore_challenges());
+        let synth_count = map
+            .values()
+            .filter(|c| c.canonical_root == synth_root)
+            .count();
+        assert!(synth_count <= MAX_RESTORE_CHALLENGES);
+        assert!(map.len() <= MAX_RESTORE_CHALLENGES);
+    }
+    assert!(!consume_restore_challenge(&synth_root, "snap-0", &first));
+    assert!(consume_restore_challenge(
+        &synth_root,
+        &format!("snap-{}", MAX_RESTORE_CHALLENGES + 4),
+        &last
+    ));
+    assert!(!consume_restore_challenge(
+        &synth_root,
+        &format!("snap-{}", MAX_RESTORE_CHALLENGES + 4),
+        &last
+    ));
+    lock_recover(restore_challenges()).retain(|_, c| c.canonical_root != synth_root);
+}
+
+#[test]
+fn resolve_chain_helpers_cover_missing_file_tiebreak_and_span_branches() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = TempTree::new("resolve-edges");
+
+    // 不存在的项目根
+    let missing_root = t.root.join("does-not-exist");
+    assert!(resolve_safe_snapshot_dir(&missing_root, "ch-1")
+        .unwrap_err()
+        .contains("failed to resolve project root"));
+
+    // 项目根存在但缺失 .novel/snapshots
+    let empty_proj = t.root.join("empty-proj");
+    std::fs::create_dir_all(&empty_proj).unwrap();
+    assert!(resolve_safe_snapshot_dir(&empty_proj, "ch-1")
+        .unwrap_err()
+        .contains("unknown snapshot"));
+
+    // 快照不存在 & 快照 id 指向普通文件
+    assert!(resolve_safe_snapshot_dir(&t.root, "missing-id")
+        .unwrap_err()
+        .contains("unknown snapshot"));
+    t.write(".novel/snapshots/as-file", "not a dir");
+    assert!(resolve_safe_snapshot_dir(&t.root, "as-file")
+        .unwrap_err()
+        .contains("unknown snapshot"));
+
+    // chapter_span_from_id 边界
+    assert_eq!(chapter_span_from_id("no-digits"), None);
+    assert_eq!(chapter_span_from_id("ch7"), Some("7".to_string()));
+    assert_eq!(chapter_span_from_id("ch-10-20"), Some("10-20".to_string()));
+
+    // cmp_snapshot_meta_desc 相同时间戳按 id 升序稳定排序
+    let m_a = SnapshotMeta {
+        id: "alpha".to_string(),
+        ts_ms: 1000,
+        chapter_span: None,
+        file_count: 0,
+        size_bytes: 0,
+    };
+    let m_b = SnapshotMeta {
+        id: "beta".to_string(),
+        ts_ms: 1000,
+        chapter_span: None,
+        file_count: 0,
+        size_bytes: 0,
+    };
+    assert_eq!(cmp_snapshot_meta_desc(&m_a, &m_b), std::cmp::Ordering::Less);
+
+    // do_list_chain 跳过普通文件并统计子目录
+    t.write(".novel/snapshots/ch-1/sub/a.json", "{}");
+    let chain = snapshot::snapshot_list_chain(&t.root, 0, 50);
+    assert_eq!(chain.total, 1);
+    assert_eq!(chain.points[0].id, "ch-1");
+    assert_eq!(chain.points[0].file_count, 1);
+}
+
+#[test]
+fn preview_restore_and_tracker_cover_corrupt_empty_and_missing_backup_branches() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("corrupt-edges");
+
+    // try_read_snapshot_json: 目录返回 Ok(None)，损坏 JSON 返回 Err
+    let dir_as_json = t.root.join(".novel/snapshots/dir.json");
+    std::fs::create_dir_all(&dir_as_json).unwrap();
+    assert_eq!(try_read_snapshot_json(&dir_as_json).unwrap(), None);
+    t.write(".novel/snapshots/bad.json", "{broken");
+    assert!(
+        try_read_snapshot_json(&t.root.join(".novel/snapshots/bad.json"))
+            .unwrap_err()
+            .contains("corrupt snapshot json")
+    );
+
+    // 预览损坏的 status.json / projection-status.json / world state 文件 -> confirm_token 为 None
+    t.write(".novel/snapshots/bad-status/status.json", "{bad");
+    assert!(snapshot::snapshot_preview_point(&t.root, "bad-status")
+        .confirm_token
+        .is_none());
+
+    t.write(".novel/snapshots/bad-proj/status.json", "{}");
+    t.write(".novel/snapshots/bad-proj/projection-status.json", "{bad");
+    assert!(snapshot::snapshot_preview_point(&t.root, "bad-proj")
+        .confirm_token
+        .is_none());
+
+    t.write(".novel/snapshots/bad-world/character-states.json", "{bad");
+    assert!(snapshot::snapshot_preview_point(&t.root, "bad-world")
+        .confirm_token
+        .is_none());
+
+    // 快照存在 world state 但现场文件缺失 -> 跳过该项 diff 且仍签发令牌
+    t.write(".novel/snapshots/live-missing/character-states.json", "{}");
+    std::fs::remove_file(abs(&t.root, ".novel/character-states.json")).unwrap();
+    let live_miss_diff = snapshot::snapshot_preview_point(&t.root, "live-missing");
+    assert!(live_miss_diff.confirm_token.is_some());
+    assert!(live_miss_diff.world_state_diffs.is_empty());
+
+    // 空快照目录拒绝恢复
+    std::fs::create_dir_all(t.root.join(".novel/snapshots/empty-snap")).unwrap();
+    let empty_tok = snapshot::snapshot_preview_point(&t.root, "empty-snap")
+        .confirm_token
+        .unwrap();
+    assert!(
+        snapshot::snapshot_restore_atomic(&t.root, "empty-snap", &empty_tok)
+            .unwrap_err()
+            .contains("contains no restorable state file")
+    );
+
+    // 预览签发令牌后再损坏快照文件 -> 拒绝恢复且不落盘
+    let corrupt_tok = snapshot::snapshot_preview_point(&t.root, "ch-10-20")
+        .confirm_token
+        .unwrap();
+    t.write(".novel/snapshots/ch-10-20/status.json", "{corrupt");
+    assert!(
+        snapshot::snapshot_restore_atomic(&t.root, "ch-10-20", &corrupt_tok)
+            .unwrap_err()
+            .contains("refusing to restore corrupt snapshot")
+    );
+
+    // write_unique_file_synced 遇到已存在文件应返回 Err
+    let existing = t.root.join("exists.tmp");
+    std::fs::write(&existing, b"a").unwrap();
+    assert!(write_unique_file_synced(&existing, b"b").is_err());
+
+    // apply_target 目标无父目录
+    let mut empty_tracker = AtomicRestoreTracker::default();
+    let seq = AtomicU64::new(0);
+    assert!(empty_tracker
+        .apply_target(&t.root, &existing, Path::new(""), 1, &seq)
+        .unwrap_err()
+        .contains("no parent"));
+
+    // rollback 备份文件缺失分支
+    let missing_bak_tracker = AtomicRestoreTracker {
+        restored: Vec::new(),
+        staged: vec![(
+            t.root.join(".novel/target.json"),
+            t.root.join(".novel/missing.bak"),
+        )],
+        created_targets: Vec::new(),
+        created_tmps: Vec::new(),
+    };
+    let failures = missing_bak_tracker.rollback();
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("backup missing or unsafe"));
+
+    // verify_after_restore 无 backups/*.zip 时返回 verified=false
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let verify = rt.block_on(snapshot::verify_after_restore(&t.root));
+    assert!(!verify.verified);
+    assert!(verify.detail.contains("no canon export container found"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_symlink_guards_reject_and_skip_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = crate::agent_gate::gate_test_serial();
+    let t = fixture("unix-symlinks");
+    let external = t.root.join("external-dir");
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::write(external.join("status.json"), "{}").unwrap();
+
+    // 符号链接快照目录被 resolve_safe_snapshot_dir 拒绝且被 do_list_chain 跳过
+    let snap_link = t.root.join(".novel/snapshots/link-snap");
+    symlink(&external, &snap_link).unwrap();
+    assert!(resolve_safe_snapshot_dir(&t.root, "link-snap")
+        .unwrap_err()
+        .contains("symlink"));
+    let chain = snapshot::snapshot_list_chain(&t.root, 0, 50);
+    assert!(chain.points.iter().all(|p| p.id != "link-snap"));
+
+    // 快照内部符号链接文件在 measure 中被跳过
+    let inside_link = t.root.join(".novel/snapshots/ch-10-20/extra-link.json");
+    symlink(external.join("status.json"), &inside_link).unwrap();
+    let (count, _) = measure(&t.root.join(".novel/snapshots/ch-10-20"));
+    assert_eq!(count, 3);
+
+    // 恢复目标为符号链接被 apply_target 拒绝
+    let target_link = t.root.join(".novel/sym-target.json");
+    symlink(external.join("status.json"), &target_link).unwrap();
+    let canonical_root = std::fs::canonicalize(&t.root).unwrap();
+    let mut tracker = AtomicRestoreTracker::default();
+    let seq = AtomicU64::new(0);
+    assert!(tracker
+        .apply_target(
+            &canonical_root,
+            &t.root.join(".novel/snapshots/ch-10-20/status.json"),
+            &target_link,
+            1,
+            &seq,
+        )
+        .unwrap_err()
+        .contains("symlink"));
+
+    // backups 中的符号链接 zip 被 latest_canon_export 跳过
+    let backups = t.root.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let real_zip = external.join("real.zip");
+    std::fs::write(&real_zip, b"zip").unwrap();
+    symlink(&real_zip, backups.join("linked.zip")).unwrap();
+    assert_eq!(latest_canon_export(&t.root), None);
+}
+
+#[tokio::test]
+async fn snapshot_commands_reject_when_app_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let p = "nonexistent-project".to_string();
+    let list_err = snapshot_list_chain(p.clone(), None, None)
+        .await
+        .err()
+        .unwrap_or_default();
+    assert!(
+        list_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "snapshot_list_chain unexpected error: {list_err:?}"
+    );
+    let preview_err = snapshot_preview_point(p.clone(), "ch-1-0".into())
+        .await
+        .err()
+        .unwrap_or_default();
+    assert!(
+        preview_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "snapshot_preview_point unexpected error: {preview_err:?}"
+    );
+    let restore_err = snapshot_restore_atomic(p, "ch-1-0".into(), "tok".into())
+        .await
+        .err()
+        .unwrap_or_default();
+    assert!(
+        restore_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+        "snapshot_restore_atomic unexpected error: {restore_err:?}"
+    );
+}

@@ -3329,3 +3329,103 @@ fn ipc_all_non_dialog_fs_commands_roundtrip() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn wave2a_fs_helpers_cache_capped_read_and_tree_edge_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let root = std::env::temp_dir().join(format!(
+        "niko-fs-wave2a-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&root).expect("mkdir root");
+    let proj = root.join("proj");
+    fs::create_dir_all(&proj).expect("mkdir proj");
+
+    // 1) test 辅助注册函数。
+    register_fs_scope_project_root_for_test(&proj).expect("register project root");
+    grant_fs_scope_dir_for_test(&root).expect("grant root dir");
+
+    // 2) read_file_bytes_capped: 缺失文件、超限拒绝、正常读取。
+    let missing = root.join("nope.bin");
+    assert!(read_file_bytes_capped(&missing, 16)
+        .expect_err("missing must fail")
+        .contains("Failed to stat"));
+
+    let big = root.join("big.bin");
+    fs::write(&big, vec![b'x'; 32]).expect("write big");
+    assert!(read_file_bytes_capped(&big, 8)
+        .expect_err("oversized must fail")
+        .contains("too large"));
+    assert_eq!(read_file_bytes_capped(&big, 64).expect("read ok").len(), 32);
+
+    // 3) write_cache: 仅只读权限时干净跳过不报错；父路径被文件占用时报错。
+    let ro_file = root.join("ro_source.md");
+    fs::write(&ro_file, "hello").expect("write ro");
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        write_cache(&ro_file, "cached").expect("read-only scope must skip cache silently");
+    });
+
+    let bad_parent_dir = proj.join("bad_cache_parent");
+    fs::create_dir_all(&bad_parent_dir).expect("mkdir");
+    let bad_src = bad_parent_dir.join("doc.pdf");
+    fs::write(&bad_src, "pdf").expect("write pdf");
+    let cache_path = cache_path_for(&bad_src);
+    if let Some(cache_parent) = cache_path.parent() {
+        fs::write(cache_parent, "blocker-file").expect("place blocker file");
+        let err =
+            write_cache(&bad_src, "parsed").expect_err("cache parent occupied by file must fail");
+        assert!(!err.is_empty());
+    }
+
+    // 4) inspect_tree_entry 错误路径与 build_tree remaining==0 截断。
+    let bad_entry_err: std::io::Result<fs::DirEntry> = Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "denied",
+    ));
+    assert!(inspect_tree_entry(bad_entry_err, &proj)
+        .expect_err("non-NotFound dir entry error must fail")
+        .contains("Failed to read directory entry"));
+
+    let vanished_err: std::io::Result<fs::DirEntry> = Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "vanished",
+    ));
+    assert!(inspect_tree_entry(vanished_err, &proj)
+        .expect("NotFound entry skipped")
+        .is_none());
+
+    let mut rem = 0usize;
+    let mut truncated = false;
+    let empty_nodes = build_tree(&proj, 0, 2, &mut rem, &mut truncated).expect("truncated ok");
+    assert!(empty_nodes.is_empty());
+    assert!(truncated);
+
+    // 5) build_tree 对不存在目录报错。
+    let mut rem2 = 10usize;
+    let mut truncated2 = false;
+    assert!(
+        build_tree(&root.join("missing-dir"), 0, 2, &mut rem2, &mut truncated2)
+            .expect_err("missing dir must fail")
+            .contains("Failed to read directory")
+    );
+
+    #[cfg(unix)]
+    {
+        // Unix 跳过 symlink 条目与 dotfile。
+        let sym_target = root.join("sym_target.md");
+        fs::write(&sym_target, "t").expect("write target");
+        let sym_path = proj.join("linked.md");
+        let _ = std::os::unix::fs::symlink(&sym_target, &sym_path);
+        fs::write(proj.join(".hidden"), "h").expect("write hidden");
+        fs::write(proj.join("visible.md"), "v").expect("write visible");
+        let mut r = 20usize;
+        let mut tr = false;
+        let nodes = build_tree(&proj, 0, 2, &mut r, &mut tr).expect("list ok");
+        assert!(nodes
+            .iter()
+            .all(|n| n.name != "linked.md" && n.name != ".hidden"));
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

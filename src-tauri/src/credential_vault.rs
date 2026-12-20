@@ -489,6 +489,7 @@ mod vault {
     async fn webview_api_blocks_reserved_prefixes_while_internal_rust_callers_still_work() {
         let _guard = Guard::new_async().await;
         let _lock_gate = crate::app_lock::TestLockGateGuard::enable();
+        crate::app_lock::__set_unlocked_for_test(false);
 
         // Internal crate-root callers must remain unaffected for all reserved namespaces.
         for (key, secret) in [

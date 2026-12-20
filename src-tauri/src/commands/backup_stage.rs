@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 pub(crate) struct Sha256WriteTap<'a, W: Write> {
     inner: &'a mut W,
     hasher: Sha256,
@@ -76,16 +78,15 @@ pub(crate) fn stream_file_to_zip_bounded<W: Write + std::io::Seek>(
     total_bytes: &mut u64,
     entry_hashes: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let file = fs::File::open(src_path)
-        .map_err(|e| format!("打开文件失败 {}: {e}", src_path.display()))?;
+    let file = fs::File::open(src_path).ctx(&format!("打开文件失败 {}", src_path.display()))?;
     let mut reader = std::io::Read::take(
         std::io::BufReader::new(file),
         super::backup::MAX_BACKUP_ENTRY_BYTES.saturating_add(1),
     );
     zip.start_file(zip_name, opts)
-        .map_err(|e| format!("创建 zip 文件条目失败: {e}"))?;
+        .ctx("创建 zip 文件条目失败")?;
     let mut tap = Sha256WriteTap::new(zip);
-    let copied = std::io::copy(&mut reader, &mut tap).map_err(|e| format!("写入 zip 失败: {e}"))?;
+    let copied = std::io::copy(&mut reader, &mut tap).ctx("写入 zip 失败")?;
     if copied > super::backup::MAX_BACKUP_ENTRY_BYTES {
         return Err(format!(
             "安全拦截：导出文件 \"{}\" 超过单文件大小上限 {} 字节",
@@ -172,10 +173,9 @@ pub(crate) fn parse_import_manifest(
     manifest_bytes: Option<Vec<u8>>,
     warnings: &mut Vec<String>,
 ) -> Result<super::backup::BackupManifest, String> {
-    let bytes = manifest_bytes
-        .ok_or_else(|| "安全拦截：备份文件缺少 manifest.json，拒绝导入".to_string())?;
+    let bytes = manifest_bytes.ok_or_msg("安全拦截：备份文件缺少 manifest.json，拒绝导入")?;
     let manifest: super::backup::BackupManifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("解析 manifest.json 失败: {e}"))?;
+        serde_json::from_slice(&bytes).ctx("解析 manifest.json 失败")?;
     if manifest.backup_version > 1 {
         warnings.push(format!(
             "备份版本 {} 可能不兼容当前版本",
@@ -219,8 +219,10 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
     max_total_bytes: u64,
     expected_hashes: Option<&BTreeMap<String, String>>,
 ) -> Result<Vec<(PathBuf, PathBuf, bool)>, String> {
-    fs::create_dir_all(staging_files_root)
-        .map_err(|e| format!("创建导入暂存目录失败 {}: {e}", staging_files_root.display()))?;
+    fs::create_dir_all(staging_files_root).ctx(&format!(
+        "创建导入暂存目录失败 {}",
+        staging_files_root.display()
+    ))?;
 
     let mut total_bytes: u64 = 0;
     let mut staged = Vec::with_capacity(planned.len());
@@ -237,7 +239,7 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
 
         if *is_dir_entry {
             fs::create_dir_all(&staged_path)
-                .map_err(|e| format!("创建暂存目录失败 {}: {e}", staged_path.display()))?;
+                .ctx(&format!("创建暂存目录失败 {}", staged_path.display()))?;
             staged.push((staged_path, live_dest.clone(), true));
             continue;
         }
@@ -267,17 +269,16 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
         }
 
         if let Some(parent) = staged_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("创建暂存父目录失败 {}: {e}", parent.display()))?;
+            fs::create_dir_all(parent).ctx(&format!("创建暂存父目录失败 {}", parent.display()))?;
         }
 
         let remaining = max_total_bytes.saturating_sub(total_bytes);
         let limit = max_entry_bytes.min(remaining);
         let zip_file = archive
             .by_name(name)
-            .map_err(|e| format!("打开 zip 内文件 {} 失败: {e}", name))?;
+            .ctx(&format!("打开 zip 内文件 {} 失败", name))?;
         let mut out_file = fs::File::create(&staged_path)
-            .map_err(|e| format!("创建暂存文件失败 {}: {e}", staged_path.display()))?;
+            .ctx(&format!("创建暂存文件失败 {}", staged_path.display()))?;
         let mut limited = zip_file.take(limit.saturating_add(1));
         let mut tap = Sha256WriteTap::new(&mut out_file);
         let copy_res = std::io::copy(&mut limited, &mut tap);
@@ -427,16 +428,15 @@ pub(crate) fn stage_global_backup_data_with_integrity(
             "global/app-state.json",
             &sha256_hex(&state_bytes),
         )?;
-        let mut state_json: serde_json::Value = serde_json::from_slice(&state_bytes)
-            .map_err(|e| format!("解析 app-state.json 失败: {e}"))?;
+        let mut state_json: serde_json::Value =
+            serde_json::from_slice(&state_bytes).ctx("解析 app-state.json 失败")?;
         let obj = state_json
             .as_object_mut()
-            .ok_or_else(|| "app-state.json 格式错误，应为 JSON 对象".to_string())?;
+            .ok_or_msg("app-state.json 格式错误，应为 JSON 对象")?;
         obj.remove("proxyConfig");
         obj.remove("proxy_config");
         super::backup_sanitize::sanitize_backup_json(&mut state_json);
-        let state_str = serde_json::to_string_pretty(&state_json)
-            .map_err(|e| format!("序列化 app-state 失败: {e}"))?;
+        let state_str = serde_json::to_string_pretty(&state_json).ctx("序列化 app-state 失败")?;
         app_state = Some(state_json);
         app_state_serialized = Some(state_str);
     }
@@ -452,8 +452,8 @@ pub(crate) fn stage_global_backup_data_with_integrity(
             "global/local-storage.json",
             &sha256_hex(&ls_bytes),
         )?;
-        let mut ls_json: serde_json::Value = serde_json::from_slice(&ls_bytes)
-            .map_err(|e| format!("解析 local-storage.json 失败: {e}"))?;
+        let mut ls_json: serde_json::Value =
+            serde_json::from_slice(&ls_bytes).ctx("解析 local-storage.json 失败")?;
         if let Some(obj) = ls_json.as_object_mut() {
             obj.remove("proxyConfig");
             obj.remove("proxy_config");
@@ -482,11 +482,11 @@ pub(crate) fn commit_global_backup_data<F: Fn(&super::backup::BackupProgressPayl
         message: "正在恢复全局配置...".into(),
     });
     if let Some(state_str) = prepared.app_state_serialized {
-        fs::create_dir_all(app_state_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+        fs::create_dir_all(app_state_dir).ctx("创建数据目录失败")?;
         let state_path = app_state_dir.join("app-state.json");
         super::backup::assert_path_chain_has_no_symlink(&state_path, "应用状态文件")?;
         crate::mcp_server::acl::write_restricted_file_atomic(&state_path, state_str.as_bytes())
-            .map_err(|e| format!("写入 app-state.json 失败: {e}"))?;
+            .ctx("写入 app-state.json 失败")?;
     }
     Ok((prepared.app_state, prepared.local_storage_data))
 }
@@ -517,14 +517,12 @@ pub(crate) fn prepare_project_staging_from_zip(
         .file_names()
         .map(|res| res.map(|s| s.into_owned()))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("备份归档存在非法条目名，已拒绝恢复: {e}"))?
+        .ctx("备份归档存在非法条目名，已拒绝恢复")?
         .into_iter()
         .filter(|n| n.starts_with(zip_prefix))
         .collect();
 
-    let canonical_target = target_dir
-        .canonicalize()
-        .map_err(|e| format!("无法解析目标目录: {e}"))?;
+    let canonical_target = target_dir.canonicalize().ctx("无法解析目标目录")?;
 
     let mut planned = Vec::with_capacity(names.len());
     for name in names {
@@ -884,13 +882,12 @@ pub(crate) fn commit_staged_entries_with_journal(
 
             if *is_dir_entry {
                 fs::create_dir_all(live_dest)
-                    .map_err(|e| format!("创建目录失败 {}: {e}", live_dest.display()))?;
+                    .ctx(&format!("创建目录失败 {}", live_dest.display()))?;
                 continue;
             }
 
             if let Some(parent) = live_dest.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("创建父目录失败 {}: {e}", parent.display()))?;
+                fs::create_dir_all(parent).ctx(&format!("创建父目录失败 {}", parent.display()))?;
                 crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, parent)
                     .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
             }
@@ -919,13 +916,13 @@ pub(crate) fn commit_staged_entries_with_journal(
                 let bak = backup_root.join(format!("orig-{idx}.bak"));
                 crate::commands::file_sync::mark_app_write_path(live_dest);
                 fs::rename(live_dest, &bak)
-                    .map_err(|e| format!("备份现有文件失败 {}: {e}", live_dest.display()))?;
+                    .ctx(&format!("备份现有文件失败 {}", live_dest.display()))?;
                 backups.push((live_dest.clone(), bak));
             }
 
             crate::commands::file_sync::mark_app_write_path(live_dest);
             fs::rename(staged_path, live_dest)
-                .map_err(|e| format!("创建目标文件失败 {}: {e}", live_dest.display()))?;
+                .ctx(&format!("创建目标文件失败 {}", live_dest.display()))?;
             crate::commands::file_sync::mark_app_write_path(live_dest);
             if !existed {
                 created_files.push(live_dest.clone());

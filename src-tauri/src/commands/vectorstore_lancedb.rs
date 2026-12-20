@@ -11,6 +11,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
+use crate::err_ctx::ResultCtxExt;
+
 // ──────────────────────────────────────────────────────────────────────
 // Chunk-table compaction (wiki_chunks_v2)
 // Pattern mirrors canon/store.rs compact_if_needed / compact_tables /
@@ -89,7 +91,7 @@ async fn compact_chunks_unchecked(project_path: &str) -> Result<ChunkCompactionR
             remap_options: None,
         })
         .await
-        .map_err(|e| format!("compact chunks: {e}"))?;
+        .ctx("compact chunks")?;
 
     // Step 1.5: 行数达到 256 后构建/刷新 Cosine IvfPq ANN 索引（非致命，失败时显式记录告警）
     if let Err(err) = super::vectorstore_ann::ensure_ivf_pq_index(&table).await {
@@ -116,10 +118,7 @@ async fn compact_chunks_unchecked(project_path: &str) -> Result<ChunkCompactionR
 /// Prune old manifest versions, keeping the newest K. Returns
 /// (pruned_bytes, pruned_versions). Mirrors canon/store.rs prune_table_versions.
 async fn prune_chunk_table_versions(table: &Table) -> Result<(u64, u64), String> {
-    let versions = table
-        .list_versions()
-        .await
-        .map_err(|e| format!("list versions: {e}"))?;
+    let versions = table.list_versions().await.ctx("list versions")?;
 
     if versions.len() <= CHUNK_RETAIN_VERSIONS as usize {
         return Ok((0, 0));
@@ -142,7 +141,7 @@ async fn prune_chunk_table_versions(table: &Table) -> Result<(u64, u64), String>
             error_if_tagged_old_versions: Some(false),
         })
         .await
-        .map_err(|e| format!("prune chunks: {e}"))?;
+        .ctx("prune chunks")?;
 
     if let Some(ref p) = stats.prune {
         Ok((p.bytes_removed, p.old_versions))
@@ -191,6 +190,16 @@ fn chunk_compaction_key(project_path: &str) -> String {
     key
 }
 
+fn lock_recover_logged<'a, T>(mutex: &'a Mutex<T>, name: &str) -> std::sync::MutexGuard<'a, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            log::error!("[vectorstore] {name} poisoned; recovering");
+            poisoned.into_inner()
+        }
+    }
+}
+
 /// Wait until any in-flight background chunk compaction for `project_path` settles.
 /// Returns `true` when idle before `timeout`, or `false` if still running on timeout.
 pub async fn wait_for_chunk_compaction_idle(project_path: &str, timeout: Duration) -> bool {
@@ -198,10 +207,7 @@ pub async fn wait_for_chunk_compaction_idle(project_path: &str, timeout: Duratio
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let in_flight = {
-            let map = CHUNK_COMPACTING_PROJECTS.lock().unwrap_or_else(|poisoned| {
-                log::error!("[vectorstore] CHUNK_COMPACTING_PROJECTS poisoned; recovering");
-                poisoned.into_inner()
-            });
+            let map = lock_recover_logged(&CHUNK_COMPACTING_PROJECTS, "CHUNK_COMPACTING_PROJECTS");
             map.get(&key)
                 .map(|flag| flag.load(Ordering::Acquire))
                 .unwrap_or(false)
@@ -219,10 +225,7 @@ pub async fn wait_for_chunk_compaction_idle(project_path: &str, timeout: Duratio
 fn try_acquire_chunk_compaction_flag(project_path: &str) -> Option<Arc<AtomicBool>> {
     let key = chunk_compaction_key(project_path);
     let flag = {
-        let mut map = CHUNK_COMPACTING_PROJECTS.lock().unwrap_or_else(|poisoned| {
-            log::error!("[vectorstore] CHUNK_COMPACTING_PROJECTS poisoned; recovering");
-            poisoned.into_inner()
-        });
+        let mut map = lock_recover_logged(&CHUNK_COMPACTING_PROJECTS, "CHUNK_COMPACTING_PROJECTS");
         if !map.contains_key(&key) && map.len() >= MAX_CHUNK_COMPACTING_ENTRIES {
             map.retain(|_, f| f.load(Ordering::Acquire));
         }
@@ -241,17 +244,11 @@ fn try_acquire_chunk_compaction_flag(project_path: &str) -> Option<Arc<AtomicBoo
 }
 
 fn lock_chunk_write_mutations() -> std::sync::MutexGuard<'static, HashMap<String, u64>> {
-    CHUNK_WRITE_MUTATIONS.lock().unwrap_or_else(|poisoned| {
-        log::error!("[vectorstore] CHUNK_WRITE_MUTATIONS poisoned; recovering");
-        poisoned.into_inner()
-    })
+    lock_recover_logged(&CHUNK_WRITE_MUTATIONS, "CHUNK_WRITE_MUTATIONS")
 }
 
 fn lock_chunk_last_mutation_ts() -> std::sync::MutexGuard<'static, HashMap<String, u64>> {
-    CHUNK_LAST_MUTATION_TS.lock().unwrap_or_else(|poisoned| {
-        log::error!("[vectorstore] CHUNK_LAST_MUTATION_TS poisoned; recovering");
-        poisoned.into_inner()
-    })
+    lock_recover_logged(&CHUNK_LAST_MUTATION_TS, "CHUNK_LAST_MUTATION_TS")
 }
 
 /// Minimum dirty count required before an idle-time compaction is triggered.
@@ -776,7 +773,7 @@ pub async fn do_vector_upsert_chunks(
             .create_table(TABLE_V2, vec![batch])
             .execute()
             .await
-            .map_err(|e| format!("Create table error: {e}"))?;
+            .ctx("Create table error")?;
         super::vectorstore_ann::put_cached_table_v2_f16(
             &project_path,
             created_table,
@@ -1018,10 +1015,7 @@ pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Res
     // before deleting so compaction delta accurately reflects removed chunks.
     let filter = format!("page_id = '{page_id}'");
     let rows_removed = table.count_rows(Some(filter.clone())).await.unwrap_or(0);
-    table
-        .delete(&filter)
-        .await
-        .map_err(|e| format!("Delete error: {e}"))?;
+    table.delete(&filter).await.ctx("Delete error")?;
 
     // Compaction trigger (best-effort): the page's chunk rows are gone, so
     // fire the cumulative counter. Failures are swallowed (see
@@ -1040,11 +1034,7 @@ pub async fn do_vector_count_chunks(project_path: String) -> Result<usize, Strin
         return Ok(0);
     };
 
-    let count = cached
-        .table
-        .count_rows(None)
-        .await
-        .map_err(|e| format!("Count error: {e}"))?;
+    let count = cached.table.count_rows(None).await.ctx("Count error")?;
 
     Ok(count)
 }
@@ -1058,11 +1048,7 @@ pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, S
         .await?;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
+    let tables = db.table_names().execute().await.ctx("List tables error")?;
 
     if !tables.contains(&TABLE_V1.to_string()) {
         return Ok(0);
@@ -1072,12 +1058,9 @@ pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, S
         .open_table(TABLE_V1)
         .execute()
         .await
-        .map_err(|e| format!("Open table error: {e}"))?;
+        .ctx("Open table error")?;
 
-    let count = table
-        .count_rows(None)
-        .await
-        .map_err(|e| format!("Count error: {e}"))?;
+    let count = table.count_rows(None).await.ctx("Count error")?;
 
     Ok(count)
 }
@@ -1091,17 +1074,11 @@ pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     // Drop the legacy v1 table if present; no-op otherwise.
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables error: {e}"))?;
+    let tables = db.table_names().execute().await.ctx("List tables error")?;
     if !tables.contains(&TABLE_V1.to_string()) {
         return Ok(());
     }
-    db.drop_table(TABLE_V1, &[])
-        .await
-        .map_err(|e| format!("Drop table error: {e}"))?;
+    db.drop_table(TABLE_V1, &[]).await.ctx("Drop table error")?;
     super::vectorstore_ann::invalidate_db_conn(&project_path).await;
     Ok(())
 }
@@ -1127,6 +1104,10 @@ pub async fn do_vector_trigger_idle_compaction(
 #[cfg(test)]
 #[path = "vectorstore_tests.rs"]
 mod tests_v2;
+
+#[cfg(test)]
+#[path = "vectorstore_lancedb_tests.rs"]
+mod coverage_tests;
 
 // ============================================================================
 // S1c hybrid_search: mem0 score_and_rank 多信号融合 (roadmap S1 P1 机械层 · R02)

@@ -258,6 +258,7 @@ fn zip_helpers_path_validation_and_collect_restore_targets() {
 
 #[test]
 fn export_packs_legacy_wiki_all_subdirs_top_files_and_warns_missing_project() {
+    let _cancel_guard = super::tests::CANCEL_TEST_LOCK.blocking_lock();
     let tmp = TempDirGuard::new("export-full");
     let proj = tmp.path.join("legacy-proj");
     fs::create_dir_all(proj.join("wiki").join("nested")).expect("wiki");

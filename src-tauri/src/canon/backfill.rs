@@ -39,6 +39,32 @@ use crate::canon::types::{
 use crate::commands::vectorstore_ann::{
     detect_vector_column_spec, ensure_ivf_pq_index, get_or_connect_db, l2_normalize,
 };
+use crate::err_ctx::ResultCtxExt;
+
+#[inline]
+fn err_table<T, E: std::fmt::Display>(
+    res: Result<T, E>,
+    op: &str,
+    table: &str,
+    suffix: &str,
+) -> Result<T, String> {
+    match res {
+        Ok(v) => Ok(v),
+        Err(e) => Err(format!("{op} {table}{suffix}: {e}")),
+    }
+}
+
+#[inline]
+fn err_entity<T, E: std::fmt::Display>(
+    res: Result<T, E>,
+    entity_id: &str,
+    suffix: &str,
+) -> Result<T, String> {
+    match res {
+        Ok(v) => Ok(v),
+        Err(e) => Err(format!("Canon vector '{entity_id}'{suffix}: {e}")),
+    }
+}
 
 /// Canon 实体向量表名（Float16 + Cosine + IvfPq）。
 pub const CANON_TABLE_VECTORS: &str = "canon_vectors";
@@ -108,8 +134,7 @@ pub(crate) fn align_batch_to_schema(
         })?;
         cols.push(batch.column(idx).clone());
     }
-    RecordBatch::try_new(Arc::new(target_schema.clone()), cols)
-        .map_err(|e| format!("Align batch error: {e}"))
+    RecordBatch::try_new(Arc::new(target_schema.clone()), cols).ctx("Align batch error")
 }
 
 fn read_id_and_data_rows(batches: &[RecordBatch]) -> Result<Vec<(String, String)>, String> {
@@ -220,28 +245,30 @@ async fn backfill_table_kind(
         return Ok((0, 0));
     }
 
-    let table = db
-        .open_table(table_name)
-        .execute()
-        .await
-        .map_err(|e| format!("Open {table_name} error: {e}"))?;
-    let target_schema = table
-        .schema()
-        .await
-        .map_err(|e| format!("Schema {table_name} error: {e}"))?;
+    let table = err_table(
+        db.open_table(table_name).execute().await,
+        "Open",
+        table_name,
+        " error",
+    )?;
+    let target_schema = err_table(table.schema().await, "Schema", table_name, " error")?;
     if target_schema.field_with_name("fts_text").is_err() {
         return Ok((0, 0));
     }
 
-    let batches: Vec<RecordBatch> = table
-        .query()
-        .only_if("fts_text IS NULL")
-        .execute()
-        .await
-        .map_err(|e| format!("Query NULL fts_text on {table_name}: {e}"))?
+    let batches: Vec<RecordBatch> = err_table(
+        err_table(
+            table.query().only_if("fts_text IS NULL").execute().await,
+            "Query NULL fts_text on",
+            table_name,
+            "",
+        )?
         .try_collect()
-        .await
-        .map_err(|e| format!("Collect NULL fts_text on {table_name}: {e}"))?;
+        .await,
+        "Collect NULL fts_text on",
+        table_name,
+        "",
+    )?;
 
     let raw_rows = read_id_and_data_rows(&batches)?;
     if raw_rows.is_empty() {
@@ -279,15 +306,18 @@ async fn backfill_table_kind(
             .map(|(id, _)| sql_str(id))
             .collect::<Vec<_>>()
             .join(", ");
-        table
-            .delete(&format!("id IN ({id_list})"))
-            .await
-            .map_err(|e| format!("Delete backfill chunk on {table_name}: {e}"))?;
-        table
-            .add(aligned)
-            .execute()
-            .await
-            .map_err(|e| format!("Add backfill chunk on {table_name}: {e}"))?;
+        err_table(
+            table.delete(&format!("id IN ({id_list})")).await,
+            "Delete backfill chunk on",
+            table_name,
+            "",
+        )?;
+        err_table(
+            table.add(aligned).execute().await,
+            "Add backfill chunk on",
+            table_name,
+            "",
+        )?;
         backfilled += chunk.len();
     }
 
@@ -301,7 +331,7 @@ pub async fn backfill_null_fts_text(project_path: &str) -> Result<CanonBackfillR
         .table_names()
         .execute()
         .await
-        .map_err(|e| format!("List tables for canon backfill: {e}"))?;
+        .ctx("List tables for canon backfill")?;
 
     let mut report = CanonBackfillReport::default();
     for kind in CanonTableKind::ALL {
@@ -323,7 +353,7 @@ pub async fn ensure_all_canon_fts_indices(project_path: &str) -> Result<usize, S
         .table_names()
         .execute()
         .await
-        .map_err(|e| format!("List tables for canon FTS index: {e}"))?;
+        .ctx("List tables for canon FTS index")?;
 
     let mut built = 0usize;
     for kind in CanonTableKind::ALL {
@@ -331,31 +361,35 @@ pub async fn ensure_all_canon_fts_indices(project_path: &str) -> Result<usize, S
         if !tables.iter().any(|t| t == table_name) {
             continue;
         }
-        let table = db
-            .open_table(table_name)
-            .execute()
-            .await
-            .map_err(|e| format!("Open {table_name} for FTS index: {e}"))?;
-        let schema = table
-            .schema()
-            .await
-            .map_err(|e| format!("Schema {table_name} for FTS index: {e}"))?;
+        let table = err_table(
+            db.open_table(table_name).execute().await,
+            "Open",
+            table_name,
+            " for FTS index",
+        )?;
+        let schema = err_table(table.schema().await, "Schema", table_name, " for FTS index")?;
         if schema.field_with_name("fts_text").is_err() {
             continue;
         }
-        let rows = table
-            .count_rows(None)
-            .await
-            .map_err(|e| format!("Count rows on {table_name} for FTS index: {e}"))?;
+        let rows = err_table(
+            table.count_rows(None).await,
+            "Count rows on",
+            table_name,
+            " for FTS index",
+        )?;
         if rows == 0 {
             continue;
         }
-        table
-            .create_index(&["fts_text"], Index::FTS(FtsIndexBuilder::default()))
-            .replace(true)
-            .execute()
-            .await
-            .map_err(|e| format!("Create FTS index on {table_name}: {e}"))?;
+        err_table(
+            table
+                .create_index(&["fts_text"], Index::FTS(FtsIndexBuilder::default()))
+                .replace(true)
+                .execute()
+                .await,
+            "Create FTS index on",
+            table_name,
+            "",
+        )?;
         built += 1;
     }
     Ok(built)
@@ -425,8 +459,7 @@ fn canon_vectors_batch(rows: &[CanonVectorRow], dim: i32) -> Result<RecordBatch,
         valid_at.push(row.valid_at);
         invalid_at.push(row.invalid_at);
         archived.push(Some(row.archived));
-        let norm = l2_normalize(&row.vector)
-            .map_err(|e| format!("Canon vector '{}' is invalid: {e}", row.entity_id))?;
+        let norm = err_entity(l2_normalize(&row.vector), &row.entity_id, " is invalid")?;
         flat_f16.extend(norm.into_iter().map(f16::from_f32));
     }
 
@@ -451,17 +484,21 @@ fn canon_vectors_batch(rows: &[CanonVectorRow], dim: i32) -> Result<RecordBatch,
             vector_arr,
         ],
     )
-    .map_err(|e| format!("Canon vectors batch error: {e}"))
+    .ctx("Canon vectors batch error")
 }
 
 async fn create_canon_vectors_table(
     db: &Connection,
     batches: Vec<RecordBatch>,
 ) -> Result<Table, String> {
-    db.create_table(CANON_TABLE_VECTORS, batches)
-        .execute()
-        .await
-        .map_err(|e| format!("Create {CANON_TABLE_VECTORS}: {e}"))
+    err_table(
+        db.create_table(CANON_TABLE_VECTORS, batches)
+            .execute()
+            .await,
+        "Create",
+        CANON_TABLE_VECTORS,
+        "",
+    )
 }
 
 fn canon_distance_to_score(raw_dist: f32) -> Option<f64> {
@@ -568,24 +605,28 @@ pub async fn delete_canon_vectors(
     }
 
     let db = get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables for {CANON_TABLE_VECTORS}: {e}"))?;
+    let tables = err_table(
+        db.table_names().execute().await,
+        "List tables for",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
     if !tables.iter().any(|t| t == CANON_TABLE_VECTORS) {
         return Ok(0);
     }
 
-    let table = db
-        .open_table(CANON_TABLE_VECTORS)
-        .execute()
-        .await
-        .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
-    let before = table
-        .count_rows(None)
-        .await
-        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} before delete: {e}"))?;
+    let table = err_table(
+        db.open_table(CANON_TABLE_VECTORS).execute().await,
+        "Open",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
+    let before = err_table(
+        table.count_rows(None).await,
+        "Count",
+        CANON_TABLE_VECTORS,
+        " before delete",
+    )?;
     if before == 0 {
         return Ok(0);
     }
@@ -596,16 +637,20 @@ pub async fn delete_canon_vectors(
             .map(|id| sql_str(id))
             .collect::<Vec<_>>()
             .join(", ");
-        table
-            .delete(&format!("entity_id IN ({id_list})"))
-            .await
-            .map_err(|e| format!("Delete {CANON_TABLE_VECTORS}: {e}"))?;
+        err_table(
+            table.delete(&format!("entity_id IN ({id_list})")).await,
+            "Delete",
+            CANON_TABLE_VECTORS,
+            "",
+        )?;
     }
 
-    let after = table
-        .count_rows(None)
-        .await
-        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} after delete: {e}"))?;
+    let after = err_table(
+        table.count_rows(None).await,
+        "Count",
+        CANON_TABLE_VECTORS,
+        " after delete",
+    )?;
     Ok(before.saturating_sub(after))
 }
 
@@ -616,27 +661,34 @@ async fn collect_archived_entity_ids(
     if !tables.iter().any(|t| t == CANON_TABLE_ENTITIES) {
         return Ok(Vec::new());
     }
-    let ent_table = db
-        .open_table(CANON_TABLE_ENTITIES)
-        .execute()
-        .await
-        .map_err(|e| format!("Open {CANON_TABLE_ENTITIES} for archived purge: {e}"))?;
-    let ent_schema = ent_table
-        .schema()
-        .await
-        .map_err(|e| format!("Schema {CANON_TABLE_ENTITIES} for archived purge: {e}"))?;
+    let ent_table = err_table(
+        db.open_table(CANON_TABLE_ENTITIES).execute().await,
+        "Open",
+        CANON_TABLE_ENTITIES,
+        " for archived purge",
+    )?;
+    let ent_schema = err_table(
+        ent_table.schema().await,
+        "Schema",
+        CANON_TABLE_ENTITIES,
+        " for archived purge",
+    )?;
     if ent_schema.field_with_name("archived").is_err() {
         return Ok(Vec::new());
     }
-    let batches: Vec<RecordBatch> = ent_table
-        .query()
-        .only_if("archived = true")
-        .execute()
-        .await
-        .map_err(|e| format!("Query archived {CANON_TABLE_ENTITIES}: {e}"))?
+    let batches: Vec<RecordBatch> = err_table(
+        err_table(
+            ent_table.query().only_if("archived = true").execute().await,
+            "Query archived",
+            CANON_TABLE_ENTITIES,
+            "",
+        )?
         .try_collect()
-        .await
-        .map_err(|e| format!("Collect archived {CANON_TABLE_ENTITIES}: {e}"))?;
+        .await,
+        "Collect archived",
+        CANON_TABLE_ENTITIES,
+        "",
+    )?;
 
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
@@ -664,37 +716,45 @@ async fn collect_archived_entity_ids(
 /// 仅通过 `get_or_connect_db` 连接（严禁 `CanonStore::open`），表不存在或为空时返回 `Ok(0)`。
 pub async fn purge_archived_canon_vectors(project_path: &str) -> Result<usize, String> {
     let db = get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables for {CANON_TABLE_VECTORS}: {e}"))?;
+    let tables = err_table(
+        db.table_names().execute().await,
+        "List tables for",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
     if !tables.iter().any(|t| t == CANON_TABLE_VECTORS) {
         return Ok(0);
     }
 
-    let vec_table = db
-        .open_table(CANON_TABLE_VECTORS)
-        .execute()
-        .await
-        .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
-    let before = vec_table
-        .count_rows(None)
-        .await
-        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} before purge: {e}"))?;
+    let vec_table = err_table(
+        db.open_table(CANON_TABLE_VECTORS).execute().await,
+        "Open",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
+    let before = err_table(
+        vec_table.count_rows(None).await,
+        "Count",
+        CANON_TABLE_VECTORS,
+        " before purge",
+    )?;
     if before == 0 {
         return Ok(0);
     }
 
-    let vec_schema = vec_table
-        .schema()
-        .await
-        .map_err(|e| format!("Schema {CANON_TABLE_VECTORS} for purge: {e}"))?;
+    let vec_schema = err_table(
+        vec_table.schema().await,
+        "Schema",
+        CANON_TABLE_VECTORS,
+        " for purge",
+    )?;
     if vec_schema.field_with_name("archived").is_ok() {
-        vec_table
-            .delete("archived = true")
-            .await
-            .map_err(|e| format!("Delete archived rows in {CANON_TABLE_VECTORS}: {e}"))?;
+        err_table(
+            vec_table.delete("archived = true").await,
+            "Delete archived rows in",
+            CANON_TABLE_VECTORS,
+            "",
+        )?;
     }
 
     let archived_entity_ids = collect_archived_entity_ids(&db, &tables).await?;
@@ -704,16 +764,20 @@ pub async fn purge_archived_canon_vectors(project_path: &str) -> Result<usize, S
             .map(|id| sql_str(id))
             .collect::<Vec<_>>()
             .join(", ");
-        vec_table
-            .delete(&format!("entity_id IN ({id_list})"))
-            .await
-            .map_err(|e| format!("Delete archived entity vectors in {CANON_TABLE_VECTORS}: {e}"))?;
+        err_table(
+            vec_table.delete(&format!("entity_id IN ({id_list})")).await,
+            "Delete archived entity vectors in",
+            CANON_TABLE_VECTORS,
+            "",
+        )?;
     }
 
-    let after = vec_table
-        .count_rows(None)
-        .await
-        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} after purge: {e}"))?;
+    let after = err_table(
+        vec_table.count_rows(None).await,
+        "Count",
+        CANON_TABLE_VECTORS,
+        " after purge",
+    )?;
     Ok(before.saturating_sub(after))
 }
 
@@ -735,19 +799,21 @@ pub async fn upsert_canon_vectors(
         batches.push(canon_vectors_batch(chunk, dim)?);
     }
     let db = get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables for {CANON_TABLE_VECTORS}: {e}"))?;
+    let tables = err_table(
+        db.table_names().execute().await,
+        "List tables for",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
     let exists = tables.iter().any(|t| t == CANON_TABLE_VECTORS);
 
     let table = if exists {
-        let tbl = db
-            .open_table(CANON_TABLE_VECTORS)
-            .execute()
-            .await
-            .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
+        let tbl = err_table(
+            db.open_table(CANON_TABLE_VECTORS).execute().await,
+            "Open",
+            CANON_TABLE_VECTORS,
+            "",
+        )?;
         let spec = detect_vector_column_spec(&tbl).await?;
         if spec == Some((DataType::Float16, dim)) {
             for chunk in rows.chunks(BACKFILL_CHUNK_SIZE) {
@@ -756,14 +822,19 @@ pub async fn upsert_canon_vectors(
                     .map(|r| sql_str(&r.entity_id))
                     .collect::<Vec<_>>()
                     .join(", ");
-                tbl.delete(&format!("entity_id IN ({id_list})"))
-                    .await
-                    .map_err(|e| format!("Delete existing {CANON_TABLE_VECTORS}: {e}"))?;
+                err_table(
+                    tbl.delete(&format!("entity_id IN ({id_list})")).await,
+                    "Delete existing",
+                    CANON_TABLE_VECTORS,
+                    "",
+                )?;
             }
-            tbl.add(batches)
-                .execute()
-                .await
-                .map_err(|e| format!("Add {CANON_TABLE_VECTORS}: {e}"))?;
+            err_table(
+                tbl.add(batches).execute().await,
+                "Add",
+                CANON_TABLE_VECTORS,
+                "",
+            )?;
             tbl
         } else {
             return Err(format!(
@@ -797,20 +868,22 @@ pub(crate) async fn recall_canon_vectors(
     let normalized = l2_normalize(query_embedding)?;
 
     let db = get_or_connect_db(project_path).await?;
-    let tables = db
-        .table_names()
-        .execute()
-        .await
-        .map_err(|e| format!("List tables for {CANON_TABLE_VECTORS}: {e}"))?;
+    let tables = err_table(
+        db.table_names().execute().await,
+        "List tables for",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
     if !tables.iter().any(|t| t == CANON_TABLE_VECTORS) {
         return Ok(Vec::new());
     }
 
-    let table = db
-        .open_table(CANON_TABLE_VECTORS)
-        .execute()
-        .await
-        .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
+    let table = err_table(
+        db.open_table(CANON_TABLE_VECTORS).execute().await,
+        "Open",
+        CANON_TABLE_VECTORS,
+        "",
+    )?;
     match detect_vector_column_spec(&table).await? {
         Some((_, table_dim)) if table_dim == query_embedding.len() as i32 => {}
         Some((dtype, table_dim)) => {
@@ -840,16 +913,16 @@ pub(crate) async fn recall_canon_vectors(
 
     let batches: Vec<RecordBatch> = table
         .vector_search(normalized)
-        .map_err(|e| format!("Canon vector search init: {e}"))?
+        .ctx("Canon vector search init")?
         .distance_type(DistanceType::Cosine)
         .only_if(filter_sql)
         .limit(fetch_limit)
         .execute()
         .await
-        .map_err(|e| format!("Canon vector search exec: {e}"))?
+        .ctx("Canon vector search exec")?
         .try_collect()
         .await
-        .map_err(|e| format!("Canon vector search collect: {e}"))?;
+        .ctx("Canon vector search collect")?;
 
     let mut out = Vec::new();
     for batch in &batches {
@@ -913,281 +986,6 @@ pub(crate) async fn recall_canon_vectors(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::canon::commands::CanonCommandState;
-    use crate::canon::commands_core::canon_search_impl;
-    use crate::canon::search::{CanonFtsTable, CanonSearch};
-    use crate::canon::store_state::{edge_fts_text, entity_fts_text, episode_fts_text};
-    use crate::canon::types::{EdgeKind, CURRENT_SCHEMA_VERSION};
-    use crate::commands::vectorstore_ann::invalidate_db_conn;
-    use arrow_schema::DataType;
-    use lancedb::index::IndexType;
-    use std::path::PathBuf;
-
-    fn tmp_canon_project() -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("niko-canon-backfill-{ts}-{id}"));
-        std::fs::create_dir_all(&p).unwrap();
-        p
-    }
-
-    fn schema_with_fts_last(base: SchemaRef) -> SchemaRef {
-        let mut fields: Vec<Field> = base
-            .fields()
-            .iter()
-            .filter(|f| f.name() != "fts_text")
-            .map(|f| f.as_ref().clone())
-            .collect();
-        fields.push(Field::new("fts_text", DataType::Utf8, true));
-        Arc::new(Schema::new(fields))
-    }
-
-    fn batches_with_null_fts_last(
-        batch: RecordBatch,
-        corrupt_extra_id: Option<&str>,
-    ) -> (SchemaRef, Vec<RecordBatch>) {
-        let target_schema = schema_with_fts_last(batch.schema());
-        let src_schema = batch.schema();
-        let num_rows = batch.num_rows();
-        let cols: Vec<ArrayRef> = target_schema
-            .fields()
-            .iter()
-            .map(|f| {
-                if f.name() == "fts_text" {
-                    let nulls: Vec<Option<&str>> = vec![None; num_rows];
-                    Arc::new(StringArray::from(nulls)) as ArrayRef
-                } else {
-                    let idx = src_schema.index_of(f.name()).unwrap();
-                    batch.column(idx).clone()
-                }
-            })
-            .collect();
-        let base_batch = RecordBatch::try_new(target_schema.clone(), cols).unwrap();
-        let Some(bad_id) = corrupt_extra_id else {
-            return (target_schema, vec![base_batch]);
-        };
-        // 追加一行坏 JSON 行验证逐行异常隔离。
-        let bad_cols: Vec<ArrayRef> = target_schema
-            .fields()
-            .iter()
-            .map(|f| match f.name().as_str() {
-                "id" => Arc::new(StringArray::from(vec![Some(bad_id)])) as ArrayRef,
-                "data" => Arc::new(StringArray::from(vec![Some("{corrupt json")])) as ArrayRef,
-                "fts_text" => Arc::new(StringArray::from(vec![Option::<&str>::None])) as ArrayRef,
-                "first_seen_chapter" | "chapter_number" => {
-                    Arc::new(Int32Array::from(vec![Some(1)])) as ArrayRef
-                }
-                _ => match f.data_type() {
-                    DataType::Utf8 => Arc::new(StringArray::from(vec![Some("bad")])) as ArrayRef,
-                    DataType::Int32 => Arc::new(Int32Array::from(vec![None::<i32>])) as ArrayRef,
-                    DataType::Int64 => {
-                        Arc::new(arrow_array::Int64Array::from(vec![None::<i64>])) as ArrayRef
-                    }
-                    DataType::Float32 => {
-                        Arc::new(Float32Array::from(vec![None::<f32>])) as ArrayRef
-                    }
-                    DataType::Boolean => {
-                        Arc::new(BooleanArray::from(vec![Some(false)])) as ArrayRef
-                    }
-                    other => panic!("unexpected dtype {other:?}"),
-                },
-            })
-            .collect();
-        let bad_batch = RecordBatch::try_new(target_schema.clone(), bad_cols).unwrap();
-        (target_schema, vec![base_batch, bad_batch])
-    }
-
-    #[tokio::test]
-    async fn backfill_migrated_null_fts_text_and_prebuild_tantivy() {
-        let dir = tmp_canon_project();
-        let pp = dir.to_string_lossy().to_string();
-
-        // 构造「fts_text 位于末列 + 为 NULL」的迁移后三表，先建立空库与 schema_meta v5。
-        let store = CanonStore::open(&pp).await.unwrap();
-        assert_eq!(store.manifest().version, CURRENT_SCHEMA_VERSION);
-        drop(store);
-
-        let db = get_or_connect_db(&pp).await.unwrap();
-        for t in [
-            CANON_TABLE_ENTITIES,
-            CANON_TABLE_EDGES,
-            CANON_TABLE_EPISODES,
-        ] {
-            db.drop_table(t, &[]).await.unwrap();
-        }
-        invalidate_db_conn(&pp).await;
-        let db = get_or_connect_db(&pp).await.unwrap();
-
-        let mut ent = CanonEntity::new("ent-mig", "character", "沈青霜", 2);
-        ent.wish = vec!["寻回太古剑匣".into()];
-        let ent_expected = entity_fts_text(&ent);
-        let (_, ent_batches) =
-            batches_with_null_fts_last(entities_batch_many(&[ent]).unwrap(), Some("ent-corrupt"));
-        db.create_table(CANON_TABLE_ENTITIES, ent_batches)
-            .execute()
-            .await
-            .unwrap();
-
-        let mut edge = CanonEdge::new(
-            "edge-mig",
-            "ent-mig",
-            "青霜古宗",
-            "guards",
-            EdgeKind::WorldFact,
-        );
-        edge.valid_at = Some(2);
-        edge.reference_time = Some(2);
-        edge.known_by = vec!["secret_pov_watcher".into()];
-        edge.digest = "secret_edge_digest_no_leak".into();
-        edge.beat_label = Some("伏笔".into());
-        let edge_expected = edge_fts_text(&edge);
-        let (_, edge_batches) = batches_with_null_fts_last(edges_batch(&edge).unwrap(), None);
-        db.create_table(CANON_TABLE_EDGES, edge_batches)
-            .execute()
-            .await
-            .unwrap();
-
-        let mut ep = CanonEpisode::new("ep-mig", 4, "ent-mig", "ep_secret_digest");
-        ep.summary = "古剑宗山门封印松动".into();
-        let ep_expected = episode_fts_text(&ep);
-        let (_, ep_batches) = batches_with_null_fts_last(episodes_batch(&ep).unwrap(), None);
-        db.create_table(CANON_TABLE_EPISODES, ep_batches)
-            .execute()
-            .await
-            .unwrap();
-
-        assert!(!ent_expected.is_empty() && !edge_expected.is_empty() && !ep_expected.is_empty());
-
-        let report = maintain_canon_health(&pp).await.unwrap();
-        assert_eq!(report.entities_backfilled, 1);
-        assert_eq!(report.edges_backfilled, 1);
-        assert_eq!(report.episodes_backfilled, 1);
-        assert_eq!(
-            report.skipped_rows, 1,
-            "corrupt row must be isolated and skipped"
-        );
-        assert_eq!(report.fts_indices_built, 3);
-        assert!(report.compacted);
-
-        // 有效行 NULL 必须清零；三张表都拥有 IndexType::FTS("fts_text")。
-        for (tbl_name, allowed_nulls) in [
-            (CANON_TABLE_ENTITIES, 1usize),
-            (CANON_TABLE_EDGES, 0usize),
-            (CANON_TABLE_EPISODES, 0usize),
-        ] {
-            let tbl = db.open_table(tbl_name).execute().await.unwrap();
-            let null_count = tbl
-                .count_rows(Some("fts_text IS NULL".into()))
-                .await
-                .unwrap();
-            assert_eq!(null_count, allowed_nulls, "{tbl_name} null count mismatch");
-            let indices = tbl.list_indices().await.unwrap();
-            assert!(
-                indices
-                    .iter()
-                    .any(|idx| idx.index_type == IndexType::FTS && idx.columns == vec!["fts_text"]),
-                "{tbl_name} missing FTS index on fts_text: {indices:?}"
-            );
-        }
-
-        // FTS 召回安全字段并继续遵循 F-13 隔离。
-        let search = CanonSearch::open(&pp).await.unwrap();
-        let ent_hits = search
-            .fts_query(CanonFtsTable::Entities, "太古剑匣", 5)
-            .await
-            .unwrap();
-        assert!(ent_hits.iter().any(|h| h.id == "ent-mig"));
-        let leak_hits = search
-            .fts_query(CanonFtsTable::Edges, "secret_pov_watcher", 5)
-            .await
-            .unwrap();
-        assert!(
-            leak_hits.is_empty(),
-            "F-13 known_by must never enter fts_text"
-        );
-        let leak_digest = search
-            .fts_query(CanonFtsTable::Edges, "secret_edge_digest_no_leak", 5)
-            .await
-            .unwrap();
-        assert!(
-            leak_digest.is_empty(),
-            "F-13 digest must never enter fts_text"
-        );
-    }
-
-    #[tokio::test]
-    async fn canon_vector_recall_fuses_with_canon_search_impl() {
-        let dir = tmp_canon_project();
-        let pp = dir.to_string_lossy().to_string();
-        let state = CanonCommandState::default();
-
-        let store = CanonStore::open(&pp).await.unwrap();
-        let mut ent = CanonEntity::new("ent-vec-only", "character", "顾清河", 3);
-        ent.wish = vec!["隐居南山药谷".into()];
-        store.upsert_entity(ent).await.unwrap();
-
-        let mut v = vec![0.0_f32; 32];
-        v[5] = 4.0;
-        let inserted = upsert_canon_vectors(
-            &pp,
-            &[CanonVectorRow {
-                entity_id: "ent-vec-only".into(),
-                entity_type: "character".into(),
-                canonical_name: "顾清河".into(),
-                first_seen_chapter: 3,
-                valid_at: Some(3),
-                invalid_at: None,
-                archived: false,
-                vector: v.clone(),
-            }],
-        )
-        .await
-        .unwrap();
-        assert_eq!(inserted, 1);
-
-        // 无向量时，无关词仅走 FTS 返回空。
-        let fts_only = canon_search_impl(
-            &state,
-            pp.clone(),
-            "完全无关词组".into(),
-            None,
-            None,
-            Some(10),
-            Some(5),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(fts_only.hits.is_empty());
-
-        // 传入匹配的 query_embedding 时，相同查询串+chapter 必须命中向量召回且不误串缓存。
-        let hybrid = canon_search_impl(
-            &state,
-            pp,
-            "完全无关词组".into(),
-            None,
-            None,
-            Some(10),
-            Some(5),
-            Some(v),
-        )
-        .await
-        .unwrap();
-        assert!(!hybrid.cache_hit);
-        assert_eq!(hybrid.hits.len(), 1);
-        assert_eq!(hybrid.hits[0].id, "ent-vec-only");
-        assert_eq!(hybrid.hits[0].kind, "entity");
-    }
 }
 
 #[cfg(test)]

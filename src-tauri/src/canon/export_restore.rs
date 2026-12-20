@@ -11,7 +11,7 @@ use tauri::AppHandle;
 use zip::ZipArchive;
 
 use super::export::{
-    emit_canon_progress, parse_sidecar_checksum_strict, FORMAT_VERSION, MANIFEST_ENTRY,
+    emit_canon_progress_for, parse_sidecar_checksum_strict, FORMAT_VERSION, MANIFEST_ENTRY,
     MANIFEST_KIND,
 };
 use super::export_fs::{
@@ -24,6 +24,7 @@ use super::export_fs::{
     SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
 };
 use super::export_types::{CanonBackupComponentCounts, ManifestComponents, ProjectBackupManifest};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CanonSanitizeKind {
@@ -58,16 +59,14 @@ pub(super) fn read_and_sanitize_canon_entry(
     path: &Path,
 ) -> Result<Vec<u8>, String> {
     let Some(kind) = canon_entry_sanitize_kind(entry_name) else {
-        return fs::read(path)
-            .map_err(|e| err_ctx(format!("读取 {} 失败", path.display()).as_str(), e));
+        return fs::read(path).ctx(&format!("读取 {} 失败", path.display()));
     };
     let cap = crate::commands::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
-    let file = fs::File::open(path)
-        .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
+    let file = fs::File::open(path).ctx(&format!("打开 {} 失败", path.display()))?;
     let mut raw = Vec::new();
     std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
         .read_to_end(&mut raw)
-        .map_err(|e| err_ctx(format!("读取 {} 失败", path.display()).as_str(), e))?;
+        .ctx(&format!("读取 {} 失败", path.display()))?;
     match kind {
         CanonSanitizeKind::StrictJson => {
             crate::commands::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
@@ -94,12 +93,7 @@ pub(super) fn sanitize_staged_canon_files(staging_root: &Path) -> Result<(), Str
             continue;
         }
         let sanitized = read_and_sanitize_canon_entry(&entry_name, &path)?;
-        fs::write(&path, sanitized).map_err(|e| {
-            err_ctx(
-                format!("写入脱敏暂存文件 {} 失败", path.display()).as_str(),
-                e,
-            )
-        })?;
+        fs::write(&path, sanitized).ctx(&format!("写入脱敏暂存文件 {} 失败", path.display()))?;
     }
     Ok(())
 }
@@ -154,9 +148,8 @@ pub(super) struct StagedArchive {
     pub(super) container_checksum_verified: Option<bool>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct StageArchiveParams<'a> {
-    pub(super) app: Option<&'a AppHandle>,
+pub(super) struct StageArchiveParams<'a, R: tauri::Runtime = tauri::Wry> {
+    pub(super) app: Option<&'a AppHandle<R>>,
     pub(super) operation: &'a str,
     pub(super) zip_path: &'a Path,
     pub(super) staging_root: &'a Path,
@@ -164,6 +157,14 @@ pub(super) struct StageArchiveParams<'a> {
     pub(super) passphrase: Option<&'a str>,
     pub(super) allow_unverified_container: bool,
 }
+
+impl<R: tauri::Runtime> Clone for StageArchiveParams<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R: tauri::Runtime> Copy for StageArchiveParams<'_, R> {}
 
 fn read_and_validate_manifest(
     archive: &mut ZipArchive<fs::File>,
@@ -181,14 +182,10 @@ fn read_and_validate_manifest(
         .file_names()
         .map(|res| res.map(|s| s.into_owned()))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| err_ctx("备份归档存在非法条目名，已拒绝恢复", e))?;
-    let manifest_index = names
-        .iter()
-        .position(|n| n == MANIFEST_ENTRY)
-        .ok_or_else(|| {
-            "缺少 manifest.json：不是有效的项目备份包（注意：全局备份请走设置页数据管理）"
-                .to_string()
-        })?;
+        .ctx("备份归档存在非法条目名，已拒绝恢复")?;
+    let manifest_index = names.iter().position(|n| n == MANIFEST_ENTRY).ok_or_msg(
+        "缺少 manifest.json：不是有效的项目备份包（注意：全局备份请走设置页数据管理）",
+    )?;
 
     let manifest_bytes = read_entry_bytes(
         archive,
@@ -198,8 +195,8 @@ fn read_and_validate_manifest(
         total_uncompressed,
         MAX_TOTAL_UNCOMPRESSED_BYTES,
     )?;
-    let manifest: ProjectBackupManifest = serde_json::from_slice(&manifest_bytes)
-        .map_err(|e| err_ctx("解析 manifest.json 失败", e))?;
+    let manifest: ProjectBackupManifest =
+        serde_json::from_slice(&manifest_bytes).ctx("解析 manifest.json 失败")?;
     if manifest.kind != MANIFEST_KIND {
         return Err(format!(
             "备份类型不符：期望 \"{MANIFEST_KIND}\"，实际 \"{}\"",
@@ -218,18 +215,15 @@ fn read_and_validate_manifest(
     Ok((names, manifest))
 }
 
-fn extract_entries_to_staging(
+fn extract_entries_to_staging<R: tauri::Runtime>(
     archive: &mut ZipArchive<fs::File>,
     names: &[String],
-    params: &StageArchiveParams<'_>,
+    params: &StageArchiveParams<'_, R>,
     warnings: &mut Vec<String>,
     total_uncompressed: &mut u64,
 ) -> Result<u64, String> {
-    fs::create_dir_all(params.staging_root).map_err(|e| err_ctx("创建暂存目录失败", e))?;
-    let staging_canonical = params
-        .staging_root
-        .canonicalize()
-        .map_err(|e| err_ctx("解析暂存目录失败", e))?;
+    fs::create_dir_all(params.staging_root).ctx("创建暂存目录失败")?;
+    let staging_canonical = params.staging_root.canonicalize().ctx("解析暂存目录失败")?;
 
     let mut staged_files: u64 = 0;
     for (index, name) in names.iter().enumerate() {
@@ -244,8 +238,7 @@ fn extract_entries_to_staging(
             }
         };
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| err_ctx(format!("创建目录 {} 失败", parent.display()).as_str(), e))?;
+            fs::create_dir_all(parent).ctx(&format!("创建目录 {} 失败", parent.display()))?;
         }
         let data = read_entry_bytes(
             archive,
@@ -255,15 +248,10 @@ fn extract_entries_to_staging(
             total_uncompressed,
             MAX_TOTAL_UNCOMPRESSED_BYTES,
         )?;
-        fs::write(&target, &data).map_err(|e| {
-            err_ctx(
-                format!("写入暂存文件 {} 失败", target.display()).as_str(),
-                e,
-            )
-        })?;
+        fs::write(&target, &data).ctx(&format!("写入暂存文件 {} 失败", target.display()))?;
         staged_files += 1;
         // ③-3：解压进度（current=已解压文件数, total=包内条目数, message=条目名）。
-        emit_canon_progress(
+        emit_canon_progress_for(
             params.app,
             params.operation,
             "extract",
@@ -277,8 +265,8 @@ fn extract_entries_to_staging(
 
 /// 公共前置流程：开 zip → 容器校验和 → 条目数与解压体积护栏 → 读 manifest →
 /// 全量解压到 staging → 内容层摘要复核。任何一层不过即 Err（restore / verify 共用）。
-pub(super) fn stage_verified_archive(
-    params: &StageArchiveParams<'_>,
+pub(super) fn stage_verified_archive<R: tauri::Runtime>(
+    params: &StageArchiveParams<'_, R>,
     warnings: &mut Vec<String>,
     container_verified_out: &mut Option<bool>,
 ) -> Result<StagedArchive, String> {
@@ -323,9 +311,8 @@ pub(super) fn stage_verified_archive(
     }
 
     // ── 开包 + 条目数上限 + manifest ──
-    let file = fs::File::open(params.zip_path).map_err(|e| err_ctx("打开备份文件失败", e))?;
-    let mut archive =
-        ZipArchive::new(file).map_err(|e| err_ctx("读取备份文件失败，可能已损坏", e))?;
+    let file = fs::File::open(params.zip_path).ctx("打开备份文件失败")?;
+    let mut archive = ZipArchive::new(file).ctx("读取备份文件失败，可能已损坏")?;
     let mut total_uncompressed: u64 = 0;
     let (names, manifest) =
         read_and_validate_manifest(&mut archive, params.passphrase, &mut total_uncompressed)?;
@@ -953,7 +940,10 @@ where
         }
     }
 
-    let primary_err = phase1_err.unwrap_or_else(|| "替换组件失败".to_string());
+    let primary_err = match phase1_err {
+        Some(e) => e,
+        None => "替换组件失败".to_string(),
+    };
     let final_err = if !rollback_failures.is_empty() {
         format!(
             "{primary_err}；部分组件回滚失败: {}",
@@ -1022,140 +1012,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_restore_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("niko-def-w2-001-{tag}-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn def_w2_001_phase1_swap_probe_error_aborts_before_touching_live_files() {
-        let base = temp_restore_dir("first-err");
-        let project = base.join("proj");
-        let staging = base.join("staging");
-        let backups = base.join("backups");
-        fs::create_dir_all(project.join(".novel")).unwrap();
-        fs::create_dir_all(staging.join("status")).unwrap();
-        fs::create_dir_all(&backups).unwrap();
-        let current = project.join(".novel/status.json");
-        let staged = staging.join("status/status.json");
-        let aside = backups.join("old-status.json");
-        fs::write(&current, "LIVE-UNTOUCHED").unwrap();
-        fs::write(&staged, "STAGED-NEW").unwrap();
-
-        let plan = vec![(
-            RestoreComponentKind::Status,
-            staged.clone(),
-            current.clone(),
-            aside,
-        )];
-        let mut warnings = Vec::new();
-        let mut rename_calls = 0usize;
-        let (swapped, phase1_err, rollback_failures) = execute_phase1_swaps_with_probe(
-            plan,
-            &mut warnings,
-            &mut |from, to| {
-                rename_calls += 1;
-                fs::rename(from, to)
-            },
-            &mut |_| Err("simulated EACCES probing live status.json".to_string()),
-        );
-        assert!(phase1_err.is_some());
-        assert!(swapped.is_empty());
-        assert!(rollback_failures.is_empty());
-        assert_eq!(rename_calls, 0, "probe error must abort before any rename");
-        assert_eq!(fs::read_to_string(&current).unwrap(), "LIVE-UNTOUCHED");
-        assert_eq!(fs::read_to_string(&staged).unwrap(), "STAGED-NEW");
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn def_w2_001_phase1_second_component_probe_error_rolls_back_first_only() {
-        let base = temp_restore_dir("second-err");
-        let project = base.join("proj");
-        let staging = base.join("staging");
-        let backups = base.join("backups");
-        fs::create_dir_all(project.join(".novel/drafts")).unwrap();
-        fs::create_dir_all(staging.join("status")).unwrap();
-        fs::create_dir_all(staging.join("drafts")).unwrap();
-        fs::create_dir_all(&backups).unwrap();
-
-        let status_cur = project.join(".novel/status.json");
-        let status_stg = staging.join("status/status.json");
-        let status_aside = backups.join("old-status.json");
-        fs::write(&status_cur, "LIVE-STATUS").unwrap();
-        fs::write(&status_stg, "NEW-STATUS").unwrap();
-
-        let drafts_cur = project.join(".novel/drafts");
-        let drafts_stg = staging.join("drafts");
-        let drafts_aside = backups.join("old-drafts");
-        fs::write(drafts_cur.join("d1.md"), "LIVE-DRAFT").unwrap();
-        fs::write(drafts_stg.join("d1.md"), "NEW-DRAFT").unwrap();
-
-        let plan = vec![
-            (
-                RestoreComponentKind::Status,
-                status_stg,
-                status_cur.clone(),
-                status_aside,
-            ),
-            (
-                RestoreComponentKind::Drafts,
-                drafts_stg,
-                drafts_cur.clone(),
-                drafts_aside,
-            ),
-        ];
-        let mut warnings = Vec::new();
-        let (swapped, phase1_err, rollback_failures) = execute_phase1_swaps_with_probe(
-            plan,
-            &mut warnings,
-            &mut |from, to| fs::rename(from, to),
-            &mut |p| {
-                if p == drafts_cur.as_path() {
-                    Err("simulated EBUSY on drafts".to_string())
-                } else {
-                    probe_live_target(p)
-                }
-            },
-        );
-        assert!(phase1_err.is_some());
-        assert_eq!(swapped.len(), 1);
-        let outcome = rollback_phase2b_swaps(
-            swapped,
-            phase1_err,
-            rollback_failures,
-            &mut warnings,
-            &mut |from, to| fs::rename(from, to),
-        );
-        assert!(outcome.error.is_some());
-        assert!(!outcome.restored_status);
-        assert_eq!(fs::read_to_string(&status_cur).unwrap(), "LIVE-STATUS");
-        assert_eq!(
-            fs::read_to_string(drafts_cur.join("d1.md")).unwrap(),
-            "LIVE-DRAFT"
-        );
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn def_w2_001_resolve_wiki_restore_target_fails_closed_on_non_dir_qm() {
-        let base = temp_restore_dir("wiki-target");
-        // Missing both -> defaults to QM
-        assert_eq!(resolve_wiki_restore_target(&base).unwrap(), base.join("QM"));
-        // Only legacy wiki dir -> targets legacy wiki
-        fs::create_dir_all(base.join("wiki")).unwrap();
-        assert_eq!(
-            resolve_wiki_restore_target(&base).unwrap(),
-            base.join("wiki")
-        );
-        // Regular file at QM must fail closed rather than silently choosing wiki
-        fs::write(base.join("QM"), "not a dir").unwrap();
-        assert!(resolve_wiki_restore_target(&base).is_err());
-        let _ = fs::remove_dir_all(&base);
-    }
-}
+#[path = "export_restore_tests.rs"]
+mod tests;

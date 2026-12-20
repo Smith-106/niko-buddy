@@ -1191,3 +1191,208 @@ async fn writer_opted_in_full_legacy_persists_across_stale_mcp_refresh_and_unopt
     assert_eq!(load_auth, format!("Bearer {}", tokens_v2.full_legacy));
     assert!(!load_auth.contains(&tokens_v2.writer_sub));
 }
+
+fn write_fake_acp_script(dir: &Path, name: &str, body_windows: &str, body_unix: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let _ = body_unix;
+        let path = dir.join(format!("{name}.cmd"));
+        std::fs::write(&path, body_windows).expect("write fake acp cmd");
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = body_windows;
+        let path = dir.join(name);
+        std::fs::write(&path, body_unix).expect("write fake acp sh");
+        let mut perms = std::fs::metadata(&path).expect("stat script").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).expect("chmod 0755 script");
+        path
+    }
+}
+
+#[tokio::test]
+async fn wave2b_spawn_and_init_with_fake_acp_binary_and_session_error_paths() {
+    let tmp = TempDirGuard::new("fake-acp");
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+    let state = AntigravityAcpState::default();
+
+    // 1) Happy path with 32 stderr lines (fills ring + triggers pop_front + Bearer redaction).
+    let fake_ok = write_fake_acp_script(
+        &tmp.path,
+        "fake-agy-ok",
+        "@echo off\r\nfor /L %%i in (1,1,32) do echo stderr-line-%%i Bearer ya29.secret_stderr_tok 1>&2\r\nset \"line=\"\r\nset /p line=\r\necho {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"fake-agy\",\"version\":\"1.0\"},\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true}}}}\r\n:loop\r\nset \"line=\"\r\nset /p line=\r\nif not defined line exit /b 0\r\ngoto loop\r\n",
+        "#!/bin/sh\ni=1\nwhile [ \"$i\" -le 32 ]; do\n  echo \"stderr-line-$i Bearer ya29.secret_stderr_tok\" >&2\n  i=$((i + 1))\ndone\nread -r line || exit 0\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"fake-agy\",\"version\":\"1.0\"},\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true}}}}'\nwhile read -r line; do :; done\n",
+    );
+
+    let (cwd_out, _warn) = spawn_and_initialize_slot_connection_with_bin(
+        &event_target,
+        &state,
+        AcpRoleSlot::Writer,
+        &tmp.path,
+        true,
+        &fake_ok,
+    )
+    .await
+    .expect("spawn and init with fake agy ok");
+    assert_eq!(cwd_out, tmp.path.to_string_lossy());
+
+    // Wait briefly for stderr reader task to observe all 32 lines and redact secrets.
+    for _ in 0..40 {
+        let len = events.lock().expect("ev").len();
+        if len >= 32 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    {
+        let evs = events.lock().expect("ev");
+        assert!(evs.iter().any(|e| e["kind"] == "stderr"));
+        for e in evs.iter().filter(|e| e["kind"] == "stderr") {
+            let msg = e["message"].as_str().unwrap_or("");
+            assert!(!msg.contains("ya29.secret_stderr_tok"), "unredacted: {msg}");
+        }
+    }
+    {
+        let g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+        let conn = g.as_ref().expect("writer connected");
+        assert_eq!(conn.agent_name.as_deref(), Some("fake-agy"));
+        assert_eq!(conn.supports_load_session, Some(true));
+        assert_eq!(conn.supports_http_mcp, Some(true));
+        assert!(conn.stderr_ring.lock().await.len() <= STDERR_RING_CAPACITY);
+    }
+
+    // 2) ensure_slot_connected_for_session early-returns Ok when target slot is already connected.
+    ensure_slot_connected_for_session(
+        &event_target,
+        &state,
+        AcpRoleSlot::Writer,
+        &tmp.path.to_string_lossy(),
+    )
+    .await
+    .expect("already connected slot returns Ok");
+
+    // 3) Malformed authMethods returns explicit protocol error and clears child.
+    let fake_bad_auth = write_fake_acp_script(
+        &tmp.path,
+        "fake-agy-bad-auth",
+        "@echo off\r\necho bad-auth-stderr 1>&2\r\nset \"line=\"\r\nset /p line=\r\necho {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":\"invalid\"}}\r\n",
+        "#!/bin/sh\necho bad-auth-stderr >&2\nread -r line || exit 0\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":\"invalid\"}}'\n",
+    );
+    let bad_auth_err = spawn_and_initialize_slot_connection_with_bin(
+        &event_target,
+        &state,
+        AcpRoleSlot::Reviewer,
+        &tmp.path,
+        false,
+        &fake_bad_auth,
+    )
+    .await
+    .expect_err("malformed authMethods must error");
+    assert!(
+        bad_auth_err.contains("malformed `authMethods`"),
+        "{bad_auth_err}"
+    );
+
+    // 4) initialize RPC error appends redacted stderr tail and kills child.
+    let fake_init_err = write_fake_acp_script(
+        &tmp.path,
+        "fake-agy-init-err",
+        "@echo off\r\necho init-boom Bearer ya29.secret_init_err 1>&2\r\nset \"line=\"\r\nset /p line=\r\necho {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"boom\"}}\r\n",
+        "#!/bin/sh\necho 'init-boom Bearer ya29.secret_init_err' >&2\nread -r line || exit 0\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"boom\"}}'\n",
+    );
+    let init_err = spawn_and_initialize_slot_connection_with_bin(
+        &event_target,
+        &state,
+        AcpRoleSlot::Architect,
+        &tmp.path,
+        false,
+        &fake_init_err,
+    )
+    .await
+    .expect_err("init RPC error must fail");
+    assert!(!init_err.contains("ya29.secret_init_err"), "{init_err}");
+    assert!(init_err.contains("boom"), "{init_err}");
+
+    // 5) ensure_slot_connected_for_session fails when nothing is connected.
+    let empty_state = AntigravityAcpState::default();
+    let disc_err = ensure_slot_connected_for_session(
+        &event_target,
+        &empty_state,
+        AcpRoleSlot::Reviewer,
+        &tmp.path.to_string_lossy(),
+    )
+    .await
+    .expect_err("disconnected state must fail");
+    assert!(disc_err.contains("not connected"), "{disc_err}");
+
+    // 6) load_session_on_container_with_extra_mcp rejects non-directory cwd & bad extra MCP.
+    let reg_file = tmp.path.join("not-a-dir.txt");
+    std::fs::write(&reg_file, b"x").expect("write reg file");
+    let mcp = ScriptedMcpSource::fixed(None, None);
+    let non_dir_err = load_session_on_container_with_extra_mcp(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        "s-nd".to_string(),
+        reg_file.to_string_lossy().to_string(),
+        Some(false),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect_err("non-directory cwd must fail");
+    assert!(
+        non_dir_err.contains("Invalid session workspace directory"),
+        "{non_dir_err}"
+    );
+
+    let bad_extra = vec![AcpExtraMcpServerSpec {
+        name: "bad server".to_string(),
+        transport: "http".to_string(),
+        url: Some("http://127.0.0.1:1/mcp".to_string()),
+        command: None,
+        args: None,
+        env: None,
+        read_only: true,
+    }];
+    let bad_extra_err = load_session_on_container_with_extra_mcp(
+        &state,
+        state.slot_container(AcpRoleSlot::Writer),
+        &mcp,
+        &event_target,
+        "s-be".to_string(),
+        tmp.path.to_string_lossy().to_string(),
+        Some(false),
+        None,
+        false,
+        Some(bad_extra),
+    )
+    .await
+    .expect_err("invalid extra MCP must fail");
+    assert!(!bad_extra_err.is_empty());
+
+    // 7) prepare_slot_session_reset fails when SlotResetGuard is already held.
+    let resetting_set = {
+        let g = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
+        Arc::clone(&g.as_ref().expect("writer conn").resetting_slots)
+    };
+    let _held = SlotResetGuard::try_acquire(resetting_set, AcpRoleSlot::Writer).expect("hold");
+    assert!(prepare_slot_session_reset(
+        state.slot_container(AcpRoleSlot::Writer),
+        AcpRoleSlot::Writer,
+        &event_target,
+        false,
+        "reset",
+    )
+    .await
+    .is_err());
+    drop(_held);
+
+    state.stop_sync();
+}

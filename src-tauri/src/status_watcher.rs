@@ -26,6 +26,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::err_ctx::ResultCtxExt;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -134,12 +135,17 @@ fn attach_novel_dir_watch_in_worker(
 
 /// 启动（或切换）`{project}/.novel/status.json` 监听。已存在的旧监听先停止。
 /// 启动失败仅返回 Err，由调用方决定日志降级（不阻断项目打开）。
-pub fn start_status_watcher(app: &AppHandle, project_path: &str) -> Result<(), String> {
+pub fn start_status_watcher<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    project_path: &str,
+) -> Result<(), String> {
     let project = Path::new(project_path);
     let novel_dir = project.join(NOVEL_DIR_NAME);
     let status_path = novel_dir.join(STATUS_FILE_NAME);
 
-    let state: tauri::State<StatusWatcherState> = app.state();
+    let state = app
+        .try_state::<StatusWatcherState>()
+        .ok_or_else(|| "StatusWatcherState not managed".to_string())?;
     // 停掉旧监听（切项目场景：旧 watcher 先释放，新 worker 启动）。
     let mut inner = state
         .inner
@@ -263,7 +269,7 @@ pub fn start_status_watcher(app: &AppHandle, project_path: &str) -> Result<(), S
 }
 
 /// 停止当前 status.json 监听（App 退出 / 关闭项目时调用）。
-pub fn stop_status_watcher(app: &AppHandle) {
+pub fn stop_status_watcher<R: tauri::Runtime>(app: &AppHandle<R>) {
     let state: tauri::State<StatusWatcherState> = app.state();
     let Ok(mut inner) = state.inner.lock() else {
         log::warn!("[status-watcher] stop: state poisoned");
@@ -365,8 +371,8 @@ where
 
 /// 去抖后处理：单次打开读取 status.json 与 mtime，内容与上次已发出的一致则不 emit（防自写循环），
 /// 否则 emit `novel-status-changed` {projectId, mtime}。
-fn emit_if_changed(
-    app: &AppHandle,
+fn emit_if_changed<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     novel_dir: &Path,
     status_path: &Path,
     last_content: &mut Option<Vec<u8>>,
@@ -376,160 +382,10 @@ fn emit_if_changed(
         status_path,
         last_content,
         read_status_bytes_and_mtime,
-        |payload| {
-            app.emit(EVENT_STATUS_CHANGED, payload)
-                .map_err(|e| e.to_string())
-        },
+        |payload| app.emit(EVENT_STATUS_CHANGED, payload).ctx_str(),
     )
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io;
-
-    #[test]
-    fn def_w2_033_transient_read_error_preserves_dirty_and_last_content() {
-        let novel_dir = PathBuf::from("/tmp/proj/.novel");
-        let status_path = novel_dir.join("status.json");
-        let mut last_content = Some(br#"{"v":1}"#.to_vec());
-        let mut emit_count = 0usize;
-
-        let outcome = sync_status_with(
-            &novel_dir,
-            &status_path,
-            &mut last_content,
-            |_| {
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "sharing violation",
-                ))
-            },
-            |_| {
-                emit_count += 1;
-                Ok(())
-            },
-        );
-        assert_eq!(outcome, StatusSyncOutcome::RetryNeeded);
-        assert_eq!(emit_count, 0);
-        assert_eq!(last_content.as_deref(), Some(br#"{"v":1}"#.as_slice()));
-        assert_eq!(next_wait_duration(true, 0), DEBOUNCE_MS);
-        assert_eq!(next_wait_duration(true, 1), Duration::from_millis(1000));
-        assert_eq!(next_wait_duration(true, 10), Duration::from_millis(4000));
-    }
-
-    #[test]
-    fn def_w2_033_not_found_clears_last_content_so_recreation_re_emits() {
-        let novel_dir = PathBuf::from("/tmp/proj/.novel");
-        let status_path = novel_dir.join("status.json");
-        let mut last_content = Some(br#"{"v":1}"#.to_vec());
-        let mut emitted = Vec::new();
-
-        let deleted = sync_status_with(
-            &novel_dir,
-            &status_path,
-            &mut last_content,
-            |_| Err(io::Error::new(io::ErrorKind::NotFound, "gone")),
-            |p| {
-                emitted.push(p);
-                Ok(())
-            },
-        );
-        assert_eq!(deleted, StatusSyncOutcome::Clean);
-        assert!(last_content.is_none());
-        assert!(emitted.is_empty());
-
-        // Recreating with identical bytes must trigger a fresh emit.
-        let recreated = sync_status_with(
-            &novel_dir,
-            &status_path,
-            &mut last_content,
-            |_| Ok(br#"{"v":1}"#.to_vec()),
-            |p| {
-                emitted.push(p);
-                Ok(())
-            },
-        );
-        assert_eq!(recreated, StatusSyncOutcome::Emitted);
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(last_content.as_deref(), Some(br#"{"v":1}"#.as_slice()));
-    }
-
-    #[test]
-    fn def_w2_033_emit_failure_does_not_advance_last_content() {
-        let novel_dir = PathBuf::from("/tmp/proj/.novel");
-        let status_path = novel_dir.join("status.json");
-        let mut last_content: Option<Vec<u8>> = None;
-
-        let failed = sync_status_with(
-            &novel_dir,
-            &status_path,
-            &mut last_content,
-            |_| Ok(br#"{"v":2}"#.to_vec()),
-            |_| Err("window unavailable".to_string()),
-        );
-        assert_eq!(failed, StatusSyncOutcome::RetryNeeded);
-        assert!(last_content.is_none());
-
-        let recovered = sync_status_with(
-            &novel_dir,
-            &status_path,
-            &mut last_content,
-            |_| Ok(br#"{"v":2}"#.to_vec()),
-            |_| Ok(()),
-        );
-        assert_eq!(recovered, StatusSyncOutcome::Emitted);
-        assert_eq!(last_content.as_deref(), Some(br#"{"v":2}"#.as_slice()));
-
-        let deduped = sync_status_with(
-            &novel_dir,
-            &status_path,
-            &mut last_content,
-            |_| Ok(br#"{"v":2}"#.to_vec()),
-            |_| panic!("identical content must not emit"),
-        );
-        assert_eq!(deduped, StatusSyncOutcome::Clean);
-    }
-
-    #[test]
-    fn def_w2_033_watch_novel_dir_surfaces_watch_and_non_dir_errors() {
-        let base = std::env::temp_dir().join(format!("niko-def-w2-033-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&base).unwrap();
-
-        let missing = base.join(".novel");
-        assert!(!watch_novel_dir_with(&missing, |_| Ok(())).expect("missing dir is allowed"));
-
-        let file_novel = base.join(".novel-file");
-        std::fs::write(&file_novel, b"not a dir").unwrap();
-        let non_dir_err = watch_novel_dir_with(&file_novel, |_| Ok(()))
-            .expect_err("non-directory must return Err");
-        assert!(non_dir_err.contains("non-directory"), "{non_dir_err}");
-
-        std::fs::create_dir_all(&missing).unwrap();
-        let watch_err =
-            watch_novel_dir_with(&missing, |_| Err("inotify limit reached".to_string()))
-                .expect_err("watch registration error must surface");
-        assert!(watch_err.contains("inotify limit reached"), "{watch_err}");
-        assert!(watch_novel_dir_with(&missing, |_| Ok(())).expect("watch ok"));
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn read_status_bytes_and_mtime_reads_content_and_timestamp_in_single_open() {
-        let base = std::env::temp_dir().join(format!("niko-status-meta-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&base).unwrap();
-        let status_path = base.join("status.json");
-        std::fs::write(&status_path, br#"{"chapter":42}"#).unwrap();
-
-        let (bytes, mtime) = read_status_bytes_and_mtime(&status_path).expect("read ok");
-        assert_eq!(bytes, br#"{"chapter":42}"#);
-        assert!(mtime > 0, "expected positive epoch ms mtime, got {mtime}");
-
-        let missing_err = read_status_bytes_and_mtime(&base.join("missing.json"))
-            .expect_err("missing file must error");
-        assert_eq!(missing_err.kind(), io::ErrorKind::NotFound);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
+#[path = "status_watcher_tests.rs"]
+mod tests;

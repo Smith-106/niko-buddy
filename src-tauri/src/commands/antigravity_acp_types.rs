@@ -407,21 +407,25 @@ impl ActiveAcpConnection {
     }
 }
 
-pub(crate) fn emit_acp_event(app: &AppHandle, payload: Value) {
+pub(crate) fn emit_acp_event<R: tauri::Runtime>(app: &AppHandle<R>, payload: Value) {
     let _ = app.emit("antigravity-acp:event", payload);
 }
 
 #[derive(Clone)]
 pub(crate) enum AcpEventTarget {
-    App(AppHandle),
+    Emitter(Arc<dyn Fn(Value) + Send + Sync>),
     #[cfg(test)]
     TestSink(Arc<std::sync::Mutex<Vec<Value>>>),
 }
 
 impl AcpEventTarget {
+    pub(crate) fn from_app_handle<R: tauri::Runtime>(app: AppHandle<R>) -> Self {
+        Self::Emitter(Arc::new(move |payload| emit_acp_event(&app, payload)))
+    }
+
     pub(crate) fn emit(&self, payload: Value) {
         match self {
-            Self::App(app) => emit_acp_event(app, payload),
+            Self::Emitter(emit_fn) => emit_fn(payload),
             #[cfg(test)]
             Self::TestSink(sink) => {
                 let mut guard = match sink.lock() {

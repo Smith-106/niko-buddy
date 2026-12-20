@@ -1558,3 +1558,146 @@ async fn sync_commands_reject_when_app_locked() {
         );
     }
 }
+
+#[tokio::test]
+async fn wave2b_configured_target_github_forwarding_and_configured_entry_errors() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    let payload_b64 = base64_encode(b"configured-gh-payload");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload_b64 = payload_b64.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while raw.len() < head_end + content_len {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let first = head.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let (status, body) = if method == "PUT" {
+                    (200u16, r#"{"content":{"sha":"put-sha"}}"#.to_string())
+                } else if path.contains("/contents/backups/qmai/demo/rev-1/item.bin") {
+                    (
+                        200u16,
+                        serde_json::json!({"content": payload_b64, "sha": "item-sha"}).to_string(),
+                    )
+                } else if path.contains("/contents/backups/qmai/demo") {
+                    (
+                        200u16,
+                        r#"[{"path":"backups/qmai/demo/rev-1/item.bin","type":"file"}]"#
+                            .to_string(),
+                    )
+                } else {
+                    (404u16, r#"{"message":"Not Found"}"#.to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let gh = GitHubTarget::new(&github_fixture(), "nb:github:niko")
+        .expect("github target")
+        .with_test_endpoint(format!("http://{addr}/repos"), "ghp_wave2b");
+    let wrapped = ConfiguredTarget::GitHub(gh);
+    let keys = wrapped.list("demo").await.expect("gh list");
+    assert_eq!(keys, vec!["demo/rev-1/item.bin".to_string()]);
+    let got = wrapped.get("demo/rev-1/item.bin").await.expect("gh get");
+    assert_eq!(got, b"configured-gh-payload");
+    wrapped
+        .put("new-item.bin", b"put-bytes")
+        .await
+        .expect("gh put");
+    server.abort();
+}
+
+#[test]
+fn wave2b_configured_entry_errors_and_local_roundtrip() {
+    let empty_project = TempTree::new("wave2b-unconfigured");
+    let artifact = empty_project.write("backups/auto/exp.zip", b"data");
+    runtime().block_on(async {
+        assert!(
+            push_configured(&empty_project.root, &artifact, "dev-a", "20260912120000")
+                .await
+                .is_err()
+        );
+        assert!(
+            pull_configured(&empty_project.root, "exp", "dev-a", "20260912120000")
+                .await
+                .is_err()
+        );
+    });
+
+    let paired = TempTree::new("wave2b-paired");
+    let cfg = SyncConfigFile {
+        endpoint: LOCAL_ENDPOINT.to_string(),
+        root: String::new(),
+        credential_ref: String::new(),
+        enabled: true,
+        github: None,
+        local: Some(local_fixture(&paired.root)),
+        schedule: None,
+    };
+    save_config_file(&empty_project.root, &cfg).expect("save local cfg");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        runtime().block_on(async {
+            let pushed = push_configured(&empty_project.root, &artifact, "dev-a", "20260912120100")
+                .await
+                .expect("push_configured");
+            assert_eq!(pushed.revision, 1);
+            let pulled = pull_configured(
+                &empty_project.root,
+                &pushed.manifest_id,
+                "dev-b",
+                "20260912120200",
+            )
+            .await
+            .expect("pull_configured");
+            assert_eq!(pulled.decision, "apply");
+        });
+    });
+    let line =
+        journal_line(&journal_entry("exp", 1, "push", &"a".repeat(64))).expect("journal_line");
+    assert!(line.contains("\"manifest_id\":\"exp\""), "{line}");
+}

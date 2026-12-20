@@ -89,18 +89,6 @@ static LAST_CANON_PROGRESS_EMIT: OnceLock<
     std::sync::Mutex<Option<(String, String, std::time::Instant)>>,
 > = OnceLock::new();
 
-/// canon 导出/恢复进度事件（复用 `backup-progress` 与 `BackupProgressPayload`；`app` 为 `None` 时跳过）。
-pub(super) fn emit_canon_progress(
-    app: Option<&AppHandle>,
-    operation: &str,
-    stage: &str,
-    current: usize,
-    total: usize,
-    message: &str,
-) {
-    emit_canon_progress_for(app, operation, stage, current, total, message);
-}
-
 pub(super) fn emit_canon_progress_for<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
     operation: &str,
@@ -417,8 +405,10 @@ pub(crate) fn parse_sidecar_checksum_strict(zip_path: &Path) -> Result<Option<St
             ));
         }
     };
-    let text = String::from_utf8(bytes)
-        .map_err(|e| format!("校验和文件 {} 非有效 UTF-8，已中止校验: {e}", sp.display()))?;
+    let text = String::from_utf8(bytes).ctx(&format!(
+        "校验和文件 {} 非有效 UTF-8，已中止校验",
+        sp.display()
+    ))?;
     let Some(token) = text.split_whitespace().next() else {
         return Err(format!("校验和文件 {} 为空，已中止校验", sp.display()));
     };
@@ -563,7 +553,7 @@ pub fn verify_export_impl(request: &CanonVerifyRequest) -> Result<CanonVerifyRes
     let mut staged_container_verified = container_match;
     let staged = stage_verified_archive(
         &StageArchiveParams {
-            app: None,
+            app: None::<&AppHandle>,
             operation: "canon_verify",
             zip_path,
             staging_root: &staging,
@@ -677,11 +667,6 @@ enum PreRestoreBackup {
     Abort(CanonRestoreResult),
 }
 
-fn as_wry_app<R: tauri::Runtime>(app: Option<&AppHandle<R>>) -> Option<&AppHandle> {
-    let handle = app?;
-    (handle as &dyn std::any::Any).downcast_ref::<AppHandle>()
-}
-
 #[allow(clippy::too_many_arguments)]
 fn auto_backup_before_restore<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
@@ -789,7 +774,7 @@ fn restore_project_impl_with_app<R: tauri::Runtime>(
     let mut container_verified: Option<bool> = None;
     let staged = match stage_verified_archive(
         &StageArchiveParams {
-            app: as_wry_app(app),
+            app,
             operation: "canon_restore",
             zip_path,
             staging_root: &staging,

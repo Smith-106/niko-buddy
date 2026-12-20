@@ -488,143 +488,15 @@ static ACTIVE_VECTOR_BACKEND: LazyLock<RwLock<Arc<dyn VectorStoreBackend>>> =
 
 /// 返回当前生效的向量存储后端实例（支持运行时注入替换，默认生产 LanceDB）。
 pub fn default_vector_store_backend() -> Arc<dyn VectorStoreBackend> {
-    ACTIVE_VECTOR_BACKEND
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    crate::err_ctx::rwlock_read_recover(&ACTIVE_VECTOR_BACKEND).clone()
 }
 
 /// 替换当前全局向量存储后端并返回先前的后端句柄（支持运行时替代后端注入与确定性测试）。
 pub fn swap_vector_store_backend(next: Arc<dyn VectorStoreBackend>) -> Arc<dyn VectorStoreBackend> {
-    let mut guard = ACTIVE_VECTOR_BACKEND
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = crate::err_ctx::rwlock_write_recover(&ACTIVE_VECTOR_BACKEND);
     std::mem::replace(&mut *guard, next)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    static TEST_VECTOR_BACKEND_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-        LazyLock::new(|| tokio::sync::Mutex::new(()));
-
-    async fn exercise_vector_backend_contract(
-        backend: &dyn VectorStoreBackend,
-        project_path: &str,
-    ) {
-        let pp = project_path.to_string();
-        assert_eq!(backend.count_chunks(pp.clone()).await.unwrap(), 0);
-
-        backend
-            .upsert_chunks(
-                pp.clone(),
-                "page-a".to_string(),
-                vec![
-                    ChunkUpsertInput {
-                        chunk_index: 0,
-                        chunk_text: "sword technique".to_string(),
-                        heading_path: "## Combat".to_string(),
-                        embedding: vec![1.0, 0.0, 0.0, 0.0],
-                    },
-                    ChunkUpsertInput {
-                        chunk_index: 1,
-                        chunk_text: "alchemy furnace".to_string(),
-                        heading_path: "## Alchemy".to_string(),
-                        embedding: vec![0.0, 1.0, 0.0, 0.0],
-                    },
-                ],
-            )
-            .await
-            .expect("upsert page-a");
-        assert_eq!(backend.count_chunks(pp.clone()).await.unwrap(), 2);
-
-        let hits = backend
-            .search_chunks(pp.clone(), vec![1.0, 0.0, 0.0, 0.0], 1)
-            .await
-            .expect("search top-1");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].chunk_id, "page-a#0");
-        assert!(hits[0].score > 0.99);
-
-        // Clean-slate replace shrinks page-a from 2 chunks to 1 chunk
-        backend
-            .upsert_chunks(
-                pp.clone(),
-                "page-a".to_string(),
-                vec![ChunkUpsertInput {
-                    chunk_index: 0,
-                    chunk_text: "updated sword".to_string(),
-                    heading_path: "## Combat".to_string(),
-                    embedding: vec![0.0, 0.0, 1.0, 0.0],
-                }],
-            )
-            .await
-            .expect("replace page-a");
-        assert_eq!(backend.count_chunks(pp.clone()).await.unwrap(), 1);
-
-        backend
-            .delete_page(pp.clone(), "page-a".to_string())
-            .await
-            .expect("delete page-a");
-        assert_eq!(backend.count_chunks(pp.clone()).await.unwrap(), 0);
-        assert_eq!(backend.legacy_row_count(pp.clone()).await.unwrap(), 0);
-        backend.drop_legacy(pp.clone()).await.expect("drop_legacy");
-        let _ = backend
-            .trigger_idle_compaction(pp.clone())
-            .await
-            .expect("trigger_idle_compaction");
-        let recon = backend
-            .reconcile_pages(pp, vec!["page-missing".to_string()], Some(true))
-            .await
-            .expect("reconcile_pages");
-        assert_eq!(recon.missing_pages, vec!["page-missing".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn runtime_vector_backend_swap_routes_commands_without_lancedb() {
-        let _lock = TEST_VECTOR_BACKEND_LOCK.lock().await;
-        let mem: Arc<dyn VectorStoreBackend> = Arc::new(InMemoryVectorStoreBackend::new());
-        let prev = swap_vector_store_backend(mem);
-        let res = super::super::vectorstore::vector_count_chunks("mem://swapped".into()).await;
-        let startup = super::super::vectorstore::vector_run_startup_reconcile(
-            "mem://swapped".into(),
-            vec![ExpectedChunkInput {
-                page_id: "p1".into(),
-                chunk_index: 0,
-                chunk_text: "hello".into(),
-                heading_path: "# H1".into(),
-                embedding: vec![1.0, 0.0, 0.0, 0.0],
-            }],
-        )
-        .await;
-        let after = super::super::vectorstore::vector_count_chunks("mem://swapped".into()).await;
-        let _ = swap_vector_store_backend(prev);
-        assert_eq!(res.expect("count over swapped in-memory backend"), 0);
-        let report = startup.expect("startup reconcile over swapped in-memory backend");
-        assert_eq!(report.upserted_pages, vec!["p1".to_string()]);
-        assert_eq!(after.expect("count after startup reconcile"), 1);
-    }
-
-    #[tokio::test]
-    async fn in_memory_and_lancedb_vector_backends_satisfy_identical_contract() {
-        let _lock = TEST_VECTOR_BACKEND_LOCK.lock().await;
-        let mem: Arc<dyn VectorStoreBackend> = Arc::new(InMemoryVectorStoreBackend::new());
-        assert_eq!(mem.backend_name(), "in_memory");
-        exercise_vector_backend_contract(mem.as_ref(), "mem://vector-poly").await;
-
-        let dir = std::env::temp_dir().join(format!(
-            "niko_buddy_vec_backend_test_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("create_dir_all");
-        let lance = default_vector_store_backend();
-        assert_eq!(lance.backend_name(), "lancedb");
-        exercise_vector_backend_contract(lance.as_ref(), dir.to_str().unwrap()).await;
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "vectorstore_backend_tests.rs"]
+mod tests;
