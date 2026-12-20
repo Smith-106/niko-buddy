@@ -1514,3 +1514,766 @@ fn clamp_remote_timeout_ms_bounds_and_default() {
     assert_eq!(clamp_remote_timeout_ms(Some(45_000)), 45_000);
     assert_eq!(clamp_remote_timeout_ms(Some(999_999)), 300_000);
 }
+
+struct RemoteAppLockGuard(bool);
+
+impl Drop for RemoteAppLockGuard {
+    fn drop(&mut self) {
+        crate::app_lock::__set_unlocked_for_test(self.0);
+    }
+}
+
+struct RemoteEnvGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl RemoteEnvGuard {
+    fn clear(vars: &[&'static str]) -> Self {
+        let mut saved = Vec::with_capacity(vars.len());
+        for &k in vars {
+            saved.push((k, std::env::var(k).ok()));
+            std::env::remove_var(k);
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for RemoteEnvGuard {
+    fn drop(&mut self) {
+        for (k, v) in self.saved.drain(..) {
+            if let Some(val) = v {
+                std::env::set_var(k, val);
+            } else {
+                std::env::remove_var(k);
+            }
+        }
+    }
+}
+
+#[test]
+fn mcp_error_display_verdict_redact_and_url_validation_branches() {
+    assert!(McpError::TransportUnsupported("x".into())
+        .to_string()
+        .contains("MCP_TRANSPORT_UNSUPPORTED: x"));
+    assert!(McpError::NotConnected("y".into())
+        .to_string()
+        .contains("MCP_NOT_CONNECTED: y"));
+    assert!(McpError::AuditBlocked("z".into())
+        .to_string()
+        .contains("MCP_AUDIT_BLOCKED: z"));
+    assert!(McpError::Transport("t".into())
+        .to_string()
+        .contains("MCP_TRANSPORT: t"));
+    assert!(McpError::Vault("v".into())
+        .to_string()
+        .contains("MCP_VAULT: v"));
+
+    assert_eq!(AuditVerdict::parse(" ALLOW ").unwrap(), AuditVerdict::Allow);
+    assert_eq!(AuditVerdict::parse("block").unwrap(), AuditVerdict::Block);
+    assert_eq!(AuditVerdict::parse("Review").unwrap(), AuditVerdict::Review);
+    assert!(AuditVerdict::parse("unknown").is_err());
+
+    let redacted = redact_endpoint("https://u:p@example.com/a\nb?secret=1");
+    assert!(!redacted.contains("secret=1"));
+    assert!(!redacted.contains('\n'));
+    assert!(redacted.ends_with("?***"));
+
+    // parse_remote_host edge cases
+    let bare_v6 = reqwest::Url::parse("https://[::1]/").unwrap();
+    assert!(matches!(
+        parse_remote_host(&bare_v6).unwrap(),
+        RemoteHost::Ip(IpAddr::V6(Ipv6Addr::LOCALHOST))
+    ));
+    let dot_only = reqwest::Url::parse("https://./").unwrap();
+    assert!(parse_remote_host(&dot_only).is_err());
+    let no_host = reqwest::Url::parse("data:text/plain,hi").unwrap();
+    assert!(parse_remote_host(&no_host).is_err());
+
+    // validate_remote_endpoint_with_policy edge cases
+    for bad in [
+        "",
+        "https://example.com/bad path",
+        "example.com/no-scheme",
+        "ftp://example.com/v1",
+        "https://user:pass@example.com/v1",
+        "https://[::1/v1",
+        "https://[::1]junk/v1",
+        "https://[::1]:bad/v1",
+        "https://[::1]:/v1",
+        "https://example.com:99999/v1",
+        "https://example.com:/v1",
+        "https:///empty-host",
+        "https://192.168.1.1/v1",
+        "https://bad^host.com/v1",
+        "https://[::1::2]/v1",
+    ] {
+        assert!(
+            validate_remote_endpoint_with_policy(bad, false, false).is_err(),
+            "expected invalid endpoint: {bad}"
+        );
+    }
+    assert!(validate_remote_endpoint_with_policy("http://127.0.0.1:8080/mcp", true, true).is_ok());
+    assert!(
+        validate_remote_endpoint_with_policy("http://127.0.0.1:8080/mcp", true, false).is_err()
+    );
+    assert!(validate_remote_endpoint_with_policy("http://localhost:8080/mcp", true, true).is_ok());
+    assert!(
+        validate_remote_endpoint_with_policy("http://foo.localhost:8080/mcp", true, true).is_err()
+    );
+}
+
+#[test]
+fn connect_request_close_and_ingest_error_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _vault_lock = crate::credential_vault::vault_test_serial();
+    let _guard = lock();
+    let _env = RemoteEnvGuard::clear(&["NB_MCP_ENDPOINT", "NB_MCP_ENDPOINT_NO_ENV_SRV"]);
+    let root = temp_root("err-branches");
+
+    assert!(mcp_transport_set_mode(&root, "bogus", true).is_err());
+    assert!(mcp_transport_set_mode_with_policy(&root, "bogus", true, true, true).is_err());
+    assert!(mcp_remote_close_in_project(&root, "  ").is_err());
+    assert!(close_matching_sessions("  ").is_err());
+
+    // Empty server_id & missing env endpoint
+    assert!(mcp_remote_connect_with_overrides(&root, "  ", None, None).is_err());
+    mcp_transport_set_mode_with_policy(&root, "http", true, true, true).unwrap();
+    assert!(mcp_remote_connect_with_overrides(&root, "no-env-srv", None, None).is_err());
+    // Unsupported transport override
+    assert!(mcp_remote_connect_with_overrides(
+        &root,
+        "srv-bad-tr",
+        Some("stdio"),
+        Some("http://127.0.0.1:8080/mcp"),
+    )
+    .is_err());
+    // Vault error propagates as McpError::Vault
+    {
+        let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(FailingVault {
+            message: "vault boom".into(),
+        }));
+        let err = mcp_remote_connect_with_overrides(
+            &root,
+            "srv-vault-err",
+            Some("http"),
+            Some("http://127.0.0.1:8080/mcp"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, McpError::Vault(_)), "got {err:?}");
+    }
+
+    // Request error branches: oversized payload, empty endpoint, revoked opt-in, bad message_endpoint
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    mcp_remote_connect_with_overrides(
+        &root,
+        "srv-req-err",
+        Some("http"),
+        Some("http://127.0.0.1:8080/mcp"),
+    )
+    .unwrap();
+    let oversized = "a".repeat(MAX_RESPONSE_BYTES + 1);
+    assert!(mcp_remote_request_with_timeout(&root, "srv-req-err", &oversized, None).is_err());
+
+    let proj_key = canonical_project_key(&root);
+    let skey = session_key(&proj_key, "srv-req-err");
+    {
+        let mut s = sessions();
+        if let Some(entry) = s.as_mut().and_then(|m| m.get_mut(&skey)) {
+            entry.session.message_endpoint = Some("http://169.254.169.254/latest".into());
+        }
+    }
+    assert!(mcp_remote_request_with_timeout(&root, "srv-req-err", "{}", None).is_err());
+    {
+        let mut s = sessions();
+        if let Some(entry) = s.as_mut().and_then(|m| m.get_mut(&skey)) {
+            entry.session.message_endpoint = None;
+            entry.session.endpoint = "   ".into();
+        }
+    }
+    assert!(mcp_remote_request_with_timeout(&root, "srv-req-err", "{}", None).is_err());
+    {
+        let mut s = sessions();
+        if let Some(entry) = s.as_mut().and_then(|m| m.get_mut(&skey)) {
+            entry.session.endpoint = "http://127.0.0.1:8080/mcp".into();
+            entry.session.transport = "stdio".into();
+        }
+    }
+    assert!(mcp_remote_request_with_timeout(&root, "srv-req-err", "{}", None).is_err());
+    assert!(mcp_remote_close_in_project(&root, "srv-req-err")
+        .unwrap()
+        .is_some());
+
+    // validate_policy_for_connect with !may_connect_remote
+    let locked_policy = mcp_transport::EffectiveTransportPolicy {
+        transport: "http".into(),
+        allow_http: false,
+        allow_loopback: false,
+        allow_plaintext_http: false,
+        endpoint: None,
+    };
+    assert!(matches!(
+        validate_policy_for_connect(&locked_policy),
+        Err(McpError::NotConnected(_))
+    ));
+
+    // ingest_remote_payload edge cases
+    let ok_payload = RemotePayload {
+        server_id: "s1".into(),
+        transport: "http".into(),
+        body: "data".into(),
+        audit_pending: true,
+        origin: "https://example.com/mcp".into(),
+    };
+    let empty_origin = RemotePayload {
+        origin: "   ".into(),
+        ..ok_payload.clone()
+    };
+    assert!(ingest_remote_payload(&root, "ok.txt", &empty_origin, AuditVerdict::Allow).is_err());
+    assert!(ingest_remote_payload(&root, "bad\0name", &ok_payload, AuditVerdict::Allow).is_err());
+    assert!(ingest_remote_payload(&root, "a:stream", &ok_payload, AuditVerdict::Allow).is_err());
+    assert!(ingest_remote_payload(&root, ".", &ok_payload, AuditVerdict::Allow).is_err());
+    assert!(ingest_remote_payload(&root, "CON", &ok_payload, AuditVerdict::Allow).is_err());
+    std::fs::create_dir_all(root.join("subdir")).unwrap();
+    assert!(ingest_remote_payload(&root, "subdir", &ok_payload, AuditVerdict::Allow).is_err());
+    assert!(ingest_remote_payload(&root, "QM/evil.md", &ok_payload, AuditVerdict::Allow).is_err());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn mcp_remote_http_caches_visitors_and_error_responses() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+
+    // 1) Credential cache empty key & max-entry LRU eviction
+    let now = std::time::Instant::now();
+    crate::mcp_remote_http::clear_remote_credential_cache();
+    crate::mcp_remote_http::update_cached_remote_credential_at_for_test(
+        "   ",
+        Some(crate::mcp_remote_http::ZeroizingString::new("x".into())),
+        now,
+    );
+    crate::mcp_remote_http::evict_cached_remote_credential("   ");
+    for i in 0..=65 {
+        crate::mcp_remote_http::update_cached_remote_credential_at_for_test(
+            &format!("srv-{i}"),
+            Some(crate::mcp_remote_http::ZeroizingString::new(format!(
+                "t-{i}"
+            ))),
+            now + std::time::Duration::from_millis(i as u64),
+        );
+    }
+    assert!(crate::mcp_remote_http::remote_credential_cache_len_for_test() <= 64);
+    assert!(
+        crate::mcp_remote_http::get_cached_remote_credential_at_for_test(
+            "srv-0",
+            now + std::time::Duration::from_secs(1),
+        )
+        .is_none()
+    );
+    crate::mcp_remote_http::clear_remote_credential_cache();
+
+    // 2) Pinned client cache + build_pinned_client_for_test
+    crate::mcp_remote_http::exercise_pinned_client_cache_for_test();
+    assert!(crate::mcp_remote_http::build_pinned_client_for_test(
+        "http://localhost:12345/mcp",
+        true,
+        true,
+        Some(1_000),
+    )
+    .await
+    .is_ok());
+    assert!(crate::mcp_remote_http::build_pinned_client_for_test(
+        "http://localhost.:12345/mcp",
+        true,
+        true,
+        None,
+    )
+    .await
+    .is_ok());
+    assert!(crate::mcp_remote_http::build_pinned_client_for_test(
+        "http://127.0.0.1:12345/mcp",
+        false,
+        false,
+        Some(1_000),
+    )
+    .await
+    .is_err());
+    crate::mcp_remote_http::clear_pinned_client_cache_for_test();
+
+    // 3) extract_header_session_id edge cases
+    let mut headers = reqwest::header::HeaderMap::new();
+    assert!(crate::mcp_remote_http::extract_header_session_id_for_test(&headers).is_none());
+    headers.insert("mcp-session-id", "  valid-sid_123  ".parse().unwrap());
+    assert_eq!(
+        crate::mcp_remote_http::extract_header_session_id_for_test(&headers).as_deref(),
+        Some("valid-sid_123")
+    );
+    headers.insert("mcp-session-id", "has space".parse().unwrap());
+    assert!(crate::mcp_remote_http::extract_header_session_id_for_test(&headers).is_none());
+    headers.insert("mcp-session-id", "a".repeat(520).parse().unwrap());
+    assert!(crate::mcp_remote_http::extract_header_session_id_for_test(&headers).is_none());
+
+    // 4) RPC serde visitor arms
+    crate::mcp_remote_http::exercise_rpc_serde_visitors_for_test();
+
+    // 5) read_vault_token & read_vault_token_no_populate miss/hit/error
+    crate::mcp_remote_http::clear_remote_credential_cache();
+    assert!(crate::mcp_remote_http::read_vault_token_for_test("s-miss")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(crate::mcp_remote_http::read_vault_token_for_test("s-miss")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        crate::mcp_remote_http::read_vault_token_no_populate_for_test("s-miss")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        crate::mcp_remote_http::read_vault_token_no_populate_for_test("s-nopop")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // FailingVault propagates McpError::Vault from both token readers
+    {
+        let _fail_scope = VaultBackendScope::install(std::sync::Arc::new(FailingVault {
+            message: "vault read fail".into(),
+        }));
+        assert!(matches!(
+            crate::mcp_remote_http::read_vault_token_for_test("s-fail").await,
+            Err(McpError::Vault(_))
+        ));
+        assert!(matches!(
+            crate::mcp_remote_http::read_vault_token_no_populate_for_test("s-fail").await,
+            Err(McpError::Vault(_))
+        ));
+    }
+
+    // 6) send_session_delete invalid URL early return + connection-refused eviction
+    let bad_session = RemoteSession {
+        server_id: "s-del".into(),
+        transport: "http".into(),
+        endpoint: "http://169.254.169.254/bad".into(),
+        credential_present: false,
+        opt_in: true,
+        allow_loopback: false,
+        allow_plaintext_http: false,
+        session_id: Some("sid-1".into()),
+        protocol_version: None,
+        message_endpoint: None,
+    };
+    crate::mcp_remote_http::send_session_delete(&bad_session, "sid-1").await;
+
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = dead_listener.local_addr().unwrap().port();
+    drop(dead_listener);
+    crate::mcp_remote_http::update_cached_remote_credential(
+        "s-del-live",
+        Some(crate::mcp_remote_http::ZeroizingString::new(
+            "tok-del".into(),
+        )),
+    );
+    let dead_session = RemoteSession {
+        server_id: "s-del-live".into(),
+        transport: "http".into(),
+        endpoint: format!("http://127.0.0.1:{dead_port}/mcp"),
+        credential_present: true,
+        opt_in: true,
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        session_id: Some("sid-2".into()),
+        protocol_version: None,
+        message_endpoint: None,
+    };
+    crate::mcp_remote_http::send_session_delete(&dead_session, "sid-2").await;
+
+    // 7) send_plan_outcome: connection refused, 500, 404 w/ session_id, 204, 202 empty SSE, non-UTF8, truncated
+    let dead_plan = RemoteRequestPlan {
+        server_id: "s-plan".into(),
+        transport: "http".into(),
+        endpoint: format!("http://127.0.0.1:{dead_port}/mcp"),
+        timeout_ms: 2_000,
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&dead_plan, true, true)
+            .await
+            .is_err()
+    );
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let responses: &[&[u8]] = &[
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\xff\xfe",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc",
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
+        ];
+        for resp in responses {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(resp).await;
+                let _ = s.shutdown().await;
+            }
+        }
+    });
+
+    let base_plan = RemoteRequestPlan {
+        server_id: "s-srv".into(),
+        transport: "http".into(),
+        endpoint: format!("http://127.0.0.1:{port}/mcp"),
+        timeout_ms: 5_000,
+        max_response_bytes: 1024,
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true)
+            .await
+            .is_err()
+    ); // 500
+    let mut p404 = base_plan.clone();
+    p404.session_id = Some("old-sid".into());
+    assert!(matches!(
+        crate::mcp_remote_http::send_plan_outcome(&p404, true, true).await,
+        Err(McpError::NotConnected(_))
+    )); // 404 expired session
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true)
+            .await
+            .unwrap()
+            .body
+            .is_empty()
+    ); // 204
+    let mut p_sse = base_plan.clone();
+    p_sse.transport = "sse".into();
+    p_sse.session_id = Some("sse-sid".into());
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&p_sse, true, true)
+            .await
+            .is_err()
+    ); // 202 empty SSE without active stream
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true)
+            .await
+            .is_err()
+    ); // non-UTF8
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&base_plan, true, true)
+            .await
+            .is_err()
+    ); // truncated body
+    let mut p_small = base_plan.clone();
+    p_small.max_response_bytes = 5;
+    assert!(
+        crate::mcp_remote_http::send_plan_outcome(&p_small, true, true)
+            .await
+            .is_err()
+    ); // exceeds declared max_response_bytes
+    server.await.unwrap();
+}
+
+#[test]
+fn mock_runtime_ipc_covers_all_nine_mcp_remote_api_commands() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _serial = global_test_serial();
+    let root = temp_root("mock-ipc-remote");
+    let root_str = root.to_string_lossy().to_string();
+
+    // 1) Locked rejection（在持有 vault_test_serial 前运行，避免与 TestLockedAppGuard::locked_async 死锁）
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime");
+        let root_for_lock = root_str.clone();
+        rt.block_on(async move {
+            let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+            let err = api::mcp_transport_get_mode(root_for_lock)
+                .await
+                .expect_err("mcp_transport_get_mode must reject when locked");
+            assert!(err.contains("[app_lock]"), "got: {err}");
+        });
+    }
+
+    let _vault_lock = crate::credential_vault::vault_test_serial();
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _lock_guard = RemoteAppLockGuard(true);
+
+    let (_app, win) = build_mock_app(|b| {
+        b.invoke_handler(tauri::generate_handler![
+            api::mcp_transport_get_mode,
+            api::mcp_transport_set_mode,
+            api::mcp_transport_set_server_override,
+            api::mcp_remote_connect,
+            api::mcp_remote_request,
+            api::mcp_remote_close,
+            api::mcp_remote_set_credential,
+            api::mcp_remote_has_credential,
+            api::mcp_remote_delete_credential,
+        ])
+    });
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    // 2) Credential validation errors + full CRUD
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_remote_set_credential",
+        serde_json::json!({ "serverId": "   ", "token": "abc" })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_remote_set_credential",
+        serde_json::json!({ "serverId": "ipc-srv", "token": "bad\ntok" })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_remote_has_credential",
+        serde_json::json!({ "serverId": "   " })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_remote_delete_credential",
+        serde_json::json!({ "serverId": "   " })
+    )
+    .is_err());
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_set_credential",
+            serde_json::json!({ "serverId": "ipc-srv", "token": "secret-123" })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_has_credential",
+            serde_json::json!({ "serverId": "ipc-srv" })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+
+    // 3) Transport mode & server override
+    let cfg = invoke_ipc_json(
+        &win,
+        "mcp_transport_get_mode",
+        serde_json::json!({ "projectPath": root_str }),
+    )
+    .unwrap();
+    assert_eq!(cfg["transport"], serde_json::json!("stdio"));
+
+    invoke_ipc_json(
+        &win,
+        "mcp_transport_set_mode",
+        serde_json::json!({
+            "projectPath": root_str,
+            "transport": "http",
+            "allowHttp": true,
+            "allowLoopback": true,
+            "allowPlaintextHttp": true
+        }),
+    )
+    .expect("set mode");
+
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_transport_set_server_override",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "overrideCfg": { "endpoint": "http://169.254.169.254/latest" }
+        }),
+    )
+    .is_err());
+
+    // 4) Loopback HTTP server for connect -> request -> session_id -> 404 eviction -> close DELETE
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = std_listener.local_addr().unwrap().port();
+    let server_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        // Req 1: 200 OK with mcp-session-id
+        if let Ok((mut s, _)) = std_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-session-id: ipc-sid-1\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1}",
+            );
+        }
+        // Req 2: 200 OK before DELETE test
+        if let Ok((mut s, _)) = std_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            );
+        }
+        // Req 3: DELETE on close
+        if let Ok((mut s, _)) = std_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
+        // Req 4: 404 triggering evict_session
+        if let Ok((mut s, _)) = std_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-session-id: ipc-sid-2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            );
+        }
+        if let Ok((mut s, _)) = std_listener.accept() {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+
+    let ep = format!("http://127.0.0.1:{port}/mcp");
+    invoke_ipc_json(
+        &win,
+        "mcp_transport_set_server_override",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "overrideCfg": {
+                "transport": "http",
+                "endpoint": ep,
+                "allow_loopback": true,
+                "allow_plaintext_http": true
+            }
+        }),
+    )
+    .expect("valid override");
+
+    let sess = invoke_ipc_json(
+        &win,
+        "mcp_remote_connect",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "transport": null,
+            "endpoint": null
+        }),
+    )
+    .expect("connect");
+    assert_eq!(sess["credential_present"], serde_json::json!(true));
+
+    let resp = invoke_ipc_json(
+        &win,
+        "mcp_remote_request",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "payload": r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            "timeoutMs": 5000
+        }),
+    )
+    .expect("request 1");
+    assert_eq!(resp["audit_pending"], serde_json::json!(true));
+
+    // Request 2 exercises update_session_credential_presence and session_id header
+    let _ = invoke_ipc_json(
+        &win,
+        "mcp_remote_request",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "payload": r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            "timeoutMs": 5000
+        }),
+    )
+    .expect("request 2");
+
+    // Close with Some(projectPath) sends DELETE
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_close",
+            serde_json::json!({ "projectPath": root_str, "serverId": "ipc-srv" })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+
+    // Reconnect -> receive session_id -> 404 evicts session -> close(None) returns false
+    invoke_ipc_json(
+        &win,
+        "mcp_remote_connect",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "transport": null,
+            "endpoint": null
+        }),
+    )
+    .unwrap();
+    let _ = invoke_ipc_json(
+        &win,
+        "mcp_remote_request",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "payload": "{}",
+            "timeoutMs": 5000
+        }),
+    )
+    .unwrap();
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_remote_request",
+        serde_json::json!({
+            "projectPath": root_str,
+            "serverId": "ipc-srv",
+            "payload": "{}",
+            "timeoutMs": 5000
+        }),
+    )
+    .is_err());
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_close",
+            serde_json::json!({ "projectPath": null, "serverId": "ipc-srv" })
+        )
+        .unwrap(),
+        serde_json::json!(false)
+    );
+
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_delete_credential",
+            serde_json::json!({ "serverId": "ipc-srv" })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+    let _ = server_thread.join();
+    let _ = std::fs::remove_dir_all(&root);
+}

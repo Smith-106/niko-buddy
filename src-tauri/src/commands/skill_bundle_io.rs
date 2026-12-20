@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 use crate::canon::archive;
 use crate::canon::export::{parse_sidecar_checksum, write_checksum_sidecar};
 use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 use super::skill_bundle_manifest::{
     is_allowed_name, is_executable_name, manifest_sha256_of, validate_entry_name,
@@ -26,25 +27,36 @@ use super::skill_bundle_manifest::{
 
 pub(crate) type BundleEntries = Vec<(String, Vec<u8>)>;
 
+#[inline]
+fn ctx_path_failed<T, E: std::fmt::Display>(
+    res: Result<T, E>,
+    action: &str,
+    path: &Path,
+) -> Result<T, String> {
+    match res {
+        Ok(v) => Ok(v),
+        Err(e) => Err(format!(
+            "[skill_bundle] {action} {} failed: {e}",
+            path.display()
+        )),
+    }
+}
+
 /// 原始 ZIP Central Directory 重名扫描（在 `ZipArchive::new` 静默去重前 fail-closed 拦截完全重名或大小写碰撞条目）。
 fn assert_no_raw_duplicate_zip_entries(bundle_path: &Path) -> Result<(), String> {
     use std::io::{Seek, SeekFrom};
-    let mut file = fs::File::open(bundle_path)
-        .map_err(|e| format!("[skill_bundle] open {} failed: {e}", bundle_path.display()))?;
-    let file_len = file
-        .metadata()
-        .map_err(|e| format!("[skill_bundle] stat {} failed: {e}", bundle_path.display()))?
-        .len();
+    let mut file = ctx_path_failed(fs::File::open(bundle_path), "open", bundle_path)?;
+    let file_len = ctx_path_failed(file.metadata(), "stat", bundle_path)?.len();
     if file_len < 22 {
         return Ok(());
     }
     let tail_len = file_len.min(65_557) as usize;
     let tail_start = file_len - tail_len as u64;
     file.seek(SeekFrom::Start(tail_start))
-        .map_err(|e| format!("[skill_bundle] seek zip EOCD failed: {e}"))?;
+        .ctx("[skill_bundle] seek zip EOCD failed")?;
     let mut tail = vec![0u8; tail_len];
     file.read_exact(&mut tail)
-        .map_err(|e| format!("[skill_bundle] read zip EOCD failed: {e}"))?;
+        .ctx("[skill_bundle] read zip EOCD failed")?;
     let Some(eocd_rel) = (0..=tail_len - 22)
         .rev()
         .find(|&i| tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
@@ -76,10 +88,10 @@ fn assert_no_raw_duplicate_zip_entries(bundle_path: &Path) -> Result<(), String>
         return Ok(());
     }
     file.seek(SeekFrom::Start(cd_offset))
-        .map_err(|e| format!("[skill_bundle] seek zip central directory failed: {e}"))?;
+        .ctx("[skill_bundle] seek zip central directory failed")?;
     let mut cd = vec![0u8; cd_size];
     file.read_exact(&mut cd)
-        .map_err(|e| format!("[skill_bundle] read zip central directory failed: {e}"))?;
+        .ctx("[skill_bundle] read zip central directory failed")?;
     let mut seen: HashSet<String> = HashSet::new();
     let mut cursor = 0usize;
     for _ in 0..entry_count {
@@ -109,10 +121,8 @@ fn assert_no_raw_duplicate_zip_entries(bundle_path: &Path) -> Result<(), String>
 pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, u64), String> {
     reject_symlink_or_reparse_fail_closed(bundle_path, "bundle archive")?;
     assert_no_raw_duplicate_zip_entries(bundle_path)?;
-    let file = fs::File::open(bundle_path)
-        .map_err(|e| format!("[skill_bundle] open {} failed: {e}", bundle_path.display()))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|e| format!("[skill_bundle] not a readable zip archive: {e}"))?;
+    let file = ctx_path_failed(fs::File::open(bundle_path), "open", bundle_path)?;
+    let mut zip = zip::ZipArchive::new(file).ctx("[skill_bundle] not a readable zip archive")?;
 
     let count = zip.len();
     if count > MAX_ENTRIES as usize {
@@ -129,17 +139,18 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
     let mut total: u64 = 0;
     let mut total_compressed: u64 = 0;
     for index in 0..count {
-        let entry = zip
-            .by_index(index)
-            .map_err(|e| format!("[skill_bundle] read entry #{index} failed: {e}"))?;
+        let entry = match zip.by_index(index) {
+            Ok(entry) => entry,
+            Err(e) => return Err(format!("[skill_bundle] read entry #{index} failed: {e}")),
+        };
         if entry.is_dir() {
             continue;
         }
         let compressed_size = entry.compressed_size();
-        let raw_name = entry
-            .name()
-            .map_err(|e| format!("[skill_bundle] invalid entry name #{index}: {e}"))?
-            .into_owned();
+        let raw_name = match entry.name() {
+            Ok(name) => name.into_owned(),
+            Err(e) => return Err(format!("[skill_bundle] invalid entry name #{index}: {e}")),
+        };
         validate_entry_name(&raw_name)?;
         let basename = raw_name.rsplit('/').next().unwrap_or(&raw_name);
         if basename.eq_ignore_ascii_case(SKILL_BUNDLE_REVIEW_RECEIPT_FILE) {
@@ -164,10 +175,12 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
         }
         let remaining = MAX_BYTES.saturating_sub(total);
         let mut buffer: Vec<u8> = Vec::new();
-        entry
+        if let Err(e) = entry
             .take(remaining.saturating_add(1))
             .read_to_end(&mut buffer)
-            .map_err(|e| format!("[skill_bundle] read entry {raw_name} failed: {e}"))?;
+        {
+            return Err(format!("[skill_bundle] read entry {raw_name} failed: {e}"));
+        }
         let unpacked_len = buffer.len() as u64;
         if unpacked_len > remaining {
             return Err(format!(
@@ -205,17 +218,14 @@ pub(crate) fn write_entries_to(
     entries: &[(String, Vec<u8>)],
     staging: &Path,
 ) -> Result<Vec<String>, String> {
-    fs::create_dir_all(staging)
-        .map_err(|e| format!("[skill_bundle] create staging failed: {e}"))?;
+    fs::create_dir_all(staging).ctx("[skill_bundle] create staging failed")?;
     let mut written: Vec<String> = Vec::new();
     for (name, bytes) in entries {
         let destination = staging.join(name);
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("[skill_bundle] create {} failed: {e}", parent.display()))?;
+            ctx_path_failed(fs::create_dir_all(parent), "create", parent)?;
         }
-        fs::write(&destination, bytes)
-            .map_err(|e| format!("[skill_bundle] write {} failed: {e}", destination.display()))?;
+        ctx_path_failed(fs::write(&destination, bytes), "write", &destination)?;
         written.push(name.clone());
     }
     written.sort();
@@ -264,18 +274,24 @@ pub(crate) fn load_trusted_publisher_keys(
                 registry_path.display()
             ));
         }
-        let raw = fs::read(&registry_path).map_err(|e| {
-            format!(
-                "[skill_bundle] failed to read trusted-publishers registry '{}': {e}",
-                registry_path.display()
-            )
-        })?;
-        let mut parsed = serde_json::from_slice::<Vec<TrustedPublisherKey>>(&raw).map_err(|e| {
-            format!(
-                "[skill_bundle] trusted-publishers registry parse failed '{}': {e}",
-                registry_path.display()
-            )
-        })?;
+        let raw = match fs::read(&registry_path) {
+            Ok(raw) => raw,
+            Err(e) => {
+                return Err(format!(
+                    "[skill_bundle] failed to read trusted-publishers registry '{}': {e}",
+                    registry_path.display()
+                ));
+            }
+        };
+        let mut parsed = match serde_json::from_slice::<Vec<TrustedPublisherKey>>(&raw) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                return Err(format!(
+                    "[skill_bundle] trusted-publishers registry parse failed '{}': {e}",
+                    registry_path.display()
+                ));
+            }
+        };
         keys.append(&mut parsed);
     }
     Ok(keys)
@@ -401,15 +417,14 @@ pub(crate) fn add_trusted_publisher_impl_with_dirs(
     }
     let pk_bytes = BASE64_STANDARD
         .decode(&public_key_base64)
-        .map_err(|e| format!("[skill_bundle] invalid base64 public_key: {e}"))?;
+        .ctx("[skill_bundle] invalid base64 public_key")?;
     if pk_bytes.len() != 32 {
         return Err(format!(
             "[skill_bundle] invalid Ed25519 public key length {} (expected 32 bytes)",
             pk_bytes.len()
         ));
     }
-    let _mutation =
-        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle] ", "")?;
     let mut scan_dirs: Vec<&Path> = all_trust_dirs.to_vec();
     if !scan_dirs.contains(&trust_root) {
         scan_dirs.push(trust_root);
@@ -434,8 +449,7 @@ pub(crate) fn add_trusted_publisher_impl_with_dirs(
             "[skill_bundle] refusing to overwrite existing active key '{publisher_id}:{key_id}' with a different public key; revoke first or use a new key_id"
         ));
     }
-    fs::create_dir_all(trust_root)
-        .map_err(|e| format!("[skill_bundle] create trust root failed: {e}"))?;
+    fs::create_dir_all(trust_root).ctx("[skill_bundle] create trust root failed")?;
     let registry_path = trust_root.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
     reject_symlink_or_reparse_fail_closed(&registry_path, "trusted-publishers registry")?;
     let mut keys = load_trusted_publisher_keys(&[trust_root])?;
@@ -459,10 +473,10 @@ pub(crate) fn add_trusted_publisher_impl_with_dirs(
             .then_with(|| a.key_id.cmp(&b.key_id))
     });
     let mut encoded = serde_json::to_vec_pretty(&keys)
-        .map_err(|e| format!("[skill_bundle] serialize trusted publishers failed: {e}"))?;
+        .ctx("[skill_bundle] serialize trusted publishers failed")?;
     encoded.push(b'\n');
     crate::commands::fs::write_atomic_physical_bytes(&registry_path, &encoded)
-        .map_err(|e| format!("[skill_bundle] write trusted publishers failed: {e}"))?;
+        .ctx("[skill_bundle] write trusted publishers failed")?;
     list_trusted_publishers_merged(&scan_dirs)
 }
 
@@ -496,8 +510,7 @@ pub(crate) fn revoke_trusted_publisher_impl_with_dirs(
     for dir in all_trust_dirs {
         reject_symlink_or_reparse_fail_closed(dir, "trust root")?;
     }
-    let _mutation =
-        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle] ", "")?;
     let mut revoked_total = 0usize;
     for dir in all_trust_dirs {
         let registry_path = dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
@@ -513,10 +526,10 @@ pub(crate) fn revoke_trusted_publisher_impl_with_dirs(
         }
         if modified {
             let mut encoded = serde_json::to_vec_pretty(&keys)
-                .map_err(|e| format!("[skill_bundle] serialize trusted publishers failed: {e}"))?;
+                .ctx("[skill_bundle] serialize trusted publishers failed")?;
             encoded.push(b'\n');
             crate::commands::fs::write_atomic_physical_bytes(&registry_path, &encoded)
-                .map_err(|e| format!("[skill_bundle] write trusted publishers failed: {e}"))?;
+                .ctx("[skill_bundle] write trusted publishers failed")?;
         }
     }
     if revoked_total == 0 {
@@ -566,14 +579,14 @@ pub(crate) fn unique_suffix() -> String {
 fn entries_on_disk(root: &Path) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = Vec::new();
     for entry in WalkDir::new(root).follow_links(false) {
-        let entry = entry.map_err(|e| format!("[skill_bundle] walk failed: {e}"))?;
+        let entry = entry.ctx("[skill_bundle] walk failed")?;
         if !entry.file_type().is_file() {
             continue;
         }
         let relative = entry
             .path()
             .strip_prefix(root)
-            .map_err(|e| format!("[skill_bundle] strip_prefix failed: {e}"))?
+            .ctx("[skill_bundle] strip_prefix failed")?
             .to_string_lossy()
             .replace('\\', "/");
         names.push(relative);
@@ -589,7 +602,7 @@ fn stage_skill_directory(
     total_bytes: &mut u64,
 ) -> Result<(), String> {
     crate::agent_gate_policy::validate_safe_single_segment(id, "skill_id")
-        .map_err(|e| format!("[skill_bundle] invalid skill id: {e}"))?;
+        .ctx("[skill_bundle] invalid skill id")?;
     let skill_dir = source_root.join(id);
     reject_symlink_or_reparse_fail_closed(&skill_dir, "skill directory")?;
     if !skill_dir.is_dir() {
@@ -605,14 +618,14 @@ fn stage_skill_directory(
                     && !crate::agent_gate_policy::is_symlink_or_reparse_point(e.path()))
         })
     {
-        let entry = entry.map_err(|e| format!("[skill_bundle] walk failed: {e}"))?;
+        let entry = entry.ctx("[skill_bundle] walk failed")?;
         if !entry.file_type().is_file() {
             continue;
         }
         let relative = entry
             .path()
             .strip_prefix(&skill_dir)
-            .map_err(|e| format!("[skill_bundle] strip_prefix failed: {e}"))?
+            .ctx("[skill_bundle] strip_prefix failed")?
             .to_string_lossy()
             .replace('\\', "/");
         relative_paths.push(relative);
@@ -632,8 +645,10 @@ fn stage_skill_directory(
                 "[skill_bundle] entry outside extension allowlist: {bundle_path}"
             ));
         }
-        let bytes = fs::read(skill_dir.join(&relative))
-            .map_err(|e| format!("[skill_bundle] read {relative} failed: {e}"))?;
+        let bytes = match fs::read(skill_dir.join(&relative)) {
+            Ok(bytes) => bytes,
+            Err(e) => return Err(format!("[skill_bundle] read {relative} failed: {e}")),
+        };
         *total_bytes += bytes.len() as u64;
         if *total_bytes > MAX_BYTES {
             return Err(format!(
@@ -642,11 +657,11 @@ fn stage_skill_directory(
         }
         let destination = staging.join(&bundle_path);
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("[skill_bundle] create staging dir failed: {e}"))?;
+            fs::create_dir_all(parent).ctx("[skill_bundle] create staging dir failed")?;
         }
-        fs::write(&destination, &bytes)
-            .map_err(|e| format!("[skill_bundle] stage {bundle_path} failed: {e}"))?;
+        if let Err(e) = fs::write(&destination, &bytes) {
+            return Err(format!("[skill_bundle] stage {bundle_path} failed: {e}"));
+        }
         files.push(BundleFileRef {
             path: bundle_path,
             hash: archive::block_hash(&bytes),
@@ -665,17 +680,18 @@ fn write_bundle_zip_and_sidecar(
     let sidecar_path = std::path::PathBuf::from(format!("{}.sha256", dest_path.display()));
     reject_symlink_or_reparse_fail_closed(&sidecar_path, "destination sidecar")?;
     if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("[skill_bundle] create destination dir failed: {e}"))?;
+        fs::create_dir_all(parent).ctx("[skill_bundle] create destination dir failed")?;
     }
     let (sink, mut staged_zip) =
-        crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(dest_path, None)
-            .map_err(|e| {
-                format!(
+        match crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(dest_path, None) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return Err(format!(
                     "[skill_bundle] create temp for {} failed: {e}",
                     dest_path.display()
-                )
-            })?;
+                ));
+            }
+        };
     let mut writer = zip::ZipWriter::new(sink);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -683,25 +699,26 @@ fn write_bundle_zip_and_sidecar(
     let mut names: Vec<String> = entries_on_disk(staging)?;
     names.sort();
     for name in names {
-        let bytes = fs::read(staging.join(&name))
-            .map_err(|e| format!("[skill_bundle] read staged {name} failed: {e}"))?;
-        writer
-            .start_file(name.clone(), options)
-            .map_err(|e| format!("[skill_bundle] zip start_file {name} failed: {e}"))?;
-        writer
-            .write_all(&bytes)
-            .map_err(|e| format!("[skill_bundle] zip write {name} failed: {e}"))?;
+        let bytes = match fs::read(staging.join(&name)) {
+            Ok(bytes) => bytes,
+            Err(e) => return Err(format!("[skill_bundle] read staged {name} failed: {e}")),
+        };
+        if let Err(e) = writer.start_file(name.clone(), options) {
+            return Err(format!("[skill_bundle] zip start_file {name} failed: {e}"));
+        }
+        if let Err(e) = writer.write_all(&bytes) {
+            return Err(format!("[skill_bundle] zip write {name} failed: {e}"));
+        }
     }
-    let file = writer
-        .finish()
-        .map_err(|e| format!("[skill_bundle] zip finish failed: {e}"))?;
-    file.sync_all()
-        .map_err(|e| format!("[skill_bundle] zip sync failed: {e}"))?;
+    let file = writer.finish().ctx("[skill_bundle] zip finish failed")?;
+    file.sync_all().ctx("[skill_bundle] zip sync failed")?;
     drop(file);
 
-    staged_zip
-        .commit(dest_path, |from, to| fs::rename(from, to))
-        .map_err(|e| format!("[skill_bundle] commit {} failed: {e}", dest_path.display()))?;
+    ctx_path_failed(
+        staged_zip.commit(dest_path, |from, to| fs::rename(from, to)),
+        "commit",
+        dest_path,
+    )?;
 
     let manifest_sha256 = manifest_sha256_of(encoded_manifest);
     write_checksum_sidecar(dest_path, &manifest_sha256)?;
@@ -731,8 +748,7 @@ pub(crate) fn export_impl(
         return Err("[skill_bundle] skill_ids must not be empty".to_string());
     }
 
-    let _mutation =
-        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle] ", "")?;
     let staging = std::env::temp_dir().join(format!("nbskill-export-{}", unique_suffix()));
     remove_quietly(&staging);
 
@@ -770,10 +786,10 @@ pub(crate) fn export_impl(
         };
         validate_manifest(&manifest)?;
 
-        let encoded = serde_json::to_vec_pretty(&manifest)
-            .map_err(|e| format!("[skill_bundle] serialize manifest failed: {e}"))?;
+        let encoded =
+            serde_json::to_vec_pretty(&manifest).ctx("[skill_bundle] serialize manifest failed")?;
         fs::write(staging.join(SKILL_BUNDLE_MANIFEST_FILE), &encoded)
-            .map_err(|e| format!("[skill_bundle] write manifest failed: {e}"))?;
+            .ctx("[skill_bundle] write manifest failed")?;
 
         let manifest_sha256 = write_bundle_zip_and_sidecar(&staging, dest_path, &encoded)?;
 
@@ -806,11 +822,10 @@ pub(crate) fn verify_impl_with_trusted_dirs(
     let mut rejected: Vec<String> = Vec::new();
     let mut mismatched: Vec<String> = Vec::new();
 
-    let raw_manifest = manifest_bytes(&entries).ok_or_else(|| {
-        format!("[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} missing from bundle")
-    })?;
-    let manifest: SkillBundleManifest = serde_json::from_slice(raw_manifest)
-        .map_err(|e| format!("[skill_bundle] manifest parse failed: {e}"))?;
+    let raw_manifest =
+        manifest_bytes(&entries).ok_or_msg("[skill_bundle] manifest.json missing from bundle")?;
+    let manifest: SkillBundleManifest =
+        serde_json::from_slice(raw_manifest).ctx("[skill_bundle] manifest parse failed")?;
     if let Err(reason) = validate_manifest(&manifest) {
         rejected.push(reason);
     }
@@ -867,8 +882,10 @@ pub(crate) fn verify_impl_with_trusted_dirs(
                 mismatched.push(format!("{} (missing)", file.path));
                 continue;
             }
-            let bytes = fs::read(&on_disk)
-                .map_err(|e| format!("[skill_bundle] read {} failed: {e}", file.path))?;
+            let bytes = match fs::read(&on_disk) {
+                Ok(bytes) => bytes,
+                Err(e) => return Err(format!("[skill_bundle] read {} failed: {e}", file.path)),
+            };
             if archive::block_hash(&bytes) != file.hash || bytes.len() as u64 != file.size {
                 mismatched.push(file.path.clone());
             }
@@ -970,7 +987,7 @@ fn authorize_import_destination(
     }
 
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(dest_root, install_dir)
-        .map_err(|e| format!("[skill_bundle] symlink rejected: {e}"))
+        .ctx("[skill_bundle] symlink rejected")
 }
 
 fn verify_staged_bundle_and_sidecar(
@@ -1000,8 +1017,10 @@ fn verify_staged_bundle_and_sidecar(
                 file.path
             ));
         }
-        let bytes = fs::read(&on_disk)
-            .map_err(|e| format!("[skill_bundle] read {} failed: {e}", file.path))?;
+        let bytes = match fs::read(&on_disk) {
+            Ok(bytes) => bytes,
+            Err(e) => return Err(format!("[skill_bundle] read {} failed: {e}", file.path)),
+        };
         if archive::block_hash(&bytes) != file.hash || bytes.len() as u64 != file.size {
             return Err(format!(
                 "[skill_bundle] per-file hash mismatch: {} — import rolled back",
@@ -1043,11 +1062,10 @@ pub(crate) fn import_impl_with_trusted_dirs(
     crate::fs_scope::assert_path(dest_root, crate::fs_scope::Access::Write)?;
     let (entries, total_bytes) = read_bundle_entries(bundle_path)?;
 
-    let raw_manifest = manifest_bytes(&entries).ok_or_else(|| {
-        format!("[skill_bundle] {SKILL_BUNDLE_MANIFEST_FILE} missing from bundle")
-    })?;
-    let manifest: SkillBundleManifest = serde_json::from_slice(raw_manifest)
-        .map_err(|e| format!("[skill_bundle] manifest parse failed: {e}"))?;
+    let raw_manifest =
+        manifest_bytes(&entries).ok_or_msg("[skill_bundle] manifest.json missing from bundle")?;
+    let manifest: SkillBundleManifest =
+        serde_json::from_slice(raw_manifest).ctx("[skill_bundle] manifest parse failed")?;
     validate_manifest(&manifest)?;
 
     if !version_at_least(env!("CARGO_PKG_VERSION"), &manifest.min_nb_version)? {
@@ -1079,8 +1097,7 @@ pub(crate) fn import_impl_with_trusted_dirs(
     authorize_import_destination(dest_root, &install_dir, confirmed)?;
 
     // 写阶段持有进程级 FILE_MUTATION_LOCK（T4），防止并发导入同一技能目录竞态。
-    let _mutation =
-        crate::commands::fs::lock_file_mutations().map_err(|e| format!("[skill_bundle] {e}"))?;
+    let _mutation = crate::commands::fs::lock_file_mutations().ctx_sep("[skill_bundle] ", "")?;
 
     if install_dir.exists() || fs::symlink_metadata(&install_dir).is_ok() {
         return Err(format!(
@@ -1124,16 +1141,15 @@ pub(crate) fn import_impl_with_trusted_dirs(
         );
 
         if let Some(parent) = install_dir.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("[skill_bundle] create install parent failed: {e}"))?;
+            fs::create_dir_all(parent).ctx("[skill_bundle] create install parent failed")?;
         }
-        fs::rename(&staging, &install_dir).map_err(|e| {
-            format!(
+        if let Err(e) = fs::rename(&staging, &install_dir) {
+            return Err(format!(
                 "[skill_bundle] atomic promote {} -> {} failed: {e}",
                 staging.display(),
                 install_dir.display()
-            )
-        })?;
+            ));
+        }
 
         Ok(SkillBundleImportResult {
             ok: true,

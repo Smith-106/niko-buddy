@@ -47,6 +47,8 @@ use std::sync::{Arc, Mutex};
 use tauri::State;
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::err_ctx::{lock_recover, ResultCtxExt};
+
 use crate::canon::backend::CanonStorageBackend;
 use crate::canon::search::{CacheKey, CanonQueryCache};
 use crate::canon::search_scoring::{FusedResult, SearchConfig};
@@ -326,49 +328,31 @@ impl CanonCommandState {
     }
 
     fn lock_revisions(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
-        self.revisions.lock().unwrap_or_else(|poisoned| {
-            log::error!("[canon] revision lock poisoned; recovering");
-            poisoned.into_inner()
-        })
+        lock_recover(&self.revisions)
     }
 
     fn lock_loaded(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
-        self.loaded.lock().unwrap_or_else(|poisoned| {
-            log::error!("[canon] loaded set lock poisoned; recovering");
-            poisoned.into_inner()
-        })
+        lock_recover(&self.loaded)
     }
 
     fn lock_project_locks(&self) -> std::sync::MutexGuard<'_, ProjectLockMap> {
-        self.project_locks.lock().unwrap_or_else(|poisoned| {
-            log::error!("[canon] project lock map poisoned; recovering");
-            poisoned.into_inner()
-        })
+        lock_recover(&self.project_locks)
     }
 
     fn lock_write_counts(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
-        self.write_counts.lock().unwrap_or_else(|poisoned| {
-            log::error!("[canon] write_counts lock poisoned; recovering");
-            poisoned.into_inner()
-        })
+        lock_recover(&self.write_counts)
     }
 
     fn lock_query_caches(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, (ProjectSearchCache, u64)>> {
-        self.query_caches.lock().unwrap_or_else(|poisoned| {
-            log::error!("[canon] query_caches lock poisoned; recovering");
-            poisoned.into_inner()
-        })
+        lock_recover(&self.query_caches)
     }
 
     fn lock_compacting(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, (Arc<AtomicBool>, u64)>> {
-        self.compacting.lock().unwrap_or_else(|poisoned| {
-            log::error!("[canon] compacting lock poisoned; recovering");
-            poisoned.into_inner()
-        })
+        lock_recover(&self.compacting)
     }
 
     /// 尝试抢占指定项目的后台压实在途标志；若已有后台压实进行中则返回 `None`。
@@ -708,7 +692,7 @@ async fn assert_canon_project_scope(
             crate::fs_scope::assert_path(std::path::Path::new(&owned), access)
         })
         .await
-        .map_err(|e| format!("assert_canon_project_scope task join error: {e}"))?
+        .ctx("assert_canon_project_scope task join error")?
     }
     #[cfg(test)]
     {
@@ -940,7 +924,7 @@ pub async fn canon_rerank_local(
             )
         })
         .await
-        .map_err(|e| format!("canon_rerank_local task join error: {e}"))
+        .ctx("canon_rerank_local task join error")
     })
     .await
 }

@@ -2765,3 +2765,556 @@ fn def_w2_074_read_file_as_base64_enforces_size_cap() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn fs_storage_path_virtualize_cache_and_read_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    // resolve_project_storage_path_with_exists: 命中旧路径存在且新路径不存在时保持旧路径。
+    let keep_legacy_meta =
+        resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/s.json", |p| {
+            Ok(!p.to_string_lossy().contains("/.niko-buddy/"))
+        })
+        .expect("keep legacy meta");
+    assert_eq!(keep_legacy_meta, "C:/proj/.llm-wiki/s.json");
+
+    let map_legacy_meta =
+        resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/s.json", |_| Ok(false))
+            .expect("map legacy meta");
+    assert_eq!(map_legacy_meta, "C:/proj/.niko-buddy/s.json");
+
+    let keep_legacy_wiki = resolve_project_storage_path_with_exists("C:/proj/wiki/a.md", |p| {
+        Ok(!p.to_string_lossy().contains("/QM/"))
+    })
+    .expect("keep legacy wiki");
+    assert_eq!(keep_legacy_wiki, "C:/proj/wiki/a.md");
+
+    // virtualize_project_storage_path: 正斜杠 mid、tail `/QM` 与普通路径。
+    assert_eq!(
+        virtualize_project_storage_path(Path::new("/proj/QM/ch1.md")),
+        "/proj/wiki/ch1.md"
+    );
+    assert_eq!(
+        virtualize_project_storage_path(Path::new("/proj/QM")),
+        "/proj/wiki"
+    );
+    assert_eq!(
+        virtualize_project_storage_path(Path::new(r"C:\proj\QM")),
+        "C:/proj/wiki"
+    );
+    assert_eq!(
+        virtualize_project_storage_path(Path::new("/proj/plain.md")),
+        "/proj/plain.md"
+    );
+
+    let root = make_temp_dir("fs-cov-branches");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant temp root");
+
+    // UTF-8 BOM 解码。
+    let bom_txt = root.join("bom.txt");
+    let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+    bom_bytes.extend_from_slice(b"hello-bom");
+    fs::write(&bom_txt, &bom_bytes).expect("write bom txt");
+    assert_eq!(
+        do_read_file(&bom_txt.to_string_lossy()).unwrap(),
+        "hello-bom"
+    );
+
+    // 缺失 .txt 触发 read_plain_text_file 错误。
+    let missing_txt = root.join("missing.txt");
+    assert!(do_read_file(&missing_txt.to_string_lossy())
+        .expect_err("missing txt")
+        .contains("Failed to read text file"));
+
+    // 已有图片 / 媒体 / legacy 文档 / 合法 UTF-8 与非法 UTF-8 未知扩展名。
+    let img = root.join("pic.png");
+    fs::write(&img, vec![0u8; 2048]).expect("write png");
+    let img_out = do_read_file(&img.to_string_lossy()).expect("read png placeholder");
+    assert!(img_out.starts_with("[Image: pic.png"));
+
+    let vid = root.join("clip.mp4");
+    fs::write(&vid, vec![0u8; 1024]).expect("write mp4");
+    let vid_out = do_read_file(&vid.to_string_lossy()).expect("read mp4 placeholder");
+    assert!(vid_out.starts_with("[Media: clip.mp4"));
+
+    let pages = root.join("old.pages");
+    fs::write(&pages, b"stub").expect("write pages");
+    let pages_out = do_read_file(&pages.to_string_lossy()).expect("read legacy doc");
+    assert!(pages_out.contains("not supported for .pages"));
+
+    let custom_ok = root.join("note.customext");
+    fs::write(&custom_ok, "plain-custom").expect("write custom ok");
+    assert_eq!(
+        do_read_file(&custom_ok.to_string_lossy()).unwrap(),
+        "plain-custom"
+    );
+
+    let custom_bad = root.join("bad.customext");
+    fs::write(&custom_bad, [0xFF, 0xFE, 0x00]).expect("write invalid utf8");
+    assert!(do_read_file(&custom_bad.to_string_lossy())
+        .expect_err("invalid utf8 must fail")
+        .contains("INVALID_UTF8"));
+
+    // 损坏的 .docx 走 OFFICE_EXTS 分支（读与预处理）。
+    let bad_docx = root.join("bad.docx");
+    fs::write(&bad_docx, b"not-a-zip").expect("write bad docx");
+    assert!(do_read_file(&bad_docx.to_string_lossy()).is_err());
+    assert!(do_preprocess_file(&bad_docx.to_string_lossy()).is_err());
+
+    // 预处理 .html / .txt / 未知扩展名 + 缓存命中 / 过期 / 目录占位。
+    let html_file = root.join("page.html");
+    fs::write(&html_file, "<html><body><p>hi-html</p></body></html>").expect("write html");
+    let html_pre = do_preprocess_file(&html_file.to_string_lossy()).expect("preprocess html");
+    assert!(html_pre.contains("hi-html"));
+    assert_eq!(
+        do_read_file(&html_file.to_string_lossy()).expect("cache hit read"),
+        html_pre
+    );
+
+    let txt_file = root.join("cached.txt");
+    fs::write(&txt_file, "v1").expect("write txt v1");
+    assert_eq!(
+        do_preprocess_file(&txt_file.to_string_lossy()).unwrap(),
+        "v1"
+    );
+    let cache_path = cache_path_for(&txt_file);
+    assert!(cache_path.is_file());
+    assert_eq!(read_cache(&txt_file).as_deref(), Some("v1"));
+
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    fs::write(&txt_file, "v2-fresh").expect("overwrite txt");
+    let _ = read_cache(&txt_file);
+
+    let unknown_pre = root.join("raw.bin");
+    fs::write(&unknown_pre, b"bin").expect("write bin");
+    assert_eq!(
+        do_preprocess_file(&unknown_pre.to_string_lossy()).unwrap(),
+        "no preprocessing needed"
+    );
+
+    // .cache 为目录时 read_cache 返回 None。
+    let dir_cache_src = root.join("dir_cache_src.txt");
+    fs::write(&dir_cache_src, "abc").expect("write src");
+    fs::create_dir_all(cache_path_for(&dir_cache_src)).expect("mkdir cache entry as dir");
+    assert!(read_cache(&dir_cache_src).is_none());
+
+    // .cache 本身被普通文件占用时 write_cache 返回 create_dir_all Err。
+    let blocked_dir = root.join("blocked_cache_dir");
+    fs::create_dir_all(&blocked_dir).expect("mkdir blocked_dir");
+    fs::write(blocked_dir.join(".cache"), b"file-blocker").expect("write .cache blocker");
+    let blocked_src = blocked_dir.join("note.txt");
+    fs::write(&blocked_src, "hello").expect("write note");
+    assert!(write_cache(&blocked_src, "hello")
+        .expect_err(".cache file blocker must error")
+        .contains("Failed to create cache dir"));
+
+    // do_write_file_atomic 对根目录在进入 file_name 校验前即被 fs_scope 拒绝。
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        #[cfg(windows)]
+        let no_name = "C:/";
+        #[cfg(not(windows))]
+        let no_name = "/";
+        let err = do_write_file_atomic(no_name, "x").expect_err("root path must be denied");
+        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+    });
+
+    // do_list_directory 错误分支 + dotfile + 空目录 + 子目录。
+    assert!(
+        do_list_directory(&root.join("no-such-dir").to_string_lossy())
+            .expect_err("missing dir")
+            .contains("Path does not exist")
+    );
+    assert!(do_list_directory(&txt_file.to_string_lossy())
+        .expect_err("file as dir")
+        .contains("not a directory"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ipc_all_non_dialog_fs_commands_roundtrip() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _serial = global_test_serial();
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let root = make_temp_dir("fs-ipc-all");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant temp root");
+
+    let (_app, win) = build_mock_app(|b| {
+        b.invoke_handler(tauri::generate_handler![
+            read_file,
+            preprocess_file,
+            write_file,
+            append_file,
+            write_file_atomic,
+            write_files_atomic,
+            list_directory,
+            copy_file,
+            copy_directory,
+            delete_file,
+            find_related_wiki_pages,
+            create_directory,
+            read_file_as_base64,
+            file_exists,
+            path_is_directory,
+            get_file_modified_time,
+            get_file_size,
+            get_file_md5,
+            get_executable_dir,
+            get_resource_dir,
+        ])
+    });
+
+    // create_directory（成功 + 被文件占用失败）
+    let sub_dir = root.join("QM").join("sources");
+    invoke_ipc_json(
+        &win,
+        "create_directory",
+        serde_json::json!({ "path": sub_dir.to_string_lossy() }),
+    )
+    .expect("create_directory ok");
+
+    // write_file / append_file / read_file（含 exactUtf8 分支）
+    let note = sub_dir.join("note.md");
+    invoke_ipc_json(
+        &win,
+        "write_file",
+        serde_json::json!({ "path": note.to_string_lossy(), "contents": "line1\n" }),
+    )
+    .expect("write_file ok");
+    invoke_ipc_json(
+        &win,
+        "append_file",
+        serde_json::json!({ "path": note.to_string_lossy(), "contents": "line2\n" }),
+    )
+    .expect("append_file ok");
+    let read_ok = invoke_ipc_json(
+        &win,
+        "read_file",
+        serde_json::json!({ "path": note.to_string_lossy() }),
+    )
+    .expect("read_file ok");
+    assert_eq!(read_ok, serde_json::json!("line1\nline2\n"));
+
+    let exact_ok = invoke_ipc_json(
+        &win,
+        "read_file",
+        serde_json::json!({ "path": note.to_string_lossy(), "exactUtf8": true }),
+    )
+    .expect("read_file exactUtf8 ok");
+    assert_eq!(exact_ok, serde_json::json!("line1\nline2\n"));
+
+    let exact_missing = invoke_ipc_json(
+        &win,
+        "read_file",
+        serde_json::json!({ "path": root.join("absent.md").to_string_lossy(), "exactUtf8": true }),
+    )
+    .expect_err("read_file exactUtf8 missing");
+    assert!(exact_missing.to_string().contains("ENOENT"));
+
+    let bad_utf8 = root.join("bad.txt");
+    fs::write(&bad_utf8, [0xFF, 0xFE]).expect("write bad utf8");
+    let exact_bad = invoke_ipc_json(
+        &win,
+        "read_file",
+        serde_json::json!({ "path": bad_utf8.to_string_lossy(), "exactUtf8": true }),
+    )
+    .expect_err("read_file exactUtf8 invalid utf8");
+    assert!(exact_bad.to_string().contains("INVALID_UTF8"));
+
+    let exact_dir = invoke_ipc_json(
+        &win,
+        "read_file",
+        serde_json::json!({ "path": sub_dir.to_string_lossy(), "exactUtf8": true }),
+    )
+    .expect_err("read_file exactUtf8 dir");
+    assert!(exact_dir.to_string().contains("Failed to read exact UTF-8"));
+
+    // write_file 错误分支（父路径是文件 / 目标是目录）。
+    assert!(invoke_ipc_json(
+        &win,
+        "write_file",
+        serde_json::json!({ "path": note.join("child.md").to_string_lossy(), "contents": "x" }),
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "write_file",
+        serde_json::json!({ "path": sub_dir.to_string_lossy(), "contents": "x" }),
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "create_directory",
+        serde_json::json!({ "path": note.to_string_lossy() }),
+    )
+    .is_err());
+
+    // write_file_atomic（成功 + 父路径是文件失败）
+    let atomic_path = root.join("nested").join("atomic.md");
+    invoke_ipc_json(
+        &win,
+        "write_file_atomic",
+        serde_json::json!({ "path": atomic_path.to_string_lossy(), "contents": "atomic-v1" }),
+    )
+    .expect("write_file_atomic ok");
+    assert!(invoke_ipc_json(
+        &win,
+        "write_file_atomic",
+        serde_json::json!({ "path": note.join("sub").to_string_lossy(), "contents": "x" }),
+    )
+    .is_err());
+
+    // write_files_atomic（None 与 Some(expectedContents)）
+    let batch_a = root.join("batch_a.md");
+    let batch_b = root.join("batch_b.md");
+    invoke_ipc_json(
+        &win,
+        "write_files_atomic",
+        serde_json::json!({
+            "files": [
+                [batch_a.to_string_lossy(), "A1"],
+                [batch_b.to_string_lossy(), "B1"]
+            ]
+        }),
+    )
+    .expect("write_files_atomic ok");
+    invoke_ipc_json(
+        &win,
+        "write_files_atomic",
+        serde_json::json!({
+            "files": [[batch_a.to_string_lossy(), "A2"]],
+            "expectedContents": ["A1"]
+        }),
+    )
+    .expect("write_files_atomic cas ok");
+
+    // preprocess_file
+    let pre_res = invoke_ipc_json(
+        &win,
+        "preprocess_file",
+        serde_json::json!({ "path": note.to_string_lossy() }),
+    )
+    .expect("preprocess_file ok");
+    assert_eq!(pre_res, serde_json::json!("line1\nline2\n"));
+
+    // list_directory（None / Some(depth) / dotfile / empty subdir）
+    fs::write(root.join(".hidden"), "h").expect("write dotfile");
+    fs::create_dir_all(root.join("empty_sub")).expect("mkdir empty_sub");
+    let tree_all = invoke_ipc_json(
+        &win,
+        "list_directory",
+        serde_json::json!({ "path": root.to_string_lossy() }),
+    )
+    .expect("list_directory default ok");
+    assert!(tree_all.as_array().is_some_and(|a| !a.is_empty()));
+    let tree_d1 = invoke_ipc_json(
+        &win,
+        "list_directory",
+        serde_json::json!({ "path": root.to_string_lossy(), "maxDepth": 1 }),
+    )
+    .expect("list_directory depth 1 ok");
+    assert!(tree_d1.as_array().is_some());
+
+    // copy_file / copy_directory / delete_file（None 与 Some(expectedContent)）
+    let copied_file = root.join("note-copy.md");
+    invoke_ipc_json(
+        &win,
+        "copy_file",
+        serde_json::json!({
+            "source": note.to_string_lossy(),
+            "destination": copied_file.to_string_lossy(),
+            "exclusive": true
+        }),
+    )
+    .expect("copy_file ok");
+    let copied_dir = root.join("copied_tree");
+    invoke_ipc_json(
+        &win,
+        "copy_directory",
+        serde_json::json!({
+            "source": sub_dir.to_string_lossy(),
+            "destination": copied_dir.to_string_lossy()
+        }),
+    )
+    .expect("copy_directory ok");
+    // delete_file：新建带回滚票据的章节可通过 CAS 删除；无 expectedContent 的普通删除被 agent_gate 硬拒。
+    let rollback_ch = root.join("QM").join("chapters").join("ipc-rollback.md");
+    invoke_ipc_json(
+        &win,
+        "write_files_atomic",
+        serde_json::json!({
+            "files": [[rollback_ch.to_string_lossy(), "rollback-body\n"]],
+            "expectedContents": [null]
+        }),
+    )
+    .expect("write rollback chapter ok");
+    invoke_ipc_json(
+        &win,
+        "delete_file",
+        serde_json::json!({
+            "path": rollback_ch.to_string_lossy(),
+            "expectedContent": "rollback-body\n"
+        }),
+    )
+    .expect("delete_file cas rollback ok");
+    assert!(!rollback_ch.exists());
+    let plain_err = invoke_ipc_json(
+        &win,
+        "delete_file",
+        serde_json::json!({ "path": batch_b.to_string_lossy() }),
+    )
+    .expect_err("delete_file plain must require gate confirmation");
+    assert!(
+        plain_err.to_string().contains("GATE_REQUIRE_CONFIRM"),
+        "got: {plain_err}"
+    );
+
+    // find_related_wiki_pages
+    let wiki_page = root.join("QM").join("page.md");
+    fs::write(&wiki_page, "See note.md for reference").expect("write wiki page");
+    let related = invoke_ipc_json(
+        &win,
+        "find_related_wiki_pages",
+        serde_json::json!({
+            "projectPath": root.to_string_lossy(),
+            "sourceName": "note.md"
+        }),
+    )
+    .expect("find_related_wiki_pages ok");
+    assert!(related.as_array().is_some_and(|a| !a.is_empty()));
+
+    // read_file_as_base64（覆盖全部 MIME 分支 + 缺失错误）
+    for (ext, expected_mime) in [
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("gif", "image/gif"),
+        ("webp", "image/webp"),
+        ("bmp", "image/bmp"),
+        ("tiff", "image/tiff"),
+        ("svg", "image/svg+xml"),
+        ("bin", "application/octet-stream"),
+    ] {
+        let f = root.join(format!("asset.{ext}"));
+        fs::write(&f, b"abc").expect("write asset");
+        let b64 = invoke_ipc_json(
+            &win,
+            "read_file_as_base64",
+            serde_json::json!({ "path": f.to_string_lossy() }),
+        )
+        .expect("read_file_as_base64 ok");
+        assert_eq!(b64["mimeType"], expected_mime);
+        assert_eq!(b64["base64"], "YWJj");
+    }
+    assert!(invoke_ipc_json(
+        &win,
+        "read_file_as_base64",
+        serde_json::json!({ "path": root.join("missing.png").to_string_lossy() }),
+    )
+    .is_err());
+
+    // file_exists / path_is_directory / get_file_modified_time / get_file_size / get_file_md5
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "file_exists",
+            serde_json::json!({ "path": note.to_string_lossy() })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "file_exists",
+            serde_json::json!({ "path": root.join("nope").to_string_lossy() })
+        )
+        .unwrap(),
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "path_is_directory",
+            serde_json::json!({ "path": sub_dir.to_string_lossy() })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "path_is_directory",
+            serde_json::json!({ "path": note.to_string_lossy() })
+        )
+        .unwrap(),
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "path_is_directory",
+            serde_json::json!({ "path": root.join("nope").to_string_lossy() })
+        )
+        .unwrap(),
+        serde_json::json!(false)
+    );
+
+    assert!(invoke_ipc_json(
+        &win,
+        "get_file_modified_time",
+        serde_json::json!({ "path": note.to_string_lossy() }),
+    )
+    .expect("mtime ok")
+    .is_u64());
+    assert!(invoke_ipc_json(
+        &win,
+        "get_file_modified_time",
+        serde_json::json!({ "path": root.join("nope").to_string_lossy() }),
+    )
+    .is_err());
+
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "get_file_size",
+            serde_json::json!({ "path": note.to_string_lossy() })
+        )
+        .expect("size ok"),
+        serde_json::json!(12)
+    );
+    assert!(invoke_ipc_json(
+        &win,
+        "get_file_size",
+        serde_json::json!({ "path": root.join("nope").to_string_lossy() }),
+    )
+    .is_err());
+
+    let md5_val = invoke_ipc_json(
+        &win,
+        "get_file_md5",
+        serde_json::json!({ "path": note.to_string_lossy() }),
+    )
+    .expect("md5 ok");
+    assert_eq!(md5_val.as_str().map(str::len), Some(32));
+    assert!(invoke_ipc_json(
+        &win,
+        "get_file_md5",
+        serde_json::json!({ "path": root.join("nope").to_string_lossy() }),
+    )
+    .is_err());
+
+    // get_executable_dir / get_resource_dir
+    assert!(
+        invoke_ipc_json(&win, "get_executable_dir", serde_json::json!({}))
+            .expect("exe dir ok")
+            .is_string()
+    );
+    let _ = invoke_ipc_json(&win, "get_resource_dir", serde_json::json!({}));
+
+    let _ = fs::remove_dir_all(&root);
+}

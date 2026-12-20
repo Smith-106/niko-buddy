@@ -4,6 +4,30 @@ use super::super::export_fs::*;
 use super::super::export_types::*;
 use super::*;
 
+async fn canon_export_with_state(
+    app: Option<&AppHandle>,
+    state: Option<&CanonCommandState>,
+    request: CanonExportRequest,
+) -> Result<CanonExportResult, String> {
+    canon_export_with_state_for(app, state, request).await
+}
+
+async fn canon_restore_with_state(
+    app: Option<&AppHandle>,
+    state: Option<&CanonCommandState>,
+    request: CanonRestoreRequest,
+) -> Result<CanonRestoreResult, String> {
+    canon_restore_with_state_for(app, state, request).await
+}
+
+async fn canon_auto_backup_with_state(
+    app: Option<&AppHandle>,
+    state: Option<&CanonCommandState>,
+    request: CanonAutoBackupRequest,
+) -> Result<CanonAutoBackupResult, String> {
+    canon_auto_backup_with_state_for(app, state, request).await
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
@@ -1425,7 +1449,7 @@ fn export_cancel_cleans_up_partial_zip_and_sidecar() {
     let _reset_guard = ResetGuard;
     request_cancel();
 
-    let res = export_project_impl_with_cancel(
+    let res = export_project_impl_with_cancel::<tauri::Wry>(
         &export_req(&project, &zip),
         None,
         Some(&CANON_EXPORT_CANCEL),
@@ -1444,7 +1468,7 @@ fn export_cancel_cleans_up_partial_zip_and_sidecar() {
         "取消导出不得损毁已存在的 sidecar"
     );
     let fresh_zip = out_dir.join("fresh-cancelled.zip");
-    let res_fresh = export_project_impl_with_cancel(
+    let res_fresh = export_project_impl_with_cancel::<tauri::Wry>(
         &export_req(&project, &fresh_zip),
         None,
         Some(&CANON_EXPORT_CANCEL),
@@ -2112,4 +2136,435 @@ fn d42_canon_export_and_restore_sanitize_secrets_in_status_and_drafts() {
     assert!(!restored_status.contains("sk-ant-"));
     assert!(!restored_status.contains("bob:pw@"));
     assert!(restored_status.contains("https://host.test/x"));
+}
+
+#[test]
+fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
+    // 1) copy_and_hash_buffered：取消分支与写入失败分支。
+    let src_dir = tmp_dir("copy-edge");
+    let src_file = src_dir.join("data.bin");
+    fs::write(&src_file, b"hello-world").unwrap();
+    let cancelled = AtomicBool::new(true);
+    let mut f = fs::File::open(&src_file).unwrap();
+    let mut sink = Vec::new();
+    let err = copy_and_hash_buffered(&mut f, &mut sink, Some(&cancelled)).unwrap_err();
+    assert_eq!(err, BACKUP_CANCELLED_ERR);
+
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "simulated write fail",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut f2 = fs::File::open(&src_file).unwrap();
+    let write_err = copy_and_hash_buffered(&mut f2, &mut FailingWriter, None).unwrap_err();
+    assert!(write_err.contains("写入 zip 失败"), "got: {write_err}");
+
+    // 2) pack_entries_and_manifest：入口即取消分支。
+    let out_file = fs::File::create(src_dir.join("cancel.zip")).unwrap();
+    let roots = ComponentRoots::from_project(&src_dir).unwrap();
+    let entries = vec![("status/status.json".to_string(), src_file.clone())];
+    let pack_err = pack_entries_and_manifest::<tauri::Wry>(
+        None,
+        "canon_export",
+        "demo",
+        &roots,
+        &entries,
+        out_file,
+        None,
+        Some(&cancelled),
+    )
+    .unwrap_err();
+    assert_eq!(pack_err, BACKUP_CANCELLED_ERR);
+
+    // 3) pack_project_with_cancel：预先取消。
+    let project = seed_project("cancel-pack");
+    let out_dir = tmp_dir("cancel-pack-out");
+    let zip = out_dir.join("out.zip");
+    let err_pack = pack_project_with_cancel::<tauri::Wry>(
+        None,
+        "canon_export",
+        &project,
+        &zip,
+        None,
+        "cancel-pack",
+        Some(&cancelled),
+    )
+    .err()
+    .expect("cancelled pack must fail");
+    assert_eq!(err_pack, BACKUP_CANCELLED_ERR);
+
+    // 4) finalize_packed_zip：提交前取消 + 目标是目录导致 rename 失败。
+    let staged_dir = tmp_dir("finalize-edge");
+    let target_dir = staged_dir.join("as-dir.zip");
+    fs::create_dir_all(&target_dir).unwrap();
+    let (mut sf, staged) =
+        crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(&target_dir, None)
+            .unwrap();
+    sf.write_all(b"zip-bytes").unwrap();
+    drop(sf);
+    let fin_cancel = finalize_packed_zip(staged, &target_dir, 1, vec![], Some(&cancelled))
+        .err()
+        .expect("cancelled finalize must fail");
+    assert_eq!(fin_cancel, BACKUP_CANCELLED_ERR);
+
+    let (mut sf2, staged2) =
+        crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(&target_dir, None)
+            .unwrap();
+    sf2.write_all(b"zip-bytes").unwrap();
+    drop(sf2);
+    let fin_err = finalize_packed_zip(staged2, &target_dir, 1, vec![], None)
+        .err()
+        .expect("commit onto directory must fail");
+    assert!(fin_err.contains("原子提交备份文件"), "got: {fin_err}");
+
+    // 5) write_checksum_sidecar：sidecar 路径为目录导致写失败。
+    let sidecar_target = staged_dir.join("s.zip");
+    fs::create_dir_all(sidecar_path(&sidecar_target)).unwrap();
+    let sc_err = write_checksum_sidecar(&sidecar_target, "abcd").unwrap_err();
+    assert!(sc_err.contains("写入校验和文件"), "got: {sc_err}");
+
+    // 6) export_project_impl_with_cancel：不存在项目、父路径是文件、取消、非取消错误。
+    let missing_res = export_project_impl_with_cancel::<tauri::Wry>(
+        &export_req(&staged_dir.join("no-such-proj"), &out_dir.join("a.zip")),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!missing_res.success);
+
+    let blocker_file = staged_dir.join("parent-is-file");
+    fs::write(&blocker_file, b"x").unwrap();
+    let mkdir_err = export_project_impl_with_cancel::<tauri::Wry>(
+        &export_req(&project, &blocker_file.join("out.zip")),
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(mkdir_err.contains("创建输出目录失败"), "got: {mkdir_err}");
+
+    let cancel_res = export_project_impl_with_cancel::<tauri::Wry>(
+        &export_req(&project, &out_dir.join("c.zip")),
+        None,
+        Some(&cancelled),
+    )
+    .unwrap();
+    assert!(!cancel_res.success);
+    assert_eq!(cancel_res.error.as_deref(), Some(BACKUP_CANCELLED_ERR));
+
+    let pack_non_cancel_err = export_project_impl_with_cancel::<tauri::Wry>(
+        &export_req(&project, &target_dir),
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        pack_non_cancel_err.contains("原子提交备份文件"),
+        "got: {pack_non_cancel_err}"
+    );
+
+    // 7) verify_export_impl：不存在 zip 文件。
+    let verify_missing = verify_export_impl(&CanonVerifyRequest {
+        zip_path: out_dir
+            .join("does-not-exist.zip")
+            .to_string_lossy()
+            .to_string(),
+        expected_checksum: None,
+        passphrase: None,
+    })
+    .unwrap();
+    assert!(!verify_missing.success);
+    assert!(verify_missing
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("备份文件不存在")));
+
+    // 8) auto_backup_before_restore：空项目跳过；auto_dir 为文件时报错。
+    let empty_proj = tmp_dir("pre-restore-empty");
+    let mut warnings = Vec::new();
+    let skipped = auto_backup_before_restore::<tauri::Wry>(
+        None,
+        &empty_proj,
+        &empty_proj.join("staging"),
+        &empty_proj.join("backups/auto"),
+        "s1",
+        Some(true),
+        FORMAT_VERSION,
+        &mut warnings,
+    )
+    .unwrap();
+    assert!(matches!(skipped, PreRestoreBackup::Done(None)));
+
+    let file_auto = project.join("auto-as-file");
+    fs::write(&file_auto, b"block").unwrap();
+    let mut w2 = Vec::new();
+    let auto_err = auto_backup_before_restore::<tauri::Wry>(
+        None,
+        &project,
+        &project.join("staging-unused"),
+        &file_auto,
+        "s2",
+        Some(true),
+        FORMAT_VERSION,
+        &mut w2,
+    )
+    .err()
+    .expect("file auto_dir must fail create_dir_all");
+    assert!(auto_err.contains("创建自动备份目录失败"), "got: {auto_err}");
+
+    // 9) auto_backup_impl_with_cancel：不存在项目与取消分支。
+    let ab_missing = auto_backup_impl_with_cancel::<tauri::Wry>(
+        &CanonAutoBackupRequest {
+            project_path: staged_dir.join("no-proj").to_string_lossy().to_string(),
+            reason: "missing".into(),
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!ab_missing.success);
+
+    let ab_cancel = auto_backup_impl_with_cancel::<tauri::Wry>(
+        &CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "cancel".into(),
+        },
+        None,
+        Some(&cancelled),
+    )
+    .unwrap();
+    assert!(!ab_cancel.success);
+    assert_eq!(ab_cancel.error.as_deref(), Some(BACKUP_CANCELLED_ERR));
+}
+
+#[tokio::test]
+async fn canon_export_restore_and_auto_backup_with_none_state_and_restore_failure() {
+    let _serial = crate::agent_gate::gate_test_serial_async().await;
+    let project = seed_project("none-state");
+    crate::agent_gate::set_gate_project_root(project.clone());
+    crate::agent_gate::__reset_state_for_test();
+    let out_dir = tmp_dir("none-state-out");
+    let zip = out_dir.join("out.zip");
+
+    let exp = canon_export_with_state(None, None, export_req(&project, &zip))
+        .await
+        .unwrap();
+    assert!(exp.success, "{:?}", exp.error);
+
+    let ab = canon_auto_backup_with_state(
+        None,
+        None,
+        CanonAutoBackupRequest {
+            project_path: project.to_string_lossy().to_string(),
+            reason: "none-state".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(ab.success, "{:?}", ab.error);
+
+    // 缺失 zip 触发 restore 失败 + state=None 的缓存失效分支。
+    let failed = canon_restore_with_state(
+        None,
+        None,
+        CanonRestoreRequest {
+            project_path: project.to_string_lossy().to_string(),
+            zip_path: out_dir.join("missing.zip").to_string_lossy().to_string(),
+            expected_checksum: None,
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!failed.success);
+}
+
+#[test]
+fn restore_aborts_cleanly_when_staged_status_json_fails_sanitize() {
+    let out_dir = tmp_dir("bad-sanitize-zip");
+    let bad_zip = out_dir.join("bad-status.zip");
+    let bad_status = b"{not-valid-json";
+    let bad_hex = sha256_hex(bad_status);
+    let mut content_h = Sha256::new();
+    content_h.update(b"status/status.json\0");
+    content_h.update((bad_status.len() as u64).to_le_bytes());
+    content_h.update(b"\0");
+    content_h.update(bad_hex.as_bytes());
+    content_h.update(b"\n");
+    let content_sha = hex(&content_h.finalize());
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&bad_zip).unwrap());
+        zw.start_file("status/status.json", base_opts()).unwrap();
+        zw.write_all(bad_status).unwrap();
+        let manifest = serde_json::json!({
+            "kind": MANIFEST_KIND,
+            "format_version": FORMAT_VERSION,
+            "created_at": "2026-12-20T00:00:00Z",
+            "app_version": "2.48.2",
+            "project_name": "bad-sanitize",
+            "components": { "status": true, "drafts": false, "canon_lancedb": false },
+            "file_count": 1,
+            "content_sha256": content_sha
+        })
+        .to_string();
+        zw.start_file(MANIFEST_ENTRY, base_opts()).unwrap();
+        zw.write_all(manifest.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+    let zip_sha = stream_file_sha256(&bad_zip).unwrap();
+    write_checksum_sidecar(&bad_zip, &zip_sha).unwrap();
+
+    let target = tmp_dir("bad-sanitize-target");
+    let restored = restore_project_impl_with_progress(
+        &CanonRestoreRequest {
+            project_path: target.to_string_lossy().to_string(),
+            zip_path: bad_zip.to_string_lossy().to_string(),
+            expected_checksum: Some(zip_sha),
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(!restored.success);
+    assert!(restored.error.is_some());
+}
+
+#[test]
+fn ipc_canon_export_verify_auto_backup_restore_emit_progress_and_enforce_lock() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _serial = global_test_serial();
+    let project = seed_project("ipc-exp");
+    let out_dir = tmp_dir("ipc-exp-out");
+    let zip = out_dir.join("ipc.zip");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&project).expect("grant project");
+    crate::fs_scope::grant_dir_subtree(&out_dir).expect("grant out_dir");
+    crate::agent_gate::set_gate_project_root(project.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let (app, win) = build_mock_app(|b| {
+        b.manage(CanonCommandState::default())
+            .invoke_handler(tauri::generate_handler![
+                canon_export_project,
+                canon_verify_export,
+                canon_restore_project,
+                canon_auto_backup,
+            ])
+    });
+
+    // 1) 端到端 MockRuntime IPC（携带 Some(&app) 覆盖 emit_canon_progress_for 节流与阶段切换）。
+    let exp_res = invoke_ipc_json(
+        &win,
+        "canon_export_project",
+        serde_json::json!({
+            "request": {
+                "projectPath": project.to_string_lossy(),
+                "outputZipPath": zip.to_string_lossy(),
+                "passphrase": null
+            }
+        }),
+    )
+    .expect("canon_export_project ipc");
+    assert_eq!(exp_res["success"], true);
+
+    let ver_res = invoke_ipc_json(
+        &win,
+        "canon_verify_export",
+        serde_json::json!({
+            "request": {
+                "zipPath": zip.to_string_lossy(),
+                "expectedChecksum": exp_res["checksumSha256"],
+                "passphrase": null
+            }
+        }),
+    )
+    .expect("canon_verify_export ipc");
+    assert_eq!(ver_res["success"], true);
+
+    let ab_res = invoke_ipc_json(
+        &win,
+        "canon_auto_backup",
+        serde_json::json!({
+            "request": {
+                "projectPath": project.to_string_lossy(),
+                "reason": "ipc-check"
+            }
+        }),
+    )
+    .expect("canon_auto_backup ipc");
+    assert_eq!(ab_res["success"], true);
+
+    let rest_res = invoke_ipc_json(
+        &win,
+        "canon_restore_project",
+        serde_json::json!({
+            "request": {
+                "projectPath": project.to_string_lossy(),
+                "zipPath": zip.to_string_lossy(),
+                "expectedChecksum": exp_res["checksumSha256"],
+                "passphrase": null,
+                "allowUnverifiedContainer": false
+            }
+        }),
+    )
+    .expect("canon_restore_project ipc");
+    assert_eq!(rest_res["success"], true);
+
+    // 2) 锁定状态下全部 4 个命令必须被 app_lock 拒绝。
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+    let handle = app.handle().clone();
+    let req_exp = export_req(&project, &zip);
+    let req_ver = CanonVerifyRequest {
+        zip_path: zip.to_string_lossy().to_string(),
+        expected_checksum: None,
+        passphrase: None,
+    };
+    let req_rest = CanonRestoreRequest {
+        project_path: project.to_string_lossy().to_string(),
+        zip_path: zip.to_string_lossy().to_string(),
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: false,
+    };
+    let req_ab = CanonAutoBackupRequest {
+        project_path: project.to_string_lossy().to_string(),
+        reason: "lock".into(),
+    };
+    rt.block_on(async move {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        for (name, err) in [
+            (
+                "canon_export_project",
+                canon_export_project(handle.clone(), req_exp).await.err(),
+            ),
+            (
+                "canon_verify_export",
+                canon_verify_export(req_ver).await.err(),
+            ),
+            (
+                "canon_restore_project",
+                canon_restore_project(handle.clone(), req_rest).await.err(),
+            ),
+            (
+                "canon_auto_backup",
+                canon_auto_backup(handle, req_ab).await.err(),
+            ),
+        ] {
+            let msg = err.unwrap_or_else(|| panic!("{name} must reject when locked"));
+            assert!(msg.contains("[app_lock]"), "{name} got: {msg}");
+        }
+    });
 }

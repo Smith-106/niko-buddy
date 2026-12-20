@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::web_fetch::is_blocked_ip;
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 const MAX_REDIRECT_HOPS: usize = 5;
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -47,26 +48,26 @@ pub struct SafeHttpState {
 
 impl SafeHttpState {
     pub fn stop_sync(&self) {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.active);
         for (_, handle) in guard.drain() {
             handle.abort();
         }
     }
 
     fn insert(&self, request_id: String, handle: tokio::task::AbortHandle) {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.active);
         if let Some(prev) = guard.insert(request_id, handle) {
             prev.abort();
         }
     }
 
     fn remove(&self, request_id: &str) {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.active);
         guard.remove(request_id);
     }
 
     fn cancel(&self, request_id: &str) -> bool {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&self.active);
         if let Some(handle) = guard.remove(request_id) {
             handle.abort();
             true
@@ -363,9 +364,7 @@ fn build_hop_client(
         }
     }
 
-    builder
-        .build()
-        .map_err(|e| format!("Failed to build safe HTTP client: {e}"))
+    builder.build().ctx("Failed to build safe HTTP client")
 }
 
 async fn execute_safe_http_request<F, Fut>(
@@ -389,7 +388,7 @@ where
         Some(b64) if !b64.is_empty() => Some(
             base64::engine::general_purpose::STANDARD
                 .decode(b64.as_bytes())
-                .map_err(|e| format!("Invalid base64 request body: {e}"))?,
+                .ctx("Invalid base64 request body")?,
         ),
         _ => None,
     };
@@ -526,11 +525,7 @@ pub async fn safe_http_fetch(
                         .map(|iter| iter.collect::<Vec<_>>())
                         .map_err(|e| format!("network error: DNS lookup failed for {domain}: {e}"))
                 },
-                |evt| {
-                    channel
-                        .send(evt)
-                        .map_err(|e| format!("IPC channel closed: {e}"))
-                },
+                |evt| channel.send(evt).ctx("IPC channel closed"),
             )
             .await;
             if let Err(ref msg) = result {
@@ -565,145 +560,5 @@ pub async fn safe_http_cancel(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    #[test]
-    fn policy_blocks_private_https_and_allows_ll1_local_http() {
-        assert!(validate_outbound_url_policy("https://api.openai.com/v1/chat").is_ok());
-        assert!(validate_outbound_url_policy("http://127.0.0.1:11434/api/chat").is_ok());
-        assert!(validate_outbound_url_policy("http://localhost:11434/v1/models").is_ok());
-        assert!(validate_outbound_url_policy("http://192.168.1.20:8080/v1").is_ok());
-
-        for bad in [
-            "http://example.com/v1",
-            "http://169.254.169.254/latest/meta-data",
-            "https://127.0.0.1/admin",
-            "https://10.0.0.1/secret",
-            "https://metadata.google.internal/",
-            "https://user:pass@api.example.com/",
-            "file:///etc/passwd",
-        ] {
-            assert!(
-                validate_outbound_url_policy(bad).is_err(),
-                "expected blocked URL: {bad}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn dns_rebinding_to_private_or_metadata_ip_is_blocked() {
-        let validated =
-            validate_outbound_url_policy("https://rebind.attacker.example/v1/chat").unwrap();
-        for bad_ip in [
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
-            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
-            IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ] {
-            let err = resolve_and_validate_addrs(&validated, |_, port| async move {
-                Ok(vec![SocketAddr::new(bad_ip, port)])
-            })
-            .await
-            .expect_err("must reject private resolved IP");
-            assert!(err.contains("DNS rebinding SSRF prevention"), "got: {err}");
-        }
-    }
-
-    #[tokio::test]
-    async fn local_http_domain_cannot_resolve_to_metadata_or_public_ip() {
-        let validated = validate_outbound_url_policy("http://ollama.local:11434/api/tags").unwrap();
-        assert!(validated.is_local_http);
-        let err = resolve_and_validate_addrs(&validated, |_, port| async move {
-            Ok(vec![SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-                port,
-            )])
-        })
-        .await
-        .expect_err("must reject metadata IP for .local");
-        assert!(err.contains("disallowed IP"), "got: {err}");
-
-        let ok = resolve_and_validate_addrs(&validated, |_, port| async move {
-            Ok(vec![SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)),
-                port,
-            )])
-        })
-        .await
-        .expect("RFC 1918 IP allowed for .local HTTP");
-        assert_eq!(ok.unwrap().len(), 1);
-    }
-
-    #[test]
-    fn cross_origin_redirect_strips_auth_and_cookie_headers() {
-        let headers = vec![
-            ("Authorization".into(), "Bearer secret".into()),
-            ("Proxy-Authorization".into(), "Basic xyz".into()),
-            ("Cookie".into(), "sid=1".into()),
-            ("Content-Type".into(), "application/json".into()),
-            ("X-Trace".into(), "keep".into()),
-        ];
-        let stripped = prepare_redirect_headers(&headers, true, true);
-        assert_eq!(stripped, vec![("X-Trace".into(), "keep".into())]);
-
-        let same_origin = prepare_redirect_headers(&headers, false, false);
-        assert_eq!(same_origin.len(), 5);
-    }
-
-    #[tokio::test]
-    async fn streams_chunks_over_local_loopback_http() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut req_buf = [0u8; 1024];
-            let _ = sock.read(&mut req_buf).await;
-            let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 11\r\nConnection: close\r\n\r\ndata: hello";
-            sock.write_all(resp.as_bytes()).await.unwrap();
-        });
-
-        let mut events = Vec::new();
-        execute_safe_http_request(
-            SafeHttpRequest {
-                request_id: "req-1".into(),
-                url: format!("http://127.0.0.1:{}/stream", addr.port()),
-                method: Some("GET".into()),
-                headers: None,
-                body_base64: None,
-                timeout_ms: Some(5_000),
-            },
-            |_, _| async { Ok(vec![]) },
-            |ev| {
-                events.push(ev);
-                Ok(())
-            },
-        )
-        .await
-        .expect("loopback stream should succeed");
-
-        server.await.unwrap();
-        assert!(matches!(
-            events.first(),
-            Some(SafeHttpStreamEvent::Headers { status: 200, .. })
-        ));
-        assert!(matches!(events.last(), Some(SafeHttpStreamEvent::End)));
-        let combined: Vec<u8> = events
-            .iter()
-            .filter_map(|e| match e {
-                SafeHttpStreamEvent::Chunk { data_base64 } => {
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data_base64)
-                        .ok()
-                }
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        assert_eq!(String::from_utf8(combined).unwrap(), "data: hello");
-    }
-}
+#[path = "safe_http_tests.rs"]
+mod tests;

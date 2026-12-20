@@ -2842,3 +2842,377 @@ async fn disc_002_invalidate_canon_store_cache_clears_search_caches_and_blocks_s
         "global invalidation must block all prior epochs"
     );
 }
+
+#[tokio::test]
+async fn store_open_edges_stale_cache_pending_retry_and_meta_only_db() {
+    // 1) 仅有 meta 表（无三核心表）且版本 <= CURRENT_SCHEMA_VERSION -> open_without_auto_migrate 复用既有清单。
+    let p_meta = tmp_project();
+    let pp_meta = p_meta.to_string_lossy().to_string();
+    let db_meta = connect(&db_path(&pp_meta)).execute().await.unwrap();
+    let current = SchemaManifest::new(CURRENT_SCHEMA_VERSION);
+    let mb = crate::canon::store_state::meta_batch(
+        "schema_version",
+        &serde_json::to_string(&current).unwrap(),
+    )
+    .unwrap();
+    db_meta
+        .create_table(CANON_TABLE_META, vec![mb])
+        .execute()
+        .await
+        .unwrap();
+    let opened_meta = CanonStore::open_without_auto_migrate(&pp_meta)
+        .await
+        .expect("meta-only db must open");
+    assert_eq!(opened_meta.manifest().version, CURRENT_SCHEMA_VERSION);
+
+    // 2) 缓存条目版本 != CURRENT_SCHEMA_VERSION -> 失效并冷重开。
+    let p_stale = tmp_project();
+    let pp_stale = p_stale.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp_stale).await.unwrap();
+    let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(&pp_stale);
+    {
+        let mut guard = canon_store_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            cache_key.clone(),
+            CachedCanonEntry {
+                db: store.db.clone(),
+                manifest: SchemaManifest::new(SchemaVersion(1)),
+            },
+        );
+    }
+    let reopened = CanonStore::open(&pp_stale).await.unwrap();
+    assert_eq!(reopened.manifest().version, CURRENT_SCHEMA_VERSION);
+
+    // 3) 磁盘已为 CURRENT_SCHEMA_VERSION 且存在 .canon-backfill-pending 标记 -> 触发重试并清除标记。
+    invalidate_canon_store_cache(&pp_stale);
+    let marker = pending_backfill_marker_path(&pp_stale);
+    write_pending_backfill_marker(&marker).unwrap();
+    assert!(marker.exists());
+    let retried = CanonStore::open(&pp_stale).await.unwrap();
+    assert_eq!(retried.manifest().version, CURRENT_SCHEMA_VERSION);
+    assert!(
+        !marker.exists(),
+        "pending backfill marker must be cleared on retry success"
+    );
+
+    // 4) rollback_table_version 针对不存在表返回明确 Err。
+    let rb_err = retried
+        .rollback_table_version("nonexistent_canon_table_xyz", 1, "test-missing")
+        .await
+        .unwrap_err();
+    assert!(
+        rb_err.contains("nonexistent_canon_table_xyz"),
+        "got: {rb_err}"
+    );
+}
+
+#[tokio::test]
+async fn store_crud_empty_duplicate_corrupt_rows_and_dropped_table_errors() {
+    use arrow_array::{Float32Array, Int32Array, Int64Array};
+    use std::sync::Arc;
+
+    // 1) 空批 upsert_entities / query_edges(limit=0) / query_edges_paged(空过滤)。
+    let p = tmp_project();
+    let pp = p.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.unwrap();
+    assert_eq!(store.upsert_entities(&[]).await.unwrap(), 0);
+    assert!(store
+        .query_edges(&CanonEdgeFilter {
+            limit: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty());
+    let (paged_empty, paged_total) = store
+        .query_edges_paged(&CanonEdgeFilter {
+            edge_kinds: Some(vec![]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(paged_empty.is_empty());
+    assert_eq!(paged_total, 0);
+
+    // 2) invalidate_edge 缺失与已封顶跳过。
+    assert!(!store.invalidate_edge("no-such-edge", 5).await.unwrap());
+    let e_cap = edge("e-cap", Some(1), Some(3));
+    store.upsert_edge(e_cap).await.unwrap();
+    assert!(store.invalidate_edge("e-cap", 5).await.unwrap());
+
+    // 3) query_edges 命中 limit 早停。
+    store
+        .upsert_edge(edge("e-lim-1", Some(1), None))
+        .await
+        .unwrap();
+    store
+        .upsert_edge(edge("e-lim-2", Some(1), None))
+        .await
+        .unwrap();
+    let limited = store
+        .query_edges(&CanonEdgeFilter {
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(limited.len(), 1);
+
+    // 4) supersede_edges 命中同 id 替换分支（异目标产生 Contradicted 而非 Duplicate）。
+    let mut old_same = edge("e-same", Some(1), None);
+    old_same.target_id = "tgt-a".into();
+    old_same.digest = "d-a".into();
+    store.upsert_edge(old_same).await.unwrap();
+    let mut new_same = edge("e-same", Some(1), None);
+    new_same.target_id = "tgt-b".into();
+    new_same.digest = "d-b".into();
+    let sup_res = store
+        .supersede_edges(SupersedeRequest {
+            old_edge_ids: vec![],
+            cap_chapter: 1,
+            new_edges: vec![new_same],
+            caused_by: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(sup_res.inserted, 1);
+
+    // 5) upsert_entities 既有重复行折叠合并。
+    let ent1 = CanonEntity::new("ent-dup", "character", "Alpha", 1);
+    let mut ent2 = CanonEntity::new("ent-dup", "character", "Alpha-2", 2);
+    ent2.wish = vec!["A".into()];
+    let ent_table = store
+        .db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .unwrap();
+    ent_table
+        .add(vec![
+            entities_batch(&ent1).unwrap(),
+            entities_batch(&ent2).unwrap(),
+        ])
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .upsert_entities(&[CanonEntity::new("ent-dup", "character", "Alpha-3", 3)])
+            .await
+            .unwrap(),
+        1
+    );
+
+    // 6) upsert_entities 遇到空 data 与损坏 JSON 均 fail-closed 返回 Err。
+    let empty_data_batch = RecordBatch::try_new(
+        entities_schema(),
+        vec![
+            Arc::new(StringArray::from(vec!["ent-empty-data"])),
+            Arc::new(StringArray::from(vec!["character"])),
+            Arc::new(StringArray::from(vec!["Empty"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![Some(1)])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec![""])),
+        ],
+    )
+    .unwrap();
+    ent_table
+        .add(vec![empty_data_batch])
+        .execute()
+        .await
+        .unwrap();
+    let empty_err = store
+        .upsert_entities(&[CanonEntity::new("ent-empty-data", "character", "X", 1)])
+        .await
+        .unwrap_err();
+    assert!(empty_err.contains("empty data payload"), "got: {empty_err}");
+
+    let corrupt_data_batch = RecordBatch::try_new(
+        entities_schema(),
+        vec![
+            Arc::new(StringArray::from(vec!["ent-bad-json"])),
+            Arc::new(StringArray::from(vec!["character"])),
+            Arc::new(StringArray::from(vec!["Bad"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![Some(1)])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec!["{broken"])),
+        ],
+    )
+    .unwrap();
+    ent_table
+        .add(vec![corrupt_data_batch])
+        .execute()
+        .await
+        .unwrap();
+    let bad_json_err = store
+        .upsert_entities(&[CanonEntity::new("ent-bad-json", "character", "Y", 1)])
+        .await
+        .unwrap_err();
+    assert!(
+        bad_json_err.contains("corrupt canon_entities row JSON"),
+        "got: {bad_json_err}"
+    );
+
+    // 7) 损坏 edge JSON 在 query_edges / query_edges_paged (Rust filter) 中报错传播。
+    let edge_table = store
+        .db
+        .open_table(CANON_TABLE_EDGES)
+        .execute()
+        .await
+        .unwrap();
+    let bad_edge_batch = RecordBatch::try_new(
+        edges_schema(),
+        vec![
+            Arc::new(StringArray::from(vec!["e-bad-json"])),
+            Arc::new(StringArray::from(vec!["s"])),
+            Arc::new(StringArray::from(vec!["t"])),
+            Arc::new(StringArray::from(vec!["p"])),
+            Arc::new(StringArray::from(vec!["world_fact"])),
+            Arc::new(Int32Array::from(vec![Some(1)])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(Float32Array::from(vec![None])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(StringArray::from(vec!["d-bad"])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(Int64Array::from(vec![None])),
+            Arc::new(Int64Array::from(vec![None])),
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec!["{not-edge"])),
+        ],
+    )
+    .unwrap();
+    edge_table
+        .add(vec![bad_edge_batch])
+        .execute()
+        .await
+        .unwrap();
+    let qe_err = store
+        .query_edges(&CanonEdgeFilter::default())
+        .await
+        .unwrap_err();
+    assert!(qe_err.contains("deserialize edge"), "got: {qe_err}");
+    let qep_err = store
+        .query_edges_paged(&CanonEdgeFilter {
+            known_by: Some("pov".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(qep_err.contains("deserialize edge"), "got: {qep_err}");
+
+    // 8) 删表触发全部 CRUD/查询 open_table 错误传播路径。
+    let p_drop = tmp_project();
+    let dstore = CanonStore::open(&p_drop.to_string_lossy()).await.unwrap();
+    dstore
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    dstore.db.drop_table(CANON_TABLE_EDGES, &[]).await.unwrap();
+    dstore.db.drop_table(CANON_TABLE_EVENTS, &[]).await.unwrap();
+    dstore
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    let dummy_ent = CanonEntity::new("x", "character", "X", 1);
+    let dummy_edge = edge("x", Some(1), None);
+    let dummy_ep = CanonEpisode::new("x", 1, "pov", "d");
+    let sup_req = SupersedeRequest {
+        old_edge_ids: vec![],
+        cap_chapter: 1,
+        new_edges: vec![],
+        caused_by: None,
+    };
+    let mut ev = CanonEvent::new_supersede(1, &sup_req);
+    assert!(dstore.upsert_entity(dummy_ent.clone()).await.is_err());
+    assert!(dstore.upsert_entities(&[dummy_ent]).await.is_err());
+    assert!(dstore.upsert_edges(vec![dummy_edge]).await.is_err());
+    assert!(dstore.invalidate_edge("x", 1).await.is_err());
+    assert!(dstore.supersede_edges(sup_req).await.is_err());
+    assert!(dstore
+        .query_edges(&CanonEdgeFilter::default())
+        .await
+        .is_err());
+    assert!(dstore
+        .query_edges_paged(&CanonEdgeFilter::default())
+        .await
+        .is_err());
+    assert!(dstore.append_canon_event(&mut ev).await.is_err());
+    assert!(dstore.query_canon_events().await.is_err());
+    assert!(dstore.ingest_episode(dummy_ep).await.is_err());
+    assert!(dstore
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn query_episodes_skips_null_id_rows_on_nullable_schema() {
+    use arrow_array::Int32Array;
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    let p = tmp_project();
+    let pp = p.to_string_lossy().to_string();
+    let db = connect(&db_path(&pp)).execute().await.unwrap();
+    let nullable_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Utf8, true),
+        Field::new("chapter_number", DataType::Int32, false),
+        Field::new("entity_id", DataType::Utf8, false),
+        Field::new("narrative_stage", DataType::Utf8, false),
+        Field::new("reference_time", DataType::Int32, true),
+        Field::new("digest", DataType::Utf8, false),
+        Field::new("archived", DataType::Boolean, true),
+        Field::new("embedding_model", DataType::Utf8, true),
+        Field::new("embedding_version", DataType::Utf8, true),
+        Field::new("fts_text", DataType::Utf8, true),
+        Field::new("data", DataType::Utf8, false),
+    ]));
+    let ep_ok = CanonEpisode::new("ep-valid", 3, "alice", "dig-ok");
+    let ep_ok_json = serde_json::to_string(&ep_ok).unwrap();
+    let batch = RecordBatch::try_new(
+        nullable_schema,
+        vec![
+            Arc::new(StringArray::from(vec![None, Some("ep-valid")])),
+            Arc::new(Int32Array::from(vec![3, 3])),
+            Arc::new(StringArray::from(vec!["alice", "alice"])),
+            Arc::new(StringArray::from(vec!["setup", "setup"])),
+            Arc::new(Int32Array::from(vec![Some(3), Some(3)])),
+            Arc::new(StringArray::from(vec!["dig-null", "dig-ok"])),
+            Arc::new(BooleanArray::from(vec![Some(false), Some(false)])),
+            Arc::new(StringArray::from(vec![None::<&str>, None::<&str>])),
+            Arc::new(StringArray::from(vec![None::<&str>, None::<&str>])),
+            Arc::new(StringArray::from(vec![None::<&str>, None::<&str>])),
+            Arc::new(StringArray::from(vec!["{}", ep_ok_json.as_str()])),
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_EPISODES, vec![batch])
+        .execute()
+        .await
+        .unwrap();
+
+    let store = CanonStore::open(&pp).await.unwrap();
+    let (page, total) = store
+        .query_episodes_by_chapter(3, None, None)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].id, "ep-valid");
+}

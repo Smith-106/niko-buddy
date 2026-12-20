@@ -18,7 +18,7 @@ use zip::{write::ZipWriter, CompressionMethod};
 /// Cancellation flag set by `cancel_backup` and checked per file/project during export.
 static BACKUP_CANCEL: AtomicBool = AtomicBool::new(false);
 
-use crate::err_ctx::ResultCtxExt;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::panic_guard::run_guarded;
 
 // ── Public types ────────────────────────────────────────────────────────────
@@ -145,34 +145,36 @@ pub(crate) const MAX_BACKUP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 // ── Internal helpers ────────────────────────────────────────────────────────
 
-fn emit_progress_payload(app: &tauri::AppHandle, payload: &BackupProgressPayload) {
+fn emit_progress_payload<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    payload: &BackupProgressPayload,
+) {
     let _ = app.emit("backup-progress", payload.clone());
 }
 
 /// Replace the entire app-state store with the contents of `app_state_json`.
-fn restore_app_state_via_store(
-    app: &tauri::AppHandle,
+fn restore_app_state_via_store<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     app_state_json: &serde_json::Value,
     app_state_path: &Path,
 ) -> Result<(), String> {
     let obj = app_state_json
         .as_object()
-        .ok_or_else(|| "app-state.json 格式错误，应为 JSON 对象".to_string())?;
-    let store = app
-        .store("app-state.json")
-        .map_err(|e| format!("无法加载应用状态存储: {e}"))?;
+        .ok_or_msg("app-state.json 格式错误，应为 JSON 对象")?;
+    let store = app.store("app-state.json").ctx("无法加载应用状态存储")?;
     store.clear();
     for (key, value) in obj {
         store.set(key.clone(), value.clone());
     }
-    store
-        .save()
-        .map_err(|e| format!("保存应用状态存储失败: {e}"))?;
+    store.save().ctx("保存应用状态存储失败")?;
     crate::mcp_server::acl::restrict_file_to_current_user(app_state_path)?;
     Ok(())
 }
 
-async fn invalidate_backup_project_caches(app: &tauri::AppHandle, targets: &[String]) {
+async fn invalidate_backup_project_caches<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    targets: &[String],
+) {
     let canon_state = app.try_state::<crate::canon::commands::CanonCommandState>();
     for target in targets {
         if let Some(ref cs) = canon_state {
@@ -266,9 +268,7 @@ fn add_dir_to_zip_with_hashes<W: Write + std::io::Seek>(
             continue;
         }
 
-        let relative = path
-            .strip_prefix(base_dir)
-            .map_err(|e| format!("路径剥离失败: {e}"))?;
+        let relative = path.strip_prefix(base_dir).ctx("路径剥离失败")?;
         let zip_name = format!(
             "{}/{}",
             zip_prefix,
@@ -277,7 +277,7 @@ fn add_dir_to_zip_with_hashes<W: Write + std::io::Seek>(
 
         if entry.file_type().is_dir() {
             zip.add_directory(&zip_name, opts)
-                .map_err(|e| format!("创建 zip 目录失败: {e}"))?;
+                .ctx("创建 zip 目录失败")?;
         } else if entry.file_type().is_file() {
             if cancel.load(Ordering::SeqCst) {
                 return Err("备份已取消".into());
@@ -534,7 +534,7 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
     }
     let (file, mut staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(save_path, None)
-            .map_err(|e| format!("无法创建备份文件: {e}"))?;
+            .ctx("无法创建备份文件")?;
     let mut zip = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, file));
     let mut file_count: usize = 0;
     let mut export_total_bytes: u64 = 0;
@@ -595,11 +595,10 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
     let file = zip
         .finish()
-        .map_err(|e| format!("完成 zip 写入失败: {e}"))?
+        .ctx("完成 zip 写入失败")?
         .into_inner()
         .map_err(|e| format!("刷新备份缓冲区失败: {}", e.error()))?;
-    file.sync_all()
-        .map_err(|e| format!("同步备份文件失败: {e}"))?;
+    file.sync_all().ctx("同步备份文件失败")?;
     let total_size = file.metadata().map(|m| m.len()).unwrap_or(0);
     drop(file);
 
@@ -609,7 +608,7 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
     staged
         .commit(save_path, |from, to| fs::rename(from, to))
-        .map_err(|e| format!("写入备份文件失败: {e}"))?;
+        .ctx("写入备份文件失败")?;
 
     on_progress(&BackupProgressPayload {
         operation: "export".into(),
@@ -640,11 +639,10 @@ fn write_backup_registry_entry<W: Write + std::io::Seek>(
         }).collect::<Vec<_>>()
     });
     zip.start_file("project-registry.json", opts)
-        .map_err(|e| format!("创建 registry zip 条目失败: {e}"))?;
-    let registry_str = serde_json::to_string_pretty(&registry_json)
-        .map_err(|e| format!("序列化 registry 失败: {e}"))?;
+        .ctx("创建 registry zip 条目失败")?;
+    let registry_str = serde_json::to_string_pretty(&registry_json).ctx("序列化 registry 失败")?;
     zip.write_all(registry_str.as_bytes())
-        .map_err(|e| format!("写入 registry 到 zip 失败: {e}"))?;
+        .ctx("写入 registry 到 zip 失败")?;
     entry_hashes.insert(
         "project-registry.json".to_string(),
         sha256_hex(registry_str.as_bytes()),
@@ -666,12 +664,11 @@ fn write_backup_manifest_entry<W: Write + std::io::Seek>(
         projects: projects.to_vec(),
         entry_sha256: entry_hashes,
     };
-    let manifest_json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| format!("序列化 manifest 失败: {e}"))?;
+    let manifest_json = serde_json::to_string_pretty(&manifest).ctx("序列化 manifest 失败")?;
     zip.start_file("manifest.json", opts)
-        .map_err(|e| format!("写入 manifest 失败: {e}"))?;
+        .ctx("写入 manifest 失败")?;
     zip.write_all(manifest_json.as_bytes())
-        .map_err(|e| format!("写入 manifest 失败: {e}"))?;
+        .ctx("写入 manifest 失败")?;
     Ok(())
 }
 
@@ -864,9 +861,8 @@ fn resolve_import_expected_hashes<'a>(
 }
 
 fn open_validated_backup_archive(zip_path: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
-    let file = fs::File::open(zip_path).map_err(|e| format!("打开备份文件失败: {e}"))?;
-    let archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("读取备份文件失败，可能已损坏: {e}"))?;
+    let file = fs::File::open(zip_path).ctx("打开备份文件失败")?;
+    let archive = zip::ZipArchive::new(file).ctx("读取备份文件失败，可能已损坏")?;
     if archive.len() > MAX_BACKUP_ENTRIES {
         return Err(format!(
             "安全拦截：备份归档包含 {} 个条目，超过安全上限 {}",
@@ -1110,8 +1106,8 @@ fn assert_non_empty_paths<'a>(
 }
 
 #[tauri::command]
-pub async fn export_backup(
-    app: tauri::AppHandle,
+pub async fn export_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     params: ExportParams,
 ) -> Result<ExportResult, String> {
     crate::panic_guard::run_guarded_async("export_backup", async move {
@@ -1123,10 +1119,7 @@ pub async fn export_backup(
         )?;
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
         let app_state_path = run_guarded("export_backup", || {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|e| format!("无法获取 app_data_dir: {e}"))?;
+            let app_data_dir = app.path().app_data_dir().ctx("无法获取 app_data_dir")?;
             match app.store("app-state.json") {
                 Ok(store) => {
                     if let Err(e) = store.save() {
@@ -1149,8 +1142,8 @@ pub async fn export_backup(
 }
 
 #[tauri::command]
-pub async fn import_backup(
-    app: tauri::AppHandle,
+pub async fn import_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     params: ImportParams,
 ) -> Result<ImportResult, String> {
     crate::panic_guard::run_guarded_async("import_backup", async move {
@@ -1163,9 +1156,7 @@ pub async fn import_backup(
             )?;
         }
         let app_data_dir = run_guarded("import_backup", || {
-            app.path()
-                .app_data_dir()
-                .map_err(|e| format!("无法获取 app_data_dir: {e}"))
+            app.path().app_data_dir().ctx("无法获取 app_data_dir")
         })?;
         let mut invalidate_targets = super::backup_stage::peek_import_target_paths(&params);
         invalidate_backup_project_caches(&app, &invalidate_targets).await;

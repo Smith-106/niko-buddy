@@ -73,6 +73,7 @@ use axum::routing::post;
 use axum::Router;
 use serde_json::{json, Value};
 
+use crate::err_ctx::ResultCtxExt;
 use protocol::{
     error_response, initialize_result, ok_response, tool_error, tool_result, JsonRpcRequest,
     INTERNAL_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR,
@@ -521,17 +522,21 @@ async fn serve(state: ServerState, port: u16) -> Result<RunningServer, String> {
             }
         }
     }
-    let listener = listener.ok_or_else(|| {
-        format!(
-            "[mcp_server] bind 127.0.0.1:{port} failed after retries: {}",
-            last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
-        )
-    })?;
+    let listener = match listener {
+        Some(l) => l,
+        None => {
+            let detail = match last_err {
+                Some(e) => e.to_string(),
+                None => "unknown".to_string(),
+            };
+            return Err(format!(
+                "[mcp_server] bind 127.0.0.1:{port} failed after retries: {detail}"
+            ));
+        }
+    };
     let bound = listener
         .local_addr()
-        .map_err(|e| format!("[mcp_server] local_addr failed: {e}"))?
+        .ctx("[mcp_server] local_addr failed")?
         .port();
 
     let state = Arc::new(ServerState {
@@ -554,22 +559,35 @@ async fn serve(state: ServerState, port: u16) -> Result<RunningServer, String> {
     })
 }
 
-/// 生产入口：带 AppHandle 启动（工具需要经状态桥读 WebView）。
-pub async fn start(
-    app: tauri::AppHandle,
+/// 生产入口：带 `AppHandle<R>` 启动（泛化支持 `Wry` 与 `MockRuntime`；工具经状态桥读 WebView）。
+pub async fn start<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     bridge: state_bridge::StateBridgeState,
     trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
     port: u16,
     tokens: auth::ProfileTokens,
     granted_scope: session::SessionScope,
 ) -> Result<RunningServer, String> {
+    let wry_app = (&app as &dyn std::any::Any)
+        .downcast_ref::<tauri::AppHandle>()
+        .cloned();
+    let emit_event: state_bridge::BridgeEmitter = {
+        let app_for_emit = app.clone();
+        Arc::new(move |event: &str, payload: Value| {
+            use tauri::Emitter;
+            app_for_emit.emit(event, payload).map_err(|e| {
+                log::warn!("[mcp_server] emit {event} failed: {e}");
+                e.to_string()
+            })
+        })
+    };
     let sessions = Arc::new(session::SessionRegistry::new());
     let state = ServerState {
         tokens,
         port,
         registry: Arc::new(tools::build_registry()),
         ctx: Arc::new(ToolContext {
-            app: Some(app),
+            app: wry_app,
             bridge,
             port,
             // 共享上下文的基线是「无调用方」= 最小权限 + WriterSub。每次请求由
@@ -579,6 +597,7 @@ pub async fn start(
             session_id: None,
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
+            emit_event: Some(emit_event),
         }),
         sessions,
         trusted_workspaces,
@@ -610,6 +629,7 @@ pub async fn start_headless_for_test(
             session_id: None,
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
+            emit_event: None,
         }),
         sessions,
         trusted_workspaces,
@@ -653,5 +673,8 @@ pub fn internal_error(message: impl Into<String>) -> ToolError {
 mod commands;
 pub use commands::*;
 
+#[cfg(test)]
+#[path = "commands_tests.rs"]
+mod commands_tests;
 #[cfg(test)]
 mod tests;

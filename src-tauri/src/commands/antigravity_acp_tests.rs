@@ -3031,7 +3031,8 @@ async fn explicit_slot_disconnect_leaves_other_slots_connected() {
     .await;
 
     let target = AcpEventTarget::TestSink(Arc::clone(&events));
-    disconnect_inner(&state, Some(AcpRoleSlot::Reviewer), Some(&target)).await;
+    let emit_fn = |payload: serde_json::Value| target.emit(payload);
+    disconnect_inner_with_emitter(&state, Some(AcpRoleSlot::Reviewer), Some(&emit_fn)).await;
 
     assert!(state
         .slot_container(AcpRoleSlot::Reviewer)
@@ -3770,4 +3771,718 @@ async fn per_profile_acp_slots_receive_isolated_tokens_and_shared_four_token_bin
     for responder in responders {
         responder.await.unwrap();
     }
+}
+
+#[test]
+fn mock_runtime_ipc_covers_seven_acp_commands_lock_errors_and_roundtrips() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+    use tauri::Manager;
+
+    struct ResetAppLockOnDrop;
+    impl Drop for ResetAppLockOnDrop {
+        fn drop(&mut self) {
+            crate::app_lock::__set_unlocked_for_test(false);
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _reset_lock = ResetAppLockOnDrop;
+
+    let (app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_status,
+                antigravity_acp_disconnect,
+                antigravity_acp_authenticate,
+                antigravity_acp_cancel,
+                antigravity_acp_set_config_option,
+                antigravity_acp_respond_permission,
+                antigravity_acp_switch_slot,
+            ])
+    });
+
+    // 1) [app_lock] rejection on all 7 MockRuntime-compatible #[tauri::command] entries.
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime");
+        let app_handle = app.handle().clone();
+        rt.block_on(async move {
+            let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+            let acp_state = app_handle.state::<AntigravityAcpState>();
+            let mcp_state = app_handle.state::<McpServerHandle>();
+
+            assert!(antigravity_acp_status(acp_state.clone(), mcp_state.clone())
+                .await
+                .unwrap_err()
+                .contains("[app_lock]"));
+            assert!(
+                antigravity_acp_disconnect(app_handle.clone(), acp_state.clone(), None)
+                    .await
+                    .unwrap_err()
+                    .contains("[app_lock]")
+            );
+            assert!(
+                antigravity_acp_authenticate(acp_state.clone(), "oauth".to_string(), None)
+                    .await
+                    .unwrap_err()
+                    .contains("[app_lock]")
+            );
+            assert!(antigravity_acp_cancel(
+                app_handle.clone(),
+                acp_state.clone(),
+                "s1".to_string(),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+            assert!(antigravity_acp_set_config_option(
+                acp_state.clone(),
+                "s1".to_string(),
+                "model".to_string(),
+                "g".to_string(),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+            assert!(antigravity_acp_respond_permission(
+                app_handle.clone(),
+                acp_state.clone(),
+                "n:1".to_string(),
+                None,
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("[app_lock]"));
+            assert!(
+                antigravity_acp_switch_slot(acp_state, mcp_state, "writer".to_string())
+                    .await
+                    .unwrap_err()
+                    .contains("[app_lock]")
+            );
+        });
+    }
+
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    // 2) Disconnected / validation paths via end-to-end IPC dispatch.
+    let status = invoke_ipc_json(&win, "antigravity_acp_status", json!({})).unwrap();
+    assert_eq!(status["connected"], json!(false));
+    assert_eq!(status["activeSlot"], json!("writer"));
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_switch_slot",
+        json!({ "slot": "invalid" })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_switch_slot",
+        json!({ "slot": "reviewer" })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("not connected"));
+
+    assert!(invoke_ipc_json(&win, "antigravity_acp_disconnect", json!({ "slot": "bad" })).is_err());
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_disconnect",
+        json!({ "slot": "reviewer" }),
+    )
+    .unwrap();
+    invoke_ipc_json(&win, "antigravity_acp_disconnect", json!({})).unwrap();
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_authenticate",
+        json!({ "methodId": "   " })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("empty"));
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_authenticate",
+        json!({ "methodId": "oauth", "slot": "bad" })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_authenticate",
+        json!({ "methodId": "oauth" })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("not connected"));
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "s1", "configId": "model", "value": "g", "slot": "bad" })
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({ "sessionId": "s1", "configId": "model", "value": "g", "slot": "writer" })
+    )
+    .is_err());
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "s1", "slot": "bad" })
+    )
+    .is_err());
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "   " }),
+    )
+    .unwrap();
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "s1", "slot": "writer" }),
+    )
+    .unwrap();
+    invoke_ipc_json(&win, "antigravity_acp_cancel", json!({ "sessionId": "s1" })).unwrap();
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:1", "optionId": "allow_once" })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("not connected"));
+
+    // 3) Connected multi-slot live round-trips over tokio duplex pipes on a multi-thread runtime.
+    let rt = tokio::runtime::Runtime::new().expect("multi-thread runtime");
+    let _rt_guard = rt.enter();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let state_ref = app.state::<AntigravityAcpState>();
+
+    let (rev_in, mut rev_out, rev_task) = rt.block_on(install_test_slot_connection(
+        &state_ref,
+        AcpRoleSlot::Reviewer,
+        "sess-rev-ipc",
+        "/novel",
+        Some(true),
+        None,
+        Arc::clone(&events),
+    ));
+
+    // Switch slot succeeds while Reviewer is connected (and Writer is disconnected).
+    let switched = invoke_ipc_json(
+        &win,
+        "antigravity_acp_switch_slot",
+        json!({ "slot": "architect" }),
+    )
+    .unwrap();
+    assert_eq!(switched["activeSlot"], json!("architect"));
+    assert_eq!(switched["connected"], json!(true));
+
+    // Spawn responder for Reviewer: handles authenticate (Ok + Err) & set_config_option (Ok + Err).
+    let rev_responder = rt.spawn(async move {
+        let mut reader = BufReader::new(rev_in);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+            if method.is_empty() {
+                line.clear();
+                continue;
+            }
+            if let Some(id) = msg.get("id").cloned() {
+                let reply = match method {
+                    "authenticate" => {
+                        let mid = msg["params"]["methodId"].as_str().unwrap_or("");
+                        if mid == "fail_auth" {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32000, "message": "Denied Bearer secret_auth_tok" }
+                            })
+                        } else {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "ok": true, "accessToken": "ya29.secret_tok" }
+                            })
+                        }
+                    }
+                    "session/set_config_option" => {
+                        let val = msg["params"]["value"].as_str().unwrap_or("");
+                        if val == "bad_val" {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32001, "message": "Invalid Bearer secret_cfg_tok" }
+                            })
+                        } else {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "configOptions": [{ "id": "model", "value": val }] }
+                            })
+                        }
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                rev_out
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                rev_out.flush().await.unwrap();
+            }
+            line.clear();
+        }
+    });
+
+    // Authenticate fallback from disconnected active slot (Architect) to connected Reviewer.
+    let auth_ok = invoke_ipc_json(
+        &win,
+        "antigravity_acp_authenticate",
+        json!({ "methodId": "oauth" }),
+    )
+    .unwrap();
+    assert_eq!(auth_ok["ok"], json!(true));
+    assert_eq!(auth_ok["accessToken"], json!("[REDACTED]"));
+
+    let auth_err = invoke_ipc_json(
+        &win,
+        "antigravity_acp_authenticate",
+        json!({ "methodId": "fail_auth", "slot": "reviewer" }),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(!auth_err.contains("secret_auth_tok"));
+    assert!(auth_err.contains("[REDACTED]"));
+
+    // set_config_option Ok updates cached configOptions; Err redacts sensitive text.
+    let cfg_ok = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({
+            "sessionId": "sess-rev-ipc",
+            "configId": "model",
+            "value": "gemini-pro",
+            "slot": "reviewer"
+        }),
+    )
+    .unwrap();
+    assert_eq!(cfg_ok["configOptions"][0]["value"], json!("gemini-pro"));
+    rt.block_on(async {
+        let guard = state_ref
+            .slot_container(AcpRoleSlot::Reviewer)
+            .conn
+            .lock()
+            .await;
+        let opts = &guard.as_ref().unwrap().slots[&AcpRoleSlot::Reviewer].config_options;
+        assert_eq!(opts[0]["value"], json!("gemini-pro"));
+    });
+
+    let cfg_err = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({
+            "sessionId": "sess-rev-ipc",
+            "configId": "model",
+            "value": "bad_val",
+            "slot": "reviewer"
+        }),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(!cfg_err.contains("secret_cfg_tok"));
+    assert!(cfg_err.contains("[REDACTED]"));
+
+    // Unknown pending permission returns explicit error when connected.
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:404", "optionId": "allow_once" })
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("No pending ACP permission"));
+
+    // Insert 3 pending permissions on Reviewer:
+    // (a) high-risk allow_always -> Draft-first rejects and rolls back
+    // (b) slot=None matching live session -> resolves slot from conn
+    // (c) slot=None unmatched session -> falls back to container.slot
+    // (d) extra pending permission drained by antigravity_acp_cancel
+    rt.block_on(async {
+        let guard = state_ref
+            .slot_container(AcpRoleSlot::Reviewer)
+            .conn
+            .lock()
+            .await;
+        let perms = Arc::clone(&guard.as_ref().unwrap().pending_permissions);
+        drop(guard);
+        let mut map = perms.lock().await;
+        map.insert(
+            "n:1".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(1),
+                info: AcpPendingPermission {
+                    request_id: "n:1".to_string(),
+                    session_id: "sess-rev-ipc".to_string(),
+                    slot: Some("reviewer".to_string()),
+                    title: "Write .novel/status.json".to_string(),
+                    options: vec![AcpPermissionOption {
+                        option_id: "allow_always".to_string(),
+                        name: "Allow always".to_string(),
+                        kind: Some("allow_always".to_string()),
+                    }],
+                    tool_kind: Some("edit".to_string()),
+                    locations: vec![".novel/status.json".to_string()],
+                    raw_input_summary: None,
+                    raw_params: json!({ "path": ".novel/status.json" }),
+                },
+            },
+        );
+        map.insert(
+            "n:2".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(2),
+                info: parse_permission_request(
+                    "n:2".to_string(),
+                    &json!({ "sessionId": "sess-rev-ipc", "title": "Safe op" }),
+                ),
+            },
+        );
+        map.insert(
+            "n:3".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(3),
+                info: parse_permission_request(
+                    "n:3".to_string(),
+                    &json!({ "sessionId": "other-sess", "title": "Fallback slot op" }),
+                ),
+            },
+        );
+        map.insert(
+            "n:4".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(4),
+                info: parse_permission_request(
+                    "n:4".to_string(),
+                    &json!({ "sessionId": "sess-rev-ipc", "title": "Cancel drain op" }),
+                ),
+            },
+        );
+    });
+
+    // (a) Draft-first guard rejection rolls back n:1.
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:1", "optionId": "allow_always" })
+    )
+    .is_err());
+    rt.block_on(async {
+        let guard = state_ref
+            .slot_container(AcpRoleSlot::Reviewer)
+            .conn
+            .lock()
+            .await;
+        assert!(guard
+            .as_ref()
+            .unwrap()
+            .pending_permissions
+            .lock()
+            .await
+            .contains_key("n:1"));
+    });
+
+    // (b) & (c) respond_permission succeed and resolve slot.
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:2", "optionId": "allow_once" }),
+    )
+    .unwrap();
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:3", "optionId": "allow_once" }),
+    )
+    .unwrap();
+
+    // Cancel with explicit slot drains n:1 and n:4; cancel with slot=None also resolves Reviewer.
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "sess-rev-ipc", "slot": "reviewer" }),
+    )
+    .unwrap();
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_cancel",
+        json!({ "sessionId": "sess-rev-ipc" }),
+    )
+    .unwrap();
+    // Disconnect Reviewer before testing broken-pipe respond_permission rollback on Writer.
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_disconnect",
+        json!({ "slot": "reviewer" }),
+    )
+    .unwrap();
+    rev_task.abort();
+    rev_responder.abort();
+
+    // Broken stdin write failure rolls back pending permission.
+    let (w_in, _w_out, w_task) = rt.block_on(install_test_slot_connection(
+        &state_ref,
+        AcpRoleSlot::Writer,
+        "sess-w-broken",
+        "/novel",
+        Some(true),
+        None,
+        Arc::clone(&events),
+    ));
+    drop(w_in);
+    rt.block_on(async {
+        let guard = state_ref
+            .slot_container(AcpRoleSlot::Writer)
+            .conn
+            .lock()
+            .await;
+        guard
+            .as_ref()
+            .unwrap()
+            .pending_permissions
+            .lock()
+            .await
+            .insert(
+                "n:77".to_string(),
+                PendingPermissionEntry {
+                    rpc_id: json!(77),
+                    info: parse_permission_request(
+                        "n:77".to_string(),
+                        &json!({ "sessionId": "sess-w-broken", "title": "Broken write" }),
+                    ),
+                },
+            );
+    });
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:77", "optionId": "allow_once" })
+    )
+    .is_err());
+    rt.block_on(async {
+        let guard = state_ref
+            .slot_container(AcpRoleSlot::Writer)
+            .conn
+            .lock()
+            .await;
+        assert!(guard
+            .as_ref()
+            .unwrap()
+            .pending_permissions
+            .lock()
+            .await
+            .contains_key("n:77"));
+    });
+
+    invoke_ipc_json(&win, "antigravity_acp_disconnect", json!({})).unwrap();
+    w_task.abort();
+}
+
+#[tokio::test]
+async fn acp_connect_and_session_helpers_cover_validation_and_state_recording() {
+    // resolve_validated_connect_cwd
+    let default_cwd = resolve_validated_connect_cwd(None)
+        .await
+        .expect("default workspace cwd");
+    assert!(default_cwd.is_absolute());
+    assert!(
+        resolve_validated_connect_cwd(Some("relative/dir".to_string()))
+            .await
+            .is_err()
+    );
+
+    let state = AntigravityAcpState::default();
+    record_connected_slot_state(
+        &state,
+        AcpRoleSlot::Architect,
+        "/novel".to_string(),
+        Some("parent-warn".to_string()),
+        true,
+    );
+    assert_eq!(state.active_slot(), AcpRoleSlot::Architect);
+    let logical = state
+        .pool
+        .logical_connect_config()
+        .expect("logical config saved");
+    assert_eq!(logical.connect_cwd.as_deref(), Some("/novel"));
+    assert_eq!(
+        logical.connect_parent_code_repo_warning.as_deref(),
+        Some("parent-warn")
+    );
+    assert!(logical.http_mcp_enabled);
+
+    // prepare_new_session_request validation paths
+    let temp_dir = std::env::temp_dir().join(format!("niko-acp-helper-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_str = temp_dir.to_string_lossy().to_string();
+
+    // Exercise the Some(non-empty) fs_scope::assert_path branch in resolve_validated_connect_cwd.
+    let validated_temp = resolve_validated_connect_cwd(Some(temp_str.clone()))
+        .await
+        .expect("temp dir should validate cleanly");
+    assert_eq!(validated_temp, temp_dir);
+
+    let (slot, profile, legacy, cwd, _warn) =
+        prepare_new_session_request(&state, temp_str.clone(), None, Some("writer"), Some(false))
+            .await
+            .expect("valid new_session request");
+    assert_eq!(slot, AcpRoleSlot::Writer);
+    assert_eq!(profile, ToolProfile::WriterSub);
+    assert!(!legacy);
+    assert_eq!(cwd, temp_str);
+
+    assert!(
+        prepare_new_session_request(&state, temp_str.clone(), None, Some("invalid"), None)
+            .await
+            .is_err()
+    );
+    assert!(prepare_new_session_request(
+        &state,
+        temp_str.clone(),
+        Some("writer_sub"),
+        Some("reviewer"),
+        None,
+    )
+    .await
+    .is_err());
+
+    // prepare_load_session_request validation paths
+    let (l_slot, l_legacy, l_sid, l_cwd) = prepare_load_session_request(
+        &state,
+        "  sess-load-1  ".to_string(),
+        temp_str.clone(),
+        None,
+        Some("writer"),
+        Some(false),
+    )
+    .await
+    .expect("valid load_session request");
+    assert_eq!(l_slot, AcpRoleSlot::Writer);
+    assert!(!l_legacy);
+    assert_eq!(l_sid, "sess-load-1");
+    assert_eq!(l_cwd, temp_str);
+
+    assert!(prepare_load_session_request(
+        &state,
+        "   ".to_string(),
+        temp_str.clone(),
+        None,
+        None,
+        None
+    )
+    .await
+    .is_err());
+
+    // prompt_cmd_inner validation & live round-trip
+    let mcp = McpServerHandle::default();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&events));
+    assert!(prompt_cmd_inner(
+        &state,
+        &mcp,
+        &event_target,
+        "s1".to_string(),
+        "hi".to_string(),
+        None,
+        None,
+        Some("invalid".to_string()),
+    )
+    .await
+    .is_err());
+    assert!(prompt_cmd_inner(
+        &state,
+        &mcp,
+        &event_target,
+        "s1".to_string(),
+        "   ".to_string(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .is_err());
+    assert!(prompt_cmd_inner(
+        &state,
+        &mcp,
+        &event_target,
+        "s1".to_string(),
+        "hi".to_string(),
+        None,
+        None,
+        Some("writer".to_string()),
+    )
+    .await
+    .is_err());
+
+    let (w_in, mut w_out, w_task) = install_test_slot_connection(
+        &state,
+        AcpRoleSlot::Writer,
+        "sess-prompt-helper",
+        &temp_str,
+        Some(true),
+        None,
+        Arc::clone(&events),
+    )
+    .await;
+    let responder = tokio::spawn(async move {
+        let mut reader = BufReader::new(w_in);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": { "stopReason": "end_turn" }
+                });
+                w_out
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                w_out.flush().await.unwrap();
+            }
+            line.clear();
+        }
+    });
+
+    let prompt_res = prompt_cmd_inner(
+        &state,
+        &mcp,
+        &event_target,
+        "sess-prompt-helper".to_string(),
+        "hello".to_string(),
+        None,
+        None,
+        Some("writer".to_string()),
+    )
+    .await
+    .expect("prompt_cmd_inner round-trip must succeed");
+    assert_eq!(prompt_res.stop_reason.as_deref(), Some("end_turn"));
+
+    state.stop_sync();
+    w_task.abort();
+    responder.abort();
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

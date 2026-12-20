@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 
 use super::antigravity_acp_demux::{
-    any_slot_connected, disconnect_inner, send_rpc_request, status_snapshot_from_state,
+    any_slot_connected, disconnect_inner_with_emitter, send_rpc_request, status_snapshot_from_state,
 };
 use super::antigravity_acp_guard::validate_permission_decision_against_draft_first;
 use super::antigravity_acp_protocol::{
@@ -50,10 +50,18 @@ use super::antigravity_acp_session::{
 #[cfg(test)]
 use super::antigravity_acp_session::{load_session_on_container, new_session_on_container};
 use super::antigravity_acp_types::{
-    emit_acp_event, AcpEventTarget, AcpExtraMcpServerSpec, PendingPermissionEntry,
-    PendingPermissionMap, AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
+    AcpEventTarget, AcpExtraMcpServerSpec, PendingPermissionEntry, PendingPermissionMap,
+    AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
 };
+use crate::err_ctx::OptionCtxExt;
+#[cfg(not(test))]
+use crate::err_ctx::ResultCtxExt;
 use crate::mcp_server::McpServerHandle;
+
+fn emit_acp_runtime_event<R: tauri::Runtime>(app: &AppHandle<R>, payload: Value) {
+    use tauri::Emitter;
+    let _ = app.emit("antigravity-acp:event", payload);
+}
 
 // Re-export crate-internal & runtime surface so internal callers (`lib.rs`,
 // `antigravity_acp_resilience.rs`, `antigravity_subagent.rs`, `writer_plugin.rs`)
@@ -111,6 +119,52 @@ pub async fn antigravity_acp_status(
     .await
 }
 
+async fn resolve_validated_connect_cwd(cwd: Option<String>) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    {
+        if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
+        }
+        resolve_spawn_cwd(cwd.as_deref())
+    }
+    #[cfg(not(test))]
+    {
+        let cwd_owned = cwd;
+        tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+            if let Some(trimmed_cwd) = cwd_owned
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                crate::fs_scope::assert_path(
+                    Path::new(trimmed_cwd),
+                    crate::fs_scope::Access::Read,
+                )?;
+            }
+            resolve_spawn_cwd(cwd_owned.as_deref())
+        })
+        .await
+        .ctx("Failed to validate ACP connect cwd")?
+    }
+}
+
+fn record_connected_slot_state(
+    state: &AntigravityAcpState,
+    target_slot: AcpRoleSlot,
+    effective_cwd_str: String,
+    parent_code_repo_warning: Option<String>,
+    http_mcp: bool,
+) {
+    state.set_active_slot(target_slot);
+    state
+        .pool
+        .set_logical_connect_config(Some(LogicalConnectConfig {
+            connect_cwd: Some(effective_cwd_str),
+            connect_parent_code_repo_warning: parent_code_repo_warning,
+            http_mcp_enabled: http_mcp,
+        }));
+}
+
 #[tauri::command]
 pub async fn antigravity_acp_connect(
     app: AppHandle,
@@ -123,37 +177,7 @@ pub async fn antigravity_acp_connect(
         crate::app_lock::require_unlocked_async().await?;
         let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
         let http_mcp = enable_http_mcp.unwrap_or(false);
-        let effective_cwd = {
-            #[cfg(test)]
-            {
-                if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    crate::fs_scope::assert_path(
-                        Path::new(trimmed_cwd),
-                        crate::fs_scope::Access::Read,
-                    )?;
-                }
-                resolve_spawn_cwd(cwd.as_deref())?
-            }
-            #[cfg(not(test))]
-            {
-                let cwd_owned = cwd.clone();
-                tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
-                    if let Some(trimmed_cwd) = cwd_owned
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        crate::fs_scope::assert_path(
-                            Path::new(trimmed_cwd),
-                            crate::fs_scope::Access::Read,
-                        )?;
-                    }
-                    resolve_spawn_cwd(cwd_owned.as_deref())
-                })
-                .await
-                .map_err(|e| format!("Failed to validate ACP connect cwd: {e}"))??
-            }
-        };
+        let effective_cwd = resolve_validated_connect_cwd(cwd).await?;
 
         let (effective_cwd_str, parent_code_repo_warning) = spawn_and_initialize_slot_connection(
             &app,
@@ -164,14 +188,13 @@ pub async fn antigravity_acp_connect(
         )
         .await?;
 
-        state.set_active_slot(target_slot);
-        state
-            .pool
-            .set_logical_connect_config(Some(LogicalConnectConfig {
-                connect_cwd: Some(effective_cwd_str),
-                connect_parent_code_repo_warning: parent_code_repo_warning,
-                http_mcp_enabled: http_mcp,
-            }));
+        record_connected_slot_state(
+            &state,
+            target_slot,
+            effective_cwd_str,
+            parent_code_repo_warning,
+            http_mcp,
+        );
 
         Ok(status_snapshot_from_state(&state, None).await)
     })
@@ -179,8 +202,8 @@ pub async fn antigravity_acp_connect(
 }
 
 #[tauri::command]
-pub async fn antigravity_acp_disconnect(
-    app: AppHandle,
+pub async fn antigravity_acp_disconnect<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     slot: Option<String>,
 ) -> Result<(), String> {
@@ -190,8 +213,8 @@ pub async fn antigravity_acp_disconnect(
             Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
             None => None,
         };
-        let target = AcpEventTarget::App(app);
-        disconnect_inner(&state, target_slot, Some(&target)).await;
+        let emit_fn = |payload: Value| emit_acp_runtime_event(&app, payload);
+        disconnect_inner_with_emitter(&state, target_slot, Some(&emit_fn)).await;
         Ok(())
     })
     .await
@@ -240,7 +263,7 @@ pub async fn antigravity_acp_authenticate(
         }
 
         let (stdin, pending_rpc, id, stderr_ring) =
-            rpc_target.ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
+            rpc_target.ok_or_msg("Antigravity ACP is not connected")?;
 
         match send_rpc_request(
             &stdin,
@@ -261,6 +284,124 @@ pub async fn antigravity_acp_authenticate(
     .await
 }
 
+async fn prepare_new_session_request(
+    state: &AntigravityAcpState,
+    cwd: String,
+    mcp_profile: Option<&str>,
+    slot: Option<&str>,
+    allow_full_legacy: Option<bool>,
+) -> Result<
+    (
+        AcpRoleSlot,
+        crate::mcp_server::ToolProfile,
+        bool,
+        String,
+        Option<String>,
+    ),
+    String,
+> {
+    // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
+    let target_slot = resolve_explicit_writer_slot(slot)?.unwrap_or_else(|| state.active_slot());
+    let allow_full_legacy = allow_full_legacy.unwrap_or(false);
+    let resolved_profile =
+        resolve_slot_mcp_profile_with_opt_in(target_slot, mcp_profile, allow_full_legacy)?;
+
+    let (trimmed_cwd, parent_code_repo_warning) = {
+        #[cfg(test)]
+        {
+            let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
+            let warning_cwd = PathBuf::from(&trimmed_cwd);
+            let warning = tokio::task::spawn_blocking(move || {
+                proto_detect_parent_code_repo_warning(&warning_cwd)
+            })
+            .await
+            .unwrap_or(None);
+            (trimmed_cwd, warning)
+        }
+        #[cfg(not(test))]
+        {
+            let cwd_owned = cwd;
+            tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), String> {
+                let trimmed_cwd = validate_session_workspace_cwd(&cwd_owned)?;
+                let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
+                Ok((trimmed_cwd, warning))
+            })
+            .await
+            .ctx("Failed to validate ACP session workspace")??
+        }
+    };
+
+    Ok((
+        target_slot,
+        resolved_profile,
+        allow_full_legacy,
+        trimmed_cwd,
+        parent_code_repo_warning,
+    ))
+}
+
+async fn prepare_load_session_request(
+    state: &AntigravityAcpState,
+    session_id: String,
+    cwd: String,
+    mcp_profile: Option<&str>,
+    slot: Option<&str>,
+    allow_full_legacy: Option<bool>,
+) -> Result<(AcpRoleSlot, bool, String, String), String> {
+    let target_slot = resolve_explicit_writer_slot(slot)?.unwrap_or_else(|| state.active_slot());
+    let allow_full_legacy = allow_full_legacy.unwrap_or(false);
+    let _ = resolve_slot_mcp_profile_with_opt_in(target_slot, mcp_profile, allow_full_legacy)?;
+    let trimmed_sid = session_id.trim().to_string();
+    if trimmed_sid.is_empty() {
+        return Err("ACP sessionId cannot be empty".to_string());
+    }
+    let trimmed_cwd = {
+        #[cfg(test)]
+        {
+            validate_session_workspace_cwd(&cwd)?
+        }
+        #[cfg(not(test))]
+        {
+            let cwd_owned = cwd;
+            tokio::task::spawn_blocking(move || validate_session_workspace_cwd(&cwd_owned))
+                .await
+                .ctx("Failed to validate ACP session workspace")??
+        }
+    };
+
+    Ok((target_slot, allow_full_legacy, trimmed_sid, trimmed_cwd))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prompt_cmd_inner(
+    state: &AntigravityAcpState,
+    mcp_handle: &McpServerHandle,
+    event_target: &AcpEventTarget,
+    session_id: String,
+    text: String,
+    context_title: Option<String>,
+    context_text: Option<String>,
+    slot: Option<String>,
+) -> Result<AcpPromptResult, String> {
+    if let Some(raw) = slot.as_deref() {
+        let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
+    }
+    let (sid, prompt_text) = validate_prompt_inputs(&session_id, &text, context_text.as_deref())?;
+    let (_, container) = find_container_for_session_or_slot(state, &sid, slot.as_deref()).await?;
+
+    prompt_on_container(
+        state,
+        container,
+        mcp_handle,
+        event_target,
+        sid,
+        prompt_text,
+        context_title,
+        context_text,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn antigravity_acp_new_session(
@@ -276,40 +417,20 @@ pub async fn antigravity_acp_new_session(
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_new_session", async move {
         crate::app_lock::require_unlocked_async().await?;
-        // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
-        let target_slot =
-            resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
-        let allow_full_legacy = allow_full_legacy.unwrap_or(false);
-        let resolved_profile = resolve_slot_mcp_profile_with_opt_in(
+        let (
             target_slot,
-            mcp_profile.as_deref(),
+            resolved_profile,
             allow_full_legacy,
-        )?;
-
-        let (trimmed_cwd, parent_code_repo_warning) = {
-            #[cfg(test)]
-            {
-                let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
-                let warning_cwd = PathBuf::from(&trimmed_cwd);
-                let warning = tokio::task::spawn_blocking(move || {
-                    proto_detect_parent_code_repo_warning(&warning_cwd)
-                })
-                .await
-                .unwrap_or(None);
-                (trimmed_cwd, warning)
-            }
-            #[cfg(not(test))]
-            {
-                let cwd_owned = cwd.clone();
-                tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), String> {
-                    let trimmed_cwd = validate_session_workspace_cwd(&cwd_owned)?;
-                    let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
-                    Ok((trimmed_cwd, warning))
-                })
-                .await
-                .map_err(|e| format!("Failed to validate ACP session workspace: {e}"))??
-            }
-        };
+            trimmed_cwd,
+            parent_code_repo_warning,
+        ) = prepare_new_session_request(
+            &state,
+            cwd,
+            mcp_profile.as_deref(),
+            slot.as_deref(),
+            allow_full_legacy,
+        )
+        .await?;
 
         ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
         let container = state.slot_container(target_slot);
@@ -348,31 +469,16 @@ pub async fn antigravity_acp_load_session(
 ) -> Result<AcpSessionResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_load_session", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let target_slot =
-            resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
-        let allow_full_legacy = allow_full_legacy.unwrap_or(false);
-        let _ = resolve_slot_mcp_profile_with_opt_in(
-            target_slot,
-            mcp_profile.as_deref(),
-            allow_full_legacy,
-        )?;
-        let trimmed_sid = session_id.trim().to_string();
-        if trimmed_sid.is_empty() {
-            return Err("ACP sessionId cannot be empty".to_string());
-        }
-        let trimmed_cwd = {
-            #[cfg(test)]
-            {
-                validate_session_workspace_cwd(&cwd)?
-            }
-            #[cfg(not(test))]
-            {
-                let cwd_owned = cwd.clone();
-                tokio::task::spawn_blocking(move || validate_session_workspace_cwd(&cwd_owned))
-                    .await
-                    .map_err(|e| format!("Failed to validate ACP session workspace: {e}"))??
-            }
-        };
+        let (target_slot, allow_full_legacy, trimmed_sid, trimmed_cwd) =
+            prepare_load_session_request(
+                &state,
+                session_id,
+                cwd,
+                mcp_profile.as_deref(),
+                slot.as_deref(),
+                allow_full_legacy,
+            )
+            .await?;
 
         ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
         let container = state.slot_container(target_slot);
@@ -409,24 +515,16 @@ pub async fn antigravity_acp_prompt(
 ) -> Result<AcpPromptResult, String> {
     crate::panic_guard::run_guarded_async("antigravity_acp_prompt", async move {
         crate::app_lock::require_unlocked_async().await?;
-        if let Some(raw) = slot.as_deref() {
-            let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
-        }
-        let (sid, prompt_text) =
-            validate_prompt_inputs(&session_id, &text, context_text.as_deref())?;
-        let (_, container) =
-            find_container_for_session_or_slot(&state, &sid, slot.as_deref()).await?;
         let event_target = AcpEventTarget::App(app);
-
-        prompt_on_container(
+        prompt_cmd_inner(
             &state,
-            container,
-            &*mcp_handle,
+            &mcp_handle,
             &event_target,
-            sid,
-            prompt_text,
+            session_id,
+            text,
             context_title,
             context_text,
+            slot,
         )
         .await
     })
@@ -434,8 +532,8 @@ pub async fn antigravity_acp_prompt(
 }
 
 #[tauri::command]
-pub async fn antigravity_acp_cancel(
-    app: AppHandle,
+pub async fn antigravity_acp_cancel<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     session_id: String,
     slot: Option<String>,
@@ -502,7 +600,7 @@ pub async fn antigravity_acp_cancel(
         // Cancel ONLY outstanding permission prompts belonging to `sid` (never touching other live slots).
         let drained = drain_session_permissions(&pending_perms, &stdin, &sid).await;
         for item in drained {
-            emit_acp_event(
+            emit_acp_runtime_event(
                 &app,
                 build_permission_resolved_event(
                     &item.request_id,
@@ -544,7 +642,7 @@ pub async fn antigravity_acp_set_config_option(
             let guard = container.conn.lock().await;
             let conn = guard
                 .as_ref()
-                .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
+                .ok_or_msg("Antigravity ACP is not connected")?;
             (
                 conn.epoch,
                 Arc::clone(&conn.stdin),
@@ -626,8 +724,8 @@ async fn take_pending_permission_entry(
 }
 
 #[tauri::command]
-pub async fn antigravity_acp_respond_permission(
-    app: AppHandle,
+pub async fn antigravity_acp_respond_permission<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AntigravityAcpState>,
     request_id: String,
     option_id: Option<String>,
@@ -719,7 +817,7 @@ pub async fn antigravity_acp_respond_permission(
             }
         }
 
-        emit_acp_event(
+        emit_acp_runtime_event(
             &app,
             build_permission_resolved_event(
                 &req_key,

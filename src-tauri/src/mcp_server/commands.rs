@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use super::handle::write_antigravity_config_with_handle;
 use super::*;
+use crate::err_ctx::OptionCtxExt;
 
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
 /// 启动对外控制面。已在运行时幂等返回当前端口。
 #[tauri::command]
-pub async fn mcp_server_start(
-    app: tauri::AppHandle,
+pub async fn mcp_server_start<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: tauri::State<'_, McpServerHandle>,
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
     trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
@@ -24,8 +25,14 @@ pub async fn mcp_server_start(
         // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
         let granted = match scope.as_deref() {
             None => session::SessionScope::Read,
-            Some(raw) => session::SessionScope::parse(raw)
-                .ok_or_else(|| format!("未知 scope: {raw}（只接受 read / settings / project）"))?,
+            Some(raw) => match session::SessionScope::parse(raw) {
+                Some(parsed) => parsed,
+                None => {
+                    return Err(format!(
+                        "未知 scope: {raw}（只接受 read / settings / project）"
+                    ));
+                }
+            },
         };
         // `full` 与 `auto` 不能在启动时授予：客户端带着 token 重新 initialize 就能拿到，
         // 而用户根本不知道发过。它们只能逐会话授权（见 `mcp_session_grant_full` /
@@ -120,7 +127,7 @@ pub async fn mcp_session_grant_full(
                 state.sessions.evict_expired();
                 state.sessions.grant_full(&session_id)
             })
-            .ok_or_else(|| "服务未运行，没有可授权的会话".to_string())?;
+            .ok_or_msg("服务未运行，没有可授权的会话")?;
         if granted {
             log::info!("[mcp_server] full write granted to session {session_id}");
             Ok(())
@@ -143,7 +150,7 @@ pub async fn mcp_session_revoke_full(
         crate::app_lock::require_unlocked_async().await?;
         let revoked = handle
             .with_state(|state| state.sessions.revoke_full(&session_id))
-            .ok_or_else(|| "服务未运行，没有可吊销的会话".to_string())?;
+            .ok_or_msg("服务未运行，没有可吊销的会话")?;
         if revoked {
             log::info!("[mcp_server] full write revoked for session {session_id}");
             Ok(())
@@ -172,7 +179,7 @@ pub async fn mcp_session_grant_auto(
                 state.sessions.evict_expired();
                 state.sessions.grant_auto(&session_id)
             })
-            .ok_or_else(|| "服务未运行，没有可授权的会话".to_string())?;
+            .ok_or_msg("服务未运行，没有可授权的会话")?;
         if granted {
             log::info!("[mcp_server] auto orchestration granted to session {session_id}");
             Ok(())
@@ -195,7 +202,7 @@ pub async fn mcp_session_revoke_auto(
         crate::app_lock::require_unlocked_async().await?;
         let revoked = handle
             .with_state(|state| state.sessions.revoke_auto(&session_id))
-            .ok_or_else(|| "服务未运行，没有可吊销的会话".to_string())?;
+            .ok_or_msg("服务未运行，没有可吊销的会话")?;
         if revoked {
             log::info!("[mcp_server] auto orchestration revoked for session {session_id}");
             Ok(())
@@ -265,7 +272,7 @@ pub async fn mcp_server_write_antigravity_config(
         write_antigravity_config_with_handle(&handle, profile, move |port, parsed_profile| {
             crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
                 let home = crate::commands::local_cli_config::resolve_home_dir()
-                    .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+                    .ok_or_msg("Unable to resolve user home directory")?;
                 let config_path = home.join(".gemini").join("config").join("mcp_config.json");
                 let (tokens, _migrated) = auth::ensure_profile_tokens()?;
                 if write_dual {
@@ -325,8 +332,8 @@ pub(super) fn build_rotate_token_result(
 
 /// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效（仅返回脱敏状态，不返回明文）。
 #[tauri::command]
-pub async fn mcp_server_rotate_token(
-    app: tauri::AppHandle,
+pub async fn mcp_server_rotate_token<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     handle: tauri::State<'_, McpServerHandle>,
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
     trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,

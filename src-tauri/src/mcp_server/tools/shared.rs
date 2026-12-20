@@ -37,6 +37,8 @@ pub struct ToolContext {
     pub sessions: Option<Arc<SessionRegistry>>,
     /// 受信任工作区根目录白名单存储（供 `project.{create,open,switch}` 校验路径边界）。
     pub trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
+    /// 运行时无关的事件发射钩子（供 `bridge_query` / `project_path` 在 `Wry` 与 `MockRuntime` 下共用）。
+    pub emit_event: Option<state_bridge::BridgeEmitter>,
 }
 
 impl ToolContext {
@@ -52,6 +54,7 @@ impl ToolContext {
             session_id: None,
             sessions: None,
             trusted_workspaces: None,
+            emit_event: None,
         }
     }
 
@@ -109,6 +112,7 @@ impl ToolContext {
             session_id,
             sessions,
             trusted_workspaces,
+            emit_event: self.emit_event.clone(),
         }
     }
 
@@ -156,16 +160,30 @@ impl ToolContext {
         Ok(())
     }
 
+    fn event_emitter(&self) -> Result<state_bridge::BridgeEmitter, ToolError> {
+        if let Some(emitter) = &self.emit_event {
+            return Ok(Arc::clone(emitter));
+        }
+        let app = self.app()?.clone();
+        Ok(Arc::new(move |event: &str, payload: Value| {
+            use tauri::Emitter;
+            app.emit(event, payload).map_err(|e| {
+                log::warn!("[mcp_server] emit {event} failed: {e}");
+                e.to_string()
+            })
+        }))
+    }
+
     /// 经状态桥读 WebView 侧状态（对已绑定会话的非豁免 op，通过 `expectedProjectPath` 在单次往返内校验未漂移）。
     pub(in crate::mcp_server) async fn bridge_query(
         &self,
         query: StateQuery,
     ) -> Result<Value, ToolError> {
-        let app = self.app()?;
+        let emitter = self.event_emitter()?;
         self.bridge_query_with(query, |q| {
-            let app = app.clone();
+            let emitter = Arc::clone(&emitter);
             let bridge = self.bridge.clone();
-            async move { state_bridge::request(&app, &bridge, q).await }
+            async move { state_bridge::request_with_emitter(emitter, &bridge, q).await }
         })
         .await
     }
@@ -240,9 +258,9 @@ impl ToolContext {
 
     /// 取当前项目路径（状态桥 `project` op），并校验或初始化会话级项目绑定以阻断跨会话漂移。
     pub(super) async fn project_path(&self) -> Result<String, ToolError> {
-        let app = self.app()?;
+        let emitter = self.event_emitter()?;
         self.project_path_with(|| async {
-            state_bridge::request(app, &self.bridge, StateQuery::new("project"))
+            state_bridge::request_with_emitter(emitter, &self.bridge, StateQuery::new("project"))
                 .await
                 .map_err(ToolError::internal)
         })

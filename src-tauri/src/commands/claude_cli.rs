@@ -38,9 +38,8 @@ use tokio::sync::Mutex;
 
 use super::cli_emit::{next_line_with_flush, EmitBatcher};
 use super::cli_resolver::find_cli_command;
-#[cfg(test)]
-use super::local_cli_config::LocalCliConfigInfo;
-use super::local_cli_config::{apply_local_cli_environment, cli_gate_target};
+use super::local_cli_config::{apply_local_cli_environment, cli_gate_target, LocalCliConfigInfo};
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 // M7-2: launch纯层已剥离至 `claude_cli_launch.rs`—file_sync_watch 模式：新文件 + 原文件回引，外部 import 面零变化。
 pub(crate) use super::claude_cli_launch::{
@@ -57,21 +56,21 @@ use super::claude_cli_launch::{
     build_claude_cli_args, CLAUDE_CLI_TEXT_STDIN_MAX_BYTES, EMPTY_MCP_CONFIG_JSON,
 };
 
-async fn collect_startup_io_failure(
-    child: Child,
+fn format_startup_io_failure_wait_result(
     phase: &str,
-    error: std::io::Error,
+    error: &std::io::Error,
+    fallback: &str,
     debug_context: &str,
+    result: Result<Result<std::process::Output, std::io::Error>, tokio::time::error::Elapsed>,
 ) -> String {
-    let fallback = format!("Failed to {phase}: {error}");
-    match tokio::time::timeout(Duration::from_secs(2), child.wait_with_output()).await {
+    match result {
         Ok(Ok(output)) => {
             let stderr = cap_output_text(&output.stderr, CLAUDE_STDERR_LIMIT_BYTES);
             let stdout = cap_output_text(&output.stdout, CLAUDE_STDERR_LIMIT_BYTES);
             append_launch_debug_context(
                 format_startup_io_failure_message(
                     phase,
-                    &error,
+                    error,
                     output.status.code(),
                     &stderr,
                     &stdout,
@@ -79,23 +78,30 @@ async fn collect_startup_io_failure(
                 debug_context,
             )
         }
-        Ok(Err(wait_error)) => {
-            append_launch_debug_context(
-                format!(
-                    "{fallback}\n\nAdditionally failed while collecting Claude CLI early-exit output: {wait_error}"
-                ),
-                debug_context,
-            )
-        }
-        Err(_) => {
-            append_launch_debug_context(
-                format!(
-                    "{fallback}\n\nClaude CLI exited before accepting stdin, but no stdout/stderr was collected within 2 seconds."
-                ),
-                debug_context,
-            )
-        }
+        Ok(Err(wait_error)) => append_launch_debug_context(
+            format!(
+                "{fallback}\n\nAdditionally failed while collecting Claude CLI early-exit output: {wait_error}"
+            ),
+            debug_context,
+        ),
+        Err(_) => append_launch_debug_context(
+            format!(
+                "{fallback}\n\nClaude CLI exited before accepting stdin, but no stdout/stderr was collected within 2 seconds."
+            ),
+            debug_context,
+        ),
     }
+}
+
+async fn collect_startup_io_failure(
+    child: Child,
+    phase: &str,
+    error: std::io::Error,
+    debug_context: &str,
+) -> String {
+    let fallback = format!("Failed to {phase}: {error}");
+    let wait_res = tokio::time::timeout(Duration::from_secs(2), child.wait_with_output()).await;
+    format_startup_io_failure_wait_result(phase, &error, &fallback, debug_context, wait_res)
 }
 
 // ── Event emitter abstraction ─────────────────────────────────────
@@ -115,18 +121,25 @@ struct RunningClaudeCli {
 }
 
 /// Tauri-based emitter that forwards to `app.emit()`.
-#[derive(Clone)]
-pub struct TauriCliEmitter {
-    app: AppHandle,
+pub struct TauriCliEmitter<R: tauri::Runtime = tauri::Wry> {
+    app: AppHandle<R>,
 }
 
-impl TauriCliEmitter {
-    pub fn new(app: AppHandle) -> Self {
+impl<R: tauri::Runtime> Clone for TauriCliEmitter<R> {
+    fn clone(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+        }
+    }
+}
+
+impl<R: tauri::Runtime> TauriCliEmitter<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
         Self { app }
     }
 }
 
-impl CliEmitter for TauriCliEmitter {
+impl<R: tauri::Runtime> CliEmitter for TauriCliEmitter<R> {
     fn emit_data(&self, stream_id: &str, data: String) {
         let topic = format!("claude-cli:{stream_id}");
         let _ = self.app.emit(&topic, data);
@@ -177,25 +190,21 @@ async fn find_claude_command() -> Result<PathBuf, String> {
     Ok(prefer_direct_claude_exe(path))
 }
 
-/// Locate `claude` on PATH and confirm it's runnable by calling
-/// `claude --version` with a short timeout. Cheap — safe to call on
-/// mount of the settings panel.
-///
-/// Shared implementation used by both the Tauri command and the server handler.
-pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
-    let local_config = tokio::task::spawn_blocking(read_current_claude_local_config)
-        .await
-        .unwrap_or_default();
-    let path = match find_claude_command().await {
+async fn do_claude_cli_detect_from(
+    local_config: LocalCliConfigInfo,
+    find_res: Result<PathBuf, String>,
+    timeout: Duration,
+) -> DetectResult {
+    let path = match find_res {
         Ok(p) => p,
         Err(error) => {
-            return Ok(DetectResult {
+            return DetectResult {
                 installed: false,
                 version: None,
                 path: None,
                 model: local_config.model,
                 error: Some(error),
-            });
+            };
         }
     };
 
@@ -208,30 +217,30 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
     ) {
         Ok(cmd) => cmd,
         Err(error) => {
-            return Ok(DetectResult {
+            return DetectResult {
                 installed: false,
                 version: None,
                 path: Some(path_str),
                 model: local_config.model,
                 error: Some(error),
-            });
+            };
         }
     };
     suppress_windows_console(&mut cmd);
     apply_local_cli_environment(&mut cmd);
     cmd.kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await;
+    let output = tokio::time::timeout(timeout, cmd.output()).await;
 
     match output {
         Ok(Ok(out)) if out.status.success() => {
             let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            Ok(DetectResult {
+            DetectResult {
                 installed: true,
                 version: Some(version),
                 path: Some(path_str),
                 model: local_config.model,
                 error: None,
-            })
+            }
         }
         Ok(Ok(out)) => {
             let stderr = super::antigravity_acp::redact_sensitive_text(
@@ -249,29 +258,42 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
             } else {
                 Some(stderr)
             };
-            Ok(DetectResult {
+            DetectResult {
                 installed: false,
                 version: None,
                 path: Some(path_str),
                 model: local_config.model,
                 error,
-            })
+            }
         }
-        Ok(Err(e)) => Ok(DetectResult {
+        Ok(Err(e)) => DetectResult {
             installed: false,
             version: None,
             path: Some(path_str),
             model: local_config.model,
             error: Some(format!("Failed to spawn `claude`: {e}")),
-        }),
-        Err(_) => Ok(DetectResult {
+        },
+        Err(_) => DetectResult {
             installed: false,
             version: None,
             path: Some(path_str),
             model: local_config.model,
             error: Some("`claude --version` timed out after 3s".to_string()),
-        }),
+        },
     }
+}
+
+/// Locate `claude` on PATH and confirm it's runnable by calling
+/// `claude --version` with a short timeout. Cheap — safe to call on
+/// mount of the settings panel.
+///
+/// Shared implementation used by both the Tauri command and the server handler.
+pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
+    let local_config = tokio::task::spawn_blocking(read_current_claude_local_config)
+        .await
+        .unwrap_or_default();
+    let find_res = find_claude_command().await;
+    Ok(do_claude_cli_detect_from(local_config, find_res, Duration::from_secs(3)).await)
 }
 
 #[tauri::command]
@@ -361,16 +383,13 @@ impl ClaudeLaunchDebugSpec<'_> {
     }
 }
 
-/// Spawn `claude -p --output-format stream-json --verbose --model <model>`
-/// and pipe either `text` or `stream-json` input via stdin, depending on the
-/// conversation shape. Emits a final done event with `{ code }` when the
-/// child exits.
-///
-/// Shared implementation used by both the Tauri command and the server handler.
-pub async fn do_claude_cli_spawn<E: CliEmitter>(
+async fn do_claude_cli_spawn_with_binary<E: CliEmitter>(
     state: &ClaudeCliState,
     emitter: E,
     params: ClaudeCliSpawnParams,
+    turns: Vec<ClaudeCliTurn>,
+    input_mode: ClaudeCliInputMode,
+    claude: PathBuf,
 ) -> Result<(), String> {
     let ClaudeCliSpawnParams {
         stream_id,
@@ -380,11 +399,6 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
         json_schema,
         retry_attempt,
     } = params;
-    // Build the turn list first (pure CPU): fast-fails empty/system-only requests before
-    // binary lookup or blocking filesystem work, and folds system prompts into the first
-    // user turn for compatibility across claude CLI versions.
-    let (turns, input_mode) = build_claude_cli_turns(&messages)?;
-    let claude = find_claude_command().await?;
 
     // F-001：CLI 是外部进程，其逐次写入不在本进程可见范围内；可强制的人工边界是
     // 不得被指向受保护区，且重复执行触发循环熔断。
@@ -426,7 +440,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
             Ok::<_, String>((working_dir, launch_config, cmd, input_mode))
         })
         .await
-        .map_err(|e| format!("Failed to prepare claude CLI launch: {e}"))??;
+        .ctx("Failed to prepare claude CLI launch")??;
 
     let debug_spec = ClaudeLaunchDebugSpec {
         claude: claude.as_path(),
@@ -449,14 +463,8 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
 
     let mut child = write_claude_cli_stdin(child, &input_mode, &turns, &debug_spec).await?;
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Missing stdout handle".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Missing stderr handle".to_string())?;
+    let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
+    let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
 
     // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。
     if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
@@ -485,6 +493,25 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
     );
 
     Ok(())
+}
+
+/// Spawn `claude -p --output-format stream-json --verbose --model <model>`
+/// and pipe either `text` or `stream-json` input via stdin, depending on the
+/// conversation shape. Emits a final done event with `{ code }` when the
+/// child exits.
+///
+/// Shared implementation used by both the Tauri command and the server handler.
+pub async fn do_claude_cli_spawn<E: CliEmitter>(
+    state: &ClaudeCliState,
+    emitter: E,
+    params: ClaudeCliSpawnParams,
+) -> Result<(), String> {
+    // Build the turn list first (pure CPU): fast-fails empty/system-only requests before
+    // binary lookup or blocking filesystem work, and folds system prompts into the first
+    // user turn for compatibility across claude CLI versions.
+    let (turns, input_mode) = build_claude_cli_turns(&params.messages)?;
+    let claude = find_claude_command().await?;
+    do_claude_cli_spawn_with_binary(state, emitter, params, turns, input_mode, claude).await
 }
 
 type ClaudeCliTurn = (String, Vec<serde_json::Value>);
@@ -535,10 +562,7 @@ async fn write_claude_cli_stdin(
     turns: &[(String, Vec<serde_json::Value>)],
     debug_spec: &ClaudeLaunchDebugSpec<'_>,
 ) -> Result<Child, String> {
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "Missing stdin handle".to_string())?;
+    let mut stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
     match input_mode {
         ClaudeCliInputMode::StreamJson => {
             // Serialize all turns into one contiguous buffer so stdin takes a single write_all
@@ -560,7 +584,7 @@ async fn write_claude_cli_stdin(
                     }
                 });
                 serde_json::to_writer(&mut payload, &event)
-                    .map_err(|e| format!("Failed to serialize claude stream-json turn: {e}"))?;
+                    .ctx("Failed to serialize claude stream-json turn")?;
                 payload.push(b'\n');
             }
             if let Err(error) = stdin.write_all(&payload).await {
@@ -597,21 +621,21 @@ async fn write_claude_cli_stdin(
     Ok(child)
 }
 
-fn spawn_claude_startup_timeout_task(
+fn spawn_claude_startup_timeout_task_with_duration(
     state: &ClaudeCliState,
     stream_id: &str,
     saw_startup_output: &Arc<AtomicBool>,
     startup_timed_out: &Arc<AtomicBool>,
+    timeout: Duration,
 ) {
     let timeout_children = Arc::clone(&state.children);
     let timeout_jobs = Arc::clone(&state.jobs);
     let timeout_stream_id = stream_id.to_string();
     let saw_output_for_timeout = Arc::clone(saw_startup_output);
     let timeout_flag = Arc::clone(startup_timed_out);
-    let startup_timeout_secs = resolve_startup_output_timeout_secs();
 
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(startup_timeout_secs)).await;
+        tokio::time::sleep(timeout).await;
         if saw_output_for_timeout.load(Ordering::SeqCst) {
             return;
         }
@@ -625,6 +649,22 @@ fn spawn_claude_startup_timeout_task(
             let _ = running.child.start_kill();
         }
     });
+}
+
+fn spawn_claude_startup_timeout_task(
+    state: &ClaudeCliState,
+    stream_id: &str,
+    saw_startup_output: &Arc<AtomicBool>,
+    startup_timed_out: &Arc<AtomicBool>,
+) {
+    let startup_timeout_secs = resolve_startup_output_timeout_secs();
+    spawn_claude_startup_timeout_task_with_duration(
+        state,
+        stream_id,
+        saw_startup_output,
+        startup_timed_out,
+        Duration::from_secs(startup_timeout_secs),
+    );
 }
 
 fn emit_claude_cli_done<E: CliEmitter>(
@@ -682,7 +722,20 @@ fn emit_claude_cli_done<E: CliEmitter>(
     emitter_task.emit_done(stream_id_task, code, safe_stderr);
 }
 
-fn spawn_claude_output_task<E, R1, R2>(
+fn combine_io_errors(
+    stdout_read_error: Option<String>,
+    wait_error: Option<String>,
+) -> Option<String> {
+    match (stdout_read_error, wait_error) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_claude_output_task_with_limit<E, R1, R2>(
     state: &ClaudeCliState,
     emitter_task: E,
     stream_id_task: String,
@@ -690,6 +743,7 @@ fn spawn_claude_output_task<E, R1, R2>(
     stderr: R2,
     saw_startup_output: Arc<AtomicBool>,
     startup_timed_out: Arc<AtomicBool>,
+    stdout_limit_bytes: usize,
 ) where
     E: CliEmitter,
     R1: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -741,7 +795,7 @@ fn spawn_claude_output_task<E, R1, R2>(
                     saw_startup_output.store(true, Ordering::SeqCst);
                     if !stdout_overflowed {
                         stdout_bytes = stdout_bytes.saturating_add(line.len() + 1);
-                        if stdout_bytes >= CLAUDE_STDOUT_LIMIT_BYTES {
+                        if stdout_bytes >= stdout_limit_bytes {
                             stdout_overflowed = true;
                             emitter_task.emit_data(
                                 &stream_id_task,
@@ -791,12 +845,7 @@ fn spawn_claude_output_task<E, R1, R2>(
             None
         };
 
-        let io_error = match (stdout_read_error, wait_error) {
-            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
+        let io_error = combine_io_errors(stdout_read_error, wait_error);
 
         let stderr_text = stderr_task.await.unwrap_or_default();
         emit_claude_cli_done(
@@ -811,11 +860,36 @@ fn spawn_claude_output_task<E, R1, R2>(
     });
 }
 
+fn spawn_claude_output_task<E, R1, R2>(
+    state: &ClaudeCliState,
+    emitter_task: E,
+    stream_id_task: String,
+    stdout: R1,
+    stderr: R2,
+    saw_startup_output: Arc<AtomicBool>,
+    startup_timed_out: Arc<AtomicBool>,
+) where
+    E: CliEmitter,
+    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    spawn_claude_output_task_with_limit(
+        state,
+        emitter_task,
+        stream_id_task,
+        stdout,
+        stderr,
+        saw_startup_output,
+        startup_timed_out,
+        CLAUDE_STDOUT_LIMIT_BYTES,
+    );
+}
+
 // Tauri IPC commands require flat argument signatures matching frontend invoke payloads.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn claude_cli_spawn(
-    app: AppHandle,
+pub async fn claude_cli_spawn<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, ClaudeCliState>,
     stream_id: String,
     model: String,
@@ -980,767 +1054,5 @@ pub async fn claude_cli_terminate(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn claude_content_blocks_maps_frontend_image_blocks_to_anthropic_shape() {
-        let content: ClaudeContent = serde_json::from_value(serde_json::json!([
-            { "type": "text", "text": "describe this" },
-            { "type": "image", "mediaType": "image/png", "dataBase64": "abc123" }
-        ]))
-        .expect("content block payload should deserialize");
-
-        let blocks = claude_content_blocks(&content);
-
-        assert_eq!(
-            blocks,
-            vec![
-                serde_json::json!({ "type": "text", "text": "describe this" }),
-                serde_json::json!({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/png",
-                        "data": "abc123",
-                    },
-                }),
-            ]
-        );
-    }
-
-    #[test]
-    fn system_text_drops_images_before_inlining_preamble() {
-        let content: ClaudeContent = serde_json::from_value(serde_json::json!([
-            { "type": "text", "text": "system rule" },
-            { "type": "image", "mediaType": "image/png", "dataBase64": "abc123" }
-        ]))
-        .expect("content block payload should deserialize");
-
-        assert_eq!(claude_content_text_only(&content), "system rule");
-    }
-
-    #[test]
-    fn claude_args_do_not_isolate_local_config_by_default() {
-        let args =
-            build_claude_cli_args("sonnet", false, None, None, &ClaudeCliInputMode::StreamJson)
-                .expect("valid cli args");
-
-        assert!(args.contains(&"--model".to_string()));
-        assert!(args.contains(&"sonnet".to_string()));
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--input-format" && pair[1] == "stream-json"));
-        assert!(!args.contains(&"--setting-sources".to_string()));
-        assert!(!args.contains(&"--strict-mcp-config".to_string()));
-        assert!(!args.contains(&"--disable-slash-commands".to_string()));
-    }
-
-    #[test]
-    fn claude_args_include_partial_messages_so_long_generations_stream_tokens() {
-        // Without --include-partial-messages the CLI only emits the complete
-        // AssistantMessage after the model finishes thinking + generating, so a
-        // long-form draft with heavy reasoning produces no stream-json lines
-        // for longer than the transport's first-meaningful-output timeout and
-        // gets killed mid-generation. Partial streaming must be on in both
-        // isolated and non-isolated modes.
-        let isolated = build_claude_cli_args(
-            "sonnet",
-            true,
-            None,
-            Some(std::path::Path::new("ignored")),
-            &ClaudeCliInputMode::StreamJson,
-        )
-        .expect("valid isolated cli args");
-        let plain =
-            build_claude_cli_args("sonnet", false, None, None, &ClaudeCliInputMode::StreamJson)
-                .expect("valid plain cli args");
-        let text_stdin = build_claude_cli_args(
-            "sonnet",
-            false,
-            None,
-            None,
-            &ClaudeCliInputMode::TextStdin("hi".to_string()),
-        )
-        .expect("valid text-stdin cli args");
-        for (label, args) in [
-            ("isolated", &isolated),
-            ("plain", &plain),
-            ("text-stdin", &text_stdin),
-        ] {
-            assert!(
-                args.contains(&"--include-partial-messages".to_string()),
-                "{label} args must include --include-partial-messages, got {args:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn claude_args_can_isolate_user_config_tools_and_mcp() {
-        let temp = TempFileGuard::write_json("niko-buddy-claude-cli-test", EMPTY_MCP_CONFIG_JSON)
-            .expect("temporary mcp config");
-        let expected_path = temp.path().to_string_lossy().to_string();
-        let args = build_claude_cli_args(
-            "sonnet",
-            true,
-            None,
-            Some(temp.path()),
-            &ClaudeCliInputMode::StreamJson,
-        )
-        .expect("valid isolated cli args");
-
-        assert!(!args.contains(&"--setting-sources".to_string()));
-        assert!(args.contains(&"--strict-mcp-config".to_string()));
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--mcp-config" && pair[1] == expected_path));
-        assert!(args.contains(&"--disable-slash-commands".to_string()));
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--tools" && pair[1].is_empty()));
-        assert!(args.contains(&"--no-session-persistence".to_string()));
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--prompt-suggestions" && pair[1] == "false"));
-    }
-
-    #[test]
-    fn claude_args_skip_model_flag_when_model_is_empty() {
-        let args = build_claude_cli_args("", false, None, None, &ClaudeCliInputMode::StreamJson)
-            .expect("valid empty-model cli args");
-        assert!(!args.contains(&"--model".to_string()));
-    }
-
-    #[test]
-    fn claude_args_include_json_schema_when_provided() {
-        let schema =
-            serde_json::json!({ "type": "object", "properties": { "ok": { "type": "boolean" } } });
-        let args = build_claude_cli_args(
-            "sonnet",
-            false,
-            Some(&schema),
-            None,
-            &ClaudeCliInputMode::StreamJson,
-        )
-        .expect("valid schema cli args");
-
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--json-schema" && pair[1].contains("\"type\":\"object\"")));
-    }
-
-    #[test]
-    fn claude_args_text_stdin_uses_text_input_format() {
-        let args = build_claude_cli_args(
-            "sonnet",
-            false,
-            None,
-            None,
-            &ClaudeCliInputMode::TextStdin("Reply with OK only.".to_string()),
-        )
-        .expect("valid text-stdin cli args");
-
-        assert!(args.len() >= 5);
-        assert_eq!(args[0], "-p");
-        assert!(args
-            .windows(2)
-            .any(|pair| pair[0] == "--input-format" && pair[1] == "text"));
-        assert!(args.contains(&"--output-format".to_string()));
-        assert!(args.contains(&"stream-json".to_string()));
-    }
-
-    #[test]
-    fn prepare_claude_cli_launch_writes_temp_mcp_config_for_isolation() {
-        let launch =
-            prepare_claude_cli_launch("sonnet", true, None, &ClaudeCliInputMode::StreamJson)
-                .expect("isolated launch config");
-
-        assert_eq!(launch.temp_files.len(), 1);
-        let path = launch.temp_files[0].path();
-        assert!(path.exists());
-        assert_eq!(
-            std::fs::read(path).expect("temp mcp config readable"),
-            EMPTY_MCP_CONFIG_JSON
-        );
-        assert!(launch
-            .args
-            .windows(2)
-            .any(|pair| pair[0] == "--mcp-config" && pair[1] == path.to_string_lossy()));
-    }
-
-    #[test]
-    fn select_claude_cli_input_mode_prefers_single_text_only_user_turn() {
-        let mode = select_claude_cli_input_mode(&[(
-            "user".to_string(),
-            vec![
-                serde_json::json!({ "type": "text", "text": "prefix " }),
-                serde_json::json!({ "type": "text", "text": "suffix" }),
-            ],
-        )]);
-
-        if cfg!(windows) {
-            assert_eq!(mode, ClaudeCliInputMode::StreamJson);
-        } else {
-            assert_eq!(
-                mode,
-                ClaudeCliInputMode::TextStdin("prefix suffix".to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn select_claude_cli_input_mode_keeps_stream_json_for_multi_turn_or_non_text_content() {
-        let multi_turn = select_claude_cli_input_mode(&[
-            (
-                "user".to_string(),
-                vec![serde_json::json!({ "type": "text", "text": "hi" })],
-            ),
-            (
-                "assistant".to_string(),
-                vec![serde_json::json!({ "type": "text", "text": "hello" })],
-            ),
-        ]);
-        let image_turn = select_claude_cli_input_mode(&[(
-            "user".to_string(),
-            vec![serde_json::json!({
-                "type": "image",
-                "source": { "type": "base64", "media_type": "image/png", "data": "abc123" }
-            })],
-        )]);
-
-        assert_eq!(multi_turn, ClaudeCliInputMode::StreamJson);
-        assert_eq!(image_turn, ClaudeCliInputMode::StreamJson);
-    }
-
-    #[test]
-    fn select_claude_cli_input_mode_keeps_stream_json_for_long_single_turn_prompts() {
-        let long_prompt = "写".repeat(CLAUDE_CLI_TEXT_STDIN_MAX_BYTES + 1);
-        let mode = select_claude_cli_input_mode(&[(
-            "user".to_string(),
-            vec![serde_json::json!({ "type": "text", "text": long_prompt })],
-        )]);
-
-        assert_eq!(mode, ClaudeCliInputMode::StreamJson);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn select_claude_cli_input_mode_forces_stream_json_on_windows_even_for_short_text() {
-        let mode = select_claude_cli_input_mode(&[(
-            "user".to_string(),
-            vec![serde_json::json!({ "type": "text", "text": "short prompt" })],
-        )]);
-
-        assert_eq!(mode, ClaudeCliInputMode::StreamJson);
-    }
-
-    #[test]
-    fn temp_file_guard_removes_file_on_drop() {
-        let path = {
-            let guard = TempFileGuard::write_json("niko-buddy-temp-guard-test", b"{}")
-                .expect("temporary file");
-            let path = guard.path().to_path_buf();
-            assert!(path.exists());
-            path
-        };
-
-        assert!(!path.exists());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn prefers_direct_claude_exe_over_npm_cmd_shim() {
-        let dir = tempdir_for_test();
-        let shim_dir = dir.join("npm");
-        let target_dir = shim_dir
-            .join("node_modules")
-            .join("@anthropic-ai")
-            .join("claude-code")
-            .join("bin");
-        std::fs::create_dir_all(&target_dir).unwrap();
-        let shim = shim_dir.join("claude.cmd");
-        let target = target_dir.join("claude.exe");
-        std::fs::write(&shim, "@echo off").unwrap();
-        std::fs::write(&target, "").unwrap();
-
-        assert_eq!(prefer_direct_claude_exe(shim), target);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn keeps_original_claude_path_when_no_direct_exe_exists() {
-        let dir = tempdir_for_test();
-        let shim_dir = dir.join("npm");
-        std::fs::create_dir_all(&shim_dir).unwrap();
-        let shim = shim_dir.join("claude.cmd");
-        std::fs::write(&shim, "@echo off").unwrap();
-
-        assert_eq!(prefer_direct_claude_exe(shim.clone()), shim);
-    }
-
-    #[test]
-    fn cap_output_text_preserves_utf8_and_respects_limit() {
-        let capped = cap_output_text("第一行\n第二行\n第三行".as_bytes(), 9);
-
-        assert_eq!(capped, "第一行");
-    }
-
-    #[test]
-    fn format_startup_io_failure_message_prefers_stderr() {
-        let error = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed");
-        let message = format_startup_io_failure_message(
-            "flush claude stdin",
-            &error,
-            Some(1),
-            "Unknown model 'claude-opus-4-8'",
-            "{\"type\":\"error\"}",
-        );
-
-        assert!(message.contains("Failed to flush claude stdin: pipe closed"));
-        assert!(message.contains("claude CLI exited early with code 1."));
-        assert!(message.contains("Claude CLI stderr:\nUnknown model 'claude-opus-4-8'"));
-        assert!(!message.contains("Claude CLI stdout"));
-    }
-
-    #[test]
-    fn format_launch_debug_context_records_cwd_mode_and_model() {
-        let claude = PathBuf::from("C:/Tools/claude.exe");
-        let working_dir = PathBuf::from("C:/Users/niko");
-        let context = format_launch_debug_context(
-            &claude,
-            &[
-                "-p".to_string(),
-                "--input-format".to_string(),
-                "text".to_string(),
-            ],
-            &ClaudeCliInputMode::TextStdin("hi".to_string()),
-            true,
-            Some(&working_dir),
-            &LocalCliConfigInfo {
-                model: Some("claude-opus-4-8".to_string()),
-            },
-        );
-
-        assert!(context.contains("path: C:/Tools/claude.exe"));
-        assert!(context.contains("cwd: C:/Users/niko"));
-        assert!(context.contains("input_mode: text"));
-        assert!(context.contains("isolate_local_config: true"));
-        assert!(context.contains("local_config.model: claude-opus-4-8"));
-        assert!(context.contains("args: -p --input-format text"));
-    }
-
-    #[test]
-    fn append_launch_debug_context_adds_context_block() {
-        let message = append_launch_debug_context(
-            "Failed to flush claude stdin: pipe closed".to_string(),
-            "Claude CLI launch context:\npath: C:/Tools/claude.exe",
-        );
-
-        assert!(message.contains("Failed to flush claude stdin: pipe closed"));
-        assert!(message.contains("Claude CLI launch context:"));
-        assert!(message.contains("path: C:/Tools/claude.exe"));
-    }
-
-    #[cfg(windows)]
-    fn tempdir_for_test() -> std::path::PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("niko-buddy-claude-cli-test-{stamp}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn claude_gate_target_covers_messages_isolation_and_schema() {
-        // ISS-20261029-005：调用点摘要必须覆盖整个请求，否则不同请求会撞同一熔断键。
-        let msgs = |v: serde_json::Value| -> Vec<ClaudeMessage> {
-            serde_json::from_value(v).expect("messages")
-        };
-        let img = |data: &str| {
-            msgs(serde_json::json!([{ "role": "user", "content": [
-                { "type": "text", "text": "describe" },
-                { "type": "image", "mediaType": "image/png", "dataBase64": data }
-            ] }]))
-        };
-        let plain = msgs(serde_json::json!([{ "role": "user", "content": "hi" }]));
-        let base = claude_gate_target("m", &plain, false, None, 0);
-        assert!(base.contains("#req="), "{base}");
-
-        // 纯字符串与等价的单 text 块是同一请求。
-        let as_block = msgs(serde_json::json!([
-            { "role": "user", "content": [{ "type": "text", "text": "hi" }] }
-        ]));
-        assert_eq!(claude_gate_target("m", &as_block, false, None, 0), base);
-        assert_eq!(
-            claude_gate_target("m", &img("abc"), false, None, 0),
-            claude_gate_target("m", &img("abc"), false, None, 0)
-        );
-
-        let schema = serde_json::json!({ "type": "object" });
-        for other in [
-            claude_gate_target("m2", &plain, false, None, 0),
-            claude_gate_target("m", &plain, true, None, 0),
-            claude_gate_target("m", &plain, false, Some(&schema), 0),
-            claude_gate_target(
-                "m",
-                &msgs(serde_json::json!([{ "role": "user", "content": "hi!" }])),
-                false,
-                None,
-                0,
-            ),
-            claude_gate_target(
-                "m",
-                &msgs(serde_json::json!([{ "role": "system", "content": "hi" }])),
-                false,
-                None,
-                0,
-            ),
-            claude_gate_target(
-                "m",
-                &msgs(serde_json::json!([
-                    { "role": "user", "content": "hi" },
-                    { "role": "assistant", "content": "ok" }
-                ])),
-                false,
-                None,
-                0,
-            ),
-        ] {
-            assert_ne!(other, base);
-        }
-        assert_ne!(
-            claude_gate_target("m", &img("abc"), false, None, 0),
-            claude_gate_target("m", &img("abd"), false, None, 0),
-            "image bytes must be part of the digest"
-        );
-
-        // 传输层自动重试各占一个键；超过上限的索引收敛到同一个键。
-        let retry1 = claude_gate_target("m", &plain, false, None, 1);
-        assert_ne!(retry1, base);
-        assert_ne!(retry1, claude_gate_target("m", &plain, false, None, 2));
-        assert_eq!(
-            claude_gate_target("m", &plain, false, None, CLAUDE_GATE_MAX_RETRY_ATTEMPT),
-            claude_gate_target("m", &plain, false, None, u32::MAX)
-        );
-    }
-
-    #[test]
-    fn claude_cli_stop_sync_is_non_blocking_on_empty_state() {
-        let state = ClaudeCliState::default();
-        state.stop_sync();
-    }
-}
-
-#[cfg(test)]
-mod w28_coverage_tests {
-    use super::*;
-    use tokio::sync::Notify;
-
-    type DoneRecord = (String, Option<i32>, String);
-
-    #[derive(Clone, Default)]
-    struct MockCliEmitter {
-        data: Arc<std::sync::Mutex<Vec<(String, String)>>>,
-        done: Arc<std::sync::Mutex<Vec<DoneRecord>>>,
-        notify: Arc<Notify>,
-    }
-
-    impl CliEmitter for MockCliEmitter {
-        fn emit_data(&self, stream_id: &str, data: String) {
-            self.data
-                .lock()
-                .expect("data lock")
-                .push((stream_id.to_string(), data));
-        }
-
-        fn emit_done(&self, stream_id: &str, code: Option<i32>, stderr: String) {
-            self.done
-                .lock()
-                .expect("done lock")
-                .push((stream_id.to_string(), code, stderr));
-            self.notify.notify_waiters();
-        }
-    }
-
-    fn parse_msgs(v: serde_json::Value) -> Vec<ClaudeMessage> {
-        serde_json::from_value(v).expect("deserialize ClaudeMessage list")
-    }
-
-    #[test]
-    fn detect_result_serialize_cmd_setup_and_build_turns() {
-        let det = DetectResult {
-            installed: true,
-            version: Some("2.0.0".into()),
-            path: Some("/usr/local/bin/claude".into()),
-            model: Some("sonnet".into()),
-            error: None,
-        };
-        let json = serde_json::to_value(&det).expect("serialize DetectResult");
-        assert_eq!(json["installed"], true);
-        assert_eq!(json["version"], "2.0.0");
-
-        let mut cmd = Command::new("claude");
-        suppress_windows_console(&mut cmd);
-        configure_piped_isolated_cmd(&mut cmd);
-
-        // Empty and system-only conversations fail closed.
-        assert!(build_claude_cli_turns(&[])
-            .expect_err("empty rejected")
-            .contains("No user/assistant messages"));
-        let sys_only = parse_msgs(serde_json::json!([
-            { "role": "system", "content": "be concise" },
-            { "role": "tool", "content": "ignored role" }
-        ]));
-        assert!(build_claude_cli_turns(&sys_only).is_err());
-
-        // Multiple system messages merge into ONLY the first user turn (after assistant).
-        let mixed = parse_msgs(serde_json::json!([
-            { "role": "system", "content": "rule one" },
-            { "role": "system", "content": [
-                { "type": "text", "text": "rule two" },
-                { "type": "image", "mediaType": "image/png", "dataBase64": "ignored" }
-            ]},
-            { "role": "assistant", "content": "earlier reply" },
-            { "role": "user", "content": [
-                { "type": "text", "text": "first question" },
-                { "type": "image", "mediaType": "image/png", "dataBase64": "kept" }
-            ]},
-            { "role": "user", "content": "second question" }
-        ]));
-        let (turns, mode) = build_claude_cli_turns(&mixed).expect("valid turns");
-        assert_eq!(mode, ClaudeCliInputMode::StreamJson);
-        assert_eq!(turns.len(), 3);
-        assert_eq!(turns[0].0, "assistant");
-        assert_eq!(turns[0].1.len(), 1);
-        assert_eq!(turns[1].0, "user");
-        assert_eq!(turns[1].1.len(), 3);
-        assert_eq!(turns[1].1[0]["text"], "rule one\n\nrule two\n\n");
-        assert_eq!(turns[2].0, "user");
-        assert_eq!(turns[2].1.len(), 1);
-
-        // User message without system preamble keeps content blocks unmodified.
-        let no_sys = parse_msgs(serde_json::json!([
-            { "role": "user", "content": "hello" }
-        ]));
-        let (turns_plain, _) = build_claude_cli_turns(&no_sys).expect("plain turn");
-        assert_eq!(turns_plain.len(), 1);
-        assert_eq!(turns_plain[0].1.len(), 1);
-    }
-
-    #[test]
-    fn emit_claude_cli_done_covers_timeout_truncation_and_overflow_branches() {
-        let em = MockCliEmitter::default();
-
-        // 1) Normal clean exit.
-        emit_claude_cli_done(
-            &em,
-            "s-ok",
-            String::new(),
-            &AtomicBool::new(false),
-            false,
-            Some(0),
-            None,
-        );
-        // 2) Timeout with empty stderr -> code -1, no leading newline.
-        emit_claude_cli_done(
-            &em,
-            "s-to-empty",
-            String::new(),
-            &AtomicBool::new(true),
-            false,
-            Some(0),
-            None,
-        );
-        // 3) Timeout with existing stderr + stdout overflow -> both notices separated by newline.
-        emit_claude_cli_done(
-            &em,
-            "s-to-ovf",
-            "existing err".to_string(),
-            &AtomicBool::new(true),
-            true,
-            Some(0),
-            None,
-        );
-        // 4) Non-timeout stderr at limit -> [stderr truncated].
-        let full_stderr = "e".repeat(CLAUDE_STDERR_LIMIT_BYTES);
-        emit_claude_cli_done(
-            &em,
-            "s-trunc",
-            full_stderr,
-            &AtomicBool::new(false),
-            false,
-            Some(2),
-            None,
-        );
-        // 5) Stdout overflow with empty stderr.
-        emit_claude_cli_done(
-            &em,
-            "s-ovf-empty",
-            String::new(),
-            &AtomicBool::new(false),
-            true,
-            None,
-            None,
-        );
-        // 6) DEF-046: stdout read error overrides exit_code=Some(0) to Some(-1) with stderr notice.
-        emit_claude_cli_done(
-            &em,
-            "s-io-err",
-            String::new(),
-            &AtomicBool::new(false),
-            false,
-            Some(0),
-            Some("stdout-read-error: broken pipe"),
-        );
-
-        let done = em.done.lock().expect("done lock").clone();
-        assert_eq!(done.len(), 6);
-        assert_eq!(done[0], ("s-ok".into(), Some(0), String::new()));
-        assert_eq!(done[1].1, Some(-1));
-        assert!(!done[1].2.starts_with('\n'));
-        assert!(done[1].2.contains("produced no output"));
-        assert_eq!(done[2].1, Some(-1));
-        assert!(done[2].2.starts_with("existing err\n"));
-        assert!(done[2].2.contains("stdout-buffer-overflow"));
-        assert_eq!(done[3].1, Some(2));
-        assert!(done[3].2.ends_with("\n[stderr truncated]"));
-        assert_eq!(done[4].1, None);
-        assert!(done[4].2.starts_with("stdout-buffer-overflow"));
-        assert_eq!(done[5].1, Some(-1));
-        assert!(done[5].2.contains("stdout-read-error: broken pipe"));
-    }
-
-    #[tokio::test]
-    async fn output_task_streams_stdout_batches_stderr_events_and_invalid_utf8() {
-        let state = ClaudeCliState::default();
-        let em = MockCliEmitter::default();
-        let (mut out_w, out_r) = tokio::io::duplex(65_536);
-        let (mut err_w, err_r) = tokio::io::duplex(4_096);
-        let saw_output = Arc::new(AtomicBool::new(false));
-        let timed_out = Arc::new(AtomicBool::new(false));
-
-        let big = "z".repeat(9_000);
-        let writer = tokio::spawn(async move {
-            out_w
-                .write_all(format!("{big}\ntail\n").as_bytes())
-                .await
-                .expect("write out");
-            drop(out_w);
-            err_w.write_all(b"warn line\n").await.expect("write err");
-            drop(err_w);
-        });
-
-        let notified = em.notify.notified();
-        spawn_claude_output_task(
-            &state,
-            em.clone(),
-            "c-stream".to_string(),
-            out_r,
-            err_r,
-            Arc::clone(&saw_output),
-            timed_out,
-        );
-        writer.await.expect("writer join");
-        tokio::time::timeout(Duration::from_secs(5), notified)
-            .await
-            .expect("done");
-
-        assert!(saw_output.load(Ordering::SeqCst));
-        let data = em.data.lock().expect("data").clone();
-        assert!(data
-            .iter()
-            .any(|(_, d)| d.contains("\"type\":\"stderr\"") && d.contains("warn line")));
-        assert!(data.iter().any(|(_, d)| d.contains("tail")));
-        let done = em.done.lock().expect("done").clone();
-        assert_eq!(done.len(), 1);
-        assert_eq!(done[0].1, None);
-        assert_eq!(done[0].2, "warn line\n");
-
-        // Invalid UTF-8 on stdout triggers read-error break cleanly; timed_out yields code -1.
-        let em2 = MockCliEmitter::default();
-        let (mut out_w2, out_r2) = tokio::io::duplex(64);
-        let (err_w2, err_r2) = tokio::io::duplex(64);
-        out_w2.write_all(&[0xff, 0xfe, b'\n']).await.expect("bad");
-        drop(out_w2);
-        drop(err_w2);
-        let n2 = em2.notify.notified();
-        spawn_claude_output_task(
-            &state,
-            em2.clone(),
-            "c-bad-utf8".to_string(),
-            out_r2,
-            err_r2,
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(true)),
-        );
-        tokio::time::timeout(Duration::from_secs(5), n2)
-            .await
-            .expect("done 2");
-        let done2 = em2.done.lock().expect("done2").clone();
-        assert_eq!(done2[0].1, Some(-1));
-        assert!(done2[0].2.contains("produced no output"));
-    }
-
-    #[tokio::test]
-    async fn kill_terminate_empty_spawn_timeout_task_stop_sync_and_locked_detect() {
-        let state = ClaudeCliState::default();
-        do_claude_cli_kill(&state, "absent").await.expect("kill ok");
-        do_claude_cli_terminate(&state, "absent")
-            .await
-            .expect("terminate ok");
-
-        // Spawn startup watchdog task and yield once (cancelled on runtime teardown).
-        let saw = Arc::new(AtomicBool::new(true));
-        let hit = Arc::new(AtomicBool::new(false));
-        spawn_claude_startup_timeout_task(&state, "absent", &saw, &hit);
-        tokio::task::yield_now().await;
-
-        // System-only spawn fails at build_claude_cli_turns before find_claude_command.
-        let unique_model = format!("w28-c-{}", uuid::Uuid::new_v4().simple());
-        let err = do_claude_cli_spawn(
-            &state,
-            MockCliEmitter::default(),
-            ClaudeCliSpawnParams {
-                stream_id: "s-sys-only".to_string(),
-                model: unique_model,
-                messages: parse_msgs(
-                    serde_json::json!([{ "role": "system", "content": "only sys" }]),
-                ),
-                isolate_local_config: false,
-                json_schema: None,
-                retry_attempt: 0,
-            },
-        )
-        .await
-        .expect_err("system-only spawn rejected");
-        assert!(err.contains("No user/assistant messages"), "{err}");
-
-        // Holding mutex locks covers non-blocking try_lock Err branches in stop_sync.
-        let _j = state.jobs.lock().await;
-        let _c = state.children.lock().await;
-        state.stop_sync();
-        drop(_c);
-        drop(_j);
-
-        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
-        let locked_err = claude_cli_detect().await.err().expect("locked denies");
-        assert!(!locked_err.is_empty());
-    }
-
-    #[test]
-    fn aud_s05_claude_args_reject_option_and_shell_injection_models() {
-        for bad in [
-            "--dangerously-skip-permissions",
-            "-p",
-            "sonnet & calc.exe",
-            "sonnet\n--tools=bash",
-        ] {
-            let err =
-                build_claude_cli_args(bad, false, None, None, &ClaudeCliInputMode::StreamJson)
-                    .expect_err("unsafe model must be rejected");
-            assert!(err.contains("Invalid CLI model name"), "{err}");
-        }
-    }
-}
+#[path = "claude_cli_tests.rs"]
+mod tests;

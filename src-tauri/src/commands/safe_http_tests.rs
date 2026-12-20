@@ -1,0 +1,832 @@
+use super::*;
+use crate::tauri_test_harness::{
+    build_mock_app, global_test_serial, global_test_serial_async, invoke_ipc_json,
+};
+use std::net::{Ipv4Addr, Ipv6Addr};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+struct EnvVarGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl EnvVarGuard {
+    fn clear(vars: &[&'static str]) -> Self {
+        let mut saved = Vec::with_capacity(vars.len());
+        for &k in vars {
+            saved.push((k, std::env::var(k).ok()));
+            std::env::remove_var(k);
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        for (k, v) in self.saved.drain(..) {
+            if let Some(val) = v {
+                std::env::set_var(k, val);
+            } else {
+                std::env::remove_var(k);
+            }
+        }
+    }
+}
+
+struct AppLockRestoreGuard(bool);
+
+impl Drop for AppLockRestoreGuard {
+    fn drop(&mut self) {
+        crate::app_lock::__set_unlocked_for_test(self.0);
+    }
+}
+
+const PROXY_ENV_VARS: &[&str] = &[
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+#[test]
+fn policy_blocks_private_https_and_allows_ll1_local_http() {
+    assert!(validate_outbound_url_policy("https://api.openai.com/v1/chat").is_ok());
+    assert!(validate_outbound_url_policy("http://127.0.0.1:11434/api/chat").is_ok());
+    assert!(validate_outbound_url_policy("http://localhost:11434/v1/models").is_ok());
+    assert!(validate_outbound_url_policy("http://192.168.1.20:8080/v1").is_ok());
+    assert!(validate_outbound_url_policy("http://10.0.0.5:8080/v1").is_ok());
+    assert!(validate_outbound_url_policy("http://172.16.0.10:8080/v1").is_ok());
+    assert!(validate_outbound_url_policy("http://[::1]:11434/v1").is_ok());
+    assert!(validate_outbound_url_policy("http://box.local:8080/v1").is_ok());
+    assert!(validate_outbound_url_policy("https://1.1.1.1/dns-query").is_ok());
+
+    for bad in [
+        "http://example.com/v1",
+        "http://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1/admin",
+        "https://10.0.0.1/secret",
+        "https://metadata.google.internal/",
+        "https://user:pass@api.example.com/",
+        "file:///etc/passwd",
+        "not a url at all",
+        "data:text/plain,hello",
+    ] {
+        assert!(
+            validate_outbound_url_policy(bad).is_err(),
+            "expected blocked URL: {bad}"
+        );
+    }
+}
+
+#[test]
+fn host_ip_and_local_helpers_cover_variants() {
+    assert!(is_local_http_hostname("localhost"));
+    assert!(is_local_http_hostname("[::1]"));
+    assert!(is_local_http_hostname("::1"));
+    assert!(is_local_http_hostname("ollama.local."));
+    assert!(is_local_http_hostname("10.1.2.3"));
+    assert!(is_local_http_hostname("172.16.5.6"));
+    assert!(is_local_http_hostname("172.31.255.254"));
+    assert!(!is_local_http_hostname("172.32.0.1"));
+    assert!(is_local_http_hostname("192.168.0.1"));
+    assert!(!is_local_http_hostname("example.com"));
+
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        127, 0, 0, 1
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        10, 2, 3, 4
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        172, 20, 0, 1
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        192, 168, 1, 1
+    ))));
+    assert!(is_allowed_local_http_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    assert!(!is_allowed_local_http_ip(IpAddr::V4(Ipv4Addr::new(
+        8, 8, 8, 8
+    ))));
+    assert!(!is_allowed_local_http_ip(IpAddr::V6(Ipv6Addr::new(
+        0x2001, 0xdb8, 0, 0, 0, 0, 0, 1
+    ))));
+
+    assert_eq!(
+        parse_host_ip("[::1%lo0]"),
+        Some(IpAddr::V6(Ipv6Addr::LOCALHOST))
+    );
+    assert_eq!(
+        parse_host_ip("[fe80::1%eth0]"),
+        Some(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)))
+    );
+    assert_eq!(parse_host_ip("[not-an-ip]"), None);
+    assert_eq!(
+        parse_host_ip("1.1.1.1."),
+        Some(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)))
+    );
+    assert_eq!(parse_host_ip("api.example.com"), None);
+
+    let a = reqwest::Url::parse("https://api.example.com/a").unwrap();
+    let b = reqwest::Url::parse("https://API.EXAMPLE.COM:443/b").unwrap();
+    let c = reqwest::Url::parse("https://api.example.com:8443/b").unwrap();
+    let d = reqwest::Url::parse("http://api.example.com/a").unwrap();
+    let e = reqwest::Url::parse("https://other.example.com/a").unwrap();
+    assert!(!is_cross_origin(&a, &b));
+    assert!(is_cross_origin(&a, &c));
+    assert!(is_cross_origin(&a, &d));
+    assert!(is_cross_origin(&a, &e));
+}
+
+#[test]
+fn proxy_env_detection_and_hop_client_options() {
+    let _serial = global_test_serial();
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+    assert!(!has_configured_proxy_for_scheme("https"));
+    assert!(!has_configured_proxy_for_scheme("http"));
+
+    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:8888");
+    assert!(has_configured_proxy_for_scheme("https"));
+    assert!(!has_configured_proxy_for_scheme("http"));
+    std::env::remove_var("HTTPS_PROXY");
+
+    std::env::set_var("HTTP_PROXY", "http://127.0.0.1:8888");
+    assert!(has_configured_proxy_for_scheme("http"));
+    assert!(!has_configured_proxy_for_scheme("https"));
+
+    let _env_clear = EnvVarGuard::clear(PROXY_ENV_VARS);
+    let validated = validate_outbound_url_policy("https://api.openai.com./v1/chat").unwrap();
+    let pinned = [SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443)];
+    assert!(build_hop_client(&validated, Some(&pinned), Some(0)).is_ok());
+    assert!(build_hop_client(&validated, Some(&pinned), Some(5_000)).is_ok());
+    assert!(build_hop_client(&validated, None, None).is_ok());
+}
+
+#[tokio::test]
+async fn dns_rebinding_to_private_or_metadata_ip_is_blocked() {
+    let validated =
+        validate_outbound_url_policy("https://rebind.attacker.example/v1/chat").unwrap();
+    for bad_ip in [
+        IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+    ] {
+        let err = resolve_and_validate_addrs(&validated, |_, port| async move {
+            Ok(vec![SocketAddr::new(bad_ip, port)])
+        })
+        .await
+        .expect_err("must reject private resolved IP");
+        assert!(err.contains("DNS rebinding SSRF prevention"), "got: {err}");
+    }
+
+    // IP literal skips DNS resolver
+    let ip_validated = validate_outbound_url_policy("https://1.1.1.1/").unwrap();
+    assert_eq!(
+        resolve_and_validate_addrs(&ip_validated, |_, _| async {
+            Err("should not be called".into())
+        })
+        .await
+        .unwrap(),
+        None
+    );
+
+    // Resolver error & empty results propagate cleanly
+    let err_res =
+        resolve_and_validate_addrs(&validated, |_, _| async { Err("boom resolver".into()) })
+            .await
+            .unwrap_err();
+    assert!(err_res.contains("boom resolver"));
+
+    let err_empty = resolve_and_validate_addrs(&validated, |_, _| async { Ok(vec![]) })
+        .await
+        .unwrap_err();
+    assert!(err_empty.contains("empty addresses"));
+
+    // Port 0 fixup + dedup
+    let ok = resolve_and_validate_addrs(&validated, |_, _| async {
+        Ok(vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 0),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        ])
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        ok,
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443)]
+    );
+}
+
+#[tokio::test]
+async fn local_http_domain_cannot_resolve_to_metadata_or_public_ip() {
+    let validated = validate_outbound_url_policy("http://ollama.local:11434/api/tags").unwrap();
+    assert!(validated.is_local_http);
+    let err = resolve_and_validate_addrs(&validated, |_, port| async move {
+        Ok(vec![SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            port,
+        )])
+    })
+    .await
+    .expect_err("must reject metadata IP for .local");
+    assert!(err.contains("disallowed IP"), "got: {err}");
+
+    let ok = resolve_and_validate_addrs(&validated, |_, port| async move {
+        Ok(vec![SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 55)),
+            port,
+        )])
+    })
+    .await
+    .expect("RFC 1918 IP allowed for .local HTTP");
+    assert_eq!(ok.unwrap().len(), 1);
+}
+
+#[test]
+fn cross_origin_redirect_strips_auth_and_cookie_headers() {
+    let headers = vec![
+        ("Authorization".into(), "Bearer secret".into()),
+        ("Proxy-Authorization".into(), "Basic xyz".into()),
+        ("Cookie".into(), "sid=1".into()),
+        ("Content-Type".into(), "application/json".into()),
+        ("X-Trace".into(), "keep".into()),
+    ];
+    let stripped = prepare_redirect_headers(&headers, true, true);
+    assert_eq!(stripped, vec![("X-Trace".into(), "keep".into())]);
+
+    let same_origin = prepare_redirect_headers(&headers, false, false);
+    assert_eq!(same_origin.len(), 5);
+}
+
+#[test]
+fn safe_http_state_insert_replace_remove_cancel_and_stop_sync() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let state = SafeHttpState::default();
+        let t1 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let t2 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let t3 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        state.insert("dup".into(), t1.abort_handle());
+        state.insert("dup".into(), t2.abort_handle());
+        assert!(t1.await.unwrap_err().is_cancelled());
+
+        assert!(!state.cancel("missing"));
+        assert!(state.cancel("dup"));
+        assert!(t2.await.unwrap_err().is_cancelled());
+
+        state.insert("rem".into(), t3.abort_handle());
+        state.remove("rem");
+        assert!(!state.cancel("rem"));
+        t3.abort();
+
+        let t4 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        state.insert("stop".into(), t4.abort_handle());
+        state.stop_sync();
+        assert!(t4.await.unwrap_err().is_cancelled());
+    });
+}
+
+#[test]
+fn request_and_event_types_exercise_debug_clone_and_serde() {
+    let req: SafeHttpRequest = serde_json::from_value(serde_json::json!({
+        "requestId": "r1",
+        "url": "http://127.0.0.1:8080/x",
+        "method": "POST",
+        "headers": [["X-A", "1"]],
+        "bodyBase64": "aGVsbG8=",
+        "timeoutMs": 1234
+    }))
+    .unwrap();
+    let req_clone = req.clone();
+    assert!(format!("{req_clone:?}").contains("r1"));
+
+    let validated = validate_outbound_url_policy("http://127.0.0.1:8080/x").unwrap();
+    let v2 = validated.clone();
+    assert_eq!(validated, v2);
+    assert!(format!("{v2:?}").contains("127.0.0.1"));
+
+    for ev in [
+        SafeHttpStreamEvent::Headers {
+            status: 200,
+            status_text: "OK".into(),
+            final_url: "http://127.0.0.1/".into(),
+            headers: vec![("k".into(), "v".into())],
+        },
+        SafeHttpStreamEvent::Chunk {
+            data_base64: "YQ==".into(),
+        },
+        SafeHttpStreamEvent::End,
+        SafeHttpStreamEvent::Error {
+            message: "err".into(),
+        },
+    ] {
+        let ev2 = ev.clone();
+        assert!(!format!("{ev2:?}").is_empty());
+        assert!(serde_json::to_string(&ev2).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn streams_chunks_over_local_loopback_http() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 1024];
+        let _ = sock.read(&mut req_buf).await;
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 11\r\nConnection: close\r\n\r\ndata: hello";
+        sock.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let mut events = Vec::new();
+    execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "req-1".into(),
+            url: format!("http://127.0.0.1:{}/stream", addr.port()),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| {
+            events.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .expect("loopback stream should succeed");
+
+    server.await.unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(SafeHttpStreamEvent::Headers { status: 200, .. })
+    ));
+    assert!(matches!(events.last(), Some(SafeHttpStreamEvent::End)));
+    let combined: Vec<u8> = events
+        .iter()
+        .filter_map(|e| match e {
+            SafeHttpStreamEvent::Chunk { data_base64 } => base64::engine::general_purpose::STANDARD
+                .decode(data_base64)
+                .ok(),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(String::from_utf8(combined).unwrap(), "data: hello");
+}
+
+#[tokio::test]
+async fn execute_safe_http_request_covers_input_validation_and_body_errors() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // Invalid base64
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "b64".into(),
+            url: "http://127.0.0.1:9/".into(),
+            method: Some("POST".into()),
+            headers: None,
+            body_base64: Some("!!!not-base64!!!".into()),
+            timeout_ms: None,
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Invalid base64 request body"), "got: {err}");
+
+    // Invalid HTTP method
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "meth".into(),
+            url: "http://127.0.0.1:9/".into(),
+            method: Some("BAD METHOD".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: None,
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Invalid HTTP method"), "got: {err}");
+
+    // Invalid header name
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "hn".into(),
+            url: "http://127.0.0.1:9/".into(),
+            method: Some("GET".into()),
+            headers: Some(vec![
+                ("   ".into(), "skip".into()),
+                ("bad header".into(), "v".into()),
+            ]),
+            body_base64: None,
+            timeout_ms: None,
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Invalid header name"), "got: {err}");
+
+    // Invalid header value
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "hv".into(),
+            url: "http://127.0.0.1:9/".into(),
+            method: Some("GET".into()),
+            headers: Some(vec![("X-Test".into(), "bad\r\nvalue".into())]),
+            body_base64: None,
+            timeout_ms: None,
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Invalid header value"), "got: {err}");
+
+    // Connection refused send error
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "conn".into(),
+            url: format!("http://127.0.0.1:{closed_port}/"),
+            method: Some("POST".into()),
+            headers: Some(vec![
+                ("   ".into(), "ignored".into()),
+                ("X-Ok".into(), "1".into()),
+            ]),
+            body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"payload")),
+            timeout_ms: Some(2_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("error sending request for url"), "got: {err}");
+}
+
+#[tokio::test]
+async fn execute_safe_http_request_covers_redirects_and_emit_and_body_errors() {
+    let _serial = global_test_serial_async().await;
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    // 1) POST -> 302 redirect downgrades to GET, strips auth cross-port, succeeds
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = target.local_addr().unwrap().port();
+    let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_port = redirector.local_addr().unwrap().port();
+
+    let t_srv = tokio::spawn(async move {
+        let (mut s, _) = target.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let n = s.read(&mut buf).await.unwrap();
+        let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(req_text.starts_with("GET /final "), "got: {req_text}");
+        assert!(!req_text.to_ascii_lowercase().contains("authorization:"));
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+    });
+    let r_srv = tokio::spawn(async move {
+        let (mut s, _) = redirector.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = s.read(&mut buf).await;
+        let resp = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        s.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let mut evs = Vec::new();
+    execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "redir-ok".into(),
+            url: format!("http://127.0.0.1:{redir_port}/start"),
+            method: Some("POST".into()),
+            headers: Some(vec![
+                ("Authorization".into(), "Bearer s".into()),
+                ("Content-Type".into(), "application/json".into()),
+            ]),
+            body_base64: Some(base64::engine::general_purpose::STANDARD.encode(b"{}")),
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| {
+            evs.push(ev);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    t_srv.await.unwrap();
+    r_srv.await.unwrap();
+    assert!(matches!(evs.last(), Some(SafeHttpStreamEvent::End)));
+
+    // 2) Redirect loop > MAX_REDIRECT_HOPS
+    let loop_srv_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let loop_port = loop_srv_listener.local_addr().unwrap().port();
+    let loop_srv = tokio::spawn(async move {
+        for _ in 0..=MAX_REDIRECT_HOPS {
+            let (mut s, _) = loop_srv_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "loop".into(),
+            url: format!("http://127.0.0.1:{loop_port}/again"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    loop_srv.await.unwrap();
+    assert!(err.contains("Too many redirects"), "got: {err}");
+
+    // 3) Non-UTF8 Location header
+    let bad_loc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_loc_port = bad_loc.local_addr().unwrap().port();
+    let bad_loc_srv = tokio::spawn(async move {
+        let (mut s, _) = bad_loc.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 301 Moved Permanently\r\nLocation: /\xff\xfe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "nonutf8".into(),
+            url: format!("http://127.0.0.1:{bad_loc_port}/x"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    bad_loc_srv.await.unwrap();
+    assert!(err.contains("non-UTF8 redirect Location"), "got: {err}");
+
+    // 4) Invalid redirect Location
+    let inv_loc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let inv_loc_port = inv_loc.local_addr().unwrap().port();
+    let inv_loc_srv = tokio::spawn(async move {
+        let (mut s, _) = inv_loc.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 303 See Other\r\nLocation: http://[::invalid\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "invloc".into(),
+            url: format!("http://127.0.0.1:{inv_loc_port}/x"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    inv_loc_srv.await.unwrap();
+    assert!(err.contains("Invalid redirect Location"), "got: {err}");
+
+    // 5) Emit error stops streaming
+    let emit_err_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let emit_err_port = emit_err_l.local_addr().unwrap().port();
+    let emit_srv = tokio::spawn(async move {
+        let (mut s, _) = emit_err_l.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+            .await
+            .unwrap();
+    });
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "emit-err".into(),
+            url: format!("http://127.0.0.1:{emit_err_port}/x"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Err("channel dead".into()),
+    )
+    .await
+    .unwrap_err();
+    emit_srv.await.unwrap();
+    assert_eq!(err, "channel dead");
+
+    // 6) Truncated body produces read error
+    let trunc_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trunc_port = trunc_l.local_addr().unwrap().port();
+    let trunc_srv = tokio::spawn(async move {
+        let (mut s, _) = trunc_l.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc")
+            .await
+            .unwrap();
+        let _ = s.shutdown().await;
+    });
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "trunc".into(),
+            url: format!("http://127.0.0.1:{trunc_port}/x"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(5_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    trunc_srv.await.unwrap();
+    assert!(
+        err.contains("network error reading response body"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn mock_runtime_ipc_covers_safe_http_fetch_and_cancel() {
+    let _serial = global_test_serial();
+    let _lock_guard = AppLockRestoreGuard(true);
+    let _env = EnvVarGuard::clear(PROXY_ENV_VARS);
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(SafeHttpState::default())
+            .invoke_handler(tauri::generate_handler![safe_http_fetch, safe_http_cancel])
+    });
+
+    // 1) Locked rejection
+    crate::app_lock::__set_unlocked_for_test(false);
+    let locked_err = invoke_ipc_json(
+        &win,
+        "safe_http_fetch",
+        serde_json::json!({
+            "req": {
+                "requestId": "locked-1",
+                "url": "http://127.0.0.1:9/"
+            },
+            "onEvent": "__CHANNEL__:1"
+        }),
+    )
+    .unwrap_err();
+    assert!(!locked_err.is_null());
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    // 2) safe_http_cancel returns false when missing
+    let cancelled = invoke_ipc_json(
+        &win,
+        "safe_http_cancel",
+        serde_json::json!({ "requestId": "missing-id" }),
+    )
+    .expect("cancel missing should succeed");
+    assert_eq!(cancelled, serde_json::json!(false));
+
+    // 3) safe_http_fetch error path emits Error event and returns Err
+    let err = invoke_ipc_json(
+        &win,
+        "safe_http_fetch",
+        serde_json::json!({
+            "req": {
+                "requestId": "blocked-1",
+                "url": "http://example.com/blocked"
+            },
+            "onEvent": "__CHANNEL__:2"
+        }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("SEC-02"), "got: {err}");
+
+    // 4) safe_http_fetch against loopback server exercises spawn/send/emit/cleanup
+    let (port, server_thread) = {
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = std_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong",
+                );
+            }
+        });
+        (port, handle)
+    };
+
+    // On MockRuntime, Channel::__CHANNEL__:N invokes a stub callback; whether send succeeds or fails,
+    // the full command lifecycle (spawn, request, headers, emit, cleanup) runs end-to-end.
+    let _res = invoke_ipc_json(
+        &win,
+        "safe_http_fetch",
+        serde_json::json!({
+            "req": {
+                "requestId": "ok-1",
+                "url": format!("http://127.0.0.1:{port}/ping"),
+                "method": "GET",
+                "timeoutMs": 5000
+            },
+            "onEvent": "__CHANNEL__:3"
+        }),
+    );
+    let _ = server_thread.join();
+
+    // 5) safe_http_fetch cancellation via safe_http_cancel hits join_err.is_cancelled()
+    let std_slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow_port = std_slow.local_addr().unwrap().port();
+    let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let slow_srv = std::thread::spawn(move || {
+        use std::io::Read;
+        if let Ok((mut stream, _)) = std_slow.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = accepted_tx.send(());
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+        }
+    });
+    let win_clone = win.clone();
+    let fetch_thread = std::thread::spawn(move || {
+        invoke_ipc_json(
+            &win_clone,
+            "safe_http_fetch",
+            serde_json::json!({
+                "req": {
+                    "requestId": "cancel-me",
+                    "url": format!("http://127.0.0.1:{slow_port}/slow"),
+                    "method": "GET",
+                    "timeoutMs": 10000
+                },
+                "onEvent": "__CHANNEL__:4"
+            }),
+        )
+    });
+    let _ = accepted_rx.recv_timeout(std::time::Duration::from_secs(3));
+    let cancel_res = invoke_ipc_json(
+        &win,
+        "safe_http_cancel",
+        serde_json::json!({ "requestId": "cancel-me" }),
+    )
+    .expect("cancel call should succeed");
+    assert_eq!(cancel_res, serde_json::json!(true));
+    let fetch_res = fetch_thread.join().unwrap();
+    let _ = release_tx.send(());
+    let _ = slow_srv.join();
+    let fetch_err = fetch_res.unwrap_err().to_string();
+    assert!(
+        fetch_err.contains("AbortError: request cancelled"),
+        "expected cancelled error, got: {fetch_err}"
+    );
+}

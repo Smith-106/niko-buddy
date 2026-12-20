@@ -20,6 +20,7 @@ use zip::{AesMode, ZipWriter};
 
 use crate::canon::commands::CanonCommandState;
 use crate::commands::backup::BackupProgressPayload;
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 use super::export_restore::{
     compare_container_checksum, replace_staged_components_with_rename, stage_verified_archive,
@@ -97,14 +98,23 @@ pub(super) fn emit_canon_progress(
     total: usize,
     message: &str,
 ) {
+    emit_canon_progress_for(app, operation, stage, current, total, message);
+}
+
+pub(super) fn emit_canon_progress_for<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
+    operation: &str,
+    stage: &str,
+    current: usize,
+    total: usize,
+    message: &str,
+) {
     let Some(app) = app else {
         return;
     };
     let now = std::time::Instant::now();
-    let mut guard = LAST_CANON_PROGRESS_EMIT
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard =
+        lock_recover(LAST_CANON_PROGRESS_EMIT.get_or_init(|| std::sync::Mutex::new(None)));
     let should_emit = current <= 1
         || total == 0
         || current >= total
@@ -157,13 +167,12 @@ fn copy_and_hash_buffered<W: Write>(
         if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             return Err(BACKUP_CANCELLED_ERR.to_string());
         }
-        let n = std::io::Read::read(file, &mut buf).map_err(|e| err_ctx("读取源文件失败", e))?;
+        let n = std::io::Read::read(file, &mut buf).ctx("读取源文件失败")?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        sink.write_all(&buf[..n])
-            .map_err(|e| err_ctx("写入 zip 失败", e))?;
+        sink.write_all(&buf[..n]).ctx("写入 zip 失败")?;
         len += n as u64;
         if len > crate::commands::backup::MAX_BACKUP_ENTRY_BYTES {
             return Err(format!(
@@ -176,8 +185,8 @@ fn copy_and_hash_buffered<W: Write>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_entries_and_manifest(
-    app: Option<&AppHandle>,
+fn pack_entries_and_manifest<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
     operation: &str,
     project_name: &str,
     roots: &ComponentRoots,
@@ -214,15 +223,14 @@ fn pack_entries_and_manifest(
         let (len, file_hex) = if super::export_restore::canon_entry_sanitize_kind(name).is_some() {
             let sanitized = super::export_restore::read_and_sanitize_canon_entry(name, path)?;
             zip.start_file(name, opts)
-                .map_err(|e| err_ctx(format!("创建 zip 条目 {name} 失败").as_str(), e))?;
+                .ctx(&format!("创建 zip 条目 {name} 失败"))?;
             zip.write_all(&sanitized)
-                .map_err(|e| err_ctx(format!("写入脱敏 zip 条目 {name} 失败").as_str(), e))?;
+                .ctx(&format!("写入脱敏 zip 条目 {name} 失败"))?;
             (sanitized.len() as u64, hex(&Sha256::digest(&sanitized)))
         } else {
-            let mut src = fs::File::open(path)
-                .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
+            let mut src = fs::File::open(path).ctx(&format!("打开 {} 失败", path.display()))?;
             zip.start_file(name, opts)
-                .map_err(|e| err_ctx(format!("创建 zip 条目 {name} 失败").as_str(), e))?;
+                .ctx(&format!("创建 zip 条目 {name} 失败"))?;
             copy_and_hash_buffered(&mut src, &mut zip, cancel)?
         };
         total_bytes = total_bytes.saturating_add(len);
@@ -240,7 +248,7 @@ fn pack_entries_and_manifest(
         digest.update(file_hex.as_bytes());
         digest.update(b"\n");
         packed += 1;
-        emit_canon_progress(app, operation, "pack", packed as usize, entries.len(), name);
+        emit_canon_progress_for(app, operation, "pack", packed as usize, entries.len(), name);
     }
 
     if is_cancelled() {
@@ -266,20 +274,17 @@ fn pack_entries_and_manifest(
         file_count: packed,
         content_sha256: hex(&digest.finalize()),
     };
-    let manifest_json =
-        serde_json::to_string_pretty(&manifest).map_err(|e| err_ctx("序列化 manifest 失败", e))?;
+    let manifest_json = serde_json::to_string_pretty(&manifest).ctx("序列化 manifest 失败")?;
     zip.start_file(MANIFEST_ENTRY, opts)
-        .map_err(|e| err_ctx("写入 manifest 失败", e))?;
+        .ctx("写入 manifest 失败")?;
     zip.write_all(manifest_json.as_bytes())
-        .map_err(|e| err_ctx("写入 manifest 失败", e))?;
+        .ctx("写入 manifest 失败")?;
     let raw_file = zip
         .finish()
-        .map_err(|e| err_ctx("完成 zip 写入失败", e))?
+        .ctx("完成 zip 写入失败")?
         .into_inner()
         .map_err(|e| err_ctx("刷新 zip 写入缓冲失败", e.into_error()))?;
-    raw_file
-        .sync_all()
-        .map_err(|e| err_ctx("同步备份文件到磁盘失败", e))?;
+    raw_file.sync_all().ctx("同步备份文件到磁盘失败")?;
     Ok(packed)
 }
 
@@ -296,10 +301,10 @@ fn finalize_packed_zip(
     }
     let total_size = fs::metadata(&staged.path)
         .map(|m| m.len())
-        .map_err(|e| err_ctx("读取备份文件大小失败", e))?;
+        .ctx("读取备份文件大小失败")?;
     staged
         .commit(output_zip, |from, to| fs::rename(from, to))
-        .map_err(|e| format!("原子提交备份文件 {} 失败: {e}", output_zip.display()))?;
+        .ctx(&format!("原子提交备份文件 {} 失败", output_zip.display()))?;
     write_checksum_sidecar(output_zip, &checksum_hex)?;
 
     Ok(PackOutcome {
@@ -313,8 +318,8 @@ fn finalize_packed_zip(
 /// 把项目全量 7 组件打成 v2 zip + 写 `.sha256` sidecar（支持 64 KiB 粒度轮询取消；原子写暂存文件不破坏既有目标）。
 ///
 /// 被 export / restore 前置自动备份 / auto_backup 三方复用。
-fn pack_project_with_cancel(
-    app: Option<&AppHandle>,
+fn pack_project_with_cancel<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
     operation: &str,
     project_path: &Path,
     output_zip: &Path,
@@ -360,7 +365,7 @@ fn pack_project_with_cancel(
     // 原子暂存：写完、刷盘、算 SHA-256 并复查取消后才 rename 覆盖 output_zip；出错/取消自动清理暂存，不损毁既有备份。
     let (staged_file, staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(output_zip, None)
-            .map_err(|e| format!("无法创建备份暂存文件 {}: {e}", output_zip.display()))?;
+            .ctx(&format!("无法创建备份暂存文件 {}", output_zip.display()))?;
     let packed = pack_entries_and_manifest(
         app,
         operation,
@@ -393,7 +398,7 @@ pub(crate) fn write_checksum_sidecar(
         .unwrap_or_else(|| "backup.zip".to_string());
     let payload = format!("{checksum_hex}  {file_name}\n");
     crate::commands::fs::write_atomic_physical_bytes(&sp, payload.as_bytes())
-        .map_err(|e| format!("写入校验和文件 {} 失败: {e}", sp.display()))?;
+        .ctx(&format!("写入校验和文件 {} 失败", sp.display()))?;
     Ok(sp)
 }
 
@@ -442,13 +447,13 @@ pub fn export_project_impl_with_progress(
     app: Option<&AppHandle>,
 ) -> Result<CanonExportResult, String> {
     #[cfg(test)]
-    let _cancel_read = CANCEL_TEST_RWLOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
     export_project_impl_with_cancel(request, app, Some(&CANON_EXPORT_CANCEL))
 }
 
-fn export_project_impl_with_cancel(
+fn export_project_impl_with_cancel<R: tauri::Runtime>(
     request: &CanonExportRequest,
-    app: Option<&AppHandle>,
+    app: Option<&AppHandle<R>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<CanonExportResult, String> {
     let project = Path::new(&request.project_path);
@@ -466,7 +471,7 @@ fn export_project_impl_with_cancel(
     }
     let output = Path::new(&request.output_zip_path);
     if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent).map_err(|e| err_ctx("创建输出目录失败", e))?;
+        fs::create_dir_all(parent).ctx("创建输出目录失败")?;
     }
     let pass = normalize_pass(&request.passphrase);
     let project_name = project
@@ -672,9 +677,14 @@ enum PreRestoreBackup {
     Abort(CanonRestoreResult),
 }
 
+fn as_wry_app<R: tauri::Runtime>(app: Option<&AppHandle<R>>) -> Option<&AppHandle> {
+    let handle = app?;
+    (handle as &dyn std::any::Any).downcast_ref::<AppHandle>()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn auto_backup_before_restore(
-    app: Option<&AppHandle>,
+fn auto_backup_before_restore<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
     project: &Path,
     staging: &Path,
     auto_dir: &Path,
@@ -700,7 +710,7 @@ fn auto_backup_before_restore(
             manifest_version,
         )));
     }
-    fs::create_dir_all(auto_dir).map_err(|e| err_ctx("创建自动备份目录失败", e))?;
+    fs::create_dir_all(auto_dir).ctx("创建自动备份目录失败")?;
     let auto_zip = auto_dir.join(format!("pre-restore-{stamp}.zip"));
     let current_name = project
         .file_name()
@@ -747,6 +757,13 @@ pub fn restore_project_impl_with_progress(
     request: &CanonRestoreRequest,
     app: Option<&AppHandle>,
 ) -> Result<CanonRestoreResult, String> {
+    restore_project_impl_with_app(request, app)
+}
+
+fn restore_project_impl_with_app<R: tauri::Runtime>(
+    request: &CanonRestoreRequest,
+    app: Option<&AppHandle<R>>,
+) -> Result<CanonRestoreResult, String> {
     let project = Path::new(&request.project_path);
     let zip_path = Path::new(&request.zip_path);
     let pass = normalize_pass(&request.passphrase);
@@ -772,7 +789,7 @@ pub fn restore_project_impl_with_progress(
     let mut container_verified: Option<bool> = None;
     let staged = match stage_verified_archive(
         &StageArchiveParams {
-            app,
+            app: as_wry_app(app),
             operation: "canon_restore",
             zip_path,
             staging_root: &staging,
@@ -884,13 +901,13 @@ pub fn auto_backup_impl_with_progress(
     app: Option<&AppHandle>,
 ) -> Result<CanonAutoBackupResult, String> {
     #[cfg(test)]
-    let _cancel_read = CANCEL_TEST_RWLOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
     auto_backup_impl_with_cancel(request, app, Some(&CANON_EXPORT_CANCEL))
 }
 
-fn auto_backup_impl_with_cancel(
+fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
     request: &CanonAutoBackupRequest,
-    app: Option<&AppHandle>,
+    app: Option<&AppHandle<R>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<CanonAutoBackupResult, String> {
     let project = Path::new(&request.project_path);
@@ -942,7 +959,7 @@ fn auto_backup_impl_with_cancel(
             )),
         });
     }
-    fs::create_dir_all(&auto_dir).map_err(|e| err_ctx("创建自动备份目录失败", e))?;
+    fs::create_dir_all(&auto_dir).ctx("创建自动备份目录失败")?;
     let output = auto_dir.join(format!(
         "{}-{}.zip",
         now_stamp(),
@@ -986,10 +1003,8 @@ fn auto_backup_impl_with_cancel(
 // ──────────────────────────────────────────────────────────────────────────
 // 带 CanonCommandState 锁序与缓存失效协调的可测试包装（M2-04 + BLOCKING-2）
 // 全局锁序：T1 (OP_LOCK) → T2 (write_lock) → T4 (FILE_MUTATION_LOCK) → T5 (agent_gate / revisions)
-// ──────────────────────────────────────────────────────────────────────────
-
-pub(crate) async fn canon_export_with_state(
-    app: Option<&AppHandle>,
+pub(crate) async fn canon_export_with_state_for<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
     state: Option<&CanonCommandState>,
     request: CanonExportRequest,
 ) -> Result<CanonExportResult, String> {
@@ -1016,13 +1031,10 @@ pub(crate) async fn canon_export_with_state(
     crate::panic_guard::run_guarded_blocking("canon_export_project", move || {
         // 严格遵守锁序 T1 (OP_LOCK) -> T2 (write_lock) -> T4 (FILE_MUTATION_LOCK) -> T5 (agent_gate)
         let _mutation = crate::commands::fs::lock_file_mutations()?;
-        // BLOCKING-R2-01：放行项目外安全目录与项目内受控导出沙箱 `<project>/backups/exports/*.zip`，
-        // 硬拒绝 `backups/bad.zip`、`backups/auto/...`、`backups/.t34c-...` 与全部项目内数据区。
         assert_canon_export_output_path_safe(
             Path::new(&request.project_path),
             Path::new(&request.output_zip_path),
         )?;
-        // F-001：canon 写入路径也过门；导出产物落盘前记录审计。
         let gate = crate::agent_gate::gate_authorize(
             "writeFile",
             &request.output_zip_path,
@@ -1031,13 +1043,15 @@ pub(crate) async fn canon_export_with_state(
         if !gate.may_proceed() {
             return Err(crate::agent_gate::gate_error(&gate));
         }
-        export_project_impl_with_progress(&request, app_owned.as_ref())
+        #[cfg(test)]
+        let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
+        export_project_impl_with_cancel(&request, app_owned.as_ref(), Some(&CANON_EXPORT_CANCEL))
     })
     .await
 }
 
-pub(crate) async fn canon_restore_with_state(
-    app: Option<&AppHandle>,
+pub(crate) async fn canon_restore_with_state_for<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
     state: Option<&CanonCommandState>,
     request: CanonRestoreRequest,
 ) -> Result<CanonRestoreResult, String> {
@@ -1068,7 +1082,7 @@ pub(crate) async fn canon_restore_with_state(
         if !gate.may_proceed() {
             return Err(crate::agent_gate::gate_error(&gate));
         }
-        restore_project_impl_with_progress(&request, app_owned.as_ref())
+        restore_project_impl_with_app(&request, app_owned.as_ref())
     })
     .await;
     // M2-04：凡恢复触碰过 canon-lancedb 或返回失败（含 Err / success=false），
@@ -1087,8 +1101,8 @@ pub(crate) async fn canon_restore_with_state(
     result
 }
 
-pub(crate) async fn canon_auto_backup_with_state(
-    app: Option<&AppHandle>,
+pub(crate) async fn canon_auto_backup_with_state_for<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
     state: Option<&CanonCommandState>,
     request: CanonAutoBackupRequest,
 ) -> Result<CanonAutoBackupResult, String> {
@@ -1106,39 +1120,38 @@ pub(crate) async fn canon_auto_backup_with_state(
     let app_owned = app.cloned();
     crate::panic_guard::run_guarded_blocking("canon_auto_backup", move || {
         let _mutation = crate::commands::fs::lock_file_mutations()?;
-        auto_backup_impl_with_progress(&request, app_owned.as_ref())
+        #[cfg(test)]
+        let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
+        auto_backup_impl_with_cancel(&request, app_owned.as_ref(), Some(&CANON_EXPORT_CANCEL))
     })
     .await
 }
 
-// ──────────────────────────────────────────────────────────────────────────
 // `#[tauri::command]` 包装（JS 侧 invoke("canon_export_project", { request })）
-// ──────────────────────────────────────────────────────────────────────────
-
 /// 导出项目备份包（zip + SHA-256 sidecar；可选本地 AES-256 口令）。
 #[tauri::command]
-pub async fn canon_export_project(
-    app: tauri::AppHandle,
+pub async fn canon_export_project<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     request: CanonExportRequest,
 ) -> Result<CanonExportResult, String> {
     crate::panic_guard::run_guarded_async("canon_export_project", async move {
         crate::app_lock::require_unlocked_async().await?;
         let state = app.try_state::<CanonCommandState>();
-        canon_export_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+        canon_export_with_state_for(Some(&app), state.as_ref().map(|s| s.inner()), request).await
     })
     .await
 }
 
 /// 从备份包恢复项目（校验通过后原子替换；替换前自动备份现状）。
 #[tauri::command]
-pub async fn canon_restore_project(
-    app: tauri::AppHandle,
+pub async fn canon_restore_project<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     request: CanonRestoreRequest,
 ) -> Result<CanonRestoreResult, String> {
     crate::panic_guard::run_guarded_async("canon_restore_project", async move {
         crate::app_lock::require_unlocked_async().await?;
         let state = app.try_state::<CanonCommandState>();
-        canon_restore_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+        canon_restore_with_state_for(Some(&app), state.as_ref().map(|s| s.inner()), request).await
     })
     .await
 }
@@ -1159,14 +1172,15 @@ pub async fn canon_verify_export(request: CanonVerifyRequest) -> Result<CanonVer
 
 /// supersede / schema 迁移前的自动备份（TS 编排层显式调用）。
 #[tauri::command]
-pub async fn canon_auto_backup(
-    app: tauri::AppHandle,
+pub async fn canon_auto_backup<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     request: CanonAutoBackupRequest,
 ) -> Result<CanonAutoBackupResult, String> {
     crate::panic_guard::run_guarded_async("canon_auto_backup", async move {
         crate::app_lock::require_unlocked_async().await?;
         let state = app.try_state::<CanonCommandState>();
-        canon_auto_backup_with_state(Some(&app), state.as_ref().map(|s| s.inner()), request).await
+        canon_auto_backup_with_state_for(Some(&app), state.as_ref().map(|s| s.inner()), request)
+            .await
     })
     .await
 }

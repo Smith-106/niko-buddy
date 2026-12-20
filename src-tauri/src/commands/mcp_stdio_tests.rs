@@ -717,3 +717,530 @@ async fn spawn_enforces_registry_and_rejects_tampered_4_tuples() {
         "{after_unreg}"
     );
 }
+
+fn create_interactive_echo_script(dir: &Path, base_name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let path = dir.join(format!("{base_name}.cmd"));
+        let script = "@echo off\r\npowershell -NoProfile -Command \"[Console]::Out.WriteLine('{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"method\\\":\\\"notifications/boot\\\"}'); [Console]::Out.Flush(); while ($null -ne ($line = [Console]::In.ReadLine())) { if ($line -like '*\\\"method\\\":\\\"echo\\\"*') { [Console]::Out.WriteLine('{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"result\\\":{\\\"ok\\\":true}}'); [Console]::Out.Flush(); } }\"\r\n";
+        std::fs::write(&path, script).unwrap();
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(base_name);
+        let script = "#!/bin/sh\nprintf '%s\\n' '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/boot\"}'\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"method\":\"echo\"'*) printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}' ;;\n  esac\ndone\n";
+        std::fs::write(&path, script).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+}
+
+struct StdioAppLockGuard(bool);
+
+impl Drop for StdioAppLockGuard {
+    fn drop(&mut self) {
+        crate::app_lock::__set_unlocked_for_test(self.0);
+    }
+}
+
+#[test]
+fn stdio_id_visitors_and_matching_cover_all_arms() {
+    use serde::de::Visitor;
+
+    // StdioJsonRpcId helpers
+    let str_id = StdioJsonRpcId::String("abc".to_string());
+    assert_eq!(str_id.raw_str(), "abc");
+    assert!(!str_id.matches_request_id(""));
+    assert!(str_id.matches_request_id("s:abc"));
+    assert!(str_id.matches_request_id("abc"));
+    assert!(!str_id.matches_request_id("n:abc"));
+
+    let prefixed_num = StdioJsonRpcId::String("n:5".to_string());
+    assert!(prefixed_num.matches_request_id("n:5"));
+    let prefixed_str = StdioJsonRpcId::String("s:5".to_string());
+    assert!(prefixed_str.matches_request_id("s:5"));
+
+    let num_id = StdioJsonRpcId::Number("42".to_string());
+    assert_eq!(num_id.raw_str(), "42");
+    assert!(num_id.matches_request_id("n:42"));
+    assert!(num_id.matches_request_id("42"));
+    assert!(!num_id.matches_request_id("s:42"));
+
+    // extract_stdio_outgoing_jsonrpc_id non-object / missing id
+    assert!(extract_stdio_outgoing_jsonrpc_id("not-json").is_none());
+    assert!(extract_stdio_outgoing_jsonrpc_id(r#"{"method":"ping"}"#).is_none());
+    assert!(extract_stdio_jsonrpc_id(r#"{"id":1,"result":{}}"#).is_some());
+    assert!(extract_stdio_jsonrpc_id(r#"{"id":"x","error":{}}"#).is_some());
+    assert!(extract_stdio_jsonrpc_id(r#"{"id":"x","method":"call","result":{}}"#).is_none());
+
+    // StdioIdValue visitor branches
+    for json in [
+        r#"{"id":"","result":1}"#,
+        r#"{"id":-7,"result":1}"#,
+        r#"{"id":7,"result":1}"#,
+        r#"{"id":0.0,"result":1}"#,
+        r#"{"id":2.0,"result":1}"#,
+        r#"{"id":2.5,"result":1}"#,
+        r#"{"id":true,"result":1}"#,
+        r#"{"id":null,"result":1}"#,
+        r#"{"id":[1,2],"result":1}"#,
+        r#"{"id":{"k":"v"},"result":1}"#,
+        r#"{"id":1,"other":2,"result":1}"#,
+    ] {
+        let _ = extract_stdio_jsonrpc_id(json);
+    }
+
+    // Malformed JSON error propagation
+    assert!(serde_json::from_str::<MinimalStdioId>(r#"{"id":[1}"#).is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>(r#"{"id":{"a":}"#).is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>(r#"{"method":[1}"#).is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>(r#"{"result":[1}"#).is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>(r#"{"error":[1}"#).is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>(r#"{"other":[1}"#).is_err());
+    assert!(serde_json::from_str::<MinimalStdioId>("[]").is_err());
+
+    struct CustomDe {
+        kind: u8,
+    }
+    impl<'de> serde::Deserializer<'de> for CustomDe {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+            match self.kind {
+                0 => v.visit_none(),
+                1 => v.visit_f64(f64::NAN),
+                2 => v.visit_f64(f64::INFINITY),
+                3 => v.visit_bytes(b"bad"),
+                4 => v.visit_i64(-9),
+                _ => v.visit_f64(-0.0),
+            }
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert!(StdioIdValue::deserialize(CustomDe { kind: 0 })
+        .unwrap()
+        .0
+        .is_none());
+    assert!(StdioIdValue::deserialize(CustomDe { kind: 1 })
+        .unwrap()
+        .0
+        .is_none());
+    assert!(StdioIdValue::deserialize(CustomDe { kind: 2 })
+        .unwrap()
+        .0
+        .is_none());
+    assert!(StdioIdValue::deserialize(CustomDe { kind: 3 }).is_err());
+    assert_eq!(
+        StdioIdValue::deserialize(CustomDe { kind: 4 }).unwrap().0,
+        Some(StdioJsonRpcId::Number("-9".to_string()))
+    );
+    assert_eq!(
+        StdioIdValue::deserialize(CustomDe { kind: 5 }).unwrap().0,
+        Some(StdioJsonRpcId::Number("0".to_string()))
+    );
+    assert!(StdioIdKey::deserialize(CustomDe { kind: 3 }).is_err());
+    assert!(MinimalStdioId::deserialize(CustomDe { kind: 3 }).is_err());
+}
+
+#[tokio::test]
+async fn request_cancel_fail_all_pending_and_reader_invalid_utf8_branches() {
+    let state = McpStdioState::default();
+
+    // 1) Validation errors on request_mcp_stdio_payload
+    let err = request_mcp_stdio_payload(&state, 1, "", r#"{"id":1}"#, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("request_id 不能为空"), "{err}");
+
+    let big = "x".repeat(MAX_MCP_STDIO_WRITE_BYTES + 1);
+    let err = request_mcp_stdio_payload(&state, 1, "1", &big, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("载荷体积超过上限"), "{err}");
+
+    let err = request_mcp_stdio_payload(&state, 1, "1", r#"{"method":"ping"}"#, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("缺少有效的 JSON-RPC id"), "{err}");
+
+    let err = request_mcp_stdio_payload(&state, 1, "2", r#"{"id":1,"method":"ping"}"#, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("不一致"), "{err}");
+
+    let err = request_mcp_stdio_payload(&state, 99999, "1", r#"{"id":1,"method":"ping"}"#, None)
+        .await
+        .unwrap_err();
+    assert!(err.contains("未找到进程"), "{err}");
+
+    // 2) cancel_mcp_stdio_request empty / unknown pid
+    assert!(!cancel_mcp_stdio_request(&state, 1, "").await.unwrap());
+    assert!(!cancel_mcp_stdio_request(&state, 99999, "1").await.unwrap());
+
+    // 3) fail_all_pending preserves existing closed_error and notifies waiters
+    let pending = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut guard = lock_recover(&pending);
+        guard.waiters.insert("n:1".to_string(), (1, tx));
+    }
+    fail_all_pending(&pending, "first reason".to_string());
+    assert_eq!(rx.await.unwrap().unwrap_err(), "first reason");
+    fail_all_pending(&pending, "second reason".to_string());
+    assert_eq!(
+        lock_recover(&pending).closed_error.as_deref(),
+        Some("first reason")
+    );
+
+    // 4) PendingStdioWaiterGuard drop removes matching token only
+    let pending2 = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+    let (tx2, _rx2) = oneshot::channel();
+    {
+        let mut guard = lock_recover(&pending2);
+        guard.waiters.insert("n:7".to_string(), (100, tx2));
+    }
+    let _g = PendingStdioWaiterGuard {
+        pending: Arc::clone(&pending2),
+        request_id: Some("n:7".to_string()),
+        token: 100,
+    };
+    drop(_g);
+    assert!(lock_recover(&pending2).waiters.is_empty());
+
+    // 5) Child with emitter + notification_sink + invalid UTF-8 line triggers reader Err branch
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "echo {\"jsonrpc\":\"2.0\",\"method\":\"note\"}"]);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            "printf '{\"jsonrpc\":\"2.0\",\"method\":\"note\"}\\n'; printf '\\377\\n'",
+        ]);
+        c
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = spawn_stderr_capture(child.stderr.take().unwrap());
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel::<String>();
+    let emitted = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let emitted_clone = Arc::clone(&emitted);
+    let emitter: StdioEventEmitter = Arc::new(move |evt, payload| {
+        lock_recover(&emitted_clone).push(format!("{evt}:{payload}"));
+    });
+    let handle = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+        child,
+        tree: None,
+        app: Some(emitter),
+        notification_sink: Some(sink_tx),
+    });
+    let note = tokio::time::timeout(Duration::from_secs(3), sink_rx.recv())
+        .await
+        .expect("note timeout")
+        .expect("note line");
+    assert!(note.contains("note"), "got: {note}");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!lock_recover(&emitted).is_empty());
+
+    // 6) Cancel prefix/ambiguity + killed/closed_error branches on request_mcp_stdio_payload
+    state.children.lock().await.insert(pid, Arc::clone(&handle));
+    {
+        let mut guard = lock_recover(&handle.pending);
+        guard.closed_error = Some("already closed".to_string());
+    }
+    let closed_err =
+        request_mcp_stdio_payload(&state, pid, "1", r#"{"id":1,"method":"ping"}"#, Some(100))
+            .await
+            .unwrap_err();
+    assert_eq!(closed_err, "already closed");
+
+    {
+        let mut guard = lock_recover(&handle.pending);
+        guard.closed_error = None;
+        let (t1, _r1) = oneshot::channel();
+        let (t2, _r2) = oneshot::channel();
+        let (t3, _r3) = oneshot::channel();
+        guard.waiters.insert("n:5".to_string(), (1, t1));
+        guard.waiters.insert("s:5".to_string(), (2, t2));
+        guard.waiters.insert("s:n:9".to_string(), (3, t3));
+    }
+    let amb = cancel_mcp_stdio_request(&state, pid, "5")
+        .await
+        .unwrap_err();
+    assert!(amb.contains("歧义"), "{amb}");
+    assert!(cancel_mcp_stdio_request(&state, pid, "n:9").await.unwrap());
+    assert!(cancel_mcp_stdio_request(&state, pid, "n:5").await.unwrap());
+    assert!(cancel_mcp_stdio_request(&state, pid, "5").await.unwrap());
+
+    handle.killed.store(true, Ordering::SeqCst);
+    let killed_err =
+        request_mcp_stdio_payload(&state, pid, "1", r#"{"id":1,"method":"ping"}"#, Some(100))
+            .await
+            .unwrap_err();
+    assert!(killed_err.contains("进程已终止"), "{killed_err}");
+
+    // stop_sync drains remaining handles cleanly
+    let (tx_stop, rx_stop) = oneshot::channel();
+    {
+        let mut guard = lock_recover(&handle.pending);
+        guard.closed_error = None;
+        guard.waiters.insert("n:8".to_string(), (8, tx_stop));
+    }
+    state.stop_sync();
+    assert!(rx_stop.await.unwrap().is_err());
+    assert!(state.children.lock().await.is_empty());
+}
+
+#[test]
+fn mock_runtime_ipc_covers_all_ten_mcp_stdio_commands() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _serial = global_test_serial();
+    let _lock_guard = StdioAppLockGuard(true);
+    let tmp = RegistryTestDir::new("mock-ipc-stdio");
+    std::fs::create_dir_all(tmp.0.join(".novel/audit")).unwrap();
+    crate::agent_gate::set_gate_project_root(tmp.0.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let (app, win) = build_mock_app(|b| {
+        b.manage(McpStdioState::default())
+            .invoke_handler(tauri::generate_handler![
+                mcp_stdio_register,
+                mcp_stdio_unregister,
+                mcp_stdio_list_registered,
+                mcp_stdio_spawn,
+                mcp_stdio_write,
+                mcp_stdio_request,
+                mcp_stdio_cancel_request,
+                mcp_stdio_read,
+                mcp_stdio_cancel_read,
+                mcp_stdio_kill,
+            ])
+    });
+
+    // 1) Locked rejection path（在当前线程 runtime 下启用 TestLockedAppGuard，避免跨 Tokio worker 丢失 thread-local）
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime");
+        let app_handle = app.handle().clone();
+        rt.block_on(async move {
+            let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+            let err = mcp_stdio_list_registered(app_handle)
+                .await
+                .expect_err("mcp_stdio_list_registered must reject when locked");
+            assert!(err.contains("[app_lock]"), "got: {err}");
+        });
+    }
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    // 2) mcp_stdio_register validation error returns before native dialog
+    let reg_err = invoke_ipc_json(
+        &win,
+        "mcp_stdio_register",
+        serde_json::json!({
+            "options": {
+                "command": "node",
+                "env": { "NODE_OPTIONS": "--inspect" }
+            }
+        }),
+    )
+    .unwrap_err();
+    assert!(reg_err.to_string().contains("禁止覆写"), "got: {reg_err}");
+
+    // 3) List & unregister on empty registry
+    let reg_path = mcp_stdio_registry_path_for(app.handle()).unwrap();
+    if let Some(parent) = reg_path.parent() {
+        let _ = std::fs::remove_file(&reg_path);
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let list_empty = invoke_ipc_json(&win, "mcp_stdio_list_registered", serde_json::json!({}))
+        .expect("list empty");
+    assert!(list_empty.as_array().is_some());
+
+    let unreg_none = invoke_ipc_json(
+        &win,
+        "mcp_stdio_unregister",
+        serde_json::json!({ "tupleSha256": "0000", "options": null }),
+    )
+    .expect("unregister missing");
+    assert_eq!(unreg_none, serde_json::json!(false));
+
+    // 4) Pre-register fake interactive script directly in registry to avoid native dialog
+    let script = create_interactive_echo_script(&tmp.0, "ipc-echo");
+    let opts = McpStdioSpawnOptions {
+        command: script.to_string_lossy().into_owned(),
+        args: Some(vec![]),
+        cwd: Some(tmp.0.to_string_lossy().into_owned()),
+        env: None,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let entry = rt
+        .block_on(register_mcp_stdio_with_confirm(
+            &reg_path,
+            opts.clone(),
+            |_| async { true },
+        ))
+        .expect("pre-register interactive script");
+    drop(rt);
+
+    let listed = invoke_ipc_json(&win, "mcp_stdio_list_registered", serde_json::json!({}))
+        .expect("list registered");
+    assert!(listed.to_string().contains(&entry.tuple_sha256));
+
+    // 5) Spawn via IPC
+    let pid_val = invoke_ipc_json(
+        &win,
+        "mcp_stdio_spawn",
+        serde_json::json!({ "options": {
+            "command": opts.command,
+            "args": opts.args,
+            "cwd": opts.cwd,
+            "env": opts.env
+        }}),
+    )
+    .expect("spawn registered script");
+    let pid = pid_val.as_u64().expect("pid u64") as u32;
+
+    // 6) Read boot notification via IPC
+    let boot = invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": pid, "timeoutMs": 5000 }),
+    )
+    .expect("read boot notification");
+    assert!(
+        boot.to_string().contains("notifications/boot"),
+        "got: {boot}"
+    );
+
+    // 7) Write raw line without trailing newline
+    invoke_ipc_json(
+        &win,
+        "mcp_stdio_write",
+        serde_json::json!({ "pid": pid, "data": r#"{"jsonrpc":"2.0","method":"noop"}"# }),
+    )
+    .expect("write noop");
+
+    // 8) Request echo roundtrip via IPC
+    let resp = invoke_ipc_json(
+        &win,
+        "mcp_stdio_request",
+        serde_json::json!({
+            "pid": pid,
+            "requestId": "1",
+            "data": r#"{"jsonrpc":"2.0","id":1,"method":"echo"}"#,
+            "timeoutMs": 5000
+        }),
+    )
+    .expect("request echo");
+    assert!(
+        resp.as_str().unwrap_or_default().contains("\"ok\":true"),
+        "got: {resp}"
+    );
+
+    // 9) Request timeout + cancel_read + cancel_request
+    let timeout_err = invoke_ipc_json(
+        &win,
+        "mcp_stdio_request",
+        serde_json::json!({
+            "pid": pid,
+            "requestId": "99",
+            "data": r#"{"jsonrpc":"2.0","id":99,"method":"silent"}"#,
+            "timeoutMs": 80
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        timeout_err.to_string().contains("超时"),
+        "got: {timeout_err}"
+    );
+
+    let cancel_req = invoke_ipc_json(
+        &win,
+        "mcp_stdio_cancel_request",
+        serde_json::json!({ "pid": pid, "requestId": "99" }),
+    )
+    .expect("cancel request");
+    assert_eq!(cancel_req, serde_json::json!(false));
+
+    let cancel_read = invoke_ipc_json(
+        &win,
+        "mcp_stdio_cancel_read",
+        serde_json::json!({ "pid": pid }),
+    )
+    .expect("cancel read");
+    assert_eq!(cancel_read, serde_json::json!(true));
+
+    // Read timeout returns null
+    let read_none = invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": pid, "timeoutMs": 50 }),
+    )
+    .expect("read timeout");
+    assert!(read_none.is_null(), "got: {read_none}");
+
+    // 10) Kill + kill nonexistent + cancel_read nonexistent + read nonexistent
+    invoke_ipc_json(&win, "mcp_stdio_kill", serde_json::json!({ "pid": pid })).expect("kill child");
+    invoke_ipc_json(&win, "mcp_stdio_kill", serde_json::json!({ "pid": pid }))
+        .expect("kill already removed");
+    let cancel_read_missing = invoke_ipc_json(
+        &win,
+        "mcp_stdio_cancel_read",
+        serde_json::json!({ "pid": pid }),
+    )
+    .expect("cancel read missing");
+    assert_eq!(cancel_read_missing, serde_json::json!(false));
+    assert!(invoke_ipc_json(
+        &win,
+        "mcp_stdio_read",
+        serde_json::json!({ "pid": pid, "timeoutMs": 50 })
+    )
+    .is_err());
+
+    // Cleanup registry entry created in app_config_dir
+    let unreg_ok = invoke_ipc_json(
+        &win,
+        "mcp_stdio_unregister",
+        serde_json::json!({ "tupleSha256": entry.tuple_sha256, "options": null }),
+    )
+    .expect("unregister entry");
+    assert_eq!(unreg_ok, serde_json::json!(true));
+    let _ = std::fs::remove_file(&reg_path);
+
+    // Exercise McpStdioNotificationPayload derives
+    let n = McpStdioNotificationPayload {
+        pid: 7,
+        line: "hi".to_string(),
+    };
+    let n2 = n.clone();
+    assert!(format!("{n2:?}").contains("hi"));
+    assert!(serde_json::to_string(&n2).unwrap().contains("\"pid\":7"));
+}

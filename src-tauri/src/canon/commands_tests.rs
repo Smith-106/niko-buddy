@@ -1904,3 +1904,503 @@ fn project_search_cache_evicts_only_lru_entry_on_capacity() {
     assert_eq!(cache.get(&k1_v2).unwrap()[0].id, "h1-v2");
     assert_eq!(cache.get(&k3).unwrap()[0].id, "h3");
 }
+
+#[test]
+fn normalize_project_key_covers_empty_whitespace_and_drive_roots() {
+    assert_eq!(normalize_project_key(""), "");
+    assert_eq!(normalize_project_key("   \t  "), "");
+    assert_eq!(normalize_project_key("/"), "/");
+    assert_eq!(normalize_project_key("///"), "/");
+    #[cfg(windows)]
+    {
+        assert_eq!(normalize_project_key("C:/"), "c:/");
+        assert_eq!(normalize_project_key(r"C:\"), "c:/");
+        assert_eq!(normalize_project_key(r"\\?\C:\\"), "c:/");
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(normalize_project_key("C:/"), "C:/");
+        assert_eq!(normalize_project_key("C:\\"), "C:/");
+        assert_eq!(normalize_project_key("//?/C://"), "C:/");
+    }
+}
+
+#[test]
+fn evict_lru_and_project_search_cache_cover_tie_breakers_and_edge_branches() {
+    // 1) evict_lru_map_entry：同 seq 字典序 tie-break + 全不可淘汰返回 None。
+    let mut m: HashMap<String, (u64, bool)> = HashMap::new();
+    m.insert("b".to_string(), (1, true));
+    m.insert("a".to_string(), (1, true));
+    let victim = evict_lru_map_entry(&mut m, 2, "c", |&(seq, _)| seq, |&(_, ok)| ok);
+    assert_eq!(victim.as_deref(), Some("a"));
+    m.insert("a".to_string(), (1, false));
+    m.insert("b".to_string(), (1, false));
+    assert_eq!(
+        evict_lru_map_entry(&mut m, 2, "c", |&(seq, _)| seq, |&(_, ok)| ok),
+        None
+    );
+
+    // 2) ProjectSearchCache::put 同 seq 字典序 tie-break + get 缺 slot / revision 不一致分支。
+    let make_key = |q: &str, rev: u64| CacheKey {
+        filter_canonical: q.to_string(),
+        at_chapter: Some(1),
+        canon_revision: rev,
+    };
+    let make_hit = |id: &str| {
+        vec![CanonSearchHit {
+            id: id.to_string(),
+            kind: "entity".to_string(),
+            entity_type: "character".to_string(),
+            title: id.to_string(),
+            snippet: String::new(),
+            reference_chapter: Some(1),
+            score: 1.0,
+        }]
+    };
+    let mut cache = ProjectSearchCache::with_capacity(2);
+    let ka = make_key("alpha", 1);
+    let kb = make_key("beta", 1);
+    let kc = make_key("gamma", 1);
+    cache.put(ka.clone(), Vec::new(), make_hit("ha"));
+    cache.put(kb.clone(), Vec::new(), make_hit("hb"));
+    for entry in cache.hits_by_key.values_mut() {
+        entry.1 = 5;
+    }
+    cache.put(kc.clone(), Vec::new(), make_hit("hc"));
+    assert!(!cache
+        .hits_by_key
+        .contains_key(&("alpha".to_string(), Some(1))));
+    assert!(cache
+        .hits_by_key
+        .contains_key(&("beta".to_string(), Some(1))));
+
+    // 手动制造 hits_by_key 缺失与 revision 不一致。
+    cache.hits_by_key.remove(&("beta".to_string(), Some(1)));
+    assert!(cache.get(&kb).is_none());
+    if let Some(entry) = cache.hits_by_key.get_mut(&("gamma".to_string(), Some(1))) {
+        entry.0 = 99;
+    }
+    assert!(cache.get(&kc).is_none());
+}
+
+#[tokio::test]
+async fn canon_command_state_compaction_flags_factories_and_eviction_edges() {
+    let state = CanonCommandState::default();
+    assert!(!state.record_writes_and_should_compact("/tmp/zero-delta", 0));
+
+    // try_acquire_compaction_flag：首次成功，重复返回 None，超上限淘汰空闲标志但保留在途标志。
+    let p0_flag = state
+        .try_acquire_compaction_flag("/tmp/compact-00")
+        .expect("first acquire");
+    assert!(state
+        .try_acquire_compaction_flag("/tmp/compact-00")
+        .is_none());
+    for i in 1..MAX_CANON_STATE_PROJECTS {
+        let pid = format!("/tmp/compact-{i:02}");
+        let f = state.try_acquire_compaction_flag(&pid).expect("acquire");
+        if i % 2 == 1 {
+            f.store(false, Ordering::Release);
+        }
+    }
+    let extra = state
+        .try_acquire_compaction_flag("/tmp/compact-extra")
+        .expect("evict idle and acquire");
+    assert!(extra.load(Ordering::Acquire));
+    // invalidate_project：空闲标志移除，在途标志保留。
+    let idle_pid = "/tmp/compact-idle-invalidate";
+    let idle_flag = state.try_acquire_compaction_flag(idle_pid).unwrap();
+    idle_flag.store(false, Ordering::Release);
+    state.invalidate_project(idle_pid);
+    assert!(!state
+        .lock_compacting()
+        .contains_key(&normalize_project_key(idle_pid)));
+    state.invalidate_project("/tmp/compact-00");
+    assert!(state
+        .lock_compacting()
+        .contains_key(&normalize_project_key("/tmp/compact-00")));
+    p0_flag.store(false, Ordering::Release);
+
+    // evict_loaded_and_revisions：仅 revs 超限时触发独立淘汰循环。
+    let mut loaded = HashMap::new();
+    let mut revs = HashMap::new();
+    for i in 0..MAX_CANON_STATE_PROJECTS {
+        revs.insert(format!("/tmp/rev-{i:02}"), (i as u64, i as u64));
+    }
+    CanonCommandState::evict_loaded_and_revisions(&mut loaded, &mut revs, "/tmp/rev-new");
+    assert_eq!(revs.len(), MAX_CANON_STATE_PROJECTS - 1);
+
+    // bump_revision 超上限淘汰循环。
+    for i in 0..(MAX_CANON_STATE_PROJECTS + 2) {
+        let _ = state.bump_revision(&format!("/tmp/bump-{i:02}"));
+    }
+
+    // poisoned query_caches + compacting 恢复。
+    let poison_state = Arc::new(CanonCommandState::default());
+    let bg = Arc::clone(&poison_state);
+    let _ = std::thread::spawn(move || {
+        let _qc = bg.query_caches.lock().unwrap();
+        let _cp = bg.compacting.lock().unwrap();
+        panic!("poison query_caches and compacting");
+    })
+    .join();
+    assert!(poison_state.query_caches.is_poisoned());
+    assert!(poison_state.compacting.is_poisoned());
+    poison_state.invalidate_project("/tmp/poison-qc");
+
+    // 自定义 backend_factory / invalidator 与 lazy_load_revision 命中已加载分支。
+    let backend = Arc::new(crate::canon::backend::InMemoryCanonBackend::new());
+    let backend_for_factory = Arc::clone(&backend);
+    let factory: crate::canon::backend::CanonBackendFactory = Arc::new(move |_pid| {
+        let b = Arc::clone(&backend_for_factory);
+        Box::pin(async move { Ok(b as Arc<dyn CanonStorageBackend>) })
+    });
+    let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let inv_counter = Arc::clone(&invalidations);
+    let invalidator: crate::canon::backend::CanonBackendInvalidator = Arc::new(move |_pid| {
+        inv_counter.fetch_add(1, Ordering::Relaxed);
+    });
+    let custom_state =
+        CanonCommandState::with_backend_factory_and_invalidator(Arc::clone(&factory), invalidator);
+    let opened = custom_state.open_backend("/tmp/custom-proj").await.unwrap();
+    assert_eq!(opened.backend_name(), "in_memory");
+    custom_state
+        .lazy_load_revision("/tmp/custom-proj", opened.as_ref())
+        .await
+        .unwrap();
+    // 第二次命中已加载快路径。
+    custom_state
+        .lazy_load_revision("/tmp/custom-proj", opened.as_ref())
+        .await
+        .unwrap();
+    custom_state.invalidate_project("/tmp/custom-proj");
+    assert_eq!(invalidations.load(Ordering::Relaxed), 1);
+
+    let factory_only = CanonCommandState::with_backend_factory(factory);
+    factory_only.invalidate_project("/tmp/factory-only-proj");
+}
+
+#[test]
+fn ipc_all_12_canon_commands_roundtrip_and_enforce_app_lock() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+    use tauri::Manager;
+
+    let _serial = global_test_serial();
+    let dir = tmp_project();
+    let pid = dir.to_string_lossy().to_string();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&dir).expect("grant temp canon project");
+
+    let backend = Arc::new(crate::canon::backend::InMemoryCanonBackend::new());
+    let factory_backend = Arc::clone(&backend);
+    let factory: crate::canon::backend::CanonBackendFactory = Arc::new(move |_pid| {
+        let b = Arc::clone(&factory_backend);
+        Box::pin(async move { Ok(b as Arc<dyn CanonStorageBackend>) })
+    });
+    let invalidator: crate::canon::backend::CanonBackendInvalidator = Arc::new(|_pid| {});
+    let managed_state =
+        CanonCommandState::with_backend_factory_and_invalidator(factory, invalidator);
+
+    let (app, win) = build_mock_app(|b| {
+        b.manage(managed_state)
+            .invoke_handler(tauri::generate_handler![
+                canon_upsert_entities,
+                canon_query,
+                canon_query_batch,
+                canon_facts_known_by,
+                canon_ingest_episode,
+                canon_supersede_edges,
+                canon_query_episodes,
+                canon_get_revision,
+                canon_save_divergence_trace,
+                canon_load_divergence_trace,
+                canon_search,
+                canon_rerank_local,
+            ])
+    });
+
+    // 1) 全 12 个 IPC 命令端到端调用。
+    let ent = CanonEntity::new("ent-1", "character", "林渊", 1);
+    let upsert_res = invoke_ipc_json(
+        &win,
+        "canon_upsert_entities",
+        serde_json::json!({
+            "projectId": pid,
+            "entities": [ent],
+        }),
+    )
+    .expect("canon_upsert_entities ipc");
+    assert_eq!(upsert_res["upserted"], 1);
+
+    let ep = CanonEpisode::new("ep-1", 1, "ent-1", "dig-ep-1");
+    let ingest_res = invoke_ipc_json(
+        &win,
+        "canon_ingest_episode",
+        serde_json::json!({
+            "projectId": pid,
+            "episode": ep,
+        }),
+    )
+    .expect("canon_ingest_episode ipc");
+    assert_eq!(ingest_res["inserted"], true);
+
+    let mut new_edge = edge("e-ipc-1", Some(1), None, &["ent-1"]);
+    new_edge.source_id = "ent-1".into();
+    new_edge.target_id = "ent-2".into();
+    new_edge.predicate = "holds".into();
+    let sup_req = SupersedeRequest {
+        old_edge_ids: vec![],
+        cap_chapter: 1,
+        new_edges: vec![new_edge],
+        caused_by: None,
+    };
+    let sup_res = invoke_ipc_json(
+        &win,
+        "canon_supersede_edges",
+        serde_json::json!({
+            "projectId": pid,
+            "request": sup_req,
+        }),
+    )
+    .expect("canon_supersede_edges ipc");
+    assert_eq!(sup_res["result"]["inserted"], 1);
+
+    let query_res = invoke_ipc_json(
+        &win,
+        "canon_query",
+        serde_json::json!({
+            "projectId": pid,
+            "filter": CanonEdgeFilter::default(),
+        }),
+    )
+    .expect("canon_query ipc");
+    assert_eq!(query_res["total"], 1);
+
+    let batch_res = invoke_ipc_json(
+        &win,
+        "canon_query_batch",
+        serde_json::json!({
+            "projectId": pid,
+            "filters": [CanonEdgeFilter::default()],
+        }),
+    )
+    .expect("canon_query_batch ipc");
+    assert_eq!(batch_res["results"].as_array().unwrap().len(), 1);
+
+    let pov_res = invoke_ipc_json(
+        &win,
+        "canon_facts_known_by",
+        serde_json::json!({
+            "projectId": pid,
+            "pov": "ent-1",
+            "atChapter": 1,
+            "includeInvalidated": false,
+            "offset": 0,
+            "limit": 10,
+        }),
+    )
+    .expect("canon_facts_known_by ipc");
+    assert_eq!(pov_res["edges"].as_array().unwrap().len(), 1);
+
+    let eps_res = invoke_ipc_json(
+        &win,
+        "canon_query_episodes",
+        serde_json::json!({
+            "projectId": pid,
+            "chapterNumber": 1,
+            "offset": 0,
+            "limit": 10,
+        }),
+    )
+    .expect("canon_query_episodes ipc");
+    assert_eq!(eps_res["total"], 1);
+
+    let rev_res = invoke_ipc_json(
+        &win,
+        "canon_get_revision",
+        serde_json::json!({ "projectId": pid }),
+    )
+    .expect("canon_get_revision ipc");
+    assert!(rev_res["max_revision"].as_u64().unwrap() >= 2);
+
+    invoke_ipc_json(
+        &win,
+        "canon_save_divergence_trace",
+        serde_json::json!({
+            "projectId": pid,
+            "traceJson": "{\"ok\":true}",
+        }),
+    )
+    .expect("canon_save_divergence_trace ipc");
+
+    let trace_res = invoke_ipc_json(
+        &win,
+        "canon_load_divergence_trace",
+        serde_json::json!({ "projectId": pid }),
+    )
+    .expect("canon_load_divergence_trace ipc");
+    assert_eq!(trace_res.as_str(), Some("{\"ok\":true}"));
+
+    let search_res = invoke_ipc_json(
+        &win,
+        "canon_search",
+        serde_json::json!({
+            "projectId": pid,
+            "query": "林渊",
+            "entityType": null,
+            "chapterMin": null,
+            "chapterMax": null,
+            "limit": 5,
+            "budgetMs": 500,
+            "queryEmbedding": null,
+            "povCharacter": "ent-1",
+        }),
+    )
+    .expect("canon_search ipc");
+    assert!(search_res["hits"].is_array());
+
+    let rerank_res = invoke_ipc_json(
+        &win,
+        "canon_rerank_local",
+        serde_json::json!({
+            "query": "玄铁钥匙",
+            "candidates": [{
+                "id": "c1",
+                "title": "线索",
+                "snippet": "暗格里藏着玄铁钥匙。",
+                "source": null,
+                "path": null,
+                "embedding": null
+            }],
+            "queryEmbedding": null,
+            "modelPath": "   ",
+            "timeoutMs": 2000,
+            "localFilesOnly": true
+        }),
+    )
+    .expect("canon_rerank_local ipc");
+    assert_eq!(rerank_res["ordered_ids"], serde_json::json!(["c1"]));
+
+    // 2) 锁定状态下全部 12 个命令必须被 app_lock 拒绝。
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+    let state_ref = app.state::<CanonCommandState>();
+    let pid_locked = pid.clone();
+    rt.block_on(async move {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        for (name, res) in [
+            (
+                "canon_upsert_entities",
+                canon_upsert_entities(state_ref.clone(), pid_locked.clone(), vec![])
+                    .await
+                    .err(),
+            ),
+            (
+                "canon_query",
+                canon_query(
+                    state_ref.clone(),
+                    pid_locked.clone(),
+                    CanonEdgeFilter::default(),
+                )
+                .await
+                .err(),
+            ),
+            (
+                "canon_query_batch",
+                canon_query_batch(state_ref.clone(), pid_locked.clone(), vec![])
+                    .await
+                    .err(),
+            ),
+            (
+                "canon_facts_known_by",
+                canon_facts_known_by(
+                    state_ref.clone(),
+                    pid_locked.clone(),
+                    "ent-1".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .err(),
+            ),
+            (
+                "canon_ingest_episode",
+                canon_ingest_episode(
+                    state_ref.clone(),
+                    pid_locked.clone(),
+                    CanonEpisode::new("ep-lock", 1, "ent-1", "d"),
+                )
+                .await
+                .err(),
+            ),
+            (
+                "canon_supersede_edges",
+                canon_supersede_edges(
+                    state_ref.clone(),
+                    pid_locked.clone(),
+                    SupersedeRequest {
+                        old_edge_ids: vec![],
+                        cap_chapter: 1,
+                        new_edges: vec![],
+                        caused_by: None,
+                    },
+                )
+                .await
+                .err(),
+            ),
+            (
+                "canon_query_episodes",
+                canon_query_episodes(state_ref.clone(), pid_locked.clone(), 1, None, None)
+                    .await
+                    .err(),
+            ),
+            (
+                "canon_get_revision",
+                canon_get_revision(state_ref.clone(), pid_locked.clone())
+                    .await
+                    .err(),
+            ),
+            (
+                "canon_save_divergence_trace",
+                canon_save_divergence_trace(state_ref.clone(), pid_locked.clone(), "{}".into())
+                    .await
+                    .err(),
+            ),
+            (
+                "canon_load_divergence_trace",
+                canon_load_divergence_trace(state_ref.clone(), pid_locked.clone())
+                    .await
+                    .err(),
+            ),
+            (
+                "canon_search",
+                canon_search(
+                    state_ref,
+                    pid_locked,
+                    "q".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .err(),
+            ),
+            (
+                "canon_rerank_local",
+                canon_rerank_local("q".into(), vec![], None, None, None, None)
+                    .await
+                    .err(),
+            ),
+        ] {
+            let msg = res.unwrap_or_else(|| panic!("{name} must reject when locked"));
+            assert!(msg.contains("[app_lock]"), "{name} got: {msg}");
+        }
+    });
+}

@@ -5,7 +5,6 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::Manager;
 
 #[cfg(not(windows))]
 use super::mcp_stdio::resolve_unix_executable;
@@ -101,16 +100,6 @@ fn lock_registry_file() -> std::sync::MutexGuard<'static, ()> {
         log::error!("[mcp_stdio] REGISTRY_FILE_LOCK poisoned; recovering");
         poisoned.into_inner()
     })
-}
-
-pub(super) fn mcp_stdio_registry_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| format!("MCP 登记表路径解析失败：{e}"))?;
-    Ok(dir
-        .join(MCP_STDIO_INTERNAL_DIR)
-        .join(MCP_STDIO_REGISTRY_FILE))
 }
 
 pub(super) fn normalize_optional_cwd(cwd: Option<&str>) -> Option<String> {

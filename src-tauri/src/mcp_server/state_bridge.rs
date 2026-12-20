@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
+use crate::err_ctx::lock_recover;
+
 /// Rust → WebView 的请求事件名（与 `src/lib/mcp/state-bridge.ts` 必须一致）。
 pub const REQUEST_EVENT: &str = "mcp:state-request";
 /// 桥请求默认超时（15 秒）。
@@ -240,10 +242,7 @@ impl StateBridgeState {
     /// 前端回传响应。返回 `true` 表示该 `id` 确实在等（迟到/重复响应返回 `false`）。
     pub fn resolve(&self, id: &str, outcome: BridgeOutcome) -> bool {
         let sender = {
-            let mut guard = match self.pending.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut guard = lock_recover(&self.pending);
             guard.remove(id)
         };
         match sender {
@@ -264,10 +263,7 @@ impl StateBridgeState {
         let op = query.op.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
-            let mut guard = match self.pending.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut guard = lock_recover(&self.pending);
             if guard.len() >= MAX_PENDING_BRIDGE_REQUESTS {
                 return Err(format!(
                     "状态桥待决请求已满（上限 {MAX_PENDING_BRIDGE_REQUESTS}，op={op}），拒绝新请求"
@@ -312,40 +308,50 @@ impl StateBridgeState {
 
     /// 从待决表里移除（超时/取消后的清理，避免 id 泄漏）。
     fn forget(&self, id: &str) {
-        let mut guard = match self.pending.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = lock_recover(&self.pending);
         guard.remove(id);
     }
 
     /// 当前待决请求数（测试与诊断用）。
     pub fn pending_count(&self) -> usize {
-        match self.pending.lock() {
-            Ok(g) => g.len(),
-            Err(poisoned) => poisoned.into_inner().len(),
-        }
+        lock_recover(&self.pending).len()
     }
 }
 
-/// 发起一次请求（生产入口）。
-pub async fn request(
-    app: &AppHandle,
+/// 运行时无关的状态桥事件发射钩子（供 `Wry`、`MockRuntime` 与无头单测共用）。
+pub type BridgeEmitter = Arc<dyn Fn(&str, Value) -> Result<(), String> + Send + Sync>;
+
+/// 经运行时无关的事件发射钩子发起一次状态桥请求。
+pub async fn request_with_emitter(
+    emitter: BridgeEmitter,
     bridge: &StateBridgeState,
     query: StateQuery,
 ) -> Result<Value, String> {
-    let app = app.clone();
     bridge
         .request_with(
             move |payload| {
-                app.emit(REQUEST_EVENT, payload).map_err(|e| {
-                    log::warn!("[mcp_server] emit {REQUEST_EVENT} failed: {e}");
-                    e.to_string()
-                })
+                let value = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
+                emitter(REQUEST_EVENT, value)
             },
             query,
         )
         .await
+}
+
+/// 发起一次请求（生产入口，泛化支持 `Wry` 与 `MockRuntime`）。
+pub async fn request<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    bridge: &StateBridgeState,
+    query: StateQuery,
+) -> Result<Value, String> {
+    let app = app.clone();
+    let emitter: BridgeEmitter = Arc::new(move |event, payload| {
+        app.emit(event, payload).map_err(|e| {
+            log::warn!("[mcp_server] emit {event} failed: {e}");
+            e.to_string()
+        })
+    });
+    request_with_emitter(emitter, bridge, query).await
 }
 
 /// 前端回传响应的命令。

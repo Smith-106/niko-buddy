@@ -14,6 +14,7 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::commands::fs::resolve_project_storage_path;
+use crate::err_ctx::ResultCtxExt;
 use crate::panic_guard::{run_guarded_async, run_guarded_blocking};
 use crate::types::wiki::WikiProject;
 
@@ -56,7 +57,10 @@ pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, S
 }
 
 #[tauri::command]
-pub async fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn open_project_folder<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    path: String,
+) -> Result<(), String> {
     run_guarded_async("open_project_folder", async move {
         crate::app_lock::require_unlocked_async().await?;
         run_guarded_blocking("open_project_folder", move || {
@@ -68,7 +72,10 @@ pub async fn open_project_folder(app: AppHandle, path: String) -> Result<(), Str
 }
 
 #[tauri::command]
-pub async fn open_file_location(app: AppHandle, path: String) -> Result<(), String> {
+pub async fn open_file_location<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    path: String,
+) -> Result<(), String> {
     run_guarded_async("open_file_location", async move {
         crate::app_lock::require_unlocked_async().await?;
         run_guarded_blocking("open_file_location", move || {
@@ -94,7 +101,7 @@ fn bind_gate_project_root(root: &Path) -> Result<(), String> {
 
 /// 将已打开/创建的项目根加入 WebView `assetProtocol` 动态目录白名单（R-4v2）。
 /// 仅追加允许目录，严禁调用 `forbid_directory`（否则切回已访问项目会被永久禁止）。
-fn allow_project_asset_scope(app: &AppHandle, root: &Path) {
+fn allow_project_asset_scope<R: tauri::Runtime>(app: &AppHandle<R>, root: &Path) {
     use tauri::Manager;
     let scope = app.asset_protocol_scope();
     match fs::canonicalize(root) {
@@ -394,7 +401,10 @@ fn validate_open_project_folder_target(path: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("Failed to resolve project path '{}': {}", path, e))
 }
 
-fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
+fn open_project_folder_impl<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+) -> Result<(), String> {
     let canonical = validate_open_project_folder_target(path)?;
     let canonical_str = canonical.to_string_lossy().to_string();
 
@@ -429,7 +439,10 @@ fn validate_open_file_location_target(path: &str) -> Result<PathBuf, String> {
         .map_err(|e| format!("Failed to resolve file path '{}': {}", resolved, e))
 }
 
-fn open_file_location_impl(app: &AppHandle, path: &str) -> Result<(), String> {
+fn open_file_location_impl<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+) -> Result<(), String> {
     let canonical = validate_open_file_location_target(path)?;
     let canonical_str = canonical.to_string_lossy().to_string();
     app.opener()
@@ -557,8 +570,7 @@ fn write_project_file(path: std::path::PathBuf, contents: &str) -> Result<(), St
 // ── Bootstrap helpers (Obsidian compatibility) ──────────────────────────────
 
 fn bootstrap_obsidian_config(root: &Path) -> Result<(), String> {
-    fs::create_dir_all(root.join(".obsidian"))
-        .map_err(|e| format!("Failed to create .obsidian: {}", e))?;
+    fs::create_dir_all(root.join(".obsidian")).ctx("Failed to create .obsidian")?;
 
     let app_json = r#"{
   "attachmentFolderPath": "raw/assets",
@@ -646,7 +658,7 @@ fn bootstrap_novel_status(root: &Path) -> Result<(), String> {
         "canon_migration": "dual"
     });
     let serialized = serde_json::to_string_pretty(&status)
-        .map_err(|e| format!("Failed to serialize initial .novel/status.json: {e}"))?;
+        .ctx("Failed to serialize initial .novel/status.json")?;
     write_project_file(status_path, &serialized)
 }
 
@@ -1875,3 +1887,7 @@ mod migration_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "project_tests.rs"]
+mod project_tests;

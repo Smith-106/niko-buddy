@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::credential_vault::vault_get_secret;
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::mcp_transport::{self, EffectiveTransportPolicy, TransportConfig};
 
 /// MCP Streamable HTTP 协议版本头默认值（MCP 2025-06-18）。
@@ -230,7 +231,7 @@ struct StoredRemoteSession {
 static SESSIONS: Mutex<Option<HashMap<String, StoredRemoteSession>>> = Mutex::new(None);
 
 fn sessions() -> std::sync::MutexGuard<'static, Option<HashMap<String, StoredRemoteSession>>> {
-    SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
+    lock_recover(&SESSIONS)
 }
 
 pub(crate) fn canonical_project_key(project_root: &Path) -> String {
@@ -953,7 +954,7 @@ pub mod api {
                     allow_loopback.unwrap_or(false),
                     allow_plaintext_http.unwrap_or(false),
                 )
-                .map_err(|e| e.to_string())
+                .ctx_str()
             })
             .await
         })
@@ -977,7 +978,7 @@ pub mod api {
                         &server_id,
                         override_cfg,
                     )
-                    .map_err(|e| e.to_string())
+                    .ctx_str()
                 },
             )
             .await
@@ -1002,7 +1003,7 @@ pub mod api {
                     transport.as_deref(),
                     endpoint.as_deref(),
                 )
-                .map_err(|e| e.to_string())
+                .ctx_str()
             })
             .await
         })
@@ -1033,7 +1034,7 @@ pub mod api {
                     &payload,
                     timeout_ms,
                 )
-                .map_err(|e| e.to_string())
+                .ctx_str()
             })
             .await?;
             let outcome = match send_plan_outcome(&plan, false, false).await {
@@ -1071,9 +1072,9 @@ pub mod api {
                     Some(ref path) => {
                         super::mcp_remote_close_in_project(Path::new(path), &server_id)
                             .map(|opt| opt.into_iter().collect::<Vec<_>>())
-                            .map_err(|e| e.to_string())
+                            .ctx_str()
                     }
-                    None => super::close_matching_sessions(&server_id).map_err(|e| e.to_string()),
+                    None => super::close_matching_sessions(&server_id).ctx_str(),
                 }
             })
             .await?;

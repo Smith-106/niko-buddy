@@ -1078,3 +1078,309 @@ fn d4_2_missing_entry_sha256_fails_closed_and_multi_project_full_is_atomic() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn ipc_backup_commands_and_store_helpers_roundtrip() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    struct AppStateRestoreGuard {
+        path: PathBuf,
+        original: Option<Vec<u8>>,
+    }
+    impl Drop for AppStateRestoreGuard {
+        fn drop(&mut self) {
+            match &self.original {
+                Some(bytes) => {
+                    let _ = fs::write(&self.path, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(&self.path);
+                }
+            }
+            BACKUP_CANCEL.store(false, Ordering::SeqCst);
+            crate::canon::export::reset_cancel();
+            crate::app_lock::__set_unlocked_for_test(true);
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _cancel_guard = CANCEL_TEST_LOCK.blocking_lock();
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+    crate::canon::export::reset_cancel();
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-backup-ipc-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let src_proj = tmp.join("src");
+    let dst_proj = tmp.join("dst");
+    fs::create_dir_all(src_proj.join("QM")).expect("mkdir src QM");
+    fs::create_dir_all(src_proj.join(".niko-buddy")).expect("mkdir src meta");
+    fs::write(src_proj.join("QM").join("ch1.md"), "chapter one").expect("write ch1");
+    fs::write(
+        src_proj.join(".niko-buddy").join("events.jsonl"),
+        "{\"safe\":1,\"apiKey\":\"sk-proj-1234567890abcdefghijklmnop\"}\n",
+    )
+    .expect("write jsonl");
+    let zip_path = tmp.join("ipc-backup.zip");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp).expect("grant tmp");
+
+    let (app, win) = build_mock_app(|b| {
+        b.plugin(tauri_plugin_store::Builder::default().build())
+            .invoke_handler(tauri::generate_handler![
+                export_backup,
+                import_backup,
+                cancel_backup,
+            ])
+    });
+
+    let app_data_dir = app.path().app_data_dir().expect("mock app_data_dir");
+    let app_state_file = app_data_dir.join("app-state.json");
+    let _state_guard = AppStateRestoreGuard {
+        original: fs::read(&app_state_file).ok(),
+        path: app_state_file.clone(),
+    };
+
+    // 非对象 JSON 被 restore_app_state_via_store 拒绝。
+    let non_obj_err = restore_app_state_via_store(
+        app.handle(),
+        &serde_json::json!(["not-an-object"]),
+        &app_state_file,
+    )
+    .expect_err("non-object app state must fail");
+    assert!(non_obj_err.contains("JSON 对象"), "got: {non_obj_err}");
+
+    // 锁定状态拒绝 export_backup 与 import_backup（通过当前线程 runtime 启用 TestLockedAppGuard）。
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current-thread runtime");
+        let app_handle = app.handle().clone();
+        let exp_params = ExportParams {
+            save_path: zip_path.to_string_lossy().into_owned(),
+            local_storage_data: serde_json::json!({}),
+            projects: vec![],
+        };
+        let imp_params = ImportParams {
+            zip_path: zip_path.to_string_lossy().into_owned(),
+            strategy: ImportStrategy::Full,
+            projects: None,
+            allow_legacy_unverified: false,
+        };
+        rt.block_on(async move {
+            let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+            let locked_exp = export_backup(app_handle.clone(), exp_params)
+                .await
+                .expect_err("export_backup must reject when locked");
+            assert!(locked_exp.contains("[app_lock]"), "got: {locked_exp}");
+            let locked_imp = import_backup(app_handle, imp_params)
+                .await
+                .expect_err("import_backup must reject when locked");
+            assert!(locked_imp.contains("[app_lock]"), "got: {locked_imp}");
+        });
+    }
+
+    // 解锁后拒绝非法相对/遍历路径（Step 1 在任何作用域配置下均 fail-closed）。
+    crate::app_lock::__set_unlocked_for_test(true);
+    let denied_zip = "relative/../escape.zip";
+    assert!(invoke_ipc_json(
+        &win,
+        "export_backup",
+        serde_json::json!({
+            "params": {
+                "savePath": denied_zip,
+                "localStorageData": {},
+                "projects": []
+            }
+        }),
+    )
+    .is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "import_backup",
+        serde_json::json!({
+            "params": {
+                "zipPath": denied_zip,
+                "strategy": "globalOnly"
+            }
+        }),
+    )
+    .is_err());
+
+    // 正常端到端 export_backup -> import_backup。
+    let exp_val = invoke_ipc_json(
+        &win,
+        "export_backup",
+        serde_json::json!({
+            "params": {
+                "savePath": zip_path.to_string_lossy(),
+                "localStorageData": { "theme": "paper" },
+                "projects": [{
+                    "id": "p1",
+                    "path": src_proj.to_string_lossy(),
+                    "name": "IPCBook"
+                }]
+            }
+        }),
+    )
+    .expect("export_backup ok");
+    assert_eq!(exp_val["success"], serde_json::json!(true));
+    assert!(zip_path.is_file());
+
+    let imp_val = invoke_ipc_json(
+        &win,
+        "import_backup",
+        serde_json::json!({
+            "params": {
+                "zipPath": zip_path.to_string_lossy(),
+                "strategy": "selective",
+                "projects": [{
+                    "id": "p1",
+                    "targetPath": dst_proj.to_string_lossy()
+                }]
+            }
+        }),
+    )
+    .expect("import_backup selective ok");
+    assert_eq!(imp_val["success"], serde_json::json!(true));
+    assert!(dst_proj.join("QM").join("ch1.md").is_file());
+
+    // Full import 命中 restore_app_state_via_store。
+    let full_dst = tmp.join("full-dst");
+    let imp_full = invoke_ipc_json(
+        &win,
+        "import_backup",
+        serde_json::json!({
+            "params": {
+                "zipPath": zip_path.to_string_lossy(),
+                "strategy": "full",
+                "projects": [{
+                    "id": "p1",
+                    "targetPath": full_dst.to_string_lossy()
+                }]
+            }
+        }),
+    )
+    .expect("import_backup full ok");
+    assert_eq!(imp_full["success"], serde_json::json!(true));
+
+    // cancel_backup IPC 调用。
+    invoke_ipc_json(&win, "cancel_backup", serde_json::json!({})).expect("cancel_backup ok");
+    assert!(BACKUP_CANCEL.load(Ordering::SeqCst));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn backup_extra_error_and_empty_archive_branches() {
+    let _cancel_guard = CANCEL_TEST_LOCK.blocking_lock();
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-backup-extra-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&tmp).expect("mkdir tmp");
+    let app_state = tmp.join("app-state.json");
+    fs::write(&app_state, "{}").expect("write app-state");
+
+    // 1) 项目路径是普通文件 -> 中止备份并返回错误。
+    let file_as_proj = tmp.join("not-a-dir.txt");
+    fs::write(&file_as_proj, "file").expect("write file");
+    let file_err = do_export_backup(
+        ExportParams {
+            save_path: tmp.join("bad-proj.zip").to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: vec![ProjectBackupInfo {
+                id: "p1".into(),
+                path: file_as_proj.to_string_lossy().to_string(),
+                name: "FileProj".into(),
+            }],
+        },
+        &app_state,
+        |_| {},
+    )
+    .expect_err("file project path must fail");
+    assert!(file_err.contains("不是有效目录"), "got: {file_err}");
+
+    // 2) writing 阶段触发取消 -> 返回“备份已取消”。
+    let cancel_zip = tmp.join("cancel-writing.zip");
+    let cancel_err = do_export_backup(
+        ExportParams {
+            save_path: cancel_zip.to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: vec![],
+        },
+        &app_state,
+        |payload| {
+            if payload.stage == "writing" {
+                BACKUP_CANCEL.store(true, Ordering::SeqCst);
+            }
+        },
+    )
+    .expect_err("cancel at writing stage must fail");
+    assert!(cancel_err.contains("取消"), "got: {cancel_err}");
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    // 3) 仅含 manifest.json 的空载荷归档 & 不匹配前缀 extract_dir_from_zip_with_integrity 返回 Ok(0)。
+    let empty_zip = tmp.join("manifest-only.zip");
+    {
+        let file = fs::File::create(&empty_zip).expect("create");
+        let mut zip = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        let manifest = BackupManifest {
+            backup_version: 1,
+            credentials_included: false,
+            created_at: "2026-12-20T00:00:00Z".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            projects: vec![],
+            entry_sha256: std::collections::BTreeMap::new(),
+        };
+        zip.start_file("manifest.json", opts)
+            .expect("start manifest");
+        zip.write_all(&serde_json::to_vec(&manifest).expect("ser manifest"))
+            .expect("write manifest");
+        zip.finish().expect("finish");
+    }
+    let state_dir = tmp.join("state");
+    let empty_res = do_import_backup(
+        ImportParams {
+            zip_path: empty_zip.to_string_lossy().to_string(),
+            strategy: ImportStrategy::GlobalOnly,
+            projects: None,
+            allow_legacy_unverified: false,
+        },
+        &state_dir,
+        |_| {},
+    )
+    .expect("empty payload archive should import cleanly");
+    assert!(empty_res.success);
+
+    let mut archive = zip::ZipArchive::new(fs::File::open(&empty_zip).expect("open")).expect("zip");
+    let target_dir = tmp.join("extract-none");
+    fs::create_dir_all(&target_dir).expect("mkdir target");
+    assert_eq!(
+        extract_dir_from_zip_with_integrity(&mut archive, "projects/missing/", &target_dir, None)
+            .expect("no matching prefix ok"),
+        0
+    );
+
+    // 4) should_sanitize_project_jsonl 覆盖 .novel/*.jsonl 分支。
+    assert!(should_sanitize_project_jsonl(
+        "projects/p1/.novel/audit.jsonl"
+    ));
+    assert!(should_sanitize_project_jsonl(
+        "projects/p1/.niko-buddy/events.jsonl"
+    ));
+    assert!(!should_sanitize_project_jsonl(
+        "projects/p1/wiki/notes.jsonl"
+    ));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

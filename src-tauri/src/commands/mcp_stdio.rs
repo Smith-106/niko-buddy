@@ -15,8 +15,9 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use super::mcp_stdio_registry::{
     canonical_sorted_env, collect_safe_inherited_env_from, compute_mcp_tuple_sha256,
     compute_resolved_launch_tuple_sha256, format_register_dialog_message, is_tuple_registered,
-    list_registered_mcp_stdio, mcp_stdio_registry_path, normalize_optional_cwd,
-    register_mcp_stdio_with_confirm, resolve_launch_spec, unregister_mcp_stdio_in_registry,
+    list_registered_mcp_stdio, normalize_optional_cwd, register_mcp_stdio_with_confirm,
+    resolve_launch_spec, unregister_mcp_stdio_in_registry, MCP_STDIO_INTERNAL_DIR,
+    MCP_STDIO_REGISTRY_FILE,
 };
 use super::mcp_stdio_stderr::{
     format_mcp_error_with_stderr, read_line_bounded, spawn_stderr_capture, McpStderrCapture,
@@ -27,6 +28,8 @@ pub(super) use super::mcp_stdio_validate::{
     build_mcp_gate_target, check_resolved_program_gate, validate_spawn_env, validate_spawn_inputs,
 };
 use super::process_tree::{self, ProcessTree};
+use crate::err_ctx::{lock_recover, OptionCtxExt, ResultCtxExt};
+use crate::panic_guard::run_guarded_blocking;
 
 const MAX_MCP_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MCP_STDIO_CHILDREN: usize = 16;
@@ -46,6 +49,17 @@ pub struct McpStdioNotificationPayload {
 static NEXT_STDIO_REQUEST_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 type PendingResponseTx = oneshot::Sender<Result<String, String>>;
+type StdioEventEmitter = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+fn mcp_stdio_registry_path_for<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    let base = app.path().app_config_dir().ctx("无法解析 app_config_dir")?;
+    Ok(base
+        .join(MCP_STDIO_INTERNAL_DIR)
+        .join(MCP_STDIO_REGISTRY_FILE))
+}
 
 #[derive(Default)]
 struct PendingStdioState {
@@ -306,7 +320,7 @@ fn extract_stdio_outgoing_jsonrpc_id(data: &str) -> Option<StdioJsonRpcId> {
 
 fn fail_all_pending(pending: &Arc<std::sync::Mutex<PendingStdioState>>, err_msg: String) {
     let (reason, waiters) = {
-        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(pending);
         if guard.closed_error.is_none() {
             guard.closed_error = Some(err_msg.clone());
         }
@@ -326,7 +340,7 @@ fn spawn_stdout_reader_pump(
     pending: Arc<std::sync::Mutex<PendingStdioState>>,
     legacy_tx: mpsc::Sender<Result<String, String>>,
     stderr: Arc<McpStderrCapture>,
-    app: Option<tauri::AppHandle>,
+    app: Option<StdioEventEmitter>,
     notification_sink: Option<mpsc::UnboundedSender<String>>,
 ) -> tokio::task::AbortHandle {
     let join = tokio::spawn(async move {
@@ -344,20 +358,19 @@ fn spawn_stdout_reader_pump(
             {
                 Ok(Some(line)) => {
                     let matched_waiter = extract_stdio_jsonrpc_id(&line).and_then(|id_key| {
-                        let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = lock_recover(&pending);
                         guard.waiters.remove(&id_key).map(|(_, tx)| tx)
                     });
                     if let Some(tx) = matched_waiter {
                         let _ = tx.send(Ok(line));
                     } else {
-                        if let Some(ref app_handle) = app {
-                            let _ = app_handle.emit(
-                                MCP_STDIO_NOTIFICATION_EVENT,
-                                McpStdioNotificationPayload {
-                                    pid,
-                                    line: line.clone(),
-                                },
-                            );
+                        if let Some(ref emit_fn) = app {
+                            if let Ok(payload) = serde_json::to_value(McpStdioNotificationPayload {
+                                pid,
+                                line: line.clone(),
+                            }) {
+                                emit_fn(MCP_STDIO_NOTIFICATION_EVENT, payload);
+                            }
                         }
                         if let Some(ref sink) = notification_sink {
                             let _ = sink.send(line.clone());
@@ -394,7 +407,7 @@ struct McpChildSpawnParts {
     stderr: McpStderrCapture,
     child: Child,
     tree: Option<ProcessTree>,
-    app: Option<tauri::AppHandle>,
+    app: Option<StdioEventEmitter>,
     notification_sink: Option<mpsc::UnboundedSender<String>>,
 }
 
@@ -589,7 +602,7 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
     state: &McpStdioState,
     registry_path: &Path,
     options: McpStdioSpawnOptions,
-    app: Option<tauri::AppHandle>,
+    app: Option<StdioEventEmitter>,
     notification_sink: Option<mpsc::UnboundedSender<String>>,
 ) -> Result<u32, String> {
     let registry_path_owned = registry_path.to_path_buf();
@@ -646,7 +659,7 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
         Ok::<_, String>((launch_spec, normalized_cwd, options.env))
     })
     .await
-    .map_err(|e| format!("MCP 启动前置校验任务失败：{e}"))??;
+    .ctx_sep("MCP 启动前置校验任务失败", "：")??;
     let cwd = normalized_cwd.as_deref();
 
     let active_children = reap_exited_children(state).await;
@@ -679,12 +692,23 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
     }
 
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
-    let mut child = cmd.spawn().map_err(|e| format!("MCP 启动失败：{e}"))?;
-    let pid = child.id().ok_or("MCP 启动失败：无法获取进程 ID")?;
+    let mut child = cmd.spawn().ctx_sep("MCP 启动失败", "：")?;
+    let pid = child.id().ok_or_msg("MCP 启动失败：无法获取进程 ID")?;
     let tree = process_tree::attach_pid(pid);
-    let stdin = child.stdin.take().ok_or("MCP 启动失败：无法打开 stdin")?;
-    let stdout = child.stdout.take().ok_or("MCP 启动失败：无法打开 stdout")?;
-    let stderr = spawn_stderr_capture(child.stderr.take().ok_or("MCP 启动失败：无法打开 stderr")?);
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_msg("MCP 启动失败：无法打开 stdin")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_msg("MCP 启动失败：无法打开 stdout")?;
+    let stderr = spawn_stderr_capture(
+        child
+            .stderr
+            .take()
+            .ok_or_msg("MCP 启动失败：无法打开 stderr")?,
+    );
 
     let handle = McpChildHandle::new(McpChildSpawnParts {
         pid,
@@ -774,7 +798,7 @@ impl PendingStdioWaiterGuard {
 impl Drop for PendingStdioWaiterGuard {
     fn drop(&mut self) {
         if let Some(ref key) = self.request_id {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_recover(&self.pending);
             if guard
                 .waiters
                 .get(key)
@@ -825,7 +849,7 @@ async fn request_mcp_stdio_payload(
 
     // 先在 pending 表中注册 oneshot 再写 stdin，杜绝极快响应导致的唤醒丢失竞态；同 key 重复在途一律 fail-closed。
     let (rx, token) = {
-        let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&handle.pending);
         if let Some(ref closed_err) = guard.closed_error {
             return Err(closed_err.clone());
         }
@@ -862,7 +886,7 @@ async fn request_mcp_stdio_payload(
         Ok(Err(_)) => {
             waiter_guard.disarm();
             let closed_err = {
-                let guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = lock_recover(&handle.pending);
                 guard.closed_error.clone()
             };
             Err(closed_err.unwrap_or_else(|| format!("MCP 请求已取消（id={waiter_key}）")))
@@ -889,7 +913,7 @@ async fn cancel_mcp_stdio_request(
         return Ok(false);
     };
     let removed = {
-        let mut guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_recover(&handle.pending);
         if let Some(waiter) = guard.waiters.remove(request_id) {
             Some(waiter)
         } else if request_id.starts_with("n:") || request_id.starts_with("s:") {
@@ -914,13 +938,13 @@ async fn cancel_mcp_stdio_request(
 }
 
 #[tauri::command]
-pub async fn mcp_stdio_register(
-    app: tauri::AppHandle,
+pub async fn mcp_stdio_register<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     options: McpStdioSpawnOptions,
 ) -> Result<McpStdioRegisteredEntry, String> {
     crate::panic_guard::run_guarded_async("mcp_stdio_register", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path(&app)?;
+        let registry_path = mcp_stdio_registry_path_for(&app)?;
         register_mcp_stdio_with_confirm(&registry_path, options, |prepared| {
             let message = format_register_dialog_message(prepared);
             let app_handle = app.clone();
@@ -944,57 +968,55 @@ pub async fn mcp_stdio_register(
 }
 
 #[tauri::command]
-pub async fn mcp_stdio_unregister(
-    app: tauri::AppHandle,
+pub async fn mcp_stdio_unregister<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     tuple_sha256: Option<String>,
     options: Option<McpStdioSpawnOptions>,
 ) -> Result<bool, String> {
     crate::panic_guard::run_guarded_async("mcp_stdio_unregister", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path(&app)?;
-        tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_stdio_unregister", || {
-                unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
-            })
+        let registry_path = mcp_stdio_registry_path_for(&app)?;
+        run_guarded_blocking("mcp_stdio_unregister", move || {
+            unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
         })
         .await
-        .map_err(|e| format!("mcp_stdio_unregister blocking task join error: {e}"))?
     })
     .await
 }
 
 #[tauri::command]
-pub async fn mcp_stdio_list_registered(
-    app: tauri::AppHandle,
+pub async fn mcp_stdio_list_registered<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
 ) -> Result<Vec<McpStdioRegisteredEntry>, String> {
     crate::panic_guard::run_guarded_async("mcp_stdio_list_registered", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path(&app)?;
-        tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_stdio_list_registered", || {
-                list_registered_mcp_stdio(&registry_path)
-            })
+        let registry_path = mcp_stdio_registry_path_for(&app)?;
+        run_guarded_blocking("mcp_stdio_list_registered", move || {
+            list_registered_mcp_stdio(&registry_path)
         })
         .await
-        .map_err(|e| format!("mcp_stdio_list_registered blocking task join error: {e}"))?
     })
     .await
 }
 
 #[tauri::command]
-pub async fn mcp_stdio_spawn(
-    app: tauri::AppHandle,
+pub async fn mcp_stdio_spawn<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, McpStdioState>,
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
     crate::panic_guard::run_guarded_async("mcp_stdio_spawn", async move {
         crate::app_lock::require_unlocked_async().await?;
-        let registry_path = mcp_stdio_registry_path(&app)?;
+        let registry_path = mcp_stdio_registry_path_for(&app)?;
+        let emitter_app = app.clone();
+        let emitter: StdioEventEmitter = Arc::new(move |event, payload| {
+            let _ = emitter_app.emit(event, payload);
+        });
         spawn_mcp_stdio_process_with_registry_and_emitter(
             &state,
             &registry_path,
             options,
-            Some(app.clone()),
+            Some(emitter),
             None,
         )
         .await
@@ -1085,7 +1107,7 @@ pub async fn mcp_stdio_read(
                 }
                 cleanup_dead_handle(&state, pid, &handle).await;
                 let closed_err = {
-                    let guard = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    let guard = lock_recover(&handle.pending);
                     guard.closed_error.clone()
                 };
                 match closed_err {

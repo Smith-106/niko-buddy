@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use walkdir::WalkDir;
 
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 use crate::panic_guard::run_guarded_async;
 
 const EVENT_QUEUE_UPDATED: &str = "file-sync://queue-updated";
@@ -83,7 +84,7 @@ impl FileSyncState {
     pub fn stop_sync(&self) {
         WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
         let (prev_watcher, prev_root) = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = lock_recover(&self.inner);
             inner.project_id = None;
             (inner.watcher.take(), inner.project_path.take())
         };
@@ -185,138 +186,133 @@ fn prepare_project_file_watcher(
     Ok((root, source_watch_config, watcher_generation))
 }
 
-fn spawn_file_watcher_worker(
+fn drain_pending_paths(
+    rx: &mpsc::Receiver<PathBuf>,
+    overflow_flag: &AtomicBool,
+    pending: &mut BTreeSet<PathBuf>,
+    root: &Path,
+) {
+    let mut drained: usize = 0;
+    while let Ok(path) = rx.try_recv() {
+        pending.insert(path);
+        drained += 1;
+        if drained.is_multiple_of(256) {
+            drain_watcher_overflow(overflow_flag, pending, root);
+        }
+    }
+    drain_watcher_overflow(overflow_flag, pending, root);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_file_watcher_worker_loop<R: tauri::Runtime>(
     rx: mpsc::Receiver<PathBuf>,
     overflow_flag: Arc<AtomicBool>,
-    app: AppHandle,
+    app: AppHandle<R>,
+    root: PathBuf,
+    project_id: String,
+    cfg: SourceWatchConfig,
+    watcher_gen: u64,
+    debounce: Duration,
+    rescan_ms: i64,
+    rescan_on: bool,
+) {
+    let mut pending = BTreeSet::<PathBuf>::new();
+    let mut last_rescan = now_ms();
+    let rescan = |last: &mut i64| {
+        maybe_periodic_rescan(
+            &app,
+            &root,
+            &project_id,
+            &cfg,
+            watcher_gen,
+            last,
+            rescan_ms,
+            rescan_on,
+        );
+    };
+    let on_path = |path: PathBuf, pend: &mut BTreeSet<PathBuf>| {
+        pend.insert(path);
+        drain_pending_paths(&rx, &overflow_flag, pend, &root);
+    };
+    loop {
+        if pending.is_empty() {
+            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+            if !pending.is_empty() {
+                continue;
+            }
+            if rescan_on {
+                let remaining_ms = rescan_ms
+                    .saturating_sub(now_ms().saturating_sub(last_rescan).max(0))
+                    .max(0);
+                if remaining_ms == 0 {
+                    rescan(&mut last_rescan);
+                    continue;
+                }
+                match rx.recv_timeout(Duration::from_millis(remaining_ms as u64)) {
+                    Ok(path) => on_path(path, &mut pending),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                        if pending.is_empty() {
+                            rescan(&mut last_rescan);
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(path) => on_path(path, &mut pending),
+                    Err(_) => break,
+                }
+            }
+            continue;
+        }
+        match rx.recv_timeout(debounce) {
+            Ok(path) => on_path(path, &mut pending),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                drain_watcher_overflow(&overflow_flag, &mut pending, &root);
+                let paths = pending.iter().cloned().collect::<Vec<_>>();
+                pending.clear();
+                match std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    handle_changed_paths(&app, &root, &project_id, &cfg, watcher_gen, paths)
+                })) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => log::error!("[file-sync] change handling failed: {err}"),
+                    Err(_) => log::error!("[file-sync] watcher worker recovered from panic"),
+                }
+                rescan(&mut last_rescan);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn spawn_file_watcher_worker<R: tauri::Runtime>(
+    rx: mpsc::Receiver<PathBuf>,
+    overflow_flag: Arc<AtomicBool>,
+    app: AppHandle<R>,
     root: PathBuf,
     project_id: String,
     source_watch_config: SourceWatchConfig,
     watcher_generation: u64,
 ) {
     std::thread::spawn(move || {
-        let mut pending = BTreeSet::<PathBuf>::new();
-        let mut last_periodic_rescan = now_ms();
-        loop {
-            if pending.is_empty() {
-                drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                if !pending.is_empty() {
-                    continue;
-                }
-                if cfg!(target_os = "linux") {
-                    // Linux 仅按剩余 10s 周期精确计算 recv_timeout，消除 700ms 空载唤醒。
-                    let elapsed = now_ms().saturating_sub(last_periodic_rescan).max(0);
-                    let remaining_ms = LINUX_RESCAN_INTERVAL_MS.saturating_sub(elapsed).max(0);
-                    if remaining_ms == 0 {
-                        maybe_periodic_rescan(
-                            &app,
-                            &root,
-                            &project_id,
-                            &source_watch_config,
-                            watcher_generation,
-                            &mut last_periodic_rescan,
-                        );
-                        continue;
-                    }
-                    match rx.recv_timeout(Duration::from_millis(remaining_ms as u64)) {
-                        Ok(path) => {
-                            pending.insert(path);
-                            let mut drained: usize = 0;
-                            while let Ok(path) = rx.try_recv() {
-                                pending.insert(path);
-                                drained += 1;
-                                if drained.is_multiple_of(256) {
-                                    drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                                }
-                            }
-                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                            if pending.is_empty() {
-                                maybe_periodic_rescan(
-                                    &app,
-                                    &root,
-                                    &project_id,
-                                    &source_watch_config,
-                                    watcher_generation,
-                                    &mut last_periodic_rescan,
-                                );
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                } else {
-                    // 非 Linux 平台空载时阻塞等待事件或通道关闭，彻底消除 700ms 周期唤醒。
-                    match rx.recv() {
-                        Ok(path) => {
-                            pending.insert(path);
-                            let mut drained: usize = 0;
-                            while let Ok(path) = rx.try_recv() {
-                                pending.insert(path);
-                                drained += 1;
-                                if drained.is_multiple_of(256) {
-                                    drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                                }
-                            }
-                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                        }
-                        Err(_) => break,
-                    }
-                }
-                continue;
-            }
-
-            // 存在待防抖路径时使用 700ms 静默窗口合并突发事件。
-            match rx.recv_timeout(Duration::from_millis(700)) {
-                Ok(path) => {
-                    pending.insert(path);
-                    let mut drained: usize = 0;
-                    while let Ok(path) = rx.try_recv() {
-                        pending.insert(path);
-                        drained += 1;
-                        if drained.is_multiple_of(256) {
-                            drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                        }
-                    }
-                    drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    drain_watcher_overflow(&overflow_flag, &mut pending, &root);
-                    let paths = pending.iter().cloned().collect::<Vec<_>>();
-                    pending.clear();
-                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                        handle_changed_paths(
-                            &app,
-                            &root,
-                            &project_id,
-                            &source_watch_config,
-                            watcher_generation,
-                            paths,
-                        )
-                    }));
-                    match result {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => log::error!("[file-sync] change handling failed: {err}"),
-                        Err(_) => log::error!("[file-sync] watcher worker recovered from panic"),
-                    }
-                    maybe_periodic_rescan(
-                        &app,
-                        &root,
-                        &project_id,
-                        &source_watch_config,
-                        watcher_generation,
-                        &mut last_periodic_rescan,
-                    );
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
+        run_file_watcher_worker_loop(
+            rx,
+            overflow_flag,
+            app,
+            root,
+            project_id,
+            source_watch_config,
+            watcher_generation,
+            Duration::from_millis(700),
+            LINUX_RESCAN_INTERVAL_MS,
+            cfg!(target_os = "linux"),
+        );
     });
 }
 
-fn start_project_file_watcher_blocking(
-    app: &AppHandle,
+fn start_project_file_watcher_blocking<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     project_id: &str,
     project_path: &str,
     source_watch_config: Option<SourceWatchConfig>,
@@ -364,7 +360,7 @@ fn start_project_file_watcher_blocking(
         },
         Config::default(),
     )
-    .map_err(|e| format!("Failed to create file watcher: {e}"))?;
+    .ctx("Failed to create file watcher")?;
     watcher
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|e| format!("Failed to watch '{}': {e}", root.display()))?;
@@ -390,8 +386,8 @@ where
 }
 
 #[tauri::command]
-pub async fn start_project_file_watcher(
-    app: AppHandle,
+pub async fn start_project_file_watcher<R: tauri::Runtime>(
+    app: AppHandle<R>,
     state: State<'_, FileSyncState>,
     project_id: String,
     project_path: String,
@@ -468,8 +464,8 @@ fn rescan_project_files_inner(
 }
 
 #[tauri::command]
-pub async fn rescan_project_files(
-    app: AppHandle,
+pub async fn rescan_project_files<R: tauri::Runtime>(
+    app: AppHandle<R>,
     project_id: String,
     project_path: String,
     source_watch_config: Option<SourceWatchConfig>,
@@ -515,8 +511,8 @@ fn retry_file_change_task_inner(
 }
 
 #[tauri::command]
-pub async fn retry_file_change_task(
-    app: AppHandle,
+pub async fn retry_file_change_task<R: tauri::Runtime>(
+    app: AppHandle<R>,
     project_id: String,
     project_path: String,
     task_id: String,
@@ -554,8 +550,8 @@ fn ignore_file_change_task_inner(
 }
 
 #[tauri::command]
-pub async fn ignore_file_change_task(
-    app: AppHandle,
+pub async fn ignore_file_change_task<R: tauri::Runtime>(
+    app: AppHandle<R>,
     project_id: String,
     project_path: String,
     task_id: String,
@@ -568,8 +564,8 @@ pub async fn ignore_file_change_task(
     .await
 }
 
-fn handle_changed_paths(
-    app: &AppHandle,
+fn handle_changed_paths<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     root: &Path,
     project_id: &str,
     source_watch_config: &SourceWatchConfig,
@@ -634,15 +630,18 @@ fn handle_changed_paths(
     Ok(())
 }
 
-fn maybe_periodic_rescan(
-    app: &AppHandle,
+#[allow(clippy::too_many_arguments)]
+fn maybe_periodic_rescan<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     root: &Path,
     project_id: &str,
     source_watch_config: &SourceWatchConfig,
     watcher_generation: u64,
     last_periodic_rescan: &mut i64,
+    interval_ms: i64,
+    enabled: bool,
 ) {
-    if !cfg!(target_os = "linux") || now_ms() - *last_periodic_rescan < LINUX_RESCAN_INTERVAL_MS {
+    if !enabled || now_ms() - *last_periodic_rescan < interval_ms {
         return;
     }
     *last_periodic_rescan = now_ms();
@@ -662,8 +661,8 @@ fn maybe_periodic_rescan(
     }
 }
 
-fn rescan_watch_roots(
-    app: &AppHandle,
+fn rescan_watch_roots<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     root: &Path,
     project_id: &str,
     source_watch_config: &SourceWatchConfig,
@@ -1016,8 +1015,8 @@ fn upsert_task(
     });
 }
 
-fn process_queue(
-    app: &AppHandle,
+fn process_queue<R: tauri::Runtime>(
+    app: &AppHandle<R>,
     root: &Path,
     project_id: &str,
 ) -> Result<(Vec<FileChangeTask>, FileChangeQueue), String> {
@@ -1182,7 +1181,7 @@ fn apply_task_to_snapshot(root: &Path, task: &FileChangeTask) -> Result<(), Stri
     with_queue_lock(root, || write_task_meta_to_snapshot(root, task, meta))
 }
 
-fn emit_queue(app: &AppHandle, project_id: &str, queue: &FileChangeQueue) {
+fn emit_queue<R: tauri::Runtime>(app: &AppHandle<R>, project_id: &str, queue: &FileChangeQueue) {
     let payload = FileSyncPayload {
         project_id: project_id.to_string(),
         tasks: queue.tasks.clone(),
@@ -1190,7 +1189,11 @@ fn emit_queue(app: &AppHandle, project_id: &str, queue: &FileChangeQueue) {
     let _ = app.emit(EVENT_QUEUE_UPDATED, payload);
 }
 
-fn emit_changed_batch(app: &AppHandle, project_id: &str, tasks: Vec<FileChangeTask>) {
+fn emit_changed_batch<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    project_id: &str,
+    tasks: Vec<FileChangeTask>,
+) {
     if tasks.is_empty() {
         return;
     }

@@ -40,6 +40,8 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 use super::skill_bundle_declarative::export_declarative_skill_md_impl;
 use super::skill_bundle_installed::{list_installed_impl_with_trusted_dirs, mark_reviewed_impl};
 #[cfg(test)]
@@ -58,25 +60,24 @@ use super::skill_bundle_manifest::{
     TrustedPublisherKey,
 };
 
-fn require_host_trust_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+fn require_host_trust_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .ok()
         .map(|dir| dir.join("skill_bundle"))
-        .ok_or_else(|| {
-            "[skill_bundle] failed to resolve host app_data_dir for trusted publishers".to_string()
-        })
+        .ok_or_msg("[skill_bundle] failed to resolve host app_data_dir for trusted publishers")
 }
 
-fn require_host_install_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+fn require_host_install_root<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .ok()
         .map(|dir| dir.join(".niko-buddy").join("user-assets"))
-        .ok_or_else(|| {
-            "[skill_bundle] failed to resolve host app_data_dir for user-assets install root"
-                .to_string()
-        })
+        .ok_or_msg(
+            "[skill_bundle] failed to resolve host app_data_dir for user-assets install root",
+        )
 }
 
 fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String>), String> {
@@ -145,7 +146,7 @@ pub(crate) fn resolve_host_install_dest_root(
         ));
     }
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(host_install_root, &req_path)
-        .map_err(|e| format!("[skill_bundle] symlink rejected in dest_root: {e}"))?;
+        .ctx("[skill_bundle] symlink rejected in dest_root")?;
     Ok(req_path)
 }
 
@@ -206,8 +207,8 @@ pub async fn skill_bundle_export(
 /// **不落任何持久产物**（staging 用后即删）。结构性失败经 `rejected` 上报而非 `Err`，
 /// 便于 UI 逐条展示拒绝原因。
 #[tauri::command]
-pub async fn skill_bundle_verify(
-    app: tauri::AppHandle,
+pub async fn skill_bundle_verify<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     bundle_path: String,
     _dest_root: Option<String>,
 ) -> Result<SkillBundleVerifyResult, String> {
@@ -232,13 +233,18 @@ pub async fn skill_bundle_verify(
 ///
 /// `confirmed` = 用户在导入对话框的逐项确认；`RequireGate` 判定在它为 `false` 时
 /// 直接失败，使「确认门」不是 UI 装饰而是机械约束。
-#[tauri::command]
-pub async fn skill_bundle_import(
-    app: tauri::AppHandle,
+pub(crate) async fn skill_bundle_import_with_confirm<R, F, Fut>(
+    app: tauri::AppHandle<R>,
     bundle_path: String,
     dest_root: String,
     confirmed: bool,
-) -> Result<SkillBundleImportResult, String> {
+    confirm: F,
+) -> Result<SkillBundleImportResult, String>
+where
+    R: tauri::Runtime,
+    F: FnOnce(&'static str, String) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
     crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
         crate::app_lock::require_unlocked_async().await?;
         let host_trust_dir = require_host_trust_dir(&app)?;
@@ -265,8 +271,7 @@ pub async fn skill_bundle_import(
                 .as_ref()
                 .map(|m| format!("{}@{}", m.id, m.version))
                 .unwrap_or_else(|| bundle_path.clone());
-            confirm_trust_store_mutation_native(
-                &app,
+            confirm(
                 "确认导入未受信任签名的技能包",
                 format!(
                     "该技能包未通过本地受信任发布者 Ed25519 验签（状态：{}）：\n\n技能包: {}\n来源路径: {}\n\n仅在您明确信任此离线包内容时点击确定。",
@@ -288,14 +293,38 @@ pub async fn skill_bundle_import(
     .await
 }
 
+#[tauri::command]
+pub async fn skill_bundle_import<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    bundle_path: String,
+    dest_root: String,
+    confirmed: bool,
+) -> Result<SkillBundleImportResult, String> {
+    crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
+        let dialog_app = app.clone();
+        skill_bundle_import_with_confirm(
+            app,
+            bundle_path,
+            dest_root,
+            confirmed,
+            move |title, msg| {
+                let a = dialog_app.clone();
+                async move { confirm_trust_store_mutation_native(&a, title, msg).await }
+            },
+        )
+        .await
+    })
+    .await
+}
+
 /// 只读枚举 `<dest_root>/skill_bundle/<id>/<version>` 下的全部已安装技能包。
 ///
 /// 信任判定完全忽略 `manifest.json.trust_level`：仅当目录完整性校验通过且独立收据
 /// `.nb-review-receipt.json` 与重算后的 `content_hash` + `manifest_sha256` 严格匹配时才报 `reviewed`，
 /// 否则一律返回 `untrusted`。
 #[tauri::command]
-pub async fn skill_bundle_list_installed(
-    app: tauri::AppHandle,
+pub async fn skill_bundle_list_installed<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     dest_root: String,
 ) -> Result<Vec<SkillBundleInstalledEntry>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_list_installed", async move {
@@ -314,8 +343,8 @@ pub async fn skill_bundle_list_installed(
 
 /// 列出宿主受控目录中的受信任发布者 Ed25519 公钥列表。
 #[tauri::command]
-pub async fn skill_bundle_list_trusted_publishers(
-    app: tauri::AppHandle,
+pub async fn skill_bundle_list_trusted_publishers<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     _dest_root: Option<String>,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_list_trusted_publishers", async move {
@@ -330,8 +359,8 @@ pub async fn skill_bundle_list_trusted_publishers(
     .await
 }
 
-async fn confirm_trust_store_mutation_native(
-    app: &tauri::AppHandle,
+async fn confirm_trust_store_mutation_native<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     title: &str,
     message: String,
 ) -> Result<(), String> {
@@ -351,16 +380,19 @@ async fn confirm_trust_store_mutation_native(
     }
 }
 
-/// 向宿主受控信任库登记或更新受信任发布者 Ed25519 公钥（`confirmed=true` + 原生警告弹窗双重门禁）。
-#[tauri::command]
-pub async fn skill_bundle_add_trusted_publisher(
-    app: tauri::AppHandle,
-    _dest_root: Option<String>,
+pub(crate) async fn skill_bundle_add_trusted_publisher_with_confirm<R, F, Fut>(
+    app: tauri::AppHandle<R>,
     publisher_id: String,
     key_id: String,
     public_key_base64: String,
     confirmed: bool,
-) -> Result<Vec<TrustedPublisherKey>, String> {
+    confirm: F,
+) -> Result<Vec<TrustedPublisherKey>, String>
+where
+    R: tauri::Runtime,
+    F: FnOnce(&'static str, String) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
     crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
         crate::app_lock::require_unlocked_async().await?;
         if !confirmed {
@@ -370,8 +402,7 @@ pub async fn skill_bundle_add_trusted_publisher(
             );
         }
         let trust_root = require_host_trust_dir(&app)?;
-        confirm_trust_store_mutation_native(
-            &app,
+        confirm(
             "确认登记受信任技能包发布者公钥",
             format!(
                 "即将把发布者公钥写入本地受控信任库：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}\n\n仅在您核验过该发布者身份后点击确定。",
@@ -399,15 +430,46 @@ pub async fn skill_bundle_add_trusted_publisher(
     .await
 }
 
-/// 离线吊销宿主受控信任库中的指定发布者 Ed25519 公钥（`confirmed=true` + 原生警告弹窗双重门禁）。
+/// 向宿主受控信任库登记或更新受信任发布者 Ed25519 公钥（`confirmed=true` + 原生警告弹窗双重门禁）。
 #[tauri::command]
-pub async fn skill_bundle_revoke_trusted_publisher(
-    app: tauri::AppHandle,
+pub async fn skill_bundle_add_trusted_publisher<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     _dest_root: Option<String>,
     publisher_id: String,
     key_id: String,
+    public_key_base64: String,
     confirmed: bool,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
+        let dialog_app = app.clone();
+        skill_bundle_add_trusted_publisher_with_confirm(
+            app,
+            publisher_id,
+            key_id,
+            public_key_base64,
+            confirmed,
+            move |title, msg| {
+                let a = dialog_app.clone();
+                async move { confirm_trust_store_mutation_native(&a, title, msg).await }
+            },
+        )
+        .await
+    })
+    .await
+}
+
+pub(crate) async fn skill_bundle_revoke_trusted_publisher_with_confirm<R, F, Fut>(
+    app: tauri::AppHandle<R>,
+    publisher_id: String,
+    key_id: String,
+    confirmed: bool,
+    confirm: F,
+) -> Result<Vec<TrustedPublisherKey>, String>
+where
+    R: tauri::Runtime,
+    F: FnOnce(&'static str, String) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<(), String>> + Send,
+{
     crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
         crate::app_lock::require_unlocked_async().await?;
         if !confirmed {
@@ -417,8 +479,7 @@ pub async fn skill_bundle_revoke_trusted_publisher(
             );
         }
         let trust_root = require_host_trust_dir(&app)?;
-        confirm_trust_store_mutation_native(
-            &app,
+        confirm(
             "确认吊销技能包发布者公钥",
             format!(
                 "即将永久吊销以下发布者公钥（吊销后不可重新启用同一 key_id）：\n\n发布者 ID: {}\n密钥 ID: {}\n信任库目录: {}",
@@ -444,6 +505,32 @@ pub async fn skill_bundle_revoke_trusted_publisher(
     .await
 }
 
+/// 离线吊销宿主受控信任库中的指定发布者 Ed25519 公钥（`confirmed=true` + 原生警告弹窗双重门禁）。
+#[tauri::command]
+pub async fn skill_bundle_revoke_trusted_publisher<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    _dest_root: Option<String>,
+    publisher_id: String,
+    key_id: String,
+    confirmed: bool,
+) -> Result<Vec<TrustedPublisherKey>, String> {
+    crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
+        let dialog_app = app.clone();
+        skill_bundle_revoke_trusted_publisher_with_confirm(
+            app,
+            publisher_id,
+            key_id,
+            confirmed,
+            move |title, msg| {
+                let a = dialog_app.clone();
+                async move { confirm_trust_store_mutation_native(&a, title, msg).await }
+            },
+        )
+        .await
+    })
+    .await
+}
+
 /// 标记或撤销已安装技能包的人工复核状态。
 ///
 /// 强门控约束：
@@ -453,8 +540,8 @@ pub async fn skill_bundle_revoke_trusted_publisher(
 /// - `reviewed == true` 时先做全量包完整性校验再原子写入密码学绑定收据；
 /// - `reviewed == false` 时删除收据并恢复 `untrusted`。
 #[tauri::command]
-pub async fn skill_bundle_mark_reviewed(
-    app: tauri::AppHandle,
+pub async fn skill_bundle_mark_reviewed<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     installed_dir: String,
     reviewed: bool,
     confirmed: bool,
@@ -487,8 +574,8 @@ pub async fn skill_bundle_mark_reviewed(
 /// - 剥离源 Markdown 全部 YAML frontmatter 并重新渲染单行 `{name, description}`，跳过非 `.md` 良性文件，遇可执行文件或 `hooks.json` 整体 fail-closed；
 /// - 同目录 staging + 原子 rename（`overwrite=true` 走 backup/swap/rollback），零残留、全程拒绝符号链接。
 #[tauri::command]
-pub async fn skill_bundle_export_declarative_skill_md(
-    app: tauri::AppHandle,
+pub async fn skill_bundle_export_declarative_skill_md<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     installed_dir: String,
     dest_root: String,
     skill_id: Option<String>,
@@ -517,6 +604,10 @@ pub async fn skill_bundle_export_declarative_skill_md(
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+#[path = "skill_bundle_tests.rs"]
+mod skill_bundle_tests;
 
 #[cfg(test)]
 mod tests {

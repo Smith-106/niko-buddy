@@ -1,0 +1,1110 @@
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+//! `mcp_server` 命令层、状态桥、`mod.rs` 分发/错误路径与 `tools/shared.rs` 覆盖率测试。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use serde_json::{json, Value};
+use tauri::{Listener, Manager};
+
+use super::state_bridge::{
+    request, request_with_emitter, BridgeEmitter, BridgeOutcome, StateBridgeState, StateQuery,
+    PROJECT_DRIFT_ERROR_PREFIX, REQUEST_EVENT,
+};
+use super::*;
+use crate::credential_vault::{vault_put_secret, VaultBackend};
+use crate::err_ctx::lock_recover;
+use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+// ── 共享测试夹具（Vault 内存桩 / 临时 HOME / Server 自动停机） ───────────────
+
+#[derive(Default)]
+struct InMemoryVault {
+    entries: Mutex<HashMap<String, String>>,
+}
+
+impl InMemoryVault {
+    fn clear(&self) {
+        lock_recover(&self.entries).clear();
+    }
+}
+
+impl VaultBackend for InMemoryVault {
+    fn set(&self, _service: &str, account: &str, secret: &str) -> Result<(), String> {
+        lock_recover(&self.entries).insert(account.to_string(), secret.to_string());
+        Ok(())
+    }
+
+    fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
+        Ok(lock_recover(&self.entries).get(account).cloned())
+    }
+
+    fn delete(&self, _service: &str, account: &str) -> Result<bool, String> {
+        Ok(lock_recover(&self.entries).remove(account).is_some())
+    }
+}
+
+struct VaultStubGuard {
+    vault: Arc<InMemoryVault>,
+}
+
+impl VaultStubGuard {
+    fn install() -> Self {
+        let vault = Arc::new(InMemoryVault::default());
+        crate::credential_vault::__set_test_backend(Some(
+            Arc::clone(&vault) as Arc<dyn VaultBackend>
+        ));
+        Self { vault }
+    }
+}
+
+impl Drop for VaultStubGuard {
+    fn drop(&mut self) {
+        crate::credential_vault::__set_test_backend(None);
+    }
+}
+
+struct EnvHomeGuard {
+    prev_home: Option<std::ffi::OsString>,
+    prev_userprofile: Option<std::ffi::OsString>,
+    temp_dir: Option<PathBuf>,
+}
+
+impl EnvHomeGuard {
+    fn with_temp_home(label: &str) -> Self {
+        let prev_home = std::env::var_os("HOME");
+        let prev_userprofile = std::env::var_os("USERPROFILE");
+        let dir = unique_temp_dir(label);
+        std::fs::create_dir_all(&dir).expect("create temp home");
+        std::env::set_var("HOME", &dir);
+        std::env::set_var("USERPROFILE", &dir);
+        Self {
+            prev_home,
+            prev_userprofile,
+            temp_dir: Some(dir),
+        }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.temp_dir.as_deref().expect("temp home path")
+    }
+
+    fn unset_home(&self) {
+        std::env::remove_var("HOME");
+        std::env::remove_var("USERPROFILE");
+    }
+
+    fn restore_temp_home(&self) {
+        if let Some(dir) = &self.temp_dir {
+            std::env::set_var("HOME", dir);
+            std::env::set_var("USERPROFILE", dir);
+        }
+    }
+}
+
+impl Drop for EnvHomeGuard {
+    fn drop(&mut self) {
+        match self.prev_home.take() {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+        match self.prev_userprofile.take() {
+            Some(v) => std::env::set_var("USERPROFILE", v),
+            None => std::env::remove_var("USERPROFILE"),
+        }
+        if let Some(dir) = self.temp_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+struct ServerStopGuard {
+    app: tauri::AppHandle<tauri::test::MockRuntime>,
+}
+
+impl Drop for ServerStopGuard {
+    fn drop(&mut self) {
+        self.app.state::<McpServerHandle>().stop();
+    }
+}
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "qmai-mcp-cmd-tests-{label}-{}",
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+fn test_tokens(prefix: &str) -> auth::ProfileTokens {
+    auth::ProfileTokens {
+        writer_sub: format!("{prefix}-writer-sub-token-0001"),
+        reviewer: format!("{prefix}-reviewer-token-0002"),
+        architect: format!("{prefix}-architect-token-0003"),
+        full_legacy: format!("{prefix}-full-legacy-token-0004"),
+    }
+}
+
+fn make_server_state(
+    tokens: auth::ProfileTokens,
+    scope: session::SessionScope,
+) -> Arc<ServerState> {
+    Arc::new(ServerState {
+        tokens,
+        port: 0,
+        registry: Arc::new(tools::build_registry()),
+        ctx: Arc::new(ToolContext::for_test()),
+        sessions: Arc::new(session::SessionRegistry::new()),
+        trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
+        granted_scope: scope,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: RateLimiter::default_policy(),
+    })
+}
+
+fn rpc_req(method: &str, params: Option<Value>) -> JsonRpcRequest {
+    JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: method.to_string(),
+        params,
+    }
+}
+
+fn build_mcp_mock_app(
+    bridge_timeout: Duration,
+) -> (
+    tauri::App<tauri::test::MockRuntime>,
+    tauri::WebviewWindow<tauri::test::MockRuntime>,
+) {
+    let trusted = Arc::new(
+        trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(Vec::new()),
+    );
+    build_mock_app(|builder| {
+        builder
+            .manage(McpServerHandle::default())
+            .manage(StateBridgeState::with_timeout(bridge_timeout))
+            .manage(trusted)
+            .invoke_handler(tauri::generate_handler![
+                mcp_server_start,
+                mcp_server_stop,
+                mcp_server_status,
+                mcp_server_token_status,
+                mcp_server_write_antigravity_config,
+                mcp_session_grant_full,
+                mcp_session_revoke_full,
+                mcp_session_grant_auto,
+                mcp_session_revoke_auto,
+                mcp_server_rotate_token,
+                trusted_workspace_roots_get,
+                trusted_workspace_roots_add,
+                trusted_workspace_roots_remove,
+                trusted_workspace_is_trusted,
+                state_bridge::mcp_state_respond,
+            ])
+    })
+}
+
+fn make_emitting_ctx(
+    bridge: StateBridgeState,
+    scope: session::SessionScope,
+    sessions: Option<Arc<session::SessionRegistry>>,
+    session_id: Option<String>,
+    responder: impl Fn(Value) -> Result<BridgeOutcome, String> + Send + Sync + 'static,
+) -> ToolContext {
+    let bridge_clone = bridge.clone();
+    let emit_event: BridgeEmitter = Arc::new(move |_event, payload| {
+        let id = payload["id"]
+            .as_str()
+            .expect("bridge payload id")
+            .to_string();
+        match responder(payload) {
+            Ok(outcome) => {
+                assert!(
+                    bridge_clone.resolve(&id, outcome),
+                    "pending bridge entry must exist for {id}"
+                );
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    });
+    ToolContext {
+        app: None,
+        bridge,
+        port: 0,
+        caller_scope: scope,
+        caller_profile: session::ToolProfile::FullLegacy,
+        session_id,
+        sessions,
+        trusted_workspaces: None,
+        emit_event: Some(emit_event),
+    }
+}
+
+// ── 1. 全部 MCP 生命周期 / 会话授权 / Token / Config IPC 命令 ──────────────
+
+#[test]
+fn mcp_server_commands_lifecycle_scope_and_sessions_via_mock_ipc() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _vault = VaultStubGuard::install();
+    let home = EnvHomeGuard::with_temp_home("lifecycle");
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    // 停机态 status
+    let status = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status stopped");
+    assert_eq!(status["running"], false);
+    assert!(status["port"].is_null());
+    assert_eq!(status["scope"], "read");
+    assert_eq!(
+        status["endpoint"],
+        format!("http://127.0.0.1:{DEFAULT_PORT}/mcp")
+    );
+
+    // 停机态逐会话授权/吊销全部报错
+    for cmd in [
+        "mcp_session_grant_full",
+        "mcp_session_revoke_full",
+        "mcp_session_grant_auto",
+        "mcp_session_revoke_auto",
+    ] {
+        let err = invoke_ipc_json(&win, cmd, json!({ "sessionId": "sid-missing" }))
+            .expect_err("must reject when stopped");
+        assert!(
+            err.as_str().unwrap_or_default().contains("服务未运行"),
+            "{cmd}: {err}"
+        );
+    }
+
+    // 启动非法 scope / full / auto 均被拒绝
+    let bad = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "bogus" }))
+        .expect_err("unknown scope");
+    assert!(bad.as_str().unwrap_or_default().contains("未知 scope"));
+    let full = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "full" }))
+        .expect_err("full rejected at startup");
+    assert!(full
+        .as_str()
+        .unwrap_or_default()
+        .contains("full 不能在启动时授予"));
+    let auto = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "auto" }))
+        .expect_err("auto rejected at startup");
+    assert!(auto
+        .as_str()
+        .unwrap_or_default()
+        .contains("auto 不能在启动时授予"));
+
+    // 缺省启动 = read；同 scope 幂等返回；换 scope 重启
+    let port1 = invoke_ipc_json(&win, "mcp_server_start", json!({}))
+        .expect("start default read")
+        .as_u64()
+        .expect("port u64");
+    assert_eq!(port1, u64::from(DEFAULT_PORT));
+    let port2 = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
+        .expect("idempotent start read")
+        .as_u64()
+        .expect("port u64");
+    assert_eq!(port2, port1);
+    let port3 = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "settings" }))
+        .expect("restart settings")
+        .as_u64()
+        .expect("port u64");
+    assert_eq!(port3, u64::from(DEFAULT_PORT));
+
+    let running = invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status running");
+    assert_eq!(running["running"], true);
+    assert_eq!(running["port"], DEFAULT_PORT);
+    assert_eq!(running["scope"], "settings");
+
+    // 未知会话授权/吊销报错
+    for cmd in [
+        "mcp_session_grant_full",
+        "mcp_session_revoke_full",
+        "mcp_session_grant_auto",
+        "mcp_session_revoke_auto",
+    ] {
+        let err = invoke_ipc_json(&win, cmd, json!({ "sessionId": "ghost-session" }))
+            .expect_err("unknown session must fail");
+        assert!(
+            err.as_str().unwrap_or_default().contains("没有这个会话"),
+            "{cmd}: {err}"
+        );
+    }
+
+    // 真实会话授权/吊销（full 与 auto）
+    let sid = app
+        .state::<McpServerHandle>()
+        .with_state(|s| s.sessions.create(session::SessionScope::Read))
+        .expect("running state");
+    for cmd in [
+        "mcp_session_grant_full",
+        "mcp_session_revoke_full",
+        "mcp_session_grant_auto",
+        "mcp_session_revoke_auto",
+    ] {
+        invoke_ipc_json(&win, cmd, json!({ "sessionId": sid })).expect(cmd);
+    }
+
+    // token_status 仅返回脱敏摘要
+    let tok_status =
+        invoke_ipc_json(&win, "mcp_server_token_status", json!({})).expect("token status");
+    assert_eq!(tok_status["configured"], true);
+    assert!(tok_status["profiles"].is_object());
+
+    // write_antigravity_config：默认单档 / 指定档 / 双档
+    let single = invoke_ipc_json(&win, "mcp_server_write_antigravity_config", json!({}))
+        .expect("write single default");
+    assert_eq!(single["profile"], "writer-sub");
+    let reviewer = invoke_ipc_json(
+        &win,
+        "mcp_server_write_antigravity_config",
+        json!({ "profile": "reviewer" }),
+    )
+    .expect("write reviewer");
+    assert_eq!(reviewer["profile"], "reviewer");
+    let dual = invoke_ipc_json(
+        &win,
+        "mcp_server_write_antigravity_config",
+        json!({ "dualProfile": true }),
+    )
+    .expect("write dual profile");
+    assert!(dual["configPath"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("mcp_config.json"));
+    assert!(home
+        .path()
+        .join(".gemini")
+        .join("config")
+        .join("mcp_config.json")
+        .exists());
+
+    // rotate_token 运行中重启并同步配置
+    let rotated =
+        invoke_ipc_json(&win, "mcp_server_rotate_token", json!({})).expect("rotate running");
+    assert_eq!(rotated["configured"], true);
+    assert_eq!(rotated["ideConfigSynced"], true);
+    assert!(rotated.get("ideSyncWarning").is_none());
+
+    // HOME 缺失时：write_antigravity_config 报错；rotate_token 返回告警但不吞错
+    home.unset_home();
+    let cfg_err = invoke_ipc_json(&win, "mcp_server_write_antigravity_config", json!({}))
+        .expect_err("missing home must fail");
+    assert!(cfg_err
+        .as_str()
+        .unwrap_or_default()
+        .contains("Unable to resolve user home directory"));
+    let rotated_warn =
+        invoke_ipc_json(&win, "mcp_server_rotate_token", json!({})).expect("rotate with warn");
+    assert_eq!(rotated_warn["ideConfigSynced"], false);
+    assert!(rotated_warn["ideSyncWarning"].is_string());
+    home.restore_temp_home();
+
+    // 停机 + 停机态轮换 + 幂等停机
+    invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop");
+    let after_stop =
+        invoke_ipc_json(&win, "mcp_server_status", json!({})).expect("status after stop");
+    assert_eq!(after_stop["running"], false);
+    let rotated_stopped =
+        invoke_ipc_json(&win, "mcp_server_rotate_token", json!({})).expect("rotate stopped");
+    assert_eq!(rotated_stopped["configured"], true);
+    invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop idempotent");
+}
+
+#[test]
+fn mcp_server_start_legacy_migration_sync_branches_via_mock_ipc() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let vault_guard = VaultStubGuard::install();
+    let home = EnvHomeGuard::with_temp_home("legacy-migrate");
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    // Branch A: Ok(false) — 无既有 mcp_config.json
+    vault_put_secret(
+        auth::LEGACY_TOKEN_VAULT_KEY.to_string(),
+        "legacy-token-branch-a".to_string(),
+    )
+    .expect("seed legacy a");
+    let p_a = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
+        .expect("migrate branch a");
+    assert_eq!(p_a, DEFAULT_PORT);
+    invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop a");
+
+    // Branch B: Ok(true) — 既有 niko-buddy 配置需要同步
+    vault_guard.vault.clear();
+    vault_put_secret(
+        auth::LEGACY_TOKEN_VAULT_KEY.to_string(),
+        "legacy-token-branch-b".to_string(),
+    )
+    .expect("seed legacy b");
+    let cfg_path = home
+        .path()
+        .join(".gemini")
+        .join("config")
+        .join("mcp_config.json");
+    std::fs::create_dir_all(cfg_path.parent().expect("cfg parent")).expect("mkdir .gemini/config");
+    std::fs::write(
+        &cfg_path,
+        serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "niko-buddy": {
+                    "serverUrl": format!("http://127.0.0.1:{DEFAULT_PORT}/mcp?profile=reviewer"),
+                    "headers": { "Authorization": "Bearer legacy-token-branch-b" }
+                }
+            }
+        }))
+        .expect("json"),
+    )
+    .expect("write cfg");
+    let p_b = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "project" }))
+        .expect("migrate branch b");
+    assert_eq!(p_b, DEFAULT_PORT);
+    invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop b");
+
+    // Branch C: Err — 迁移成功但无法解析 HOME 导致同步告警
+    vault_guard.vault.clear();
+    vault_put_secret(
+        auth::LEGACY_TOKEN_VAULT_KEY.to_string(),
+        "legacy-token-branch-c".to_string(),
+    )
+    .expect("seed legacy c");
+    home.unset_home();
+    let p_c = invoke_ipc_json(&win, "mcp_server_start", json!({ "scope": "read" }))
+        .expect("migrate branch c still starts");
+    assert_eq!(p_c, DEFAULT_PORT);
+    home.restore_temp_home();
+    invoke_ipc_json(&win, "mcp_server_stop", json!({})).expect("stop c");
+}
+
+// ── 2. 受信任工作区 IPC 命令 ────────────────────────────────────────────────
+
+#[test]
+fn trusted_workspace_commands_roundtrip_via_mock_ipc() {
+    let _gate = global_test_serial();
+    let base = unique_temp_dir("trusted-roots");
+    let root = base.join("ws_root");
+    let child = root.join("novel_a");
+    let other = base.join("other_dir");
+    std::fs::create_dir_all(&child).expect("mkdir child");
+    std::fs::create_dir_all(&other).expect("mkdir other");
+
+    let (_app, win) = build_mcp_mock_app(Duration::from_secs(2));
+
+    let empty = invoke_ipc_json(&win, "trusted_workspace_roots_get", json!({})).expect("get empty");
+    assert_eq!(empty, json!([]));
+
+    let bad = invoke_ipc_json(
+        &win,
+        "trusted_workspace_roots_add",
+        json!({ "path": "../bad" }),
+    )
+    .expect_err("relative path rejected");
+    assert!(bad.is_string());
+
+    let added = invoke_ipc_json(
+        &win,
+        "trusted_workspace_roots_add",
+        json!({ "path": root.to_str().expect("utf8 root") }),
+    )
+    .expect("add root");
+    assert_eq!(added.as_array().expect("roots array").len(), 1);
+
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "trusted_workspace_is_trusted",
+            json!({ "path": root.to_str().expect("utf8 root") }),
+        )
+        .expect("root trusted"),
+        json!(true)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "trusted_workspace_is_trusted",
+            json!({ "path": child.to_str().expect("utf8 child") }),
+        )
+        .expect("child trusted"),
+        json!(true)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "trusted_workspace_is_trusted",
+            json!({ "path": other.to_str().expect("utf8 other") }),
+        )
+        .expect("other untrusted"),
+        json!(false)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "trusted_workspace_is_trusted",
+            json!({ "path": "   " })
+        )
+        .expect("blank untrusted"),
+        json!(false)
+    );
+
+    let removed = invoke_ipc_json(
+        &win,
+        "trusted_workspace_roots_remove",
+        json!({ "path": root.to_str().expect("utf8 root") }),
+    )
+    .expect("remove root");
+    assert_eq!(removed, json!([]));
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+// ── 3. state_bridge::mcp_state_respond / request<MockRuntime> / 辅助方法 ────
+
+#[test]
+fn state_bridge_ipc_respond_request_and_helpers() {
+    let _gate = global_test_serial();
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+
+    // 未知 id 返回 false
+    let unknown = invoke_ipc_json(
+        &win,
+        "mcp_state_respond",
+        json!({ "id": "never-existed", "ok": true, "value": null, "error": null }),
+    )
+    .expect("respond unknown");
+    assert_eq!(unknown, json!(false));
+
+    // 注册监听器模拟前端按 id 回传，验证泛型 state_bridge::request<MockRuntime>
+    let bridge = app.state::<StateBridgeState>().inner().clone();
+    let bridge_listener = bridge.clone();
+    let _handler = app.listen(REQUEST_EVENT, move |event| {
+        let payload: Value = serde_json::from_str(event.payload()).expect("event json");
+        let id = payload["id"].as_str().expect("id").to_string();
+        assert!(bridge_listener.resolve(
+            &id,
+            BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "echo": payload["op"], "path": payload["path"] })),
+                error: None,
+            },
+        ));
+    });
+
+    let query = StateQuery::with_path("chapter-read", "001.md")
+        .with_window(Some(10), Some(20))
+        .with_value(json!({ "v": 1 }));
+    let ok_val = tauri::async_runtime::block_on(request(app.handle(), &bridge, query))
+        .expect("request via MockRuntime");
+    assert_eq!(ok_val["echo"], "chapter-read");
+    assert_eq!(ok_val["path"], "001.md");
+
+    // 端到端通过 mcp_state_respond IPC 回传 ok=false 且 error=None（默认错误文案）
+    let bridge_for_wait = bridge.clone();
+    let captured_id = Arc::new(Mutex::new(String::new()));
+    let captured_clone = Arc::clone(&captured_id);
+    let wait_handle = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(request_with_emitter(
+            Arc::new(move |_ev, payload| {
+                *lock_recover(&captured_clone) =
+                    payload["id"].as_str().unwrap_or_default().to_string();
+                Ok(())
+            }),
+            &bridge_for_wait,
+            StateQuery::new("project"),
+        ))
+    });
+
+    let mut pending_id = String::new();
+    for _ in 0..100 {
+        let candidate = lock_recover(&captured_id).clone();
+        if !candidate.is_empty() {
+            pending_id = candidate;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!pending_id.is_empty(), "emitter should capture request id");
+
+    let resolved = invoke_ipc_json(
+        &win,
+        "mcp_state_respond",
+        json!({ "id": pending_id, "ok": false, "value": null, "error": null }),
+    )
+    .expect("respond err outcome");
+    assert_eq!(resolved, json!(true));
+
+    let err_msg = wait_handle
+        .join()
+        .expect("join waiter")
+        .expect_err("ok=false must surface Err");
+    assert_eq!(err_msg, "前端返回失败但未给出原因");
+
+    // request_with_emitter 遇到发射失败应立即 fail-fast
+    let emit_err = tauri::async_runtime::block_on(request_with_emitter(
+        Arc::new(|_ev, _payload| Err("emit boom".to_string())),
+        &bridge,
+        StateQuery::new("get"),
+    ))
+    .expect_err("emitter error");
+    assert!(emit_err.contains("emit boom"));
+}
+
+// ── 4. mcp_server/mod.rs 分发 / HTTP 异常分支 / binding 脱敏 / bind 重试 ────
+
+#[tokio::test]
+async fn mcp_server_mod_dispatch_http_errors_binding_and_bind_retry() {
+    let tokens = test_tokens("mod-test");
+    let state = make_server_state(tokens.clone(), session::SessionScope::Read);
+
+    // dispatch / dispatch_as / dispatch_as_with_profile / internal_error
+    let ping = dispatch(&state, &rpc_req("ping", None))
+        .await
+        .expect("ping resp");
+    assert!(ping.get("result").is_some());
+    let init = dispatch_as(
+        &state,
+        &rpc_req(
+            "initialize",
+            Some(json!({ "protocolVersion": "2025-03-26" })),
+        ),
+        session::SessionScope::Read,
+    )
+    .await
+    .expect("init resp");
+    assert!(init.get("result").is_some());
+    let missing_params = dispatch_as_with_profile(
+        &state,
+        &rpc_req("tools/call", None),
+        session::SessionScope::Read,
+        session::ToolProfile::WriterSub,
+    )
+    .await
+    .expect("missing params resp");
+    assert_eq!(missing_params["error"]["code"], protocol::INVALID_REQUEST);
+
+    let hidden = dispatch_as_with_profile(
+        &state,
+        &rpc_req(
+            "tools/call",
+            Some(json!({ "name": "chapter.write_direct", "arguments": {} })),
+        ),
+        session::SessionScope::Full,
+        session::ToolProfile::WriterSub,
+    )
+    .await
+    .expect("hidden tool resp");
+    let hidden_text = hidden["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(hidden_text.contains("TOOL_HIDDEN_BY_PROFILE"));
+
+    let ie = internal_error("boom-err");
+    assert_eq!(ie.code, protocol::INTERNAL_ERROR);
+    assert_eq!(ie.message, "boom-err");
+
+    // 直接驱动 handle_mcp 命中 > MAX_BODY_BYTES 413 分支
+    let too_large = handle_mcp(
+        State(Arc::clone(&state)),
+        RawQuery(None),
+        HeaderMap::new(),
+        Bytes::from(vec![b'x'; MAX_BODY_BYTES + 1]),
+    )
+    .await;
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 真实回环 HTTP 测试：parse error / jsonrpc != 2.0 / DELETE session / binding 脱敏
+    let server = serve(
+        ServerState {
+            tokens: tokens.clone(),
+            port: 0,
+            registry: Arc::new(tools::build_registry()),
+            ctx: Arc::new(ToolContext::for_test()),
+            sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
+            granted_scope: session::SessionScope::Read,
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            rate_limiter: RateLimiter::default_policy(),
+        },
+        0,
+    )
+    .await
+    .expect("serve ephemeral");
+    let binding = server.binding();
+    let dbg = format!("{binding:?}");
+    assert!(dbg.contains("<redacted>"));
+    assert!(!dbg.contains(&binding.token_fingerprint));
+
+    let url = format!("http://127.0.0.1:{}/mcp", server.port);
+    let client = reqwest::Client::new();
+
+    let parse_resp: Value = client
+        .post(&url)
+        .bearer_auth(&tokens.writer_sub)
+        .body("{not-json")
+        .send()
+        .await
+        .expect("parse error req")
+        .json()
+        .await
+        .expect("parse error json");
+    assert_eq!(parse_resp["error"]["code"], protocol::PARSE_ERROR);
+
+    let bad_ver: Value = client
+        .post(&url)
+        .bearer_auth(&tokens.writer_sub)
+        .json(&json!({ "jsonrpc": "1.0", "id": 9, "method": "ping" }))
+        .send()
+        .await
+        .expect("bad jsonrpc req")
+        .json()
+        .await
+        .expect("bad jsonrpc json");
+    assert_eq!(bad_ver["error"]["code"], protocol::INVALID_REQUEST);
+
+    let init_http = client
+        .post(&url)
+        .bearer_auth(&tokens.writer_sub)
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .send()
+        .await
+        .expect("init http");
+    let sid = init_http
+        .headers()
+        .get("mcp-session-id")
+        .expect("mcp-session-id header")
+        .to_str()
+        .expect("utf8 sid")
+        .to_string();
+
+    let del_resp = client
+        .delete(&url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("mcp-session-id", &sid)
+        .send()
+        .await
+        .expect("delete session");
+    assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+    server.stop();
+
+    // invalid tokens fail-closed
+    let empty_tok = auth::ProfileTokens {
+        writer_sub: String::new(),
+        reviewer: "r".to_string(),
+        architect: "a".to_string(),
+        full_legacy: "f".to_string(),
+    };
+    let tok_err = serve(
+        ServerState {
+            tokens: empty_tok,
+            port: 0,
+            registry: Arc::new(tools::build_registry()),
+            ctx: Arc::new(ToolContext::for_test()),
+            sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
+            granted_scope: session::SessionScope::Read,
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            rate_limiter: RateLimiter::default_policy(),
+        },
+        0,
+    )
+    .await
+    .err()
+    .expect("empty token must fail");
+    assert!(tok_err.contains("refusing to start"));
+
+    // 占用端口触发 serve 重试并在上限后明确报错
+    let occupied = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind occupied");
+    let busy_port = occupied.local_addr().expect("local addr").port();
+    let bind_err = serve(
+        ServerState {
+            tokens,
+            port: busy_port,
+            registry: Arc::new(tools::build_registry()),
+            ctx: Arc::new(ToolContext::for_test()),
+            sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
+            granted_scope: session::SessionScope::Read,
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            rate_limiter: RateLimiter::default_policy(),
+        },
+        busy_port,
+    )
+    .await
+    .err()
+    .expect("busy port must fail after retries");
+    assert!(bind_err.contains("failed after retries"), "{bind_err}");
+    drop(occupied);
+}
+
+// ── 5. tools/shared.rs 覆盖率（经公共 ToolRegistry 与 ToolContext） ──────────
+
+#[tokio::test]
+async fn tools_shared_coverage_via_registry_and_context() {
+    let registry = tools::build_registry();
+    let empty_ctx = ToolContext::for_test();
+    assert!(empty_ctx.ensure_app_ready().is_err());
+    assert!(empty_ctx.clone_app().is_none());
+    assert!(empty_ctx.session_id().is_none());
+    assert!(empty_ctx.sessions().is_none());
+    assert!(empty_ctx.trusted_workspaces().is_none());
+    assert!(
+        empty_ctx
+            .for_caller(session::SessionScope::Project)
+            .caller_scope
+            == session::SessionScope::Project
+    );
+    assert!(empty_ctx
+        .bridge_query(StateQuery::new("project"))
+        .await
+        .is_err());
+
+    // bridge_query: session_id=Some, sessions=None + 非漂移错误
+    let err_ctx = make_emitting_ctx(
+        StateBridgeState::new(),
+        session::SessionScope::Project,
+        None,
+        Some("orphan-sid".to_string()),
+        |_payload| {
+            Ok(BridgeOutcome {
+                ok: false,
+                value: None,
+                error: Some("bridge boom".to_string()),
+            })
+        },
+    );
+    let bq_err = err_ctx
+        .bridge_query(StateQuery::new("chapter-list"))
+        .await
+        .expect_err("non-drift error");
+    assert!(bq_err.message.contains("bridge boom"));
+
+    // bridge_query: 同项目别名重试再次漂移 -> SESSION_PROJECT_MISMATCH；重试普通错误 -> INTERNAL_ERROR
+    #[cfg(windows)]
+    let (bound, alias, other) = (
+        r"C:\Work\SharedAlias",
+        r"C:/work/sharedalias/",
+        r"C:\Work\SharedOther",
+    );
+    #[cfg(not(windows))]
+    let (bound, alias, other) = (
+        "/work/SharedAlias",
+        "/work/SharedAlias/",
+        "/work/SharedOther",
+    );
+
+    for (second_err, expect_perm_denied) in [
+        (format!("{PROJECT_DRIFT_ERROR_PREFIX}{other}"), true),
+        ("network reset".to_string(), false),
+    ] {
+        let sessions = Arc::new(session::SessionRegistry::new());
+        let sid = sessions.create(session::SessionScope::Project);
+        sessions.bind_project(&sid, bound);
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_clone = Arc::clone(&calls);
+        let alias_owned = alias.to_string();
+        let retry_ctx = make_emitting_ctx(
+            StateBridgeState::new(),
+            session::SessionScope::Project,
+            Some(sessions),
+            Some(sid),
+            move |_payload| {
+                let mut n = lock_recover(&calls_clone);
+                *n += 1;
+                let msg = if *n == 1 {
+                    format!("{PROJECT_DRIFT_ERROR_PREFIX}{alias_owned}")
+                } else {
+                    second_err.clone()
+                };
+                Ok(BridgeOutcome {
+                    ok: false,
+                    value: None,
+                    error: Some(msg),
+                })
+            },
+        );
+        let err = retry_ctx
+            .bridge_query(StateQuery::new("chapter-list"))
+            .await
+            .expect_err("retry error must propagate");
+        if expect_perm_denied {
+            assert_eq!(err.code, protocol::PERMISSION_DENIED);
+        } else {
+            assert_eq!(err.code, protocol::INTERNAL_ERROR);
+            assert!(err.message.contains("network reset"));
+        }
+    }
+
+    // undo_last 经 project_path 覆盖 missing / empty / bound ".." 漂移
+    for response in [json!({}), json!({ "projectPath": "   " })] {
+        let ctx = make_emitting_ctx(
+            StateBridgeState::new(),
+            session::SessionScope::Full,
+            None,
+            None,
+            move |_payload| {
+                Ok(BridgeOutcome {
+                    ok: true,
+                    value: Some(response.clone()),
+                    error: None,
+                })
+            },
+        );
+        assert!(registry
+            .call(&ctx, "undo_last", &json!({}))
+            .await
+            .expect("tool exists")
+            .is_err());
+    }
+    let sessions_dots = Arc::new(session::SessionRegistry::new());
+    let sid_dots = sessions_dots.create(session::SessionScope::Full);
+    sessions_dots.bind_project(&sid_dots, "/work/../dotpath");
+    let dot_ctx = make_emitting_ctx(
+        StateBridgeState::new(),
+        session::SessionScope::Full,
+        Some(sessions_dots),
+        Some(sid_dots),
+        |_payload| {
+            Ok(BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "projectPath": "/work/other" })),
+                error: None,
+            })
+        },
+    );
+    let dot_err = registry
+        .call(&dot_ctx, "undo_last", &json!({}))
+        .await
+        .expect("undo_last")
+        .expect_err("drift with .. must reject");
+    assert_eq!(dot_err.code, protocol::PERMISSION_DENIED);
+
+    // context.inspect includePack=true 覆盖 run_async_bridge_job 全部分支
+    let cases: Vec<(Vec<Value>, bool)> = vec![
+        (
+            vec![json!({ "status": "done", "value": { "ok": 1 } })],
+            true,
+        ),
+        (
+            vec![json!({ "status": "failed", "error": "bad start" })],
+            false,
+        ),
+        (vec![json!({ "status": "failed" })], false),
+        (vec![json!({ "status": "weird" })], false),
+        (vec![json!({ "status": "running" })], false),
+        (
+            vec![
+                json!({ "status": "running", "jobId": "job-1" }),
+                json!({ "status": "running" }),
+                json!({ "status": "done", "value": { "done": true } }),
+            ],
+            true,
+        ),
+        (
+            vec![
+                json!({ "status": "running", "jobId": "job-2" }),
+                json!({ "status": "failed", "error": "bad poll" }),
+            ],
+            false,
+        ),
+        (
+            vec![
+                json!({ "status": "running", "jobId": "job-3" }),
+                json!({ "status": "failed" }),
+            ],
+            false,
+        ),
+        (
+            vec![
+                json!({ "status": "running", "jobId": "job-4" }),
+                json!({ "status": "unknown-poll" }),
+            ],
+            false,
+        ),
+    ];
+    for (script, expect_ok) in cases {
+        let idx = Arc::new(Mutex::new(0usize));
+        let idx_clone = Arc::clone(&idx);
+        let ctx = make_emitting_ctx(
+            StateBridgeState::new(),
+            session::SessionScope::Read,
+            None,
+            None,
+            move |_payload| {
+                let mut i = lock_recover(&idx_clone);
+                let val = script
+                    .get(*i)
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "status": "failed" }));
+                *i += 1;
+                Ok(BridgeOutcome {
+                    ok: true,
+                    value: Some(val),
+                    error: None,
+                })
+            },
+        );
+        let res = registry
+            .call(
+                &ctx,
+                "context.inspect",
+                &json!({ "chapter": "1", "includePack": true }),
+            )
+            .await
+            .expect("context.inspect");
+        assert_eq!(res.is_ok(), expect_ok, "unexpected result: {res:?}");
+    }
+
+    // outline.write / foreshadowing.upsert / subplot.upsert 覆盖校验辅助函数错误路径
+    let project_ctx = empty_ctx.for_caller(session::SessionScope::Project);
+    for bad_name in [" .md", "foo..md"] {
+        assert!(registry
+            .call(
+                &project_ctx,
+                "outline.write",
+                &json!({ "filename": bad_name, "content": "# Title" }),
+            )
+            .await
+            .expect("outline.write")
+            .is_err());
+    }
+    let too_many_chs: Vec<u64> = (1..=201).collect();
+    let too_many_strs: Vec<String> = (0..101).map(|i| format!("c{i}")).collect();
+    for bad_args in [
+        json!({ "name": "f1", "advancedChapters": "not-array" }),
+        json!({ "name": "f1", "advancedChapters": too_many_chs }),
+        json!({ "name": "f1", "description": "bad\0nul" }),
+        json!({ "name": "f1", "relatedCharacters": "not-array" }),
+        json!({ "name": "f1", "relatedCharacters": too_many_strs }),
+        json!({ "name": "f1", "relatedCharacters": [123] }),
+        json!({ "name": "f1", "relatedCharacters": ["   "] }),
+    ] {
+        assert!(registry
+            .call(&project_ctx, "foreshadowing.upsert", &bad_args)
+            .await
+            .expect("foreshadowing.upsert")
+            .is_err());
+    }
+    assert!(registry
+        .call(
+            &project_ctx,
+            "subplot.upsert",
+            &json!({ "title": "s1", "progress": ["ok\0bad"] }),
+        )
+        .await
+        .expect("subplot.upsert")
+        .is_err());
+}

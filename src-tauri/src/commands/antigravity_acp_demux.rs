@@ -35,6 +35,7 @@ use super::antigravity_acp_types::{
     AcpSlotStatusSnapshot, AcpStatusSnapshot, AcpStdinWriter, ActiveAcpConnection,
     AntigravityAcpState, PendingPermissionEntry, PendingPermissionMap, PendingRpcMap,
 };
+use crate::err_ctx::{rwlock_read_recover, rwlock_write_recover};
 use crate::mcp_server::{LocalMcpBinding, McpServerHandle, ToolProfile};
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -92,18 +93,14 @@ pub(crate) fn sync_slot_session_route_cache(
         session_to_slot,
         has_my_slot: slots.contains_key(&my_slot),
     };
-    let mut guard = session_slot_route_cache()
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = rwlock_write_recover(session_slot_route_cache());
     guard.insert(conn_id, entry);
 }
 
 /// 清理指定连接容器的路由缓存（断连时调用）。
 pub(crate) fn clear_slot_session_route_cache(conn: &Arc<Mutex<Option<ActiveAcpConnection>>>) {
     let conn_id = Arc::as_ptr(conn) as usize;
-    let mut guard = session_slot_route_cache()
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = rwlock_write_recover(session_slot_route_cache());
     guard.remove(&conn_id);
 }
 
@@ -112,9 +109,7 @@ fn clear_slot_session_route_cache_if_epoch(
     expected_epoch: u64,
 ) {
     let conn_id = Arc::as_ptr(conn) as usize;
-    let mut guard = session_slot_route_cache()
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = rwlock_write_recover(session_slot_route_cache());
     if guard
         .get(&conn_id)
         .is_some_and(|entry| entry.epoch == expected_epoch)
@@ -508,9 +503,7 @@ impl DemuxSessionSink for ProductionDemuxSink {
 
             // PERF-B3 快路径：先查轻量 `RwLock<HashMap<String, usize>>`，避免每个流式 token 抢占 `self.conn.lock().await`。
             let cached_slot = {
-                let guard = session_slot_route_cache()
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner());
+                let guard = rwlock_read_recover(session_slot_route_cache());
                 guard
                     .get(&conn_id)
                     .filter(|entry| entry.epoch == self.my_epoch)
@@ -839,18 +832,9 @@ pub(crate) async fn status_snapshot_from_state(
         }
     }
 
-    if conn_metas.is_empty() {
-        return AcpStatusSnapshot {
-            active_slot: active_slot.as_str().to_string(),
-            resumable_slots,
-            ..Default::default()
-        };
-    }
-
     let Some(primary) = conn_metas
         .get(&active_slot)
         .or_else(|| AcpRoleSlot::ALL.iter().find_map(|s| conn_metas.get(s)))
-        .or_else(|| conn_metas.values().next())
     else {
         return AcpStatusSnapshot {
             active_slot: active_slot.as_str().to_string(),
@@ -909,9 +893,9 @@ pub(crate) fn extract_rpc_error(msg: &Value) -> Option<AcpRpcError> {
     Some(AcpRpcError { code, message })
 }
 
-pub(crate) async fn disconnect_slot_container(
+pub(crate) async fn disconnect_slot_container_with_emitter(
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    event_target: Option<&AcpEventTarget>,
+    emit: Option<&(dyn Fn(Value) + Sync)>,
     clear_resumable: bool,
 ) -> bool {
     container.bump_epoch();
@@ -937,8 +921,8 @@ pub(crate) async fn disconnect_slot_container(
         if let Some(ref mut child) = active.child {
             let _ = child.start_kill();
         }
-        if let Some(target) = event_target {
-            target.emit(json!({
+        if let Some(emit_fn) = emit {
+            emit_fn(json!({
                 "kind": "disconnected",
                 "slot": container.slot.as_str(),
                 "reason": "closed",
@@ -951,6 +935,20 @@ pub(crate) async fn disconnect_slot_container(
     }
 }
 
+pub(crate) async fn disconnect_slot_container(
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    event_target: Option<&AcpEventTarget>,
+    clear_resumable: bool,
+) -> bool {
+    match event_target {
+        Some(target) => {
+            let emit_fn = |payload: Value| target.emit(payload);
+            disconnect_slot_container_with_emitter(container, Some(&emit_fn), clear_resumable).await
+        }
+        None => disconnect_slot_container_with_emitter(container, None, clear_resumable).await,
+    }
+}
+
 pub(crate) async fn any_slot_connected(state: &AntigravityAcpState) -> bool {
     for container in state.all_containers() {
         if container.conn.lock().await.is_some() {
@@ -960,13 +958,13 @@ pub(crate) async fn any_slot_connected(state: &AntigravityAcpState) -> bool {
     false
 }
 
-pub(crate) async fn disconnect_inner(
+pub(crate) async fn disconnect_inner_with_emitter(
     state: &AntigravityAcpState,
     slot: Option<AcpRoleSlot>,
-    event_target: Option<&AcpEventTarget>,
+    emit: Option<&(dyn Fn(Value) + Sync)>,
 ) {
     if let Some(target_slot) = slot {
-        disconnect_slot_container(state.slot_container(target_slot), event_target, true).await;
+        disconnect_slot_container_with_emitter(state.slot_container(target_slot), emit, true).await;
         state.pool.refresh_cooldown.clear(target_slot);
         if !any_slot_connected(state).await {
             state.pool.set_logical_connect_config(None);
@@ -979,13 +977,13 @@ pub(crate) async fn disconnect_inner(
     state.set_active_slot(AcpRoleSlot::Writer);
     let mut any_closed = false;
     for container in state.all_containers() {
-        if disconnect_slot_container(container, None, true).await {
+        if disconnect_slot_container_with_emitter(container, None, true).await {
             any_closed = true;
         }
     }
     if any_closed {
-        if let Some(target) = event_target {
-            target.emit(json!({ "kind": "disconnected", "reason": "closed" }));
+        if let Some(emit_fn) = emit {
+            emit_fn(json!({ "kind": "disconnected", "reason": "closed" }));
         }
     }
 }
@@ -1020,409 +1018,5 @@ impl McpAttachmentSource for McpServerHandle {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU64};
-    use tokio::io::BufReader;
-
-    struct DefW2064TestSink {
-        resolved: Arc<Mutex<HashMap<String, Result<Value, AcpRpcError>>>>,
-        reply_error: Option<String>,
-        exit_called: Arc<AtomicBool>,
-    }
-
-    impl DemuxSessionSink for DefW2064TestSink {
-        fn is_epoch_active(&self) -> bool {
-            true
-        }
-
-        fn resolve_rpc_response<'a>(
-            &'a self,
-            key: String,
-            result: Result<Value, AcpRpcError>,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                self.resolved.lock().await.insert(key, result);
-            })
-        }
-
-        fn write_client_reply<'a>(&'a self, _payload: Value) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async move {
-                if let Some(err) = &self.reply_error {
-                    Err(err.clone())
-                } else {
-                    Ok(())
-                }
-            })
-        }
-
-        fn insert_pending_permission<'a>(
-            &'a self,
-            _req_key: String,
-            _entry: PendingPermissionEntry,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async {})
-        }
-
-        fn update_config_options<'a>(
-            &'a self,
-            _evt_sid: Option<String>,
-            _opts: Vec<Value>,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async {})
-        }
-
-        fn emit_event(&self, _payload: Value) {}
-
-        fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                self.exit_called.store(true, Ordering::Release);
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn def_w2_064_rpc_response_missing_result_and_error_returns_protocol_error() {
-        let resolved = Arc::new(Mutex::new(HashMap::new()));
-        let exit_called = Arc::new(AtomicBool::new(false));
-        let sink = DefW2064TestSink {
-            resolved: Arc::clone(&resolved),
-            reply_error: None,
-            exit_called: Arc::clone(&exit_called),
-        };
-        let payload = concat!(
-            "{\"jsonrpc\":\"2.0\",\"id\":1}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n"
-        );
-        run_stdout_demux_loop(BufReader::new(payload.as_bytes()), sink, 64 * 1024).await;
-
-        let map = resolved.lock().await;
-        let err = map
-            .get("n:1")
-            .expect("id 1 resolved")
-            .as_ref()
-            .expect_err("missing result and error must fail");
-        assert_eq!(err.code, -32600);
-        assert!(err.message.contains("missing both `result` and `error`"));
-
-        let ok_null = map
-            .get("n:2")
-            .expect("id 2 resolved")
-            .as_ref()
-            .expect("explicit result:null stays Ok");
-        assert_eq!(ok_null, &Value::Null);
-        assert!(exit_called.load(Ordering::Acquire));
-    }
-
-    #[tokio::test]
-    async fn def_w2_064_broken_stdin_client_reply_aborts_demux_loop() {
-        let resolved = Arc::new(Mutex::new(HashMap::new()));
-        let exit_called = Arc::new(AtomicBool::new(false));
-        let sink = DefW2064TestSink {
-            resolved: Arc::clone(&resolved),
-            reply_error: Some("broken pipe".to_string()),
-            exit_called: Arc::clone(&exit_called),
-        };
-        let payload = concat!(
-            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"client/unsupported\",\"params\":{}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"ok\":true}}\n"
-        );
-        run_stdout_demux_loop(BufReader::new(payload.as_bytes()), sink, 64 * 1024).await;
-
-        assert!(
-            exit_called.load(Ordering::Acquire),
-            "on_loop_exit must run on broken stdin write"
-        );
-        assert!(
-            !resolved.lock().await.contains_key("n:8"),
-            "subsequent lines must not be processed after broken stdin abort"
-        );
-    }
-
-    #[tokio::test]
-    async fn def_w2_064_production_demux_sink_write_client_reply_propagates_broken_pipe() {
-        let (client_tx, server_rx) = tokio::io::duplex(64);
-        drop(server_rx);
-        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = ProductionDemuxSink {
-            my_slot: AcpRoleSlot::Writer,
-            my_epoch: 1,
-            conn_epoch: Arc::new(AtomicU64::new(1)),
-            pending_rpc: Arc::new(Mutex::new(HashMap::new())),
-            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(
-                Box::new(client_tx) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
-            )),
-            conn: Arc::new(Mutex::new(None)),
-            exit_guard: Arc::new(std::sync::Mutex::new(None)),
-            runtime: Arc::new(SlotRuntime::default()),
-            event_target: AcpEventTarget::TestSink(Arc::clone(&events)),
-        };
-
-        let err = sink
-            .write_client_reply(json!({ "jsonrpc": "2.0", "id": 1, "result": {} }))
-            .await
-            .expect_err("broken stdin pipe must return Err");
-        assert!(!err.is_empty());
-
-        let emitted = events.lock().unwrap();
-        assert!(emitted.iter().any(|e| {
-            e.get("kind").and_then(Value::as_str) == Some("protocol_warning")
-                && e.get("code").and_then(Value::as_str) == Some("stdin_write_failed")
-        }));
-    }
-
-    #[tokio::test]
-    async fn perf_b3_text_delta_coalescer_merges_window_and_flushes_before_control() {
-        struct RecordingSink {
-            events: Arc<std::sync::Mutex<Vec<Value>>>,
-        }
-        impl DemuxSessionSink for RecordingSink {
-            fn is_epoch_active(&self) -> bool {
-                true
-            }
-            fn resolve_rpc_response<'a>(
-                &'a self,
-                _key: String,
-                _result: Result<Value, AcpRpcError>,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async {})
-            }
-            fn write_client_reply<'a>(
-                &'a self,
-                _payload: Value,
-            ) -> BoxFuture<'a, Result<(), String>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn insert_pending_permission<'a>(
-                &'a self,
-                _req_key: String,
-                _entry: PendingPermissionEntry,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async {})
-            }
-            fn update_config_options<'a>(
-                &'a self,
-                _evt_sid: Option<String>,
-                _opts: Vec<Value>,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async {})
-            }
-            fn emit_event(&self, payload: Value) {
-                self.events.lock().unwrap().push(payload);
-            }
-            fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
-                Box::pin(async {})
-            }
-        }
-
-        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sink = RecordingSink {
-            events: Arc::clone(&events),
-        };
-        let mut coalescer = TextDeltaCoalescer::new();
-        let t0 = tokio::time::Instant::now();
-
-        let mk_chunk = |kind: &str, text: &str| {
-            json!({
-                "kind": "session_update",
-                "slot": "writer",
-                "params": {
-                    "sessionId": "s1",
-                    "update": {
-                        "sessionUpdate": kind,
-                        "content": { "type": "text", "text": text }
-                    }
-                }
-            })
-        };
-
-        // 首分片零延迟立即发射；窗口内后续 3 个分片合并为 1 条事件
-        coalescer.push_session_update_at(mk_chunk("agent_message_chunk", "A"), &sink, t0);
-        coalescer.push_session_update_at(
-            mk_chunk("agent_message_chunk", "B"),
-            &sink,
-            t0 + Duration::from_millis(2),
-        );
-        coalescer.push_session_update_at(
-            mk_chunk("agent_message_chunk", "C"),
-            &sink,
-            t0 + Duration::from_millis(5),
-        );
-        coalescer.push_session_update_at(
-            mk_chunk("agent_message_chunk", "D"),
-            &sink,
-            t0 + Duration::from_millis(9),
-        );
-        // 工具调用帧必须先 flush 已聚合文本 "BCD" 再发射工具事件
-        coalescer.push_session_update_at(
-            json!({
-                "kind": "session_update",
-                "slot": "writer",
-                "params": {
-                    "sessionId": "s1",
-                    "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-1" }
-                }
-            }),
-            &sink,
-            t0 + Duration::from_millis(10),
-        );
-
-        let recorded = events.lock().unwrap().clone();
-        assert_eq!(recorded.len(), 3);
-        assert_eq!(
-            recorded[0]["params"]["update"]["content"]["text"],
-            json!("A")
-        );
-        assert_eq!(
-            recorded[1]["params"]["update"]["content"]["text"],
-            json!("BCD")
-        );
-        assert_eq!(
-            recorded[2]["params"]["update"]["sessionUpdate"],
-            json!("tool_call")
-        );
-    }
-
-    #[tokio::test]
-    async fn perf_b3_session_route_cache_resolves_slot_without_locking_conn() {
-        let (client_tx, _server_rx) = tokio::io::duplex(64);
-        let conn: Arc<Mutex<Option<ActiveAcpConnection>>> = Arc::new(Mutex::new(None));
-        let mut slots = HashMap::new();
-        slots.insert(
-            AcpRoleSlot::Writer,
-            AcpSlotSession {
-                slot: AcpRoleSlot::Writer,
-                session_id: "sess-fast-route".to_string(),
-                cwd: "/novel".to_string(),
-                config_options: Vec::new(),
-                attached_local_mcp: false,
-                local_mcp_scope: None,
-                effective_mcp_scope: None,
-                local_mcp_profile: None,
-                allow_full_legacy: false,
-                attached_mcp_binding: None,
-                parent_code_repo_warning: None,
-                extra_mcp_servers: Vec::new(),
-                in_flight_prompt: Arc::new(AtomicBool::new(false)),
-            },
-        );
-        sync_slot_session_route_cache(&conn, AcpRoleSlot::Writer, 7, &slots);
-
-        let sink = ProductionDemuxSink {
-            my_slot: AcpRoleSlot::Writer,
-            my_epoch: 7,
-            conn_epoch: Arc::new(AtomicU64::new(7)),
-            pending_rpc: Arc::new(Mutex::new(HashMap::new())),
-            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
-            stdin: Arc::new(Mutex::new(
-                Box::new(client_tx) as Box<dyn tokio::io::AsyncWrite + Send + Unpin>
-            )),
-            conn: Arc::clone(&conn),
-            exit_guard: Arc::new(std::sync::Mutex::new(None)),
-            runtime: Arc::new(SlotRuntime::default()),
-            event_target: AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new()))),
-        };
-
-        // 持有重型异步 conn 锁时，快路径仍可无阻塞解析出 slot
-        let _hold_conn = conn.lock().await;
-        assert_eq!(
-            sink.resolve_slot_for_session(Some("sess-fast-route")).await,
-            Some("writer".to_string())
-        );
-        assert_eq!(
-            sink.resolve_slot_for_session(None).await,
-            Some("writer".to_string())
-        );
-        drop(_hold_conn);
-        clear_slot_session_route_cache(&conn);
-    }
-
-    #[tokio::test]
-    async fn disc_005_demux_rpc_and_permission_ids_do_not_collide_between_number_and_string() {
-        struct CollisionCheckSink {
-            resolved: Arc<Mutex<HashMap<String, Result<Value, AcpRpcError>>>>,
-            perms: PendingPermissionMap,
-        }
-        impl DemuxSessionSink for CollisionCheckSink {
-            fn is_epoch_active(&self) -> bool {
-                true
-            }
-            fn resolve_rpc_response<'a>(
-                &'a self,
-                key: String,
-                result: Result<Value, AcpRpcError>,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    self.resolved.lock().await.insert(key, result);
-                })
-            }
-            fn write_client_reply<'a>(
-                &'a self,
-                _payload: Value,
-            ) -> BoxFuture<'a, Result<(), String>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn insert_pending_permission<'a>(
-                &'a self,
-                req_key: String,
-                entry: PendingPermissionEntry,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    self.perms.lock().await.insert(req_key, entry);
-                })
-            }
-            fn update_config_options<'a>(
-                &'a self,
-                _evt_sid: Option<String>,
-                _opts: Vec<Value>,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async {})
-            }
-            fn emit_event(&self, _payload: Value) {}
-            fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
-                Box::pin(async {})
-            }
-        }
-
-        let resolved = Arc::new(Mutex::new(HashMap::new()));
-        let perms: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
-        let sink = CollisionCheckSink {
-            resolved: Arc::clone(&resolved),
-            perms: Arc::clone(&perms),
-        };
-        let payload = concat!(
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"kind\":\"num\"}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"kind\":\"str\"}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"title\":\"Num perm\"}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"title\":\"Str perm\"}}\n"
-        );
-        run_stdout_demux_loop(BufReader::new(payload.as_bytes()), sink, 64 * 1024).await;
-
-        let rpc_map = resolved.lock().await;
-        assert_eq!(rpc_map.len(), 2);
-        assert_eq!(
-            rpc_map["n:1"].as_ref().unwrap()["kind"],
-            json!("num"),
-            "numeric id=1 must resolve under n:1"
-        );
-        assert_eq!(
-            rpc_map["s:1"].as_ref().unwrap()["kind"],
-            json!("str"),
-            "string id=\"1\" must resolve under s:1"
-        );
-
-        let perm_map = perms.lock().await;
-        assert_eq!(
-            perm_map.len(),
-            2,
-            "numeric and string permission ids must coexist"
-        );
-        assert_eq!(perm_map["n:1"].rpc_id, json!(1));
-        assert_eq!(perm_map["n:1"].info.request_id, "n:1");
-        assert_eq!(perm_map["n:1"].info.title, "Num perm");
-        assert_eq!(perm_map["s:1"].rpc_id, json!("1"));
-        assert_eq!(perm_map["s:1"].info.request_id, "s:1");
-        assert_eq!(perm_map["s:1"].info.title, "Str perm");
-    }
-}
+#[path = "antigravity_acp_demux_tests.rs"]
+mod tests;

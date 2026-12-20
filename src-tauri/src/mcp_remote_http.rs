@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
 
+use crate::err_ctx::lock_recover;
 use crate::mcp_remote::{
     credential_key, parse_remote_host, redact_endpoint, validate_remote_endpoint_with_policy,
     McpError, RemoteHost, RemoteRequestPlan, RemoteSession, MCP_PROTOCOL_VERSION,
@@ -79,9 +80,7 @@ fn get_cached_remote_credential_at(
     now: Instant,
 ) -> Option<Option<ZeroizingString>> {
     let key = server_id.trim();
-    let mut guard = remote_credential_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(remote_credential_cache());
     let expired = guard
         .get(key)
         .is_some_and(|entry| !is_credential_entry_fresh(entry.cached_at, now));
@@ -105,9 +104,7 @@ fn update_cached_remote_credential_at(
     if key.is_empty() {
         return;
     }
-    let mut guard = remote_credential_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(remote_credential_cache());
     guard.retain(|_, entry| is_credential_entry_fresh(entry.cached_at, now));
     if guard.len() >= REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
         if let Some(victim) = guard
@@ -127,6 +124,28 @@ fn update_cached_remote_credential_at(
     );
 }
 
+#[cfg(test)]
+pub(crate) fn update_cached_remote_credential_at_for_test(
+    server_id: &str,
+    token: Option<ZeroizingString>,
+    now: Instant,
+) {
+    update_cached_remote_credential_at(server_id, token, now);
+}
+
+#[cfg(test)]
+pub(crate) fn get_cached_remote_credential_at_for_test(
+    server_id: &str,
+    now: Instant,
+) -> Option<Option<ZeroizingString>> {
+    get_cached_remote_credential_at(server_id, now)
+}
+
+#[cfg(test)]
+pub(crate) fn remote_credential_cache_len_for_test() -> usize {
+    lock_recover(remote_credential_cache()).len()
+}
+
 pub(crate) fn update_cached_remote_credential(server_id: &str, token: Option<ZeroizingString>) {
     update_cached_remote_credential_at(server_id, token, Instant::now());
 }
@@ -136,16 +155,12 @@ pub(crate) fn evict_cached_remote_credential(server_id: &str) {
     if key.is_empty() {
         return;
     }
-    let mut guard = remote_credential_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(remote_credential_cache());
     guard.remove(key);
 }
 
 pub(crate) fn clear_remote_credential_cache() {
-    let mut guard = remote_credential_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(remote_credential_cache());
     guard.clear();
 }
 
@@ -173,9 +188,7 @@ fn pinned_client_cache() -> &'static Mutex<HashMap<PinnedClientCacheKey, CachedP
 }
 
 fn get_cached_pinned_client(key: &PinnedClientCacheKey) -> Option<reqwest::Client> {
-    let mut guard = pinned_client_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(pinned_client_cache());
     if let Some(entry) = guard.get(key) {
         if entry.created_at.elapsed() < PINNED_CLIENT_CACHE_TTL {
             return Some(entry.client.clone());
@@ -186,9 +199,7 @@ fn get_cached_pinned_client(key: &PinnedClientCacheKey) -> Option<reqwest::Clien
 }
 
 fn store_cached_pinned_client(key: PinnedClientCacheKey, client: reqwest::Client) {
-    let mut guard = pinned_client_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(pinned_client_cache());
     guard.retain(|_, v| v.created_at.elapsed() < PINNED_CLIENT_CACHE_TTL);
     if guard.len() >= PINNED_CLIENT_CACHE_MAX_ENTRIES && !guard.contains_key(&key) {
         if let Some(oldest_key) = guard
@@ -209,10 +220,188 @@ fn store_cached_pinned_client(key: PinnedClientCacheKey, client: reqwest::Client
 }
 
 fn evict_cached_pinned_client(key: &PinnedClientCacheKey) {
-    let mut guard = pinned_client_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(pinned_client_cache());
     guard.remove(key);
+}
+
+#[cfg(test)]
+pub(crate) fn exercise_pinned_client_cache_for_test() {
+    let mut guard = lock_recover(pinned_client_cache());
+    guard.clear();
+    drop(guard);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let make_key = |port: u16| PinnedClientCacheKey {
+        host: "example.com".to_string(),
+        raw_host: "example.com".to_string(),
+        port,
+        allow_loopback: false,
+        allow_plaintext_http: false,
+        proxy_signature: PINNED_CLIENT_PROXY_SIGNATURE,
+        timeout_ms: Some(1_000),
+    };
+    // Hit and miss
+    let k0 = make_key(1000);
+    assert!(get_cached_pinned_client(&k0).is_none());
+    store_cached_pinned_client(k0.clone(), client.clone());
+    assert!(get_cached_pinned_client(&k0).is_some());
+    // Expired TTL eviction
+    {
+        let mut guard = lock_recover(pinned_client_cache());
+        if let Some(entry) = guard.get_mut(&k0) {
+            entry.created_at = Instant::now() - PINNED_CLIENT_CACHE_TTL - Duration::from_secs(1);
+        }
+    }
+    assert!(get_cached_pinned_client(&k0).is_none());
+    // Max-entries eviction (> PINNED_CLIENT_CACHE_MAX_ENTRIES)
+    for idx in 0..=PINNED_CLIENT_CACHE_MAX_ENTRIES {
+        store_cached_pinned_client(make_key(2000 + idx as u16), client.clone());
+    }
+    assert!(lock_recover(pinned_client_cache()).len() <= PINNED_CLIENT_CACHE_MAX_ENTRIES);
+    // Explicit evict
+    let last_k = make_key(2000 + PINNED_CLIENT_CACHE_MAX_ENTRIES as u16);
+    evict_cached_pinned_client(&last_k);
+    assert!(get_cached_pinned_client(&last_k).is_none());
+    lock_recover(pinned_client_cache()).clear();
+}
+
+#[cfg(test)]
+pub(crate) async fn build_pinned_client_for_test(
+    endpoint: &str,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+    timeout_ms: Option<u64>,
+) -> Result<(), McpError> {
+    build_pinned_client_with_timeout(endpoint, allow_loopback, allow_plaintext_http, timeout_ms)
+        .await
+        .map(|_| ())
+}
+
+#[cfg(test)]
+pub(crate) fn clear_pinned_client_cache_for_test() {
+    lock_recover(pinned_client_cache()).clear();
+}
+
+#[cfg(test)]
+pub(crate) fn extract_header_session_id_for_test(
+    headers: &reqwest::header::HeaderMap,
+) -> Option<String> {
+    extract_header_session_id(headers)
+}
+
+#[cfg(test)]
+pub(crate) fn exercise_rpc_serde_visitors_for_test() {
+    use serde::de::IntoDeserializer;
+    // Expecting error formatting
+    let err1 = serde_json::from_str::<MaybeString>("[1")
+        .err()
+        .expect("expected parse error for MaybeString");
+    let _ = err1.to_string();
+    // MaybeString all visitor arms
+    for val in [
+        "\"abc\"",
+        "true",
+        "-1",
+        "1",
+        "1.5",
+        "null",
+        "[1,2]",
+        "{\"a\":1}",
+    ] {
+        let _ = serde_json::from_str::<MaybeString>(val).unwrap();
+    }
+    let _ = MaybeString::deserialize("owned".to_string().into_deserializer()
+        as serde::de::value::StringDeserializer<serde::de::value::Error>)
+    .unwrap();
+    let _ = MaybeString::deserialize(
+        serde::de::value::UnitDeserializer::<serde::de::value::Error>::new(),
+    )
+    .unwrap();
+    let _ = MinimalInitParams::deserialize(serde::de::value::UnitDeserializer::<
+        serde::de::value::Error,
+    >::new())
+    .unwrap();
+    // InitParamKey + MinimalInitParams all visitor arms
+    for val in [
+        "{\"protocolVersion\":\"2025-03-26\",\"extra\":1}",
+        "{\"protocolVersion\":123}",
+        "true",
+        "-1",
+        "1",
+        "1.5",
+        "\"str\"",
+        "null",
+        "[1,2]",
+    ] {
+        let _ = serde_json::from_str::<MinimalInitParams>(val).unwrap();
+    }
+    let _ = serde_json::from_str::<MinimalInitParams>("[1")
+        .err()
+        .expect("expected parse error for MinimalInitParams");
+    // MinimalRpcRequestMeta all branches
+    let _ = serde_json::from_str::<MinimalRpcRequestMeta>("[]")
+        .err()
+        .expect("expected parse error for MinimalRpcRequestMeta");
+    let m = parse_minimal_rpc_request(
+        r#"{"method":"initialize","id":null,"params":{"protocolVersion":"2025-03-26"},"unknown":true}"#,
+    );
+    assert!(m.is_initialize);
+    assert!(m.id.is_none());
+    assert_eq!(m.request_protocol_version("fallback"), "2025-03-26");
+    let m_long = parse_minimal_rpc_request(&format!(
+        r#"{{"method":"initialize","params":{{"protocolVersion":"{}"}}}}"#,
+        "x".repeat(70)
+    ));
+    assert_eq!(m_long.request_protocol_version("fallback"), "fallback");
+    // visit_none via Option deserializer
+    struct NoneDe;
+    impl<'de> serde::Deserializer<'de> for NoneDe {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+            v.visit_none()
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert!(MaybeString::deserialize(NoneDe).unwrap().0.is_none());
+    assert!(MinimalInitParams::deserialize(NoneDe)
+        .unwrap()
+        .protocol_version
+        .is_none());
+    // expecting() messages on identifier/map visitors
+    struct BadTypeDe;
+    impl<'de> serde::Deserializer<'de> for BadTypeDe {
+        type Error = serde::de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, v: V) -> Result<V::Value, Self::Error> {
+            v.visit_bytes(b"bad")
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+    assert!(MaybeString::deserialize(BadTypeDe).is_err());
+    assert!(InitParamKey::deserialize(BadTypeDe).is_err());
+    assert!(MinimalInitParams::deserialize(BadTypeDe).is_err());
+    assert!(RpcReqKey::deserialize(BadTypeDe).is_err());
+    assert!(MinimalRpcRequestMeta::deserialize(BadTypeDe).is_err());
+}
+
+#[cfg(test)]
+pub(crate) async fn read_vault_token_for_test(
+    server_id: &str,
+) -> Result<Option<ZeroizingString>, McpError> {
+    read_vault_token(server_id).await
+}
+
+#[cfg(test)]
+pub(crate) async fn read_vault_token_no_populate_for_test(
+    server_id: &str,
+) -> Result<Option<ZeroizingString>, McpError> {
+    read_vault_token_no_populate(server_id).await
 }
 
 pub(crate) struct RemoteSendOutcome {
@@ -1090,9 +1279,7 @@ mod tests {
             t_after,
         );
         {
-            let guard = remote_credential_cache()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+            let guard = lock_recover(remote_credential_cache());
             assert!(!guard.contains_key(&expired_srv));
             assert!(!guard.contains_key(&expired_srv2));
             assert!(guard.contains_key(&fresh_srv));
