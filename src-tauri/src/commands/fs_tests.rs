@@ -3373,10 +3373,25 @@ fn wave2a_fs_helpers_cache_capped_read_and_tree_edge_branches() {
     let cache_path = cache_path_for(&bad_src);
     if let Some(cache_parent) = cache_path.parent() {
         fs::write(cache_parent, "blocker-file").expect("place blocker file");
-        let err =
-            write_cache(&bad_src, "parsed").expect_err("cache parent occupied by file must fail");
-        assert!(!err.is_empty());
+        let res = write_cache(&bad_src, "parsed");
+        // Unix 上 assert_path 对 regular_file/child 触发 ENOTDIR fail-closed，write_cache 安全跳过并返回 Ok(())；
+        // Windows 上会进入 create_dir_all 并返回 Err。两侧都不得覆写 blocker 文件。
+        #[cfg(windows)]
+        assert!(!res
+            .expect_err("cache parent occupied by file must fail")
+            .is_empty());
+        #[cfg(unix)]
+        let _ = res;
+        assert!(cache_parent.is_file(), "blocker file must remain intact");
     }
+    // 目标缓存文件本身被目录占用时，Windows/Linux 两侧均须返回 Err。
+    let dir_cache_parent = proj.join("dir_cache_parent");
+    fs::create_dir_all(&dir_cache_parent).expect("mkdir dir_cache_parent");
+    let dir_cache_src = dir_cache_parent.join("dir_cache.pdf");
+    fs::write(&dir_cache_src, "pdf").expect("write pdf");
+    let dir_cache_path = cache_path_for(&dir_cache_src);
+    fs::create_dir_all(&dir_cache_path).expect("mkdir cache target blocker");
+    assert!(write_cache(&dir_cache_src, "parsed").is_err());
 
     // 4) inspect_tree_entry 错误路径与 build_tree remaining==0 截断。
     let bad_entry_err: std::io::Result<fs::DirEntry> = Err(std::io::Error::new(

@@ -108,7 +108,7 @@ test.describe("F-008 PDF 导出", () => {
     expect(verificationDoc).toContain("exports_cjk_sample_with_embedded_font")
     expect(verificationDoc).toContain("NotoSerifCJKsc")
     expect(verificationDoc).toContain("PASS")
-    expect(read("src-tauri/src/pdf_export.rs")).toContain("fn exports_cjk_sample_with_embedded_font")
+    expect(read("src-tauri/src/pdf_export_tests.rs")).toContain("fn exports_cjk_sample_with_embedded_font")
 
     const sample = resolve(REPO, "docs/p5/f008-sample.pdf")
     if (existsSync(sample)) {

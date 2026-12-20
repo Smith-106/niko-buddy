@@ -240,6 +240,7 @@ fn is_project_root_dir(dir: &Path) -> Result<bool, String> {
         dir
     };
     let novel_dir = probe.join(".novel");
+    let mut novel_is_dir = false;
     match std::fs::symlink_metadata(&novel_dir) {
         Ok(meta) => {
             if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
@@ -248,9 +249,7 @@ fn is_project_root_dir(dir: &Path) -> Result<bool, String> {
                     novel_dir.display()
                 ));
             }
-            if meta.is_dir() {
-                return Ok(true);
-            }
+            novel_is_dir = meta.is_dir();
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -269,13 +268,13 @@ fn is_project_root_dir(dir: &Path) -> Result<bool, String> {
                     status_file.display()
                 ));
             }
-            Ok(meta.is_file())
+            Ok(novel_is_dir || meta.is_file())
         }
         Err(e)
             if e.kind() == std::io::ErrorKind::NotFound
                 || e.kind() == std::io::ErrorKind::NotADirectory =>
         {
-            Ok(false)
+            Ok(novel_is_dir)
         }
         Err(e) => Err(format!(
             "failed to inspect project marker '{}': {e}",
