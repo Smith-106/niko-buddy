@@ -324,4 +324,94 @@ describe("runner.ts w30 coverage branches", () => {
     expect(rec.toolCalls).toHaveLength(5)
     expect(rec.toolCalls[2]?.status).toBe("error")
   })
+
+  it("覆盖 reasoning 显式开启但工具轮无思考内容告警、非空 roundText 以及 resolvePermission+parallelSafe 分支", async () => {
+    const dynTool: Tool = {
+      name: "dyn_read",
+      description: "dynamic permission read",
+      category: "read",
+      permission: "confirm",
+      parallelSafe: true,
+      resolvePermission: () => "auto",
+      parameters: {},
+      execute: async () => "ok:dyn",
+    }
+    const registry = new ToolRegistry()
+    registry.register(dynTool)
+    const runner = new AgentRunner()
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      mocks.accumulateOverride
+        .mockReturnValueOnce([
+          { id: "tc-dyn-1", type: "function", function: { name: "dyn_read", arguments: "{}" } },
+          { id: "tc-dyn-2", type: "function", function: { name: "dyn_read", arguments: "{}" } },
+        ])
+        .mockReturnValueOnce(null)
+
+      let round = 0
+      mocks.streamChat.mockImplementation(
+        async (_llm: unknown, _messages: AgentMessage[], cb: StreamCallbacks) => {
+          round += 1
+          if (round === 1) {
+            cb.onToken("先查一下")
+            cb.onDone()
+            return
+          }
+          cb.onToken("最终答案")
+          cb.onDone()
+        },
+      )
+
+      const { callbacks, doneCount } = makeCallbacks()
+      const rec = await runner.run(
+        {
+          llmConfig: { ...llmConfig, reasoning: { mode: "high" } },
+          systemPrompt: "",
+          tools: [dynTool],
+          maxRounds: 3,
+        },
+        registry,
+        [{ role: "user", content: "测试思考告警与动态权限" }],
+        callbacks,
+      )
+
+      expect(doneCount()).toBe(1)
+      expect(rec.toolCalls).toHaveLength(2)
+      expect(rec.toolCalls.every((c) => c.status === "done")).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("覆盖 reasoning 显式开启且工具轮携带空 roundText 与空 reasoning 时异常日志分支", async () => {
+    const readTool = makeTool("quiet_read", "read")
+    const registry = new ToolRegistry()
+    registry.register(readTool)
+    const runner = new AgentRunner()
+    mocks.accumulateOverride.mockReturnValueOnce([
+      { id: "tc-q1", type: "function", function: { name: "quiet_read", arguments: "{}" } },
+    ])
+    let round = 0
+    mocks.streamChat.mockImplementation(
+      async (_llm: unknown, _messages: AgentMessage[], cb: StreamCallbacks) => {
+        round += 1
+        if (round === 2) cb.onToken("完成")
+        cb.onDone()
+      },
+    )
+    const { callbacks, doneCount } = makeCallbacks()
+    await runner.run(
+      {
+        llmConfig: { ...llmConfig, reasoning: { mode: "medium" } },
+        systemPrompt: "",
+        tools: [readTool],
+        maxRounds: 2,
+      },
+      registry,
+      [{ role: "user", content: "静默工具轮" }],
+      callbacks,
+    )
+    expect(doneCount()).toBe(1)
+  })
 })

@@ -283,5 +283,44 @@ describe("craft-preset-applier — two-phase apply, auto-rollback & one-click ro
       makeSkill({ id: "sk-b", name: "" }),
     ])
     expect(missing).toEqual(["sk-c", "p-exp"])
+
+    const withSecondary = computeMissingPresetSkills(
+      {
+        ...basePreset,
+        primaryExpert: "p-exp",
+        secondaryExpert: "s-exp",
+        taskSkillNames: {
+          outline: undefined as unknown as string[],
+          writing: undefined as unknown as string[],
+          review: ["  "],
+        },
+      },
+      [],
+    )
+    expect(withSecondary).toEqual(["p-exp", "s-exp"])
+  })
+
+  it("covers rollback of non-existent BOOK_RULES, empty version fallback, and parseCustomCraftPresetsJson invalid entries", async () => {
+    memFs.files.clear()
+    memFs.writeCounts.clear()
+    memFs.failWritePaths.clear()
+    memFs.failOnWriteAttempt.clear()
+    memFs.files.set(`/proj-ver/${BOOK_RULES_FILE}`, JSON.stringify({ version: "", prohibitions: [] }))
+    await applyCraftPresetToProject("/proj-ver", "satirical-xiuxian")
+    expect(JSON.parse(memFs.files.get(`/proj-ver/${BOOK_RULES_FILE}`) ?? "{}").version).toBeTruthy()
+
+    memFs.files.clear()
+    await applyCraftPresetToProject("/proj-fresh", "satirical-xiuxian")
+    const rbFresh = await rollbackLastCraftPreset("/proj-fresh")
+    expect(rbFresh.restoredFiles).toEqual([USER_SKILL_CONFIG_FILE, BOOK_RULES_FILE, NOVEL_CONFIG_RELATIVE_FILE])
+
+    const parsed = parseCustomCraftPresetsJson(
+      JSON.stringify([
+        { id: 123, name: "bad-id" },
+        { id: "bad-name", name: 456 },
+        { id: "ok-1", name: "Valid Preset", genres: ["都市"] },
+      ]),
+    )
+    expect(parsed.map((p) => p.id)).toEqual(["ok-1"])
   })
 })

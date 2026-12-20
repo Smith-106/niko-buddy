@@ -133,5 +133,10 @@ describe("C1 锁族合并：跨族互斥 + 键归一（project-mutex 兼容层�
     await Promise.all([slow, fast])
     expect(order).toEqual(["a-start", "a-end", "b"])
   })
+
+  it("keeps all-separator keys intact so they do not collapse to empty string", () => {
+    expect(canonicalLockKey("/")).toBe("/")
+    expect(canonicalLockKey("//")).toBe("//")
+  })
 })
 

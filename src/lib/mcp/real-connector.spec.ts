@@ -1532,4 +1532,116 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
       await closeAllPooledMcpConnectors()
     }
   })
+
+  it("covers pool key defaults, UNC/empty path normalization, double release, idleTtlMs=0, and capacity overflow", async () => {
+    const minimalConfig: McpConfig = {
+      servers: [
+        {
+          id: "min-srv",
+          name: "Min",
+          enabled: true,
+        } as unknown as McpConfig["servers"][number],
+        {
+          id: "env-srv",
+          name: "Env",
+          enabled: true,
+          transport: "stdio",
+          command: "node",
+          args: ["srv.js"],
+          cwd: "/tmp",
+          env: { Z_VAR: "2", A_VAR: "1" },
+          endpoint: "https://example.com/mcp",
+          license: "MIT",
+          timeoutMs: 12_000,
+          tools: [],
+        },
+      ],
+    }
+
+    const activeLeases: Array<ReturnType<typeof acquirePooledMcpConnector>> = []
+    try {
+      // empty projectPath + UNC prefix + literal prefix
+      const lEmpty = acquirePooledMcpConnector(minimalConfig, { projectPath: "   ", idleTtlMs: 0 })
+      expect(lEmpty.connector).toBeDefined()
+      lEmpty.release()
+      // Double release is a safe no-op
+      lEmpty.release()
+
+      const lUnc = acquirePooledMcpConnector(minimalConfig, { projectPath: "\\\\?\\UNC\\Server\\Share\\Book", idleTtlMs: 5000 })
+      const lUncSame = acquirePooledMcpConnector(minimalConfig, { projectPath: "//server/share/book", idleTtlMs: 5000 })
+      expect(lUnc.connector).toBe(lUncSame.connector)
+      lUnc.release()
+      lUncSame.release()
+
+      const lPrefix = acquirePooledMcpConnector(minimalConfig, { projectPath: "\\\\?\\C:\\MyBook\\", idleTtlMs: 5000 })
+      const lPrefixSame = acquirePooledMcpConnector(minimalConfig, { projectPath: "c:/mybook", idleTtlMs: 5000 })
+      expect(lPrefix.connector).toBe(lPrefixSame.connector)
+      lPrefix.release()
+      lPrefixSame.release()
+
+      // Hold > MAX_POOLED_CONNECTORS active leases so evictOldestIdlePooledEntries breaks on !oldestIdle,
+      // then release one to trigger post-release overflow eviction.
+      for (let i = 0; i < 9; i += 1) {
+        activeLeases.push(
+          acquirePooledMcpConnector(minimalConfig, {
+            projectPath: `E:/OverflowBook-${i}`,
+            idleTtlMs: 60_000,
+          }),
+        )
+      }
+      activeLeases.pop()?.release()
+    } finally {
+      for (const l of activeLeases) l.release()
+      await closeAllPooledMcpConnectors()
+    }
+  })
+
+  it("covers server-removed timeout fallbacks across ping/resources/prompts/call and mergeRemoteTools fallback name", async () => {
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return { protocolVersion: "2025-06-18", capabilities: { tools: {} } }
+      if (method === "tools/list") return { tools: [{ name: "remote_only" }] }
+      if (method === "ping") return {}
+      if (method === "resources/list") return { resources: [] }
+      if (method === "resources/read") return { contents: [{ uri: "file:///a.md", text: "ok" }] }
+      if (method === "prompts/list") return { prompts: [] }
+      if (method === "prompts/get") return { messages: [{ role: "user", content: "hi" }] }
+      if (method === "tools/call") return { content: [{ type: "text", text: "done" }] }
+      return {}
+    })
+
+    const mutableConfig: McpConfig = {
+      servers: [
+        {
+          id: "temp-srv",
+          name: "Temp",
+          enabled: true,
+          transport: "stdio",
+          command: "node",
+          args: [],
+          tools: [],
+        },
+      ],
+    }
+    const connector = new RealMcpConnector(mutableConfig, { skipToolsListOnConnect: true })
+    await connector.ensureConnected("temp-srv", undefined, { fetchTools: false })
+    // Disable server after handshake to exercise findServer()==null fallback paths
+    mutableConfig.servers[0]!.enabled = false
+
+    expect(await connector.ping("temp-srv")).toMatchObject({ ok: true })
+    expect(await connector.listRemoteResources("temp-srv")).toEqual([])
+    await expect(connector.readRemoteResource("temp-srv", "file:///a.md")).rejects.toThrow(/MCP_AUDIT_BLOCKED/)
+    expect(await connector.listRemotePrompts("temp-srv")).toEqual([])
+    await expect(connector.getRemotePrompt("temp-srv", "p1")).rejects.toThrow(/MCP_AUDIT_BLOCKED/)
+    expect(await connector.listRemoteTools("temp-srv")).toEqual([{ name: "remote_only" }])
+    expect(connector.mergeRemoteTools("temp-srv", [])).toMatchObject([{ serverId: "temp-srv", serverName: "Temp", name: "remote_only" }])
+    expect(await connector.call({ serverId: "temp-srv", serverName: "Temp", toolName: "remote_only", nikoBuddyToolName: "mcp_temp_remote_only" }, {})).toMatchObject({
+      status: "error",
+      message: expect.stringContaining("MCP_AUDIT_BLOCKED"),
+    })
+    // Missing server id in mergeRemoteTools when server record removed completely
+    mutableConfig.servers.length = 0
+    expect(connector.mergeRemoteTools("temp-srv", [])).toMatchObject([{ serverId: "temp-srv", serverName: "temp-srv", name: "remote_only" }])
+    expect(await connector.testConnection("missing-srv")).toMatchObject({ status: "error" })
+    await connector.closeAll()
+  })
 })
