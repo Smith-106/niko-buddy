@@ -101,6 +101,9 @@ jobs:
       - name: Run unit tests (vitest)
         run: npm run test:mocks
 
+      - name: Run worker unit tests
+        run: npm run test:worker
+
       - name: Generated artifacts check
         # P0 B5 + K-3: 9 项生成物闭环门禁（t2s-map / thresholds / kb-routing-view /
         # seeds / commands-doc / module-atlas / internal-eval-set / tauri-ipc-types /
@@ -202,10 +205,6 @@ jobs:
 
       - name: Typecheck worker (tsc --noEmit)
         run: npx tsc --noEmit
-
-      - name: Run worker unit tests
-        working-directory: .
-        run: npm run test:worker
 
       - name: Wrangler deploy dry-run (no credentials required)
         # R16 预演结论（2026-09-10 本地）：wrangler 3.x --dry-run 不校验凭据，

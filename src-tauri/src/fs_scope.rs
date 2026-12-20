@@ -25,7 +25,7 @@ fn format_resolve_denied(path: &Path, err: ResolvePathError) -> String {
     match err {
         ResolvePathError::SymlinkOrReparse => {
             format!(
-                "FS_SCOPE_DENIED: 安全拦截 symlink/reparse point '{}'",
+                "FS_SCOPE_DENIED: 安全拦截 symlink or reparse point '{}'",
                 path.display()
             )
         }

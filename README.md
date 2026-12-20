@@ -30,6 +30,7 @@
 - 为 build-windows 中的 Check release cadence 步骤显式指定 shell: bash，修复 windows-latest 默认 PowerShell 将 $GITHUB_REF_NAME 误解析为未定义脚本变量的阻断。
 - 在 scripts/ci-updater-artifacts.spec.mjs 新增回归断言，锁死 Check release cadence 的 shell: bash 契约。
 - 承接全绿 14/14 Release CI Gate 与纯 Windows x64 签名交付流水线（NSIS 安装包 + 便携 ZIP + latest.json + SHA256SUMS.txt + CycloneDX 1.5 SBOM）。
+- 将 @tauri-apps/plugin-updater 同步升级至 ~2.14.1 以匹配 Rust tauri-plugin-updater 2.14.1，并在 check-consistency.mjs 新增 JS↔Rust Tauri 插件版本对齐门禁。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

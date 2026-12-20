@@ -1224,41 +1224,58 @@ describe("check-consistency: 公开/发布文档诚实度守卫 (D10.1/D10.4)", 
   })
 })
 
-describe("check-consistency: Tauri JS↔Rust 插件主/次版本一致性守卫", () => {
+describe("check-consistency: Tauri JS↔Rust 核心/插件主/次版本一致性守卫", () => {
   it("passes when major.minor matches between package-lock/package.json and Cargo.lock", () => {
     const report = validateTauriPluginVersionParity({
       pkgJson: {
         dependencies: {
+          "@tauri-apps/api": "~2.12.0",
           "@tauri-apps/plugin-updater": "~2.14.1",
           "@tauri-apps/plugin-opener": "^2.5.4",
         },
       },
       pkgLock: {
         packages: {
+          "node_modules/@tauri-apps/api": { version: "2.12.2" },
           "node_modules/@tauri-apps/plugin-updater": { version: "2.14.1" },
           "node_modules/@tauri-apps/plugin-opener": { version: "2.5.4" },
         },
       },
       cargoLock: [
+        '[[package]]\nname = "tauri"\nversion = "2.12.7"',
         '[[package]]\nname = "tauri-plugin-updater"\nversion = "2.14.1"',
         '[[package]]\nname = "tauri-plugin-opener"\nversion = "2.5.6"',
       ].join("\n\n"),
     })
     expect(report.ok).toBe(true)
-    expect(report.checked).toEqual(["opener: 2.5.4<->2.5.6", "updater: 2.14.1<->2.14.1"])
+    expect(report.checked).toEqual([
+      "api: 2.12.2<->2.12.7",
+      "opener: 2.5.4<->2.5.6",
+      "updater: 2.14.1<->2.14.1",
+    ])
   })
 
   it("fails on minor-version drift or missing Rust crate in Cargo.lock", () => {
     const report = validateTauriPluginVersionParity({
       pkgJson: {
         dependencies: {
+          "@tauri-apps/api": "^2.11.0",
           "@tauri-apps/plugin-updater": "~2.12.0",
           "@tauri-apps/plugin-custom": "^2.1.0",
         },
       },
-      cargoLock: '[[package]]\nname = "tauri-plugin-updater"\nversion = "2.14.1"',
+      pkgLock: {
+        packages: {
+          "node_modules/@tauri-apps/api": { version: "2.13.0" },
+        },
+      },
+      cargoLock: [
+        '[[package]]\nname = "tauri"\nversion = "2.12.7"',
+        '[[package]]\nname = "tauri-plugin-updater"\nversion = "2.14.1"',
+      ].join("\n\n"),
     })
     expect(report.ok).toBe(false)
+    expect(report.details.some((d) => d.includes("@tauri-apps/api@2.13.0") && d.includes("tauri@2.12.7"))).toBe(true)
     expect(report.details.some((d) => d.includes("主/次版本不一致"))).toBe(true)
     expect(report.details.some((d) => d.includes("缺少对应的 Rust crate tauri-plugin-custom"))).toBe(true)
   })

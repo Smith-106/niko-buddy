@@ -1833,10 +1833,18 @@ export function validateTauriPluginVersionParity({ pkgJson, pkgLock = null, carg
   const issues = []
 
   for (const [depName, declaredRange] of Object.entries(deps).sort(([a], [b]) => a.localeCompare(b))) {
-    const match = depName.match(/^@tauri-apps\/plugin-([a-z0-9-]+)$/)
-    if (!match) continue
-    const pluginSlug = match[1]
-    const rustCrate = `tauri-plugin-${pluginSlug}`
+    let rustCrate = null
+    let label = null
+    if (depName === "@tauri-apps/api") {
+      rustCrate = "tauri"
+      label = "api"
+    } else {
+      const match = depName.match(/^@tauri-apps\/plugin-([a-z0-9-]+)$/)
+      if (!match) continue
+      const pluginSlug = match[1]
+      rustCrate = `tauri-plugin-${pluginSlug}`
+      label = pluginSlug
+    }
     const jsVersion = lockPackages[`node_modules/${depName}`]?.version ?? String(declaredRange).replace(/^[~^]/, "")
     const rustVersion = rustVersions.get(rustCrate)
     if (!rustVersion) {
@@ -1849,7 +1857,7 @@ export function validateTauriPluginVersionParity({ pkgJson, pkgLock = null, carg
       issues.push(`${depName}@${jsVersion} 与 ${rustCrate}@${rustVersion} 主/次版本不一致（${jsMm ?? "未知"} vs ${rustMm ?? "未知"}）`)
       continue
     }
-    checked.push(`${pluginSlug}: ${jsVersion}<->${rustVersion}`)
+    checked.push(`${label}: ${jsVersion}<->${rustVersion}`)
   }
 
   return {
@@ -1857,7 +1865,7 @@ export function validateTauriPluginVersionParity({ pkgJson, pkgLock = null, carg
     checked,
     details:
       issues.length === 0
-        ? [`${checked.length} 个 Tauri JS↔Rust 插件主/次版本一致: ${checked.join(", ")}`]
+        ? [`${checked.length} 个 Tauri JS↔Rust 核心/插件主/次版本一致: ${checked.join(", ")}`]
         : issues,
   }
 }
