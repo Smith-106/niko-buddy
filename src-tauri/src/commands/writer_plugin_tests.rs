@@ -442,8 +442,7 @@ fn sync_project_is_idempotent_preserves_user_content_and_keeps_global_untouched(
     assert_eq!(stale_status.project_state, "needs_update");
     assert_eq!(stale_status.project_version.as_deref(), Some("1.1.0"));
 
-    let upgraded =
-        sync_project_in(&home.0, &project.0.to_string_lossy(), false).expect("upgrade");
+    let upgraded = sync_project_in(&home.0, &project.0.to_string_lossy(), false).expect("upgrade");
     assert_eq!(upgraded.status.project_state, "synced");
     assert_eq!(
         upgraded.status.project_version.as_deref(),
@@ -643,9 +642,8 @@ fn sync_project_rejects_symlink_or_junction_root_and_subdir_escape() {
     };
 
     #[cfg(unix)]
-    let make_dir_link = |target: &Path, link: &Path| -> bool {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    };
+    let make_dir_link =
+        |target: &Path, link: &Path| -> bool { std::os::unix::fs::symlink(target, link).is_ok() };
 
     // 1) Project root itself is a symlink/junction (with or without trailing separator) -> rejected!
     let linked_root = link_parent.0.join("linked-novel");
@@ -737,13 +735,11 @@ fn dual_profile_antigravity_mcp_config_helper_strips_duplicate_profile_and_uses_
         json!("http://127.0.0.1:45871/mcp?foo=bar&baz=1&profile=reviewer")
     );
     assert_eq!(
-        preserved["mcpServers"][DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["headers"]
-            ["Authorization"],
+        preserved["mcpServers"][DUAL_PROFILE_MCP_WRITER_SERVER_NAME]["headers"]["Authorization"],
         json!("Bearer tok-abc-123")
     );
     assert_eq!(
-        preserved["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["headers"]
-            ["Authorization"],
+        preserved["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["headers"]["Authorization"],
         json!("Bearer tok-abc-123")
     );
 

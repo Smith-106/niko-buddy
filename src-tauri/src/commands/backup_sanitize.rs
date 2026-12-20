@@ -125,7 +125,9 @@ fn is_known_raw_secret_pattern(trimmed: &str) -> bool {
     }
     if trimmed.starts_with("AKIA")
         && trimmed.len() == 20
-        && trimmed.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     {
         return true;
     }
@@ -325,8 +327,7 @@ pub(crate) fn write_sanitized_project_entry_to_zip<W: Write + std::io::Seek>(
     entry_hashes: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
     let cap = super::backup::MAX_SANITIZED_PROJECT_JSON_BYTES;
-    let file = fs::File::open(path)
-        .map_err(|e| format!("打开文件失败 {}: {e}", path.display()))?;
+    let file = fs::File::open(path).map_err(|e| format!("打开文件失败 {}: {e}", path.display()))?;
     let mut raw = Vec::new();
     std::io::Read::take(std::io::BufReader::new(file), cap.saturating_add(1))
         .read_to_end(&mut raw)
@@ -464,7 +465,12 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
                 super::backup::MAX_BACKUP_METADATA_BYTES.saturating_add(1),
             )
             .read_to_end(&mut raw)
-            .map_err(|e| format!("读取 app-state.json 失败 ({}): {e}", app_state_path.display()))?;
+            .map_err(|e| {
+                format!(
+                    "读取 app-state.json 失败 ({}): {e}",
+                    app_state_path.display()
+                )
+            })?;
             if (raw.len() as u64) > super::backup::MAX_BACKUP_METADATA_BYTES {
                 return Err(format!(
                     "安全拦截：app-state.json 超过元数据大小上限 {} 字节",
@@ -574,7 +580,14 @@ mod tests {
         });
         sanitize_backup_json(&mut payload);
         let obj = payload.as_object().unwrap();
-        for stripped in ["arbitraryNote", "geminiRaw", "ghRaw", "awsRaw", "jwtRaw", "pemRaw"] {
+        for stripped in [
+            "arbitraryNote",
+            "geminiRaw",
+            "ghRaw",
+            "awsRaw",
+            "jwtRaw",
+            "pemRaw",
+        ] {
             assert!(!obj.contains_key(stripped), "{stripped} should be stripped");
         }
         let nested_str = obj.get("nestedBlob").and_then(|v| v.as_str()).unwrap();

@@ -345,7 +345,8 @@ impl CanonStorageBackend for LanceDbCanonBackend {
         recall_limit: usize,
     ) -> BackendFuture<'a, (Vec<RecallItem>, bool)> {
         Box::pin(async move {
-            let search = CanonSearch::from_connection(&self.inner.project_path, self.inner.db.clone());
+            let search =
+                CanonSearch::from_connection(&self.inner.project_path, self.inner.db.clone());
             recall_fts_all_tables_lancedb(&search, query, entity_type_norm, recall_limit).await
         })
     }
@@ -908,7 +909,9 @@ impl CanonStorageBackend for InMemoryCanonBackend {
             let include_edges = matches!(
                 entity_type_norm,
                 None | Some("edge")
-                    | Some("world_fact" | "motivation" | "arc" | "foreshadow" | "hook" | "attribute")
+                    | Some(
+                        "world_fact" | "motivation" | "arc" | "foreshadow" | "hook" | "attribute"
+                    )
             );
             let mut items = Vec::new();
             if include_entities {
@@ -967,9 +970,8 @@ impl CanonStorageBackend for InMemoryCanonBackend {
                     if edge.archived {
                         continue;
                     }
-                    let hay =
-                        format!("{} {} {}", edge.source_id, edge.predicate, edge.target_id)
-                            .to_lowercase();
+                    let hay = format!("{} {} {}", edge.source_id, edge.predicate, edge.target_id)
+                        .to_lowercase();
                     if hay.contains(&q) {
                         items.push(RecallItem::new(
                             format!("edge::{}", edge.id),
@@ -1250,9 +1252,7 @@ mod tests {
 
     #[tokio::test]
     async fn injected_in_memory_factory_runs_upsert_and_hybrid_search_without_lancedb() {
-        use crate::canon::commands_core::{
-            canon_search_with_pov_impl, canon_upsert_entities_impl,
-        };
+        use crate::canon::commands_core::{canon_search_with_pov_impl, canon_upsert_entities_impl};
 
         let shared_mem: Arc<dyn CanonStorageBackend> = Arc::new(InMemoryCanonBackend::new());
         let factory_backend = Arc::clone(&shared_mem);

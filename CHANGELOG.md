@@ -7,6 +7,16 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.49.0-rc.2] - 2026-12-20
+
+> `v2.49.0-rc.1` 云端跨平台 CI 门禁与预发布版本号解析全清零候选版（自 `v2.49.0-rc.1` 起，prerelease 渠道验证）：完整承载 `v2.49.0-rc.1` 十维工程与架构升级，并修复首轮云端三平台 CI 暴露的 6 项构建与门禁阻断。
+
+### Fixed
+
+- **Tauri 插件版本精确对齐（修复 `desktop-smoke-windows`）**：将 `package.json` / `package-lock.json` 中 `@tauri-apps/plugin-updater` 升级锁定至 `2.12.0` 以匹配 Rust `tauri-plugin-updater 2.12.0`，并清除锁文件残留 `@tauri-apps/plugin-http`。
+- **跨平台 Rust CI 与格式化清零（修复 `rust-fmt` / `cross-platform-rust-check` / `rust-coverage`）**：执行全量 `cargo fmt`；修复 `src-tauri/src/mcp_server/tools/shared.rs` 在 Unix 条件编译下的 `clippy::needless_bool`；兼容 `src-tauri/src/commands/skill_bundle_io.rs` 单测在 Linux 下的 `ENOTDIR` fail-closed 报错。
+- **SemVer 预发布版本号比较与干净检出基线校准（修复 `coverage-gate` / `node-gates`）**：升级 `src/lib/changelog.ts` 与两项 changelog 一致性单测原生支持 `-rc.N` 预发布后缀比较，并校准 `scripts/dead-exports-baseline.json`（排除本地忽略脚本漂移）。
+
 ## [2.49.0-rc.1] - 2026-12-20
 
 > 十维工程与架构全量升级候选版（自 `v2.48.2` 起，prerelease 渠道验证）：完成面向生产级架构、检索记忆、安全隐私、质量门禁、交互无障碍与跨平台交付的 Wave 1–9 全维度升级，包含 `src/lib/novel/` 域模块化重组、Rust↔TS IPC 强类型契约生成、双库路由与本地混合重排默认开启、SSRF/CSP/ACL/Skill Ed25519 纵深安全加固，以及 Windows / macOS / Linux 三平台签名发布与 CycloneDX 1.5 SBOM 流水线。

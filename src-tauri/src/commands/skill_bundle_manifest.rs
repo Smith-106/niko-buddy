@@ -1245,11 +1245,14 @@ mod def_w2_manifest_tests {
                 revoked: true,
             },
         ];
-        assert!(
-            verify_publisher_signature_bytes(&raw_sig, &manifest, &manifest_sha, &shadowed_by_id)
-                .unwrap_err()
-                .contains("revoked")
-        );
+        assert!(verify_publisher_signature_bytes(
+            &raw_sig,
+            &manifest,
+            &manifest_sha,
+            &shadowed_by_id
+        )
+        .unwrap_err()
+        .contains("revoked"));
         let shadowed_by_pubkey = vec![
             TrustedPublisherKey {
                 publisher_id: "niko-official".to_string(),

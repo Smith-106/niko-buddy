@@ -291,9 +291,7 @@ fn pure_slot_cwd_prompt_blocks_and_stale_event_helpers() {
     );
     assert!(validate_session_workspace_cwd("").is_err());
     assert!(validate_session_workspace_cwd("relative/path").is_err());
-    assert!(
-        validate_session_workspace_cwd(&tmp.path.join("missing").to_string_lossy()).is_err()
-    );
+    assert!(validate_session_workspace_cwd(&tmp.path.join("missing").to_string_lossy()).is_err());
     let reg = tmp.path.join("file.txt");
     std::fs::write(&reg, b"x").expect("write");
     assert!(validate_session_workspace_cwd(&reg.to_string_lossy()).is_err());
@@ -401,10 +399,9 @@ async fn find_container_and_spawn_child_missing_binary_errors() {
         .expect("find reviewer via fallback order");
     assert_eq!(slot_r, AcpRoleSlot::Reviewer);
 
-    let (slot_explicit, _) =
-        find_container_for_session_or_slot(&state, "sess-r", Some("reviewer"))
-            .await
-            .expect("explicit reviewer");
+    let (slot_explicit, _) = find_container_for_session_or_slot(&state, "sess-r", Some("reviewer"))
+        .await
+        .expect("explicit reviewer");
     assert_eq!(slot_explicit, AcpRoleSlot::Reviewer);
 
     assert!(
@@ -761,8 +758,7 @@ async fn load_session_and_prompt_preflight_refresh_branches() {
 
     // Clear cooldown, test refresh RPC error.
     state.pool.refresh_cooldown.clear(AcpRoleSlot::Writer);
-    let mcp_b2 =
-        ScriptedMcpSource::fixed(Some(b2.clone()), Some((7450, "t2".into(), b2.clone())));
+    let mcp_b2 = ScriptedMcpSource::fixed(Some(b2.clone()), Some((7450, "t2".into(), b2.clone())));
     let load_fail_err = prompt_on_container(
         &state,
         state.slot_container(AcpRoleSlot::Writer),
@@ -814,8 +810,7 @@ async fn load_session_and_prompt_preflight_refresh_branches() {
 
     // Clear cooldown, refresh to b3 succeeds and recheck matches b3 -> prompt executes!
     state.pool.refresh_cooldown.clear(AcpRoleSlot::Writer);
-    let mcp_b3 =
-        ScriptedMcpSource::fixed(Some(b3.clone()), Some((7450, "t3".into(), b3.clone())));
+    let mcp_b3 = ScriptedMcpSource::fixed(Some(b3.clone()), Some((7450, "t3".into(), b3.clone())));
     let prompt_res = prompt_on_container(
         &state,
         state.slot_container(AcpRoleSlot::Writer),
@@ -953,12 +948,8 @@ async fn per_profile_slot_attachment_and_reviewer_refresh_isolate_tokens_with_sh
         architect: "tok-architect-v1-cccc".to_string(),
         full_legacy: "tok-full-legacy-v1-dddd".to_string(),
     };
-    let mcp_v1 = ScriptedMcpSource::with_profile_tokens(
-        7460,
-        tokens_v1.clone(),
-        SessionScope::Project,
-        1,
-    );
+    let mcp_v1 =
+        ScriptedMcpSource::with_profile_tokens(7460, tokens_v1.clone(), SessionScope::Project, 1);
     let shared_binding_v1 = mcp_v1
         .running_binding_fingerprint()
         .await
@@ -974,8 +965,7 @@ async fn per_profile_slot_attachment_and_reviewer_refresh_isolate_tokens_with_sh
         (AcpRoleSlot::Architect, ToolProfile::Architect),
     ];
     for (slot, expected_profile) in slot_expectations {
-        let resolved_profile =
-            resolve_slot_mcp_profile(slot, None).expect("default slot profile");
+        let resolved_profile = resolve_slot_mcp_profile(slot, None).expect("default slot profile");
         assert_eq!(resolved_profile, expected_profile);
         let (plan, _, _) = resolve_session_mcp_plan(
             &mcp_v1,
@@ -1035,12 +1025,8 @@ async fn per_profile_slot_attachment_and_reviewer_refresh_isolate_tokens_with_sh
         architect: "tok-architect-v2-gggg".to_string(),
         full_legacy: "tok-full-legacy-v2-hhhh".to_string(),
     };
-    let mcp_v2 = ScriptedMcpSource::with_profile_tokens(
-        7460,
-        tokens_v2.clone(),
-        SessionScope::Project,
-        2,
-    );
+    let mcp_v2 =
+        ScriptedMcpSource::with_profile_tokens(7460, tokens_v2.clone(), SessionScope::Project, 2);
     let shared_binding_v2 = mcp_v2
         .running_binding_fingerprint()
         .await
@@ -1103,8 +1089,7 @@ async fn per_profile_slot_attachment_and_reviewer_refresh_isolate_tokens_with_sh
 }
 
 #[tokio::test]
-async fn writer_opted_in_full_legacy_persists_across_stale_mcp_refresh_and_unopted_fails_closed(
-) {
+async fn writer_opted_in_full_legacy_persists_across_stale_mcp_refresh_and_unopted_fails_closed() {
     let tokens_v1 = ProfileTokens {
         writer_sub: "tok-writer-opt-v1".to_string(),
         reviewer: "tok-reviewer-opt-v1".to_string(),
@@ -1117,18 +1102,10 @@ async fn writer_opted_in_full_legacy_persists_across_stale_mcp_refresh_and_unopt
         architect: "tok-architect-opt-v2".to_string(),
         full_legacy: "tok-full-legacy-opt-v2".to_string(),
     };
-    let mcp_v1 = ScriptedMcpSource::with_profile_tokens(
-        7461,
-        tokens_v1.clone(),
-        SessionScope::Project,
-        1,
-    );
-    let mcp_v2 = ScriptedMcpSource::with_profile_tokens(
-        7461,
-        tokens_v2.clone(),
-        SessionScope::Project,
-        2,
-    );
+    let mcp_v1 =
+        ScriptedMcpSource::with_profile_tokens(7461, tokens_v1.clone(), SessionScope::Project, 1);
+    let mcp_v2 =
+        ScriptedMcpSource::with_profile_tokens(7461, tokens_v2.clone(), SessionScope::Project, 2);
 
     let tmp = TempDirGuard::new("writer-optin-refresh");
     let cwd = tmp.path.to_string_lossy().to_string();

@@ -180,8 +180,7 @@ async fn real_webdav_push_pull_and_conflict_keep_both() {
         conflicted.decision, conflicted.conflict_path, conflicted.message
     );
     assert_eq!(conflicted.decision, "keep_both");
-    let conflict_path =
-        PathBuf::from(conflicted.conflict_path.as_deref().expect("冲突副本路径"));
+    let conflict_path = PathBuf::from(conflicted.conflict_path.as_deref().expect("冲突副本路径"));
     assert!(
         conflict_path.is_dir(),
         "冲突副本目录应存在：{}",
@@ -337,11 +336,9 @@ fn aud_s01_local_sync_denies_unauthorized_scope_even_from_disk_config() {
     crate::fs_scope::with_test_scope_override(true, None, || {
         crate::fs_scope::register_project_root(&proj).expect("register authorized project");
 
-        let cfg_err = tauri::async_runtime::block_on(sync_configure(
-            proj_str.clone(),
-            malicious_cfg.clone(),
-        ))
-        .expect_err("sync_configure must reject unauthorized local target");
+        let cfg_err =
+            tauri::async_runtime::block_on(sync_configure(proj_str.clone(), malicious_cfg.clone()))
+                .expect_err("sync_configure must reject unauthorized local target");
         assert!(cfg_err.contains("FS_SCOPE_DENIED"), "cfg_err: {cfg_err}");
 
         let test_err = tauri::async_runtime::block_on(sync_test(proj_str.clone()))

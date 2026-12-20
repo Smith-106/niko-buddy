@@ -378,8 +378,7 @@ fn pull_cannot_write_qm() {
     runtime().block_on(async {
         // 推送：块寻址、manifest 最后写、journal 记方向、版本单调。
         let project = TempTree::new("push");
-        let artifact =
-            project.write("backups/auto/20260912-artifact.zip", b"artifact-bytes-v1");
+        let artifact = project.write("backups/auto/20260912-artifact.zip", b"artifact-bytes-v1");
         let target = MemoryTarget::new();
         let pushed = push_impl(
             &target,
@@ -538,10 +537,9 @@ fn github_fixture() -> GitHubConfig {
 async fn github_live_push_pull_roundtrip() {
     let token = std::env::var("NIKO_GITHUB_LIVE_TOKEN")
         .expect("NIKO_GITHUB_LIVE_TOKEN must be set for the live test");
-    let owner =
-        std::env::var("NIKO_GITHUB_LIVE_OWNER").unwrap_or_else(|_| "Smith-106".to_string());
-    let repo = std::env::var("NIKO_GITHUB_LIVE_REPO")
-        .unwrap_or_else(|_| "niko-sync-probe".to_string());
+    let owner = std::env::var("NIKO_GITHUB_LIVE_OWNER").unwrap_or_else(|_| "Smith-106".to_string());
+    let repo =
+        std::env::var("NIKO_GITHUB_LIVE_REPO").unwrap_or_else(|_| "niko-sync-probe".to_string());
 
     // 凭据写入应用真实读取的域：service=nb:github，account 已绑定本机设备指纹
     // （`<device_binding_prefix>:<logical>`，见 secret_store::bind_account）。
@@ -705,8 +703,7 @@ fn github_status_mapping_and_token_redaction() {
     assert!(secondary.message.contains("retryable=true"));
 
     // 429 → 可重试。
-    let too_many =
-        classify_status(429, None, Some("1735689600"), "", "put x").expect_err("429");
+    let too_many = classify_status(429, None, Some("1735689600"), "", "put x").expect_err("429");
     assert!(too_many.retryable);
     assert!(too_many.message.contains("retryable=true"));
 
@@ -761,8 +758,8 @@ fn github_manifest_write_back_is_verified() {
     let mut tampered = manifest.clone();
     tampered["content_digest"] = serde_json::Value::String("b".repeat(64));
     let tampered_bytes = serde_json::to_vec(&tampered).expect("encode");
-    let mismatch = verify_manifest_digest(&written, &tampered_bytes)
-        .expect_err("digest mismatch must fail");
+    let mismatch =
+        verify_manifest_digest(&written, &tampered_bytes).expect_err("digest mismatch must fail");
     assert!(mismatch.contains("content_hash mismatch"));
 
     // 没有 content_digest 的载荷不能冒充 manifest。
@@ -1036,8 +1033,7 @@ fn local_target_copies_blocks_and_verifies_manifest() {
 
     runtime().block_on(async {
         let project = TempTree::new("local-push");
-        let artifact =
-            project.write("backups/auto/20260912-artifact.zip", b"local-artifact-v1");
+        let artifact = project.write("backups/auto/20260912-artifact.zip", b"local-artifact-v1");
         let paired = TempTree::new("local-target");
         let target = LocalFolderTarget::new(&local_fixture(&paired.root), "").expect("target");
 
@@ -1498,9 +1494,7 @@ fn local_folder_target_rejects_protected_zones_symlinks_and_respects_depth() {
         for _ in 0..(LOCAL_WALK_MAX_DEPTH + 2) {
             deep.push("d");
         }
-        if fs::create_dir_all(&deep).is_ok()
-            && fs::write(deep.join("too-deep.bin"), b"x").is_ok()
-        {
+        if fs::create_dir_all(&deep).is_ok() && fs::write(deep.join("too-deep.bin"), b"x").is_ok() {
             let target = LocalFolderTarget::at_root(depth_tree.root.clone());
             let keys = target.list("").await.expect("list");
             assert!(keys.contains(&"shallow.bin".to_string()));

@@ -414,10 +414,9 @@ async fn multi_project_revision_isolation() {
     let state = CanonCommandState::default();
 
     // 项目 A 写两次
-    let _ =
-        canon_ingest_episode_impl(&state, pid_a.clone(), CanonEpisode::new("a1", 1, "x", "da"))
-            .await
-            .unwrap();
+    let _ = canon_ingest_episode_impl(&state, pid_a.clone(), CanonEpisode::new("a1", 1, "x", "da"))
+        .await
+        .unwrap();
     let ra2 =
         canon_ingest_episode_impl(&state, pid_a.clone(), CanonEpisode::new("a2", 2, "x", "db"))
             .await
@@ -733,7 +732,9 @@ async fn canon_first_write_after_restart_monotonically_increments_revision() {
     for _ in 0..6 {
         state4.bump_revision(&pid);
     }
-    let backend = crate::canon::backend::open_canon_backend(&pid).await.unwrap();
+    let backend = crate::canon::backend::open_canon_backend(&pid)
+        .await
+        .unwrap();
     state4
         .lazy_load_revision(&pid, backend.as_ref())
         .await
@@ -1696,8 +1697,7 @@ async fn canon_search_pov_filters_restricted_edges_isolates_cache_and_preserves_
     let store = CanonStore::open(&pid).await.unwrap();
 
     // 实体：用于验证无 known_by 限制的实体始终可见，且图邻域扩展不跨越受限边
-    let ent_seed =
-        crate::canon::types::CanonEntity::new("ent-seed", "character", "星辰殿主", 1);
+    let ent_seed = crate::canon::types::CanonEntity::new("ent-seed", "character", "星辰殿主", 1);
     let ent_secret =
         crate::canon::types::CanonEntity::new("ent-secret-vault", "location", "暗月密库", 1);
     let ent_public =

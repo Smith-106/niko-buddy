@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use futures::{StreamExt, TryStreamExt};
 
-use crate::canon::backfill::partition_canon_vector_updates;
 use crate::canon::backend::CanonStorageBackend;
+use crate::canon::backfill::partition_canon_vector_updates;
 use crate::canon::bitemporal::is_txn_retracted;
 use crate::canon::search::CanonSearchEngine;
 use crate::canon::search_scoring::FusedResult;
@@ -59,7 +59,9 @@ pub(crate) async fn canon_query_with_backend(
     backend: Arc<dyn CanonStorageBackend>,
 ) -> Result<CanonQueryResponse, String> {
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let (edges, total) = if filter.offset.is_some() {
         backend.query_edges_paged(&filter).await?
@@ -111,7 +113,9 @@ pub async fn canon_query_batch_impl(
 ) -> Result<CanonQueryBatchResponse, String> {
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let pairs: Vec<(Vec<CanonEdge>, usize)> = if filters.len() <= 1 {
         let mut out = Vec::with_capacity(filters.len());
@@ -156,7 +160,9 @@ pub async fn canon_facts_known_by_impl(
 ) -> Result<CanonFactsKnownByResponse, String> {
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let filter = CanonEdgeFilter {
         known_by: Some(pov),
@@ -186,7 +192,9 @@ pub(crate) async fn canon_ingest_episode_with_backend(
     let _guard = lock.lock().await;
     // M2-01：重启后首次写前先懒加载磁盘 revision，防止从 0 自增回退覆盖持久化 revision。
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let next_revision = state.current_revision(&project_id) + 1;
     let pre_episodes_version = backend
@@ -265,7 +273,9 @@ pub(crate) async fn canon_supersede_edges_with_backend(
     let _guard = lock.lock().await;
     // M2-01：重启后首次写前先懒加载磁盘 revision，确保 next_revision 与 recorded_revision 严格单调递增。
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     // 入口早检新边时态不变量，避免在非法请求上追加无效审计事件。
     for e in &request.new_edges {
@@ -386,7 +396,9 @@ pub async fn canon_query_episodes_impl(
 ) -> Result<CanonQueryEpisodesResponse, String> {
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let (episodes, total) = backend
         .query_episodes_by_chapter(chapter_number, offset, limit)
@@ -407,7 +419,9 @@ pub async fn canon_get_revision_impl(
 ) -> Result<CanonQueryResponse, String> {
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     Ok(CanonQueryResponse {
         edges: Vec::new(),
@@ -461,7 +475,9 @@ pub async fn canon_upsert_entities_impl(
     if entities.is_empty() {
         let backend = state.open_backend(&project_id).await?;
         if !state.is_loaded(&project_id) {
-            state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+            state
+                .lazy_load_revision(&project_id, backend.as_ref())
+                .await?;
         }
         return Ok(CanonUpsertEntitiesResponse {
             upserted: 0,
@@ -476,7 +492,9 @@ pub async fn canon_upsert_entities_impl(
 
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let next_revision = state.current_revision(&project_id).saturating_add(1);
     let pre_entities_version = backend
@@ -894,7 +912,9 @@ pub async fn canon_search_with_pov_impl(
 
     let backend = state.open_backend(&project_id).await?;
     if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, backend.as_ref()).await?;
+        state
+            .lazy_load_revision(&project_id, backend.as_ref())
+            .await?;
     }
     let rev = state.current_revision(&project_id);
 

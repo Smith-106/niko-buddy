@@ -155,8 +155,7 @@ fn engine_search_with_temporal_proximity_none_matches_default_search() {
 #[test]
 fn engine_search_with_temporal_proximity_discounts_invalidated_and_zeros_retracted() {
     let engine = CanonSearchEngine::default();
-    let mut active_edge =
-        CanonEdge::new("active-1", "hero", "jade", "holds", EdgeKind::WorldFact);
+    let mut active_edge = CanonEdge::new("active-1", "hero", "jade", "holds", EdgeKind::WorldFact);
     active_edge.valid_at = Some(8);
     active_edge.source_chapter = Some(8);
 
@@ -205,8 +204,7 @@ fn engine_search_with_temporal_proximity_discounts_invalidated_and_zeros_retract
         None,
         10,
     );
-    let by_id: HashMap<&str, &FusedResult> =
-        ranked.iter().map(|r| (r.id.as_str(), r)).collect();
+    let by_id: HashMap<&str, &FusedResult> = ranked.iter().map(|r| (r.id.as_str(), r)).collect();
 
     assert_eq!(by_id["edge::retracted-1"].decayed_score, 0.0);
     assert!(by_id["edge::active-1"].decayed_score > by_id["edge::story-inv-1"].decayed_score);

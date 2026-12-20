@@ -327,17 +327,19 @@ fn active_gate_root_matches_bound(bound: &str) -> bool {
         return false;
     }
     let canon = cached.stripped_canon.to_string_lossy();
-    if canon.as_ref() == bound || cached.raw.to_string_lossy().as_ref() == bound {
-        return true;
-    }
+    let exact_match = canon.as_ref() == bound || cached.raw.to_string_lossy().as_ref() == bound;
     #[cfg(windows)]
     {
-        let bound_fwd = bound.replace('\\', "/");
-        if canon.replace('\\', "/").eq_ignore_ascii_case(&bound_fwd) {
+        if exact_match {
             return true;
         }
+        let bound_fwd = bound.replace('\\', "/");
+        canon.replace('\\', "/").eq_ignore_ascii_case(&bound_fwd)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        exact_match
+    }
 }
 
 /// 取可选布尔参数。给了就必须是 boolean——把字符串 "true" 当真的话，调用方

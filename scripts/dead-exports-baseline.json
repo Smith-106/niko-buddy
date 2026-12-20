@@ -1,7 +1,7 @@
 {
   "version": 4,
   "total": 0,
-  "testOnlyTotal": 1705,
+  "testOnlyTotal": 1706,
   "files": {},
   "testOnlyFiles": {
     "src/commands/canon.ts": [
@@ -2109,6 +2109,7 @@
     ],
     "src/lib/novel/planning/outline-thrill-checkpoints.ts": [
       "buildThrillOutlinePromptBlock",
+      "evaluateOutlineThrillCheckpoints",
       "formatThrillSoftGateThinking",
       "setThrillSoftGateAcknowledged",
       "splitOutlineIntoChapters",

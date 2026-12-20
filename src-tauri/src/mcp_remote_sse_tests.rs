@@ -690,7 +690,11 @@ fn legacy_stream_keys_reconnect_flags_server_close_and_unmatched_queue_cap() {
         unmatched: VecDeque::new(),
         closed: None,
     }));
-    assert!(!push_legacy_message(&state, "srv-cov", "not-json".to_string()));
+    assert!(!push_legacy_message(
+        &state,
+        "srv-cov",
+        "not-json".to_string()
+    ));
     for idx in 0..(MAX_LEGACY_QUEUE_LEN + 5) {
         assert!(push_legacy_message(
             &state,

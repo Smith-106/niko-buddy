@@ -139,8 +139,7 @@ fn loop_halts_without_auto_resume() {
 
     // 仅人工 ResumeAfterHalt 解除。
     let halt_id = loop_state_impl().halt_request_id.expect("halt id");
-    let resumed =
-        resolve_impl(&halt_id, Decision::ResumeAfterHalt, "reviewed").expect("resume");
+    let resumed = resolve_impl(&halt_id, Decision::ResumeAfterHalt, "reviewed").expect("resume");
     assert_eq!(resumed.decision, Decision::ResumeAfterHalt);
     assert!(!loop_state_impl().halted);
     assert!(
@@ -311,9 +310,7 @@ fn non_destructive_ops_are_not_gated() {
     let _t = use_tree("nondestructive");
     let out = gate_authorize("writeFile", "book/chapter-1.md", GateActor::Agent);
     assert_eq!(out.decision, Decision::Allowed);
-    assert!(
-        out.hit_criteria.is_empty() || !out.hit_criteria.iter().any(|c| c == "destructive_op")
-    );
+    assert!(out.hit_criteria.is_empty() || !out.hit_criteria.iter().any(|c| c == "destructive_op"));
 }
 
 #[test]
@@ -834,9 +831,7 @@ fn fingerprint_folds_traversal_dots_and_ads_to_prevent_loop_bypass() {
 
 #[test]
 fn path_guard_primitives_validate_segments_and_reject_symlinks() {
-    use crate::agent_gate_policy::{
-        assert_no_symlink_in_ancestors, validate_safe_single_segment,
-    };
+    use crate::agent_gate_policy::{assert_no_symlink_in_ancestors, validate_safe_single_segment};
 
     assert_eq!(
         validate_safe_single_segment("chapter-01_v2.md", "id").unwrap(),
@@ -965,8 +960,8 @@ fn gate_test_serial_sync_and_async_are_mutually_exclusive() {
 }
 
 #[test]
-fn clean_halt_probe_cache_populates_and_invalidates_on_root_switch_and_async_allowed_audit_flushes(
-) {
+fn clean_halt_probe_cache_populates_and_invalidates_on_root_switch_and_async_allowed_audit_flushes()
+{
     let _serial = serial();
     struct RestoreAutoFlush;
     impl Drop for RestoreAutoFlush {
@@ -1143,8 +1138,7 @@ fn resume_after_halt_blocks_stale_persist_resurrection_and_fails_closed_on_remov
 }
 
 #[test]
-fn set_gate_project_root_preserves_halt_on_equivalent_spelling_and_clears_remote_creds_on_switch(
-) {
+fn set_gate_project_root_preserves_halt_on_equivalent_spelling_and_clears_remote_creds_on_switch() {
     let _serial = serial();
     let _vault_serial = crate::credential_vault::vault_test_serial();
     let tree_a = use_tree("rev004-canon-a");

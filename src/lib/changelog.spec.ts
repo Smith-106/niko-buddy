@@ -8,7 +8,7 @@ describe("changelog", () => {
 
     // 上限已放开：头部是当前最新发布链，不再冻结在 2.6.3
     expect(versions.slice(0, 10)).toEqual([
-      "2.48.2", "2.48.1", "2.48.0", "2.47.1", "2.47.0", "2.46.0", "2.45.0", "2.44.0", "2.43.0", "2.42.4",
+      "2.49.0-rc.2", "2.49.0-rc.1", "2.48.2", "2.48.1", "2.48.0", "2.47.1", "2.47.0", "2.46.0", "2.45.0", "2.44.0",
     ])
     // 2.6.3 发布后整体后移的中段链保持可见
     expect(versions).toEqual(expect.arrayContaining([
@@ -690,13 +690,17 @@ const HISTORY_SKIPPED = ["2.4.7", "2.4.8"]
 const MERGED_ONE_POINT = Array.from({ length: 25 }, (_, i) => `1.0.${i + 8}`)
 
 function compareSemver(a: string, b: string): number {
-  const aParts = a.split(".").map(Number)
-  const bParts = b.split(".").map(Number)
+  const aCore = a.split("-", 1)[0]!
+  const bCore = b.split("-", 1)[0]!
+  const aParts = aCore.split(".").map(Number)
+  const bParts = bCore.split(".").map(Number)
   for (let i = 0; i < Math.max(aParts.length, bParts.length); i += 1) {
     const diff = (aParts[i] ?? 0) - (bParts[i] ?? 0)
     if (diff !== 0) return diff
   }
-  return 0
+  const aRank = `${a.slice(aCore.length)}\uffff`.replace(/^-/, "0")
+  const bRank = `${b.slice(bCore.length)}\uffff`.replace(/^-/, "0")
+  return aRank.localeCompare(bRank, undefined, { numeric: true })
 }
 
 /** One release step above `version` (patch + 1, e.g. 2.7.9 -> 2.7.10): the
@@ -705,7 +709,7 @@ function compareSemver(a: string, b: string): number {
  * minor+1.0 bound, which would silently let two concurrent drafts (2.7.11
  * and 2.7.12 lockstep with md) slip through. */
 function oneVersionAheadOf(version: string): string {
-  const [major, minor, patch] = version.split(".").map(Number)
+  const [major, minor, patch] = version.split("-", 1)[0]!.split(".").map(Number)
   return `${major}.${minor ?? 0}.${(patch ?? 0) + 1}`
 }
 

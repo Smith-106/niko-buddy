@@ -570,7 +570,9 @@ fn is_pid_alive(pid: u32) -> bool {
 
 /// 扫描项目目录树中因进程崩溃遗留的 `.nb-batch-journal-*.json`，
 /// 仅对仍匹配 `after_sha256` 的半提交文件安全回滚前像（若崩溃后被人工修改则保持不动），并清理日志。
-pub(crate) fn recover_interrupted_batch_journals(root: &Path) -> Result<BatchRecoveryReport, String> {
+pub(crate) fn recover_interrupted_batch_journals(
+    root: &Path,
+) -> Result<BatchRecoveryReport, String> {
     let _mutation = crate::commands::fs::lock_file_mutations()?;
     let mut report = BatchRecoveryReport::default();
     if !root.is_dir() {
@@ -884,7 +886,10 @@ mod wave5_durability_tests {
         assert_eq!(report.files_restored, 1);
         assert_eq!(report.files_removed, 1);
         assert_eq!(fs::read(&existing).unwrap(), before_bytes);
-        assert!(!created.exists(), "newly created orphan file must be removed");
+        assert!(
+            !created.exists(),
+            "newly created orphan file must be removed"
+        );
         assert_eq!(
             fs::read(&external).unwrap(),
             user_edited,

@@ -119,9 +119,7 @@ fn export_roundtrip_restores_status_drafts_and_lancedb() {
     )
     .unwrap();
     assert!(restore.success, "恢复应成功: {:?}", restore.error);
-    assert!(
-        restore.restored_status && restore.restored_drafts && restore.restored_canon_lancedb
-    );
+    assert!(restore.restored_status && restore.restored_drafts && restore.restored_canon_lancedb);
     assert_eq!(restore.restored_files, 5);
     assert_eq!(
         restore.checksum_verified,
@@ -193,8 +191,7 @@ fn verify_detects_tampered_container() {
 fn expected_checksum_mismatch_rejects_restore() {
     let project = seed_project("mismatch");
     let zip = tmp_dir("mismatch-out").join("t.zip");
-    let exported =
-        export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
+    let exported = export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
 
     let v = verify_export_impl(&CanonVerifyRequest {
         zip_path: zip.to_string_lossy().to_string(),
@@ -412,8 +409,7 @@ fn export_with_partial_components_warns_but_succeeds() {
 
     let out = tmp_dir("partial-out");
     let zip = out.join("t.zip");
-    let exported =
-        export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
+    let exported = export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
     assert!(exported.success, "{:?}", exported.error);
     assert_eq!(exported.file_count, 1);
     assert!(
@@ -655,8 +651,8 @@ fn read_entry_bytes_enforces_entry_and_total_zip_bomb_limits() {
     assert_eq!(total_entry, 0);
 
     let mut total_budget = 0u64;
-    let err_total = read_entry_bytes(&mut spoof_archive, 0, None, 1024, &mut total_budget, 100)
-        .unwrap_err();
+    let err_total =
+        read_entry_bytes(&mut spoof_archive, 0, None, 1024, &mut total_budget, 100).unwrap_err();
     assert!(
         err_total.contains("总上限")
             || err_total.contains("larger than its declared uncompressed size"),
@@ -672,8 +668,7 @@ fn restore_without_sidecar_reports_checksum_verified_none_and_keeps_warnings() {
     let project = seed_project("nosidecar-src");
     let out = tmp_dir("nosidecar-out");
     let zip = out.join("backup.zip");
-    let exported =
-        export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
+    let exported = export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
     assert!(exported.success);
     // 删除 .sha256 sidecar
     fs::remove_file(sidecar_path(&zip)).unwrap();
@@ -988,9 +983,10 @@ async fn canon_restore_with_state_serializes_write_lock_and_invalidates_revision
         passphrase: None,
         allow_unverified_container: false,
     };
-    let handle = tokio::spawn(async move {
-        canon_restore_with_state(None, Some(state_bg.as_ref()), req).await
-    });
+    let handle =
+        tokio::spawn(
+            async move { canon_restore_with_state(None, Some(state_bg.as_ref()), req).await },
+        );
 
     tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     assert!(
@@ -1028,8 +1024,7 @@ fn restore_empty_drafts_directory_succeeds_and_clears_target_drafts() {
     assert_eq!(fs::read_dir(project.join(DRAFTS_REL)).unwrap().count(), 0);
 
     let zip = tmp_dir("empty-drafts-out").join("empty-drafts.zip");
-    let exported =
-        export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
+    let exported = export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
     assert!(exported.success, "{:?}", exported.error);
     assert_eq!(exported.file_count, 1, "仅含 status.json，drafts 目录为空");
 
@@ -1173,8 +1168,7 @@ fn v2_full_export_verify_and_restore_covers_all_seven_components_and_qm_priority
 
     let out_dir = tmp_dir("v2-full-out");
     let zip = out_dir.join("v2-full.zip");
-    let exported =
-        export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
+    let exported = export_project_impl_with_progress(&export_req(&project, &zip), None).unwrap();
     assert!(exported.success, "{:?}", exported.error);
     // 5 (status+2drafts+2lance) + 1 (QM/chapters/ch1.md) + 1 (snapshot) + 1 (qm-draft) + 3 (root-docs) = 11
     assert_eq!(exported.file_count, 11);
@@ -1458,14 +1452,20 @@ fn export_cancel_cleans_up_partial_zip_and_sidecar() {
     .unwrap();
     assert!(!res_fresh.success);
     assert!(!fresh_zip.exists(), "全新路径取消后不得残留半成品 zip");
-    assert!(!sidecar_path(&fresh_zip).exists(), "全新路径取消后不得残留 sidecar");
+    assert!(
+        !sidecar_path(&fresh_zip).exists(),
+        "全新路径取消后不得残留 sidecar"
+    );
     let tmp_leftovers: Vec<String> = fs::read_dir(&out_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().to_string())
         .filter(|n| n.ends_with(".tmp"))
         .collect();
-    assert!(tmp_leftovers.is_empty(), "取消后不得残留任何临时暂存文件: {tmp_leftovers:?}");
+    assert!(
+        tmp_leftovers.is_empty(),
+        "取消后不得残留任何临时暂存文件: {tmp_leftovers:?}"
+    );
 
     // 直接验证 copy_and_hash 在流式拷贝途中响应取消标志
     let tmp_zip = out_dir.join("midstream.zip");
@@ -2031,20 +2031,30 @@ fn d42_canon_export_and_restore_sanitize_secrets_in_status_and_drafts() {
         passphrase: None,
     })
     .unwrap();
-    assert!(verified.success, "verify should succeed: {:?}", verified.error);
+    assert!(
+        verified.success,
+        "verify should succeed: {:?}",
+        verified.error
+    );
 
     let mut archive = ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
     let mut status_text = String::new();
-    std::io::Read::read_to_string(&mut archive.by_name("status/status.json").unwrap(), &mut status_text)
-        .unwrap();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("status/status.json").unwrap(),
+        &mut status_text,
+    )
+    .unwrap();
     assert!(!status_text.contains("sk-proj-"));
     assert!(!status_text.contains("proxyConfig"));
     assert!(!status_text.contains("alice:pw@"));
     assert!(status_text.contains("https://api.example.com/v1"));
 
     let mut draft_text = String::new();
-    std::io::Read::read_to_string(&mut archive.by_name("drafts/d1.json").unwrap(), &mut draft_text)
-        .unwrap();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("drafts/d1.json").unwrap(),
+        &mut draft_text,
+    )
+    .unwrap();
     assert!(!draft_text.contains("enc::v2::"));
     assert!(draft_text.contains("hello"));
 
@@ -2093,7 +2103,11 @@ fn d42_canon_export_and_restore_sanitize_secrets_in_status_and_drafts() {
         None,
     )
     .unwrap();
-    assert!(restored.success, "restore should succeed: {:?}", restored.error);
+    assert!(
+        restored.success,
+        "restore should succeed: {:?}",
+        restored.error
+    );
     let restored_status = fs::read_to_string(target.join(".novel/status.json")).unwrap();
     assert!(!restored_status.contains("sk-ant-"));
     assert!(!restored_status.contains("bob:pw@"));

@@ -469,14 +469,16 @@ impl CanonStore {
             .map_err(|x| format!("entities batch version: {x}"))?;
         for (delete_filter, batch) in prepared_chunks {
             if let Err(x) = table.delete(&delete_filter).await {
-                let rb = rollback_table_to_version(&table, pre_version, "upsert_entities/delete").await;
+                let rb =
+                    rollback_table_to_version(&table, pre_version, "upsert_entities/delete").await;
                 return Err(match rb {
                     Ok(()) => format!("entities delete batch: {x}"),
                     Err(rb_err) => format!("entities delete batch: {x}; {rb_err}"),
                 });
             }
             if let Err(x) = table.add(vec![batch]).execute().await {
-                let rb = rollback_table_to_version(&table, pre_version, "upsert_entities/add").await;
+                let rb =
+                    rollback_table_to_version(&table, pre_version, "upsert_entities/add").await;
                 return Err(match rb {
                     Ok(()) => format!("entities add batch: {x}"),
                     Err(rb_err) => format!("entities add batch: {x}; {rb_err}"),
@@ -526,14 +528,16 @@ impl CanonStore {
                 .map_err(|x| format!("edges batch version: {x}"))?;
             for (delete_filter, batch) in prepared {
                 if let Err(x) = table.delete(&delete_filter).await {
-                    let rb = rollback_table_to_version(&table, pre_version, "upsert_edges/delete").await;
+                    let rb =
+                        rollback_table_to_version(&table, pre_version, "upsert_edges/delete").await;
                     return Err(match rb {
                         Ok(()) => format!("edges delete batch: {x}"),
                         Err(rb_err) => format!("edges delete batch: {x}; {rb_err}"),
                     });
                 }
                 if let Err(x) = table.add(vec![batch]).execute().await {
-                    let rb = rollback_table_to_version(&table, pre_version, "upsert_edges/add").await;
+                    let rb =
+                        rollback_table_to_version(&table, pre_version, "upsert_edges/add").await;
                     return Err(match rb {
                         Ok(()) => format!("edges add batch: {x}"),
                         Err(rb_err) => format!("edges add batch: {x}; {rb_err}"),

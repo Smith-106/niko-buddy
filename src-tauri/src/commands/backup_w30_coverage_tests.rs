@@ -318,8 +318,8 @@ fn extract_file_from_zip_absent_oversize_and_corrupt_deflate() {
     assert!(absent.is_none());
 
     // 超出 max_bytes 触发安全拦截。
-    let err_limit = extract_file_from_zip(&mut archive, "manifest.json", 16)
-        .expect_err("oversize must fail");
+    let err_limit =
+        extract_file_from_zip(&mut archive, "manifest.json", 16).expect_err("oversize must fail");
     assert!(err_limit.contains("安全拦截"), "got: {err_limit}");
 
     // 正常限额读取成功。
@@ -458,8 +458,7 @@ fn extract_dir_from_zip_filesystem_and_deflate_error_paths() {
         // Windows 下 fs_scope 对普通文件子路径返回 NotFound，错误落于 create_dir_all；
         // Unix 下 fs_scope 按 STD-006 对 ENOTDIR 提前 fail-closed 拦截（FS_SCOPE_DENIED）。
         assert!(
-            e2.contains("创建父目录失败")
-                || (cfg!(not(windows)) && e2.contains("FS_SCOPE_DENIED")),
+            e2.contains("创建父目录失败") || (cfg!(not(windows)) && e2.contains("FS_SCOPE_DENIED")),
             "got: {e2}"
         );
 
@@ -625,8 +624,7 @@ fn validate_restore_target_and_do_import_backup_branches() {
     );
     assert!(state_dir.join("app-state.json").is_file());
     assert!(
-        restore_proj.join("QM/intro.md").is_file()
-            || restore_proj.join("wiki/intro.md").is_file(),
+        restore_proj.join("QM/intro.md").is_file() || restore_proj.join("wiki/intro.md").is_file(),
         "restored knowledge file missing"
     );
     let stages = stages.into_inner().unwrap();
@@ -667,8 +665,8 @@ fn aud_r02_corrupted_second_entry_preserves_live_project_and_app_state() {
     {
         let file = fs::File::create(&zip_path).unwrap();
         let mut zip = ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Stored);
+        let opts =
+            zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let mut corrupt_hashes = std::collections::BTreeMap::new();
         corrupt_hashes.insert(
             "global/app-state.json".into(),
@@ -773,8 +771,8 @@ fn aud_s04_import_strips_proxy_config_and_sanitizes_global_state() {
     {
         let file = fs::File::create(&zip_path).unwrap();
         let mut zip = ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Stored);
+        let opts =
+            zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         zip.start_file("global/app-state.json", opts).unwrap();
         zip.write_all(
             br#"{
@@ -886,9 +884,18 @@ fn wave8_backup_export_sanitizes_legacy_project_config_json() {
     .unwrap()
     .expect("sanitized config present in zip");
     let content = String::from_utf8(entry_bytes).unwrap();
-    assert!(!content.contains("sk-legacy-plaintext-leak"), "plaintext apiKey must be stripped");
-    assert!(!content.contains("supersecret"), "URL userinfo password must be stripped");
-    assert!(content.contains("bge-reranker"), "non-secret model field preserved");
+    assert!(
+        !content.contains("sk-legacy-plaintext-leak"),
+        "plaintext apiKey must be stripped"
+    );
+    assert!(
+        !content.contains("supersecret"),
+        "URL userinfo password must be stripped"
+    );
+    assert!(
+        content.contains("bge-reranker"),
+        "non-secret model field preserved"
+    );
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

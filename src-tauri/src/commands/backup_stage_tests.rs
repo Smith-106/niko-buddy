@@ -699,7 +699,10 @@ fn commit_staged_entries_preserves_unrestorable_backup_and_handles_missing_creat
     .expect_err("duplicate live_dest must be rejected fail-closed");
     assert!(err_b.contains("重复或大小写冲突"), "{err_b}");
     assert!(preserved_b.is_empty());
-    assert!(!dup_target.exists(), "duplicate rejection must not create or resurrect target");
+    assert!(
+        !dup_target.exists(),
+        "duplicate rejection must not create or resurrect target"
+    );
 }
 
 #[cfg(unix)]
@@ -816,8 +819,16 @@ fn stage_zip_entries_rejects_case_colliding_duplicates() {
         ],
     );
     let planned = vec![
-        ("QM/ch1.md".to_string(), target.join("QM").join("ch1.md"), false),
-        ("QM/CH1.MD".to_string(), target.join("QM").join("CH1.MD"), false),
+        (
+            "QM/ch1.md".to_string(),
+            target.join("QM").join("ch1.md"),
+            false,
+        ),
+        (
+            "QM/CH1.MD".to_string(),
+            target.join("QM").join("CH1.MD"),
+            false,
+        ),
     ];
     let staging_files = dir.join("staging-files");
     let mut archive = open_zip(&zip_path);

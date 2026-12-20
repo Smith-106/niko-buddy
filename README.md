@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.49.0-rc.1-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.49.0-rc.2-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20(arm64)%20%7C%20Linux-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-blue?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,13 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.49.0-rc.1（2026-12-20 发布，当前主干版本）
+## v2.49.0-rc.2（2026-12-20 发布，当前主干版本）
 
-**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.1_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.1_windows_X64_portable.zip`、macOS Apple Silicon `niko-buddy_2.49.0-rc.1_macOS_AppleSilicon.dmg`、Linux x64 `niko-buddy_2.49.0-rc.1_linux_X64.AppImage`，配 `SHA256SUMS.txt` 与 CycloneDX SBOM）。
+**当前主干版本（2026-12-20 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows x64 `niko-buddy_2.49.0-rc.2_windows_X64.exe` / 便携版 `niko-buddy_2.49.0-rc.2_windows_X64_portable.zip`、macOS Apple Silicon `niko-buddy_2.49.0-rc.2_macOS_AppleSilicon.dmg`、Linux x64 `niko-buddy_2.49.0-rc.2_linux_X64.AppImage`，配 `SHA256SUMS.txt` 与 CycloneDX SBOM）。
 
-- 完成架构与模块化重构：将 src/lib/novel/ 拆分为清晰域子目录（chapter / context / review / canon / pipeline / kernel）并由 26 项边界夹具守护；新增 Rust↔TS IPC 强类型契约代码生成（187 命令 + 160 DTO）并纳入 CI；全量 11 个内置 LLM Provider 接入 ProviderRegistry；Rust 侧抽象 CanonBackend trait 解耦 LanceDB 直连。
-- 强化写作主链与检索记忆：默认开启双库路由与 Rust 本地稠密+BM25 混合重排（保留外部 /v1/rerank 扩展），落地单次批量 Embedding POST + LRU 缓存 + AbortSignal 熔断；StateDelta 轻检接入 Track A P0 阻断并补齐回忆/非主语过滤；Draft-first 五态全量落盘与锁内原子回滚闭环；Anti-AI 机械门控统一 NFKC/零宽字符清洗防绕过。
-- 加固安全边界与生态扩展：收紧 WebView CSP 并将外联 HTTP 下沉至 Rust safe_http_fetch 执行 DNS 固定防 SSRF/DNS rebinding；Keyring 降级改为显式 UI 告警；导出/导入双侧递归脱敏；打通 MCP stdio 流水线 notifications/tools/list_changed 广播；新增 Skill Bundle Ed25519 发布者签名与符号链接/Junction 防逃逸；彻底移除第三方更新镜像。
-- 升级工程门禁、交互体验与三端发布链：落地类型感知 ESLint、圈复杂度棘轮、包体预算、冷启动基准、死导出与 Rust 死代码守卫；补齐引导与孵化弹窗全量中英 i18n 并达成 WCAG 2.1 AA 零 moderate 违例；上线 Windows/macOS/Linux 三平台构建与清单元数据合并、CycloneDX 1.5 SBOM、SLSA 构建溯源证明及自动回滚脚本。
+- 将 package.json 与 package-lock.json 中的 @tauri-apps/plugin-updater 精确对齐至 2.12.0 以匹配 Rust 侧 tauri-plugin-updater 2.12.0，并清除锁文件中残留的 @tauri-apps/plugin-http。
+- 修复 Linux 与 macOS 跨平台 Rust CI 阻断：消除 src-tauri/src/mcp_server/tools/shared.rs 在非 Windows 分支触发的 clippy::needless_bool，兼容 skill_bundle_io 单测在 Unix 下的 ENOTDIR 拒绝错误，并完成全量 cargo fmt 格式化。
+- 为内置更新日志版本比较器与一致性测试补充 SemVer 预发布标签支持，并校准干净 CI 检出环境下的死导出基线。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

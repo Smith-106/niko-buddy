@@ -15,9 +15,7 @@ pub use super::vectorstore_lancedb::{
     do_vector_count_chunks, do_vector_search_chunks, do_vector_upsert_chunks,
     wait_for_chunk_compaction_idle, ChunkCompactionReport, ChunkSearchResult, ChunkUpsertInput,
 };
-pub use super::vectorstore_reconcile::{
-    ExpectedChunkInput, PageReconcileReport, ReconcileReport,
-};
+pub use super::vectorstore_reconcile::{ExpectedChunkInput, PageReconcileReport, ReconcileReport};
 
 #[tauri::command]
 pub async fn vector_upsert_chunks(
@@ -40,7 +38,9 @@ pub async fn vector_search_chunks(
 ) -> Result<Vec<ChunkSearchResult>, String> {
     let backend = super::vectorstore_backend::default_vector_store_backend();
     run_guarded_async("vector_search_chunks", async move {
-        backend.search_chunks(project_path, query_embedding, top_k).await
+        backend
+            .search_chunks(project_path, query_embedding, top_k)
+            .await
     })
     .await
 }

@@ -96,8 +96,7 @@ impl Drop for VaultBackendScope {
 #[test]
 fn remote_connect_requires_optin() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("optin");
     // 默认 stdio：远程连接必须被拒。
@@ -120,8 +119,7 @@ fn remote_connect_requires_optin() {
 #[test]
 fn request_requires_open_session_and_matching_transport() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("plan");
     let err = mcp_remote_request(&root, "nope", "{}").expect_err("无会话必须拒");
@@ -216,8 +214,8 @@ fn remote_payload_blocked_before_ingest() {
     ));
 
     // Allow + 标记齐全 → 写入成功。
-    let written = ingest_remote_payload(&root, target, &payload, AuditVerdict::Allow)
-        .expect("allow 应写入");
+    let written =
+        ingest_remote_payload(&root, target, &payload, AuditVerdict::Allow).expect("allow 应写入");
     assert!(Path::new(&written).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -250,9 +248,8 @@ fn ingest_rejects_paths_escaping_project_root() {
     assert!(!outside.exists(), "逃逸目标不得落盘");
 
     // ② 绝对路径（Path::join 语义：绝对路径整体替换基座）
-    let err =
-        ingest_remote_payload(&root, &abs.to_string_lossy(), &payload, AuditVerdict::Allow)
-            .expect_err("绝对路径必须被拒");
+    let err = ingest_remote_payload(&root, &abs.to_string_lossy(), &payload, AuditVerdict::Allow)
+        .expect_err("绝对路径必须被拒");
     assert!(matches!(err, McpError::AuditBlocked(_)), "got {err:?}");
     assert!(!abs.exists(), "绝对路径目标不得落盘");
 
@@ -378,8 +375,7 @@ async fn send_plan_enforces_streaming_and_content_length_limits() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
 
     async fn spawn_raw_server(raw_response: &'static [u8]) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -458,8 +454,7 @@ async fn send_plan_sse_streams_split_chunks_and_matches_jsonrpc_id() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
 
     async fn spawn_chunked_sse_server(chunks: Vec<Vec<u8>>) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -588,8 +583,7 @@ fn validate_remote_endpoint_rejects_bad_scheme_userinfo_ssrf_and_control_chars()
         "plaintext http:// must be rejected unless allow_plaintext_http = true"
     );
     assert_eq!(
-        validate_remote_endpoint_with_policy("http://93.184.216.34:8080/mcp", false, true)
-            .unwrap(),
+        validate_remote_endpoint_with_policy("http://93.184.216.34:8080/mcp", false, true).unwrap(),
         "http://93.184.216.34:8080/mcp"
     );
 
@@ -622,10 +616,9 @@ fn validate_remote_endpoint_rejects_bad_scheme_userinfo_ssrf_and_control_chars()
     }
 
     // userinfo 与 query 凭据不得回显到报错中。
-    let err = validate_remote_endpoint(
-        "https://alice:top-secret-pw@mcp.example.com/v1?api_key=leak-me",
-    )
-    .expect_err("userinfo must be rejected");
+    let err =
+        validate_remote_endpoint("https://alice:top-secret-pw@mcp.example.com/v1?api_key=leak-me")
+            .expect_err("userinfo must be rejected");
     let msg = err.to_string();
     assert!(!msg.contains("top-secret-pw"), "password leaked: {msg}");
     assert!(!msg.contains("leak-me"), "query leaked: {msg}");
@@ -682,8 +675,7 @@ async fn send_plan_blocks_http_redirects() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -748,8 +740,7 @@ async fn send_plan_blocks_ssrf_targets_by_default() {
 #[test]
 fn mcp_remote_commands_enforce_fs_scope() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let root = temp_root("api-scope");
     let root_str = root.to_string_lossy().to_string();
 
@@ -792,8 +783,7 @@ fn mcp_remote_commands_enforce_fs_scope() {
 #[test]
 fn remote_connect_with_overrides_supports_per_server_transport_and_endpoint() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("override-ok");
     std::env::remove_var("NB_MCP_ENDPOINT");
@@ -823,8 +813,7 @@ fn remote_connect_with_overrides_supports_per_server_transport_and_endpoint() {
 #[test]
 fn remote_connect_with_overrides_still_requires_optin() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("override-optin");
 
@@ -851,8 +840,7 @@ fn remote_connect_with_overrides_rejects_invalid_or_ssrf_endpoint_without_env_fa
         }
     }
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("override-ssrf");
     set_mode(&root, "http", true).expect("opt-in");
@@ -863,13 +851,11 @@ fn remote_connect_with_overrides_rejects_invalid_or_ssrf_endpoint_without_env_fa
         "http://127.0.0.1:8080/mcp",
         "http://169.254.169.254/latest/meta-data",
     ] {
-        let err = mcp_remote_connect_with_overrides(
-            &root,
-            "srv-ssrf",
-            Some("http"),
-            Some(bad_endpoint),
-        )
-        .expect_err("invalid or SSRF endpoint override must be rejected without env fallback");
+        let err =
+            mcp_remote_connect_with_overrides(&root, "srv-ssrf", Some("http"), Some(bad_endpoint))
+                .expect_err(
+                    "invalid or SSRF endpoint override must be rejected without env fallback",
+                );
         assert!(
             matches!(err, McpError::Transport(_)),
             "expected Transport error for {bad_endpoint}, got {err:?}"
@@ -881,8 +867,7 @@ fn remote_connect_with_overrides_rejects_invalid_or_ssrf_endpoint_without_env_fa
 #[test]
 fn remote_connect_with_overrides_rejects_non_remote_transport_override() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("override-bad-transport");
     set_mode(&root, "http", true).expect("opt-in");
@@ -906,8 +891,7 @@ fn remote_connect_with_overrides_rejects_non_remote_transport_override() {
 #[test]
 fn remote_request_blocks_override_session_when_project_reverts_or_revokes_optin() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("override-revoke");
     set_mode(&root, "http", true).expect("opt-in");
@@ -948,8 +932,7 @@ fn remote_request_blocks_override_session_when_project_reverts_or_revokes_optin(
 #[test]
 fn sessions_are_isolated_per_project_root_and_respect_loopback_plaintext_flags() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root_a = temp_root("iso-a");
     let root_b = temp_root("iso-b");
@@ -993,8 +976,7 @@ async fn mcp_2025_session_headers_404_eviction_202_and_delete_on_close() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let root = temp_root("mcp-2025");
     let root_str = root.to_string_lossy().to_string();
     crate::mcp_transport::set_mode_with_policy(&root, "http", true, true, true).unwrap();
@@ -1023,8 +1005,7 @@ async fn mcp_2025_session_headers_404_eviction_202_and_delete_on_close() {
             req_log.lock().unwrap().push(raw_req.clone());
             let resp = match idx {
                 0 => {
-                    let b =
-                        r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#;
+                    let b = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#;
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-abc-123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.len(), b)
                 }
                 1 => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1033,8 +1014,9 @@ async fn mcp_2025_session_headers_404_eviction_202_and_delete_on_close() {
                     let b = r#"{"jsonrpc":"2.0","id":9}"#;
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.len(), b)
                 }
-                _ => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_string(),
+                _ => {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                }
             };
             let _ = sock.write_all(resp.as_bytes()).await;
             let _ = sock.shutdown().await;
@@ -1113,8 +1095,7 @@ async fn mcp_session_404_evicts_and_legacy_sse_endpoint_discovery_works() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let root = temp_root("mcp-404-legacy");
     let root_str = root.to_string_lossy().to_string();
     crate::mcp_transport::set_mode_with_policy(&root, "sse", true, true, true).unwrap();
@@ -1205,8 +1186,7 @@ async fn mcp_session_404_evicts_and_legacy_sse_endpoint_discovery_works() {
 #[test]
 fn api_set_server_override_enforces_scope_ssrf_and_roundtrip() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let root = temp_root("api-server-override");
     let root_str = root.to_string_lossy().to_string();
 
@@ -1271,8 +1251,7 @@ fn api_set_server_override_enforces_scope_ssrf_and_roundtrip() {
 #[test]
 fn override_policy_order_allows_per_server_optin_and_blocks_explicit_stdio_pin() {
     let _vault_lock = crate::credential_vault::vault_test_serial();
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let _guard = lock();
     let root = temp_root("override-order-pin");
 
@@ -1288,9 +1267,8 @@ fn override_policy_order_allows_per_server_optin_and_blocks_explicit_stdio_pin()
         }),
     )
     .expect("set srv-optin");
-    let sess = mcp_remote_connect_with_overrides(&root, "srv-optin", Some("sse"), None).expect(
-        "per-server allow_http + transport_override must succeed even when global=stdio",
-    );
+    let sess = mcp_remote_connect_with_overrides(&root, "srv-optin", Some("sse"), None)
+        .expect("per-server allow_http + transport_override must succeed even when global=stdio");
     assert_eq!(sess.transport, "sse");
     let plan = mcp_remote_request(&root, "srv-optin", "{}")
         .expect("request for per-server override session must pass policy check");
@@ -1331,8 +1309,7 @@ async fn legacy_sse_2024_post_202_receives_async_get_sse_response_and_handles_no
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
-    let _vault_scope =
-        VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+    let _vault_scope = VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
     let root = temp_root("mcp-2024-sse-202");
     let root_str = root.to_string_lossy().to_string();
     crate::mcp_transport::set_mode_with_policy(&root, "sse", true, true, true).unwrap();

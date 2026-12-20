@@ -122,9 +122,8 @@ fn dto_roundtrips_marker_and_plugins_json_helpers() {
         MarkerInspect::Valid { version, .. } => assert!(version.is_none()),
         other => panic!("expected Valid, got {other:?}"),
     }
-    let empty_ver_raw = format!(
-        "{MARKER_START}\n{MARKER_VERSION_PREFIX}   {MARKER_VERSION_SUFFIX}\n{MARKER_END}"
-    );
+    let empty_ver_raw =
+        format!("{MARKER_START}\n{MARKER_VERSION_PREFIX}   {MARKER_VERSION_SUFFIX}\n{MARKER_END}");
     match inspect_marker_block(&empty_ver_raw, "AGENTS.md") {
         MarkerInspect::Valid { version, .. } => assert!(version.is_none()),
         other => panic!("expected Valid, got {other:?}"),
@@ -246,16 +245,12 @@ fn fs_guards_bundle_status_and_sync_error_branches() {
     fs::write(gdir.join("plugin.json"), b"{broken").unwrap();
     let st_bad_g = status_in(&home, Some("   ")).unwrap();
     assert!(st_bad_g.project_path.is_none());
-    assert!(
-        st_bad_g.global_installed && !st_bad_g.global_enabled && !st_bad_g.global_up_to_date
-    );
+    assert!(st_bad_g.global_installed && !st_bad_g.global_enabled && !st_bad_g.global_up_to_date);
 
     fs::write(gdir.join("plugin.json"), b"{}").unwrap();
     let st_empty_g = status_in(&home, None).unwrap();
     assert!(
-        st_empty_g.global_installed
-            && st_empty_g.global_enabled
-            && !st_empty_g.global_up_to_date
+        st_empty_g.global_installed && st_empty_g.global_enabled && !st_empty_g.global_up_to_date
     );
 
     // status_in: 仅 .agents/plugins.json -> needs_update; 无效 UTF-8 -> not_synced

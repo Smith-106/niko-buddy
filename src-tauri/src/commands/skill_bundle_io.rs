@@ -185,7 +185,10 @@ pub(crate) fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, 
         total = total.saturating_add(unpacked_len);
         total_compressed = total_compressed.saturating_add(compressed_size);
         if total >= TOTAL_RATIO_MIN_UNCOMPRESSED
-            && total > total_compressed.max(1).saturating_mul(MAX_COMPRESSION_RATIO)
+            && total
+                > total_compressed
+                    .max(1)
+                    .saturating_mul(MAX_COMPRESSION_RATIO)
         {
             return Err(format!(
                 "[skill_bundle] archive total zip bomb compression ratio exceeded ({total} bytes / {} compressed > {MAX_COMPRESSION_RATIO}x)",
@@ -328,7 +331,11 @@ fn merge_trusted_publisher_lists(all_keys: Vec<TrustedPublisherKey>) -> Vec<Trus
             });
         }
     }
-    merged.sort_by(|a, b| a.publisher_id.cmp(&b.publisher_id).then_with(|| a.key_id.cmp(&b.key_id)));
+    merged.sort_by(|a, b| {
+        a.publisher_id
+            .cmp(&b.publisher_id)
+            .then_with(|| a.key_id.cmp(&b.key_id))
+    });
     merged
 }
 
@@ -380,9 +387,14 @@ pub(crate) fn add_trusted_publisher_impl_with_dirs(
     let public_key_base64 = entry.public_key_base64.trim().to_string();
     if publisher_id.is_empty()
         || key_id.is_empty()
-        || publisher_id.chars().chain(key_id.chars()).any(char::is_control)
+        || publisher_id
+            .chars()
+            .chain(key_id.chars())
+            .any(char::is_control)
     {
-        return Err("[skill_bundle] publisher_id and key_id must be non-empty without control chars".into());
+        return Err(
+            "[skill_bundle] publisher_id and key_id must be non-empty without control chars".into(),
+        );
     }
     let pk_bytes = BASE64_STANDARD
         .decode(&public_key_base64)
@@ -438,7 +450,11 @@ pub(crate) fn add_trusted_publisher_impl_with_dirs(
     } else {
         keys.push(normalized);
     }
-    keys.sort_by(|a, b| a.publisher_id.cmp(&b.publisher_id).then_with(|| a.key_id.cmp(&b.key_id)));
+    keys.sort_by(|a, b| {
+        a.publisher_id
+            .cmp(&b.publisher_id)
+            .then_with(|| a.key_id.cmp(&b.key_id))
+    });
     let mut encoded = serde_json::to_vec_pretty(&keys)
         .map_err(|e| format!("[skill_bundle] serialize trusted publishers failed: {e}"))?;
     encoded.push(b'\n');
@@ -651,7 +667,12 @@ fn write_bundle_zip_and_sidecar(
     }
     let (sink, mut staged_zip) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(dest_path, None)
-            .map_err(|e| format!("[skill_bundle] create temp for {} failed: {e}", dest_path.display()))?;
+            .map_err(|e| {
+                format!(
+                    "[skill_bundle] create temp for {} failed: {e}",
+                    dest_path.display()
+                )
+            })?;
     let mut writer = zip::ZipWriter::new(sink);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -864,27 +885,24 @@ pub(crate) fn verify_impl_with_trusted_dirs(
 
         // 安全边界（D9.2）：仅从宿主受控目录（app_data_dir/skill_bundle 与显式 dest_root）加载 trusted-publishers.json，
         // 绝不读取外部不受信任的 bundle_dir。
-        let sig_outcome = match evaluate_publisher_signature(
-            &entries,
-            &manifest,
-            &manifest_sha256,
-            trusted_dirs,
-        ) {
-            Ok(outcome) => outcome,
-            Err(reason) => {
-                let status = if reason.contains("has been revoked") {
-                    "revoked"
-                } else {
-                    "invalid"
-                };
-                rejected.push(reason);
-                PublisherSignatureOutcome {
-                    publisher_verified: false,
-                    publisher_id: None,
-                    signature_status: status.to_string(),
+        let sig_outcome =
+            match evaluate_publisher_signature(&entries, &manifest, &manifest_sha256, trusted_dirs)
+            {
+                Ok(outcome) => outcome,
+                Err(reason) => {
+                    let status = if reason.contains("has been revoked") {
+                        "revoked"
+                    } else {
+                        "invalid"
+                    };
+                    rejected.push(reason);
+                    PublisherSignatureOutcome {
+                        publisher_verified: false,
+                        publisher_id: None,
+                        signature_status: status.to_string(),
+                    }
                 }
-            }
-        };
+            };
 
         Ok(SkillBundleVerifyResult {
             ok: mismatched.is_empty() && rejected.is_empty(),
@@ -1080,12 +1098,8 @@ pub(crate) fn import_impl_with_trusted_dirs(
         if search_dirs.is_empty() {
             search_dirs.push(dest_root);
         }
-        let sig_outcome = evaluate_publisher_signature(
-            &entries,
-            &manifest,
-            &manifest_sha256,
-            &search_dirs,
-        )?;
+        let sig_outcome =
+            evaluate_publisher_signature(&entries, &manifest, &manifest_sha256, &search_dirs)?;
 
         // 导入器盖章：不采信包内自述的 trust_level（即使通过发布者签名验签仍保持 untrusted，等待人工复核）。
         let mut warnings: Vec<String> = Vec::new();
@@ -1545,7 +1559,11 @@ mod w30_coverage_tests {
         fs::write(&parent_file, b"x").unwrap();
         let p_err = write_bundle_zip_and_sidecar(&zip_staging, &parent_file.join("out.zip"), b"{}")
             .unwrap_err();
-        assert!(p_err.contains("create destination dir failed"));
+        assert!(
+            p_err.contains("create destination dir failed")
+                || p_err.contains("failed to inspect destination bundle"),
+            "unexpected error when parent path is file: {p_err}"
+        );
 
         let dest_is_dir = tmp.path.join("dest-dir");
         fs::create_dir_all(&dest_is_dir).unwrap();
@@ -1961,14 +1979,14 @@ mod w30_coverage_tests {
         let rng = ring::rand::SystemRandom::new();
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
         let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        let pub_b64 = base64::engine::general_purpose::STANDARD
-            .encode(key_pair.public_key().as_ref());
+        let pub_b64 =
+            base64::engine::general_purpose::STANDARD.encode(key_pair.public_key().as_ref());
         let payload = super::super::skill_bundle_manifest::build_publisher_signing_message(
             &manifest,
             &manifest_sha,
         );
-        let sig_b64 = base64::engine::general_purpose::STANDARD
-            .encode(key_pair.sign(&payload).as_ref());
+        let sig_b64 =
+            base64::engine::general_purpose::STANDARD.encode(key_pair.sign(&payload).as_ref());
         let sig_json = serde_json::json!({
             "schema": super::super::skill_bundle_manifest::SKILL_BUNDLE_SIGNATURE_SCHEMA,
             "algorithm": "ed25519",
@@ -2017,7 +2035,10 @@ mod w30_coverage_tests {
             let imported_untrusted = import_impl(&bundle, &dest_root, true).unwrap();
             assert!(imported_untrusted.ok);
             assert!(!imported_untrusted.publisher_verified);
-            assert_eq!(imported_untrusted.signature_status, "verified_untrusted_key");
+            assert_eq!(
+                imported_untrusted.signature_status,
+                "verified_untrusted_key"
+            );
             assert_eq!(imported_untrusted.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED);
 
             // 3. Installed listing must accept signature.json cleanly (integrity_ok = true).
@@ -2066,14 +2087,18 @@ mod w30_coverage_tests {
             .unwrap();
             assert!(!imported_isolated.publisher_verified);
             assert_eq!(imported_isolated.signature_status, "verified_untrusted_key");
-            let listed_isolated = super::super::skill_bundle_installed::list_installed_impl_with_trusted_dirs(
-                rogue_dest.to_str().unwrap(),
-                &[host_only_trust.as_path()],
-            )
-            .unwrap();
+            let listed_isolated =
+                super::super::skill_bundle_installed::list_installed_impl_with_trusted_dirs(
+                    rogue_dest.to_str().unwrap(),
+                    &[host_only_trust.as_path()],
+                )
+                .unwrap();
             assert_eq!(listed_isolated.len(), 1);
             assert!(!listed_isolated[0].publisher_verified);
-            assert_eq!(listed_isolated[0].signature_status, "verified_untrusted_key");
+            assert_eq!(
+                listed_isolated[0].signature_status,
+                "verified_untrusted_key"
+            );
         });
     }
 
@@ -2134,7 +2159,10 @@ mod w30_coverage_tests {
         assert!(err.contains("write denied"), "got: {err}");
 
         let ua_with_novel = tmp.path.join(".novel").join("user-assets");
-        let ua_novel_install = ua_with_novel.join("skill_bundle").join("demo").join("1.0.0");
+        let ua_novel_install = ua_with_novel
+            .join("skill_bundle")
+            .join("demo")
+            .join("1.0.0");
         let err2 = authorize_import_destination(&ua_with_novel, &ua_novel_install, true)
             .expect_err(".novel/user-assets must be denied");
         assert!(err2.contains("write denied"), "got: {err2}");

@@ -811,8 +811,8 @@ fn legacy_doc_best_effort_extracts_utf16_text() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
 
-    let extracted = extract_legacy_doc_text_from_bytes(&bytes)
-        .expect("legacy doc text should be extracted");
+    let extracted =
+        extract_legacy_doc_text_from_bytes(&bytes).expect("legacy doc text should be extracted");
 
     assert!(extracted.contains("第一章 危机降临"), "{extracted}");
     assert!(extracted.contains("主角立刻行动"), "{extracted}");
@@ -1082,10 +1082,8 @@ fn fs_commands_reject_out_of_scope_paths_fail_closed() {
         do_delete_file_if_unchanged(outside, "x").expect_err("delete_file_if_unchanged err"),
         do_copy_file(outside, &in_scope_str, false).expect_err("copy_file src err"),
         do_copy_file(&in_scope_str, outside, false).expect_err("copy_file dst err"),
-        do_copy_directory(outside, &temp_ok.to_string_lossy())
-            .expect_err("copy_directory src err"),
-        do_copy_directory(&temp_ok.to_string_lossy(), outside)
-            .expect_err("copy_directory dst err"),
+        do_copy_directory(outside, &temp_ok.to_string_lossy()).expect_err("copy_directory src err"),
+        do_copy_directory(&temp_ok.to_string_lossy(), outside).expect_err("copy_directory dst err"),
         do_list_directory(outside).expect_err("list_directory err"),
         do_create_directory(outside).expect_err("create_directory err"),
         do_file_exists(outside).expect_err("file_exists err"),
@@ -2030,8 +2028,7 @@ fn windows_directory_junction_copy_dest_and_delete_are_rejected() {
         }
     }
 
-    let base =
-        std::env::temp_dir().join(format!("niko-fs-copy-junction-{}", uuid::Uuid::new_v4()));
+    let base = std::env::temp_dir().join(format!("niko-fs-copy-junction-{}", uuid::Uuid::new_v4()));
     let src_dir = base.join("src");
     let dest_dir = base.join("dest");
     let outside_dir = base.join("outside");

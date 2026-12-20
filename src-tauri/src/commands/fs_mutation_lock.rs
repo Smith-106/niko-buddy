@@ -26,8 +26,12 @@ pub(crate) struct FileMutationGuard {
 
 /// 仅供 RAII Drop 生命周期保活，按升序持有规范化路径分片锁。
 enum ShardGuards {
-    Single { _guard: MutexGuard<'static, ()> },
-    Multi { _guards: Vec<MutexGuard<'static, ()>> },
+    Single {
+        _guard: MutexGuard<'static, ()>,
+    },
+    Multi {
+        _guards: Vec<MutexGuard<'static, ()>>,
+    },
 }
 
 /// 按规范化路径分片的并发写锁守卫：不同路径可并发落盘，同时与全局 `FileMutationGuard` 严格互斥。

@@ -93,9 +93,7 @@ fn niko_buddy_recall_pool() -> Vec<RecallCase> {
         let vector: Vec<RecallItem> = vec_order
             .into_iter()
             .enumerate()
-            .map(|(rank, (id, ch))| {
-                RecallItem::new(id, RecallSource::Vector, rank, 1.0, Some(ch))
-            })
+            .map(|(rank, (id, ch))| RecallItem::new(id, RecallSource::Vector, rank, 1.0, Some(ch)))
             .collect();
 
         let mut relevant: Vec<(String, u32)> =

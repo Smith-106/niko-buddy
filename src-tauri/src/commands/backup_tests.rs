@@ -216,8 +216,8 @@ fn extract_file_from_zip_enforces_streaming_size_limit() {
         zip.finish().unwrap();
     }
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
-    let err = extract_file_from_zip(&mut archive, "manifest.json", 64)
-        .expect_err("超过字节上限必须拒绝");
+    let err =
+        extract_file_from_zip(&mut archive, "manifest.json", 64).expect_err("超过字节上限必须拒绝");
     assert!(err.contains("安全拦截"), "{err}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -257,8 +257,7 @@ fn extract_dir_rejects_midpath_dotdot_separators_control_and_reserved_names() {
         let target = tmp.join("target");
         let _ = std::fs::remove_dir_all(&target);
         std::fs::create_dir_all(&target).unwrap();
-        let mut archive =
-            zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
         let result = extract_dir_from_zip(&mut archive, "prefix/", &target);
         assert!(result.is_err(), "非法 zip 条目必须被拒: {bad_entry:?}");
         let err = result.unwrap_err();
@@ -454,20 +453,19 @@ fn full_import_rejects_out_of_scope_and_git_manifest_paths() {
         app_data_dir: Some(restore_state_dir.clone()),
         ..Default::default()
     };
-    let scope_err =
-        crate::fs_scope::with_test_scope_override(true, Some(override_dirs), || {
-            do_import_backup(
-                ImportParams {
-                    zip_path: outside_zip.to_string_lossy().to_string(),
-                    strategy: ImportStrategy::Full,
-                    projects: None,
-                    allow_legacy_unverified: false,
-                },
-                &restore_state_dir,
-                |_| {},
-            )
-            .expect_err("Full import targeting out-of-scope path must be denied")
-        });
+    let scope_err = crate::fs_scope::with_test_scope_override(true, Some(override_dirs), || {
+        do_import_backup(
+            ImportParams {
+                zip_path: outside_zip.to_string_lossy().to_string(),
+                strategy: ImportStrategy::Full,
+                projects: None,
+                allow_legacy_unverified: false,
+            },
+            &restore_state_dir,
+            |_| {},
+        )
+        .expect_err("Full import targeting out-of-scope path must be denied")
+    });
     assert!(scope_err.contains("FS_SCOPE_DENIED"), "{scope_err}");
     assert!(
         !outside_target.exists(),
@@ -806,7 +804,9 @@ fn d4_2_backup_entry_sha256_integrity_and_import_sanitization() {
         .expect("manifest.json present");
     let manifest: BackupManifest = serde_json::from_slice(&manifest_bytes).unwrap();
     assert!(manifest.entry_sha256.contains_key("global/app-state.json"));
-    assert!(manifest.entry_sha256.contains_key("projects/p1/wiki/ch1.md"));
+    assert!(manifest
+        .entry_sha256
+        .contains_key("projects/p1/wiki/ch1.md"));
     drop(archive);
 
     // 2. Build a tampered zip where manifest.entry_sha256 mismatches projects/p1/wiki/ch1.md

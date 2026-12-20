@@ -164,9 +164,9 @@ impl VectorStoreBackend for LanceDbVectorStoreBackend {
         expected_page_ids: Vec<String>,
         prune_stale: Option<bool>,
     ) -> VectorBackendFuture<'_, Result<PageReconcileReport, String>> {
-        Box::pin(async move {
-            run_page_reconcile(project_path, expected_page_ids, prune_stale).await
-        })
+        Box::pin(
+            async move { run_page_reconcile(project_path, expected_page_ids, prune_stale).await },
+        )
     }
 
     fn run_startup_reconcile(
@@ -495,9 +495,7 @@ pub fn default_vector_store_backend() -> Arc<dyn VectorStoreBackend> {
 }
 
 /// 替换当前全局向量存储后端并返回先前的后端句柄（支持运行时替代后端注入与确定性测试）。
-pub fn swap_vector_store_backend(
-    next: Arc<dyn VectorStoreBackend>,
-) -> Arc<dyn VectorStoreBackend> {
+pub fn swap_vector_store_backend(next: Arc<dyn VectorStoreBackend>) -> Arc<dyn VectorStoreBackend> {
     let mut guard = ACTIVE_VECTOR_BACKEND
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

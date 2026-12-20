@@ -238,10 +238,9 @@ async fn spawn_with_registry_enforces_capacity_and_trims_env_keys() {
     terminate_child_process(&keeper).await.unwrap();
 
     // 正常启动带 env 空白键裁剪与 cwd=None 的已登记命令
-    let spawned_pid =
-        spawn_mcp_stdio_process_with_registry(&state, &registry_path, opts.clone())
-            .await
-            .expect("spawn registered script");
+    let spawned_pid = spawn_mcp_stdio_process_with_registry(&state, &registry_path, opts.clone())
+        .await
+        .expect("spawn registered script");
     let removed = state.children.lock().await.remove(&spawned_pid);
     if let Some(h) = removed {
         let _ = terminate_child_process(&h).await;
@@ -251,8 +250,7 @@ async fn spawn_with_registry_enforces_capacity_and_trims_env_keys() {
 #[tokio::test]
 async fn stdio_jsonrpc_id_extraction_and_request_cancel_lifecycle() {
     assert_eq!(
-        extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":42,"result":{"ok":true}}"#)
-            .as_deref(),
+        extract_stdio_jsonrpc_id(r#"{"jsonrpc":"2.0","id":42,"result":{"ok":true}}"#).as_deref(),
         Some("n:42")
     );
     assert_eq!(
@@ -559,7 +557,10 @@ async fn stdio_pipelined_dispatches_tools_list_changed_notification_without_id()
         .expect("pipelined response arrived")
         .expect("channel open")
         .expect("response ok");
-    assert!(resp.contains(r#""tools":[]"#), "unexpected response: {resp}");
+    assert!(
+        resp.contains(r#""tools":[]"#),
+        "unexpected response: {resp}"
+    );
 
     let notif = tokio::time::timeout(Duration::from_secs(3), notif_rx.recv())
         .await

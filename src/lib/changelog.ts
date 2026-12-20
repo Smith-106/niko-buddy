@@ -15,6 +15,23 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.49.0-rc.2（2026-12-20）：v2.49.0-rc.1 云端跨平台 CI 门禁与预发布版本号解析全清零候选版（对齐 @tauri-apps/plugin-updater 2.12.0、修复 Unix clippy 与 Linux ENOTDIR 断言、完成 Rust 格式化、校准死导出基线并原生支持 SemVer 预发布版本号比较）。
+    version: "2.49.0-rc.2",
+    date: "2026-12-20",
+    highlights: {
+      en: [
+        "Aligned @tauri-apps/plugin-updater to 2.12.0 in package.json and package-lock.json to match Rust tauri-plugin-updater 2.12.0 and removed stale @tauri-apps/plugin-http lockfile leftovers.",
+        "Fixed cross-platform Rust CI blockers on Linux and macOS: eliminated Unix clippy::needless_bool in src-tauri/src/mcp_server/tools/shared.rs, accepted Unix ENOTDIR fail-closed errors in skill_bundle_io tests, and formatted all Rust sources with cargo fmt.",
+        "Added SemVer prerelease suffix support in changelog version comparison and consistency tests and calibrated the dead-exports baseline for clean CI checkouts without local gitignored scripts.",
+      ],
+      zh: [
+        "将 package.json 与 package-lock.json 中的 @tauri-apps/plugin-updater 精确对齐至 2.12.0 以匹配 Rust 侧 tauri-plugin-updater 2.12.0，并清除锁文件中残留的 @tauri-apps/plugin-http。",
+        "修复 Linux 与 macOS 跨平台 Rust CI 阻断：消除 src-tauri/src/mcp_server/tools/shared.rs 在非 Windows 分支触发的 clippy::needless_bool，兼容 skill_bundle_io 单测在 Unix 下的 ENOTDIR 拒绝错误，并完成全量 cargo fmt 格式化。",
+        "为内置更新日志版本比较器与一致性测试补充 SemVer 预发布标签支持，并校准干净 CI 检出环境下的死导出基线。",
+      ],
+    },
+  },
+  {
     // 2.49.0-rc.1（2026-12-20）：十维工程与架构全量升级候选版（域模块化重组、Rust/TS IPC 契约代码生成、双库路由与本地混合重排默认开启、SSRF/CSP/ACL/Skill Ed25519 纵深安全加固、跨平台三端发布流水线与 CycloneDX SBOM）。
     version: "2.49.0-rc.1",
     date: "2026-12-20",
@@ -3231,13 +3248,17 @@ const HISTORY_CEILING = ENTRIES[0]?.version ?? "2.6.3"
 const HISTORY_SKIPPED_VERSIONS: ReadonlySet<string> = new Set<string>([])
 
 function compareVersions(a: string, b: string): number {
-  const aParts = a.split(".").map(Number)
-  const bParts = b.split(".").map(Number)
+  const aCore = a.split("-", 1)[0]!
+  const bCore = b.split("-", 1)[0]!
+  const aParts = aCore.split(".").map(Number)
+  const bParts = bCore.split(".").map(Number)
   for (let i = 0; i < Math.max(aParts.length, bParts.length); i += 1) {
     const diff = (aParts[i] ?? 0) - (bParts[i] ?? 0)
     if (diff !== 0) return diff
   }
-  return 0
+  const aRank = `${a.slice(aCore.length)}\uffff`.replace(/^-/, "0")
+  const bRank = `${b.slice(bCore.length)}\uffff`.replace(/^-/, "0")
+  return aRank.localeCompare(bRank, undefined, { numeric: true })
 }
 
 export function allChangelog(): ChangelogEntry[] {

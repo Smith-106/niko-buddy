@@ -1,4 +1,6 @@
-use arrow_array::{Array, FixedSizeListArray, Float16Array, Float32Array, StringArray, UInt32Array};
+use arrow_array::{
+    Array, FixedSizeListArray, Float16Array, Float32Array, StringArray, UInt32Array,
+};
 use lancedb::table::{CompactionOptions, OptimizeAction};
 use lancedb::Table;
 use serde::{Deserialize, Serialize};
@@ -1089,11 +1091,17 @@ pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     // Drop the legacy v1 table if present; no-op otherwise.
-    let tables = db.table_names().execute().await.map_err(|e| format!("List tables error: {e}"))?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables error: {e}"))?;
     if !tables.contains(&TABLE_V1.to_string()) {
         return Ok(());
     }
-    db.drop_table(TABLE_V1, &[]).await.map_err(|e| format!("Drop table error: {e}"))?;
+    db.drop_table(TABLE_V1, &[])
+        .await
+        .map_err(|e| format!("Drop table error: {e}"))?;
     super::vectorstore_ann::invalidate_db_conn(&project_path).await;
     Ok(())
 }

@@ -282,7 +282,10 @@ fn add_dir_to_zip_with_hashes<W: Write + std::io::Seek>(
                 return Err("备份已取消".into());
             }
             if *file_count >= MAX_BACKUP_ENTRIES {
-                return Err(format!("安全拦截：备份导出文件数超过安全上限 {}", MAX_BACKUP_ENTRIES));
+                return Err(format!(
+                    "安全拦截：备份导出文件数超过安全上限 {}",
+                    MAX_BACKUP_ENTRIES
+                ));
             }
             if should_sanitize_project_config_json(&zip_name)
                 || should_sanitize_project_jsonl(&zip_name)
@@ -298,7 +301,12 @@ fn add_dir_to_zip_with_hashes<W: Write + std::io::Seek>(
                 )?;
             } else {
                 super::backup_stage::stream_file_to_zip_bounded(
-                    zip, opts, path, &zip_name, total_bytes, entry_hashes,
+                    zip,
+                    opts,
+                    path,
+                    &zip_name,
+                    total_bytes,
+                    entry_hashes,
                 )?;
             }
             *file_count += 1;
@@ -311,14 +319,12 @@ pub(crate) const MAX_SANITIZED_PROJECT_JSON_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn should_sanitize_project_config_json(zip_name: &str) -> bool {
     let lower = zip_name.to_ascii_lowercase();
-    lower.ends_with(".json")
-        && (lower.contains("/.niko-buddy/") || lower.contains("/.novel/"))
+    lower.ends_with(".json") && (lower.contains("/.niko-buddy/") || lower.contains("/.novel/"))
 }
 
 pub(crate) fn should_sanitize_project_jsonl(zip_name: &str) -> bool {
     let lower = zip_name.to_ascii_lowercase();
-    lower.ends_with(".jsonl")
-        && (lower.contains("/.niko-buddy/") || lower.contains("/.novel/"))
+    lower.ends_with(".jsonl") && (lower.contains("/.niko-buddy/") || lower.contains("/.novel/"))
 }
 
 /// Read a single named file from a zip archive into memory.
@@ -556,46 +562,27 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
     )?;
 
     // ── 3. project-registry.json ────────────────────────────────────────────
-    let registry_json = serde_json::json!({
-        "projects": params.projects.iter().map(|p| {
-            serde_json::json!({ "id": p.id, "path": p.path, "name": p.name })
-        }).collect::<Vec<_>>()
-    });
-    zip.start_file("project-registry.json", opts)
-        .map_err(|e| format!("创建 registry zip 条目失败: {e}"))?;
-    let registry_str = serde_json::to_string_pretty(&registry_json)
-        .map_err(|e| format!("序列化 registry 失败: {e}"))?;
-    zip.write_all(registry_str.as_bytes())
-        .map_err(|e| format!("写入 registry 到 zip 失败: {e}"))?;
-    entry_hashes.insert(
-        "project-registry.json".to_string(),
-        sha256_hex(registry_str.as_bytes()),
-    );
+    write_backup_registry_entry(&mut zip, opts, &params.projects, &mut entry_hashes)?;
 
     // ── 4. Per-project data ─────────────────────────────────────────────────
     for (idx, project) in params.projects.iter().enumerate() {
         // zip 声明晚于 staged；任意错误/取消早退时先释放 file 句柄，再由 StagedBytes::Drop 清理暂存文件。
         pack_backup_project(
-            &mut zip, opts, idx, total_steps, project, &mut file_count,
-            &mut export_total_bytes, &mut warnings, &mut entry_hashes, &on_progress,
+            &mut zip,
+            opts,
+            idx,
+            total_steps,
+            project,
+            &mut file_count,
+            &mut export_total_bytes,
+            &mut warnings,
+            &mut entry_hashes,
+            &on_progress,
         )?;
     }
 
     // ── 5. manifest.json（汇总全部已写入条目的 SHA-256 摘要，最后落盘） ─────────
-    let manifest = BackupManifest {
-        backup_version: 1,
-        credentials_included: false,
-        created_at: chrono::Utc::now().to_rfc3339(),
-        app_version: env!("CARGO_PKG_VERSION").into(),
-        projects: params.projects.clone(),
-        entry_sha256: entry_hashes,
-    };
-    let manifest_json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| format!("序列化 manifest 失败: {e}"))?;
-    zip.start_file("manifest.json", opts)
-        .map_err(|e| format!("写入 manifest 失败: {e}"))?;
-    zip.write_all(manifest_json.as_bytes())
-        .map_err(|e| format!("写入 manifest 失败: {e}"))?;
+    write_backup_manifest_entry(&mut zip, opts, &params.projects, entry_hashes)?;
 
     on_progress(&BackupProgressPayload {
         operation: "export".into(),
@@ -638,6 +625,53 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
         total_size,
         error: None,
     })
+}
+
+fn write_backup_registry_entry<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
+    projects: &[ProjectBackupInfo],
+    entry_hashes: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let registry_json = serde_json::json!({
+        "projects": projects.iter().map(|p| {
+            serde_json::json!({ "id": p.id, "path": p.path, "name": p.name })
+        }).collect::<Vec<_>>()
+    });
+    zip.start_file("project-registry.json", opts)
+        .map_err(|e| format!("创建 registry zip 条目失败: {e}"))?;
+    let registry_str = serde_json::to_string_pretty(&registry_json)
+        .map_err(|e| format!("序列化 registry 失败: {e}"))?;
+    zip.write_all(registry_str.as_bytes())
+        .map_err(|e| format!("写入 registry 到 zip 失败: {e}"))?;
+    entry_hashes.insert(
+        "project-registry.json".to_string(),
+        sha256_hex(registry_str.as_bytes()),
+    );
+    Ok(())
+}
+
+fn write_backup_manifest_entry<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
+    projects: &[ProjectBackupInfo],
+    entry_hashes: BTreeMap<String, String>,
+) -> Result<(), String> {
+    let manifest = BackupManifest {
+        backup_version: 1,
+        credentials_included: false,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        projects: projects.to_vec(),
+        entry_sha256: entry_hashes,
+    };
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("序列化 manifest 失败: {e}"))?;
+    zip.start_file("manifest.json", opts)
+        .map_err(|e| format!("写入 manifest 失败: {e}"))?;
+    zip.write_all(manifest_json.as_bytes())
+        .map_err(|e| format!("写入 manifest 失败: {e}"))?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -766,11 +800,19 @@ fn pack_backup_project<W: Write + std::io::Seek, F: Fn(&BackupProgressPayload)>(
         if file_path.is_file() && !crate::agent_gate_policy::is_symlink_or_reparse_point(&file_path)
         {
             if *file_count >= MAX_BACKUP_ENTRIES {
-                return Err(format!("安全拦截：备份导出文件数超过安全上限 {}", MAX_BACKUP_ENTRIES));
+                return Err(format!(
+                    "安全拦截：备份导出文件数超过安全上限 {}",
+                    MAX_BACKUP_ENTRIES
+                ));
             }
             let entry_name = format!("{}/{}", zip_prefix, file_name);
             super::backup_stage::stream_file_to_zip_bounded(
-                zip, opts, &file_path, &entry_name, total_bytes, entry_hashes,
+                zip,
+                opts,
+                &file_path,
+                &entry_name,
+                total_bytes,
+                entry_hashes,
             )?;
             *file_count += 1;
         }
@@ -817,9 +859,7 @@ fn resolve_import_expected_hashes<'a>(
         );
         Ok(None)
     } else {
-        Err(
-            "安全拦截：备份 manifest.json 缺少 entry_sha256 完整性摘要，拒绝导入未校验归档".into(),
-        )
+        Err("安全拦截：备份 manifest.json 缺少 entry_sha256 完整性摘要，拒绝导入未校验归档".into())
     }
 }
 
@@ -957,10 +997,12 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
 
     // ── Phase 1a: Pre-stage & verify global backup data BEFORE touching live project dirs ──
     let staged_global = if need_global {
-        Some(super::backup_stage::stage_global_backup_data_with_integrity(
-            &mut archive,
-            expected_hashes,
-        )?)
+        Some(
+            super::backup_stage::stage_global_backup_data_with_integrity(
+                &mut archive,
+                expected_hashes,
+            )?,
+        )
     } else {
         None
     };
@@ -1083,10 +1125,16 @@ pub async fn export_backup(
     crate::panic_guard::run_guarded_async("export_backup", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&params.save_path), crate::fs_scope::Access::Write)?;
-        assert_non_empty_paths(params.projects.iter().map(|p| p.path.as_str()), crate::fs_scope::Access::Read)?;
+        assert_non_empty_paths(
+            params.projects.iter().map(|p| p.path.as_str()),
+            crate::fs_scope::Access::Read,
+        )?;
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
         let app_state_path = run_guarded("export_backup", || {
-            let app_data_dir = app.path().app_data_dir().map_err(|e| format!("无法获取 app_data_dir: {e}"))?;
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("无法获取 app_data_dir: {e}"))?;
             match app.store("app-state.json") {
                 Ok(store) => {
                     if let Err(e) = store.save() {
@@ -1100,7 +1148,9 @@ pub async fn export_backup(
         let app_clone = app.clone();
         tokio::task::spawn_blocking(move || {
             run_guarded("export_backup", || {
-                do_export_backup(params, &app_state_path, move |payload| emit_progress_payload(&app_clone, payload))
+                do_export_backup(params, &app_state_path, move |payload| {
+                    emit_progress_payload(&app_clone, payload)
+                })
             })
         })
         .await
@@ -1118,10 +1168,15 @@ pub async fn import_backup(
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&params.zip_path), crate::fs_scope::Access::Read)?;
         if let Some(ref projects) = params.projects {
-            assert_non_empty_paths(projects.iter().map(|p| p.target_path.as_str()), crate::fs_scope::Access::Write)?;
+            assert_non_empty_paths(
+                projects.iter().map(|p| p.target_path.as_str()),
+                crate::fs_scope::Access::Write,
+            )?;
         }
         let app_data_dir = run_guarded("import_backup", || {
-            app.path().app_data_dir().map_err(|e| format!("无法获取 app_data_dir: {e}"))
+            app.path()
+                .app_data_dir()
+                .map_err(|e| format!("无法获取 app_data_dir: {e}"))
         })?;
         let mut invalidate_targets = super::backup_stage::peek_import_target_paths(&params);
         invalidate_backup_project_caches(&app, &invalidate_targets).await;
@@ -1129,7 +1184,9 @@ pub async fn import_backup(
         let app_state_path = app_data_dir.join("app-state.json");
         let import_outcome = tokio::task::spawn_blocking(move || {
             run_guarded("import_backup", || {
-                do_import_backup(params, &app_data_dir, move |payload| emit_progress_payload(&app_clone, payload))
+                do_import_backup(params, &app_data_dir, move |payload| {
+                    emit_progress_payload(&app_clone, payload)
+                })
             })
         })
         .await

@@ -42,14 +42,14 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use super::skill_bundle_declarative::export_declarative_skill_md_impl;
 use super::skill_bundle_installed::{list_installed_impl_with_trusted_dirs, mark_reviewed_impl};
+#[cfg(test)]
+use super::skill_bundle_io::{
+    add_trusted_publisher_impl, list_trusted_publishers_impl, revoke_trusted_publisher_impl,
+};
 use super::skill_bundle_io::{
     add_trusted_publisher_impl_with_dirs, export_impl, import_impl_with_trusted_dirs,
     list_trusted_publishers_merged, revoke_trusted_publisher_impl_with_dirs,
     verify_impl_with_trusted_dirs,
-};
-#[cfg(test)]
-use super::skill_bundle_io::{
-    add_trusted_publisher_impl, list_trusted_publishers_impl, revoke_trusted_publisher_impl,
 };
 
 use super::skill_bundle_manifest::{
@@ -1772,8 +1772,8 @@ mod w28_coverage_tests {
         assert!(bundle.is_file());
 
         // 2) verify_impl_with_trusted_dirs
-        let verified = verify_impl_with_trusted_dirs(Path::new(&bundle_str), &[])
-            .expect("verify command ok");
+        let verified =
+            verify_impl_with_trusted_dirs(Path::new(&bundle_str), &[]).expect("verify command ok");
         assert!(verified.ok, "rejected={:?}", verified.rejected);
         assert!(serde_json::to_value(&verified).is_ok());
 
@@ -1786,8 +1786,9 @@ mod w28_coverage_tests {
         assert!(
             import_impl_with_trusted_dirs(Path::new(&bundle_str), &asset_root, false, &[]).is_err()
         );
-        let imported = import_impl_with_trusted_dirs(Path::new(&bundle_str), &asset_root, true, &[])
-            .expect("confirmed import command ok");
+        let imported =
+            import_impl_with_trusted_dirs(Path::new(&bundle_str), &asset_root, true, &[])
+                .expect("confirmed import command ok");
         assert_eq!(imported.trust_level, "untrusted");
         assert!(serde_json::to_value(&imported).is_ok());
 
@@ -1804,11 +1805,9 @@ mod w28_coverage_tests {
         let out_dir = TempDirGuard::new("out");
         let skills_out = out_dir.path.join(".agents").join("skills");
         let skills_out_str = skills_out.to_string_lossy().to_string();
-        let scoped_installed = resolve_host_installed_subdir(
-            Path::new(&asset_root_str),
-            &imported.installed_dir,
-        )
-        .expect("installed_dir inside host user-assets root");
+        let scoped_installed =
+            resolve_host_installed_subdir(Path::new(&asset_root_str), &imported.installed_dir)
+                .expect("installed_dir inside host user-assets root");
         let scoped_installed_str = scoped_installed.to_string_lossy().to_string();
         assert!(export_declarative_skill_md_impl(
             &scoped_installed_str,
@@ -1819,33 +1818,18 @@ mod w28_coverage_tests {
         .is_err());
 
         // 6) mark_reviewed_impl (unconfirmed denied, confirmed succeeds)
-        assert!(mark_reviewed_impl(
-            &scoped_installed_str,
-            true,
-            false,
-            Some("nope"),
-        )
-        .is_err());
+        assert!(mark_reviewed_impl(&scoped_installed_str, true, false, Some("nope"),).is_err());
 
-        let reviewed = mark_reviewed_impl(
-            &scoped_installed_str,
-            true,
-            true,
-            Some("w28 verified"),
-        )
-        .expect("mark_reviewed impl ok");
+        let reviewed = mark_reviewed_impl(&scoped_installed_str, true, true, Some("w28 verified"))
+            .expect("mark_reviewed impl ok");
         assert!(reviewed.ok);
         assert_eq!(reviewed.trust_level, "reviewed");
         assert!(serde_json::to_value(&reviewed).is_ok());
 
         // 7) export_declarative_skill_md_impl succeeds + overwrite=true
-        let decl = export_declarative_skill_md_impl(
-            &scoped_installed_str,
-            &skills_out_str,
-            None,
-            false,
-        )
-        .expect("declarative export ok");
+        let decl =
+            export_declarative_skill_md_impl(&scoped_installed_str, &skills_out_str, None, false)
+                .expect("declarative export ok");
         assert!(serde_json::to_value(&decl).is_ok());
         assert!(format!("{decl:?}").contains("demo-a"));
 
@@ -1859,12 +1843,12 @@ mod w28_coverage_tests {
         assert_eq!(decl_overwrite.exported_skill_name, "demo-a");
 
         // 8) Revoke review and confirm untrusted again
-        let revoked = mark_reviewed_impl(&scoped_installed_str, false, true, None)
-            .expect("revoke ok");
+        let revoked =
+            mark_reviewed_impl(&scoped_installed_str, false, true, None).expect("revoke ok");
         assert_eq!(revoked.trust_level, "untrusted");
 
-        let after_revoke = list_installed_impl_with_trusted_dirs(&asset_root_str, &[])
-            .expect("list after revoke");
+        let after_revoke =
+            list_installed_impl_with_trusted_dirs(&asset_root_str, &[]).expect("list after revoke");
         assert_eq!(after_revoke.len(), 1);
         assert_eq!(after_revoke[0].trust_level, "untrusted");
 
@@ -1988,7 +1972,11 @@ mod w28_coverage_tests {
         // 14) D9.2: installed_dir 必须严格为宿主 user-assets 真子目录（mark_reviewed / export_declarative 共享守卫）
         assert!(resolve_host_installed_subdir(&host_root, "").is_err());
         assert!(resolve_host_installed_subdir(&host_root, &host_root.to_string_lossy()).is_err());
-        let non_host_user_assets = proj.path.join("project-a").join("user-assets").join("pkg-1");
+        let non_host_user_assets = proj
+            .path
+            .join("project-a")
+            .join("user-assets")
+            .join("pkg-1");
         assert!(
             resolve_host_installed_subdir(&host_root, &non_host_user_assets.to_string_lossy())
                 .is_err(),

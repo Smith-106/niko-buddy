@@ -24,10 +24,7 @@ pub fn create_restricted_file_exclusive(path: &Path, content: &[u8]) -> Result<b
     let Some(mut file) = open_new_restricted_file(path)? else {
         return Ok(false);
     };
-    if let Err(err) = file
-        .write_all(content)
-        .and_then(|_| file.sync_all())
-    {
+    if let Err(err) = file.write_all(content).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(path);
         return Err(format!(
@@ -227,10 +224,7 @@ fn open_new_restricted_file(path: &Path) -> Result<Option<std::fs::File>, String
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => Ok(Some(file)),
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
-        Err(err) => Err(format!(
-            "Failed to create file '{}': {err}",
-            path.display()
-        )),
+        Err(err) => Err(format!("Failed to create file '{}': {err}", path.display())),
     }
 }
 

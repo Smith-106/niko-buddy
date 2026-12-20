@@ -166,8 +166,7 @@ fn zip_helpers_path_validation_and_collect_restore_targets() {
         z.finish().expect("finish");
     }
 
-    let mut archive =
-        zip::ZipArchive::new(fs::File::open(&zpath).expect("open")).expect("archive");
+    let mut archive = zip::ZipArchive::new(fs::File::open(&zpath).expect("open")).expect("archive");
     assert_eq!(
         extract_file_from_zip(&mut archive, "p/sub/a.txt", 64).expect("found"),
         Some(b"hello".to_vec())
@@ -191,10 +190,10 @@ fn zip_helpers_path_validation_and_collect_restore_targets() {
         .contains("为空"));
     let blocking_file = tmp.path.join("blocker");
     fs::write(&blocking_file, b"f").expect("write blocker");
-    assert!(validate_and_prepare_restore_target(
-        &blocking_file.join("child").to_string_lossy()
-    )
-    .is_err());
+    assert!(
+        validate_and_prepare_restore_target(&blocking_file.join("child").to_string_lossy())
+            .is_err()
+    );
 
     // collect_restore_targets covers Full, GlobalOnly, Selective(None), Selective(found & fallback name).
     let manifest_projects = vec![ProjectBackupInfo {

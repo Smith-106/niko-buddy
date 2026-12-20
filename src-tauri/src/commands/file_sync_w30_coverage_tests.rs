@@ -56,8 +56,7 @@ fn dto_derives_and_file_sync_state_poison_paths() {
         size: 10,
         mtime_ms: 20,
     };
-    let meta_rt: FileMeta =
-        serde_json::from_str(&serde_json::to_string(&meta).unwrap()).unwrap();
+    let meta_rt: FileMeta = serde_json::from_str(&serde_json::to_string(&meta).unwrap()).unwrap();
     assert_eq!(meta_rt.size, meta.clone().size);
     assert!(format!("{meta:?}").contains("mtime_ms"));
 
@@ -196,8 +195,7 @@ fn inner_commands_collect_sync_prefixes_upsert_and_process_queue() {
         fs::remove_file(root.join("QM/ch1.md")).unwrap();
         let mut rescan_q = 0usize;
         let rescan =
-            rescan_project_files_inner("p1", &proj_str, None, |_| rescan_q += 1, |_| {})
-                .unwrap();
+            rescan_project_files_inner("p1", &proj_str, None, |_| rescan_q += 1, |_| {}).unwrap();
         assert!(rescan_q >= 1);
         assert!(rescan
             .changed_tasks
@@ -517,8 +515,7 @@ fn rescan_prefixes_detects_same_size_same_mtime_overwrite_within_racy_window() {
         .unwrap();
 
     let cfg = SourceWatchConfig::default();
-    enqueue_rescan_changes_for_prefixes(&root, "p1", &[single_rel, "wiki/chapters"], &cfg)
-        .unwrap();
+    enqueue_rescan_changes_for_prefixes(&root, "p1", &[single_rel, "wiki/chapters"], &cfg).unwrap();
 
     let queue = read_queue(&root).unwrap();
     let single_task = queue

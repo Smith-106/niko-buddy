@@ -138,10 +138,9 @@ async fn read_line_bounded_preserves_partial_across_timeout_and_detects_eof() {
     assert!(!discarding_overflow);
 
     writer.write_all(b"\"id\":1}\n").await.unwrap();
-    let completed =
-        read_line_bounded(&mut reader, &mut partial, &mut discarding_overflow, 1024)
-            .await
-            .expect("补齐换行后应返回完整一行");
+    let completed = read_line_bounded(&mut reader, &mut partial, &mut discarding_overflow, 1024)
+        .await
+        .expect("补齐换行后应返回完整一行");
     assert_eq!(completed.as_deref(), Some("{\"jsonrpc\":\"2.0\",\"id\":1}"));
     assert!(partial.is_empty());
 
@@ -581,8 +580,7 @@ async fn register_persists_no_plaintext_env_and_list_unregister_work() {
 
     // 错误哈希注销返回 false，不误删
     assert!(
-        !unregister_mcp_stdio_in_registry(&registry_path, Some("0000".to_string()), None)
-            .unwrap()
+        !unregister_mcp_stdio_in_registry(&registry_path, Some("0000".to_string()), None).unwrap()
     );
     assert_eq!(list_registered_mcp_stdio(&registry_path).unwrap().len(), 1);
 
@@ -602,8 +600,7 @@ async fn register_persists_no_plaintext_env_and_list_unregister_work() {
         .unwrap()
         .is_empty());
     assert!(
-        !unregister_mcp_stdio_in_registry(&registry_path, Some(entry.tuple_sha256), None)
-            .unwrap()
+        !unregister_mcp_stdio_in_registry(&registry_path, Some(entry.tuple_sha256), None).unwrap()
     );
 }
 
@@ -709,8 +706,7 @@ async fn spawn_enforces_registry_and_rejects_tampered_4_tuples() {
 
     // 5) 按 tuple_sha256 注销后，原配置再次 spawn 也被拦截
     assert!(
-        unregister_mcp_stdio_in_registry(&registry_path, Some(entry.tuple_sha256), None)
-            .unwrap()
+        unregister_mcp_stdio_in_registry(&registry_path, Some(entry.tuple_sha256), None).unwrap()
     );
     let after_unreg =
         spawn_mcp_stdio_process_with_registry(&state, &registry_path, registered_opts)

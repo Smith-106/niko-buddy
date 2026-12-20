@@ -155,8 +155,7 @@ fn resolve_spawn_cwd_fails_closed_for_empty_relative_or_non_dir() {
     assert_eq!(resolve_spawn_cwd(Some("   ")).unwrap(), workspace);
     assert!(resolve_spawn_cwd(Some("relative/path")).is_err());
 
-    let temp_dir =
-        std::env::temp_dir().join(format!("niko-acp-cwd-test-{}", uuid::Uuid::new_v4()));
+    let temp_dir = std::env::temp_dir().join(format!("niko-acp-cwd-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&temp_dir).unwrap();
     let file_path = temp_dir.join("not-a-dir.txt");
     std::fs::write(&file_path, b"hi").unwrap();
@@ -378,8 +377,7 @@ fn plan_local_mcp_attachment_covers_all_branches() {
 
     // 1) attach != Some(true) -> skip_reason MUST be None, profile MUST be None
     for opt in [None, Some(false)] {
-        let plan =
-            plan_local_mcp_attachment(opt, false, Some(true), None, ToolProfile::WriterSub);
+        let plan = plan_local_mcp_attachment(opt, false, Some(true), None, ToolProfile::WriterSub);
         assert!(!plan.attached_local_mcp);
         assert!(plan.mcp_servers.is_empty());
         assert_eq!(plan.local_mcp_scope, None);
@@ -534,19 +532,14 @@ fn parse_prompt_result_and_contract_structs_serialize_camel_case() {
 #[test]
 fn prompt_guards_cap_lengths_and_sanitize_context_title() {
     assert!(validate_prompt_inputs("s1", &"a".repeat(MAX_PROMPT_TEXT_BYTES), None).is_ok());
+    assert!(validate_prompt_inputs("s1", &"a".repeat(MAX_PROMPT_TEXT_BYTES + 1), None).is_err());
     assert!(
-        validate_prompt_inputs("s1", &"a".repeat(MAX_PROMPT_TEXT_BYTES + 1), None).is_err()
+        validate_prompt_inputs("s1", "hello", Some(&"b".repeat(MAX_CONTEXT_TEXT_BYTES))).is_ok()
     );
     assert!(
-        validate_prompt_inputs("s1", "hello", Some(&"b".repeat(MAX_CONTEXT_TEXT_BYTES)))
-            .is_ok()
+        validate_prompt_inputs("s1", "hello", Some(&"b".repeat(MAX_CONTEXT_TEXT_BYTES + 1)))
+            .is_err()
     );
-    assert!(validate_prompt_inputs(
-        "s1",
-        "hello",
-        Some(&"b".repeat(MAX_CONTEXT_TEXT_BYTES + 1))
-    )
-    .is_err());
 
     let clean = sanitize_context_title(Some("Chapter 1\r\n[Injected]\x00\tTitle"));
     assert_eq!(clean, "Chapter 1 [Injected] Title");
@@ -1408,8 +1401,7 @@ async fn drain_stale_session_permissions_keeps_matching_session_and_cancels_stal
 
     let (stdin_tx, mut stdin_rx) = tokio::io::duplex(4096);
     let shared_stdin = Arc::new(Mutex::new(stdin_tx));
-    let mut drained =
-        drain_stale_session_permissions(&pending, &shared_stdin, "sess-keep").await;
+    let mut drained = drain_stale_session_permissions(&pending, &shared_stdin, "sess-keep").await;
     drained.sort();
     assert_eq!(drained, vec!["10".to_string(), "30".to_string()]);
     drop(shared_stdin);
@@ -1713,12 +1705,10 @@ fn resolve_acp_slot_and_profile_enforce_reviewer_read_only_lock() {
         );
     }
     // Reviewer/Architect remain hard-locked even if allow_full_legacy is true.
-    assert!(resolve_slot_mcp_profile_with_opt_in(
-        AcpRoleSlot::Reviewer,
-        Some("full-legacy"),
-        true
-    )
-    .is_err());
+    assert!(
+        resolve_slot_mcp_profile_with_opt_in(AcpRoleSlot::Reviewer, Some("full-legacy"), true)
+            .is_err()
+    );
     assert!(resolve_slot_mcp_profile_with_opt_in(
         AcpRoleSlot::Architect,
         Some("full-legacy"),
@@ -1947,8 +1937,7 @@ fn multi_slot_pool_coexistence_and_switch_slot_preserve_writer_and_reviewer_sess
         AcpRoleSlot::Reviewer
     );
     assert!(
-        resolve_live_slot_for_command(&slots, AcpRoleSlot::Writer, "sess-unknown", None)
-            .is_err()
+        resolve_live_slot_for_command(&slots, AcpRoleSlot::Writer, "sess-unknown", None).is_err()
     );
 }
 
@@ -1956,10 +1945,8 @@ fn multi_slot_pool_coexistence_and_switch_slot_preserve_writer_and_reviewer_sess
 async fn resetting_reviewer_slot_drains_only_reviewer_permissions_keeping_writer_intact() {
     let pending: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
     let make_entry = |id: i64, sid: &str, slot: &str, title: &str| {
-        let mut info = parse_permission_request(
-            id.to_string(),
-            &json!({ "sessionId": sid, "title": title }),
-        );
+        let mut info =
+            parse_permission_request(id.to_string(), &json!({ "sessionId": sid, "title": title }));
         info.slot = Some(slot.to_string());
         PendingPermissionEntry {
             rpc_id: json!(id),
@@ -1994,8 +1981,7 @@ async fn resetting_reviewer_slot_drains_only_reviewer_permissions_keeping_writer
     // Pre-RPC drain of old reviewer session cancels ONLY reviewer-1 permissions.
     let (stdin_tx, mut stdin_rx) = tokio::io::duplex(4096);
     let shared_stdin = Arc::new(Mutex::new(stdin_tx));
-    let mut drained =
-        drain_session_permissions(&pending, &shared_stdin, "sess-reviewer-1").await;
+    let mut drained = drain_session_permissions(&pending, &shared_stdin, "sess-reviewer-1").await;
     drained.sort_by(|a, b| a.request_id.cmp(&b.request_id));
     assert_eq!(
         drained,
@@ -2193,10 +2179,7 @@ async fn demux_loop_routes_config_updates_and_events_with_slot_and_enforces_epoc
             Box::pin(async {})
         }
 
-        fn write_client_reply<'a>(
-            &'a self,
-            payload: Value,
-        ) -> BoxFuture<'a, Result<(), String>> {
+        fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
                 self.client_replies.lock().await.push(payload);
                 Ok(())
@@ -2388,8 +2371,7 @@ async fn demux_loop_routes_config_updates_and_events_with_slot_and_enforces_epoc
         let rev_update = evts
             .iter()
             .find(|e| {
-                e["kind"] == "session_update"
-                    && e["params"]["sessionId"] == json!("sess-reviewer")
+                e["kind"] == "session_update" && e["params"]["sessionId"] == json!("sess-reviewer")
             })
             .expect("reviewer session_update emitted");
         assert_eq!(rev_update["slot"], json!("reviewer"));
@@ -2397,8 +2379,7 @@ async fn demux_loop_routes_config_updates_and_events_with_slot_and_enforces_epoc
         let unknown_update = evts
             .iter()
             .find(|e| {
-                e["kind"] == "session_update"
-                    && e["params"]["sessionId"] == json!("sess-unknown")
+                e["kind"] == "session_update" && e["params"]["sessionId"] == json!("sess-unknown")
             })
             .expect("unknown session_update emitted");
         assert!(
@@ -2577,9 +2558,8 @@ fn slot_reset_guard_blocks_same_slot_allows_parallel_slot_and_recovers_from_pois
     );
 
     // Parallel acquire on another slot (Reviewer) MUST succeed independently.
-    let reviewer_guard =
-        SlotResetGuard::try_acquire(Arc::clone(&resetting), AcpRoleSlot::Reviewer)
-            .expect("parallel acquire on another slot must succeed");
+    let reviewer_guard = SlotResetGuard::try_acquire(Arc::clone(&resetting), AcpRoleSlot::Reviewer)
+        .expect("parallel acquire on another slot must succeed");
     assert!(SlotResetGuard::is_resetting(
         &resetting,
         AcpRoleSlot::Reviewer
@@ -3540,8 +3520,7 @@ fn all_acp_tauri_commands_wrap_run_guarded_async_and_app_lock() {
 }
 
 #[tokio::test]
-async fn disc_005_take_pending_permission_entry_routes_typed_keys_and_rejects_ambiguous_raw_id()
-{
+async fn disc_005_take_pending_permission_entry_routes_typed_keys_and_rejects_ambiguous_raw_id() {
     let pending: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
     {
         let mut map = pending.lock().await;
@@ -3741,8 +3720,7 @@ async fn per_profile_acp_slots_receive_isolated_tokens_and_shared_four_token_bin
             assert!(handled, "responder must observe session/new RPC");
         });
 
-        let resolved_profile =
-            resolve_slot_mcp_profile(slot, None).expect("default slot profile");
+        let resolved_profile = resolve_slot_mcp_profile(slot, None).expect("default slot profile");
         assert_eq!(resolved_profile, expected_profile);
         let res = new_session_on_container(
             &state,

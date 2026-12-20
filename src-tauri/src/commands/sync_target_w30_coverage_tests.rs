@@ -519,8 +519,8 @@ fn copy_dir_and_commit_pull_decision_variants() {
     let mut tmp = TempDirGuard::new("copy-and-commit");
 
     // 1) copy_dir: 源目录不存在。
-    let e_walk = copy_dir(&tmp.root.join("missing-src"), &tmp.root.join("dst0"))
-        .expect_err("missing src");
+    let e_walk =
+        copy_dir(&tmp.root.join("missing-src"), &tmp.root.join("dst0")).expect_err("missing src");
     assert!(e_walk.contains("walk failed"), "got: {e_walk}");
 
     // 2) copy_dir: 正常嵌套拷贝。

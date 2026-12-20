@@ -608,8 +608,7 @@ fn dedup_event_paths_keeps_first_occurrence_order() {
     let b = PathBuf::from("raw/sources/b.md");
     let c = PathBuf::from("QM/c.md");
 
-    let deduped =
-        dedup_event_paths(vec![a.clone(), b.clone(), a.clone(), c.clone(), b.clone()]);
+    let deduped = dedup_event_paths(vec![a.clone(), b.clone(), a.clone(), c.clone(), b.clone()]);
 
     assert_eq!(deduped, vec![a, b, c]);
 }

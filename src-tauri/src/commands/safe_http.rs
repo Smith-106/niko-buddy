@@ -118,13 +118,19 @@ pub(crate) struct ValidatedOutboundUrl {
 
 fn is_local_http_hostname(host: &str) -> bool {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if trimmed == "localhost" || trimmed == "[::1]" || trimmed == "::1" || trimmed.ends_with(".local")
+    if trimmed == "localhost"
+        || trimmed == "[::1]"
+        || trimmed == "::1"
+        || trimmed.ends_with(".local")
     {
         return true;
     }
     if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
         let [o0, o1, _, _] = v4.octets();
-        return o0 == 127 || o0 == 10 || (o0 == 172 && (16..=31).contains(&o1)) || (o0 == 192 && o1 == 168);
+        return o0 == 127
+            || o0 == 10
+            || (o0 == 172 && (16..=31).contains(&o1))
+            || (o0 == 192 && o1 == 168);
     }
     false
 }
@@ -156,15 +162,22 @@ fn parse_host_ip(raw_host: &str) -> Option<IpAddr> {
     let trimmed = raw_host.trim().trim_end_matches('.');
     if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         let without_zone = inner.split('%').next().unwrap_or(inner);
-        return without_zone.parse::<std::net::Ipv6Addr>().ok().map(IpAddr::V6);
+        return without_zone
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(IpAddr::V6);
     }
     trimmed.parse::<IpAddr>().ok()
 }
 
 /// Validates outbound URL policy matching SEC-02 + LL-1.
 pub(crate) fn validate_outbound_url_policy(raw: &str) -> Result<ValidatedOutboundUrl, String> {
-    let url = reqwest::Url::parse(raw.trim())
-        .map_err(|_| format!("[SEC-02] Invalid URL: {}", raw.chars().take(120).collect::<String>()))?;
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| {
+        format!(
+            "[SEC-02] Invalid URL: {}",
+            raw.chars().take(120).collect::<String>()
+        )
+    })?;
 
     if !url.username().is_empty() || url.password().is_some() {
         return Err(format!(
@@ -418,9 +431,9 @@ where
         let is_redirect = matches!(status_code, 301 | 302 | 303 | 307 | 308);
         if is_redirect {
             if let Some(location_val) = response.headers().get(reqwest::header::LOCATION) {
-                let location_str = location_val
-                    .to_str()
-                    .map_err(|_| "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string())?;
+                let location_str = location_val.to_str().map_err(|_| {
+                    "[SEC-02] Invalid non-UTF8 redirect Location header.".to_string()
+                })?;
                 if hop >= MAX_REDIRECT_HOPS {
                     return Err(format!(
                         "[SEC-02] Too many redirects (max {MAX_REDIRECT_HOPS})."
@@ -443,8 +456,8 @@ where
                     ));
                 }
                 let cross_origin = is_cross_origin(&current_validated.url, &next_validated.url);
-                let downgrade_to_get =
-                    status_code == 303 || ((status_code == 301 || status_code == 302) && current_method == "POST");
+                let downgrade_to_get = status_code == 303
+                    || ((status_code == 301 || status_code == 302) && current_method == "POST");
                 current_headers =
                     prepare_redirect_headers(&current_headers, cross_origin, downgrade_to_get);
                 if downgrade_to_get {
@@ -459,7 +472,11 @@ where
         let resp_headers: Vec<(String, String)> = response
             .headers()
             .iter()
-            .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
+            .filter_map(|(k, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|s| (k.as_str().to_string(), s.to_string()))
+            })
             .collect();
         emit(SafeHttpStreamEvent::Headers {
             status: status_code,
@@ -509,7 +526,11 @@ pub async fn safe_http_fetch(
                         .map(|iter| iter.collect::<Vec<_>>())
                         .map_err(|e| format!("network error: DNS lookup failed for {domain}: {e}"))
                 },
-                |evt| channel.send(evt).map_err(|e| format!("IPC channel closed: {e}")),
+                |evt| {
+                    channel
+                        .send(evt)
+                        .map_err(|e| format!("IPC channel closed: {e}"))
+                },
             )
             .await;
             if let Err(ref msg) = result {
@@ -666,13 +687,18 @@ mod tests {
         .expect("loopback stream should succeed");
 
         server.await.unwrap();
-        assert!(matches!(events.first(), Some(SafeHttpStreamEvent::Headers { status: 200, .. })));
+        assert!(matches!(
+            events.first(),
+            Some(SafeHttpStreamEvent::Headers { status: 200, .. })
+        ));
         assert!(matches!(events.last(), Some(SafeHttpStreamEvent::End)));
         let combined: Vec<u8> = events
             .iter()
             .filter_map(|e| match e {
                 SafeHttpStreamEvent::Chunk { data_base64 } => {
-                    base64::engine::general_purpose::STANDARD.decode(data_base64).ok()
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data_base64)
+                        .ok()
                 }
                 _ => None,
             })

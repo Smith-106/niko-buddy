@@ -227,7 +227,13 @@ impl CanonStore {
         map: &HashMap<String, u64>,
     ) -> Result<(), String> {
         let json = serde_json::to_string(map).map_err(|e| format!("serde pre-migrate: {e}"))?;
-        Self::replace_meta_key_transactional(db, META_KEY_LANCE_PRE, &json, "save_lance_pre_migrate").await
+        Self::replace_meta_key_transactional(
+            db,
+            META_KEY_LANCE_PRE,
+            &json,
+            "save_lance_pre_migrate",
+        )
+        .await
     }
 }
 

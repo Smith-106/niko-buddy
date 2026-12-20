@@ -1481,12 +1481,10 @@ async fn r4_a04_page_reconcile_incremental_quote_escape_and_rescan() {
     .unwrap();
 
     // 单引号转义与只读存在性扫描验证
-    let existing_filtered = scan_existing_page_ids_for_pages(
-        &pp,
-        &["page'quote".to_string(), "page-keep".to_string()],
-    )
-    .await
-    .unwrap();
+    let existing_filtered =
+        scan_existing_page_ids_for_pages(&pp, &["page'quote".to_string(), "page-keep".to_string()])
+            .await
+            .unwrap();
     assert_eq!(existing_filtered.len(), 1);
     assert!(existing_filtered.contains("page-keep"));
 

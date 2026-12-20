@@ -63,8 +63,7 @@ use super::sync_target_config::{
 };
 #[cfg(test)]
 use super::sync_target_config::{
-    assert_config_no_secret_plaintext, load_config, validate_schedule,
-    SyncScheduleFile,
+    assert_config_no_secret_plaintext, load_config, validate_schedule, SyncScheduleFile,
 };
 pub(crate) use super::sync_target_config::{
     conflicts_impl, load_config_file, save_config_file, status_impl, try_acquire_sync_run,

@@ -342,8 +342,7 @@ async fn windows_unpacked_cmd_shim_binds_shim_and_target_script_in_tuple_hash() 
     // 1) 不同 .cmd shim 即使拆包为相同 node.exe 与同一 index.js，其 shim 身份也必须不同。
     let user_args = vec!["--stdio".to_string()];
     let spec_a =
-        resolve_windows_launch("mcp-memory", &user_args, Some(tmp.0.as_os_str()), &tmp.0)
-            .unwrap();
+        resolve_windows_launch("mcp-memory", &user_args, Some(tmp.0.as_os_str()), &tmp.0).unwrap();
     let spec_b = resolve_windows_launch(
         "mcp-memory-alt",
         &user_args,
@@ -384,10 +383,9 @@ async fn windows_unpacked_cmd_shim_binds_shim_and_target_script_in_tuple_hash() 
         cwd: Some(tmp.0.to_string_lossy().into_owned()),
         env: None,
     };
-    let entry =
-        register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
-            .await
-            .expect("shim 应成功登记");
+    let entry = register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
+        .await
+        .expect("shim 应成功登记");
     assert_eq!(entry.args, user_args, "登记元数据 args 应保留用户输入参数");
     assert_eq!(entry.program, canonical_clean(&node_exe).to_string_lossy());
 

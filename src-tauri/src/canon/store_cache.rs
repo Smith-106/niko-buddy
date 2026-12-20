@@ -97,13 +97,15 @@ pub(crate) async fn rollback_table_to_version(
         Ok(()) => match table.restore().await {
             Ok(()) => Ok(()),
             Err(err) => {
-                let msg = format!("[canon] rollback restore({version}) failed during {context}: {err}");
+                let msg =
+                    format!("[canon] rollback restore({version}) failed during {context}: {err}");
                 log::error!("{msg}");
                 Err(msg)
             }
         },
         Err(err) => {
-            let msg = format!("[canon] rollback checkout({version}) failed during {context}: {err}");
+            let msg =
+                format!("[canon] rollback checkout({version}) failed during {context}: {err}");
             log::error!("{msg}");
             Err(msg)
         }

@@ -24,13 +24,17 @@ const MD_COVERAGE_FLOOR = "2.4.0"
 const MD_ONLY_EXCEPTIONS = ["2.4.9"]
 
 function compareSemver(a: string, b: string): number {
-  const aParts = a.split(".").map(Number)
-  const bParts = b.split(".").map(Number)
+  const aCore = a.split("-", 1)[0]!
+  const bCore = b.split("-", 1)[0]!
+  const aParts = aCore.split(".").map(Number)
+  const bParts = bCore.split(".").map(Number)
   for (let i = 0; i < Math.max(aParts.length, bParts.length); i += 1) {
     const diff = (aParts[i] ?? 0) - (bParts[i] ?? 0)
     if (diff !== 0) return diff
   }
-  return 0
+  const aRank = `${a.slice(aCore.length)}\uffff`.replace(/^-/, "0")
+  const bRank = `${b.slice(bCore.length)}\uffff`.replace(/^-/, "0")
+  return aRank.localeCompare(bRank, undefined, { numeric: true })
 }
 
 function parseMarkdownVersionTitles(): { rawTitles: string[]; versions: string[] } {
@@ -38,7 +42,7 @@ function parseMarkdownVersionTitles(): { rawTitles: string[]; versions: string[]
   const rawTitles = [...md.matchAll(/^##\s+\[([^\]]+)\]/gm)].map((match) => match[1]!)
   const versions = rawTitles
     .map((title) => title.split("+")[0]!)
-    .filter((version) => /^\d+\.\d+\.\d+$/.test(version))
+    .filter((version) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version))
   return { rawTitles, versions }
 }
 
@@ -78,7 +82,7 @@ describe("changelog consistency (ENTRIES <-> CHANGELOG.md)", () => {
     expect(compareSemver(mdNewest, entriesNewest)).toBeGreaterThanOrEqual(0)
 
     // And the lead is bounded: at most one unreleased minor version.
-    const [major, minor] = entriesNewest.split(".").map(Number)
+    const [major, minor] = entriesNewest.split("-", 1)[0]!.split(".").map(Number)
     const oneMinorAhead = `${major}.${(minor ?? 0) + 1}.0`
     expect(compareSemver(mdNewest, oneMinorAhead)).toBeLessThanOrEqual(0)
   })

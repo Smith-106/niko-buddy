@@ -85,8 +85,7 @@ pub(crate) fn stream_file_to_zip_bounded<W: Write + std::io::Seek>(
     zip.start_file(zip_name, opts)
         .map_err(|e| format!("创建 zip 文件条目失败: {e}"))?;
     let mut tap = Sha256WriteTap::new(zip);
-    let copied = std::io::copy(&mut reader, &mut tap)
-        .map_err(|e| format!("写入 zip 失败: {e}"))?;
+    let copied = std::io::copy(&mut reader, &mut tap).map_err(|e| format!("写入 zip 失败: {e}"))?;
     if copied > super::backup::MAX_BACKUP_ENTRY_BYTES {
         return Err(format!(
             "安全拦截：导出文件 \"{}\" 超过单文件大小上限 {} 字节",
@@ -123,7 +122,9 @@ pub(crate) fn peek_import_target_paths(params: &super::backup::ImportParams) -> 
                     "manifest.json",
                     super::backup::MAX_BACKUP_METADATA_BYTES,
                 ) {
-                    if let Ok(manifest) = serde_json::from_slice::<super::backup::BackupManifest>(&bytes) {
+                    if let Ok(manifest) =
+                        serde_json::from_slice::<super::backup::BackupManifest>(&bytes)
+                    {
                         for p in manifest.projects {
                             let trimmed = p.path.trim();
                             if !trimmed.is_empty() && !out.iter().any(|x| x == trimmed) {
@@ -241,7 +242,10 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
             continue;
         }
 
-        let norm_dest = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let norm_dest = rel
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
         if !seen_file_dests.insert(norm_dest) {
             return Err(format!(
                 "安全拦截：备份包含重复或大小写冲突的目标文件条目 \"{}\"",
@@ -330,7 +334,9 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
             let sanitized = if is_project_jsonl {
                 super::backup_sanitize::sanitize_backup_jsonl_bytes(&raw, name)
             } else {
-                super::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(&raw, name, true)
+                super::backup_sanitize::sanitize_backup_json_bytes_preserving_clean(
+                    &raw, name, true,
+                )
             }
             .inspect_err(|_| {
                 let _ = fs::remove_file(&staged_path);
@@ -685,17 +691,19 @@ fn restore_projects_two_phase_atomic<F: Fn(&super::backup::BackupProgressPayload
         let results = restore_targets
             .iter()
             .enumerate()
-            .map(|(idx, (id, path, name))| super::backup::ProjectRestoreResult {
-                id: id.clone(),
-                path: path.clone(),
-                name: name.clone(),
-                success: false,
-                error: Some(if idx == fail_idx {
-                    fail_err.clone()
-                } else {
-                    "因多项目批量恢复校验失败已整体中止，未改动现役目录".to_string()
-                }),
-            })
+            .map(
+                |(idx, (id, path, name))| super::backup::ProjectRestoreResult {
+                    id: id.clone(),
+                    path: path.clone(),
+                    name: name.clone(),
+                    success: false,
+                    error: Some(if idx == fail_idx {
+                        fail_err.clone()
+                    } else {
+                        "因多项目批量恢复校验失败已整体中止，未改动现役目录".to_string()
+                    }),
+                },
+            )
             .collect();
         return Ok((results, Vec::new(), Vec::new()));
     }
@@ -727,59 +735,14 @@ fn restore_projects_two_phase_atomic<F: Fn(&super::backup::BackupProgressPayload
     }
 
     if let Some((fail_idx, fail_err, failed_preserved)) = failed_commit {
-        let mut rollback_preserved: Vec<String> = failed_preserved
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
-        for journal in committed_journals.iter().rev() {
-            if let Err(preserved) = journal.rollback_and_cleanup() {
-                rollback_preserved.extend(preserved.into_iter().map(|p| p.display().to_string()));
-            }
-        }
-        for (idx, _, prep_opt) in &staged_batch {
-            if let Some(prep) = prep_opt {
-                if *idx > fail_idx {
-                    let _ = fs::remove_dir_all(&prep.staging_root);
-                } else if *idx == fail_idx {
-                    let _ = fs::remove_dir_all(prep.staging_root.join("files"));
-                    if failed_preserved.is_empty() {
-                        let _ = fs::remove_dir_all(&prep.staging_root);
-                    }
-                }
-            }
-        }
-        let fail_err_with_preserved = if failed_preserved.is_empty() {
-            fail_err
-        } else {
-            let paths: Vec<String> = failed_preserved
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect();
-            format!("{fail_err}（保留备份路径：{}）", paths.join(", "))
-        };
-        let rollback_note = if rollback_preserved.is_empty() {
-            "因后续项目提交失败已事务回滚".to_string()
-        } else {
-            format!(
-                "因后续项目提交失败已尝试回滚，但部分备份保留于：{}",
-                rollback_preserved.join(", ")
-            )
-        };
-        let results = restore_targets
-            .iter()
-            .enumerate()
-            .map(|(idx, (id, path, name))| super::backup::ProjectRestoreResult {
-                id: id.clone(),
-                path: path.clone(),
-                name: name.clone(),
-                success: false,
-                error: Some(if idx == fail_idx {
-                    fail_err_with_preserved.clone()
-                } else {
-                    rollback_note.clone()
-                }),
-            })
-            .collect();
+        let results = rollback_failed_commit_batch(
+            restore_targets,
+            &staged_batch,
+            &committed_journals,
+            fail_idx,
+            fail_err,
+            &failed_preserved,
+        );
         return Ok((results, Vec::new(), Vec::new()));
     }
 
@@ -794,6 +757,72 @@ fn restore_projects_two_phase_atomic<F: Fn(&super::backup::BackupProgressPayload
         })
         .collect();
     Ok((results, extracted_for_migration, committed_journals))
+}
+
+/// Phase 2 失败时逆序回滚已提交项目、清理未提交暂存并构造批量失败结果。
+fn rollback_failed_commit_batch(
+    restore_targets: &[(String, String, String)],
+    staged_batch: &[(usize, PathBuf, Option<PreparedProjectStaging>)],
+    committed_journals: &[CommittedProjectJournal],
+    fail_idx: usize,
+    fail_err: String,
+    failed_preserved: &[PathBuf],
+) -> Vec<super::backup::ProjectRestoreResult> {
+    let mut rollback_preserved: Vec<String> = failed_preserved
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    for journal in committed_journals.iter().rev() {
+        if let Err(preserved) = journal.rollback_and_cleanup() {
+            rollback_preserved.extend(preserved.into_iter().map(|p| p.display().to_string()));
+        }
+    }
+    for (idx, _, prep_opt) in staged_batch {
+        if let Some(prep) = prep_opt {
+            if *idx > fail_idx {
+                let _ = fs::remove_dir_all(&prep.staging_root);
+            } else if *idx == fail_idx {
+                let _ = fs::remove_dir_all(prep.staging_root.join("files"));
+                if failed_preserved.is_empty() {
+                    let _ = fs::remove_dir_all(&prep.staging_root);
+                }
+            }
+        }
+    }
+    let fail_err_with_preserved = if failed_preserved.is_empty() {
+        fail_err
+    } else {
+        let paths: Vec<String> = failed_preserved
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        format!("{fail_err}（保留备份路径：{}）", paths.join(", "))
+    };
+    let rollback_note = if rollback_preserved.is_empty() {
+        "因后续项目提交失败已事务回滚".to_string()
+    } else {
+        format!(
+            "因后续项目提交失败已尝试回滚，但部分备份保留于：{}",
+            rollback_preserved.join(", ")
+        )
+    };
+    restore_targets
+        .iter()
+        .enumerate()
+        .map(
+            |(idx, (id, path, name))| super::backup::ProjectRestoreResult {
+                id: id.clone(),
+                path: path.clone(),
+                name: name.clone(),
+                success: false,
+                error: Some(if idx == fail_idx {
+                    fail_err_with_preserved.clone()
+                } else {
+                    rollback_note.clone()
+                }),
+            },
+        )
+        .collect()
 }
 
 /// Commit verified staged entries into `canonical_target`, rolling back backups on failure.
