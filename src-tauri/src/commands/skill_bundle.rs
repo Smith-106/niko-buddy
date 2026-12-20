@@ -190,13 +190,10 @@ pub async fn skill_bundle_export(
 ) -> Result<SkillBundleExportResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_export", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_export", || {
-                export_impl(&skill_ids, Path::new(&source_root), Path::new(&dest_path))
-            })
+        crate::panic_guard::run_guarded_blocking("skill_bundle_export", move || {
+            export_impl(&skill_ids, Path::new(&source_root), Path::new(&dest_path))
         })
         .await
-        .map_err(|e| format!("[skill_bundle] export blocking task join error: {e}"))?
     })
     .await
 }
@@ -217,13 +214,10 @@ pub async fn skill_bundle_verify(
     crate::panic_guard::run_guarded_async("skill_bundle_verify", async move {
         crate::app_lock::require_unlocked_async().await?;
         let host_trust_dir = require_host_trust_dir(&app)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_verify", || {
-                verify_impl_with_trusted_dirs(Path::new(&bundle_path), &[host_trust_dir.as_path()])
-            })
+        crate::panic_guard::run_guarded_blocking("skill_bundle_verify", move || {
+            verify_impl_with_trusted_dirs(Path::new(&bundle_path), &[host_trust_dir.as_path()])
         })
         .await
-        .map_err(|e| format!("[skill_bundle] verify blocking task join error: {e}"))?
     })
     .await
 }
@@ -252,13 +246,11 @@ pub async fn skill_bundle_import(
         let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
         let pre_bundle = bundle_path.clone();
         let pre_trust = host_trust_dir.clone();
-        let pre_verify = tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_import_preverify", || {
-                verify_impl_with_trusted_dirs(Path::new(&pre_bundle), &[pre_trust.as_path()])
-            })
-        })
-        .await
-        .map_err(|e| format!("[skill_bundle] import preverify join error: {e}"))??;
+        let pre_verify = crate::panic_guard::run_guarded_blocking(
+            "skill_bundle_import_preverify",
+            move || verify_impl_with_trusted_dirs(Path::new(&pre_bundle), &[pre_trust.as_path()]),
+        )
+        .await?;
         if !pre_verify.ok {
             let reason = if pre_verify.rejected.is_empty() {
                 format!("signature_status={}", pre_verify.signature_status)
@@ -283,18 +275,15 @@ pub async fn skill_bundle_import(
             )
             .await?;
         }
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_import", || {
-                import_impl_with_trusted_dirs(
-                    Path::new(&bundle_path),
-                    &safe_dest_root,
-                    confirmed,
-                    &[host_trust_dir.as_path()],
-                )
-            })
+        crate::panic_guard::run_guarded_blocking("skill_bundle_import", move || {
+            import_impl_with_trusted_dirs(
+                Path::new(&bundle_path),
+                &safe_dest_root,
+                confirmed,
+                &[host_trust_dir.as_path()],
+            )
         })
         .await
-        .map_err(|e| format!("[skill_bundle] import blocking task join error: {e}"))?
     })
     .await
 }
@@ -315,13 +304,10 @@ pub async fn skill_bundle_list_installed(
         let host_install_root = require_host_install_root(&app)?;
         let safe_dest_root = resolve_host_install_dest_root(&host_install_root, &dest_root)?;
         let safe_dest_str = safe_dest_root.to_string_lossy().into_owned();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_list_installed", || {
-                list_installed_impl_with_trusted_dirs(&safe_dest_str, &[host_trust_dir.as_path()])
-            })
+        crate::panic_guard::run_guarded_blocking("skill_bundle_list_installed", move || {
+            list_installed_impl_with_trusted_dirs(&safe_dest_str, &[host_trust_dir.as_path()])
         })
         .await
-        .map_err(|e| format!("[skill_bundle] list_installed blocking task join error: {e}"))?
     })
     .await
 }
@@ -335,15 +321,11 @@ pub async fn skill_bundle_list_trusted_publishers(
     crate::panic_guard::run_guarded_async("skill_bundle_list_trusted_publishers", async move {
         crate::app_lock::require_unlocked_async().await?;
         let host_trust_dir = require_host_trust_dir(&app)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_list_trusted_publishers", || {
-                list_trusted_publishers_merged(&[host_trust_dir.as_path()])
-            })
-        })
+        crate::panic_guard::run_guarded_blocking(
+            "skill_bundle_list_trusted_publishers",
+            move || list_trusted_publishers_merged(&[host_trust_dir.as_path()]),
+        )
         .await
-        .map_err(|e| {
-            format!("[skill_bundle] list_trusted_publishers blocking task join error: {e}")
-        })?
     })
     .await
 }
@@ -399,25 +381,20 @@ pub async fn skill_bundle_add_trusted_publisher(
             ),
         )
         .await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_add_trusted_publisher", || {
-                add_trusted_publisher_impl_with_dirs(
-                    &trust_root,
-                    &[trust_root.as_path()],
-                    TrustedPublisherKey {
-                        publisher_id,
-                        key_id,
-                        public_key_base64,
-                        revoked: false,
-                    },
-                    confirmed,
-                )
-            })
+        crate::panic_guard::run_guarded_blocking("skill_bundle_add_trusted_publisher", move || {
+            add_trusted_publisher_impl_with_dirs(
+                &trust_root,
+                &[trust_root.as_path()],
+                TrustedPublisherKey {
+                    publisher_id,
+                    key_id,
+                    public_key_base64,
+                    revoked: false,
+                },
+                confirmed,
+            )
         })
         .await
-        .map_err(|e| {
-            format!("[skill_bundle] add_trusted_publisher blocking task join error: {e}")
-        })?
     })
     .await
 }
@@ -451,20 +428,18 @@ pub async fn skill_bundle_revoke_trusted_publisher(
             ),
         )
         .await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_revoke_trusted_publisher", || {
+        crate::panic_guard::run_guarded_blocking(
+            "skill_bundle_revoke_trusted_publisher",
+            move || {
                 revoke_trusted_publisher_impl_with_dirs(
                     &[trust_root.as_path()],
                     &publisher_id,
                     &key_id,
                     confirmed,
                 )
-            })
-        })
+            },
+        )
         .await
-        .map_err(|e| {
-            format!("[skill_bundle] revoke_trusted_publisher blocking task join error: {e}")
-        })?
     })
     .await
 }
@@ -491,18 +466,15 @@ pub async fn skill_bundle_mark_reviewed(
         let scoped_installed_dir =
             resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
         let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_mark_reviewed", || {
-                mark_reviewed_impl(
-                    &scoped_installed_str,
-                    reviewed,
-                    confirmed,
-                    reviewer_note.as_deref(),
-                )
-            })
+        crate::panic_guard::run_guarded_blocking("skill_bundle_mark_reviewed", move || {
+            mark_reviewed_impl(
+                &scoped_installed_str,
+                reviewed,
+                confirmed,
+                reviewer_note.as_deref(),
+            )
         })
         .await
-        .map_err(|e| format!("[skill_bundle] mark_reviewed blocking task join error: {e}"))?
     })
     .await
 }
@@ -528,20 +500,18 @@ pub async fn skill_bundle_export_declarative_skill_md(
         let scoped_installed_dir =
             resolve_host_installed_subdir(&host_install_root, &installed_dir)?;
         let scoped_installed_str = scoped_installed_dir.to_string_lossy().to_string();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("skill_bundle_export_declarative_skill_md", || {
+        crate::panic_guard::run_guarded_blocking(
+            "skill_bundle_export_declarative_skill_md",
+            move || {
                 export_declarative_skill_md_impl(
                     &scoped_installed_str,
                     &dest_root,
                     skill_id.as_deref(),
                     overwrite.unwrap_or(false),
                 )
-            })
-        })
+            },
+        )
         .await
-        .map_err(|e| {
-            format!("[skill_bundle] export_declarative_skill_md blocking task join error: {e}")
-        })?
     })
     .await
 }

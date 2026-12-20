@@ -20,7 +20,6 @@ use zip::{AesMode, ZipWriter};
 
 use crate::canon::commands::CanonCommandState;
 use crate::commands::backup::BackupProgressPayload;
-use crate::panic_guard::run_guarded;
 
 use super::export_restore::{
     compare_container_checksum, replace_staged_components_with_rename, stage_verified_archive,
@@ -1014,30 +1013,27 @@ pub(crate) async fn canon_export_with_state(
         None => None,
     };
     let app_owned = app.cloned();
-    tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("canon_export_project", || {
-            // 严格遵守锁序 T1 (OP_LOCK) -> T2 (write_lock) -> T4 (FILE_MUTATION_LOCK) -> T5 (agent_gate)
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            // BLOCKING-R2-01：放行项目外安全目录与项目内受控导出沙箱 `<project>/backups/exports/*.zip`，
-            // 硬拒绝 `backups/bad.zip`、`backups/auto/...`、`backups/.t34c-...` 与全部项目内数据区。
-            assert_canon_export_output_path_safe(
-                Path::new(&request.project_path),
-                Path::new(&request.output_zip_path),
-            )?;
-            // F-001：canon 写入路径也过门；导出产物落盘前记录审计。
-            let gate = crate::agent_gate::gate_authorize(
-                "writeFile",
-                &request.output_zip_path,
-                crate::agent_gate::GateActor::Agent,
-            );
-            if !gate.may_proceed() {
-                return Err(crate::agent_gate::gate_error(&gate));
-            }
-            export_project_impl_with_progress(&request, app_owned.as_ref())
-        })
+    crate::panic_guard::run_guarded_blocking("canon_export_project", move || {
+        // 严格遵守锁序 T1 (OP_LOCK) -> T2 (write_lock) -> T4 (FILE_MUTATION_LOCK) -> T5 (agent_gate)
+        let _mutation = crate::commands::fs::lock_file_mutations()?;
+        // BLOCKING-R2-01：放行项目外安全目录与项目内受控导出沙箱 `<project>/backups/exports/*.zip`，
+        // 硬拒绝 `backups/bad.zip`、`backups/auto/...`、`backups/.t34c-...` 与全部项目内数据区。
+        assert_canon_export_output_path_safe(
+            Path::new(&request.project_path),
+            Path::new(&request.output_zip_path),
+        )?;
+        // F-001：canon 写入路径也过门；导出产物落盘前记录审计。
+        let gate = crate::agent_gate::gate_authorize(
+            "writeFile",
+            &request.output_zip_path,
+            crate::agent_gate::GateActor::Agent,
+        );
+        if !gate.may_proceed() {
+            return Err(crate::agent_gate::gate_error(&gate));
+        }
+        export_project_impl_with_progress(&request, app_owned.as_ref())
     })
     .await
-    .map_err(|e| format!("export task join error: {e}"))?
 }
 
 pub(crate) async fn canon_restore_with_state(
@@ -1061,26 +1057,20 @@ pub(crate) async fn canon_restore_with_state(
         .invalidate_project(project_path.clone())
         .await;
     let app_owned = app.cloned();
-    let result = match tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("canon_restore_project", || {
-            // BLOCKING-2 严格锁序 T1 → T2 → T4 → T5（T4 绝不跨 .await）：
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            let gate = crate::agent_gate::gate_authorize(
-                "canonRestore",
-                &request.project_path,
-                crate::agent_gate::GateActor::User,
-            );
-            if !gate.may_proceed() {
-                return Err(crate::agent_gate::gate_error(&gate));
-            }
-            restore_project_impl_with_progress(&request, app_owned.as_ref())
-        })
+    let result = crate::panic_guard::run_guarded_blocking("canon_restore_project", move || {
+        // BLOCKING-2 严格锁序 T1 → T2 → T4 → T5（T4 绝不跨 .await）：
+        let _mutation = crate::commands::fs::lock_file_mutations()?;
+        let gate = crate::agent_gate::gate_authorize(
+            "canonRestore",
+            &request.project_path,
+            crate::agent_gate::GateActor::User,
+        );
+        if !gate.may_proceed() {
+            return Err(crate::agent_gate::gate_error(&gate));
+        }
+        restore_project_impl_with_progress(&request, app_owned.as_ref())
     })
-    .await
-    {
-        Ok(res) => res,
-        Err(e) => Err(format!("export task join error: {e}")),
-    };
+    .await;
     // M2-04：凡恢复触碰过 canon-lancedb 或返回失败（含 Err / success=false），
     // 均在释放 write_lock 前无条件失效缓存，防止残留旧 revision 与旧 store 句柄。
     let should_invalidate = match &result {
@@ -1114,14 +1104,11 @@ pub(crate) async fn canon_auto_backup_with_state(
         None => None,
     };
     let app_owned = app.cloned();
-    tauri::async_runtime::spawn_blocking(move || {
-        run_guarded("canon_auto_backup", || {
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            auto_backup_impl_with_progress(&request, app_owned.as_ref())
-        })
+    crate::panic_guard::run_guarded_blocking("canon_auto_backup", move || {
+        let _mutation = crate::commands::fs::lock_file_mutations()?;
+        auto_backup_impl_with_progress(&request, app_owned.as_ref())
     })
     .await
-    .map_err(|e| format!("export task join error: {e}"))?
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -1162,11 +1149,10 @@ pub async fn canon_verify_export(request: CanonVerifyRequest) -> Result<CanonVer
     crate::panic_guard::run_guarded_async("canon_verify_export", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("canon_verify_export", || verify_export_impl(&request))
+        crate::panic_guard::run_guarded_blocking("canon_verify_export", move || {
+            verify_export_impl(&request)
         })
         .await
-        .map_err(|e| format!("export task join error: {e}"))?
     })
     .await
 }

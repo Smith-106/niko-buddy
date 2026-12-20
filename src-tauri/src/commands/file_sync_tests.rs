@@ -1,5 +1,6 @@
 use super::*;
 use crate::commands::file_sync_watch::wildcard_match;
+use crate::panic_guard::run_guarded;
 
 fn temp_root(name: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()

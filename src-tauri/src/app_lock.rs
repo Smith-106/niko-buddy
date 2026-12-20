@@ -752,9 +752,8 @@ pub async fn require_unlocked_async() -> Result<(), String> {
             }
             _ => {}
         }
-        tauri::async_runtime::spawn_blocking(require_unlocked)
+        crate::panic_guard::run_guarded_blocking("app_lock_require_unlocked", require_unlocked)
             .await
-            .map_err(|e| format!("[app_lock] state check blocking task join error: {e}"))?
     }
 }
 
@@ -772,38 +771,30 @@ pub fn __set_unlocked_for_test(unlocked: bool) {
 // 核心保持模块根的 `pub fn`（同步、可单测）；命令在 `api` 子模块转发。
 pub mod api {
     use super::LockState;
-    use crate::panic_guard::run_guarded;
 
     #[tauri::command]
     pub async fn app_lock_set_passphrase(
         passphrase: String,
         current_passphrase: Option<String>,
     ) -> Result<LockState, String> {
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("app_lock_set_passphrase", || {
-                super::app_lock_set_passphrase(passphrase, current_passphrase)
-            })
+        crate::panic_guard::run_guarded_blocking("app_lock_set_passphrase", move || {
+            super::app_lock_set_passphrase(passphrase, current_passphrase)
         })
         .await
-        .map_err(|e| format!("app_lock_set_passphrase blocking task join error: {e}"))?
     }
 
     #[tauri::command]
     pub async fn app_lock_verify(passphrase: String) -> Result<bool, String> {
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("app_lock_verify", || super::app_lock_verify(passphrase))
+        crate::panic_guard::run_guarded_blocking("app_lock_verify", move || {
+            super::app_lock_verify(passphrase)
         })
         .await
-        .map_err(|e| format!("app_lock_verify blocking task join error: {e}"))?
     }
 
     #[tauri::command]
     pub async fn app_lock_state() -> Result<LockState, String> {
-        tauri::async_runtime::spawn_blocking(|| {
-            run_guarded("app_lock_state", || Ok(super::app_lock_state()))
-        })
-        .await
-        .map_err(|e| format!("app_lock_state blocking task join error: {e}"))?
+        crate::panic_guard::run_guarded_blocking("app_lock_state", || Ok(super::app_lock_state()))
+            .await
     }
 }
 

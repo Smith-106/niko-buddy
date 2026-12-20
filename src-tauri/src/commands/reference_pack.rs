@@ -579,13 +579,10 @@ pub async fn reference_pack_inspect(
 ) -> Result<ReferencePackInspectResult, String> {
     crate::panic_guard::run_guarded_async("reference_pack_inspect", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("reference_pack_inspect", || {
-                inspect_pack_sync(&pack_path)
-            })
+        crate::panic_guard::run_guarded_blocking("reference_pack_inspect", move || {
+            inspect_pack_sync(&pack_path)
         })
         .await
-        .map_err(|e| format!("REFERENCE_PACK_TASK_JOIN_ERROR: {e}"))?
     })
     .await
 }
@@ -601,13 +598,10 @@ pub async fn reference_pack_search(
 ) -> Result<ReferencePackSearchResult, String> {
     crate::panic_guard::run_guarded_async("reference_pack_search", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("reference_pack_search", || {
-                search_pack_sync(&pack_path, &query, collections, limit, include_drafts)
-            })
+        crate::panic_guard::run_guarded_blocking("reference_pack_search", move || {
+            search_pack_sync(&pack_path, &query, collections, limit, include_drafts)
         })
         .await
-        .map_err(|e| format!("REFERENCE_PACK_TASK_JOIN_ERROR: {e}"))?
     })
     .await
 }

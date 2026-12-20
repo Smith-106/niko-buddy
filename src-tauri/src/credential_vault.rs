@@ -282,18 +282,15 @@ pub fn vault_delete_secret(key: String) -> Result<bool, String> {
 // 命令与核心同名的落点：核心保持模块根的 `pub fn`（同步、可单测），命令放 `api`
 // 子模块转发（异步、走 Tauri 宏）。Rust 不允许同名同作用域，故分离。
 pub mod api {
-    use crate::panic_guard::run_guarded;
-
     #[tauri::command]
     pub async fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
         crate::panic_guard::run_guarded_async("vault_put_secret", async move {
             crate::app_lock::require_unlocked_async().await?;
             super::validate_webview_vault_key(&key)?;
-            tauri::async_runtime::spawn_blocking(move || {
-                run_guarded("vault_put_secret", || super::vault_put_secret(key, secret))
+            crate::panic_guard::run_guarded_blocking("vault_put_secret", move || {
+                super::vault_put_secret(key, secret)
             })
             .await
-            .map_err(|e| format!("vault_put_secret blocking task join error: {e}"))?
         })
         .await
     }
@@ -303,11 +300,10 @@ pub mod api {
         crate::panic_guard::run_guarded_async("vault_get_secret", async move {
             crate::app_lock::require_unlocked_async().await?;
             super::validate_webview_vault_key(&key)?;
-            tauri::async_runtime::spawn_blocking(move || {
-                run_guarded("vault_get_secret", || super::vault_get_secret(key))
+            crate::panic_guard::run_guarded_blocking("vault_get_secret", move || {
+                super::vault_get_secret(key)
             })
             .await
-            .map_err(|e| format!("vault_get_secret blocking task join error: {e}"))?
         })
         .await
     }
@@ -317,11 +313,10 @@ pub mod api {
         crate::panic_guard::run_guarded_async("vault_has_secret", async move {
             crate::app_lock::require_unlocked_async().await?;
             super::validate_webview_vault_key(&key)?;
-            tauri::async_runtime::spawn_blocking(move || {
-                run_guarded("vault_has_secret", || super::vault_has_secret(key))
+            crate::panic_guard::run_guarded_blocking("vault_has_secret", move || {
+                super::vault_has_secret(key)
             })
             .await
-            .map_err(|e| format!("vault_has_secret blocking task join error: {e}"))?
         })
         .await
     }
@@ -329,14 +324,8 @@ pub mod api {
     #[tauri::command]
     pub async fn vault_status() -> Result<bool, String> {
         // 仅返回 OS keyring 可用性布尔探针（不触及任何密钥），锁定态 UI/单测允许查询，故不加 require_unlocked_async。
-        crate::panic_guard::run_guarded_async("vault_status", async move {
-            tauri::async_runtime::spawn_blocking(|| {
-                run_guarded("vault_status", || Ok(super::vault_available()))
-            })
+        crate::panic_guard::run_guarded_blocking("vault_status", || Ok(super::vault_available()))
             .await
-            .map_err(|e| format!("vault_status blocking task join error: {e}"))?
-        })
-        .await
     }
 
     #[tauri::command]
@@ -344,11 +333,10 @@ pub mod api {
         crate::panic_guard::run_guarded_async("vault_delete_secret", async move {
             crate::app_lock::require_unlocked_async().await?;
             super::validate_webview_vault_key(&key)?;
-            tauri::async_runtime::spawn_blocking(move || {
-                run_guarded("vault_delete_secret", || super::vault_delete_secret(key))
+            crate::panic_guard::run_guarded_blocking("vault_delete_secret", move || {
+                super::vault_delete_secret(key)
             })
             .await
-            .map_err(|e| format!("vault_delete_secret blocking task join error: {e}"))?
         })
         .await
     }

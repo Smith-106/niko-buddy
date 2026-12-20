@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use walkdir::WalkDir;
 
-use crate::panic_guard::{run_guarded, run_guarded_async};
+use crate::panic_guard::run_guarded_async;
 
 const EVENT_QUEUE_UPDATED: &str = "file-sync://queue-updated";
 const EVENT_CHANGED: &str = "file-sync://changed";
@@ -386,9 +386,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(move || run_guarded(op, work))
-        .await
-        .map_err(|e| format!("{op} task failed: {e}"))?
+    crate::panic_guard::run_guarded_blocking(op, work).await
 }
 
 #[tauri::command]

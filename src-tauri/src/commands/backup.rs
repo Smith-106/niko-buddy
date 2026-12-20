@@ -18,6 +18,7 @@ use zip::{write::ZipWriter, CompressionMethod};
 /// Cancellation flag set by `cancel_backup` and checked per file/project during export.
 static BACKUP_CANCEL: AtomicBool = AtomicBool::new(false);
 
+use crate::err_ctx::ResultCtxExt;
 use crate::panic_guard::run_guarded;
 
 // ── Public types ────────────────────────────────────────────────────────────
@@ -835,8 +836,7 @@ fn validate_restore_target_path(target_path: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn validate_and_prepare_restore_target(target_path: &str) -> Result<PathBuf, String> {
     let target = validate_restore_target_path(target_path)?;
-    fs::create_dir_all(&target)
-        .map_err(|e| format!("创建项目目录失败 {}: {e}", target.display()))?;
+    fs::create_dir_all(&target).ctx_path("创建项目目录失败", &target)?;
     assert_path_chain_has_no_symlink(&target, "恢复目标目录")?;
     Ok(target)
 }
@@ -1097,14 +1097,6 @@ pub async fn cancel_backup() {
     .await;
 }
 
-fn map_blocking_join_error(cmd: &str, label: &str, err: tokio::task::JoinError) -> String {
-    if err.is_panic() {
-        format!("Internal error in {cmd}: 构建任务 panic")
-    } else {
-        format!("{label}失败：构建任务异常: {err}")
-    }
-}
-
 fn assert_non_empty_paths<'a>(
     paths: impl Iterator<Item = &'a str>,
     access: crate::fs_scope::Access,
@@ -1146,15 +1138,12 @@ pub async fn export_backup(
             Ok(app_data_dir.join("app-state.json"))
         })?;
         let app_clone = app.clone();
-        tokio::task::spawn_blocking(move || {
-            run_guarded("export_backup", || {
-                do_export_backup(params, &app_state_path, move |payload| {
-                    emit_progress_payload(&app_clone, payload)
-                })
+        crate::panic_guard::run_guarded_blocking("export_backup", move || {
+            do_export_backup(params, &app_state_path, move |payload| {
+                emit_progress_payload(&app_clone, payload)
             })
         })
         .await
-        .map_err(|e| map_blocking_join_error("export_backup", "备份导出", e))?
     })
     .await
 }
@@ -1182,15 +1171,12 @@ pub async fn import_backup(
         invalidate_backup_project_caches(&app, &invalidate_targets).await;
         let app_clone = app.clone();
         let app_state_path = app_data_dir.join("app-state.json");
-        let import_outcome = tokio::task::spawn_blocking(move || {
-            run_guarded("import_backup", || {
-                do_import_backup(params, &app_data_dir, move |payload| {
-                    emit_progress_payload(&app_clone, payload)
-                })
+        let import_outcome = crate::panic_guard::run_guarded_blocking("import_backup", move || {
+            do_import_backup(params, &app_data_dir, move |payload| {
+                emit_progress_payload(&app_clone, payload)
             })
         })
-        .await
-        .map_err(|e| map_blocking_join_error("import_backup", "备份导入", e))?;
+        .await;
         if let Ok(ref res) = import_outcome {
             for proj in res.projects.iter().filter(|p| !p.path.trim().is_empty()) {
                 if !invalidate_targets.iter().any(|t| t == &proj.path) {

@@ -12,9 +12,8 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use tauri::{AppHandle, Emitter};
 
-use crate::panic_guard::run_guarded;
-
 use super::docx_export::{split_body_paragraphs, NovelChapter};
+use crate::err_ctx::ResultCtxExt;
 
 /// EPUB 书籍元数据（前端可选传入；缺省走内置默认）。
 /// identifier 缺省时每次导出生成新的 UUID v4，保证同一作者多次导出不撞号
@@ -255,17 +254,16 @@ pub fn build_and_write_epub_with_meta(
         return Err("EPUB 导出失败：导出路径不能为空".to_string());
     }
     let target = Path::new(export_path);
-    crate::pdf_export::assert_standalone_export_path_safe(target)
-        .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+    crate::pdf_export::assert_standalone_export_path_safe(target).ctx_sep("EPUB 导出失败", "：")?;
 
     let bytes = build_epub_zip_bytes(chapters, meta, progress)?;
     {
-        let _mutation = crate::commands::fs::lock_file_mutations()
-            .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+        let _mutation =
+            crate::commands::fs::lock_file_mutations().ctx_sep("EPUB 导出失败", "：")?;
         crate::pdf_export::assert_standalone_export_path_safe(target)
-            .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+            .ctx_sep("EPUB 导出失败", "：")?;
         crate::fs_scope::assert_path(target, crate::fs_scope::Access::Write)
-            .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+            .ctx_sep("EPUB 导出失败", "：")?;
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("EPUB 导出失败：无法创建目录 {}: {e}", parent.display()))?;
@@ -333,31 +331,26 @@ pub async fn export_novel_epub(
         // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名不变）。
         // PERF-B3：65ms 时间窗节流进度事件，首章/末章必发，避免大书数百章高频 emit 洪峰。
         let app_task = app.clone();
-        tokio::task::spawn_blocking(move || {
-            run_guarded("export_novel_epub", || {
-                let last_emit = std::cell::Cell::new(None::<std::time::Instant>);
-                let report = |current: usize, total: usize| {
-                    let now = std::time::Instant::now();
-                    let is_edge = current <= 1 || total == 0 || current >= total;
-                    let due = match last_emit.get() {
-                        None => true,
-                        Some(prev) => {
-                            now.duration_since(prev) >= std::time::Duration::from_millis(65)
-                        }
-                    };
-                    if is_edge || due {
-                        last_emit.set(Some(now));
-                        let _ = app_task.emit(
-                            "epub-export-progress",
-                            serde_json::json!({ "current": current, "total": total }),
-                        );
-                    }
+        crate::panic_guard::run_guarded_blocking("export_novel_epub", move || {
+            let last_emit = std::cell::Cell::new(None::<std::time::Instant>);
+            let report = |current: usize, total: usize| {
+                let now = std::time::Instant::now();
+                let is_edge = current <= 1 || total == 0 || current >= total;
+                let due = match last_emit.get() {
+                    None => true,
+                    Some(prev) => now.duration_since(prev) >= std::time::Duration::from_millis(65),
                 };
-                build_and_write_epub_with_meta(&chapters, &export_path, &m, Some(&report))
-            })
+                if is_edge || due {
+                    last_emit.set(Some(now));
+                    let _ = app_task.emit(
+                        "epub-export-progress",
+                        serde_json::json!({ "current": current, "total": total }),
+                    );
+                }
+            };
+            build_and_write_epub_with_meta(&chapters, &export_path, &m, Some(&report))
         })
         .await
-        .map_err(|e| format!("EPUB 导出失败：构建任务异常: {e}"))?
     })
     .await
 }

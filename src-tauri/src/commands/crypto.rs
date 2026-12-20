@@ -287,13 +287,10 @@ pub(crate) fn get_device_fingerprint() -> String {
 pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
     crate::panic_guard::run_guarded_async("get_device_fingerprint_cmd", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("get_device_fingerprint_cmd", || {
-                Ok(get_device_fingerprint())
-            })
+        crate::panic_guard::run_guarded_blocking("get_device_fingerprint_cmd", || {
+            Ok(get_device_fingerprint())
         })
         .await
-        .map_err(|e| format!("获取设备指纹任务失败: {e}"))?
     })
     .await
 }
@@ -307,13 +304,10 @@ pub async fn get_device_key_material_v2_cmd(app: tauri::AppHandle) -> Result<Str
             .path()
             .app_data_dir()
             .map_err(|e| format!("无法获取 app_data_dir: {e}"))?;
-        tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("get_device_key_material_v2_cmd", || {
-                get_device_key_material_v2_in_dir(&app_data_dir)
-            })
+        crate::panic_guard::run_guarded_blocking("get_device_key_material_v2_cmd", move || {
+            get_device_key_material_v2_in_dir(&app_data_dir)
         })
         .await
-        .map_err(|e| format!("派生 v2 设备密钥材料任务失败: {e}"))?
     })
     .await
 }

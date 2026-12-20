@@ -6,9 +6,9 @@
  *   1. 解析 `src-tauri/src/lib.rs` 中 `generate_handler![...]` 注册的全部命令。
  *   2. 逐个检查 `src-tauri/src` 下所有 `.rs` 中对应的 `#[tauri::command]` 函数体：
  *      - 剥离注释与字符串/原始字符串/字符字面量后再匹配，杜绝注释或字符串伪造通过。
- *      - 必须直接调用 `run_guarded(` / `run_guarded_async(`，或调用已校验内部同样包含
- *        `run_guarded(` / `run_guarded_async(` 的受控委托 helper。
- *      - 禁止在进入 `run_guarded[_async](`（或受控委托 helper）之前执行 `require_unlocked`、
+ *      - 必须直接调用 `run_guarded(` / `run_guarded_async(` / `run_guarded_blocking(`，或调用已校验内部同样包含
+ *        `run_guarded(` / `run_guarded_async(` / `run_guarded_blocking(` 的受控委托 helper。
+ *      - 禁止在进入 `run_guarded[_async|_blocking](`（或受控委托 helper）之前执行 `require_unlocked`、
  *        `require_unlocked_async`、`fs_scope::` 调用或早退业务逻辑（`return` / `?` / `Err(` / `Ok(`）。
  *
  * 用法：
@@ -50,7 +50,7 @@ export const DELEGATED_GUARD_HELPERS = Object.freeze({
   do_find_related_wiki_pages: "commands/fs_wiki_related.rs",
 })
 
-const RUN_GUARDED_CALL_RE = /\brun_guarded(?:_async)?\s*\(/
+const RUN_GUARDED_CALL_RE = /\brun_guarded(?:_async|_blocking)?\s*\(/
 
 export const PRE_GUARD_FORBIDDEN_RULES = Object.freeze([
   { label: "require_unlocked_async", re: /\brequire_unlocked_async\s*\(/ },
@@ -63,7 +63,7 @@ export const PRE_GUARD_FORBIDDEN_RULES = Object.freeze([
 ])
 
 /**
- * 检查词法剥离后的 `#[tauri::command]` 函数体在进入 `run_guarded[_async](`
+ * 检查词法剥离后的 `#[tauri::command]` 函数体在进入 `run_guarded[_async|_blocking](`
  * 或受控委托 helper 之前是否存在未受保护的鉴权/作用域调用或早退业务逻辑。
  */
 export function inspectPreGuardPrefix(sanitizedBody, entryIdx) {
@@ -336,7 +336,7 @@ export function validatePanicGuardCoverage({
       if (preGuardHits.length > 0) {
         preGuardIssueCount += 1
         details.push(
-          `#[tauri::command] ${name} (${def.relPath}:${def.line}) 在进入 panic_guard::run_guarded[_async] 之前存在未受保护调用/早退：${preGuardHits.join(", ")}`,
+          `#[tauri::command] ${name} (${def.relPath}:${def.line}) 在进入 panic_guard::run_guarded[_async|_blocking] 之前存在未受保护调用/早退：${preGuardHits.join(", ")}`,
         )
         continue
       }
@@ -364,7 +364,7 @@ export function validatePanicGuardCoverage({
       continue
     }
     details.push(
-      `#[tauri::command] ${name} (${def.relPath}:${def.line}) 未包裹 panic_guard::run_guarded[_async]`,
+      `#[tauri::command] ${name} (${def.relPath}:${def.line}) 未包裹 panic_guard::run_guarded[_async|_blocking]`,
     )
   }
 

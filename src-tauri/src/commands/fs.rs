@@ -9,6 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::commands::file_sync;
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 use crate::panic_guard::run_guarded;
 use crate::types::wiki::FileNode;
 
@@ -324,25 +325,22 @@ pub fn do_read_file(path: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::panic_guard::run_guarded_blocking("read_file", move || {
         if exact_utf8.unwrap_or(false) {
-            run_guarded("read_file_exact_utf8", || {
-                let path = resolve_project_storage_path(&path)?;
-                let path_ref = Path::new(&path);
-                crate::fs_scope::assert_path(path_ref, crate::fs_scope::Access::Read)?;
-                assert_safe_fs_path(path_ref)?;
-                fs::read_to_string(&path).map_err(|err| match err.kind() {
-                    ErrorKind::NotFound => format!("ENOENT: '{path}'"),
-                    ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
-                    _ => format!("Failed to read exact UTF-8 from '{path}': {err}"),
-                })
+            let path = resolve_project_storage_path(&path)?;
+            let path_ref = Path::new(&path);
+            crate::fs_scope::assert_path(path_ref, crate::fs_scope::Access::Read)?;
+            assert_safe_fs_path(path_ref)?;
+            fs::read_to_string(&path).map_err(|err| match err.kind() {
+                ErrorKind::NotFound => format!("ENOENT: '{path}'"),
+                ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
+                _ => format!("Failed to read exact UTF-8 from '{path}': {err}"),
             })
         } else {
             do_read_file(&path)
         }
     })
     .await
-    .map_err(|e| format!("read_file blocking task join error: {e}"))?
 }
 
 /// Core logic for `preprocess_file`, callable from both Tauri commands and Axum handlers.
@@ -376,9 +374,8 @@ pub fn do_preprocess_file(path: &str) -> Result<String, String> {
 /// Pre-process a file and cache the extracted text.
 #[tauri::command]
 pub async fn preprocess_file(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || do_preprocess_file(&path))
+    crate::panic_guard::run_guarded_blocking("preprocess_file", move || do_preprocess_file(&path))
         .await
-        .map_err(|e| format!("preprocess_file blocking task join error: {e}"))?
 }
 
 fn is_plain_text_ext(ext: &str) -> bool {
@@ -463,7 +460,7 @@ fn write_cache(original: &Path, text: &str) -> Result<(), String> {
     }
     let _ = check_target_not_symlink_or_reparse(&cache_path, "cache file")?;
     crate::commands::file_sync::mark_app_write_path(&cache_path);
-    fs::write(&cache_path, text).map_err(|e| format!("Failed to write cache: {}", e))
+    fs::write(&cache_path, text).ctx("Failed to write cache")
 }
 
 #[path = "fs_mutation_lock.rs"]
@@ -526,9 +523,8 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn write_file(path: String, contents: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || do_write_file(&path, &contents))
+    crate::panic_guard::run_guarded_blocking("write_file", move || do_write_file(&path, &contents))
         .await
-        .map_err(|e| format!("write_file blocking task join error: {e}"))?
 }
 
 /// Core logic for `append_file` — O(k) 增量追加文本（供 JSONL 指标与审计日志避免整文件重写）。
@@ -541,9 +537,10 @@ pub fn do_append_file(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn append_file(path: String, contents: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || do_append_file(&path, &contents))
-        .await
-        .map_err(|e| format!("append_file blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("append_file", move || {
+        do_append_file(&path, &contents)
+    })
+    .await
 }
 
 /// Core logic for `write_file_atomic`, callable from both Tauri commands and Axum handlers.
@@ -569,9 +566,10 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn write_file_atomic(path: String, contents: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || do_write_file_atomic(&path, &contents))
-        .await
-        .map_err(|e| format!("write_file_atomic blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("write_file_atomic", move || {
+        do_write_file_atomic(&path, &contents)
+    })
+    .await
 }
 
 /// 文件集写入：全部暂存就绪后逐个提交，失败时执行有条件的补偿。
@@ -580,11 +578,10 @@ pub async fn write_files_atomic(
     files: Vec<(String, String)>,
     expected_contents: Option<Vec<Option<String>>>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::panic_guard::run_guarded_blocking("write_files_atomic", move || {
         do_write_files_atomic(&files, expected_contents.as_deref())
     })
     .await
-    .map_err(|e| format!("write_files_atomic blocking task join error: {e}"))?
 }
 
 const MAX_TREE_NODES: usize = 20_000;
@@ -641,12 +638,11 @@ pub async fn list_directory(
     path: String,
     max_depth: Option<usize>,
 ) -> Result<Vec<FileNode>, String> {
-    tauri::async_runtime::spawn_blocking(move || match max_depth {
+    crate::panic_guard::run_guarded_blocking("list_directory", move || match max_depth {
         None => do_list_directory(&path),
         Some(depth) => do_list_directory_with_depth(&path, Some(depth)),
     })
     .await
-    .map_err(|e| format!("list_directory blocking task join error: {e}"))?
 }
 
 fn inspect_tree_entry(
@@ -839,26 +835,27 @@ pub async fn copy_file(
     exclusive: Option<bool>,
 ) -> Result<(), String> {
     let ex = exclusive.unwrap_or(false);
-    tauri::async_runtime::spawn_blocking(move || do_copy_file(&source, &destination, ex))
-        .await
-        .map_err(|e| format!("copy_file blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("copy_file", move || {
+        do_copy_file(&source, &destination, ex)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn copy_directory(source: String, destination: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || do_copy_directory(&source, &destination))
-        .await
-        .map_err(|e| format!("copy_directory blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("copy_directory", move || {
+        do_copy_directory(&source, &destination)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn delete_file(path: String, expected_content: Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || match expected_content {
+    crate::panic_guard::run_guarded_blocking("delete_file", move || match expected_content {
         None => do_delete_file(&path),
         Some(expected) => do_delete_file_if_unchanged(&path, &expected),
     })
     .await
-    .map_err(|e| format!("delete_file blocking task join error: {e}"))?
 }
 
 /// Find wiki pages that reference a given source file name.
@@ -868,11 +865,10 @@ pub async fn find_related_wiki_pages(
     project_path: String,
     source_name: String,
 ) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    crate::panic_guard::run_guarded_blocking("find_related_wiki_pages", move || {
         do_find_related_wiki_pages(&project_path, &source_name)
     })
     .await
-    .map_err(|e| format!("find_related_wiki_pages blocking task join error: {e}"))?
 }
 
 /// Core logic for `create_directory`, callable from both Tauri commands and Axum handlers.
@@ -890,9 +886,8 @@ pub fn do_create_directory(path: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn create_directory(path: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || do_create_directory(&path))
+    crate::panic_guard::run_guarded_blocking("create_directory", move || do_create_directory(&path))
         .await
-        .map_err(|e| format!("create_directory blocking task join error: {e}"))?
 }
 
 /// Read any file as base64 + a guessed mime type. Used by the
@@ -979,9 +974,10 @@ pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
 
 #[tauri::command]
 pub async fn read_file_as_base64(path: String) -> Result<FileBase64, String> {
-    tauri::async_runtime::spawn_blocking(move || do_read_file_as_base64(&path))
-        .await
-        .map_err(|e| format!("read_file_as_base64 blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("read_file_as_base64", move || {
+        do_read_file_as_base64(&path)
+    })
+    .await
 }
 
 /// Core logic for `file_exists`, callable from both Tauri commands and Axum handlers.
@@ -1000,9 +996,7 @@ pub fn do_file_exists(path: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn file_exists(path: String) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || do_file_exists(&path))
-        .await
-        .map_err(|e| format!("file_exists blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("file_exists", move || do_file_exists(&path)).await
 }
 
 /// Core logic for `path_is_directory`, callable from both Tauri commands and Axum handlers.
@@ -1029,9 +1023,10 @@ pub fn do_path_is_directory(path: &str) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn path_is_directory(path: String) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || do_path_is_directory(&path))
-        .await
-        .map_err(|e| format!("path_is_directory blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("path_is_directory", move || {
+        do_path_is_directory(&path)
+    })
+    .await
 }
 
 /// Core logic for `get_file_modified_time`, callable from both Tauri commands and Axum handlers.
@@ -1056,9 +1051,10 @@ pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn get_file_modified_time(path: String) -> Result<u64, String> {
-    tauri::async_runtime::spawn_blocking(move || do_get_file_modified_time(&path))
-        .await
-        .map_err(|e| format!("get_file_modified_time blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("get_file_modified_time", move || {
+        do_get_file_modified_time(&path)
+    })
+    .await
 }
 
 /// Core logic for `get_file_size`, callable from both Tauri commands and Axum handlers.
@@ -1076,9 +1072,7 @@ pub fn do_get_file_size(path: &str) -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn get_file_size(path: String) -> Result<u64, String> {
-    tauri::async_runtime::spawn_blocking(move || do_get_file_size(&path))
-        .await
-        .map_err(|e| format!("get_file_size blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("get_file_size", move || do_get_file_size(&path)).await
 }
 
 /// Core logic for `get_file_md5`, callable from both Tauri commands and Axum handlers.
@@ -1110,9 +1104,7 @@ pub fn do_get_file_md5(path: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn get_file_md5(path: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || do_get_file_md5(&path))
-        .await
-        .map_err(|e| format!("get_file_md5 blocking task join error: {e}"))?
+    crate::panic_guard::run_guarded_blocking("get_file_md5", move || do_get_file_md5(&path)).await
 }
 
 /// 打开系统原生文件/目录选择对话框，并在返回前授予精确 `FsScope` 权限（文件只读、目录子树读写）。
@@ -1148,11 +1140,10 @@ mod tests;
 /// Core logic for `get_executable_dir`, callable from both Tauri commands and Axum handlers.
 pub fn do_get_executable_dir() -> Result<String, String> {
     run_guarded("get_executable_dir", || {
-        let exe =
-            std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;
+        let exe = std::env::current_exe().ctx("Failed to get executable path")?;
         let dir = exe
             .parent()
-            .ok_or_else(|| "Failed to get executable directory".to_string())?;
+            .ok_or_msg("Failed to get executable directory")?;
         Ok(dir.to_string_lossy().into_owned())
     })
 }

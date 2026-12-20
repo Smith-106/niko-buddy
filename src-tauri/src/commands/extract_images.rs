@@ -967,19 +967,16 @@ pub async fn extract_and_save_pdf_images_cmd(
     rel_to: String,
 ) -> Result<Vec<SavedImage>, String> {
     let app_for_emit = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("extract_and_save_pdf_images", || {
-            extract_and_save_pdf_images(
-                Some(&app_for_emit),
-                &source_path,
-                Path::new(&dest_dir),
-                Path::new(&rel_to),
-                &ExtractOptions::default(),
-            )
-        })
+    crate::panic_guard::run_guarded_blocking("extract_and_save_pdf_images", move || {
+        extract_and_save_pdf_images(
+            Some(&app_for_emit),
+            &source_path,
+            Path::new(&dest_dir),
+            Path::new(&rel_to),
+            &ExtractOptions::default(),
+        )
     })
     .await
-    .map_err(|e| format!("extract_and_save_pdf_images blocking task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -990,19 +987,16 @@ pub async fn extract_and_save_office_images_cmd(
     rel_to: String,
 ) -> Result<Vec<SavedImage>, String> {
     let app_for_emit = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("extract_and_save_office_images", || {
-            extract_and_save_office_images(
-                Some(&app_for_emit),
-                &source_path,
-                Path::new(&dest_dir),
-                Path::new(&rel_to),
-                &ExtractOptions::default(),
-            )
-        })
+    crate::panic_guard::run_guarded_blocking("extract_and_save_office_images", move || {
+        extract_and_save_office_images(
+            Some(&app_for_emit),
+            &source_path,
+            Path::new(&dest_dir),
+            Path::new(&rel_to),
+            &ExtractOptions::default(),
+        )
     })
     .await
-    .map_err(|e| format!("extract_and_save_office_images blocking task join error: {e}"))?
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

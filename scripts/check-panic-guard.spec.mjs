@@ -175,6 +175,42 @@ describe("check-panic-guard pre-guard gate (R9-A04)", () => {
     expect(inspectPreGuardPrefix('{ fn helper<T: ?Sized>(_: &T) {} run_guarded("a", || Ok(())) }', 33)).toEqual([])
   })
 
+  it("accepts run_guarded_blocking and still rejects pre-guard calls before it", () => {
+    const res = validatePanicGuardCoverage({
+      handlerNames: ["cmd_blocking_ok", "cmd_blocking_bad_unlock", "cmd_blocking_bad_early"],
+      rustEntries: [
+        {
+          relPath: "src-tauri/src/commands/blk.rs",
+          content: [
+            "#[tauri::command]",
+            "pub async fn cmd_blocking_ok() -> Result<(), String> {",
+            '  crate::panic_guard::run_guarded_blocking("cmd_blocking_ok", move || Ok(())).await',
+            "}",
+            "#[tauri::command]",
+            "pub async fn cmd_blocking_bad_unlock() -> Result<(), String> {",
+            "  crate::app_lock::require_unlocked_async().await?;",
+            '  crate::panic_guard::run_guarded_blocking("cmd_blocking_bad_unlock", move || Ok(())).await',
+            "}",
+            "#[tauri::command]",
+            "pub async fn cmd_blocking_bad_early(flag: bool) -> Result<(), String> {",
+            '  if flag { return Err("no".into()); }',
+            '  crate::panic_guard::run_guarded_blocking("cmd_blocking_bad_early", move || Ok(())).await',
+            "}",
+          ].join("\n"),
+        },
+      ],
+    })
+    expect(res.ok).toBe(false)
+    expect(res.summary.directGuarded).toBe(1)
+    expect(res.summary.preGuardIssues).toBe(2)
+    expect(res.details.find((d) => d.includes("cmd_blocking_bad_unlock"))).toContain(
+      "require_unlocked_async",
+    )
+    expect(res.details.find((d) => d.includes("cmd_blocking_bad_early"))).toContain(
+      "early-return(return)",
+    )
+  })
+
   it("rejects delegated helpers with pre-guard calls or delegation depth > 2", () => {
     const res = validatePanicGuardCoverage({
       handlerNames: ["cmd_bad_helper", "cmd_deep_chain"],

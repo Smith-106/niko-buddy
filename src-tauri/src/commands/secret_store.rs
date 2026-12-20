@@ -488,17 +488,12 @@ where
     B: SecretBackend + 'static,
     F: FnOnce() -> B + Send + 'static,
 {
-    match tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("secret_available", || {
-            let backend = make_backend();
-            Ok(available_with(&backend))
-        })
+    crate::panic_guard::run_guarded_blocking("secret_available", move || {
+        let backend = make_backend();
+        Ok(available_with(&backend))
     })
     .await
-    {
-        Ok(Ok(available)) => available,
-        Ok(Err(_)) | Err(_) => false,
-    }
+    .unwrap_or(false)
 }
 
 // ── Tauri commands ─────────────────────────────────────────────────────────
@@ -515,13 +510,10 @@ pub async fn secret_put(
 ) -> Result<String, String> {
     crate::panic_guard::run_guarded_async("secret_put", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("secret_put", || {
-                put_with(&default_backend(), &service, &account, &secret)
-            })
+        crate::panic_guard::run_guarded_blocking("secret_put", move || {
+            put_with(&default_backend(), &service, &account, &secret)
         })
         .await
-        .map_err(|e| format!("[secret_store] secret_put blocking task join error: {e}"))?
     })
     .await
 }
@@ -531,13 +523,10 @@ pub async fn secret_put(
 pub async fn secret_delete(service: String, account: String) -> Result<bool, String> {
     crate::panic_guard::run_guarded_async("secret_delete", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("secret_delete", || {
-                delete_with(&default_backend(), &service, &account)
-            })
+        crate::panic_guard::run_guarded_blocking("secret_delete", move || {
+            delete_with(&default_backend(), &service, &account)
         })
         .await
-        .map_err(|e| format!("[secret_store] secret_delete blocking task join error: {e}"))?
     })
     .await
 }

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::err_ctx::{lock_recover, rwlock_read_recover, rwlock_write_recover};
+
 // M9-2：目标策略纯层已剥离至 `agent_gate_policy.rs`——file_sync_watch 模式：新文件 + 原文件回引，外部 import 面零变化。
 pub(crate) use crate::agent_gate_policy::{
     append_audit, append_audit_batch, audit_dir_path, effective_decision, fingerprint, halt_path,
@@ -302,16 +304,12 @@ struct CleanHaltProbeCache {
 static CLEAN_HALT_PROBE_CACHE: Mutex<Option<CleanHaltProbeCache>> = Mutex::new(None);
 
 fn invalidate_clean_halt_probe_cache() {
-    let mut cache = CLEAN_HALT_PROBE_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock_recover(&CLEAN_HALT_PROBE_CACHE);
     *cache = None;
 }
 
 fn record_clean_halt_probe(root: PathBuf, epoch: u64) {
-    let mut cache = CLEAN_HALT_PROBE_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock_recover(&CLEAN_HALT_PROBE_CACHE);
     *cache = Some(CleanHaltProbeCache {
         root,
         epoch,
@@ -320,9 +318,7 @@ fn record_clean_halt_probe(root: PathBuf, epoch: u64) {
 }
 
 fn has_fresh_clean_halt_probe(root: &Path, epoch: u64) -> bool {
-    let cache = CLEAN_HALT_PROBE_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let cache = lock_recover(&CLEAN_HALT_PROBE_CACHE);
     cache.as_ref().is_some_and(|entry| {
         entry.epoch == epoch
             && entry.root == root
@@ -344,7 +340,7 @@ pub fn set_gate_project_root(dir: PathBuf) {
     let cache = build_active_root_cache(&dir);
     let disk_halt = read_halt_from_disk(&dir);
     let (switched_root, epoch, is_clean, probe_root) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         let same_root = g
             .root_canon
             .as_deref()
@@ -366,7 +362,7 @@ pub fn set_gate_project_root(dir: PathBuf) {
         let is_clean = g.halt.is_none();
         HALTED_HINT.store(!is_clean, Ordering::Release);
         let active_raw = g.root.clone().unwrap_or_else(|| dir.clone());
-        let mut active = ACTIVE_ROOT.write().unwrap_or_else(|e| e.into_inner());
+        let mut active = rwlock_write_recover(&ACTIVE_ROOT);
         if !same_root || active.is_none() {
             *active = Some(cache);
         }
@@ -389,17 +385,12 @@ pub fn set_gate_project_root(dir: PathBuf) {
 
 /// 返回当前绑定到 `agent_gate` 的活动项目根路径缓存（`RwLock` 读路径，不争抢 `GATE` Mutex）。
 pub(crate) fn active_gate_project_root_cached() -> Option<ActiveRootCache> {
-    ACTIVE_ROOT
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    rwlock_read_recover(&ACTIVE_ROOT).clone()
 }
 
 /// 返回当前绑定到 `agent_gate` 的活动项目根路径（只读快照，不争抢 `GATE` Mutex）。
 pub(crate) fn active_gate_project_root() -> Option<PathBuf> {
-    ACTIVE_ROOT
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
+    rwlock_read_recover(&ACTIVE_ROOT)
         .as_ref()
         .map(|cache| cache.raw.as_ref().clone())
 }
@@ -500,7 +491,7 @@ fn apply_disk_halt_probe(g: &mut GateState, probe: Option<(PathBuf, u64, Option<
 }
 
 fn persist_halt_to_disk(root: &Path, rec: &HaltRecord, expected_epoch: u64) {
-    let _io_guard = HALT_FILE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _io_guard = lock_recover(&HALT_FILE_IO_LOCK);
     if HALT_EPOCH.load(Ordering::Acquire) != expected_epoch {
         return;
     }
@@ -551,7 +542,7 @@ fn record_event(
 /// C13 循环检测入口；返回是否已处于熔断态。
 pub fn detect_tool_loop(key: &str, now_ms: u64) -> bool {
     let persist = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         if g.halt.is_some() {
             return true;
         }
@@ -589,7 +580,7 @@ fn build_audit_record(
 /// 到期未响应的请求一律判为拒绝；返回本次被拒的请求 id。
 pub fn sweep_timeouts_impl(now: u64) -> Vec<String> {
     let (root, expired, audits) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         let mut audits = Vec::new();
         let expired = sweep_timeouts(&mut g, now, &mut audits);
         (g.root.clone(), expired, audits)
@@ -741,7 +732,7 @@ pub fn gate_authorize(op: &str, target: &str, actor: GateActor) -> GateOutcome {
     let now = now_ms();
     let disk_probe = probe_disk_halt_outside_lock(should_bypass_clean_halt_ttl(op, target));
     let (root, audits, halt_persist, result) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         apply_disk_halt_probe(&mut g, disk_probe);
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
@@ -770,7 +761,7 @@ fn ct_eq_sha256(a: &[u8; 32], b: &[u8; 32]) -> bool {
 /// 超出 [`MAX_ROLLBACK_TICKETS`] 时淘汰最早过期的条目。
 pub(crate) fn register_creation_rollback_ticket(canonical_key: &str, content_sha256: [u8; 32]) {
     let now = now_ms();
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock_recover(state());
     g.rollback_tickets.retain(|_, t| t.expires_at_ms > now);
     g.rollback_tickets.remove(canonical_key);
     while g.rollback_tickets.len() >= MAX_ROLLBACK_TICKETS {
@@ -795,7 +786,7 @@ pub(crate) fn register_creation_rollback_ticket(canonical_key: &str, content_sha
 
 /// 后续写入覆盖同一物理文件时立即吊销其新建回滚凭据。
 pub(crate) fn invalidate_rollback_ticket(canonical_key: &str) {
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock_recover(state());
     g.rollback_tickets.remove(canonical_key);
 }
 
@@ -811,7 +802,7 @@ pub(crate) fn gate_authorize_rollback_delete(
     let now = now_ms();
     let disk_probe = probe_disk_halt_outside_lock(true);
     let (root, audits, early_outcome) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         apply_disk_halt_probe(&mut g, disk_probe);
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
@@ -885,7 +876,7 @@ pub fn classify_impl(op: &str, target: &str, actor: GateActor) -> GateOutcome {
     let now = now_ms();
     let disk_probe = probe_disk_halt_outside_lock(should_bypass_clean_halt_ttl(op, target));
     let (root, audits, result) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         apply_disk_halt_probe(&mut g, disk_probe);
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
@@ -914,7 +905,7 @@ pub fn classify_impl(op: &str, target: &str, actor: GateActor) -> GateOutcome {
 pub fn pending_impl() -> Vec<PendingGate> {
     let now = now_ms();
     let (root, audits, pending) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
         (
@@ -929,7 +920,7 @@ pub fn pending_impl() -> Vec<PendingGate> {
 
 pub fn loop_state_impl() -> LoopState {
     let disk_probe = probe_disk_halt_outside_lock(true);
-    let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock_recover(state());
     apply_disk_halt_probe(&mut g, disk_probe);
     match g.halt.clone() {
         Some(h) => LoopState {
@@ -954,7 +945,7 @@ fn resume_after_halt_impl(
     // 先在锁内验证熔断态与 request_id 并推进 HALT_EPOCH 阻断在途旧 epoch 的 persist_halt_to_disk 回写，
     // 同时保持内存熔断态（fail-closed）直至磁盘标记确认清除。
     let (root, pre_audits, halt_to_clear) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         apply_disk_halt_probe(&mut g, disk_probe);
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
@@ -978,7 +969,7 @@ fn resume_after_halt_impl(
     append_audit_batch(root.as_deref(), &pre_audits);
 
     if let Some(root_dir) = root.as_deref() {
-        let _io_guard = HALT_FILE_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _io_guard = lock_recover(&HALT_FILE_IO_LOCK);
         let path = halt_path(root_dir);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
@@ -994,7 +985,7 @@ fn resume_after_halt_impl(
     }
 
     let cleared_root = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         let Some(current_halt) = g.halt.as_ref() else {
             return Err("no halted loop to resume".to_string());
         };
@@ -1046,7 +1037,7 @@ pub fn resolve_impl(
     }
 
     let (root, audits, result) = {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         apply_disk_halt_probe(&mut g, disk_probe);
         let mut audits = Vec::new();
         let _ = sweep_timeouts(&mut g, now, &mut audits);
@@ -1135,9 +1126,10 @@ pub async fn confirm_gate_classify(
             .as_deref()
             .map(GateActor::parse)
             .unwrap_or(GateActor::Agent);
-        tokio::task::spawn_blocking(move || classify_impl(&op, &target, actor).decision)
-            .await
-            .map_err(|e| format!("confirm_gate_classify blocking task failed: {e}"))
+        crate::panic_guard::run_guarded_blocking("confirm_gate_classify", move || {
+            Ok(classify_impl(&op, &target, actor).decision)
+        })
+        .await
     })
     .await
 }
@@ -1146,9 +1138,8 @@ pub async fn confirm_gate_classify(
 pub async fn confirm_gate_pending() -> Result<Vec<PendingGate>, String> {
     crate::panic_guard::run_guarded_async("confirm_gate_pending", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tokio::task::spawn_blocking(pending_impl)
+        crate::panic_guard::run_guarded_blocking("confirm_gate_pending", || Ok(pending_impl()))
             .await
-            .map_err(|e| format!("confirm_gate_pending blocking task failed: {e}"))
     })
     .await
 }
@@ -1162,9 +1153,10 @@ pub async fn confirm_gate_resolve(
     crate::panic_guard::run_guarded_async("confirm_gate_resolve", async move {
         crate::app_lock::require_unlocked_async().await?;
         let note = note.unwrap_or_default();
-        tokio::task::spawn_blocking(move || resolve_impl(&request_id, decision, &note))
-            .await
-            .map_err(|e| format!("confirm_gate_resolve blocking task failed: {e}"))?
+        crate::panic_guard::run_guarded_blocking("confirm_gate_resolve", move || {
+            resolve_impl(&request_id, decision, &note)
+        })
+        .await
     })
     .await
 }
@@ -1173,9 +1165,11 @@ pub async fn confirm_gate_resolve(
 pub async fn confirm_gate_loop_state() -> Result<LoopState, String> {
     crate::panic_guard::run_guarded_async("confirm_gate_loop_state", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tokio::task::spawn_blocking(loop_state_impl)
-            .await
-            .map_err(|e| format!("confirm_gate_loop_state blocking task failed: {e}"))
+        crate::panic_guard::run_guarded_blocking(
+            "confirm_gate_loop_state",
+            || Ok(loop_state_impl()),
+        )
+        .await
     })
     .await
 }
@@ -1185,7 +1179,7 @@ pub fn __reset_state_for_test() {
     let root = active_gate_project_root();
     let disk_halt = root.as_deref().and_then(read_halt_from_disk);
     {
-        let mut g = state().lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_recover(state());
         let preserved_root = g.root.clone();
         let preserved_root_canon = g.root_canon.clone();
         *g = GateState::empty();

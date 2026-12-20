@@ -35,9 +35,7 @@ fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> String {
 }
 
 fn record_panic_summary(summary: String) {
-    let mut guard = recent_panics_store()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = crate::err_ctx::lock_recover(recent_panics_store());
     if guard.len() >= MAX_RECENT_PANICS {
         guard.pop_front();
     }
@@ -46,9 +44,7 @@ fn record_panic_summary(summary: String) {
 
 /// Returns recent panic summaries recorded by the global panic hook or command guards.
 pub fn recent_panic_summaries() -> Vec<String> {
-    let guard = recent_panics_store()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = crate::err_ctx::lock_recover(recent_panics_store());
     guard.iter().cloned().collect()
 }
 
@@ -106,6 +102,26 @@ where
         Ok(r) => r,
         Err(payload) => Err(report(label, payload)),
     }
+}
+
+fn map_blocking_join_result<T, E: std::fmt::Display>(
+    label: &str,
+    res: Result<Result<T, String>, E>,
+) -> Result<T, String> {
+    match res {
+        Ok(r) => r,
+        Err(e) => Err(format!("Task join error in {label}: {e}")),
+    }
+}
+
+/// Run a blocking command body on Tauri's blocking pool with panic catching and unified join-error mapping.
+pub async fn run_guarded_blocking<T, F>(label: &'static str, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let res = tauri::async_runtime::spawn_blocking(move || run_guarded(label, f)).await;
+    map_blocking_join_result(label, res)
 }
 
 fn report(label: &str, payload: Box<dyn Any + Send>) -> String {
@@ -219,5 +235,37 @@ mod tests {
         assert!(summaries.iter().any(|s| s.contains("[panic_hook]")
             && s.contains("hook-captured")
             && !s.contains("sk-proj-9876543210abcdef")));
+    }
+
+    #[tokio::test]
+    async fn blocking_handles_ok_err_and_panic_with_redaction() {
+        assert_eq!(run_guarded_blocking("blk_ok", || Ok(11)).await, Ok(11));
+        assert_eq!(
+            run_guarded_blocking::<i32, _>("blk_err", || Err("bad".to_string())).await,
+            Err("bad".to_string())
+        );
+        let err = run_guarded_blocking::<(), _>("blk_panic", || {
+            panic!("boom with sk-proj-1234567890abcdef");
+        })
+        .await
+        .expect_err("blocking panic must become Err");
+        assert!(err.contains("Internal error in blk_panic"), "got: {err}");
+        assert!(
+            !err.contains("sk-proj-1234567890abcdef"),
+            "secret leaked: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn map_blocking_join_result_handles_aborted_task() {
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok::<i32, String>(1)
+        });
+        handle.abort();
+        let join_res = handle.await;
+        let err = map_blocking_join_result("aborted_cmd", join_res)
+            .expect_err("aborted task should map to Err");
+        assert!(err.contains("Task join error in aborted_cmd"), "got: {err}");
     }
 }

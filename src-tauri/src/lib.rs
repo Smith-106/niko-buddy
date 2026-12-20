@@ -5,6 +5,7 @@ pub mod batch_replace;
 pub mod canon;
 pub mod commands;
 pub mod credential_vault;
+pub(crate) mod err_ctx;
 pub(crate) mod fs_scope;
 pub(crate) mod fs_scope_path;
 pub mod mcp_remote;
@@ -687,6 +688,10 @@ pub fn run() {
         .unwrap_or_else(exit_on_build_error)
         .run(handle_run_event);
 }
+
+#[cfg(test)]
+#[path = "tauri_test_harness_tests.rs"]
+pub(crate) mod tauri_test_harness;
 
 #[cfg(test)]
 mod log_filter_tests {

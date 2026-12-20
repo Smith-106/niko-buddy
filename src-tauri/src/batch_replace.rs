@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_gate::{self, GateActor};
+use crate::err_ctx::ResultCtxExt;
 
 static BATCH_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -459,7 +460,7 @@ fn mark_projection_status(
         ));
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(parent).ctx_str()?;
     }
     let mut value: serde_json::Value = match std::fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str(&raw)
@@ -483,7 +484,7 @@ fn mark_projection_status(
         "replacements": replacements,
         "reason": "batch replace committed",
     });
-    let body = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string_pretty(&value).ctx_str()?;
     crate::commands::fs::write_atomic_physical_bytes(&path, format!("{body}\n").as_bytes())
 }
 
@@ -491,7 +492,6 @@ fn mark_projection_status(
 
 pub mod api {
     use super::*;
-    use crate::panic_guard::run_guarded;
 
     #[tauri::command]
     pub async fn batch_replace_preview(
@@ -502,14 +502,11 @@ pub mod api {
         crate::panic_guard::run_guarded_async("batch_replace_preview", async move {
             crate::app_lock::require_unlocked_async().await?;
             crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-            tauri::async_runtime::spawn_blocking(move || {
-                run_guarded("batch_replace_preview", || {
-                    super::batch_replace_preview(Path::new(&project_path), &files, &rule)
-                        .map_err(|e| e.to_string())
-                })
+            crate::panic_guard::run_guarded_blocking("batch_replace_preview", move || {
+                super::batch_replace_preview(Path::new(&project_path), &files, &rule)
+                    .map_err(|e| e.to_string())
             })
             .await
-            .map_err(|e| format!("batch_replace_preview blocking task join error: {e}"))?
         })
         .await
     }
@@ -523,19 +520,16 @@ pub mod api {
         crate::panic_guard::run_guarded_async("batch_replace_apply", async move {
             crate::app_lock::require_unlocked_async().await?;
             crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-            tauri::async_runtime::spawn_blocking(move || {
-                run_guarded("batch_replace_apply", || {
-                    super::batch_replace_apply(
-                        Path::new(&project_path),
-                        &files,
-                        &rule,
-                        GateActor::Agent,
-                    )
-                    .map_err(|e| e.to_string())
-                })
+            crate::panic_guard::run_guarded_blocking("batch_replace_apply", move || {
+                super::batch_replace_apply(
+                    Path::new(&project_path),
+                    &files,
+                    &rule,
+                    GateActor::Agent,
+                )
+                .map_err(|e| e.to_string())
             })
             .await
-            .map_err(|e| format!("batch_replace_apply blocking task join error: {e}"))?
         })
         .await
     }

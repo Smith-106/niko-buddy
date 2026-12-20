@@ -14,7 +14,7 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::commands::fs::resolve_project_storage_path;
-use crate::panic_guard::{run_guarded, run_guarded_async};
+use crate::panic_guard::{run_guarded_async, run_guarded_blocking};
 use crate::types::wiki::WikiProject;
 
 // ── Directory name constants ────────────────────────────────────────────────
@@ -38,13 +38,10 @@ pub async fn create_project(
 ) -> Result<WikiProject, String> {
     run_guarded_async("create_project", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("create_project", || {
-                create_project_with_optional_app(Some(&app), name, path)
-            })
+        run_guarded_blocking("create_project", move || {
+            create_project_with_optional_app(Some(&app), name, path)
         })
         .await
-        .map_err(|e| format!("create_project blocking task join error: {e}"))?
     })
     .await
 }
@@ -53,11 +50,7 @@ pub async fn create_project(
 pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, String> {
     run_guarded_async("open_project", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("open_project", || open_project_impl(&app, &path))
-        })
-        .await
-        .map_err(|e| format!("open_project blocking task join error: {e}"))?
+        run_guarded_blocking("open_project", move || open_project_impl(&app, &path)).await
     })
     .await
 }
@@ -66,13 +59,10 @@ pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, S
 pub async fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
     run_guarded_async("open_project_folder", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("open_project_folder", || {
-                open_project_folder_impl(&app, &path)
-            })
+        run_guarded_blocking("open_project_folder", move || {
+            open_project_folder_impl(&app, &path)
         })
         .await
-        .map_err(|e| format!("open_project_folder blocking task join error: {e}"))?
     })
     .await
 }
@@ -81,13 +71,10 @@ pub async fn open_project_folder(app: AppHandle, path: String) -> Result<(), Str
 pub async fn open_file_location(app: AppHandle, path: String) -> Result<(), String> {
     run_guarded_async("open_file_location", async move {
         crate::app_lock::require_unlocked_async().await?;
-        tauri::async_runtime::spawn_blocking(move || {
-            run_guarded("open_file_location", || {
-                open_file_location_impl(&app, &path)
-            })
+        run_guarded_blocking("open_file_location", move || {
+            open_file_location_impl(&app, &path)
         })
         .await
-        .map_err(|e| format!("open_file_location blocking task join error: {e}"))?
     })
     .await
 }

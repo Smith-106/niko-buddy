@@ -118,6 +118,7 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
 # never enters the release binary (consistent with blueprint §9.4).
 proptest = "1"
 quick-xml = "0.42"
+tauri = { version = "2", features = ["test"] }
 
 # windows 链仅 Windows 目标编译：windows-core::imp::IMarshal 仅在
 # cfg(windows) 下存在，非 Windows 平台编译 windows-future 必炸 E0425。

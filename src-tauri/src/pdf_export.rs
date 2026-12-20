@@ -871,20 +871,17 @@ pub mod api {
             .map_err(|e| e.to_string())?;
             crate::fs_scope::assert_path(&safe_target, crate::fs_scope::Access::Write)?;
 
-            tauri::async_runtime::spawn_blocking(move || {
-                crate::panic_guard::run_guarded("export_pdf", || {
-                    let request = PdfExportRequest {
-                        project_root: PathBuf::from(&project_path),
-                        target: safe_target.to_string_lossy().to_string(),
-                        title,
-                        paragraphs,
-                        font_path: None,
-                    };
-                    super::export_pdf(&request).map_err(|e| e.to_string())
-                })
+            crate::panic_guard::run_guarded_blocking("export_pdf", move || {
+                let request = PdfExportRequest {
+                    project_root: PathBuf::from(&project_path),
+                    target: safe_target.to_string_lossy().to_string(),
+                    title,
+                    paragraphs,
+                    font_path: None,
+                };
+                super::export_pdf(&request).map_err(|e| e.to_string())
             })
             .await
-            .map_err(|e| format!("export_pdf blocking task join error: {e}"))?
         })
         .await
     }

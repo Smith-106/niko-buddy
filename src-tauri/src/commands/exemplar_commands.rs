@@ -167,13 +167,10 @@ pub async fn mark_style_exemplar(
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         let pp = project_path.clone();
         let mk = mark.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mark_style_exemplar", || {
-                do_mark_style_exemplar(&pp, &mk)
-            })
+        crate::panic_guard::run_guarded_blocking("mark_style_exemplar", move || {
+            do_mark_style_exemplar(&pp, &mk)
         })
         .await
-        .map_err(|e| format!("mark_style_exemplar blocking task join error: {e}"))?
     })
     .await
 }
@@ -197,11 +194,10 @@ pub async fn load_style_exemplars(
     crate::panic_guard::run_guarded_async("load_style_exemplars", async move {
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         let pp = project_path.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("load_style_exemplars", || do_load_style_exemplars(&pp))
+        crate::panic_guard::run_guarded_blocking("load_style_exemplars", move || {
+            do_load_style_exemplars(&pp)
         })
         .await
-        .map_err(|e| format!("load_style_exemplars blocking task join error: {e}"))?
     })
     .await
 }
@@ -251,13 +247,10 @@ pub async fn delete_style_exemplar(
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         let pp = project_path.clone();
         let id = exemplar_id.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("delete_style_exemplar", || {
-                do_delete_style_exemplar(&pp, &id)
-            })
+        crate::panic_guard::run_guarded_blocking("delete_style_exemplar", move || {
+            do_delete_style_exemplar(&pp, &id)
         })
         .await
-        .map_err(|e| format!("delete_style_exemplar blocking task join error: {e}"))?
     })
     .await
 }

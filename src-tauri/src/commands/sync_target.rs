@@ -215,9 +215,10 @@ pub async fn push_configured(
     timestamp: &str,
 ) -> Result<SyncPushResult, String> {
     let project_owned = project_path.to_path_buf();
-    let file = tokio::task::spawn_blocking(move || open_target_file(&project_owned))
-        .await
-        .map_err(|e| format!("[sync_target] open target config task join error: {e}"))??;
+    let file = crate::panic_guard::run_guarded_blocking("sync_push_open_target", move || {
+        open_target_file(&project_owned)
+    })
+    .await?;
     let target = build_target(&file, project_path)?;
     if let ConfiguredTarget::Local(ref local_target) = target {
         assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Write)?;
@@ -233,9 +234,10 @@ pub async fn pull_configured(
     timestamp: &str,
 ) -> Result<SyncPullResult, String> {
     let project_owned = project_path.to_path_buf();
-    let file = tokio::task::spawn_blocking(move || open_target_file(&project_owned))
-        .await
-        .map_err(|e| format!("[sync_target] open target config task join error: {e}"))??;
+    let file = crate::panic_guard::run_guarded_blocking("sync_pull_open_target", move || {
+        open_target_file(&project_owned)
+    })
+    .await?;
     let target = build_target(&file, project_path)?;
     if let ConfiguredTarget::Local(ref local_target) = target {
         assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Read)?;
@@ -309,13 +311,10 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
             let local_root = validate_local_config(local, &config.credential_ref)?;
             assert_local_target_scope(&local_root, crate::fs_scope::Access::Write)?;
         }
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_configure", || {
-                save_config_file(Path::new(&project_path), &config)
-            })
+        crate::panic_guard::run_guarded_blocking("sync_configure", move || {
+            save_config_file(Path::new(&project_path), &config)
         })
         .await
-        .map_err(|e| format!("[sync_target] sync_configure blocking task join error: {e}"))?
     })
     .await
 }
@@ -335,13 +334,10 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
     crate::panic_guard::run_guarded_async("sync_config_read", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_config_read", || {
-                load_config_file(Path::new(&project_path))
-            })
+        crate::panic_guard::run_guarded_blocking("sync_config_read", move || {
+            load_config_file(Path::new(&project_path))
         })
         .await
-        .map_err(|e| format!("[sync_target] sync_config_read blocking task join error: {e}"))?
     })
     .await
 }
@@ -353,8 +349,8 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         let project_for_load = PathBuf::from(&project_path);
-        let (file_opt, credential_available) = tokio::task::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_test", || {
+        let (file_opt, credential_available) =
+            crate::panic_guard::run_guarded_blocking("sync_test", move || {
                 let file = load_config_file(&project_for_load)?;
                 let cred_ok = if file.is_some() {
                     store_status_sync() && is_available_sync()
@@ -363,9 +359,7 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
                 };
                 Ok((file, cred_ok))
             })
-        })
-        .await
-        .map_err(|e| format!("[sync_target] sync_test blocking task join error: {e}"))??;
+            .await?;
 
         let Some(file) = file_opt else {
             return Ok(SyncTestResult {
@@ -426,11 +420,10 @@ pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
     crate::panic_guard::run_guarded_async("sync_status", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_status", || status_impl(Path::new(&project_path)))
+        crate::panic_guard::run_guarded_blocking("sync_status", move || {
+            status_impl(Path::new(&project_path))
         })
         .await
-        .map_err(|e| format!("[sync_target] sync_status blocking task join error: {e}"))?
     })
     .await
 }
@@ -489,7 +482,7 @@ pub async fn push_impl<T: SyncTarget>(
     }
     let project_for_check = project_path.to_path_buf();
     let artifact_for_check = artifact_path.to_path_buf();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
+    crate::panic_guard::run_guarded_blocking("sync_push_inspect_artifact", move || -> Result<(), String> {
         let meta = fs::symlink_metadata(&artifact_for_check).map_err(|_| {
             format!(
                 "[sync_target] export artifact not found: {} (run an export first)",
@@ -524,8 +517,7 @@ pub async fn push_impl<T: SyncTarget>(
         assert_artifact_outside_protected_data_zone(&artifact_for_check)?;
         Ok(())
     })
-    .await
-    .map_err(|e| format!("[sync_target] inspect artifact task join error: {e}"))??;
+    .await?;
 
     let manifest_id = artifact_path
         .file_stem()
@@ -1079,13 +1071,10 @@ pub async fn sync_conflicts(project_path: String) -> Result<Vec<SyncConflict>, S
     crate::panic_guard::run_guarded_async("sync_conflicts", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_conflicts", || {
-                conflicts_impl(Path::new(&project_path))
-            })
+        crate::panic_guard::run_guarded_blocking("sync_conflicts", move || {
+            conflicts_impl(Path::new(&project_path))
         })
         .await
-        .map_err(|e| format!("[sync_target] sync_conflicts blocking task join error: {e}"))?
     })
     .await
 }
@@ -1104,13 +1093,10 @@ pub async fn sync_batches(project_path: String) -> Result<Vec<SyncBatch>, String
     crate::panic_guard::run_guarded_async("sync_batches", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_batches", || {
-                batches_impl(Path::new(&project_path), BATCH_DETAIL_LIMIT)
-            })
+        crate::panic_guard::run_guarded_blocking("sync_batches", move || {
+            batches_impl(Path::new(&project_path), BATCH_DETAIL_LIMIT)
         })
         .await
-        .map_err(|e| format!("[sync_target] sync_batches blocking task join error: {e}"))?
     })
     .await
 }
@@ -1135,25 +1121,20 @@ pub async fn sync_apply_per_item_decision(
     crate::panic_guard::run_guarded_async("sync_apply_per_item_decision", async move {
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("sync_apply_per_item_decision", || {
-                apply_item_decisions_impl(
-                    Path::new(&project_path),
-                    &manifest_id,
-                    revision,
-                    &direction,
-                    &ts,
-                    &device_id,
-                    &actor,
-                    &items,
-                    &now_ts(),
-                )
-            })
+        crate::panic_guard::run_guarded_blocking("sync_apply_per_item_decision", move || {
+            apply_item_decisions_impl(
+                Path::new(&project_path),
+                &manifest_id,
+                revision,
+                &direction,
+                &ts,
+                &device_id,
+                &actor,
+                &items,
+                &now_ts(),
+            )
         })
         .await
-        .map_err(|e| {
-            format!("[sync_target] sync_apply_per_item_decision blocking task join error: {e}")
-        })?
     })
     .await
 }
