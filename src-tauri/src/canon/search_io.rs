@@ -271,23 +271,13 @@ pub(crate) async fn ensure_fts_index_on_table(
         true
     };
     let next_version = if created {
-        match db_table.version().await {
-            Ok(v) => Some(v),
-            Err(e) => {
-                log::warn!(
-                    "[canon_search] failed to read version after creating FTS index on {table_name}: {e}; bypassing table meta cache"
-                );
-                let mut guard = lock_recover(table_meta_cache());
-                let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
-                if !guard
-                    .epochs
-                    .was_invalidated_since(db_key, epoch_before, current_epoch)
-                {
-                    guard.entries.remove(&cache_key);
-                }
-                None
-            }
-        }
+        resolve_post_fts_version(
+            db_key,
+            &cache_key,
+            table_name,
+            epoch_before,
+            db_table.version().await,
+        )
     } else {
         version
     };
@@ -295,6 +285,32 @@ pub(crate) async fn ensure_fts_index_on_table(
         commit_table_meta_fts_if_epoch(db_key, table_name, ver, column, epoch_before);
     }
     Ok(created)
+}
+
+fn resolve_post_fts_version<E: std::fmt::Display>(
+    db_key: &str,
+    cache_key: &(String, String),
+    table_name: &str,
+    epoch_before: u64,
+    res: Result<u64, E>,
+) -> Option<u64> {
+    match res {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!(
+                "[canon_search] failed to read version after creating FTS index on {table_name}: {e}; bypassing table meta cache"
+            );
+            let mut guard = lock_recover(table_meta_cache());
+            let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
+            if !guard
+                .epochs
+                .was_invalidated_since(db_key, epoch_before, current_epoch)
+            {
+                guard.entries.remove(cache_key);
+            }
+            None
+        }
+    }
 }
 
 /// 探测并按 `(db_key, table_name, table_version)` 缓存是否存在 `fts_text IS NULL` 的 v4 遗留行。
@@ -455,14 +471,13 @@ pub(crate) async fn append_legacy_null_fts_matches(
     Ok(())
 }
 
-/// 安全读取 LanceDB 表版本号；失败时记录告警、标记降级并返回 `None` 以绕过元数据缓存。
-pub(crate) async fn read_table_version_opt(
-    db_table: &lancedb::Table,
+fn handle_table_version_result<E: std::fmt::Display>(
+    res: Result<u64, E>,
     table_name: &str,
     context: &str,
     degraded: &mut bool,
 ) -> Option<u64> {
-    match db_table.version().await {
+    match res {
         Ok(v) => Some(v),
         Err(e) => {
             log::warn!(
@@ -472,6 +487,16 @@ pub(crate) async fn read_table_version_opt(
             None
         }
     }
+}
+
+/// 安全读取 LanceDB 表版本号；失败时记录告警、标记降级并返回 `None` 以绕过元数据缓存。
+pub(crate) async fn read_table_version_opt(
+    db_table: &lancedb::Table,
+    table_name: &str,
+    context: &str,
+    degraded: &mut bool,
+) -> Option<u64> {
+    handle_table_version_result(db_table.version().await, table_name, context, degraded)
 }
 
 /// 探测并按需补充 `fts_text IS NULL` 遗留匹配；探测或补充任一失败返回 `true`（降级）。

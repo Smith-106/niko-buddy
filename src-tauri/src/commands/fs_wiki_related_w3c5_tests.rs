@@ -284,3 +284,32 @@ fn w3c8_unix_skips_symlink_entries() {
     collect_related_pages(&qm, "alpha.pdf", &mut pages).expect("collect ok");
     assert!(pages.is_empty(), "symlinks must be skipped: {pages:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c9_unix_unreadable_qm_root_returns_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3c9-unreadable-qm");
+    let qm = tmp.path.join(KNOWLEDGE_DIR);
+    fs::create_dir_all(&qm).expect("mkdir QM");
+    fs::set_permissions(&qm, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let _guard = ModeGuard {
+        path: qm.clone(),
+        mode: 0o755,
+    };
+    if fs::read_dir(&qm).is_ok() {
+        return;
+    }
+
+    // L73: unreadable QM root propagates Err from collect_related_pages_with_limits(depth == 0).
+    let proj_str = tmp.path.to_string_lossy().into_owned();
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = match do_find_related_wiki_pages_detailed(&proj_str, "ref.pdf") {
+            Ok(_) => panic!("unreadable QM root must return Err"),
+            Err(e) => e,
+        };
+        assert!(err.contains("Failed to read knowledge directory"), "{err}");
+    });
+}

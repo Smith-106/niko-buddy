@@ -278,3 +278,34 @@ fn w3c7_unix_open_audit_log_fails_when_novel_dir_is_readonly() {
     }
     drop(guard);
 }
+
+#[test]
+fn w3c9_reconcile_dangling_intent_dir_target_skips_file_hash_err() {
+    let tmp = TempDirGuard::new("w3c9-dir-intent");
+    let canon = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let ch = canon
+        .join(crate::commands::fs::KNOWLEDGE_DIR)
+        .join("chapters");
+    let dir_target = ch.join("as-dir.md");
+    std::fs::create_dir_all(&dir_target).expect("mkdir target as dir");
+    let audit_dir = canon.join(".novel").join("audit");
+    std::fs::create_dir_all(&audit_dir).expect("mkdir audit");
+    let intent = serde_json::json!({
+        "ts": "2026-01-01T00:00:01Z",
+        "source": "external_agent",
+        "tool": "chapter.write_direct",
+        "kind": "direct_write_intent",
+        "path": dir_target.to_string_lossy(),
+        "before_hash": "absent",
+        "after_hash": "a".repeat(64),
+        "snapshot_ref": "snap_w3c9_dir_intent"
+    });
+    std::fs::write(
+        audit_dir.join("external-writes.jsonl"),
+        format!("{intent}\n"),
+    )
+    .expect("write intent");
+    // Reading a directory via file_hash returns Err -> .ok()? returns None (L210).
+    let writes = read_direct_writes(&canon).expect("read_direct_writes ok");
+    assert!(writes.is_empty());
+}

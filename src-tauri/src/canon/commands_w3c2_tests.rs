@@ -173,3 +173,55 @@ fn w3c2_ipc_commands_reject_unscoped_project_paths() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w3c9_assert_canon_project_scope_covers_blocking_and_override_paths() {
+    let _serial = global_test_serial();
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3c9-canon-scope-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let pid = dir.to_string_lossy().to_string();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+
+    // 1) 无 thread_local override：走 run_scope_guarded_blocking 的 blocking pool 路径。
+    let blocking_res = rt.block_on(assert_canon_project_scope(
+        &pid,
+        crate::fs_scope::Access::Read,
+    ));
+    assert!(
+        blocking_res.is_ok(),
+        "expected blocking scope check to allow temp dir in tests: {blocking_res:?}"
+    );
+
+    // 2) 有 thread_local override（strict=true）：当前线程直跑并拒绝 temp dir。
+    let denied = crate::fs_scope::with_test_scope_override(true, None, || {
+        rt.block_on(assert_canon_project_scope(
+            &pid,
+            crate::fs_scope::Access::Read,
+        ))
+    });
+    match denied {
+        Err(err) => assert!(err.contains("FS_SCOPE_DENIED"), "unexpected err: {err}"),
+        Ok(()) => panic!("expected FS_SCOPE_DENIED under strict scope override"),
+    }
+
+    // 3) 有 thread_local override（strict=false）：当前线程直跑并放行 temp dir。
+    let allowed = crate::fs_scope::with_test_scope_override(false, None, || {
+        rt.block_on(assert_canon_project_scope(
+            &pid,
+            crate::fs_scope::Access::Read,
+        ))
+    });
+    assert!(
+        allowed.is_ok(),
+        "expected non-strict scope override to allow temp dir: {allowed:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

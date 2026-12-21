@@ -453,24 +453,17 @@ fn core_window_state_flags() -> tauri_plugin_window_state::StateFlags {
         .difference(tauri_plugin_window_state::StateFlags::DECORATIONS)
 }
 
-fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+fn register_runtime_plugins<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(navigation_guard_plugin())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let mut on_focus: fn(&tauri::WebviewWindow) = reinforce_window_focus;
-            focus_existing_main_window(app, &mut on_focus);
-        }))
         .plugin(tauri_plugin_opener::init())
-        // T34 sentinel hardening + AUD-O03 bounded rotation & env level override:
-        //   - log: leveled structured logging, honoring QMAI_LOG_LEVEL / RUST_LOG,
-        //     bounded to 5 MB × 5 rotated files so disk usage stays capped.
+        // T34 sentinel hardening:
         //   - window-state: remember main window size/position across restarts.
         //     DECORATIONS 必须从恢复集里排除：插件默认 StateFlags::all() 包含它，
         //     启动时会用持久化的 decorated 值调 set_decorations()，把
         //     tauri.conf.json 的 decorations:false 覆盖回 true —— 老用户的状态文件
         //     里存的就是 decorated:true，无边框因此永远不生效。窗口装饰属于静态
         //     配置，不应被运行时状态恢复。
-        .plugin(core_log_plugin_builder().build())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(core_window_state_flags())
@@ -481,6 +474,18 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         // D4.3: All outbound HTTP is routed exclusively through DNS-pinned Rust
         // `safe_http_request`; tauri-plugin-http is intentionally NOT loaded.
         .plugin(tauri_plugin_updater::Builder::new().build())
+}
+
+fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    register_runtime_plugins(builder)
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            let mut on_focus: fn(&tauri::WebviewWindow) = reinforce_window_focus;
+            focus_existing_main_window(app, &mut on_focus);
+        }))
+        // T34 sentinel hardening + AUD-O03 bounded rotation & env level override:
+        //   - log: leveled structured logging, honoring QMAI_LOG_LEVEL / RUST_LOG,
+        //     bounded to 5 MB × 5 rotated files so disk usage stays capped.
+        .plugin(core_log_plugin_builder().build())
 }
 
 fn assert_startup_hard_rules_result(res: Result<(), String>) {

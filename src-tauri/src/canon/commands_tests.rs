@@ -904,18 +904,18 @@ fn canon_command_state_recovers_from_poisoned_mutexes() {
 
     // 按 A8 锁序毒化所有内部 Mutex，验证恢复路径不会传播二次 panic。
     let _ = std::thread::spawn(move || {
-        let _proj = state_bg.project_locks.lock().unwrap();
-        let _loaded = state_bg.loaded.lock().unwrap();
-        let _revs = state_bg.revisions.lock().unwrap();
-        let _counts = state_bg.write_counts.lock().unwrap();
+        let _proj = state_bg.inner.project_locks.lock().unwrap();
+        let _loaded = state_bg.inner.loaded.lock().unwrap();
+        let _revs = state_bg.inner.revisions.lock().unwrap();
+        let _counts = state_bg.inner.write_counts.lock().unwrap();
         panic!("intentional poison for CanonCommandState");
     })
     .join();
 
-    assert!(state.project_locks.is_poisoned());
-    assert!(state.loaded.is_poisoned());
-    assert!(state.revisions.is_poisoned());
-    assert!(state.write_counts.is_poisoned());
+    assert!(state.inner.project_locks.is_poisoned());
+    assert!(state.inner.loaded.is_poisoned());
+    assert!(state.inner.revisions.is_poisoned());
+    assert!(state.inner.write_counts.is_poisoned());
 
     let pid = "/tmp/poison-recover-proj";
     let lock = state.write_lock(pid);
@@ -2038,13 +2038,13 @@ async fn canon_command_state_compaction_flags_factories_and_eviction_edges() {
     let poison_state = Arc::new(CanonCommandState::default());
     let bg = Arc::clone(&poison_state);
     let _ = std::thread::spawn(move || {
-        let _qc = bg.query_caches.lock().unwrap();
-        let _cp = bg.compacting.lock().unwrap();
+        let _qc = bg.inner.query_caches.lock().unwrap();
+        let _cp = bg.inner.compacting.lock().unwrap();
         panic!("poison query_caches and compacting");
     })
     .join();
-    assert!(poison_state.query_caches.is_poisoned());
-    assert!(poison_state.compacting.is_poisoned());
+    assert!(poison_state.inner.query_caches.is_poisoned());
+    assert!(poison_state.inner.compacting.is_poisoned());
     poison_state.invalidate_project("/tmp/poison-qc");
 
     // 自定义 backend_factory / invalidator 与 lazy_load_revision 命中已加载分支。

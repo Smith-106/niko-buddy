@@ -596,3 +596,45 @@ mod w3c8_unix_tests {
         assert!(err_safe.contains("迁移目录"), "{err_safe}");
     }
 }
+
+mod w3c9_tests {
+    use super::super::*;
+
+    struct W3c9Dir(PathBuf);
+
+    impl W3c9Dir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-proj-mig-w3c9-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for W3c9Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn w3c9_ensure_parent_dir_safe_outside_root_and_file_blocker() {
+        let dir = W3c9Dir::new("parent-safe");
+        let root = dir.0.join("proj");
+        fs::create_dir_all(&root).expect("mkdir proj");
+
+        // L342: path == root has parent outside root, rejected by strip_prefix.
+        let err_out = ensure_parent_dir_safe(&root, &root)
+            .expect_err("ensure_parent_dir_safe(root, root) must fail");
+        assert!(err_out.contains("超出项目根目录"), "{err_out}");
+
+        // L350: regular file blocking an intermediate directory returns non-directory error.
+        fs::write(root.join("blocker"), b"not-a-dir").expect("write blocker");
+        let err_file = ensure_parent_dir_safe(&root, &root.join("blocker/sub/file.md"))
+            .expect_err("file blocking parent dir must fail");
+        assert!(err_file.contains("路径不是目录"), "{err_file}");
+    }
+}

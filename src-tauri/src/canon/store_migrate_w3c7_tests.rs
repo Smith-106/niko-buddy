@@ -61,6 +61,26 @@ async fn w3c7_disk_usage_counts_meta_and_load_revision_skips_empty_batch() {
     assert_eq!(store.load_revision().await.unwrap(), 0);
 }
 
+#[tokio::test]
+async fn w3c9_disk_usage_ignores_non_table_entries() {
+    // Targets store_migrate.rs L524-528: unrelated file and directory inside lancedb root are ignored.
+    let dir = TempMigrateDir::new("w3c9-disk-extra");
+    let pp = dir.path_str();
+    let store = CanonStore::open(&pp).await.unwrap();
+    store.save_revision(1).await.unwrap();
+    let base = store.disk_usage().unwrap();
+
+    let root = PathBuf::from(db_path(&pp));
+    std::fs::write(root.join("extra_unrelated.tmp"), b"ignored-file").unwrap();
+    let extra_dir = root.join("extra_unrelated_dir");
+    std::fs::create_dir_all(&extra_dir).unwrap();
+    std::fs::write(extra_dir.join("payload.bin"), b"ignored-dir-file").unwrap();
+
+    let after = store.disk_usage().unwrap();
+    assert_eq!(after.meta_bytes, base.meta_bytes);
+    assert_eq!(after.total_bytes, base.total_bytes);
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;

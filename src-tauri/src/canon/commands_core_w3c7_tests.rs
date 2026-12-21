@@ -205,3 +205,23 @@ async fn w3c7_expand_graph_neighborhood_hits_loop_budget_truncation() {
     assert!(outcome.truncated);
     assert!(outcome.reason.is_some());
 }
+
+#[tokio::test]
+async fn w3c9_empty_entities_unloaded_and_whitespace_beat_label() {
+    // Targets commands_core.rs L473-477: empty entities upsert on an unloaded project triggers lazy_load_revision.
+    let backend = W3c7SaveRevFailBackend::new();
+    let state = W3c7SaveRevFailBackend::state_with(Arc::clone(&backend));
+    let pid = "mem://w3c9-unloaded-empty".to_string();
+    assert!(!state.is_loaded(&pid));
+    let resp = canon_upsert_entities_impl(&state, pid.clone(), vec![])
+        .await
+        .unwrap();
+    assert_eq!(resp.upserted, 0);
+    assert!(state.is_loaded(&pid));
+
+    // Targets commands_core.rs L610-612: whitespace-only beat_label is omitted from snippet.
+    let mut edge = CanonEdge::new("e-ws-label", "s", "t", "rel", EdgeKind::WorldFact);
+    edge.beat_label = Some("   ".to_string());
+    let hit = build_edge_hit(edge, 0.5).unwrap();
+    assert!(!hit.snippet.contains('['));
+}

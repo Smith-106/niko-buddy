@@ -287,3 +287,21 @@ fn w3c7_cache_update_at_capacity_and_mtime_mismatch_paths() {
     assert!(second.allow_plaintext_http);
     evict_cached_transport_config(&key);
 }
+
+#[test]
+fn w3c9_load_config_strict_non_not_found_error() {
+    let temp = TempDirGuard::new("w3c9-meta-err");
+    let invalid_root = temp.0.join("bad\0root");
+    let key = format!("w3c9-meta-{}", uuid::Uuid::new_v4());
+    store_cached_transport_config(
+        key.clone(),
+        Some(SystemTime::now()),
+        1,
+        TransportConfig::default(),
+    );
+
+    let err = load_config_strict_with_key(&invalid_root, Some(&key))
+        .expect_err("NUL path metadata error must fail closed (L222-223)");
+    assert!(err.contains("read config"), "{err}");
+    assert!(!lock_recover(transport_config_cache()).contains_key(&key));
+}

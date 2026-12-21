@@ -398,3 +398,117 @@ fn w3c8_read_sanitize_stage_and_replace_plan_errors() {
     )];
     assert!(validate_and_materialize_replace_plan(&proj, &backups_file, &valid_plan).is_err());
 }
+
+#[test]
+fn w3c9_extract_blocked_parent_and_non_empty_aside_cleanup_warn() {
+    let base = TempRestoreDir::new("w3c9-restore");
+
+    // L41 & L119: sanitize kind for status/events.jsonl and count root-docs/soul.md.
+    assert_eq!(
+        canon_entry_sanitize_kind("status/events.jsonl"),
+        Some(CanonSanitizeKind::Jsonl)
+    );
+    let counts =
+        count_entries_by_component(&[("root-docs/soul.md".to_string(), base.0.join("soul.md"))]);
+    assert_eq!(counts.root_docs, 1);
+
+    // L238-240: file blocking parent directory during extract_entries_to_staging.
+    let zip_path = base.0.join("wiki-parent.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        zw.start_file("wiki/note.md", super::super::export_fs::base_opts())
+            .unwrap();
+        zw.write_all(b"hello").unwrap();
+        zw.finish().unwrap();
+    }
+    let st_blocked = base.0.join("st-blocked");
+    fs::create_dir_all(&st_blocked).unwrap();
+    fs::write(st_blocked.join("wiki"), b"blocker").unwrap();
+    let mut archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    let mut warnings = Vec::new();
+    let mut total = 0u64;
+    let params = StageArchiveParams {
+        on_progress: None,
+        zip_path: &zip_path,
+        staging_root: &st_blocked,
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: true,
+    };
+    let err_extract = extract_entries_to_staging(
+        &mut archive,
+        &["wiki/note.md".to_string()],
+        &params,
+        &mut warnings,
+        &mut total,
+    )
+    .expect_err("file blocking parent dir must fail extract");
+    assert!(err_extract.contains("创建目录"), "{err_extract}");
+
+    // L706-710: file blocking current parent dir in execute_phase1_swaps_with_probe.
+    let cur_parent_file = base.0.join("cur-parent-file");
+    fs::write(&cur_parent_file, b"blocker").unwrap();
+    let plan_parent = vec![(
+        RestoreComponentKind::Status,
+        base.0.join("staged-s"),
+        cur_parent_file.join("status.json"),
+        base.0.join("aside-s"),
+    )];
+    let (swapped_p, err_p, rb_p) = execute_phase1_swaps_with_probe(
+        plan_parent,
+        &mut warnings,
+        &mut |_, _| Ok(()),
+        &mut |_| Ok(false),
+    );
+    assert!(swapped_p.is_empty());
+    assert!(rb_p.is_empty());
+    assert!(matches!(err_p, Some(ref m) if m.contains("创建目标父目录")));
+
+    // L732-741: rollback rename failure in execute_phase1_swaps_with_probe.
+    let cur_dir = base.0.join("cur-dir");
+    fs::create_dir_all(&cur_dir).unwrap();
+    let cur = cur_dir.join("status.json");
+    let staged = base.0.join("staged-rb");
+    let aside = base.0.join("aside-rb");
+    let mut rb_warnings = Vec::new();
+    let (swapped_rb, err_rb, rb_fails) = execute_phase1_swaps_with_probe(
+        vec![(
+            RestoreComponentKind::Status,
+            staged,
+            cur.clone(),
+            aside.clone(),
+        )],
+        &mut rb_warnings,
+        &mut |from, to| {
+            if from == cur && to == aside {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("w3c9 rename fail"))
+            }
+        },
+        &mut |_| Ok(true),
+    );
+    assert!(swapped_rb.is_empty());
+    assert!(err_rb.is_some());
+    assert_eq!(rb_fails.len(), 1);
+    assert_eq!(rb_warnings.len(), 1);
+
+    // L796: finalize_phase2a_cleanup with non-empty dir at Status aside path emits warning.
+    let aside_non_empty = base.0.join("aside-non-empty");
+    fs::create_dir_all(&aside_non_empty).unwrap();
+    fs::write(aside_non_empty.join("keep.txt"), b"x").unwrap();
+    let mut clean_warnings = Vec::new();
+    let outcome = finalize_phase2a_cleanup(
+        &[SwappedComponent {
+            kind: RestoreComponentKind::Status,
+            staged: base.0.join("st-clean"),
+            current: base.0.join("cur-clean"),
+            aside: aside_non_empty,
+            existed_before: true,
+        }],
+        &mut clean_warnings,
+    );
+    assert!(outcome.restored_status);
+    assert_eq!(clean_warnings.len(), 1);
+    assert!(clean_warnings[0].contains("清理旧副本"));
+}

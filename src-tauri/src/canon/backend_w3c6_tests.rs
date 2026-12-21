@@ -56,3 +56,19 @@ async fn w3c6_fts_empty_non_cjk_with_like_error_marks_degraded() {
     crate::canon::store::invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c9_in_memory_recall_fts_limits_multiple_episodes() {
+    // Targets backend.rs L946-948: break out of episode loop when rank >= recall_limit.
+    let mem = InMemoryCanonBackend::new();
+    let mut ep1 = CanonEpisode::new("w3c9-ep-1", 1, "e1", "d1");
+    ep1.summary = "共同线索甲".to_string();
+    let mut ep2 = CanonEpisode::new("w3c9-ep-2", 2, "e1", "d2");
+    ep2.summary = "共同线索乙".to_string();
+    mem.ingest_episode(ep1).await.unwrap();
+    mem.ingest_episode(ep2).await.unwrap();
+
+    let (items, degraded) = mem.recall_fts("共同线索", Some("episode"), 1).await;
+    assert!(!degraded);
+    assert_eq!(items.len(), 1);
+}

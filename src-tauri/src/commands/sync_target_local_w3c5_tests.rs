@@ -380,3 +380,58 @@ async fn w3c8_unix_local_get_symlink_and_put_readonly_parent() {
         assert!(err_ro.contains("local write"), "{err_ro}");
     }
 }
+
+#[test]
+fn w3c9_local_get_and_put_child_scope_denied() {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let base = std::env::temp_dir().join(format!(
+        "nb-local-w3c9-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let root = base.join("target");
+    let denied_sub = root.join("denied");
+    fs::create_dir_all(&denied_sub).expect("mkdir denied_sub");
+    let _guard = Guard(base.clone());
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&base).expect("grant base");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    let target = LocalFolderTarget::at_root(root);
+
+    // L260 / L293: self.root passes assert_local_target_scope, while resolved child is denied.
+    crate::fs_scope::with_test_scope_override(
+        false,
+        Some(crate::fs_scope::AppDirs {
+            app_data_dir: Some(denied_sub),
+            ..Default::default()
+        }),
+        || {
+            let err_get = match rt.block_on(target.get("denied/item.bin")) {
+                Ok(_) => panic!("get on denied child must fail fs_scope"),
+                Err(e) => e,
+            };
+            assert!(err_get.contains("FS_SCOPE_DENIED"), "{err_get}");
+
+            let err_put = match rt.block_on(target.put("denied/item.bin", b"data")) {
+                Ok(()) => panic!("put on denied child must fail fs_scope"),
+                Err(e) => e,
+            };
+            assert!(err_put.contains("FS_SCOPE_DENIED"), "{err_put}");
+        },
+    );
+}

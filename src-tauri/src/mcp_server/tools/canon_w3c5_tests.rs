@@ -170,3 +170,83 @@ async fn w3c5_execute_canon_parsed_helpers_cover_happy_and_error_paths() {
         INTERNAL_ERROR
     );
 }
+
+#[tokio::test]
+async fn w3c9_canon_tools_call_with_canon_state_none_and_some() {
+    use crate::canon::backend::{CanonBackendFactory, CanonStorageBackend, InMemoryCanonBackend};
+    use crate::mcp_server::registry::McpTool;
+
+    let tmp = TempDirGuard::new("w3c9-call");
+    let project_id = tmp.0.to_string_lossy().to_string();
+
+    // 1) canon_state: None -> 三个工具均返回 INTERNAL_ERROR（即使 emit_event 已就绪）。
+    let ctx_none = ctx_with_project(project_id.clone());
+    assert_eq!(
+        CanonQueryTool
+            .call(&ctx_none, &json!({ "filter": { "knownBy": "alice" } }))
+            .await
+            .expect_err("canon.query without canon_state")
+            .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        CanonFactsKnownByTool
+            .call(&ctx_none, &json!({ "pov": "alice" }))
+            .await
+            .expect_err("canon.facts_known_by without canon_state")
+            .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        CanonEpisodesTool
+            .call(&ctx_none, &json!({ "chapterNumber": 1 }))
+            .await
+            .expect_err("canon.episodes without canon_state")
+            .code,
+        INTERNAL_ERROR
+    );
+
+    // 2) canon_state: Some(with_backend_factory(...)) + emit_event bridge responder -> 端到端成功。
+    let backend = Arc::new(InMemoryCanonBackend::new());
+    let mut edge = CanonEdge::new(
+        "e_w3c9_alice",
+        "hero",
+        "vault",
+        "knows_secret",
+        EdgeKind::WorldFact,
+    );
+    edge.valid_at = Some(1);
+    edge.source_chapter = Some(1);
+    edge.known_by = vec!["alice".to_string()];
+    backend.upsert_edge(edge).await.expect("upsert edge");
+
+    let backend_for_factory = Arc::clone(&backend);
+    let factory: CanonBackendFactory = Arc::new(move |_pid| {
+        let b = Arc::clone(&backend_for_factory);
+        Box::pin(async move { Ok(b as Arc<dyn CanonStorageBackend>) })
+    });
+    let state = CanonCommandState::with_backend_factory(factory);
+
+    let mut ctx_some = ctx_with_project(project_id);
+    ctx_some.canon_state = Some(state);
+
+    let q_val = CanonQueryTool
+        .call(&ctx_some, &json!({ "filter": { "knownBy": "alice" } }))
+        .await
+        .expect("canon.query call ok");
+    assert_eq!(q_val["edges"].as_array().map(Vec::len), Some(1));
+    assert_eq!(q_val["edges"][0]["id"], "e_w3c9_alice");
+
+    let f_val = CanonFactsKnownByTool
+        .call(&ctx_some, &json!({ "pov": "alice" }))
+        .await
+        .expect("canon.facts_known_by call ok");
+    assert_eq!(f_val["edges"].as_array().map(Vec::len), Some(1));
+    assert_eq!(f_val["edges"][0]["id"], "e_w3c9_alice");
+
+    let e_val = CanonEpisodesTool
+        .call(&ctx_some, &json!({ "chapterNumber": 1 }))
+        .await
+        .expect("canon.episodes call ok");
+    assert_eq!(e_val["total"], 0);
+}

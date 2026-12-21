@@ -500,3 +500,52 @@ async fn w3c8_unix_do_codex_cli_spawn_with_mock_codex_on_path() {
         .await
         .expect("kill mock codex ok");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c9_unix_codex_spawn_empty_path_errors_strictly() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Cleanup<'a>(&'a CodexCliState);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            self.0.stop_sync();
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _r_path = RestoreEnv::new("PATH");
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_shell = RestoreEnv::new("SHELL");
+
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nb-codex-w3c9-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    let empty_bin = dir.0.join("empty-bin");
+    std::fs::create_dir_all(&empty_bin).expect("mkdir empty_bin");
+    std::env::set_var("PATH", &empty_bin);
+    std::env::set_var("HOME", &dir.0);
+    std::env::set_var("SHELL", dir.0.join("nonexistent-shell-w3c9"));
+
+    let state = CodexCliState::default();
+    let _cleanup = Cleanup(&state);
+    let err = do_codex_cli_spawn(
+        &state,
+        NoopEmitterW3c5,
+        "w3c9-empty-path".to_string(),
+        String::new(),
+        "hello codex w3c9".to_string(),
+        false,
+        None,
+    )
+    .await
+    .expect_err("missing codex on empty PATH must fail");
+    assert!(err.contains("not found"), "got: {err}");
+}

@@ -685,3 +685,73 @@ async fn w3c7_api_remote_request_200_init_and_404_evict() {
         .expect("w3c7 mock server timed out")
         .unwrap();
 }
+
+#[tokio::test]
+async fn w3c9_api_apply_session_outcome_ignores_removed_session() {
+    use tokio::io::AsyncWriteExt;
+
+    let _vault = crate::credential_vault::vault_test_serial_async().await;
+    let _scope = W3c6VaultScope::install(std::sync::Arc::new(W3c6MemoryVault::default()));
+
+    let tmp = TempDirGuard::new("w3c9-removed");
+    let root = tmp.path();
+    let root_str = root.to_string_lossy().to_string();
+
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let Ok((mut s, _)) = listener.accept().await else {
+            return;
+        };
+        w3c6_read_http_request_full(&mut s).await;
+        let _ = seen_tx.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), release_rx).await;
+        let body = r#"{"result":{"ok":true}}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sid-w3c9\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = s.write_all(resp.as_bytes()).await;
+        let _ = s.shutdown().await;
+    });
+
+    mcp_transport_set_mode_with_policy(root, "http", true, true, true).expect("set mode");
+    mcp_remote_connect_with_overrides(
+        root,
+        "w3c9-removed",
+        Some("http"),
+        Some(&format!("http://127.0.0.1:{port}/mcp")),
+    )
+    .expect("connect removed");
+
+    let req_task = tokio::spawn(api::mcp_remote_request(
+        root_str,
+        "w3c9-removed".into(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
+        Some(5_000),
+    ));
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), seen_rx)
+        .await
+        .expect("server did not receive request in time")
+        .expect("seen_tx dropped");
+    // Remove session before HTTP response finishes so apply_session_outcome hits missing-entry return (L908).
+    let removed = mcp_remote_close_in_project(root, "w3c9-removed").expect("close in flight");
+    assert!(removed.is_some());
+    let _ = release_tx.send(());
+
+    let res = tokio::time::timeout(std::time::Duration::from_secs(5), req_task)
+        .await
+        .expect("req_task timed out")
+        .expect("req_task join")
+        .expect("in-flight request still returns Ok");
+    assert!(res.body.contains("\"ok\":true"), "got: {}", res.body);
+    assert_eq!(open_session_count_for_project(root), 0);
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), srv)
+        .await
+        .expect("w3c9 mock server timed out")
+        .unwrap();
+}

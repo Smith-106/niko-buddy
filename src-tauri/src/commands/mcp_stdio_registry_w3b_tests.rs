@@ -494,3 +494,105 @@ fn w3c7_registry_formats_unregister_fallback_dialog_and_safe_env() {
 
     evict_registry_cache(&reg_path);
 }
+
+#[test]
+fn w3c9_registry_cache_miss_on_same_length_bumped_mtime() {
+    let dir = TempDirGuard::new("w3c9-mtime");
+    let reg_path = dir.path().join("registry.json");
+
+    let body_a = serde_json::to_string_pretty(&serde_json::json!({
+        "version": MCP_STDIO_REGISTRY_VERSION,
+        "entries": [sample_entry("hash-aaaa", "cmd-a")]
+    }))
+    .expect("serialize body_a");
+    let body_b = serde_json::to_string_pretty(&serde_json::json!({
+        "version": MCP_STDIO_REGISTRY_VERSION,
+        "entries": [sample_entry("hash-bbbb", "cmd-b")]
+    }))
+    .expect("serialize body_b");
+    assert_eq!(body_a.len(), body_b.len());
+
+    std::fs::write(&reg_path, &body_a).expect("write body_a");
+    let first = load_registry_entries_locked(&reg_path).expect("load body_a");
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].tuple_sha256, "hash-aaaa");
+    let mtime_a = std::fs::symlink_metadata(&reg_path)
+        .expect("meta a")
+        .modified()
+        .expect("mtime a");
+
+    std::fs::write(&reg_path, &body_b).expect("write body_b");
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&reg_path)
+        .expect("open body_b");
+    f.set_modified(mtime_a + std::time::Duration::from_secs(2))
+        .expect("bump mtime");
+    drop(f);
+
+    let second = load_registry_entries_locked(&reg_path).expect("reload body_b");
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].tuple_sha256, "hash-bbbb");
+    evict_registry_cache(&reg_path);
+}
+
+#[cfg(windows)]
+#[test]
+fn w3c9_windows_prepare_registration_path_resolved_qm_gate() {
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = TempDirGuard::new("w3c9-win-qm");
+    let qm_dir = dir.path().join("QM");
+    std::fs::create_dir_all(&qm_dir).expect("mkdir QM");
+
+    // 1) L388-389: canonicalized cwd inside QM/ when Windows allows symlink_dir.
+    let safe_link = dir.path().join("safe-cwd-link");
+    if std::os::windows::fs::symlink_dir(&qm_dir, &safe_link).is_ok() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let cwd_err = match prepare_mcp_registration(&McpStdioSpawnOptions {
+            command: exe.to_string_lossy().into_owned(),
+            args: None,
+            cwd: Some(safe_link.to_string_lossy().into_owned()),
+            env: None,
+        }) {
+            Err(e) => e,
+            Ok(_) => panic!("canonicalized QM cwd must fail gate"),
+        };
+        assert!(cwd_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
+    }
+
+    // 2) L395: PATH-resolved bare executable inside QM/ fails check_resolved_program_gate(&launch_spec.program)?.
+    let qm_tool = qm_dir.join("w3c9-reg-qm.exe");
+    std::fs::write(&qm_tool, b"not-a-valid-pe").expect("write qm tool");
+    let _r_path = RestoreEnv {
+        key: "PATH",
+        prev: std::env::var_os("PATH"),
+    };
+    let mut joined = vec![qm_dir];
+    if let Some(existing) = std::env::var_os("PATH") {
+        joined.extend(std::env::split_paths(&existing));
+    }
+    std::env::set_var("PATH", std::env::join_paths(joined).expect("join PATH"));
+    let prog_err = match prepare_mcp_registration(&McpStdioSpawnOptions {
+        command: "w3c9-reg-qm.exe".to_string(),
+        args: None,
+        cwd: None,
+        env: None,
+    }) {
+        Err(e) => e,
+        Ok(_) => panic!("PATH-resolved QM tool must fail gate"),
+    };
+    assert!(prog_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
+}

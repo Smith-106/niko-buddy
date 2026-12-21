@@ -79,6 +79,54 @@ fn w3c6_read_entry_bytes_catches_spoofed_uncompressed_size() {
     );
 }
 
+#[test]
+fn w3c9_read_entry_bytes_zero_header_size_hits_streaming_caps() {
+    let dir = W3c6TempDir::new("w3c9-zero-zip");
+    let zip_path = dir.path().join("zero.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        zw.start_file("bomb.txt", base_opts()).unwrap();
+        zw.write_all(&[b'B'; 200]).unwrap();
+        zw.finish().unwrap();
+    }
+    let mut raw = fs::read(&zip_path).unwrap();
+    let zero = 0u32.to_le_bytes();
+    let mut patched_lfh = false;
+    let mut patched_cd = false;
+    for i in 0..raw.len().saturating_sub(28) {
+        if !patched_lfh && raw[i..i + 4] == [0x50, 0x4b, 0x03, 0x04] {
+            raw[i + 22..i + 26].copy_from_slice(&zero);
+            patched_lfh = true;
+        }
+        if !patched_cd && raw[i..i + 4] == [0x50, 0x4b, 0x01, 0x02] {
+            raw[i + 24..i + 28].copy_from_slice(&zero);
+            patched_cd = true;
+        }
+    }
+    assert!(patched_lfh && patched_cd);
+    fs::write(&zip_path, &raw).unwrap();
+
+    // L545: streaming actual_len > max_entry_bytes when header uncompressed_size is 0.
+    let mut arch1 = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    let mut total1 = 0u64;
+    let err1 = read_entry_bytes(&mut arch1, 0, None, 5, &mut total1, 100)
+        .expect_err("zero header must trip streaming max_entry_bytes");
+    assert!(
+        err1.contains("实际解压体积超过单条目上限") || err1.contains("解压读取失败"),
+        "{err1}"
+    );
+
+    // L550: streaming actual_len > remaining_total when header uncompressed_size is 0.
+    let mut arch2 = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    let mut total2 = 0u64;
+    let err2 = read_entry_bytes(&mut arch2, 0, None, 100, &mut total2, 5)
+        .expect_err("zero header must trip streaming remaining_total");
+    assert!(
+        err2.contains("累计实际解压体积超过总上限") || err2.contains("解压读取失败"),
+        "{err2}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn w3c6_unix_fifo_probe_copy_eisdir_and_staged_roots_enotdir_eacces() {

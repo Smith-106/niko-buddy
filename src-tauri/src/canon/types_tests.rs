@@ -480,3 +480,42 @@ fn canon_temporal_error_display_and_batch_validation() {
         Err(TemporalInvariantError::ValidAfterInvalid { .. })
     ));
 }
+
+#[test]
+fn w3c9_canon_edge_filter_edge_kinds_and_entity_ids_mismatch() {
+    let all = vec![edge("e1", Some(1), None)];
+
+    // types_query.rs L128-130: edge_kinds mismatch filters out the edge.
+    assert!(CanonEdgeFilter {
+        edge_kinds: Some(vec![EdgeKind::Arc]),
+        ..Default::default()
+    }
+    .select(&all)
+    .is_empty());
+    assert_eq!(
+        CanonEdgeFilter {
+            edge_kinds: Some(vec![EdgeKind::WorldFact]),
+            ..Default::default()
+        }
+        .select(&all)
+        .len(),
+        1
+    );
+
+    // types_query.rs L150: entity_ids mismatch filters out the edge.
+    assert!(CanonEdgeFilter {
+        entity_ids: Some(vec!["unrelated".to_string()]),
+        ..Default::default()
+    }
+    .select(&all)
+    .is_empty());
+    assert_eq!(
+        CanonEdgeFilter {
+            entity_ids: Some(vec!["t".to_string()]),
+            ..Default::default()
+        }
+        .select(&all)
+        .len(),
+        1
+    );
+}

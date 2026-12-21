@@ -283,7 +283,7 @@ type ProjectLockEntry = (Arc<AsyncMutex<()>>, u64);
 type ProjectLockMap = HashMap<String, ProjectLockEntry>;
 
 #[derive(Default)]
-pub struct CanonCommandState {
+struct CanonCommandStateInner {
     /// 单调递增 LRU 访问序号（无锁原子递增，不引入额外锁序依赖）。
     access_seq: AtomicU64,
     /// 每项目 canon revision 及最近访问序号（ingest/supersede 自增；容量上限 `MAX_CANON_STATE_PROJECTS`）。
@@ -308,12 +308,19 @@ pub struct CanonCommandState {
     compaction_threshold_override: std::sync::atomic::AtomicU64,
 }
 
+#[derive(Clone, Default)]
+pub struct CanonCommandState {
+    inner: Arc<CanonCommandStateInner>,
+}
+
 impl CanonCommandState {
     /// 使用自定义 [`CanonBackendFactory`] 构造状态（支持运行时与测试全路径无 LanceDB 后端注入）。
     pub fn with_backend_factory(factory: crate::canon::backend::CanonBackendFactory) -> Self {
         Self {
-            backend_factory: Some(factory),
-            ..Self::default()
+            inner: Arc::new(CanonCommandStateInner {
+                backend_factory: Some(factory),
+                ..CanonCommandStateInner::default()
+            }),
         }
     }
 
@@ -323,9 +330,11 @@ impl CanonCommandState {
         invalidator: crate::canon::backend::CanonBackendInvalidator,
     ) -> Self {
         Self {
-            backend_factory: Some(factory),
-            backend_invalidator: Some(invalidator),
-            ..Self::default()
+            inner: Arc::new(CanonCommandStateInner {
+                backend_factory: Some(factory),
+                backend_invalidator: Some(invalidator),
+                ..CanonCommandStateInner::default()
+            }),
         }
     }
 
@@ -334,42 +343,42 @@ impl CanonCommandState {
         &self,
         project_id: &str,
     ) -> Result<Arc<dyn crate::canon::backend::CanonStorageBackend>, String> {
-        if let Some(ref factory) = self.backend_factory {
+        if let Some(ref factory) = self.inner.backend_factory {
             (factory)(project_id.to_string()).await
         } else {
             crate::canon::backend::open_canon_backend(project_id).await
         }
     }
     fn next_seq(&self) -> u64 {
-        self.access_seq.fetch_add(1, Ordering::Relaxed)
+        self.inner.access_seq.fetch_add(1, Ordering::Relaxed)
     }
 
     fn lock_revisions(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
-        lock_recover(&self.revisions)
+        lock_recover(&self.inner.revisions)
     }
 
     fn lock_loaded(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
-        lock_recover(&self.loaded)
+        lock_recover(&self.inner.loaded)
     }
 
     fn lock_project_locks(&self) -> std::sync::MutexGuard<'_, ProjectLockMap> {
-        lock_recover(&self.project_locks)
+        lock_recover(&self.inner.project_locks)
     }
 
     fn lock_write_counts(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, u64)>> {
-        lock_recover(&self.write_counts)
+        lock_recover(&self.inner.write_counts)
     }
 
     fn lock_query_caches(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, (ProjectSearchCache, u64)>> {
-        lock_recover(&self.query_caches)
+        lock_recover(&self.inner.query_caches)
     }
 
     fn lock_compacting(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, (Arc<AtomicBool>, u64)>> {
-        lock_recover(&self.compacting)
+        lock_recover(&self.inner.compacting)
     }
 
     /// 尝试抢占指定项目的后台压实在途标志；若已有后台压实进行中则返回 `None`。
@@ -475,6 +484,7 @@ impl CanonCommandState {
         #[cfg(test)]
         {
             let custom = self
+                .inner
                 .compaction_threshold_override
                 .load(std::sync::atomic::Ordering::Relaxed);
             if custom > 0 {
@@ -516,7 +526,8 @@ impl CanonCommandState {
 
     #[cfg(test)]
     pub(crate) fn set_compaction_threshold_for_test(&self, threshold: u64) {
-        self.compaction_threshold_override
+        self.inner
+            .compaction_threshold_override
             .store(threshold, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -624,9 +635,9 @@ impl CanonCommandState {
                 compacting.remove(&key);
             }
         }
-        if let Some(ref invalidator) = self.backend_invalidator {
+        if let Some(ref invalidator) = self.inner.backend_invalidator {
             (invalidator)(project_id);
-        } else if self.backend_factory.is_none() {
+        } else if self.inner.backend_factory.is_none() {
             crate::canon::store::invalidate_canon_store_cache(project_id);
         }
     }
@@ -702,20 +713,11 @@ async fn assert_canon_project_scope(
     project_id: &str,
     access: crate::fs_scope::Access,
 ) -> Result<(), String> {
-    #[cfg(not(test))]
-    {
-        let owned = project_id.to_string();
-        tokio::task::spawn_blocking(move || {
-            crate::fs_scope::assert_path(std::path::Path::new(&owned), access)
-        })
-        .await
-        .ctx("assert_canon_project_scope task join error")?
-    }
-    #[cfg(test)]
-    {
-        // 单测中 `fs_scope::with_test_scope_override` 基于 thread_local!，须在当前线程执行。
-        crate::fs_scope::assert_path(std::path::Path::new(project_id), access)
-    }
+    let owned = project_id.to_string();
+    crate::panic_guard::run_scope_guarded_blocking("assert_canon_project_scope", move || {
+        crate::fs_scope::assert_path(std::path::Path::new(&owned), access)
+    })
+    .await
 }
 
 #[tauri::command]

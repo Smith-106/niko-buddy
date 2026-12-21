@@ -707,3 +707,75 @@ fn w3c8_unix_journal_rollback_and_enotdir() {
         .expect_err("removing created file in 0o555 parent must fail");
     assert!(preserved_ro.contains(&created));
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c9_unix_stage_symlink_parent_and_commit_unsearchable_parent() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = DirGuard::new("w3c9-unix-bstage");
+    let target = dir.0.join("live");
+    let outside = dir.0.join("outside");
+    let staging = dir.0.join("staging");
+    let bak_dir = staging.join("backups");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let canon = target.canonicalize().unwrap();
+
+    // L276: existing symlink parent directory rejected by assert_no_symlink_in_ancestors.
+    symlink(&outside, canon.join("sym_parent")).unwrap();
+    let z = dir.0.join("sym-parent.zip");
+    write_zip(&z, &[("projects/p1/sym_parent/a.txt", b"payload")]);
+    {
+        let mut ar = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
+        let planned = vec![(
+            "projects/p1/sym_parent/a.txt".to_string(),
+            canon.join("sym_parent/a.txt"),
+            false,
+        )];
+        let err_stage = match stage_zip_entries_to_dir_with_integrity(
+            &mut ar, &planned, &canon, &staging, 1024, 4096, None,
+        ) {
+            Ok(_) => panic!("symlink parent must fail staging"),
+            Err(e) => e,
+        };
+        assert!(
+            err_stage.contains("目标父目录包含符号链接或重解析点"),
+            "{err_stage}"
+        );
+    }
+
+    // L985: unsearchable (0o000) parent causes symlink_metadata(live_dest) to fail with EACCES.
+    let locked_parent = canon.join("locked_parent");
+    fs::create_dir_all(&locked_parent).unwrap();
+    let live_locked = locked_parent.join("a.txt");
+    fs::write(&live_locked, b"orig").unwrap();
+    let staged_src = staging.join("staged-a.txt");
+    fs::write(&staged_src, b"new").unwrap();
+    let orig_mode = fs::metadata(&locked_parent).unwrap().permissions().mode();
+    fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = ModeRestore(locked_parent.clone(), orig_mode);
+    if fs::symlink_metadata(&live_locked).is_ok() {
+        return;
+    }
+    let err_commit = match commit_staged_entries_with_journal_ops(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(staged_src, live_locked, false)],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+    ) {
+        Ok(_) => panic!("unsearchable parent must fail symlink_metadata inspect"),
+        Err((msg, _)) => msg,
+    };
+    assert!(err_commit.contains("检查目标文件失败"), "{err_commit}");
+}

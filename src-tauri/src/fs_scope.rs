@@ -361,6 +361,12 @@ std::thread_local! {
     static TEST_APP_DIRS_OVERRIDE: std::cell::RefCell<Option<AppDirs>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(crate) fn has_test_scope_override() -> bool {
+    TEST_STRICT_NO_TEMP_DIR.with(|c| c.get())
+        || TEST_APP_DIRS_OVERRIDE.with(|c| c.borrow().is_some())
+}
+
 /// 仅限单元测试在当前线程内临时关闭 `temp_dir()` 默认放行或覆盖 `AppDirs`（不污染全局 `OnceLock` 与并行测试线程）。
 #[cfg(test)]
 pub(crate) fn with_test_scope_override<R>(

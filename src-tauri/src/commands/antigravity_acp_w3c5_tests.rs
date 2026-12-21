@@ -388,3 +388,175 @@ fn w3c8_unix_antigravity_acp_connect_and_disconnect_with_mock_agy() {
     assert_eq!(snap["supportsLoadSession"], json!(false));
     disconnect_res.expect("antigravity_acp_disconnect ok");
 }
+
+#[test]
+fn w3c9_scope_guarded_acp_helpers_override_and_blocking_pool() {
+    let _serial = global_test_serial();
+    let tmp = AcpW3c5TempDir::new("w3c9-scope-guarded");
+    let tmp_str = tmp.0.to_string_lossy().to_string();
+    let state = AntigravityAcpState::default();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+
+    // 1) No override -> runs on blocking pool.
+    assert!(!crate::fs_scope::has_test_scope_override());
+    let connect_ok = rt
+        .block_on(resolve_validated_connect_cwd(Some(tmp_str.clone())))
+        .expect("blocking pool connect cwd ok");
+    assert_eq!(connect_ok, tmp.0);
+    assert!(rt
+        .block_on(resolve_validated_connect_cwd(Some(
+            "relative/w3c9".to_string()
+        )))
+        .is_err());
+
+    match rt.block_on(prepare_new_session_request(
+        &state,
+        tmp_str.clone(),
+        None,
+        Some("writer"),
+        Some(false),
+    )) {
+        Ok((slot, _, allow_legacy, cwd_out, _)) => {
+            assert_eq!(slot, AcpRoleSlot::Writer);
+            assert!(!allow_legacy);
+            assert_eq!(cwd_out, tmp_str);
+        }
+        Err(e) => panic!("blocking pool new_session request should succeed: {e}"),
+    }
+    if rt
+        .block_on(prepare_new_session_request(
+            &state,
+            "relative/w3c9".to_string(),
+            None,
+            Some("writer"),
+            Some(false),
+        ))
+        .is_ok()
+    {
+        panic!("relative cwd must fail");
+    }
+
+    match rt.block_on(prepare_load_session_request(
+        &state,
+        "sess-w3c9".to_string(),
+        tmp_str.clone(),
+        None,
+        Some("writer"),
+        Some(false),
+    )) {
+        Ok((slot, allow_legacy, sid, cwd_out)) => {
+            assert_eq!(slot, AcpRoleSlot::Writer);
+            assert!(!allow_legacy);
+            assert_eq!(sid, "sess-w3c9");
+            assert_eq!(cwd_out, tmp_str);
+        }
+        Err(e) => panic!("blocking pool load_session request should succeed: {e}"),
+    }
+    if rt
+        .block_on(prepare_load_session_request(
+            &state,
+            "sess-w3c9".to_string(),
+            "relative/w3c9".to_string(),
+            None,
+            Some("writer"),
+            Some(false),
+        ))
+        .is_ok()
+    {
+        panic!("relative cwd must fail");
+    }
+
+    // 2) strict_no_temp_dir override -> runs inline and denies temp_dir paths.
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        match rt.block_on(resolve_validated_connect_cwd(Some(tmp_str.clone()))) {
+            Ok(_) => panic!("strict override must deny temp connect cwd"),
+            Err(err) => assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}"),
+        }
+        match rt.block_on(prepare_new_session_request(
+            &state,
+            tmp_str.clone(),
+            None,
+            Some("writer"),
+            Some(false),
+        )) {
+            Ok(_) => panic!("strict override must deny temp new_session cwd"),
+            Err(err) => assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}"),
+        }
+        match rt.block_on(prepare_load_session_request(
+            &state,
+            "sess-w3c9".to_string(),
+            tmp_str.clone(),
+            None,
+            Some("writer"),
+            Some(false),
+        )) {
+            Ok(_) => panic!("strict override must deny temp load_session cwd"),
+            Err(err) => assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}"),
+        }
+    });
+
+    // 3) Override with resource_dir grant -> runs inline and permits read access.
+    let override_dirs = crate::fs_scope::AppDirs {
+        resource_dir: Some(tmp.0.clone()),
+        ..Default::default()
+    };
+    crate::fs_scope::with_test_scope_override(true, Some(override_dirs), || {
+        let connect_inline = rt
+            .block_on(resolve_validated_connect_cwd(Some(tmp_str.clone())))
+            .expect("override resource_dir connect cwd ok");
+        assert_eq!(connect_inline, tmp.0);
+        match rt.block_on(prepare_new_session_request(
+            &state,
+            tmp_str.clone(),
+            None,
+            Some("writer"),
+            Some(false),
+        )) {
+            Ok((_, _, _, cwd_out, _)) => assert_eq!(cwd_out, tmp_str),
+            Err(e) => panic!("override resource_dir new_session should succeed: {e}"),
+        }
+        match rt.block_on(prepare_load_session_request(
+            &state,
+            "sess-w3c9".to_string(),
+            tmp_str.clone(),
+            None,
+            Some("writer"),
+            Some(false),
+        )) {
+            Ok((_, _, _, cwd_out)) => assert_eq!(cwd_out, tmp_str),
+            Err(e) => panic!("override resource_dir load_session should succeed: {e}"),
+        }
+    });
+}
+
+#[tokio::test]
+async fn w3c9_take_pending_permission_entry_bare_numeric_id_matches_unique_entry() {
+    let map: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+    map.lock().await.insert(
+        "n:42".to_string(),
+        PendingPermissionEntry {
+            rpc_id: json!(42),
+            info: AcpPendingPermission {
+                request_id: "n:42".to_string(),
+                session_id: "sess-w3c9".to_string(),
+                slot: Some("writer".to_string()),
+                title: "Bare numeric".to_string(),
+                options: vec![],
+                tool_kind: None,
+                locations: vec![],
+                raw_input_summary: None,
+                raw_params: json!({}),
+            },
+        },
+    );
+
+    let (matched_key, entry) = take_pending_permission_entry(&map, "42")
+        .await
+        .expect("bare id should match unique n:42 entry");
+    assert_eq!(matched_key, "n:42");
+    assert_eq!(entry.rpc_id, json!(42));
+    assert!(map.lock().await.is_empty());
+}

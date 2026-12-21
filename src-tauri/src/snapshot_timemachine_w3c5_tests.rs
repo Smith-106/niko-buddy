@@ -382,3 +382,35 @@ mod w3c8_unix_tests {
         assert!(err.contains("symlink or reparse point rejected"), "{err}");
     }
 }
+
+#[test]
+fn w3c9_measure_regular_file_and_apply_target_outside_root() {
+    let tmp = TempDirGuard::new("w3c9-measure-outside");
+    let proj = tmp.0.join("proj");
+    let outside = tmp.0.join("outside");
+    std::fs::create_dir_all(&proj).expect("mkdir proj");
+    std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+    // L328: measure counts a regular file at depth 0 accurately.
+    let payload = b"snapshot-bytes";
+    std::fs::write(proj.join("item.json"), payload).expect("write item.json");
+    assert_eq!(measure(&proj), (1, payload.len() as u64));
+
+    // apply_target fails closed when target is outside canonical_root (L773 is defense-in-depth).
+    let source = tmp.0.join("src.json");
+    let target = outside.join("dst.json");
+    std::fs::write(&source, b"{\"ok\":true}").expect("write src.json");
+    let mut tracker = AtomicRestoreTracker::default();
+    let err = tracker
+        .apply_target(
+            &proj,
+            &source,
+            &target,
+            std::process::id(),
+            &AtomicU64::new(0),
+        )
+        .expect_err("apply_target outside root must fail closed");
+    assert!(err.contains("is outside root"), "unexpected err: {err}");
+    assert!(tracker.restored.is_empty());
+    assert!(!target.exists());
+}

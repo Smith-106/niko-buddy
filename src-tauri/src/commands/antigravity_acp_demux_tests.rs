@@ -1536,3 +1536,137 @@ async fn w3c_demux_inserts_resolved_slot_on_permission_request_and_session_updat
         "session_update must carry slot, got {captured:?}"
     );
 }
+
+#[tokio::test]
+async fn w3c9_demux_disconnect_preserves_resumable_and_late_epoch_guards() {
+    // 1) disconnect_slot_container(..., false) preserves resumable state and last_exit_reason (L916).
+    let state = AntigravityAcpState::default();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let target = AcpEventTarget::TestSink(Arc::clone(&events));
+    let rev_c = state.slot_container(AcpRoleSlot::Reviewer);
+    rev_c.runtime.set_resumable(ResumableSlotMetadata {
+        slot: "reviewer".to_string(),
+        session_id: "w3c9-res-sid".to_string(),
+        cwd: "/rev".to_string(),
+        attach_local_mcp: false,
+        mcp_profile: Some("reviewer".to_string()),
+    });
+    rev_c.runtime.set_last_exit_reason(Some("eof".to_string()));
+    let (tx_r, _rx_r) = tokio::io::duplex(64);
+    let mut r_slots = HashMap::new();
+    r_slots.insert(
+        AcpRoleSlot::Reviewer,
+        make_slot_session(AcpRoleSlot::Reviewer, "w3c9-res-sid"),
+    );
+    let (r_conn, _, _) = make_active_conn(AcpRoleSlot::Reviewer, 1, tx_r, r_slots, None, None);
+    *rev_c.conn.lock().await = Some(r_conn);
+
+    assert!(disconnect_slot_container(rev_c, Some(&target), false).await);
+    assert_eq!(rev_c.runtime.last_exit_reason().as_deref(), Some("eof"));
+    let snap = status_snapshot_from_state(&state, None).await;
+    assert!(snap.resumable_slots.contains_key("reviewer"));
+
+    // 2) Late stale epoch after insert_pending_permission / resolve_slot_for_session skips emit (L248, L291).
+    struct LateStaleDemuxSink {
+        checks: Arc<AtomicUsize>,
+        sequence: Vec<bool>,
+        inserted: Arc<AtomicBool>,
+        replies: Arc<Mutex<Vec<Value>>>,
+        events: Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+    impl DemuxSessionSink for LateStaleDemuxSink {
+        fn is_epoch_active(&self) -> bool {
+            let idx = self.checks.fetch_add(1, Ordering::SeqCst);
+            self.sequence.get(idx).copied().unwrap_or(false)
+        }
+        fn resolve_rpc_response<'a>(
+            &'a self,
+            _key: String,
+            _result: Result<Value, AcpRpcError>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn write_client_reply<'a>(&'a self, payload: Value) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                self.replies.lock().await.push(payload);
+                Ok(())
+            })
+        }
+        fn insert_pending_permission<'a>(
+            &'a self,
+            _req_key: String,
+            _entry: PendingPermissionEntry,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.inserted.store(true, Ordering::SeqCst);
+            })
+        }
+        fn update_config_options<'a>(
+            &'a self,
+            _evt_sid: Option<String>,
+            _opts: Vec<Value>,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn resolve_slot_for_session<'a>(
+            &'a self,
+            _session_id: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { Some("reviewer".to_string()) })
+        }
+        fn emit_event(&self, payload: Value) {
+            self.events.lock().unwrap().push(payload);
+        }
+        fn on_loop_exit<'a>(&'a self) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    let perm_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let perm_replies = Arc::new(Mutex::new(Vec::new()));
+    let inserted = Arc::new(AtomicBool::new(false));
+    let perm_sink = LateStaleDemuxSink {
+        checks: Arc::new(AtomicUsize::new(0)),
+        sequence: vec![true, true, false],
+        inserted: Arc::clone(&inserted),
+        replies: Arc::clone(&perm_replies),
+        events: Arc::clone(&perm_events),
+    };
+    assert!(
+        !handle_demux_agent_request(
+            json!(91),
+            "session/request_permission",
+            json!({ "sessionId": "w3c9-s", "options": [] }),
+            &perm_sink,
+        )
+        .await
+    );
+    assert!(inserted.load(Ordering::SeqCst));
+    assert!(perm_events.lock().unwrap().is_empty());
+    assert!(perm_replies.lock().await.is_empty());
+
+    let upd_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let upd_sink = LateStaleDemuxSink {
+        checks: Arc::new(AtomicUsize::new(0)),
+        sequence: vec![true, false],
+        inserted: Arc::new(AtomicBool::new(false)),
+        replies: Arc::new(Mutex::new(Vec::new())),
+        events: Arc::clone(&upd_events),
+    };
+    let mut coalescer = TextDeltaCoalescer::new();
+    assert!(
+        !handle_demux_session_update(
+            json!({
+                "sessionId": "w3c9-s",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "drop-me" }
+                }
+            }),
+            &upd_sink,
+            &mut coalescer,
+        )
+        .await
+    );
+    assert!(upd_events.lock().unwrap().is_empty());
+}

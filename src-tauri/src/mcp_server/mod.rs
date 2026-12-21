@@ -572,6 +572,10 @@ pub async fn start<R: tauri::Runtime>(
     let wry_app = (&app as &dyn std::any::Any)
         .downcast_ref::<tauri::AppHandle>()
         .cloned();
+    use tauri::Manager;
+    let canon_state = app
+        .try_state::<crate::canon::commands::CanonCommandState>()
+        .map(|s| s.inner().clone());
     let emit_event = state_bridge::emitter_from_app(app.clone());
     let sessions = Arc::new(session::SessionRegistry::new());
     let state = ServerState {
@@ -590,6 +594,7 @@ pub async fn start<R: tauri::Runtime>(
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
             emit_event: Some(emit_event),
+            canon_state,
         }),
         sessions,
         trusted_workspaces,
@@ -622,6 +627,7 @@ pub async fn start_headless_for_test(
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
             emit_event: None,
+            canon_state: None,
         }),
         sessions,
         trusted_workspaces,

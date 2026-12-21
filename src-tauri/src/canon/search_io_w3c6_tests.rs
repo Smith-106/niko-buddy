@@ -460,3 +460,108 @@ async fn w3c8_unix_ensure_fts_index_readonly_create_index_error() {
         drop(guard);
     }
 }
+
+#[tokio::test]
+async fn w3c9_seams_cache_eviction_and_fts_meta_partial_cache_hit() {
+    // 1) InvalidationEpochTracker evicts lowest epoch at capacity (L53).
+    let mut tracker = InvalidationEpochTracker::default();
+    for i in 0..=MAX_SEARCH_INVALIDATION_EPOCHS {
+        tracker.record_key(format!("w3c9-k{i}"), i as u64 + 1);
+    }
+    assert_eq!(tracker.per_key.len(), MAX_SEARCH_INVALIDATION_EPOCHS);
+    assert_eq!(tracker.min_untracked_epoch, 1);
+
+    // 2) resolve_post_fts_version: Ok, Err without invalidation (evicts), Err after invalidation (preserves).
+    let db_key = format!("__w3c9_post_fts_{}", uuid::Uuid::new_v4().simple());
+    let table_name = "w3c9_tbl";
+    let cache_key = (db_key.clone(), table_name.to_string());
+    assert_eq!(
+        resolve_post_fts_version(&db_key, &cache_key, table_name, 0, Ok::<u64, &str>(7)),
+        Some(7)
+    );
+
+    let ep_fresh = search_cache_epoch_for_test();
+    assert!(commit_table_meta_fts_if_epoch(
+        &db_key, table_name, 1, "fts_text", ep_fresh
+    ));
+    assert_eq!(
+        resolve_post_fts_version(&db_key, &cache_key, table_name, ep_fresh, Err("boom")),
+        None
+    );
+    assert!(cached_meta_entry_for_test(&db_key, table_name).is_none());
+
+    let ep_stale = search_cache_epoch_for_test();
+    invalidate_canon_search_caches_by_key(Some(&db_key));
+    let ep_after = search_cache_epoch_for_test();
+    assert!(commit_table_meta_fts_if_epoch(
+        &db_key, table_name, 2, "fts_text", ep_after
+    ));
+    assert_eq!(
+        resolve_post_fts_version(&db_key, &cache_key, table_name, ep_stale, Err("boom")),
+        None
+    );
+    assert_eq!(
+        cached_meta_entry_for_test(&db_key, table_name),
+        Some((2, Some("fts_text".to_string()), None))
+    );
+    clear_meta_cache_for_test(&db_key, table_name);
+
+    // 3) handle_table_version_result: Ok leaves degraded false, Err sets degraded true.
+    let mut degraded = false;
+    assert_eq!(
+        handle_table_version_result(Ok::<u64, &str>(5), table_name, "w3c9", &mut degraded),
+        Some(5)
+    );
+    assert!(!degraded);
+    assert_eq!(
+        handle_table_version_result(Err("ver-fail"), table_name, "w3c9", &mut degraded),
+        None
+    );
+    assert!(degraded);
+
+    // 4) table_has_legacy_null_fts_text: cached fts_indexed_column with has_legacy_null_fts_text == None (L317)
+    //    falls through to query and detects fts_text IS NULL row (L338).
+    let dir = W3c8TempDir::new("w3c9-meta-partial");
+    let pp = &dir.project_path;
+    let pkey = crate::commands::vectorstore_ann::canonical_cache_key(pp);
+    let uri = crate::canon::store_state::db_path(pp);
+    let db = get_or_open_connection(&pkey, &uri).await.unwrap();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![None::<&str>])),
+            Arc::new(StringArray::from(vec![Some("{}")])),
+        ],
+    )
+    .unwrap();
+    let tbl = db
+        .create_table("w3c9_null_tbl", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    let ver = tbl.version().await.unwrap();
+    let ep = search_cache_epoch_for_test();
+    assert!(commit_table_meta_fts_if_epoch(
+        &pkey,
+        "w3c9_null_tbl",
+        ver,
+        "fts_text",
+        ep
+    ));
+    assert_eq!(
+        cached_meta_entry_for_test(&pkey, "w3c9_null_tbl"),
+        Some((ver, Some("fts_text".to_string()), None))
+    );
+    assert!(
+        table_has_legacy_null_fts_text(&pkey, &tbl, "w3c9_null_tbl", Some(ver))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        cached_meta_entry_for_test(&pkey, "w3c9_null_tbl"),
+        Some((ver, Some("fts_text".to_string()), Some(true)))
+    );
+}

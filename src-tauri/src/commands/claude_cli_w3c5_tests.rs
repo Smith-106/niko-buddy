@@ -537,3 +537,113 @@ async fn w3c8_unix_do_claude_cli_terminate_skips_already_exited_child() {
     assert!(state.children.lock().await.contains_key("w3c8-exited"));
     state.stop_sync();
 }
+
+#[test]
+fn w3c9_emit_batcher_default_matches_new() {
+    let mut batcher = EmitBatcher::default();
+    assert!(!batcher.should_flush());
+    assert!(batcher.next_flush_deadline().is_none());
+    batcher.push("line");
+    assert!(batcher.next_flush_deadline().is_some());
+    assert_eq!(batcher.take(), "line\n");
+    assert!(batcher.next_flush_deadline().is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c9_unix_do_claude_cli_spawn_missing_and_mock_claude_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Cleanup<'a>(&'a ClaudeCliState);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            self.0.stop_sync();
+            crate::agent_gate::__reset_state_for_test();
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _r_path = RestoreEnv::new("PATH");
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_shell = RestoreEnv::new("SHELL");
+
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nb-claude-w3c9-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    let empty_bin = dir.0.join("empty-bin");
+    let mock_bin = dir.0.join("mock-bin");
+    std::fs::create_dir_all(&empty_bin).expect("mkdir empty_bin");
+    std::fs::create_dir_all(&mock_bin).expect("mkdir mock_bin");
+    crate::agent_gate::set_gate_project_root(dir.0.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let state = ClaudeCliState::default();
+    let _cleanup = Cleanup(&state);
+
+    // 1) Isolated empty PATH / HOME / nonexistent SHELL -> find_claude_command returns Err (L203, L539).
+    std::env::set_var("PATH", &empty_bin);
+    std::env::set_var("HOME", &dir.0);
+    std::env::set_var("SHELL", dir.0.join("nonexistent-shell-w3c9"));
+    let miss_err = do_claude_cli_spawn(
+        &state,
+        NoopClaudeEmitterW3c5,
+        ClaudeCliSpawnParams {
+            stream_id: "w3c9-missing-claude".to_string(),
+            model: "sonnet".to_string(),
+            messages: vec![ClaudeMessage {
+                role: "user".to_string(),
+                content: ClaudeContent::Text("hi".to_string()),
+            }],
+            isolate_local_config: false,
+            json_schema: None,
+            retry_attempt: 0,
+        },
+    )
+    .await
+    .expect_err("missing claude must fail");
+    assert!(miss_err.contains("not found"), "got: {miss_err}");
+
+    // 2) Mock executable `claude` on isolated PATH -> exercises L203 Ok, L497 jobs.insert, L540.
+    let mock_claude = mock_bin.join("claude");
+    std::fs::write(&mock_claude, "#!/bin/sh\ncat >/dev/null\nexec sleep 5\n")
+        .expect("write mock claude");
+    std::fs::set_permissions(&mock_claude, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod 755");
+    let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+    std::env::set_var(
+        "PATH",
+        format!("{}:{}", mock_bin.display(), min_path.to_string_lossy()),
+    );
+
+    do_claude_cli_spawn(
+        &state,
+        NoopClaudeEmitterW3c5,
+        ClaudeCliSpawnParams {
+            stream_id: "w3c9-mock-claude".to_string(),
+            model: "sonnet-w3c9".to_string(),
+            messages: vec![ClaudeMessage {
+                role: "user".to_string(),
+                content: ClaudeContent::Text("hello claude w3c9".to_string()),
+            }],
+            isolate_local_config: true,
+            json_schema: None,
+            retry_attempt: 0,
+        },
+    )
+    .await
+    .expect("do_claude_cli_spawn with mock claude ok");
+    assert!(state.jobs.lock().await.contains_key("w3c9-mock-claude"));
+    assert!(state.children.lock().await.contains_key("w3c9-mock-claude"));
+    do_claude_cli_kill(&state, "w3c9-mock-claude")
+        .await
+        .expect("kill mock claude ok");
+}

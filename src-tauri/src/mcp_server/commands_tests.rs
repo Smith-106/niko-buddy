@@ -245,6 +245,7 @@ fn make_emitting_ctx(
         sessions,
         trusted_workspaces: None,
         emit_event: Some(emit_event),
+        canon_state: None,
     }
 }
 

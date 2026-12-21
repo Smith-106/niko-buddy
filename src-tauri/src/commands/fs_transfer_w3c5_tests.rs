@@ -683,3 +683,41 @@ fn w3c8_unix_remove_regular_file_if_unchanged_enotdir_and_eacces() {
         assert!(!err_eacces.is_empty(), "{err_eacces}");
     }
 }
+
+#[test]
+fn w3c9_delete_dir_exhausts_four_retries_returns_directory_error() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c9-del-dir-exhaust");
+    let target = tmp.path.join("dir_item");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // L477: exhaust all 4 transient retries with was_dir == true.
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let mut ops = DeleteRetryOps {
+            peek_is_dir: &mut |_| true,
+            remove_file: &mut |_| unreachable!("dir path must not call remove_file"),
+            remove_dir_all: &mut |_| {
+                attempts += 1;
+                Err(std::io::Error::other("dir busy"))
+            },
+            is_transient: &mut |_| true,
+            sleep: &mut |d| sleeps.push(d),
+        };
+        let mut dir_checker = |_: &Path, _: &str| Ok(Some(true));
+        let err =
+            delete_path_locked_with_ops_and_check(&target, "dir_item", &mut ops, &mut dir_checker)
+                .expect_err("exhausted directory retries must return directory error");
+        assert!(err.contains("Failed to delete directory"), "{err}");
+        assert!(err.contains("dir busy"), "{err}");
+        assert_eq!(attempts, 4);
+        assert_eq!(
+            sleeps,
+            vec![
+                Duration::from_millis(250),
+                Duration::from_millis(500),
+                Duration::from_millis(1000),
+            ]
+        );
+    });
+}

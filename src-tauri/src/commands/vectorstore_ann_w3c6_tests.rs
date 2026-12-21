@@ -288,6 +288,24 @@ async fn w3c8_cache_state_eviction_lru_normalize_epoch_and_specs() {
     invalidate_db_conn(&pp).await;
 }
 
+#[tokio::test]
+async fn w3c9_ensure_ivf_pq_index_skips_large_table_without_vector_column() {
+    // Targets vectorstore_ann.rs L682-683: row_count >= IVF_PQ_MIN_ROWS but no "vector" column.
+    let dir = DirGuard::new("w3c9-no-vec-large");
+    let pp = dir.0.to_string_lossy().to_string();
+    let db = get_or_connect_db(&pp).await.unwrap();
+    let ids: Vec<String> = (0..260usize).map(|i| format!("r-{i}")).collect();
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(ids))]).unwrap();
+    let tbl = db
+        .create_table("w3c9_no_vec_large", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    assert!(!ensure_ivf_pq_index(&tbl).await.unwrap());
+    invalidate_db_conn(&pp).await;
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;

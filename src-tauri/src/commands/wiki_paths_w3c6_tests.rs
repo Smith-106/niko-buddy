@@ -155,3 +155,17 @@ fn w3c7_windows_resolve_wiki_file_path_rejects_bare_slash() {
         assert!(!err.is_empty());
     });
 }
+
+#[test]
+fn w3c9_resolve_wiki_root_rejects_legacy_wiki_regular_file() {
+    let tmp = TempProj::new("w3c9-legacy-file");
+    // L137: no QM/ dir and <proj>/wiki is a regular file.
+    fs::write(tmp.0.join("wiki"), b"not-a-dir").expect("write wiki blocker");
+    let proj = normalize_slashes(&tmp.0.to_string_lossy());
+
+    with_test_scope_override(false, None, || {
+        let err = resolve_wiki_root(&proj)
+            .expect_err("regular file legacy wiki path must fail resolve_wiki_root");
+        assert!(err.contains("遗留知识目录路径已存在但不是目录"), "{err}");
+    });
+}

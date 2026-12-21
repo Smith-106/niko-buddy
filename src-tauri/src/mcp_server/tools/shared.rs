@@ -39,6 +39,8 @@ pub struct ToolContext {
     pub trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
     /// 运行时无关的事件发射钩子（供 `bridge_query` / `project_path` 在 `Wry` 与 `MockRuntime` 下共用）。
     pub emit_event: Option<state_bridge::BridgeEmitter>,
+    /// 运行时无关的 `CanonCommandState` 共享句柄（供 `canon.*` 工具在 `Wry` 与 `MockRuntime` 下共用）。
+    pub canon_state: Option<crate::canon::commands::CanonCommandState>,
 }
 
 impl ToolContext {
@@ -55,6 +57,7 @@ impl ToolContext {
             sessions: None,
             trusted_workspaces: None,
             emit_event: None,
+            canon_state: None,
         }
     }
 
@@ -113,6 +116,7 @@ impl ToolContext {
             sessions,
             trusted_workspaces,
             emit_event: self.emit_event.clone(),
+            canon_state: self.canon_state.clone(),
         }
     }
 
@@ -122,8 +126,16 @@ impl ToolContext {
             .ok_or_internal("状态桥不可用：应用句柄未就绪")
     }
 
+    pub(super) fn canon_state(
+        &self,
+    ) -> Result<&crate::canon::commands::CanonCommandState, ToolError> {
+        self.canon_state
+            .as_ref()
+            .ok_or_internal("状态桥不可用：应用句柄未就绪")
+    }
+
     pub(in crate::mcp_server) fn ensure_app_ready(&self) -> Result<(), ToolError> {
-        self.app().map(|_| ())
+        self.event_emitter().map(|_| ())
     }
 
     pub(in crate::mcp_server) fn clone_app(&self) -> Option<AppHandle> {

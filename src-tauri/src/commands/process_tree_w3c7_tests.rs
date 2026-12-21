@@ -40,3 +40,59 @@ async fn w3c7_unix_process_tree_invalid_pids_and_terminate_async() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c9_unix_process_tree_safety_guards_skip_own_and_non_isolated_pgid() {
+    extern "C" {
+        fn getpgid(pid: i32) -> i32;
+    }
+
+    struct ChildKillGuard(std::process::Child);
+    impl Drop for ChildKillGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let own_pgid = unsafe { getpgid(0) };
+    assert!(own_pgid > 0, "getpgid(0) must succeed on Unix");
+
+    // 1) Own process group must be rejected without signalling (L130-131, L149).
+    if own_pgid > 1 {
+        let mut own_tree = match attach_pid(own_pgid as u32) {
+            Some(tree) => tree,
+            None => panic!("own_pgid > 1 should attach structurally"),
+        };
+        assert!(own_tree.prepare_and_send_sigterm().is_none());
+        own_tree.terminate();
+    }
+
+    // 2) Non-isolated child sharing own pgid must be rejected without signalling (L135-136, L149).
+    let child = ChildKillGuard(
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn non-isolated sleeper"),
+    );
+    let child_pid = child.0.id();
+    let child_pgid = unsafe { getpgid(child_pid as i32) };
+    assert_eq!(
+        child_pgid, own_pgid,
+        "non-isolated child should inherit caller pgid"
+    );
+    assert_ne!(
+        child_pgid, child_pid as i32,
+        "non-isolated child must not lead its own pgid"
+    );
+    let mut child_tree = match attach_pid(child_pid) {
+        Some(tree) => tree,
+        None => panic!("valid child pid should attach structurally"),
+    };
+    assert!(child_tree.prepare_and_send_sigterm().is_none());
+    child_tree.terminate();
+}

@@ -1,5 +1,4 @@
 use serde_json::{json, Value};
-use tauri::Manager;
 
 use crate::err_ctx::ResultCtxExt;
 use crate::mcp_server::registry::ToolError;
@@ -125,12 +124,9 @@ impl crate::mcp_server::registry::McpTool for CanonQueryTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            use crate::canon::commands::CanonCommandState;
-
             let filter = parse_canon_query_filter(args)?;
-            let app = ctx.app()?.clone();
-            let state = app.state::<CanonCommandState>();
-            execute_canon_query_parsed(ctx, filter, &state).await
+            let state = ctx.canon_state()?;
+            execute_canon_query_parsed(ctx, filter, state).await
         })
     }
 }
@@ -251,12 +247,9 @@ impl crate::mcp_server::registry::McpTool for CanonFactsKnownByTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            use crate::canon::commands::CanonCommandState;
-
             let parsed = parse_canon_facts_known_by_args(args)?;
-            let app = ctx.app()?.clone();
-            let state = app.state::<CanonCommandState>();
-            execute_canon_facts_known_by_parsed(ctx, parsed, &state).await
+            let state = ctx.canon_state()?;
+            execute_canon_facts_known_by_parsed(ctx, parsed, state).await
         })
     }
 }
@@ -355,12 +348,9 @@ impl crate::mcp_server::registry::McpTool for CanonEpisodesTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            use crate::canon::commands::CanonCommandState;
-
             let parsed = parse_canon_episodes_args(args)?;
-            let app = ctx.app()?.clone();
-            let state = app.state::<CanonCommandState>();
-            execute_canon_episodes_parsed(ctx, parsed, &state).await
+            let state = ctx.canon_state()?;
+            execute_canon_episodes_parsed(ctx, parsed, state).await
         })
     }
 }

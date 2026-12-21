@@ -1025,3 +1025,82 @@ fn w3c8_unix_add_dir_symlink_and_pack_project_dir_unreadable_file() {
         assert!(err.contains("复制项目") && err.contains("失败"), "{err}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c9_unix_export_and_import_backup_unlocked_with_projects_and_app_state() {
+    let _serial = global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    struct RestoreXdg(Option<std::ffi::OsString>);
+    impl Drop for RestoreXdg {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+        }
+    }
+
+    let dir = DirGuard::new("w3c9-ipc-ok");
+    let xdg_dir = dir.0.join("xdg");
+    let proj_src = dir.0.join("proj-src");
+    fs::create_dir_all(&xdg_dir).expect("mkdir xdg");
+    fs::create_dir_all(&proj_src).expect("mkdir proj-src");
+    fs::write(proj_src.join("soul.md"), b"# Soul\n").expect("write soul.md");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&dir.0).expect("grant temp dir");
+
+    let _xdg_restore = RestoreXdg(std::env::var_os("XDG_DATA_HOME"));
+    std::env::set_var("XDG_DATA_HOME", &xdg_dir);
+    let (app, _win) = build_mock_app(|b| b.plugin(tauri_plugin_store::Builder::new().build()));
+    let app_data_dir = app.path().app_data_dir().expect("app_data_dir");
+    assert!(app_data_dir.starts_with(&xdg_dir));
+    fs::create_dir_all(&app_data_dir).expect("mkdir app_data_dir");
+    fs::write(
+        app_data_dir.join("app-state.json"),
+        br#"{"theme":"dark","recent":[]}"#,
+    )
+    .expect("seed app-state.json");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+
+    // Unlocked export_backup happy path covers L1119-1122, L1128-1129.
+    let save_path = dir.0.join("full-ok.zip");
+    let exp_res = rt
+        .block_on(export_backup(
+            app.handle().clone(),
+            ExportParams {
+                save_path: save_path.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({ "k": "v" }),
+                projects: vec![ProjectBackupInfo {
+                    id: "p1".to_string(),
+                    path: proj_src.to_string_lossy().to_string(),
+                    name: "P1".to_string(),
+                }],
+            },
+        ))
+        .expect("export_backup unlocked happy path should succeed");
+    assert!(exp_res.success);
+    assert!(save_path.is_file());
+
+    // Unlocked import_backup Full happy path covers L1178 (restore_app_state_via_store).
+    let imp_res = rt
+        .block_on(import_backup(
+            app.handle().clone(),
+            ImportParams {
+                zip_path: save_path.to_string_lossy().to_string(),
+                strategy: ImportStrategy::Full,
+                projects: None,
+                allow_legacy_unverified: false,
+            },
+        ))
+        .expect("import_backup Full unlocked happy path should succeed");
+    assert!(imp_res.success);
+    assert!(imp_res.app_state.is_some());
+    assert!(app_data_dir.join("app-state.json").is_file());
+}

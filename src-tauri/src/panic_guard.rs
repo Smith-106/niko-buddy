@@ -137,6 +137,21 @@ where
     map_blocking_join_result(label, res)
 }
 
+/// Run a blocking scope-checked command body on Tauri's blocking pool (or inline during
+/// unit tests when thread-local `fs_scope` overrides are active).
+pub(crate) async fn run_scope_guarded_blocking<T, F>(label: &'static str, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    #[cfg(test)]
+    if crate::fs_scope::has_test_scope_override() {
+        let _ = label;
+        return f();
+    }
+    run_guarded_blocking(label, f).await
+}
+
 fn report(label: &str, payload: Box<dyn Any + Send>) -> String {
     let raw_msg = extract_panic_payload(payload.as_ref());
     let msg = crate::commands::antigravity_acp::redact_sensitive_text(&raw_msg);
@@ -271,10 +286,7 @@ mod tests {
 
     #[tokio::test]
     async fn map_blocking_join_result_handles_aborted_task() {
-        let handle = tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            Ok::<i32, String>(1)
-        });
+        let handle = tokio::spawn(std::future::pending::<Result<i32, String>>());
         handle.abort();
         let join_res = handle.await;
         let err = map_blocking_join_result("aborted_cmd", join_res)

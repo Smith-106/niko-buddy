@@ -113,34 +113,19 @@ pub async fn antigravity_acp_status(
 }
 
 async fn resolve_validated_connect_cwd(cwd: Option<String>) -> Result<PathBuf, String> {
-    #[cfg(test)]
-    {
-        if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
-        }
-        resolve_spawn_cwd(cwd.as_deref())
-    }
-    #[cfg(not(test))]
-    {
-        let cwd_owned = cwd;
-        crate::panic_guard::run_guarded_blocking(
-            "antigravity_acp_validate_connect_cwd",
-            move || -> Result<PathBuf, String> {
-                if let Some(trimmed_cwd) = cwd_owned
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    crate::fs_scope::assert_path(
-                        Path::new(trimmed_cwd),
-                        crate::fs_scope::Access::Read,
-                    )?;
-                }
-                resolve_spawn_cwd(cwd_owned.as_deref())
-            },
-        )
-        .await
-    }
+    crate::panic_guard::run_scope_guarded_blocking(
+        "antigravity_acp_validate_connect_cwd",
+        move || -> Result<PathBuf, String> {
+            if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                crate::fs_scope::assert_path(
+                    Path::new(trimmed_cwd),
+                    crate::fs_scope::Access::Read,
+                )?;
+            }
+            resolve_spawn_cwd(cwd.as_deref())
+        },
+    )
+    .await
 }
 
 fn record_connected_slot_state(
@@ -302,32 +287,15 @@ async fn prepare_new_session_request(
     let resolved_profile =
         resolve_slot_mcp_profile_with_opt_in(target_slot, mcp_profile, allow_full_legacy)?;
 
-    let (trimmed_cwd, parent_code_repo_warning) = {
-        #[cfg(test)]
-        {
+    let (trimmed_cwd, parent_code_repo_warning) = crate::panic_guard::run_scope_guarded_blocking(
+        "antigravity_acp_validate_session_workspace",
+        move || -> Result<(String, Option<String>), String> {
             let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
-            let warning_cwd = PathBuf::from(&trimmed_cwd);
-            let warning = tokio::task::spawn_blocking(move || {
-                proto_detect_parent_code_repo_warning(&warning_cwd)
-            })
-            .await
-            .unwrap_or(None);
-            (trimmed_cwd, warning)
-        }
-        #[cfg(not(test))]
-        {
-            let cwd_owned = cwd;
-            crate::panic_guard::run_guarded_blocking(
-                "antigravity_acp_validate_session_workspace",
-                move || -> Result<(String, Option<String>), String> {
-                    let trimmed_cwd = validate_session_workspace_cwd(&cwd_owned)?;
-                    let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
-                    Ok((trimmed_cwd, warning))
-                },
-            )
-            .await?
-        }
-    };
+            let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
+            Ok((trimmed_cwd, warning))
+        },
+    )
+    .await?;
 
     Ok((
         target_slot,
@@ -353,21 +321,11 @@ async fn prepare_load_session_request(
     if trimmed_sid.is_empty() {
         return Err("ACP sessionId cannot be empty".to_string());
     }
-    let trimmed_cwd = {
-        #[cfg(test)]
-        {
-            validate_session_workspace_cwd(&cwd)?
-        }
-        #[cfg(not(test))]
-        {
-            let cwd_owned = cwd;
-            crate::panic_guard::run_guarded_blocking(
-                "antigravity_acp_validate_load_session_workspace",
-                move || validate_session_workspace_cwd(&cwd_owned),
-            )
-            .await?
-        }
-    };
+    let trimmed_cwd = crate::panic_guard::run_scope_guarded_blocking(
+        "antigravity_acp_validate_load_session_workspace",
+        move || validate_session_workspace_cwd(&cwd),
+    )
+    .await?;
 
     Ok((target_slot, allow_full_legacy, trimmed_sid, trimmed_cwd))
 }

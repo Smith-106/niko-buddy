@@ -338,3 +338,115 @@ async fn w3c7_unix_subagent_timeout_mid_run_cancel_and_active_root_run() {
 
     state.stop_sync();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c9_unix_subagent_missing_agy_with_empty_env_fails() {
+    use std::ffi::OsString;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl RestoreEnv {
+        fn new(key: &'static str) -> Self {
+            Self {
+                key,
+                prev: std::env::var_os(key),
+            }
+        }
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _r_path = RestoreEnv::new("PATH");
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_shell = RestoreEnv::new("SHELL");
+
+    let tmp = SubagentTempDir::new("w3c9-empty-env");
+    let empty_bin = tmp.0.join("empty-bin");
+    let ws = tmp.0.join("ws");
+    std::fs::create_dir_all(&empty_bin).expect("mkdir empty_bin");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    std::env::set_var("PATH", &empty_bin);
+    std::env::set_var("HOME", &tmp.0);
+    std::env::set_var("SHELL", tmp.0.join("nonexistent-shell-w3c9"));
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory_with_protected_dirs(
+        vec![],
+    ));
+    let _ = store.add_root(&ws.to_string_lossy()).expect("trust ws");
+    let state = AntigravitySubagentState::default();
+
+    let err = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "lookup".to_string(),
+            role: Some("researcher".to_string()),
+            workspace_path: Some(ws.to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(10),
+            run_id: Some("w3c9-missing-agy".to_string()),
+            state: &state,
+            trusted_workspaces: Some(store),
+            active_project_root: None,
+        },
+        None,
+    )
+    .await
+    .expect_err("missing agy with empty env must fail");
+    let lower = err.to_ascii_lowercase();
+    assert!(
+        lower.contains("agy") || lower.contains("antigravity"),
+        "got: {err}"
+    );
+    state.stop_sync();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn w3c9_unix_execute_monitored_child_post_spawn_cancel_race_guard() {
+    struct Cleanup<'a>(&'a AntigravitySubagentState);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            self.0.stop_sync();
+        }
+    }
+
+    let state = Arc::new(AntigravitySubagentState::default());
+    let _cleanup = Cleanup(&state);
+
+    for idx in 0..20 {
+        let run_id = format!("w3c9-cancel-race-{idx}");
+        let mut reg = state.register(&run_id).expect("register");
+        let start = Arc::new(tokio::sync::Notify::new());
+        let start_wait = Arc::clone(&start);
+        let canceller = Arc::clone(&state);
+        let cancel_id = run_id.clone();
+        let cancel_task = tokio::spawn(async move {
+            start_wait.notified().await;
+            canceller.cancel(&cancel_id)
+        });
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30"]);
+        start.notify_one();
+        let err =
+            match execute_monitored_child(cmd, 10, Duration::from_secs(10), Some(&mut reg)).await {
+                Ok(_) => panic!("sleep child must be cancelled before completing"),
+                Err(e) => e,
+            };
+        assert!(err.contains("cancelled"), "got: {err}");
+        let _ = cancel_task.await;
+        drop(reg);
+    }
+}

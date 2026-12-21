@@ -469,3 +469,25 @@ async fn w3b_pipeline_write_extra_error_paths() {
     }))
     .is_err());
 }
+
+#[test]
+fn w3c9_draft_patch_edit_rejects_unknown_keys() {
+    let sha = "d".repeat(64);
+    for edit in [
+        json!({ "find": "a", "replace": "b", "extra": 1 }),
+        json!({ "startLine": 1, "endLine": 2, "replacement": "x", "extra": 1 }),
+    ] {
+        let err = build_draft_patch_query(&json!({
+            "draftId": "d",
+            "expectedSha256": sha,
+            "edits": [edit]
+        }))
+        .expect_err("unknown key inside edit must fail");
+        assert_eq!(err.code, INVALID_PARAMS);
+        assert!(
+            err.message.contains("未知字段") && err.message.contains("extra"),
+            "unexpected error: {}",
+            err.message
+        );
+    }
+}

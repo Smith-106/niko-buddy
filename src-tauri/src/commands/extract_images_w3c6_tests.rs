@@ -445,3 +445,65 @@ fn w3c7_pdf_corrupt_dct_image_stream() {
         .expect("corrupt DCTDecode image should not abort image extraction");
     });
 }
+
+#[test]
+fn w3c9_office_corrupt_lfh_triggers_by_index_warn_skip() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c9-corrupt-lfh");
+
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("ppt/presentation.xml", opts)
+            .expect("start presentation.xml");
+        writer
+            .write_all(b"<p:presentation/>")
+            .expect("write presentation.xml");
+        writer
+            .start_file("ppt/media/img1.png", opts)
+            .expect("start img1.png");
+        writer.write_all(b"\x89PNGfake").expect("write img1.png");
+        writer.finish().expect("finish zip");
+    }
+    let mut raw = cursor.into_inner();
+    let target_name = b"ppt/media/img1.png";
+    let mut patched = 0usize;
+    let mut i = 0usize;
+    while i + 30 <= raw.len() {
+        if &raw[i..i + 4] == b"PK\x03\x04" {
+            let name_len = u16::from_le_bytes([raw[i + 26], raw[i + 27]]) as usize;
+            let name_start = i + 30;
+            if name_start + name_len <= raw.len()
+                && &raw[name_start..name_start + name_len] == target_name
+            {
+                // Corrupt LFH signature while leaving CDH intact so ZipArchive::new & by_index_raw pass
+                // and archive.by_index(idx) fails with Err (L888-889).
+                raw[i..i + 4].copy_from_slice(b"XX\x00\x00");
+                patched += 1;
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(patched, 1, "expected 1 patched LFH signature");
+
+    let pptx_path = tmp.path.join("corrupt-lfh.pptx");
+    std::fs::write(&pptx_path, &raw).expect("write pptx");
+    let out_dir = tmp.path.join("out");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let saved = extract_and_save_office_images(
+            NO_APP,
+            &pptx_path.to_string_lossy(),
+            &out_dir,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect("corrupt LFH entry should warn and skip cleanly");
+        assert!(saved.is_empty());
+    });
+}

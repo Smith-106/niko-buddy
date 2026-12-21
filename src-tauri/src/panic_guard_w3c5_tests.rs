@@ -87,3 +87,55 @@ fn w3c8_dynamic_string_panic_payload_and_non_ascii_truncate_boundaries() {
     assert_eq!(truncate_utf8_bytes(emoji, 3), "...(truncated)");
     assert_eq!(truncate_utf8_bytes(emoji, 5), "🚀...(truncated)");
 }
+
+#[tokio::test]
+async fn w3c9_run_scope_guarded_blocking_pool_paths() {
+    assert!(!crate::fs_scope::has_test_scope_override());
+    assert_eq!(
+        run_scope_guarded_blocking("scope_blk_ok", || Ok::<i32, String>(21)).await,
+        Ok(21)
+    );
+    assert_eq!(
+        run_scope_guarded_blocking::<i32, _>("scope_blk_err", || Err("scope err".to_string()))
+            .await,
+        Err("scope err".to_string())
+    );
+    let err = run_scope_guarded_blocking::<(), _>("scope_blk_panic", || {
+        panic!("scope boom with sk-proj-1234567890abcdef");
+    })
+    .await
+    .expect_err("blocking panic must become Err");
+    assert!(
+        err.contains("Internal error in scope_blk_panic"),
+        "got: {err}"
+    );
+    assert!(
+        !err.contains("sk-proj-1234567890abcdef"),
+        "secret leaked: {err}"
+    );
+}
+
+#[test]
+fn w3c9_run_scope_guarded_blocking_inline_when_override_active() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+    let (ok_res, err_res) = crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(crate::fs_scope::has_test_scope_override());
+        let ok = rt.block_on(run_scope_guarded_blocking("scope_inline_ok", || {
+            assert!(crate::fs_scope::has_test_scope_override());
+            Ok::<i32, String>(99)
+        }));
+        let err = rt.block_on(run_scope_guarded_blocking::<i32, _>(
+            "scope_inline_err",
+            || {
+                assert!(crate::fs_scope::has_test_scope_override());
+                Err("inline err".to_string())
+            },
+        ));
+        (ok, err)
+    });
+    assert_eq!(ok_res, Ok(99));
+    assert_eq!(err_res, Err("inline err".to_string()));
+}

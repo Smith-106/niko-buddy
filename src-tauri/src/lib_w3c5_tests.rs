@@ -23,6 +23,34 @@ fn w3c5_windowless_reopen_and_repeated_dyn_focus_callback() {
     assert_eq!(focus_count, 2);
 }
 
+#[test]
+fn w3c9_register_runtime_plugins_and_windowless_ready_event() {
+    let _serial = global_test_serial();
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    // tauri-plugin-updater requires an object with `pubkey` in `plugins.updater`.
+    context.config_mut().plugins.0.insert(
+        "updater".to_string(),
+        serde_json::json!({
+            "pubkey": "",
+            "endpoints": []
+        }),
+    );
+    let windowless_app = register_runtime_plugins(tauri::test::mock_builder())
+        .build(context)
+        .expect("build windowless mock app with runtime plugins");
+
+    let mut focus_count = 0usize;
+    let mut on_focus = |_w: &tauri::WebviewWindow<tauri::test::MockRuntime>| {
+        focus_count += 1;
+    };
+    handle_run_event_inner(
+        windowless_app.handle(),
+        tauri::RunEvent::Ready,
+        &mut on_focus,
+    );
+    assert_eq!(focus_count, 0);
+}
+
 #[cfg(feature = "test-vault-stub")]
 #[test]
 fn w3c8_test_vault_stub_app_lifecycle_helpers() {

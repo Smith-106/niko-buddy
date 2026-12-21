@@ -525,3 +525,63 @@ fn w3c8_unix_write_cache_readonly_parent_and_symlink_cache_dir() {
         "{err_sym}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c9_unix_write_cache_symlink_file_and_write_readonly_parent() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c9-unix-cache-write");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+    // L465: regular .cache dir containing a symlinked cache file must be rejected.
+    let proj = tmp.path.join("sym_file_proj");
+    let cache_dir = proj.join(".cache");
+    let victim = tmp.path.join("victim.txt");
+    fs::create_dir_all(&cache_dir).expect("mkdir .cache");
+    fs::write(&victim, b"keep").expect("write victim");
+    let cache_file = cache_path_for(&proj.join("doc.md"));
+    symlink(&victim, &cache_file).expect("symlink cache file");
+    let err_sym_file = match write_cache(&proj.join("doc.md"), "overwrite") {
+        Ok(()) => panic!("symlinked cache file must be rejected"),
+        Err(e) => e,
+    };
+    assert!(
+        err_sym_file.contains("symlink") || err_sym_file.contains("reparse"),
+        "{err_sym_file}"
+    );
+    assert_eq!(fs::read(&victim).expect("read victim"), b"keep");
+
+    // L516 / L559: chmod 0o555 parent fails create_dir_all in do_write_file & do_write_file_atomic.
+    let ro_parent = tmp.path.join("ro_write_parent");
+    fs::create_dir_all(&ro_parent).expect("mkdir ro_write_parent");
+    fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _guard = ModeGuard {
+        path: ro_parent.clone(),
+        mode: 0o755,
+    };
+    let probe = ro_parent.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return;
+    }
+    let err_plain = match do_write_file(&ro_parent.join("sub/a.md").to_string_lossy(), "hello") {
+        Ok(()) => panic!("do_write_file into 0o555 parent must fail"),
+        Err(e) => e,
+    };
+    assert!(
+        err_plain.contains("Failed to create parent dirs"),
+        "{err_plain}"
+    );
+    let err_atomic =
+        match do_write_file_atomic(&ro_parent.join("sub/b.md").to_string_lossy(), "hello") {
+            Ok(()) => panic!("do_write_file_atomic into 0o555 parent must fail"),
+            Err(e) => e,
+        };
+    assert!(
+        err_atomic.contains("Failed to create parent dirs"),
+        "{err_atomic}"
+    );
+}

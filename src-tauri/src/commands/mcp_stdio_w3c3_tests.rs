@@ -975,3 +975,220 @@ async fn w3c8_request_waiter_dropped_covers_cancelled_and_preset_closed_error() 
     state.children.lock().await.remove(&pid);
     let _ = terminate_child_process(&h).await;
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn w3c9_windows_spawn_path_qm_gate_bad_pe_closed_pipe_and_eof_cleanup() {
+    struct RestoreWinEnv {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl RestoreWinEnv {
+        fn new(key: &'static str) -> Self {
+            Self {
+                key,
+                prev: std::env::var_os(key),
+            }
+        }
+    }
+    impl Drop for RestoreWinEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+    struct CleanupDir(std::path::PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _global_serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir_path = std::env::temp_dir().join(format!(
+        "nb-stdio-w3c9-win-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _cleanup = CleanupDir(dir_path.clone());
+    let qm_dir = dir_path.join("QM");
+    std::fs::create_dir_all(&qm_dir).expect("mkdir QM");
+    std::fs::create_dir_all(dir_path.join(".novel/audit")).expect("mkdir audit");
+    crate::agent_gate::set_gate_project_root(dir_path.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let state = McpStdioState::default();
+    let reg_path = dir_path.join("registry.json");
+
+    // 1) L626: cwd symlink pointing to protected QM/ (when Windows allows symlink_dir).
+    let ok_exe = dir_path.join("w3c9-ok.exe");
+    std::fs::write(&ok_exe, b"not-a-valid-pe").expect("write ok_exe");
+    let safe_link = dir_path.join("safe-cwd-link");
+    if std::os::windows::fs::symlink_dir(&qm_dir, &safe_link).is_ok() {
+        let err_canon_cwd = spawn_mcp_stdio_process_with_registry(
+            &state,
+            &reg_path,
+            McpStdioSpawnOptions {
+                command: ok_exe.to_string_lossy().into_owned(),
+                args: None,
+                cwd: Some(safe_link.to_string_lossy().into_owned()),
+                env: None,
+            },
+        )
+        .await
+        .expect_err("canonicalized QM cwd must fail gate");
+        assert!(
+            err_canon_cwd.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+            "got: {err_canon_cwd}"
+        );
+    }
+
+    // 2) L633: bare command resolved via PATH into protected QM/ fails check_resolved_program_gate(&spec.program).
+    let qm_tool = qm_dir.join("w3c9-qm-tool.exe");
+    std::fs::write(&qm_tool, b"not-a-valid-pe").expect("write qm_tool");
+    let _r_path = RestoreWinEnv::new("PATH");
+    let mut joined = vec![qm_dir.clone()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        joined.extend(std::env::split_paths(&existing));
+    }
+    std::env::set_var("PATH", std::env::join_paths(joined).expect("join PATH"));
+    let err_prog = spawn_mcp_stdio_process_with_registry(
+        &state,
+        &reg_path,
+        McpStdioSpawnOptions {
+            command: "w3c9-qm-tool.exe".to_string(),
+            args: None,
+            cwd: None,
+            env: None,
+        },
+    )
+    .await
+    .expect_err("PATH-resolved QM executable must fail gate");
+    assert!(
+        err_prog.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "got: {err_prog}"
+    );
+    drop(_r_path);
+
+    // 3) L695: invalid PE executable passes Windows launch resolution + registration, fails cmd.spawn().
+    let bad_pe = dir_path.join("w3c9-bad-pe.exe");
+    std::fs::write(&bad_pe, b"not-a-valid-pe-executable").expect("write bad_pe");
+    let bad_opts = McpStdioSpawnOptions {
+        command: bad_pe.to_string_lossy().into_owned(),
+        args: Some(vec![]),
+        cwd: Some(dir_path.to_string_lossy().into_owned()),
+        env: None,
+    };
+    let mut accept = |_p: &super::super::mcp_stdio_registry::PreparedMcpRegistration| -> super::super::mcp_stdio_registry::ConfirmRegisterFuture<'_> {
+        Box::pin(async { true })
+    };
+    register_mcp_stdio_with_confirm(&reg_path, bad_opts.clone(), &mut accept)
+        .await
+        .expect("register bad PE fixture");
+    let err_spawn = match spawn_mcp_stdio_process_with_registry(&state, &reg_path, bad_opts).await {
+        Ok(_) => panic!("invalid PE executable must fail cmd.spawn()"),
+        Err(e) => e,
+    };
+    assert!(err_spawn.contains("MCP 启动失败"), "got: {err_spawn}");
+
+    crate::agent_gate::__reset_state_for_test();
+    drop(_global_serial);
+
+    // 4) L746, L751, L872: abort reader pump before exit so closed_error stays None and write fails directly.
+    let mut exit_cmd = Command::new("cmd");
+    exit_cmd.args(["/C", "exit 0"]);
+    suppress_windows_console(&mut exit_cmd);
+    let mut exited = exit_cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn exit 0");
+    let pid = exited.id().expect("pid");
+    let handle = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin: exited.stdin.take().expect("stdin"),
+        stdout: exited.stdout.take().expect("stdout"),
+        stderr: spawn_stderr_capture(exited.stderr.take().expect("stderr")),
+        child: exited,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    handle.reader_abort.abort();
+    {
+        let mut pg = handle.process.lock().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), pg.child.wait()).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let big_nl = format!("{}\n", "x".repeat(256 * 1024));
+    let big_no_nl = "y".repeat(256 * 1024);
+    assert!(write_handle_stdin(&handle, &big_nl)
+        .await
+        .expect_err("write with newline on closed pipe must fail")
+        .contains("MCP 写入失败"));
+    assert!(write_handle_stdin(&handle, &big_no_nl)
+        .await
+        .expect_err("write without newline on closed pipe must fail")
+        .contains("MCP 写入失败"));
+    state.children.lock().await.insert(pid, Arc::clone(&handle));
+    let big_req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":"{}"}}"#,
+        "z".repeat(256 * 1024)
+    );
+    let req_err = request_mcp_stdio_payload(&state, pid, "1", &big_req, Some(1_000))
+        .await
+        .expect_err("request write on closed pipe must fail");
+    assert!(req_err.contains("MCP 写入失败"), "got: {req_err}");
+    state.children.lock().await.remove(&pid);
+
+    // 5) L883: child exits shortly after request starts without responding -> cleanup_dead_handle removes it.
+    let mut short_cmd = Command::new("cmd");
+    short_cmd.args(["/C", "ping -n 2 127.0.0.1 >NUL"]);
+    suppress_windows_console(&mut short_cmd);
+    let mut short_lived = short_cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn short_lived");
+    let pid2 = short_lived.id().expect("pid2");
+    let h2 = McpChildHandle::new(McpChildSpawnParts {
+        pid: pid2,
+        stdin: short_lived.stdin.take().expect("stdin"),
+        stdout: short_lived.stdout.take().expect("stdout"),
+        stderr: spawn_stderr_capture(short_lived.stderr.take().expect("stderr")),
+        child: short_lived,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    state.children.lock().await.insert(pid2, Arc::clone(&h2));
+    let eof_err = request_mcp_stdio_payload(
+        &state,
+        pid2,
+        "1",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        Some(10_000),
+    )
+    .await
+    .expect_err("exiting child must fail pending request");
+    assert!(eof_err.contains("进程已结束"), "got: {eof_err}");
+    assert!(!state.children.lock().await.contains_key(&pid2));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn w3c9_mcp_stdio_list_registered_unlocked_direct() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _gate = crate::app_lock::TestLockGateGuard::enable();
+    let (app, _win) = build_mock_app(|b| b.manage(McpStdioState::default()));
+    let handle = app.handle().clone();
+    let listed = mcp_stdio_list_registered(handle)
+        .await
+        .expect("mcp_stdio_list_registered unlocked direct call must succeed");
+    let _ = listed.len();
+}

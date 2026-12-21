@@ -272,3 +272,13 @@ fn w3c8_unix_symlink_target_and_projection_status_rejected() {
         mark_projection_status(&tmp.0, 99, 1).expect_err("symlink projection status must fail");
     assert!(err_status.contains("symlink"), "{err_status}");
 }
+
+#[test]
+fn w3c9_mark_projection_status_fails_when_dot_novel_is_file() {
+    let tmp = TempRoot::new("w3c9-novel-file");
+    // L467: `.novel` as a regular file causes create_dir_all(parent) to fail.
+    std::fs::write(tmp.0.join(".novel"), b"not-a-dir").expect("write .novel blocker");
+    let err = mark_projection_status(&tmp.0, 42, 1)
+        .expect_err("regular file .novel must fail create_dir_all");
+    assert!(!err.is_empty());
+}
