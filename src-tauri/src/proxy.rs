@@ -767,3 +767,7 @@ mod tests {
         dir
     }
 }
+
+#[cfg(test)]
+#[path = "proxy_w3c5_tests.rs"]
+mod w3c5_tests;

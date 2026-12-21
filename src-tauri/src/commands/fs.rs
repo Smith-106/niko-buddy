@@ -657,6 +657,39 @@ fn inspect_tree_entry(
     entry_res: std::io::Result<fs::DirEntry>,
     parent_dir: &Path,
 ) -> Result<Option<(fs::DirEntry, bool, Option<u64>)>, String> {
+    inspect_tree_entry_with(
+        entry_res,
+        parent_dir,
+        &mut |entry| entry.file_type().map(|ft| (ft.is_symlink(), ft.is_dir())),
+        &mut |entry| {
+            entry.metadata().map(|meta| {
+                let is_link = crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta);
+                let is_dir = meta.is_dir();
+                let mtime_ms = (!is_dir)
+                    .then(|| {
+                        meta.modified()
+                            .ok()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                    })
+                    .flatten()
+                    .map(|d| d.as_millis() as u64);
+                (is_link, is_dir, mtime_ms)
+            })
+        },
+    )
+}
+
+type TreeFtReader<'a> = &'a mut dyn FnMut(&fs::DirEntry) -> std::io::Result<(bool, bool)>;
+type TreeMetaReader<'a> =
+    &'a mut dyn FnMut(&fs::DirEntry) -> std::io::Result<(bool, bool, Option<u64>)>;
+
+fn inspect_tree_entry_with(
+    entry_res: std::io::Result<fs::DirEntry>,
+    parent_dir: &Path,
+    read_ft: TreeFtReader<'_>,
+    read_meta: TreeMetaReader<'_>,
+) -> Result<Option<(fs::DirEntry, bool, Option<u64>)>, String> {
     let entry = match entry_res {
         Ok(entry) => entry,
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -680,14 +713,11 @@ fn inspect_tree_entry(
             ));
         }
     };
-    // Skip dotfiles; use to_string_lossy so non-UTF-8 filenames are still visible
     if entry.file_name().to_string_lossy().starts_with('.') {
         return Ok(None);
     }
-    // 优先使用 entry.file_type()（Windows 复用 WIN32_FIND_DATAW，Unix 复用 d_type，零额外 syscall）：
-    // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 is_symlink()，同时拦截符号链接与目录联接 Junction。
-    let ft = match entry.file_type() {
-        Ok(ft) => ft,
+    let (ft_symlink, ft_dir) = match read_ft(&entry) {
+        Ok(flags) => flags,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             log::warn!(
                 "[fs::list_directory] skipped vanished path '{}': {}",
@@ -709,20 +739,18 @@ fn inspect_tree_entry(
             ));
         }
     };
-    if ft.is_symlink() {
+    if ft_symlink {
         log::warn!(
             "[fs::list_directory] skipped symlink/reparse point entry '{}'",
             entry.path().display()
         );
         return Ok(None);
     }
-    // 目录不需要 mtime_ms，直接返回避免对目录再发一次 symlink_metadata 系统调用。
-    if ft.is_dir() {
+    if ft_dir {
         return Ok(Some((entry, true, None)));
     }
-    // 普通文件调用 entry.metadata()（不跟随链接；Windows 上直接读取 WIN32_FIND_DATAW，零额外 syscall）。
-    let meta = match entry.metadata() {
-        Ok(meta) => meta,
+    let (is_link, is_dir, mtime_ms) = match read_meta(&entry) {
+        Ok(info) => info,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             log::warn!(
                 "[fs::list_directory] skipped vanished path '{}': {}",
@@ -744,23 +772,14 @@ fn inspect_tree_entry(
             ));
         }
     };
-    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+    if is_link {
         log::warn!(
             "[fs::list_directory] skipped symlink/reparse point entry '{}'",
             entry.path().display()
         );
         return Ok(None);
     }
-    let is_dir = meta.is_dir();
-    let mtime_ms = if is_dir {
-        None
-    } else {
-        meta.modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-    };
-    Ok(Some((entry, is_dir, mtime_ms)))
+    Ok(Some((entry, is_dir, if is_dir { None } else { mtime_ms })))
 }
 
 fn build_tree(
@@ -919,16 +938,24 @@ const MAX_BASE64_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 fn read_file_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let meta = fs::metadata(path).ctx_quoted_path("Failed to stat", path)?;
-    if meta.len() > max_bytes {
+    read_file_bytes_capped_with_len(path, meta.len(), max_bytes)
+}
+
+fn read_file_bytes_capped_with_len(
+    path: &Path,
+    reported_len: u64,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    if reported_len > max_bytes {
         return Err(format!(
             "File '{}' is too large for base64 read ({} bytes exceeds limit of {} bytes)",
             path.display(),
-            meta.len(),
+            reported_len,
             max_bytes
         ));
     }
     let file = fs::File::open(path).ctx_quoted_path("Failed to read", path)?;
-    let mut bytes = Vec::with_capacity((meta.len().min(max_bytes)) as usize);
+    let mut bytes = Vec::with_capacity((reported_len.min(max_bytes)) as usize);
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .ctx_quoted_path("Failed to read", path)?;
@@ -1129,6 +1156,10 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "fs_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "fs_w3c5_tests.rs"]
+mod w3c5_tests;
 
 /// Core logic for `get_executable_dir`, callable from both Tauri commands and Axum handlers.
 pub fn do_get_executable_dir() -> Result<String, String> {

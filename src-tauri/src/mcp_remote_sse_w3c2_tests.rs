@@ -176,3 +176,132 @@ async fn w3c4_sse_decoder_parser_drop_guard_and_wait_edges() {
     assert!(hit.contains("\"id\":7"), "{hit}");
     close_legacy_sse_stream(&key);
 }
+
+#[tokio::test]
+async fn w3c5_push_legacy_message_bad_id_trailing_msg_utf8_err_and_timeouts() {
+    // 1) L949: id=null -> jsonrpc_id_key returns None; bool/object map to b:/j: keys and enqueue as unmatched.
+    let state = Arc::new(Mutex::new(LegacySseState {
+        pending: HashMap::new(),
+        unmatched: VecDeque::new(),
+        closed: None,
+    }));
+    assert!(!push_legacy_message(
+        &state,
+        "srv",
+        r#"{"jsonrpc":"2.0","id":null,"result":1}"#.into()
+    ));
+    assert!(push_legacy_message(
+        &state,
+        "srv",
+        r#"{"jsonrpc":"2.0","id":true,"result":1}"#.into()
+    ));
+    assert!(push_legacy_message(
+        &state,
+        "srv",
+        r#"{"jsonrpc":"2.0","id":{},"result":1}"#.into()
+    ));
+
+    // 2) L1123 (trailing non-endpoint message in same chunk as endpoint) & L1130 (invalid UTF-8 on trailing line without '\n').
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let trailing_body = b"event: endpoint\ndata: /msg\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":11,\"result\":{\"ok\":1}}\n\n";
+        let trailing_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            trailing_body.len()
+        )
+        .into_bytes();
+        let mut resp1 = trailing_resp;
+        resp1.extend_from_slice(trailing_body);
+
+        let mut resp2 =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 7\r\nConnection: close\r\n\r\ndata: ".to_vec();
+        resp2.push(0xff);
+
+        for r in [resp1, resp2] {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(&r).await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{port}/sse");
+    let key = format!("w3c5-sse-tail-{}\0srv", uuid::Uuid::new_v4().simple());
+
+    let ep = open_legacy_sse_session(&key, &client, &url, None, None, true, true, 4096)
+        .await
+        .expect("endpoint with trailing message");
+    assert_eq!(ep, format!("http://127.0.0.1:{port}/msg"));
+    let msg = wait_legacy_sse_response(&key, &serde_json::json!(11), 500)
+        .await
+        .expect("trailing message delivered");
+    assert!(msg.contains("\"id\":11"), "{msg}");
+    close_legacy_sse_stream(&key);
+
+    let utf8_err = open_legacy_sse_session(&key, &client, &url, None, None, true, true, 4096)
+        .await
+        .unwrap_err();
+    assert!(
+        utf8_err.to_string().contains("not utf-8"),
+        "got: {utf8_err}"
+    );
+    close_legacy_sse_stream(&key);
+    srv.await.unwrap();
+
+    // 3) Concurrent 5s timeout coverage for L661, L710, L1085, L1150.
+    let hang_hdr = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hang_hdr_port = hang_hdr.local_addr().unwrap().port();
+    let hang_body = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hang_body_port = hang_body.local_addr().unwrap().port();
+
+    let hdr_srv = tokio::spawn(async move {
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            if let Ok((mut s, _)) = hang_hdr.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                held.push(s);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5_400)).await;
+        drop(held);
+    });
+    let body_srv = tokio::spawn(async move {
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            if let Ok((mut s, _)) = hang_body.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await;
+                let _ = s.flush().await;
+                held.push(s);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5_400)).await;
+        drop(held);
+    });
+
+    let hdr_url = format!("http://127.0.0.1:{hang_hdr_port}/sse");
+    let body_url = format!("http://127.0.0.1:{hang_body_port}/sse");
+    let k_hdr = format!("w3c5-to-hdr-{}\0srv", uuid::Uuid::new_v4().simple());
+    let k_body = format!("w3c5-to-body-{}\0srv", uuid::Uuid::new_v4().simple());
+    let (e_disc_hdr, e_disc_body, e_open_hdr, e_open_body) = tokio::join!(
+        discover_legacy_sse_endpoint(&client, &hdr_url, None, None, true, true),
+        discover_legacy_sse_endpoint(&client, &body_url, None, None, true, true),
+        open_legacy_sse_session(&k_hdr, &client, &hdr_url, None, None, true, true, 4096),
+        open_legacy_sse_session(&k_body, &client, &body_url, None, None, true, true, 4096),
+    );
+    assert!(e_disc_hdr.unwrap_err().to_string().contains("timed out"));
+    assert!(e_disc_body.unwrap_err().to_string().contains("timed out"));
+    assert!(e_open_hdr.unwrap_err().to_string().contains("timed out"));
+    assert!(e_open_body.unwrap_err().to_string().contains("timed out"));
+    hdr_srv.abort();
+    body_srv.abort();
+}

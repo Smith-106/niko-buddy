@@ -1011,3 +1011,7 @@ mod tests;
 #[cfg(test)]
 #[path = "agent_gate_policy_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "agent_gate_policy_w3c5_tests.rs"]
+mod w3c5_tests;

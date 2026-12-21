@@ -61,3 +61,84 @@ fn w3b_pending_backfill_marker_exists_propagates_enotdir() {
         "{err}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c5_unix_rollback_table_to_version_restore_failure() {
+    use arrow_array::{RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, mode) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    let dir = TempDirGuard::new("w3c5-rb-ro");
+    let project = dir.0.to_string_lossy().to_string();
+    let uri = db_path(&project);
+    let db = lancedb::connect(&uri).execute().await.unwrap();
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
+    let tbl = db
+        .create_table("rb_ro_tbl", vec![RecordBatch::new_empty(schema.clone())])
+        .execute()
+        .await
+        .unwrap();
+    let v1 = tbl.version().await.unwrap();
+    let batch =
+        RecordBatch::try_new(schema, vec![Arc::new(StringArray::from(vec!["r1"]))]).unwrap();
+    tbl.add(vec![batch]).execute().await.unwrap();
+
+    let tbl_dir = std::path::PathBuf::from(&uri).join("rb_ro_tbl.lance");
+    if !tbl_dir.is_dir() {
+        return;
+    }
+    let mut saved = vec![(
+        tbl_dir.clone(),
+        std::fs::metadata(&tbl_dir).unwrap().permissions().mode(),
+    )];
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&tbl_dir) {
+        for entry in rd.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() {
+                saved.push((
+                    sub.clone(),
+                    std::fs::metadata(&sub).unwrap().permissions().mode(),
+                ));
+                subdirs.push(sub);
+            }
+        }
+    }
+    let guard = RestorePerms(saved);
+    for sub in &subdirs {
+        std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    std::fs::set_permissions(&tbl_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let probe_dir = if tbl_dir.join("_versions").is_dir() {
+        tbl_dir.join("_versions")
+    } else {
+        tbl_dir.clone()
+    };
+    let probe = probe_dir.join(".w3c5_probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        drop(guard);
+        return;
+    }
+
+    let err = rollback_table_to_version(&tbl, v1, "w3c5_ctx")
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("rollback restore") || err.contains("rollback checkout"),
+        "{err}"
+    );
+    drop(guard);
+}

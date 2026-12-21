@@ -249,89 +249,85 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
 
         file_sync::mark_app_write_path(dest);
         let mut copied_files = Vec::new();
-
-        fn copy_recursive(
-            src: &Path,
-            dest: &Path,
-            files: &mut Vec<String>,
-            depth: usize,
-        ) -> Result<(), String> {
-            if depth > MAX_COPY_DIR_DEPTH {
-                return Err(format!(
-                    "Copy directory exceeded maximum depth ({MAX_COPY_DIR_DEPTH})"
-                ));
-            }
-            {
-                let _dir_mutation = lock_file_mutation_path(dest)?;
-                let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
-                let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
-                // 安全不变量（STD-003）：创建子目录前校验写作用域、符号链接与写权威（depth==0 已在外层校验）。
-                if depth > 0 {
-                    guard_write(
-                        dest,
-                        &virtualize_project_storage_path(dest),
-                        WriteMode::Atomic,
-                    )?;
-                }
-                fs::create_dir_all(dest).ctx_quoted_path("Failed to create dir", dest)?;
-            }
-
-            let entries = fs::read_dir(src).ctx_quoted_path("Failed to read dir", src)?;
-
-            for entry in entries {
-                let entry = entry.ctx("Dir entry error")?;
-                let path = entry.path();
-                let name = entry.file_name();
-                let dest_path = dest.join(&name);
-
-                if name.to_string_lossy().starts_with('.') {
-                    continue;
-                }
-
-                let ft = entry
-                    .file_type()
-                    .ctx_quoted_path("Failed to inspect entry", &path)?;
-                // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 is_symlink()，涵盖 symlink 与 Junction。
-                if ft.is_symlink() {
-                    continue;
-                }
-
-                if ft.is_dir() {
-                    let _ = check_target_not_symlink_or_reparse(&dest_path, "copy directory into")?;
-                    copy_recursive(&path, &dest_path, files, depth + 1)?;
-                } else if ft.is_file() {
-                    if files.len() >= MAX_COPY_DIR_FILES {
-                        return Err(format!(
-                            "Copy directory exceeded maximum file count ({MAX_COPY_DIR_FILES})"
-                        ));
-                    }
-                    let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
-                    // 安全不变量（STD-003）：每个目标文件落盘前必须通过 guard_write，并经 StagedBytes + rename 原子替换。
-                    let virtual_dest = virtualize_project_storage_path(&dest_path);
-                    guard_write(&dest_path, &virtual_dest, WriteMode::Atomic)?;
-                    // 在写锁外读取源文件并写入暂存文件，仅在目标提交临界区持有单路径分片锁。
-                    let mut input =
-                        fs::File::open(&path).ctx_quoted_path("Failed to read", &path)?;
-                    let mut staged =
-                        StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
-                    drop(input);
-                    {
-                        let _file_mutation = lock_file_mutation_path(&dest_path)?;
-                        let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
-                        staged.commit(&dest_path, |from, to| fs::rename(from, to))?;
-                        crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(
-                            &dest_path,
-                        ));
-                    }
-                    files.push(virtual_dest);
-                }
-            }
-            Ok(())
-        }
-
-        copy_recursive(src, dest, &mut copied_files, 0)?;
+        copy_recursive_with_limit(src, dest, &mut copied_files, 0, MAX_COPY_DIR_FILES)?;
         Ok(copied_files)
     })
+}
+
+fn copy_recursive_with_limit(
+    src: &Path,
+    dest: &Path,
+    files: &mut Vec<String>,
+    depth: usize,
+    max_files: usize,
+) -> Result<(), String> {
+    if depth > MAX_COPY_DIR_DEPTH {
+        return Err(format!(
+            "Copy directory exceeded maximum depth ({MAX_COPY_DIR_DEPTH})"
+        ));
+    }
+    {
+        let _dir_mutation = lock_file_mutation_path(dest)?;
+        let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
+        let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
+        // 安全不变量（STD-003）：创建子目录前校验写作用域、符号链接与写权威（depth==0 已在外层校验）。
+        if depth > 0 {
+            guard_write(
+                dest,
+                &virtualize_project_storage_path(dest),
+                WriteMode::Atomic,
+            )?;
+        }
+        fs::create_dir_all(dest).ctx_quoted_path("Failed to create dir", dest)?;
+    }
+
+    let entries = fs::read_dir(src).ctx_quoted_path("Failed to read dir", src)?;
+
+    for entry in entries {
+        let entry = entry.ctx("Dir entry error")?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let dest_path = dest.join(&name);
+
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+
+        let ft = entry
+            .file_type()
+            .ctx_quoted_path("Failed to inspect entry", &path)?;
+        // Rust 标准库在 Windows 上按 IsReparseTagNameSurrogate 实现 is_symlink()，涵盖 symlink 与 Junction。
+        if ft.is_symlink() {
+            continue;
+        }
+
+        if ft.is_dir() {
+            let _ = check_target_not_symlink_or_reparse(&dest_path, "copy directory into")?;
+            copy_recursive_with_limit(&path, &dest_path, files, depth + 1, max_files)?;
+        } else if ft.is_file() {
+            if files.len() >= max_files {
+                return Err(format!(
+                    "Copy directory exceeded maximum file count ({max_files})"
+                ));
+            }
+            let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
+            // 安全不变量（STD-003）：每个目标文件落盘前必须通过 guard_write，并经 StagedBytes + rename 原子替换。
+            let virtual_dest = virtualize_project_storage_path(&dest_path);
+            guard_write(&dest_path, &virtual_dest, WriteMode::Atomic)?;
+            // 在写锁外读取源文件并写入暂存文件，仅在目标提交临界区持有单路径分片锁。
+            let mut input = fs::File::open(&path).ctx_quoted_path("Failed to read", &path)?;
+            let mut staged = StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
+            drop(input);
+            {
+                let _file_mutation = lock_file_mutation_path(&dest_path)?;
+                let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
+                staged.commit(&dest_path, |from, to| fs::rename(from, to))?;
+                crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(&dest_path));
+            }
+            files.push(virtual_dest);
+        }
+    }
+    Ok(())
 }
 
 /// 使用 `symlink_metadata` 检查路径自身是否为符号链接或重解析点（先剥离尾部遍历后缀，不跟随链接）。
@@ -389,6 +385,20 @@ fn delete_path_locked_with_ops(
     path_label: &str,
     ops: &mut DeleteRetryOps<'_>,
 ) -> Result<(), String> {
+    let mut check_target = |path: &Path, action: &str| {
+        check_target_not_symlink_or_reparse(path, action).map(|opt| opt.map(|meta| meta.is_dir()))
+    };
+    delete_path_locked_with_ops_and_check(p, path_label, ops, &mut check_target)
+}
+
+type DeleteTargetChecker<'a> = &'a mut dyn FnMut(&Path, &str) -> Result<Option<bool>, String>;
+
+fn delete_path_locked_with_ops_and_check(
+    p: &Path,
+    path_label: &str,
+    ops: &mut DeleteRetryOps<'_>,
+    check_target: DeleteTargetChecker<'_>,
+) -> Result<(), String> {
     let mut last_err: Option<std::io::Error> = None;
     let mut was_dir = false;
     for attempt in 0..4 {
@@ -404,8 +414,8 @@ fn delete_path_locked_with_ops(
         };
         guard_fs_path(p, crate::fs_scope::Access::Write)?;
         file_sync::mark_app_write_path(p);
-        let mut is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
-            Some(meta) => meta.is_dir(),
+        let mut is_dir = match check_target(p, "delete")? {
+            Some(dir) => dir,
             None => {
                 if attempt > 0 {
                     file_sync::mark_app_write_path(p);
@@ -427,8 +437,8 @@ fn delete_path_locked_with_ops(
             };
             guard_fs_path(p, crate::fs_scope::Access::Write)?;
             file_sync::mark_app_write_path(p);
-            is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
-                Some(meta) => meta.is_dir(),
+            is_dir = match check_target(p, "delete")? {
+                Some(dir) => dir,
                 None => {
                     file_sync::mark_app_write_path(p);
                     crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
@@ -673,3 +683,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "fs_transfer_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "fs_transfer_w3c5_tests.rs"]
+mod w3c5_tests;

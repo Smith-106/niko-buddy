@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+struct SubagentTempDir(std::path::PathBuf);
+
+impl SubagentTempDir {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nb-subagent-w3c5-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&path).expect("mkdir");
+        Self(path)
+    }
+}
+
+impl Drop for SubagentTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn w3c5_antigravity_subagent_run_ipc_reaches_body_with_trusted_store() {
+    let _serial = global_test_serial();
+    let tmp = SubagentTempDir::new("ipc");
+    let trusted_dir = tmp.0.join("trusted");
+    let untrusted_dir = tmp.0.join("untrusted");
+    std::fs::create_dir_all(&trusted_dir).expect("mkdir trusted");
+    std::fs::create_dir_all(&untrusted_dir).expect("mkdir untrusted");
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory_with_protected_dirs(
+        vec![],
+    ));
+    let _ = store
+        .add_root(&trusted_dir.to_string_lossy())
+        .expect("trust dir");
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravitySubagentState::default())
+            .manage(Arc::clone(&store))
+            .invoke_handler(tauri::generate_handler![
+                antigravity_subagent_run,
+                antigravity_subagent_cancel,
+            ])
+    });
+
+    // 1) workspace_path = None -> reaches do_antigravity_subagent_run and rejects sandbox=false.
+    let err_sandbox = invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({
+            "task": "review",
+            "role": "reviewer",
+            "sandbox": false
+        }),
+    )
+    .expect_err("sandbox=false must fail")
+    .to_string();
+    assert!(err_sandbox.contains("sandbox"), "got: {err_sandbox}");
+
+    // 2) workspace_path in trusted store -> bypasses fs_scope deny, reaches validation inside do_antigravity_subagent_run.
+    let err_model = invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({
+            "task": "review",
+            "role": "reviewer",
+            "workspacePath": trusted_dir.to_string_lossy(),
+            "model": "--inject-w3c5",
+            "sandbox": true
+        }),
+    )
+    .expect_err("bad model must fail")
+    .to_string();
+    assert!(err_model.contains("model slug"), "got: {err_model}");
+
+    // 3) workspace_path outside trusted store -> hits fs_scope::assert_path in assert_subagent_workspace_fs_scope.
+    let err_untrusted = invoke_ipc_json(
+        &win,
+        "antigravity_subagent_run",
+        serde_json::json!({
+            "task": "review",
+            "role": "reviewer",
+            "workspacePath": untrusted_dir.to_string_lossy(),
+            "sandbox": true
+        }),
+    )
+    .expect_err("untrusted dir must fail")
+    .to_string();
+    assert!(
+        err_untrusted.contains("WORKSPACE_UNTRUSTED") || err_untrusted.contains("FS_SCOPE_DENIED"),
+        "got: {err_untrusted}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c5_unix_subagent_run_inner_env_and_missing_agy_lookup() {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = SubagentTempDir::new("unix-inner");
+    let ws = tmp.0.join("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let fake_agy = tmp.0.join("fake-agy.sh");
+    std::fs::write(
+        &fake_agy,
+        "#!/bin/sh\nprintf '{\"status\":\"SUCCESS\",\"response\":\"ok-w3c5\"}\\n'\n",
+    )
+    .expect("write fake agy");
+    std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory_with_protected_dirs(
+        vec![],
+    ));
+    let _ = store.add_root(&ws.to_string_lossy()).expect("trust ws");
+    let state = AntigravitySubagentState::default();
+
+    let ok = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "analyze".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: Some(ws.to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(15),
+            run_id: Some("w3c5-unix-run".to_string()),
+            state: &state,
+            trusted_workspaces: Some(Arc::clone(&store)),
+            active_project_root: None,
+        },
+        Some(&fake_agy),
+    )
+    .await
+    .expect("fake agy run succeeds");
+    assert!(ok.ok);
+    assert_eq!(ok.response, "ok-w3c5");
+
+    // bin_override = None exercises run_cancellable(find_agy_command(), ...).
+    let _r_path = RestoreEnv {
+        key: "PATH",
+        prev: std::env::var_os("PATH"),
+    };
+    let _r_home = RestoreEnv {
+        key: "HOME",
+        prev: std::env::var_os("HOME"),
+    };
+    std::env::set_var("PATH", "");
+    std::env::set_var("HOME", &tmp.0);
+    let _ = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "lookup".to_string(),
+            role: Some("researcher".to_string()),
+            workspace_path: Some(ws.to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(15),
+            run_id: Some("w3c5-unix-find".to_string()),
+            state: &state,
+            trusted_workspaces: Some(store),
+            active_project_root: None,
+        },
+        None,
+    )
+    .await;
+}

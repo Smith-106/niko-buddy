@@ -359,13 +359,39 @@ fn write_new_snapshot_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .ctx_path("无法创建快照文件", path)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    result.map_err(|e| {
-        let mut message = format!("无法写入或同步快照文件 {}: {e}", path.display());
-        if let Err(cleanup) = fs::remove_file(path) {
-            message.push_str(&format!("；清理未完成快照文件失败: {cleanup}"));
+    finalize_snapshot_write(path, result)
+}
+
+fn finalize_snapshot_write(path: &Path, result: std::io::Result<()>) -> Result<(), String> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let mut message = format!("无法写入或同步快照文件 {}: {e}", path.display());
+            if let Err(cleanup) = fs::remove_file(path) {
+                message.push_str(&format!("；清理未完成快照文件失败: {cleanup}"));
+            }
+            Err(message)
         }
-        message
-    })
+    }
+}
+
+fn write_snapshot_pair(
+    dir: &Path,
+    id: &str,
+    bytes: &[u8],
+    meta_text: &str,
+    write_meta: impl FnOnce(&Path, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let body = body_path(dir, id);
+    write_new_snapshot_file(&body, bytes)?;
+    // 元数据采用临时文件 + fsync + rename 原子落盘，避免并发列举读到半写 JSON。
+    if let Err(e) = write_meta(&meta_path(dir, id), meta_text.as_bytes()) {
+        return Err(match fs::remove_file(&body) {
+            Ok(()) => e,
+            Err(cleanup) => format!("{e}；清理未完成快照内容失败: {cleanup}"),
+        });
+    }
+    Ok(())
 }
 
 /// 为一个目标文件建立快照。
@@ -413,15 +439,7 @@ pub fn create_snapshot(project: &Path, target: &Path) -> Result<SnapshotRef, Str
         "ts": chrono::Utc::now().to_rfc3339(),
     });
     let meta_text = serde_json::to_string_pretty(&meta).ctx("快照元数据序列化失败")?;
-    let body = body_path(&dir, &id);
-    write_new_snapshot_file(&body, &bytes)?;
-    // 元数据采用临时文件 + fsync + rename 原子落盘，避免并发列举读到半写 JSON。
-    if let Err(e) = write_atomic_physical_bytes(&meta_path(&dir, &id), meta_text.as_bytes()) {
-        return Err(match fs::remove_file(&body) {
-            Ok(()) => e,
-            Err(cleanup) => format!("{e}；清理未完成快照内容失败: {cleanup}"),
-        });
-    }
+    write_snapshot_pair(&dir, &id, &bytes, &meta_text, write_atomic_physical_bytes)?;
 
     Ok(SnapshotRef {
         id,
@@ -786,3 +804,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "writes_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "writes_w3c5_tests.rs"]
+mod w3c5_tests;

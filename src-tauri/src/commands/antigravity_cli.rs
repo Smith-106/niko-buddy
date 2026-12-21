@@ -340,3 +340,7 @@ pub async fn antigravity_cli_detect() -> Result<DetectResult, String> {
 #[cfg(test)]
 #[path = "antigravity_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "antigravity_cli_w3c5_tests.rs"]
+mod w3c5_tests;

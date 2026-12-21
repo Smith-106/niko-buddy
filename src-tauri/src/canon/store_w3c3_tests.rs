@@ -625,3 +625,201 @@ async fn w3c4_store_upsert_invalidate_supersede_query_and_open_edges() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&meta_only_dir);
 }
+
+#[tokio::test]
+async fn w3c5_open_rejects_future_schema_and_filters_json_archived_episodes() {
+    // 1) Future schema version in canon_meta must be refused by CanonStore::open.
+    let future_dir = w3c3_tmp_project("w3c5-future");
+    let future_pp = future_dir.to_string_lossy().to_string();
+    let future_db_path = crate::canon::store_state::db_path(&future_pp);
+    std::fs::create_dir_all(&future_db_path).unwrap();
+    let db = lancedb::connect(&future_db_path).execute().await.unwrap();
+    let future_ver = SchemaVersion(CURRENT_SCHEMA_VERSION.get() + 1);
+    let manifest_json = serde_json::to_string(&SchemaManifest::new(future_ver)).unwrap();
+    let meta_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["schema_version"])),
+            Arc::new(StringArray::from(vec![manifest_json])),
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_META, vec![meta_batch])
+        .execute()
+        .await
+        .unwrap();
+    drop(db);
+
+    let err_msg = match CanonStore::open(&future_pp).await {
+        Ok(_) => panic!("future schema version must be rejected"),
+        Err(e) => e,
+    };
+    assert!(err_msg.contains("newer than supported"), "{err_msg}");
+    invalidate_canon_store_cache(&future_pp);
+    let _ = std::fs::remove_dir_all(&future_dir);
+
+    // 2) Physical archived = false with JSON archived = true is filtered in query_episodes_by_chapter.
+    let ep_dir = w3c3_tmp_project("w3c5-ep-arch");
+    let ep_pp = ep_dir.to_string_lossy().to_string();
+    let store = CanonStore::open(&ep_pp).await.unwrap();
+    let mut archived_ep = CanonEpisode::new("ep-json-arch", 1, "e1", "d-arch");
+    archived_ep.archived = true;
+    let ep_json = serde_json::to_string(&archived_ep).unwrap();
+    let ep_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("chapter_number", DataType::Int32, false),
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["ep-json-arch"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec![ep_json])),
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_EPISODES, vec![ep_batch])
+        .execute()
+        .await
+        .unwrap();
+    let (page, total) = store
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert!(page.is_empty());
+
+    invalidate_canon_store_cache(&ep_pp);
+    let _ = std::fs::remove_dir_all(&ep_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c5_unix_open_migrate_up_failure_clears_marker_and_invalidates() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, mode) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    let dir = w3c3_tmp_project("w3c5-unix-mig-fail");
+    let pp = dir.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.unwrap();
+
+    // Downgrade persisted manifest to v1 and replace canon_entities with minimal schema so migrate_up writes.
+    let v1_json = serde_json::to_string(&SchemaManifest::new(SchemaVersion(1))).unwrap();
+    let meta_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["schema_version"])),
+            Arc::new(StringArray::from(vec![v1_json])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![meta_batch])
+        .execute()
+        .await
+        .unwrap();
+
+    let min_ent = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e1"])),
+            Arc::new(StringArray::from(vec!["{}"])),
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![min_ent])
+        .execute()
+        .await
+        .unwrap();
+    drop(store);
+    invalidate_canon_store_cache(&pp);
+
+    let db_root = std::path::PathBuf::from(crate::canon::store_state::db_path(&pp));
+    let ent_dir = db_root.join(format!("{CANON_TABLE_ENTITIES}.lance"));
+    if !ent_dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let mut saved = vec![(
+        ent_dir.clone(),
+        std::fs::metadata(&ent_dir).unwrap().permissions().mode(),
+    )];
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&ent_dir) {
+        for entry in rd.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() {
+                saved.push((
+                    sub.clone(),
+                    std::fs::metadata(&sub).unwrap().permissions().mode(),
+                ));
+                subdirs.push(sub);
+            }
+        }
+    }
+    let guard = RestorePerms(saved);
+    for sub in &subdirs {
+        std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    std::fs::set_permissions(&ent_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe_dir = if ent_dir.join("_versions").is_dir() {
+        ent_dir.join("_versions")
+    } else {
+        ent_dir.clone()
+    };
+    let probe = probe_dir.join(".w3c5_probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let open_res = CanonStore::open(&pp).await;
+    assert!(open_res.is_err());
+    let marker = pending_backfill_marker_path(&pp);
+    assert!(
+        !marker.exists(),
+        "pending marker must be cleared on migrate_up error"
+    );
+
+    drop(guard);
+    invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}

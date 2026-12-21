@@ -871,3 +871,7 @@ mod w3b_tests;
 #[cfg(test)]
 #[path = "docx_export_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "docx_export_w3c5_tests.rs"]
+mod w3c5_tests;

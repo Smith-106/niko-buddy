@@ -482,3 +482,7 @@ mod tests {
             .is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "antigravity_acp_resilience_w3c5_tests.rs"]
+mod w3c5_tests;

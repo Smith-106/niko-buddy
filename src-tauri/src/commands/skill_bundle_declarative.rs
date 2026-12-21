@@ -466,3 +466,7 @@ mod def_w2_026_tests;
 #[cfg(test)]
 #[path = "skill_bundle_declarative_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_declarative_w3c5_tests.rs"]
+mod w3c5_tests;

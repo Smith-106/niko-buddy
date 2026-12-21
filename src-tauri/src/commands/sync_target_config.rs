@@ -569,3 +569,7 @@ pub(crate) fn check_snapshot_dir_present(snapshot_path: &Path) -> Result<bool, S
 #[cfg(test)]
 #[path = "sync_target_config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sync_target_config_w3c5_tests.rs"]
+mod w3c5_tests;

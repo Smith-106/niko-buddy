@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+struct AcpW3c5TempDir(PathBuf);
+
+impl AcpW3c5TempDir {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nb-acp-w3c5-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&path).expect("mkdir");
+        Self(path)
+    }
+}
+
+impl Drop for AcpW3c5TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn w3c5_take_pending_permission_entry_prefixed_and_missing_keys() {
+    let map: PendingPermissionMap = Arc::new(Mutex::new(HashMap::new()));
+    assert!(take_pending_permission_entry(&map, "  missing  ")
+        .await
+        .is_none());
+    assert!(take_pending_permission_entry(&map, "b:true")
+        .await
+        .is_none());
+    assert!(take_pending_permission_entry(&map, "j:null")
+        .await
+        .is_none());
+    assert!(take_pending_permission_entry(&map, "   ").await.is_none());
+}
+
+#[test]
+fn w3c5_antigravity_acp_connect_ipc_rejects_bad_cwd_without_spawn() {
+    let _serial = global_test_serial();
+    let tmp = AcpW3c5TempDir::new("connect-bad");
+    let file_path = tmp.0.join("not-a-dir.txt");
+    std::fs::write(&file_path, b"x").expect("write file");
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_connect,
+                antigravity_acp_status,
+            ])
+    });
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({ "cwd": "relative/w3c5", "slot": "writer" }),
+    )
+    .is_err());
+
+    assert!(invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({ "cwd": file_path.to_string_lossy(), "slot": "writer" }),
+    )
+    .is_err());
+
+    let snap = invoke_ipc_json(&win, "antigravity_acp_status", json!({})).expect("status ipc ok");
+    assert!(snap.get("activeSlot").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c5_unix_respond_permission_slot_fallback_and_set_config_option() {
+    use crate::commands::antigravity_acp_session::spawn_and_initialize_slot_connection_with_bin;
+    use std::os::unix::fs::PermissionsExt;
+    use tauri::Manager;
+
+    let _serial = global_test_serial();
+    let tmp = AcpW3c5TempDir::new("unix-perm");
+    let script = tmp.0.join("mock-agy-w3c5.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         while IFS= read -r line; do\n\
+           case \"$line\" in\n\
+             *'\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"mock-agy\",\"version\":\"1.0\"},\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true}}}}' ;;\n\
+             *'\"session/new\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"sess-w3c5\",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"a\"}]}}' ;;\n\
+             *'\"session/set_config_option\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"b\"}]}}' ;;\n\
+             *) : ;;\n\
+           esac\n\
+         done\n",
+    )
+    .expect("write mock agy");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_new_session,
+                antigravity_acp_set_config_option,
+                antigravity_acp_respond_permission,
+            ])
+    });
+    let st = win.state::<AntigravityAcpState>();
+    let target = AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new())));
+
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            spawn_and_initialize_slot_connection_with_bin(
+                &target,
+                &st,
+                AcpRoleSlot::Writer,
+                &tmp.0,
+                true,
+                &script,
+            ),
+        )
+        .await
+        .expect("init timeout")
+        .expect("init ok");
+    });
+
+    let _ = invoke_ipc_json(
+        &win,
+        "antigravity_acp_new_session",
+        json!({ "cwd": tmp.0.to_string_lossy(), "slot": "writer" }),
+    )
+    .expect("new_session ok");
+
+    let cfg_res = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({
+            "sessionId": "sess-w3c5",
+            "configId": "model",
+            "value": "b",
+            "slot": "writer"
+        }),
+    )
+    .expect("set_config_option ok");
+    assert_eq!(cfg_res["configOptions"][0]["currentValue"], json!("b"));
+
+    // Insert pending permissions with slot = None: one matching live session, one unmatched.
+    tauri::async_runtime::block_on(async {
+        let container = st.slot_container(AcpRoleSlot::Writer);
+        let guard = container.conn.lock().await;
+        let conn = guard.as_ref().expect("connected");
+        let mut perms = conn.pending_permissions.lock().await;
+        perms.insert(
+            "n:101".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(101),
+                info: AcpPendingPermission {
+                    request_id: "n:101".to_string(),
+                    session_id: "sess-w3c5".to_string(),
+                    slot: None,
+                    title: "Matched".to_string(),
+                    options: vec![],
+                    tool_kind: None,
+                    locations: vec![],
+                    raw_input_summary: None,
+                    raw_params: json!({}),
+                },
+            },
+        );
+        perms.insert(
+            "n:102".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(102),
+                info: AcpPendingPermission {
+                    request_id: "n:102".to_string(),
+                    session_id: "sess-orphan".to_string(),
+                    slot: None,
+                    title: "Fallback".to_string(),
+                    options: vec![],
+                    tool_kind: None,
+                    locations: vec![],
+                    raw_input_summary: None,
+                    raw_params: json!({}),
+                },
+            },
+        );
+    });
+
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:101", "optionId": Value::Null }),
+    )
+    .expect("matched slot fallback respond ok");
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:102", "optionId": Value::Null }),
+    )
+    .expect("container slot fallback respond ok");
+
+    tauri::async_runtime::block_on(async {
+        let container = st.slot_container(AcpRoleSlot::Writer);
+        clear_slot_session_route_cache(&container.conn);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            disconnect_inner_with_emitter(&st, None, None),
+        )
+        .await
+        .expect("disconnect timeout");
+    });
+}

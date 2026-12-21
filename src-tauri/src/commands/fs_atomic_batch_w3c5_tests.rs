@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let raw = std::env::temp_dir().join(format!(
+            "nb-fs-batch-w3c5-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&raw).expect("create temp dir");
+        let canon = fs::canonicalize(&raw).unwrap_or(raw);
+        let path = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon);
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct FailingReader;
+
+impl IoRead for FailingReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("injected reader failure"))
+    }
+}
+
+#[test]
+fn w3c5_create_staged_file_skips_reserved_and_existing_temp_names() {
+    let tmp = TempDir::new("staged-seq");
+    let target = tmp.path.join("doc.md");
+    let pid = std::process::id();
+    let seq0 = tmp.path.join(format!(".nb-write-{pid}-0.tmp"));
+    let seq1 = tmp.path.join(format!(".nb-write-{pid}-1.tmp"));
+    let seq2 = tmp.path.join(format!(".nb-write-{pid}-2.tmp"));
+
+    // Pre-create seq1 to trigger AlreadyExists continue (L55).
+    fs::write(&seq1, b"occupied").expect("write occupied temp");
+
+    // Reserve seq0 to trigger reserved-set continue (L47).
+    let mut reserved = HashSet::new();
+    reserved.insert(physical_batch_key(&seq0));
+
+    let seq = AtomicU64::new(0);
+    let (_file, staged) = StagedBytes::create_staged_file_with_seq(&target, Some(&reserved), &seq)
+        .expect("should skip seq0 and seq1 and allocate seq2");
+    assert_eq!(staged.path, seq2);
+    drop(_file);
+    drop(staged);
+    assert!(!seq2.exists());
+}
+
+#[test]
+fn w3c5_prepare_from_reader_error_and_recover_removes_new_file() {
+    let tmp = TempDir::new("reader-recover");
+    let root = &tmp.path;
+
+    // L99: failing reader propagates write/sync error and cleans up staged file.
+    let target = root.join("fail.md");
+    let err = StagedBytes::prepare_from_reader_dyn(&target, &mut FailingReader, None);
+    assert!(err.is_err(), "failing reader must return Err");
+    if let Err(msg) = err {
+        assert!(msg.contains("injected reader failure"), "{msg}");
+    }
+
+    // L685-688: recover_interrupted_batch_journals removes newly created file matching after_sha256.
+    let created = root.join("half_created.md");
+    let payload = b"half-written-bytes";
+    fs::write(&created, payload).expect("write created file");
+    let journal_path = root.join(format!("{BATCH_JOURNAL_PREFIX}dead-0.json"));
+    let journal = BatchJournal {
+        schema_version: BATCH_JOURNAL_SCHEMA,
+        pid: 0,
+        entries: vec![BatchJournalEntry {
+            target: created.to_string_lossy().into_owned(),
+            existed_before: false,
+            before_base64: None,
+            after_sha256: hex_sha256(payload),
+        }],
+    };
+    fs::write(
+        &journal_path,
+        serde_json::to_vec(&journal).expect("serialize journal"),
+    )
+    .expect("write journal");
+
+    let report = recover_interrupted_batch_journals(root).expect("recovery ok");
+    assert_eq!(report.journals_processed, 1);
+    assert_eq!(report.files_removed, 1);
+    assert!(!created.exists());
+    assert!(!journal_path.exists());
+
+    // BatchWrite::compensate removes newly created file when bytes match after.
+    let comp_new = root.join("comp_new.md");
+    fs::write(&comp_new, b"after").expect("write comp_new");
+    let step_new = BatchWrite {
+        target: comp_new.clone(),
+        before: None,
+        after: b"after",
+    };
+    step_new.compensate().expect("compensate removes new file");
+    assert!(!comp_new.exists());
+}
+
+#[cfg(unix)]
+struct ModeGuard {
+    path: PathBuf,
+    mode: u32,
+}
+
+#[cfg(unix)]
+impl Drop for ModeGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c5_unix_readonly_dir_triggers_staging_and_journal_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("unix-ro");
+    let ro_dir = tmp.path.join("ro_dir");
+    fs::create_dir_all(&ro_dir).expect("mkdir ro_dir");
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _guard = ModeGuard {
+        path: ro_dir.clone(),
+        mode: 0o755,
+    };
+    let probe = ro_dir.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return;
+    }
+
+    // L95: create_staged_file error in prepare_from_reader_dyn.
+    let t1 = ro_dir.join("a.md");
+    let t2 = ro_dir.join("b.md");
+    let err_reader =
+        StagedBytes::prepare_from_reader_dyn(&t1, &mut std::io::Cursor::new(b"x"), None);
+    assert!(err_reader.is_err());
+
+    // L504: create_batch_journal fails to write into read-only directory.
+    let batch = [
+        BatchWrite {
+            target: t1.clone(),
+            before: None,
+            after: b"1",
+        },
+        BatchWrite {
+            target: t2.clone(),
+            before: None,
+            after: b"2",
+        },
+    ];
+    assert!(create_batch_journal(&batch).is_err());
+
+    // L765: do_write_files_atomic_inner fails during staging in read-only directory.
+    let files = vec![
+        (t1.to_string_lossy().into_owned(), "1".to_string()),
+        (t2.to_string_lossy().into_owned(), "2".to_string()),
+    ];
+    assert!(do_write_files_atomic_inner(&files, None, |from, to| fs::rename(from, to)).is_err());
+}

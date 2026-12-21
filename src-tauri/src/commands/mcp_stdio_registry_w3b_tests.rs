@@ -256,3 +256,76 @@ fn w3c4_unix_symlink_ancestor_and_readonly_dir_unregister_error() {
         .expect_err("unregister must fail in readonly directory");
     assert!(!err.is_empty());
 }
+
+#[test]
+fn w3c5_registry_dir_conflict_and_protected_program_gate() {
+    let dir = TempDirGuard::new("w3c5-dir-gate");
+
+    // Existing directory at registry_path causes is_tuple_registered & unregister to propagate load error (L356, L527).
+    let dir_as_reg = dir.path().join("reg-as-dir");
+    std::fs::create_dir_all(&dir_as_reg).unwrap();
+    assert!(is_tuple_registered(&dir_as_reg, "any-hash").is_err());
+    assert!(unregister_mcp_stdio_in_registry(&dir_as_reg, Some("any-hash".into()), None).is_err());
+
+    // Protected program inside QM/ hits check_resolved_program_gate on program path (L395).
+    let _gate_serial = crate::agent_gate::gate_test_serial();
+    let qm_dir = dir.path().join("QM");
+    std::fs::create_dir_all(&qm_dir).unwrap();
+    #[cfg(windows)]
+    let prog = {
+        let p = qm_dir.join("evil.cmd");
+        std::fs::write(&p, "@echo off\r\n").unwrap();
+        p
+    };
+    #[cfg(not(windows))]
+    let prog = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = qm_dir.join("evil.sh");
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    let opts = McpStdioSpawnOptions {
+        command: prog.to_string_lossy().into_owned(),
+        args: None,
+        cwd: None,
+        env: None,
+    };
+    let err = match prepare_mcp_registration(&opts) {
+        Err(e) => e,
+        Ok(_) => panic!("protected QM executable must fail gate"),
+    };
+    assert!(err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
+
+    // On Unix, unreadable parent dir triggers metadata error (L255-256).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode {
+            path: PathBuf,
+            mode: u32,
+        }
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(
+                    &self.path,
+                    std::fs::Permissions::from_mode(self.mode),
+                );
+            }
+        }
+
+        let no_exec = dir.path().join("no-exec");
+        std::fs::create_dir_all(&no_exec).unwrap();
+        let orig = std::fs::metadata(&no_exec).unwrap().permissions().mode();
+        std::fs::set_permissions(&no_exec, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = RestoreMode {
+            path: no_exec.clone(),
+            mode: orig,
+        };
+        let target = no_exec.join("registry.json");
+        if std::fs::symlink_metadata(&target).is_err() {
+            assert!(load_registry_entries_locked(&target).is_err());
+        }
+    }
+}

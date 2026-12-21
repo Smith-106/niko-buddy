@@ -1477,3 +1477,113 @@ async fn w3b_search_vector_malformed_schema_and_null_rows() {
         .unwrap();
     assert!(nc_hits.is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c5_unix_readonly_search_and_legacy_probe_degraded() {
+    use arrow_array::BooleanArray;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, mode) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    let p = tmp_project();
+    let pp = p.to_string_lossy().to_string();
+    let search = CanonSearch::open(&pp).await.unwrap();
+    let db = search.connection();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec![Some("UnixNeedle")])),
+            Arc::new(StringArray::from(vec![Some(
+                r#"{"id":"u1","type":"character","canonical_name":"UnixNeedle","first_seen_chapter":1,"archived":false}"#,
+            )])),
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![batch])
+        .execute()
+        .await
+        .unwrap();
+
+    let db_root = std::path::PathBuf::from(crate::canon::store_state::db_path(&pp));
+    let ent_dir = db_root.join(format!("{CANON_TABLE_ENTITIES}.lance"));
+    if !ent_dir.is_dir() {
+        crate::canon::search_io::invalidate_canon_search_caches(Some(&pp));
+        return;
+    }
+
+    // 1) Make data/ unreadable so schema() succeeds but legacy-null probe fails (degraded log arm).
+    let data_dir = ent_dir.join("data");
+    if data_dir.is_dir() {
+        let orig_data_mode = std::fs::metadata(&data_dir).unwrap().permissions().mode();
+        let data_guard = RestorePerms(vec![(data_dir.clone(), orig_data_mode)]);
+        std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&data_dir).is_err() {
+            let res = search
+                .fts_query_like_with_status(CanonFtsTable::Entities, "UnixNeedle", 5)
+                .await;
+            assert!(res.is_err());
+        }
+        drop(data_guard);
+    }
+
+    // 2) Make table dir read-only so FTS index creation fails while LIKE read succeeds.
+    let mut saved = vec![(
+        ent_dir.clone(),
+        std::fs::metadata(&ent_dir).unwrap().permissions().mode(),
+    )];
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&ent_dir) {
+        for entry in rd.flatten() {
+            let sub = entry.path();
+            if sub.is_dir() {
+                saved.push((
+                    sub.clone(),
+                    std::fs::metadata(&sub).unwrap().permissions().mode(),
+                ));
+                subdirs.push(sub);
+            }
+        }
+    }
+    let guard = RestorePerms(saved);
+    for sub in &subdirs {
+        std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    std::fs::set_permissions(&ent_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe_dir = if ent_dir.join("_versions").is_dir() {
+        ent_dir.join("_versions")
+    } else {
+        ent_dir.clone()
+    };
+    let probe = probe_dir.join(".w3c5_probe");
+    if std::fs::write(&probe, b"x").is_err() {
+        assert!(search
+            .fts_query_with_status(CanonFtsTable::Entities, "UnixNeedle", 5)
+            .await
+            .is_err());
+        let (hits, degraded) = search
+            .fts_query_like_with_status(CanonFtsTable::Entities, "UnixNeedle", 5)
+            .await
+            .unwrap();
+        assert!(!degraded);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "u1");
+    } else {
+        let _ = std::fs::remove_file(&probe);
+    }
+    drop(guard);
+
+    crate::canon::search_io::invalidate_canon_search_caches(Some(&pp));
+}

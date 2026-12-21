@@ -662,3 +662,70 @@ async fn w3c4_search_permit_batch_delete_upsert_and_idle_compaction_edges() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c5_page_reconcile_failed_page_retention_and_pending_blocker() {
+    let dir = make_temp_project("w3c5-reconcile-err");
+    let pp = dir.to_string_lossy().into_owned();
+
+    // Seed one normal page and one page with a quote that fails SQL deletion in batch delete.
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "good-page".into(),
+        vec![chunk_input(0, "hello", vec![1.0, 0.0])],
+    )
+    .await
+    .unwrap();
+    let db = super::super::vectorstore_ann::get_or_connect_db(&pp)
+        .await
+        .unwrap();
+    let tbl = db.open_table(TABLE_V2).execute().await.unwrap();
+    let bad_pid = "bad'quote";
+    let make_vec2 = || {
+        Arc::new(FixedSizeListArray::from_iter_primitive::<
+            arrow_array::types::Float32Type,
+            _,
+            _,
+        >(vec![Some(vec![Some(1.0f32), Some(0.0f32)])], 2))
+    };
+    let vec_field = Arc::new(Field::new("item", DataType::Float32, true));
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("chunk_id", DataType::Utf8, false),
+        Field::new("page_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::UInt32, false),
+        Field::new("chunk_text", DataType::Utf8, false),
+        Field::new("heading_path", DataType::Utf8, false),
+        Field::new("vector", DataType::FixedSizeList(vec_field, 2), false),
+    ]));
+    let bad_batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["bad'quote#0"])),
+            Arc::new(StringArray::from(vec![bad_pid])),
+            Arc::new(UInt32Array::from(vec![0u32])),
+            Arc::new(StringArray::from(vec!["bad"])),
+            Arc::new(StringArray::from(vec!["# B"])),
+            make_vec2(),
+        ],
+    );
+    if let Ok(b) = bad_batch {
+        let _ = tbl.add(vec![b]).execute().await;
+    }
+
+    // run_page_reconcile with prune_stale=true keeps bad'quote in failed_pages -> hits L601 if present.
+    let rep = run_page_reconcile(pp.clone(), vec!["good-page".into()], Some(true))
+        .await
+        .expect("page reconcile completes");
+    assert!(rep.unchanged_pages.contains(&"good-page".to_string()));
+
+    // Place a regular file at .novel so pending rewrite fails cleanly (non-fatal warning, L578).
+    let novel_blocker = dir.join(".novel");
+    let _ = std::fs::remove_dir_all(&novel_blocker);
+    std::fs::write(&novel_blocker, b"blocker").unwrap();
+    let rep_blocked = run_page_reconcile(pp.clone(), vec!["good-page".into()], Some(true))
+        .await
+        .expect("page reconcile tolerates pending write failure");
+    assert!(!rep_blocked.skipped);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -46,7 +46,12 @@ fn validate_salt_hex(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
-fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
+type CreateExclusiveFn<'a> = dyn FnMut(&Path, &[u8]) -> Result<bool, String> + 'a;
+
+fn load_or_create_install_salt_with(
+    app_data_dir: &Path,
+    create_exclusive: &mut CreateExclusiveFn<'_>,
+) -> Result<String, String> {
     std::fs::create_dir_all(app_data_dir).ctx("创建应用数据目录失败")?;
     let salt_path = app_data_dir.join(INSTALL_SALT_FILE_NAME);
     match std::fs::read_to_string(&salt_path) {
@@ -56,12 +61,18 @@ fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
     }
 
     let generated = generate_install_salt_hex();
-    if crate::mcp_server::acl::create_restricted_file_exclusive(&salt_path, generated.as_bytes())? {
+    if create_exclusive(&salt_path, generated.as_bytes())? {
         Ok(generated)
     } else {
         let existing = std::fs::read_to_string(&salt_path).ctx("读取并发创建的安装密钥盐值失败")?;
         validate_salt_hex(&existing)
     }
+}
+
+fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
+    load_or_create_install_salt_with(app_data_dir, &mut |path, bytes| {
+        crate::mcp_server::acl::create_restricted_file_exclusive(path, bytes)
+    })
 }
 
 /// Derive 64-hex-char v2 key material from legacy device fingerprint + per-install 256-bit salt.
@@ -314,3 +325,7 @@ pub async fn get_device_key_material_v2_cmd<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "crypto_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "crypto_w3c5_tests.rs"]
+mod w3c5_tests;

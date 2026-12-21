@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+#[cfg(unix)]
+mod unix_tests {
+    use super::super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-local-w3c5-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Restores saved directory/file modes in reverse order so nested chmods unlock cleanly.
+    struct ModeRestoreGuard(Vec<(PathBuf, u32)>);
+
+    impl ModeRestoreGuard {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) -> std::io::Result<()> {
+            let orig = fs::symlink_metadata(path)?.permissions().mode();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            self.0.push((path.to_path_buf(), orig));
+            Ok(())
+        }
+    }
+
+    impl Drop for ModeRestoreGuard {
+        fn drop(&mut self) {
+            for (path, mode) in self.0.iter().rev() {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    fn read_blocked(path: &Path) -> bool {
+        fs::read_dir(path).is_err()
+    }
+
+    #[tokio::test]
+    async fn w3c5_unix_local_root_symlink_and_unreadable_subdir() {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let tmp = TempDirGuard::new("sym-and-eacces");
+        let real_dir = tmp.0.join("real");
+        let link_root = tmp.0.join("link-root");
+        fs::create_dir_all(&real_dir).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &link_root).unwrap();
+
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+        let link_target = LocalFolderTarget::at_root(link_root.clone());
+
+        // list() refuses root that is a symlink (L213)
+        let list_err = link_target
+            .list("")
+            .await
+            .expect_err("list must reject symlink root");
+        assert!(
+            list_err.contains("symlink") || list_err.contains("FS_SCOPE_DENIED"),
+            "unexpected list err: {list_err}"
+        );
+
+        // put() refuses root that is a symlink (L297)
+        let put_err = link_target
+            .put("m/rev-1/blocks/abc", b"data")
+            .await
+            .expect_err("put must reject symlink root");
+        assert!(
+            put_err.contains("symlink")
+                || put_err.contains("reparse")
+                || put_err.contains("FS_SCOPE_DENIED"),
+            "unexpected put err: {put_err}"
+        );
+
+        // list() surfaces walk error on chmod 0o000 subdir (L233), skipping cleanly as root.
+        let blocked = real_dir.join("locked-sub");
+        fs::create_dir_all(&blocked).unwrap();
+        let mut modes = ModeRestoreGuard::new();
+        modes.set_mode(&blocked, 0o000).unwrap();
+        if !read_blocked(&blocked) {
+            return;
+        }
+        let real_target = LocalFolderTarget::at_root(real_dir);
+        let walk_err = real_target
+            .list("")
+            .await
+            .expect_err("list must fail on unreadable subdir");
+        assert!(
+            walk_err.contains("local walk failed") || walk_err.contains("Permission denied"),
+            "unexpected walk err: {walk_err}"
+        );
+    }
+}

@@ -642,3 +642,7 @@ impl crate::mcp_server::registry::McpTool for AuditLongformHealthTool {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "read_novel_w3c5_tests.rs"]
+mod w3c5_tests;

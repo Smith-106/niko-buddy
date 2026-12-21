@@ -105,19 +105,26 @@ pub(crate) fn db_conn_cache_epoch() -> u64 {
     DB_CONN_CACHE_EPOCH.load(Ordering::Acquire)
 }
 
-fn evict_lru_if_full<V>(
-    map: &mut HashMap<String, V>,
+fn select_lru_victim(items: &[(&str, u64)]) -> Option<String> {
+    items
+        .iter()
+        .min_by(|(ka, sa), (kb, sb)| sa.cmp(sb).then_with(|| ka.cmp(kb)))
+        .map(|(k, _)| (*k).to_string())
+}
+
+fn evict_lru_if_full(
+    map: &mut HashMap<String, CachedConnection>,
     max_entries: usize,
     incoming_key: &str,
-    seq_of: impl Fn(&V) -> u64,
 ) -> Option<String> {
     if map.contains_key(incoming_key) || map.len() < max_entries {
         return None;
     }
-    let victim = map
+    let snapshot: Vec<(&str, u64)> = map
         .iter()
-        .min_by(|(ka, va), (kb, vb)| seq_of(va).cmp(&seq_of(vb)).then_with(|| ka.cmp(kb)))
-        .map(|(k, _)| k.clone())?;
+        .map(|(k, v)| (k.as_str(), v.last_used.load(Ordering::Relaxed)))
+        .collect();
+    let victim = select_lru_victim(&snapshot)?;
     map.remove(&victim);
     Some(victim)
 }
@@ -267,14 +274,7 @@ async fn commit_cached_db_conn_if_epoch(
         return conn;
     }
     let next_seq = DB_CONN_CACHE_SEQ.fetch_add(1, Ordering::Relaxed);
-    if !guard.entries.contains_key(&cache_key) && guard.entries.len() >= MAX_DB_CONN_CACHE_ENTRIES {
-        evict_lru_if_full(
-            &mut guard.entries,
-            MAX_DB_CONN_CACHE_ENTRIES,
-            &cache_key,
-            |e| e.last_used.load(Ordering::Relaxed),
-        );
-    }
+    evict_lru_if_full(&mut guard.entries, MAX_DB_CONN_CACHE_ENTRIES, &cache_key);
     match guard.entries.entry(cache_key) {
         std::collections::hash_map::Entry::Occupied(entry) => {
             let existing = entry.get();

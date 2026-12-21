@@ -102,6 +102,14 @@ fn map_trust_error(context: &str, err: String) -> ToolError {
     ToolError::permission(format!("{context}: {err}"))
 }
 
+fn map_open_trust_error(err: String) -> ToolError {
+    if err.contains("does not exist") || err.contains("not a directory") {
+        ToolError::invalid_params(format!("目标项目目录不存在或不是目录: {err}"))
+    } else {
+        map_trust_error("受信任工作区校验拒绝路径", err)
+    }
+}
+
 fn map_project_command_error(err: String) -> ToolError {
     if err.contains("符号链接")
         || err.contains("重解析点")
@@ -284,13 +292,7 @@ async fn execute_open_or_switch_with(
 
             let trusted = store
                 .is_path_trusted_or_child(&stripped_path)
-                .map_err(|e| {
-                    if e.contains("does not exist") || e.contains("not a directory") {
-                        ToolError::invalid_params(format!("目标项目目录不存在或不是目录: {e}"))
-                    } else {
-                        map_trust_error("受信任工作区校验拒绝路径", e)
-                    }
-                })?;
+                .map_err(map_open_trust_error)?;
             if !trusted {
                 return Err(ToolError::permission(format!(
                     "路径 '{}' 不在任何已配置的受信任工作区内，已拒绝 project.{mode}",
@@ -493,3 +495,7 @@ mod tests;
 #[cfg(test)]
 #[path = "project_lifecycle_tools_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "project_lifecycle_tools_w3c5_tests.rs"]
+mod w3c5_tests;

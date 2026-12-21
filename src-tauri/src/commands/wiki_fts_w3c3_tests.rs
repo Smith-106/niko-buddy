@@ -188,3 +188,95 @@ fn w3c4_title_nested_db_text_id_delete_non_md_and_token_cap() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn w3c5_punctuation_query_rebuild_trigger_and_unix_readonly_errors() {
+    let base = make_temp_dir("w3c5");
+    let note = base.join("QM/notes/doc.md");
+    fs::create_dir_all(note.parent().unwrap()).unwrap();
+    fs::write(&note, "# 标题\n\nW3C5Alpha").unwrap();
+    let proj = base.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        // Seed DB once.
+        let seeded = wiki_fts_rebuild_sync(&proj).expect("seed rebuild");
+        assert_eq!(seeded.indexed, 1);
+
+        // L922: non-empty punctuation-only query produces empty FTS tokens -> Ok(Vec::new()).
+        let empty_hits = wiki_fts_search_sync(&proj, "!!! ... ???", Some(5)).expect("empty tokens");
+        assert!(empty_hits.is_empty());
+
+        let root = resolve_wiki_root(&proj).unwrap();
+        let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write).unwrap();
+
+        // L851: trigger on meta aborts wiki_fts_upsert_sync (rebuild drops tables first).
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_meta_upsert BEFORE INSERT ON meta
+                 BEGIN SELECT RAISE(ABORT, 'inject_meta_upsert'); END;",
+            )
+            .unwrap();
+        }
+        let err_meta = wiki_fts_upsert_sync(&proj, "QM/notes/doc.md")
+            .expect_err("meta trigger must fail upsert");
+        assert!(
+            err_meta.contains("元数据") || err_meta.contains("inject_meta_upsert"),
+            "{err_meta}"
+        );
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch("DROP TRIGGER fail_meta_upsert;")
+                .unwrap();
+        }
+
+        // trigger on wiki_docs aborts insert_doc_fresh_in_tx during upsert.
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_docs_upsert BEFORE INSERT ON wiki_docs
+                 BEGIN SELECT RAISE(ABORT, 'inject_docs_upsert'); END;",
+            )
+            .unwrap();
+        }
+        let err_docs = wiki_fts_upsert_sync(&proj, "QM/notes/doc.md")
+            .expect_err("docs trigger must fail upsert");
+        assert!(err_docs.contains("inject_docs_upsert"), "{err_docs}");
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch("DROP TRIGGER fail_docs_upsert;")
+                .unwrap();
+        }
+
+        // Unix: unreadable subdirectory hits collect_wiki_markdown_files errors (L472-473).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            struct RestoreMode {
+                path: PathBuf,
+                mode: u32,
+            }
+            impl Drop for RestoreMode {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+                }
+            }
+
+            let secret_dir = base.join("QM/unreadable");
+            fs::create_dir_all(&secret_dir).unwrap();
+            let orig = fs::metadata(&secret_dir).unwrap().permissions().mode();
+            fs::set_permissions(&secret_dir, fs::Permissions::from_mode(0o000)).unwrap();
+            let _restore = RestoreMode {
+                path: secret_dir.clone(),
+                mode: orig,
+            };
+            if fs::read_dir(&secret_dir).is_err() {
+                let collected = collect_wiki_markdown_files(&base.join("QM"));
+                assert!(!collected.errors.is_empty());
+            }
+        }
+    });
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -193,4 +193,36 @@ fn save_config_fails_when_parent_is_regular_file() {
         assert!(meta_err.contains("read config"), "{meta_err}");
         evict_cached_transport_config(&key);
     }
+
+    // L351/L396: set_mode_with_policy and set_server_override propagate save_config errors.
+    assert!(set_mode_with_policy(&temp.0, "http", true, false, false).is_err());
+    assert!(set_server_override(&temp.0, "srv-fail", None).is_err());
+}
+
+#[test]
+fn w3c5_cache_miss_on_change_and_write_error_on_dir_target() {
+    let temp = TempDirGuard::new("w3c5-cache-write");
+    let cfg_path = transport_config_path(&temp.0);
+    let key = format!("w3c5-key-{}", uuid::Uuid::new_v4());
+
+    let saved = set_mode(&temp.0, "stdio", false).expect("save stdio");
+    assert_eq!(
+        load_config_strict_with_key(&temp.0, Some(&key)).expect("prime cache"),
+        saved
+    );
+    // Overwrite with different length to hit cache mismatch branch (L238).
+    std::fs::write(
+        &cfg_path,
+        r#"{"transport":"http","allow_http":true,"allow_loopback":true,"allow_plaintext_http":false}"#,
+    )
+    .expect("overwrite config");
+    let reloaded = load_config_strict_with_key(&temp.0, Some(&key)).expect("reload changed");
+    assert_eq!(reloaded.transport, "http");
+    assert!(reloaded.allow_http);
+
+    // Replace config file with a directory so save_config fails at atomic write (L300).
+    let _ = std::fs::remove_file(&cfg_path);
+    std::fs::create_dir_all(&cfg_path).expect("dir at config path");
+    assert!(save_config(&temp.0, &TransportConfig::default()).is_err());
+    evict_cached_transport_config(&key);
 }

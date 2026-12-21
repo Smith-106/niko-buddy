@@ -27,6 +27,62 @@ pub(super) fn parse_canon_query_filter(
     serde_json::from_value(filter_value).tool_invalid("`filter` is invalid")
 }
 
+async fn execute_canon_query_parsed(
+    ctx: &ToolContext,
+    filter: crate::canon::types_query::CanonEdgeFilter,
+    state: &crate::canon::commands::CanonCommandState,
+) -> Result<Value, ToolError> {
+    let project_path = ctx.project_path().await?;
+    let response = crate::canon::commands_core::canon_query_impl(state, project_path, filter)
+        .await
+        .map_err(ToolError::internal)?;
+    serde_json::to_value(response)
+        .ctx_str()
+        .map_err(ToolError::internal)
+}
+
+async fn execute_canon_facts_known_by_parsed(
+    ctx: &ToolContext,
+    parsed: ParsedCanonFactsKnownByArgs,
+    state: &crate::canon::commands::CanonCommandState,
+) -> Result<Value, ToolError> {
+    let project_path = ctx.project_path().await?;
+    let response = crate::canon::commands_core::canon_facts_known_by_impl(
+        state,
+        project_path,
+        parsed.pov,
+        parsed.at_chapter,
+        parsed.include_invalidated,
+        parsed.offset,
+        parsed.limit,
+    )
+    .await
+    .map_err(ToolError::internal)?;
+    serde_json::to_value(response)
+        .ctx_str()
+        .map_err(ToolError::internal)
+}
+
+async fn execute_canon_episodes_parsed(
+    ctx: &ToolContext,
+    parsed: ParsedCanonEpisodesArgs,
+    state: &crate::canon::commands::CanonCommandState,
+) -> Result<Value, ToolError> {
+    let project_path = ctx.project_path().await?;
+    let response = crate::canon::commands_core::canon_query_episodes_impl(
+        state,
+        project_path,
+        parsed.chapter_number,
+        parsed.offset,
+        parsed.limit,
+    )
+    .await
+    .map_err(ToolError::internal)?;
+    serde_json::to_value(response)
+        .ctx_str()
+        .map_err(ToolError::internal)
+}
+
 impl crate::mcp_server::registry::McpTool for CanonQueryTool {
     fn name(&self) -> &'static str {
         "canon.query"
@@ -70,19 +126,11 @@ impl crate::mcp_server::registry::McpTool for CanonQueryTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             use crate::canon::commands::CanonCommandState;
-            use crate::canon::commands_core::canon_query_impl;
 
             let filter = parse_canon_query_filter(args)?;
             let app = ctx.app()?.clone();
-            let project_path = ctx.project_path().await?;
-
             let state = app.state::<CanonCommandState>();
-            let response = canon_query_impl(&state, project_path, filter)
-                .await
-                .map_err(ToolError::internal)?;
-            serde_json::to_value(response)
-                .ctx_str()
-                .map_err(ToolError::internal)
+            execute_canon_query_parsed(ctx, filter, &state).await
         })
     }
 }
@@ -204,27 +252,11 @@ impl crate::mcp_server::registry::McpTool for CanonFactsKnownByTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             use crate::canon::commands::CanonCommandState;
-            use crate::canon::commands_core::canon_facts_known_by_impl;
 
             let parsed = parse_canon_facts_known_by_args(args)?;
             let app = ctx.app()?.clone();
-            let project_path = ctx.project_path().await?;
-
             let state = app.state::<CanonCommandState>();
-            let response = canon_facts_known_by_impl(
-                &state,
-                project_path,
-                parsed.pov,
-                parsed.at_chapter,
-                parsed.include_invalidated,
-                parsed.offset,
-                parsed.limit,
-            )
-            .await
-            .map_err(ToolError::internal)?;
-            serde_json::to_value(response)
-                .ctx_str()
-                .map_err(ToolError::internal)
+            execute_canon_facts_known_by_parsed(ctx, parsed, &state).await
         })
     }
 }
@@ -324,25 +356,11 @@ impl crate::mcp_server::registry::McpTool for CanonEpisodesTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             use crate::canon::commands::CanonCommandState;
-            use crate::canon::commands_core::canon_query_episodes_impl;
 
             let parsed = parse_canon_episodes_args(args)?;
             let app = ctx.app()?.clone();
-            let project_path = ctx.project_path().await?;
-
             let state = app.state::<CanonCommandState>();
-            let response = canon_query_episodes_impl(
-                &state,
-                project_path,
-                parsed.chapter_number,
-                parsed.offset,
-                parsed.limit,
-            )
-            .await
-            .map_err(ToolError::internal)?;
-            serde_json::to_value(response)
-                .ctx_str()
-                .map_err(ToolError::internal)
+            execute_canon_episodes_parsed(ctx, parsed, &state).await
         })
     }
 }
@@ -350,3 +368,7 @@ impl crate::mcp_server::registry::McpTool for CanonEpisodesTool {
 #[cfg(test)]
 #[path = "canon_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "canon_w3c5_tests.rs"]
+mod w3c5_tests;

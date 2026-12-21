@@ -206,8 +206,8 @@ fn apply_resource_dir_hint(resource_dir: Option<&std::path::Path>) {
 
 fn setup_app_inner<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
-    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
-    register_remote_handle: impl FnOnce(&tauri::AppHandle<R>),
+    on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),
+    register_remote_handle: &mut dyn FnMut(&tauri::AppHandle<R>),
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Let the PDF extractor find the bundled pdfium dynamic
     // library via Tauri's platform-correct resource path.
@@ -273,7 +273,8 @@ fn setup_app_inner<R: tauri::Runtime>(
 }
 
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    setup_app_inner(app, reinforce_window_focus, |handle| {
+    let mut on_focus: fn(&tauri::WebviewWindow) = reinforce_window_focus;
+    setup_app_inner(app, &mut on_focus, &mut |handle| {
         mcp_remote_sse::set_remote_notification_app_handle(handle.clone());
     })
 }
@@ -425,7 +426,7 @@ fn navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R>
 
 fn focus_existing_main_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
-    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
+    on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),
 ) {
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
@@ -456,7 +457,8 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
     builder
         .plugin(navigation_guard_plugin())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            focus_existing_main_window(app, reinforce_window_focus);
+            let mut on_focus: fn(&tauri::WebviewWindow) = reinforce_window_focus;
+            focus_existing_main_window(app, &mut on_focus);
         }))
         .plugin(tauri_plugin_opener::init())
         // T34 sentinel hardening + AUD-O03 bounded rotation & env level override:
@@ -481,7 +483,7 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
-fn assert_startup_hard_rules_result<E: std::fmt::Display>(res: Result<(), E>) {
+fn assert_startup_hard_rules_result(res: Result<(), String>) {
     if let Err(v) = res {
         panic!("[write_authority] hard rule violation at startup: {v}");
     }
@@ -547,16 +549,17 @@ fn handle_reopen_visibility<R: tauri::Runtime>(
 fn handle_run_event_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::RunEvent,
-    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
+    on_focus: &mut dyn FnMut(&tauri::WebviewWindow<R>),
 ) {
     use tauri::Manager;
-    let mut on_focus = Some(on_focus);
+    let mut called = false;
     dispatch_run_event(
         &event,
         &mut || {
-            if let Some(window) = app.get_webview_window("main") {
-                if let Some(f) = on_focus.take() {
-                    f(&window);
+            if !called {
+                if let Some(window) = app.get_webview_window("main") {
+                    called = true;
+                    on_focus(&window);
                 }
             }
         },
@@ -566,7 +569,8 @@ fn handle_run_event_inner<R: tauri::Runtime>(
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
-    handle_run_event_inner(app, event, reinforce_window_focus);
+    let mut on_focus: fn(&tauri::WebviewWindow) = reinforce_window_focus;
+    handle_run_event_inner(app, event, &mut on_focus);
 }
 
 fn build_startup_error_message(err: &tauri::Error) -> String {
@@ -795,7 +799,7 @@ pub fn register_app_commands_for_test<R: tauri::Runtime>(
 pub fn setup_app_for_test<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    setup_app_inner(app, |_| {}, |_| {})
+    setup_app_inner(app, &mut |_| {}, &mut |_| {})
 }
 
 #[cfg(feature = "test-vault-stub")]
@@ -838,3 +842,7 @@ mod lib_tests;
 #[cfg(test)]
 #[path = "lib_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "lib_w3c5_tests.rs"]
+mod w3c5_tests;

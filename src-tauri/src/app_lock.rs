@@ -411,13 +411,12 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn hex_to_bytes<const N: usize>(hex: &str) -> Option<[u8; N]> {
-    if hex.len() != N * 2 || !hex.is_ascii() {
+fn hex_to_bytes_into(hex: &str, out: &mut [u8]) -> Option<()> {
+    if hex.len() != out.len() * 2 || !hex.is_ascii() {
         return None;
     }
-    let mut out = [0u8; N];
     let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
-    if !remainder.is_empty() || pairs.len() != N {
+    if !remainder.is_empty() || pairs.len() != out.len() {
         return None;
     }
     for (dst, &[hi_b, lo_b]) in out.iter_mut().zip(pairs.iter()) {
@@ -425,6 +424,12 @@ fn hex_to_bytes<const N: usize>(hex: &str) -> Option<[u8; N]> {
         let lo = hex_nibble(lo_b)?;
         *dst = (hi << 4) | lo;
     }
+    Some(())
+}
+
+fn hex_to_bytes<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let mut out = [0u8; N];
+    hex_to_bytes_into(hex, &mut out)?;
     Some(out)
 }
 
@@ -764,6 +769,9 @@ pub async fn require_unlocked_async() -> Result<(), String> {
 /// 仅测试可用：直接设置进程级解锁标记，供关联模块单元测试模拟解锁前后态。
 #[cfg(test)]
 pub fn __set_unlocked_for_test(unlocked: bool) {
+    if !TEST_ENFORCE_LOCK_GATE.with(|flag| flag.get()) {
+        return;
+    }
     UNLOCKED.store(unlocked, Ordering::SeqCst);
     if !unlocked {
         crate::mcp_remote_http::clear_remote_credential_cache();
@@ -805,3 +813,7 @@ pub mod api {
 #[cfg(test)]
 #[path = "app_lock_tests.rs"]
 mod applock;
+
+#[cfg(test)]
+#[path = "app_lock_w3c5_tests.rs"]
+mod w3c5_tests;

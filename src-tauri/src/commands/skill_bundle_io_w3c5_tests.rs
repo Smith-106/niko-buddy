@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use crate::tauri_test_harness::global_test_serial;
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use std::path::PathBuf;
+
+struct DirGuard(PathBuf);
+
+impl DirGuard {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "niko-sbio-w3c5-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+}
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+struct ModeRestoreGuard {
+    entries: Vec<(PathBuf, u32)>,
+}
+
+#[cfg(unix)]
+impl ModeRestoreGuard {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn set_mode(&mut self, path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let orig = fs::metadata(path)
+            .expect("stat before chmod")
+            .permissions()
+            .mode();
+        self.entries.push((path.to_path_buf(), orig));
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod path");
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ModeRestoreGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in self.entries.drain(..).rev() {
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+        }
+    }
+}
+
+fn write_zip_entries(path: &Path, entries: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).expect("create zip");
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in entries {
+        writer.start_file(*name, opts).expect("start entry");
+        writer.write_all(bytes).expect("write entry");
+    }
+    writer.finish().expect("finish zip");
+}
+
+fn sample_manifest(
+    id: &str,
+    version: &str,
+    content_hash: String,
+    files: Vec<BundleFileRef>,
+) -> SkillBundleManifest {
+    SkillBundleManifest {
+        schema: SKILL_BUNDLE_SCHEMA.to_string(),
+        schema_version: SKILL_BUNDLE_SCHEMA_VERSION,
+        id: id.to_string(),
+        name: id.to_string(),
+        version: version.to_string(),
+        content_hash,
+        source: "test".to_string(),
+        trust_level: SKILL_BUNDLE_TRUST_UNTRUSTED.to_string(),
+        min_nb_version: "0.1.0".to_string(),
+        deps: Vec::new(),
+        allowlist: SkillBundleAllowlist {
+            readable_state: Vec::new(),
+            writable_artifacts: Vec::new(),
+        },
+        files,
+    }
+}
+
+#[test]
+fn w3c5_evaluate_signature_and_trust_load_errors_cross_platform() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("trust-sig");
+    let trust_dir = dir.0.join("trust");
+    fs::create_dir_all(trust_dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE)).unwrap();
+
+    // L455: add_trusted_publisher_impl_with_dirs fails when registry path is a directory
+    let key = TrustedPublisherKey {
+        publisher_id: "pub-w3c5".to_string(),
+        key_id: "k1".to_string(),
+        public_key_base64: BASE64_STANDARD.encode([5u8; 32]),
+        revoked: false,
+    };
+    let err_add =
+        add_trusted_publisher_impl_with_dirs(&trust_dir, &[trust_dir.as_path()], key, true)
+            .map(|_| ())
+            .expect_err("directory registry must fail add");
+    assert!(err_add.contains("not a regular file"), "{err_add}");
+
+    // L556: evaluate_publisher_signature propagates load_trusted_publisher_keys Err
+    let manifest = sample_manifest("demo", "1.0.0", "sha256:00".to_string(), Vec::new());
+    let entries = vec![(SKILL_BUNDLE_SIGNATURE_FILE.to_string(), b"{}".to_vec())];
+    let err_sig = evaluate_publisher_signature(&entries, &manifest, "00", &[trust_dir.as_path()])
+        .map(|_| ())
+        .expect_err("directory registry must fail signature eval");
+    assert!(err_sig.contains("not a regular file"), "{err_sig}");
+}
+
+#[test]
+fn w3c5_stage_skill_dir_and_write_bundle_cross_platform_errors() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("stage-write");
+
+    // L637: validate_entry_name rejects leading whitespace filename on all OSes
+    let src_bad = dir.0.join("src-bad");
+    let skill_bad = src_bad.join("s1");
+    fs::create_dir_all(&skill_bad).unwrap();
+    fs::write(skill_bad.join(" bad.md"), b"leading space").unwrap();
+    let staging_bad = dir.0.join("staging-bad");
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let err_name = stage_skill_directory("s1", &src_bad, &staging_bad, &mut files, &mut total)
+        .map(|_| ())
+        .expect_err("leading whitespace entry must fail");
+    assert!(err_name.contains("whitespace"), "{err_name}");
+
+    // Valid source skill dir for staging blocker tests
+    let src_ok = dir.0.join("src-ok");
+    let skill_ok = src_ok.join("s1");
+    fs::create_dir_all(&skill_ok).unwrap();
+    fs::write(skill_ok.join("skill.md"), b"# hello\n").unwrap();
+
+    // L661: staging parent path blocked by regular file -> create_dir_all fails
+    let staging_parent_blk = dir.0.join("staging-pblk");
+    fs::create_dir_all(staging_parent_blk.join("skills")).unwrap();
+    fs::write(staging_parent_blk.join("skills").join("s1"), b"blocker").unwrap();
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let err_pblk =
+        stage_skill_directory("s1", &src_ok, &staging_parent_blk, &mut files, &mut total)
+            .map(|_| ())
+            .expect_err("file blocking staging parent must fail");
+    assert!(err_pblk.contains("create staging dir failed"), "{err_pblk}");
+
+    // L663: staging destination file path occupied by directory -> fs::write fails
+    let staging_dst_dir = dir.0.join("staging-ddir");
+    fs::create_dir_all(staging_dst_dir.join("skills").join("s1").join("skill.md")).unwrap();
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let err_ddir = stage_skill_directory("s1", &src_ok, &staging_dst_dir, &mut files, &mut total)
+        .map(|_| ())
+        .expect_err("dir blocking staged file must fail");
+    assert!(err_ddir.contains("stage "), "{err_ddir}");
+
+    // L684: write_bundle_zip_and_sidecar parent is an existing regular file
+    let parent_file = dir.0.join("parent-is-file");
+    fs::write(&parent_file, b"not-a-dir").unwrap();
+    let staged_zip_src = dir.0.join("zip-src");
+    fs::create_dir_all(&staged_zip_src).unwrap();
+    fs::write(staged_zip_src.join("manifest.json"), b"{}").unwrap();
+    let err_parent =
+        write_bundle_zip_and_sidecar(&staged_zip_src, &parent_file.join("out.nbskill.zip"), b"{}")
+            .map(|_| ())
+            .expect_err("file parent must fail create_dir_all");
+    assert!(
+        err_parent.contains("create destination dir failed")
+            || err_parent.contains("failed to inspect"),
+        "{err_parent}"
+    );
+
+    // L724: write_bundle_zip_and_sidecar sidecar path is an existing directory
+    let sidecar_dir_dest = dir.0.join("bundle.nbskill.zip");
+    fs::create_dir_all(format!("{}.sha256", sidecar_dir_dest.display())).unwrap();
+    let err_sidecar = write_bundle_zip_and_sidecar(&staged_zip_src, &sidecar_dir_dest, b"{}")
+        .map(|_| ())
+        .expect_err("directory sidecar must fail");
+    assert!(!err_sidecar.is_empty());
+}
+
+#[test]
+fn w3c5_verify_and_import_cross_platform_write_sig_and_parent_errors() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("verify-import");
+    let root = dir.0.clone();
+    let user_assets = root.join(".niko-buddy").join("user-assets");
+    fs::create_dir_all(&user_assets).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    // L862 & L1112: colliding "skills/s/a.md" and "skills/s/a.md/b.md" fails write_entries_to
+    let a_bytes = b"file-a".to_vec();
+    let b_bytes = b"file-b".to_vec();
+    let collide_manifest = sample_manifest(
+        "collide",
+        "1.0.0",
+        "0".repeat(64),
+        vec![
+            BundleFileRef {
+                path: "skills/s/a.md".to_string(),
+                hash: archive::block_hash(&a_bytes),
+                size: a_bytes.len() as u64,
+            },
+            BundleFileRef {
+                path: "skills/s/a.md/b.md".to_string(),
+                hash: archive::block_hash(&b_bytes),
+                size: b_bytes.len() as u64,
+            },
+        ],
+    );
+    let collide_manifest_bytes = serde_json::to_vec(&collide_manifest).unwrap();
+    let collide_zip = root.join("collide.nbskill.zip");
+    write_zip_entries(
+        &collide_zip,
+        &[
+            (SKILL_BUNDLE_MANIFEST_FILE, &collide_manifest_bytes),
+            ("skills/s/a.md", &a_bytes),
+            ("skills/s/a.md/b.md", &b_bytes),
+        ],
+    );
+
+    let err_verify = verify_impl_with_trusted_dirs(&collide_zip, &[])
+        .map(|_| ())
+        .expect_err("colliding entries must fail verify write_entries_to");
+    assert!(err_verify.contains("create"), "{err_verify}");
+
+    let err_import_write = import_impl_with_trusted_dirs(&collide_zip, &user_assets, true, &[])
+        .map(|_| ())
+        .expect_err("colliding entries must fail import write_entries_to");
+    assert!(err_import_write.contains("create"), "{err_import_write}");
+
+    // Export a valid bundle for signature error (L1122) and install parent blocker (L1144)
+    let src_root = root.join("src");
+    fs::create_dir_all(src_root.join("okskill")).unwrap();
+    fs::write(src_root.join("okskill").join("skill.md"), b"# Ok\n").unwrap();
+    let valid_zip = root.join("ok.nbskill.zip");
+    let exp = export_impl(&["okskill".to_string()], &src_root, &valid_zip).expect("export ok");
+
+    // Re-pack valid bundle with a dummy signature.json and matching sidecar -> hits L1122
+    let (entries, _) = read_bundle_entries(&valid_zip).expect("read exported");
+    let mut signed_entries: Vec<(String, Vec<u8>)> = entries;
+    signed_entries.push((SKILL_BUNDLE_SIGNATURE_FILE.to_string(), b"{}".to_vec()));
+    let signed_zip = root.join("signed-bad-trust.nbskill.zip");
+    let refs: Vec<(&str, &[u8])> = signed_entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    write_zip_entries(&signed_zip, &refs);
+    write_checksum_sidecar(&signed_zip, &exp.manifest_sha256).expect("write sidecar");
+
+    let bad_trust = root.join("bad-trust");
+    fs::create_dir_all(bad_trust.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE)).unwrap();
+    let err_imp_sig =
+        import_impl_with_trusted_dirs(&signed_zip, &user_assets, true, &[bad_trust.as_path()])
+            .map(|_| ())
+            .expect_err("bad trust dir must fail import sig eval");
+    assert!(err_imp_sig.contains("not a regular file"), "{err_imp_sig}");
+
+    // L1144: install_dir parent blocked by regular file at user_assets/skill_bundle/<id>
+    let ua_parent_blk = root.join("ua-pblk").join(".niko-buddy").join("user-assets");
+    let id_file = ua_parent_blk.join("skill_bundle").join(&exp.id);
+    fs::create_dir_all(id_file.parent().unwrap()).unwrap();
+    fs::write(&id_file, b"blocker").unwrap();
+    let err_imp_parent = import_impl_with_trusted_dirs(&valid_zip, &ua_parent_blk, true, &[])
+        .map(|_| ())
+        .expect_err("file blocking install parent must fail");
+    assert!(
+        err_imp_parent.contains("create install parent failed")
+            || err_imp_parent.contains("symlink rejected")
+            || err_imp_parent.contains("not a directory"),
+        "{err_imp_parent}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c5_unix_skill_bundle_io_symlinks_and_permission_errors() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("unix-io");
+    let root = dir.0.clone();
+    let user_assets = root.join(".niko-buddy").join("user-assets");
+    fs::create_dir_all(&user_assets).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    // L59: assert_no_raw_duplicate_zip_entries on a directory hits read_exact EISDIR
+    let as_dir = root.join("zip-is-dir");
+    fs::create_dir_all(&as_dir).unwrap();
+    if fs::File::open(&as_dir).is_ok() {
+        let err_eocd = assert_no_raw_duplicate_zip_entries(&as_dir)
+            .map(|_| ())
+            .expect_err("directory zip must fail EOCD read");
+        assert!(
+            err_eocd.contains("read zip EOCD failed") || err_eocd.contains("stat"),
+            "{err_eocd}"
+        );
+    }
+
+    // L454 & L517: symlink trusted-publishers.json rejected before loading
+    let trust_sym_dir = root.join("trust-sym");
+    fs::create_dir_all(&trust_sym_dir).unwrap();
+    let real_reg = root.join("real-reg.json");
+    fs::write(&real_reg, b"[]").unwrap();
+    symlink(
+        &real_reg,
+        trust_sym_dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+    )
+    .unwrap();
+    let key = TrustedPublisherKey {
+        publisher_id: "pub-s".to_string(),
+        key_id: "k1".to_string(),
+        public_key_base64: BASE64_STANDARD.encode([3u8; 32]),
+        revoked: false,
+    };
+    let err_add_sym =
+        add_trusted_publisher_impl_with_dirs(&trust_sym_dir, &[trust_sym_dir.as_path()], key, true)
+            .map(|_| ())
+            .expect_err("symlink registry must fail add");
+    assert!(err_add_sym.contains("symlink"), "{err_add_sym}");
+
+    let err_rev_sym =
+        revoke_trusted_publisher_impl_with_dirs(&[trust_sym_dir.as_path()], "pub-s", "k1", true)
+            .map(|_| ())
+            .expect_err("symlink registry must fail revoke");
+    assert!(err_rev_sym.contains("symlink"), "{err_rev_sym}");
+
+    // L679 & L681: symlink destination bundle and symlink sidecar rejected
+    let staged_src = root.join("staged-src");
+    fs::create_dir_all(&staged_src).unwrap();
+    fs::write(staged_src.join("manifest.json"), b"{}").unwrap();
+    let sym_dest = root.join("sym-bundle.nbskill.zip");
+    symlink(root.join("target.zip"), &sym_dest).unwrap();
+    let err_sym_dest = write_bundle_zip_and_sidecar(&staged_src, &sym_dest, b"{}")
+        .map(|_| ())
+        .expect_err("symlink dest must fail");
+    assert!(err_sym_dest.contains("symlink"), "{err_sym_dest}");
+
+    let normal_dest = root.join("normal-bundle.nbskill.zip");
+    symlink(
+        root.join("target.sha256"),
+        format!("{}.sha256", normal_dest.display()),
+    )
+    .unwrap();
+    let err_sym_side = write_bundle_zip_and_sidecar(&staged_src, &normal_dest, b"{}")
+        .map(|_| ())
+        .expect_err("symlink sidecar must fail");
+    assert!(err_sym_side.contains("symlink"), "{err_sym_side}");
+
+    // Non-root chmod tests with reverse-order ModeRestoreGuard
+    let mut modes = ModeRestoreGuard::new();
+
+    // L621: unreadable subdir inside skill_dir
+    let src_walk = root.join("src-walk");
+    let locked_sub = src_walk.join("s1").join("sub");
+    fs::create_dir_all(&locked_sub).unwrap();
+    modes.set_mode(&locked_sub, 0o000);
+    if fs::read_dir(&locked_sub).is_err() {
+        let mut files = Vec::new();
+        let mut total = 0u64;
+        let err_walk = stage_skill_directory(
+            "s1",
+            &src_walk,
+            &root.join("st-walk"),
+            &mut files,
+            &mut total,
+        )
+        .map(|_| ())
+        .expect_err("unreadable subdir must fail walk");
+        assert!(err_walk.contains("walk failed"), "{err_walk}");
+    }
+
+    // L650: unreadable file inside skill_dir
+    let src_unr = root.join("src-unr");
+    fs::create_dir_all(src_unr.join("s1")).unwrap();
+    let unr_file = src_unr.join("s1").join("skill.md");
+    fs::write(&unr_file, b"# secret\n").unwrap();
+    modes.set_mode(&unr_file, 0o000);
+    if fs::read(&unr_file).is_err() {
+        let mut files = Vec::new();
+        let mut total = 0u64;
+        let err_read =
+            stage_skill_directory("s1", &src_unr, &root.join("st-unr"), &mut files, &mut total)
+                .map(|_| ())
+                .expect_err("unreadable skill file must fail");
+        assert!(err_read.contains("read skill.md failed"), "{err_read}");
+    }
+
+    // L689: read-only destination dir blocks StagedBytes::create_staged_file
+    let ro_dest_dir = root.join("ro-dest");
+    fs::create_dir_all(&ro_dest_dir).unwrap();
+    modes.set_mode(&ro_dest_dir, 0o555);
+    if fs::write(ro_dest_dir.join("probe"), b"x").is_err() {
+        let err_ro_tmp =
+            write_bundle_zip_and_sidecar(&staged_src, &ro_dest_dir.join("out.nbskill.zip"), b"{}")
+                .map(|_| ())
+                .expect_err("read-only dest dir must fail temp creation");
+        assert!(err_ro_tmp.contains("create temp"), "{err_ro_tmp}");
+    }
+
+    // L704: unreadable staged file in write_bundle_zip_and_sidecar
+    let staged_unr = root.join("staged-unr");
+    fs::create_dir_all(&staged_unr).unwrap();
+    let staged_f = staged_unr.join("manifest.json");
+    fs::write(&staged_f, b"{}").unwrap();
+    modes.set_mode(&staged_f, 0o000);
+    if fs::read(&staged_f).is_err() {
+        let err_st_read =
+            write_bundle_zip_and_sidecar(&staged_unr, &root.join("st-unr.nbskill.zip"), b"{}")
+                .map(|_| ())
+                .expect_err("unreadable staged file must fail");
+        assert!(err_st_read.contains("read staged"), "{err_st_read}");
+    }
+
+    // L479 & L532: read-only trust_root blocks atomic write during add/revoke
+    let ro_trust_add = root.join("ro-trust-add");
+    fs::create_dir_all(&ro_trust_add).unwrap();
+    modes.set_mode(&ro_trust_add, 0o555);
+    if fs::write(ro_trust_add.join("probe"), b"x").is_err() {
+        let key2 = TrustedPublisherKey {
+            publisher_id: "pub-ro".to_string(),
+            key_id: "k1".to_string(),
+            public_key_base64: BASE64_STANDARD.encode([4u8; 32]),
+            revoked: false,
+        };
+        let err_add_ro = add_trusted_publisher_impl_with_dirs(
+            &ro_trust_add,
+            &[ro_trust_add.as_path()],
+            key2,
+            true,
+        )
+        .map(|_| ())
+        .expect_err("read-only trust dir must fail add write");
+        assert!(
+            err_add_ro.contains("write trusted publishers failed"),
+            "{err_add_ro}"
+        );
+    }
+
+    let ro_trust_rev = root.join("ro-trust-rev");
+    fs::create_dir_all(&ro_trust_rev).unwrap();
+    let seeded_key = vec![TrustedPublisherKey {
+        publisher_id: "pub-rev".to_string(),
+        key_id: "k1".to_string(),
+        public_key_base64: BASE64_STANDARD.encode([6u8; 32]),
+        revoked: false,
+    }];
+    fs::write(
+        ro_trust_rev.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+        serde_json::to_vec(&seeded_key).unwrap(),
+    )
+    .unwrap();
+    modes.set_mode(&ro_trust_rev, 0o555);
+    if fs::write(ro_trust_rev.join("probe"), b"x").is_err() {
+        let err_rev_ro = revoke_trusted_publisher_impl_with_dirs(
+            &[ro_trust_rev.as_path()],
+            "pub-rev",
+            "k1",
+            true,
+        )
+        .map(|_| ())
+        .expect_err("read-only trust dir must fail revoke write");
+        assert!(
+            err_rev_ro.contains("write trusted publishers failed"),
+            "{err_rev_ro}"
+        );
+    }
+
+    // L1005 & L1022: verify_staged_bundle_and_sidecar unreadable skill file and non-skills file
+    let st_v = root.join("st-verify");
+    let st_v_skill = st_v.join(SKILL_BUNDLE_SKILLS_DIR).join("s1");
+    fs::create_dir_all(&st_v_skill).unwrap();
+    let st_v_file = st_v_skill.join("skill.md");
+    fs::write(&st_v_file, b"# ok\n").unwrap();
+    let ok_digest = archive::build_manifest(&st_v.join(SKILL_BUNDLE_SKILLS_DIR))
+        .expect("build manifest")
+        .content_digest;
+    let m_ok = sample_manifest("s1", "1.0.0", ok_digest.clone(), Vec::new());
+    modes.set_mode(&st_v_file, 0o000);
+    if fs::read(&st_v_file).is_err() {
+        let err_l1005 = verify_staged_bundle_and_sidecar(&root.join("b.zip"), &st_v, &m_ok, b"{}")
+            .map(|_| ())
+            .expect_err("unreadable skills file must fail build_manifest");
+        assert!(!err_l1005.is_empty());
+    }
+
+    let st_v2 = root.join("st-verify2");
+    let st_v2_skill = st_v2.join(SKILL_BUNDLE_SKILLS_DIR).join("s1");
+    fs::create_dir_all(&st_v2_skill).unwrap();
+    fs::write(st_v2_skill.join("skill.md"), b"# ok\n").unwrap();
+    let extra_file = st_v2.join("extra.md");
+    fs::write(&extra_file, b"extra").unwrap();
+    let ok_digest2 = archive::build_manifest(&st_v2.join(SKILL_BUNDLE_SKILLS_DIR))
+        .expect("build manifest2")
+        .content_digest;
+    let m_extra = sample_manifest(
+        "s1",
+        "1.0.0",
+        ok_digest2,
+        vec![BundleFileRef {
+            path: "extra.md".to_string(),
+            hash: archive::block_hash(b"extra"),
+            size: 5,
+        }],
+    );
+    modes.set_mode(&extra_file, 0o000);
+    if fs::read(&extra_file).is_err() {
+        let err_l1022 =
+            verify_staged_bundle_and_sidecar(&root.join("b.zip"), &st_v2, &m_extra, b"{}")
+                .map(|_| ())
+                .expect_err("unreadable extra file must fail per-file read");
+        assert!(err_l1022.contains("read extra.md failed"), "{err_l1022}");
+    }
+
+    // L1147-1148: read-only install parent dir blocks atomic rename promote
+    let src_imp = root.join("src-imp");
+    fs::create_dir_all(src_imp.join("promoteskill")).unwrap();
+    fs::write(src_imp.join("promoteskill").join("skill.md"), b"# ok\n").unwrap();
+    let exp_zip = root.join("promote.nbskill.zip");
+    let exp = export_impl(&["promoteskill".to_string()], &src_imp, &exp_zip).expect("export");
+    let ro_ua = root.join("ro-ua").join(".niko-buddy").join("user-assets");
+    let ro_id_dir = ro_ua.join("skill_bundle").join(&exp.id);
+    fs::create_dir_all(&ro_id_dir).unwrap();
+    modes.set_mode(&ro_id_dir, 0o555);
+    if fs::write(ro_id_dir.join("probe"), b"x").is_err() {
+        let err_promote = import_impl_with_trusted_dirs(&exp_zip, &ro_ua, true, &[])
+            .map(|_| ())
+            .expect_err("read-only id dir must fail atomic promote");
+        assert!(err_promote.contains("atomic promote"), "{err_promote}");
+    }
+}

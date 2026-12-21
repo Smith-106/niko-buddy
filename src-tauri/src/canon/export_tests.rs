@@ -2966,3 +2966,136 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
         let _ = fs::remove_dir(&auto_link);
     }
 }
+
+#[test]
+fn w3c5_make_stage_cb_forwards_progress_and_restore_uses_sender() {
+    use std::sync::{Arc, Mutex};
+
+    type ProgressEvents = Vec<(String, String, usize, usize, String)>;
+
+    assert!(make_stage_cb(None, "canon_export", "pack").is_none());
+
+    let events: Arc<Mutex<ProgressEvents>> = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let sender: CanonProgressSender = Arc::new(move |op, stage, cur, tot, msg| {
+        captured.lock().unwrap().push((
+            op.to_string(),
+            stage.to_string(),
+            cur,
+            tot,
+            msg.to_string(),
+        ));
+    });
+
+    let cb = make_stage_cb(Some(&sender), "canon_export", "pack").expect("stage cb must be Some");
+    cb(1, 3, "status/status.json");
+    {
+        let log = events.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0],
+            (
+                "canon_export".to_string(),
+                "pack".to_string(),
+                1,
+                3,
+                "status/status.json".to_string()
+            )
+        );
+    }
+
+    // Exercise emit_canon_progress_dyn throttle path (within 65ms window) and terminal flush.
+    let emitted = Arc::new(Mutex::new(Vec::<BackupProgressPayload>::new()));
+    let em_clone = Arc::clone(&emitted);
+    let emit = |p: BackupProgressPayload| {
+        em_clone.lock().unwrap().push(p);
+    };
+    emit_canon_progress_dyn(&emit, "w3c5_op", "w3c5_stage", 1, 5, "first");
+    emit_canon_progress_dyn(&emit, "w3c5_op", "w3c5_stage", 2, 5, "mid-1");
+    emit_canon_progress_dyn(&emit, "w3c5_op", "w3c5_stage", 3, 5, "mid-2");
+    emit_canon_progress_dyn(&emit, "w3c5_op", "w3c5_stage", 5, 5, "last");
+    {
+        let log = emitted.lock().unwrap();
+        assert_eq!(log.first().map(|p| p.current), Some(1));
+        assert_eq!(log.last().map(|p| p.current), Some(5));
+    }
+
+    // Exercise restore_project_impl_with_app with Some(&sender) covering extract & pack stage cbs.
+    let src = seed_project("w3c5-cb-src");
+    let dst = tmp_dir("w3c5-cb-dst");
+    let out = tmp_dir("w3c5-cb-out");
+    let zip = out.join("cb.zip");
+    let exp = export_project_impl_with_cancel(&export_req(&src, &zip), None, None).unwrap();
+    assert!(exp.success, "{:?}", exp.error);
+    events.lock().unwrap().clear();
+    let res = restore_project_impl_with_app(
+        &CanonRestoreRequest {
+            project_path: dst.to_string_lossy().to_string(),
+            zip_path: zip.to_string_lossy().to_string(),
+            expected_checksum: exp.checksum_sha256,
+            passphrase: None,
+            allow_unverified_container: false,
+        },
+        Some(&sender),
+    )
+    .unwrap();
+    assert!(res.success, "{:?}", res.error);
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(op, stage, ..)| op == "canon_restore" && stage == "extract"));
+
+    let _ = fs::remove_dir_all(&src);
+    let _ = fs::remove_dir_all(&dst);
+    let _ = fs::remove_dir_all(&out);
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c5_unix_copy_and_hash_buffered_dir_read_error() {
+    let dir = tmp_dir("w3c5-unix-dir-read");
+    let mut f = fs::File::open(&dir).expect("open dir succeeds on unix");
+    let mut sink = Vec::<u8>::new();
+    let err = copy_and_hash_buffered(&mut f, &mut sink, None).unwrap_err();
+    assert!(err.contains("读取源文件失败"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn w3c5_win_export_symlink_junction_guards() {
+    let base = tmp_dir("w3c5-win-junc");
+    let real = seed_project("w3c5-win-junc-real");
+    let proj_link = base.join("proj-link");
+    let mk_proj = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&proj_link)
+        .arg(&real)
+        .status();
+    if mk_proj.is_ok_and(|s| s.success()) {
+        let out_zip = base.join("a.zip");
+        let exp =
+            export_project_impl_with_cancel(&export_req(&proj_link, &out_zip), None, None).unwrap();
+        assert!(!exp.success);
+        assert!(exp.error.unwrap_or_default().contains("符号链接"));
+        assert!(pack_project_with_cancel(None, &proj_link, &out_zip, None, "p", None).is_err());
+        let _ = fs::remove_dir(&proj_link);
+    }
+
+    let out_target = tmp_dir("w3c5-win-junc-out-target");
+    let out_link = base.join("out-link.zip");
+    let mk_out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&out_link)
+        .arg(&out_target)
+        .status();
+    if mk_out.is_ok_and(|s| s.success()) {
+        assert!(pack_project_with_cancel(None, &real, &out_link, None, "p", None).is_err());
+        let _ = fs::remove_dir(&out_link);
+    }
+
+    let _ = fs::remove_dir_all(&out_target);
+    let _ = fs::remove_dir_all(&real);
+    let _ = fs::remove_dir_all(&base);
+}

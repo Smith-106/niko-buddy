@@ -144,6 +144,180 @@ fn w3c2_minimal_rpc_request_meta_and_header_session_id() {
         extract_header_session_id(&headers).as_deref(),
         Some("sid_valid-123")
     );
+
+    // L579: non-UTF8 mcp-session-id header value returns None.
+    headers.insert(
+        "mcp-session-id",
+        reqwest::header::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+    );
+    assert_eq!(extract_header_session_id(&headers), None);
+}
+
+#[test]
+fn w3c5_serde_visitor_error_propagation_branches() {
+    struct ErrMapAccess(u8);
+    impl<'de> de::MapAccess<'de> for ErrMapAccess {
+        type Error = de::value::Error;
+        fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+        where
+            K: de::DeserializeSeed<'de>,
+        {
+            match self.0 {
+                0 => Err(<de::value::Error as de::Error>::custom("key err")),
+                1 => {
+                    self.0 = 9;
+                    seed.deserialize(de::value::StrDeserializer::new("protocolVersion"))
+                        .map(Some)
+                }
+                2 => {
+                    self.0 = 9;
+                    seed.deserialize(de::value::StrDeserializer::new("method"))
+                        .map(Some)
+                }
+                3 => {
+                    self.0 = 9;
+                    seed.deserialize(de::value::StrDeserializer::new("id"))
+                        .map(Some)
+                }
+                4 => {
+                    self.0 = 9;
+                    seed.deserialize(de::value::StrDeserializer::new("params"))
+                        .map(Some)
+                }
+                5 => {
+                    self.0 = 9;
+                    seed.deserialize(de::value::StrDeserializer::new("unknown"))
+                        .map(Some)
+                }
+                _ => Ok(None),
+            }
+        }
+        fn next_value_seed<V>(&mut self, _seed: V) -> Result<V::Value, Self::Error>
+        where
+            V: de::DeserializeSeed<'de>,
+        {
+            Err(<de::value::Error as de::Error>::custom("value err"))
+        }
+    }
+
+    struct ErrMapDeser(u8);
+    impl<'de> de::Deserializer<'de> for ErrMapDeser {
+        type Error = de::value::Error;
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+            visitor.visit_map(ErrMapAccess(self.0))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct enum identifier ignored_any
+        }
+    }
+
+    // L625: MaybeString map entry error
+    assert!(MaybeString::deserialize(ErrMapDeser(0)).is_err());
+    // L673/L676/L679: MinimalInitParams key/value/unknown errors
+    assert!(MinimalInitParams::deserialize(ErrMapDeser(0)).is_err());
+    assert!(MinimalInitParams::deserialize(ErrMapDeser(1)).is_err());
+    assert!(MinimalInitParams::deserialize(ErrMapDeser(5)).is_err());
+    // L762/L765/L770/L777/L780: MinimalRpcRequestMeta key/method/id/params/unknown errors
+    assert!(MinimalRpcRequestMeta::deserialize(ErrMapDeser(0)).is_err());
+    assert!(MinimalRpcRequestMeta::deserialize(ErrMapDeser(2)).is_err());
+    assert!(MinimalRpcRequestMeta::deserialize(ErrMapDeser(3)).is_err());
+    assert!(MinimalRpcRequestMeta::deserialize(ErrMapDeser(4)).is_err());
+    assert!(MinimalRpcRequestMeta::deserialize(ErrMapDeser(5)).is_err());
+}
+
+#[tokio::test]
+async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+    clear_remote_credential_cache();
+
+    // L1035: invalid message_endpoint rejected before network call
+    let bad_ep_plan = RemoteRequestPlan {
+        server_id: "w3c5-bad-ep".into(),
+        transport: "sse".into(),
+        endpoint: "http://127.0.0.1:9/sse".into(),
+        message_endpoint: Some("http://169.254.169.254/latest".into()),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 1_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    assert!(send_plan_outcome(&bad_ep_plan, true, true).await.is_err());
+
+    // Mock server for:
+    // 1) discover_and_retry_legacy_sse failure: POST 405 -> GET 503 (L944-945, L1090)
+    // 2) ensure_legacy_sse_before_post failure: GET 503 when message_endpoint is Some and no stream active (L912-913, L1051)
+    // 3) discover_and_retry_legacy_sse retry POST 500: POST 405 -> GET endpoint -> retry POST 500 (L963)
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let ep_body = b"event: endpoint\ndata: /post-msg\n\n";
+        let ep_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            ep_body.len()
+        )
+        .into_bytes();
+        let mut resp_ep = ep_resp;
+        resp_ep.extend_from_slice(ep_body);
+
+        let resps: Vec<Vec<u8>> = vec![
+            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+            resp_ep,
+            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        ];
+        for r in resps {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(&r).await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    let p_discover_fail = RemoteRequestPlan {
+        server_id: "w3c5-disc-fail".into(),
+        project_key: Some("w3c5-proj".into()),
+        transport: "sse".into(),
+        endpoint: format!("http://127.0.0.1:{port}/sse"),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 3_000,
+        max_response_bytes: 4096,
+        body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    assert!(send_plan_outcome(&p_discover_fail, true, true)
+        .await
+        .is_err());
+
+    let mut p_reconnect_fail = p_discover_fail.clone();
+    p_reconnect_fail.server_id = "w3c5-recon-fail".into();
+    p_reconnect_fail.message_endpoint = Some(format!("http://127.0.0.1:{port}/post-msg"));
+    assert!(send_plan_outcome(&p_reconnect_fail, true, true)
+        .await
+        .is_err());
+
+    let mut p_retry_500 = p_discover_fail.clone();
+    p_retry_500.server_id = "w3c5-retry-500".into();
+    assert!(send_plan_outcome(&p_retry_500, true, true).await.is_err());
+
+    srv.await.unwrap();
+    clear_remote_credential_cache();
 }
 
 #[tokio::test]

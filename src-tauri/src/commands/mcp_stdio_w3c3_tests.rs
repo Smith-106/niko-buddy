@@ -335,3 +335,126 @@ async fn w3c4_stdout_reader_pump_emits_notification_and_reap_removes_exited() {
     assert_eq!(remaining, 0);
     let _ = std::fs::remove_file(&payload_path);
 }
+
+#[tokio::test]
+async fn w3c5_spawn_registry_error_gate_denied_unresolved_and_stdin_errors() {
+    let _serial = crate::agent_gate::gate_test_serial_async().await;
+    let dir = std::env::temp_dir().join(format!(
+        "nb-stdio-w3c5-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(dir.join(".novel/audit")).unwrap();
+    crate::agent_gate::set_gate_project_root(dir.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let state = McpStdioState::default();
+
+    // L642: directory at registry_path propagates is_tuple_registered error.
+    let dir_as_reg = dir.join("reg-dir");
+    std::fs::create_dir_all(&dir_as_reg).unwrap();
+    let opts_any = McpStdioSpawnOptions {
+        command: "nonexistent-w3c5-bin".to_string(),
+        args: None,
+        cwd: None,
+        env: None,
+    };
+    assert!(
+        spawn_mcp_stdio_process_with_registry(&state, &dir_as_reg, opts_any.clone())
+            .await
+            .is_err()
+    );
+
+    // L659: register fallback tuple for an unresolved command, then hit resolved_launch? Err.
+    let reg_path = dir.join("registry.json");
+    let empty_env = std::collections::BTreeMap::new();
+    let fallback_hash = compute_mcp_tuple_sha256(
+        &opts_any.command,
+        &opts_any.command,
+        None,
+        &[],
+        None,
+        &empty_env,
+    );
+    let reg_json = serde_json::json!({
+        "version": 1,
+        "entries": [{
+            "tupleSha256": fallback_hash,
+            "command": opts_any.command,
+            "program": opts_any.command,
+            "args": [],
+            "cwd": null,
+            "envKeys": [],
+            "registeredAt": "2026-01-01T00:00:00Z"
+        }]
+    });
+    std::fs::write(&reg_path, serde_json::to_string_pretty(&reg_json).unwrap())
+        .expect("seed fallback registry file");
+    assert!(
+        spawn_mcp_stdio_process_with_registry(&state, &reg_path, opts_any.clone())
+            .await
+            .is_err()
+    );
+
+    // L656: exhaust agent_gate loop budget for the registered target to trigger gate_authorize deny.
+    let gate_target = build_mcp_gate_target(&opts_any.command, &[], None);
+    for _ in 0..=crate::agent_gate::LOOP_THRESHOLD {
+        let _ = crate::agent_gate::gate_authorize(
+            "runCommand",
+            &gate_target,
+            crate::agent_gate::GateActor::Cli,
+        );
+    }
+    let gate_err = spawn_mcp_stdio_process_with_registry(&state, &reg_path, opts_any)
+        .await
+        .expect_err("loop-tripped target must fail gate_authorize");
+    assert!(
+        gate_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "{gate_err}"
+    );
+    crate::agent_gate::__reset_state_for_test();
+
+    // L746 & L751: write_handle_stdin fails cleanly on closed pipe both with and without trailing '\n'.
+    #[cfg(windows)]
+    let mut exit_cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "exit 0"]);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut exit_cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "exit 0"]);
+        c
+    };
+    exit_cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = exit_cmd.spawn().expect("spawn exit");
+    let pid = child.id().expect("pid");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = spawn_stderr_capture(child.stderr.take().expect("stderr"));
+    let handle = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+        child,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    {
+        let mut pg = handle.process.lock().await;
+        let _ = pg.child.wait().await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(write_handle_stdin(&handle, "ping\n").await.is_err());
+    assert!(write_handle_stdin(&handle, "ping").await.is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

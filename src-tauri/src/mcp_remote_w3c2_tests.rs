@@ -123,3 +123,77 @@ fn w3c4_audit_verdict_redact_endpoint_and_validation_edges() {
     let cfg = mcp_transport_set_mode_with_policy(tmp.path(), "stdio", false, false, false);
     assert!(cfg.is_ok());
 }
+
+#[test]
+fn w3c5_live_session_count_scope_deny_and_unix_symlink_parent_escape() {
+    let tmp = TempDirGuard::new("w3c5-sess");
+    let root = tmp.path();
+
+    // L740: open_session_count_for_project with a live session actually inside SESSIONS.
+    let proj_key = canonical_project_key(root);
+    let skey = session_key(&proj_key, "w3c5-cnt-srv");
+    let live_session = RemoteSession {
+        server_id: "w3c5-cnt-srv".to_string(),
+        transport: "http".to_string(),
+        endpoint: "https://example.com/mcp".to_string(),
+        credential_present: false,
+        opt_in: true,
+        allow_loopback: false,
+        allow_plaintext_http: false,
+        session_id: None,
+        protocol_version: None,
+        message_endpoint: None,
+    };
+    {
+        let mut guard = sessions();
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.insert(
+            skey.clone(),
+            StoredRemoteSession {
+                session: live_session,
+            },
+        );
+    }
+    assert!(open_session_count_for_project(root) >= 1);
+    {
+        let mut guard = sessions();
+        if let Some(map) = guard.as_mut() {
+            map.remove(&skey);
+        }
+    }
+
+    // L851: Unix symlink parent escaping project root must be blocked after canonicalization.
+    #[cfg(unix)]
+    {
+        let outside = TempDirGuard::new("w3c5-outside");
+        let link_parent = root.join("esc-dir");
+        std::os::unix::fs::symlink(outside.path(), &link_parent).expect("symlink dir");
+        let payload = RemotePayload {
+            server_id: "srv-w3c5".to_string(),
+            transport: "http".to_string(),
+            origin: "https://example.com".to_string(),
+            body: "blocked".to_string(),
+            audit_pending: true,
+        };
+        let err = ingest_remote_payload(root, "esc-dir/out.md", &payload, AuditVerdict::Allow)
+            .expect_err("symlink parent escape must be rejected");
+        assert!(matches!(err, McpError::AuditBlocked(_)), "got: {err:?}");
+    }
+}
+
+#[test]
+fn w3c5_mcp_remote_close_enforces_fs_scope() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3c5-close-scope");
+    let root_str = tmp.path().to_string_lossy().to_string();
+
+    // L1076: mcp_remote_close with Some(project_path) fails fs_scope when denied.
+    let err = crate::fs_scope::with_test_scope_override(true, None, || {
+        tauri::async_runtime::block_on(api::mcp_remote_close(
+            Some(root_str),
+            "w3c5-close-srv".to_string(),
+        ))
+    })
+    .expect_err("unregistered mcp_remote_close must fail fs_scope");
+    assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+}

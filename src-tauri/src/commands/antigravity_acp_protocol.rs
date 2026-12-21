@@ -1378,3 +1378,7 @@ mod tests {
 #[cfg(test)]
 #[path = "antigravity_acp_protocol_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "antigravity_acp_protocol_w3c5_tests.rs"]
+mod w3c5_tests;

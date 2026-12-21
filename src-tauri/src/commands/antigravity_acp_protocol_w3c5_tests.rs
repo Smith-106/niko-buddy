@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::AsyncWrite;
+
+struct FailingAsyncWrite;
+
+impl AsyncWrite for FailingAsyncWrite {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "simulated write failure",
+        )))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn w3c5_detect_parent_code_repo_warning_nonexistent_and_markers() {
+    let missing = std::env::temp_dir().join(format!(
+        "nb-acp-proto-missing-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    assert!(detect_parent_code_repo_warning(&missing).is_none());
+
+    let root = std::env::temp_dir().join(format!(
+        "nb-acp-proto-w3c5-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let nested = root.join("child").join("leaf");
+    std::fs::create_dir_all(&nested).expect("mkdir nested");
+    std::fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+    std::fs::write(root.join("AGENTS.md"), b"rules").expect("write AGENTS.md");
+    std::fs::write(root.join("GEMINI.md"), b"rules").expect("write GEMINI.md");
+
+    let warning = detect_parent_code_repo_warning(&nested).expect("parent markers detected");
+    assert!(warning.contains(".git"), "got: {warning}");
+    assert!(warning.contains("AGENTS.md"), "got: {warning}");
+    assert!(warning.contains("GEMINI.md"), "got: {warning}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w3c5_parse_permission_request_edge_cases() {
+    let params = serde_json::json!({
+        "sessionId": "s-w3c5",
+        "toolCall": {
+            "title": "Run tool",
+            "locations": [
+                "   ",
+                { "path": "/tmp/a.txt", "line": 12 },
+                { "path": "/tmp/b.txt" },
+                { "noPath": true },
+                42
+            ],
+            "rawInput": { "cmd": "ls", "secret": "sk-1234567890abcdef" }
+        },
+        "options": [
+            { "name": "missing id" },
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" }
+        ]
+    });
+    let parsed = parse_permission_request("n:99".to_string(), &params);
+    assert_eq!(parsed.locations, vec!["/tmp/a.txt:12", "/tmp/b.txt"]);
+    assert_eq!(parsed.options.len(), 1);
+    assert_eq!(parsed.options[0].option_id, "allow_once");
+    assert!(parsed
+        .raw_input_summary
+        .unwrap_or_default()
+        .contains("[REDACTED]"));
+}
+
+#[tokio::test]
+async fn w3c5_write_jsonrpc_line_to_surfaces_io_error() {
+    let writer = Arc::new(Mutex::new(FailingAsyncWrite));
+    let err = write_jsonrpc_line_to(&writer, &serde_json::json!({"jsonrpc": "2.0"}))
+        .await
+        .expect_err("write failure must surface");
+    assert!(err.contains("Failed to write"), "got: {err}");
+}

@@ -240,6 +240,26 @@ async fn probe_codex_version_with_timeout(
     }
 }
 
+async fn do_codex_cli_detect_from(
+    local_config: LocalCliConfigInfo,
+    find_res: Result<std::path::PathBuf, String>,
+    timeout: Duration,
+) -> DetectResult {
+    let path = match find_res {
+        Ok(p) => p,
+        Err(error) => {
+            return DetectResult {
+                installed: false,
+                version: None,
+                path: None,
+                model: local_config.model,
+                error: Some(error),
+            };
+        }
+    };
+    probe_codex_version_with_timeout(&path, local_config.model, timeout).await
+}
+
 /// Detect whether `codex` is installed on PATH.
 ///
 /// Shared implementation used by both the Tauri command and the server handler.
@@ -247,19 +267,8 @@ pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
     let local_config = tokio::task::spawn_blocking(read_current_codex_local_config)
         .await
         .unwrap_or_default();
-    let path = match find_codex_command().await {
-        Ok(p) => p,
-        Err(error) => {
-            return Ok(DetectResult {
-                installed: false,
-                version: None,
-                path: None,
-                model: local_config.model,
-                error: Some(error),
-            });
-        }
-    };
-    Ok(probe_codex_version_with_timeout(&path, local_config.model, Duration::from_secs(3)).await)
+    let find_res = find_codex_command().await;
+    Ok(do_codex_cli_detect_from(local_config, find_res, Duration::from_secs(3)).await)
 }
 
 #[tauri::command]
@@ -541,12 +550,7 @@ fn spawn_codex_output_task_with_limits(
         }
 
         // DEF-046: 显式上报 stdout 读取失败或 wait() 失败，避免前端把截断输出当成正常完成。
-        let io_error = match (stdout_read_error, wait_error) {
-            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
+        let io_error = combine_io_errors(stdout_read_error, wait_error);
         if let Some(ref err_msg) = io_error {
             if !stderr_text.is_empty() {
                 stderr_text.push('\n');
@@ -683,6 +687,18 @@ pub async fn codex_cli_kill(
     .await
 }
 
+fn combine_io_errors(
+    stdout_read_error: Option<String>,
+    wait_error: Option<String>,
+) -> Option<String> {
+    match (stdout_read_error, wait_error) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 #[cfg(test)]
 #[path = "codex_cli_tests.rs"]
 mod tests;
@@ -690,3 +706,7 @@ mod tests;
 #[cfg(test)]
 #[path = "codex_cli_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "codex_cli_w3c5_tests.rs"]
+mod w3c5_tests;

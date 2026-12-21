@@ -364,3 +364,54 @@ fn w3c4_unix_read_and_sanitize_error_paths() {
     drop(_guard);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[cfg(windows)]
+#[test]
+fn w3c5_win_junction_ancestor_aborts_build_and_validate_replace_plan() {
+    let base = w3c2_restore_dir("win-junc-anc");
+    let project = base.join("proj");
+    let staging = base.join("staging");
+    let outside = base.join("outside");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(staging.join("status")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(staging.join("status/status.json"), b"{}").unwrap();
+
+    let link_parent = project.join("link-parent");
+    let mk = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link_parent)
+        .arg(&outside)
+        .status();
+    if mk.is_ok_and(|s| s.success()) {
+        let backups_root = link_parent.join("backups");
+        let components = ManifestComponents {
+            status: true,
+            ..Default::default()
+        };
+        let build_err =
+            match build_replace_plan(&components, &staging, &project, &backups_root, "w3c5") {
+                Ok(_) => panic!("junction ancestor in backups_root must abort build_replace_plan"),
+                Err(outcome) => outcome.error.unwrap_or_default(),
+            };
+        assert!(
+            build_err.contains("祖先链含符号链接或重解析点"),
+            "{build_err}"
+        );
+
+        let plan: Vec<PlannedSwap> = vec![(
+            RestoreComponentKind::Status,
+            staging.join("status/status.json"),
+            project.join(STATUS_REL),
+            backups_root.join(".t34c-old-status.json"),
+        )];
+        let val_err = match validate_and_materialize_replace_plan(&project, &backups_root, &plan) {
+            Ok(()) => panic!("junction ancestor in aside must abort validate"),
+            Err(outcome) => outcome.error.unwrap_or_default(),
+        };
+        assert!(val_err.contains("祖先链含符号链接或重解析点"), "{val_err}");
+
+        let _ = fs::remove_dir(&link_parent);
+    }
+    let _ = fs::remove_dir_all(&base);
+}

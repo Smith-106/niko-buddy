@@ -157,9 +157,13 @@ fn w3c3_dispatch_run_event_and_non_lifecycle_event_handling() {
 
     let (app, _win) = build_mock_app(|b| b);
     let mut focused = false;
-    handle_run_event_inner(app.handle(), tauri::RunEvent::MainEventsCleared, |_| {
-        focused = true;
-    });
+    handle_run_event_inner(
+        app.handle(),
+        tauri::RunEvent::MainEventsCleared,
+        &mut |_| {
+            focused = true;
+        },
+    );
     assert!(!focused, "MainEventsCleared must not trigger focus hook");
 }
 
@@ -180,7 +184,7 @@ fn w3c4_extracted_startup_and_reopen_helpers() {
     let flags = core_window_state_flags();
     assert!(!flags.contains(tauri_plugin_window_state::StateFlags::DECORATIONS));
 
-    assert_startup_hard_rules_result(Ok::<(), &str>(()));
+    assert_startup_hard_rules_result(Ok(()));
 
     let (app, _win) = build_mock_app(|b| b);
     handle_reopen_visibility(app.handle(), true);
@@ -193,5 +197,5 @@ fn w3c4_extracted_startup_and_reopen_helpers() {
 #[test]
 #[should_panic(expected = "[write_authority] hard rule violation at startup")]
 fn w3c4_assert_startup_hard_rules_result_panics_on_err() {
-    assert_startup_hard_rules_result(Err("rule broken"));
+    assert_startup_hard_rules_result(Err("rule broken".to_string()));
 }

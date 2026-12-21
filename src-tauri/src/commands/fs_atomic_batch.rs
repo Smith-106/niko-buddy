@@ -37,9 +37,17 @@ impl StagedBytes {
         reserved: Option<&HashSet<PathBuf>>,
     ) -> Result<(fs::File, Self), String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        Self::create_staged_file_with_seq(target, reserved, &SEQUENCE)
+    }
+
+    fn create_staged_file_with_seq(
+        target: &Path,
+        reserved: Option<&HashSet<PathBuf>>,
+        seq: &AtomicU64,
+    ) -> Result<(fs::File, Self), String> {
         let target_key = physical_batch_key(target);
         loop {
-            let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let sequence = seq.fetch_add(1, Ordering::Relaxed);
             let path =
                 target.with_file_name(format!(".nb-write-{}-{sequence}.tmp", std::process::id()));
             let key = physical_batch_key(&path);
@@ -843,3 +851,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "fs_atomic_batch_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "fs_atomic_batch_w3c5_tests.rs"]
+mod w3c5_tests;

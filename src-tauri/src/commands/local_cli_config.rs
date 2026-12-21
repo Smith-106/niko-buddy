@@ -284,3 +284,7 @@ fn extract_toml_string_field(toml_val: &toml::Value, field: &str) -> Option<Stri
 #[cfg(test)]
 #[path = "local_cli_config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "local_cli_config_w3c5_tests.rs"]
+mod w3c5_tests;

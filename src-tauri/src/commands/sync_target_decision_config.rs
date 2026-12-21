@@ -128,6 +128,11 @@ pub(crate) fn validate_webdav_endpoint_url(endpoint: &str) -> Result<reqwest::Ur
             redact_sync_url(endpoint)
         ));
     }
+    validate_webdav_host_ip(host_trimmed, endpoint)?;
+    Ok(parsed)
+}
+
+fn validate_webdav_host_ip(host_trimmed: &str, endpoint: &str) -> Result<(), String> {
     if let Ok(v4) = host_trimmed.parse::<Ipv4Addr>() {
         if is_blocked_ip(IpAddr::V4(v4)) {
             return Err(format!(
@@ -160,7 +165,7 @@ pub(crate) fn validate_webdav_endpoint_url(endpoint: &str) -> Result<reqwest::Ur
             ));
         }
     }
-    Ok(parsed)
+    Ok(())
 }
 
 /// 校验同步路径前缀（允许空串；非空时拒绝 `\`、`:`、控制字符、前导 `/` 及任意非法段）。
@@ -365,3 +370,7 @@ pub struct SyncConflict {
 #[cfg(test)]
 #[path = "sync_target_decision_config_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "sync_target_decision_config_w3c5_tests.rs"]
+mod w3c5_tests;

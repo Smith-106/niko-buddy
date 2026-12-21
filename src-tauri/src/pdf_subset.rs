@@ -597,3 +597,7 @@ pub fn inspect_or_subset_font_file(
 #[cfg(test)]
 #[path = "pdf_subset_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pdf_subset_w3c5_tests.rs"]
+mod w3c5_tests;

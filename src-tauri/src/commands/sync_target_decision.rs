@@ -910,3 +910,7 @@ pub fn batches_impl(project_path: &Path, limit: usize) -> Result<Vec<SyncBatch>,
 #[cfg(test)]
 #[path = "sync_target_decision_tests.rs"]
 mod g2b_tests;
+
+#[cfg(test)]
+#[path = "sync_target_decision_w3c5_tests.rs"]
+mod w3c5_tests;

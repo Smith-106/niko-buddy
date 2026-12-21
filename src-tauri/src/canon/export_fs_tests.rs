@@ -461,3 +461,31 @@ fn w3c4_unix_hash_stream_and_enumerate_dir_errors() {
     }
     drop(_guard);
 }
+
+#[cfg(windows)]
+#[test]
+fn w3c5_win_enumerate_dir_skips_junction_root_and_child() {
+    let dir = TempDirGuard::new("w3c5-win-junc");
+    let root = dir.path().join("proj");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.md"), "secret").unwrap();
+    fs::write(root.join("ok.md"), "ok").unwrap();
+
+    let child_link = root.join("link-dir");
+    let mk_child = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&child_link)
+        .arg(&outside)
+        .status();
+    if mk_child.is_ok_and(|s| s.success()) {
+        assert!(enumerate_dir(&child_link, DRAFTS_PREFIX)
+            .unwrap()
+            .is_empty());
+        let listed = enumerate_dir(&root, DRAFTS_PREFIX).expect("enumerate");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, "drafts/ok.md");
+        let _ = fs::remove_dir(&child_link);
+    }
+}

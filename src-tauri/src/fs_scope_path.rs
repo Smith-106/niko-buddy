@@ -227,3 +227,7 @@ pub(crate) fn resolve_path_and_components(
 #[cfg(test)]
 #[path = "fs_scope_path_w3c4_tests.rs"]
 mod w3c4_tests;
+
+#[cfg(test)]
+#[path = "fs_scope_path_w3c5_tests.rs"]
+mod w3c5_tests;

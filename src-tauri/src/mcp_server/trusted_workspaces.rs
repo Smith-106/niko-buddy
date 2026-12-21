@@ -990,3 +990,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "trusted_workspaces_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "trusted_workspaces_w3c5_tests.rs"]
+mod w3c5_tests;

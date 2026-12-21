@@ -164,11 +164,9 @@ fn setup_app_inner_and_lifecycle_handlers_work_with_mock_runtime() {
     let (mut full_app, _full_win) = build_mock_app(|b| b);
     let mut focused = false;
     let mut remote_registered = false;
-    setup_app_inner(
-        &mut full_app,
-        |_| focused = true,
-        |_| remote_registered = true,
-    )
+    setup_app_inner(&mut full_app, &mut |_| focused = true, &mut |_| {
+        remote_registered = true
+    })
     .expect("setup_app_inner should succeed with MockRuntime");
 
     assert!(focused, "main window focus hook should run during setup");
@@ -219,12 +217,12 @@ fn setup_app_inner_and_lifecycle_handlers_work_with_mock_runtime() {
 
     // 3) handle_run_event_inner 覆盖 Ready 与 Exit 两条核心生命周期分支。
     let mut ready_focused = false;
-    handle_run_event_inner(full_app.handle(), tauri::RunEvent::Ready, |_| {
+    handle_run_event_inner(full_app.handle(), tauri::RunEvent::Ready, &mut |_| {
         ready_focused = true;
     });
     assert!(ready_focused, "RunEvent::Ready should trigger focus hook");
 
-    handle_run_event_inner(full_app.handle(), tauri::RunEvent::Exit, |_| {});
+    handle_run_event_inner(full_app.handle(), tauri::RunEvent::Exit, &mut |_| {});
 }
 
 #[cfg(not(windows))]
@@ -238,7 +236,7 @@ fn navigation_guard_plugin_and_focus_helper_work_with_mock_runtime() {
     let _serial = global_test_serial();
     let (app, _win) = build_mock_app(|b| b.plugin(navigation_guard_plugin()));
     let mut focused = false;
-    focus_existing_main_window(app.handle(), |_| focused = true);
+    focus_existing_main_window(app.handle(), &mut |_| focused = true);
     assert!(focused, "focus helper should visit main window");
 }
 
@@ -260,7 +258,7 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
     let _restore_store = TrustedStoreRestore(prev_store);
 
     let (mut app, win) = build_mock_app(register_app_commands);
-    setup_app_inner(&mut app, |_| {}, |_| {})
+    setup_app_inner(&mut app, &mut |_| {}, &mut |_| {})
         .expect("setup_app_inner should succeed with full command registry");
 
     // 单元测试进程内 `TEST_ENFORCE_LOCK_GATE` 为 thread_local!，不跨 Tokio worker 生效；
@@ -538,11 +536,11 @@ fn handle_navigation_url_and_windowless_lifecycle_helpers() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build windowless mock app");
     let mut focused = false;
-    focus_existing_main_window(app.handle(), |_| focused = true);
+    focus_existing_main_window(app.handle(), &mut |_| focused = true);
     assert!(!focused, "windowless app must not invoke focus hook");
 
     let mut ready_focused = false;
-    handle_run_event_inner(app.handle(), tauri::RunEvent::Ready, |_| {
+    handle_run_event_inner(app.handle(), tauri::RunEvent::Ready, &mut |_| {
         ready_focused = true;
     });
     assert!(!ready_focused);
@@ -551,7 +549,7 @@ fn handle_navigation_url_and_windowless_lifecycle_helpers() {
     {
         let (_app2, win2) = build_mock_app(|b| b);
         let mut called = false;
-        focus_existing_main_window(_app2.handle(), |_| called = true);
+        focus_existing_main_window(_app2.handle(), &mut |_| called = true);
         assert!(called);
         let _ = win2;
     }
@@ -913,7 +911,7 @@ fn multi_arg_command_serde_rejections_cover_prefix_paths_without_side_effects() 
     let _restore_store = TrustedStoreRestore(prev_store);
 
     let (mut app, win) = build_mock_app(register_app_commands);
-    setup_app_inner(&mut app, |_| {}, |_| {})
+    setup_app_inner(&mut app, &mut |_| {}, &mut |_| {})
         .expect("setup_app_inner should succeed for serde matrix");
 
     for (cmd, payload) in multi_arg_serde_probes_group_a()

@@ -865,3 +865,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "antigravity_acp_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "antigravity_acp_w3c5_tests.rs"]
+mod w3c5_tests;

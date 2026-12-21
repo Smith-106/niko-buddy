@@ -994,3 +994,32 @@ fn w3c4_pack_meta_blob_key_corrupt_open_and_unix_symlinks() {
         }
     });
 }
+
+#[test]
+fn w3c5_reference_pack_count_query_and_schema_error_paths() {
+    let tmp = TempDirGuard::new("w3c5-err");
+    let bad_view_pack = tmp.path.join("bad_view.sqlite");
+    {
+        let c = Connection::open(&bad_view_pack).unwrap();
+        c.execute_batch(
+            "CREATE TABLE pack_meta(key TEXT, value TEXT);
+             CREATE TABLE wiki_pages(id TEXT, collection TEXT, kb_id TEXT, kb_name TEXT, slug TEXT, title TEXT, page_type TEXT, status TEXT, wiki_path TEXT, category_path TEXT, summary TEXT, content TEXT, aliases TEXT, updated_at TEXT);
+             CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(title, body);",
+        )
+        .unwrap();
+        // Drop wiki_pages and replace with a view calling a nonexistent function to fail query_map (L470-471).
+        c.execute_batch(
+            "DROP TABLE wiki_pages;
+             CREATE VIEW wiki_pages AS SELECT nonexistent_fn(1) AS collection, 1 AS id;",
+        )
+        .unwrap();
+    }
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = inspect_pack_sync(bad_view_pack.to_str().unwrap());
+        assert!(err.is_err());
+
+        let missing = tmp.path.join("does_not_exist.sqlite");
+        assert!(validate_pack_file(missing.to_str().unwrap()).is_err());
+    });
+}

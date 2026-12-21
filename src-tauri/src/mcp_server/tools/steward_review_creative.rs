@@ -668,3 +668,7 @@ impl McpTool for CreativeInspectMarketRadarTool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "steward_review_creative_w3c5_tests.rs"]
+mod w3c5_tests;

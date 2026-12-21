@@ -565,3 +565,7 @@ pub async fn secret_available() -> bool {
 #[cfg(test)]
 #[path = "secret_store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "secret_store_w3c5_tests.rs"]
+mod w3c5_tests;

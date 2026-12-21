@@ -479,17 +479,11 @@ impl GitHubTarget {
             .get_or_try_init(|| async {
                 let credential_ref = self.credential_ref.clone();
                 crate::panic_guard::run_guarded_blocking("sync_github_read_token", move || {
-                    if !store_status_sync() {
-                        return Err(secret_store::github_store_degraded_message());
-                    }
-                    let token = read_secret_sync("", &credential_ref)?;
-                    let token = token.trim().to_string();
-                    if token.is_empty() {
-                        return Err(format!(
-                            "[sync_target] the stored credential for {credential_ref} is empty; store a GitHub token first"
-                        ));
-                    }
-                    Ok(token)
+                    resolve_github_token_with(
+                        &credential_ref,
+                        store_status_sync(),
+                        read_secret_sync,
+                    )
                 })
                 .await
             })
@@ -761,13 +755,7 @@ impl GitHubTarget {
             .ok_or_fmt(format_args!(
                 "[sync_target] github blob {sha} has no content"
             ))?;
-        let decoded = base64_decode(&strip_whitespace(encoded))?;
-        if decoded.len() > SYNC_MAX_BLOB_BYTES {
-            return Err(format!(
-                "[sync_target] github blob {sha} exceeds {SYNC_MAX_BLOB_BYTES} bytes after decoding"
-            ));
-        }
-        Ok(decoded)
+        decode_github_blob_bounded(encoded, &format!("github blob {sha}"), SYNC_MAX_BLOB_BYTES)
     }
 
     /// manifest 写后读回校验（**两路共用**；其它对象不额外往返一次）。
@@ -930,13 +918,11 @@ impl SyncTarget for GitHubTarget {
         if let Some(encoded) = value.get("content").and_then(|value| value.as_str()) {
             let cleaned = strip_whitespace(encoded);
             if !cleaned.is_empty() {
-                let decoded = base64_decode(&cleaned)?;
-                if decoded.len() > SYNC_MAX_BLOB_BYTES {
-                    return Err(format!(
-                        "[sync_target] github object {path} exceeds {SYNC_MAX_BLOB_BYTES} bytes"
-                    ));
-                }
-                return Ok(decoded);
+                return decode_github_blob_bounded(
+                    &cleaned,
+                    &format!("github object {path}"),
+                    SYNC_MAX_BLOB_BYTES,
+                );
             }
         }
         // 超过 CONTENTS_API_MAX_BYTES（R1 同一分界点）时 contents API 不返回内容
@@ -1005,18 +991,57 @@ pub(crate) async fn github_test(
         return Ok(SyncTestResult { message, ..base });
     }
     let target = GitHubTarget::new(github, credential_ref)?.with_journal_root(project_path);
-    match target.list("").await {
-        Ok(objects) => Ok(SyncTestResult {
+    Ok(finish_github_test(base, target.list("").await))
+}
+
+fn resolve_github_token_with(
+    credential_ref: &str,
+    store_ok: bool,
+    read_secret: impl FnOnce(&str, &str) -> Result<String, String>,
+) -> Result<String, String> {
+    if !store_ok {
+        return Err(secret_store::github_store_degraded_message());
+    }
+    let token = read_secret("", credential_ref)?;
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        return Err(format!(
+            "[sync_target] the stored credential for {credential_ref} is empty; store a GitHub token first"
+        ));
+    }
+    Ok(token)
+}
+
+fn decode_github_blob_bounded(
+    encoded: &str,
+    label: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let decoded = base64_decode(&strip_whitespace(encoded))?;
+    if decoded.len() > max_bytes {
+        return Err(format!(
+            "[sync_target] {label} exceeds {max_bytes} bytes after decoding"
+        ));
+    }
+    Ok(decoded)
+}
+
+fn finish_github_test(
+    base: SyncTestResult,
+    list_result: Result<Vec<String>, String>,
+) -> SyncTestResult {
+    match list_result {
+        Ok(objects) => SyncTestResult {
             ok: true,
             reachable: true,
             object_count: objects.len(),
             message: "[sync_target] github reachable".to_string(),
             ..base
-        }),
-        Err(reason) => Ok(SyncTestResult {
+        },
+        Err(reason) => SyncTestResult {
             message: reason,
             ..base
-        }),
+        },
     }
 }
 
@@ -1031,3 +1056,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "sync_target_github_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "sync_target_github_w3c5_tests.rs"]
+mod w3c5_tests;

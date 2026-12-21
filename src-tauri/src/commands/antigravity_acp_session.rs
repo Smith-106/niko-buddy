@@ -1004,3 +1004,7 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
 #[cfg(test)]
 #[path = "antigravity_acp_session_tests.rs"]
 mod w28_coverage_tests;
+
+#[cfg(test)]
+#[path = "antigravity_acp_session_w3c5_tests.rs"]
+mod w3c5_tests;

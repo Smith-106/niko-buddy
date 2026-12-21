@@ -2233,6 +2233,26 @@ fn mock_runtime_ipc_covers_all_nine_mcp_remote_api_commands() {
     .expect("connect");
     assert_eq!(sess["credential_present"], serde_json::json!(true));
 
+    // Exercise update_session_credential_presence while session is actually open in SESSIONS (L894-898).
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_has_credential",
+            serde_json::json!({ "serverId": "ipc-srv" })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        invoke_ipc_json(
+            &win,
+            "mcp_remote_set_credential",
+            serde_json::json!({ "serverId": "ipc-srv", "token": "secret-123" })
+        )
+        .unwrap(),
+        serde_json::json!(true)
+    );
+
     let resp = invoke_ipc_json(
         &win,
         "mcp_remote_request",

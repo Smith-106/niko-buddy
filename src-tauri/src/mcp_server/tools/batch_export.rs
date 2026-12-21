@@ -548,6 +548,42 @@ pub(super) fn parse_export_run_args(
     Ok((raw_output, passphrase))
 }
 
+type ExportFuture<'a> = ToolFuture<'a, Result<crate::canon::export::CanonExportResult, String>>;
+type ExportRunner<'a> =
+    Box<dyn FnOnce(crate::canon::export::CanonExportRequest) -> ExportFuture<'a> + Send + 'a>;
+
+async fn execute_export_run_with(
+    ctx: &ToolContext,
+    args: &Value,
+    run_export: ExportRunner<'_>,
+) -> Result<Value, ToolError> {
+    let (raw_output, passphrase) = parse_export_run_args(args)?;
+    let project_path = ctx.project_path().await?;
+    let raw_output_owned = raw_output.map(str::to_string);
+    let project_path_for_resolve = project_path.clone();
+    let controlled = tokio::task::spawn_blocking(move || {
+        resolve_controlled_export_path(
+            Path::new(&project_path_for_resolve),
+            raw_output_owned.as_deref(),
+        )
+    })
+    .await
+    .ctx("export.run 路径校验任务异常")
+    .map_err(ToolError::internal)??;
+    let output = controlled
+        .to_str()
+        .ok_or_msg("导出路径不是有效 UTF-8")
+        .map_err(ToolError::internal)?
+        .to_string();
+    let request = crate::canon::export::CanonExportRequest {
+        project_path,
+        output_zip_path: output.clone(),
+        passphrase,
+    };
+    let result = run_export(request).await.map_err(ToolError::internal)?;
+    format_export_run_result(&output, result)
+}
+
 impl crate::mcp_server::registry::McpTool for ExportRunTool {
     fn name(&self) -> &'static str {
         "export.run"
@@ -579,33 +615,14 @@ impl crate::mcp_server::registry::McpTool for ExportRunTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             let app = ctx.app()?.clone();
-            let (raw_output, passphrase) = parse_export_run_args(args)?;
-            let project_path = ctx.project_path().await?;
-            let raw_output_owned = raw_output.map(str::to_string);
-            let project_path_for_resolve = project_path.clone();
-            let controlled = tokio::task::spawn_blocking(move || {
-                resolve_controlled_export_path(
-                    Path::new(&project_path_for_resolve),
-                    raw_output_owned.as_deref(),
-                )
-            })
+            execute_export_run_with(
+                ctx,
+                args,
+                Box::new(move |request| {
+                    Box::pin(crate::canon::export::canon_export_project(app, request))
+                }),
+            )
             .await
-            .ctx("export.run 路径校验任务异常")
-            .map_err(ToolError::internal)??;
-            let output = controlled
-                .to_str()
-                .ok_or_msg("导出路径不是有效 UTF-8")
-                .map_err(ToolError::internal)?
-                .to_string();
-            let request = crate::canon::export::CanonExportRequest {
-                project_path,
-                output_zip_path: output.clone(),
-                passphrase,
-            };
-            let result = crate::canon::export::canon_export_project(app, request)
-                .await
-                .map_err(ToolError::internal)?;
-            format_export_run_result(&output, result)
         })
     }
 }
@@ -621,3 +638,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "batch_export_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "batch_export_w3c5_tests.rs"]
+mod w3c5_tests;

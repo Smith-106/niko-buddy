@@ -128,3 +128,64 @@ fn w3b2c_root_file_and_db_path_error_edges() {
         }
     });
 }
+
+#[test]
+fn w3c5_wiki_paths_scope_and_unix_permission_edges() {
+    let tmp = TempDirGuard::new("w3c5-scope");
+    let proj = normalize_slashes(&tmp.path.to_string_lossy());
+    fs::create_dir_all(tmp.path.join("QM/notes")).unwrap();
+
+    // Scope denied hits L96/L156/L243
+    with_test_scope_override(true, None, || {
+        assert!(validate_project_root(&proj, Access::Read).is_err());
+        assert!(resolve_wiki_root(&proj).is_err());
+        assert!(resolve_wiki_file_path(&proj, "notes/a.md", Access::Read).is_err());
+    });
+
+    // Trailing dot in relative segment after stripping QM/ hits L235
+    with_test_scope_override(false, None, || {
+        assert!(resolve_wiki_file_path(&proj, "notes/bad./a.md", Access::Read).is_err());
+        assert!(resolve_wiki_file_path(&proj, "notes/a.md", Access::Read).is_ok());
+    });
+
+    // On Unix, unreadable project dir triggers non-NotFound symlink_metadata errors (L141/L150)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestorePerm {
+            path: PathBuf,
+            mode: u32,
+        }
+        impl Drop for RestorePerm {
+            fn drop(&mut self) {
+                let mut perms = match fs::metadata(&self.path) {
+                    Ok(m) => m.permissions(),
+                    Err(_) => return,
+                };
+                perms.set_mode(self.mode);
+                let _ = fs::set_permissions(&self.path, perms);
+            }
+        }
+
+        let locked_dir = tmp.path.join("locked-proj");
+        fs::create_dir_all(&locked_dir).unwrap();
+        let orig_mode = fs::metadata(&locked_dir).unwrap().permissions().mode();
+        let _restore = RestorePerm {
+            path: locked_dir.clone(),
+            mode: orig_mode,
+        };
+        let mut perms = fs::metadata(&locked_dir).unwrap().permissions();
+        perms.set_mode(0o000);
+        fs::set_permissions(&locked_dir, perms).unwrap();
+
+        // Skip cleanly if running as root where mode 0o000 does not block lookup.
+        if fs::symlink_metadata(locked_dir.join("QM")).is_err() {
+            let locked_proj = normalize_slashes(&locked_dir.to_string_lossy());
+            with_test_scope_override(false, None, || {
+                let res = resolve_wiki_root(&locked_proj);
+                assert!(res.is_err());
+            });
+        }
+    }
+}

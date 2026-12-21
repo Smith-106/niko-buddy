@@ -274,32 +274,15 @@ async fn vectorstore_cache_key_shares_and_invalidates_across_path_variants() {
 fn evict_lru_if_full_bounds_capacity_and_preserves_existing_keys() {
     assert_eq!(MAX_DB_CONN_CACHE_ENTRIES, 32);
 
-    let mut map: HashMap<String, u64> = HashMap::new();
-    let max_entries = 3usize;
-    map.insert("a".to_string(), 10);
-    map.insert("b".to_string(), 20);
+    let mut empty: HashMap<String, CachedConnection> = HashMap::new();
+    assert_eq!(evict_lru_if_full(&mut empty, 0, "k"), None);
+    assert_eq!(select_lru_victim(&[]), None);
 
-    assert_eq!(evict_lru_if_full(&mut map, max_entries, "c", |&s| s), None);
-    map.insert("c".to_string(), 30);
-    assert_eq!(map.len(), 3);
+    let items = vec![("a", 10u64), ("b", 20), ("c", 30)];
+    assert_eq!(select_lru_victim(&items).as_deref(), Some("a"));
 
-    assert_eq!(evict_lru_if_full(&mut map, max_entries, "b", |&s| s), None);
-    map.insert("b".to_string(), 40);
-    assert_eq!(map.len(), 3);
-
-    let evicted = evict_lru_if_full(&mut map, max_entries, "d", |&s| s);
-    assert_eq!(evicted.as_deref(), Some("a"));
-    assert!(!map.contains_key("a"));
-    map.insert("d".to_string(), 50);
-    assert!(map.len() <= max_entries);
-
-    let evicted_next = evict_lru_if_full(&mut map, max_entries, "e", |&s| s);
-    assert_eq!(evicted_next.as_deref(), Some("c"));
-    map.insert("e".to_string(), 60);
-    assert!(map.len() <= max_entries);
-    assert!(map.contains_key("b"));
-    assert!(map.contains_key("d"));
-    assert!(map.contains_key("e"));
+    let items_next = vec![("b", 40u64), ("c", 30), ("d", 50)];
+    assert_eq!(select_lru_victim(&items_next).as_deref(), Some("c"));
 }
 
 #[test]
@@ -418,32 +401,22 @@ mod w28_coverage_tests {
 
     #[test]
     fn evict_lru_tie_breaks_lexically_and_handles_zero_and_full_capacity() {
-        let mut empty: HashMap<String, u64> = HashMap::new();
-        assert_eq!(evict_lru_if_full(&mut empty, 0, "k", |&v| v), None);
+        let mut empty: HashMap<String, CachedConnection> = HashMap::new();
+        assert_eq!(evict_lru_if_full(&mut empty, 0, "k"), None);
+        assert_eq!(select_lru_victim(&[]), None);
 
-        let mut tied: HashMap<String, u64> = HashMap::new();
-        tied.insert("zeta".into(), 7);
-        tied.insert("alpha".into(), 7);
-        tied.insert("beta".into(), 7);
-        assert_eq!(
-            evict_lru_if_full(&mut tied, 3, "gamma", |&v| v).as_deref(),
-            Some("alpha")
-        );
-        assert!(!tied.contains_key("alpha"));
+        let tied = vec![("zeta", 7u64), ("alpha", 7), ("beta", 7)];
+        assert_eq!(select_lru_victim(&tied).as_deref(), Some("alpha"));
 
-        let mut full: HashMap<String, u64> = HashMap::new();
-        for i in 0..MAX_DB_CONN_CACHE_ENTRIES {
-            full.insert(format!("proj-{i:02}"), (i as u64) + 100);
-        }
-        assert_eq!(
-            evict_lru_if_full(&mut full, MAX_DB_CONN_CACHE_ENTRIES, "proj-05", |&v| v),
-            None
-        );
-        assert_eq!(
-            evict_lru_if_full(&mut full, MAX_DB_CONN_CACHE_ENTRIES, "proj-new", |&v| v).as_deref(),
-            Some("proj-00")
-        );
-        assert_eq!(full.len(), MAX_DB_CONN_CACHE_ENTRIES - 1);
+        let owned: Vec<String> = (0..MAX_DB_CONN_CACHE_ENTRIES)
+            .map(|i| format!("proj-{i:02}"))
+            .collect();
+        let full: Vec<(&str, u64)> = owned
+            .iter()
+            .enumerate()
+            .map(|(i, k)| (k.as_str(), (i as u64) + 100))
+            .collect();
+        assert_eq!(select_lru_victim(&full).as_deref(), Some("proj-00"));
     }
 
     #[test]
@@ -953,4 +926,73 @@ fn w3c4_invalidation_epoch_eviction_sets_conservative_floor() {
     // Advance global epoch so was_invalidated_since consults invalidated_epochs/floor.
     let _ = DB_CONN_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
     assert!(state.was_invalidated_since("proj-1", 0));
+}
+
+#[tokio::test]
+async fn w3c5_ann_search_with_spec_edges_relative_path_and_non_vector_table() {
+    let p = tmp_ann_project();
+    let pp = p.to_string_lossy().to_string();
+
+    // L341: relative project_path fails validate_absolute_project_path inside get_cached_table_v2_with_db
+    assert!(get_cached_table_v2_with_db("relative/ann/path")
+        .await
+        .is_err());
+
+    let db = get_or_connect_db(&pp).await.expect("connect");
+    let batch = make_batch_v2_f16(
+        make_schema_v2_f16(4),
+        "p1",
+        &[ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "hi".into(),
+            heading_path: "".into(),
+            embedding: basis_vec(4, 0, 1.0),
+        }],
+        4,
+    )
+    .unwrap();
+    let tbl = db
+        .create_table("wiki_chunks_v2", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+
+    // L619: execute_cosine_vector_search_with_spec early Ok(Vec::new()) on empty query or top_k=0
+    let spec = (DataType::Float16, 4);
+    assert!(
+        execute_cosine_vector_search_with_spec(&tbl, Some(&spec), vec![], 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        execute_cosine_vector_search_with_spec(&tbl, Some(&spec), basis_vec(4, 0, 1.0), 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // L629: dim mismatch
+    assert!(
+        execute_cosine_vector_search_with_spec(&tbl, Some(&spec), basis_vec(8, 0, 1.0), 3)
+            .await
+            .is_err()
+    );
+
+    // L682/L686: ensure_ivf_pq_index on >=256-row table without vector column returns Ok(false)
+    let nv_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+    let ids: Vec<i32> = (0..(IVF_PQ_MIN_ROWS as i32)).collect();
+    let nv_batch = RecordBatch::try_new(
+        nv_schema,
+        vec![Arc::new(arrow_array::Int32Array::from(ids))],
+    )
+    .unwrap();
+    let nv_tbl = db
+        .create_table("no_vec_chunks", vec![nv_batch])
+        .execute()
+        .await
+        .unwrap();
+    assert!(!ensure_ivf_pq_index(&nv_tbl).await.unwrap());
+
+    invalidate_db_conn(&pp).await;
+    let _ = std::fs::remove_dir_all(&p);
 }

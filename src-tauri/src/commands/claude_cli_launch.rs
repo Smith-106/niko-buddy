@@ -433,3 +433,7 @@ pub(crate) fn read_current_claude_local_config() -> LocalCliConfigInfo {
 #[cfg(test)]
 #[path = "claude_cli_launch_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "claude_cli_launch_w3c5_tests.rs"]
+mod w3c5_tests;

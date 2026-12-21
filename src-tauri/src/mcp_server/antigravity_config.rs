@@ -360,3 +360,7 @@ fn resolve_existing_entry_profile(
 #[cfg(test)]
 #[path = "antigravity_config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "antigravity_config_w3c5_tests.rs"]
+mod w3c5_tests;

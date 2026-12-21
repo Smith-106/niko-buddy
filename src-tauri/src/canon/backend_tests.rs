@@ -842,3 +842,111 @@ async fn w3c4_backend_sync_errors_events_rollback_and_archived_fts_skip() {
     crate::canon::store::invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c5_unix_readonly_fts_fallback_to_like_marks_degraded() {
+    use arrow_array::{BooleanArray, RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, mode) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    let dir = tmp_backend_dir("w3c5-unix-ro-fts");
+    let pp = dir.to_string_lossy().to_string();
+    let lance = LanceDbCanonBackend::open(&pp).await.unwrap();
+
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec![Some("FallbackToken")])),
+            Arc::new(StringArray::from(vec![Some(
+                r#"{"id":"e-fb","type":"character","canonical_name":"FallbackToken","first_seen_chapter":1,"archived":false}"#,
+            )])),
+        ],
+    )
+    .unwrap();
+    lance
+        .inner
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    lance
+        .inner
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![batch])
+        .execute()
+        .await
+        .unwrap();
+
+    let db_root = std::path::PathBuf::from(crate::canon::store_state::db_path(&pp));
+    let ent_dir = db_root.join(format!("{CANON_TABLE_ENTITIES}.lance"));
+    if !ent_dir.is_dir() {
+        crate::canon::store::invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let mut saved = vec![(
+        ent_dir.clone(),
+        std::fs::metadata(&ent_dir).unwrap().permissions().mode(),
+    )];
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&ent_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                saved.push((
+                    p.clone(),
+                    std::fs::metadata(&p).unwrap().permissions().mode(),
+                ));
+                subdirs.push(p);
+            }
+        }
+    }
+    let _guard = RestorePerms(saved);
+    for p in &subdirs {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    std::fs::set_permissions(&ent_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let versions_dir = ent_dir.join("_versions");
+    let probe_dir = if versions_dir.is_dir() {
+        &versions_dir
+    } else {
+        &ent_dir
+    };
+    let probe = probe_dir.join(".w3c5_probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        drop(_guard);
+        crate::canon::store::invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    // FTS index creation fails with Permission denied (fts_unexpected = true),
+    // while read-only LIKE fallback succeeds -> marks degraded = true.
+    let (hits, degraded) = lance
+        .recall_fts("FallbackToken", Some("character"), 5)
+        .await;
+    assert!(degraded);
+    assert!(!hits.is_empty());
+
+    drop(_guard);
+    crate::canon::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}

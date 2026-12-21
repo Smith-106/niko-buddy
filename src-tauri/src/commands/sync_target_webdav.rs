@@ -220,50 +220,59 @@ impl WebDavTarget {
             .host_str()
             .ok_or_msg("[sync_target] endpoint missing host")?;
         let port = parsed.port_or_known_default().unwrap_or(443);
-        let mut resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
             .await
             .ctx_fmt(format_args!(
                 "[sync_target] DNS resolution failed for {}",
                 redact_sync_url(&self.endpoint)
             ))?
             .collect();
-        if resolved.is_empty() {
+        pinned_http_client_with_addrs(host, port, &self.endpoint, resolved)
+    }
+}
+
+fn pinned_http_client_with_addrs(
+    host: &str,
+    port: u16,
+    endpoint: &str,
+    mut resolved: Vec<SocketAddr>,
+) -> Result<(reqwest::Client, Option<WebDavPinnedClientKey>), String> {
+    if resolved.is_empty() {
+        return Err(format!(
+            "[sync_target] DNS resolution returned no addresses for {}",
+            redact_sync_url(endpoint)
+        ));
+    }
+    for addr in &resolved {
+        if is_blocked_ip(addr.ip()) {
             return Err(format!(
-                "[sync_target] DNS resolution returned no addresses for {}",
-                redact_sync_url(&self.endpoint)
+                "[sync_target] endpoint resolved to blocked private/loopback/metadata IP ({}): {}",
+                addr.ip(),
+                redact_sync_url(endpoint)
             ));
         }
-        for addr in &resolved {
-            if is_blocked_ip(addr.ip()) {
-                return Err(format!(
-                    "[sync_target] endpoint resolved to blocked private/loopback/metadata IP ({}): {}",
-                    addr.ip(),
-                    redact_sync_url(&self.endpoint)
-                ));
-            }
-        }
-        resolved.sort_unstable();
-        resolved.dedup();
-        let cache_key = WebDavPinnedClientKey {
-            host: host.to_ascii_lowercase(),
-            port,
-            proxy_signature: WEBDAV_PROXY_SIGNATURE,
-            resolved_addrs: resolved.clone(),
-        };
-        if let Some(cached) = get_cached_webdav_client(&cache_key) {
-            return Ok((cached, Some(cache_key)));
-        }
-        let client = reqwest::Client::builder()
-            .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
-            .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(host, &resolved)
-            .build()
-            .ctx("[sync_target] build pinned http client failed")?;
-        store_cached_webdav_client(cache_key.clone(), client.clone());
-        Ok((client, Some(cache_key)))
     }
+    resolved.sort_unstable();
+    resolved.dedup();
+    let cache_key = WebDavPinnedClientKey {
+        host: host.to_ascii_lowercase(),
+        port,
+        proxy_signature: WEBDAV_PROXY_SIGNATURE,
+        resolved_addrs: resolved.clone(),
+    };
+    if let Some(cached) = get_cached_webdav_client(&cache_key) {
+        return Ok((cached, Some(cache_key)));
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
+        .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(host, &resolved)
+        .build()
+        .ctx("[sync_target] build pinned http client failed")?;
+    store_cached_webdav_client(cache_key.clone(), client.clone());
+    Ok((client, Some(cache_key)))
 }
 
 /// 凭据编码：`<user>:<password>` → Basic；已含空格的 `<Scheme> <value>` 原样传递。
@@ -657,3 +666,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "sync_target_webdav_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "sync_target_webdav_w3c5_tests.rs"]
+mod w3c5_tests;

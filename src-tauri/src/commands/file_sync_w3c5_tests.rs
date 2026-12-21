@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use crate::tauri_test_harness::{build_mock_app, global_test_serial, global_test_serial_async};
+use tauri::Manager;
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nb-fs-w3c5-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pending_task_json(id: &str, project_id: &str, rel: &str) -> FileChangeTask {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "projectId": project_id,
+        "path": rel,
+        "kind": "modified",
+        "status": "pending",
+        "hashBefore": null,
+        "hashAfter": null,
+        "size": 5,
+        "mtimeMs": 1000,
+        "createdAt": 1000,
+        "updatedAt": 1000,
+        "retryCount": 0,
+        "error": null,
+        "needsRerun": false,
+    }))
+    .expect("deserialize task")
+}
+
+fn poisoned_file_sync_state() -> FileSyncState {
+    let state = FileSyncState::default();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = state.inner.lock().unwrap();
+        panic!("intentional mutex poison for test");
+    }));
+    state
+}
+
+#[test]
+fn w3c5_file_sync_prepare_rescan_retry_enqueue_and_queue_flip_errors() {
+    let _serial = global_test_serial();
+    let _wgen = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDirGuard::new("matrix");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    // 1) prepare_project_file_watcher fails when snapshot path is a directory (L179)
+    let p_snap_dir = tmp.0.join("snap-dir");
+    fs::create_dir_all(p_snap_dir.join(SNAPSHOT_FILE)).unwrap();
+    assert!(prepare_project_file_watcher(
+        "p1",
+        &p_snap_dir.to_string_lossy(),
+        None,
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .is_err());
+
+    // 2) prepare_project_file_watcher fails in process_queue_inner via on_queue flip (L180)
+    let p_flip_prep = tmp.0.join("flip-prep");
+    fs::create_dir_all(p_flip_prep.join(".niko-buddy")).unwrap();
+    write_queue(
+        &p_flip_prep,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t1", "p1", "QM/ch01.md")],
+        },
+    )
+    .unwrap();
+    let flip_root = p_flip_prep.clone();
+    let mut flipped = false;
+    assert!(prepare_project_file_watcher(
+        "p1",
+        &p_flip_prep.to_string_lossy(),
+        None,
+        &mut |_| {
+            if !flipped {
+                flipped = true;
+                let snap = flip_root.join(SNAPSHOT_FILE);
+                let _ = fs::remove_file(&snap);
+                let _ = fs::create_dir_all(&snap);
+            }
+        },
+        &mut |_| {},
+    )
+    .is_err());
+
+    // 3) rescan_project_files_inner fails when .niko-buddy is a regular file (L453)
+    let p_nb_file = tmp.0.join("nb-file");
+    fs::create_dir_all(&p_nb_file).unwrap();
+    fs::write(p_nb_file.join(".niko-buddy"), b"not-a-dir").unwrap();
+    assert!(rescan_project_files_inner(
+        "p1",
+        &p_nb_file.to_string_lossy(),
+        None,
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .is_err());
+
+    // 4) rescan_project_files_inner & retry_file_change_task_inner fail via on_queue flip (L456, L506)
+    let p_flip_rescan = tmp.0.join("flip-rescan");
+    fs::create_dir_all(p_flip_rescan.join(".niko-buddy")).unwrap();
+    write_queue(
+        &p_flip_rescan,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t2", "p1", "QM/ch02.md")],
+        },
+    )
+    .unwrap();
+    let fr = p_flip_rescan.clone();
+    let mut flipped_r = false;
+    assert!(rescan_project_files_inner(
+        "p1",
+        &p_flip_rescan.to_string_lossy(),
+        None,
+        &mut |_| {
+            if !flipped_r {
+                flipped_r = true;
+                let q = fr.join(".niko-buddy/file-change-queue.json");
+                let _ = fs::remove_file(&q);
+                let _ = fs::create_dir_all(&q);
+            }
+        },
+        &mut |_| {},
+    )
+    .is_err());
+
+    let p_flip_retry = tmp.0.join("flip-retry");
+    fs::create_dir_all(p_flip_retry.join(".niko-buddy")).unwrap();
+    write_queue(
+        &p_flip_retry,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t3", "p1", "QM/ch03.md")],
+        },
+    )
+    .unwrap();
+    let ft = p_flip_retry.clone();
+    let mut flipped_t = false;
+    assert!(retry_file_change_task_inner(
+        "p1",
+        &p_flip_retry.to_string_lossy(),
+        "t3",
+        &mut |_| {
+            if !flipped_t {
+                flipped_t = true;
+                let q = ft.join(".niko-buddy/file-change-queue.json");
+                let _ = fs::remove_file(&q);
+                let _ = fs::create_dir_all(&q);
+            }
+        },
+        &mut |_| {},
+    )
+    .is_err());
+
+    // 5) enqueue_paths snapshot dir (L880), NUL rel (L896), missing rel (L921), queue dir (L931)
+    assert!(enqueue_paths(&p_snap_dir, "p1", BTreeSet::from(["QM/a.md".to_string()])).is_err());
+
+    let p_enq = tmp.0.join("enq");
+    fs::create_dir_all(p_enq.join(".niko-buddy")).unwrap();
+    assert!(enqueue_paths_with_snapshot(
+        &p_enq,
+        "p1",
+        BTreeSet::from(["bad\0rel.md".to_string()]),
+        FileSnapshot::default(),
+    )
+    .is_err());
+    assert!(enqueue_paths_with_snapshot(
+        &p_enq,
+        "p1",
+        BTreeSet::from(["QM/missing.md".to_string()]),
+        FileSnapshot::default(),
+    )
+    .is_ok());
+
+    let p_qdir = tmp.0.join("qdir");
+    fs::create_dir_all(p_qdir.join("QM")).unwrap();
+    fs::write(p_qdir.join("QM/new.md"), b"hello").unwrap();
+    fs::create_dir_all(p_qdir.join(".niko-buddy/file-change-queue.json")).unwrap();
+    assert!(enqueue_paths_with_snapshot(
+        &p_qdir,
+        "p1",
+        BTreeSet::from(["QM/new.md".to_string()]),
+        FileSnapshot::default(),
+    )
+    .is_err());
+
+    // 6) process_queue_with_final_queue on_queue flips queue file to directory (L1077)
+    let p_pq = tmp.0.join("pq-flip");
+    fs::create_dir_all(p_pq.join(".niko-buddy")).unwrap();
+    write_queue(
+        &p_pq,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t4", "p1", "QM/ch04.md")],
+        },
+    )
+    .unwrap();
+    let pq_root = p_pq.clone();
+    let mut flipped_pq = false;
+    assert!(process_queue_with_final_queue(
+        &p_pq,
+        "p1",
+        &mut |_| {
+            if !flipped_pq {
+                flipped_pq = true;
+                let q = pq_root.join(".niko-buddy/file-change-queue.json");
+                let _ = fs::remove_file(&q);
+                let _ = fs::create_dir_all(&q);
+            }
+        },
+        &mut |_| {},
+    )
+    .is_err());
+}
+
+#[tokio::test]
+async fn w3c5_start_and_stop_project_file_watcher_error_and_poison_paths() {
+    let _serial = global_test_serial_async().await;
+    let tmp = TempDirGuard::new("watcher-cmd");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    let (app, _win) = build_mock_app(|b| b.manage(poisoned_file_sync_state()));
+
+    // Out-of-scope path hits L407
+    #[cfg(windows)]
+    let outside = r"C:\Windows\System32\niko-fs-w3c5-deny";
+    #[cfg(not(windows))]
+    let outside = "/etc/niko-fs-w3c5-deny";
+    assert!(start_project_file_watcher(
+        app.handle().clone(),
+        app.state::<FileSyncState>(),
+        "p1".to_string(),
+        outside.to_string(),
+        None,
+    )
+    .await
+    .is_err());
+
+    // Valid project path with poisoned FileSyncState hits L411
+    let set_err = start_project_file_watcher(
+        app.handle().clone(),
+        app.state::<FileSyncState>(),
+        "p1".to_string(),
+        proj.to_string_lossy().to_string(),
+        None,
+    )
+    .await
+    .expect_err("poisoned state must fail set_watcher");
+    assert!(set_err.contains("poisoned"), "unexpected error: {set_err}");
+
+    // Poisoned FileSyncState in stop_project_file_watcher hits L431
+    let stop_err = stop_project_file_watcher(app.state::<FileSyncState>())
+        .await
+        .expect_err("poisoned state must fail take_watcher");
+    assert!(
+        stop_err.contains("poisoned"),
+        "unexpected error: {stop_err}"
+    );
+
+    // Clean state stop_project_file_watcher covers L426 happy path
+    let (clean_app, _w2) = build_mock_app(|b| b.manage(FileSyncState::default()));
+    stop_project_file_watcher(clean_app.state::<FileSyncState>())
+        .await
+        .expect("clean stop must succeed");
+}
+
+#[cfg(unix)]
+mod unix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestoreGuard(Vec<(PathBuf, u32)>);
+
+    impl ModeRestoreGuard {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) -> std::io::Result<()> {
+            let orig = fs::symlink_metadata(path)?.permissions().mode();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            self.0.push((path.to_path_buf(), orig));
+            Ok(())
+        }
+    }
+
+    impl Drop for ModeRestoreGuard {
+        fn drop(&mut self) {
+            for (path, mode) in self.0.iter().rev() {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    #[test]
+    fn w3c5_unix_file_sync_permission_errors() {
+        let _serial = global_test_serial();
+        let _wgen = super::super::tests::WATCHER_GEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDirGuard::new("unix-perm");
+
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+        let proj = tmp.0.join("proj");
+        let nb = proj.join(".niko-buddy");
+        fs::create_dir_all(proj.join("QM")).unwrap();
+        fs::create_dir_all(&nb).unwrap();
+        let ch = proj.join("QM/ch01.md");
+        fs::write(&ch, b"hello").unwrap();
+
+        let mut probe_modes = ModeRestoreGuard::new();
+        probe_modes.set_mode(&nb, 0o555).unwrap();
+        if fs::write(nb.join(".probe"), b"x").is_ok() {
+            // Running as root: skip chmod-based assertions cleanly.
+            return;
+        }
+        drop(probe_modes);
+
+        // Seed queue with one pending task and snapshot with app-written file so L611 triggers.
+        let app_file = proj.join("QM/app-written.md");
+        fs::write(&app_file, b"app").unwrap();
+        let mut init_snap = FileSnapshot {
+            version: 1,
+            updated_at: now_ms(),
+            files: BTreeMap::new(),
+        };
+        init_snap.files.insert(
+            "QM/app-written.md".to_string(),
+            FileMeta {
+                hash: None,
+                size: 3,
+                mtime_ms: 1000,
+            },
+        );
+        write_snapshot(&proj, &init_snap).unwrap();
+        write_queue(
+            &proj,
+            &FileChangeQueue {
+                version: 1,
+                tasks: vec![pending_task_json("t1", "p1", "QM/ch01.md")],
+            },
+        )
+        .unwrap();
+
+        let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+        let active_gen = WATCHER_GENERATION.load(Ordering::SeqCst);
+
+        // 1) Read-only .niko-buddy hits L543 (ignore_file_change_task_inner) and L1045 (process_queue_with_final_queue)
+        let mut nb_ro = ModeRestoreGuard::new();
+        nb_ro.set_mode(&nb, 0o555).unwrap();
+        assert!(
+            ignore_file_change_task_inner("p1", &proj.to_string_lossy(), "t1", &mut |_| {})
+                .is_err()
+        );
+        assert!(process_queue_with_final_queue(&proj, "p1", &mut |_| {}, &mut |_| {}).is_err());
+
+        // 2) handle_changed_paths with app-written ignored path & read-only .niko-buddy hits L611
+        mark_app_write_path(&app_file);
+        assert!(handle_changed_paths(
+            app.handle(),
+            &proj,
+            "p1",
+            &SourceWatchConfig::default(),
+            active_gen,
+            vec![app_file],
+        )
+        .is_err());
+        drop(nb_ro);
+
+        // 3) chmod 0o000 on QM/ch01.md hits L910 (hydrate_meta_hash) and L619 (handle_changed_paths)
+        let mut ch_ro = ModeRestoreGuard::new();
+        ch_ro.set_mode(&ch, 0o000).unwrap();
+        if fs::read(&ch).is_ok() {
+            return;
+        }
+        assert!(enqueue_paths_with_snapshot(
+            &proj,
+            "p1",
+            BTreeSet::from(["QM/ch01.md".to_string()]),
+            FileSnapshot::default(),
+        )
+        .is_err());
+        assert!(handle_changed_paths(
+            app.handle(),
+            &proj,
+            "p1",
+            &SourceWatchConfig::default(),
+            active_gen,
+            vec![ch],
+        )
+        .is_err());
+    }
+}

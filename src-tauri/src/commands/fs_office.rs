@@ -217,7 +217,10 @@ pub(crate) fn extract_legacy_doc_text(path: &str) -> Result<String, String> {
 
 pub(crate) fn read_legacy_doc_payload(path: &str) -> Result<Vec<u8>, String> {
     check_office_file_size_limit(path, "Legacy .doc")?;
-    let max_input = archive_limits().max_archive_input_bytes;
+    read_legacy_doc_payload_with_limit(path, archive_limits().max_archive_input_bytes)
+}
+
+fn read_legacy_doc_payload_with_limit(path: &str, max_input: u64) -> Result<Vec<u8>, String> {
     let mut payload = Vec::new();
 
     if let Ok(mut compound) = cfb::open(path) {
@@ -713,3 +716,7 @@ mod fs_office_coverage_tests;
 #[cfg(test)]
 #[path = "fs_office_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "fs_office_w3c5_tests.rs"]
+mod w3c5_tests;

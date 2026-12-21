@@ -280,9 +280,8 @@ fn reconcile_pending_path(project_path: &str) -> String {
     format!("{}/{}", p.trim_end_matches('/'), RECONCILE_PENDING_REL_PATH)
 }
 
-fn to_hex(bytes: impl AsRef<[u8]>) -> String {
+fn to_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    let bytes = bytes.as_ref();
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         let _ = write!(s, "{b:02x}");
@@ -310,7 +309,7 @@ pub(crate) fn chunk_set_digest(page_id: &str, chunks: &[ChunkUpsertInput]) -> St
         hasher.update(c.heading_path.as_bytes());
         hasher.update(b"\n");
     }
-    to_hex(hasher.finalize())
+    to_hex(hasher.finalize().as_slice())
 }
 
 static PENDING_QUEUE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
@@ -388,20 +387,34 @@ fn write_reconcile_pending_unlocked(
     }
 }
 
+fn update_reconcile_pending_dyn(
+    project_path: &str,
+    f: &mut dyn FnMut(&mut Vec<ReconcilePendingEntry>) -> Result<(), String>,
+) -> Result<(), String> {
+    let lock = pending_queue_lock(project_path);
+    let _guard = lock_recover(&lock);
+    let mut entries = try_read_reconcile_pending_unlocked(project_path)?;
+    let before = entries.clone();
+    f(&mut entries)?;
+    if entries != before {
+        write_reconcile_pending_unlocked(project_path, &entries)?;
+    }
+    Ok(())
+}
+
 /// 在项目级同步互斥锁保护下读-改-写 `reconcile-pending.jsonl`（严禁跨 `.await` 持锁）。
 pub(crate) fn update_reconcile_pending<F, R>(project_path: &str, f: F) -> Result<R, String>
 where
     F: FnOnce(&mut Vec<ReconcilePendingEntry>) -> Result<R, String>,
 {
-    let lock = pending_queue_lock(project_path);
-    let _guard = lock_recover(&lock);
-    let mut entries = try_read_reconcile_pending_unlocked(project_path)?;
-    let before = entries.clone();
-    let result = f(&mut entries)?;
-    if entries != before {
-        write_reconcile_pending_unlocked(project_path, &entries)?;
-    }
-    Ok(result)
+    let mut f = Some(f);
+    let mut out: Option<R> = None;
+    update_reconcile_pending_dyn(project_path, &mut |entries| {
+        let func = f.take().expect("update_reconcile_pending called once");
+        out = Some(func(entries)?);
+        Ok(())
+    })?;
+    Ok(out.expect("update_reconcile_pending produced result"))
 }
 
 /// Read the pending queue. Malformed / stale lines are skipped (the queue

@@ -827,3 +827,7 @@ mod tests;
 #[cfg(test)]
 #[path = "direct_write_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "direct_write_w3c5_tests.rs"]
+mod w3c5_tests;

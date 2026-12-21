@@ -271,6 +271,15 @@ impl SyncTickResult {
 
 /// `backups/auto/` 下最新的 `.zip`（按修改时间；目录不存在 → `None`）。
 pub fn latest_auto_artifact(project_path: &Path) -> Option<PathBuf> {
+    latest_auto_artifact_with(project_path, |entry| {
+        entry.metadata().and_then(|meta| meta.modified())
+    })
+}
+
+fn latest_auto_artifact_with(
+    project_path: &Path,
+    mut read_mtime: impl FnMut(&std::fs::DirEntry) -> std::io::Result<std::time::SystemTime>,
+) -> Option<PathBuf> {
     let dir = project_path.join(AUTO_BACKUP_DIR);
     let entries = std::fs::read_dir(&dir).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
@@ -286,7 +295,7 @@ pub fn latest_auto_artifact(project_path: &Path) -> Option<PathBuf> {
         if !is_zip {
             continue;
         }
-        let modified = match entry.metadata().and_then(|meta| meta.modified()) {
+        let modified = match read_mtime(&entry) {
             Ok(ts) => ts,
             Err(err) => {
                 log::warn!(
@@ -802,3 +811,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sync_scheduler_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "sync_scheduler_w3c5_tests.rs"]
+mod w3c5_tests;

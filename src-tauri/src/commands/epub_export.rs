@@ -389,3 +389,7 @@ pub async fn export_novel_epub<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "epub_export_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "epub_export_w3c5_tests.rs"]
+mod w3c5_tests;

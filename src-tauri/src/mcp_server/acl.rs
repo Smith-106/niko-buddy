@@ -9,6 +9,24 @@ use std::path::Path;
 
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
+fn finish_restricted_write(
+    file: std::fs::File,
+    path: &Path,
+    result: std::io::Result<()>,
+    stage: &str,
+    display_path: &Path,
+) -> Result<(), String> {
+    if let Err(err) = result {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(format!(
+            "Failed to {stage} restricted file '{}': {err}",
+            display_path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// 原子创建一个仅限当前用户访问的新文件并写入 `content`；若目标已存在返回 `Ok(false)`。
 /// 权限在内核创建文件句柄时即生效（Unix `O_CREAT|O_EXCL` `0o600`；Windows `CreateFileW` + `SECURITY_ATTRIBUTES`），
 /// 在任何敏感字节落盘前消除 TOCTOU 暴露窗口。
@@ -22,14 +40,8 @@ pub fn create_restricted_file_exclusive(path: &Path, content: &[u8]) -> Result<b
     let Some(mut file) = open_new_restricted_file(path)? else {
         return Ok(false);
     };
-    if let Err(err) = file.write_all(content).and_then(|_| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(format!(
-            "Failed to write restricted file '{}': {err}",
-            path.display()
-        ));
-    }
+    let result = file.write_all(content).and_then(|_| file.sync_all());
+    finish_restricted_write(file, path, result, "write", path)?;
     Ok(true)
 }
 
@@ -60,18 +72,10 @@ pub fn write_restricted_file_atomic(path: &Path, content: &[u8]) -> Result<(), S
             tmp_path.display()
         ));
     };
-    if let Err(err) = tmp_file
+    let result = tmp_file
         .write_all(content)
-        .and_then(|_| tmp_file.sync_all())
-    {
-        drop(tmp_file);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
-            "Failed to stage restricted file '{}': {err}",
-            path.display()
-        ));
-    }
-    drop(tmp_file);
+        .and_then(|_| tmp_file.sync_all());
+    finish_restricted_write(tmp_file, &tmp_path, result, "stage", path)?;
 
     if let Err(err) = replace_file_with_retry(&tmp_path, path) {
         let _ = std::fs::remove_file(&tmp_path);
@@ -511,3 +515,7 @@ mod tests {
 #[cfg(test)]
 #[path = "acl_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "acl_w3c5_tests.rs"]
+mod w3c5_tests;

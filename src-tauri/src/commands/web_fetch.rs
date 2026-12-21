@@ -118,12 +118,7 @@ enum ParsedHost {
     Domain(String),
 }
 
-fn parse_url_host(url: &reqwest::Url) -> Result<ParsedHost, String> {
-    let raw_host = url
-        .host_str()
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .ok_or_msg("URL 缺少主机名")?;
+fn parse_host_str(raw_host: &str) -> Result<ParsedHost, String> {
     let trimmed = raw_host.trim_end_matches('.');
     if trimmed.is_empty() {
         return Err("URL 主机名无效".into());
@@ -142,6 +137,15 @@ fn parse_url_host(url: &reqwest::Url) -> Result<ParsedHost, String> {
         return Ok(ParsedHost::Ip(IpAddr::V6(v6)));
     }
     Ok(ParsedHost::Domain(trimmed.to_ascii_lowercase()))
+}
+
+fn parse_url_host(url: &reqwest::Url) -> Result<ParsedHost, String> {
+    let raw_host = url
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_msg("URL 缺少主机名")?;
+    parse_host_str(raw_host)
 }
 
 fn is_blocked_hostname(domain: &str) -> bool {
@@ -377,3 +381,7 @@ pub async fn safe_fetch_web_page(
 #[cfg(test)]
 #[path = "web_fetch_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "web_fetch_w3c5_tests.rs"]
+mod w3c5_tests;

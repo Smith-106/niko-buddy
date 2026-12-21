@@ -340,3 +340,7 @@ mod vault;
 #[cfg(test)]
 #[path = "credential_vault_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "credential_vault_w3c5_tests.rs"]
+mod w3c5_tests;

@@ -57,6 +57,14 @@ pub(super) fn write_task_meta_to_snapshot(
 }
 
 pub(super) fn reset_processing_tasks(root: &Path, project_id: &str) -> Result<(), String> {
+    reset_processing_tasks_with(root, project_id, write_queue)
+}
+
+fn reset_processing_tasks_with(
+    root: &Path,
+    project_id: &str,
+    write_fn: impl FnOnce(&Path, &FileChangeQueue) -> Result<(), String>,
+) -> Result<(), String> {
     let mut queue = read_queue(root)?;
     let mut changed = false;
     queue.tasks.retain(|task| task.project_id == project_id);
@@ -70,12 +78,20 @@ pub(super) fn reset_processing_tasks(root: &Path, project_id: &str) -> Result<()
         }
     }
     if changed {
-        write_queue(root, &queue)?;
+        write_fn(root, &queue)?;
     }
     Ok(())
 }
 
 pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, String> {
+    read_meta_with(root, rel, md5_file_optional)
+}
+
+fn read_meta_with(
+    root: &Path,
+    rel: &str,
+    read_hash: impl FnOnce(&Path) -> Result<Option<String>, String>,
+) -> Result<Option<FileMeta>, String> {
     let path = root.join(rel);
     let meta = match fs::metadata(&path) {
         Ok(m) => m,
@@ -93,7 +109,7 @@ pub(super) fn read_meta(root: &Path, rel: &str) -> Result<Option<FileMeta>, Stri
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let hash = if size <= MAX_HASH_BYTES {
-        match md5_file_optional(&path)? {
+        match read_hash(&path)? {
             Some(digest) => Some(digest),
             None => return Ok(None),
         }
@@ -629,3 +645,7 @@ mod w3b_tests;
 #[cfg(test)]
 #[path = "file_sync_store_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "file_sync_store_w3c5_tests.rs"]
+mod w3c5_tests;

@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+
+#[test]
+fn w3c5_cache_command_overwrites_and_returns_latest_live_path() {
+    let key = format!("w3c5-cli-res-{}", uuid::Uuid::new_v4().simple());
+    let p1 = std::env::temp_dir().join(format!("{key}-one"));
+    let p2 = std::env::temp_dir().join(format!("{key}-two"));
+    std::fs::write(&p1, b"1").expect("write p1");
+    std::fs::write(&p2, b"2").expect("write p2");
+
+    cache_command(key.clone(), p1);
+    cache_command(key.clone(), p2.clone());
+    assert_eq!(cached_command(&key), Some(p2.clone()));
+
+    let _ = std::fs::remove_file(std::env::temp_dir().join(format!("{key}-one")));
+    let _ = std::fs::remove_file(&p2);
+    assert!(cached_command(&key).is_none());
+}
+
+#[cfg(unix)]
+mod unix_w3c5 {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+
+    impl RestoreEnv {
+        fn new(key: &'static str) -> Self {
+            Self {
+                key,
+                prev: std::env::var_os(key),
+            }
+        }
+    }
+
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-cli-res-w3c5-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("mkdir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).expect("write script");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        p
+    }
+
+    #[test]
+    fn w3c5_unix_login_shell_path_covers_sh_bash_timeout_and_bad_output() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let _restore_shell = RestoreEnv::new("SHELL");
+        let tmp = TempDir::new("shells");
+
+        // Non-sh branch (bash-like) parses marker from stdout.
+        let fake_bash = write_exec_script(
+            &tmp.0,
+            "fake-bash",
+            "#!/bin/sh\nprintf '\\036PATH=/opt/w3c5/bin:/usr/bin\\036\\n'\n",
+        );
+        std::env::set_var("SHELL", &fake_bash);
+        assert_eq!(
+            login_shell_path(Duration::from_secs(2)).as_deref(),
+            Some("/opt/w3c5/bin:/usr/bin")
+        );
+
+        // `sh` branch parses marker from stdout.
+        let fake_sh_dir = tmp.0.join("sh-bin");
+        std::fs::create_dir_all(&fake_sh_dir).expect("mkdir sh-bin");
+        let fake_sh = write_exec_script(
+            &fake_sh_dir,
+            "sh",
+            "#!/bin/sh\nprintf 'banner\\n\\036PATH=/usr/local/w3c5\\036\\n'\n",
+        );
+        std::env::set_var("SHELL", &fake_sh);
+        assert_eq!(
+            login_shell_path(Duration::from_secs(2)).as_deref(),
+            Some("/usr/local/w3c5")
+        );
+
+        // Missing marker returns None cleanly.
+        let no_marker = write_exec_script(&tmp.0, "no-marker", "#!/bin/sh\necho 'no path here'\n");
+        std::env::set_var("SHELL", &no_marker);
+        assert_eq!(login_shell_path(Duration::from_secs(2)), None);
+
+        // Slow shell triggers timeout kill + wait branch.
+        let slow = write_exec_script(&tmp.0, "slow-sh", "#!/bin/sh\nsleep 5\n");
+        std::env::set_var("SHELL", &slow);
+        assert_eq!(login_shell_path(Duration::from_millis(80)), None);
+    }
+
+    #[test]
+    fn w3c5_unix_find_cli_command_uncached_uses_login_shell_path_and_exec_bit() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let _restore_shell = RestoreEnv::new("SHELL");
+        let _restore_path = RestoreEnv::new("PATH");
+        let tmp = TempDir::new("path-scan");
+
+        let bin_dir = tmp.0.join("login-bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir login-bin");
+        let tool_name = format!("niko-w3c5-tool-{}", uuid::Uuid::new_v4().simple());
+        let exec_tool = write_exec_script(&bin_dir, &tool_name, "#!/bin/sh\nexit 0\n");
+
+        let noexec_name = format!("niko-w3c5-noexec-{}", uuid::Uuid::new_v4().simple());
+        let noexec_tool = bin_dir.join(&noexec_name);
+        std::fs::write(&noexec_tool, "#!/bin/sh\nexit 0\n").expect("write noexec");
+        std::fs::set_permissions(&noexec_tool, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod 644");
+
+        let shell_script = format!(
+            "#!/bin/sh\nprintf '\\036PATH={}\\036\\n'\n",
+            bin_dir.display()
+        );
+        let fake_shell = write_exec_script(&tmp.0, "path-shell", &shell_script);
+        std::env::set_var("PATH", "");
+        std::env::set_var("SHELL", &fake_shell);
+
+        let found = find_cli_command_uncached(&tool_name, &[]).expect("found via login shell");
+        assert_eq!(found, exec_tool);
+
+        let err = find_cli_command_uncached(&noexec_name, &[])
+            .expect_err("non-executable 0644 file must not match");
+        assert!(err.contains("not found on PATH"), "got: {err}");
+    }
+}

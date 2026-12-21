@@ -198,33 +198,51 @@ pub(crate) fn pdfium_candidate_paths() -> Vec<String> {
     v
 }
 
+fn bind_pdfium_with_fallback<T>(
+    candidates: &[String],
+    bind_path: &mut dyn FnMut(&str) -> Result<T, String>,
+    bind_system: &mut dyn FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    for path in candidates {
+        if let Ok(instance) = bind_path(path) {
+            log::info!("[pdfium] loaded dynamic library from {path}");
+            return Ok(instance);
+        }
+    }
+    // Last resort: let the OS dynamic loader find it.
+    bind_system().map_err(|e| {
+        format!(
+            "Failed to locate Pdfium library. Tried: {} — and the system search path. Last error: {e}",
+            if candidates.is_empty() {
+                "(no candidates)".to_string()
+            } else {
+                candidates.join(", ")
+            }
+        )
+    })
+}
+
 pub(crate) fn pdfium() -> Result<&'static pdfium_render::prelude::Pdfium, String> {
     PDFIUM
         .get_or_init(|| {
             use pdfium_render::prelude::*;
             let candidates = pdfium_candidate_paths();
-            for path in &candidates {
-                if let Ok(bindings) = Pdfium::bind_to_library(path) {
-                    log::info!("[pdfium] loaded dynamic library from {path}");
-                    return Ok(Pdfium::new(bindings));
-                }
-            }
-            // Last resort: let the OS dynamic loader find it.
-            Pdfium::bind_to_system_library()
-                .map(Pdfium::new)
-                .map_err(|e| {
-                    format!(
-                        "Failed to locate Pdfium library. Tried: {} — and the system search path. Last error: {e}",
-                        if candidates.is_empty() {
-                            "(no candidates)".to_string()
-                        } else {
-                            candidates.join(", ")
-                        }
-                    )
-                })
+            bind_pdfium_with_fallback(
+                &candidates,
+                &mut |path| {
+                    Pdfium::bind_to_library(path)
+                        .map(Pdfium::new)
+                        .map_err(|e| e.to_string())
+                },
+                &mut || {
+                    Pdfium::bind_to_system_library()
+                        .map(Pdfium::new)
+                        .map_err(|e| e.to_string())
+                },
+            )
         })
         .as_ref()
-        .map_err(|e| e.clone())
+        .map_err(Clone::clone)
 }
 
 /// Extract a PDF as markdown — text + per-page image references
@@ -316,6 +334,20 @@ pub(crate) fn extract_pdf_markdown_pure_rust(
     }
 
     let pages = parse_pure_rust_pdf_pages(path)?;
+    Ok(render_pure_pdf_pages_markdown(
+        pages,
+        media_dest_dir,
+        media_url_prefix,
+        options,
+    ))
+}
+
+fn render_pure_pdf_pages_markdown(
+    pages: Vec<PurePdfPage>,
+    media_dest_dir: Option<&Path>,
+    media_url_prefix: &str,
+    options: &crate::commands::extract_images::ExtractOptions,
+) -> String {
     let prefix = media_url_prefix.trim_end_matches('/');
     let mut out = String::new();
     let mut idx: u32 = 0;
@@ -380,7 +412,7 @@ pub(crate) fn extract_pdf_markdown_pure_rust(
         }
     }
 
-    Ok(out)
+    out
 }
 
 pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, String> {
@@ -475,6 +507,10 @@ fn parse_pdf_objects(raw: &[u8]) -> Vec<(u32, Vec<u8>)> {
 }
 
 fn extract_pdf_stream_bytes(obj_body: &[u8]) -> Option<Vec<u8>> {
+    extract_pdf_stream_bytes_with_limit(obj_body, MAX_PURE_PDF_STREAM_BYTES)
+}
+
+fn extract_pdf_stream_bytes_with_limit(obj_body: &[u8], max_bytes: u64) -> Option<Vec<u8>> {
     let s_idx = find_subslice(obj_body, b"stream")?;
     let mut data_start = s_idx + 6;
     if obj_body.get(data_start) == Some(&b'\r') && obj_body.get(data_start + 1) == Some(&b'\n') {
@@ -493,15 +529,14 @@ fn extract_pdf_stream_bytes(obj_body: &[u8]) -> Option<Vec<u8>> {
     let dict = &obj_body[..s_idx];
 
     if find_subslice(dict, b"/FlateDecode").is_some() {
-        let mut decoder = ZlibDecoder::new(slice).take(MAX_PURE_PDF_STREAM_BYTES + 1);
+        let mut decoder = ZlibDecoder::new(slice).take(max_bytes.saturating_add(1));
         let mut out = Vec::new();
-        if decoder.read_to_end(&mut out).is_ok() && (out.len() as u64) <= MAX_PURE_PDF_STREAM_BYTES
-        {
+        if decoder.read_to_end(&mut out).is_ok() && (out.len() as u64) <= max_bytes {
             return Some(out);
         }
         return None;
     }
-    if (slice.len() as u64) > MAX_PURE_PDF_STREAM_BYTES {
+    if (slice.len() as u64) > max_bytes {
         return None;
     }
     Some(slice.to_vec())
@@ -600,3 +635,7 @@ fn extract_pdf_content_stream_text(stream: &[u8]) -> String {
 #[cfg(test)]
 #[path = "fs_pdf_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fs_pdf_w3c5_tests.rs"]
+mod w3c5_tests;

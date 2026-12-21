@@ -58,6 +58,12 @@ fn extract_panic_payload(payload: &(dyn Any + Send)) -> String {
     }
 }
 
+fn format_panic_location(location: Option<&std::panic::Location<'_>>) -> String {
+    location
+        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+        .unwrap_or_else(|| "<unknown>".to_string())
+}
+
 /// Installs an idempotent global panic hook that logs redacted panic details +
 /// bounded backtrace via `log::error!` and chains the previous panic hook.
 pub fn install_global_panic_hook() {
@@ -66,10 +72,7 @@ pub fn install_global_panic_hook() {
         std::panic::set_hook(Box::new(move |info| {
             let raw_msg = extract_panic_payload(info.payload());
             let safe_msg = crate::commands::antigravity_acp::redact_sensitive_text(&raw_msg);
-            let location = info
-                .location()
-                .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
-                .unwrap_or_else(|| "<unknown>".to_string());
+            let location = format_panic_location(info.location());
             let bt_raw = Backtrace::capture().to_string();
             let bt_safe = crate::commands::antigravity_acp::redact_sensitive_text(&bt_raw);
             let bt_bounded = truncate_utf8_bytes(&bt_safe, MAX_BACKTRACE_BYTES);
@@ -108,13 +111,17 @@ where
     }
 }
 
+fn format_blocking_join_err(label: &str, err: &dyn std::fmt::Display) -> String {
+    format!("Task join error in {label}: {err}")
+}
+
 fn map_blocking_join_result<T, E: std::fmt::Display>(
     label: &str,
     res: Result<Result<T, String>, E>,
 ) -> Result<T, String> {
     match res {
         Ok(r) => r,
-        Err(e) => Err(format!("Task join error in {label}: {e}")),
+        Err(e) => Err(format_blocking_join_err(label, &e)),
     }
 }
 
@@ -275,3 +282,7 @@ mod tests {
         assert!(err.contains("Task join error in aborted_cmd"), "got: {err}");
     }
 }
+
+#[cfg(test)]
+#[path = "panic_guard_w3c5_tests.rs"]
+mod w3c5_tests;
