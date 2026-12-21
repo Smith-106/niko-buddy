@@ -306,17 +306,15 @@ fn read_status_bytes_and_mtime(path: &Path) -> std::io::Result<(Vec<u8>, i64)> {
 /// - 其他 I/O 错误（如 Windows 共享锁/权限拒访）：保留 `last_content` 并记告警，返回 `RetryNeeded`；
 /// - `emit_fn` 失败：不推进 `last_content` 并记告警，返回 `RetryNeeded`；
 /// - `emit_fn` 返回 `Ok(())` 后才推进 `last_content = Some(current)`。
-fn sync_status_with_meta<R, E>(
+type ReadStatusMetaFn<'a> = dyn FnMut(&Path) -> std::io::Result<(Vec<u8>, i64)> + 'a;
+
+fn sync_status_with_meta(
     novel_dir: &Path,
     status_path: &Path,
     last_content: &mut Option<Vec<u8>>,
-    read_fn: R,
-    emit_fn: E,
-) -> StatusSyncOutcome
-where
-    R: FnOnce(&Path) -> std::io::Result<(Vec<u8>, i64)>,
-    E: FnOnce(NovelStatusChangedPayload) -> Result<(), String>,
-{
+    read_fn: &mut ReadStatusMetaFn<'_>,
+    emit_fn: &mut dyn FnMut(NovelStatusChangedPayload) -> Result<(), String>,
+) -> StatusSyncOutcome {
     let (current, mtime) = match read_fn(status_path) {
         Ok(pair) => pair,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -360,12 +358,14 @@ where
     R: FnOnce(&Path) -> std::io::Result<Vec<u8>>,
     E: FnOnce(NovelStatusChangedPayload) -> Result<(), String>,
 {
+    let mut read_once = Some(read_fn);
+    let mut emit_once = Some(emit_fn);
     sync_status_with_meta(
         novel_dir,
         status_path,
         last_content,
-        |p| read_fn(p).map(|bytes| (bytes, 0)),
-        emit_fn,
+        &mut |p| read_once.take().expect("read_fn called once")(p).map(|bytes| (bytes, 0)),
+        &mut |payload| emit_once.take().expect("emit_fn called once")(payload),
     )
 }
 
@@ -381,11 +381,15 @@ fn emit_if_changed<R: tauri::Runtime>(
         novel_dir,
         status_path,
         last_content,
-        read_status_bytes_and_mtime,
-        |payload| app.emit(EVENT_STATUS_CHANGED, payload).ctx_str(),
+        &mut read_status_bytes_and_mtime,
+        &mut |payload| app.emit(EVENT_STATUS_CHANGED, payload).ctx_str(),
     )
 }
 
 #[cfg(test)]
 #[path = "status_watcher_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "status_watcher_w3b_tests.rs"]
+mod w3b_tests;

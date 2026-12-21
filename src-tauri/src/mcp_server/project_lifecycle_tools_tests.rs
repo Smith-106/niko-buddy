@@ -217,20 +217,20 @@ async fn create_open_switch_lifecycle_binds_and_rebinds_session_and_rolls_back_o
             "parentDir": nested_parent.to_string_lossy()
         }),
         None,
-        || Ok(()),
-        move |query| {
+        Box::new(|| Ok(())),
+        Box::new(move |query| {
             let params = query.params.as_ref().expect("project-activate params");
             let path = params["path"].as_str().unwrap().to_string();
             let name = params["name"].as_str().unwrap().to_string();
             q1.lock().unwrap().push(query);
-            async move {
+            Box::pin(async move {
                 Ok(json!({
                     "projectPath": path,
                     "projectName": name,
                     "mode": "create",
                 }))
-            }
-        },
+            })
+        }),
     )
     .await
     .expect("project.create should succeed");
@@ -253,8 +253,8 @@ async fn create_open_switch_lifecycle_binds_and_rebinds_session_and_rolls_back_o
             "parentDir": trusted_root.to_string_lossy()
         }),
         None,
-        || Ok(()),
-        |_| async { Err(ToolError::internal("bridge timeout")) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Err(ToolError::internal("bridge timeout")) })),
     )
     .await
     .expect_err("bridge failure must propagate error");
@@ -273,19 +273,19 @@ async fn create_open_switch_lifecycle_binds_and_rebinds_session_and_rolls_back_o
         &json!({ "path": beta_dir.to_string_lossy() }),
         "switch",
         None,
-        || Ok(()),
-        |query| {
+        Box::new(|| Ok(())),
+        Box::new(|query| {
             let params = query.params.as_ref().expect("project-activate params");
             let path = params["path"].as_str().unwrap().to_string();
             let mode = params["mode"].as_str().unwrap().to_string();
-            async move {
+            Box::pin(async move {
                 Ok(json!({
                     "projectPath": path,
                     "projectName": "BookBeta",
                     "mode": mode,
                 }))
-            }
-        },
+            })
+        }),
     )
     .await
     .expect("project.switch should succeed");
@@ -307,8 +307,8 @@ async fn create_open_switch_lifecycle_binds_and_rebinds_session_and_rolls_back_o
         &json!({ "path": empty_dir.to_string_lossy() }),
         "open",
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .expect_err("non-project dir must fail");
@@ -360,8 +360,8 @@ async fn def_w2_025_rejects_missing_null_or_non_string_activation_project_path_w
             &json!({ "path": proj_dir.to_string_lossy() }),
             "open",
             None,
-            || Ok(()),
-            move |_| async move { Ok(payload_clone) },
+            Box::new(|| Ok(())),
+            Box::new(move |_| Box::pin(async move { Ok(payload_clone) })),
         )
         .await
         .expect_err(&format!(
@@ -465,8 +465,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &ctx,
         &json!({ "name": "B1", "parentDir": untrusted.to_string_lossy() }),
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -477,8 +477,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &ctx,
         &json!({ "name": "B1", "parentDir": regular_file.to_string_lossy() }),
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -489,8 +489,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &ctx,
         &json!({ "name": "BReady", "parentDir": trusted.to_string_lossy() }),
         None,
-        || Err(ToolError::internal("app not ready")),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Err(ToolError::internal("app not ready"))),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -503,8 +503,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &ctx,
         &json!({ "name": "DupBook", "parentDir": trusted.to_string_lossy() }),
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -516,8 +516,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &json!({ "path": trusted.join("does-not-exist").to_string_lossy() }),
         "open",
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -529,8 +529,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &json!({ "path": regular_file.to_string_lossy() }),
         "open",
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -544,8 +544,8 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         &json!({ "path": existing_proj.to_string_lossy() }),
         "open",
         None,
-        || Err(ToolError::internal("not ready")),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Err(ToolError::internal("not ready"))),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -607,8 +607,8 @@ async fn wave3b_project_lifecycle_extra_validation_and_missing_parent_edges() {
         &ctx,
         &json!({ "name": "NewBook", "parentDir": "relative/dir" }),
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -619,8 +619,8 @@ async fn wave3b_project_lifecycle_extra_validation_and_missing_parent_edges() {
         &json!({ "path": "relative/proj" }),
         "open",
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -633,8 +633,8 @@ async fn wave3b_project_lifecycle_extra_validation_and_missing_parent_edges() {
         &ctx,
         &json!({ "name": "NestedBook", "parentDir": nested_missing.to_string_lossy() }),
         None,
-        || Err(ToolError::internal("stop-before-disk")),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Err(ToolError::internal("stop-before-disk"))),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -670,8 +670,8 @@ async fn wave3b_unix_project_lifecycle_rejects_symlink_paths() {
         &ctx,
         &json!({ "name": "EscapeBook", "parentDir": sym_dir.to_string_lossy() }),
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
@@ -682,10 +682,132 @@ async fn wave3b_unix_project_lifecycle_rejects_symlink_paths() {
         &json!({ "path": sym_dir.to_string_lossy() }),
         "switch",
         None,
-        || Ok(()),
-        |_| async { Ok(json!({})) },
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
     )
     .await
     .unwrap_err();
     assert_eq!(err_open.code, PERMISSION_DENIED);
+}
+
+#[tokio::test]
+async fn w3b_project_lifecycle_extra_error_paths() {
+    let tmp = TempDir::new("w3b-extra-err");
+    let trusted = tmp.path.join("ws");
+    let outside = tmp.path.join("outside");
+    let existing = trusted.join("ExistBook");
+    std::fs::create_dir_all(&trusted).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(existing.join("QM")).unwrap();
+    std::fs::write(existing.join("schema.md"), "# schema").unwrap();
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory());
+    store.add_root(&trusted.to_string_lossy()).unwrap();
+    let sessions = Arc::new(SessionRegistry::new());
+    let sid = sessions.create(SessionScope::Project);
+    let ctx = ToolContext::for_test().for_caller_with_request_context(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        Some(sid),
+        Some(sessions),
+        Some(store),
+    );
+
+    // 1. execute_create_with: non-object args & missing parentDir
+    let err_non_obj = execute_create_with(
+        &ctx,
+        &json!("bad"),
+        None,
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_non_obj.code, INVALID_PARAMS);
+
+    let err_missing_parent = execute_create_with(
+        &ctx,
+        &json!({ "name": "B" }),
+        None,
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_missing_parent.code, INVALID_PARAMS);
+
+    // 2. execute_create_with: candidate_target is symlink / junction inside trusted parentDir
+    let linked_target = trusted.join("LinkBook");
+    #[cfg(windows)]
+    let linked_ok = create_dir_junction(&linked_target, &outside);
+    #[cfg(unix)]
+    let linked_ok = std::os::unix::fs::symlink(&outside, &linked_target).is_ok();
+    assert!(linked_ok, "test requires symlink/junction");
+
+    let err_linked = execute_create_with(
+        &ctx,
+        &json!({ "name": "LinkBook", "parentDir": trusted.to_string_lossy() }),
+        None,
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_linked.code, PERMISSION_DENIED);
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&linked_target);
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&linked_target);
+
+    // 3. execute_create_with: activate returns mismatched projectPath
+    let wrong_path = trusted.join("WrongBook").to_string_lossy().to_string();
+    let err_mismatch = execute_create_with(
+        &ctx,
+        &json!({ "name": "NewBook", "parentDir": trusted.to_string_lossy() }),
+        None,
+        Box::new(|| Ok(())),
+        Box::new(move |_| {
+            let wrong = wrong_path.clone();
+            Box::pin(async move { Ok(json!({ "projectPath": wrong })) })
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err_mismatch.code,
+        crate::mcp_server::protocol::INTERNAL_ERROR
+    );
+
+    // 4. execute_open_or_switch_with: bare ctx without trusted store
+    let err_no_store = execute_open_or_switch_with(
+        &ToolContext::for_test(),
+        &json!({ "path": existing.to_string_lossy() }),
+        "open",
+        None,
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Ok(json!({})) })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err_no_store.code,
+        crate::mcp_server::protocol::INTERNAL_ERROR
+    );
+
+    // 5. execute_open_or_switch_with: activate error on existing project dir
+    let err_activate = execute_open_or_switch_with(
+        &ctx,
+        &json!({ "path": existing.to_string_lossy() }),
+        "open",
+        None,
+        Box::new(|| Ok(())),
+        Box::new(|_| Box::pin(async { Err(ToolError::internal("activate boom")) })),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err_activate.code,
+        crate::mcp_server::protocol::INTERNAL_ERROR
+    );
+    assert!(err_activate.message.contains("activate boom"));
 }

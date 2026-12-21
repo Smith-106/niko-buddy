@@ -337,3 +337,7 @@ pub(crate) async fn prompt_on_container<M: McpAttachmentSource>(
 
     Ok(parse_prompt_result(raw_result))
 }
+
+#[cfg(test)]
+#[path = "antigravity_acp_prompt_w3b_tests.rs"]
+mod w3b_tests;

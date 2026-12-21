@@ -30,10 +30,8 @@ static APP_WRITE_IGNORES: OnceLock<Mutex<BTreeMap<String, i64>>> = OnceLock::new
 pub fn mark_app_write_path(path: &Path) {
     let key = path_key(path);
     let now = now_ms();
-    let mut ignores = APP_WRITE_IGNORES
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ignores =
+        crate::err_ctx::lock_recover(APP_WRITE_IGNORES.get_or_init(|| Mutex::new(BTreeMap::new())));
     ignores.retain(|_, expires_at| *expires_at > now);
     ignores.insert(key, now + APP_WRITE_IGNORE_MS);
 }
@@ -241,10 +239,8 @@ pub(super) fn write_queue(root: &Path, queue: &FileChangeQueue) -> Result<(), St
 
 pub(super) fn queue_lock_for(root: &Path) -> Arc<Mutex<()>> {
     let key = path_key(root);
-    let mut locks = QUEUE_LOCKS
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut locks =
+        crate::err_ctx::lock_recover(QUEUE_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new())));
     locks
         .entry(key)
         .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -256,17 +252,15 @@ pub(super) fn with_queue_lock<T>(
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     let lock = queue_lock_for(root);
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = crate::err_ctx::lock_recover(&lock);
     f()
 }
 
 pub(super) fn is_app_write_ignored(path: &Path) -> bool {
     let key = path_key(path);
     let now = now_ms();
-    let mut ignores = APP_WRITE_IGNORES
-        .get_or_init(|| Mutex::new(BTreeMap::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ignores =
+        crate::err_ctx::lock_recover(APP_WRITE_IGNORES.get_or_init(|| Mutex::new(BTreeMap::new())));
     ignores.retain(|_, expires_at| *expires_at > now);
     ignores
         .keys()
@@ -612,3 +606,7 @@ mod w30_coverage_tests {
         assert_ne!(resolved.hash, initial_meta.hash);
     }
 }
+
+#[cfg(test)]
+#[path = "file_sync_store_w3b_tests.rs"]
+mod w3b_tests;

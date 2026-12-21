@@ -1108,3 +1108,184 @@ async fn tools_shared_coverage_via_registry_and_context() {
         .expect("subplot.upsert")
         .is_err());
 }
+
+// ── 6. Wave 3B: headless 启动、mock emitter 往返、锁屏拒绝与 Vault 错误透传 ──
+
+struct FailingVault;
+
+impl VaultBackend for FailingVault {
+    fn set(&self, _service: &str, _account: &str, _secret: &str) -> Result<(), String> {
+        Err("vault set boom".to_string())
+    }
+
+    fn get(&self, _service: &str, _account: &str) -> Result<Option<String>, String> {
+        Err("vault get boom".to_string())
+    }
+
+    fn delete(&self, _service: &str, _account: &str) -> Result<bool, String> {
+        Err("vault delete boom".to_string())
+    }
+}
+
+struct FailingVaultGuard;
+
+impl FailingVaultGuard {
+    fn install() -> Self {
+        crate::credential_vault::__set_test_backend(Some(
+            Arc::new(FailingVault) as Arc<dyn VaultBackend>
+        ));
+        Self
+    }
+}
+
+impl Drop for FailingVaultGuard {
+    fn drop(&mut self) {
+        crate::credential_vault::__set_test_backend(None);
+    }
+}
+
+#[tokio::test]
+async fn mcp_server_start_headless_for_test_and_start_mock_emitter_roundtrip() {
+    let headless = start_headless_for_test(test_tokens("headless"), session::SessionScope::Read)
+        .await
+        .expect("headless start");
+    assert!(headless.port > 0);
+    headless.stop();
+
+    let (app, _win) = build_mcp_mock_app(Duration::from_secs(2));
+    let app_for_listen = app.handle().clone();
+    let listener_id = app.listen(REQUEST_EVENT, move |ev| {
+        if let Ok(payload) = serde_json::from_str::<Value>(ev.payload()) {
+            if let Some(id) = payload["id"].as_str() {
+                app_for_listen.state::<StateBridgeState>().resolve(
+                    id,
+                    BridgeOutcome {
+                        ok: true,
+                        value: Some(json!({ "echo": 1 })),
+                        error: None,
+                    },
+                );
+            }
+        }
+    });
+
+    let server = start(
+        app.handle().clone(),
+        app.state::<StateBridgeState>().inner().clone(),
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>()
+            .inner()
+            .clone(),
+        0,
+        test_tokens("mock-start"),
+        session::SessionScope::Read,
+    )
+    .await
+    .expect("mock start");
+    let resp = server
+        .state
+        .ctx
+        .bridge_query(StateQuery::new("ping"))
+        .await
+        .expect("bridge ping ok");
+    assert_eq!(resp["echo"], 1);
+    app.unlisten(listener_id);
+    server.stop();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn mcp_server_commands_reject_when_app_is_locked() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let (app, _win) = build_mcp_mock_app(Duration::from_secs(1));
+
+    assert!(mcp_server_start(
+        app.handle().clone(),
+        app.state::<McpServerHandle>(),
+        app.state::<StateBridgeState>(),
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+        None,
+    )
+    .await
+    .is_err());
+    assert!(
+        mcp_session_grant_full(app.state::<McpServerHandle>(), "sid".to_string())
+            .await
+            .is_err()
+    );
+    assert!(
+        mcp_session_revoke_full(app.state::<McpServerHandle>(), "sid".to_string())
+            .await
+            .is_err()
+    );
+    assert!(
+        mcp_session_grant_auto(app.state::<McpServerHandle>(), "sid".to_string())
+            .await
+            .is_err()
+    );
+    assert!(
+        mcp_session_revoke_auto(app.state::<McpServerHandle>(), "sid".to_string())
+            .await
+            .is_err()
+    );
+    assert!(mcp_server_stop(app.state::<McpServerHandle>())
+        .await
+        .is_err());
+    assert!(mcp_server_status(app.state::<McpServerHandle>())
+        .await
+        .is_err());
+    assert!(mcp_server_token_status().await.is_err());
+    assert!(
+        mcp_server_write_antigravity_config(app.state::<McpServerHandle>(), None, None,)
+            .await
+            .is_err()
+    );
+    assert!(mcp_server_rotate_token(
+        app.handle().clone(),
+        app.state::<McpServerHandle>(),
+        app.state::<StateBridgeState>(),
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+    )
+    .await
+    .is_err());
+    assert!(trusted_workspace_roots_get(
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+    )
+    .await
+    .is_err());
+    assert!(trusted_workspace_roots_add(
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+        "/tmp".to_string(),
+    )
+    .await
+    .is_err());
+    assert!(trusted_workspace_roots_remove(
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+        "/tmp".to_string(),
+    )
+    .await
+    .is_err());
+    assert!(trusted_workspace_is_trusted(
+        app.state::<Arc<trusted_workspaces::TrustedWorkspacesStore>>(),
+        "/tmp".to_string(),
+    )
+    .await
+    .is_err());
+}
+
+#[test]
+fn mcp_server_commands_propagate_vault_errors() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let vault_stub = VaultStubGuard::install();
+    let _home = EnvHomeGuard::with_temp_home("vault-err");
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    invoke_ipc_json(&win, "mcp_server_start", json!({})).expect("start server");
+    drop(vault_stub);
+    let _fail_vault = FailingVaultGuard::install();
+
+    assert!(invoke_ipc_json(&win, "mcp_server_write_antigravity_config", json!({})).is_err());
+    assert!(invoke_ipc_json(&win, "mcp_server_rotate_token", json!({})).is_err());
+}

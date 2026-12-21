@@ -11,7 +11,6 @@
 //! - 通过状态桥 `project-activate` 异步等待前端完成 `hydrateProjectOnOpen`，校验回传路径一致后，
 //!   再原子更新 `SessionInfo.bound_project_path` 并单调递增 `project_generation`。
 
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -150,7 +149,7 @@ async fn validate_activation_response_path_async(
         paths_refer_to_same_project(&reported_for_check, &expected_for_check)
     })
     .await
-    .map_err(|e| ToolError::internal(format!("UI 侧激活响应路径校验后台任务异常: {e}")))?;
+    .tool_internal("UI 侧激活响应路径校验后台任务异常")?;
     if !same {
         return Err(ToolError::internal(format!(
             "UI 侧激活返回的项目路径 '{}' 与请求路径 '{}' 不一致，已中止会话绑定",
@@ -160,18 +159,17 @@ async fn validate_activation_response_path_async(
     Ok(())
 }
 
-async fn execute_create_with<F, Fut, R>(
+type ReadyFn<'a> = Box<dyn FnOnce() -> Result<(), ToolError> + Send + 'a>;
+type ActivateFuture<'a> = ToolFuture<'a, Result<Value, ToolError>>;
+type ActivateFn<'a> = Box<dyn FnOnce(StateQuery) -> ActivateFuture<'a> + Send + 'a>;
+
+async fn execute_create_with(
     ctx: &ToolContext,
     args: &Value,
     app_handle: Option<AppHandle>,
-    ensure_ready: R,
-    activate: F,
-) -> Result<Value, ToolError>
-where
-    R: FnOnce() -> Result<(), ToolError>,
-    F: FnOnce(StateQuery) -> Fut,
-    Fut: Future<Output = Result<Value, ToolError>>,
-{
+    ensure_ready: ReadyFn<'_>,
+    activate: ActivateFn<'_>,
+) -> Result<Value, ToolError> {
     let map = require_object_with_allowed_keys(args, CREATE_ALLOWED_KEYS)?;
     let name = validate_project_name(require_non_empty_str(map, "name")?)?;
     let parent_raw = require_non_empty_str(map, "parentDir")?;
@@ -214,7 +212,7 @@ where
         Ok(normalized_parent)
     })
     .await
-    .map_err(|e| ToolError::internal(format!("project.create 路径安全校验后台任务失败: {e}")))??;
+    .tool_internal("project.create 路径安全校验后台任务失败")??;
 
     ensure_ready()?;
 
@@ -228,13 +226,12 @@ where
             parent_for_blocking,
         )
         .map_err(map_project_command_error)?;
-        let canonical_project_path = clean_existing_dir_forward(&project.path).map_err(|e| {
-            ToolError::internal(format!("project.create 完成后路径规范化校验失败: {e}"))
-        })?;
+        let canonical_project_path = clean_existing_dir_forward(&project.path)
+            .tool_internal("project.create 完成后路径规范化校验失败")?;
         Ok::<_, ToolError>((project, canonical_project_path))
     })
     .await
-    .map_err(|e| ToolError::internal(format!("project.create 后台任务执行失败: {e}")))??;
+    .tool_internal("project.create 后台任务执行失败")??;
 
     let bridge_data = activate(StateQuery::new("project-activate").with_params(json!({
         "path": canonical_project_path,
@@ -257,19 +254,14 @@ where
     }))
 }
 
-async fn execute_open_or_switch_with<F, Fut, R>(
+async fn execute_open_or_switch_with(
     ctx: &ToolContext,
     args: &Value,
     mode: &'static str,
     app_handle: Option<AppHandle>,
-    ensure_ready: R,
-    activate: F,
-) -> Result<Value, ToolError>
-where
-    R: FnOnce() -> Result<(), ToolError>,
-    F: FnOnce(StateQuery) -> Fut,
-    Fut: Future<Output = Result<Value, ToolError>>,
-{
+    ensure_ready: ReadyFn<'_>,
+    activate: ActivateFn<'_>,
+) -> Result<Value, ToolError> {
     let map = require_object_with_allowed_keys(args, PATH_ALLOWED_KEYS)?;
     let raw_path = require_non_empty_str(map, "path")?;
 
@@ -386,8 +378,8 @@ impl super::registry::McpTool for ProjectCreateTool {
                 ctx,
                 args,
                 ctx.clone_app(),
-                || ctx.ensure_app_ready(),
-                |query| ctx.bridge_query(query),
+                Box::new(|| ctx.ensure_app_ready()),
+                Box::new(|query| Box::pin(ctx.bridge_query(query))),
             )
             .await
         })
@@ -434,8 +426,8 @@ impl super::registry::McpTool for ProjectOpenTool {
                 args,
                 "open",
                 ctx.clone_app(),
-                || ctx.ensure_app_ready(),
-                |query| ctx.bridge_query(query),
+                Box::new(|| ctx.ensure_app_ready()),
+                Box::new(|query| Box::pin(ctx.bridge_query(query))),
             )
             .await
         })
@@ -482,8 +474,8 @@ impl super::registry::McpTool for ProjectSwitchTool {
                 args,
                 "switch",
                 ctx.clone_app(),
-                || ctx.ensure_app_ready(),
-                |query| ctx.bridge_query(query),
+                Box::new(|| ctx.ensure_app_ready()),
+                Box::new(|query| Box::pin(ctx.bridge_query(query))),
             )
             .await
         })

@@ -361,3 +361,7 @@ pub struct SyncConflict {
     /// 默认裁决恒为 `keep_both`（MUST NOT 静默覆盖）。
     pub default_resolution: String,
 }
+
+#[cfg(test)]
+#[path = "sync_target_decision_config_w3b_tests.rs"]
+mod w3b_tests;

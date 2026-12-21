@@ -501,14 +501,18 @@ where
     serde_json::from_str(&text).map_err(|e| format!("Failed to parse '{}': {e}", path.display()))
 }
 
-pub(crate) fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
+fn write_json_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
     }
+    crate::commands::fs_atomic_batch::write_atomic_physical_bytes(path, bytes)
+}
+
+pub(crate) fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
     let text =
         serde_json::to_string_pretty(value).map_err(|e| format!("JSON encode failed: {e}"))?;
-    crate::commands::fs_atomic_batch::write_atomic_physical_bytes(&path, text.as_bytes())
+    write_json_bytes(&path, text.as_bytes())
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -653,3 +657,7 @@ mod tests {
         assert!(should_watch_rel("schema.md", &rules));
     }
 }
+
+#[cfg(test)]
+#[path = "file_sync_watch_w3b_tests.rs"]
+mod w3b_tests;

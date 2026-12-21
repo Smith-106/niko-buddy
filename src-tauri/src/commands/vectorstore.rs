@@ -118,3 +118,7 @@ pub async fn vector_trigger_idle_compaction(
     })
     .await
 }
+
+#[cfg(test)]
+#[path = "vectorstore_facade_w3b_tests.rs"]
+mod w3b_tests;

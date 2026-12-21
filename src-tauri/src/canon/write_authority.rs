@@ -1046,3 +1046,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "write_authority_w3b_tests.rs"]
+mod w3b_tests;

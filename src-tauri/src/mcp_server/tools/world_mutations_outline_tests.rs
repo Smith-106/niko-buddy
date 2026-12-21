@@ -203,3 +203,61 @@ fn coverage_outline_and_director_query_validation_errors() {
     assert!(build_director_commit_phase_query(&json!({ "idea": { "genre": 1 } })).is_err());
     assert!(build_director_commit_phase_query(&json!({ "idea": { "coreConflict": 1 } })).is_err());
 }
+
+#[tokio::test]
+async fn w3b_outline_extra_validation_and_bridge_errors() {
+    let fail_ctx = wm_mock_bridge_ctx(|_, _| Err("bridge fail".to_string()));
+    assert!(build_director_advance_params(&json!({ "maxPhases": "bad" })).is_err());
+    assert!(build_director_advance_params(&json!({ "targetVolumes": "bad" })).is_err());
+
+    assert!(OutlineGenerateTool
+        .call(&fail_ctx, &json!({ "prompt": "epic" }))
+        .await
+        .is_err());
+    for args in [
+        json!({ "name": "Lin", "desire": "win", "flaw": "pride" }),
+        json!({ "name": "Lin", "role": "protagonist", "flaw": "pride" }),
+        json!({ "name": "Lin", "role": "protagonist", "desire": "win" }),
+        json!({ "name": "Lin", "role": "protagonist", "desire": "win", "flaw": "pride" }),
+    ] {
+        assert!(
+            CharacterUpsertTool.call(&fail_ctx, &args).await.is_err(),
+            "char: {args}"
+        );
+    }
+
+    for args in [
+        json!({ "worldType": "   " }),
+        json!({ "mode": "invalid" }),
+        json!({ "layers": { "axioms": [123] } }),
+        json!({ "layers": { "axioms": null } }),
+        json!({ "crossRefs": [{ "from": "axioms" }] }),
+        json!({ "crossRefs": [{ "to": "history", "term": "t" }] }),
+        json!({ "crossRefs": [{ "from": "axioms", "term": "t" }] }),
+        json!({ "crossRefs": [{ "from": "axioms", "to": "history", "term": "   " }] }),
+        json!({ "deriveFromEntities": "yes" }),
+        json!({ "fillMissingRequired": "yes" }),
+        json!({ "fillMissingRequired": false }),
+    ] {
+        assert!(
+            build_director_upsert_world_query(&args).is_err(),
+            "world: {args}"
+        );
+    }
+
+    for args in [
+        json!({ "bogus": 1 }),
+        json!({ "idea": { "bogus": 1 } }),
+        json!({ "idea": { "genre": "   " } }),
+        json!({ "idea": { "coreConflict": "   " } }),
+        json!({ "retryIfFailed": "yes" }),
+        json!({ "persistOnBlocked": "yes" }),
+    ] {
+        assert!(
+            build_director_commit_phase_query(&args).is_err(),
+            "commit: {args}"
+        );
+    }
+    let empty_idea = build_director_commit_phase_query(&json!({ "idea": {} })).unwrap();
+    assert!(empty_idea.params.unwrap().get("idea").is_none());
+}

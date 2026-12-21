@@ -411,3 +411,61 @@ fn coverage_draft_patch_and_record_review_validation_errors() {
     }))
     .is_err());
 }
+
+#[tokio::test]
+async fn w3b_pipeline_write_extra_error_paths() {
+    let fail_ctx = mock_bridge_ctx(|_, _| Err("bridge fail".to_string()));
+    assert_eq!(
+        PipelineRunChapterTool
+            .call(&fail_ctx, &json!({ "userRequest": "go" }))
+            .await
+            .unwrap_err()
+            .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        PipelineStatusTool
+            .call(&fail_ctx, &json!({ "taskId": "t-1" }))
+            .await
+            .unwrap_err()
+            .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        GateRunTool
+            .call(&fail_ctx, &json!({ "taskId": "t-1" }))
+            .await
+            .unwrap_err()
+            .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        ChapterWriteTool
+            .call(&fail_ctx, &json!({ "chapterName": "ch1", "content": "c" }))
+            .await
+            .unwrap_err()
+            .code,
+        INTERNAL_ERROR
+    );
+
+    let sha = "c".repeat(64);
+    for args in [
+        json!({ "draftId": "bad id!", "expectedSha256": sha, "edits": [{ "find": "a", "replace": "b" }] }),
+        json!({ "draftId": "d", "expectedSha256": sha, "edits": [{ "find": "a" }] }),
+        json!({ "draftId": "d", "expectedSha256": sha, "edits": [{ "startLine": 1, "endLine": 2 }] }),
+        json!({ "draftId": "d", "expectedSha256": sha, "edits": [{ "endLine": 2, "replacement": "x" }] }),
+        json!({ "draftId": "d", "expectedSha256": sha, "edits": [{ "startLine": 1, "replacement": "x" }] }),
+    ] {
+        assert!(
+            build_draft_patch_query(&args).is_err(),
+            "expected err for {args}"
+        );
+    }
+
+    assert!(build_draft_record_review_query(&json!({
+        "draftId": "bad id!",
+        "expectedSha256": sha,
+        "gates": { "consistency": "pass", "anti_ai": "pass" }
+    }))
+    .is_err());
+}

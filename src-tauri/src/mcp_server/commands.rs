@@ -269,30 +269,34 @@ pub async fn mcp_server_write_antigravity_config(
     let write_dual = dual_profile.unwrap_or(false);
     crate::panic_guard::run_guarded_async("mcp_server_write_antigravity_config", async move {
         crate::app_lock::require_unlocked_async().await?;
-        write_antigravity_config_with_handle(&handle, profile, move |port, parsed_profile| {
-            crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
-                let home = crate::commands::local_cli_config::resolve_home_dir()
-                    .ok_or_msg("Unable to resolve user home directory")?;
-                let config_path = home.join(".gemini").join("config").join("mcp_config.json");
-                let (tokens, _migrated) = auth::ensure_profile_tokens()?;
-                if write_dual {
-                    write_dual_profile_antigravity_mcp_config_to_path(
-                        &home,
-                        &config_path,
-                        port,
-                        &tokens,
-                    )
-                } else {
-                    write_antigravity_mcp_config_to_path(
-                        &home,
-                        &config_path,
-                        port,
-                        parsed_profile,
-                        &tokens,
-                    )
-                }
-            })
-        })
+        write_antigravity_config_with_handle(
+            &handle,
+            profile,
+            Box::new(move |port, parsed_profile| {
+                crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
+                    let home = crate::commands::local_cli_config::resolve_home_dir()
+                        .ok_or_msg("Unable to resolve user home directory")?;
+                    let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+                    let (tokens, _migrated) = auth::ensure_profile_tokens()?;
+                    if write_dual {
+                        write_dual_profile_antigravity_mcp_config_to_path(
+                            &home,
+                            &config_path,
+                            port,
+                            &tokens,
+                        )
+                    } else {
+                        write_antigravity_mcp_config_to_path(
+                            &home,
+                            &config_path,
+                            port,
+                            parsed_profile,
+                            &tokens,
+                        )
+                    }
+                })
+            }),
+        )
         .await
     })
     .await

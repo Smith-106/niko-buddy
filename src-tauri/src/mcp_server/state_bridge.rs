@@ -651,3 +651,7 @@ mod tests {
         assert_eq!(bridge.pending_count(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "state_bridge_w3b_tests.rs"]
+mod w3b_tests;

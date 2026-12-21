@@ -334,3 +334,133 @@ async fn w3b_vectorstore_validation_open_errors_and_schema_checks() {
     let _ = std::fs::remove_dir_all(&blocked);
     let _ = std::fs::remove_dir_all(&bad_dir);
 }
+
+#[tokio::test]
+async fn w3b2c_vectorstore_lancedb_edge_and_error_paths() {
+    // 1. Seed a valid dim-4 table; test mismatched search dim (line 844) and empty batch delete (line 998)
+    let dir = make_temp_project("w3b2c-ops");
+    let pp = dir.to_string_lossy().into_owned();
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-keep".into(),
+        vec![chunk_input(0, "keep", vec![1.0, 0.0, 0.0, 0.0])],
+    )
+    .await
+    .unwrap();
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-stale".into(),
+        vec![chunk_input(0, "stale", vec![0.0, 1.0, 0.0, 0.0])],
+    )
+    .await
+    .unwrap();
+
+    // Dimension mismatch fails execute_cosine_vector_search_with_spec (line 844)
+    assert!(do_vector_search_chunks(pp.clone(), vec![1.0, 0.0], 2)
+        .await
+        .is_err());
+
+    // Batch delete for absent page hits total_rows_removed == 0 branch
+    let (del_absent, fail_absent) = do_vector_delete_pages_batch(&pp, &["absent".into()]).await;
+    assert_eq!(del_absent, vec!["absent".to_string()]);
+    assert!(fail_absent.is_empty());
+
+    // run_page_reconcile with prune_stale=Some(true) deletes p-stale and reports p-missing
+    let rec = run_page_reconcile(
+        pp.clone(),
+        vec!["p-keep".into(), "p-missing".into()],
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rec.deleted_pages, vec!["p-stale".to_string()]);
+    assert_eq!(rec.missing_pages, vec!["p-missing".to_string()]);
+    assert!(rec.drifted >= 1);
+    assert!(wait_for_chunk_compaction_idle(&pp, Duration::from_secs(5)).await);
+
+    // 2. Non-finite _distance (NaN vector) row is skipped cleanly (lines 886-891)
+    let nan_dir = make_temp_project("w3b2c-nan");
+    let nan_pp = nan_dir.to_string_lossy().into_owned();
+    let db = super::super::vectorstore_ann::get_or_connect_db(&nan_pp)
+        .await
+        .unwrap();
+    let vec_field = Arc::new(Field::new("item", DataType::Float32, true));
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("chunk_id", DataType::Utf8, false),
+        Field::new("page_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::UInt32, false),
+        Field::new("chunk_text", DataType::Utf8, false),
+        Field::new("heading_path", DataType::Utf8, false),
+        Field::new("vector", DataType::FixedSizeList(vec_field, 2), false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(StringArray::from(vec!["p#0", "p#1"])),
+            Arc::new(StringArray::from(vec!["p", "p"])),
+            Arc::new(UInt32Array::from(vec![0u32, 1u32])),
+            Arc::new(StringArray::from(vec!["nan", "ok"])),
+            Arc::new(StringArray::from(vec!["# H", "# H"])),
+            Arc::new(FixedSizeListArray::from_iter_primitive::<
+                arrow_array::types::Float32Type,
+                _,
+                _,
+            >(
+                vec![
+                    Some(vec![Some(f32::NAN), Some(0.0)]),
+                    Some(vec![Some(1.0), Some(0.0)]),
+                ],
+                2,
+            )),
+        ],
+    )
+    .unwrap();
+    db.create_table(TABLE_V2, vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    super::super::vectorstore_ann::invalidate_db_conn(&nan_pp).await;
+    let hits = do_vector_search_chunks(nan_pp.clone(), vec![1.0, 0.0], 5)
+        .await
+        .unwrap();
+    assert!(hits.iter().all(|h| h.chunk_id != "p#0"));
+
+    // 3. Block .niko-buddy itself on Windows to trigger reconcile & background compact errors
+    let blocked = make_temp_project("w3b2c-blocked");
+    let bpp = blocked.to_string_lossy().into_owned();
+    std::fs::write(blocked.join(".niko-buddy"), b"not-a-dir").unwrap();
+    assert!(run_startup_reconcile(
+        bpp.clone(),
+        vec![ExpectedChunkInput {
+            page_id: "p1".into(),
+            chunk_index: 0,
+            chunk_text: "t".into(),
+            heading_path: "# H".into(),
+            embedding: vec![1.0, 0.0],
+        }],
+    )
+    .await
+    .is_err());
+    assert!(
+        run_page_reconcile(bpp.clone(), vec!["p1".into()], Some(false))
+            .await
+            .is_err()
+    );
+    maybe_trigger_after_write(&bpp, CHUNK_COMPACTION_THRESHOLD).await;
+    assert!(wait_for_chunk_compaction_idle(&bpp, Duration::from_secs(5)).await);
+
+    // 4. Blocking wiki_chunks_v2.lance path causes create_table failure (line 776)
+    let tbl_block = make_temp_project("w3b2c-tbl-block");
+    let tbpp = tbl_block.to_string_lossy().into_owned();
+    let lance_dir = tbl_block.join(".niko-buddy").join("lancedb");
+    std::fs::create_dir_all(&lance_dir).unwrap();
+    std::fs::write(lance_dir.join(format!("{TABLE_V2}.lance")), b"not-a-dir").unwrap();
+    let res_create =
+        do_vector_upsert_chunks(tbpp, "p1".into(), vec![chunk_input(0, "t", vec![1.0, 0.0])]).await;
+    assert!(res_create.is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&nan_dir);
+    let _ = std::fs::remove_dir_all(&blocked);
+    let _ = std::fs::remove_dir_all(&tbl_block);
+}

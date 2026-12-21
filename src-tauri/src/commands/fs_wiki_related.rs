@@ -435,3 +435,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+#[path = "fs_wiki_related_w3b_tests.rs"]
+mod w3b_tests;

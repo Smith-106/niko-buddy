@@ -226,6 +226,13 @@ impl ComponentRoots {
     where
         F: FnMut(&Path) -> Result<EntryProbe, String>,
     {
+        Self::from_project_with_probe_dyn(project, &mut probe)
+    }
+
+    fn from_project_with_probe_dyn(
+        project: &Path,
+        probe: &mut dyn FnMut(&Path) -> Result<EntryProbe, String>,
+    ) -> Result<Self, String> {
         // BLOCKING-R2-02 + DEF-W2-021：仅 ErrorKind::NotFound 视为缺失；非 NotFound 元数据错误 fail-closed 上抛。
         if matches!(probe(project)?, EntryProbe::Symlink) {
             return Ok(Self::empty());

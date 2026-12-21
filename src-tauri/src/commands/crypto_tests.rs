@@ -34,27 +34,27 @@ async fn cmd_returns_64_hex_and_preserves_legacy_formula() {
 #[test]
 fn def_w2_055_gui_missing_hostname_and_user_matches_terminal_via_os_fallback() {
     let terminal_host = resolve_hostname_with(
-        |key| match key {
+        &|key| match key {
             "HOSTNAME" => Some("macbook-studio.local".to_string()),
             _ => None,
         },
-        || Some("macbook-studio.local".to_string()),
+        &|| Some("macbook-studio.local".to_string()),
     );
     let terminal_user = resolve_username_with(
-        |key| match key {
+        &|key| match key {
             "USER" => Some("alice".to_string()),
             _ => None,
         },
-        || Some("alice".to_string()),
+        &|| Some("alice".to_string()),
     );
 
-    let gui_host = resolve_hostname_with(|_| None, || Some("macbook-studio.local".to_string()));
+    let gui_host = resolve_hostname_with(&|_| None, &|| Some("macbook-studio.local".to_string()));
     let gui_user = resolve_username_with(
-        |key| match key {
+        &|key| match key {
             "HOME" => Some("/Users/alice/".to_string()),
             _ => None,
         },
-        || None,
+        &|| None,
     );
 
     assert_eq!(gui_host, terminal_host);
@@ -72,22 +72,22 @@ fn def_w2_055_gui_missing_hostname_and_user_matches_terminal_via_os_fallback() {
 #[test]
 fn def_w2_055_empty_env_and_domain_prefixed_whoami_resolve_cleanly() {
     let host = resolve_hostname_with(
-        |key| match key {
+        &|key| match key {
             "COMPUTERNAME" => Some("   ".to_string()),
             "HOSTNAME" => Some("".to_string()),
             _ => None,
         },
-        || Some("linux-workstation".to_string()),
+        &|| Some("linux-workstation".to_string()),
     );
     assert_eq!(host, "linux-workstation");
 
     let user_from_logname = resolve_username_with(
-        |key| match key {
+        &|key| match key {
             "USER" => Some(" ".to_string()),
             "LOGNAME" => Some("bob".to_string()),
             _ => None,
         },
-        || None,
+        &|| None,
     );
     assert_eq!(user_from_logname, "bob");
 
@@ -172,20 +172,20 @@ fn load_or_create_install_salt_reports_dir_and_read_errors() {
 #[test]
 fn hostname_and_username_fallbacks_and_legacy_fingerprint() {
     // Missing env + missing OS fallback -> sentinel values.
-    assert_eq!(resolve_hostname_with(|_| None, || None), "unknown-host");
-    assert_eq!(resolve_username_with(|_| None, || None), "unknown-user");
+    assert_eq!(resolve_hostname_with(&|_| None, &|| None), "unknown-host");
+    assert_eq!(resolve_username_with(&|_| None, &|| None), "unknown-user");
 
     // USERPROFILE fallback & OS fallback paths.
     let from_profile = resolve_username_with(
-        |key| match key {
+        &|key| match key {
             "USERPROFILE" => Some("C:\\Users\\dana\\".to_string()),
             _ => None,
         },
-        || None,
+        &|| None,
     );
     assert_eq!(from_profile, "dana");
 
-    let from_os = resolve_username_with(|_| None, || Some("  eve  ".to_string()));
+    let from_os = resolve_username_with(&|_| None, &|| Some("  eve  ".to_string()));
     assert_eq!(from_os, "eve");
 
     let legacy = legacy_env_device_fingerprint();
@@ -267,4 +267,26 @@ fn get_device_key_material_v2_cmd_via_mock_ipc() {
     let km = value.as_str().expect("string key material");
     assert_eq!(km.len(), 64);
     assert!(km.chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+#[test]
+fn crypto_cmds_reject_when_app_locked() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial};
+
+    let _serial = global_test_serial();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+    rt.block_on(async {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let err_fp = get_device_fingerprint_cmd().await.unwrap_err();
+        assert!(err_fp.contains("[app_lock]"), "got: {err_fp}");
+
+        let (app, _win) = build_mock_app(|b| b);
+        let err_v2 = get_device_key_material_v2_cmd(app.handle().clone())
+            .await
+            .unwrap_err();
+        assert!(err_v2.contains("[app_lock]"), "got: {err_v2}");
+    });
 }

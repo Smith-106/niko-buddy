@@ -429,3 +429,7 @@ pub(crate) fn read_current_claude_local_config() -> LocalCliConfigInfo {
     let home = resolve_home_dir();
     read_claude_local_config(home.as_deref())
 }
+
+#[cfg(test)]
+#[path = "claude_cli_launch_w3b_tests.rs"]
+mod w3b_tests;

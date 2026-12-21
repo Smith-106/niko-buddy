@@ -158,11 +158,11 @@ impl TextDeltaCoalescer {
         self.pending.as_ref().map(|p| p.deadline)
     }
 
-    pub(super) fn flush<S: DemuxSessionSink>(&mut self, sink: &S) {
+    pub(super) fn flush(&mut self, sink: &dyn DemuxSessionSink) {
         self.flush_at(sink, tokio::time::Instant::now());
     }
 
-    fn flush_at<S: DemuxSessionSink>(&mut self, sink: &S, now: tokio::time::Instant) {
+    fn flush_at(&mut self, sink: &dyn DemuxSessionSink, now: tokio::time::Instant) {
         if let Some(pending) = self.pending.take() {
             if sink.is_epoch_active() {
                 sink.emit_event(pending.event);
@@ -171,19 +171,19 @@ impl TextDeltaCoalescer {
         }
     }
 
-    pub(super) fn flush_and_reset_window<S: DemuxSessionSink>(&mut self, sink: &S) {
+    pub(super) fn flush_and_reset_window(&mut self, sink: &dyn DemuxSessionSink) {
         self.flush(sink);
         self.last_emit = None;
     }
 
-    pub(super) fn push_session_update<S: DemuxSessionSink>(&mut self, event: Value, sink: &S) {
+    pub(super) fn push_session_update(&mut self, event: Value, sink: &dyn DemuxSessionSink) {
         self.push_session_update_at(event, sink, tokio::time::Instant::now());
     }
 
-    pub(super) fn push_session_update_at<S: DemuxSessionSink>(
+    pub(super) fn push_session_update_at(
         &mut self,
         event: Value,
-        sink: &S,
+        sink: &dyn DemuxSessionSink,
         now: tokio::time::Instant,
     ) {
         let Some((key, text_len)) = extract_coalesceable_text_delta(&event) else {
@@ -246,3 +246,7 @@ impl TextDeltaCoalescer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "antigravity_acp_coalescer_w3b_tests.rs"]
+mod w3b_tests;

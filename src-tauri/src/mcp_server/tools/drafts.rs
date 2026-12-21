@@ -563,3 +563,7 @@ impl crate::mcp_server::registry::McpTool for DraftDiffTool {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "drafts_w3b_tests.rs"]
+mod w3b_tests;

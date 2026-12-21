@@ -204,17 +204,17 @@ pub fn validate_redirect_location(
     validate_redirect_location_with(current, location, validate_public_web_url)
 }
 
-async fn fetch_web_page_with_policy<F, Fut>(
+type ResolveFuture<'a> =
+    std::pin::Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'a>>;
+type ResolveFn<'a> = Box<dyn FnMut(String, u16) -> ResolveFuture<'a> + Send + 'a>;
+
+async fn fetch_web_page_with_policy(
     raw_url: &str,
     max_redirects: usize,
     validate_url: fn(&str) -> Result<reqwest::Url, String>,
     is_ip_allowed: fn(IpAddr) -> bool,
-    mut resolver: F,
-) -> Result<SafeWebPageResponse, String>
-where
-    F: FnMut(String, u16) -> Fut,
-    Fut: Future<Output = Result<Vec<SocketAddr>, String>>,
-{
+    mut resolver: ResolveFn<'_>,
+) -> Result<SafeWebPageResponse, String> {
     let hop_limit = max_redirects.min(HARD_MAX_REDIRECTS);
     let mut current_url = validate_url(raw_url)?;
 
@@ -337,18 +337,18 @@ where
 pub async fn fetch_public_web_page_with_resolver<F, Fut>(
     raw_url: &str,
     max_redirects: usize,
-    resolver: F,
+    mut resolver: F,
 ) -> Result<SafeWebPageResponse, String>
 where
-    F: FnMut(String, u16) -> Fut,
-    Fut: Future<Output = Result<Vec<SocketAddr>, String>>,
+    F: FnMut(String, u16) -> Fut + Send,
+    Fut: Future<Output = Result<Vec<SocketAddr>, String>> + Send,
 {
     fetch_web_page_with_policy(
         raw_url,
         max_redirects,
         validate_public_web_url,
         is_public_ip,
-        resolver,
+        Box::new(move |domain, port| Box::pin(resolver(domain, port))),
     )
     .await
 }

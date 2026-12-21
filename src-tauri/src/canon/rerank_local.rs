@@ -612,6 +612,29 @@ pub fn rerank_local_with_embeddings_hook<F>(
 where
     F: FnMut(usize) -> bool,
 {
+    rerank_local_with_embeddings_dyn(
+        query,
+        candidates,
+        query_embedding,
+        model_path,
+        timeout_ms,
+        local_files_only,
+        cfg,
+        &mut should_stop,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rerank_local_with_embeddings_dyn(
+    query: &str,
+    candidates: &[LocalRerankCandidate],
+    query_embedding: Option<&[f32]>,
+    model_path: Option<&str>,
+    timeout_ms: Option<u64>,
+    local_files_only: bool,
+    cfg: SlidingWindowConfig,
+    should_stop: &mut dyn FnMut(usize) -> bool,
+) -> LocalRerankResponse {
     let mut model_probe = probe_local_model(model_path, local_files_only);
     let has_dense_pair = query_embedding.is_some_and(|qe| {
         candidates.iter().any(|c| {
@@ -1667,3 +1690,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "rerank_local_w3b_tests.rs"]
+mod w3b_tests;

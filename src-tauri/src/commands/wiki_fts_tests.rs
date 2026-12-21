@@ -926,3 +926,155 @@ fn w3b_wiki_fts_error_paths_and_boundaries() {
 
     let _ = fs::remove_dir_all(&proj_dir);
 }
+
+#[test]
+fn w3b2c_wiki_fts_sqlite_and_conn_error_paths() {
+    let dir = make_temp_wiki_project("w3b2c-sql");
+
+    // with_read_only_conn: missing DB hits open_read_only error (line 146)
+    assert!(with_read_only_conn(&dir.join("missing.sqlite"), |_| Ok(())).is_err());
+
+    // init_write_connection: root path (parent None) and corrupt file (PRAGMA error)
+    #[cfg(unix)]
+    assert!(init_write_connection(Path::new("/")).is_err());
+    let corrupt_db = dir.join("corrupt.sqlite");
+    fs::write(&corrupt_db, b"not a sqlite database file").unwrap();
+    assert!(init_write_connection(&corrupt_db)
+        .unwrap_err()
+        .contains("配置 SQLite PRAGMA 失败"));
+
+    // with_read_only_conn: bumping write gen during closure skips re-pooling (line 169)
+    let proj = dir.to_string_lossy().to_string();
+    fs::write(dir.join("QM/a.md"), "# A\n\nAlphaToken").unwrap();
+    with_test_scope_override(false, None, || {
+        let rebuilt = wiki_fts_rebuild_sync(&proj).unwrap();
+        let db_path = PathBuf::from(&rebuilt.db_path);
+        let key = wiki_fts_lock_key(&db_path);
+        let res = with_read_only_conn(&db_path, |_conn| {
+            bump_write_gen_and_evict(&key);
+            Ok(42usize)
+        })
+        .unwrap();
+        assert_eq!(res, Some(42));
+        evict_wiki_fts_ro_pool_for_project(&proj);
+    });
+
+    // Empty connection hits delete_doc_in_tx / insert_doc_fresh_in_tx / upsert_doc_in_tx prepare errors
+    let empty = Connection::open_in_memory().unwrap();
+    assert!(delete_doc_in_tx(&empty, "a.md").is_err());
+    assert!(insert_doc_fresh_in_tx(&empty, "a.md", "QM/a.md", "T", "B", 1).is_err());
+    assert!(upsert_doc_in_tx(&empty, "a.md", "QM/a.md", "T", "B", 1).is_err());
+
+    // Missing wiki_docs_tokens and missing wiki_docs_fts prepare errors
+    let no_tok = Connection::open_in_memory().unwrap();
+    no_tok
+        .execute_batch("CREATE TABLE wiki_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, rel_path TEXT, virtual_path TEXT, title TEXT, content TEXT, updated_at INTEGER);")
+        .unwrap();
+    assert!(insert_doc_fresh_in_tx(&no_tok, "a.md", "QM/a.md", "T", "B", 1).is_err());
+
+    let no_fts = Connection::open_in_memory().unwrap();
+    no_fts
+        .execute_batch(
+            "CREATE TABLE wiki_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, rel_path TEXT, virtual_path TEXT, title TEXT, content TEXT, updated_at INTEGER);
+             CREATE TABLE wiki_docs_tokens (rowid_id INTEGER PRIMARY KEY, title_tokens TEXT, content_tokens TEXT);",
+        )
+        .unwrap();
+    assert!(insert_doc_fresh_in_tx(&no_fts, "a.md", "QM/a.md", "T", "B", 1).is_err());
+
+    // BLOB token row hits delete_doc_in_tx row decode errors (lines 323, 326)
+    let blob_tok = Connection::open_in_memory().unwrap();
+    ensure_schema(&blob_tok).unwrap();
+    blob_tok
+        .execute_batch(
+            "INSERT INTO wiki_docs(id, rel_path, virtual_path, title, content, updated_at) VALUES(1, 'b.md', 'QM/b.md', 'T', 'B', 1);
+             INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens) VALUES(1, X'deadbeef', X'deadbeef');",
+        )
+        .unwrap();
+    assert!(delete_doc_in_tx(&blob_tok, "b.md").is_err());
+
+    // collect_wiki_markdown_files: NUL path triggers non-NotFound metadata error (lines 435-437)
+    let nul_res = collect_wiki_markdown_files(Path::new("bad\0path"));
+    assert_eq!(nul_res.errors.len(), 1);
+
+    // run_fts_query: BLOB in rel_path triggers row decode error (line 672)
+    let bad_rel = Connection::open_in_memory().unwrap();
+    bad_rel
+        .execute_batch(
+            "CREATE TABLE wiki_docs (id INTEGER PRIMARY KEY, rel_path BLOB, title TEXT, content TEXT);
+             CREATE VIRTUAL TABLE wiki_docs_fts USING fts5(title_tokens, content_tokens);
+             INSERT INTO wiki_docs(id, rel_path, title, content) VALUES(1, X'deadbeef', 'T', 'hello');
+             INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens) VALUES(1, 'alpha', 'alpha');",
+        )
+        .unwrap();
+    assert!(run_fts_query(&bad_rel, "\"alpha\"", 5, "alpha", "/p", "QM").is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w3b2c_wiki_fts_sync_db_dir_corrupt_and_search_errors() {
+    let dir = make_temp_wiki_project("w3b2c-sync-err");
+    fs::write(dir.join("QM/doc.md"), "# Doc\n\nAlphaToken BetaToken").unwrap();
+    let proj = dir.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        // Directory at wiki-fts.sqlite fails init_write_connection on rebuild and upsert
+        let meta_dir = dir.join(".niko-buddy");
+        let db_path = meta_dir.join("wiki-fts.sqlite");
+        fs::create_dir_all(&db_path).unwrap();
+        assert!(wiki_fts_rebuild_sync(&proj).is_err());
+        assert!(wiki_fts_upsert_sync(&proj, "QM/doc.md").is_err());
+        fs::remove_dir_all(&db_path).unwrap();
+
+        // Corrupt regular file at wiki-fts.sqlite fails init_write_connection on delete
+        fs::write(&db_path, b"not-a-sqlite-db").unwrap();
+        assert!(wiki_fts_delete_sync(&proj, "QM/doc.md").is_err());
+        fs::remove_file(&db_path).unwrap();
+
+        // Broken wiki_docs table triggers search error propagation (lines 918/932)
+        wiki_fts_rebuild_sync(&proj).unwrap();
+        let lock_key = wiki_fts_lock_key(&db_path);
+        bump_write_gen_and_evict(&lock_key);
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE wiki_docs;
+                 CREATE VIRTUAL TABLE wiki_docs USING fts5(x, content='missing_backing_tbl');",
+            )
+            .unwrap();
+        }
+        assert!(wiki_fts_search_sync(&proj, "AlphaToken", None).is_err());
+        evict_wiki_fts_ro_pool_for_project(&proj);
+
+        // Punctuation/quote-only query that tokenizes empty hits line 907
+        assert!(wiki_fts_search_sync(&proj, "\"", None)
+            .unwrap_or_default()
+            .is_empty());
+
+        // Junction/symlink at .niko-buddy hits wiki_fts_db_path_from_root errors (lines 707, 899, 938)
+        let _ = fs::remove_dir_all(&meta_dir);
+        let outside = make_temp_wiki_project("w3b2c-meta-out");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&meta_dir)
+            .arg(&outside)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, &meta_dir).is_ok();
+        if linked {
+            assert!(wiki_fts_rebuild_sync(&proj).is_err());
+            assert!(wiki_fts_search_sync(&proj, "AlphaToken", None).is_err());
+            assert!(wiki_fts_stats_sync(&proj).is_err());
+            #[cfg(windows)]
+            let _ = fs::remove_dir(&meta_dir);
+            #[cfg(not(windows))]
+            let _ = fs::remove_file(&meta_dir);
+        }
+        let _ = fs::remove_dir_all(&outside);
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}

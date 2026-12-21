@@ -185,3 +185,95 @@ async fn w3b_migrate_rollback_compact_prune_and_disk_usage() {
     super::super::store::invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn w3b_migrate_dry_run_compact_threshold_and_error_paths() {
+    use arrow_array::{RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    let root = std::env::temp_dir().join(format!(
+        "nb-w3b-migrate-err-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let pp = root.to_string_lossy().to_string();
+    let mut store = CanonStore::open(&pp).await.expect("open store");
+
+    let current = store.manifest().version;
+    let dry = store.migrate_dry_run(current).await.unwrap();
+    assert!(dry.is_empty());
+
+    // compact_if_needed：未达阈值返回 None；阈值设为 0 返回 Some
+    store.set_compaction_threshold(10);
+    assert!(store.compact_if_needed().await.unwrap().is_none());
+    store.set_compaction_threshold(0);
+    store.set_retain_versions(0);
+    let report = store.compact_if_needed().await.unwrap().expect("compacted");
+    assert_eq!(report.tables_compacted.len(), 5);
+    assert_eq!(report.old_versions_removed, 0);
+
+    // 破坏 canon_entities 使其缺字段，触发 add_columns + 后续失败回滚
+    let slim_entities = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)])),
+        vec![Arc::new(StringArray::from(vec!["e1"]))],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![slim_entities])
+        .execute()
+        .await
+        .unwrap();
+    store.manifest.version = SchemaVersion(1);
+    let err_rb = store
+        .migrate_up_inner(current, Some(CANON_TABLE_EDGES))
+        .await;
+    assert!(err_rb.is_err());
+
+    // load_revision / load_divergence_trace 在空表与缺表分支
+    let empty_meta = RecordBatch::new_empty(Arc::new(Schema::new(vec![
+        Field::new("key", DataType::Utf8, false),
+        Field::new("value", DataType::Utf8, false),
+    ])));
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![empty_meta])
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(store.load_revision().await.unwrap(), 0);
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+
+    // migrate_rollback：无有效版本 & 目标表缺失
+    let mut pre = std::collections::HashMap::new();
+    pre.insert(CANON_TABLE_EDGES.to_string(), 999_999u64);
+    CanonStore::save_lance_pre_migrate(&store.db, &pre)
+        .await
+        .unwrap();
+    store.manifest.version = current;
+    assert!(store.migrate_rollback(SchemaVersion(1)).await.is_err());
+
+    store.db.drop_table(CANON_TABLE_EDGES, &[]).await.unwrap();
+    assert!(store.migrate_rollback(SchemaVersion(1)).await.is_err());
+    assert!(store.compact_tables().await.is_err());
+    store.manifest.version = SchemaVersion(1);
+    assert!(store.migrate_up_inner(current, None).await.is_err());
+
+    // 缺 canon_meta 表分支
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    assert!(store.load_revision().await.is_err());
+    assert!(store.load_divergence_trace().await.is_err());
+    store.manifest.version = current;
+    assert!(store.migrate_rollback(SchemaVersion(1)).await.is_err());
+
+    super::super::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&root);
+}

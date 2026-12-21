@@ -299,7 +299,9 @@ async fn fetch_loop_handles_200_redirects_and_trailing_dot_domain() {
         3,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_domain, _p| async move { Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), 0)]) },
+        Box::new(|_domain, _p| {
+            Box::pin(async move { Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), 0)]) })
+        }),
     )
     .await
     .expect("redirect to final 200");
@@ -314,7 +316,9 @@ async fn fetch_loop_handles_200_redirects_and_trailing_dot_domain() {
         0,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_domain, p| async move { Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), p)]) },
+        Box::new(|_domain, p| {
+            Box::pin(async move { Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), p)]) })
+        }),
     )
     .await
     .unwrap_err();
@@ -327,7 +331,7 @@ async fn fetch_loop_handles_200_redirects_and_trailing_dot_domain() {
         2,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_d, _p| async move { Ok(vec![]) },
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
     )
     .await
     .unwrap_err();
@@ -340,7 +344,7 @@ async fn fetch_loop_handles_200_redirects_and_trailing_dot_domain() {
         2,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_d, _p| async move { Ok(vec![]) },
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
     )
     .await
     .unwrap_err();
@@ -396,7 +400,7 @@ async fn fetch_loop_rejects_declared_and_streamed_oversize_bodies_and_connect_er
         1,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_d, _p| async move { Ok(vec![]) },
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
     )
     .await
     .unwrap_err();
@@ -407,7 +411,7 @@ async fn fetch_loop_rejects_declared_and_streamed_oversize_bodies_and_connect_er
         1,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_d, _p| async move { Ok(vec![]) },
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
     )
     .await
     .unwrap_err();
@@ -424,7 +428,7 @@ async fn fetch_loop_rejects_declared_and_streamed_oversize_bodies_and_connect_er
         1,
         allow_any_test_url,
         allow_loopback_test_ip,
-        |_d, _p| async move { Ok(vec![]) },
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
     )
     .await
     .unwrap_err();
@@ -500,4 +504,95 @@ async fn safe_fetch_web_page_rejects_locked_app_and_invalid_url() {
         .await
         .unwrap_err();
     assert!(err_invalid.contains("http 或 https"), "{err_invalid}");
+}
+
+fn reject_blocked_redirect_test_url(raw: &str) -> Result<reqwest::Url, String> {
+    if raw.contains("/blocked") {
+        return Err("blocked redirect target".to_string());
+    }
+    allow_any_test_url(raw)
+}
+
+#[tokio::test]
+async fn w3b_fetch_loop_covers_port_host_redirect_error_chunk_eof_and_dns_closure() {
+    // Unknown default port (data:) triggers ok_or_msg("无法确定目标端口")
+    let err_port = fetch_web_page_with_policy(
+        "data:text/plain,hi",
+        1,
+        allow_any_test_url,
+        allow_loopback_test_ip,
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
+    )
+    .await
+    .unwrap_err();
+    assert!(err_port.contains("无法确定目标端口"), "{err_port}");
+
+    // Empty dot host accepted by custom URL validator triggers parse_url_host error in fetch loop
+    let err_host = fetch_web_page_with_policy(
+        "http://./path",
+        1,
+        allow_any_test_url,
+        allow_loopback_test_ip,
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
+    )
+    .await
+    .unwrap_err();
+    assert!(err_host.contains("主机名无效"), "{err_host}");
+
+    // Local server: 302 -> /blocked (redirect validation error) and truncated body (chunk error)
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut req = Vec::new();
+            let mut tmp = [0u8; 512];
+            let n = sock.read(&mut tmp).await.unwrap_or(0);
+            req.extend_from_slice(&tmp[..n]);
+            let req_text = String::from_utf8_lossy(&req);
+            if req_text.starts_with("GET /bad-redir ") {
+                write_http_response(
+                    &mut sock,
+                    b"HTTP/1.1 302 Found\r\nLocation: /blocked\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await;
+            } else {
+                write_http_response(
+                    &mut sock,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\n\r\nshort",
+                )
+                .await;
+            }
+        }
+    });
+
+    let err_redir = fetch_web_page_with_policy(
+        &format!("http://127.0.0.1:{port}/bad-redir"),
+        2,
+        reject_blocked_redirect_test_url,
+        allow_loopback_test_ip,
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
+    )
+    .await
+    .unwrap_err();
+    assert!(err_redir.contains("blocked redirect target"), "{err_redir}");
+
+    let err_eof = fetch_web_page_with_policy(
+        &format!("http://127.0.0.1:{port}/eof"),
+        1,
+        allow_any_test_url,
+        allow_loopback_test_ip,
+        Box::new(|_d, _p| Box::pin(async move { Ok(vec![]) })),
+    )
+    .await
+    .unwrap_err();
+    assert!(err_eof.contains("读取网页响应失败"), "{err_eof}");
+
+    server.abort();
+
+    // Exercise safe_fetch_web_page DNS lookup closure (fails either DNS error or SSRF fake-IP).
+    let res_invalid = safe_fetch_web_page("https://nonexistent.invalid/".into(), Some(1)).await;
+    assert!(res_invalid.is_err());
 }

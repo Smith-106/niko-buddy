@@ -326,4 +326,31 @@ async fn settings_set_validates_params_writes_audit_and_reports_post_write_audit
         .expect_err("post-write audit failure must surface error");
     assert_eq!(err.code, INTERNAL_ERROR);
     assert!(err.message.contains("设置已修改（theme），但审计落盘失败"));
+
+    // Bridge error during `set` op propagates before post-write audit append
+    let tmp_set_err = TempDirGuard::new("set-err");
+    let set_err_proj = tmp_set_err.0.to_string_lossy().to_string();
+    let set_err_ctx = ctx_with_bridge(
+        45875,
+        SessionScope::Settings,
+        ToolProfile::WriterSub,
+        move |payload| match payload["op"].as_str() {
+            Some("project") => BridgeOutcome {
+                ok: true,
+                value: Some(json!({ "projectPath": set_err_proj })),
+                error: None,
+            },
+            _ => BridgeOutcome {
+                ok: false,
+                value: None,
+                error: Some("bridge set rejected".to_string()),
+            },
+        },
+    );
+    let bridge_err = SettingsSetTool
+        .call(&set_err_ctx, &json!({ "key": "theme", "value": "dark" }))
+        .await
+        .expect_err("bridge set error must propagate");
+    assert_eq!(bridge_err.code, INTERNAL_ERROR);
+    assert!(bridge_err.message.contains("bridge set rejected"));
 }

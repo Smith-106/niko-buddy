@@ -2404,3 +2404,159 @@ fn ipc_all_12_canon_commands_roundtrip_and_enforce_app_lock() {
         }
     });
 }
+
+struct FailLoadRevBackend(crate::canon::backend::InMemoryCanonBackend);
+impl CanonStorageBackend for FailLoadRevBackend {
+    fn backend_name(&self) -> &'static str {
+        "fail_load_rev"
+    }
+    fn schema_version(&self) -> crate::canon::types::SchemaVersion {
+        self.0.schema_version()
+    }
+    fn upsert_entities<'a>(
+        &'a self,
+        e: &'a [CanonEntity],
+    ) -> crate::canon::backend::BackendFuture<'a, Result<usize, String>> {
+        self.0.upsert_entities(e)
+    }
+    fn upsert_edge<'a>(
+        &'a self,
+        e: CanonEdge,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(), String>> {
+        self.0.upsert_edge(e)
+    }
+    fn query_edges<'a>(
+        &'a self,
+        f: &'a CanonEdgeFilter,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<Vec<CanonEdge>, String>> {
+        self.0.query_edges(f)
+    }
+    fn query_edges_paged<'a>(
+        &'a self,
+        f: &'a CanonEdgeFilter,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(Vec<CanonEdge>, usize), String>> {
+        self.0.query_edges_paged(f)
+    }
+    fn query_episodes_by_chapter<'a>(
+        &'a self,
+        c: i32,
+        o: Option<usize>,
+        l: Option<usize>,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(Vec<CanonEpisode>, usize), String>> {
+        self.0.query_episodes_by_chapter(c, o, l)
+    }
+    fn supersede_edges<'a>(
+        &'a self,
+        r: SupersedeRequest,
+    ) -> crate::canon::backend::BackendFuture<
+        'a,
+        Result<crate::canon::types::SupersedeResult, String>,
+    > {
+        self.0.supersede_edges(r)
+    }
+    fn ingest_episode<'a>(
+        &'a self,
+        ep: CanonEpisode,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<bool, String>> {
+        self.0.ingest_episode(ep)
+    }
+    fn load_revision(&self) -> crate::canon::backend::BackendFuture<'_, Result<u64, String>> {
+        Box::pin(async { Err("load rev fail".to_string()) })
+    }
+    fn save_revision(
+        &self,
+        r: u64,
+    ) -> crate::canon::backend::BackendFuture<'_, Result<(), String>> {
+        self.0.save_revision(r)
+    }
+    fn save_divergence_trace<'a>(
+        &'a self,
+        j: &'a str,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(), String>> {
+        self.0.save_divergence_trace(j)
+    }
+    fn load_divergence_trace(
+        &self,
+    ) -> crate::canon::backend::BackendFuture<'_, Result<String, String>> {
+        self.0.load_divergence_trace()
+    }
+    fn append_canon_event<'a>(
+        &'a self,
+        ev: &'a mut crate::canon::types::CanonEvent,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(), String>> {
+        self.0.append_canon_event(ev)
+    }
+    fn table_version<'a>(
+        &'a self,
+        t: &'a str,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<u64, String>> {
+        self.0.table_version(t)
+    }
+    fn rollback_table_version<'a>(
+        &'a self,
+        t: &'a str,
+        v: u64,
+        c: &'a str,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(), String>> {
+        self.0.rollback_table_version(t, v, c)
+    }
+    fn compact_tables(&self) -> crate::canon::backend::BackendFuture<'_, Result<(), String>> {
+        self.0.compact_tables()
+    }
+    fn load_raw_rows_by_ids<'a>(
+        &'a self,
+        t: &'a str,
+        i: &'a std::collections::HashSet<String>,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(Vec<String>, bool), String>> {
+        self.0.load_raw_rows_by_ids(t, i)
+    }
+    fn sync_entity_vectors<'a>(
+        &'a self,
+        r: &'a [crate::canon::backfill::CanonVectorRow],
+        d: &'a [String],
+    ) -> crate::canon::backend::BackendFuture<'a, Result<(), String>> {
+        self.0.sync_entity_vectors(r, d)
+    }
+    fn recall_fts<'a>(
+        &'a self,
+        q: &'a str,
+        e: Option<&'a str>,
+        l: usize,
+    ) -> crate::canon::backend::BackendFuture<
+        'a,
+        (Vec<crate::canon::search_scoring::RecallItem>, bool),
+    > {
+        self.0.recall_fts(q, e, l)
+    }
+    fn recall_vectors<'a>(
+        &'a self,
+        q: Option<&'a [f32]>,
+        e: Option<&'a str>,
+        c: Option<i32>,
+        l: usize,
+    ) -> crate::canon::backend::BackendFuture<
+        'a,
+        (Vec<crate::canon::search_scoring::RecallItem>, bool),
+    > {
+        self.0.recall_vectors(q, e, c, l)
+    }
+    fn query_edges_bitemporal<'a>(
+        &'a self,
+        f: &'a CanonEdgeFilter,
+        b: &'a crate::canon::bitemporal::BitemporalFilter,
+    ) -> crate::canon::backend::BackendFuture<'a, Result<Vec<CanonEdge>, String>> {
+        self.0.query_edges_bitemporal(f, b)
+    }
+}
+
+#[tokio::test]
+async fn w3b_lazy_load_revision_propagates_backend_error() {
+    let state = CanonCommandState::default();
+    let backend = FailLoadRevBackend(crate::canon::backend::InMemoryCanonBackend::new());
+    let err = state
+        .lazy_load_revision("mem://lazy-err", &backend)
+        .await
+        .expect_err("lazy_load_revision must propagate error");
+    assert!(err.contains("load rev fail"), "{err}");
+    assert!(!state.is_loaded("mem://lazy-err"));
+}

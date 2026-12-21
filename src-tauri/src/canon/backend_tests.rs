@@ -508,6 +508,180 @@ async fn in_memory_backend_reports_error_when_lock_is_poisoned() {
         .is_err());
     assert!(mem.recall_fts("q", None, 5).await.1);
     assert!(mem.recall_vectors(Some(&[1.0]), None, None, 5).await.1);
+    assert!(mem.upsert_entities(&[sample_entity()]).await.is_err());
+    assert!(mem.upsert_edge(sample_edge("e", "p")).await.is_err());
+    assert!(mem.query_edges(&CanonEdgeFilter::default()).await.is_err());
+    assert!(mem
+        .query_edges_paged(&CanonEdgeFilter::default())
+        .await
+        .is_err());
+    assert!(mem.query_episodes_by_chapter(1, None, None).await.is_err());
+    let req = SupersedeRequest {
+        old_edge_ids: vec![],
+        cap_chapter: 1,
+        new_edges: vec![],
+        caused_by: None,
+    };
+    assert!(mem.supersede_edges(req.clone()).await.is_err());
+    assert!(mem.ingest_episode(sample_episode()).await.is_err());
+    assert!(mem.load_revision().await.is_err());
+    assert!(mem.save_revision(1).await.is_err());
+    assert!(mem.save_divergence_trace("{}").await.is_err());
+    assert!(mem.load_divergence_trace().await.is_err());
+    let mut ev = CanonEvent::new_supersede(1, &req);
+    assert!(mem.append_canon_event(&mut ev).await.is_err());
+    assert!(mem.table_version(CANON_TABLE_EDGES).await.is_err());
+    let ids: HashSet<String> = ["e1".to_string()].into_iter().collect();
+    assert!(mem
+        .load_raw_rows_by_ids(CANON_TABLE_ENTITIES, &ids)
+        .await
+        .is_err());
+    assert!(mem.sync_entity_vectors(&[], &[]).await.is_err());
+    assert!(mem
+        .query_edges_bitemporal(&CanonEdgeFilter::default(), &BitemporalFilter::default())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn w3b_backend_error_branches_and_vector_edge_cases() {
+    use arrow_array::{Int32Array, RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+
+    // 相对路径打开失败
+    assert!(open_canon_backend("relative/path/nope").await.is_err());
+    assert!(LanceDbCanonBackend::open("relative/path/nope")
+        .await
+        .is_err());
+
+    // 内存后端：越界 rollback、chapter_max 过滤与零向量相似度
+    let mem = InMemoryCanonBackend::new();
+    assert!(mem
+        .rollback_table_version(CANON_TABLE_EDGES, 99, "ctx")
+        .await
+        .is_ok());
+    mem.sync_entity_vectors(
+        &[
+            CanonVectorRow {
+                entity_id: "late".into(),
+                entity_type: "character".into(),
+                canonical_name: "晚".into(),
+                first_seen_chapter: 10,
+                valid_at: None,
+                invalid_at: None,
+                archived: false,
+                vector: vec![1.0, 0.0],
+            },
+            CanonVectorRow {
+                entity_id: "zero".into(),
+                entity_type: "character".into(),
+                canonical_name: "零".into(),
+                first_seen_chapter: 1,
+                valid_at: None,
+                invalid_at: None,
+                archived: false,
+                vector: vec![0.0, 0.0],
+            },
+        ],
+        &[],
+    )
+    .await
+    .unwrap();
+    let (vhits, _) = mem
+        .recall_vectors(Some(&[1.0, 0.0]), Some("character"), Some(5), 5)
+        .await;
+    assert!(vhits.is_empty());
+
+    // LanceDB 后端：缺 id 列 / 缺 data 列 / 空 data 行 / FTS 非法列类型 & 缺表
+    let dir = tmp_backend_dir("w3b-err");
+    let pp = dir.to_str().unwrap().to_string();
+    let lance = LanceDbCanonBackend::open(&pp).await.unwrap();
+    let ids: HashSet<String> = ["k1".to_string()].into_iter().collect();
+
+    let no_id = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("x", DataType::Utf8, false)])),
+        vec![Arc::new(StringArray::from(vec!["v"]))],
+    )
+    .unwrap();
+    lance
+        .inner
+        .db
+        .create_table("w3b_no_id", vec![no_id])
+        .execute()
+        .await
+        .unwrap();
+    let (_, deg_no_id) = lance.load_raw_rows_by_ids("w3b_no_id", &ids).await.unwrap();
+    assert!(deg_no_id);
+
+    let no_data = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)])),
+        vec![Arc::new(StringArray::from(vec!["k1"]))],
+    )
+    .unwrap();
+    lance
+        .inner
+        .db
+        .create_table("w3b_no_data", vec![no_data])
+        .execute()
+        .await
+        .unwrap();
+    assert!(lance
+        .load_raw_rows_by_ids("w3b_no_data", &ids)
+        .await
+        .is_err());
+
+    let empty_data = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["k1"])),
+            Arc::new(StringArray::from(vec![""])),
+        ],
+    )
+    .unwrap();
+    lance
+        .inner
+        .db
+        .create_table("w3b_empty_data", vec![empty_data])
+        .execute()
+        .await
+        .unwrap();
+    let (empty_rows, empty_deg) = lance
+        .load_raw_rows_by_ids("w3b_empty_data", &ids)
+        .await
+        .unwrap();
+    assert!(empty_rows.is_empty() && !empty_deg);
+
+    // 破坏 canon_episodes 为 Int32 fts_text 触发 fts_query + like 双失败分支
+    let bad_ep = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "fts_text",
+            DataType::Int32,
+            false,
+        )])),
+        vec![Arc::new(Int32Array::from(vec![1]))],
+    )
+    .unwrap();
+    lance
+        .inner
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    lance
+        .inner
+        .db
+        .create_table(CANON_TABLE_EPISODES, vec![bad_ep])
+        .execute()
+        .await
+        .unwrap();
+    let (_, ep_deg) = lance.recall_fts("alpha", Some("episode"), 5).await;
+    assert!(ep_deg);
+
+    crate::canon::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

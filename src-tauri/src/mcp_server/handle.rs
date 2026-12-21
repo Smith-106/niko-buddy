@@ -242,16 +242,17 @@ pub fn token_status_sync() -> Result<McpTokenStatus, String> {
     Ok(build_profile_token_statuses(&slots))
 }
 
-pub(super) async fn write_antigravity_config_with_handle<F>(
-    handle: &McpServerHandle,
-    profile: Option<String>,
-    writer: F,
-) -> Result<AntigravityMcpConfigWriteResult, String>
-where
-    F: FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
+pub(super) type AntigravityConfigWriter = Box<
+    dyn FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
         + Send
         + 'static,
-{
+>;
+
+pub(super) async fn write_antigravity_config_with_handle(
+    handle: &McpServerHandle,
+    profile: Option<String>,
+    writer: AntigravityConfigWriter,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
     let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => session::ToolProfile::WriterSub,
         Some(raw) => session::ToolProfile::parse(raw)
@@ -301,24 +302,32 @@ mod handle_ratchet_tests {
         let bad = write_antigravity_config_with_handle(
             &handle,
             Some("unknown-profile".into()),
-            |_, _| unreachable!(),
+            Box::new(|_, _| unreachable!()),
         )
         .await
         .expect_err("unknown profile must fail");
         assert!(bad.contains("Unknown MCP tool profile"));
 
-        let ok = write_antigravity_config_with_handle(&handle, None, |port, profile| {
-            Ok(AntigravityMcpConfigWriteResult {
-                config_path: "/tmp/mcp_config.json".into(),
-                server_name: "niko-buddy".into(),
-                endpoint: format!("http://127.0.0.1:{port}/mcp"),
-                profile: profile.as_str().into(),
-                token_status: build_token_status(Some("nb_secret_token_12345")),
-            })
-        })
+        let ok = write_antigravity_config_with_handle(
+            &handle,
+            None,
+            Box::new(|port, profile| {
+                Ok(AntigravityMcpConfigWriteResult {
+                    config_path: "/tmp/mcp_config.json".into(),
+                    server_name: "niko-buddy".into(),
+                    endpoint: format!("http://127.0.0.1:{port}/mcp"),
+                    profile: profile.as_str().into(),
+                    token_status: build_token_status(Some("nb_secret_token_12345")),
+                })
+            }),
+        )
         .await
         .expect("default profile succeeds");
         assert_eq!(ok.profile, "writer-sub");
         assert!(ok.endpoint.contains(&DEFAULT_PORT.to_string()));
     }
 }
+
+#[cfg(test)]
+#[path = "handle_w3b_tests.rs"]
+mod w3b_tests;

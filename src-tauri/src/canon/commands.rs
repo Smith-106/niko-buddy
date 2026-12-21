@@ -162,11 +162,17 @@ fn evict_lru_map_entry<V>(
     if map.contains_key(incoming_key) || map.len() < max_entries {
         return None;
     }
-    let victim = map
-        .iter()
-        .filter(|(k, v)| k.as_str() != incoming_key && can_evict(v))
-        .min_by(|(ka, va), (kb, vb)| seq_of(va).cmp(&seq_of(vb)).then_with(|| ka.cmp(kb)))
-        .map(|(k, _)| k.clone())?;
+    let mut best: Option<(u64, &str)> = None;
+    for (k, v) in map.iter() {
+        if k.as_str() == incoming_key || !can_evict(v) {
+            continue;
+        }
+        let cand = (seq_of(v), k.as_str());
+        if best.is_none_or(|cur| cand < cur) {
+            best = Some(cand);
+        }
+    }
+    let victim = best?.1.to_string();
     map.remove(&victim);
     Some(victim)
 }
@@ -243,14 +249,17 @@ impl ProjectSearchCache {
     fn put(&mut self, key: CacheKey, fused: Vec<FusedResult>, hits: Vec<CanonSearchHit>) {
         let slot = (key.filter_canonical.clone(), key.at_chapter);
         while !self.hits_by_key.contains_key(&slot) && self.hits_by_key.len() >= self.capacity {
-            let Some(victim) = self
-                .hits_by_key
-                .iter()
-                .min_by(|(ka, (_, sa, _)), (kb, (_, sb, _))| sa.cmp(sb).then_with(|| ka.cmp(kb)))
-                .map(|(k, _)| k.clone())
-            else {
+            let mut best: Option<(u64, &SearchSlotKey)> = None;
+            for (k, (_, s, _)) in &self.hits_by_key {
+                let cand = (*s, k);
+                if best.is_none_or(|cur| cand < cur) {
+                    best = Some(cand);
+                }
+            }
+            let Some((_, victim_ref)) = best else {
                 break;
             };
+            let victim = victim_ref.clone();
             self.hits_by_key.remove(&victim);
             self.query_cache.remove_slot(&victim.0, victim.1);
         }

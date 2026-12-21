@@ -3170,31 +3170,41 @@ async fn lifecycle_mutex_serializes_config_writer_with_token_rotation() {
     let gate_w = Arc::clone(&gate_state);
     let home_w = temp_home.clone();
     let writer = tokio::spawn(async move {
-        write_antigravity_config_with_handle(&h1, None, move |port, profile| {
-            e1.lock().unwrap().push("writer-start");
-            entered_w.notify_one();
-            let mut ready = gate_w.lock().unwrap();
-            while !*ready {
-                ready = release_w.wait(ready).unwrap();
-            }
-            let cfg = home_w
-                .join(".gemini")
-                .join("config")
-                .join("mcp_config.json");
-            let lock_tokens = auth::ProfileTokens {
-                writer_sub: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .into(),
-                reviewer: "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
-                architect: "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .into(),
-                full_legacy: "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                    .into(),
-            };
-            let res =
-                write_antigravity_mcp_config_to_path(&home_w, &cfg, port, profile, &lock_tokens);
-            e1.lock().unwrap().push("writer-end");
-            res
-        })
+        write_antigravity_config_with_handle(
+            &h1,
+            None,
+            Box::new(move |port, profile| {
+                e1.lock().unwrap().push("writer-start");
+                entered_w.notify_one();
+                let mut ready = gate_w.lock().unwrap();
+                while !*ready {
+                    ready = release_w.wait(ready).unwrap();
+                }
+                let cfg = home_w
+                    .join(".gemini")
+                    .join("config")
+                    .join("mcp_config.json");
+                let lock_tokens = auth::ProfileTokens {
+                    writer_sub: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    reviewer: "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    architect: "2123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    full_legacy: "3123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                };
+                let res = write_antigravity_mcp_config_to_path(
+                    &home_w,
+                    &cfg,
+                    port,
+                    profile,
+                    &lock_tokens,
+                );
+                e1.lock().unwrap().push("writer-end");
+                res
+            }),
+        )
         .await
         .expect("config write succeeds")
     });

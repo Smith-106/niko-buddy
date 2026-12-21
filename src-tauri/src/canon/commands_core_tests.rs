@@ -28,6 +28,14 @@ fn tmp_canon_core_project() -> PathBuf {
 struct FaultFlags {
     fail_ingest: bool,
     fail_save_rev: bool,
+    fail_load_rev: bool,
+    fail_query_edges: bool,
+    fail_query_episodes: bool,
+    fail_table_version: bool,
+    fail_load_raw_rows: bool,
+    fail_compact: bool,
+    fail_query_bitemporal: bool,
+    query_edges_sleep_ms: u64,
     fail_append_event: bool,
     fail_supersede: bool,
     fail_upsert_entities: bool,
@@ -90,12 +98,18 @@ impl CanonStorageBackend for FaultCanonBackend {
         &'a self,
         filter: &'a CanonEdgeFilter,
     ) -> BackendFuture<'a, Result<Vec<CanonEdge>, String>> {
+        if self.faults.lock().unwrap().fail_query_edges {
+            return Box::pin(async { Err("inj query_edges fail".to_string()) });
+        }
         self.inner.query_edges(filter)
     }
     fn query_edges_paged<'a>(
         &'a self,
         filter: &'a CanonEdgeFilter,
     ) -> BackendFuture<'a, Result<(Vec<CanonEdge>, usize), String>> {
+        if self.faults.lock().unwrap().fail_query_edges {
+            return Box::pin(async { Err("inj query_edges fail".to_string()) });
+        }
         self.inner.query_edges_paged(filter)
     }
     fn query_episodes_by_chapter<'a>(
@@ -104,6 +118,9 @@ impl CanonStorageBackend for FaultCanonBackend {
         offset: Option<usize>,
         limit: Option<usize>,
     ) -> BackendFuture<'a, Result<(Vec<CanonEpisode>, usize), String>> {
+        if self.faults.lock().unwrap().fail_query_episodes {
+            return Box::pin(async { Err("inj query_episodes fail".to_string()) });
+        }
         self.inner
             .query_episodes_by_chapter(chapter_number, offset, limit)
     }
@@ -123,6 +140,9 @@ impl CanonStorageBackend for FaultCanonBackend {
         self.inner.ingest_episode(ep)
     }
     fn load_revision(&self) -> BackendFuture<'_, Result<u64, String>> {
+        if self.faults.lock().unwrap().fail_load_rev {
+            return Box::pin(async { Err("inj load_rev fail".to_string()) });
+        }
         self.inner.load_revision()
     }
     fn save_revision(&self, revision: u64) -> BackendFuture<'_, Result<(), String>> {
@@ -147,6 +167,9 @@ impl CanonStorageBackend for FaultCanonBackend {
         self.inner.append_canon_event(ev)
     }
     fn table_version<'a>(&'a self, table_name: &'a str) -> BackendFuture<'a, Result<u64, String>> {
+        if self.faults.lock().unwrap().fail_table_version {
+            return Box::pin(async { Err("inj table_version fail".to_string()) });
+        }
         self.inner.table_version(table_name)
     }
     fn rollback_table_version<'a>(
@@ -169,6 +192,9 @@ impl CanonStorageBackend for FaultCanonBackend {
             .rollback_table_version(table_name, version, context)
     }
     fn compact_tables(&self) -> BackendFuture<'_, Result<(), String>> {
+        if self.faults.lock().unwrap().fail_compact {
+            return Box::pin(async { Err("inj compact fail".to_string()) });
+        }
         self.inner.compact_tables()
     }
     fn load_raw_rows_by_ids<'a>(
@@ -176,13 +202,17 @@ impl CanonStorageBackend for FaultCanonBackend {
         table_name: &'a str,
         ids: &'a HashSet<String>,
     ) -> BackendFuture<'a, Result<(Vec<String>, bool), String>> {
-        let (corrupt, corrupt_neighbor) = {
+        let (fail, corrupt, corrupt_neighbor) = {
             let f = self.faults.lock().unwrap();
             (
+                f.fail_load_raw_rows,
                 f.corrupt_rows_table == Some(table_name),
                 f.extra_corrupt_neighbor,
             )
         };
+        if fail {
+            return Box::pin(async { Err("inj load_raw_rows fail".to_string()) });
+        }
         if corrupt {
             return Box::pin(async { Ok((vec!["{corrupt-json".to_string()], false)) });
         }
@@ -231,7 +261,20 @@ impl CanonStorageBackend for FaultCanonBackend {
         filter: &'a CanonEdgeFilter,
         bi_filter: &'a BitemporalFilter,
     ) -> BackendFuture<'a, Result<Vec<CanonEdge>, String>> {
-        self.inner.query_edges_bitemporal(filter, bi_filter)
+        let (fail, sleep_ms) = {
+            let f = self.faults.lock().unwrap();
+            (f.fail_query_bitemporal, f.query_edges_sleep_ms)
+        };
+        if fail {
+            return Box::pin(async { Err("inj bitemporal fail".to_string()) });
+        }
+        let fut = self.inner.query_edges_bitemporal(filter, bi_filter);
+        Box::pin(async move {
+            if sleep_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+            }
+            fut.await
+        })
     }
 }
 
@@ -873,4 +916,222 @@ async fn commands_core_search_impl_cache_empty_budget_and_seed_filters() {
     ];
     let bundle = build_seed_search_hits(fused, &mut maps, Some(5), None, None, None, 5);
     assert!(bundle.hits.is_empty());
+}
+
+#[tokio::test]
+async fn w3b_commands_core_error_propagation_and_rollback_paths() {
+    let backend = Arc::new(FaultCanonBackend::new(FaultFlags::default()));
+    let state = FaultCanonBackend::state_for(backend.clone());
+    let pid = "mem://w3b-core-errs".to_string();
+
+    // 1) 硬上限早拒（CANON_SUPERSEDE_HARD_CAP + 1）
+    let over_cap = SupersedeRequest {
+        old_edge_ids: (0..=CANON_SUPERSEDE_HARD_CAP)
+            .map(|i| format!("old-{i}"))
+            .collect(),
+        cap_chapter: 1,
+        new_edges: vec![],
+        caused_by: None,
+    };
+    assert!(
+        canon_supersede_edges_with_backend(&state, pid.clone(), over_cap, backend.clone(),)
+            .await
+            .is_err()
+    );
+
+    // 2) 空 upsert_entities + fail_load_rev
+    backend.set_faults(FaultFlags {
+        fail_load_rev: true,
+        ..Default::default()
+    });
+    assert!(canon_upsert_entities_impl(&state, pid.clone(), vec![])
+        .await
+        .is_err());
+    assert!(canon_query_with_backend(
+        &state,
+        pid.clone(),
+        CanonEdgeFilter::default(),
+        backend.clone()
+    )
+    .await
+    .is_err());
+    assert!(
+        canon_query_episodes_impl(&state, pid.clone(), 1, None, None)
+            .await
+            .is_err()
+    );
+    assert!(canon_get_revision_impl(&state, pid.clone()).await.is_err());
+
+    // 3) query_edges / query_episodes 报错
+    state.set_revision(&pid, 0);
+    backend.set_faults(FaultFlags {
+        fail_query_edges: true,
+        fail_query_episodes: true,
+        ..Default::default()
+    });
+    assert!(canon_query_with_backend(
+        &state,
+        pid.clone(),
+        CanonEdgeFilter::default(),
+        backend.clone()
+    )
+    .await
+    .is_err());
+    assert!(canon_query_with_backend(
+        &state,
+        pid.clone(),
+        CanonEdgeFilter {
+            offset: Some(0),
+            ..Default::default()
+        },
+        backend.clone()
+    )
+    .await
+    .is_err());
+    assert!(
+        canon_query_episodes_impl(&state, pid.clone(), 1, None, None)
+            .await
+            .is_err()
+    );
+
+    // 4) upsert_entities 保存 rev 失败且回滚成功（Ok(()) 分支）
+    backend.set_faults(FaultFlags {
+        fail_save_rev: true,
+        ..Default::default()
+    });
+    let ent = CanonEntity::new("ent-rb", "character", "甲", 1);
+    assert!(canon_upsert_entities_impl(&state, pid.clone(), vec![ent])
+        .await
+        .is_err());
+
+    // 5) supersede_edges save_rev 失败且双表回滚均失败（340, 350, 353）
+    backend.set_faults(FaultFlags {
+        fail_save_rev: true,
+        fail_rollback_tables: vec![CANON_TABLE_EDGES, crate::canon::types::CANON_TABLE_EVENTS],
+        ..Default::default()
+    });
+    let req = SupersedeRequest {
+        old_edge_ids: vec![],
+        cap_chapter: 1,
+        new_edges: vec![],
+        caused_by: None,
+    };
+    let err = canon_supersede_edges_with_backend(&state, pid.clone(), req, backend.clone())
+        .await
+        .expect_err("dual rollback err");
+    assert!(err.contains("inj rollback fail"), "{err}");
+
+    // 6) append_graph_neighbor_hits 达到 top_k 早停分支
+    backend.set_faults(FaultFlags::default());
+    backend
+        .upsert_entities(&[
+            CanonEntity::new("n1", "character", "一", 1),
+            CanonEntity::new("n2", "character", "二", 1),
+        ])
+        .await
+        .unwrap();
+    let mut hits = vec![CanonSearchHit {
+        id: "seed".into(),
+        kind: "entity".into(),
+        entity_type: "character".into(),
+        title: "seed".into(),
+        snippet: String::new(),
+        reference_chapter: Some(1),
+        score: 1.0,
+    }];
+    let deg = append_graph_neighbor_hits(
+        backend.as_ref(),
+        &["n1".into(), "n2".into()],
+        &mut hits,
+        None,
+        None,
+        None,
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(!deg);
+    assert_eq!(hits.len(), 2);
+}
+
+#[tokio::test]
+async fn w3b_core_helpers_compaction_and_graph_budget_edges() {
+    let backend = Arc::new(FaultCanonBackend::new(FaultFlags {
+        fail_compact: true,
+        ..Default::default()
+    }));
+    let state = FaultCanonBackend::state_for(backend.clone());
+    let pid = "mem://w3b-helpers".to_string();
+
+    // 1) spawn_background_compaction 失败时日志告警且标志自动复位
+    spawn_background_compaction(&state, &pid, backend.clone(), "w3b_test");
+    let mut released = false;
+    for _ in 0..50 {
+        if let Some(flag) = state.try_acquire_compaction_flag(&pid) {
+            flag.store(false, std::sync::atomic::Ordering::Release);
+            released = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(released, "compaction flag must be released on failure");
+
+    // 2) 空 seeds 早退
+    let empty =
+        expand_graph_neighborhood_within_budget(backend.as_ref(), &[], None, Some(50), None).await;
+    assert!(!empty.truncated && empty.neighbor_ids.is_empty());
+
+    // 3) query_edges_bitemporal 报错 fallback
+    backend.set_faults(FaultFlags {
+        fail_query_bitemporal: true,
+        ..Default::default()
+    });
+    let err_out = expand_graph_neighborhood_within_budget(
+        backend.as_ref(),
+        &["s1".into()],
+        None,
+        Some(50),
+        None,
+    )
+    .await;
+    assert!(err_out.truncated && err_out.reason.is_some());
+
+    // 4) 加载耗时超过 budget 触发截断
+    backend.set_faults(FaultFlags {
+        query_edges_sleep_ms: 40,
+        ..Default::default()
+    });
+    let sleep_out = expand_graph_neighborhood_within_budget(
+        backend.as_ref(),
+        &["s1".into()],
+        None,
+        Some(5),
+        None,
+    )
+    .await;
+    assert!(sleep_out.truncated);
+
+    // 5) 宽扇出 > 512 节点触发 DEFAULT_GRAPH_MAX_NODES 截断
+    backend.set_faults(FaultFlags::default());
+    for i in 0..540 {
+        backend
+            .upsert_edge(CanonEdge::new(
+                format!("fan-{i}"),
+                "hub",
+                format!("leaf-{i}"),
+                "LINKS",
+                EdgeKind::WorldFact,
+            ))
+            .await
+            .unwrap();
+    }
+    let fan_out = expand_graph_neighborhood_within_budget(
+        backend.as_ref(),
+        &["hub".into()],
+        None,
+        Some(2000),
+        None,
+    )
+    .await;
+    assert!(fan_out.truncated);
 }

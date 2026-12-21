@@ -786,3 +786,132 @@ async fn async_commands_reject_when_app_is_locked() {
             .is_err()
     );
 }
+
+#[test]
+fn w3b_reference_pack_decode_meta_and_validation_edge_paths() {
+    let mem = Connection::open_in_memory().unwrap();
+    // BLOB values across columns 0..9 hit every decode_fts_hit_row ? branch
+    for bad_col in 0..10 {
+        let mut exprs: Vec<&str> = vec![
+            "'id1'", "'craft'", "'T'", "'s'", "'w'", "'c'", "'p'", "'sum'", "'exc'", "-1.0",
+        ];
+        exprs[bad_col] = "X'deadbeef'";
+        let sql = format!("SELECT {}", exprs.join(", "));
+        let err = execute_fts_hit_query(&mem, &sql, &[]).unwrap_err();
+        assert!(err.contains("REFERENCE_PACK_ROW_DECODE_FAILED"), "{err}");
+    }
+
+    // Column 10 (raw_candidate_count) type mismatch in execute_fast_fts_hit_query
+    let err_cnt = execute_fast_fts_hit_query(
+        &mem,
+        "SELECT 'id1','craft','T','s','w','c','p','sum','exc', -1.0, 'not-an-int'",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        err_cnt.contains("REFERENCE_PACK_ROW_DECODE_FAILED"),
+        "{err_cnt}"
+    );
+
+    // query_fts_rows error on malformed FTS match expression
+    let tmp = TempDirGuard::new("w3b-edge");
+    let ok_pack = tmp.path.join("ok.sqlite");
+    create_pack(
+        &ok_pack,
+        true,
+        &[("d1", "craft", "T1", "S1", "Alpha", "published")],
+    );
+    let conn = Connection::open(&ok_pack).unwrap();
+    assert!(query_fts_rows(&conn, "\"unclosed", None, false, 5).is_err());
+    // Inject BLOB pack_meta row and verify inspect_pack_sync skips invalid rows cleanly
+    conn.execute(
+        "INSERT INTO pack_meta(key, value) VALUES('blob_k', X'deadbeef')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    // BLOB collection row triggers REFERENCE_PACK_COUNT_ROW_FAILED
+    let bad_col_pack = tmp.path.join("bad_col_type.sqlite");
+    create_pack(&bad_col_pack, false, &[]);
+    {
+        let c = Connection::open(&bad_col_pack).unwrap();
+        c.execute(
+            "INSERT INTO wiki_pages (
+               id, collection, kb_id, kb_name, slug, title, page_type, status,
+               wiki_path, category_path, summary, content, aliases, updated_at
+             ) VALUES ('b1', X'deadbeef', 'kb', 'KB', 'b1', 'T', 'concept', 'published', 'x', '[]', '', '', '[]', '')",
+            [],
+        )
+        .unwrap();
+    }
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let inspected = inspect_pack_sync(ok_pack.to_str().unwrap()).unwrap();
+        assert_eq!(inspected.pack_id, "w30-pack");
+        assert!(!inspected.collection_counts.is_empty());
+
+        let count_err = inspect_pack_sync(bad_col_pack.to_str().unwrap()).unwrap_err();
+        assert!(
+            count_err.contains("REFERENCE_PACK_COUNT_ROW_FAILED"),
+            "{count_err}"
+        );
+
+        // Empty query against invalid path still fails closed in with_cached_pack
+        let empty_err = search_pack_sync(
+            tmp.path.join("missing.sqlite").to_str().unwrap(),
+            "   ",
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            empty_err.contains("REFERENCE_PACK_NOT_FOUND"),
+            "{empty_err}"
+        );
+
+        // Corrupt schema in search_pack_sync AND path propagates error
+        let bad_schema = tmp.path.join("bad_cols_search.sqlite");
+        {
+            let c = Connection::open(&bad_schema).unwrap();
+            c.execute_batch(
+                "CREATE TABLE wiki_pages(id TEXT);
+                 CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(body);",
+            )
+            .unwrap();
+        }
+        assert!(search_pack_sync(bad_schema.to_str().unwrap(), "Alpha", None, None, None).is_err());
+
+        // Poison PACK_CACHE and confirm lock_recover still serves requests
+        let _ = std::thread::spawn(|| {
+            let _g = PACK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison PACK_CACHE");
+        })
+        .join();
+        let after_poison = inspect_pack_sync(ok_pack.to_str().unwrap()).unwrap();
+        assert_eq!(after_poison.pack_id, "w30-pack");
+        PACK_CACHE.clear_poison();
+
+        // Junction ancestor fails assert_safe_fs_path inside validate_pack_file
+        #[cfg(windows)]
+        {
+            let target_dir = tmp.path.join("real_dir");
+            std::fs::create_dir_all(&target_dir).unwrap();
+            let linked = target_dir.join("p.sqlite");
+            create_pack(&linked, false, &[]);
+            let junc = tmp.path.join("junc_dir");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&junc)
+                .arg(&target_dir)
+                .status()
+                .expect("spawn mklink /J");
+            if status.success() {
+                let res = validate_pack_file(junc.join("p.sqlite").to_str().unwrap());
+                assert!(res.is_err());
+                let _ = std::fs::remove_dir(&junc);
+            }
+        }
+    });
+}

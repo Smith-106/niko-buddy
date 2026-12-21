@@ -200,9 +200,7 @@ fn with_cached_pack<R>(
 ) -> Result<R, String> {
     let key = validate_pack_file(raw_path)?;
     let popped = {
-        let mut cache = PACK_CACHE
-            .lock()
-            .map_err(|_| "REFERENCE_PACK_CACHE_POISONED".to_string())?;
+        let mut cache = crate::err_ctx::lock_recover(&PACK_CACHE);
         cache
             .iter()
             .position(|entry| entry.key == key)
@@ -216,12 +214,11 @@ fn with_cached_pack<R>(
 
     let outcome = f(&conn, &key);
     if outcome.is_ok() {
-        if let Ok(mut cache) = PACK_CACHE.lock() {
-            while cache.len() >= MAX_CACHED_CONNS {
-                cache.pop_front();
-            }
-            cache.push_back(CachedPackHandle { key, conn });
+        let mut cache = crate::err_ctx::lock_recover(&PACK_CACHE);
+        while cache.len() >= MAX_CACHED_CONNS {
+            cache.pop_front();
         }
+        cache.push_back(CachedPackHandle { key, conn });
     }
     outcome
 }

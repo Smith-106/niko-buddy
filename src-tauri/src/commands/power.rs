@@ -100,10 +100,7 @@ mod win_wake {
             Ok(Mutex::new(tx))
         });
         match init {
-            Ok(mutex) => mutex
-                .lock()
-                .map(|g| g.clone())
-                .map_err(|_| "nb-wake-lock sender mutex poisoned".to_string()),
+            Ok(mutex) => Ok(crate::err_ctx::lock_recover(mutex).clone()),
             Err(e) => Err(e.clone()),
         }
     }
@@ -272,7 +269,7 @@ mod tests {
     use super::*;
     use std::sync::OnceLock;
 
-    fn wake_test_lock() -> &'static tokio::sync::Mutex<()> {
+    pub(super) fn wake_test_lock() -> &'static tokio::sync::Mutex<()> {
         static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
@@ -416,3 +413,7 @@ mod tests {
         assert!(rel_err.contains("[app_lock]"), "{rel_err}");
     }
 }
+
+#[cfg(test)]
+#[path = "power_w3b_tests.rs"]
+mod w3b_tests;

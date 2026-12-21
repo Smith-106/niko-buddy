@@ -1195,3 +1195,7 @@ pub fn __reset_state_for_test() {
 #[cfg(test)]
 #[path = "agent_gate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agent_gate_w3b_tests.rs"]
+mod w3b_tests;

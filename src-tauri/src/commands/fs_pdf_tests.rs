@@ -321,3 +321,28 @@ fn extract_pdf_text_and_helpers_enforce_strict_scope() {
     let _guard = lock_pdfium();
     let _present = pdfium_dynamic_library_present();
 }
+
+#[test]
+fn w3b_pure_rust_pdf_scope_dest_error_and_corrupt_image_stream() {
+    let tmp = TempDirGuard::new("w3b-scope");
+    let pdf_path = tmp.path.join("sample.pdf");
+    let denied_media = tmp.path.join("denied_media");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").expect("write pdf");
+
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        // Grant read on PDF only; leave media_dest_dir outside scope to hit line 315.
+        crate::fs_scope::grant_open_file(&pdf_path).expect("grant pdf");
+        let err = extract_pdf_markdown_pure_rust(
+            pdf_path.to_str().expect("utf8"),
+            Some(&denied_media),
+            "",
+            &ExtractOptions::default(),
+        )
+        .expect_err("denied media_dest_dir must fail");
+        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+    });
+
+    // Corrupt FlateDecode image object exercises extract_pdf_image_object line 530 None arm.
+    let img_obj = b"<< /Subtype /Image /Width 2 /Height 2 /Filter /FlateDecode >>\nstream\nnot-zlib\nendstream";
+    assert!(extract_pdf_image_object(img_obj).is_none());
+}

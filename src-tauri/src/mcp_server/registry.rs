@@ -1180,3 +1180,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "registry_w3b_tests.rs"]
+mod w3b_tests;

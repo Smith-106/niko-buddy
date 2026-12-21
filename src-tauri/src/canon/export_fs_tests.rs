@@ -360,3 +360,74 @@ fn safe_staging_target_covers_all_seven_prefixes_and_rejects_traversal() {
         );
     }
 }
+
+#[test]
+fn w3b_probe_errors_missing_enumerate_dirs_and_copy_happy_path() {
+    let project = Path::new("/virtual-project");
+    let fail_paths = [
+        project.to_path_buf(),
+        project.join(".novel"),
+        project.join(".niko-buddy"),
+        project.join(QM_REL),
+        project.join(LEGACY_WIKI_REL),
+        project.join(STATUS_REL),
+        project.join(DRAFTS_REL),
+        project.join(LANCEDB_REL),
+        project.join(SNAPSHOTS_REL),
+        project.join(QM_DRAFTS_REL),
+        project.join("soul.md"),
+    ];
+    for target in fail_paths {
+        let res = ComponentRoots::from_project_with_probe(project, |p| {
+            if p == target {
+                Err("probe boom".to_string())
+            } else if target == project.join(LEGACY_WIKI_REL) && p == project.join(QM_REL) {
+                Ok(EntryProbe::Missing)
+            } else {
+                Ok(EntryProbe::Dir)
+            }
+        });
+        assert!(res.is_err(), "expected err for {}", target.display());
+    }
+
+    // enumerate_entries 对每个缺失目录 fail-closed 返回 Err
+    let dir = TempDirGuard::new("enum-miss");
+    let missing = dir.path().join("absent");
+    for setter in [
+        |r: &mut ComponentRoots, p: PathBuf| r.drafts = Some(p),
+        |r: &mut ComponentRoots, p: PathBuf| r.lancedb = Some(p),
+        |r: &mut ComponentRoots, p: PathBuf| r.wiki = Some(p),
+        |r: &mut ComponentRoots, p: PathBuf| r.snapshots = Some(p),
+        |r: &mut ComponentRoots, p: PathBuf| r.qm_drafts = Some(p),
+    ] {
+        let mut roots = ComponentRoots::empty();
+        setter(&mut roots, missing.clone());
+        assert!(enumerate_entries(&roots).is_err());
+    }
+
+    // copy_and_hash 正常路径（cancel = None 与 Some(false)）
+    let src_path = dir.path().join("payload.bin");
+    fs::write(&src_path, b"payload-data-123").unwrap();
+    let zip_path = dir.path().join("happy.zip");
+    let mut zw = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    zw.start_file("p1.bin", base_opts()).unwrap();
+    let mut f1 = fs::File::open(&src_path).unwrap();
+    let (len1, h1) = copy_and_hash(&mut f1, &mut zw, None).expect("copy None");
+    assert_eq!(len1, 16);
+    zw.start_file("p2.bin", base_opts()).unwrap();
+    let mut f2 = fs::File::open(&src_path).unwrap();
+    let flag = AtomicBool::new(false);
+    let (len2, h2) = copy_and_hash(&mut f2, &mut zw, Some(&flag)).expect("copy false");
+    assert_eq!(len2, 16);
+    assert_eq!(h1, h2);
+    zw.finish().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn w3b_unix_staged_roots_rejects_regular_file_as_staging_dir() {
+    let dir = TempDirGuard::new("unix-staged-file");
+    let file_path = dir.path().join("not-a-dir");
+    fs::write(&file_path, b"x").unwrap();
+    assert!(staged_roots(&file_path).is_err());
+}

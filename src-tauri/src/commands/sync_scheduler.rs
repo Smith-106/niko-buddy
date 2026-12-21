@@ -803,3 +803,7 @@ impl SyncSchedulerState {
 #[cfg(test)]
 #[path = "sync_scheduler_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sync_scheduler_w3b_tests.rs"]
+mod w3b_tests;

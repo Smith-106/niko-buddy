@@ -15,6 +15,7 @@ use crate::canon::store_helpers::{
 };
 use crate::canon::store_state::{edges_batch_many, read_edges, sql_str};
 use crate::canon::types::{CanonEdge, CanonEdgeFilter, Modality};
+use crate::err_ctx::ResultCtxExt;
 
 impl CanonStore {
     /// 批量预取并校验所有命中的旧边满足 `cap_chapter >= valid_at`，避免半程部分封顶。
@@ -43,10 +44,10 @@ impl CanonStore {
                 .only_if(format!("id IN ({})", in_list.join(", ")))
                 .execute()
                 .await
-                .map_err(|x| format!("precheck old edges: {x}"))?
+                .ctx("precheck old edges")?
                 .try_collect::<Vec<_>>()
                 .await
-                .map_err(|x| format!("collect precheck old edges: {x}"))?;
+                .ctx("collect precheck old edges")?;
             for old in read_edges(&batches)? {
                 if let Some(valid_at) = old.valid_at.filter(|&v| cap_chapter < v) {
                     return Err(format!(
@@ -103,12 +104,12 @@ impl CanonStore {
                 table
                     .delete(&delete_filter)
                     .await
-                    .map_err(|x| format!("edges batch invalidate delete: {x}"))?;
+                    .ctx("edges batch invalidate delete")?;
                 table
                     .add(vec![batch])
                     .execute()
                     .await
-                    .map_err(|x| format!("edges batch invalidate re-add: {x}"))?;
+                    .ctx("edges batch invalidate re-add")?;
             }
         }
         Ok((capped, missing))
@@ -166,8 +167,7 @@ impl CanonStore {
         for clause_chunk in targeted_clauses.chunks(2) {
             let sql = format!("({base_sql}) AND ({})", clause_chunk.join(" OR "));
             scan_edge_json_stream(table, sql, |json| {
-                let e: CanonEdge =
-                    serde_json::from_str(json).map_err(|x| format!("deserialize edge: {x}"))?;
+                let e: CanonEdge = serde_json::from_str(json).ctx("deserialize edge")?;
                 if default_filter.matches(&e) && seen_ids.insert(e.id.clone()) {
                     out.push(e);
                 }
@@ -178,3 +178,7 @@ impl CanonStore {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "store_supersede_w3b_tests.rs"]
+mod w3b_tests;

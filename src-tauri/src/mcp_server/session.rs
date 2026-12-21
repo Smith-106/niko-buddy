@@ -1601,3 +1601,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "session_w3b_tests.rs"]
+mod w3b_tests;

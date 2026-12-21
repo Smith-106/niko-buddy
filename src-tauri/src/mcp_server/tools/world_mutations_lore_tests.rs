@@ -230,3 +230,92 @@ fn coverage_lore_validation_error_branches() {
     }))
     .is_err());
 }
+
+#[test]
+fn w3b_lore_extra_validation_errors() {
+    for args in [
+        json!({ "protagonist": { "name": "   " } }),
+        json!({ "protagonist": { "name": "L", "personalityLock": [123] } }),
+        json!({ "protagonist": { "name": "L", "behavioralConstraints": [123] } }),
+        json!({ "genreLock": { "extra": 1 } }),
+        json!({ "genreLock": {} }),
+        json!({ "genreLock": { "primary": "   " } }),
+        json!({ "genreLock": { "primary": "g", "forbidden": [123] } }),
+        json!({ "eraConstraints": { "extra": 1 } }),
+        json!({ "eraConstraints": {} }),
+        json!({ "eraConstraints": { "enabled": true, "anachronismTerms": [123] } }),
+        json!({ "eraConstraints": { "enabled": true, "period": "   " } }),
+        json!({ "eraConstraints": { "enabled": true, "region": "   " } }),
+        json!({ "eraConstraints": { "enabled": true, "exemptContexts": [123] } }),
+        json!({ "bogus": 1 }),
+        json!({ "mode": "invalid" }),
+        json!({ "version": "   " }),
+        json!({ "prohibitions": [123] }),
+        json!({ "allowedDeviations": [123] }),
+    ] {
+        assert!(
+            build_rules_upsert_book_rules_query(&args).is_err(),
+            "rules: {args}"
+        );
+    }
+
+    for args in [
+        json!({ "bogus": 1 }),
+        json!({ "endingDirection": 123 }),
+        json!({ "newThreads": [123] }),
+        json!({ "resolvedThreads": [123] }),
+        json!({ "estimatedScale": 123 }),
+    ] {
+        assert!(
+            build_compass_update_query(&args).is_err(),
+            "compass: {args}"
+        );
+    }
+
+    for args in [
+        json!({ "bogus": 1 }),
+        json!({ "name": "   " }),
+        json!({ "name": "x", "status": "bogus" }),
+        json!({ "name": "x", "plantedChapter": 0 }),
+        json!({ "name": "x", "resolvedChapter": 0 }),
+        json!({ "name": "x", "relatedEvents": [123] }),
+        json!({ "name": "x", "notes": 123 }),
+    ] {
+        assert!(
+            build_foreshadowing_upsert_query(&args).is_err(),
+            "foreshadowing: {args}"
+        );
+    }
+
+    for args in [
+        json!({ "bogus": 1 }),
+        json!({ "id": "bad id!" }),
+        json!({ "title": "   " }),
+        json!({ "title": "s", "startChapter": 0 }),
+        json!({ "title": "s", "abandoned": "no" }),
+        json!({ "title": "s", "relatedCharacters": [123] }),
+        json!({ "title": "s", "summary": 123 }),
+        json!({ "title": "s", "progressEntry": "   " }),
+        json!({ "title": "s", "notes": 123 }),
+    ] {
+        assert!(
+            build_subplot_upsert_query(&args).is_err(),
+            "subplot: {args}"
+        );
+    }
+
+    for args in [
+        json!({ "arcReviewNotes": 123 }),
+        json!({ "arcSummaryCompleted": "yes" }),
+        json!({ "volumeSummary": 123 }),
+        json!({ "volumeSummaryCompleted": "yes" }),
+        json!({ "bookCompleted": "yes" }),
+        json!({ "characterFatesClear": "yes" }),
+        json!({ "userExpectationMet": "yes" }),
+    ] {
+        assert!(
+            build_workflow_settle_arc_query(&args).is_err(),
+            "settle: {args}"
+        );
+    }
+}

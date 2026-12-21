@@ -2,7 +2,7 @@ use super::*;
 // M1-2：仅单测引用的评分叶子经新路径直引（search.rs 回引收窄保零警告）。
 use crate::canon::search_scoring::{chapter_distance, rrf_contribution};
 use crate::canon::types::EdgeKind;
-use arrow_array::{ArrayRef, FixedSizeListArray, RecordBatch};
+use arrow_array::{ArrayRef, FixedSizeListArray, Int32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use std::sync::Arc;
 
@@ -1310,4 +1310,170 @@ async fn canon_search_handles_relative_open_missing_tables_and_non_finite_distan
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].id, "good-row");
+}
+
+#[tokio::test]
+async fn w3b_search_fts_like_and_vector_malformed_schema_and_null_rows() {
+    let p = tmp_project();
+    let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
+    let db = search.connection();
+
+    // 1) fts_text 为 Int32 -> fts_query_with_status 与 like 报错分支
+    let int_fts = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "fts_text",
+            DataType::Int32,
+            false,
+        )])),
+        vec![Arc::new(Int32Array::from(vec![1]))],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![int_fts])
+        .execute()
+        .await
+        .unwrap();
+    assert!(search
+        .fts_query_with_status(CanonFtsTable::Entities, "alpha", 5)
+        .await
+        .is_err());
+    assert!(search
+        .fts_query_like_with_status(CanonFtsTable::Entities, "alpha", 5)
+        .await
+        .is_err());
+
+    // 2) fts_text Utf8 但无 data 列
+    let no_data = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "fts_text",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from(vec!["alpha"]))],
+    )
+    .unwrap();
+    db.drop_table(CANON_TABLE_ENTITIES, &[]).await.unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![no_data])
+        .execute()
+        .await
+        .unwrap();
+    let (nod_hits, _) = search
+        .fts_query_like_with_status(CanonFtsTable::Entities, "alpha", 5)
+        .await
+        .unwrap();
+    assert!(nod_hits.is_empty());
+
+    // 3) fts_text Utf8 + nullable data（含 NULL 与损坏 JSON）
+    let mixed = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("fts_text", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["alpha", "alpha", "alpha"])),
+            Arc::new(StringArray::from(vec![
+                None,
+                Some("{corrupt"),
+                Some(r#"{"id":"ok1","first_seen_chapter":1,"archived":false}"#),
+            ])),
+        ],
+    )
+    .unwrap();
+    db.drop_table(CANON_TABLE_ENTITIES, &[]).await.unwrap();
+    db.create_table(CANON_TABLE_ENTITIES, vec![mixed])
+        .execute()
+        .await
+        .unwrap();
+    let (m_hits, _) = search
+        .fts_query_like_with_status(CanonFtsTable::Entities, "alpha", 5)
+        .await
+        .unwrap();
+    assert_eq!(m_hits.len(), 1);
+    assert_eq!(m_hits[0].id, "ok1");
+}
+
+#[tokio::test]
+async fn w3b_search_vector_malformed_schema_and_null_rows() {
+    let p = tmp_project();
+    let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
+    let db = search.connection();
+
+    // 4) vector_query：缺 embedding 列 / 错维 / 无 data 列 / NULL data / 损坏 data
+    let dim = 2i32;
+    let no_emb_schema = Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, false)]));
+    db.create_table(
+        CANON_TABLE_EPISODES,
+        vec![
+            RecordBatch::try_new(no_emb_schema, vec![Arc::new(StringArray::from(vec!["{}"]))])
+                .unwrap(),
+        ],
+    )
+    .execute()
+    .await
+    .unwrap();
+    assert!(search
+        .vector_query(CanonFtsTable::Episodes, vec![1.0, 0.0], 5, "embedding")
+        .await
+        .is_err());
+
+    let emb_only_schema = Arc::new(Schema::new(vec![Field::new(
+        "embedding",
+        DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), dim),
+        false,
+    )]));
+    let emb1: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        dim,
+        Arc::new(Float32Array::from(vec![1.0, 0.0])),
+        None,
+    ));
+    db.drop_table(CANON_TABLE_EPISODES, &[]).await.unwrap();
+    db.create_table(
+        CANON_TABLE_EPISODES,
+        vec![RecordBatch::try_new(emb_only_schema, vec![emb1]).unwrap()],
+    )
+    .execute()
+    .await
+    .unwrap();
+    assert!(search
+        .vector_query(CanonFtsTable::Episodes, vec![1.0, 0.0, 0.0], 5, "embedding")
+        .await
+        .is_err());
+    let no_vdata = search
+        .vector_query(CanonFtsTable::Episodes, vec![1.0, 0.0], 5, "embedding")
+        .await
+        .unwrap();
+    assert!(no_vdata.is_empty());
+
+    let null_corrupt_schema = Arc::new(Schema::new(vec![
+        Field::new("data", DataType::Utf8, true),
+        Field::new(
+            "embedding",
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), dim),
+            false,
+        ),
+    ]));
+    let emb2: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        dim,
+        Arc::new(Float32Array::from(vec![1.0, 0.0, 0.9, 0.1])),
+        None,
+    ));
+    let batch2 = RecordBatch::try_new(
+        null_corrupt_schema,
+        vec![
+            Arc::new(StringArray::from(vec![None, Some("{corrupt")])),
+            emb2,
+        ],
+    )
+    .unwrap();
+    db.drop_table(CANON_TABLE_EPISODES, &[]).await.unwrap();
+    db.create_table(CANON_TABLE_EPISODES, vec![batch2])
+        .execute()
+        .await
+        .unwrap();
+    let nc_hits = search
+        .vector_query(CanonFtsTable::Episodes, vec![1.0, 0.0], 5, "embedding")
+        .await
+        .unwrap();
+    assert!(nc_hits.is_empty());
 }

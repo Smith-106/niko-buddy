@@ -97,10 +97,7 @@ pub(super) struct PreparedMcpRegistration {
 }
 
 fn lock_registry_file() -> std::sync::MutexGuard<'static, ()> {
-    REGISTRY_FILE_LOCK.lock().unwrap_or_else(|poisoned| {
-        log::error!("[mcp_stdio] REGISTRY_FILE_LOCK poisoned; recovering");
-        poisoned.into_inner()
-    })
+    lock_recover(&REGISTRY_FILE_LOCK)
 }
 
 pub(super) fn normalize_optional_cwd(cwd: Option<&str>) -> Option<String> {
@@ -606,3 +603,7 @@ pub(super) fn collect_safe_inherited_env_from(
 #[cfg(test)]
 #[path = "mcp_stdio_registry_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mcp_stdio_registry_w3b_tests.rs"]
+mod w3b_tests;

@@ -85,14 +85,8 @@ fn mutation_shard_index(path: &Path) -> usize {
 
 /// Serialize desktop and MCP file commits within this process (global exclusive barrier).
 pub(crate) fn lock_file_mutations() -> Result<FileMutationGuard, String> {
-    let global = FILE_MUTATION_LOCK.lock().unwrap_or_else(|poisoned| {
-        log::error!("[fs] FILE_MUTATION_LOCK poisoned; recovering");
-        poisoned.into_inner()
-    });
-    let barrier = FILE_MUTATION_BARRIER.write().unwrap_or_else(|poisoned| {
-        log::error!("[fs] FILE_MUTATION_BARRIER poisoned; recovering");
-        poisoned.into_inner()
-    });
+    let global = crate::err_ctx::lock_recover(&FILE_MUTATION_LOCK);
+    let barrier = crate::err_ctx::rwlock_write_recover(&FILE_MUTATION_BARRIER);
     Ok(FileMutationGuard {
         _barrier: barrier,
         _global: global,
@@ -101,17 +95,9 @@ pub(crate) fn lock_file_mutations() -> Result<FileMutationGuard, String> {
 
 /// 获取单个规范化目标路径的写分片锁（与全局 `lock_file_mutations` 互斥，不同分片可并发）。
 pub(crate) fn lock_file_mutation_path(path: &Path) -> Result<PathMutationGuard, String> {
-    let barrier = FILE_MUTATION_BARRIER.read().unwrap_or_else(|poisoned| {
-        log::error!("[fs] FILE_MUTATION_BARRIER poisoned; recovering");
-        poisoned.into_inner()
-    });
+    let barrier = crate::err_ctx::rwlock_read_recover(&FILE_MUTATION_BARRIER);
     let idx = mutation_shard_index(path);
-    let shard = path_mutation_shards()[idx]
-        .lock()
-        .unwrap_or_else(|poisoned| {
-            log::error!("[fs] PATH_MUTATION_SHARDS[{idx}] poisoned; recovering");
-            poisoned.into_inner()
-        });
+    let shard = crate::err_ctx::lock_recover(&path_mutation_shards()[idx]);
     Ok(PathMutationGuard {
         _shards: ShardGuards::Single { _guard: shard },
         _barrier: barrier,
@@ -120,24 +106,21 @@ pub(crate) fn lock_file_mutation_path(path: &Path) -> Result<PathMutationGuard, 
 
 /// 按排序去重后的分片下标依次加锁，保证多文件批量写无死锁且不同批次可并发执行。
 pub(crate) fn lock_file_mutation_paths(paths: &[PathBuf]) -> Result<PathMutationGuard, String> {
-    let barrier = FILE_MUTATION_BARRIER.read().unwrap_or_else(|poisoned| {
-        log::error!("[fs] FILE_MUTATION_BARRIER poisoned; recovering");
-        poisoned.into_inner()
-    });
+    let barrier = crate::err_ctx::rwlock_read_recover(&FILE_MUTATION_BARRIER);
     let shards = path_mutation_shards();
     let mut indices: Vec<usize> = paths.iter().map(|p| mutation_shard_index(p)).collect();
     indices.sort_unstable();
     indices.dedup();
     let mut guards = Vec::with_capacity(indices.len());
     for idx in indices {
-        let g = shards[idx].lock().unwrap_or_else(|poisoned| {
-            log::error!("[fs] PATH_MUTATION_SHARDS[{idx}] poisoned; recovering");
-            poisoned.into_inner()
-        });
-        guards.push(g);
+        guards.push(crate::err_ctx::lock_recover(&shards[idx]));
     }
     Ok(PathMutationGuard {
         _shards: ShardGuards::Multi { _guards: guards },
         _barrier: barrier,
     })
 }
+
+#[cfg(test)]
+#[path = "fs_mutation_lock_w3b_tests.rs"]
+mod w3b_tests;

@@ -201,22 +201,20 @@ fn probe_os_username_once() -> Option<String> {
         .clone()
 }
 
-fn resolve_hostname_with<E, F>(env_get: E, os_fallback: F) -> String
-where
-    E: Fn(&str) -> Option<String>,
-    F: FnOnce() -> Option<String>,
-{
+fn resolve_hostname_with(
+    env_get: &dyn Fn(&str) -> Option<String>,
+    os_fallback: &dyn Fn() -> Option<String>,
+) -> String {
     non_empty_trimmed(env_get("COMPUTERNAME"))
         .or_else(|| non_empty_trimmed(env_get("HOSTNAME")))
         .or_else(|| non_empty_trimmed(os_fallback()))
         .unwrap_or_else(|| "unknown-host".to_string())
 }
 
-fn resolve_username_with<E, F>(env_get: E, os_fallback: F) -> String
-where
-    E: Fn(&str) -> Option<String>,
-    F: FnOnce() -> Option<String>,
-{
+fn resolve_username_with(
+    env_get: &dyn Fn(&str) -> Option<String>,
+    os_fallback: &dyn Fn() -> Option<String>,
+) -> String {
     non_empty_trimmed(env_get("USERNAME"))
         .or_else(|| non_empty_trimmed(env_get("USER")))
         .or_else(|| non_empty_trimmed(env_get("LOGNAME")))
@@ -230,11 +228,11 @@ where
 }
 
 fn resolve_device_hostname() -> String {
-    resolve_hostname_with(|key| std::env::var(key).ok(), probe_os_hostname_once)
+    resolve_hostname_with(&|key| std::env::var(key).ok(), &probe_os_hostname_once)
 }
 
 fn resolve_device_username() -> String {
-    resolve_username_with(|key| std::env::var(key).ok(), probe_os_username_once)
+    resolve_username_with(&|key| std::env::var(key).ok(), &probe_os_username_once)
 }
 
 pub(crate) fn device_fingerprint_from_parts(hostname: &str, username: &str, os_id: &str) -> String {

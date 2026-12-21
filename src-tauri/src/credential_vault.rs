@@ -336,3 +336,7 @@ pub mod api {
 #[cfg(test)]
 #[path = "credential_vault_tests.rs"]
 mod vault;
+
+#[cfg(test)]
+#[path = "credential_vault_w3b_tests.rs"]
+mod w3b_tests;
