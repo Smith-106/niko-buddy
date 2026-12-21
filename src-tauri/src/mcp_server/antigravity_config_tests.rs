@@ -570,7 +570,7 @@ fn antigravity_config_edge_cases_cover_shape_guards_empty_file_and_profile_parsi
         assert!(
             sync_existing_mcp_config_token(&home, &sym_cfg, 45871, &tokens)
                 .expect_err("symlink config rejected by sync")
-                .contains("Symlink or reparse point rejected")
+                .contains("symlink or reparse point rejected")
         );
         assert!(read_existing_config_or_empty(&sym_cfg)
             .expect_err("symlink config rejected by read")

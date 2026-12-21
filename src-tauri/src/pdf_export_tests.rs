@@ -1308,9 +1308,9 @@ fn wave3b_unix_pdf_export_symlink_and_enotdir_edges() {
     symlink(&base, &link_dir).unwrap();
     assert!(assert_standalone_export_path_safe(&link_dir.join("out.pdf")).is_err());
 
-    // ENOTDIR under regular file hits non-NotFound canonicalize error branches.
+    // ENOTDIR under regular file hits non-NotFound canonicalize and metadata error branches.
     assert!(canonicalize_existing_prefix(&regular.join("child.pdf")).is_err());
-    assert!(is_project_root_dir(&regular).is_ok());
+    assert!(is_project_root_dir(&regular).is_err());
 
     let _ = std::fs::remove_dir_all(&base);
 }
