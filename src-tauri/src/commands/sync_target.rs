@@ -1,51 +1,28 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-//! F-004 云端备份（WebDAV 传输目标适配器 + 推送 / 拉取 / 冲突保留）。
+//! F-004 云端备份（WebDAV / GitHub / 本地文件夹三传输适配器 + 推送 / 拉取 / 冲突保留）。
 //!
-//! ## 定位（为什么不是第二个传输引擎）
-//! 本能力是既有备份链的**传输目标适配器**，不是新能力（data-architect 结论）：
-//! 推送对象只能是既有导出产物，拉取结果是**快照入库**，绝不做工作文件树替换。
-//! 既有那条持续性文件监听通道是另一条语义（它把传输状态渗进运行时真源），
-//! 本模块**刻意不与其共享任何抽象**：合并二者会污染 `.novel/status.json`（违反 C-001）。
-//! 模块内因此不出现该通道的任何标识符（见 `does_not_merge_live_sync_engine` 自检）。
+//! 定位：既有备份链的传输目标适配器（非第二引擎），仅同步导出产物；拉取为显式快照入库
+//! （`.novel/snapshots/`），绝不替换工作树。刻意与持续性文件监听通道隔离，避免污染
+//! `.novel/status.json`（见 `does_not_merge_live_sync_engine` 自检）。
 //!
-//! ## 真值边界（INV-3）
-//! - **远端任一副本皆非真值**：远端只是传输镜像；版本水位留在本地过程库。
-//! - 远端对象键不得镜像本地真值面（[`assert_remote_key_allowed`]）。
-//! - 本地落点一律经 TASK-002 的写入权威判定，且**只接受 `Allow`**
-//!   （[`assert_local_target_allowed`]）——严于矩阵：`QM/`、`canon` 在矩阵里只是
-//!   `RequireGate`，但一份远端副本连「过门」的资格都没有。
-//! - 拉取是**显式确认**的恢复动作，且表现为**快照入库**（`.novel/snapshots/`）。
+//! 真值边界（INV-3）：远端副本皆非真值，键不得镜像真值面（[`assert_remote_key_allowed`]），
+//! 本地落点仅接受 `Allow`（[`assert_local_target_allowed`]）。冲突（同版本号异指纹）保留
+//! `.conflict-<device>-<timestamp>` 副本，远端较旧拒绝覆盖，默认裁决「保留两者」。
+//! 凭据仅存 `credential_ref`（`nb:<domain>:<account>`），不可用时禁用目标，禁明文回退。
 //!
-//! ## 冲突语义
-//! `conflict` 是**终止态而非失败**：远端较旧时拒绝覆盖本地新态（防旧快照回退），
-//! 确有不一致（同版本号、异内容指纹）时保留 `.conflict-<device>-<timestamp>` 副本，
-//! **MUST NOT 静默覆盖**。本地侧因「从不被覆盖」而天然保留 → 默认裁决即「保留两者」。
-//!
-//! ## 凭据
-//! 配置只存 `credential_ref`（`nb:<domain>:<account>`），密钥本体惰性取自 OS keyring
-//! （TASK-003）。凭据不可用时调用方 MUST 关闭该传输目标，**禁止**明文回退。
-//!
-//! ## G1：第二种传输实现（GitHub 私有仓）
-//! [`GitHubTarget`] 与 [`WebDavTarget`] 并列，**只**实现同一 [`SyncTarget`] 三原语，
-//! 因此推送 / 拉取 / 冲突裁决全部复用既有执行层——GitHub 不是第二套同步引擎。
-//! 传输选型由 [`choose_transfer_path`]（R1，阈值 [`CONTENTS_API_MAX_BYTES`]）决定：
-//! 小对象走 contents API 单 PUT（带 sha 并发保护），大对象（含备份 zip）走 Git Data API。
-//! 凭据域固定为 `nb:github:<account>`（[`validate_github_config`] 在配置期硬拒其他域）。
-//!
-//! ## G2a：第三种传输实现（本地文件夹）
-//! [`LocalFolderTarget`] 与上两者并列，同样只实现 [`SyncTarget`] 三原语；写入通道沿用
-//! `commands::fs` 的直读写语义（`std::fs`，不经 HTTP、不经凭据库）。因此本地目标
-//! **不需要** `credential_ref`（配置期要求其为空串），凭据链在 UI 上整段隐藏。
-//! 传输选型由 `endpoint` 字面量决定：[`LOCAL_ENDPOINT`] / [`GITHUB_ENDPOINT`] / 其余按
-//! WebDAV URL；三者在 [`build_target`] 里收敛成同一 [`ConfiguredTarget`]，于是推送 /
-//! 拉取 / 冲突裁决 / journal 全部复用既有编排（没有第二套同步引擎）。
+//! 传输实现：[`WebDavTarget`]、[`GitHubTarget`]（`nb:github:<account>`，阈值
+//! [`CONTENTS_API_MAX_BYTES`]，[`choose_transfer_path`]）与 [`LocalFolderTarget`]
+//! （[`LOCAL_ENDPOINT`]，无需凭据），均实现 [`SyncTarget`] 并在 [`build_target`] 收敛为
+//! [`ConfiguredTarget`]，复用同一套推送 / 拉取 / 冲突裁决 / journal 编排。
 
-use std::fs;
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::{
+    fs,
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+};
 
 #[cfg(test)]
 use std::{
@@ -162,36 +139,31 @@ impl<T: SyncTarget + Sync> SyncTargetDyn for T {
 
 /// 由配置选出的传输目标（枚举转发把选型收敛到一处，避免各命令重复分派）。
 pub enum ConfiguredTarget {
-    /// WebDAV 远端。
     WebDav(WebDavTarget),
-    /// GitHub 私有仓。
     GitHub(GitHubTarget),
-    /// 本地文件夹。
     Local(LocalFolderTarget),
 }
 
 impl SyncTarget for ConfiguredTarget {
     async fn list(&self, path: &str) -> Result<Vec<String>, String> {
         match self {
-            ConfiguredTarget::WebDav(target) => target.list(path).await,
-            ConfiguredTarget::GitHub(target) => target.list(path).await,
-            ConfiguredTarget::Local(target) => target.list(path).await,
+            ConfiguredTarget::WebDav(t) => t.list(path).await,
+            ConfiguredTarget::GitHub(t) => t.list(path).await,
+            ConfiguredTarget::Local(t) => t.list(path).await,
         }
     }
-
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
         match self {
-            ConfiguredTarget::WebDav(target) => target.get(path).await,
-            ConfiguredTarget::GitHub(target) => target.get(path).await,
-            ConfiguredTarget::Local(target) => target.get(path).await,
+            ConfiguredTarget::WebDav(t) => t.get(path).await,
+            ConfiguredTarget::GitHub(t) => t.get(path).await,
+            ConfiguredTarget::Local(t) => t.get(path).await,
         }
     }
-
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         match self {
-            ConfiguredTarget::WebDav(target) => target.put(path, bytes).await,
-            ConfiguredTarget::GitHub(target) => target.put(path, bytes).await,
-            ConfiguredTarget::Local(target) => target.put(path, bytes).await,
+            ConfiguredTarget::WebDav(t) => t.put(path, bytes).await,
+            ConfiguredTarget::GitHub(t) => t.put(path, bytes).await,
+            ConfiguredTarget::Local(t) => t.put(path, bytes).await,
         }
     }
 }
@@ -436,7 +408,7 @@ async fn sync_test_inner<F, Fut>(
 ) -> Result<SyncTestResult, String>
 where
     F: FnOnce(SyncConfig) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<String>, String>>,
+    Fut: Future<Output = Result<Vec<String>, String>>,
 {
     let Some(file) = file_opt else {
         return Ok(SyncTestResult {
@@ -997,61 +969,63 @@ fn commit_pull_decision(
     ctx: &PullCommitCtx<'_>,
     decision: PullDecision,
 ) -> Result<SyncPullResult, String> {
-    let (dir, label, direction, status, dec_name, is_conflict, msg) = match decision {
+    let project_path = ctx.project_path;
+    let manifest_id = ctx.manifest_id;
+    let remote_revision = ctx.remote_revision;
+    match decision {
         PullDecision::RefuseStale { local, remote } => {
             record_pull_commit_outcome(ctx, remote, "refused", ITEM_STATUS_REFUSED)?;
-            return Ok(SyncPullResult {
-                manifest_id: ctx.manifest_id.to_string(),
-                remote_revision: ctx.remote_revision,
+            Ok(SyncPullResult {
+                manifest_id: manifest_id.to_string(),
+                remote_revision,
                 decision: "refuse_stale".to_string(),
                 snapshot_dir: None,
                 conflict_path: None,
                 message: format!("[sync_target] remote revision {remote} is older than local {local}; local newer state preserved"),
-            });
+            })
         }
-        PullDecision::KeepBoth { conflict_name } => (
-            ctx.project_path.join(".novel").join(&conflict_name),
-            "conflict",
-            "conflict",
-            ITEM_STATUS_KEEP_BOTH,
-            "keep_both",
-            true,
-            "[sync_target] diverged content at the same revision; both copies preserved",
-        ),
-        PullDecision::Apply => (
-            ctx.project_path.join(".novel/snapshots").join(format!(
-                "remote-{}-rev-{}",
-                ctx.manifest_id, ctx.remote_revision
-            )),
-            "snapshot",
-            "pull",
-            ITEM_STATUS_APPLIED,
-            "apply",
-            false,
-            "[sync_target] restored as a snapshot (no working tree replacement)",
-        ),
-    };
-    let manifest_dest = dir.join(REMOTE_MANIFEST_FILE);
-    assert_local_target_allowed(&manifest_dest)?;
-    let _mutation = crate::commands::fs::lock_file_mutations()?;
-    prepare_pull_commit_dir(ctx, &dir, &manifest_dest, label)?;
-    crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-        .ctx_fmt(format_args!("[sync_target] write {label} manifest failed"))?;
-    record_pull_commit_outcome(ctx, ctx.remote_revision, direction, status)?;
-    let path = dir.to_string_lossy().replace('\\', "/");
-    let (snapshot_dir, conflict_path) = if is_conflict {
-        (None, Some(path))
-    } else {
-        (Some(path), None)
-    };
-    Ok(SyncPullResult {
-        manifest_id: ctx.manifest_id.to_string(),
-        remote_revision: ctx.remote_revision,
-        decision: dec_name.to_string(),
-        snapshot_dir,
-        conflict_path,
-        message: msg.to_string(),
-    })
+        PullDecision::KeepBoth { conflict_name } => {
+            let conflict_dir = project_path.join(".novel").join(&conflict_name);
+            let manifest_dest = conflict_dir.join(REMOTE_MANIFEST_FILE);
+            assert_local_target_allowed(&manifest_dest)?;
+            let _mutation = crate::commands::fs::lock_file_mutations()?;
+            prepare_pull_commit_dir(ctx, &conflict_dir, &manifest_dest, "conflict")?;
+            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
+                .ctx("[sync_target] write conflict manifest failed")?;
+            record_pull_commit_outcome(ctx, remote_revision, "conflict", ITEM_STATUS_KEEP_BOTH)?;
+            Ok(SyncPullResult {
+                manifest_id: manifest_id.to_string(),
+                remote_revision,
+                decision: "keep_both".to_string(),
+                snapshot_dir: None,
+                conflict_path: Some(conflict_dir.to_string_lossy().replace('\\', "/")),
+                message:
+                    "[sync_target] diverged content at the same revision; both copies preserved"
+                        .to_string(),
+            })
+        }
+        PullDecision::Apply => {
+            let snapshot_dir = project_path
+                .join(".novel/snapshots")
+                .join(format!("remote-{manifest_id}-rev-{remote_revision}"));
+            let manifest_dest = snapshot_dir.join(REMOTE_MANIFEST_FILE);
+            assert_local_target_allowed(&manifest_dest)?;
+            let _mutation = crate::commands::fs::lock_file_mutations()?;
+            prepare_pull_commit_dir(ctx, &snapshot_dir, &manifest_dest, "snapshot")?;
+            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
+                .ctx("[sync_target] write snapshot manifest failed")?;
+            record_pull_commit_outcome(ctx, remote_revision, "pull", ITEM_STATUS_APPLIED)?;
+            Ok(SyncPullResult {
+                manifest_id: manifest_id.to_string(),
+                remote_revision,
+                decision: "apply".to_string(),
+                snapshot_dir: Some(snapshot_dir.to_string_lossy().replace('\\', "/")),
+                conflict_path: None,
+                message: "[sync_target] restored as a snapshot (no working tree replacement)"
+                    .to_string(),
+            })
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
