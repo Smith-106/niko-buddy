@@ -13,6 +13,7 @@ use super::sync_target::{
 };
 use super::sync_target_github::verify_manifest_digest;
 use super::sync_target_webdav::SYNC_MAX_BLOB_BYTES;
+use crate::err_ctx::ResultCtxExt;
 
 pub(crate) const LOCAL_WALK_MAX_DEPTH: usize = 64;
 
@@ -229,7 +230,7 @@ impl SyncTarget for LocalFolderTarget {
                             && !crate::agent_gate_policy::is_symlink_or_reparse_point(e.path()))
                 });
             for entry in walker {
-                let entry = entry.map_err(|e| format!("[sync_target] local walk failed: {e}"))?;
+                let entry = entry.ctx("[sync_target] local walk failed")?;
                 if entry.path_is_symlink()
                     || crate::agent_gate_policy::is_symlink_or_reparse_point(entry.path())
                     || !entry.file_type().is_file()
@@ -239,7 +240,7 @@ impl SyncTarget for LocalFolderTarget {
                 let relative = entry
                     .path()
                     .strip_prefix(&root)
-                    .map_err(|e| format!("[sync_target] local strip_prefix failed: {e}"))?;
+                    .ctx("[sync_target] local strip_prefix failed")?;
                 let key = relative.to_string_lossy().replace('\\', "/");
                 if prefix.is_empty() || key == prefix || key.starts_with(&format!("{prefix}/")) {
                     objects.push(key);
@@ -250,7 +251,7 @@ impl SyncTarget for LocalFolderTarget {
             Ok(objects)
         })
         .await
-        .map_err(|e| format!("[sync_target] local list task join error: {e}"))?
+        .ctx("[sync_target] local list task join error")?
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -260,9 +261,10 @@ impl SyncTarget for LocalFolderTarget {
         crate::fs_scope::assert_path(&source, crate::fs_scope::Access::Read)?;
         tokio::task::spawn_blocking(move || {
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &source)?;
-            let meta = fs::symlink_metadata(&source).map_err(|e| {
-                format!("[sync_target] local read {} failed: {e}", source.display())
-            })?;
+            let meta = fs::symlink_metadata(&source).ctx_fmt(format_args!(
+                "[sync_target] local read {} failed",
+                source.display()
+            ))?;
             if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
                 || !meta.is_file()
             {
@@ -277,11 +279,13 @@ impl SyncTarget for LocalFolderTarget {
                     source.display()
                 ));
             }
-            fs::read(&source)
-                .map_err(|e| format!("[sync_target] local read {} failed: {e}", source.display()))
+            fs::read(&source).ctx_fmt(format_args!(
+                "[sync_target] local read {} failed",
+                source.display()
+            ))
         })
         .await
-        .map_err(|e| format!("[sync_target] local get task join error: {e}"))?
+        .ctx("[sync_target] local get task join error")?
     }
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -296,32 +300,25 @@ impl SyncTarget for LocalFolderTarget {
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &destination)?;
             let _mutation = crate::commands::fs::lock_file_mutations()?;
             if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!(
-                        "[sync_target] local create {} failed: {e}",
-                        parent.display()
-                    )
-                })?;
+                fs::create_dir_all(parent).ctx_fmt(format_args!(
+                    "[sync_target] local create {} failed",
+                    parent.display()
+                ))?;
             }
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &destination)?;
-            crate::commands::fs::write_atomic_physical_bytes(&destination, &payload).map_err(
-                |e| {
-                    format!(
-                        "[sync_target] local write {} failed: {e}",
-                        destination.display()
-                    )
-                },
+            crate::commands::fs::write_atomic_physical_bytes(&destination, &payload).ctx_fmt(
+                format_args!("[sync_target] local write {} failed", destination.display()),
             )?;
             // manifest 是提交点：写完必须读回比对 content_hash（写成功 ≠ 内容正确）。
             if verify_manifest {
-                let read_back = fs::read(&destination)
-                    .map_err(|e| format!("[sync_target] local read-back failed: {e}"))?;
+                let read_back =
+                    fs::read(&destination).ctx("[sync_target] local read-back failed")?;
                 verify_manifest_digest(&payload, &read_back)?;
             }
             Ok(())
         })
         .await
-        .map_err(|e| format!("[sync_target] local put task join error: {e}"))?
+        .ctx("[sync_target] local put task join error")?
     }
 }
 
@@ -342,7 +339,7 @@ pub(crate) async fn local_test(
         Ok::<(bool, bool), String>((exists, creatable))
     })
     .await
-    .map_err(|e| format!("[sync_target] local_test blocking task join error: {e}"))??;
+    .ctx("[sync_target] local_test blocking task join error")??;
 
     let target = LocalFolderTarget::at_root(root.clone());
     // DEF-061: 目录存在但 target.list("") 读取失败时 fail-closed 返回 ok=false / reachable=false，

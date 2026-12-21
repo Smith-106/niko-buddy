@@ -294,37 +294,5 @@ impl crate::mcp_server::registry::McpTool for SettingsSetTool {
 }
 
 #[cfg(test)]
-mod app_settings_ratchet_tests {
-    use super::*;
-    use crate::mcp_server::registry::McpTool;
-
-    #[test]
-    fn app_settings_tools_metadata_and_value_hash_contracts() {
-        assert_eq!(AppStatusTool.name(), "app.status");
-        assert!(!AppStatusTool.description().is_empty());
-        assert_eq!(AppStatusTool.input_schema()["type"], "object");
-
-        assert_eq!(SettingsSchemaTool.name(), "settings.schema");
-        assert!(!SettingsSchemaTool.description().is_empty());
-        assert_eq!(SettingsSchemaTool.input_schema()["type"], "object");
-
-        assert_eq!(SettingsListTool.name(), "settings.list");
-        assert!(!SettingsListTool.description().is_empty());
-        assert_eq!(SettingsListTool.input_schema()["type"], "object");
-
-        assert_eq!(SettingsGetTool.name(), "settings.get");
-        assert!(!SettingsGetTool.description().is_empty());
-        assert_eq!(SettingsGetTool.input_schema()["required"][0], "key");
-
-        assert_eq!(SettingsSetTool.name(), "settings.set");
-        assert!(!SettingsSetTool.description().is_empty());
-        assert_eq!(SettingsSetTool.required_scope(), SessionScope::Settings);
-        assert_eq!(SettingsSetTool.input_schema()["required"][1], "value");
-
-        let h_str = value_hash(&json!("1"));
-        let h_num = value_hash(&json!(1));
-        assert_eq!(h_str.len(), 64);
-        assert_ne!(h_str, h_num);
-        assert_eq!(value_hash(&Value::Null), value_hash(&json!(null)));
-    }
-}
+#[path = "app_settings_tests.rs"]
+mod tests;

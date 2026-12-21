@@ -859,3 +859,153 @@ fn unix_symlinks_fail_closed_in_restore_plan_and_probe() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn export_restore_edge_errors_sanitize_clone_extract_and_cleanup() {
+    let base = temp_restore_dir("edge-errors");
+
+    // 1) status/*.jsonl sanitize kind
+    assert_eq!(
+        canon_entry_sanitize_kind("status/events.jsonl"),
+        Some(CanonSanitizeKind::Jsonl)
+    );
+    // 2) missing file read error
+    assert!(
+        read_and_sanitize_canon_entry("status/status.json", &base.join("missing.json")).is_err()
+    );
+    assert!(read_and_sanitize_canon_entry("wiki/note.md", &base.join("missing.md")).is_err());
+
+    // 3) StageArchiveParams Clone + Copy
+    let dummy_zip = base.join("dummy.zip");
+    let dummy_staging = base.join("staging");
+    let params = StageArchiveParams {
+        app: None::<&AppHandle>,
+        operation: "verify",
+        zip_path: &dummy_zip,
+        staging_root: &dummy_staging,
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: true,
+    };
+    let cloned = params;
+    let mut warnings = Vec::new();
+    let mut verified = None;
+
+    // 4) Non-zip corrupt file
+    fs::write(&dummy_zip, b"not a zip archive").unwrap();
+    match stage_verified_archive(&cloned, &mut warnings, &mut verified) {
+        Ok(_) => panic!("corrupt zip"),
+        Err(err) => assert!(err.contains("读取备份文件失败"), "{err}"),
+    }
+
+    // 5) Non-NotFound metadata error (NUL byte)
+    let nul_zip = PathBuf::from("bad\0backup.zip");
+    let nul_params = StageArchiveParams {
+        zip_path: &nul_zip,
+        ..cloned
+    };
+    assert!(stage_verified_archive(&nul_params, &mut warnings, &mut verified).is_err());
+
+    // 6) extract_entries_to_staging fails when staging_root is a regular file
+    let ok_zip = base.join("ok.zip");
+    let data_entries = [("status/status.json", br#"{"ok":true}"#.as_slice())];
+    let digest = compute_digest(&data_entries);
+    let mf = manifest_json_bytes(MANIFEST_KIND, FORMAT_VERSION, &digest, 1);
+    let sha = write_zip_entries(
+        &ok_zip,
+        &[("manifest.json", mf.as_slice()), data_entries[0]],
+    );
+    let file_as_staging = base.join("staging-file");
+    fs::write(&file_as_staging, b"blocker").unwrap();
+    let bad_staging_params = StageArchiveParams {
+        zip_path: &ok_zip,
+        staging_root: &file_as_staging,
+        expected_checksum: Some(&sha),
+        ..cloned
+    };
+    match stage_verified_archive(&bad_staging_params, &mut warnings, &mut verified) {
+        Ok(_) => panic!("file as staging root"),
+        Err(err) => assert!(err.contains("创建暂存目录失败"), "{err}"),
+    }
+
+    // 7) sanitize_staged_canon_files fails closed on corrupt status JSON
+    let corrupt_staging = base.join("corrupt-staging");
+    fs::create_dir_all(corrupt_staging.join("status")).unwrap();
+    fs::write(corrupt_staging.join("status/status.json"), b"{bad-json").unwrap();
+    assert!(sanitize_staged_canon_files(&corrupt_staging).is_err());
+
+    // 8) validate_and_materialize_replace_plan: backups_root as file & empty dir staged parent as file
+    let proj = base.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let backups_file = proj.join("backups-file");
+    fs::write(&backups_file, b"not-a-dir").unwrap();
+    let err_br = validate_and_materialize_replace_plan(&proj, &backups_file, &[])
+        .expect_err("backups_root is file");
+    assert!(err_br
+        .error
+        .as_deref()
+        .is_some_and(|m| m.contains("创建备份暂存根目录失败")));
+
+    let file_parent = proj.join("file-parent");
+    fs::write(&file_parent, b"not-a-dir").unwrap();
+    let empty_dir_plan = vec![(
+        RestoreComponentKind::Drafts,
+        file_parent.join("drafts"),
+        proj.join(".novel/drafts"),
+        proj.join("backups/aside-drafts"),
+    )];
+    let err_mat =
+        validate_and_materialize_replace_plan(&proj, &proj.join("backups"), &empty_dir_plan)
+            .expect_err("staged parent is file");
+    assert!(err_mat
+        .error
+        .as_deref()
+        .is_some_and(|m| m.contains("创建暂存目录") || m.contains("检查暂存目录")));
+
+    // 9) probe_live_target non-NotFound OS error
+    assert!(probe_live_target(Path::new("bad\0target")).is_err());
+
+    // 10) execute_phase1_swaps_with_probe fails when current parent is a regular file
+    let parent_blocker = proj.join("blocker");
+    fs::write(&parent_blocker, b"x").unwrap();
+    let mut w = Vec::new();
+    let (swapped, p1_err, _rb) = execute_phase1_swaps_with_probe(
+        vec![(
+            RestoreComponentKind::Status,
+            base.join("s.json"),
+            parent_blocker.join("status.json"),
+            base.join("aside.json"),
+        )],
+        &mut w,
+        &mut |_, _| Ok(()),
+        &mut |_| Ok(false),
+    );
+    assert!(swapped.is_empty());
+    assert!(p1_err
+        .as_deref()
+        .is_some_and(|m| m.contains("创建目标父目录")));
+
+    // 11) finalize_phase2a_cleanup warns on non-NotFound remove_file failure (dir at aside path)
+    let dir_as_aside = base.join("dir-as-aside");
+    fs::create_dir_all(&dir_as_aside).unwrap();
+    let mut cleanup_warnings = Vec::new();
+    let outcome = finalize_phase2a_cleanup(
+        &[SwappedComponent {
+            kind: RestoreComponentKind::Status,
+            staged: base.join("s"),
+            current: base.join("c"),
+            aside: dir_as_aside,
+            existed_before: true,
+        }],
+        &mut cleanup_warnings,
+    );
+    assert!(outcome.restored_status);
+    assert!(cleanup_warnings
+        .iter()
+        .any(|m| m.contains("清理旧副本") && m.contains("失败")));
+
+    // 12) ensure_not_symlink_dir non-NotFound error
+    assert!(ensure_not_symlink_dir(Path::new("bad\0dir"), "测试目录", "symlink").is_err());
+
+    let _ = fs::remove_dir_all(&base);
+}

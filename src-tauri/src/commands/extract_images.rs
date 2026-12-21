@@ -23,6 +23,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
+use crate::err_ctx::ResultCtxExt;
+
 /// ③-11 审计补齐：图片提取进度事件名（前端订阅 `extract-images-progress`）。
 pub const EVENT_EXTRACT_IMAGES_PROGRESS: &str = "extract-images-progress";
 
@@ -167,9 +169,9 @@ pub fn extract_pdf_markdown(
         }
         out.push_str(&format!("## Page {page_num}\n\n"));
 
-        let page_text = page
-            .text()
-            .map_err(|e| format!("Page {page_num} text extraction failed in '{path}': {e}"))?;
+        let page_text = page.text().ctx_fmt(format_args!(
+            "Page {page_num} text extraction failed in '{path}'"
+        ))?;
         out.push_str(&page_text.all());
         // Single trailing newline so the next block starts on its own
         // line; the `\n\n` separator before the next `## Page` heading
@@ -322,7 +324,7 @@ fn read_zip_entry_bounded<R: Read>(
     entry
         .take(cap.saturating_add(1))
         .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed to read zip entry '{entry_name}': {e}"))?;
+        .ctx_quoted("Failed to read zip entry", entry_name)?;
     if (buf.len() as u64) > cap {
         return Err(format!(
             "ZIP entry '{entry_name}' exceeds decompression limit (entry_limit={per_entry_limit}, total_limit={total_limit})"
@@ -475,7 +477,7 @@ pub(crate) fn save_one_image(
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(&clean_dest_dir)
-                .map_err(|e| format!("create_dir_all '{}': {e}", clean_dest_dir.display()))?;
+                .ctx_quoted_path("create_dir_all", &clean_dest_dir)?;
         }
         Err(e) => {
             return Err(format!("inspect '{}': {e}", clean_dest_dir.display()));
@@ -503,7 +505,7 @@ pub(crate) fn save_one_image(
         }
     }
 
-    std::fs::write(&abs, bytes).map_err(|e| format!("write '{}': {e}", abs.display()))?;
+    std::fs::write(&abs, bytes).ctx_quoted_path("write", &abs)?;
 
     let rel = abs
         .strip_prefix(dest_dir_relative_to)
@@ -554,7 +556,7 @@ fn extract_pdf_batch_raw_images(
     let pdfium = crate::commands::fs::pdfium()?;
     let doc = pdfium
         .load_pdf_from_file(path, None)
-        .map_err(|e| format!("Failed to open PDF '{path}': {e}"))?;
+        .ctx_quoted("Failed to open PDF", path)?;
 
     let doc_pages = doc.pages().len();
     let page_count = match *total_pages {
@@ -815,9 +817,8 @@ pub fn extract_and_save_office_images<R: tauri::Runtime>(
         crate::fs_scope::assert_path(rel_to, crate::fs_scope::Access::Read)?;
     }
 
-    let file = File::open(path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Failed to read zip '{path}': {e}"))?;
+    let file = File::open(path).ctx_quoted("Failed to open", path)?;
+    let mut archive = zip::ZipArchive::new(file).ctx_quoted("Failed to read zip", path)?;
 
     if archive.len() > MAX_OFFICE_ZIP_ENTRIES {
         return Err(format!(

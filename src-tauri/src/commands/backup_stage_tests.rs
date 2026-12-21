@@ -1277,3 +1277,194 @@ fn covers_integrity_sanitize_global_backup_journal_and_two_phase_rollback() {
         .unwrap()
         .contains("保留备份路径"));
 }
+
+#[test]
+fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() {
+    use super::super::backup::{ImportParams, ImportStrategy};
+
+    let dir = TempDir::new("stage-edges-w3b");
+    let src_file = dir.join("ten.txt");
+    fs::write(&src_file, b"0123456789").expect("write 10 bytes");
+    let zip_path = dir.join("lim.zip");
+    let mut zw = ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut total = 0u64;
+    let mut map = BTreeMap::new();
+    let entry_err = stream_file_to_zip_bounded_with_limit(
+        &mut zw, opts, &src_file, "ten.txt", &mut total, &mut map, 5,
+    )
+    .expect_err("entry over max_entry_bytes must error");
+    assert!(entry_err.contains("超过单文件大小上限"), "{entry_err}");
+    zw.finish().expect("finish zip");
+
+    // peek_import_target_paths: missing zip, corrupt zip, missing manifest, invalid manifest
+    let missing = ImportParams {
+        zip_path: dir.join("nope.zip").to_string_lossy().to_string(),
+        strategy: ImportStrategy::Full,
+        projects: None,
+        allow_legacy_unverified: false,
+    };
+    assert!(peek_import_target_paths(&missing).is_empty());
+
+    let corrupt_zip = dir.join("corrupt.zip");
+    fs::write(&corrupt_zip, b"not-a-zip").expect("write corrupt");
+    let corrupt = ImportParams {
+        zip_path: corrupt_zip.to_string_lossy().to_string(),
+        strategy: ImportStrategy::Full,
+        projects: None,
+        allow_legacy_unverified: false,
+    };
+    assert!(peek_import_target_paths(&corrupt).is_empty());
+
+    let no_manifest_zip = dir.join("no-manifest.zip");
+    create_zip(&no_manifest_zip, &[], &[("other.txt", b"x")]);
+    assert!(peek_import_target_paths(&ImportParams {
+        zip_path: no_manifest_zip.to_string_lossy().to_string(),
+        strategy: ImportStrategy::Full,
+        projects: None,
+        allow_legacy_unverified: false,
+    })
+    .is_empty());
+
+    let bad_manifest_zip = dir.join("bad-manifest.zip");
+    create_zip(&bad_manifest_zip, &[], &[("manifest.json", b"{broken")]);
+    assert!(peek_import_target_paths(&ImportParams {
+        zip_path: bad_manifest_zip.to_string_lossy().to_string(),
+        strategy: ImportStrategy::Full,
+        projects: None,
+        allow_legacy_unverified: false,
+    })
+    .is_empty());
+
+    // stage_global_backup_data_with_integrity: hash mismatch & non-object local-storage
+    let g_zip = dir.join("g-hash.zip");
+    create_zip(
+        &g_zip,
+        &[],
+        &[
+            ("global/app-state.json", br#"{"ok":1}"#),
+            ("global/local-storage.json", br#"[1,2,3]"#),
+        ],
+    );
+    let mut ag = open_zip(&g_zip);
+    let bad_hashes = BTreeMap::from([("global/app-state.json".to_string(), "0".repeat(64))]);
+    assert!(stage_global_backup_data_with_integrity(&mut ag, Some(&bad_hashes)).is_err());
+
+    let ls_bad_hashes = BTreeMap::from([
+        (
+            "global/app-state.json".to_string(),
+            sha256_hex(br#"{"ok":1}"#),
+        ),
+        ("global/local-storage.json".to_string(), "f".repeat(64)),
+    ]);
+    assert!(stage_global_backup_data_with_integrity(&mut ag, Some(&ls_bad_hashes)).is_err());
+
+    let prepared = stage_global_backup_data_with_integrity(&mut ag, None).expect("array ls ok");
+    assert!(prepared.local_storage_data.is_some());
+
+    // restore_projects_from_zip: empty staged project None in Phase 2 + invalid target cleanup
+    let multi = dir.join("multi-empty.zip");
+    create_zip(&multi, &[], &[("projects/p1/QM/ch1.md", b"OK-P1")]);
+    let p1 = dir.join("p1");
+    let p_empty = dir.join("p-empty");
+    fs::create_dir_all(&p1).expect("mkdir p1");
+    fs::create_dir_all(&p_empty).expect("mkdir p_empty");
+    let mut am = open_zip(&multi);
+    let (res, _, journals) = restore_projects_from_zip(
+        &mut am,
+        &[
+            ("p1".into(), p1.to_string_lossy().to_string(), "P1".into()),
+            (
+                "empty".into(),
+                p_empty.to_string_lossy().to_string(),
+                "Empty".into(),
+            ),
+        ],
+        None,
+        true,
+        &|_| {},
+    )
+    .expect("two-phase with empty project ok");
+    assert!(res.iter().all(|r| r.success));
+    for j in journals {
+        j.finalize_cleanup();
+    }
+
+    // Invalid second target triggers cleanup_staged_batch
+    let invalid_res = restore_projects_from_zip(
+        &mut am,
+        &[
+            ("p1".into(), p1.to_string_lossy().to_string(), "P1".into()),
+            ("bad".into(), String::new(), "Bad".into()),
+        ],
+        None,
+        true,
+        &|_| {},
+    );
+    assert!(invalid_res.is_err());
+
+    // Non-atomic with invalid target propagates error
+    let non_atomic_err = restore_projects_from_zip(
+        &mut am,
+        &[("bad".into(), String::new(), "Bad".into())],
+        None,
+        false,
+        &|_| {},
+    );
+    assert!(non_atomic_err.is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_stage_rejects_symlink_targets_and_parents() {
+    let dir = TempDir::new("stage-symlink-w3b");
+    let live = dir.join("live");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&live).expect("mkdir live");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let target_file = outside.join("secret.md");
+    fs::write(&target_file, b"secret").expect("write secret");
+    std::os::unix::fs::symlink(&target_file, live.join("link.md")).expect("symlink file");
+    std::os::unix::fs::symlink(&outside, live.join("linkdir")).expect("symlink dir");
+
+    let zip_path = dir.join("sym.zip");
+    create_zip(
+        &zip_path,
+        &[],
+        &[("link.md", b"overwrite"), ("linkdir/sub.md", b"escape")],
+    );
+    let mut archive = open_zip(&zip_path);
+    let err_file = stage_zip_entries_to_dir_with_integrity(
+        &mut archive,
+        &[("link.md".into(), live.join("link.md"), false)],
+        &live,
+        &dir.join("st1"),
+        1024,
+        4096,
+        None,
+    )
+    .expect_err("symlink dest must fail");
+    assert!(err_file.contains("符号链接"), "{err_file}");
+
+    let err_parent = stage_zip_entries_to_dir_with_integrity(
+        &mut archive,
+        &[("linkdir/sub.md".into(), live.join("linkdir/sub.md"), false)],
+        &live,
+        &dir.join("st2"),
+        1024,
+        4096,
+        None,
+    )
+    .expect_err("symlink parent must fail");
+    assert!(err_parent.contains("符号链接"), "{err_parent}");
+
+    let staged_src = dir.join("src.tmp");
+    fs::write(&staged_src, b"payload").expect("write tmp");
+    let commit_err = commit_staged_entries_with_journal(
+        &live,
+        &dir.join("c-stage"),
+        &dir.join("c-stage/bak"),
+        &[(staged_src, live.join("link.md"), false)],
+    );
+    assert!(commit_err.is_err());
+}

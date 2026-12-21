@@ -542,3 +542,152 @@ fn rescan_prefixes_detects_same_size_same_mtime_overwrite_within_racy_window() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn batch_c_watcher_worker_handle_changed_and_periodic_rescan() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _watcher_gen_guard = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+    let app_handle = app.handle().clone();
+
+    let dir = TempDirGuard::new("batchc-changed");
+    let root = dir.path.clone();
+    fs::create_dir_all(root.join("QM/sub")).expect("mkdir QM/sub");
+    fs::write(root.join("QM/sub/ch.md"), b"# ch").expect("write ch");
+    let app_written = root.join("QM/app_written.md");
+    fs::write(&app_written, b"# app").expect("write app");
+    ensure_sync_dir(&root).expect("ensure_sync_dir");
+
+    // Seed snapshot with a deleted file so path_is_confirmed_absent collects it.
+    let mut snap = FileSnapshot::default();
+    snap.files.insert(
+        "QM/gone.md".to_string(),
+        FileMeta {
+            hash: Some("dead".to_string()),
+            size: 1,
+            mtime_ms: 1,
+        },
+    );
+    write_snapshot(&root, &snap).expect("write snapshot");
+
+    let cfg = SourceWatchConfig::default();
+    let active_gen = WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+
+    // 1) handle_changed_paths: stale generation returns Ok immediately.
+    handle_changed_paths(
+        &app_handle,
+        &root,
+        "p-bc",
+        &cfg,
+        active_gen.wrapping_sub(1),
+        vec![root.join("QM/sub")],
+    )
+    .expect("stale ok");
+
+    // 2) handle_changed_paths: app-written file, directory walk, and deleted snapshot entry.
+    mark_app_write_path(&app_written);
+    handle_changed_paths(
+        &app_handle,
+        &root,
+        "p-bc",
+        &cfg,
+        active_gen,
+        vec![app_written, root.join("QM/sub"), root.join("QM/gone.md")],
+    )
+    .expect("handle changed ok");
+    let after = read_snapshot(&root).expect("read snapshot");
+    assert!(after.files.contains_key("QM/sub/ch.md"));
+    assert!(!after.files.contains_key("QM/gone.md"));
+
+    // 3) rescan_watch_roots: stale vs active healthy vs active corrupt snapshot.
+    rescan_watch_roots(&app_handle, &root, "p-bc", &cfg, u64::MAX).expect("stale rescan ok");
+    rescan_watch_roots(&app_handle, &root, "p-bc", &cfg, active_gen).expect("active rescan ok");
+
+    let corrupt_dir = TempDirGuard::new("batchc-corrupt");
+    ensure_sync_dir(&corrupt_dir.path).expect("corrupt sync dir");
+    fs::write(corrupt_dir.path.join(SNAPSHOT_FILE), b"{bad snapshot json")
+        .expect("write corrupt snapshot");
+    assert!(rescan_watch_roots(
+        &app_handle,
+        &corrupt_dir.path,
+        "p-corrupt",
+        &cfg,
+        active_gen
+    )
+    .is_err());
+    let mut last_rescan = 0_i64;
+    maybe_periodic_rescan(
+        &app_handle,
+        &corrupt_dir.path,
+        "p-corrupt",
+        &cfg,
+        active_gen,
+        &mut last_rescan,
+        0,
+        true,
+    );
+
+    // 4) run_file_watcher_worker_loop: rescan timeout + disconnect.
+    let (tx1, rx1) = mpsc::channel::<PathBuf>();
+    let app1 = app_handle.clone();
+    let root1 = root.clone();
+    let cfg1 = cfg.clone();
+    let h1 = std::thread::spawn(move || {
+        run_file_watcher_worker_loop(
+            rx1,
+            Arc::new(AtomicBool::new(false)),
+            app1,
+            root1,
+            "p-loop-1".to_string(),
+            cfg1,
+            active_gen,
+            Duration::from_millis(15),
+            25,
+            true,
+        );
+    });
+    std::thread::sleep(Duration::from_millis(60));
+    drop(tx1);
+    h1.join().expect("worker 1 joined");
+
+    // 5) run_file_watcher_worker_loop: debounce timeout invoking handle_changed_paths + disconnect.
+    let (tx2, rx2) = mpsc::channel::<PathBuf>();
+    let app2 = app_handle.clone();
+    let root2 = root.clone();
+    let cfg2 = cfg.clone();
+    let new_file = root.join("QM/from_worker.md");
+    fs::write(&new_file, b"# worker").expect("write worker file");
+    let h2 = std::thread::spawn(move || {
+        run_file_watcher_worker_loop(
+            rx2,
+            Arc::new(AtomicBool::new(false)),
+            app2,
+            root2,
+            "p-loop-2".to_string(),
+            cfg2,
+            active_gen,
+            Duration::from_millis(20),
+            10_000,
+            false,
+        );
+    });
+    tx2.send(new_file).expect("send path");
+    std::thread::sleep(Duration::from_millis(80));
+    drop(tx2);
+    h2.join().expect("worker 2 joined");
+
+    // 6) start_project_file_watcher_blocking fails cleanly when project_path is a file.
+    let file_root = root.join("not-a-project-dir");
+    fs::write(&file_root, b"x").expect("write file root");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        assert!(start_project_file_watcher_blocking(
+            &app_handle,
+            "p-file-root",
+            &file_root.to_string_lossy(),
+            None
+        )
+        .is_err());
+    });
+}

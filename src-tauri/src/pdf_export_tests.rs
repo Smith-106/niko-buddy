@@ -1176,3 +1176,141 @@ fn wave3_pdf_export_edge_branches_and_api_path() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn wave3b_pdf_export_subset_fallback_and_path_edge_cases() {
+    let base = temp_dir("w3b-edges");
+
+    // 1) target == project_root hits root-equality rejection.
+    let err = assert_export_path_outside_data_sections(&base, &base).unwrap_err();
+    assert!(matches!(err, PdfExportError::PathInsideDataSection(_)));
+
+    // 2) assert_standalone_export_path_safe on a valid absolute target.
+    let standalone = base.join("standalone").join("out.pdf");
+    std::fs::create_dir_all(standalone.parent().unwrap()).unwrap();
+    assert!(assert_standalone_export_path_safe(&standalone).is_ok());
+
+    // 3) prepare_subset_font: corrupt font and missing font fall back to (None, None).
+    let bad_font = base.join("bad.ttf");
+    std::fs::write(&bad_font, b"not-a-valid-sfnt").unwrap();
+    let (rep_bad, guard_bad) = prepare_subset_font(&bad_font, &["hello"]);
+    assert!(rep_bad.is_none());
+    assert!(guard_bad.is_none());
+
+    let (rep_missing, guard_missing) = prepare_subset_font(&base.join("nope.ttf"), &["hello"]);
+    assert!(rep_missing.is_none());
+    assert!(guard_missing.is_none());
+
+    // 4) SubsetFontTempGuard::new_in fails cleanly when dir is a regular file.
+    assert!(SubsetFontTempGuard::new_in(&bad_font, b"abc").is_err());
+
+    // 5) demote_font_subset_report resets subset fields deterministically.
+    let mut rep = crate::pdf_subset::PdfFontSubsetReport {
+        outline_format: "truetype_glyf".to_string(),
+        subset_applied: true,
+        original_bytes: 1000,
+        subset_bytes: 400,
+        bytes_saved: 600,
+        reduction_ratio: 0.6,
+        unique_codepoints: 2,
+        mapped_glyphs: 2,
+        retained_glyphs: 3,
+        total_glyphs: 10,
+        fallback_reason: None,
+    };
+    demote_font_subset_report(&mut rep, "fallback-reason".to_string());
+    assert!(!rep.subset_applied);
+    assert_eq!(rep.subset_bytes, 1000);
+    assert_eq!(rep.bytes_saved, 0);
+    assert_eq!(rep.reduction_ratio, 0.0);
+    assert_eq!(rep.retained_glyphs, 10);
+    assert_eq!(rep.fallback_reason.as_deref(), Some("fallback-reason"));
+
+    // 6) Tiny non-shrinking TTF hits the skipped-subset log branch in prepare_subset_font.
+    let mut g = vec![0u8; 16];
+    g[0..2].copy_from_slice(&1i16.to_be_bytes());
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    let mut maxp = vec![0u8; 6];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&1u16.to_be_bytes());
+    let mut loca = Vec::new();
+    for off in [0u16, 8] {
+        loca.extend_from_slice(&off.to_be_bytes());
+    }
+    let cmap = vec![0u8; 4];
+    let mut tiny_ttf = Vec::new();
+    tiny_ttf.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for v in [5u16, 64, 2, 16] {
+        tiny_ttf.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+        (*b"cmap", cmap),
+        (*b"glyf", g),
+        (*b"head", head),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+    ];
+    tables.sort_by_key(|t| t.0);
+    let dir_base = tiny_ttf.len();
+    tiny_ttf.resize(dir_base + tables.len() * 16, 0);
+    for (idx, (tag, data)) in tables.into_iter().enumerate() {
+        let off = tiny_ttf.len();
+        let len = data.len() as u32;
+        tiny_ttf.extend_from_slice(&data);
+        while tiny_ttf.len() % 4 != 0 {
+            tiny_ttf.push(0);
+        }
+        let rec = dir_base + idx * 16;
+        tiny_ttf[rec..rec + 4].copy_from_slice(&tag);
+        tiny_ttf[rec + 8..rec + 12].copy_from_slice(&(off as u32).to_be_bytes());
+        tiny_ttf[rec + 12..rec + 16].copy_from_slice(&len.to_be_bytes());
+    }
+    let tiny_font_path = base.join("tiny.ttf");
+    std::fs::write(&tiny_font_path, &tiny_ttf).unwrap();
+    let (tiny_rep, tiny_guard) = prepare_subset_font(&tiny_font_path, &["A"]);
+    assert!(tiny_rep.is_some());
+    assert!(!tiny_rep.unwrap().subset_applied);
+    assert!(tiny_guard.is_none());
+
+    // 7) export_pdf with empty title exercises title-skip branch when pdfium is available.
+    if pdfium_available() {
+        let empty_title_target = base.join("exports").join("no-title.pdf");
+        let res = export_pdf(&PdfExportRequest {
+            project_root: base.clone(),
+            target: empty_title_target.to_string_lossy().into_owned(),
+            title: String::new(),
+            paragraphs: vec!["a".repeat(200), "second paragraph".to_string()],
+            font_path: None,
+        });
+        if let Err(err) = res {
+            assert!(
+                matches!(err, PdfExportError::FontMissing(_)),
+                "unexpected export_pdf error: {err:?}"
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[cfg(unix)]
+#[test]
+fn wave3b_unix_pdf_export_symlink_and_enotdir_edges() {
+    use std::os::unix::fs::symlink;
+
+    let base = temp_dir("w3b-unix");
+    let regular = base.join("regular");
+    std::fs::write(&regular, "x").unwrap();
+
+    // assert_standalone_export_path_safe rejects symlinked parent.
+    let link_dir = base.join("sym-dir");
+    symlink(&base, &link_dir).unwrap();
+    assert!(assert_standalone_export_path_safe(&link_dir.join("out.pdf")).is_err());
+
+    // ENOTDIR under regular file hits non-NotFound canonicalize error branches.
+    assert!(canonicalize_existing_prefix(&regular.join("child.pdf")).is_err());
+    assert!(is_project_root_dir(&regular).is_ok());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

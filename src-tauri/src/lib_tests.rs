@@ -485,3 +485,69 @@ fn full_command_registry_dispatches_on_mock_runtime_without_side_effects() {
     }
     cleanup_on_exit(app.handle());
 }
+
+#[test]
+fn resolve_log_level_filter_honors_env_overrides_and_falls_back() {
+    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.0 {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _restore = EnvGuard(vec![
+        ("QMAI_LOG_LEVEL", std::env::var_os("QMAI_LOG_LEVEL")),
+        ("RUST_LOG", std::env::var_os("RUST_LOG")),
+    ]);
+
+    std::env::set_var("QMAI_LOG_LEVEL", "debug");
+    std::env::remove_var("RUST_LOG");
+    assert_eq!(resolve_log_level_filter(), log::LevelFilter::Debug);
+
+    std::env::set_var("QMAI_LOG_LEVEL", "not-a-level");
+    std::env::set_var("RUST_LOG", "hyper=warn,trace");
+    assert_eq!(resolve_log_level_filter(), log::LevelFilter::Trace);
+
+    std::env::set_var("QMAI_LOG_LEVEL", "invalid");
+    std::env::set_var("RUST_LOG", "foo=info");
+    assert_eq!(resolve_log_level_filter(), log::LevelFilter::Info);
+}
+
+#[test]
+fn handle_navigation_url_and_windowless_lifecycle_helpers() {
+    let _serial = global_test_serial();
+
+    let allowed = tauri::Url::parse("tauri://localhost/index.html").expect("valid allowed url");
+    assert!(handle_navigation_url(&allowed));
+    let blocked = tauri::Url::parse("https://evil.example/phish").expect("valid blocked url");
+    assert!(!handle_navigation_url(&blocked));
+
+    // 无 "main" 窗口的 MockApp：focus 与 Ready 均应安全跳过而不 panic。
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build windowless mock app");
+    let mut focused = false;
+    focus_existing_main_window(app.handle(), |_| focused = true);
+    assert!(!focused, "windowless app must not invoke focus hook");
+
+    let mut ready_focused = false;
+    handle_run_event_inner(app.handle(), tauri::RunEvent::Ready, |_| {
+        ready_focused = true;
+    });
+    assert!(!ready_focused);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (_app2, win2) = build_mock_app(|b| b);
+        let mut called = false;
+        focus_existing_main_window(_app2.handle(), |_| called = true);
+        assert!(called);
+        let _ = win2;
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::sync_target_local::assert_sync_path_chain_has_no_symlink;
 
 struct TempDirGuard {
     root: PathBuf,
@@ -765,5 +766,197 @@ async fn wave3b_sync_target_error_paths_preserve_context() {
             e_snap.contains("write snapshot manifest failed"),
             "{e_snap}"
         );
+    });
+}
+
+#[test]
+fn batch_c_sync_target_local_edge_paths() {
+    let dir = TempDirGuard::new("batchc-local-edges");
+    let root = dir.root.as_path();
+
+    // Empty path terminates chain inspection cleanly.
+    assert_sync_path_chain_has_no_symlink(Path::new(""), "empty").expect("empty ok");
+
+    // Empty/whitespace localPath rejected.
+    let blank_cfg = LocalFolderConfig {
+        local_path: "   ".to_string(),
+    };
+    assert!(validate_local_config(&blank_cfg, "").is_err());
+
+    #[cfg(unix)]
+    {
+        // ENOTDIR: traversing through a regular file triggers non-NotFound inspection error.
+        let file_blocker = root.join("not-a-dir");
+        fs::write(&file_blocker, b"x").expect("write blocker");
+        assert!(
+            assert_sync_path_chain_has_no_symlink(&file_blocker.join("child"), "blocked").is_err()
+        );
+    }
+
+    let missing_root = root.join("does-not-exist-yet");
+    let target = LocalFolderTarget::at_root(missing_root.clone());
+    let populated = root.join("populated");
+    fs::create_dir_all(populated.join("sub")).expect("mkdir sub");
+    fs::write(populated.join("sub/keep.txt"), b"ok").expect("write keep");
+    fs::write(populated.join("other.txt"), b"skip").expect("write other");
+    fs::create_dir_all(populated.join("dir_as_file")).expect("mkdir dir_as_file");
+    let pop_target = LocalFolderTarget::at_root(populated.clone());
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        tauri::async_runtime::block_on(async {
+            // Non-existent root lists empty.
+            assert!(target.list("").await.expect("missing list").is_empty());
+
+            // Prefix filtering keeps only matching subtree keys.
+            let keys = pop_target.list("sub").await.expect("prefix list");
+            assert_eq!(keys, vec!["sub/keep.txt"]);
+
+            // get missing file & directory fail cleanly.
+            assert!(pop_target.get("sub/nope.txt").await.is_err());
+            assert!(pop_target.get("dir_as_file").await.is_err());
+
+            #[cfg(unix)]
+            {
+                // Sparse file exceeding SYNC_MAX_BLOB_BYTES rejected without allocating full data.
+                let huge = populated.join("huge.bin");
+                let f = fs::File::create(&huge).expect("create huge");
+                f.set_len(crate::commands::sync_target_webdav::SYNC_MAX_BLOB_BYTES as u64 + 1)
+                    .expect("set_len");
+                drop(f);
+                assert!(pop_target.get("huge.bin").await.is_err());
+
+                // Symlink root rejected by list.
+                let link_root = root.join("link-root");
+                std::os::unix::fs::symlink(&populated, &link_root).expect("symlink root");
+                let link_target = LocalFolderTarget::at_root(link_root);
+                assert!(link_target.list("").await.is_err());
+            }
+
+            // put with file-as-parent and dir-as-destination fail cleanly.
+            assert!(pop_target
+                .put("other.txt/child.bin", b"data")
+                .await
+                .is_err());
+            assert!(pop_target.put("dir_as_file", b"data").await.is_err());
+
+            // local_test: creatable non-existent dir & missing parent.
+            let creatable = local_test(
+                &LocalFolderConfig {
+                    local_path: missing_root.to_string_lossy().to_string(),
+                },
+                "",
+            )
+            .await
+            .expect("creatable ok");
+            assert!(creatable.ok);
+            assert!(!creatable.reachable);
+
+            let deep_missing = root.join("missing-parent/child");
+            let uncreatable = local_test(
+                &LocalFolderConfig {
+                    local_path: deep_missing.to_string_lossy().to_string(),
+                },
+                "",
+            )
+            .await
+            .expect("uncreatable returns ok=false");
+            assert!(!uncreatable.ok);
+        });
+    });
+}
+
+#[test]
+fn batch_c_configured_target_and_pull_guard_edges() {
+    let dir = TempDirGuard::new("batchc-configured-edges");
+    let root = dir.root.as_path();
+    let proj = root.join("proj");
+    let local_store = root.join("store");
+    let exports = root.join("exports");
+    fs::create_dir_all(&proj).expect("proj");
+    fs::create_dir_all(&local_store).expect("store");
+    fs::create_dir_all(&exports).expect("exports");
+    let art = exports.join("novel.zip");
+    fs::write(&art, b"PK\x03\x04batch-c").expect("art");
+
+    // Configure local target then exercise push_configured & pull_configured directly.
+    let cfg = SyncConfigFile {
+        endpoint: LOCAL_ENDPOINT.to_string(),
+        root: String::new(),
+        credential_ref: String::new(),
+        enabled: true,
+        github: None,
+        local: Some(LocalFolderConfig {
+            local_path: local_store.to_string_lossy().to_string(),
+        }),
+        schedule: None,
+    };
+    save_config_file(&proj, &cfg).expect("save cfg");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        tauri::async_runtime::block_on(async {
+            let pushed = push_configured(&proj, &art, "dev-bc", "20261220120000")
+                .await
+                .expect("push_configured");
+            assert_eq!(pushed.revision, 1);
+
+            let pulled = pull_configured(&proj, &pushed.manifest_id, "dev-bc", "20261220120001")
+                .await
+                .expect("pull_configured");
+            assert_eq!(pulled.decision, "apply");
+
+            // sync_test with malformed endpoint=local/github missing blocks.
+            let bad_local_cfg = SyncConfigFile {
+                endpoint: LOCAL_ENDPOINT.to_string(),
+                root: String::new(),
+                credential_ref: String::new(),
+                enabled: true,
+                github: None,
+                local: None,
+                schedule: None,
+            };
+            // Directly store raw JSON to bypass save_config_file validation.
+            let cfg_path = proj.join(".niko-buddy/sync-config.json");
+            fs::create_dir_all(cfg_path.parent().unwrap()).expect("mkdir cfg");
+            fs::write(&cfg_path, serde_json::to_vec(&bad_local_cfg).unwrap()).expect("write bad");
+            assert!(sync_test(proj.to_string_lossy().to_string()).await.is_err());
+
+            let target = W30MemoryTarget::new();
+            // pull_impl rejects manifest that parses as JSON but fails validate_manifest.
+            let mut invalid_manifest = archive::build_manifest(&exports).expect("build manifest");
+            invalid_manifest.blocks[0].hash = "../bad".to_string();
+            target
+                .put(
+                    "bad-manifest/rev-1/manifest.json",
+                    &serde_json::to_vec(&invalid_manifest).unwrap(),
+                )
+                .await
+                .expect("put invalid manifest");
+            assert!(
+                pull_impl(&target, &proj, "bad-manifest", "dev", "20261220120002")
+                    .await
+                    .is_err()
+            );
+
+            // stage_verified_pull_blocks rejects unsafe block hash and missing block.
+            let stage_dir = root.join("stage-guard");
+            assert!(stage_verified_pull_blocks(
+                &target,
+                &stage_dir,
+                "bad-manifest/rev-1",
+                &invalid_manifest
+            )
+            .await
+            .is_err());
+
+            let missing_block_manifest = archive::build_manifest(&exports).expect("manifest");
+            assert!(stage_verified_pull_blocks(
+                &target,
+                &stage_dir,
+                "missing-blk/rev-1",
+                &missing_block_manifest
+            )
+            .await
+            .is_err());
+        });
     });
 }

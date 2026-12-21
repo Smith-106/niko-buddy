@@ -634,3 +634,161 @@ async fn wave2b_probe_codex_version_and_spawn_with_fake_cli_script() {
     let _ = find_codex_command().await;
     let _ = do_codex_cli_detect().await;
 }
+
+struct FailingAsyncRead;
+
+impl tokio::io::AsyncRead for FailingAsyncRead {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::Error::other("simulated stdout read failure")))
+    }
+}
+
+#[tokio::test]
+async fn batch_c_spawn_validation_timeout_kill_and_output_error_branches() {
+    let tmp = TempDirGuard::new("batch-c");
+    let state = CodexCliState::default();
+
+    // 1) Direct do_codex_cli_spawn_with_bin guards: empty prompt, bad model, missing bin.
+    let empty_err = do_codex_cli_spawn_with_bin(
+        &state,
+        MockCodexEmitter::default(),
+        "s-empty-direct".to_string(),
+        String::new(),
+        "   ".to_string(),
+        false,
+        None,
+        tmp.path.join("codex-unused"),
+    )
+    .await
+    .expect_err("empty prompt must fail");
+    assert!(empty_err.contains("No prompt"), "{empty_err}");
+
+    let bad_model_res = do_codex_cli_spawn_with_bin(
+        &state,
+        MockCodexEmitter::default(),
+        "s-bad-model".to_string(),
+        "--bad-flag".to_string(),
+        "hello".to_string(),
+        false,
+        None,
+        tmp.path.join("codex-unused"),
+    )
+    .await;
+    assert!(bad_model_res.is_err());
+
+    let missing_bin_res = do_codex_cli_spawn_with_bin(
+        &state,
+        MockCodexEmitter::default(),
+        "s-missing-bin".to_string(),
+        "gpt-5".to_string(),
+        "hello".to_string(),
+        true,
+        Some(1),
+        tmp.path.join("definitely-missing-codex-bin"),
+    )
+    .await;
+    assert!(missing_bin_res.is_err());
+
+    // 2) Timeout task actually kills a live child and terminates attached process tree.
+    #[cfg(windows)]
+    let timeout_child = Command::new("cmd")
+        .args(["/C", "ping -n 10 127.0.0.1 >nul"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn timeout windows child");
+    #[cfg(not(windows))]
+    let timeout_child = Command::new("sleep")
+        .arg("30")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn timeout unix child");
+    if let Some(tree) = timeout_child.id().and_then(process_tree::attach_pid) {
+        state
+            .jobs
+            .lock()
+            .await
+            .insert("s-timeout".to_string(), tree);
+    }
+    state
+        .children
+        .lock()
+        .await
+        .insert("s-timeout".to_string(), timeout_child);
+    let timed_out = Arc::new(AtomicBool::new(false));
+    spawn_codex_timeout_task(&state, "s-timeout", 0, &timed_out);
+    let killed = tokio::time::timeout(Duration::from_secs(3), async {
+        while !timed_out.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(killed.is_ok(), "timeout task must fire and kill live child");
+
+    // 3) Output task reports stdout read error with stderr separator and code -1.
+    let em_err = MockCodexEmitter::default();
+    let (mut err_w, err_r) = tokio::io::duplex(256);
+    err_w
+        .write_all(b"stderr-before-fail\n")
+        .await
+        .expect("write stderr");
+    drop(err_w);
+    let n_err = em_err.notify.notified();
+    spawn_codex_output_task_with_limits(
+        &state,
+        em_err.clone(),
+        "s-stdout-err".to_string(),
+        FailingAsyncRead,
+        err_r,
+        Arc::new(AtomicBool::new(false)),
+        1,
+        1024,
+        1024,
+    );
+    tokio::time::timeout(Duration::from_secs(5), n_err)
+        .await
+        .expect("stdout error done");
+    let done_err = em_err.done.lock().expect("done err").clone();
+    assert_eq!(done_err[0].1, Some(-1));
+    assert!(
+        done_err[0].2.contains("stderr-before-fail")
+            && done_err[0].2.contains("\nstdout-read-error:"),
+        "unexpected stderr: {:?}",
+        done_err[0].2
+    );
+
+    // 4) Output task marks stdout truncated via injectable limit without 64MB allocation.
+    let em_trunc = MockCodexEmitter::default();
+    let (mut out_w, out_r) = tokio::io::duplex(256);
+    let (err_w2, err_r2) = tokio::io::duplex(64);
+    out_w
+        .write_all(b"0123456789abcdef\n")
+        .await
+        .expect("write stdout");
+    drop(out_w);
+    drop(err_w2);
+    let n_trunc = em_trunc.notify.notified();
+    spawn_codex_output_task_with_limits(
+        &state,
+        em_trunc.clone(),
+        "s-stdout-trunc".to_string(),
+        out_r,
+        err_r2,
+        Arc::new(AtomicBool::new(false)),
+        1,
+        8,
+        1024,
+    );
+    tokio::time::timeout(Duration::from_secs(5), n_trunc)
+        .await
+        .expect("stdout trunc done");
+    let done_trunc = em_trunc.done.lock().expect("done trunc").clone();
+    assert!(done_trunc[0].3.ends_with("\n[stdout truncated]"));
+}

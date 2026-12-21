@@ -580,3 +580,112 @@ async fn coverage_project_lifecycle_create_open_switch_error_branches_and_tool_c
         crate::mcp_server::protocol::INTERNAL_ERROR
     );
 }
+
+#[tokio::test]
+async fn wave3b_project_lifecycle_extra_validation_and_missing_parent_edges() {
+    let tmp = TempDir::new("w3b-lifecycle");
+    let trusted = tmp.path.join("ws");
+    std::fs::create_dir_all(&trusted).unwrap();
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory());
+    store.add_root(&trusted.to_string_lossy()).unwrap();
+    let ctx = ToolContext::for_test().for_caller_with_request_context(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        None,
+        None,
+        Some(store),
+    );
+
+    // Disallowed filename characters (<, >, ", |)
+    for bad in ["a<b", "a>b", "a\"b", "a|b"] {
+        assert_eq!(validate_project_name(bad).unwrap_err().code, INVALID_PARAMS);
+    }
+
+    // Relative parentDir and path fail basic absolute syntax check
+    let err_parent = execute_create_with(
+        &ctx,
+        &json!({ "name": "NewBook", "parentDir": "relative/dir" }),
+        None,
+        || Ok(()),
+        |_| async { Ok(json!({})) },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_parent.code, INVALID_PARAMS);
+
+    let err_path = execute_open_or_switch_with(
+        &ctx,
+        &json!({ "path": "relative/proj" }),
+        "open",
+        None,
+        || Ok(()),
+        |_| async { Ok(json!({})) },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_path.code, INVALID_PARAMS);
+
+    // Non-existent nested parentDir inside trusted root falls back to stripped_parent
+    // before hitting ensure_ready.
+    let nested_missing = trusted.join("future-parent");
+    let err_ready = execute_create_with(
+        &ctx,
+        &json!({ "name": "NestedBook", "parentDir": nested_missing.to_string_lossy() }),
+        None,
+        || Err(ToolError::internal("stop-before-disk")),
+        |_| async { Ok(json!({})) },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_ready.code, crate::mcp_server::protocol::INTERNAL_ERROR);
+    assert!(err_ready.message.contains("stop-before-disk"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wave3b_unix_project_lifecycle_rejects_symlink_paths() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("w3b-unix-life");
+    let trusted = tmp.path.join("ws");
+    let outside = tmp.path.join("outside");
+    std::fs::create_dir_all(&trusted).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let sym_dir = trusted.join("sym-escape");
+    symlink(&outside, &sym_dir).unwrap();
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory());
+    store.add_root(&trusted.to_string_lossy()).unwrap();
+    let ctx = ToolContext::for_test().for_caller_with_request_context(
+        SessionScope::Project,
+        ToolProfile::WriterSub,
+        None,
+        None,
+        Some(store),
+    );
+
+    let err_create = execute_create_with(
+        &ctx,
+        &json!({ "name": "EscapeBook", "parentDir": sym_dir.to_string_lossy() }),
+        None,
+        || Ok(()),
+        |_| async { Ok(json!({})) },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_create.code, PERMISSION_DENIED);
+
+    let err_open = execute_open_or_switch_with(
+        &ctx,
+        &json!({ "path": sym_dir.to_string_lossy() }),
+        "switch",
+        None,
+        || Ok(()),
+        |_| async { Ok(json!({})) },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_open.code, PERMISSION_DENIED);
+}

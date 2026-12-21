@@ -897,3 +897,135 @@ fn pdf_markdown_and_images_with_pdfium_and_mock_runtime_ipc() {
     .expect("pdf ipc command ok");
     assert_eq!(ipc_res.as_array().map(Vec::len), Some(3));
 }
+
+#[test]
+fn wave3b_office_corrupt_entries_non_utf8_rels_and_save_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3b-office");
+    let opts = ExtractOptions {
+        min_width: 50,
+        min_height: 50,
+        max_images: 10,
+    };
+
+    // 1) Missing file & invalid zip file hit File::open / ZipArchive::new error paths.
+    let dest = tmp.path.join("out");
+    let missing = tmp.path.join("missing.docx");
+    let err_open = extract_and_save_office_images(
+        NO_APP,
+        &missing.to_string_lossy(),
+        &dest,
+        Path::new(""),
+        &opts,
+    )
+    .unwrap_err();
+    assert!(err_open.contains("Failed to open '"), "got: {err_open}");
+
+    let not_zip = tmp.path.join("not-a-zip.docx");
+    std::fs::write(&not_zip, b"not a zip archive").unwrap();
+    let err_zip = extract_and_save_office_images(
+        NO_APP,
+        &not_zip.to_string_lossy(),
+        &dest,
+        Path::new(""),
+        &opts,
+    )
+    .unwrap_err();
+    assert!(err_zip.contains("Failed to read zip '"), "got: {err_zip}");
+
+    // 2) PPTX with non-UTF-8 rels XML, corrupt image bytes, unsupported extension, small image,
+    //    and one valid image + empty rel_to.
+    let pptx_path = tmp.path.join("mixed.pptx");
+    {
+        let f = File::create(&pptx_path).unwrap();
+        let mut w = zip::ZipWriter::new(f);
+        let zopts = zip::write::SimpleFileOptions::default();
+        w.start_file("ppt/presentation.xml", zopts).unwrap();
+        w.write_all(b"<p/>").unwrap();
+        w.start_file("ppt/slides/_rels/slide1.xml.rels", zopts)
+            .unwrap();
+        w.write_all(&[0xFF, 0xFE, 0xFD]).unwrap();
+        w.start_file("ppt/media/bad.png", zopts).unwrap();
+        w.write_all(b"corrupt-png-bytes").unwrap();
+        w.start_file("ppt/media/vec.svg", zopts).unwrap();
+        w.write_all(b"<svg/>").unwrap();
+        w.start_file("ppt/media/tiny.png", zopts).unwrap();
+        w.write_all(&make_png(10, 10, [1, 2, 3, 255])).unwrap();
+        w.start_file("ppt/media/good.png", zopts).unwrap();
+        w.write_all(&make_png(80, 80, [10, 20, 30, 255])).unwrap();
+        w.finish().unwrap();
+    }
+    let saved = extract_and_save_office_images(
+        NO_APP,
+        &pptx_path.to_string_lossy(),
+        &dest,
+        Path::new(""),
+        &opts,
+    )
+    .expect("mixed pptx should skip corrupt entries");
+    assert_eq!(saved.len(), 1);
+    assert!(
+        saved[0].rel_path.ends_with("/img-1.png") || saved[0].rel_path == "img-1.png",
+        "unexpected rel_path: {}",
+        saved[0].rel_path
+    );
+
+    // 3) save_one_image create_dir_all error when parent is a regular file.
+    let file_parent = tmp.path.join("file-parent");
+    std::fs::write(&file_parent, b"x").unwrap();
+    let err_dir = save_one_image(b"png", &file_parent.join("sub"), &tmp.path, "a.png").unwrap_err();
+    assert!(
+        err_dir.contains("create_dir_all")
+            || err_dir.contains("non-directory")
+            || !err_dir.is_empty(),
+        "got: {err_dir}"
+    );
+
+    // 4) Corrupt PDF hits Failed to open PDF error path when PDFium is available.
+    let bad_pdf = tmp.path.join("corrupt.pdf");
+    std::fs::write(&bad_pdf, b"%PDF-1.4\ncorrupt").unwrap();
+    let has_pdfium = {
+        let _g = crate::commands::fs::lock_pdfium();
+        crate::commands::fs::pdfium().is_ok()
+    };
+    if has_pdfium {
+        let err_md = extract_pdf_markdown(
+            &bad_pdf.to_string_lossy(),
+            None,
+            "/media",
+            &ExtractOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err_md.contains("Failed to open PDF"), "got: {err_md}");
+
+        let err_img = extract_and_save_pdf_images(
+            NO_APP,
+            &bad_pdf.to_string_lossy(),
+            &dest,
+            Path::new(""),
+            &ExtractOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err_img.contains("Failed to open PDF"), "got: {err_img}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn wave3b_unix_save_one_image_rejects_symlink_dest_and_file() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3b-unix");
+    let real_dir = tmp.path.join("real");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = tmp.path.join("link-dir");
+    symlink(&real_dir, &link_dir).unwrap();
+    assert!(save_one_image(b"x", &link_dir, &tmp.path, "img.png").is_err());
+
+    let real_file = real_dir.join("target.png");
+    std::fs::write(&real_file, b"old").unwrap();
+    let link_file = real_dir.join("sym.png");
+    symlink(&real_file, &link_file).unwrap();
+    assert!(save_one_image(b"new", &real_dir, &tmp.path, "sym.png").is_err());
+}

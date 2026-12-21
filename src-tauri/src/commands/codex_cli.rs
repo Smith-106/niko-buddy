@@ -26,6 +26,7 @@ use super::local_cli_config::{
     apply_local_cli_environment, cli_gate_target, ensure_cli_workspace_dir,
     read_codex_local_config, resolve_home_dir, LocalCliConfigInfo,
 };
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
 
 // ── Event emitter abstraction ─────────────────────────────────────
 // Allows both Tauri (app.emit) and the standalone server (broadcast
@@ -342,33 +343,19 @@ async fn do_codex_cli_spawn_with_bin<E: CodexEmitter>(
         Ok::<_, String>((cmd, prompt))
     })
     .await
-    .map_err(|e| format!("Failed to prepare codex CLI launch: {e}"))??;
+    .ctx("Failed to prepare codex CLI launch")??;
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn codex: {e}"))?;
+    let mut child = cmd.spawn().ctx("Failed to spawn codex")?;
 
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "Missing stdin handle".to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Missing stdout handle".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Missing stderr handle".to_string())?;
+    let mut stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
+    let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
+    let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
 
     stdin
         .write_all(prompt.as_bytes())
         .await
-        .map_err(|e| format!("Failed to write to codex stdin: {e}"))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|e| format!("Failed to flush codex stdin: {e}"))?;
+        .ctx("Failed to write to codex stdin")?;
+    stdin.flush().await.ctx("Failed to flush codex stdin")?;
     drop(stdin);
 
     // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。
@@ -432,6 +419,35 @@ fn spawn_codex_output_task<E, R1, R2>(
     R1: tokio::io::AsyncRead + Unpin + Send + 'static,
     R2: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
+    spawn_codex_output_task_with_limits(
+        state,
+        emitter_task,
+        stream_id_task,
+        stdout,
+        stderr,
+        timed_out,
+        timeout_minutes,
+        STDOUT_LIMIT_BYTES,
+        STDERR_LIMIT_BYTES,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_codex_output_task_with_limits<E, R1, R2>(
+    state: &CodexCliState,
+    emitter_task: E,
+    stream_id_task: String,
+    stdout: R1,
+    stderr: R2,
+    timed_out: Arc<AtomicBool>,
+    timeout_minutes: u64,
+    stdout_limit_bytes: usize,
+    stderr_limit_bytes: usize,
+) where
+    E: CodexEmitter,
+    R1: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R2: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
     let children = Arc::clone(&state.children);
     let jobs = Arc::clone(&state.jobs);
     tokio::spawn(async move {
@@ -442,7 +458,7 @@ fn spawn_codex_output_task<E, R1, R2>(
             let mut collected = String::new();
             while let Ok(Some(line)) = stderr_reader.next_line().await {
                 log::debug!("[codex-cli stderr] {line}");
-                append_capped_line(&mut collected, &line, STDERR_LIMIT_BYTES);
+                append_capped_line(&mut collected, &line, stderr_limit_bytes);
             }
             collected
         });
@@ -458,7 +474,7 @@ fn spawn_codex_output_task<E, R1, R2>(
             .await;
             match next_res {
                 Ok(Some(line)) => {
-                    append_capped_line(&mut stdout_text, &line, STDOUT_LIMIT_BYTES);
+                    append_capped_line(&mut stdout_text, &line, stdout_limit_bytes);
                     batcher.push(&line);
                     if batcher.should_flush() {
                         emitter_task.emit_data(&stream_id_task, batcher.take());
@@ -506,10 +522,10 @@ fn spawn_codex_output_task<E, R1, R2>(
             stderr_text.push_str(&format!(
                 "Codex CLI timed out after {timeout_minutes} minutes."
             ));
-        } else if stderr_text.len() >= STDERR_LIMIT_BYTES {
+        } else if stderr_text.len() >= stderr_limit_bytes {
             stderr_text.push_str("\n[stderr truncated]");
         }
-        if stdout_text.len() >= STDOUT_LIMIT_BYTES {
+        if stdout_text.len() >= stdout_limit_bytes {
             stdout_text.push_str("\n[stdout truncated]");
         }
 

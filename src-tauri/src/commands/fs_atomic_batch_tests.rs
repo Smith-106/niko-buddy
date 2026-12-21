@@ -403,3 +403,169 @@ fn wave3_atomic_batch_error_branches() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn staged_drop_and_cleanup_journal_log_non_not_found_errors() {
+    let dir = make_temp_dir("drop-cleanup");
+    let target = dir.join("target.txt");
+    let staged = StagedBytes::prepare(&target, b"abc", None).expect("prepare staged");
+    let tmp_path = staged.path.clone();
+    // Replace staged temp file with a directory so Drop's remove_file fails with non-NotFound
+    fs::remove_file(&tmp_path).expect("remove tmp");
+    fs::create_dir_all(&tmp_path).expect("dir at tmp");
+    drop(staged);
+    assert!(tmp_path.is_dir());
+
+    // cleanup_batch_journal on a directory logs warning and leaves directory intact
+    cleanup_batch_journal(Some(&tmp_path));
+    assert!(tmp_path.is_dir());
+
+    // relative path without parent hits empty-parent -> "." branch
+    let rel_resolved = canonicalize_existing_ancestor_readonly(Path::new("nonexistent-rel-w3b"));
+    assert!(rel_resolved.is_ok());
+    // empty path hits missing file_name/parent branch
+    assert!(canonicalize_existing_ancestor_readonly(Path::new("")).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn recover_interrupted_batch_journals_covers_bad_base64_and_unreadable_entries() {
+    let dir = make_temp_dir("recover-b64");
+    let missing_b64 = dir.join("a.txt");
+    let bad_b64 = dir.join("b.txt");
+    let mismatched_new = dir.join("c.txt");
+    let dir_target = dir.join("d.txt");
+    fs::write(&missing_b64, b"after-a").expect("write a");
+    fs::write(&bad_b64, b"after-b").expect("write b");
+    fs::write(&mismatched_new, b"user-modified").expect("write c");
+    fs::create_dir_all(&dir_target).expect("mkdir d");
+
+    let journal = BatchJournal {
+        schema_version: BATCH_JOURNAL_SCHEMA,
+        pid: 999_995,
+        entries: vec![
+            BatchJournalEntry {
+                target: missing_b64.to_string_lossy().into_owned(),
+                existed_before: true,
+                before_base64: None,
+                after_sha256: hex_sha256(b"after-a"),
+            },
+            BatchJournalEntry {
+                target: bad_b64.to_string_lossy().into_owned(),
+                existed_before: true,
+                before_base64: Some("!!!invalid-base64!!!".into()),
+                after_sha256: hex_sha256(b"after-b"),
+            },
+            BatchJournalEntry {
+                target: mismatched_new.to_string_lossy().into_owned(),
+                existed_before: false,
+                before_base64: None,
+                after_sha256: hex_sha256(b"original-c"),
+            },
+            BatchJournalEntry {
+                target: dir_target.to_string_lossy().into_owned(),
+                existed_before: false,
+                before_base64: None,
+                after_sha256: hex_sha256(b"after-d"),
+            },
+        ],
+    };
+    let journal_path = dir.join(format!("{BATCH_JOURNAL_PREFIX}999995-0.json"));
+    fs::write(&journal_path, serde_json::to_vec(&journal).expect("ser")).expect("write j");
+
+    let report = recover_interrupted_batch_journals(&dir).expect("recover ok");
+    assert_eq!(report.journals_processed, 1);
+    assert_eq!(report.files_restored, 0);
+    assert_eq!(report.skipped_externally_modified, 1);
+    assert_eq!(fs::read(&missing_b64).expect("read a"), b"after-a");
+    assert_eq!(fs::read(&bad_b64).expect("read b"), b"after-b");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_file_atomic_batch_covers_precommit_postcommit_and_final_readback_failures() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = make_temp_dir("multi-rb");
+    crate::fs_scope::grant_dir_subtree(&dir).expect("grant temp dir");
+
+    let f0 = dir.join("f0.md");
+    let f1 = dir.join("f1.md");
+    let f0_str = f0.to_string_lossy().into_owned();
+    let f1_str = f1.to_string_lossy().into_owned();
+    let pair = [
+        (f0_str.clone(), "NEW-0".to_string()),
+        (f1_str.clone(), "NEW-1".to_string()),
+    ];
+
+    // 1. Happy path multi-file atomic write via public wrapper
+    fs::write(&f0, "OLD-0").expect("seed f0");
+    fs::write(&f1, "OLD-1").expect("seed f1");
+    do_write_files_atomic(&pair, None).expect("multi write ok");
+    assert_eq!(fs::read_to_string(&f0).expect("r0"), "NEW-0");
+    assert_eq!(fs::read_to_string(&f1).expect("r1"), "NEW-1");
+
+    // 2. Post-commit readback mismatch (no-op rename returns Ok without moving)
+    fs::write(&f0, "BASE-0").expect("seed f0");
+    fs::write(&f1, "BASE-1").expect("seed f1");
+    let err_post = do_write_files_atomic_inner(&pair, None, |_from, _to| Ok(()))
+        .expect_err("no-op rename must fail post-commit readback");
+    assert!(
+        err_post.contains("failed readback after commit"),
+        "{err_post}"
+    );
+
+    // 3. Pre-commit concurrent modification detected on index > 0
+    let f1_clone = f1.clone();
+    let err_pre = do_write_files_atomic_inner(&pair, None, |from, to| {
+        fs::rename(from, to)?;
+        if to.file_name() == f0.file_name() {
+            fs::write(&f1_clone, "EXTERNAL-EDIT")?;
+        }
+        Ok(())
+    })
+    .expect_err("modified second target before commit must fail");
+    assert!(err_pre.contains("changed before commit"), "{err_pre}");
+    assert_eq!(fs::read_to_string(&f0).expect("f0 rolled back"), "BASE-0");
+
+    // 4. Final readback mismatch when second commit mutates first target
+    fs::write(&f1, "BASE-1").expect("reseed f1");
+    let f0_clone = f0.clone();
+    let err_final = do_write_files_atomic_inner(&pair, None, |from, to| {
+        fs::rename(from, to)?;
+        if to.file_name() == f1.file_name() {
+            fs::write(&f0_clone, "TAMPERED-0")?;
+        }
+        Ok(())
+    })
+    .expect_err("tampered first target must fail final readback");
+    assert!(err_final.contains("failed final readback"), "{err_final}");
+    assert_eq!(fs::read_to_string(&f1).expect("f1 rolled back"), "BASE-1");
+
+    // 5. Commit failure on second target compensates first target
+    fs::write(&f0, "BASE-0").expect("reseed f0");
+    let err_commit2 = do_write_files_atomic_inner(&pair, None, |from, to| {
+        if to.file_name() == f1.file_name() {
+            return Err(std::io::Error::other("second rename boom"));
+        }
+        fs::rename(from, to)
+    })
+    .expect_err("second rename failure must roll back first");
+    assert!(err_commit2.contains("second rename boom"), "{err_commit2}");
+    assert_eq!(fs::read_to_string(&f0).expect("f0 restored"), "BASE-0");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_enotdir_paths_in_batch_helpers_return_errors() {
+    let dir = make_temp_dir("unix-enotdir");
+    let file = dir.join("plain");
+    fs::write(&file, "x").expect("write");
+    let under_file = file.join("child");
+    assert!(batch_file_exists(&under_file).is_err());
+    assert!(canonicalize_existing_ancestor_readonly(&under_file).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}

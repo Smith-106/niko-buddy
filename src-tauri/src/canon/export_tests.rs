@@ -2601,3 +2601,276 @@ fn export_rejects_corrupt_status_json_during_sanitize_and_unix_enotdir_backups()
             .is_some_and(|e| e.contains("检查") && e.contains("失败")));
     }
 }
+
+#[test]
+fn export_name_flush_err_and_cancel_error_branches() {
+    assert_eq!(project_name_of(Path::new("/")), "project");
+
+    // 触发 flush_zip_err（向只读打开的 File 缓冲写入后 into_inner）
+    let dir = tmp_dir("flush-zip-err");
+    let ro_path = dir.join("ro.bin");
+    fs::write(&ro_path, b"x").unwrap();
+    let ro_file = fs::File::open(&ro_path).unwrap();
+    let mut bw = std::io::BufWriter::with_capacity(64, ro_file);
+    std::io::Write::write_all(&mut bw, b"hello").unwrap();
+    let err = bw.into_inner().expect_err("read-only BufWriter must fail");
+    let msg = flush_zip_err(err);
+    assert!(msg.contains("刷新 zip 写入缓冲失败"), "{msg}");
+
+    // export_project_impl_with_cancel: 输出父路径被普通文件占据
+    let proj = seed_project("exp-parent-file");
+    let blocker = dir.join("blocker");
+    fs::write(&blocker, b"not-a-dir").unwrap();
+    let bad_out = blocker.join("out.zip");
+    assert!(export_project_impl_with_cancel::<tauri::test::MockRuntime>(
+        &export_req(&proj, &bad_out),
+        None,
+        None
+    )
+    .is_err());
+
+    // verify_export_impl: 缺失 zip 文件
+    let missing_verify = verify_export_impl(&CanonVerifyRequest {
+        zip_path: dir.join("missing.zip").to_string_lossy().to_string(),
+        expected_checksum: None,
+        passphrase: None,
+    })
+    .unwrap();
+    assert!(!missing_verify.success);
+
+    // pack_project_with_cancel: 取消标志置位立即返回 cancelled
+    let flag = AtomicBool::new(true);
+    let cancel_out = dir.join("cancelled.zip");
+    let exp_cancelled = export_project_impl_with_cancel::<tauri::test::MockRuntime>(
+        &export_req(&proj, &cancel_out),
+        None,
+        Some(&flag),
+    )
+    .unwrap();
+    assert!(!exp_cancelled.success);
+    assert_eq!(exp_cancelled.error.as_deref(), Some(BACKUP_CANCELLED_ERR));
+
+    // auto_backup_impl_with_cancel: 空项目与 backups/auto 被文件阻塞与损坏 status.json
+    let empty_proj = tmp_dir("ab-empty");
+    let ab_empty = auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+        &CanonAutoBackupRequest {
+            project_path: empty_proj.to_string_lossy().to_string(),
+            reason: "empty".into(),
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!ab_empty.success);
+
+    let blocked_proj = seed_project("ab-blocked");
+    fs::create_dir_all(blocked_proj.join("backups")).unwrap();
+    fs::write(blocked_proj.join("backups/auto"), b"file-not-dir").unwrap();
+    assert!(auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+        &CanonAutoBackupRequest {
+            project_path: blocked_proj.to_string_lossy().to_string(),
+            reason: "blk".into(),
+        },
+        None,
+        None,
+    )
+    .is_err());
+
+    let corrupt_proj = tmp_dir("ab-corrupt");
+    fs::create_dir_all(corrupt_proj.join(".novel")).unwrap();
+    fs::write(corrupt_proj.join(".novel/status.json"), b"{bad-json").unwrap();
+    assert!(auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+        &CanonAutoBackupRequest {
+            project_path: corrupt_proj.to_string_lossy().to_string(),
+            reason: "corrupt".into(),
+        },
+        None,
+        None,
+    )
+    .is_err());
+}
+
+#[test]
+fn export_validate_restore_roots_and_pre_restore_abort_branches() {
+    let dir = tmp_dir("val-roots");
+    let nul = Path::new("bad\0root");
+    assert!(validate_restore_roots(nul, &dir, &dir, &dir, vec![]).is_some());
+    assert!(validate_restore_roots(&dir, nul, &dir, &dir, vec![]).is_some());
+
+    // auto_backup_before_restore: 空项目跳过
+    let empty = tmp_dir("pre-empty");
+    let mut warnings = Vec::new();
+    let res = auto_backup_before_restore(
+        None::<&AppHandle>,
+        &empty,
+        &empty.join("staging"),
+        &empty.join("backups/auto"),
+        "s1",
+        None,
+        2,
+        &mut warnings,
+    )
+    .unwrap();
+    assert!(matches!(res, PreRestoreBackup::Done(None)));
+    assert!(!warnings.is_empty());
+
+    // auto_backup_before_restore: 损坏 status.json 触发 Abort
+    let corrupt = tmp_dir("pre-corrupt");
+    fs::create_dir_all(corrupt.join(".novel")).unwrap();
+    fs::write(corrupt.join(".novel/status.json"), b"{broken").unwrap();
+    let staging = corrupt.join("backups/.staging");
+    fs::create_dir_all(&staging).unwrap();
+    let mut w2 = Vec::new();
+    let res2 = auto_backup_before_restore(
+        None::<&AppHandle>,
+        &corrupt,
+        &staging,
+        &corrupt.join("backups/auto"),
+        "s2",
+        Some(true),
+        2,
+        &mut w2,
+    )
+    .unwrap();
+    assert!(matches!(res2, PreRestoreBackup::Abort(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn export_unix_symlink_guards_for_export_restore_and_auto_backup() {
+    use std::os::unix::fs::symlink;
+    let base = tmp_dir("exp-unix-sym");
+    let real = seed_project("exp-unix-real");
+    let proj_link = base.join("proj-link");
+    symlink(&real, &proj_link).unwrap();
+    let out_link = base.join("out-link.zip");
+    let out_target = base.join("real-out.zip");
+    fs::write(&out_target, b"placeholder").unwrap();
+    symlink(&out_target, &out_link).unwrap();
+
+    let exp_sym_proj = export_project_impl_with_cancel::<tauri::test::MockRuntime>(
+        &export_req(&proj_link, &base.join("a.zip")),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!exp_sym_proj.success);
+
+    let pack_sym_out = pack_project_with_cancel(
+        None::<&AppHandle>,
+        "canon_export",
+        &real,
+        &out_link,
+        None,
+        "real",
+        None,
+    );
+    assert!(pack_sym_out.is_err());
+
+    let ab_sym_proj = auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+        &CanonAutoBackupRequest {
+            project_path: proj_link.to_string_lossy().to_string(),
+            reason: "sym".into(),
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!ab_sym_proj.success);
+
+    let auto_proj = seed_project("exp-unix-auto-sym");
+    fs::create_dir_all(auto_proj.join("backups")).unwrap();
+    let ext = tmp_dir("exp-unix-ext");
+    symlink(&ext, auto_proj.join("backups/auto")).unwrap();
+    let mut w = Vec::new();
+    let pre = auto_backup_before_restore(
+        None::<&AppHandle>,
+        &auto_proj,
+        &auto_proj.join("backups/.st"),
+        &auto_proj.join("backups/auto"),
+        "s",
+        None,
+        2,
+        &mut w,
+    )
+    .unwrap();
+    assert!(matches!(pre, PreRestoreBackup::Abort(_)));
+}
+
+#[test]
+fn export_state_wrappers_reject_out_of_scope_and_invalidate_without_state() {
+    let allowed = tmp_dir("exp-scope-ok");
+    let allowed_zip = allowed.join("ok.zip");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("current-thread runtime");
+
+    // 1) strict_no_temp_dir = true -> all 3 state wrappers reject temp_dir paths via fs_scope
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        rt.block_on(async {
+            let e_err = canon_export_with_state_for(
+                None::<&AppHandle>,
+                None,
+                export_req(&allowed, &allowed_zip),
+            )
+            .await;
+            assert!(e_err.is_err());
+
+            let r_err = canon_restore_with_state_for(
+                None::<&AppHandle>,
+                None,
+                CanonRestoreRequest {
+                    project_path: allowed.to_string_lossy().to_string(),
+                    zip_path: allowed_zip.to_string_lossy().to_string(),
+                    expected_checksum: None,
+                    passphrase: None,
+                    allow_unverified_container: false,
+                },
+            )
+            .await;
+            assert!(r_err.is_err());
+
+            let a_err = canon_auto_backup_with_state_for(
+                None::<&AppHandle>,
+                None,
+                CanonAutoBackupRequest {
+                    project_path: allowed.to_string_lossy().to_string(),
+                    reason: "scope".into(),
+                },
+            )
+            .await;
+            assert!(a_err.is_err());
+        });
+    });
+
+    // 2) Normal scope, state = None -> failed restore hits invalidate_canon_store_cache branch
+    rt.block_on(async {
+        let res = canon_restore_with_state_for(
+            None::<&AppHandle>,
+            None,
+            CanonRestoreRequest {
+                project_path: allowed.to_string_lossy().to_string(),
+                zip_path: allowed_zip.to_string_lossy().to_string(),
+                expected_checksum: None,
+                passphrase: None,
+                allow_unverified_container: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!res.success);
+
+        let ab = canon_auto_backup_with_state_for(
+            None::<&AppHandle>,
+            None,
+            CanonAutoBackupRequest {
+                project_path: allowed.to_string_lossy().to_string(),
+                reason: "nostate".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!ab.success);
+    });
+}

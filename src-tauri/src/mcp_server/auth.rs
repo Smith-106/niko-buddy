@@ -19,6 +19,7 @@
 //!    不需要额外的黑名单——因为服务端每次请求都拿当前 `ProfileTokens` 比对。
 
 use crate::credential_vault::{vault_delete_secret, vault_get_secret, vault_put_secret};
+use crate::err_ctx::{lock_recover, OptionCtxExt};
 
 use super::session::ToolProfile;
 
@@ -265,12 +266,18 @@ pub fn authenticate_authorization(
 /// 串行化 token 读取/生成/轮换操作，防止并发调用各自生成不同 token 造成覆盖竞态。
 static TOKEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn generate_distinct_profile_tokens(forbidden: Option<&str>) -> Result<ProfileTokens, String> {
+fn generate_distinct_profile_tokens_with<F>(
+    forbidden: Option<&str>,
+    mut gen_token: F,
+) -> Result<ProfileTokens, String>
+where
+    F: FnMut() -> String,
+{
     let mut generated: Vec<String> = Vec::with_capacity(4);
     for _ in 0..4 {
         let mut next = None;
         for _ in 0..8 {
-            let candidate = generate_token();
+            let candidate = gen_token();
             let hits_forbidden = forbidden.is_some_and(|f| tokens_match(&candidate, f));
             let hits_prev = generated.iter().any(|prev| tokens_match(&candidate, prev));
             if !hits_forbidden && !hits_prev {
@@ -278,9 +285,8 @@ fn generate_distinct_profile_tokens(forbidden: Option<&str>) -> Result<ProfileTo
                 break;
             }
         }
-        let tok = next.ok_or_else(|| {
-            "[mcp_server] failed to generate distinct profile bearer tokens".to_string()
-        })?;
+        let tok =
+            next.ok_or_msg("[mcp_server] failed to generate distinct profile bearer tokens")?;
         generated.push(tok);
     }
     let tokens = ProfileTokens {
@@ -293,17 +299,36 @@ fn generate_distinct_profile_tokens(forbidden: Option<&str>) -> Result<ProfileTo
     Ok(tokens)
 }
 
+fn generate_distinct_profile_tokens(forbidden: Option<&str>) -> Result<ProfileTokens, String> {
+    generate_distinct_profile_tokens_with(forbidden, generate_token)
+}
+
 fn ensure_profile_tokens_with<G, P, D>(
-    mut get: G,
-    mut put: P,
-    mut delete: D,
+    get: G,
+    put: P,
+    delete: D,
 ) -> Result<(ProfileTokens, bool), String>
 where
     G: FnMut(String) -> Result<Option<String>, String>,
     P: FnMut(String, String) -> Result<String, String>,
     D: FnMut(String) -> Result<bool, String>,
 {
-    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_profile_tokens_with_gen(get, put, delete, generate_token)
+}
+
+fn ensure_profile_tokens_with_gen<G, P, D, F>(
+    mut get: G,
+    mut put: P,
+    mut delete: D,
+    mut gen_token: F,
+) -> Result<(ProfileTokens, bool), String>
+where
+    G: FnMut(String) -> Result<Option<String>, String>,
+    P: FnMut(String, String) -> Result<String, String>,
+    D: FnMut(String) -> Result<bool, String>,
+    F: FnMut() -> String,
+{
+    let _guard = lock_recover(&TOKEN_LOCK);
     let legacy_opt = get(LEGACY_TOKEN_VAULT_KEY.to_string())?;
     let migrated_from_legacy = legacy_opt.is_some();
     let legacy_secret = legacy_opt
@@ -345,7 +370,7 @@ where
         }
         let mut next = None;
         for _ in 0..8 {
-            let candidate = generate_token();
+            let candidate = gen_token();
             let hits_legacy = legacy_secret.is_some_and(|legacy| tokens_match(&candidate, legacy));
             let hits_resolved = resolved[..idx]
                 .iter()
@@ -359,9 +384,8 @@ where
                 break;
             }
         }
-        let tok = next.ok_or_else(|| {
-            "[mcp_server] failed to generate distinct profile bearer token".to_string()
-        })?;
+        let tok =
+            next.ok_or_msg("[mcp_server] failed to generate distinct profile bearer token")?;
         let _ = put(vault_key_for_profile(*profile).to_string(), tok.clone())?;
         resolved[idx] = tok;
     }
@@ -387,7 +411,7 @@ where
     P: FnMut(String, String) -> Result<String, String>,
     D: FnMut(String) -> Result<bool, String>,
 {
-    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_recover(&TOKEN_LOCK);
     let tokens = generate_distinct_profile_tokens(None)?;
     for (profile, tok) in tokens.entries() {
         let _ = put(vault_key_for_profile(profile).to_string(), tok.to_string())?;
@@ -401,7 +425,7 @@ fn read_profile_tokens_locked_with<G>(mut get: G) -> Result<ProfileTokenSlots, S
 where
     G: FnMut(String) -> Result<Option<String>, String>,
 {
-    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_recover(&TOKEN_LOCK);
     let mut read_slot = |profile: ToolProfile| -> Result<Option<String>, String> {
         Ok(get(vault_key_for_profile(profile).to_string())?.filter(|s| !s.trim().is_empty()))
     };
@@ -433,279 +457,5 @@ pub fn rotate_profile_tokens() -> Result<ProfileTokens, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generated_token_is_64_hex_chars() {
-        let t = generate_token();
-        assert_eq!(t.len(), 64, "两次 uuid v4 simple 拼起来应为 64 字符");
-        assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn generated_tokens_differ() {
-        assert_ne!(generate_token(), generate_token());
-    }
-
-    #[test]
-    fn parse_bearer_accepts_canonical_form() {
-        assert_eq!(parse_bearer(Some("Bearer abc123")), Some("abc123"));
-        assert_eq!(parse_bearer(Some("bearer abc123")), Some("abc123"));
-        assert_eq!(parse_bearer(Some("BEARER  abc123 ")), Some("abc123"));
-    }
-
-    #[test]
-    fn parse_bearer_rejects_other_schemes_and_junk() {
-        assert_eq!(parse_bearer(Some("Basic abc")), None);
-        assert_eq!(parse_bearer(Some("Bearer")), None);
-        assert_eq!(parse_bearer(Some("Bearer ")), None);
-        assert_eq!(parse_bearer(Some("abc123")), None);
-        assert_eq!(parse_bearer(None), None);
-    }
-
-    #[test]
-    fn tokens_match_is_exact() {
-        assert!(tokens_match("abc", "abc"));
-        assert!(!tokens_match("abc", "abd"));
-        assert!(!tokens_match("abc", "abcd"));
-        assert!(!tokens_match("", "abc"));
-    }
-
-    #[test]
-    fn verify_rejects_empty_expected_token() {
-        // fail-closed：没有配置 token 时不能变成"人人可进"。
-        assert!(!verify_authorization(Some("Bearer anything"), ""));
-    }
-
-    #[test]
-    fn verify_end_to_end() {
-        let expected = generate_token();
-        let header = format!("Bearer {expected}");
-        assert!(verify_authorization(Some(&header), &expected));
-        assert!(!verify_authorization(Some("Bearer deadbeef"), &expected));
-        assert!(!verify_authorization(None, &expected));
-    }
-
-    #[test]
-    fn token_lock_serializes_concurrent_ensure_rotate_and_read() {
-        use std::collections::HashMap;
-        use std::sync::{Arc, Barrier, Mutex};
-        let store = Arc::new(Mutex::new(HashMap::<String, String>::new()));
-        let put_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let barrier = Arc::new(Barrier::new(4));
-
-        let mut handles = Vec::new();
-        for _ in 0..4 {
-            let store_c = Arc::clone(&store);
-            let count_c = Arc::clone(&put_count);
-            let barrier_c = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier_c.wait();
-                ensure_profile_tokens_with(
-                    |k| Ok(store_c.lock().unwrap().get(&k).cloned()),
-                    |k, v| {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                        count_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        store_c.lock().unwrap().insert(k, v);
-                        Ok(String::new())
-                    },
-                    |k| Ok(store_c.lock().unwrap().remove(&k).is_some()),
-                )
-                .unwrap()
-            }));
-        }
-
-        let results: Vec<(ProfileTokens, bool)> =
-            handles.into_iter().map(|h| h.join().unwrap()).collect();
-        // 4 个并发线程只应写入 1 轮（共 4 个 profile 键），绝不重复覆盖。
-        assert_eq!(put_count.load(std::sync::atomic::Ordering::SeqCst), 4);
-        for (tokens, migrated) in &results {
-            assert_eq!(tokens, &results[0].0);
-            assert!(!migrated);
-        }
-
-        let rotated = rotate_profile_tokens_with(
-            |k, v| {
-                store.lock().unwrap().insert(k, v);
-                Ok(String::new())
-            },
-            |k| Ok(store.lock().unwrap().remove(&k).is_some()),
-        )
-        .unwrap();
-        assert_ne!(rotated.writer_sub, results[0].0.writer_sub);
-        assert_ne!(rotated.reviewer, results[0].0.reviewer);
-        assert_ne!(rotated.architect, results[0].0.architect);
-        assert_ne!(rotated.full_legacy, results[0].0.full_legacy);
-
-        let snapshot =
-            read_profile_tokens_locked_with(|k| Ok(store.lock().unwrap().get(&k).cloned()))
-                .unwrap();
-        assert_eq!(
-            snapshot.writer_sub.as_deref(),
-            Some(rotated.writer_sub.as_str())
-        );
-        assert_eq!(
-            snapshot.reviewer.as_deref(),
-            Some(rotated.reviewer.as_str())
-        );
-        assert_eq!(
-            snapshot.architect.as_deref(),
-            Some(rotated.architect.as_str())
-        );
-        assert_eq!(
-            snapshot.full_legacy.as_deref(),
-            Some(rotated.full_legacy.as_str())
-        );
-    }
-
-    #[test]
-    fn ensure_profile_tokens_retires_legacy_key_without_reusing_as_full_legacy() {
-        use std::cell::RefCell;
-        use std::collections::{HashMap, HashSet};
-        let store = RefCell::new(HashMap::<String, String>::new());
-        let legacy_val = "legacy_shared_token_0123456789abcdef0123456789abcdef0123456789ab";
-        store
-            .borrow_mut()
-            .insert(LEGACY_TOKEN_VAULT_KEY.to_string(), legacy_val.to_string());
-
-        let (tokens, migrated) = ensure_profile_tokens_with(
-            |k| Ok(store.borrow().get(&k).cloned()),
-            |k, v| {
-                store.borrow_mut().insert(k, v);
-                Ok(String::new())
-            },
-            |k| Ok(store.borrow_mut().remove(&k).is_some()),
-        )
-        .expect("migration from legacy key should succeed");
-
-        assert!(
-            migrated,
-            "first upgrade off legacy key must signal migration"
-        );
-        assert!(
-            !store.borrow().contains_key(LEGACY_TOKEN_VAULT_KEY),
-            "legacy shared key must be deleted after migration"
-        );
-        let mut seen = HashSet::new();
-        for (profile, tok) in tokens.entries() {
-            assert_eq!(tok.len(), 64, "{profile:?} token must be 64-hex CSPRNG");
-            assert!(tok.chars().all(|c| c.is_ascii_hexdigit()));
-            assert_ne!(
-                tok, legacy_val,
-                "{profile:?} must NEVER reuse retired legacy token"
-            );
-            assert!(seen.insert(tok), "all 4 profile tokens must be distinct");
-            assert_eq!(
-                store
-                    .borrow()
-                    .get(vault_key_for_profile(profile))
-                    .map(String::as_str),
-                Some(tok)
-            );
-        }
-
-        // 第二次调用幂等返回同一组 4 档 token，且 migrated_from_legacy = false。
-        let (again, migrated_again) = ensure_profile_tokens_with(
-            |k| Ok(store.borrow().get(&k).cloned()),
-            |k, v| {
-                store.borrow_mut().insert(k, v);
-                Ok(String::new())
-            },
-            |k| Ok(store.borrow_mut().remove(&k).is_some()),
-        )
-        .expect("idempotent ensure");
-        assert!(!migrated_again);
-        assert_eq!(again, tokens);
-    }
-
-    #[test]
-    fn ensure_profile_tokens_fails_closed_on_duplicate_vault_tokens() {
-        use std::cell::RefCell;
-        use std::collections::HashMap;
-        let store = RefCell::new(HashMap::<String, String>::new());
-        let dup = generate_token();
-        store
-            .borrow_mut()
-            .insert(WRITER_SUB_TOKEN_VAULT_KEY.to_string(), dup.clone());
-        store
-            .borrow_mut()
-            .insert(REVIEWER_TOKEN_VAULT_KEY.to_string(), dup.clone());
-
-        let err = ensure_profile_tokens_with(
-            |k| Ok(store.borrow().get(&k).cloned()),
-            |k, v| {
-                store.borrow_mut().insert(k, v);
-                Ok(String::new())
-            },
-            |k| Ok(store.borrow_mut().remove(&k).is_some()),
-        )
-        .expect_err("duplicate tokens in vault must fail closed");
-        assert!(!err.contains(&dup), "error must never leak raw token");
-    }
-
-    #[test]
-    fn authenticate_authorization_resolves_all_four_profiles_and_fails_closed_on_duplicates_or_empty(
-    ) {
-        let tokens = ProfileTokens {
-            writer_sub: generate_token(),
-            reviewer: generate_token(),
-            architect: generate_token(),
-            full_legacy: generate_token(),
-        };
-
-        for (profile, tok) in tokens.entries() {
-            let hdr = format!("Bearer {tok}");
-            assert_eq!(
-                authenticate_authorization(Some(&hdr), &tokens),
-                Some(profile)
-            );
-        }
-        assert_eq!(
-            authenticate_authorization(Some("Bearer wrong"), &tokens),
-            None
-        );
-        assert_eq!(authenticate_authorization(None, &tokens), None);
-
-        // 空 token 必须 fail-closed
-        let empty = ProfileTokens {
-            writer_sub: String::new(),
-            reviewer: String::new(),
-            architect: String::new(),
-            full_legacy: String::new(),
-        };
-        assert_eq!(
-            authenticate_authorization(Some("Bearer anything"), &empty),
-            None
-        );
-
-        // 重复 token 必须 fail-closed 返回 None（绝不静默归属任一档位）
-        let dup = generate_token();
-        let collided = ProfileTokens {
-            writer_sub: dup.clone(),
-            reviewer: dup.clone(),
-            architect: generate_token(),
-            full_legacy: generate_token(),
-        };
-        assert!(collided.validate().is_err());
-        assert_eq!(
-            authenticate_authorization(Some(&format!("Bearer {dup}")), &collided),
-            None
-        );
-
-        // Debug 输出不得泄露明文，combined_fingerprint 任一档变动即变化
-        let dbg_str = format!("{tokens:?}");
-        for (_, tok) in tokens.entries() {
-            assert!(!dbg_str.contains(tok), "ProfileTokens Debug leaked token");
-        }
-        let fp1 = tokens.combined_fingerprint();
-        assert_eq!(fp1.len(), 64);
-        let mut modified = tokens.clone();
-        modified.reviewer = generate_token();
-        assert_ne!(fp1, modified.combined_fingerprint());
-        // 交换两个档位的 token 也必须改变联合指纹（域分离顺序敏感）
-        let mut swapped = tokens.clone();
-        std::mem::swap(&mut swapped.writer_sub, &mut swapped.reviewer);
-        assert_ne!(fp1, swapped.combined_fingerprint());
-    }
-}
+#[path = "auth_tests.rs"]
+mod tests;

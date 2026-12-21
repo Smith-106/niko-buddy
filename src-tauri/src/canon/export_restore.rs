@@ -16,12 +16,11 @@ use super::export::{
 };
 use super::export_fs::{
     assert_no_symlink_in_ancestors, check_symlink_or_reparse_point,
-    compute_content_digest_from_disk, enumerate_entries, err_ctx, read_entry_bytes,
-    safe_staging_target, staged_roots, stream_file_sha256, DRAFTS_PREFIX, DRAFTS_REL,
-    LANCEDB_PREFIX, LANCEDB_REL, LEGACY_WIKI_REL, MAX_ARCHIVE_ENTRIES,
-    MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES,
-    QM_DRAFTS_PREFIX, QM_DRAFTS_REL, QM_REL, ROOT_DOCS_PREFIX, ROOT_DOC_WHITELIST,
-    SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
+    compute_content_digest_from_disk, enumerate_entries, read_entry_bytes, safe_staging_target,
+    staged_roots, stream_file_sha256, DRAFTS_PREFIX, DRAFTS_REL, LANCEDB_PREFIX, LANCEDB_REL,
+    LEGACY_WIKI_REL, MAX_ARCHIVE_ENTRIES, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_ENTRY_BYTES,
+    MAX_TOTAL_UNCOMPRESSED_BYTES, QM_DRAFTS_PREFIX, QM_DRAFTS_REL, QM_REL, ROOT_DOCS_PREFIX,
+    ROOT_DOC_WHITELIST, SNAPSHOTS_PREFIX, SNAPSHOTS_REL, STATUS_PREFIX, STATUS_REL, WIKI_PREFIX,
 };
 use super::export_types::{CanonBackupComponentCounts, ManifestComponents, ProjectBackupManifest};
 use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
@@ -285,9 +284,9 @@ pub(super) fn stage_verified_archive<R: tauri::Runtime>(
             return Err(format!("备份文件不存在: {}", params.zip_path.display()));
         }
         Err(e) => {
-            return Err(err_ctx(
-                format!("检查备份文件 {} 失败", params.zip_path.display()).as_str(),
-                e,
+            return Err(format!(
+                "检查备份文件 {} 失败: {e}",
+                params.zip_path.display()
             ));
         }
     }
@@ -614,14 +613,10 @@ fn validate_and_materialize_replace_plan(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if let Err(ce) = fs::create_dir_all(staged) {
                         return Err(ReplaceOutcome {
-                            error: Some(err_ctx(
-                                format!(
-                                    "为空目录组件 {} 创建暂存目录 {} 失败",
-                                    kind.label(),
-                                    staged.display()
-                                )
-                                .as_str(),
-                                ce,
+                            error: Some(format!(
+                                "为空目录组件 {} 创建暂存目录 {} 失败: {ce}",
+                                kind.label(),
+                                staged.display()
                             )),
                             ..Default::default()
                         });
@@ -629,14 +624,10 @@ fn validate_and_materialize_replace_plan(
                 }
                 Err(e) => {
                     return Err(ReplaceOutcome {
-                        error: Some(err_ctx(
-                            format!(
-                                "检查暂存目录 {} ({}) 失败，已中止替换",
-                                kind.label(),
-                                staged.display()
-                            )
-                            .as_str(),
-                            e,
+                        error: Some(format!(
+                            "检查暂存目录 {} ({}) 失败，已中止替换: {e}",
+                            kind.label(),
+                            staged.display()
                         )),
                         ..Default::default()
                     });
@@ -667,14 +658,10 @@ fn validate_and_materialize_replace_plan(
                 }
                 Err(e) => {
                     return Err(ReplaceOutcome {
-                        error: Some(err_ctx(
-                            format!(
-                                "检查暂存文件 {} ({}) 失败，已中止替换",
-                                kind.label(),
-                                staged.display()
-                            )
-                            .as_str(),
-                            e,
+                        error: Some(format!(
+                            "检查暂存文件 {} ({}) 失败，已中止替换: {e}",
+                            kind.label(),
+                            staged.display()
                         )),
                         ..Default::default()
                     });
@@ -685,7 +672,7 @@ fn validate_and_materialize_replace_plan(
 
     if let Err(e) = fs::create_dir_all(backups_root) {
         return Err(ReplaceOutcome {
-            error: Some(err_ctx("创建备份暂存根目录失败", e)),
+            error: Some(format!("创建备份暂存根目录失败: {e}")),
             ..Default::default()
         });
     }
@@ -705,9 +692,9 @@ fn probe_live_target(path: &Path) -> Result<bool, String> {
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(err_ctx(
-            format!("检查现有目标 {} 状态失败，已中止替换", path.display()).as_str(),
-            e,
+        Err(e) => Err(format!(
+            "检查现有目标 {} 状态失败，已中止替换: {e}",
+            path.display()
         )),
     }
 }
@@ -729,10 +716,7 @@ where
     for (kind, staged, current, aside) in plan {
         if let Some(parent) = current.parent() {
             if let Err(e) = fs::create_dir_all(parent) {
-                phase1_err = Some(err_ctx(
-                    format!("创建目标父目录 {} 失败", parent.display()).as_str(),
-                    e,
-                ));
+                phase1_err = Some(format!("创建目标父目录 {} 失败: {e}", parent.display()));
                 break;
             }
         }
@@ -747,14 +731,10 @@ where
         };
         if existed_before {
             if let Err(e) = rename_fn(&current, &aside) {
-                phase1_err = Some(err_ctx(
-                    format!(
-                        "移开现有 {} ({}) 失败（可能被其他进程占用）",
-                        kind.label(),
-                        current.display()
-                    )
-                    .as_str(),
-                    e,
+                phase1_err = Some(format!(
+                    "移开现有 {} ({}) 失败（可能被其他进程占用）: {e}",
+                    kind.label(),
+                    current.display()
                 ));
                 break;
             }
@@ -771,9 +751,10 @@ where
                     rollback_failures.push(msg);
                 }
             }
-            phase1_err = Some(err_ctx(
-                format!("就位新 {} ({}) 失败", kind.label(), current.display()).as_str(),
-                e,
+            phase1_err = Some(format!(
+                "就位新 {} ({}) 失败: {e}",
+                kind.label(),
+                current.display()
             ));
             break;
         }

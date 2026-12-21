@@ -339,7 +339,7 @@ pub(crate) fn extract_file_from_zip(
             let mut buf = Vec::new();
             std::io::Read::take(file, max_bytes.saturating_add(1))
                 .read_to_end(&mut buf)
-                .map_err(|e| format!("读取 zip 内文件 {} 失败: {e}", name))?;
+                .ctx_sep_fmt(format_args!("读取 zip 内文件 {} 失败", name), ": ")?;
             if (buf.len() as u64) > max_bytes {
                 return Err(format!(
                     "安全拦截：zip 内文件 \"{}\" 解压超过大小上限 {} 字节",

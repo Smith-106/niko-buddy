@@ -326,3 +326,104 @@ async fn run_fs_pick_open_and_save_cover_all_modes_and_cancellation() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn run_fs_pick_open_and_save_propagate_url_and_wrong_kind_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = make_temp_dir("err-prop");
+    let file = dir.join("item.txt");
+    std::fs::write(&file, "x").expect("write");
+    let bad_url = || FilePath::Url("https://example.com/nope".parse().expect("valid url"));
+
+    #[cfg(desktop)]
+    {
+        // Multi dir: bad URL & file-as-dir
+        assert!(run_fs_pick_open(
+            MockDialogLauncher {
+                response: MockResponse::Multiple(Some(vec![bad_url()])),
+            },
+            true,
+            true,
+        )
+        .await
+        .is_err());
+        assert!(run_fs_pick_open(
+            MockDialogLauncher {
+                response: MockResponse::Multiple(Some(vec![FilePath::Path(file.clone())])),
+            },
+            true,
+            true,
+        )
+        .await
+        .is_err());
+
+        // Single dir: bad URL & file-as-dir
+        assert!(run_fs_pick_open(
+            MockDialogLauncher {
+                response: MockResponse::Single(Some(bad_url())),
+            },
+            true,
+            false,
+        )
+        .await
+        .is_err());
+        assert!(run_fs_pick_open(
+            MockDialogLauncher {
+                response: MockResponse::Single(Some(FilePath::Path(file.clone()))),
+            },
+            true,
+            false,
+        )
+        .await
+        .is_err());
+    }
+
+    // Multi file: bad URL & dir-as-file
+    assert!(run_fs_pick_open(
+        MockDialogLauncher {
+            response: MockResponse::Multiple(Some(vec![bad_url()])),
+        },
+        false,
+        true,
+    )
+    .await
+    .is_err());
+    assert!(run_fs_pick_open(
+        MockDialogLauncher {
+            response: MockResponse::Multiple(Some(vec![FilePath::Path(dir.clone())])),
+        },
+        false,
+        true,
+    )
+    .await
+    .is_err());
+
+    // Single file: bad URL & dir-as-file
+    assert!(run_fs_pick_open(
+        MockDialogLauncher {
+            response: MockResponse::Single(Some(bad_url())),
+        },
+        false,
+        false,
+    )
+    .await
+    .is_err());
+    assert!(run_fs_pick_open(
+        MockDialogLauncher {
+            response: MockResponse::Single(Some(FilePath::Path(dir.clone()))),
+        },
+        false,
+        false,
+    )
+    .await
+    .is_err());
+
+    // Save: bad URL
+    assert!(run_fs_pick_save(MockDialogLauncher {
+        response: MockResponse::Single(Some(bad_url())),
+    })
+    .await
+    .is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

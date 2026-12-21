@@ -14,6 +14,7 @@ use std::path::Path;
 use flate2::read::ZlibDecoder;
 
 use super::fs::KNOWLEDGE_DIR;
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 /// Global PDFium instance — the library prefers a single binding shared
 /// across threads over repeatedly binding/unbinding.
@@ -42,9 +43,7 @@ static PDFIUM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// but pdfium has no shared state for that panic to have corrupted —
 /// the next caller can safely take the lock and proceed).
 pub(crate) fn lock_pdfium() -> std::sync::MutexGuard<'static, ()> {
-    PDFIUM_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock_recover(&PDFIUM_LOCK)
 }
 
 /// Additional resource directory hint, set by the Tauri setup() callback
@@ -385,8 +384,7 @@ pub(crate) fn extract_pdf_markdown_pure_rust(
 }
 
 pub(crate) fn parse_pure_rust_pdf_pages(path: &str) -> Result<Vec<PurePdfPage>, String> {
-    let raw =
-        std::fs::read(path).map_err(|e| format!("PDF_READ_ERROR: failed to read '{path}': {e}"))?;
+    let raw = std::fs::read(path).ctx_quoted("PDF_READ_ERROR: failed to read", path)?;
     if !raw.starts_with(b"%PDF-") {
         return Err(format!("PDF_INVALID: '{path}' does not start with %PDF-"));
     }
@@ -600,157 +598,5 @@ fn extract_pdf_content_stream_text(stream: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod pure_rust_pdf_tests {
-    use super::*;
-    use crate::commands::extract_images::ExtractOptions;
-    use flate2::write::ZlibEncoder;
-    use flate2::Compression;
-    use std::io::Write;
-    use std::path::PathBuf;
-
-    struct TempDirGuard {
-        path: PathBuf,
-    }
-
-    impl TempDirGuard {
-        fn new(tag: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "nb-pure-pdf-{tag}-{}-{}",
-                std::process::id(),
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir_all(&path).expect("create temp dir");
-            Self { path }
-        }
-    }
-
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
-    fn build_synthetic_pdf(plain_text: &str, flate_text: &str, imgs: &[(u32, u32)]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(b"%PDF-1.4\n");
-
-        // Obj 1: plain text content stream
-        let content1 = format!("BT /F1 12 Tf 72 720 Td ({plain_text}) Tj ET");
-        out.extend_from_slice(
-            format!(
-                "1 0 obj\n<< /Length {} >>\nstream\n{content1}\nendstream\nendobj\n",
-                content1.len()
-            )
-            .as_bytes(),
-        );
-
-        // Obj 2+: image XObjects bound to Page 1
-        let mut next_id = 2u32;
-        for &(w, h) in imgs {
-            let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
-            for (idx, b) in rgb.iter_mut().enumerate() {
-                *b = ((idx * 13 + w as usize) % 251) as u8;
-            }
-            out.extend_from_slice(
-                format!(
-                    "{next_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
-                    rgb.len()
-                )
-                .as_bytes(),
-            );
-            out.extend_from_slice(&rgb);
-            out.extend_from_slice(b"\nendstream\nendobj\n");
-            next_id += 1;
-        }
-
-        // Next obj: FlateDecode compressed Page 2 stream
-        let content2 = format!("BT /F1 12 Tf 72 720 Td ({flate_text}) Tj ET");
-        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(content2.as_bytes()).expect("compress stream");
-        let compressed = enc.finish().expect("finish zlib");
-        out.extend_from_slice(
-            format!(
-                "{next_id} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
-                compressed.len()
-            )
-            .as_bytes(),
-        );
-        out.extend_from_slice(&compressed);
-        out.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-        out
-    }
-
-    #[test]
-    fn pure_rust_fallback_extracts_plain_flate_text_and_filtered_images() {
-        let tmp = TempDirGuard::new("ok");
-        let pdf_path = tmp.path.join("sample.pdf");
-        let media_dir = tmp.path.join("media");
-        let pdf_bytes = build_synthetic_pdf(
-            "Chapter One Opening",
-            "Compressed Page Two",
-            &[(20, 20), (120, 120)],
-        );
-        std::fs::write(&pdf_path, &pdf_bytes).expect("write pdf");
-
-        let prefix = media_dir.to_string_lossy().replace('\\', "/");
-        let md = extract_pdf_markdown_pure_rust(
-            pdf_path.to_str().expect("utf8 path"),
-            Some(&media_dir),
-            &prefix,
-            &ExtractOptions::default(),
-        )
-        .expect("pure-rust fallback must succeed");
-
-        assert!(md.contains("## Page 1"), "got: {md}");
-        assert!(md.contains("Chapter One Opening"), "got: {md}");
-        assert!(md.contains("## Page 2"), "got: {md}");
-        assert!(md.contains("Compressed Page Two"), "got: {md}");
-        // 20x20 小图应被 min_width/min_height=100 过滤，仅 120x120 落盘为 img-1.png
-        assert!(
-            md.contains("/img-1.png)"),
-            "expected img-1.png link, got: {md}"
-        );
-        assert!(
-            !md.contains("/img-2.png)"),
-            "small image must be filtered: {md}"
-        );
-        assert!(media_dir.join("img-1.png").is_file());
-    }
-
-    #[test]
-    fn pure_rust_fallback_rejects_invalid_encrypted_and_missing_pdfs() {
-        let tmp = TempDirGuard::new("err");
-        let missing = tmp.path.join("missing.pdf");
-        let missing_err = extract_pdf_markdown_pure_rust(
-            missing.to_str().expect("utf8"),
-            None,
-            "",
-            &ExtractOptions::default(),
-        )
-        .expect_err("missing file must error");
-        assert!(missing_err.contains("PDF_READ_ERROR"), "got: {missing_err}");
-
-        let bad_pdf = tmp.path.join("not-a-pdf.pdf");
-        std::fs::write(&bad_pdf, b"plain text not pdf").expect("write");
-        let bad_err = extract_pdf_markdown_pure_rust(
-            bad_pdf.to_str().expect("utf8"),
-            None,
-            "",
-            &ExtractOptions::default(),
-        )
-        .expect_err("invalid header must error");
-        assert!(bad_err.contains("PDF_INVALID"), "got: {bad_err}");
-
-        let enc_pdf = tmp.path.join("encrypted.pdf");
-        std::fs::write(&enc_pdf, b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj\n")
-            .expect("write");
-        let enc_err = extract_pdf_markdown_pure_rust(
-            enc_pdf.to_str().expect("utf8"),
-            None,
-            "",
-            &ExtractOptions::default(),
-        )
-        .expect_err("encrypted pdf must error");
-        assert!(enc_err.contains("PDF_ENCRYPTED"), "got: {enc_err}");
-    }
-}
+#[path = "fs_pdf_tests.rs"]
+mod tests;

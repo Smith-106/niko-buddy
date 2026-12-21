@@ -13,6 +13,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+
 const SFNT_TAG_OTTO: u32 = u32::from_be_bytes(*b"OTTO");
 const SFNT_TAG_TTCF: u32 = u32::from_be_bytes(*b"ttcf");
 
@@ -61,21 +63,21 @@ pub fn collect_unique_codepoints(texts: &[&str]) -> Vec<u32> {
 fn read_u16(data: &[u8], off: usize) -> Result<u16, String> {
     let b = data
         .get(off..off + 2)
-        .ok_or_else(|| format!("SFNT read_u16 OOB at {off}"))?;
+        .ok_or_fmt(format_args!("SFNT read_u16 OOB at {off}"))?;
     Ok(u16::from_be_bytes([b[0], b[1]]))
 }
 
 fn read_i16(data: &[u8], off: usize) -> Result<i16, String> {
     let b = data
         .get(off..off + 2)
-        .ok_or_else(|| format!("SFNT read_i16 OOB at {off}"))?;
+        .ok_or_fmt(format_args!("SFNT read_i16 OOB at {off}"))?;
     Ok(i16::from_be_bytes([b[0], b[1]]))
 }
 
 fn read_u32(data: &[u8], off: usize) -> Result<u32, String> {
     let b = data
         .get(off..off + 4)
-        .ok_or_else(|| format!("SFNT read_u32 OOB at {off}"))?;
+        .ok_or_fmt(format_args!("SFNT read_u32 OOB at {off}"))?;
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -356,13 +358,13 @@ fn assemble_sfnt(sfnt_version: u32, mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<
         }
     }
     let num_tables = tables.len() as u16;
-    let entry_selector = if num_tables > 0 {
-        num_tables.ilog2() as u16
+    let (entry_selector, search_range, range_shift) = if num_tables > 0 {
+        let es = num_tables.ilog2() as u16;
+        let sr = (1u16 << es) * 16;
+        (es, sr, num_tables * 16 - sr)
     } else {
-        0
+        (0, 0, 0)
     };
-    let search_range = (1u16 << entry_selector) * 16;
-    let range_shift = num_tables * 16 - search_range;
 
     let mut out = Vec::new();
     out.extend_from_slice(&sfnt_version.to_be_bytes());
@@ -560,7 +562,7 @@ pub fn inspect_or_subset_font_file_with_bytes(
     texts: &[&str],
 ) -> Result<(PdfFontSubsetReport, Option<Vec<u8>>), String> {
     let bytes = std::fs::read(font_path)
-        .map_err(|e| format!("read font '{}' failed: {e}", font_path.display()))?;
+        .ctx_fmt(format_args!("read font '{}' failed", font_path.display()))?;
     inspect_or_subset_font_bytes_with_bytes(&bytes, texts)
 }
 
@@ -573,245 +575,5 @@ pub fn inspect_or_subset_font_file(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn build_synthetic_cmap(bmp_map: &[(u16, u16)], non_bmp_map: &[(u32, u16)]) -> Vec<u8> {
-        let mut sorted_bmp = bmp_map.to_vec();
-        sorted_bmp.sort_by_key(|x| x.0);
-        let seg_count = sorted_bmp.len() + 1;
-        let seg_x2 = (seg_count * 2) as u16;
-        let mut sub_f4 = Vec::new();
-        for w in [4u16, 0, 0, seg_x2, 0, 0, 0] {
-            sub_f4.extend_from_slice(&w.to_be_bytes());
-        }
-        for &(cp, _) in &sorted_bmp {
-            sub_f4.extend_from_slice(&cp.to_be_bytes());
-        }
-        sub_f4.extend_from_slice(&0xFFFFu16.to_be_bytes());
-        sub_f4.extend_from_slice(&0u16.to_be_bytes());
-        for &(cp, _) in &sorted_bmp {
-            sub_f4.extend_from_slice(&cp.to_be_bytes());
-        }
-        sub_f4.extend_from_slice(&0xFFFFu16.to_be_bytes());
-        for &(cp, gid) in &sorted_bmp {
-            sub_f4.extend_from_slice(&((gid as i32 - cp as i32) as i16).to_be_bytes());
-        }
-        sub_f4.extend_from_slice(&1i16.to_be_bytes());
-        sub_f4.resize(sub_f4.len() + seg_count * 2, 0);
-        let f4_len = sub_f4.len() as u16;
-        sub_f4[2..4].copy_from_slice(&f4_len.to_be_bytes());
-
-        let mut sorted_non_bmp = non_bmp_map.to_vec();
-        sorted_non_bmp.sort_by_key(|x| x.0);
-        let mut sub_f12 = Vec::new();
-        sub_f12.extend_from_slice(&12u16.to_be_bytes());
-        sub_f12.extend_from_slice(&0u16.to_be_bytes());
-        sub_f12.extend_from_slice(&((16 + sorted_non_bmp.len() * 12) as u32).to_be_bytes());
-        sub_f12.extend_from_slice(&0u32.to_be_bytes());
-        sub_f12.extend_from_slice(&(sorted_non_bmp.len() as u32).to_be_bytes());
-        for &(cp, gid) in &sorted_non_bmp {
-            sub_f12.extend_from_slice(&cp.to_be_bytes());
-            sub_f12.extend_from_slice(&cp.to_be_bytes());
-            sub_f12.extend_from_slice(&(gid as u32).to_be_bytes());
-        }
-
-        let has_f12 = !sorted_non_bmp.is_empty();
-        let num_subs = if has_f12 { 2u16 } else { 1u16 };
-        let mut cmap = Vec::new();
-        cmap.extend_from_slice(&0u16.to_be_bytes());
-        cmap.extend_from_slice(&num_subs.to_be_bytes());
-        let f4_off = (4 + num_subs as usize * 8) as u32;
-        cmap.extend_from_slice(&3u16.to_be_bytes());
-        cmap.extend_from_slice(&1u16.to_be_bytes());
-        cmap.extend_from_slice(&f4_off.to_be_bytes());
-        if has_f12 {
-            let f12_off = f4_off + sub_f4.len() as u32;
-            cmap.extend_from_slice(&3u16.to_be_bytes());
-            cmap.extend_from_slice(&10u16.to_be_bytes());
-            cmap.extend_from_slice(&f12_off.to_be_bytes());
-        }
-        cmap.extend_from_slice(&sub_f4);
-        if has_f12 {
-            cmap.extend_from_slice(&sub_f12);
-        }
-        cmap
-    }
-
-    fn simple_glyph_bytes(payload_len: usize, fill: u8) -> Vec<u8> {
-        let mut g = Vec::with_capacity(payload_len.max(12));
-        for v in [1i16, 0, 0, 100, 100] {
-            g.extend_from_slice(&v.to_be_bytes());
-        }
-        g.resize(payload_len.max(12), fill);
-        while g.len() % 4 != 0 {
-            g.push(0);
-        }
-        g
-    }
-
-    fn composite_glyph_bytes(comp_gid: u16) -> Vec<u8> {
-        let mut g = Vec::new();
-        for v in [-1i16, 0, 0, 100, 100] {
-            g.extend_from_slice(&v.to_be_bytes());
-        }
-        g.extend_from_slice(&0x0002u16.to_be_bytes());
-        g.extend_from_slice(&comp_gid.to_be_bytes());
-        g.extend_from_slice(&0i16.to_be_bytes());
-        g
-    }
-
-    fn build_synthetic_ttf(short_loca: bool) -> Vec<u8> {
-        let mut glyphs = vec![
-            simple_glyph_bytes(20, 0x10),
-            simple_glyph_bytes(64, 0x20),
-            simple_glyph_bytes(128, 0x30),
-            simple_glyph_bytes(80, 0x40),
-            composite_glyph_bytes(5),
-            simple_glyph_bytes(120, 0x50),
-        ];
-        for i in 0..10u8 {
-            glyphs.push(simple_glyph_bytes(1024, 0xA0 + i));
-        }
-        let num_glyphs = glyphs.len() as u16;
-        let (mut glyf, mut offsets) = (Vec::new(), Vec::new());
-        for g in &glyphs {
-            offsets.push(glyf.len());
-            glyf.extend_from_slice(g);
-        }
-        offsets.push(glyf.len());
-
-        let mut loca = Vec::new();
-        for off in &offsets {
-            if short_loca {
-                loca.extend_from_slice(&((*off / 2) as u16).to_be_bytes());
-            } else {
-                loca.extend_from_slice(&(*off as u32).to_be_bytes());
-            }
-        }
-        let mut head = vec![0u8; 54];
-        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
-        head[50..52].copy_from_slice(&(if short_loca { 0i16 } else { 1i16 }).to_be_bytes());
-
-        let mut maxp = vec![0u8; 6];
-        maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
-
-        let cmap = build_synthetic_cmap(
-            &[(0x0041, 1), (0x4E2D, 2), (0x4E2E, 4), (0x9000, 6)],
-            &[(0x1F600, 3)],
-        );
-        assemble_sfnt(
-            0x0001_0000,
-            vec![
-                (*b"cmap", cmap),
-                (*b"glyf", glyf),
-                (*b"head", head),
-                (*b"loca", loca),
-                (*b"maxp", maxp),
-            ],
-        )
-    }
-
-    fn build_synthetic_otf() -> Vec<u8> {
-        let mut head = vec![0u8; 54];
-        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        let mut maxp = vec![0u8; 6];
-        maxp[0..4].copy_from_slice(&0x0000_5000u32.to_be_bytes());
-        maxp[4..6].copy_from_slice(&12u16.to_be_bytes());
-        let cmap = build_synthetic_cmap(&[(0x0041, 1), (0x4E2D, 2)], &[(0x1F600, 3)]);
-        assemble_sfnt(
-            SFNT_TAG_OTTO,
-            vec![
-                (*b"CFF ", vec![1, 0, 4, 1, 0, 0, 0, 0]),
-                (*b"cmap", cmap),
-                (*b"head", head),
-                (*b"maxp", maxp),
-            ],
-        )
-    }
-
-    #[test]
-    fn collects_deduplicated_sorted_unicode_codepoints() {
-        assert_eq!(
-            collect_unique_codepoints(&["中A中😀", "A中!"]),
-            vec![0x0021, 0x0041, 0x4E2D, 0x1F600]
-        );
-    }
-
-    #[test]
-    fn subsets_synthetic_ttf_format4_format12_short_and_long_loca_with_composite_closure() {
-        for short_loca in [true, false] {
-            let ttf = build_synthetic_ttf(short_loca);
-            let out = subset_ttf_font_bytes(&ttf, &["A中😀\u{4E2E}A"]).expect("ttf subset");
-            assert!(out.report.subset_applied);
-            assert_eq!(out.report.outline_format, "truetype_glyf");
-            assert_eq!(out.report.unique_codepoints, 4);
-            assert_eq!(out.report.mapped_glyphs, 4);
-            assert_eq!(out.report.retained_glyphs, 6);
-            assert_eq!(out.report.total_glyphs, 16);
-            assert!(out.report.bytes_saved > 9_000);
-
-            let (_, spans) = parse_sfnt_directory(&out.subset_bytes).expect("rebuilt dir");
-            let head = find_table(&out.subset_bytes, &spans, b"head").unwrap();
-            let loca = find_table(&out.subset_bytes, &spans, b"loca").unwrap();
-            let glyf = find_table(&out.subset_bytes, &spans, b"glyf").unwrap();
-            let offs =
-                parse_loca_offsets(loca, 16, read_i16(head, 50).unwrap() == 0, glyf.len()).unwrap();
-            for gid in 0..=5 {
-                assert!(offs[gid + 1] > offs[gid]);
-            }
-            for gid in 6..16 {
-                assert_eq!(offs[gid + 1], offs[gid]);
-            }
-        }
-    }
-
-    #[test]
-    fn reports_cff_otf_telemetry_fallback_with_real_cmap_coverage() {
-        let otf = build_synthetic_otf();
-        let report = inspect_or_subset_font_bytes(&otf, &["A中😀未收录字"]).expect("otf telemetry");
-        assert!(!report.subset_applied);
-        assert_eq!(report.outline_format, "cff_otf");
-        assert_eq!(report.original_bytes, otf.len() as u64);
-        assert_eq!(report.subset_bytes, otf.len() as u64);
-        assert_eq!(report.bytes_saved, 0);
-        assert_eq!(report.unique_codepoints, 7);
-        assert_eq!(report.mapped_glyphs, 3);
-        assert_eq!(report.total_glyphs, 12);
-        assert!(report
-            .fallback_reason
-            .as_deref()
-            .unwrap_or("")
-            .contains("CFF/OTF"));
-    }
-
-    #[test]
-    fn inspect_or_subset_font_file_with_bytes_returns_payload_only_for_smaller_ttf() {
-        let dir = std::env::temp_dir().join(format!("nb-pdf-subset-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let ttf_path = dir.join("synthetic.ttf");
-        let ttf = build_synthetic_ttf(true);
-        std::fs::write(&ttf_path, &ttf).unwrap();
-        let (ttf_report, ttf_payload) =
-            inspect_or_subset_font_file_with_bytes(&ttf_path, &["A中"]).expect("ttf with bytes");
-        assert!(ttf_report.subset_applied);
-        assert!(ttf_report.bytes_saved > 0);
-        let subset_bytes = ttf_payload.expect("smaller ttf must return Some(subset_bytes)");
-        assert!(!subset_bytes.is_empty());
-        assert!(subset_bytes.len() < ttf.len());
-
-        let otf_path = dir.join("synthetic.otf");
-        let otf = build_synthetic_otf();
-        std::fs::write(&otf_path, &otf).unwrap();
-        let (otf_report, otf_payload) =
-            inspect_or_subset_font_file_with_bytes(&otf_path, &["A中"]).expect("otf with bytes");
-        assert!(!otf_report.subset_applied);
-        assert_eq!(otf_report.bytes_saved, 0);
-        assert!(otf_payload.is_none());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "pdf_subset_tests.rs"]
+mod tests;

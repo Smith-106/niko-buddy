@@ -1,0 +1,309 @@
+use std::collections::VecDeque;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use serde_json::json;
+use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
+
+use super::*;
+
+enum ScriptStep {
+    Chunk(Vec<u8>),
+    Err(io::ErrorKind),
+}
+
+struct ScriptedBufRead {
+    steps: VecDeque<ScriptStep>,
+    pos: usize,
+}
+
+impl ScriptedBufRead {
+    fn new(steps: Vec<ScriptStep>) -> Self {
+        Self {
+            steps: steps.into(),
+            pos: 0,
+        }
+    }
+}
+
+impl AsyncRead for ScriptedBufRead {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncBufRead for ScriptedBufRead {
+    fn poll_fill_buf(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        let this = self.get_mut();
+        loop {
+            match this.steps.front() {
+                None => return Poll::Ready(Ok(&[])),
+                Some(ScriptStep::Err(_)) => {
+                    if let Some(ScriptStep::Err(kind)) = this.steps.pop_front() {
+                        this.pos = 0;
+                        return Poll::Ready(Err(io::Error::from(kind)));
+                    }
+                }
+                Some(ScriptStep::Chunk(bytes)) if this.pos >= bytes.len() => {
+                    this.steps.pop_front();
+                    this.pos = 0;
+                }
+                Some(ScriptStep::Chunk(_)) => break,
+            }
+        }
+        let Some(ScriptStep::Chunk(bytes)) = this.steps.front() else {
+            unreachable!()
+        };
+        Poll::Ready(Ok(&bytes[this.pos..]))
+    }
+
+    fn consume(mut self: Pin<&mut Self>, amt: usize) {
+        self.pos += amt;
+        if let Some(ScriptStep::Chunk(bytes)) = self.steps.front() {
+            if self.pos >= bytes.len() {
+                self.steps.pop_front();
+                self.pos = 0;
+            }
+        }
+    }
+}
+
+#[test]
+fn redact_basic_auth_handles_json_single_quoted_and_proxy_authorization() {
+    let json_header = r#"{"Authorization": "Basic dXNlcjpwYXNz"}"#;
+    assert_eq!(
+        redact_basic_auth_tokens_cow(json_header).as_ref(),
+        r#"{"Authorization": "Basic [REDACTED]"}"#
+    );
+
+    let single_quoted = "'Authorization': 'Basic dXNlcjpwYXNz'";
+    assert_eq!(
+        redact_basic_auth_tokens_cow(single_quoted).as_ref(),
+        "'Authorization': 'Basic [REDACTED]'"
+    );
+
+    let proxy_json = r#"{"Proxy-Authorization": "Basic dXNlcjpwYXNz"}"#;
+    assert_eq!(
+        redact_basic_auth_tokens_cow(proxy_json).as_ref(),
+        r#"{"Proxy-Authorization": "Basic [REDACTED]"}"#
+    );
+
+    // 幂等性与无害文本零分配快速路径。
+    let already_redacted = r#"{"Proxy-Authorization": "Basic [REDACTED]"}"#;
+    assert!(matches!(
+        redact_basic_auth_tokens_cow(already_redacted),
+        Cow::Borrowed(_)
+    ));
+    let prose = "The authorization policy was basic and clear.";
+    assert!(matches!(
+        redact_basic_auth_tokens_cow(prose),
+        Cow::Borrowed(_)
+    ));
+}
+
+#[test]
+fn sanitize_session_update_redacts_plan_and_mode_updates_without_touching_prose() {
+    let plan_params = json!({
+        "sessionId": "s-1",
+        "update": {
+            "sessionUpdate": "plan",
+            "entries": [
+                { "content": "Call API with Bearer secret-token-12345678", "status": "in_progress" }
+            ]
+        }
+    });
+    let sanitized_plan = sanitize_session_update_params(plan_params);
+    let entry_text = sanitized_plan["update"]["entries"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(entry_text.contains("Bearer [REDACTED]"));
+    assert!(!entry_text.contains("secret-token-12345678"));
+
+    let prose_params = json!({
+        "sessionId": "s-1",
+        "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Bearer of the ancient sword stood tall." }
+        }
+    });
+    let untouched = sanitize_session_update_params(prose_params.clone());
+    assert_eq!(untouched, prose_params);
+}
+
+#[test]
+fn redact_x_api_key_handles_json_quoted_and_key_value_forms() {
+    let json_header = r#"{"x-api-key": "my_secret_123456"}"#;
+    assert_eq!(
+        redact_sensitive_text_cow(json_header).as_ref(),
+        r#"{"x-api-key": "[REDACTED]"}"#
+    );
+
+    let eq_quoted = r#"x-api-key="my_secret_123456""#;
+    assert_eq!(
+        redact_sensitive_text_cow(eq_quoted).as_ref(),
+        r#"x-api-key="[REDACTED]""#
+    );
+
+    let single_quoted = "'X-API-Key': 'secret_value_98765'";
+    assert_eq!(
+        redact_sensitive_text_cow(single_quoted).as_ref(),
+        "'X-API-Key': '[REDACTED]'"
+    );
+
+    let already_redacted = r#"{"x-api-key": "[REDACTED]"}"#;
+    assert!(matches!(
+        redact_x_api_key_header_cow(already_redacted),
+        Cow::Borrowed(_)
+    ));
+}
+
+#[test]
+fn sanitize_helpers_cover_redaction_edge_cases_and_payload_fallbacks() {
+    assert!(contains_ascii_ignore_case(b"abc", b""));
+    assert!(!contains_ascii_ignore_case(b"ab", b"abcd"));
+
+    // Lowercase bearer [REDACTED] is canonicalized; empty token stays borrowed.
+    assert_eq!(
+        redact_bearer_tokens_cow("bearer [REDACTED]").as_ref(),
+        "Bearer [REDACTED]"
+    );
+    assert!(matches!(
+        redact_bearer_tokens_cow("bearer \"\" 你好"),
+        Cow::Borrowed(_)
+    ));
+
+    // Lowercase basic [REDACTED] is canonicalized; empty/non-basic stay borrowed.
+    assert_eq!(
+        redact_basic_auth_tokens_cow("Authorization: basic [REDACTED]").as_ref(),
+        "Authorization: Basic [REDACTED]"
+    );
+    assert!(matches!(
+        redact_basic_auth_tokens_cow("Authorization: basic \"\" 你好"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_basic_auth_tokens_cow("Authorization: digest token"),
+        Cow::Borrowed(_)
+    ));
+
+    // Provider key too short stays borrowed.
+    assert!(matches!(
+        redact_provider_api_keys_cow("sk-1234567 padding"),
+        Cow::Borrowed(_)
+    ));
+
+    // Embedded URL userinfo: with @ in authority, without @, and @ only in path.
+    assert_eq!(
+        redact_sensitive_text_cow("proxy https://user:secret@example.com/api").as_ref(),
+        "proxy https://***@example.com/api"
+    );
+    assert!(matches!(
+        redact_embedded_url_userinfo_cow("https://example.com/path"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_embedded_url_userinfo_cow("https://example.com/path@user"),
+        Cow::Borrowed(_)
+    ));
+
+    // x-api-key short value and missing separator stay borrowed.
+    assert!(matches!(
+        redact_x_api_key_header_cow("x-api-key: 12345"),
+        Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        redact_x_api_key_header_cow("x-api-key missing_sep"),
+        Cow::Borrowed(_)
+    ));
+
+    assert_eq!(truncate_chars("abcdef", 3), "abc");
+    assert_eq!(truncate_chars("ab", 3), "ab");
+    assert_eq!(sanitize_context_title(None), "Current editor document");
+    assert_eq!(redact_secret_field_value("   "), "   ");
+    assert_eq!(redact_secret_field_value("Basic xyz"), "Basic [REDACTED]");
+
+    let payload = json!({
+        "headers": [
+            { "name": "Authorization", "value": { "nested": "Bearer secret123456" } }
+        ],
+        "api_key": ["sk-ant-1234567890abcdef"]
+    });
+    let sanitized = sanitize_rpc_payload(payload);
+    assert_eq!(
+        sanitized["headers"][0]["value"]["nested"],
+        "Bearer [REDACTED]"
+    );
+    assert_eq!(sanitized["api_key"][0], "[REDACTED]");
+
+    let via_snake = sanitize_session_update_params(json!({
+        "update": { "session_update": "tool_call", "token": "abc" }
+    }));
+    assert_eq!(via_snake["update"]["token"], "[REDACTED]");
+
+    let via_type = sanitize_session_update_params(json!({
+        "update": { "type": "plan", "secret": "xyz" }
+    }));
+    assert_eq!(via_type["update"]["secret"], "[REDACTED]");
+}
+
+#[tokio::test]
+async fn bounded_readers_cover_interrupted_split_crlf_eof_error_and_oversized_preview() {
+    // 1. Interrupted retry, split \r\n across chunks, then clean EOF.
+    let mut r = ScriptedBufRead::new(vec![
+        ScriptStep::Err(io::ErrorKind::Interrupted),
+        ScriptStep::Chunk(b"hello\r".to_vec()),
+        ScriptStep::Chunk(b"\n".to_vec()),
+    ]);
+    assert_eq!(
+        read_bounded_stdout_line(&mut r, 64).await.unwrap(),
+        BoundedLineOutcome::Line("hello".to_string())
+    );
+    assert_eq!(
+        read_bounded_stdout_line(&mut r, 64).await.unwrap(),
+        BoundedLineOutcome::Eof
+    );
+
+    // 2. Oversized line exceeding MAX_OVERSIZED_LINE_PREVIEW_BYTES triggers preview cap.
+    let big = vec![b'a'; MAX_OVERSIZED_LINE_PREVIEW_BYTES + 128];
+    let mut r_big = ScriptedBufRead::new(vec![
+        ScriptStep::Chunk(big),
+        ScriptStep::Chunk(b"more\n".to_vec()),
+    ]);
+    match read_bounded_stdout_line(&mut r_big, 16).await.unwrap() {
+        BoundedLineOutcome::Oversized { bytes, preview } => {
+            assert_eq!(bytes, MAX_OVERSIZED_LINE_PREVIEW_BYTES + 128 + 4);
+            assert!(!preview.is_empty());
+        }
+        other => panic!("expected Oversized, got {other:?}"),
+    }
+
+    // 3. Non-interrupted I/O error propagates.
+    let mut r_err = ScriptedBufRead::new(vec![ScriptStep::Err(io::ErrorKind::BrokenPipe)]);
+    assert!(read_bounded_stdout_line(&mut r_err, 64).await.is_err());
+
+    // 4. read_bounded_line: Interrupted, split \r\n, EOF, truncation at newline, and I/O error.
+    let mut l_r = ScriptedBufRead::new(vec![
+        ScriptStep::Err(io::ErrorKind::Interrupted),
+        ScriptStep::Chunk(b"hi\r".to_vec()),
+        ScriptStep::Chunk(b"\n".to_vec()),
+    ]);
+    assert_eq!(
+        read_bounded_line(&mut l_r, 16).await.unwrap(),
+        Some("hi".to_string())
+    );
+    assert_eq!(read_bounded_line(&mut l_r, 16).await.unwrap(), None);
+
+    let mut l_trunc = ScriptedBufRead::new(vec![ScriptStep::Chunk(b"0123456789\n".to_vec())]);
+    assert_eq!(
+        read_bounded_line(&mut l_trunc, 4).await.unwrap(),
+        Some("0123 ...[truncated]".to_string())
+    );
+
+    let mut l_err = ScriptedBufRead::new(vec![ScriptStep::Err(io::ErrorKind::BrokenPipe)]);
+    assert!(read_bounded_line(&mut l_err, 16).await.is_err());
+}

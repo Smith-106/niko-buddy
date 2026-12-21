@@ -1244,3 +1244,221 @@ fn mock_runtime_ipc_covers_all_ten_mcp_stdio_commands() {
     assert!(format!("{n2:?}").contains("hi"));
     assert!(serde_json::to_string(&n2).unwrap().contains("\"pid\":7"));
 }
+
+#[tokio::test]
+async fn wave3b_stdio_emitter_waiter_guard_and_stop_sync_edges() {
+    use std::sync::atomic::AtomicUsize;
+
+    let dir = std::env::temp_dir().join(format!(
+        "nb-mcp-w3b-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing_reg = dir.join("missing-registry.json");
+
+    // 1) Validation and unregistered early-exit paths in spawn_mcp_stdio_process_with_registry_and_emitter
+    let state = McpStdioState::default();
+    assert!(spawn_mcp_stdio_process_with_registry_and_emitter(
+        &state,
+        &missing_reg,
+        McpStdioSpawnOptions {
+            command: "   ".to_string(),
+            args: None,
+            cwd: None,
+            env: None,
+        },
+        None,
+        None,
+    )
+    .await
+    .is_err());
+
+    let mut bad_env = HashMap::new();
+    bad_env.insert("LD_PRELOAD".to_string(), "/tmp/bad.so".to_string());
+    assert!(spawn_mcp_stdio_process_with_registry_and_emitter(
+        &state,
+        &missing_reg,
+        McpStdioSpawnOptions {
+            command: "node".to_string(),
+            args: None,
+            cwd: None,
+            env: Some(bad_env),
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("禁止覆写"));
+
+    assert!(spawn_mcp_stdio_process_with_registry_and_emitter(
+        &state,
+        &missing_reg,
+        McpStdioSpawnOptions {
+            command: "nonexistent-wave3b-mcp-server".to_string(),
+            args: None,
+            cwd: Some(dir.to_string_lossy().into_owned()),
+            env: None,
+        },
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .contains("MCP_STDIO_NOT_REGISTERED"));
+
+    // 2) PendingStdioWaiterGuard drop removes matching token and preserves mismatched token
+    let pending = Arc::new(std::sync::Mutex::new(PendingStdioState::default()));
+    let (tx1, _rx1) = oneshot::channel();
+    {
+        let mut g = lock_recover(&pending);
+        g.waiters.insert("n:7".to_string(), (100, tx1));
+    }
+    {
+        let _mismatch = PendingStdioWaiterGuard {
+            pending: Arc::clone(&pending),
+            request_id: Some("n:7".to_string()),
+            token: 999,
+        };
+    }
+    assert!(lock_recover(&pending).waiters.contains_key("n:7"));
+    {
+        let _matching = PendingStdioWaiterGuard {
+            pending: Arc::clone(&pending),
+            request_id: Some("n:7".to_string()),
+            token: 100,
+        };
+    }
+    assert!(!lock_recover(&pending).waiters.contains_key("n:7"));
+
+    // 3) StdioEventEmitter receives notification payload; write_handle_stdin handles trailing newline;
+    //    stop_sync drains pending waiters and sets closed_error.
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-Command",
+            "[Console]::Out.WriteLine('{\"jsonrpc\":\"2.0\",\"method\":\"note\"}'); [Console]::Out.Flush(); [void][Console]::In.ReadLine()",
+        ]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            "printf '{\"jsonrpc\":\"2.0\",\"method\":\"note\"}\\n'; cat >/dev/null",
+        ]);
+        c
+    };
+    suppress_windows_console(&mut cmd);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn stub child");
+    let pid = child.id().expect("child pid");
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = spawn_stderr_capture(child.stderr.take().unwrap());
+
+    let emitted = Arc::new(AtomicUsize::new(0));
+    let emitted_clone = Arc::clone(&emitted);
+    let emitter: StdioEventEmitter = Arc::new(move |event, payload| {
+        if event == MCP_STDIO_NOTIFICATION_EVENT
+            && payload
+                .get("line")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.contains("note"))
+        {
+            emitted_clone.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let (sink_tx, mut sink_rx) = mpsc::unbounded_channel();
+    let handle = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+        child,
+        tree: None,
+        app: Some(emitter),
+        notification_sink: Some(sink_tx),
+    });
+
+    let note_line = tokio::time::timeout(Duration::from_secs(5), sink_rx.recv())
+        .await
+        .expect("notification timeout")
+        .expect("notification line");
+    assert!(note_line.contains("note"));
+    assert!(emitted.load(Ordering::SeqCst) >= 1);
+
+    write_handle_stdin(&handle, "{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n")
+        .await
+        .expect("write with newline");
+    write_handle_stdin(&handle, "{\"jsonrpc\":\"2.0\",\"method\":\"ping2\"}")
+        .await
+        .expect("write without newline");
+
+    let (wait_tx, wait_rx) = oneshot::channel();
+    {
+        let mut guard = lock_recover(&handle.pending);
+        guard.waiters.insert("n:42".to_string(), (42, wait_tx));
+    }
+    state.children.lock().await.insert(pid, Arc::clone(&handle));
+    state.stop_sync();
+
+    let wait_res = wait_rx.await.expect("waiter must receive stop_sync error");
+    assert!(wait_res.unwrap_err().contains("进程已终止"));
+    assert!(lock_recover(&handle.pending).closed_error.is_some());
+
+    // 4) Request against already-exited child cleans up or fails cleanly.
+    let mut exit_cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "exit 0"]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", "exit 0"]);
+        c
+    };
+    suppress_windows_console(&mut exit_cmd);
+    exit_cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut exit_child = exit_cmd.spawn().expect("spawn exit child");
+    let exit_pid = exit_child.id().expect("exit pid");
+    let exit_stdin = exit_child.stdin.take().unwrap();
+    let exit_stdout = exit_child.stdout.take().unwrap();
+    let exit_stderr = spawn_stderr_capture(exit_child.stderr.take().unwrap());
+    let exit_handle = McpChildHandle::new(McpChildSpawnParts {
+        pid: exit_pid,
+        stdin: exit_stdin,
+        stdout: exit_stdout,
+        stderr: exit_stderr,
+        child: exit_child,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    state
+        .children
+        .lock()
+        .await
+        .insert(exit_pid, Arc::clone(&exit_handle));
+    let req_err = request_mcp_stdio_payload(
+        &state,
+        exit_pid,
+        "1",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        Some(3000),
+    )
+    .await
+    .unwrap_err();
+    assert!(!req_err.is_empty());
+    let _ = reap_exited_children(&state).await;
+    state.stop_sync();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

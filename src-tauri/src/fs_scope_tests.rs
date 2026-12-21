@@ -939,3 +939,94 @@ fn wave3b_fs_scope_guards_cover_roots_credentials_os_dirs_and_grant_types() {
     assert!(assert_safe_workspace_root_candidate(&git_dir).is_err());
     assert!(assert_safe_workspace_root_candidate(&dir_path).is_ok());
 }
+
+#[test]
+fn wave3b_fs_scope_additional_branch_coverage() {
+    let tmp = TempDir::new("wave3b-scope-extra");
+    let file_a = tmp.path().join("a.md");
+    let file_b = tmp.path().join("b.md");
+    let sub = tmp.path().join("sub");
+    fs::write(&file_a, "a").expect("write a");
+    fs::write(&file_b, "b").expect("write b");
+    fs::create_dir_all(&sub).expect("mkdir sub");
+
+    // 1. check() with OpenFile(Write denied), SaveFile(sibling denied), and unresolvable deny_root
+    let cfg_grants = ScopeConfig {
+        grants: vec![
+            Grant::OpenFile(file_a.clone()),
+            Grant::SaveFile(file_b.clone()),
+        ],
+        ..Default::default()
+    };
+    assert!(check(&file_a, Access::Read, &cfg_grants).is_ok());
+    assert!(check(&file_a, Access::Write, &cfg_grants).is_err());
+    assert!(check(&file_b, Access::Write, &cfg_grants).is_ok());
+    assert!(check(&sub.join("other.md"), Access::Write, &cfg_grants).is_err());
+
+    let cfg_bad_deny = ScopeConfig {
+        deny_roots: vec![PathBuf::from("relative/bad/deny")],
+        project_roots: vec![tmp.path().to_path_buf()],
+        ..Default::default()
+    };
+    assert!(check(&file_a, Access::Read, &cfg_bad_deny).is_err());
+
+    // 2. assert_not_credential_dir allows .config/other
+    let safe_cfg_comps = vec![
+        NormComponent::Root,
+        NormComponent::Normal("tmp".to_string()),
+        NormComponent::Normal(".config".to_string()),
+        NormComponent::Normal("niko-buddy".to_string()),
+    ];
+    assert!(
+        assert_not_credential_dir(&safe_cfg_comps, Path::new("/tmp/.config/niko-buddy")).is_ok()
+    );
+
+    // 3. assert_not_os_system_dir allows /private/var/custom and rejects /private/var/db
+    let private_var_custom = vec![
+        NormComponent::Root,
+        NormComponent::Normal("private".to_string()),
+        NormComponent::Normal("var".to_string()),
+        NormComponent::Normal("custom".to_string()),
+    ];
+    assert!(
+        assert_not_os_system_dir(&private_var_custom, Path::new("/private/var/custom")).is_ok()
+    );
+    let private_var_db = vec![
+        NormComponent::Root,
+        NormComponent::Normal("private".to_string()),
+        NormComponent::Normal("var".to_string()),
+        NormComponent::Normal("db".to_string()),
+    ];
+    assert!(assert_not_os_system_dir(&private_var_db, Path::new("/private/var/db")).is_err());
+    let private_other = vec![
+        NormComponent::Root,
+        NormComponent::Normal("private".to_string()),
+        NormComponent::Normal("custom".to_string()),
+    ];
+    assert!(assert_not_os_system_dir(&private_other, Path::new("/private/custom")).is_ok());
+
+    // 4. validate_project_root_with_app_dirs handles CurDir, ParentDir, and app_dirs conflict
+    let with_cur = sub.join(".").join("child");
+    assert!(validate_project_root_with_app_dirs(&with_cur, None).is_ok());
+    let with_parent = sub.join("..").join("sub");
+    assert!(validate_project_root_with_app_dirs(&with_parent, None).is_err());
+    let conflict_dirs = AppDirs {
+        app_data_dir: Some(sub.clone()),
+        ..Default::default()
+    };
+    assert!(validate_project_root_with_app_dirs(&sub, Some(&conflict_dirs)).is_err());
+
+    // 5. grant_save_file deduplication
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let save_target = tmp.path().join("dedup-save.md");
+    grant_save_file(&save_target).expect("first grant_save_file");
+    grant_save_file(&save_target).expect("duplicate grant_save_file is idempotent ok");
+
+    // 6. Unix ENOTDIR on normalize_grant_target & validate_project_root_with_app_dirs
+    #[cfg(unix)]
+    {
+        let under_file = file_a.join("child");
+        assert!(normalize_grant_target(&under_file, GrantTargetKind::File).is_err());
+        assert!(validate_project_root_with_app_dirs(&under_file, None).is_err());
+    }
+}

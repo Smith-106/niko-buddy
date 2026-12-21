@@ -3547,3 +3547,86 @@ fn wave3_fs_extra_edge_and_error_branches() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn wave3b_fs_guard_cache_write_and_locked_dialog_commands() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let root = make_temp_dir("wave3b-fs");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant temp root");
+
+    // 1. guard_write rejects Plain writes to .novel/status.json (requires Atomic)
+    let status_path = root.join(".novel").join("status.json");
+    let status_str = status_path.to_string_lossy().into_owned();
+    let err_plain = guard_write(&status_path, &status_str, WriteMode::Plain)
+        .expect_err("status.json plain write must be rejected");
+    assert!(
+        err_plain.contains("STATUS_JSON_REQUIRES_ATOMIC"),
+        "{err_plain}"
+    );
+    guard_write(&status_path, &status_str, WriteMode::Atomic)
+        .expect("status.json atomic write allowed");
+
+    // 2. guard_write denies ungranted strict-scope target
+    let outside = make_temp_dir("wave3b-fs-out");
+    let outside_status = outside.join(".novel").join("status.json");
+    let outside_status_str = outside_status.to_string_lossy().into_owned();
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(guard_write(&outside_status, &outside_status_str, WriteMode::Atomic).is_err());
+    });
+    let _ = fs::remove_dir_all(&outside);
+
+    // 3. write_cache + read_cache fresh hit and stale miss
+    let src = root.join("doc.txt");
+    fs::write(&src, "body").expect("write src");
+    write_cache(&src, "cached-text").expect("write_cache ok");
+    assert_eq!(read_cache(&src).as_deref(), Some("cached-text"));
+
+    // 4. do_write_file happy path + directory target error
+    let nested_file = root.join("nested").join("hello.md");
+    do_write_file(&nested_file.to_string_lossy(), "world").expect("do_write_file ok");
+    assert_eq!(fs::read_to_string(&nested_file).expect("read"), "world");
+    let existing_dir = root.join("existing_dir");
+    fs::create_dir_all(&existing_dir).expect("mkdir");
+    assert!(do_write_file(&existing_dir.to_string_lossy(), "x").is_err());
+
+    // 5. do_get_executable_dir succeeds; do_get_resource_dir returns Ok or unset Err
+    assert!(!do_get_executable_dir().expect("exe dir ok").is_empty());
+    let _ = do_get_resource_dir();
+
+    // 6. Unix ENOTDIR on do_list_directory_with_depth
+    #[cfg(unix)]
+    {
+        let under_file = src.join("sub");
+        assert!(do_list_directory_with_depth(&under_file.to_string_lossy(), Some(1)).is_err());
+    }
+
+    // 7. fs_pick_open / fs_pick_save reject immediately while app is locked
+    // Drop global_test_serial before acquiring vault_test_serial_async inside locked_async to avoid lock-order inversion.
+    drop(_serial);
+    let (app, _win) =
+        crate::tauri_test_harness::build_mock_app(|b| b.plugin(tauri_plugin_dialog::init()));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let open_err = fs_pick_open(app.handle().clone(), None)
+            .await
+            .expect_err("locked fs_pick_open must err");
+        assert!(
+            open_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "{open_err}"
+        );
+        let save_err = fs_pick_save(app.handle().clone(), None)
+            .await
+            .expect_err("locked fs_pick_save must err");
+        assert!(
+            save_err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR),
+            "{save_err}"
+        );
+    });
+
+    let _ = fs::remove_dir_all(&root);
+}

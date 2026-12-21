@@ -1,0 +1,323 @@
+use super::*;
+use crate::commands::extract_images::ExtractOptions;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use std::io::Write;
+use std::path::PathBuf;
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nb-pure-pdf-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn build_synthetic_pdf(plain_text: &str, flate_text: &str, imgs: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+
+    // Obj 1: plain text content stream
+    let content1 = format!("BT /F1 12 Tf 72 720 Td ({plain_text}) Tj ET");
+    out.extend_from_slice(
+        format!(
+            "1 0 obj\n<< /Length {} >>\nstream\n{content1}\nendstream\nendobj\n",
+            content1.len()
+        )
+        .as_bytes(),
+    );
+
+    // Obj 2+: image XObjects bound to Page 1
+    let mut next_id = 2u32;
+    for &(w, h) in imgs {
+        let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
+        for (idx, b) in rgb.iter_mut().enumerate() {
+            *b = ((idx * 13 + w as usize) % 251) as u8;
+        }
+        out.extend_from_slice(
+            format!(
+                "{next_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+                rgb.len()
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(&rgb);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
+        next_id += 1;
+    }
+
+    // Next obj: FlateDecode compressed Page 2 stream
+    let content2 = format!("BT /F1 12 Tf 72 720 Td ({flate_text}) Tj ET");
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(content2.as_bytes()).expect("compress stream");
+    let compressed = enc.finish().expect("finish zlib");
+    out.extend_from_slice(
+        format!(
+            "{next_id} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            compressed.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(&compressed);
+    out.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+    out
+}
+
+#[test]
+fn pure_rust_fallback_extracts_plain_flate_text_and_filtered_images() {
+    let tmp = TempDirGuard::new("ok");
+    let pdf_path = tmp.path.join("sample.pdf");
+    let media_dir = tmp.path.join("media");
+    let pdf_bytes = build_synthetic_pdf(
+        "Chapter One Opening",
+        "Compressed Page Two",
+        &[(20, 20), (120, 120)],
+    );
+    std::fs::write(&pdf_path, &pdf_bytes).expect("write pdf");
+
+    let prefix = media_dir.to_string_lossy().replace('\\', "/");
+    let md = extract_pdf_markdown_pure_rust(
+        pdf_path.to_str().expect("utf8 path"),
+        Some(&media_dir),
+        &prefix,
+        &ExtractOptions::default(),
+    )
+    .expect("pure-rust fallback must succeed");
+
+    assert!(md.contains("## Page 1"), "got: {md}");
+    assert!(md.contains("Chapter One Opening"), "got: {md}");
+    assert!(md.contains("## Page 2"), "got: {md}");
+    assert!(md.contains("Compressed Page Two"), "got: {md}");
+    // 20x20 小图应被 min_width/min_height=100 过滤，仅 120x120 落盘为 img-1.png
+    assert!(
+        md.contains("/img-1.png)"),
+        "expected img-1.png link, got: {md}"
+    );
+    assert!(
+        !md.contains("/img-2.png)"),
+        "small image must be filtered: {md}"
+    );
+    assert!(media_dir.join("img-1.png").is_file());
+}
+
+#[test]
+fn pure_rust_fallback_rejects_invalid_encrypted_and_missing_pdfs() {
+    let tmp = TempDirGuard::new("err");
+    let missing = tmp.path.join("missing.pdf");
+    let missing_err = extract_pdf_markdown_pure_rust(
+        missing.to_str().expect("utf8"),
+        None,
+        "",
+        &ExtractOptions::default(),
+    )
+    .expect_err("missing file must error");
+    assert!(missing_err.contains("PDF_READ_ERROR"), "got: {missing_err}");
+
+    let bad_pdf = tmp.path.join("not-a-pdf.pdf");
+    std::fs::write(&bad_pdf, b"plain text not pdf").expect("write");
+    let bad_err = extract_pdf_markdown_pure_rust(
+        bad_pdf.to_str().expect("utf8"),
+        None,
+        "",
+        &ExtractOptions::default(),
+    )
+    .expect_err("invalid header must error");
+    assert!(bad_err.contains("PDF_INVALID"), "got: {bad_err}");
+
+    let enc_pdf = tmp.path.join("encrypted.pdf");
+    std::fs::write(&enc_pdf, b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj\n").expect("write");
+    let enc_err = extract_pdf_markdown_pure_rust(
+        enc_pdf.to_str().expect("utf8"),
+        None,
+        "",
+        &ExtractOptions::default(),
+    )
+    .expect_err("encrypted pdf must error");
+    assert!(enc_err.contains("PDF_ENCRYPTED"), "got: {enc_err}");
+}
+
+#[test]
+fn pure_rust_handles_grayscale_orphan_images_limits_and_save_error() {
+    let tmp = TempDirGuard::new("gray");
+    let pdf_path = tmp.path.join("orphan.pdf");
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    // Orphan grayscale 4x4 image before any text page (compact /Subtype/Image form)
+    let gray = vec![128u8; 16];
+    pdf.extend_from_slice(b"1 0 obj\r\n<< /Subtype/Image /Width 4 /Height 4 >>\r\nstream\r\n");
+    pdf.extend_from_slice(&gray);
+    pdf.extend_from_slice(b"\r\nendstream\r\nendobj\r\n");
+    // Text page with CR line ending
+    pdf.extend_from_slice(
+        b"2 0 obj\r<< /Length 20 >>\rstream\rBT (After) Tj ET\rendstream\rendobj\r",
+    );
+    // Second RGB 4x4 image to test max_images cap
+    let rgb = vec![64u8; 4 * 4 * 3];
+    pdf.extend_from_slice(b"3 0 obj\n<< /Subtype /Image /Width 4 /Height 4 >>\nstream\n");
+    pdf.extend_from_slice(&rgb);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    std::fs::write(&pdf_path, &pdf).expect("write pdf");
+
+    let opts = ExtractOptions {
+        min_width: 1,
+        min_height: 1,
+        max_images: 1,
+    };
+
+    // media_dest_dir = None skips image saving
+    let text_only =
+        extract_pdf_markdown_pure_rust(pdf_path.to_str().expect("utf8"), None, "", &opts)
+            .expect("text-only ok");
+    assert!(text_only.contains("After"), "got: {text_only}");
+    assert!(!text_only.contains("img-1.png"), "got: {text_only}");
+
+    // max_images = 1 saves only the orphan grayscale image and stops at break
+    let media_dir = tmp.path.join("media");
+    let prefix = media_dir.to_string_lossy().replace('\\', "/");
+    let with_cap = extract_pdf_markdown_pure_rust(
+        pdf_path.to_str().expect("utf8"),
+        Some(&media_dir),
+        &prefix,
+        &opts,
+    )
+    .expect("capped extract ok");
+    assert!(with_cap.contains("/img-1.png)"), "got: {with_cap}");
+    assert!(!with_cap.contains("/img-2.png)"), "got: {with_cap}");
+
+    // Pre-existing directory at img-1.png forces save_one_image error path
+    let blocked_dir = tmp.path.join("blocked");
+    std::fs::create_dir_all(blocked_dir.join("img-1.png")).expect("create blocking dir");
+    let blocked_prefix = blocked_dir.to_string_lossy().replace('\\', "/");
+    let blocked_md = extract_pdf_markdown_pure_rust(
+        pdf_path.to_str().expect("utf8"),
+        Some(&blocked_dir),
+        &blocked_prefix,
+        &opts,
+    )
+    .expect("save error is logged and skipped");
+    assert!(blocked_md.contains("After"), "got: {blocked_md}");
+    assert!(!blocked_md.contains("/img-1.png)"), "got: {blocked_md}");
+
+    // max_images = 0 skips saving loop early
+    let zero_opts = ExtractOptions {
+        min_width: 1,
+        min_height: 1,
+        max_images: 0,
+    };
+    let zero_md = extract_pdf_markdown_pure_rust(
+        pdf_path.to_str().expect("utf8"),
+        Some(&media_dir),
+        &prefix,
+        &zero_opts,
+    )
+    .expect("zero max_images ok");
+    assert!(!zero_md.contains("img-1.png"), "got: {zero_md}");
+}
+
+#[test]
+fn pure_rust_handles_empty_pages_corrupt_streams_and_parser_edge_cases() {
+    let tmp = TempDirGuard::new("edges");
+    let pdf_path = tmp.path.join("edges.pdf");
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    // obj 0 is ignored
+    pdf.extend_from_slice(b"0 0 obj\n<< /Length 1 >>\nendobj\n");
+    // Orphan image only (pages will be empty -> attaches to blank page)
+    let gray = vec![200u8; 4];
+    pdf.extend_from_slice(b"1 0 obj\n<< /Subtype /Image /Width 2 /Height 2 >>\nstream\n");
+    pdf.extend_from_slice(&gray);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+    // Invalid image objects: no stream, missing width/height, zero/huge dim, short data
+    pdf.extend_from_slice(b"2 0 obj\n<< /Subtype /Image /Width 2 /Height 2 >>\nendobj\n");
+    pdf.extend_from_slice(
+        b"3 0 obj\n<< /Subtype /Image /Height 2 >>\nstream\nxx\nendstream\nendobj\n",
+    );
+    pdf.extend_from_slice(
+        b"4 0 obj\n<< /Subtype /Image /Width 2 >>\nstream\nxx\nendstream\nendobj\n",
+    );
+    pdf.extend_from_slice(
+        b"5 0 obj\n<< /Subtype /Image /Width 0 /Height 2 >>\nstream\nxx\nendstream\nendobj\n",
+    );
+    pdf.extend_from_slice(
+        b"6 0 obj\n<< /Subtype /Image /Width 20000 /Height 2 >>\nstream\nxx\nendstream\nendobj\n",
+    );
+    pdf.extend_from_slice(
+        b"7 0 obj\n<< /Subtype /Image /Width 4 /Height 4 >>\nstream\nshort\nendstream\nendobj\n",
+    );
+    // Corrupt FlateDecode stream
+    pdf.extend_from_slice(
+        b"8 0 obj\n<< /Filter /FlateDecode >>\nstream\nnot-zlib-data\nendstream\nendobj\n",
+    );
+    // Stream without BT/Tj/TJ
+    pdf.extend_from_slice(b"9 0 obj\n<< /Length 10 >>\nstream\n1 0 0 1 cm\nendstream\nendobj\n");
+    // Truncated object without endobj
+    pdf.extend_from_slice(b"10 0 obj\n<< /Length 5 >>");
+    std::fs::write(&pdf_path, &pdf).expect("write pdf");
+
+    let pages = parse_pure_rust_pdf_pages(pdf_path.to_str().expect("utf8")).expect("parse ok");
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].text.is_empty());
+    assert_eq!(pages[0].images.len(), 1);
+
+    // Direct parser helper edge cases
+    assert_eq!(find_subslice(b"abc", b""), None);
+    assert_eq!(find_subslice(b"a", b"abc"), None);
+    assert_eq!(parse_pdf_dict_u32(b"<< /Width 10 >>", b"/Missing"), None);
+    assert_eq!(extract_pdf_stream_bytes(b"<< /Length 0 >>"), None);
+    assert_eq!(extract_pdf_stream_bytes(b"stream\nabc"), None);
+
+    let rich =
+        extract_pdf_content_stream_text(b"BT (Hello (Nested) \\n\\r\\t\\\\\\() Tj (Second) Tj ET");
+    assert!(rich.contains("Hello (Nested)"), "got: {rich}");
+    // `\\` decodes to a literal backslash and `\(` decodes to a literal `(`, yielding `\(`.
+    assert!(rich.contains("\\("), "decoded backslash+paren: {rich}");
+    assert!(
+        !rich.contains("\\\\\\("),
+        "raw escape must be decoded: {rich}"
+    );
+    assert!(rich.contains("Second"), "got: {rich}");
+    assert!(extract_pdf_content_stream_text(b"no text ops").is_empty());
+}
+
+#[test]
+fn extract_pdf_text_and_helpers_enforce_strict_scope() {
+    let tmp = TempDirGuard::new("scope");
+    let raw_sources = tmp.path.join("raw").join("sources");
+    std::fs::create_dir_all(&raw_sources).expect("mkdir");
+    let pdf_path = raw_sources.join("chapter.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n").expect("write");
+    let outside_pdf = tmp.path.join("outside.pdf");
+    std::fs::write(&outside_pdf, b"%PDF-1.4\n").expect("write");
+
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        let r1 = extract_pdf_text(pdf_path.to_str().expect("utf8"));
+        assert!(r1.is_err(), "strict scope must deny raw/sources pdf");
+        let r2 = extract_pdf_text(outside_pdf.to_str().expect("utf8"));
+        assert!(r2.is_err(), "strict scope must deny outside pdf");
+        let r3 = extract_pdf_markdown_pure_rust(
+            pdf_path.to_str().expect("utf8"),
+            None,
+            "",
+            &ExtractOptions::default(),
+        );
+        assert!(r3.is_err(), "strict scope must deny pure-rust read");
+    });
+
+    // Smoke-check lock_pdfium and pdfium_dynamic_library_present without mutating OnceLocks
+    let _guard = lock_pdfium();
+    let _present = pdfium_dynamic_library_present();
+}

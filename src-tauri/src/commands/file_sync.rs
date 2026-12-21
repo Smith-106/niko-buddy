@@ -363,7 +363,7 @@ fn start_project_file_watcher_blocking<R: tauri::Runtime>(
     .ctx("Failed to create file watcher")?;
     watcher
         .watch(&root, RecursiveMode::Recursive)
-        .map_err(|e| format!("Failed to watch '{}': {e}", root.display()))?;
+        .ctx_quoted_path("Failed to watch", &root)?;
     for path in supplemental_watch_dirs(&root) {
         if let Err(err) = watcher.watch(&path, RecursiveMode::Recursive) {
             log::warn!(

@@ -319,11 +319,11 @@ impl CanonStore {
             .open_table(table_name)
             .execute()
             .await
-            .ctx(&format!("open {table_name} for version"))?;
+            .ctx_fmt(format_args!("open {table_name} for version"))?;
         table
             .version()
             .await
-            .ctx(&format!("read {table_name} version"))
+            .ctx_fmt(format_args!("read {table_name} version"))
     }
 
     pub(crate) async fn rollback_table_version(
@@ -430,7 +430,7 @@ impl CanonStore {
         for id in &batch_order {
             let incoming = batch_map
                 .remove(id)
-                .ok_or_msg(&format!("missing entity id in batch map: {id}"))?;
+                .ok_or_fmt(format_args!("missing entity id in batch map: {id}"))?;
             let merged = match existing_by_id.get(id) {
                 Some(existing) => merge_canon_entity(existing, &incoming),
                 None => incoming,
@@ -590,7 +590,7 @@ impl CanonStore {
         let pre_edges_version = table
             .version()
             .await
-            .ctx(&format!("version {CANON_TABLE_EDGES}"))?;
+            .ctx_fmt(format_args!("version {CANON_TABLE_EDGES}"))?;
         let outcome: Result<SupersedeResult, String> = async {
             let (capped, missing) = self
                 .write_capped_old_edges(
@@ -891,7 +891,7 @@ impl CanonStore {
             let id_col = batch
                 .column_by_name("id")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                .ok_or("missing episode id column")?;
+                .ok_or_msg("missing episode id column")?;
             let archived_col = batch
                 .column_by_name("archived")
                 .and_then(|c| c.as_any().downcast_ref::<BooleanArray>());

@@ -34,6 +34,8 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 use zip::{CompressionMethod, ZipArchive};
 
+use crate::err_ctx::ResultCtxExt;
+
 // ──────────────────────────────────────────────────────────────────────────
 // 路径常量（随本层一起剥离；`export.rs` 回引后继续使用）
 // ──────────────────────────────────────────────────────────────────────────
@@ -344,12 +346,10 @@ pub(crate) fn enumerate_dir(
                 root.display()
             ));
         }
-        let entry = entry_res.map_err(|e| {
-            format!(
-                "枚举备份目录 '{}' 失败，已中止以避免截断归档: {e}",
-                root.display()
-            )
-        })?;
+        let entry = entry_res.ctx_fmt(format_args!(
+            "枚举备份目录 '{}' 失败，已中止以避免截断归档",
+            root.display()
+        ))?;
         if entry.depth() == 0 || !entry.file_type().is_file() {
             continue;
         }
@@ -359,7 +359,7 @@ pub(crate) fn enumerate_dir(
         let rel = entry
             .path()
             .strip_prefix(root)
-            .map_err(|e| format!("路径剥离失败 '{}': {e}", entry.path().display()))?
+            .ctx_quoted_path("路径剥离失败", entry.path())?
             .to_path_buf();
         let name = format!("{zip_prefix}{}", to_zip_path(&rel));
         out.push((name, entry.path().to_path_buf()));
@@ -418,15 +418,12 @@ pub(crate) fn copy_and_hash(
         if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             return Err(BACKUP_CANCELLED_ERR.to_string());
         }
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| err_ctx("读取源文件失败", e))?;
+        let n = file.read(&mut buf).ctx("读取源文件失败")?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        sink.write_all(&buf[..n])
-            .map_err(|e| err_ctx("写入 zip 失败", e))?;
+        sink.write_all(&buf[..n]).ctx("写入 zip 失败")?;
         len += n as u64;
     }
     Ok((len, hex(&hasher.finalize())))
@@ -434,13 +431,12 @@ pub(crate) fn copy_and_hash(
 
 /// 流式计算单文件 SHA-256（不驻留整文件内存），返回 (len, hex)。
 pub(crate) fn hash_file(path: &Path) -> Result<(u64, String), String> {
-    let mut f = fs::File::open(path)
-        .map_err(|e| err_ctx(format!("打开 {} 失败", path.display()).as_str(), e))?;
+    let mut f = fs::File::open(path).ctx_fmt(format_args!("打开 {} 失败", path.display()))?;
     let mut hasher = Sha256::new();
     let mut len: u64 = 0;
     let mut buf = vec![0u8; 128 * 1024];
     loop {
-        let n = f.read(&mut buf).map_err(|e| err_ctx("读取文件失败", e))?;
+        let n = f.read(&mut buf).ctx("读取文件失败")?;
         if n == 0 {
             break;
         }
@@ -476,13 +472,11 @@ pub(crate) fn base_opts() -> SimpleFileOptions {
 }
 
 pub(crate) fn stream_file_sha256(path: &Path) -> Result<String, String> {
-    let mut f = fs::File::open(path).map_err(|e| err_ctx("打开文件计算 SHA-256 失败", e))?;
+    let mut f = fs::File::open(path).ctx("打开文件计算 SHA-256 失败")?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 128 * 1024];
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| err_ctx("读取文件计算 SHA-256 失败", e))?;
+        let n = f.read(&mut buf).ctx("读取文件计算 SHA-256 失败")?;
         if n == 0 {
             break;
         }
@@ -537,7 +531,7 @@ pub(crate) fn read_entry_bytes(
     let mut buf = Vec::new();
     zf.take(read_cap)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("解压读取失败: {e}"))?;
+        .ctx("解压读取失败")?;
 
     let actual_len = buf.len() as u64;
     if actual_len > max_entry_bytes {
@@ -668,3 +662,7 @@ pub(crate) fn safe_staging_target(
 
     Ok(Some(dest))
 }
+
+#[cfg(test)]
+#[path = "export_fs_tests.rs"]
+mod tests;

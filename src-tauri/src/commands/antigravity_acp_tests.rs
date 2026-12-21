@@ -4772,7 +4772,10 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
                     "session/set_config_option" => json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": { "ok": true }
+                        "result": {
+                            "ok": true,
+                            "configOptions": [{ "id": "mode", "currentValue": "fast" }]
+                        }
                     }),
                     _ => {
                         line.clear();
@@ -4813,14 +4816,60 @@ fn wave2b_mock_runtime_ipc_covers_four_unblocked_acp_commands_and_error_branches
     .expect("ipc prompt ok");
     assert_eq!(prompted["stopReason"], json!("end_turn"));
 
-    // set_config_option with non-array configOptions returns Ok cleanly.
-    let cfg_no_opts = invoke_ipc_json(
+    // set_config_option updates cached configOptions on the matching slot session.
+    let cfg_opts = invoke_ipc_json(
         &win,
         "antigravity_acp_set_config_option",
         json!({ "sessionId": "sess-load-ipc", "configId": "mode", "value": "fast" }),
     )
     .expect("set_config_option ok");
-    assert_eq!(cfg_no_opts["ok"], json!(true));
+    assert_eq!(cfg_opts["ok"], json!(true));
+    assert_eq!(cfg_opts["configOptions"][0]["currentValue"], json!("fast"));
+
+    // respond_permission with slot=None resolves via session lookup and container fallback.
+    rt.block_on(async {
+        let guard = state_ref
+            .slot_container(AcpRoleSlot::Writer)
+            .conn
+            .lock()
+            .await;
+        let conn = guard.as_ref().expect("writer conn active");
+        let mut perms = conn.pending_permissions.lock().await;
+        let mut matched_info = parse_permission_request(
+            "n:901".to_string(),
+            &json!({ "sessionId": "sess-load-ipc" }),
+        );
+        matched_info.slot = None;
+        perms.insert(
+            "n:901".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(901),
+                info: matched_info,
+            },
+        );
+        let mut fallback_info =
+            parse_permission_request("n:902".to_string(), &json!({ "sessionId": "unknown-sid" }));
+        fallback_info.slot = None;
+        perms.insert(
+            "n:902".to_string(),
+            PendingPermissionEntry {
+                rpc_id: json!(902),
+                info: fallback_info,
+            },
+        );
+    });
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:901", "optionId": "reject_once", "confirmHighRiskOverride": null }),
+    )
+    .expect("respond_permission session-lookup ok");
+    invoke_ipc_json(
+        &win,
+        "antigravity_acp_respond_permission",
+        json!({ "requestId": "n:902", "optionId": "reject_once", "confirmHighRiskOverride": null }),
+    )
+    .expect("respond_permission container-fallback ok");
 
     // cancel: explicit slot with mismatched sessionId errors; slot=None unmatched warns & returns Ok.
     assert!(invoke_ipc_json(

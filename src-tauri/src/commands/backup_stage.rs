@@ -78,20 +78,39 @@ pub(crate) fn stream_file_to_zip_bounded<W: Write + std::io::Seek>(
     total_bytes: &mut u64,
     entry_hashes: &mut BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let file = fs::File::open(src_path).ctx(&format!("打开文件失败 {}", src_path.display()))?;
+    stream_file_to_zip_bounded_with_limit(
+        zip,
+        opts,
+        src_path,
+        zip_name,
+        total_bytes,
+        entry_hashes,
+        super::backup::MAX_BACKUP_ENTRY_BYTES,
+    )
+}
+
+pub(super) fn stream_file_to_zip_bounded_with_limit<W: Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    opts: zip::write::SimpleFileOptions,
+    src_path: &Path,
+    zip_name: &str,
+    total_bytes: &mut u64,
+    entry_hashes: &mut BTreeMap<String, String>,
+    max_entry_bytes: u64,
+) -> Result<(), String> {
+    let file = fs::File::open(src_path).ctx_path("打开文件失败", src_path)?;
     let mut reader = std::io::Read::take(
         std::io::BufReader::new(file),
-        super::backup::MAX_BACKUP_ENTRY_BYTES.saturating_add(1),
+        max_entry_bytes.saturating_add(1),
     );
     zip.start_file(zip_name, opts)
         .ctx("创建 zip 文件条目失败")?;
     let mut tap = Sha256WriteTap::new(zip);
     let copied = std::io::copy(&mut reader, &mut tap).ctx("写入 zip 失败")?;
-    if copied > super::backup::MAX_BACKUP_ENTRY_BYTES {
+    if copied > max_entry_bytes {
         return Err(format!(
             "安全拦截：导出文件 \"{}\" 超过单文件大小上限 {} 字节",
-            zip_name,
-            super::backup::MAX_BACKUP_ENTRY_BYTES
+            zip_name, max_entry_bytes
         ));
     }
     *total_bytes = total_bytes.saturating_add(copied);
@@ -219,10 +238,7 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
     max_total_bytes: u64,
     expected_hashes: Option<&BTreeMap<String, String>>,
 ) -> Result<Vec<(PathBuf, PathBuf, bool)>, String> {
-    fs::create_dir_all(staging_files_root).ctx(&format!(
-        "创建导入暂存目录失败 {}",
-        staging_files_root.display()
-    ))?;
+    fs::create_dir_all(staging_files_root).ctx_path("创建导入暂存目录失败", staging_files_root)?;
 
     let mut total_bytes: u64 = 0;
     let mut staged = Vec::with_capacity(planned.len());
@@ -238,8 +254,7 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
         let staged_path = staging_files_root.join(rel);
 
         if *is_dir_entry {
-            fs::create_dir_all(&staged_path)
-                .ctx(&format!("创建暂存目录失败 {}", staged_path.display()))?;
+            fs::create_dir_all(&staged_path).ctx_path("创建暂存目录失败", &staged_path)?;
             staged.push((staged_path, live_dest.clone(), true));
             continue;
         }
@@ -269,16 +284,16 @@ pub(crate) fn stage_zip_entries_to_dir_with_integrity(
         }
 
         if let Some(parent) = staged_path.parent() {
-            fs::create_dir_all(parent).ctx(&format!("创建暂存父目录失败 {}", parent.display()))?;
+            fs::create_dir_all(parent).ctx_path("创建暂存父目录失败", parent)?;
         }
 
         let remaining = max_total_bytes.saturating_sub(total_bytes);
         let limit = max_entry_bytes.min(remaining);
         let zip_file = archive
             .by_name(name)
-            .ctx(&format!("打开 zip 内文件 {} 失败", name))?;
-        let mut out_file = fs::File::create(&staged_path)
-            .ctx(&format!("创建暂存文件失败 {}", staged_path.display()))?;
+            .ctx_fmt(format_args!("打开 zip 内文件 {} 失败", name))?;
+        let mut out_file =
+            fs::File::create(&staged_path).ctx_path("创建暂存文件失败", &staged_path)?;
         let mut limited = zip_file.take(limit.saturating_add(1));
         let mut tap = Sha256WriteTap::new(&mut out_file);
         let copy_res = std::io::copy(&mut limited, &mut tap);
@@ -881,13 +896,12 @@ pub(crate) fn commit_staged_entries_with_journal(
                 .map_err(|e| format!("安全拦截：目标路径包含符号链接或重解析点 ({e})"))?;
 
             if *is_dir_entry {
-                fs::create_dir_all(live_dest)
-                    .ctx(&format!("创建目录失败 {}", live_dest.display()))?;
+                fs::create_dir_all(live_dest).ctx_path("创建目录失败", live_dest)?;
                 continue;
             }
 
             if let Some(parent) = live_dest.parent() {
-                fs::create_dir_all(parent).ctx(&format!("创建父目录失败 {}", parent.display()))?;
+                fs::create_dir_all(parent).ctx_path("创建父目录失败", parent)?;
                 crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, parent)
                     .map_err(|e| format!("安全拦截：目标父目录包含符号链接或重解析点 ({e})"))?;
             }
@@ -915,14 +929,12 @@ pub(crate) fn commit_staged_entries_with_journal(
             if existed {
                 let bak = backup_root.join(format!("orig-{idx}.bak"));
                 crate::commands::file_sync::mark_app_write_path(live_dest);
-                fs::rename(live_dest, &bak)
-                    .ctx(&format!("备份现有文件失败 {}", live_dest.display()))?;
+                fs::rename(live_dest, &bak).ctx_path("备份现有文件失败", live_dest)?;
                 backups.push((live_dest.clone(), bak));
             }
 
             crate::commands::file_sync::mark_app_write_path(live_dest);
-            fs::rename(staged_path, live_dest)
-                .ctx(&format!("创建目标文件失败 {}", live_dest.display()))?;
+            fs::rename(staged_path, live_dest).ctx_path("创建目标文件失败", live_dest)?;
             crate::commands::file_sync::mark_app_write_path(live_dest);
             if !existed {
                 created_files.push(live_dest.clone());

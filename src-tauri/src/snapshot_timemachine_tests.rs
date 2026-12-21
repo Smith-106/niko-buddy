@@ -649,3 +649,106 @@ fn snapshot_commands_happy_path_and_edge_branches() {
         assert!(!verify.verified);
     });
 }
+
+#[test]
+fn wave3b_snapshot_timemachine_error_and_rollback_branches() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let t = fixture("w3b-errors");
+    let canon_root = std::fs::canonicalize(&t.root).expect("canon root");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&t.root).expect("grant root");
+
+    // 1. try_read_snapshot_json invalid UTF-8 bytes
+    let bad_utf8 = t.root.join("bad-utf8.json");
+    std::fs::write(&bad_utf8, [0xFFu8, 0xFEu8]).expect("write bad utf8");
+    let utf8_err = try_read_snapshot_json(&bad_utf8).expect_err("invalid utf8 must err");
+    assert!(utf8_err.contains("read snapshot json"), "{utf8_err}");
+
+    // 2. AtomicRestoreTracker::apply_target: missing source, parent is file, target outside canonical_root
+    let mut tracker = AtomicRestoreTracker::default();
+    let seq = AtomicU64::new(0);
+    let snap_src = t.root.join(".novel/snapshots/ch-10-20/status.json");
+
+    let file_parent = t.root.join("blocker-file");
+    std::fs::write(&file_parent, "x").expect("write blocker");
+    assert!(tracker
+        .apply_target(
+            &canon_root,
+            &snap_src,
+            &file_parent.join("child.json"),
+            1,
+            &seq,
+        )
+        .is_err());
+
+    assert!(tracker
+        .apply_target(
+            &canon_root,
+            &t.root.join("no-such-source.json"),
+            &t.root.join(".novel/fresh.json"),
+            1,
+            &seq,
+        )
+        .is_err());
+
+    let other_root = t.root.join("other-root");
+    std::fs::create_dir_all(&other_root).expect("mkdir other");
+    let canon_other = std::fs::canonicalize(&other_root).expect("canon other");
+    let outside_target = t.root.join("outside-target.json");
+    let out_err = tracker
+        .apply_target(&canon_other, &snap_src, &outside_target, 1, &seq)
+        .expect_err("apply outside root must be rejected");
+    assert!(out_err.contains("outside root"), "{out_err}");
+
+    // 3. rollback & cleanup_staging_preserving error paths (dir where file expected)
+    let dir_created = t.root.join("dir-as-created");
+    let dir_bak = t.root.join("dir-as-bak");
+    let dir_tmp = t.root.join("dir-as-tmp");
+    let dir_live = t.root.join("dir-as-live");
+    let good_bak = t.root.join("good.bak");
+    std::fs::create_dir_all(&dir_created).expect("mkdir created");
+    std::fs::create_dir_all(&dir_bak).expect("mkdir bak");
+    std::fs::create_dir_all(&dir_tmp).expect("mkdir tmp");
+    std::fs::create_dir_all(dir_live.join("keep")).expect("mkdir non-empty live");
+    std::fs::write(&good_bak, "old").expect("write good bak");
+
+    let fail_tracker = AtomicRestoreTracker {
+        restored: Vec::new(),
+        staged: vec![(t.root.join("x"), dir_bak), (dir_live, good_bak)],
+        created_targets: vec![dir_created],
+        created_tmps: vec![dir_tmp],
+    };
+    let failures = fail_tracker.rollback();
+    assert!(
+        failures.len() >= 2,
+        "expected rollback failures: {failures:?}"
+    );
+
+    // 4. snapshot_preview_point rejects invalid snapshot_id; snapshot_restore_atomic propagates err
+    let proj = t.root.to_string_lossy().to_string();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        assert!(snapshot_preview_point(proj.clone(), "../bad".into())
+            .await
+            .is_err());
+        assert!(
+            snapshot_restore_atomic(proj, "nonexistent-point".into(), "bad-tok".into())
+                .await
+                .is_err()
+        );
+    });
+
+    // 5. Unix symlink backups/ directory skipped by latest_canon_export
+    #[cfg(unix)]
+    {
+        let ext_backups = t.root.join("ext-backups");
+        std::fs::create_dir_all(&ext_backups).expect("mkdir ext");
+        let backups_link = t.root.join("backups");
+        let _ = std::fs::remove_dir_all(&backups_link);
+        std::os::unix::fs::symlink(&ext_backups, &backups_link).expect("symlink backups");
+        assert_eq!(latest_canon_export(&t.root), None);
+    }
+}

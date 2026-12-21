@@ -1077,3 +1077,27 @@ fn resolve_host_install_helpers_reject_traversal_in_host_root() {
     let good_root = Path::new("/tmp/niko-host/user-assets");
     assert!(resolve_host_installed_subdir(good_root, "/tmp/niko-host/user-assets/pkg/..").is_err());
 }
+
+#[test]
+fn resolve_host_install_helpers_cover_empty_curdir_exact_root_and_subdir() {
+    let dir = TempDirGuard::new("batchc-host-helpers");
+    let host_root = dir.path.join("user-assets");
+    fs::create_dir_all(host_root.join("pkg-a")).expect("mkdir pkg-a");
+
+    // Empty trimmed dest_root defaults to host root; empty installed_dir is rejected.
+    assert_eq!(
+        resolve_host_install_dest_root(&host_root, "   ").expect("empty dest_root ok"),
+        host_root
+    );
+    assert!(resolve_host_installed_subdir(&host_root, "   ").is_err());
+
+    // Exact host root is rejected by resolve_host_installed_subdir.
+    let root_str = host_root.to_string_lossy();
+    assert!(resolve_host_installed_subdir(&host_root, &root_str).is_err());
+
+    // CurDir segment (`./`) is accepted and normalized lexically.
+    let subdir_with_dot = host_root.join(".").join("pkg-a");
+    let subdir_str = subdir_with_dot.to_string_lossy();
+    let resolved = resolve_host_installed_subdir(&host_root, &subdir_str).expect("valid subdir");
+    assert_eq!(resolved, subdir_with_dot);
+}

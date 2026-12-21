@@ -899,3 +899,178 @@ fn wave8_backup_export_sanitizes_legacy_project_config_json() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn wave3b_backup_hash_policy_limits_cancel_store_and_path_helpers() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    struct ResetCancel;
+    impl Drop for ResetCancel {
+        fn drop(&mut self) {
+            BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        }
+    }
+    let _reset = ResetCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    // 1. resolve_import_expected_hashes: empty payload / legacy warning / fail-closed
+    let empty_map = BTreeMap::new();
+    let mut warnings = Vec::new();
+    assert!(
+        resolve_import_expected_hashes(&empty_map, false, false, &mut warnings)
+            .expect("no payload ok")
+            .is_none()
+    );
+    assert!(
+        resolve_import_expected_hashes(&empty_map, true, true, &mut warnings)
+            .expect("legacy allowed ok")
+            .is_none()
+    );
+    assert_eq!(warnings.len(), 1);
+    assert!(resolve_import_expected_hashes(&empty_map, true, false, &mut warnings).is_err());
+
+    // 2. assert_non_empty_paths skips blanks and enforces strict scope
+    let tmp_root = std::env::temp_dir().join(format!(
+        "nb-backup-w3b-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&tmp_root).expect("mkdir tmp");
+    let proj_dir = tmp_root.join("proj");
+    fs::create_dir_all(&proj_dir).expect("mkdir proj");
+    fs::write(proj_dir.join("ch1.md"), "hello").expect("write ch1");
+
+    let proj_str = proj_dir.to_string_lossy().to_string();
+    assert_non_empty_paths(
+        ["", "   ", proj_str.as_str()].into_iter(),
+        crate::fs_scope::Access::Read,
+    )
+    .expect("non-empty allowed");
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        assert!(assert_non_empty_paths(
+            [proj_str.as_str()].into_iter(),
+            crate::fs_scope::Access::Read,
+        )
+        .is_err());
+    });
+
+    // 3. add_dir_to_zip_with_hashes MAX_BACKUP_ENTRIES and cancel flag
+    let zip_path = tmp_root.join("lim.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+        let mut count = MAX_BACKUP_ENTRIES;
+        let mut total = 0u64;
+        let mut warns = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let cancel = AtomicBool::new(false);
+        let limit_err = add_dir_to_zip_with_hashes(
+            &mut zw,
+            &proj_dir,
+            "projects/p1",
+            &mut count,
+            &mut total,
+            &mut warns,
+            &cancel,
+            &mut hashes,
+        )
+        .expect_err("entry limit must fail");
+        assert!(limit_err.contains("超过安全上限"), "{limit_err}");
+
+        cancel.store(true, Ordering::SeqCst);
+        let cancel_err = add_dir_to_zip_with_hashes(
+            &mut zw,
+            &proj_dir,
+            "projects/p1",
+            &mut 0usize,
+            &mut total,
+            &mut warns,
+            &cancel,
+            &mut hashes,
+        )
+        .expect_err("cancel must fail");
+        assert!(cancel_err.contains("取消"), "{cancel_err}");
+
+        // 4. pack_backup_project: regular file as project path, and cancel flag
+        let opts =
+            zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let file_proj = tmp_root.join("not-a-dir.txt");
+        fs::write(&file_proj, "x").expect("write");
+        let file_info = ProjectBackupInfo {
+            id: "pf".into(),
+            path: file_proj.to_string_lossy().to_string(),
+            name: "FileProj".into(),
+        };
+        assert!(pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            1,
+            &file_info,
+            &mut 0usize,
+            &mut total,
+            &mut warns,
+            &mut hashes,
+            &|_| {},
+        )
+        .expect_err("regular file project path must fail")
+        .contains("不是有效目录"));
+
+        BACKUP_CANCEL.store(true, Ordering::SeqCst);
+        assert!(pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            1,
+            &file_info,
+            &mut 0usize,
+            &mut total,
+            &mut warns,
+            &mut hashes,
+            &|_| {},
+        )
+        .expect_err("cancelled pack must fail")
+        .contains("取消"));
+        BACKUP_CANCEL.store(false, Ordering::SeqCst);
+        zw.finish().expect("finish zip");
+    }
+
+    // 5. restore_app_state_via_store & invalidate_backup_project_caches on mock app
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| {
+        b.plugin(tauri_plugin_store::Builder::new().build())
+    });
+    let state_json = serde_json::json!({ "theme": "dark", "fontSize": 15 });
+    let state_path = tmp_root.join("app-state.json");
+    fs::write(&state_path, "{}").expect("seed state file");
+    restore_app_state_via_store(app.handle(), &state_json, &state_path)
+        .expect("restore_app_state_via_store ok");
+    assert!(
+        restore_app_state_via_store(app.handle(), &serde_json::json!([1, 2]), &state_path,)
+            .is_err()
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(invalidate_backup_project_caches(app.handle(), &[proj_str]));
+
+    // 6. Unix ENOTDIR checks on assert_path_chain_has_no_symlink and do_import_backup
+    #[cfg(unix)]
+    {
+        let blocker = tmp_root.join("blocker");
+        fs::write(&blocker, "x").expect("write blocker");
+        assert!(assert_path_chain_has_no_symlink(&blocker.join("child"), "test").is_err());
+        let enotdir_import = do_import_backup(
+            ImportParams {
+                zip_path: blocker.join("backup.zip").to_string_lossy().to_string(),
+                strategy: ImportStrategy::GlobalOnly,
+                projects: None,
+                allow_legacy_unverified: false,
+            },
+            &tmp_root,
+            |_| {},
+        );
+        assert!(enotdir_import.is_err());
+    }
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

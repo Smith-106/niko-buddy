@@ -14,6 +14,7 @@ use super::mcp_stdio::{
 };
 #[cfg(windows)]
 use super::mcp_stdio_windows::{build_windows_search_paths, resolve_windows_launch};
+use crate::err_ctx::{lock_recover, ResultCtxExt};
 
 pub(super) const MCP_STDIO_REGISTRY_VERSION: u32 = 1;
 pub(super) const MCP_STDIO_INTERNAL_DIR: &str = ".rust-internal";
@@ -35,7 +36,7 @@ fn registry_cache() -> &'static Mutex<HashMap<PathBuf, CachedRegistryEntries>> {
 }
 
 fn evict_registry_cache(registry_path: &Path) {
-    let mut guard = registry_cache().lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(registry_cache());
     guard.remove(registry_path);
 }
 
@@ -45,7 +46,7 @@ fn store_registry_cache(
     len: u64,
     entries: Vec<McpStdioRegisteredEntry>,
 ) {
-    let mut guard = registry_cache().lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = lock_recover(registry_cache());
     if guard.len() >= REGISTRY_CACHE_MAX_ENTRIES && !guard.contains_key(registry_path) {
         if let Some(victim) = guard.keys().next().cloned() {
             guard.remove(&victim);
@@ -262,7 +263,7 @@ pub(super) fn load_registry_entries_locked(
     let mtime = meta.modified().ok();
     let len = meta.len();
     if mtime.is_some() {
-        let guard = registry_cache().lock().unwrap_or_else(|p| p.into_inner());
+        let guard = lock_recover(registry_cache());
         if let Some(cached) = guard.get(registry_path) {
             if cached.mtime == mtime && cached.len == len {
                 return Ok(cached.entries.clone());
@@ -304,8 +305,10 @@ fn save_registry_entries_locked(
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
     if let Some(parent) = registry_path.parent() {
         crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(parent, None)?;
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("MCP 登记表目录创建失败（{}）：{e}", parent.display()))?;
+        std::fs::create_dir_all(parent).ctx_sep_fmt(
+            format_args!("MCP 登记表目录创建失败（{}）", parent.display()),
+            "：",
+        )?;
     }
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
     if let Ok(meta) = std::fs::symlink_metadata(registry_path) {
@@ -322,7 +325,7 @@ fn save_registry_entries_locked(
         entries: entries.to_vec(),
     };
     let mut serialized =
-        serde_json::to_string_pretty(&payload).map_err(|e| format!("MCP 登记表序列化失败：{e}"))?;
+        serde_json::to_string_pretty(&payload).ctx_sep("MCP 登记表序列化失败", "：")?;
     serialized.push('\n');
     crate::commands::fs::write_atomic_physical_bytes(registry_path, serialized.as_bytes())?;
     match std::fs::symlink_metadata(registry_path) {
@@ -452,7 +455,7 @@ where
 {
     let prepared = tokio::task::spawn_blocking(move || prepare_mcp_registration(&options))
         .await
-        .map_err(|e| format!("MCP 登记前置校验任务失败：{e}"))??;
+        .ctx_sep("MCP 登记前置校验任务失败", "：")??;
     if !confirm(&prepared).await {
         return Err("MCP_STDIO_REGISTER_DECLINED: 用户取消了 MCP 子进程登记授权".to_string());
     }
@@ -468,7 +471,7 @@ where
     let registry_path_owned = registry_path.to_path_buf();
     tokio::task::spawn_blocking(move || upsert_registry_entry(&registry_path_owned, entry))
         .await
-        .map_err(|e| format!("MCP 登记写入任务失败：{e}"))?
+        .ctx_sep("MCP 登记写入任务失败", "：")?
 }
 
 struct OptionsUnregisterMatcher {
@@ -599,3 +602,7 @@ pub(super) fn collect_safe_inherited_env_from(
     vars.filter(|(k, _)| is_safe_inherited_env_key(k.trim()))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "mcp_stdio_registry_tests.rs"]
+mod tests;

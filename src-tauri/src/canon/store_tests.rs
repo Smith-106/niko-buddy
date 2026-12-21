@@ -3216,3 +3216,143 @@ async fn query_episodes_skips_null_id_rows_on_nullable_schema() {
     assert_eq!(page.len(), 1);
     assert_eq!(page[0].id, "ep-valid");
 }
+
+#[tokio::test]
+async fn store_future_version_meta_only_pending_backfill_and_missing_table_paths() {
+    // 1) Future schema version in canon_schema_meta fails closed before touching tables.
+    let future_dir = tmp_project();
+    let future_pp = future_dir.to_string_lossy().to_string();
+    let future_db = connect(&db_path(&future_pp)).execute().await.unwrap();
+    future_db
+        .create_empty_table(CANON_TABLE_META, meta_schema())
+        .execute()
+        .await
+        .unwrap();
+    let future_manifest = SchemaManifest::new(SchemaVersion(CURRENT_SCHEMA_VERSION.get() + 10));
+    CanonStore::save_manifest(&future_db, &future_manifest)
+        .await
+        .unwrap();
+    let future_err = match CanonStore::open_without_auto_migrate(&future_pp).await {
+        Ok(_) => panic!("future schema version must fail closed"),
+        Err(err) => err,
+    };
+    assert!(future_err.contains("newer than supported"), "{future_err}");
+
+    // 2) Meta-only DB (no core tables yet) honors existing manifest version.
+    let meta_only_dir = tmp_project();
+    let meta_only_pp = meta_only_dir.to_string_lossy().to_string();
+    let meta_only_db = connect(&db_path(&meta_only_pp)).execute().await.unwrap();
+    meta_only_db
+        .create_empty_table(CANON_TABLE_META, meta_schema())
+        .execute()
+        .await
+        .unwrap();
+    let cur_manifest = SchemaManifest::new(CURRENT_SCHEMA_VERSION);
+    CanonStore::save_manifest(&meta_only_db, &cur_manifest)
+        .await
+        .unwrap();
+    let mo_store = CanonStore::open_without_auto_migrate(&meta_only_pp)
+        .await
+        .expect("meta-only DB opens cleanly");
+    assert_eq!(mo_store.manifest.version, CURRENT_SCHEMA_VERSION);
+
+    // 3) Pending backfill marker retry succeeds and clears marker on open.
+    write_pending_backfill_marker(&pending_backfill_marker_path(&meta_only_pp)).unwrap();
+    invalidate_canon_store_cache(&meta_only_pp);
+    let retried = CanonStore::open(&meta_only_pp)
+        .await
+        .expect("open retries pending backfill");
+    assert_eq!(retried.manifest.version, CURRENT_SCHEMA_VERSION);
+    assert!(!pending_backfill_marker_path(&meta_only_pp).exists());
+
+    // 4) table_version & rollback_table_version return Err on missing table.
+    assert!(retried.table_version("no_such_table").await.is_err());
+    assert!(retried
+        .rollback_table_version("no_such_table", 1, "unit")
+        .await
+        .is_err());
+
+    // 5) supersede_edges with empty new_edges + query_edges_bitemporal + paged empty/limit=0.
+    let mut e1 = edge("e-cap", Some(1), None);
+    e1.predicate = "lives_in".into();
+    retried.upsert_edge(e1).await.unwrap();
+    let sup = retried
+        .supersede_edges(SupersedeRequest {
+            old_edge_ids: vec!["e-cap".into()],
+            cap_chapter: 5,
+            new_edges: vec![],
+            caused_by: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(sup.capped, 1);
+    assert_eq!(sup.inserted, 0);
+
+    let bi = retried
+        .query_edges_bitemporal(
+            &CanonEdgeFilter::default(),
+            &crate::canon::bitemporal::BitemporalFilter::default(),
+        )
+        .await
+        .unwrap();
+    // Default BitemporalFilter excludes the capped edge (sup.capped == 1).
+    assert_eq!(bi.len(), 0);
+    let bi_all = retried
+        .query_edges_bitemporal(
+            &CanonEdgeFilter::default(),
+            &crate::canon::bitemporal::BitemporalFilter {
+                include_story_invalidated: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(bi_all.len(), 1);
+
+    let (empty_page, total_zero) = retried
+        .query_edges_paged(&CanonEdgeFilter {
+            limit: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(empty_page.is_empty());
+    assert_eq!(total_zero, 1);
+
+    let (past_end, total_past) = retried
+        .query_edges_paged(&CanonEdgeFilter {
+            offset: Some(10),
+            limit: Some(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(past_end.is_empty());
+    assert_eq!(total_past, 1);
+
+    assert!(retried
+        .query_edges(&CanonEdgeFilter {
+            limit: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty());
+
+    // 6) query_episodes_by_chapter skips archived rows & handles out-of-range offset.
+    let mut ep_arch = CanonEpisode::new("ep-arch", 9, "alice", "d-arch");
+    ep_arch.archived = true;
+    assert!(retried.ingest_episode(ep_arch).await.unwrap());
+    let ep_live = CanonEpisode::new("ep-live", 9, "alice", "d-live");
+    assert!(retried.ingest_episode(ep_live).await.unwrap());
+    let (ep_none, ep_total) = retried
+        .query_episodes_by_chapter(9, Some(5), Some(2))
+        .await
+        .unwrap();
+    assert!(ep_none.is_empty());
+    assert_eq!(ep_total, 1);
+
+    // 7) invalidate_edge missing & already-capped skip.
+    assert!(!retried.invalidate_edge("missing-edge", 3).await.unwrap());
+    assert!(retried.invalidate_edge("e-cap", 10).await.unwrap());
+}

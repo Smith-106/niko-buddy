@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::err_ctx::OptionCtxExt;
+
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsPickFilter {
@@ -173,7 +175,8 @@ async fn pick_single_via_callback(
     launch(tx);
     let Some(fp) = rx
         .await
-        .map_err(|_| "Dialog cancelled or failed to respond".to_string())?
+        .ok()
+        .ok_or_msg("Dialog cancelled or failed to respond")?
     else {
         return Ok(None);
     };
@@ -187,7 +190,8 @@ async fn pick_multiple_via_callback(
     launch(tx);
     let Some(fps) = rx
         .await
-        .map_err(|_| "Dialog cancelled or failed to respond".to_string())?
+        .ok()
+        .ok_or_msg("Dialog cancelled or failed to respond")?
     else {
         return Ok(None);
     };

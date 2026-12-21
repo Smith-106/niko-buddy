@@ -1067,3 +1067,105 @@ fn wave2a_copy_and_delete_edge_branches() {
     let resolved = resolve_copy_dest_path(&dir.join("new_a").join("new_b")).expect("resolve ok");
     assert!(resolved.ends_with("new_b"));
 }
+
+#[test]
+fn commit_exclusive_staged_covers_race_fallback_and_hard_link_errors() {
+    let dir = TempDir::new("excl-staged");
+    let dest_file = dir.join("dest.txt");
+    let dest_dir = dir.join("dest_dir");
+    fs::create_dir_all(&dest_dir).expect("mkdir dest_dir");
+
+    // 1. AlreadyExists with regular file -> Ok
+    fs::write(&dest_file, "existing").expect("write existing");
+    let mut s1 = StagedBytes::prepare_from_reader(&dest_file, std::io::Cursor::new(b"new"), None)
+        .expect("stage 1");
+    commit_exclusive_staged(&mut s1, &dest_file, |_, _| {
+        Err(std::io::Error::from(ErrorKind::AlreadyExists))
+    })
+    .expect("already exists regular file is ok");
+
+    // 2. AlreadyExists with non-regular file (dir) -> Err
+    let mut s2 = StagedBytes::prepare_from_reader(&dest_dir, std::io::Cursor::new(b"new"), None)
+        .expect("stage 2");
+    assert!(commit_exclusive_staged(&mut s2, &dest_dir, |_, _| {
+        Err(std::io::Error::from(ErrorKind::AlreadyExists))
+    })
+    .expect_err("already exists dir must err")
+    .contains("not a regular file"));
+
+    // 3. Unsupported fallback: existing file -> Ok, dir -> Err, NotFound -> commit
+    let mut s3 = StagedBytes::prepare_from_reader(&dest_file, std::io::Cursor::new(b"new"), None)
+        .expect("stage 3");
+    commit_exclusive_staged(&mut s3, &dest_file, |_, _| {
+        Err(std::io::Error::from(ErrorKind::Unsupported))
+    })
+    .expect("unsupported fallback with existing file is ok");
+
+    let mut s4 = StagedBytes::prepare_from_reader(&dest_dir, std::io::Cursor::new(b"new"), None)
+        .expect("stage 4");
+    assert!(commit_exclusive_staged(&mut s4, &dest_dir, |_, _| {
+        Err(std::io::Error::from(ErrorKind::Unsupported))
+    })
+    .expect_err("unsupported fallback with dir must err")
+    .contains("not a regular file"));
+
+    let fresh = dir.join("fresh.txt");
+    let mut s5 = StagedBytes::prepare_from_reader(&fresh, std::io::Cursor::new(b"hello"), None)
+        .expect("stage 5");
+    commit_exclusive_staged(&mut s5, &fresh, |_, _| {
+        Err(std::io::Error::from(ErrorKind::Unsupported))
+    })
+    .expect("unsupported fallback commits fresh file");
+    assert_eq!(fs::read_to_string(&fresh).expect("read fresh"), "hello");
+
+    // 4. Other hard_link error propagates formatted message
+    let other_dest = dir.join("other.txt");
+    let mut s6 = StagedBytes::prepare_from_reader(&other_dest, std::io::Cursor::new(b"data"), None)
+        .expect("stage 6");
+    let err = commit_exclusive_staged(&mut s6, &other_dest, |_, _| {
+        Err(std::io::Error::other("link boom"))
+    })
+    .expect_err("unexpected hard_link error must fail");
+    assert!(
+        err.contains("Failed to create exclusive copy") && err.contains("link boom"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_transfer_unix_enotdir_and_unreadable_dir_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("transfer-unix-edges");
+    let blocker = dir.join("blocker");
+    fs::write(&blocker, "not-a-dir").expect("write blocker");
+
+    // resolve_copy_dest_path ENOTDIR
+    assert!(resolve_copy_dest_path(&blocker.join("child")).is_err());
+
+    // commit_exclusive_staged Unsupported fallback ENOTDIR
+    let src_tmp = dir.join("tmp.txt");
+    let mut staged = StagedBytes::prepare_from_reader(&src_tmp, std::io::Cursor::new(b"x"), None)
+        .expect("stage");
+    assert!(
+        commit_exclusive_staged(&mut staged, &blocker.join("child"), |_, _| {
+            Err(std::io::Error::from(ErrorKind::Unsupported))
+        })
+        .expect_err("ENOTDIR in fallback must fail")
+        .contains("Failed to inspect copy destination")
+    );
+
+    // do_copy_directory with unreadable source dir (non-root only)
+    let locked_dir = dir.join("locked");
+    fs::create_dir_all(&locked_dir).expect("mkdir locked");
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    if fs::read_dir(&locked_dir).is_err() {
+        let copy_res = do_copy_directory(
+            &locked_dir.to_string_lossy(),
+            &dir.join("out_locked").to_string_lossy(),
+        );
+        assert!(copy_res.is_err());
+    }
+    let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
+}

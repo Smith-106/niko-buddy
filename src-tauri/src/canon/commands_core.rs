@@ -31,6 +31,7 @@ use crate::canon::types::{
     CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, CanonEvent, SupersedeRequest,
     CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES,
 };
+use crate::err_ctx::ResultCtxExt;
 
 #[path = "commands_core_helpers.rs"]
 mod core_helpers;
@@ -253,6 +254,18 @@ pub async fn canon_ingest_episode_impl(
 /// 边变更 + 审计事件写入的写放大（P2 护栏，防爆半径）。
 pub(crate) const CANON_SUPERSEDE_HARD_CAP: usize = 4096;
 
+fn check_supersede_hard_cap(request: &SupersedeRequest) -> Result<(), String> {
+    let total = request.old_edge_ids.len() + request.new_edges.len();
+    if total > CANON_SUPERSEDE_HARD_CAP {
+        return Err(format!(
+            "supersede too large: {total} edges (old {} + new {}) exceeds hard cap {CANON_SUPERSEDE_HARD_CAP}",
+            request.old_edge_ids.len(),
+            request.new_edges.len(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn canon_supersede_edges_with_backend(
     state: &CanonCommandState,
     project_id: String,
@@ -260,15 +273,7 @@ pub(crate) async fn canon_supersede_edges_with_backend(
     backend: Arc<dyn CanonStorageBackend>,
 ) -> Result<CanonSupersedeResponse, String> {
     // §B 写放大 guard：命令入口早拒（早于 write_lock，零锁开销）
-    if request.old_edge_ids.len() + request.new_edges.len() > CANON_SUPERSEDE_HARD_CAP {
-        return Err(format!(
-            "supersede too large: {} edges (old {} + new {}) exceeds hard cap {}",
-            request.old_edge_ids.len() + request.new_edges.len(),
-            request.old_edge_ids.len(),
-            request.new_edges.len(),
-            CANON_SUPERSEDE_HARD_CAP
-        ));
-    }
+    check_supersede_hard_cap(&request)?;
     let lock = state.write_lock(&project_id);
     let _guard = lock.lock().await;
     // M2-01：重启后首次写前先懒加载磁盘 revision，确保 next_revision 与 recorded_revision 严格单调递增。
@@ -279,8 +284,7 @@ pub(crate) async fn canon_supersede_edges_with_backend(
     }
     // 入口早检新边时态不变量，避免在非法请求上追加无效审计事件。
     for e in &request.new_edges {
-        crate::canon::types::validate_edge_temporal(e)
-            .map_err(|err| format!("invalid new edge temporal bounds: {err}"))?;
+        crate::canon::types::validate_edge_temporal(e).ctx("invalid new edge temporal bounds")?;
     }
     // 先算 next_revision，待审计事件、边变更与持久化 revision 全落盘成功后再更新内存 revision；
     // 中途任一步失败则 invalidate_project 返回 Err，杜绝内存 revision 超前于磁盘。
@@ -370,15 +374,7 @@ pub async fn canon_supersede_edges_impl(
     project_id: String,
     request: SupersedeRequest,
 ) -> Result<CanonSupersedeResponse, String> {
-    if request.old_edge_ids.len() + request.new_edges.len() > CANON_SUPERSEDE_HARD_CAP {
-        return Err(format!(
-            "supersede too large: {} edges (old {} + new {}) exceeds hard cap {}",
-            request.old_edge_ids.len() + request.new_edges.len(),
-            request.old_edge_ids.len(),
-            request.new_edges.len(),
-            CANON_SUPERSEDE_HARD_CAP
-        ));
-    }
+    check_supersede_hard_cap(&request)?;
     let backend = state.open_backend(&project_id).await?;
     canon_supersede_edges_with_backend(state, project_id, request, backend).await
 }
@@ -1044,176 +1040,5 @@ pub async fn canon_search_with_pov_impl(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::canon::backfill::CANON_TABLE_VECTORS;
-    use crate::commands::vectorstore_ann::get_or_connect_db;
-    use std::path::PathBuf;
-
-    fn tmp_canon_core_project() -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let p =
-            std::env::temp_dir().join(format!("niko-canon-core-{}-{ts}-{id}", std::process::id()));
-        std::fs::create_dir_all(&p).unwrap();
-        p
-    }
-
-    #[test]
-    fn canon_entity_embedding_serde_is_backwards_compatible() {
-        let legacy_json = serde_json::json!({
-            "id": "ent-legacy",
-            "type": "character",
-            "canonical_name": "林渊",
-            "first_seen_chapter": 1
-        });
-        let decoded: CanonEntity = serde_json::from_value(legacy_json).expect("legacy entity json");
-        assert!(decoded.embedding.is_none());
-
-        let encoded = serde_json::to_value(&decoded).expect("serialize without embedding");
-        assert!(encoded.get("embedding").is_none());
-
-        let mut with_vec = decoded;
-        with_vec.embedding = Some(vec![0.25, -0.75]);
-        let with_vec_json = serde_json::to_string(&with_vec).expect("serialize with embedding");
-        let roundtrip: CanonEntity = serde_json::from_str(&with_vec_json).expect("roundtrip");
-        assert_eq!(roundtrip.embedding, Some(vec![0.25, -0.75]));
-    }
-
-    #[tokio::test]
-    async fn canon_upsert_entities_persists_canon_vectors_and_recalls_via_hybrid_search() {
-        let dir = tmp_canon_core_project();
-        let pp = dir.to_string_lossy().to_string();
-        let state = CanonCommandState::default();
-
-        let mut vec_ent = CanonEntity::new("ent-vec-upsert", "character", "顾清河", 3);
-        vec_ent.wish = vec!["隐居南山药谷".into()];
-        let mut emb = vec![0.0_f32; 32];
-        emb[7] = 3.5;
-        vec_ent.embedding = Some(emb.clone());
-
-        let mut zero_norm_ent = CanonEntity::new("ent-zero-vec", "location", "青石镇", 2);
-        zero_norm_ent.embedding = Some(vec![0.0_f32; 32]);
-
-        let no_vec_ent = CanonEntity::new("ent-no-vec", "item", "古铜铃", 1);
-
-        let write = canon_upsert_entities_impl(
-            &state,
-            pp.clone(),
-            vec![vec_ent, zero_norm_ent, no_vec_ent],
-        )
-        .await
-        .expect("upsert entities with optional embeddings");
-        assert_eq!(write.upserted, 3);
-        assert_eq!(write.max_revision, 1);
-
-        // 验证 canon_vectors 已落盘且仅写入有效非零向量行。
-        let db = get_or_connect_db(&pp).await.expect("connect lancedb");
-        let vec_tbl = db
-            .open_table(CANON_TABLE_VECTORS)
-            .execute()
-            .await
-            .expect("canon_vectors table created");
-        assert_eq!(vec_tbl.count_rows(None).await.expect("count rows"), 1);
-
-        // 无 query_embedding 时，无关关键词 FTS 返回空；传入 query_embedding 时召回实体与向量分。
-        let fts_only = canon_search_with_budget_and_embedding_impl(
-            &state,
-            pp.clone(),
-            "完全无关语义探针".into(),
-            None,
-            None,
-            None,
-            Some(10),
-            Some(500),
-            None,
-        )
-        .await
-        .expect("fts only search");
-        assert!(fts_only.hits.is_empty());
-
-        let hybrid = canon_search_with_budget_and_embedding_impl(
-            &state,
-            pp.clone(),
-            "完全无关语义探针".into(),
-            None,
-            None,
-            None,
-            Some(10),
-            Some(500),
-            Some(emb),
-        )
-        .await
-        .expect("hybrid vector search");
-        assert!(!hybrid.cache_hit);
-        assert_eq!(hybrid.hits.len(), 1);
-        assert_eq!(hybrid.hits[0].id, "ent-vec-upsert");
-        assert_eq!(hybrid.hits[0].kind, "entity");
-        assert!(hybrid.hits[0].score > 0.0);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn def_w2_051_dim_mismatch_marks_canon_search_degraded_and_skips_query_cache() {
-        let dir = tmp_canon_core_project();
-        let pp = dir.to_string_lossy().to_string();
-        let state = CanonCommandState::default();
-
-        let mut ent = CanonEntity::new("ent-dim32", "character", "沈青霜", 1);
-        let mut emb32 = vec![0.0_f32; 32];
-        emb32[2] = 1.0;
-        ent.embedding = Some(emb32);
-        canon_upsert_entities_impl(&state, pp.clone(), vec![ent])
-            .await
-            .unwrap();
-
-        let mut bad_dim16 = vec![0.0_f32; 16];
-        bad_dim16[0] = 1.0;
-
-        let first = canon_search_with_pov_impl(
-            &state,
-            pp.clone(),
-            "无匹配关键词".into(),
-            None,
-            None,
-            None,
-            Some(5),
-            Some(500),
-            Some(bad_dim16.clone()),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(first.degraded, "dim mismatch must mark response degraded");
-        assert!(!first.cache_hit);
-
-        // Second identical query MUST NOT hit CanonQueryCache (proving degraded result was not cached)
-        let second = canon_search_with_pov_impl(
-            &state,
-            pp.clone(),
-            "无匹配关键词".into(),
-            None,
-            None,
-            None,
-            Some(5),
-            Some(500),
-            Some(bad_dim16),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(second.degraded);
-        assert!(
-            !second.cache_hit,
-            "degraded dim-mismatch result must never poison CanonQueryCache"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+#[path = "commands_core_tests.rs"]
+mod tests;

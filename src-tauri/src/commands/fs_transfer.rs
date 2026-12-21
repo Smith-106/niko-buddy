@@ -111,45 +111,7 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
             let mut staged = StagedBytes::prepare_from_reader(dest, &mut input, None)?;
             drop(input);
             file_sync::mark_app_write_path(dest);
-            match fs::hard_link(&staged.path, dest) {
-                Ok(()) => {
-                    // hard_link 成功后 Drop 会自动清理 staged.path，dest 保留完整数据。
-                    file_sync::mark_app_write_path(dest);
-                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(dest));
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    if !matches!(fs::symlink_metadata(dest), Ok(m) if m.file_type().is_file()) {
-                        return Err("Exclusive copy destination is not a regular file".into());
-                    }
-                }
-                Err(e) if is_hard_link_unsupported_error(&e) => {
-                    // 不支持硬链接的文件系统回退：持 FILE_MUTATION_LOCK 二次检查 NotFound 后提交。
-                    match fs::symlink_metadata(dest) {
-                        Ok(m) if m.file_type().is_file() => {}
-                        Ok(_) => {
-                            return Err("Exclusive copy destination is not a regular file".into());
-                        }
-                        Err(meta_err) if meta_err.kind() == ErrorKind::NotFound => {
-                            staged.commit(dest, |from, to| fs::rename(from, to))?;
-                            crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(
-                                dest,
-                            ));
-                        }
-                        Err(meta_err) => {
-                            return Err(format!(
-                                "Failed to inspect copy destination '{}': {meta_err}",
-                                dest.display()
-                            ));
-                        }
-                    }
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "Failed to create exclusive copy '{}': {e}",
-                        dest.display()
-                    ))
-                }
-            }
+            commit_exclusive_staged(&mut staged, dest, |from, to| fs::hard_link(from, to))?;
         } else {
             if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent).ctx("Failed to create parent dirs")?;
@@ -161,6 +123,47 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
         }
         Ok(())
     })
+}
+
+fn commit_exclusive_staged(
+    staged: &mut StagedBytes,
+    dest: &Path,
+    mut link_fn: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    match link_fn(&staged.path, dest) {
+        Ok(()) => {
+            // hard_link 成功后 Drop 会自动清理 staged.path，dest 保留完整数据。
+            file_sync::mark_app_write_path(dest);
+            crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(dest));
+            Ok(())
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            if !matches!(fs::symlink_metadata(dest), Ok(m) if m.file_type().is_file()) {
+                return Err("Exclusive copy destination is not a regular file".into());
+            }
+            Ok(())
+        }
+        Err(e) if is_hard_link_unsupported_error(&e) => {
+            // 不支持硬链接的文件系统回退：持 FILE_MUTATION_LOCK 二次检查 NotFound 后提交。
+            match fs::symlink_metadata(dest) {
+                Ok(m) if m.file_type().is_file() => Ok(()),
+                Ok(_) => Err("Exclusive copy destination is not a regular file".into()),
+                Err(meta_err) if meta_err.kind() == ErrorKind::NotFound => {
+                    staged.commit(dest, |from, to| fs::rename(from, to))?;
+                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(dest));
+                    Ok(())
+                }
+                Err(meta_err) => Err(format!(
+                    "Failed to inspect copy destination '{}': {meta_err}",
+                    dest.display()
+                )),
+            }
+        }
+        Err(e) => Err(format!(
+            "Failed to create exclusive copy '{}': {e}",
+            dest.display()
+        )),
+    }
 }
 
 /// 解析目标路径的最深现存祖先（不跟随现存路径自身符号链接），再拼接缺失后缀，用于自包含环路检测。
