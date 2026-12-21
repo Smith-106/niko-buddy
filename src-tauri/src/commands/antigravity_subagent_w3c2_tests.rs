@@ -59,7 +59,7 @@ async fn w3c2_subagent_unix_timeout_with_exec_sleep() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let mut reg = state.register("run-timeout-w3c2".to_string()).unwrap();
+    let mut reg = state.register("run-timeout-w3c2").unwrap();
     let cmd = Command::new(&script);
     let res = tokio::time::timeout(
         Duration::from_secs(10),

@@ -276,7 +276,8 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
         "real",
         None,
     )
-    .unwrap_err();
+    .err()
+    .expect("symlink zip must fail");
     assert!(pack_err.contains("符号链接"), "{pack_err}");
 
     // Symlinked sidecar path is also rejected by pack_project_with_cancel.
@@ -292,7 +293,8 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
         "real",
         None,
     )
-    .unwrap_err();
+    .err()
+    .expect("symlink sidecar must fail");
     assert!(sc_err.contains("符号链接"), "{sc_err}");
 
     // Symlinked project root is also rejected directly by pack_project_with_cancel.
@@ -305,7 +307,8 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
         "link",
         None,
     )
-    .unwrap_err();
+    .err()
+    .expect("symlink project root must fail");
     assert!(root_err.contains("符号链接"), "{root_err}");
 
     let _ = fs::remove_dir_all(&base);
