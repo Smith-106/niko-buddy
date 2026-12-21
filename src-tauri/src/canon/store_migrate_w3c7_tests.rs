@@ -158,4 +158,222 @@ mod unix_tests {
             drop(guard_v);
         }
     }
+
+    #[tokio::test]
+    async fn w3c8_unix_readonly_meta_hits_save_lance_pre_migrate_error() {
+        let dir = TempMigrateDir::new("w3c8-unix-meta-ro");
+        let pp = dir.path_str();
+        let mut store = CanonStore::open(&pp).await.unwrap();
+        store.manifest.version = SchemaVersion(1);
+        let meta_dir = PathBuf::from(db_path(&pp)).join(format!("{CANON_TABLE_META}.lance"));
+        if meta_dir.is_dir() {
+            let mut saved = Vec::new();
+            save_and_chmod_dirs(&meta_dir, 0o555, &mut saved);
+            let guard = RestorePerms(saved);
+            let probe = meta_dir.join("_versions").join(".w3c8_probe");
+            if std::fs::write(&probe, b"x").is_err() {
+                assert!(store
+                    .migrate_up_inner(crate::canon::types::CURRENT_SCHEMA_VERSION, None)
+                    .await
+                    .is_err());
+            } else {
+                let _ = std::fs::remove_file(&probe);
+            }
+            drop(guard);
+        }
+    }
+}
+
+#[tokio::test]
+async fn w3c8_meta_errors_migrate_rollback_and_prune_some() {
+    use arrow_array::StringArray;
+
+    fn corrupt_manifests(db_root: &Path, table_name: &str) -> usize {
+        let vers_dir = db_root
+            .join(format!("{table_name}.lance"))
+            .join("_versions");
+        let mut touched = 0usize;
+        if let Ok(rd) = std::fs::read_dir(&vers_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) == Some("manifest") {
+                    std::fs::remove_file(&p).unwrap();
+                    std::fs::create_dir(&p).unwrap();
+                    touched += 1;
+                }
+            }
+        }
+        touched
+    }
+
+    // 1) L85 / L91 / L94 / L141: meta value missing, NULL, and non-u64.
+    let dir = TempMigrateDir::new("w3c8-meta-vals");
+    let pp = dir.path_str();
+    let mut store = CanonStore::open(&pp).await.unwrap();
+
+    // Missing `value` column.
+    let no_val = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("key", DataType::Utf8, false)])),
+        vec![Arc::new(StringArray::from(vec![
+            META_KEY_REVISION,
+            META_KEY_DIVERGENCE_TRACE,
+        ]))],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![no_val])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .load_revision()
+        .await
+        .unwrap_err()
+        .contains("missing StringArray value column"));
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+
+    // NULL `value` column.
+    let null_val = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![
+                META_KEY_REVISION,
+                META_KEY_DIVERGENCE_TRACE,
+            ])),
+            Arc::new(StringArray::from(vec![None::<&str>, None::<&str>])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![null_val])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .load_revision()
+        .await
+        .unwrap_err()
+        .contains("NULL value"));
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+
+    // Non-u64 `canon_revision`.
+    let bad_u64 = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![META_KEY_REVISION])),
+            Arc::new(StringArray::from(vec!["not-a-number"])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![bad_u64])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store.load_revision().await.unwrap_err().contains("non-u64"));
+
+    // Missing `key` column -> query errors (L74, L131) and save_lance_pre_migrate error (L266).
+    let no_key = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from(vec!["0"]))],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![no_key])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .load_revision()
+        .await
+        .unwrap_err()
+        .contains("query revision"));
+    assert!(store
+        .load_divergence_trace()
+        .await
+        .unwrap_err()
+        .contains("query divergence trace"));
+    store.manifest.version = SchemaVersion(1);
+    assert!(store
+        .migrate_up_inner(crate::canon::types::CURRENT_SCHEMA_VERSION, None)
+        .await
+        .is_err());
+
+    // 2) L67 / L124 / L330 / L342: corrupt manifests on meta and entities.
+    let dir_rb = TempMigrateDir::new("w3c8-rb-manifest");
+    let pp_rb = dir_rb.path_str();
+    let mut store_rb = CanonStore::open(&pp_rb).await.unwrap();
+    let mut pre = HashMap::new();
+    pre.insert(CANON_TABLE_ENTITIES.to_string(), 1u64);
+    CanonStore::save_lance_pre_migrate(&store_rb.db, &pre)
+        .await
+        .unwrap();
+    let db_root_rb = PathBuf::from(db_path(&pp_rb));
+    assert!(corrupt_manifests(&db_root_rb, CANON_TABLE_ENTITIES) > 0);
+    store_rb.manifest.version = SchemaVersion(2);
+    assert!(store_rb
+        .migrate_rollback(SchemaVersion(1))
+        .await
+        .unwrap_err()
+        .contains("open canon_entities"));
+
+    assert!(corrupt_manifests(&db_root_rb, CANON_TABLE_META) > 0);
+    assert!(store_rb
+        .load_revision()
+        .await
+        .unwrap_err()
+        .contains("open meta"));
+    assert!(store_rb
+        .load_divergence_trace()
+        .await
+        .unwrap_err()
+        .contains("open meta"));
+    assert!(store_rb.migrate_rollback(SchemaVersion(1)).await.is_err());
+
+    // 3) L479-481: successful prune returns Some(p) stats.
+    let dir_pr = TempMigrateDir::new("w3c8-prune-ok");
+    let pp_pr = dir_pr.path_str();
+    let mut store_pr = CanonStore::open(&pp_pr).await.unwrap();
+    store_pr.set_retain_versions(1);
+    store_pr
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "pr-a",
+            "character",
+            "林",
+            1,
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    store_pr
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "pr-b",
+            "character",
+            "渊",
+            1,
+        ))
+        .await
+        .unwrap();
+    let report = store_pr.compact_tables().await.unwrap();
+    assert!(report
+        .tables_compacted
+        .contains(&CANON_TABLE_ENTITIES.to_string()));
 }

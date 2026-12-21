@@ -460,3 +460,226 @@ mod w3c7_unix_tests {
         }
     }
 }
+
+#[test]
+fn w3c8_commit_exclusive_staged_dyn_and_copy_errors() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c8-exclusive-copy");
+    let root = &tmp.path;
+
+    let dest_dir = root.join("dest_dir");
+    let dest_file = root.join("dest_file.md");
+    let blocker = root.join("blocker.txt");
+    fs::create_dir_all(&dest_dir).expect("mkdir dest_dir");
+    fs::write(&dest_file, b"existing").expect("write dest_file");
+    fs::write(&blocker, b"not-a-dir").expect("write blocker");
+
+    let stage_for = |name: &str| {
+        StagedBytes::prepare_from_reader(&root.join(name), std::io::Cursor::new(b"payload"), None)
+            .expect("prepare stage")
+    };
+
+    // L147-151: AlreadyExists when dest is a directory -> Err; when dest is regular file -> Ok.
+    let mut s1 = stage_for("s1.md");
+    let mut link_exists = |_: &Path, _: &Path| Err(std::io::Error::from(ErrorKind::AlreadyExists));
+    let err_ex_dir = commit_exclusive_staged_dyn(&mut s1, &dest_dir, &mut link_exists)
+        .expect_err("AlreadyExists on dir must fail");
+    assert!(err_ex_dir.contains("not a regular file"), "{err_ex_dir}");
+    commit_exclusive_staged_dyn(&mut s1, &dest_file, &mut link_exists)
+        .expect("AlreadyExists on regular file returns Ok");
+
+    // L155-167: Unsupported fallback for regular file, dir, missing file, and file/child.
+    let mut link_unsup = |_: &Path, _: &Path| Err(std::io::Error::from(ErrorKind::Unsupported));
+    commit_exclusive_staged_dyn(&mut s1, &dest_file, &mut link_unsup)
+        .expect("Unsupported fallback on regular file returns Ok");
+    let err_unsup_dir = commit_exclusive_staged_dyn(&mut s1, &dest_dir, &mut link_unsup)
+        .expect_err("Unsupported fallback on dir must fail");
+    assert!(
+        err_unsup_dir.contains("not a regular file"),
+        "{err_unsup_dir}"
+    );
+    let dest_new = root.join("created_via_fallback.md");
+    commit_exclusive_staged_dyn(&mut s1, &dest_new, &mut link_unsup)
+        .expect("Unsupported fallback on NotFound commits");
+    assert_eq!(fs::read(&dest_new).expect("read fallback dest"), b"payload");
+
+    let mut s2 = stage_for("s2.md");
+    let err_child =
+        commit_exclusive_staged_dyn(&mut s2, &blocker.join("child.md"), &mut link_unsup)
+            .expect_err("Unsupported fallback under regular file must fail");
+    #[cfg(unix)]
+    assert!(
+        err_child.contains("Failed to inspect copy destination"),
+        "{err_child}"
+    );
+    #[cfg(not(unix))]
+    assert!(!err_child.is_empty(), "{err_child}");
+
+    // L169-172: PermissionDenied error propagates with exclusive copy context.
+    let mut link_denied =
+        |_: &Path, _: &Path| Err(std::io::Error::from(ErrorKind::PermissionDenied));
+    let err_perm = commit_exclusive_staged_dyn(&mut s2, &dest_file, &mut link_denied)
+        .expect_err("PermissionDenied must fail");
+    assert!(
+        err_perm.contains("Failed to create exclusive copy"),
+        "{err_perm}"
+    );
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // L237-239: do_copy_directory rejects a regular file source.
+        let err_not_dir = do_copy_directory(
+            &blocker.to_string_lossy(),
+            &root.join("out_not_dir").to_string_lossy(),
+        )
+        .expect_err("regular file source must fail");
+        assert!(err_not_dir.contains("is not a directory"), "{err_not_dir}");
+
+        // L243-248: do_copy_directory rejects self-contained destination inside source.
+        let src_tree = root.join("src_tree");
+        fs::create_dir_all(&src_tree).expect("mkdir src_tree");
+        let err_self = do_copy_directory(
+            &src_tree.to_string_lossy(),
+            &src_tree.join("nested").to_string_lossy(),
+        )
+        .expect_err("copying dir into itself must fail");
+        assert!(err_self.contains("into itself"), "{err_self}");
+
+        // L264-268: copy_recursive_with_limit enforces MAX_COPY_DIR_DEPTH.
+        let mut copied = Vec::new();
+        let err_depth = copy_recursive_with_limit(
+            &src_tree,
+            &root.join("out_depth"),
+            &mut copied,
+            MAX_COPY_DIR_DEPTH + 1,
+            10,
+        )
+        .expect_err("exceeding max copy depth must fail");
+        assert!(err_depth.contains("maximum depth"), "{err_depth}");
+
+        // L323-325: src file `a.md` committed over pre-created dest directory `a.md` fails commit.
+        let src_a = root.join("src_a");
+        let dst_a = root.join("dst_a");
+        fs::create_dir_all(&src_a).expect("mkdir src_a");
+        fs::write(src_a.join("a.md"), b"alpha").expect("write a.md");
+        fs::create_dir_all(dst_a.join("a.md")).expect("mkdir blocking dst a.md");
+        let err_eisdir = copy_recursive_with_limit(&src_a, &dst_a, &mut copied, 0, 10)
+            .expect_err("renaming file over directory must fail");
+        assert!(
+            err_eisdir.contains("Failed to move temp file"),
+            "{err_eisdir}"
+        );
+    });
+}
+
+#[test]
+fn w3c8_delete_path_locked_retry_outcomes() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c8-delete-retry");
+    let target = tmp.path.join("item.md");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // L461-465: transient failure on attempt 0 followed by NotFound on attempt 1 returns Ok.
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let mut ops = DeleteRetryOps {
+            peek_is_dir: &mut |_| false,
+            remove_file: &mut |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(std::io::Error::from(ErrorKind::PermissionDenied))
+                } else {
+                    Err(std::io::Error::from(ErrorKind::NotFound))
+                }
+            },
+            remove_dir_all: &mut |_| unreachable!("file path should not call remove_dir_all"),
+            is_transient: &mut |e| e.kind() == ErrorKind::PermissionDenied,
+            sleep: &mut |d| sleeps.push(d),
+        };
+        let mut file_checker = |_: &Path, _: &str| Ok(Some(false));
+        delete_path_locked_with_ops_and_check(&target, "item.md", &mut ops, &mut file_checker)
+            .expect("NotFound on retry treated as deleted");
+        assert_eq!(attempts, 2);
+        assert_eq!(sleeps, vec![Duration::from_millis(250)]);
+
+        // L466-470 & L477-479: exhaust all 4 transient retries and return last_err.
+        let mut attempts2 = 0usize;
+        let mut sleeps2 = Vec::new();
+        let mut ops2 = DeleteRetryOps {
+            peek_is_dir: &mut |_| false,
+            remove_file: &mut |_| {
+                attempts2 += 1;
+                Err(std::io::Error::other("transient busy"))
+            },
+            remove_dir_all: &mut |_| unreachable!("file path should not call remove_dir_all"),
+            is_transient: &mut |_| true,
+            sleep: &mut |d| sleeps2.push(d),
+        };
+        let err_exhaust =
+            delete_path_locked_with_ops_and_check(&target, "item.md", &mut ops2, &mut file_checker)
+                .expect_err("exhausted retries must return last_err");
+        assert!(
+            err_exhaust.contains("Failed to delete file"),
+            "{err_exhaust}"
+        );
+        assert!(err_exhaust.contains("transient busy"), "{err_exhaust}");
+        assert_eq!(attempts2, 4);
+        assert_eq!(
+            sleeps2,
+            vec![
+                Duration::from_millis(250),
+                Duration::from_millis(500),
+                Duration::from_millis(1000),
+            ]
+        );
+
+        // L471-474: non-transient error on directory returns explicit directory failure.
+        let mut ops3 = DeleteRetryOps {
+            peek_is_dir: &mut |_| true,
+            remove_file: &mut |_| unreachable!("dir path should not call remove_file"),
+            remove_dir_all: &mut |_| Err(std::io::Error::other("dir boom")),
+            is_transient: &mut |_| false,
+            sleep: &mut |_| unreachable!("non-transient error must not sleep"),
+        };
+        let mut dir_checker = |_: &Path, _: &str| Ok(Some(true));
+        let err_dir =
+            delete_path_locked_with_ops_and_check(&target, "item_dir", &mut ops3, &mut dir_checker)
+                .expect_err("non-transient dir error must fail");
+        assert!(err_dir.contains("Failed to delete directory"), "{err_dir}");
+        assert!(err_dir.contains("dir boom"), "{err_dir}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_remove_regular_file_if_unchanged_enotdir_and_eacces() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new("w3c8-unix-rm");
+    let root = &tmp.path;
+
+    // L611: file/child produces ENOTDIR from symlink_metadata.
+    let blocker = root.join("blocker.txt");
+    fs::write(&blocker, b"not-a-dir").expect("write blocker");
+    let err_enotdir = remove_regular_file_if_unchanged(&blocker.join("child.md"), b"x")
+        .expect_err("ENOTDIR must fail");
+    assert!(!err_enotdir.is_empty(), "{err_enotdir}");
+
+    // L617: matching file inside 0o555 parent fails fs::remove_file with EACCES (skip if root).
+    let ro_dir = root.join("ro_dir");
+    fs::create_dir_all(&ro_dir).expect("mkdir ro_dir");
+    let target = ro_dir.join("locked.md");
+    fs::write(&target, b"match").expect("write target");
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _ro_guard = ModeGuard {
+        path: ro_dir.clone(),
+        mode: 0o755,
+    };
+    let probe = ro_dir.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+    } else {
+        let err_eacces = remove_regular_file_if_unchanged(&target, b"match")
+            .expect_err("unremovable file in 0o555 parent must fail");
+        assert!(!err_eacces.is_empty(), "{err_eacces}");
+    }
+}

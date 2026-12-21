@@ -148,3 +148,206 @@ fn w3c6_unix_fifo_probe_copy_eisdir_and_staged_roots_enotdir_eacces() {
     }
     drop(pguard);
 }
+
+#[test]
+fn w3c8_component_roots_probe_matrix_and_corrupt_zip_stream() {
+    let project = Path::new("/virtual-w3c8-proj");
+
+    // 1) L237-298: root probe variations (Symlink, File, Other, Missing, Err).
+    for kind in [EntryProbe::File, EntryProbe::Other, EntryProbe::Missing] {
+        let mut map = std::collections::HashMap::new();
+        map.insert(project.to_path_buf(), kind);
+        map.insert(project.join(QM_REL), EntryProbe::Dir);
+        let roots = ComponentRoots::from_project_with_probe(project, |p| {
+            Ok(map.get(p).copied().unwrap_or(EntryProbe::Missing))
+        })
+        .unwrap();
+        assert_eq!(roots.wiki, Some(project.join(QM_REL)));
+    }
+    let sym_root = ComponentRoots::from_project_with_probe(project, |p| {
+        if p == project {
+            Ok(EntryProbe::Symlink)
+        } else {
+            Ok(EntryProbe::Dir)
+        }
+    })
+    .unwrap();
+    assert!(!sym_root.has_any());
+
+    // 2) novel_dir_ok / niko_dir_ok false blocks child File/Dir components.
+    for non_dir in [
+        EntryProbe::Missing,
+        EntryProbe::File,
+        EntryProbe::Symlink,
+        EntryProbe::Other,
+    ] {
+        let mut map = std::collections::HashMap::new();
+        map.insert(project.to_path_buf(), EntryProbe::Dir);
+        map.insert(project.join(".novel"), non_dir);
+        map.insert(project.join(".niko-buddy"), non_dir);
+        map.insert(project.join(STATUS_REL), EntryProbe::File);
+        map.insert(project.join(DRAFTS_REL), EntryProbe::Dir);
+        map.insert(project.join(LANCEDB_REL), EntryProbe::Dir);
+        map.insert(project.join(SNAPSHOTS_REL), EntryProbe::Dir);
+        map.insert(project.join(QM_DRAFTS_REL), non_dir);
+        map.insert(project.join(QM_REL), non_dir);
+        map.insert(project.join(LEGACY_WIKI_REL), EntryProbe::Dir);
+        map.insert(project.join("soul.md"), non_dir);
+        let roots = ComponentRoots::from_project_with_probe(project, |p| {
+            Ok(map.get(p).copied().unwrap_or(EntryProbe::Missing))
+        })
+        .unwrap();
+        assert!(roots.status.is_none());
+        assert!(roots.drafts.is_none());
+        assert!(roots.lancedb.is_none());
+        assert!(roots.snapshots.is_none());
+        assert!(roots.qm_drafts.is_none());
+        if non_dir == EntryProbe::Missing {
+            assert_eq!(roots.wiki, Some(project.join(LEGACY_WIKI_REL)));
+        } else {
+            assert!(roots.wiki.is_none());
+        }
+        if non_dir == EntryProbe::File {
+            assert_eq!(roots.root_docs.len(), 1);
+        } else {
+            assert!(roots.root_docs.is_empty());
+        }
+    }
+
+    // 3) Legacy wiki non-Dir variants (Missing, Symlink, File, Other) yield None.
+    for non_dir in [
+        EntryProbe::Missing,
+        EntryProbe::Symlink,
+        EntryProbe::File,
+        EntryProbe::Other,
+    ] {
+        let mut map = std::collections::HashMap::new();
+        map.insert(project.to_path_buf(), EntryProbe::Dir);
+        map.insert(project.join(QM_REL), EntryProbe::Missing);
+        map.insert(project.join(LEGACY_WIKI_REL), non_dir);
+        let roots = ComponentRoots::from_project_with_probe(project, |p| {
+            Ok(map.get(p).copied().unwrap_or(EntryProbe::Missing))
+        })
+        .unwrap();
+        assert!(roots.wiki.is_none());
+    }
+
+    // 4) Err propagation on every probed path including schema.md and purpose.md.
+    for fail_path in [
+        project.to_path_buf(),
+        project.join(".novel"),
+        project.join(".niko-buddy"),
+        project.join(QM_REL),
+        project.join(LEGACY_WIKI_REL),
+        project.join(STATUS_REL),
+        project.join(DRAFTS_REL),
+        project.join(LANCEDB_REL),
+        project.join(SNAPSHOTS_REL),
+        project.join(QM_DRAFTS_REL),
+        project.join("soul.md"),
+        project.join("schema.md"),
+        project.join("purpose.md"),
+    ] {
+        let res = ComponentRoots::from_project_with_probe(project, |p| {
+            if p == fail_path {
+                Err("w3c8 probe err".to_string())
+            } else if fail_path == project.join(LEGACY_WIKI_REL) && p == project.join(QM_REL) {
+                Ok(EntryProbe::Missing)
+            } else {
+                Ok(EntryProbe::Dir)
+            }
+        });
+        assert!(res.is_err(), "expected error for {}", fail_path.display());
+    }
+
+    // 5) L189: probe_entry non-NotFound error via interior NUL byte.
+    assert!(probe_entry(Path::new("w3c8\0bad")).is_err());
+
+    // 6) L391-405: enumerate_entries fails closed on missing dir for each dir component.
+    let dir = W3c6TempDir::new("w3c8-enum");
+    let absent = dir.path().join("absent");
+    for idx in 0..5 {
+        let mut roots = ComponentRoots::empty();
+        match idx {
+            0 => roots.drafts = Some(absent.clone()),
+            1 => roots.lancedb = Some(absent.clone()),
+            2 => roots.wiki = Some(absent.clone()),
+            3 => roots.snapshots = Some(absent.clone()),
+            _ => roots.qm_drafts = Some(absent.clone()),
+        }
+        assert!(enumerate_entries(&roots).is_err());
+    }
+
+    // 7) L540-541: corrupted Deflate payload inside zip triggers read_to_end error.
+    let zip_path = dir.path().join("corrupt-deflate.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+        zw.start_file("data.txt", base_opts()).unwrap();
+        let payload = b"The quick brown fox jumps over the lazy dog 0123456789abcdef".repeat(4);
+        zw.write_all(&payload).unwrap();
+        zw.finish().unwrap();
+    }
+    let mut raw = fs::read(&zip_path).unwrap();
+    let fname_len = u16::from_le_bytes([raw[26], raw[27]]) as usize;
+    let extra_len = u16::from_le_bytes([raw[28], raw[29]]) as usize;
+    let data_offset = 30 + fname_len + extra_len;
+    assert!(data_offset < raw.len());
+    raw[data_offset] ^= 0xFF;
+    fs::write(&zip_path, &raw).unwrap();
+    let mut archive = ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    let mut total = 0u64;
+    assert!(read_entry_bytes(&mut archive, 0, None, 1024, &mut total, 4096).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_enumerate_dir_non_exec_subdir_and_probe_eacces() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = W3c6TempDir::new("w3c8-unix-enum");
+
+    // 1) Subdir with mode 0o400 (readable, non-executable): WalkDir yields child name,
+    //    then symlink_metadata fails with EACCES inside filter_entry (L338-344, L350-355).
+    let root_r = dir.path().join("root-r");
+    let sub_r = root_r.join("sub");
+    fs::create_dir_all(&sub_r).unwrap();
+    fs::write(sub_r.join("secret.md"), b"secret").unwrap();
+    let orig_r = fs::metadata(&sub_r).unwrap().permissions().mode();
+    let guard_r = RestoreMode(sub_r.clone(), orig_r);
+    fs::set_permissions(&sub_r, fs::Permissions::from_mode(0o400)).unwrap();
+    if fs::symlink_metadata(sub_r.join("secret.md")).is_err() {
+        assert!(enumerate_dir(&root_r, DRAFTS_PREFIX).is_err());
+    }
+    drop(guard_r);
+
+    // 2) Subdir with mode 0o000: WalkDir read_dir fails (L356).
+    let root_0 = dir.path().join("root-0");
+    let sub_0 = root_0.join("sub");
+    fs::create_dir_all(&sub_0).unwrap();
+    let orig_0 = fs::metadata(&sub_0).unwrap().permissions().mode();
+    let guard_0 = RestoreMode(sub_0.clone(), orig_0);
+    fs::set_permissions(&sub_0, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&sub_0).is_err() {
+        assert!(enumerate_dir(&root_0, DRAFTS_PREFIX).is_err());
+    }
+    drop(guard_0);
+
+    // 3) Parent dir with mode 0o600: probe_entry on child hits non-NotFound EACCES (L189).
+    let p_nox = dir.path().join("p-nox");
+    let child = p_nox.join("child");
+    fs::create_dir_all(&child).unwrap();
+    let orig_p = fs::metadata(&p_nox).unwrap().permissions().mode();
+    let guard_p = RestoreMode(p_nox.clone(), orig_p);
+    fs::set_permissions(&p_nox, fs::Permissions::from_mode(0o600)).unwrap();
+    if fs::symlink_metadata(&child).is_err() {
+        assert!(probe_entry(&child).is_err());
+    }
+    drop(guard_p);
+}

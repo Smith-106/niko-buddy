@@ -193,3 +193,177 @@ async fn w3c6_github_test_degraded_and_invalid_credential_ref() {
     assert!(!res.reachable);
     assert!(!res.message.is_empty());
 }
+
+fn spawn_scripted_github_server(responses: Vec<(u16, Vec<u8>)>) -> String {
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    std_listener.set_nonblocking(true).expect("nonblocking");
+    let addr = std_listener.local_addr().expect("local addr");
+    tauri::async_runtime::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::from_std(std_listener).expect("tokio listener");
+        for (status, body) in responses {
+            let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept()).await
+            else {
+                break;
+            };
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let header_end = loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut tmp))
+                    .await
+                {
+                    Ok(Ok(n)) if n > 0 => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    }
+                    _ => break None,
+                }
+            };
+            if let Some(h_end) = header_end {
+                let header_text = String::from_utf8_lossy(&buf[..h_end]);
+                let content_len = header_text
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while buf.len() < h_end + content_len {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        stream.read(&mut tmp),
+                    )
+                    .await
+                    {
+                        Ok(Ok(n)) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+                        _ => break,
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn w3c8_github_missing_json_fields_depth_limit_non_array_and_git_data_api() {
+    let blob_ok = (201, br#"{"sha":"b1"}"#.to_vec());
+    let ref_ok = (200, br#"{"object":{"sha":"h1"}}"#.to_vec());
+    let commit_ok = (200, br#"{"tree":{"sha":"t0"}}"#.to_vec());
+    let tree_ok = (201, br#"{"sha":"t1"}"#.to_vec());
+    let new_commit_ok = (201, br#"{"sha":"c2"}"#.to_vec());
+    let ref_patch_ok = (200, br#"{"object":{"sha":"c2"}}"#.to_vec());
+
+    // 1) Missing JSON fields across put_via_git_data
+    let u_no_ref_sha =
+        spawn_scripted_github_server(vec![blob_ok.clone(), (200, br#"{"object":{}}"#.to_vec())]);
+    let t_no_ref_sha = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_no_ref_sha, "tok");
+    let err_ref_sha = t_no_ref_sha
+        .put_via_git_data("k", b"payload")
+        .await
+        .expect_err("missing object.sha must fail");
+    assert!(err_ref_sha.contains("no object sha"), "{err_ref_sha}");
+
+    let u_no_tree_sha = spawn_scripted_github_server(vec![
+        blob_ok.clone(),
+        ref_ok.clone(),
+        (200, br#"{"tree":{}}"#.to_vec()),
+    ]);
+    let t_no_tree_sha = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_no_tree_sha, "tok");
+    let err_tree_sha = t_no_tree_sha
+        .put_via_git_data("k", b"payload")
+        .await
+        .expect_err("missing tree.sha must fail");
+    assert!(err_tree_sha.contains("no tree sha"), "{err_tree_sha}");
+
+    // 2) Missing content in get_blob and missing content+sha in get
+    let u_no_content = spawn_scripted_github_server(vec![(200, br#"{}"#.to_vec())]);
+    let t_no_content = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_no_content, "tok");
+    let err_blob = t_no_content
+        .get_blob("b1")
+        .await
+        .expect_err("missing blob content must fail");
+    assert!(err_blob.contains("has no content"), "{err_blob}");
+
+    let u_neither = spawn_scripted_github_server(vec![(200, br#"{}"#.to_vec())]);
+    let t_neither = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_neither, "tok");
+    let err_neither = t_neither
+        .get("m/rev-1/blocks/x")
+        .await
+        .expect_err("missing content and sha must fail");
+    assert!(
+        err_neither.contains("neither content nor sha"),
+        "{err_neither}"
+    );
+
+    // 3) Listing depth > GITHUB_LIST_MAX_DEPTH (8)
+    let depth_responses: Vec<(u16, Vec<u8>)> = (0..=GITHUB_LIST_MAX_DEPTH)
+        .map(|i| {
+            let body = format!(r#"[{{"path":"backup/d{i}","type":"dir"}}]"#).into_bytes();
+            (200, body)
+        })
+        .collect();
+    let u_depth = spawn_scripted_github_server(depth_responses);
+    let t_depth = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_depth, "tok");
+    let err_depth = t_depth
+        .list("")
+        .await
+        .expect_err("listing deeper than GITHUB_LIST_MAX_DEPTH must fail");
+    assert!(err_depth.contains("exceeded depth"), "{err_depth}");
+
+    // 4) Non-array listing response
+    let u_non_arr = spawn_scripted_github_server(vec![(
+        200,
+        br#"{"type":"file","path":"backup/single"}"#.to_vec(),
+    )]);
+    let t_non_arr = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_non_arr, "tok");
+    let err_non_arr = t_non_arr
+        .list("")
+        .await
+        .expect_err("non-array listing must fail");
+    assert!(err_non_arr.contains("is not a directory"), "{err_non_arr}");
+
+    // 5) > 1 MiB payload routes through GitDataApi (L942-944)
+    let u_big_put = spawn_scripted_github_server(vec![
+        blob_ok,
+        ref_ok,
+        commit_ok,
+        tree_ok,
+        new_commit_ok,
+        ref_patch_ok,
+    ]);
+    let t_big_put = GitHubTarget::new(&gh_cfg(), "nb:github:a")
+        .unwrap()
+        .with_test_endpoint(u_big_put, "tok");
+    let big_payload = vec![b'x'; CONTENTS_API_MAX_BYTES + 1];
+    t_big_put
+        .put("m/rev-1/blocks/big", &big_payload)
+        .await
+        .expect(">1 MiB put via GitDataApi should succeed");
+}

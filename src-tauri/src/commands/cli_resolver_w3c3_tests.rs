@@ -95,6 +95,14 @@ fn w3c3_unix_login_shell_path_and_find_cli_command_uncached() {
     }
     let _restore = RestoreShell(saved_shell);
 
+    // 先用有效 SHELL 预热 RESOLVED_SHELL_PATH OnceLock，避免并发窗口把全局缓存污染为 None。
+    std::env::set_var("SHELL", "/bin/sh");
+    let _ = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(crate::commands::cli_resolver::child_path_env());
+
     std::env::set_var("SHELL", "/nonexistent-w3c3-shell/sh");
     assert_eq!(login_shell_path(Duration::from_millis(200)), None);
 

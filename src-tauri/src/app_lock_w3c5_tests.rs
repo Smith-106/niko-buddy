@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 
 use super::*;
-use crate::credential_vault::{__set_test_backend, vault_test_serial, VaultBackend};
+use crate::credential_vault::{
+    __set_test_backend, vault_test_serial, vault_test_serial_async, VaultBackend,
+};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -184,4 +186,128 @@ fn w3c5_vault_and_rate_limit_error_paths_fail_closed() {
         err_get_verify.contains("vault get error"),
         "{err_get_verify}"
     );
+}
+
+#[tokio::test]
+async fn w3c8_failing_vault_rate_limit_upgrade_state_and_corrupt_v2_verifier() {
+    struct SelectiveFailingVault {
+        stored_verifier: Option<String>,
+        fail_get: bool,
+        fail_set: bool,
+        fail_delete: bool,
+    }
+
+    impl VaultBackend for SelectiveFailingVault {
+        fn set(&self, _service: &str, _account: &str, _secret: &str) -> Result<(), String> {
+            if self.fail_set {
+                return Err("w3c8 vault set error".to_string());
+            }
+            Ok(())
+        }
+
+        fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
+            if self.fail_get {
+                return Err("w3c8 vault get error".to_string());
+            }
+            if account.ends_with(APP_LOCK_KEY) {
+                return Ok(self.stored_verifier.clone());
+            }
+            Ok(None)
+        }
+
+        fn delete(&self, _service: &str, _account: &str) -> Result<bool, String> {
+            if self.fail_delete {
+                return Err("w3c8 vault delete error".to_string());
+            }
+            Ok(false)
+        }
+    }
+
+    struct AsyncTestGuard {
+        _lock_gate: TestLockGateGuard,
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for AsyncTestGuard {
+        fn drop(&mut self) {
+            TEST_PBKDF2_ITERATIONS.store(PBKDF2_ITERATIONS, Ordering::SeqCst);
+            __reset_rate_limit_for_test();
+            __set_test_backend(None);
+            UNLOCKED.store(false, Ordering::SeqCst);
+        }
+    }
+
+    crate::tauri_test_harness::ensure_test_logger();
+    let lock = vault_test_serial_async().await;
+    let _guard = AsyncTestGuard {
+        _lock_gate: TestLockGateGuard::enable(),
+        _lock: lock,
+    };
+    TEST_PBKDF2_ITERATIONS.store(1_000, Ordering::SeqCst);
+    UNLOCKED.store(false, Ordering::SeqCst);
+    __reset_rate_limit_for_test();
+
+    // 1) Corrupt v2 verifier variants hit parse_stored_verifier error arms (incl. L552) and fail closed.
+    let valid_salt = "00".repeat(PBKDF2_SALT_BYTES);
+    let valid_dk = "aa".repeat(PBKDF2_DK_BYTES);
+    for bad in [
+        "v2$1000".to_string(),
+        format!("v2$1000${valid_salt}"),
+        format!("v2$1000${valid_salt}${valid_dk}$extra"),
+        format!("v2$not-a-num${valid_salt}${valid_dk}"),
+        format!("v2$0${valid_salt}${valid_dk}"),
+        format!(
+            "v2${}${valid_salt}${valid_dk}",
+            PBKDF2_MAX_VERIFY_ITERATIONS + 1
+        ),
+        format!("v2$1000$zz${valid_dk}"),
+        format!("v2$1000${valid_salt}$zz"),
+    ] {
+        assert!(
+            matches!(parse_stored_verifier(&bad), StoredVerifierKind::Invalid),
+            "expected Invalid for {bad}"
+        );
+    }
+
+    let corrupt_v2 = format!("v2$1000${valid_salt}");
+    __set_test_backend(Some(Arc::new(SelectiveFailingVault {
+        stored_verifier: Some(corrupt_v2),
+        fail_get: false,
+        fail_set: true,
+        fail_delete: true,
+    })));
+    __simulate_restart_rate_limit_cache_for_test();
+    assert_eq!(app_lock_verify("any-passphrase".to_string()), Ok(false));
+    assert!(!UNLOCKED.load(Ordering::SeqCst));
+
+    // 2) persist_rate_limit (L320) & clear_persisted_rate_limit (L327) log warnings without panicking.
+    let rate_snapshot = VerifyRateLimit {
+        loaded: true,
+        consecutive_failures: 3,
+        lockout_count: 1,
+        locked_until_unix_secs: None,
+    };
+    persist_rate_limit(&rate_snapshot);
+    clear_persisted_rate_limit();
+
+    // 3) app_lock_state (L704) fails closed to Locked when stored_verifier errors.
+    __set_test_backend(Some(Arc::new(SelectiveFailingVault {
+        stored_verifier: None,
+        fail_get: true,
+        fail_set: true,
+        fail_delete: true,
+    })));
+    assert_eq!(app_lock_state(), LockState::Locked);
+
+    // 4) app_lock_verify silent upgrade failure (L675) still unlocks when legacy v1 matches.
+    let legacy_v1 = derive_verifier_v1("w3c8-legacy-pass");
+    __set_test_backend(Some(Arc::new(SelectiveFailingVault {
+        stored_verifier: Some(legacy_v1),
+        fail_get: false,
+        fail_set: true,
+        fail_delete: true,
+    })));
+    __simulate_restart_rate_limit_cache_for_test();
+    assert_eq!(app_lock_verify("w3c8-legacy-pass".to_string()), Ok(true));
+    assert!(UNLOCKED.load(Ordering::SeqCst));
 }

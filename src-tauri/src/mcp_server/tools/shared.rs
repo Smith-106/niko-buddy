@@ -180,14 +180,7 @@ impl ToolContext {
         if let Some(emitter) = &self.emit_event {
             return Ok(Arc::clone(emitter));
         }
-        let app = self.app()?.clone();
-        Ok(Arc::new(move |event: &str, payload: Value| {
-            use tauri::Emitter;
-            app.emit(event, payload).map_err(|e| {
-                log::warn!("[mcp_server] emit {event} failed: {e}");
-                e.to_string()
-            })
-        }))
+        Ok(state_bridge::emitter_from_app(self.app()?.clone()))
     }
 
     /// 经状态桥读 WebView 侧状态（对已绑定会话的非豁免 op，通过 `expectedProjectPath` 在单次往返内校验未漂移）。

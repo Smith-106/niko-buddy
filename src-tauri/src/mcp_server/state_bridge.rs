@@ -376,19 +376,23 @@ pub async fn request_with_emitter(
     bridge.await_registered_request(prepared).await
 }
 
+/// 将 `AppHandle<R>` 适配为运行时无关的 [`BridgeEmitter`]（失败时记录 warn 并转字符串错误）。
+pub(crate) fn emitter_from_app<R: tauri::Runtime>(app: AppHandle<R>) -> BridgeEmitter {
+    Arc::new(move |event, payload| {
+        app.emit(event, payload).map_err(|e| {
+            log::warn!("[mcp_server] emit {event} failed: {e}");
+            e.to_string()
+        })
+    })
+}
+
 /// 发起一次请求（生产入口，泛化支持 `Wry` 与 `MockRuntime`）。
 pub async fn request<R: tauri::Runtime>(
     app: &AppHandle<R>,
     bridge: &StateBridgeState,
     query: StateQuery,
 ) -> Result<Value, String> {
-    let app = app.clone();
-    let emitter: BridgeEmitter = Arc::new(move |event, payload| {
-        app.emit(event, payload).map_err(|e| {
-            log::warn!("[mcp_server] emit {event} failed: {e}");
-            e.to_string()
-        })
-    });
+    let emitter = emitter_from_app(app.clone());
     request_with_emitter(emitter, bridge, query).await
 }
 

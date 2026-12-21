@@ -745,3 +745,283 @@ fn w3c6_backup_ipc_scope_denials_store_save_warn_and_trailing_space_target() {
         assert!(imp_res.success);
     }
 }
+
+#[test]
+fn w3c8_export_cancel_at_writing_pack_errors_and_global_rollback_missing_bak() {
+    let _serial = global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("w3c8-backup");
+    let state_file = dir.0.join("app-state.json");
+    fs::write(&state_file, b"{}").unwrap();
+
+    // 1) do_export_backup cancels when on_progress hits stage == "writing" (L590-592)
+    let err_cancel = do_export_backup(
+        ExportParams {
+            save_path: dir
+                .0
+                .join("cancel-writing.zip")
+                .to_string_lossy()
+                .to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: Vec::new(),
+        },
+        &state_file,
+        |payload| {
+            if payload.stage == "writing" {
+                BACKUP_CANCEL.store(true, Ordering::SeqCst);
+            }
+        },
+    )
+    .map(|_| ())
+    .expect_err("cancel during writing must abort export");
+    assert!(err_cancel.contains("取消"), "{err_cancel}");
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    // 2) add_dir_to_zip_with_hashes missing base_dir pushes skip warning (L232-238)
+    let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cursor));
+        let mut fc = 0usize;
+        let mut tb = 0u64;
+        let mut warns = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let cancel = AtomicBool::new(false);
+        add_dir_to_zip_with_hashes(
+            &mut zw,
+            &dir.0.join("does-not-exist"),
+            "projects/p1/wiki",
+            &mut fc,
+            &mut tb,
+            &mut warns,
+            &cancel,
+            &mut hashes,
+        )
+        .expect("missing base_dir should skip with warning");
+        assert!(
+            warns.iter().any(|w| w.contains("备份遍历跳过")),
+            "expected skip warning, got: {warns:?}"
+        );
+    }
+
+    // 3) pack_backup_project with regular file (L679-684) and missing directory (L685-691)
+    let reg_file = dir.0.join("not-a-project-dir");
+    fs::write(&reg_file, b"file").unwrap();
+    let mut cursor2 = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cursor2));
+        let opts = zip::write::SimpleFileOptions::default();
+        let mut fc = 0usize;
+        let mut tb = 0u64;
+        let mut warns = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let file_info = ProjectBackupInfo {
+            id: "p-file".to_string(),
+            path: reg_file.to_string_lossy().to_string(),
+            name: "FileProj".to_string(),
+        };
+        let err_file = pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            2,
+            &file_info,
+            &mut fc,
+            &mut tb,
+            &mut warns,
+            &mut hashes,
+            &|_| {},
+        )
+        .map(|_| ())
+        .expect_err("file project path must abort backup");
+        assert!(err_file.contains("不是有效目录"), "{err_file}");
+
+        let missing_info = ProjectBackupInfo {
+            id: "p-miss".to_string(),
+            path: dir.0.join("missing-proj").to_string_lossy().to_string(),
+            name: "MissProj".to_string(),
+        };
+        pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            2,
+            &missing_info,
+            &mut fc,
+            &mut tb,
+            &mut warns,
+            &mut hashes,
+            &|_| {},
+        )
+        .expect("missing project dir should skip with warning");
+        assert!(
+            warns.iter().any(|w| w.contains("项目路径不存在")),
+            "expected missing warning, got: {warns:?}"
+        );
+    }
+
+    // 4) commit_global_or_rollback_projects: app_state_dir is a file + missing bak journal (L876-891)
+    let state_blocker = dir.0.join("state-blocker");
+    fs::write(&state_blocker, b"not-a-dir").unwrap();
+    let global_zip = dir.0.join("global.zip");
+    write_zip(&global_zip, &[("global/app-state.json", br#"{"k":1}"#)]);
+    let mut ar = zip::ZipArchive::new(fs::File::open(&global_zip).unwrap()).unwrap();
+    let prepared =
+        super::super::backup_stage::stage_global_backup_data_with_integrity(&mut ar, None).unwrap();
+
+    let proj = dir.0.join("proj-rb");
+    let staging = dir.0.join("staging-rb");
+    let bak_dir = staging.join("backups");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let canon = proj.canonicalize().unwrap();
+    let live = canon.join("live.txt");
+    let s_live = staging.join("s-live.txt");
+    fs::write(&live, b"old").unwrap();
+    fs::write(&s_live, b"new").unwrap();
+    let (_, journal) = super::super::backup_stage::commit_staged_entries_with_journal(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(s_live, live, false)],
+    )
+    .unwrap();
+    // Delete backup file so journal rollback reports preserved missing bak.
+    fs::remove_file(bak_dir.join("orig-0.bak")).unwrap();
+    let err_rb = commit_global_or_rollback_projects(
+        Some(prepared),
+        false,
+        &[journal],
+        &state_blocker,
+        &|_| {},
+    )
+    .map(|_| ())
+    .expect_err("file app_state_dir with missing bak must report partial rollback failure");
+    assert!(
+        err_rb.contains("项目回滚部分失败，保留备份路径"),
+        "{err_rb}"
+    );
+
+    // Also cover clean rollback branch when backup file exists (L884-885).
+    let mut ar2 = zip::ZipArchive::new(fs::File::open(&global_zip).unwrap()).unwrap();
+    let prepared2 =
+        super::super::backup_stage::stage_global_backup_data_with_integrity(&mut ar2, None)
+            .unwrap();
+    let staging2 = dir.0.join("staging-rb2");
+    let bak_dir2 = staging2.join("backups");
+    fs::create_dir_all(&staging2).unwrap();
+    let live2 = canon.join("live2.txt");
+    let s_live2 = staging2.join("s-live2.txt");
+    fs::write(&live2, b"old2").unwrap();
+    fs::write(&s_live2, b"new2").unwrap();
+    let (_, journal2) = super::super::backup_stage::commit_staged_entries_with_journal(
+        &canon,
+        &staging2,
+        &bak_dir2,
+        &[(s_live2, live2.clone(), false)],
+    )
+    .unwrap();
+    let err_clean_rb = commit_global_or_rollback_projects(
+        Some(prepared2),
+        false,
+        &[journal2],
+        &state_blocker,
+        &|_| {},
+    )
+    .map(|_| ())
+    .expect_err("file app_state_dir must propagate global error after clean rollback");
+    assert!(!err_clean_rb.contains("项目回滚部分失败"), "{err_clean_rb}");
+    assert_eq!(fs::read(&live2).unwrap(), b"old2");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_add_dir_symlink_and_pack_project_dir_unreadable_file() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("w3c8-unix-backup");
+    let real_dir = dir.0.join("real");
+    let sym_dir = dir.0.join("sym-dir");
+    fs::create_dir_all(&real_dir).unwrap();
+    symlink(&real_dir, &sym_dir).unwrap();
+
+    // 1) add_dir_to_zip_with_hashes skips symlink base_dir (L208-211)
+    let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cursor));
+        let mut fc = 0usize;
+        let mut tb = 0u64;
+        let mut warns = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let cancel = AtomicBool::new(false);
+        add_dir_to_zip_with_hashes(
+            &mut zw,
+            &sym_dir,
+            "projects/p1/wiki",
+            &mut fc,
+            &mut tb,
+            &mut warns,
+            &cancel,
+            &mut hashes,
+        )
+        .expect("symlink base_dir should be skipped");
+        assert!(
+            warns.iter().any(|w| w.contains("跳过符号链接目录")),
+            "expected symlink warning, got: {warns:?}"
+        );
+    }
+
+    // 2) pack_project_dir_to_zip propagates error on unreadable 0o000 file (L729-735)
+    let proj = dir.0.join("proj-unreadable");
+    fs::create_dir_all(proj.join("QM")).unwrap();
+    let secret = proj.join("QM/secret.md");
+    fs::write(&secret, b"top secret").unwrap();
+    let orig_mode = fs::metadata(&secret).unwrap().permissions().mode();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = ModeRestore(secret.clone(), orig_mode);
+    if fs::read(&secret).is_ok() {
+        return;
+    }
+
+    let mut cursor2 = std::io::Cursor::new(Vec::<u8>::new());
+    {
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cursor2));
+        let opts = zip::write::SimpleFileOptions::default();
+        let mut fc = 0usize;
+        let mut tb = 0u64;
+        let mut warns = Vec::new();
+        let mut hashes = BTreeMap::new();
+        let info = ProjectBackupInfo {
+            id: "p-secret".to_string(),
+            path: proj.to_string_lossy().to_string(),
+            name: "SecretProj".to_string(),
+        };
+        let err = pack_backup_project(
+            &mut zw,
+            opts,
+            0,
+            2,
+            &info,
+            &mut fc,
+            &mut tb,
+            &mut warns,
+            &mut hashes,
+            &|_| {},
+        )
+        .map(|_| ())
+        .expect_err("unreadable 0o000 file must fail pack_project_dir_to_zip");
+        assert!(err.contains("复制项目") && err.contains("失败"), "{err}");
+    }
+}

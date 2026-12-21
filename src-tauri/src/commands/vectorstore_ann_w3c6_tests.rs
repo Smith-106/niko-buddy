@@ -151,6 +151,143 @@ async fn w3c6_batch_f32_errors_missing_vec_search_and_rebuild_failures() {
     invalidate_db_conn(&zpp).await;
 }
 
+#[tokio::test]
+async fn w3c8_cache_state_eviction_lru_normalize_epoch_and_specs() {
+    // 1) L70-83: DbConnCacheState::record_invalidation evicts lowest epoch at capacity.
+    let mut state = DbConnCacheState::default();
+    for i in 0..MAX_DB_CONN_INVALIDATION_EPOCHS {
+        state.record_invalidation(format!("k-{i}"), (i + 1) as u64);
+    }
+    // Updating an existing key must not evict or bump min_untracked_epoch.
+    state.record_invalidation(
+        format!("k-{}", MAX_DB_CONN_INVALIDATION_EPOCHS - 1),
+        (MAX_DB_CONN_INVALIDATION_EPOCHS + 1) as u64,
+    );
+    assert_eq!(
+        state.invalidated_epochs.len(),
+        MAX_DB_CONN_INVALIDATION_EPOCHS
+    );
+    assert_eq!(state.min_untracked_epoch, 0);
+    // Inserting a new key at capacity evicts k-0 (epoch=1) and raises min_untracked_epoch.
+    state.record_invalidation(
+        "k-overflow".to_string(),
+        (MAX_DB_CONN_INVALIDATION_EPOCHS + 2) as u64,
+    );
+    assert_eq!(
+        state.invalidated_epochs.len(),
+        MAX_DB_CONN_INVALIDATION_EPOCHS
+    );
+    assert!(!state.invalidated_epochs.contains_key("k-0"));
+    assert!(state.invalidated_epochs.contains_key("k-overflow"));
+    assert_eq!(state.min_untracked_epoch, 1);
+
+    let dir = DirGuard::new("w3c8-ann");
+    let pp = dir.0.to_string_lossy().to_string();
+    // Ensure global DB_CONN_CACHE_EPOCH >= 1 so was_invalidated_since exercises L90-96.
+    invalidate_db_conn(&pp).await;
+    assert!(state.was_invalidated_since("never-seen", 0));
+    assert!(!state.was_invalidated_since("never-seen", 1));
+    assert!(state.was_invalidated_since("k-overflow", 200));
+
+    // 2) L115-130: evict_lru_if_full covers empty, under-cap, existing-key, and eviction.
+    let conn = get_or_connect_db(&pp).await.unwrap();
+    let mut map: HashMap<String, CachedConnection> = HashMap::new();
+    assert_eq!(evict_lru_if_full(&mut map, 0, "x"), None);
+    map.insert(
+        "a".to_string(),
+        CachedConnection {
+            conn: conn.clone(),
+            last_used: AtomicU64::new(10),
+            table_v2: None,
+        },
+    );
+    assert_eq!(evict_lru_if_full(&mut map, 2, "b"), None);
+    map.insert(
+        "b".to_string(),
+        CachedConnection {
+            conn: conn.clone(),
+            last_used: AtomicU64::new(5),
+            table_v2: None,
+        },
+    );
+    assert_eq!(evict_lru_if_full(&mut map, 2, "a"), None);
+    assert_eq!(evict_lru_if_full(&mut map, 2, "c"), Some("b".to_string()));
+    assert!(map.contains_key("a"));
+
+    // 3) L156-163: lexical_normalize_path relative ParentDir and rooted ParentDir.
+    assert_eq!(
+        lexical_normalize_path(Path::new("../foo/./bar/../baz")),
+        PathBuf::from("../foo/baz")
+    );
+    assert_eq!(
+        lexical_normalize_path(Path::new("../../x")),
+        PathBuf::from("../../x")
+    );
+    assert_eq!(
+        lexical_normalize_path(Path::new("/../foo")),
+        PathBuf::from("/foo")
+    );
+
+    // 4) L273-311: commit_cached_db_conn_if_epoch & commit_cached_table_v2_if_epoch.
+    let chunk = ChunkUpsertInput {
+        chunk_index: 0,
+        chunk_text: "seed".into(),
+        heading_path: "".into(),
+        embedding: basis(4, 0),
+    };
+    let batch =
+        make_batch_v2_f16(make_schema_v2_f16(4), "p1", std::slice::from_ref(&chunk), 4).unwrap();
+    let tbl = conn
+        .create_table("wiki_chunks_v2", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    let cached_tbl = CachedTableV2 {
+        table: tbl,
+        vector_spec: Some((DataType::Float16, 4)),
+    };
+    let test_key = format!("__w3c8_epoch_key_{}", uuid::Uuid::new_v4().simple());
+    let missing_key = format!("__w3c8_missing_key_{}", uuid::Uuid::new_v4().simple());
+    let epoch_before = db_conn_cache_epoch();
+
+    // Vacant insert + Occupied hit.
+    let _ = commit_cached_db_conn_if_epoch(test_key.clone(), conn.clone(), epoch_before).await;
+    let _ = commit_cached_db_conn_if_epoch(test_key.clone(), conn.clone(), epoch_before).await;
+    assert!(commit_cached_table_v2_if_epoch(&test_key, &cached_tbl, epoch_before).await);
+    assert!(!commit_cached_table_v2_if_epoch(&missing_key, &cached_tbl, epoch_before).await);
+
+    // Mark test_key invalidated after epoch_before -> stale commits must be skipped.
+    {
+        let mut guard = DB_CONN_CACHE.write().await;
+        let next_ep = DB_CONN_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+        guard.record_invalidation(test_key.clone(), next_ep);
+    }
+    let _ = commit_cached_db_conn_if_epoch(test_key.clone(), conn.clone(), epoch_before).await;
+    assert!(!commit_cached_table_v2_if_epoch(&test_key, &cached_tbl, epoch_before).await);
+    {
+        let mut guard = DB_CONN_CACHE.write().await;
+        guard.entries.remove(&test_key);
+        guard.invalidated_epochs.remove(&test_key);
+    }
+
+    // 5) L407-432: l2_normalize boundaries.
+    assert!(l2_normalize(&[]).is_err());
+    assert!(l2_normalize(&[f32::NAN, 1.0]).is_err());
+    assert!(l2_normalize(&[f32::INFINITY, 0.0]).is_err());
+    assert!(l2_normalize(&[0.0, 0.0]).is_err());
+    let tiny = l2_normalize(&[f32::MIN_POSITIVE, 0.0]).expect("tiny finite");
+    assert!((tiny[0] - 1.0).abs() < 1e-6);
+    let huge = l2_normalize(&[f32::MAX, f32::MAX]).expect("huge finite in f64");
+    assert!((huge[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+
+    // 6) L587-589: build_batch_v2_for_spec unsupported vector column type.
+    let err = build_batch_v2_for_spec(Some(&(DataType::Int32, 4)), "p1", &[chunk], 4)
+        .expect_err("unsupported dtype must fail");
+    assert!(err.contains("Unsupported vector column type"), "{err}");
+
+    invalidate_db_conn(&pp).await;
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;

@@ -235,4 +235,388 @@ mod unix_tests {
             drop(guard2);
         }
     }
+
+    #[tokio::test]
+    async fn w3c8_unix_upsert_batch_rollback_double_error() {
+        let dir = TempStoreDir::new("w3c8-unix-batch-rb");
+        let pp = dir.path_str();
+        let store = CanonStore::open(&pp).await.unwrap();
+        store
+            .upsert_entity(CanonEntity::new("e1", "character", "林渊", 1))
+            .await
+            .unwrap();
+        let table = store
+            .db
+            .open_table(CANON_TABLE_ENTITIES)
+            .execute()
+            .await
+            .unwrap();
+        let ent_dir = PathBuf::from(db_path(&pp)).join(format!("{CANON_TABLE_ENTITIES}.lance"));
+        if ent_dir.is_dir() {
+            let mut saved = Vec::new();
+            save_and_chmod_dirs(&ent_dir, 0o555, &mut saved);
+            let guard = RestorePerms(saved);
+            let probe = ent_dir.join("_versions").join(".w3c8_probe");
+            if std::fs::write(&probe, b"x").is_err() {
+                let batch = entities_batch(&CanonEntity::new("e1", "character", "改", 1)).unwrap();
+                let err = CanonStore::upsert_batch_with_rollback(
+                    &table,
+                    vec![("id = 'e1'".to_string(), batch)],
+                    "entities ver",
+                    "w3c8/del",
+                    "entities del",
+                    "w3c8/add",
+                    "entities add",
+                )
+                .await
+                .unwrap_err();
+                assert!(err.contains("rollback"), "{err}");
+            } else {
+                let _ = std::fs::remove_file(&probe);
+            }
+            drop(guard);
+        }
+    }
+}
+
+#[tokio::test]
+async fn w3c8_pending_marker_version_rollback_edges_and_episodes_errors() {
+    use arrow_array::Int64Array;
+
+    // 1) L259: pre-existing directory at .canon-backfill-pending fails write_pending_backfill_marker_async.
+    let dir_m = TempStoreDir::new("w3c8-marker-dir");
+    let pp_m = dir_m.path_str();
+    let store_m = CanonStore::open(&pp_m).await.unwrap();
+    CanonStore::save_manifest(&store_m.db, &SchemaManifest::new(SchemaVersion(1)))
+        .await
+        .unwrap();
+    drop(store_m);
+    invalidate_canon_store_cache(&pp_m);
+    std::fs::create_dir_all(PathBuf::from(db_path(&pp_m)).join(".canon-backfill-pending")).unwrap();
+    let marker_err = match CanonStore::open(&pp_m).await {
+        Ok(_) => panic!("expected pending marker write error when marker path is a dir"),
+        Err(e) => e,
+    };
+    assert!(
+        marker_err.contains("pending backfill marker"),
+        "{marker_err}"
+    );
+
+    // 2) L282 / L290-294: vCURRENT with pending marker + failing backfill retains marker.
+    let dir_retry = TempStoreDir::new("w3c8-pending-retry-err");
+    let pp_retry = dir_retry.path_str();
+    let store_r = CanonStore::open(&pp_retry).await.unwrap();
+    let bad_ent = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+            Field::new("fts_text", DataType::Int32, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e1"])),
+            Arc::new(StringArray::from(vec!["{}"])),
+            Arc::new(Int32Array::from(vec![Some(1)])),
+        ],
+    )
+    .unwrap();
+    store_r
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store_r
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![bad_ent])
+        .execute()
+        .await
+        .unwrap();
+    drop(store_r);
+    invalidate_canon_store_cache(&pp_retry);
+    let marker_r = PathBuf::from(db_path(&pp_retry)).join(".canon-backfill-pending");
+    std::fs::write(&marker_r, b"pending\n").unwrap();
+    let reopened_r = CanonStore::open(&pp_retry).await.unwrap();
+    assert_eq!(reopened_r.manifest.version, CURRENT_SCHEMA_VERSION);
+    assert!(marker_r.exists());
+
+    // 2b) Healthy vCURRENT with pending marker clears marker (L286-288).
+    let dir_ok = TempStoreDir::new("w3c8-pending-retry-ok");
+    let pp_ok = dir_ok.path_str();
+    let _store_ok = CanonStore::open(&pp_ok).await.unwrap();
+    drop(_store_ok);
+    invalidate_canon_store_cache(&pp_ok);
+    let marker_ok = PathBuf::from(db_path(&pp_ok)).join(".canon-backfill-pending");
+    std::fs::write(&marker_ok, b"pending\n").unwrap();
+    let _reopened_ok = CanonStore::open(&pp_ok).await.unwrap();
+    assert!(!marker_ok.exists());
+
+    // 3) L350 / L369 / L371-379 / L396-405 / L414-422.
+    let dir_s = TempStoreDir::new("w3c8-ver-rb");
+    let pp_s = dir_s.path_str();
+    let store_s = CanonStore::open(&pp_s).await.unwrap();
+    assert!(store_s.table_version("w3c8_missing_tbl").await.is_err());
+    assert!(store_s.table_version(CANON_TABLE_ENTITIES).await.is_ok());
+    assert!(store_s
+        .rollback_table_version("w3c8_missing_tbl", 1, "w3c8")
+        .await
+        .is_err());
+
+    let ent_tbl = store_s
+        .db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .unwrap();
+    let ent_batch = entities_batch(&CanonEntity::new("e1", "character", "林", 1)).unwrap();
+    assert!(CanonStore::upsert_batch_with_rollback(
+        &ent_tbl,
+        vec![("missing_col = 'x'".to_string(), ent_batch.clone())],
+        "ver",
+        "w3c8/del",
+        "del",
+        "w3c8/add",
+        "add",
+    )
+    .await
+    .is_err());
+
+    assert!(CanonStore::upsert_one_with_rollback(
+        &ent_tbl,
+        "missing_col = 'x'",
+        ent_batch.clone(),
+        "ver-one",
+        "del",
+        "w3c8/one",
+        "add",
+    )
+    .await
+    .is_err());
+    let bad_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "wrong_col",
+            DataType::Int32,
+            false,
+        )])),
+        vec![Arc::new(Int32Array::from(vec![1]))],
+    )
+    .unwrap();
+    assert!(CanonStore::upsert_one_with_rollback(
+        &ent_tbl,
+        "id = 'e1'",
+        bad_batch.clone(),
+        "ver-one",
+        "del",
+        "w3c8/one",
+        "add",
+    )
+    .await
+    .is_err());
+    assert!(CanonStore::upsert_batch_with_rollback(
+        &ent_tbl,
+        vec![("id = 'e1'".to_string(), bad_batch)],
+        "ver-batch",
+        "w3c8/del",
+        "del",
+        "w3c8/add",
+        "add",
+    )
+    .await
+    .is_err());
+
+    // 4) L558 (empty edge bulk add error), L587 (invalidate_edge query error), L761 (count_rows error).
+    let dir_e = TempStoreDir::new("w3c8-edges");
+    let pp_e = dir_e.path_str();
+    let store_e = CanonStore::open(&pp_e).await.unwrap();
+    let mut extra_fields: Vec<Field> = edges_schema()
+        .fields()
+        .iter()
+        .map(|f| (**f).clone())
+        .collect();
+    extra_fields.push(Field::new("extra_req", DataType::Int32, false));
+    let empty_extra_edges = RecordBatch::new_empty(Arc::new(Schema::new(extra_fields)));
+    store_e.db.drop_table(CANON_TABLE_EDGES, &[]).await.unwrap();
+    store_e
+        .db
+        .create_table(CANON_TABLE_EDGES, vec![empty_extra_edges])
+        .execute()
+        .await
+        .unwrap();
+    let edge = CanonEdge::new("ed1", "s", "t", "REL", EdgeKind::WorldFact);
+    assert!(store_e
+        .upsert_edges(vec![edge])
+        .await
+        .unwrap_err()
+        .contains("edges bulk add"));
+
+    let edge_no_id_no_arch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("created_at", DataType::Int64, true),
+            Field::new("expired_at", DataType::Int64, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(Int64Array::from(vec![Some(1i64)])),
+            Arc::new(Int64Array::from(vec![None::<i64>])),
+            Arc::new(StringArray::from(vec!["{}"])),
+        ],
+    )
+    .unwrap();
+    store_e.db.drop_table(CANON_TABLE_EDGES, &[]).await.unwrap();
+    store_e
+        .db
+        .create_table(CANON_TABLE_EDGES, vec![edge_no_id_no_arch])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store_e
+        .invalidate_edge("ed1", 2)
+        .await
+        .unwrap_err()
+        .contains("query edge"));
+    assert!(store_e
+        .query_edges_paged(&CanonEdgeFilter::default())
+        .await
+        .unwrap_err()
+        .contains("count edges"));
+
+    // 5) L916-925 & L957-960: query_episodes_by_chapter schema and payload cases.
+    let dir_ep = TempStoreDir::new("w3c8-episodes");
+    let pp_ep = dir_ep.path_str();
+    let store_ep = CanonStore::open(&pp_ep).await.unwrap();
+
+    // 5a) id is Int32 -> missing episode id column (L916).
+    let ep_int_id = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("chapter_number", DataType::Int32, false),
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec!["{}"])),
+        ],
+    )
+    .unwrap();
+    store_ep
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    store_ep
+        .db
+        .create_table(CANON_TABLE_EPISODES, vec![ep_int_id])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store_ep
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .unwrap_err()
+        .contains("missing episode id column"));
+
+    // 5b) nullable id with NULL and empty string skipped while valid episode returned (L924-925, L928).
+    let ok_ep = CanonEpisode::new("ep-ok", 1, "sum", "d1");
+    let ok_json = serde_json::to_string(&ok_ep).unwrap();
+    let ep_null_id = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, true),
+            Field::new("chapter_number", DataType::Int32, false),
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![None, Some(""), Some("ep-ok")])),
+            Arc::new(Int32Array::from(vec![1, 1, 1])),
+            Arc::new(BooleanArray::from(vec![
+                Some(false),
+                Some(false),
+                Some(false),
+            ])),
+            Arc::new(StringArray::from(vec!["{}", "{}", ok_json.as_str()])),
+        ],
+    )
+    .unwrap();
+    store_ep
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    store_ep
+        .db
+        .create_table(CANON_TABLE_EPISODES, vec![ep_null_id])
+        .execute()
+        .await
+        .unwrap();
+    let (eps, total) = store_ep
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(eps.len(), 1);
+    assert_eq!(eps[0].id, "ep-ok");
+
+    // 5c) missing `data` column -> phase-2 query episodes error (L958).
+    let ep_no_data = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("chapter_number", DataType::Int32, false),
+            Field::new("archived", DataType::Boolean, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["ep-1"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+        ],
+    )
+    .unwrap();
+    store_ep
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    store_ep
+        .db
+        .create_table(CANON_TABLE_EPISODES, vec![ep_no_data])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store_ep
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .unwrap_err()
+        .contains("query episodes"));
+
+    // 5d) corrupt JSON in `data` -> phase-2 read_episodes error (L960).
+    let ep_bad_json = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("chapter_number", DataType::Int32, false),
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["ep-1"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            Arc::new(StringArray::from(vec!["{bad"])),
+        ],
+    )
+    .unwrap();
+    store_ep
+        .db
+        .drop_table(CANON_TABLE_EPISODES, &[])
+        .await
+        .unwrap();
+    store_ep
+        .db
+        .create_table(CANON_TABLE_EPISODES, vec![ep_bad_json])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store_ep
+        .query_episodes_by_chapter(1, None, None)
+        .await
+        .is_err());
 }

@@ -211,3 +211,209 @@ async fn w3c7_non_dialog_confirm_and_guard_branches() {
     .await
     .is_err());
 }
+
+#[test]
+fn w3c8_normalize_and_resolve_host_path_helpers() {
+    let err_ctrl = normalize_lexical_segments(Path::new("/a/\x07/b"))
+        .expect_err("BEL control char must be rejected");
+    assert!(err_ctrl.contains("control characters"), "{err_ctrl}");
+
+    let base = std::env::temp_dir().join(format!(
+        "nb-sb-w3c8-res-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let host_root = base.join("user-assets");
+    let sub = host_root.join("skill_bundle").join("demo").join("1.0.0");
+    let outside = base.join("outside");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let _guard = DirGuard(base.clone());
+
+    // resolve_host_install_dest_root: empty -> host_root, outside -> Err
+    assert_eq!(
+        resolve_host_install_dest_root(&host_root, "   ").expect("empty resolves to host root"),
+        host_root
+    );
+    let err_outside = resolve_host_install_dest_root(&host_root, &outside.to_string_lossy())
+        .expect_err("outside path must be rejected");
+    assert!(err_outside.contains("must stay inside"), "{err_outside}");
+
+    // resolve_host_installed_subdir: empty, root itself, valid subdir
+    let err_empty_sub =
+        resolve_host_installed_subdir(&host_root, "  ").expect_err("empty installed_dir must fail");
+    assert!(
+        err_empty_sub.contains("must not be empty"),
+        "{err_empty_sub}"
+    );
+
+    let err_root_sub = resolve_host_installed_subdir(&host_root, &host_root.to_string_lossy())
+        .expect_err("host root itself must be rejected as installed_dir");
+    assert!(
+        err_root_sub.contains("must be a package subdirectory"),
+        "{err_root_sub}"
+    );
+
+    assert_eq!(
+        resolve_host_installed_subdir(&host_root, &sub.to_string_lossy())
+            .expect("valid subdir should resolve"),
+        sub
+    );
+
+    #[cfg(unix)]
+    {
+        let sym_sub = host_root.join("sym-escape");
+        std::os::unix::fs::symlink(&outside, &sym_sub).unwrap();
+        let err_sym = resolve_host_install_dest_root(&host_root, &sym_sub.to_string_lossy())
+            .expect_err("symlink dest_root must be rejected");
+        assert!(err_sym.contains("symlink"), "{err_sym}");
+    }
+}
+
+#[tokio::test]
+async fn w3c8_mock_app_commands_locked_unlocked_confirm_keys_and_export() {
+    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let _serial = global_test_serial_async().await;
+    let (app, _data_guard, install_root) = build_mock_app();
+    let handle = app.handle().clone();
+    let ok_confirm = || -> ConfirmFn<'static> { Box::new(|_, _| Box::pin(async { Ok(()) })) };
+    let cancel_confirm = || -> ConfirmFn<'static> {
+        Box::new(|_, _| Box::pin(async { Err("[skill_bundle] cancelled by w3c8".to_string()) }))
+    };
+
+    let src_dir = install_root.join("src-w3c8");
+    fs::create_dir_all(src_dir.join("demo")).unwrap();
+    fs::write(
+        src_dir.join("demo/skill.md"),
+        b"---\nname: demo\ndescription: Demo W3C8 skill\n---\n# Demo\n",
+    )
+    .unwrap();
+    let bundle_path = install_root.join("demo-w3c8.nbskill.zip");
+    let bundle_str = bundle_path.to_string_lossy().into_owned();
+    let src_str = src_dir.to_string_lossy().into_owned();
+    let ua_str = install_root.to_string_lossy().into_owned();
+
+    // 1) Locked rejections for export / verify / list_trusted_publishers
+    {
+        let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+        let err_exp = skill_bundle_export(
+            vec!["demo".to_string()],
+            src_str.clone(),
+            bundle_str.clone(),
+        )
+        .await
+        .expect_err("locked export must fail");
+        assert!(err_exp.contains("[app_lock]"), "{err_exp}");
+
+        let err_ver = skill_bundle_verify(handle.clone(), bundle_str.clone(), None)
+            .await
+            .expect_err("locked verify must fail");
+        assert!(err_ver.contains("[app_lock]"), "{err_ver}");
+
+        let err_list = skill_bundle_list_trusted_publishers(handle.clone(), None)
+            .await
+            .expect_err("locked list_trusted_publishers must fail");
+        assert!(err_list.contains("[app_lock]"), "{err_list}");
+    }
+
+    // 2) Unlocked export / verify / list_trusted_publishers
+    let exported = skill_bundle_export(vec!["demo".to_string()], src_str, bundle_str.clone())
+        .await
+        .expect("unlocked export should succeed");
+    assert_eq!(exported.id, "demo");
+
+    let verified = skill_bundle_verify(handle.clone(), bundle_str.clone(), None)
+        .await
+        .expect("unlocked verify should succeed");
+    assert!(verified.ok);
+    assert_eq!(verified.signature_status, "unsigned");
+
+    let initial_keys = skill_bundle_list_trusted_publishers(handle.clone(), None)
+        .await
+        .expect("unlocked list_trusted_publishers should succeed");
+    assert!(initial_keys.is_empty());
+
+    // 3) Valid unsigned bundle with sidecar: confirm cancel -> Err, confirm ok -> imported
+    let err_cancel = skill_bundle_import_with_confirm(
+        handle.clone(),
+        bundle_str.clone(),
+        ua_str.clone(),
+        true,
+        cancel_confirm(),
+    )
+    .await
+    .expect_err("cancel on unsigned bundle must abort import");
+    assert!(err_cancel.contains("cancelled"), "{err_cancel}");
+
+    let imported =
+        skill_bundle_import_with_confirm(handle.clone(), bundle_str, ua_str, true, ok_confirm())
+            .await
+            .expect("approved unsigned import should succeed");
+    assert_eq!(imported.signature_status, "unsigned");
+    assert_eq!(imported.trust_level, "untrusted");
+
+    // 4) Valid Ed25519 pubkey add & revoke with confirm
+    let kp = Ed25519KeyPair::from_seed_unchecked(&[23u8; 32]).expect("ed25519 seed");
+    let pk_b64 = BASE64_STANDARD.encode(kp.public_key().as_ref());
+    let added = skill_bundle_add_trusted_publisher_with_confirm(
+        handle.clone(),
+        "pub-w3c8".to_string(),
+        "key-1".to_string(),
+        pk_b64,
+        true,
+        ok_confirm(),
+    )
+    .await
+    .expect("add valid ed25519 pubkey should succeed");
+    assert!(added
+        .iter()
+        .any(|k| k.publisher_id == "pub-w3c8" && k.key_id == "key-1" && !k.revoked));
+
+    let revoked = skill_bundle_revoke_trusted_publisher_with_confirm(
+        handle.clone(),
+        "pub-w3c8".to_string(),
+        "key-1".to_string(),
+        true,
+        ok_confirm(),
+    )
+    .await
+    .expect("revoke existing pubkey should succeed");
+    assert!(revoked
+        .iter()
+        .any(|k| k.publisher_id == "pub-w3c8" && k.key_id == "key-1" && k.revoked));
+
+    // 5) mark_reviewed & export_declarative_skill_md
+    let reviewed = skill_bundle_mark_reviewed(
+        handle.clone(),
+        imported.installed_dir.clone(),
+        true,
+        true,
+        Some("reviewed by w3c8".to_string()),
+    )
+    .await
+    .expect("mark_reviewed should succeed");
+    assert_eq!(reviewed.trust_level, "reviewed");
+
+    let decl_dest = std::env::temp_dir().join(format!(
+        "nb-decl-w3c8-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&decl_dest).unwrap();
+    let _decl_guard = DirGuard(decl_dest.clone());
+    crate::fs_scope::grant_dir_subtree(&decl_dest).expect("grant decl_dest");
+
+    let decl_res = skill_bundle_export_declarative_skill_md(
+        handle,
+        imported.installed_dir,
+        decl_dest.to_string_lossy().into_owned(),
+        None,
+        Some(true),
+    )
+    .await
+    .expect("export_declarative_skill_md should succeed");
+    assert!(decl_res.declarative_only);
+    assert_eq!(decl_res.trust_level, "reviewed");
+}

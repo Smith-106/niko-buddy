@@ -172,3 +172,46 @@ fn w3c7_os_vault_set_probe_when_store_available() {
         }
     }
 }
+
+#[test]
+fn w3c8_os_vault_headless_probe_exercises_entry_ops() {
+    struct VaultProbeDeleteGuard {
+        account: String,
+    }
+
+    impl Drop for VaultProbeDeleteGuard {
+        fn drop(&mut self) {
+            let _ = OsVault.delete(VAULT_SERVICE, &self.account);
+        }
+    }
+
+    if keyring::Entry::store_status().is_err() {
+        let vault = OsVault;
+        let account = format!("niko-buddy:w3c8-probe-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = VaultProbeDeleteGuard {
+            account: account.clone(),
+        };
+        let dummy = "w3c8-dummy-vault-probe-not-a-secret";
+
+        let set_err = vault
+            .set(VAULT_SERVICE, &account, dummy)
+            .expect_err("headless OS vault set must fail safely");
+        assert!(set_err.starts_with("[credential_vault] "), "{set_err}");
+        assert!(!set_err.contains(dummy), "{set_err}");
+        assert!(!set_err.contains(&account), "{set_err}");
+
+        let get_err = vault
+            .get(VAULT_SERVICE, &account)
+            .expect_err("headless OS vault get must fail safely");
+        assert!(get_err.starts_with("[credential_vault] "), "{get_err}");
+        assert!(!get_err.contains(dummy), "{get_err}");
+        assert!(!get_err.contains(&account), "{get_err}");
+
+        let del_err = vault
+            .delete(VAULT_SERVICE, &account)
+            .expect_err("headless OS vault delete must fail safely");
+        assert!(del_err.starts_with("[credential_vault] "), "{del_err}");
+        assert!(!del_err.contains(dummy), "{del_err}");
+        assert!(!del_err.contains(&account), "{del_err}");
+    }
+}

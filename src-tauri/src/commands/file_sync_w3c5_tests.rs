@@ -725,3 +725,257 @@ fn w3c7_unix_handle_changed_paths_surfaces_eloop_errors() {
     .expect_err("symlink loop must fail enqueue_paths");
     assert!(err_enq.contains("metadata failed for"), "{err_enq}");
 }
+
+#[test]
+fn w3c8_handle_watcher_event_sync_channel_ok_err_and_overflow() {
+    let root = PathBuf::from("/tmp/nb-w3c8-root");
+    let p1 = root.join("QM/ch01.md");
+    let p2 = root.join("QM/ch02.md");
+    let overflow = AtomicBool::new(false);
+    let (tx, rx) = mpsc::sync_channel::<PathBuf>(1);
+
+    // Ok (fits): single path enqueued, overflow stays false.
+    handle_watcher_event(
+        Ok(notify::Event::new(notify::EventKind::Any).add_path(p1.clone())),
+        &tx,
+        &root,
+        &overflow,
+    );
+    assert!(!overflow.load(Ordering::Relaxed));
+    assert_eq!(rx.try_recv().ok(), Some(p1.clone()));
+
+    // Ok (overflow): second unique path overflows capacity-1 channel.
+    handle_watcher_event(
+        Ok(notify::Event::new(notify::EventKind::Any)
+            .add_path(p1.clone())
+            .add_path(p2)),
+        &tx,
+        &root,
+        &overflow,
+    );
+    assert!(overflow.load(Ordering::Relaxed));
+    assert_eq!(rx.try_recv().ok(), Some(p1.clone()));
+    assert!(rx.try_recv().is_err());
+
+    // Err (fits): root_for_error enqueued, overflow stays false.
+    overflow.store(false, Ordering::Relaxed);
+    handle_watcher_event(
+        Err(notify::Error::generic("watch boom")),
+        &tx,
+        &root,
+        &overflow,
+    );
+    assert!(!overflow.load(Ordering::Relaxed));
+    assert_eq!(rx.try_recv().ok(), Some(root.clone()));
+
+    // Err (overflow): pre-fill channel so error rescan signal sets overflow.
+    tx.try_send(p1).expect("fill channel");
+    handle_watcher_event(
+        Err(notify::Error::generic("watch overflow")),
+        &tx,
+        &root,
+        &overflow,
+    );
+    assert!(overflow.load(Ordering::Relaxed));
+}
+
+#[test]
+fn w3c8_worker_loop_rescan_200_and_process_queue_on_queue_branches() {
+    let _serial = global_test_serial();
+    let _wgen = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDirGuard::new("w3c8-queue");
+    let root = tmp.0.join("worker");
+    fs::create_dir_all(root.join("QM")).unwrap();
+    fs::create_dir_all(root.join(".niko-buddy")).unwrap();
+    fs::write(root.join("QM/w.md"), b"worker").unwrap();
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+    let active_gen = WATCHER_GENERATION.load(Ordering::SeqCst);
+
+    // 1) run_file_watcher_worker_loop with rescan_on=true, rescan_ms=200 (receives path,
+    //    hits debounce and rescan timeout, then exits cleanly on disconnect).
+    //    Note: rescan_ms=0 never polls Disconnected (file_sync.rs L242-244), so 200ms is used.
+    let (tx, rx) = mpsc::sync_channel::<PathBuf>(8);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let root_loop = root.clone();
+    let handle_loop = app.handle().clone();
+    let worker = std::thread::spawn(move || {
+        run_file_watcher_worker_loop(
+            rx,
+            overflow,
+            handle_loop,
+            root_loop,
+            "p-w3c8".to_string(),
+            SourceWatchConfig::default(),
+            active_gen,
+            Duration::from_millis(15),
+            200,
+            true,
+        );
+    });
+    tx.send(root.join("QM/w.md")).unwrap();
+    std::thread::sleep(Duration::from_millis(260));
+    drop(tx);
+    worker.join().expect("rescan_ms=200 worker exits cleanly");
+    assert!(read_snapshot(&root).unwrap().files.contains_key("QM/w.md"));
+
+    // 2) maybe_periodic_rescan error branch (L657): snapshot path is a directory.
+    let rescan_err_root = tmp.0.join("rescan-err");
+    fs::create_dir_all(rescan_err_root.join(SNAPSHOT_FILE)).unwrap();
+    let mut last_rescan = 0i64;
+    maybe_periodic_rescan(
+        app.handle(),
+        &rescan_err_root,
+        "p-rescan-err",
+        &SourceWatchConfig::default(),
+        active_gen,
+        &mut last_rescan,
+        0,
+        true,
+    );
+    assert!(last_rescan > 0);
+
+    // 3) process_queue_with_final_queue L1088-1092:
+    //    on_queue bumps updated_at AND sets needs_rerun=true while status stays Processing.
+    let stale_root = tmp.0.join("pq-stale-rerun");
+    fs::create_dir_all(stale_root.join("QM")).unwrap();
+    fs::create_dir_all(stale_root.join(".niko-buddy")).unwrap();
+    fs::write(stale_root.join("QM/stale.md"), b"stale").unwrap();
+    write_queue(
+        &stale_root,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t-stale", "p-s", "QM/stale.md")],
+        },
+    )
+    .unwrap();
+    let stale_clone = stale_root.clone();
+    let mut bumped = false;
+    let (_, q_stale) = process_queue_with_final_queue(
+        &stale_root,
+        "p-s",
+        &mut |_| {
+            if !bumped {
+                bumped = true;
+                let mut q = read_queue(&stale_clone).unwrap();
+                if let Some(t) = q.tasks.iter_mut().find(|t| t.id == "t-stale") {
+                    t.needs_rerun = true;
+                    t.updated_at = t.updated_at.saturating_add(1);
+                }
+                let _ = write_queue(&stale_clone, &q);
+            }
+        },
+        &mut |_| {},
+    )
+    .expect("stale needs_rerun requeues and completes");
+    assert!(bumped);
+    assert!(q_stale.tasks.is_empty());
+
+    // 4) process_queue_with_final_queue L1105-1107:
+    //    on_queue sets needs_rerun=true keeping status=Processing and identical updated_at.
+    let rerun_root = tmp.0.join("pq-rerun");
+    fs::create_dir_all(rerun_root.join("QM")).unwrap();
+    fs::create_dir_all(rerun_root.join(".niko-buddy")).unwrap();
+    fs::write(rerun_root.join("QM/rerun.md"), b"rerun").unwrap();
+    write_queue(
+        &rerun_root,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t-rerun", "p-r", "QM/rerun.md")],
+        },
+    )
+    .unwrap();
+    let rerun_clone = rerun_root.clone();
+    let mut marked = false;
+    let (_, q_rerun) = process_queue_with_final_queue(
+        &rerun_root,
+        "p-r",
+        &mut |_| {
+            if !marked {
+                marked = true;
+                let mut q = read_queue(&rerun_clone).unwrap();
+                if let Some(t) = q.tasks.iter_mut().find(|t| t.id == "t-rerun") {
+                    t.needs_rerun = true;
+                }
+                let _ = write_queue(&rerun_clone, &q);
+            }
+        },
+        &mut |_| {},
+    )
+    .expect("needs_rerun requeues and completes");
+    assert!(marked);
+    assert!(q_rerun.tasks.is_empty());
+
+    // 5) process_queue_with_final_queue L1113-1117:
+    //    NUL byte in task path triggers resolve_task_meta_reuse_or_hash Err -> Failed.
+    let err_root = tmp.0.join("pq-meta-err");
+    fs::create_dir_all(err_root.join(".niko-buddy")).unwrap();
+    write_queue(
+        &err_root,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("t-err", "p-e", "bad\0rel.md")],
+        },
+    )
+    .unwrap();
+    let (_, q_err) = process_queue_with_final_queue(&err_root, "p-e", &mut |_| {}, &mut |_| {})
+        .expect("meta error records Failed task");
+    assert_eq!(q_err.tasks.len(), 1);
+    assert_eq!(q_err.tasks[0].status, FileChangeStatus::Failed);
+    assert_eq!(q_err.tasks[0].retry_count, 1);
+    assert!(q_err.tasks[0].error.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_worker_loop_eloop_logs_change_handling_error() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let _wgen = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDirGuard::new("w3c8-eloop-loop");
+    let root = tmp.0.clone();
+    fs::create_dir_all(root.join("QM")).expect("mkdir QM");
+    fs::create_dir_all(root.join(".niko-buddy")).expect("mkdir .niko-buddy");
+    let loop_a = root.join("QM/loop_a.md");
+    let loop_b = root.join("QM/loop_b.md");
+    symlink(&loop_b, &loop_a).expect("symlink loop_a");
+    symlink(&loop_a, &loop_b).expect("symlink loop_b");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+    let active_gen = WATCHER_GENERATION.load(Ordering::SeqCst);
+
+    // L274: symlink loop fails handle_changed_paths inside worker loop debounce arm.
+    let (tx, rx) = mpsc::sync_channel::<PathBuf>(4);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let root_loop = root.clone();
+    let handle_loop = app.handle().clone();
+    let worker = std::thread::spawn(move || {
+        run_file_watcher_worker_loop(
+            rx,
+            overflow,
+            handle_loop,
+            root_loop,
+            "p-eloop-loop".to_string(),
+            SourceWatchConfig::default(),
+            active_gen,
+            Duration::from_millis(10),
+            5000,
+            false,
+        );
+    });
+    tx.send(loop_a).expect("send loop_a");
+    std::thread::sleep(Duration::from_millis(50));
+    drop(tx);
+    worker.join().expect("eloop worker exits cleanly");
+}

@@ -146,6 +146,104 @@ mod unix_w3c5 {
         assert!(err.contains("Failed to start"), "got: {err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn w3c8_unix_spawn_and_ensure_slot_connected_with_mock_agy() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        struct StopOnDrop<'a>(&'a AntigravityAcpState);
+        impl Drop for StopOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.stop_sync();
+            }
+        }
+
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let _r_path = RestoreEnv {
+            key: "PATH",
+            prev: std::env::var_os("PATH"),
+        };
+        let _r_home = RestoreEnv {
+            key: "HOME",
+            prev: std::env::var_os("HOME"),
+        };
+        let _r_up = RestoreEnv {
+            key: "USERPROFILE",
+            prev: std::env::var_os("USERPROFILE"),
+        };
+
+        let tmp = TempDir(std::env::temp_dir().join(format!(
+            "nb-acp-sess-w3c8-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        )));
+        std::fs::create_dir_all(&tmp.0).expect("mkdir");
+        let mock_agy = tmp.0.join("agy");
+        std::fs::write(
+            &mock_agy,
+            "#!/bin/sh\n\
+             if IFS= read -r line; then\n\
+               req_id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+               [ -n \"$req_id\" ] || req_id=1\n\
+               printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":false},\"authMethods\":[]}}\\n' \"$req_id\"\n\
+             fi\n\
+             exec sleep 5\n",
+        )
+        .expect("write mock agy");
+        std::fs::set_permissions(&mock_agy, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+
+        let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+        std::env::set_var(
+            "PATH",
+            format!("{}:{}", tmp.0.display(), min_path.to_string_lossy()),
+        );
+        std::env::set_var("HOME", &tmp.0);
+        std::env::set_var("USERPROFILE", &tmp.0);
+
+        let state = AntigravityAcpState::default();
+        let _stop = StopOnDrop(&state);
+        let target = AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new())));
+
+        // Cover spawn_and_initialize_slot_connection (L236-245).
+        spawn_and_initialize_slot_connection(&target, &state, AcpRoleSlot::Writer, &tmp.0, false)
+            .await
+            .expect("spawn_and_initialize_slot_connection ok");
+        assert!(state
+            .slot_container(AcpRoleSlot::Writer)
+            .conn
+            .lock()
+            .await
+            .is_some());
+
+        // Cover ensure_slot_connected_for_session deriving config from Writer (L396-404).
+        let tmp_str = tmp.0.to_string_lossy().into_owned();
+        ensure_slot_connected_for_session(&target, &state, AcpRoleSlot::Reviewer, &tmp_str)
+            .await
+            .expect("ensure_slot_connected_for_session ok");
+        assert!(state
+            .slot_container(AcpRoleSlot::Reviewer)
+            .conn
+            .lock()
+            .await
+            .is_some());
+
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            disconnect_slot_container(state.slot_container(AcpRoleSlot::Reviewer), None, true),
+        )
+        .await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            disconnect_slot_container(state.slot_container(AcpRoleSlot::Writer), None, true),
+        )
+        .await;
+    }
 }
 
 #[tokio::test]

@@ -708,9 +708,12 @@ async fn spawn_proxy_process_with_launcher(
     }
 }
 
-async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
-    let (launcher, extra_args) = find_proxy_launcher().await?;
-    let path_env = child_path_env().await;
+async fn spawn_proxy_process_with_launcher_res(
+    port: u16,
+    launcher_res: Result<(std::path::PathBuf, Vec<String>), String>,
+    path_env: Option<String>,
+) -> Result<Child, String> {
+    let (launcher, extra_args) = launcher_res?;
     // 将同步工作区目录创建与本地 shell rc / auth.json 读取移入 blocking 线程池。
     let (workspace, auth_env) =
         crate::panic_guard::run_guarded_blocking("cursor_proxy_prepare_env", || {
@@ -722,6 +725,12 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
 
     spawn_proxy_process_with_launcher(launcher, extra_args, port, workspace, auth_env, path_env)
         .await
+}
+
+async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
+    let launcher_res = find_proxy_launcher().await;
+    let path_env = child_path_env().await;
+    spawn_proxy_process_with_launcher_res(port, launcher_res, path_env).await
 }
 
 async fn stop_managed_child(state: &CursorProxyState) {

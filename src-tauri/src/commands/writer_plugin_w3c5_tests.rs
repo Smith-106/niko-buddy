@@ -320,6 +320,19 @@ mod unix_tests {
         am.set_mode(&proj_ro_agents.join(".agents"), 0o555).unwrap();
         assert!(sync_project_in(&home, &proj_ro_agents.to_string_lossy(), false).is_err());
     }
+
+    #[test]
+    fn w3c8_unix_is_plugin_bundle_up_to_date_rejects_symlink_ancestor() {
+        let tmp = TempDirGuard::new("w3c8-sym-uptodate");
+        let root = tmp.0.join("root");
+        let outside = tmp.0.join("outside");
+        fs::create_dir_all(&root).expect("mkdir root");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        let sym_dir = root.join("sym-plugin");
+        std::os::unix::fs::symlink(&outside, &sym_dir).expect("symlink plugin dir");
+        // L321-323: symlink ancestor makes is_plugin_bundle_up_to_date return false.
+        assert!(!is_plugin_bundle_up_to_date(&root, &sym_dir, None));
+    }
 }
 
 #[test]
@@ -414,4 +427,128 @@ fn w3c7_unix_write_plugin_bundle_unreadable_agents_dir() {
         res.is_ok(),
         "unreadable legacy agents dir should be ignored: {res:?}"
     );
+}
+
+#[test]
+fn w3c8_writer_plugin_fs_bundle_json_marker_and_utf8_edges() {
+    let tmp = TempDirGuard::new("w3c8-edges");
+    let home = tmp.0.join("home");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&home).expect("mkdir home");
+    fs::create_dir_all(&proj).expect("mkdir proj");
+
+    // L199-203: read_regular_file_if_present rejects directory.
+    let sub_dir = proj.join("subdir");
+    fs::create_dir_all(&sub_dir).expect("mkdir subdir");
+    let err_dir = read_regular_file_if_present(&proj, &sub_dir)
+        .expect_err("directory must fail read_regular_file_if_present");
+    assert!(err_dir.contains("non-file"), "{err_dir}");
+
+    // L229-232: write_managed_file fails when parent path is a regular file.
+    let parent_file = proj.join("file-parent");
+    fs::write(&parent_file, b"blocker").expect("write parent_file");
+    let mut written = Vec::new();
+    let mut unchanged = Vec::new();
+    let err_parent = write_managed_file(
+        &proj,
+        &parent_file.join("child.md"),
+        b"data",
+        &mut written,
+        &mut unchanged,
+    )
+    .expect_err("file parent must fail write_managed_file");
+    assert!(
+        err_parent.contains("Failed to create directory"),
+        "{err_parent}"
+    );
+
+    // L256-259: write_plugin_bundle fails when target plugin_dir is a regular file.
+    let err_bundle = write_plugin_bundle(&proj, &parent_file, None, &mut written, &mut unchanged)
+        .expect_err("file plugin_dir must fail write_plugin_bundle");
+    assert!(
+        err_bundle.contains("Failed to create plugin directory"),
+        "{err_bundle}"
+    );
+
+    // L321-343: is_plugin_bundle_up_to_date false on legacy file and content mismatch, true when fresh.
+    let plugin_dir = tmp.0.join("plugin-check");
+    write_plugin_bundle(&tmp.0, &plugin_dir, None, &mut written, &mut unchanged)
+        .expect("write clean bundle");
+    assert!(is_plugin_bundle_up_to_date(&tmp.0, &plugin_dir, None));
+
+    let legacy_rel = LEGACY_AGENT_PLAYBOOK_PATHS[0];
+    let mut legacy_path = plugin_dir.clone();
+    for seg in legacy_rel.split('/') {
+        legacy_path.push(seg);
+    }
+    fs::create_dir_all(legacy_path.parent().expect("legacy parent")).expect("mkdir legacy");
+    fs::write(&legacy_path, b"stale legacy").expect("write legacy");
+    assert!(!is_plugin_bundle_up_to_date(&tmp.0, &plugin_dir, None));
+    fs::remove_file(&legacy_path).expect("remove legacy");
+
+    let manifest_path = plugin_dir.join("plugin.json");
+    let orig_manifest = fs::read(&manifest_path).expect("read manifest");
+    fs::write(&manifest_path, b"{}").expect("tamper manifest");
+    assert!(!is_plugin_bundle_up_to_date(&tmp.0, &plugin_dir, None));
+    fs::write(&manifest_path, orig_manifest).expect("restore manifest");
+    assert!(is_plugin_bundle_up_to_date(&tmp.0, &plugin_dir, None));
+
+    // L361-371: merge_project_plugins_json rejects bad JSON, non-object root, and non-array entries.
+    let err_bad_json =
+        merge_project_plugins_json(Some("{not-json")).expect_err("bad json must fail");
+    assert!(err_bad_json.contains("malformed JSON"), "{err_bad_json}");
+    let err_non_obj = merge_project_plugins_json(Some("[]")).expect_err("array root must fail");
+    assert!(err_non_obj.contains("JSON object"), "{err_non_obj}");
+    let err_non_arr = merge_project_plugins_json(Some(r#"{"entries":"oops"}"#))
+        .expect_err("non-array entries must fail");
+    assert!(err_non_arr.contains("JSON array"), "{err_non_arr}");
+
+    // L418-434: inspect_marker_block detects duplicate, mismatched, and reversed markers.
+    let dup = format!("{MARKER_START}\n{MARKER_START}\n{MARKER_END}");
+    assert!(matches!(
+        inspect_marker_block(&dup, "AGENTS.md"),
+        MarkerInspect::Malformed(msg) if msg.contains("duplicate")
+    ));
+    let only_start = format!("{MARKER_START}\nbody");
+    assert!(matches!(
+        inspect_marker_block(&only_start, "AGENTS.md"),
+        MarkerInspect::Malformed(msg) if msg.contains("mismatched")
+    ));
+    let only_end = format!("body\n{MARKER_END}");
+    assert!(matches!(
+        inspect_marker_block(&only_end, "AGENTS.md"),
+        MarkerInspect::Malformed(msg) if msg.contains("mismatched")
+    ));
+    let reversed = format!("{MARKER_END}\n{MARKER_START}");
+    assert!(matches!(
+        inspect_marker_block(&reversed, "AGENTS.md"),
+        MarkerInspect::Malformed(msg) if msg.contains("reversed")
+    ));
+
+    // L643-678: sync_project_in rejects non-UTF-8 plugins.json, AGENTS.md, and CLAUDE.md.
+    let p1 = tmp.0.join("utf8-plugins");
+    fs::create_dir_all(p1.join(".agents")).expect("mkdir .agents");
+    fs::write(p1.join(".agents/plugins.json"), [0xff, 0xfe]).expect("write bad plugins.json");
+    let err_u1 = sync_project_in(&home, &p1.to_string_lossy(), false)
+        .expect_err("non-utf8 plugins.json must fail");
+    assert!(err_u1.contains("not valid UTF-8"), "{err_u1}");
+
+    let p2 = tmp.0.join("utf8-agents");
+    fs::create_dir_all(&p2).expect("mkdir p2");
+    fs::write(p2.join("AGENTS.md"), [0xff, 0xfe]).expect("write bad AGENTS.md");
+    let err_u2 = sync_project_in(&home, &p2.to_string_lossy(), false)
+        .expect_err("non-utf8 AGENTS.md must fail");
+    assert!(err_u2.contains("not valid UTF-8"), "{err_u2}");
+
+    let p3 = tmp.0.join("utf8-claude");
+    fs::create_dir_all(&p3).expect("mkdir p3");
+    fs::write(p3.join("CLAUDE.md"), [0xff, 0xfe]).expect("write bad CLAUDE.md");
+    let err_u3 = sync_project_in(&home, &p3.to_string_lossy(), true)
+        .expect_err("non-utf8 CLAUDE.md must fail when include_claude_md=true");
+    assert!(err_u3.contains("not valid UTF-8"), "{err_u3}");
+
+    // With include_claude_md=false, non-UTF-8 CLAUDE.md is ignored (L677-678).
+    let ok_skip_claude = sync_project_in(&home, &p3.to_string_lossy(), false)
+        .expect("include_claude_md=false skips CLAUDE.md");
+    assert!(!ok_skip_claude.include_claude_md);
 }

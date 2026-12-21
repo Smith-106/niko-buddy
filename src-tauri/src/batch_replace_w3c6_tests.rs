@@ -118,3 +118,157 @@ fn w3c7_unix_apply_and_projection_reject_symlink_ancestors() {
         .expect_err("symlinked projection status ancestor must fail");
     assert!(!err3.is_empty());
 }
+
+#[test]
+fn w3c8_apply_inner_rollback_clean_and_partial_and_projection_edges() {
+    let noop_gate = |_path: &Path, _actor: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+    let rule = ReplaceRule {
+        find: "alpha".to_string(),
+        replace: "omega".to_string(),
+        case_sensitive: false,
+    };
+
+    // L162-167: multi-byte Unicode case-fold expansion hits char-boundary guard safely.
+    let (unchanged, hits0) = replace_literal(
+        "İa",
+        &ReplaceRule {
+            find: "a".to_string(),
+            replace: "X".to_string(),
+            case_sensitive: false,
+        },
+    );
+    assert_eq!(unchanged, "İa");
+    assert_eq!(hits0, 0);
+
+    // L398-404: injected commit failure on c2 cleanly restores c1.
+    let tmp1 = TempRoot::new("w3c8-rollback-clean");
+    let c1_1 = tmp1.0.join("book/c1.md");
+    let c2_1 = tmp1.0.join("book/c2.md");
+    std::fs::write(&c1_1, "alpha one\n").expect("seed c1");
+    std::fs::write(&c2_1, "alpha two\n").expect("seed c2");
+    let fail_c2_clean = |canonical: &Path, rewritten: &str| -> Result<(), String> {
+        if canonical == c2_1 {
+            Err("injected c2 failure".to_string())
+        } else {
+            commit_batch_file(canonical, rewritten)
+        }
+    };
+    let err_clean = batch_replace_apply_inner(
+        &tmp1.0,
+        &["book/c1.md".to_string(), "book/c2.md".to_string()],
+        &rule,
+        GateActor::User,
+        &noop_gate,
+        &fail_c2_clean,
+    )
+    .expect_err("commit failure must roll back");
+    match err_clean {
+        BatchReplaceError::RolledBack(msg) => assert!(msg.contains("1 file(s) restored"), "{msg}"),
+        other => panic!("expected RolledBack, got {other:?}"),
+    }
+    assert_eq!(std::fs::read_to_string(&c1_1).unwrap(), "alpha one\n");
+    assert_eq!(std::fs::read_to_string(&c2_1).unwrap(), "alpha two\n");
+
+    // L405-409: removing backups before injected c2 failure yields PARTIAL ROLLBACK FAILURE.
+    let tmp2 = TempRoot::new("w3c8-rollback-partial");
+    let c1_2 = tmp2.0.join("book/c1.md");
+    let c2_2 = tmp2.0.join("book/c2.md");
+    let drafts_dir = tmp2
+        .0
+        .join(DRAFTS_ROOT.replace('/', std::path::MAIN_SEPARATOR_STR));
+    std::fs::write(&c1_2, "alpha one\n").expect("seed c1");
+    std::fs::write(&c2_2, "alpha two\n").expect("seed c2");
+    let fail_c2_partial = |canonical: &Path, rewritten: &str| -> Result<(), String> {
+        if canonical == c2_2 {
+            let _ = std::fs::remove_dir_all(&drafts_dir);
+            Err("injected c2 partial".to_string())
+        } else {
+            commit_batch_file(canonical, rewritten)
+        }
+    };
+    let err_partial = batch_replace_apply_inner(
+        &tmp2.0,
+        &["book/c1.md".to_string(), "book/c2.md".to_string()],
+        &rule,
+        GateActor::User,
+        &noop_gate,
+        &fail_c2_partial,
+    )
+    .expect_err("missing backup during rollback must report partial failure");
+    match err_partial {
+        BatchReplaceError::RolledBack(msg) => {
+            assert!(msg.contains("PARTIAL ROLLBACK FAILURE"), "{msg}")
+        }
+        other => panic!("expected RolledBack, got {other:?}"),
+    }
+
+    // L468-486: mark_projection_status corrupt JSON, non-object JSON, and directory read error.
+    let status_path = tmp1
+        .0
+        .join(PROJECTION_STATUS_FILE.replace('/', std::path::MAIN_SEPARATOR_STR));
+    std::fs::create_dir_all(status_path.parent().unwrap()).expect("mkdir .novel");
+    std::fs::write(&status_path, "{not-json").expect("write corrupt json");
+    let err_corrupt =
+        mark_projection_status(&tmp1.0, 1, 1).expect_err("corrupt status json must fail");
+    assert!(
+        err_corrupt.contains("corrupt projection status json"),
+        "{err_corrupt}"
+    );
+
+    std::fs::write(&status_path, "[1, 2, 3]").expect("write array json");
+    let err_non_obj =
+        mark_projection_status(&tmp1.0, 2, 1).expect_err("non-object status json must fail");
+    assert!(err_non_obj.contains("not a JSON object"), "{err_non_obj}");
+
+    let tmp3 = TempRoot::new("w3c8-status-dir");
+    let status_dir = tmp3
+        .0
+        .join(PROJECTION_STATUS_FILE.replace('/', std::path::MAIN_SEPARATOR_STR));
+    std::fs::create_dir_all(&status_dir).expect("mkdir status dir");
+    let err_dir = mark_projection_status(&tmp3.0, 3, 1).expect_err("dir status must fail read");
+    assert!(err_dir.contains("read projection status"), "{err_dir}");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_symlink_target_and_projection_status_rejected() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempRoot::new("w3c8-unix-sym-files");
+    let real_md = tmp.0.join("book/real.md");
+    std::fs::write(&real_md, "alpha\n").expect("seed real.md");
+    let link_md = tmp.0.join("book/link.md");
+    symlink(&real_md, &link_md).expect("symlink link.md");
+
+    let noop_gate = |_path: &Path, _actor: GateActor| -> Result<(), BatchReplaceError> { Ok(()) };
+    let rule = ReplaceRule {
+        find: "alpha".to_string(),
+        replace: "omega".to_string(),
+        case_sensitive: false,
+    };
+
+    // L343-348: apply refuses symlink target file.
+    let err_apply = batch_replace_apply_inner(
+        &tmp.0,
+        &["book/link.md".to_string()],
+        &rule,
+        GateActor::User,
+        &noop_gate,
+        &commit_batch_file,
+    )
+    .expect_err("symlink target file must be rejected");
+    assert!(
+        matches!(err_apply, BatchReplaceError::InvalidTarget(_)),
+        "{err_apply:?}"
+    );
+
+    // L459-464: mark_projection_status refuses symlink file.
+    let status_path = tmp
+        .0
+        .join(PROJECTION_STATUS_FILE.replace('/', std::path::MAIN_SEPARATOR_STR));
+    std::fs::create_dir_all(status_path.parent().unwrap()).expect("mkdir .novel");
+    symlink(&real_md, &status_path).expect("symlink projection-status.json");
+    let err_status =
+        mark_projection_status(&tmp.0, 99, 1).expect_err("symlink projection status must fail");
+    assert!(err_status.contains("symlink"), "{err_status}");
+}

@@ -529,3 +529,284 @@ async fn w3c7_unix_push_pull_stage_and_copy_dir_symlink_guards() {
         );
     }
 }
+
+#[tokio::test]
+async fn w3c8_push_control_char_put_callback_rm_manifest_pull_dirs_and_journal() {
+    let tmp = TempDirGuard::new("w3c8-core");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(proj.join(".novel")).unwrap();
+
+    // 1) artifact_path containing '\n' rejected (L503-511)
+    let noop = NoopTarget::new();
+    let bad_path = proj.join("bad\nartifact.zip");
+    let err_ctrl = push_impl(&noop, &proj, &bad_path, "dev1", "20261221-030001")
+        .await
+        .expect_err("control char in artifact_path must fail");
+    assert!(err_ctrl.contains("control characters"), "{err_ctrl}");
+
+    // 2) SyncTarget::put callback removes staged manifest.json -> L668-671 fails cleanly
+    struct RemoveManifestOnPut(PathBuf);
+    impl SyncTarget for RemoveManifestOnPut {
+        async fn list(&self, _path: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        async fn get(&self, _path: &str) -> Result<Vec<u8>, String> {
+            Err("unexpected get".to_string())
+        }
+        async fn put(&self, _path: &str, _bytes: &[u8]) -> Result<(), String> {
+            if let Ok(entries) = fs::read_dir(&self.0) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with(".sync-staging-") {
+                        let _ = fs::remove_file(entry.path().join(REMOTE_MANIFEST_FILE));
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+    let art = tmp.0.join("rm-manifest.zip");
+    fs::write(&art, b"payload-for-manifest-delete").unwrap();
+    let rm_target = RemoveManifestOnPut(proj.clone());
+    let err_rm_m = push_impl(&rm_target, &proj, &art, "dev1", "20261221-030002")
+        .await
+        .expect_err("deleted staged manifest must fail push");
+    assert!(
+        err_rm_m.contains("read staged manifest failed"),
+        "{err_rm_m}"
+    );
+
+    // 3) file/stage path conflict on stage_verified_pull_blocks_dyn (L853)
+    let file_as_stage = tmp.0.join("stage-is-file");
+    fs::write(&file_as_stage, b"not-a-dir").unwrap();
+    let empty_manifest = archive::ArchiveManifest {
+        schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+        id: "d1".to_string(),
+        version: "0.0.0-test".to_string(),
+        created_at: "2026-12-21T00:00:00Z".to_string(),
+        blocks: vec![],
+        content_digest: "d1".to_string(),
+    };
+    let err_stage_file =
+        stage_verified_pull_blocks_dyn(&noop, &file_as_stage, "book/rev-1", &empty_manifest)
+            .await
+            .expect_err("file blocking pull staging must fail");
+    assert!(
+        err_stage_file.contains("create pull staging failed"),
+        "{err_stage_file}"
+    );
+
+    // 4) .novel/snapshots is a regular file -> prepare_pull_commit_dir fails (L906-907)
+    let snap_file_proj = tmp.0.join("snap-file-proj");
+    fs::create_dir_all(snap_file_proj.join(".novel")).unwrap();
+    fs::write(snap_file_proj.join(".novel/snapshots"), b"blocker").unwrap();
+    let empty_stage = tmp.0.join("empty-stage");
+    fs::create_dir_all(&empty_stage).unwrap();
+    let manifest_bytes = serde_json::to_vec(&empty_manifest).unwrap();
+    let snap_target = snap_file_proj.join(".novel/snapshots/remote-book-rev-1");
+    let snap_manifest = snap_target.join(REMOTE_MANIFEST_FILE);
+    let ctx_snap_file = PullCommitCtx {
+        project_path: &snap_file_proj,
+        remote_staging: &empty_stage,
+        manifest_id: "book",
+        remote_revision: 1,
+        manifest: &empty_manifest,
+        manifest_bytes: &manifest_bytes,
+        device_id: "dev1",
+        timestamp: "20261221-030003",
+        base_rev: None,
+        base_content_hash: None,
+        elapsed_ms: 1,
+    };
+    let err_snap_file =
+        prepare_pull_commit_dir(&ctx_snap_file, &snap_target, &snap_manifest, "snapshot")
+            .expect_err("file .novel/snapshots must fail create_dir_all");
+    assert!(
+        err_snap_file.contains("create snapshot dir failed"),
+        "{err_snap_file}"
+    );
+
+    // 5) conflict_dir/manifest.json and snapshot_dir/manifest.json as directories -> EISDIR (L978-979, L1000-1001)
+    let mdir_proj = tmp.0.join("manifest-dir-proj");
+    fs::create_dir_all(
+        mdir_proj
+            .join(".novel")
+            .join(".conflict-w3c8")
+            .join(REMOTE_MANIFEST_FILE),
+    )
+    .unwrap();
+    fs::create_dir_all(
+        mdir_proj
+            .join(".novel/snapshots/remote-book-rev-1")
+            .join(REMOTE_MANIFEST_FILE),
+    )
+    .unwrap();
+    let ctx_mdir = PullCommitCtx {
+        project_path: &mdir_proj,
+        remote_staging: &empty_stage,
+        manifest_id: "book",
+        remote_revision: 1,
+        manifest: &empty_manifest,
+        manifest_bytes: &manifest_bytes,
+        device_id: "dev1",
+        timestamp: "20261221-030004",
+        base_rev: None,
+        base_content_hash: None,
+        elapsed_ms: 1,
+    };
+    let err_conflict_mdir = commit_pull_decision(
+        &ctx_mdir,
+        PullDecision::KeepBoth {
+            conflict_name: ".conflict-w3c8".to_string(),
+        },
+    )
+    .expect_err("directory conflict manifest.json must fail write");
+    assert!(
+        err_conflict_mdir.contains("write conflict manifest failed"),
+        "{err_conflict_mdir}"
+    );
+
+    let err_snap_mdir = commit_pull_decision(&ctx_mdir, PullDecision::Apply)
+        .expect_err("directory snapshot manifest.json must fail write");
+    assert!(
+        err_snap_mdir.contains("write snapshot manifest failed"),
+        "{err_snap_mdir}"
+    );
+
+    // 6) .novel/sync-journal.jsonl is a directory -> RefuseStale fails at L950
+    let jdir_proj = tmp.0.join("refuse-jdir-proj");
+    fs::create_dir_all(jdir_proj.join(SYNC_JOURNAL_FILE)).unwrap();
+    let ctx_jdir = PullCommitCtx {
+        project_path: &jdir_proj,
+        remote_staging: &empty_stage,
+        manifest_id: "book",
+        remote_revision: 1,
+        manifest: &empty_manifest,
+        manifest_bytes: &manifest_bytes,
+        device_id: "dev1",
+        timestamp: "20261221-030005",
+        base_rev: None,
+        base_content_hash: None,
+        elapsed_ms: 1,
+    };
+    let err_refuse_jdir = commit_pull_decision(
+        &ctx_jdir,
+        PullDecision::RefuseStale {
+            local: 2,
+            remote: 1,
+        },
+    )
+    .expect_err("directory sync-journal.jsonl must fail RefuseStale journal append");
+    assert!(!err_refuse_jdir.is_empty());
+}
+
+#[tokio::test]
+async fn w3c8_strict_fs_scope_denies_sync_commands_and_configured_targets() {
+    use crate::commands::sync_target_config::{save_config_file, SyncConfigFile};
+    use crate::commands::sync_target_local::LocalFolderConfig;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    crate::app_lock::__set_unlocked_for_test(true);
+
+    let tmp = TempDirGuard::new("w3c8-scope");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    let art = proj.join("book.zip");
+    fs::write(&art, b"zip-data").unwrap();
+
+    #[cfg(windows)]
+    let denied_dir = PathBuf::from(r"C:\Windows\nb-w3c8-sync-denied");
+    #[cfg(not(windows))]
+    let denied_dir = PathBuf::from("/etc/nb-w3c8-sync-denied");
+    let denied_str = denied_dir.to_string_lossy().into_owned();
+    let denied_art = denied_dir.join("book.zip").to_string_lossy().into_owned();
+
+    // Grant only `proj`, leaving `denied_dir` strictly outside FsScope.
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&proj).expect("grant proj only");
+
+    let cfg = SyncConfigFile {
+        endpoint: LOCAL_ENDPOINT.to_string(),
+        root: String::new(),
+        credential_ref: String::new(),
+        enabled: true,
+        github: None,
+        local: Some(LocalFolderConfig {
+            local_path: denied_str.clone(),
+        }),
+        schedule: None,
+    };
+
+    // 1) Tauri commands reject ungranted project_path
+    let assert_scope_err = |label: &str, err: String| {
+        assert!(
+            err.contains("FS_SCOPE_DENIED")
+                || err.contains("outside")
+                || err.contains("system")
+                || err.contains("protected")
+                || err.contains("workspace root"),
+            "{label} unexpected err: {err}"
+        );
+    };
+
+    assert_scope_err(
+        "sync_configure",
+        sync_configure(denied_str.clone(), cfg.clone())
+            .await
+            .expect_err("sync_configure must deny outside scope"),
+    );
+    assert_scope_err(
+        "sync_conflicts",
+        sync_conflicts(denied_str.clone())
+            .await
+            .expect_err("sync_conflicts must deny outside scope"),
+    );
+    assert_scope_err(
+        "sync_batches",
+        sync_batches(denied_str.clone())
+            .await
+            .expect_err("sync_batches must deny outside scope"),
+    );
+    assert_scope_err(
+        "sync_apply_per_item_decision",
+        sync_apply_per_item_decision(
+            denied_str.clone(),
+            "book".to_string(),
+            1,
+            "conflict".to_string(),
+            "20261221-030010".to_string(),
+            "dev1".to_string(),
+            "tester".to_string(),
+            Vec::new(),
+        )
+        .await
+        .expect_err("sync_apply_per_item_decision must deny outside scope"),
+    );
+    assert_scope_err(
+        "sync_push",
+        sync_push(denied_str.clone(), denied_art, "dev1".to_string())
+            .await
+            .expect_err("sync_push must deny outside scope"),
+    );
+    assert_scope_err(
+        "sync_pull",
+        sync_pull(denied_str, "book".to_string(), "dev1".to_string())
+            .await
+            .expect_err("sync_pull must deny outside scope"),
+    );
+
+    // 2) push_configured / pull_configured reject local target outside FsScope
+    save_config_file(&proj, &cfg).expect("save config pointing outside scope");
+    assert_scope_err(
+        "push_configured",
+        push_configured(&proj, &art, "dev1", "20261221-030011")
+            .await
+            .expect_err("push_configured must deny ungranted local target"),
+    );
+    assert_scope_err(
+        "pull_configured",
+        pull_configured(&proj, "book", "dev1", "20261221-030012")
+            .await
+            .expect_err("pull_configured must deny ungranted local target"),
+    );
+}

@@ -326,3 +326,97 @@ async fn w3c7_cursor_detect_variants_http_status_and_busy_port_fallback() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[tokio::test]
+async fn w3c8_spawn_proxy_process_with_launcher_res_err() {
+    let err = spawn_proxy_process_with_launcher_res(
+        18779,
+        Err("w3c8 launcher unavailable".to_string()),
+        None,
+    )
+    .await
+    .expect_err("launcher Err must propagate");
+    assert_eq!(err, "w3c8 launcher unavailable");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c8_unix_spawn_proxy_process_with_launcher_res_ok_and_missing_shell() {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl RestoreEnv {
+        fn new(key: &'static str) -> Self {
+            Self {
+                key,
+                prev: std::env::var_os(key),
+            }
+        }
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _r_shell = RestoreEnv::new("SHELL");
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_xdg = RestoreEnv::new("XDG_CACHE_HOME");
+
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nb-cursor-w3c8-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).expect("mkdir");
+    std::env::set_var("HOME", &dir.0);
+    std::env::set_var("XDG_CACHE_HOME", dir.0.join("cache"));
+
+    let script = dir.0.join("mock-cursor-proxy.sh");
+    std::fs::write(&script, "#!/bin/sh\nsleep 2\n").expect("write mock proxy");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+    std::env::set_var("SHELL", "/bin/sh");
+    let mut child = spawn_proxy_process_with_launcher_res(
+        18780,
+        Ok((script.clone(), vec![])),
+        Some(
+            crate::tauri_test_harness::minimal_system_path_for_test()
+                .to_string_lossy()
+                .into_owned(),
+        ),
+    )
+    .await
+    .expect("spawn_proxy_process_with_launcher_res ok");
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+
+    // Missing SHELL hits L658 fallback directly without touching RESOLVED_SHELL_PATH.
+    std::env::remove_var("SHELL");
+    let auth = CursorAuthEnvValues {
+        api_key: None,
+        store: "file".to_string(),
+        auth_token: None,
+    };
+    let res =
+        spawn_proxy_process_with_launcher(script, vec![], 18781, dir.0.clone(), auth, None).await;
+    if let Ok(mut fallback_child) = res {
+        let _ = fallback_child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), fallback_child.wait()).await;
+    }
+}

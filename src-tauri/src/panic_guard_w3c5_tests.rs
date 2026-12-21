@@ -46,3 +46,44 @@ async fn w3c5_run_guarded_async_passes_through_ok_and_err() {
     .await;
     assert_eq!(err_val, Err("boom".to_string()));
 }
+
+#[test]
+fn w3c8_dynamic_string_panic_payload_and_non_ascii_truncate_boundaries() {
+    let secret_tok = "sk-proj-1234567890abcdef";
+    let dynamic_msg = format!("dynamic boom token={secret_tok}");
+    let n = 42;
+    let dynamic_msg_async = format!("async dynamic boom {n}");
+
+    let sync_err = run_guarded::<(), _>("dyn_sync", || {
+        panic!("{}", dynamic_msg);
+    })
+    .expect_err("dynamic String panic must be caught");
+    assert!(sync_err.contains("dynamic boom token="), "{sync_err}");
+    assert!(!sync_err.contains("sk-proj-1234567890abcdef"), "{sync_err}");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+    let async_err = rt
+        .block_on(run_guarded_async::<(), _>("dyn_async", async move {
+            panic!("{}", dynamic_msg_async);
+        }))
+        .expect_err("async dynamic String panic must be caught");
+    assert!(async_err.contains("async dynamic boom 42"), "{async_err}");
+
+    // Non-ASCII UTF-8 boundaries: 3-byte CJK and 4-byte emoji.
+    let cjk = "你好";
+    assert_eq!(truncate_utf8_bytes(cjk, 6), "你好");
+    assert_eq!(truncate_utf8_bytes(cjk, 0), "...(truncated)");
+    assert_eq!(truncate_utf8_bytes(cjk, 1), "...(truncated)");
+    assert_eq!(truncate_utf8_bytes(cjk, 2), "...(truncated)");
+    assert_eq!(truncate_utf8_bytes(cjk, 3), "你...(truncated)");
+    assert_eq!(truncate_utf8_bytes(cjk, 4), "你...(truncated)");
+    assert_eq!(truncate_utf8_bytes(cjk, 5), "你...(truncated)");
+
+    let emoji = "🚀✨";
+    assert_eq!(truncate_utf8_bytes(emoji, 8), "🚀✨");
+    assert_eq!(truncate_utf8_bytes(emoji, 3), "...(truncated)");
+    assert_eq!(truncate_utf8_bytes(emoji, 5), "🚀...(truncated)");
+}

@@ -430,3 +430,280 @@ fn w3c6_unix_commit_global_rejects_symlink_app_state_json() {
         .expect_err("symlink app-state.json must fail commit");
     assert!(err.contains("符号链接或重解析点"), "{err}");
 }
+
+#[test]
+fn w3c8_commit_staged_ops_injects_backup_commit_and_rollback_errors() {
+    let dir = DirGuard::new("w3c8-ops");
+    let target = dir.0.join("live");
+    let staging = dir.0.join("staging");
+    let bak_dir = staging.join("backups");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let canon = target.canonicalize().unwrap();
+
+    // 1) Injected backup rename error (L932)
+    let existing = canon.join("existing.txt");
+    fs::write(&existing, b"orig").unwrap();
+    let s_ex = staging.join("s-ex.txt");
+    fs::write(&s_ex, b"new-orig").unwrap();
+    let (msg_bak, preserved_bak) = commit_staged_entries_with_journal_ops(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(s_ex.clone(), existing.clone(), false)],
+        &mut |_from, _to| Err(std::io::Error::other("injected backup rename")),
+        &mut |p| fs::remove_file(p),
+    )
+    .map(|_| ())
+    .expect_err("injected backup rename must fail");
+    assert!(msg_bak.contains("备份现有文件失败"), "{msg_bak}");
+    assert!(preserved_bak.is_empty());
+    assert_eq!(fs::read(&existing).unwrap(), b"orig");
+
+    // 2) Injected commit rename error (L937) + rollback remove error (non-NotFound, L952-959)
+    //    + rollback restore rename error (L964-972)
+    let s_new = staging.join("s-new.txt");
+    let s_fail = staging.join("s-fail.txt");
+    fs::write(&s_new, b"created").unwrap();
+    fs::write(&s_fail, b"will-fail").unwrap();
+    let new_dest = canon.join("new.txt");
+    let fail_dest = canon.join("fail.txt");
+    let (msg_rb, preserved_rb) = commit_staged_entries_with_journal_ops(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[
+            (s_ex, existing.clone(), false),
+            (s_new, new_dest.clone(), false),
+            (s_fail.clone(), fail_dest, false),
+        ],
+        &mut |from, to| {
+            if from == s_fail.as_path() {
+                Err(std::io::Error::other("injected commit rename"))
+            } else if from.starts_with(&bak_dir) && to == existing.as_path() {
+                Err(std::io::Error::other("injected restore rename"))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+        &mut |p| {
+            if p == new_dest.as_path() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected remove fail",
+                ))
+            } else {
+                fs::remove_file(p)
+            }
+        },
+    )
+    .map(|_| ())
+    .expect_err("injected commit failure must roll back and report preserved");
+    assert!(msg_rb.contains("创建目标文件失败"), "{msg_rb}");
+    assert_eq!(preserved_rb.len(), 1);
+    assert!(preserved_rb[0].starts_with(&bak_dir));
+    let _ = fs::remove_file(&new_dest);
+    let _ = fs::remove_file(&preserved_rb[0]);
+
+    // 3) Rollback where remove_fn returns NotFound and restore succeeds (cleans up bak)
+    let ex2 = canon.join("existing2.txt");
+    fs::write(&ex2, b"orig2").unwrap();
+    let s_ex2 = staging.join("s-ex2.txt");
+    let s_new2 = staging.join("s-new2.txt");
+    let s_fail2 = staging.join("s-fail2.txt");
+    fs::write(&s_ex2, b"upd2").unwrap();
+    fs::write(&s_new2, b"new2").unwrap();
+    fs::write(&s_fail2, b"fail2").unwrap();
+    let new2_dest = canon.join("new2.txt");
+    let (_, preserved_clean) = commit_staged_entries_with_journal_ops(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[
+            (s_ex2, ex2.clone(), false),
+            (s_new2, new2_dest.clone(), false),
+            (s_fail2.clone(), canon.join("fail2.txt"), false),
+        ],
+        &mut |from, to| {
+            if from == s_fail2.as_path() {
+                Err(std::io::Error::other("injected commit fail 2"))
+            } else {
+                fs::rename(from, to)
+            }
+        },
+        &mut |p| {
+            if p == new2_dest.as_path() {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            } else {
+                fs::remove_file(p)
+            }
+        },
+    )
+    .map(|_| ())
+    .expect_err("rollback with NotFound remove must succeed cleanly");
+    assert!(preserved_clean.is_empty());
+    assert_eq!(fs::read(&ex2).unwrap(), b"orig2");
+
+    // 4) Real commit_staged_entries_with_journal wrapper rollback covers real fs closures
+    let real_ex = canon.join("real-ex.txt");
+    fs::write(&real_ex, b"real-orig").unwrap();
+    let real_s1 = staging.join("real-s1.txt");
+    let real_s2 = staging.join("real-s2.txt");
+    fs::write(&real_s1, b"real-upd").unwrap();
+    fs::write(&real_s2, b"real-new").unwrap();
+    let real_new = canon.join("real-new.txt");
+    let (msg_real, preserved_real) = commit_staged_entries_with_journal(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[
+            (real_s1, real_ex.clone(), false),
+            (real_s2, real_new.clone(), false),
+            (
+                staging.join("absent-staged.txt"),
+                canon.join("absent-dest.txt"),
+                false,
+            ),
+        ],
+    )
+    .map(|_| ())
+    .expect_err("missing staged source must trigger real rollback");
+    assert!(msg_real.contains("创建目标文件失败"), "{msg_real}");
+    assert!(preserved_real.is_empty());
+    assert_eq!(fs::read(&real_ex).unwrap(), b"real-orig");
+    assert!(!real_new.exists());
+
+    // 5) Duplicate / case-collision live_dest in both stage and commit_ops
+    let z_dup = dir.0.join("dup.zip");
+    write_zip(
+        &z_dup,
+        &[("projects/p1/Dup.md", b"a"), ("projects/p1/dup.md", b"b")],
+    );
+    let mut ar_dup = zip::ZipArchive::new(fs::File::open(&z_dup).unwrap()).unwrap();
+    let err_stage_dup = stage_zip_entries_to_dir_with_integrity(
+        &mut ar_dup,
+        &[
+            (
+                "projects/p1/Dup.md".to_string(),
+                canon.join("Dup.md"),
+                false,
+            ),
+            (
+                "projects/p1/dup.md".to_string(),
+                canon.join("dup.md"),
+                false,
+            ),
+        ],
+        &canon,
+        &staging,
+        1024,
+        4096,
+        None,
+    )
+    .map(|_| ())
+    .expect_err("case-collision in staging must fail");
+    assert!(
+        err_stage_dup.contains("重复或大小写冲突"),
+        "{err_stage_dup}"
+    );
+
+    let (msg_dup, _) = commit_staged_entries_with_journal_ops(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[
+            (staging.join("x"), canon.join("Case.md"), false),
+            (staging.join("y"), canon.join("case.md"), false),
+        ],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+    )
+    .map(|_| ())
+    .expect_err("case-collision in commit ops must fail");
+    assert!(msg_dup.contains("重复或大小写冲突"), "{msg_dup}");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_journal_rollback_and_enotdir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = DirGuard::new("w3c8-unix-rb");
+    let target = dir.0.join("live");
+    let staging = dir.0.join("staging");
+    let bak_dir = staging.join("backups");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let canon = target.canonicalize().unwrap();
+
+    // 1) ENOTDIR: regular file used as parent directory for live_dest
+    let blocker = canon.join("not-a-dir");
+    fs::write(&blocker, b"file").unwrap();
+    let src_enotdir = staging.join("enotdir.txt");
+    fs::write(&src_enotdir, b"x").unwrap();
+    let (msg_enotdir, _) = commit_staged_entries_with_journal_ops(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(src_enotdir, blocker.join("child.txt"), false)],
+        &mut |from, to| fs::rename(from, to),
+        &mut |p| fs::remove_file(p),
+    )
+    .map(|_| ())
+    .expect_err("file parent must fail ENOTDIR");
+    assert!(msg_enotdir.contains("创建父目录失败"), "{msg_enotdir}");
+
+    // 2) CommittedProjectJournal::rollback_and_cleanup against non-empty live_dest directory
+    //    (rename of backup file over non-empty directory fails even as root on Unix).
+    let live_entry = canon.join("replaced");
+    fs::write(&live_entry, b"orig").unwrap();
+    let s_rep = staging.join("s-rep.txt");
+    fs::write(&s_rep, b"updated").unwrap();
+    let (_, journal_dir) = commit_staged_entries_with_journal(
+        &canon,
+        &staging,
+        &bak_dir,
+        &[(s_rep, live_entry.clone(), false)],
+    )
+    .expect("initial commit succeeds");
+    fs::remove_file(&live_entry).unwrap();
+    fs::create_dir_all(&live_entry).unwrap();
+    fs::write(live_entry.join("inside.txt"), b"keep").unwrap();
+    let preserved_dir = journal_dir
+        .rollback_and_cleanup()
+        .expect_err("restoring file over non-empty dir must fail");
+    assert!(!preserved_dir.is_empty());
+
+    // 3) CommittedProjectJournal::rollback_and_cleanup with 0o555 parent dir (non-root guarded).
+    let ro_parent = canon.join("ro-parent");
+    let staging2 = dir.0.join("staging2");
+    fs::create_dir_all(&ro_parent).unwrap();
+    fs::create_dir_all(&staging2).unwrap();
+    let created = ro_parent.join("created.txt");
+    let s_created = staging2.join("s-created.txt");
+    fs::write(&s_created, b"new").unwrap();
+    let (_, journal_ro) = commit_staged_entries_with_journal(
+        &canon,
+        &staging2,
+        &staging2.join("backups"),
+        &[(s_created, created.clone(), false)],
+    )
+    .expect("commit created file succeeds");
+    let orig_mode = fs::metadata(&ro_parent).unwrap().permissions().mode();
+    fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = ModeRestore(ro_parent.clone(), orig_mode);
+    if fs::write(ro_parent.join(".probe"), b"x").is_ok() {
+        return;
+    }
+    let preserved_ro = journal_ro
+        .rollback_and_cleanup()
+        .expect_err("removing created file in 0o555 parent must fail");
+    assert!(preserved_ro.contains(&created));
+}

@@ -558,6 +558,31 @@ pub(crate) fn drain_watcher_overflow(
     }
 }
 
+pub(crate) fn handle_watcher_event(
+    res: notify::Result<notify::Event>,
+    tx: &std::sync::mpsc::SyncSender<PathBuf>,
+    root_for_error: &Path,
+    overflow_flag: &AtomicBool,
+) {
+    match res {
+        Ok(event) => {
+            for path in dedup_event_paths(event.paths) {
+                if tx.try_send(path).is_err() {
+                    // per-watcher 溢出标志：channel 已满时 try_send(root) 也会失败
+                    overflow_flag.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        Err(err) => {
+            log::warn!("[file-sync] watcher error; scheduling rescan: {err}");
+            if tx.try_send(root_for_error.to_path_buf()).is_err() {
+                overflow_flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 pub(crate) fn ensure_sync_dir(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root.join(".niko-buddy"))
         .map_err(|e| format!("Failed to create .niko-buddy: {e}"))

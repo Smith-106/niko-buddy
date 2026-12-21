@@ -404,3 +404,150 @@ mod w3c7_unix_tests {
         assert_eq!(report_rm.journals_processed, 1);
     }
 }
+
+#[test]
+fn w3c8_staged_drop_and_cleanup_journal_warn_on_dir() {
+    let tmp = TempDir::new("w3c8-drop-warn");
+
+    // L180-187: StagedBytes::drop logs warning when temp path is replaced with a non-empty dir.
+    let (file, staged) =
+        StagedBytes::create_staged_file(&tmp.path.join("doc.md"), None).expect("stage");
+    drop(file);
+    let staged_path = staged.path.clone();
+    fs::remove_file(&staged_path).expect("remove temp file");
+    fs::create_dir_all(staged_path.join("nested")).expect("replace temp with non-empty dir");
+    drop(staged);
+    assert!(staged_path.is_dir());
+
+    // L518-525: cleanup_batch_journal logs warning when given a directory (EISDIR).
+    cleanup_batch_journal(Some(&staged_path));
+    cleanup_batch_journal(None);
+}
+
+#[test]
+fn w3c8_batch_file_exists_and_ancestor_errors() {
+    let tmp = TempDir::new("w3c8-exists-ancestor");
+    let root = &tmp.path;
+    let dir = root.join("as_dir");
+    let blocker = root.join("blocker.txt");
+    fs::create_dir_all(&dir).expect("mkdir dir");
+    fs::write(&blocker, b"not-a-dir").expect("write blocker");
+
+    // L245-248: directory is rejected as non-regular file.
+    let err_dir = batch_file_exists(&dir).expect_err("dir must fail batch_file_exists");
+    assert!(err_dir.contains("not a regular file"), "{err_dir}");
+
+    // L313-316: regular file passed to canonicalize_existing_ancestor_readonly fails.
+    let err_parent = canonicalize_existing_ancestor_readonly(&blocker)
+        .expect_err("file parent must fail ancestor check");
+    assert!(err_parent.contains("not a directory"), "{err_parent}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let real_file = root.join("real.md");
+        fs::write(&real_file, b"ok").expect("write real");
+        let sym_file = root.join("sym.md");
+        symlink(&real_file, &sym_file).expect("symlink file");
+        let err_sym_file = batch_file_exists(&sym_file).expect_err("symlink file rejected");
+        assert!(err_sym_file.contains("symlink"), "{err_sym_file}");
+
+        // L250-253: file/child triggers ENOTDIR on Unix.
+        let err_enotdir =
+            batch_file_exists(&blocker.join("child.md")).expect_err("ENOTDIR must fail");
+        assert!(
+            err_enotdir.contains("Failed to inspect batch target"),
+            "{err_enotdir}"
+        );
+
+        // L278-285: symlink ancestor rejected by canonicalize_existing_ancestor_readonly.
+        let sym_dir = root.join("sym_dir");
+        symlink(&dir, &sym_dir).expect("symlink dir");
+        let err_sym_anc =
+            canonicalize_existing_ancestor_readonly(&sym_dir.join("missing").join("a.md"))
+                .expect_err("symlink ancestor must fail");
+        assert!(
+            err_sym_anc.contains("Symlink or reparse point rejected"),
+            "{err_sym_anc}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_is_pid_alive_overflow_returns_false() {
+    // L570: u32::MAX overflows i32::try_from and returns false early.
+    assert!(!is_pid_alive(u32::MAX));
+}
+
+#[test]
+fn w3c8_write_files_atomic_dup_precommit_readback_and_rollback_conflicts() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c8-batch-commit");
+    let root = &tmp.path;
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    fs::write(&a, b"old_a").expect("write a");
+    fs::write(&b, b"old_b").expect("write b");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // L724-729: duplicate physical batch target is rejected.
+        let dup_files = vec![
+            (a.to_string_lossy().into_owned(), "1".to_string()),
+            (a.to_string_lossy().into_owned(), "2".to_string()),
+        ];
+        let err_dup =
+            do_write_files_atomic_inner(&dup_files, None, |from, to| fs::rename(from, to))
+                .expect_err("duplicate target must fail");
+        assert!(
+            err_dup.contains("Duplicate physical batch target"),
+            "{err_dup}"
+        );
+
+        // L781-788: tampering with target b during commit of target a aborts pre-commit check.
+        let calls_pre = std::cell::Cell::new(0usize);
+        let pair = vec![
+            (a.to_string_lossy().into_owned(), "new_a".to_string()),
+            (b.to_string_lossy().into_owned(), "new_b".to_string()),
+        ];
+        let err_pre = do_write_files_atomic_inner(&pair, None, |from, to| {
+            fs::rename(from, to)?;
+            let idx = calls_pre.get();
+            calls_pre.set(idx + 1);
+            if idx == 0 {
+                fs::write(&b, b"external_change")?;
+            }
+            Ok(())
+        })
+        .expect_err("pre-commit tamper on next target must fail");
+        assert!(err_pre.contains("changed before commit"), "{err_pre}");
+        assert_eq!(fs::read(&a).expect("read compensated a"), b"old_a");
+        assert_eq!(fs::read(&b).expect("read external b"), b"external_change");
+
+        // L791-796 & L436-439: tampering with target b right after rename fails readback
+        // and leaves a rollback conflict while still restoring target a.
+        fs::write(&b, b"old_b").expect("reset b");
+        let calls_post = std::cell::Cell::new(0usize);
+        let err_post = do_write_files_atomic_inner(&pair, None, |from, to| {
+            fs::rename(from, to)?;
+            let idx = calls_post.get();
+            calls_post.set(idx + 1);
+            if idx == 1 {
+                fs::write(&b, b"post_commit_tamper")?;
+            }
+            Ok(())
+        })
+        .expect_err("post-commit tamper must fail readback with rollback conflict");
+        assert!(
+            err_post.contains("failed readback after commit"),
+            "{err_post}"
+        );
+        assert!(err_post.contains("rollback conflicts"), "{err_post}");
+        assert_eq!(fs::read(&a).expect("read restored a"), b"old_a");
+        assert_eq!(
+            fs::read(&b).expect("read tampered b"),
+            b"post_commit_tamper"
+        );
+    });
+}

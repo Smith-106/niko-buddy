@@ -377,3 +377,222 @@ mod w3c7_unix_tests {
         assert!(migrate_project_dirs_conflicts(&r_exec).is_err());
     }
 }
+
+mod w3c8_tests {
+    use super::super::*;
+
+    struct W3c8Dir(PathBuf);
+
+    impl W3c8Dir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nb-proj-mig-w3c8-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for W3c8Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn w3c8_apply_step_non_dir_and_rollback_conflicts_partial_errors() {
+        let dir = W3c8Dir::new("conflicts");
+
+        // L257-259: apply_migration_step skips when either target or source is not a directory.
+        let r_target_file = dir.0.join("r-tgt-file");
+        fs::create_dir_all(r_target_file.join(LEGACY_META_DIR)).expect("mkdir legacy");
+        fs::write(r_target_file.join(META_DIR), b"file").expect("write target file");
+        let mut rec = MergeRecord::default();
+        assert_eq!(
+            apply_migration_step(&r_target_file, LEGACY_META_DIR, META_DIR, &mut rec)
+                .expect("file target skips"),
+            MigrationAction::SkippedTargetExists
+        );
+
+        let r_src_file = dir.0.join("r-src-file");
+        fs::create_dir_all(r_src_file.join(META_DIR)).expect("mkdir target");
+        fs::write(r_src_file.join(LEGACY_META_DIR), b"file").expect("write source file");
+        assert_eq!(
+            apply_migration_step(&r_src_file, LEGACY_META_DIR, META_DIR, &mut rec)
+                .expect("file source skips"),
+            MigrationAction::SkippedTargetExists
+        );
+
+        // L179-194, L399-444, L466-477: finalize_migration_rollback with backed_up, moved_in, and rename conflicts.
+        let r_conflict = dir.0.join("r-conflict");
+        let src_bak = r_conflict.join(LEGACY_KNOWLEDGE_DIR).join("bak.md");
+        let bak_file = r_conflict
+            .join(LEGACY_CONFLICTS_DIR)
+            .join(LEGACY_KNOWLEDGE_DIR)
+            .join("bak.md");
+        let src_moved = r_conflict.join(LEGACY_KNOWLEDGE_DIR).join("moved.md");
+        let dst_moved = r_conflict.join(KNOWLEDGE_DIR).join("moved.md");
+        fs::create_dir_all(src_bak.parent().expect("parent")).expect("mkdir legacy");
+        fs::create_dir_all(bak_file.parent().expect("parent")).expect("mkdir backup");
+        fs::create_dir_all(dst_moved.parent().expect("parent")).expect("mkdir target");
+        fs::write(&src_bak, b"orig-bak").expect("write src_bak");
+        fs::write(&bak_file, b"saved-bak").expect("write bak_file");
+        fs::write(&src_moved, b"orig-moved").expect("write src_moved");
+        fs::write(&dst_moved, b"saved-moved").expect("write dst_moved");
+        fs::create_dir_all(r_conflict.join(META_DIR)).expect("mkdir current");
+        fs::create_dir_all(r_conflict.join(LEGACY_META_DIR)).expect("mkdir original");
+
+        let merges = vec![MergeRecord {
+            moved_in: vec![(src_moved, dst_moved)],
+            backed_up: vec![(src_bak, bak_file)],
+            discarded: Vec::new(),
+        }];
+        let msg = finalize_migration_rollback(
+            &r_conflict,
+            "simulated failure",
+            &[(LEGACY_META_DIR, META_DIR)],
+            &merges,
+        );
+        assert!(msg.contains("部分回滚失败"), "{msg}");
+        assert!(msg.contains("未恢复路径"), "{msg}");
+        assert!(msg.contains("target already exists"), "{msg}");
+
+        // Clean rollback path (L183-187, L417-419, L440-442, L470-471).
+        let r_clean = dir.0.join("r-clean");
+        let clean_src_bak = r_clean.join(LEGACY_KNOWLEDGE_DIR).join("bak.md");
+        let clean_bak = r_clean
+            .join(LEGACY_CONFLICTS_DIR)
+            .join(LEGACY_KNOWLEDGE_DIR)
+            .join("bak.md");
+        let clean_src_moved = r_clean.join(LEGACY_KNOWLEDGE_DIR).join("moved.md");
+        let clean_dst_moved = r_clean.join(KNOWLEDGE_DIR).join("moved.md");
+        fs::create_dir_all(clean_bak.parent().expect("parent")).expect("mkdir clean backup");
+        fs::create_dir_all(clean_dst_moved.parent().expect("parent")).expect("mkdir clean target");
+        fs::write(&clean_bak, b"b").expect("write clean_bak");
+        fs::write(&clean_dst_moved, b"m").expect("write clean_dst_moved");
+        fs::create_dir_all(r_clean.join(META_DIR)).expect("mkdir clean current");
+        let clean_merges = vec![MergeRecord {
+            moved_in: vec![(clean_src_moved.clone(), clean_dst_moved)],
+            backed_up: vec![(clean_src_bak.clone(), clean_bak)],
+            discarded: Vec::new(),
+        }];
+        let ok_msg = finalize_migration_rollback(
+            &r_clean,
+            "abort",
+            &[(LEGACY_META_DIR, META_DIR)],
+            &clean_merges,
+        );
+        assert!(
+            ok_msg.contains("已回滚 1/1 步已完成迁移、2 个已合并文件"),
+            "{ok_msg}"
+        );
+        assert!(clean_src_bak.is_file());
+        assert!(clean_src_moved.is_file());
+        assert!(r_clean.join(LEGACY_META_DIR).is_dir());
+
+        // Cross-platform ensure_parent_dir_safe failure inside rollback_merges (file blocks parent).
+        let r_blk = dir.0.join("r-blk");
+        fs::create_dir_all(&r_blk).expect("mkdir r_blk");
+        let blk_parent = r_blk.join(LEGACY_KNOWLEDGE_DIR);
+        fs::write(&blk_parent, b"not-a-dir").expect("write blocker");
+        let blk_bak = r_blk.join("bak.md");
+        let blk_dst = r_blk.join("dst.md");
+        fs::write(&blk_bak, b"b").expect("write blk_bak");
+        fs::write(&blk_dst, b"d").expect("write blk_dst");
+        let (blk_ok, blk_fail) = rollback_merges(
+            &r_blk,
+            &[MergeRecord {
+                moved_in: vec![(blk_parent.join("m.md"), blk_dst)],
+                backed_up: vec![(blk_parent.join("b.md"), blk_bak)],
+                discarded: Vec::new(),
+            }],
+        );
+        assert_eq!(blk_ok, 0);
+        assert_eq!(blk_fail.len(), 2, "{blk_fail:?}");
+    }
+}
+
+#[cfg(unix)]
+mod w3c8_unix_tests {
+    use super::super::*;
+    use super::DirGuard;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestoreGuard(Vec<(PathBuf, u32)>);
+
+    impl ModeRestoreGuard {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) {
+            let orig = fs::metadata(path)
+                .expect("stat before chmod")
+                .permissions()
+                .mode();
+            self.0.push((path.to_path_buf(), orig));
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod path");
+        }
+    }
+
+    impl Drop for ModeRestoreGuard {
+        fn drop(&mut self) {
+            for (path, mode) in self.0.drain(..).rev() {
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+            }
+        }
+    }
+
+    #[test]
+    fn w3c8_unix_rollback_and_rename_dir_if_safe_permission_errors() {
+        let dir = DirGuard::new("w3c8-unix-perm");
+        let mut modes = ModeRestoreGuard::new();
+
+        // L408-416 & L431-439: rollback_merges fails rename when src parent dir is 0o555.
+        let r_rb = dir.0.join("r-rb");
+        let ro_legacy = r_rb.join(LEGACY_KNOWLEDGE_DIR);
+        let bak_dir = r_rb.join(LEGACY_CONFLICTS_DIR).join(LEGACY_KNOWLEDGE_DIR);
+        let dst_dir = r_rb.join(KNOWLEDGE_DIR);
+        fs::create_dir_all(&ro_legacy).expect("mkdir ro_legacy");
+        fs::create_dir_all(&bak_dir).expect("mkdir bak_dir");
+        fs::create_dir_all(&dst_dir).expect("mkdir dst_dir");
+        let bak_file = bak_dir.join("bak.md");
+        let dst_file = dst_dir.join("moved.md");
+        fs::write(&bak_file, b"b").expect("write bak_file");
+        fs::write(&dst_file, b"m").expect("write dst_file");
+        modes.set_mode(&ro_legacy, 0o555);
+        let probe = ro_legacy.join(".probe");
+        if fs::write(&probe, b"x").is_ok() {
+            let _ = fs::remove_file(&probe);
+            return;
+        }
+        let (ok, failed) = rollback_merges(
+            &r_rb,
+            &[MergeRecord {
+                moved_in: vec![(ro_legacy.join("moved.md"), dst_file)],
+                backed_up: vec![(ro_legacy.join("bak.md"), bak_file)],
+                discarded: Vec::new(),
+            }],
+        );
+        assert_eq!(ok, 0);
+        assert_eq!(failed.len(), 2, "{failed:?}");
+
+        // L472-475: rollback_renames fails rename inside 0o555 root.
+        let r_ren_rb = dir.0.join("r-ren-rb");
+        fs::create_dir_all(r_ren_rb.join(META_DIR)).expect("mkdir META_DIR");
+        modes.set_mode(&r_ren_rb, 0o555);
+        let (ren_ok, ren_fail) = rollback_renames(&r_ren_rb, &[(LEGACY_META_DIR, META_DIR)]);
+        assert_eq!(ren_ok, 0);
+        assert_eq!(ren_fail.len(), 1, "{ren_fail:?}");
+
+        // L670-677: rename_dir_if_safe fails rename inside 0o555 root.
+        let r_safe = dir.0.join("r-safe");
+        fs::create_dir_all(r_safe.join(LEGACY_META_DIR)).expect("mkdir legacy");
+        modes.set_mode(&r_safe, 0o555);
+        let err_safe = rename_dir_if_safe(&r_safe, LEGACY_META_DIR, META_DIR)
+            .expect_err("0o555 root must fail rename_dir_if_safe");
+        assert!(err_safe.contains("迁移目录"), "{err_safe}");
+    }
+}

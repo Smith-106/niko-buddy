@@ -883,3 +883,95 @@ async fn w3c7_unlocked_commands_validation_cancel_ambiguity_and_stop_sync_tree()
     state.stop_sync();
     assert!(state.children.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn w3c8_request_waiter_dropped_covers_cancelled_and_preset_closed_error() {
+    let state = McpStdioState::default();
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 5"]);
+        c
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn sleeper");
+    let pid = child.id().expect("pid");
+    let h = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin: child.stdin.take().expect("stdin"),
+        stdout: child.stdout.take().expect("stdout"),
+        stderr: spawn_stderr_capture(child.stderr.take().expect("stderr")),
+        child,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    state.children.lock().await.insert(pid, Arc::clone(&h));
+
+    // Subcase A: closed_error = None -> cancel_mcp_stdio_request drops waiter tx.
+    let req_cancel = request_mcp_stdio_payload(
+        &state,
+        pid,
+        "1",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        Some(5_000),
+    );
+    let do_cancel = async {
+        for _ in 0..200 {
+            if lock_recover(&h.pending).waiters.contains_key("n:1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            lock_recover(&h.pending).waiters.contains_key("n:1"),
+            "waiter n:1 did not register in time"
+        );
+        cancel_mcp_stdio_request(&state, pid, "1").await
+    };
+    let (req_res, cancel_res) = tokio::join!(req_cancel, do_cancel);
+    assert!(cancel_res.expect("cancel ok"));
+    let cancel_err = req_res.expect_err("cancelled request must fail");
+    assert_eq!(cancel_err, "MCP 请求已取消（id=n:1）");
+
+    // Subcase B: closed_error = Some("preset-err") -> waiter tx removed and dropped.
+    let req_preset = request_mcp_stdio_payload(
+        &state,
+        pid,
+        "2",
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        Some(5_000),
+    );
+    let do_drop_with_preset = async {
+        for _ in 0..200 {
+            if lock_recover(&h.pending).waiters.contains_key("n:2") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let removed = {
+            let mut guard = lock_recover(&h.pending);
+            guard.closed_error = Some("preset-err".to_string());
+            guard.waiters.remove("n:2")
+        };
+        assert!(removed.is_some(), "waiter n:2 did not register in time");
+        drop(removed);
+    };
+    let (preset_res, ()) = tokio::join!(req_preset, do_drop_with_preset);
+    let preset_err = preset_res.expect_err("dropped waiter with preset error must fail");
+    assert_eq!(preset_err, "preset-err");
+
+    state.children.lock().await.remove(&pid);
+    let _ = terminate_child_process(&h).await;
+}

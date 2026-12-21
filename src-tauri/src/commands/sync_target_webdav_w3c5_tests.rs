@@ -281,3 +281,179 @@ async fn w3c7_webdav_pinned_client_dns_failure_and_http_matrix() {
         assert!(t.list("").await.is_err(), "expected list err for {status} / {ct}");
     }
 }
+
+async fn spawn_webdav_drop_connection() -> String {
+    use tokio::net::TcpListener;
+
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    std_listener.set_nonblocking(true).expect("nonblocking");
+    let addr = std_listener.local_addr().expect("local addr");
+
+    tauri::async_runtime::spawn(async move {
+        let listener = TcpListener::from_std(std_listener).expect("tokio listener");
+        if let Ok(Ok((stream, _))) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
+        {
+            drop(stream);
+        }
+    });
+    format!("http://{addr}/dav")
+}
+
+async fn spawn_webdav_raw_response(raw_response: Vec<u8>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    std_listener.set_nonblocking(true).expect("nonblocking");
+    let addr = std_listener.local_addr().expect("local addr");
+
+    tauri::async_runtime::spawn(async move {
+        let listener = TcpListener::from_std(std_listener).expect("tokio listener");
+        if let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
+        {
+            let mut buf = [0u8; 4096];
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut buf))
+                .await;
+            let _ = stream.write_all(&raw_response).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    format!("http://{addr}/dav")
+}
+
+#[test]
+fn w3c8_webdav_auth_malformed_xml_and_cross_origin_hrefs() {
+    // 1) Empty token auth & malformed credential (L291-301)
+    let err_bearer = encode_authorization("Bearer   ").expect_err("empty bearer token must fail");
+    assert!(err_bearer.contains("empty token"), "{err_bearer}");
+    let err_basic = encode_authorization("Basic ").expect_err("empty basic token must fail");
+    assert!(err_basic.contains("empty token"), "{err_basic}");
+    let err_plain =
+        encode_authorization("invalid_no_colon").expect_err("plain string auth must fail");
+    assert!(err_plain.contains("must be"), "{err_plain}");
+
+    // 2) Malformed XML prefixes, PIs, comments, unterminated tags/comments/closing tags
+    assert_eq!(parse_xml_tag_local_name("?xml version=\"1.0\"?"), None);
+    assert_eq!(parse_xml_tag_local_name("!DOCTYPE html"), None);
+    assert_eq!(parse_xml_tag_local_name(":href"), None);
+    assert_eq!(parse_xml_tag_local_name("bad!prefix:href"), None);
+    assert_eq!(parse_xml_tag_local_name("d:"), None);
+    assert_eq!(parse_xml_tag_local_name("d:bad!name"), None);
+    let (has_unterm_comment, hrefs_uc) =
+        scan_webdav_multistatus("<d:multistatus><!-- unterminated comment");
+    assert!(has_unterm_comment);
+    assert!(hrefs_uc.is_empty());
+    let (has_unterm_tag, hrefs_ut) = scan_webdav_multistatus("<d:multistatus><d:response");
+    assert!(has_unterm_tag);
+    assert!(hrefs_ut.is_empty());
+    let (has_unterm_close, hrefs_cl) =
+        scan_webdav_multistatus("<d:multistatus><d:response><d:href>/x</d:href");
+    assert!(has_unterm_close);
+    assert!(hrefs_cl.is_empty());
+
+    // 3) Cross-port, cross-scheme, malformed absolute URL, and unsafe hrefs
+    let ok_xml = "<d:multistatus><d:response><d:href>http://dav.example:8080/a</d:href></d:response></d:multistatus>";
+    let err_port = parse_propfind_hrefs(ok_xml, "http://dav.example:9090/dav")
+        .expect_err("cross-port href must be rejected");
+    assert!(err_port.contains("cross-origin"), "{err_port}");
+
+    let scheme_xml = "<d:multistatus><d:response><d:href>https://dav.example/a</d:href></d:response></d:multistatus>";
+    let err_scheme = parse_propfind_hrefs(scheme_xml, "http://dav.example/dav")
+        .expect_err("cross-scheme href must be rejected");
+    assert!(err_scheme.contains("cross-origin"), "{err_scheme}");
+
+    let bad_abs_xml =
+        "<d:multistatus><d:response><d:href>http://[::1</d:href></d:response></d:multistatus>";
+    let err_bad_abs = parse_propfind_hrefs(bad_abs_xml, "http://dav.example/dav")
+        .expect_err("malformed absolute href must fail");
+    assert!(
+        err_bad_abs.contains("malformed absolute href"),
+        "{err_bad_abs}"
+    );
+
+    let enc_trav_xml = "<d:multistatus><d:response><d:href>/dav/%2e%2e/secret</d:href></d:response></d:multistatus>";
+    let err_trav = parse_propfind_hrefs(enc_trav_xml, "http://dav.example/dav")
+        .expect_err("encoded traversal href must fail");
+    assert!(err_trav.contains("unsafe href"), "{err_trav}");
+}
+
+#[tokio::test]
+async fn w3c8_webdav_loopback_drop_truncated_chunked_and_oversized_content_length() {
+    // 1) Connection drop across list / get / put exercises transport error + cache eviction
+    let u_drop_list = spawn_webdav_drop_connection().await;
+    let t_drop_list = WebDavTarget::new(&u_drop_list, "root", "nb:webdav:w3c8")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_list_drop = t_drop_list
+        .list("")
+        .await
+        .expect_err("dropped PROPFIND must fail");
+    assert!(err_list_drop.contains("PROPFIND"), "{err_list_drop}");
+
+    let u_drop_get = spawn_webdav_drop_connection().await;
+    let t_drop_get = WebDavTarget::new(&u_drop_get, "root", "nb:webdav:w3c8")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_get_drop = t_drop_get
+        .get("b/rev-1/blocks/a")
+        .await
+        .expect_err("dropped GET must fail");
+    assert!(err_get_drop.contains("GET"), "{err_get_drop}");
+
+    let u_drop_put = spawn_webdav_drop_connection().await;
+    let t_drop_put = WebDavTarget::new(&u_drop_put, "root", "nb:webdav:w3c8")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_put_drop = t_drop_put
+        .put("b/rev-1/blocks/a", b"payload")
+        .await
+        .expect_err("dropped PUT must fail");
+    assert!(err_put_drop.contains("PUT"), "{err_put_drop}");
+
+    // 2) Truncated chunked response on GET and PROPFIND
+    let truncated_get = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10\r\nabc".to_vec();
+    let u_chunk_get = spawn_webdav_raw_response(truncated_get).await;
+    let t_chunk_get = WebDavTarget::new(&u_chunk_get, "root", "nb:webdav:w3c8")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_chunk_get = t_chunk_get
+        .get("b/rev-1/blocks/a")
+        .await
+        .expect_err("truncated chunked GET must fail");
+    assert!(
+        err_chunk_get.contains("read GET body failed"),
+        "{err_chunk_get}"
+    );
+
+    let truncated_propfind = b"HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n20\r\n<d:multistatus>".to_vec();
+    let u_chunk_list = spawn_webdav_raw_response(truncated_propfind).await;
+    let t_chunk_list = WebDavTarget::new(&u_chunk_list, "root", "nb:webdav:w3c8")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_chunk_list = t_chunk_list
+        .list("")
+        .await
+        .expect_err("truncated chunked PROPFIND must fail");
+    assert!(
+        err_chunk_list.contains("read PROPFIND body failed"),
+        "{err_chunk_list}"
+    );
+
+    // 3) Oversized Content-Length fast rejection in read_response_bounded
+    let too_big_head = format!(
+        "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        SYNC_MAX_METADATA_BYTES + 1
+    )
+    .into_bytes();
+    let u_big_cl = spawn_webdav_raw_response(too_big_head).await;
+    let t_big_cl = WebDavTarget::new(&u_big_cl, "root", "nb:webdav:w3c8")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    let err_big_cl = t_big_cl
+        .list("")
+        .await
+        .expect_err("oversized Content-Length must fail fast");
+    assert!(err_big_cl.contains("exceeds"), "{err_big_cl}");
+}

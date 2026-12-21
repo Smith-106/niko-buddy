@@ -309,3 +309,127 @@ fn w3c7_corrupt_wiki_pages_rootpage_and_or_fallback_error() {
         );
     });
 }
+
+#[test]
+fn w3c8_decode_fts_hit_row_prepare_errors_and_cache_eviction() {
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c8-refpack");
+
+    // 1) L320-324: decode_fts_hit_row handles raw_rank >= 0.0 and raw_rank < 0.0.
+    let mem = Connection::open_in_memory().expect("open in-memory sqlite");
+    let hit_pos = mem
+        .query_row(
+            "SELECT 'id1', 'craft', 'T', 'slug', 'p/1', 'concept', 'published', '', 'excerpt text', 3.0",
+            [],
+            decode_fts_hit_row,
+        )
+        .expect("decode positive rank");
+    assert!((hit_pos.score - 0.25).abs() < 1e-9);
+    assert_eq!(hit_pos.snippet, "excerpt text");
+
+    let hit_zero = mem
+        .query_row(
+            "SELECT 'id2', 'craft', 'T', 'slug', 'p/2', 'concept', 'published', 'summary text', 'excerpt', 0.0",
+            [],
+            decode_fts_hit_row,
+        )
+        .expect("decode zero rank");
+    assert!((hit_zero.score - 1.0).abs() < 1e-9);
+    assert_eq!(hit_zero.snippet, "summary text");
+
+    let hit_neg = mem
+        .query_row(
+            "SELECT 'id3', 'craft', 'T', 'slug', 'p/3', 'concept', 'published', 'sum', 'exc', -2.5",
+            [],
+            decode_fts_hit_row,
+        )
+        .expect("decode negative rank");
+    assert!((hit_neg.score - 2.5).abs() < 1e-9);
+
+    // 2) L346 / L366: execute_fts_hit_query & execute_fast_fts_hit_query prepare_cached errors.
+    let err_std = execute_fts_hit_query(&mem, "SELECT * FROM nonexistent_w3c8", &[])
+        .expect_err("invalid SQL must fail prepare_cached");
+    assert!(
+        err_std.contains("REFERENCE_PACK_PREPARE_FAILED"),
+        "{err_std}"
+    );
+
+    let err_fast = execute_fast_fts_hit_query(&mem, "SELECT * FROM nonexistent_w3c8", &[])
+        .expect_err("invalid fast SQL must fail prepare_cached");
+    assert!(
+        err_fast.contains("REFERENCE_PACK_PREPARE_FAILED"),
+        "{err_fast}"
+    );
+
+    // 3) L218-220: opening > MAX_CACHED_CONNS valid packs triggers LRU/FIFO eviction.
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        for i in 0..(MAX_CACHED_CONNS + 2) {
+            let db_path = tmp.path.join(format!("pack_{i}.sqlite"));
+            let conn = Connection::open(&db_path).expect("create pack");
+            conn.execute_batch(&format!(
+                "CREATE TABLE pack_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE wiki_pages(
+                   rowid_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   id TEXT NOT NULL UNIQUE,
+                   collection TEXT NOT NULL,
+                   kb_id TEXT NOT NULL,
+                   kb_name TEXT NOT NULL,
+                   slug TEXT NOT NULL,
+                   title TEXT NOT NULL,
+                   page_type TEXT NOT NULL,
+                   status TEXT NOT NULL,
+                   wiki_path TEXT NOT NULL,
+                   category_path TEXT NOT NULL,
+                   summary TEXT NOT NULL,
+                   content TEXT NOT NULL,
+                   aliases TEXT NOT NULL,
+                   updated_at TEXT NOT NULL
+                 );
+                 CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(
+                   title_tokens, summary_tokens, content_tokens, content='', detail='column'
+                 );
+                 INSERT INTO pack_meta(key, value) VALUES
+                   ('pack_id', 'w3c8-{i}'),
+                   ('schema_version', 'reference-pack/1.0');"
+            ))
+            .expect("init pack schema");
+            drop(conn);
+
+            let info = inspect_pack_sync(&db_path.to_string_lossy()).expect("inspect pack");
+            assert_eq!(info.pack_id, format!("w3c8-{i}"));
+        }
+        let cache = PACK_CACHE.lock().expect("lock pack cache");
+        assert!(cache.len() <= MAX_CACHED_CONNS);
+        assert_eq!(cache.len(), MAX_CACHED_CONNS);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_symlink_parent_into_git_dir_is_denied() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c8-git-symlink");
+    let git_dir = tmp.path.join("repo/.git");
+    std::fs::create_dir_all(&git_dir).expect("mkdir .git");
+    let real_pack = git_dir.join("pack.sqlite");
+    {
+        let conn = Connection::open(&real_pack).expect("create git sqlite");
+        conn.execute_batch("CREATE TABLE t(x INT);")
+            .expect("create t");
+    }
+    let alias_dir = tmp.path.join("gitlink");
+    symlink(&git_dir, &alias_dir).expect("symlink to .git");
+    let via_alias = alias_dir.join("pack.sqlite");
+
+    // Note: when assert_safe_fs_path blocks symlink ancestors (L114), it shadows L143-147.
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = validate_pack_file(&via_alias.to_string_lossy())
+            .expect_err("path resolving into .git must be denied");
+        assert!(
+            err.contains("REFERENCE_PACK_DENIED") || err.contains("symlink"),
+            "unexpected err: {err}"
+        );
+    });
+}

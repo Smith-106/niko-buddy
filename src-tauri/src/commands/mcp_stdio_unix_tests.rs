@@ -205,3 +205,53 @@ fn unix_resolve_missing_executable_error_is_case_insensitive() {
         "expected non-empty error: {err}"
     );
 }
+
+#[test]
+fn w3c8_unix_resolve_relative_bare_and_missing_commands() {
+    use std::ffi::OsString;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _restore_path = RestoreEnv {
+        key: "PATH",
+        prev: std::env::var_os("PATH"),
+    };
+    let tmp = UnixTempDir::new("w3c8-resolve");
+
+    // Relative path branch (L98-99).
+    std::fs::create_dir_all(tmp.path.join("sub")).expect("mkdir sub");
+    let rel_script = tmp.write_script("sub/tool.sh", "#!/bin/sh\nexit 0\n");
+    let resolved_rel = resolve_unix_executable("sub/tool.sh", &tmp.path)
+        .expect("relative executable should resolve");
+    assert_eq!(
+        resolved_rel,
+        std::fs::canonicalize(&rel_script).expect("canonicalize rel")
+    );
+
+    // Bare command on temporary PATH (L106-108).
+    let bare_script = tmp.write_script("bare-tool-w3c8.sh", "#!/bin/sh\nexit 0\n");
+    std::env::set_var("PATH", &tmp.path);
+    let resolved_bare = resolve_unix_executable("bare-tool-w3c8.sh", &tmp.path)
+        .expect("bare command on temp PATH should resolve");
+    assert_eq!(
+        resolved_bare,
+        std::fs::canonicalize(&bare_script).expect("canonicalize bare")
+    );
+
+    // Missing bare command error branch (L109).
+    let err = resolve_unix_executable("no-such-bare-mcp-w3c8", &tmp.path)
+        .expect_err("missing bare command must fail");
+    assert!(err.contains("no-such-bare-mcp-w3c8"), "got: {err}");
+}

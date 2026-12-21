@@ -200,3 +200,263 @@ async fn w3c6_unix_unreadable_versions_hits_list_indices_and_version_errors() {
     invalidate_canon_search_caches(Some(&pp));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct W3c8TempDir {
+    path: PathBuf,
+    project_path: String,
+}
+
+impl W3c8TempDir {
+    fn new(tag: &str) -> Self {
+        let path = w3c6_search_io_dir(&format!("w3c8-{tag}"));
+        let project_path = path.to_string_lossy().to_string();
+        Self { path, project_path }
+    }
+}
+
+impl Drop for W3c8TempDir {
+    fn drop(&mut self) {
+        invalidate_canon_search_caches(Some(&self.project_path));
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[tokio::test]
+async fn w3c8_cache_eviction_and_legacy_fts_missing_column_degraded() {
+    // 1) L43-54: InvalidationEpochTracker eviction and duplicate key update at capacity.
+    let mut tracker = InvalidationEpochTracker::default();
+    for i in 0..=MAX_SEARCH_INVALIDATION_EPOCHS {
+        tracker.record_key(format!("w3c8-k{i}"), i as u64 + 1);
+    }
+    tracker.record_key("w3c8-k10".to_string(), 500);
+    assert_eq!(tracker.per_key.len(), MAX_SEARCH_INVALIDATION_EPOCHS);
+    assert!(tracker.min_untracked_epoch >= 1);
+    assert!(tracker.was_invalidated_since("w3c8-k0", 0, 600));
+    assert!(!tracker.was_invalidated_since("w3c8-k10", 500, 600));
+
+    let dir = W3c8TempDir::new("legacy-missing");
+    let pp = &dir.project_path;
+    let db_key = crate::commands::vectorstore_ann::canonical_cache_key(pp);
+    let uri = crate::canon::store_state::db_path(pp);
+    let db = get_or_open_connection(&db_key, &uri).await.unwrap();
+
+    // 2) L153-155 & L175-177: overflow and existing-key overwrite at cap.
+    let ep_conn = search_cache_epoch_for_test();
+    for i in 0..=MAX_CACHED_CONNECTIONS {
+        let k = format!("{db_key}#w3c8-c-{i}");
+        assert!(commit_search_conn_if_epoch(&k, &db, ep_conn));
+    }
+    assert!(commit_search_conn_if_epoch(
+        &format!("{db_key}#w3c8-c-{MAX_CACHED_CONNECTIONS}"),
+        &db,
+        ep_conn
+    ));
+
+    let ep_meta = search_cache_epoch_for_test();
+    for i in 0..=MAX_CACHED_TABLE_META {
+        let k = format!("{db_key}#w3c8-m-{i}");
+        assert!(commit_table_meta_fts_if_epoch(
+            &k, "t", 1, "fts_text", ep_meta
+        ));
+    }
+    assert!(commit_table_meta_legacy_null_if_epoch(
+        &format!("{db_key}#w3c8-m-{MAX_CACHED_TABLE_META}"),
+        "t",
+        1,
+        true,
+        ep_meta
+    ));
+
+    // 3) L328 / L414 / L494-511: table without `fts_text` column triggers probe + append errors.
+    let no_fts_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, true)])),
+        vec![Arc::new(StringArray::from(vec![Some(
+            r#"{"id":"nf1","type":"character","canonical_name":"needle","first_seen_chapter":1,"archived":false}"#,
+        )]))],
+    )
+    .unwrap();
+    let no_fts_tbl = db
+        .create_table("w3c8_no_fts", vec![no_fts_batch])
+        .execute()
+        .await
+        .unwrap();
+    assert!(
+        table_has_legacy_null_fts_text(&db_key, &no_fts_tbl, "w3c8_no_fts", None)
+            .await
+            .is_err()
+    );
+    let mut err_out = Vec::new();
+    assert!(append_legacy_null_fts_matches(
+        &no_fts_tbl,
+        CanonFtsTable::Entities,
+        "needle",
+        false,
+        5,
+        &mut err_out,
+    )
+    .await
+    .is_err());
+    assert!(
+        maybe_append_legacy_null_fts_matches(
+            &db_key,
+            &no_fts_tbl,
+            CanonFtsTable::Entities,
+            None,
+            "needle",
+            false,
+            5,
+            &mut err_out,
+        )
+        .await
+    );
+
+    // 4) Healthy legacy NULL table without `archived` column covers L428-449 and L493/502-505.
+    let leg_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+            ])),
+            Arc::new(StringArray::from(vec![
+                None,
+                Some("{bad needle"),
+                Some(r#"{"id":"arch","type":"character","canonical_name":"needle","first_seen_chapter":1,"archived":true}"#),
+                Some(r#"{"id":"miss","type":"character","canonical_name":"other","first_seen_chapter":1,"archived":false}"#),
+                Some(r#"{"id":"hit","type":"character","canonical_name":"needle","first_seen_chapter":2,"archived":false}"#),
+            ])),
+        ],
+    )
+    .unwrap();
+    let leg_tbl = db
+        .create_table("w3c8_leg_ok", vec![leg_batch])
+        .execute()
+        .await
+        .unwrap();
+    let mut leg_out = Vec::new();
+    assert!(
+        !maybe_append_legacy_null_fts_matches(
+            &db_key,
+            &leg_tbl,
+            CanonFtsTable::Entities,
+            Some(1),
+            "needle",
+            false,
+            5,
+            &mut leg_out,
+        )
+        .await
+    );
+    assert_eq!(leg_out.len(), 1);
+    assert_eq!(leg_out[0].id, "hit");
+
+    // 5) Non-null fts_text table skips legacy scan and returns degraded = false.
+    let clean_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![Some("indexed")])),
+            Arc::new(StringArray::from(vec![Some("{}")])),
+        ],
+    )
+    .unwrap();
+    let clean_tbl = db
+        .create_table("w3c8_clean", vec![clean_batch])
+        .execute()
+        .await
+        .unwrap();
+    let mut clean_out = Vec::new();
+    assert!(
+        !maybe_append_legacy_null_fts_matches(
+            &db_key,
+            &clean_tbl,
+            CanonFtsTable::Entities,
+            Some(1),
+            "indexed",
+            false,
+            5,
+            &mut clean_out,
+        )
+        .await
+    );
+    assert!(clean_out.is_empty());
+
+    invalidate_canon_search_caches(None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c8_unix_ensure_fts_index_readonly_create_index_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(Vec<(PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, m) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*m));
+            }
+        }
+    }
+
+    fn save_and_chmod_dirs(root: &Path, mode: u32, saved: &mut Vec<(PathBuf, u32)>) {
+        if let Ok(meta) = std::fs::metadata(root) {
+            saved.push((root.to_path_buf(), meta.permissions().mode()));
+        }
+        if let Ok(rd) = std::fs::read_dir(root) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    save_and_chmod_dirs(&p, mode, saved);
+                }
+            }
+        }
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode));
+    }
+
+    let dir = W3c8TempDir::new("unix-fts-ro");
+    let pp = &dir.project_path;
+    let db_key = crate::commands::vectorstore_ann::canonical_cache_key(pp);
+    let uri = crate::canon::store_state::db_path(pp);
+    let db = get_or_open_connection(&db_key, &uri).await.unwrap();
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![Some("alpha")])),
+            Arc::new(StringArray::from(vec![Some("{}")])),
+        ],
+    )
+    .unwrap();
+    let tbl = db
+        .create_table("w3c8_ro_fts", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+
+    let tbl_dir = PathBuf::from(&uri).join("w3c8_ro_fts.lance");
+    if tbl_dir.is_dir() {
+        let mut saved = Vec::new();
+        save_and_chmod_dirs(&tbl_dir, 0o555, &mut saved);
+        let guard = RestorePerms(saved);
+        let probe = tbl_dir.join("_versions").join(".w3c8_probe");
+        if std::fs::write(&probe, b"x").is_err() {
+            let err = ensure_fts_index_on_table(&db_key, &tbl, "w3c8_ro_fts", "fts_text", None)
+                .await
+                .unwrap_err();
+            assert!(err.contains("create fts index"), "{err}");
+        } else {
+            let _ = std::fs::remove_file(&probe);
+        }
+        drop(guard);
+    }
+}

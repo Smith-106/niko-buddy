@@ -302,3 +302,209 @@ fn w3c7_prepare_subset_font_in_skips_minimal_otf_cff() {
     assert!(!report.subset_applied);
     assert_eq!(report.total_glyphs, 2);
 }
+
+#[test]
+fn w3c8_allocate_unique_temp_file_with_edges_and_corrupt_ttf() {
+    let tmp = TempDirGuard::new("w3c8-alloc");
+
+    // L579-583: write_fn failure removes temp file and propagates prefixed error.
+    let mut seq = 0usize;
+    let mut fail_writer = |_: &mut std::fs::File| Err(std::io::Error::other("disk full"));
+    let err_write = allocate_unique_temp_file_with(
+        &tmp.path,
+        4,
+        &mut || {
+            seq += 1;
+            format!("w-{seq}.tmp")
+        },
+        "exhausted",
+        Some("mk"),
+        Some(&mut fail_writer),
+        "write-fail",
+    )
+    .expect_err("write_fn error must propagate");
+    assert!(err_write.contains("write-fail: disk full"), "{err_write}");
+    assert!(!tmp.path.join("w-1.tmp").exists());
+
+    // L597: max_attempts == 0 returns exhausted_msg immediately.
+    let err_zero = allocate_unique_temp_file_with(
+        &tmp.path,
+        0,
+        &mut || "unused.tmp".to_string(),
+        "exhausted-zero",
+        None,
+        None,
+        "",
+    )
+    .expect_err("zero attempts must exhaust");
+    assert_eq!(err_zero, "exhausted-zero");
+
+    // L590-594: create_err_prefix Some vs None on missing directory.
+    let missing_dir = tmp.path.join("missing_sub");
+    let err_pref = allocate_unique_temp_file_with(
+        &missing_dir,
+        2,
+        &mut || "a.tmp".to_string(),
+        "exhausted",
+        Some("create-prefix"),
+        None,
+        "",
+    )
+    .expect_err("missing dir must fail with prefix");
+    assert!(err_pref.starts_with("create-prefix: "), "{err_pref}");
+
+    let err_raw = allocate_unique_temp_file_with(
+        &missing_dir,
+        2,
+        &mut || "b.tmp".to_string(),
+        "exhausted",
+        None,
+        None,
+        "",
+    )
+    .expect_err("missing dir must fail without prefix");
+    assert!(
+        !err_raw.is_empty() && !err_raw.starts_with("create-prefix: "),
+        "{err_raw}"
+    );
+
+    // L708-711: corrupt TTF triggers inspect_or_subset_font_file_with_bytes Err and returns (None, None).
+    let corrupt_ttf = tmp.path.join("corrupt.ttf");
+    std::fs::write(&corrupt_ttf, b"not-a-valid-ttf").expect("write corrupt ttf");
+    let (rep, guard) = prepare_subset_font_in(&corrupt_ttf, &["hello"], &tmp.path);
+    assert!(rep.is_none());
+    assert!(guard.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_symlink_ancestor_prefix_and_marker_errors() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let tmp = TempDirGuard::new("w3c8-unix");
+    let real_dir = tmp.path.join("real_dir");
+    let sym_dir = tmp.path.join("sym_dir");
+    std::fs::create_dir_all(&real_dir).expect("mkdir real_dir");
+    symlink(&real_dir, &sym_dir).expect("symlink dir");
+
+    // L161-167: symlink ancestor rejected by assert_no_symlink_in_path.
+    let err_sym = assert_no_symlink_in_path(&sym_dir.join("out.pdf"))
+        .expect_err("symlink ancestor must fail");
+    assert!(err_sym.contains("symlink or reparse point"), "{err_sym}");
+
+    // L194-198: file/child produces ENOTDIR in canonicalize_existing_prefix.
+    let blocker = tmp.path.join("blocker.txt");
+    std::fs::write(&blocker, b"file").expect("write blocker");
+    let err_enotdir = canonicalize_existing_prefix(&blocker.join("child.pdf"))
+        .expect_err("ENOTDIR prefix must fail");
+    assert!(
+        err_enotdir.contains("failed to inspect path prefix"),
+        "{err_enotdir}"
+    );
+
+    // L194-198 & L255-260: chmod 0o000 parent triggers EACCES (skip if root).
+    let locked = tmp.path.join("locked_dir");
+    let nested_child = locked.join("child.pdf");
+    std::fs::create_dir_all(&locked).expect("mkdir locked_dir");
+    std::fs::write(&nested_child, b"x").expect("write child");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let _guard = ModeGuard {
+        path: locked.clone(),
+        mode: 0o755,
+    };
+    if nested_child.try_exists().is_err() {
+        let err_prefix = canonicalize_existing_prefix(&nested_child)
+            .expect_err("unreadable parent must fail prefix inspect");
+        assert!(
+            err_prefix.contains("failed to inspect path prefix"),
+            "{err_prefix}"
+        );
+
+        let err_marker = is_project_root_dir(&locked)
+            .expect_err("unreadable dir must fail project marker inspect");
+        assert!(
+            err_marker.contains("failed to inspect project marker"),
+            "{err_marker}"
+        );
+    }
+}
+
+#[test]
+fn w3c8_load_export_font_and_export_pdf_dir_target() {
+    let _serial = global_test_serial();
+    if !crate::commands::fs::pdfium_dynamic_library_present() {
+        return;
+    }
+
+    let tmp = TempDirGuard::new("w3c8-pdfium");
+    let proj = tmp.path.join("proj");
+    let dir_target = proj.join("exports").join("as_dir");
+    std::fs::create_dir_all(&dir_target).expect("mkdir dir_target");
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf();
+    let valid_font = resolve_cjk_font(&repo_root, None).expect("repo CJK font");
+
+    // L758-778: corrupt subset font falls back to original; invalid font_path returns Render error.
+    {
+        let _guard = crate::commands::fs::lock_pdfium();
+        let pdfium = crate::commands::fs::pdfium().expect("pdfium available");
+        let mut doc = pdfium.create_new_pdf().expect("create pdf");
+        let mut subset_guard =
+            Some(SubsetFontTempGuard::new_in(&tmp.path, b"corrupt-subset").expect("write temp"));
+        let mut font_subset = Some(crate::pdf_subset::PdfFontSubsetReport {
+            outline_format: "truetype".to_string(),
+            subset_applied: true,
+            original_bytes: 100,
+            subset_bytes: 50,
+            bytes_saved: 50,
+            reduction_ratio: 0.5,
+            unique_codepoints: 1,
+            mapped_glyphs: 1,
+            retained_glyphs: 2,
+            total_glyphs: 4,
+            fallback_reason: None,
+        });
+        let _token = load_export_font(&mut doc, &valid_font, &mut subset_guard, &mut font_subset)
+            .expect("fallback to original font succeeds");
+        assert!(subset_guard.is_none());
+        let rep = font_subset.expect("report kept");
+        assert!(!rep.subset_applied);
+        assert!(
+            rep.fallback_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("subset font load failed")),
+            "{:?}",
+            rep.fallback_reason
+        );
+
+        let mut no_subset = None;
+        let mut no_report = None;
+        let err_font = load_export_font(
+            &mut doc,
+            &tmp.path.join("nonexistent-font.ttf"),
+            &mut no_subset,
+            &mut no_report,
+        )
+        .expect_err("invalid font path must fail");
+        assert!(
+            err_font.to_string().contains("load font failed"),
+            "{err_font}"
+        );
+    }
+
+    // L890-904: exporting onto an existing directory fails atomic replace (EISDIR).
+    let err_dir = export_pdf(&PdfExportRequest {
+        project_root: proj,
+        target: dir_target.to_string_lossy().into_owned(),
+        title: "Title".to_string(),
+        paragraphs: vec!["Body".to_string()],
+        font_path: Some(valid_font),
+    })
+    .expect_err("exporting to directory must fail");
+    assert!(
+        err_dir.to_string().contains("atomic replace failed"),
+        "{err_dir}"
+    );
+}

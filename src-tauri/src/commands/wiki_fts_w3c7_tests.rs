@@ -54,6 +54,165 @@ fn w3c7_non_md_file_skipped_and_meta_trigger_blocks_upsert() {
     });
 }
 
+#[test]
+fn w3c8_delete_doc_partial_null_tokens_and_triggers() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempWikiDir::new("w3c8_partial_null_triggers");
+    let notes = tmp.0.join("QM/notes");
+    fs::create_dir_all(&notes).unwrap();
+    fs::write(notes.join("p1.md"), "# P1\n\nBody1").unwrap();
+    fs::write(notes.join("p2.md"), "# P2\n\nBody2").unwrap();
+    fs::write(notes.join("p3.md"), "# P3\n\nBody3").unwrap();
+    fs::write(notes.join("trig_doc.md"), "# TD\n\nBodyTD").unwrap();
+    fs::write(notes.join("trig_tok.md"), "# TT\n\nBodyTT").unwrap();
+    fs::write(notes.join("del_target.md"), "# DT\n\nBodyDT").unwrap();
+    let proj = tmp.0.to_string_lossy().to_string();
+
+    with_test_scope_override(false, None, || {
+        // 先重建基础表（注意：rebuild 会 DROP TABLE，触发器只用于 upsert/delete）。
+        let rebuilt = wiki_fts_rebuild_sync(&proj).expect("rebuild");
+        assert_eq!(rebuilt.indexed, 6);
+
+        let root = resolve_wiki_root(&proj).unwrap();
+        let db_path = wiki_fts_db_path_from_root(&root.project_root, Access::Write).unwrap();
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            let id_p1: i64 = conn
+                .query_row(
+                    "SELECT id FROM wiki_docs WHERE rel_path = 'notes/p1.md'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let id_p2: i64 = conn
+                .query_row(
+                    "SELECT id FROM wiki_docs WHERE rel_path = 'notes/p2.md'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let id_p3: i64 = conn
+                .query_row(
+                    "SELECT id FROM wiki_docs WHERE rel_path = 'notes/p3.md'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            // 重建无 NOT NULL 约束的 wiki_docs_tokens 以覆盖 LEFT JOIN 部分 NULL（L357）。
+            conn.execute_batch(
+                "DROP TABLE wiki_docs_tokens;
+                 CREATE TABLE wiki_docs_tokens (
+                    rowid_id INTEGER PRIMARY KEY,
+                    title_tokens TEXT,
+                    content_tokens TEXT
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens) VALUES (?1, 'title_only', NULL)",
+                params![id_p1],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens) VALUES (?1, NULL, 'body_only')",
+                params![id_p2],
+            )
+            .unwrap();
+            // p3 无 tokens 行，覆盖 (None, None) 分支。
+            let _ = id_p3;
+        }
+
+        assert!(
+            wiki_fts_delete_sync(&proj, "QM/notes/p1.md")
+                .unwrap()
+                .deleted
+        );
+        assert!(
+            wiki_fts_delete_sync(&proj, "QM/notes/p2.md")
+                .unwrap()
+                .deleted
+        );
+        assert!(
+            wiki_fts_delete_sync(&proj, "QM/notes/p3.md")
+                .unwrap()
+                .deleted
+        );
+        assert!(
+            !wiki_fts_delete_sync(&proj, "QM/notes/missing.md")
+                .unwrap()
+                .deleted
+        );
+
+        // 先删除目标以便后续 upsert 走 insert_doc_fresh_in_tx 路径。
+        assert!(
+            wiki_fts_delete_sync(&proj, "QM/notes/trig_doc.md")
+                .unwrap()
+                .deleted
+        );
+        assert!(
+            wiki_fts_delete_sync(&proj, "QM/notes/trig_tok.md")
+                .unwrap()
+                .deleted
+        );
+
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER w3c8_block_doc_ins BEFORE INSERT ON wiki_docs
+                 BEGIN SELECT RAISE(ABORT, 'doc insert blocked'); END;",
+            )
+            .unwrap();
+        }
+        let err_doc = wiki_fts_upsert_sync(&proj, "QM/notes/trig_doc.md")
+            .expect_err("doc insert trigger must fail upsert");
+        assert!(err_doc.contains("写入 wiki_docs 失败"), "{err_doc}");
+
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER w3c8_block_doc_ins;
+                 CREATE TRIGGER w3c8_block_tok_ins BEFORE INSERT ON wiki_docs_tokens
+                 BEGIN SELECT RAISE(ABORT, 'tok insert blocked'); END;",
+            )
+            .unwrap();
+        }
+        let err_tok = wiki_fts_upsert_sync(&proj, "QM/notes/trig_tok.md")
+            .expect_err("tokens insert trigger must fail upsert");
+        assert!(err_tok.contains("写入 wiki_docs_tokens 失败"), "{err_tok}");
+
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch("DROP TRIGGER w3c8_block_tok_ins;")
+                .unwrap();
+        }
+        wiki_fts_upsert_sync(&proj, "QM/notes/del_target.md").expect("re-seed del_target tokens");
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER w3c8_block_tok_del BEFORE DELETE ON wiki_docs_tokens
+                 BEGIN SELECT RAISE(ABORT, 'tok delete blocked'); END;",
+            )
+            .unwrap();
+        }
+        let err_del_tok = wiki_fts_delete_sync(&proj, "QM/notes/del_target.md")
+            .expect_err("tokens delete trigger must fail delete");
+        assert!(err_del_tok.contains("删除分词表记录失败"), "{err_del_tok}");
+
+        {
+            let conn = init_write_connection(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER w3c8_block_tok_del;
+                 CREATE TRIGGER w3c8_block_doc_del BEFORE DELETE ON wiki_docs
+                 BEGIN SELECT RAISE(ABORT, 'doc delete blocked'); END;",
+            )
+            .unwrap();
+        }
+        let err_del_doc = wiki_fts_delete_sync(&proj, "QM/notes/del_target.md")
+            .expect_err("doc delete trigger must fail delete");
+        assert!(err_del_doc.contains("删除文档记录失败"), "{err_del_doc}");
+    });
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;
@@ -98,5 +257,56 @@ mod unix_tests {
             assert!(wiki_fts_delete_sync(&proj, "QM/doc.md").is_err());
             drop(restore);
         });
+    }
+
+    #[test]
+    fn w3c8_unix_collect_wiki_markdown_files_non_notfound_errors() {
+        let tmp = TempWikiDir::new("w3c8_unix_collect");
+        let wiki_root = tmp.0.join("QM");
+        let locked_sub = wiki_root.join("locked");
+        let unexec_sub = wiki_root.join("unexec");
+        fs::create_dir_all(&locked_sub).unwrap();
+        fs::create_dir_all(&unexec_sub).unwrap();
+        fs::write(wiki_root.join("ok.md"), "# OK\n\nbody").unwrap();
+        fs::write(unexec_sub.join("hidden.md"), "# Hidden\n\nbody").unwrap();
+
+        // L463-466: unreadable subdir records read_dir error while keeping readable files.
+        {
+            let orig_locked = fs::metadata(&locked_sub).unwrap().permissions().mode();
+            let _locked_guard = RestoreMode(locked_sub.clone(), orig_locked);
+            fs::set_permissions(&locked_sub, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read_dir(&locked_sub).is_err() {
+                let collected = collect_wiki_markdown_files(&wiki_root);
+                assert!(
+                    collected.errors.iter().any(|e| e.contains("读取目录失败")),
+                    "{:?}",
+                    collected.errors
+                );
+                assert!(collected.files.iter().any(|(rel, _)| rel == "ok.md"));
+            }
+        }
+
+        // Best-effort non-exec dir (hits L484 on filesystems without d_type).
+        {
+            let orig_unexec = fs::metadata(&unexec_sub).unwrap().permissions().mode();
+            let _unexec_guard = RestoreMode(unexec_sub.clone(), orig_unexec);
+            fs::set_permissions(&unexec_sub, fs::Permissions::from_mode(0o444)).unwrap();
+            let _ = collect_wiki_markdown_files(&wiki_root);
+        }
+
+        // L449-456: non-NotFound metadata error when parent dir has 0o000 mode.
+        {
+            let orig_parent = fs::metadata(&tmp.0).unwrap().permissions().mode();
+            let _parent_guard = RestoreMode(tmp.0.clone(), orig_parent);
+            fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::metadata(&wiki_root).is_err() {
+                let collected = collect_wiki_markdown_files(&wiki_root);
+                assert!(
+                    collected.errors.iter().any(|e| e.contains("访问目录失败")),
+                    "{:?}",
+                    collected.errors
+                );
+            }
+        }
     }
 }

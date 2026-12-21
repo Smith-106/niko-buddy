@@ -212,3 +212,197 @@ async fn w3c7_unix_run_cycle_unchanged_journal_append_error() {
         .expect_err("read-only journal must fail unchanged skip append");
     assert!(!err.is_empty());
 }
+
+#[test]
+fn w3c8_endpoint_host_port_and_invalid_dns_probe() {
+    assert_eq!(endpoint_host_port("ftp://example.com/dav"), None);
+    assert_eq!(endpoint_host_port("https://"), None);
+    assert_eq!(endpoint_host_port("https://example.com:notaport/dav"), None);
+    assert_eq!(endpoint_host_port("https://example.com:99999/dav"), None);
+    assert_eq!(
+        endpoint_host_port("http://example.com/dav"),
+        Some(("example.com".to_string(), 80))
+    );
+    assert_eq!(
+        endpoint_host_port("https://example.com:8443/dav"),
+        Some(("example.com".to_string(), 8443))
+    );
+    assert!(network_reachable("local"));
+    assert!(network_reachable("ftp://example.com/dav"));
+    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp port");
+    let closed_port = closed_listener.local_addr().expect("local addr").port();
+    drop(closed_listener);
+    assert!(!network_reachable(&format!(
+        "http://127.0.0.1:{closed_port}/dav"
+    )));
+    assert!(!network_reachable("http://bad\0host/dav"));
+}
+
+#[tokio::test]
+async fn w3c8_scheduler_step_with_online_override_and_loop_gen_switch() {
+    use crate::commands::sync_target::SYNC_CONFIG_FILE;
+    use crate::commands::sync_target_config::{save_config_file, SyncConfigFile};
+    use crate::commands::sync_target_local::LocalFolderConfig;
+
+    let _serial = global_test_serial_async().await;
+    let (app, _win) = build_mock_app(|b| b.manage(SyncSchedulerState::default()));
+    let state = app.state::<SyncSchedulerState>();
+    let tmp = TempDirGuard::new("w3c8-step");
+    let proj = tmp.0.join("proj");
+    let local_dir = tmp.0.join("local");
+    fs::create_dir_all(proj.join(".niko-buddy")).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp");
+
+    let reset_state = |s: &SyncSchedulerState, generation: u64| {
+        let mut inner = s.lock();
+        inner.running = true;
+        inner.generation = generation;
+        inner.last_outcome = None;
+        inner.next_run_at = None;
+    };
+
+    // 1) Corrupt config JSON -> keeps scheduler alive (returns true), records error:config_read:
+    fs::write(proj.join(SYNC_CONFIG_FILE), b"{corrupt-json").unwrap();
+    reset_state(&state, 1);
+    let keep_alive = scheduler_step(
+        app.handle(),
+        &state,
+        &proj,
+        "dev1",
+        15,
+        1,
+        false,
+        Some(true),
+    )
+    .await;
+    assert!(keep_alive);
+    assert!(state
+        .lock()
+        .last_outcome
+        .as_deref()
+        .is_some_and(|s| s.starts_with("error:config_read:")));
+
+    // 2) Disabled (config removed) -> returns false and stops scheduler
+    let _ = fs::remove_file(proj.join(SYNC_CONFIG_FILE));
+    reset_state(&state, 2);
+    let cont_disabled = scheduler_step(
+        app.handle(),
+        &state,
+        &proj,
+        "dev1",
+        15,
+        2,
+        false,
+        Some(true),
+    )
+    .await;
+    assert!(!cont_disabled);
+    {
+        let inner = state.lock();
+        assert!(!inner.running);
+        assert_eq!(inner.last_outcome.as_deref(), Some("skip:disabled"));
+        assert!(inner.next_run_at.is_none());
+    }
+
+    // 3) Offline (enabled local config + visible window + online_override=Some(false)) -> returns true
+    let cfg = SyncConfigFile {
+        endpoint: "local".to_string(),
+        root: String::new(),
+        credential_ref: String::new(),
+        enabled: true,
+        github: None,
+        local: Some(LocalFolderConfig {
+            local_path: local_dir.to_string_lossy().into_owned(),
+        }),
+        schedule: None,
+    };
+    save_config_file(&proj, &cfg).expect("save local config");
+    reset_state(&state, 3);
+    let cont_offline = scheduler_step(
+        app.handle(),
+        &state,
+        &proj,
+        "dev1",
+        15,
+        3,
+        false,
+        Some(false),
+    )
+    .await;
+    assert!(cont_offline);
+    assert_eq!(state.lock().last_outcome.as_deref(), Some("skip:offline"));
+
+    // 4) WindowClosed (headless mock app with no webview windows) -> returns true
+    let headless_app = tauri::test::mock_builder()
+        .manage(SyncSchedulerState::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build headless mock app");
+    let headless_state = headless_app.state::<SyncSchedulerState>();
+    reset_state(&headless_state, 4);
+    let cont_closed = scheduler_step(
+        headless_app.handle(),
+        &headless_state,
+        &proj,
+        "dev1",
+        15,
+        4,
+        false,
+        Some(true),
+    )
+    .await;
+    assert!(cont_closed);
+    assert_eq!(
+        headless_state.lock().last_outcome.as_deref(),
+        Some("skip:window_closed")
+    );
+
+    // 5) scheduler_loop_with_sleep short sleep + generation switch exits promptly
+    reset_state(&state, 10);
+    let handle_gen = app.handle().clone();
+    let state_gen = state.clone_handle();
+    let proj_gen = proj.clone();
+    let task_gen = tauri::async_runtime::spawn(async move {
+        scheduler_loop_with_sleep(
+            handle_gen,
+            state_gen,
+            proj_gen,
+            "dev1".to_string(),
+            15,
+            10,
+            Duration::from_millis(15),
+        )
+        .await;
+    });
+    // Switch generation before the loop's first tick runs
+    state.lock().generation = 11;
+    tokio::time::timeout(Duration::from_secs(3), task_gen)
+        .await
+        .expect("scheduler_loop_with_sleep must exit on gen switch")
+        .expect("loop task panicked");
+
+    // 6) scheduler_loop_with_sleep self-stops when config is missing/disabled
+    let uncfg_proj = tmp.0.join("uncfg-proj");
+    fs::create_dir_all(&uncfg_proj).unwrap();
+    reset_state(&state, 12);
+    let handle_stop = app.handle().clone();
+    let state_stop = state.clone_handle();
+    let task_stop = tauri::async_runtime::spawn(async move {
+        scheduler_loop_with_sleep(
+            handle_stop,
+            state_stop,
+            uncfg_proj,
+            "dev1".to_string(),
+            15,
+            12,
+            Duration::from_millis(15),
+        )
+        .await;
+    });
+    tokio::time::timeout(Duration::from_secs(3), task_stop)
+        .await
+        .expect("scheduler_loop_with_sleep must self-stop when disabled")
+        .expect("loop self-stop panicked");
+    assert!(!state.lock().running);
+}

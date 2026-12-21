@@ -836,3 +836,262 @@ fn w3c7_unix_io_symlink_bundle_enotdir_and_unreadable_registry() {
         );
     }
 }
+
+#[test]
+fn w3c8_zip_bomb_total_trust_root_stage_commit_versions_and_sigs() {
+    use crate::commands::skill_bundle_manifest::{
+        build_publisher_signing_message, manifest_sha256_of, SkillBundlePublisherSignature,
+        SKILL_BUNDLE_SIGNATURE_SCHEMA,
+    };
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c8-io");
+    let root = dir.0.clone();
+    let user_assets = root.join(".niko-buddy").join("user-assets");
+    fs::create_dir_all(&user_assets).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    // 1) 18x 60KiB all-zero Deflated ZIP entries -> each < 64KiB (bypasses per-entry ratio),
+    //    total = 1080KiB >= 1MiB -> triggers total zip bomb compression ratio (L200-209).
+    let zero_chunk = vec![0u8; 60 * 1024];
+    let entry_names: Vec<String> = (0..18)
+        .map(|i| format!("skills/bomb/z{i:02}.txt"))
+        .collect();
+    let bomb_entries: Vec<(&str, &[u8])> = entry_names
+        .iter()
+        .map(|name| (name.as_str(), zero_chunk.as_slice()))
+        .collect();
+    let total_bomb_zip = root.join("total-bomb.nbskill.zip");
+    write_zip_entries(&total_bomb_zip, &bomb_entries);
+    let err_bomb = read_bundle_entries(&total_bomb_zip)
+        .expect_err("18x60KiB all-zero deflated zip must trigger total bomb ratio");
+    assert!(
+        err_bomb.contains("archive total zip bomb compression ratio exceeded"),
+        "{err_bomb}"
+    );
+
+    // 2) !scan_dirs.contains(&trust_root) (L429-431)
+    let trust_root = root.join("trust-primary");
+    let other_trust = root.join("trust-other");
+    fs::create_dir_all(&other_trust).unwrap();
+    let kp = Ed25519KeyPair::from_seed_unchecked(&[11u8; 32]).expect("ed25519 seed");
+    let pk_b64 = BASE64_STANDARD.encode(kp.public_key().as_ref());
+    let key = TrustedPublisherKey {
+        publisher_id: "pub-w3c8".to_string(),
+        key_id: "k-w3c8".to_string(),
+        public_key_base64: pk_b64.clone(),
+        revoked: false,
+    };
+    let merged = add_trusted_publisher_impl_with_dirs(
+        &trust_root,
+        &[other_trust.as_path()],
+        key.clone(),
+        true,
+    )
+    .expect("add with separate trust_root and all_trust_dirs should succeed");
+    assert!(merged
+        .iter()
+        .any(|k| k.publisher_id == "pub-w3c8" && k.key_id == "k-w3c8"));
+
+    // 3) trust_root is a regular file (L452 on Windows; ENOTDIR at L432 on Unix)
+    let trust_file = root.join("trust-is-file");
+    fs::write(&trust_file, b"not-a-dir").unwrap();
+    let err_trust_file = add_trusted_publisher_impl_with_dirs(
+        &trust_file,
+        &[trust_file.as_path()],
+        TrustedPublisherKey {
+            publisher_id: "pub-file".to_string(),
+            key_id: "k-file".to_string(),
+            public_key_base64: BASE64_STANDARD.encode([12u8; 32]),
+            revoked: false,
+        },
+        true,
+    )
+    .expect_err("regular file trust_root must fail");
+    assert!(
+        err_trust_file.contains("create trust root failed")
+            || err_trust_file.contains("failed to inspect trusted-publishers registry"),
+        "{err_trust_file}"
+    );
+
+    // 4) stage_skill_directory MAX_BYTES-1 boundary (L653-656)
+    let src_edge = root.join("src-edge");
+    fs::create_dir_all(src_edge.join("edge")).unwrap();
+    fs::write(src_edge.join("edge/skill.md"), b"1").unwrap();
+    let mut files_ok = Vec::new();
+    let mut total_ok = MAX_BYTES - 1;
+    stage_skill_directory(
+        "edge",
+        &src_edge,
+        &root.join("st-edge-ok"),
+        &mut files_ok,
+        &mut total_ok,
+    )
+    .expect("exact MAX_BYTES boundary must succeed");
+    assert_eq!(total_ok, MAX_BYTES);
+
+    fs::write(src_edge.join("edge/skill.md"), b"12").unwrap();
+    let mut files_over = Vec::new();
+    let mut total_over = MAX_BYTES - 1;
+    let err_edge = stage_skill_directory(
+        "edge",
+        &src_edge,
+        &root.join("st-edge-over"),
+        &mut files_over,
+        &mut total_over,
+    )
+    .expect_err("MAX_BYTES+1 must fail");
+    assert!(err_edge.contains("exceeds MAX_BYTES"), "{err_edge}");
+
+    // 5) dest_path pre-created as directory triggers rename commit error / EISDIR (L717-721)
+    let staged_src = root.join("staged-commit-dir");
+    fs::create_dir_all(&staged_src).unwrap();
+    fs::write(staged_src.join("manifest.json"), b"{}").unwrap();
+    let dest_dir = root.join("dest-is-dir.nbskill.zip");
+    fs::create_dir_all(&dest_dir).unwrap();
+    let err_commit_dir = write_bundle_zip_and_sidecar(&staged_src, &dest_dir, b"{}")
+        .expect_err("directory destination must fail commit rename");
+    assert!(err_commit_dir.contains("commit"), "{err_commit_dir}");
+
+    // 6) min_nb_version "99.0.0" (L834-840) and malformed version string (L841-846)
+    let skill_body = b"# Version Test\n";
+    let ver_skills = root.join("ver-skills");
+    fs::create_dir_all(ver_skills.join("vs")).unwrap();
+    fs::write(ver_skills.join("vs/skill.md"), skill_body).unwrap();
+    let ver_digest = archive::build_manifest(&ver_skills)
+        .expect("build manifest")
+        .content_digest;
+    let make_ver_zip = |name: &str, min_ver: &str| {
+        let mut m = sample_manifest(
+            "verdemo",
+            "1.0.0",
+            ver_digest.clone(),
+            vec![BundleFileRef {
+                path: "skills/vs/skill.md".to_string(),
+                hash: archive::block_hash(skill_body),
+                size: skill_body.len() as u64,
+            }],
+        );
+        m.min_nb_version = min_ver.to_string();
+        let raw_m = serde_json::to_vec(&m).unwrap();
+        let m_sha = manifest_sha256_of(&raw_m);
+        let zpath = root.join(name);
+        write_zip_entries(
+            &zpath,
+            &[
+                (SKILL_BUNDLE_MANIFEST_FILE, &raw_m),
+                ("skills/vs/skill.md", skill_body),
+            ],
+        );
+        write_checksum_sidecar(&zpath, &m_sha).expect("write sidecar");
+        zpath
+    };
+
+    let fut_zip = make_ver_zip("ver-future.nbskill.zip", "99.0.0");
+    let fut_res = verify_impl_with_trusted_dirs(&fut_zip, &[]).expect("verify returns result");
+    assert!(!fut_res.ok);
+    assert!(fut_res
+        .rejected
+        .iter()
+        .any(|r| r.contains("requires Niko Buddy >= 99.0.0")));
+
+    let bad_ver_zip = make_ver_zip("ver-bad.nbskill.zip", "not-a-semver");
+    let bad_ver_res =
+        verify_impl_with_trusted_dirs(&bad_ver_zip, &[]).expect("verify returns result");
+    assert!(!bad_ver_res.ok);
+    assert!(!bad_ver_res.rejected.is_empty());
+
+    // 7) revoked & invalid signature (L913-917) and verified_untrusted_key (L1132-1137)
+    let mut signed_manifest = sample_manifest(
+        "sigdemo",
+        "1.0.0",
+        ver_digest,
+        vec![BundleFileRef {
+            path: "skills/vs/skill.md".to_string(),
+            hash: archive::block_hash(skill_body),
+            size: skill_body.len() as u64,
+        }],
+    );
+    signed_manifest.trust_level = "reviewed".to_string();
+    let signed_manifest_raw = serde_json::to_vec(&signed_manifest).unwrap();
+    let signed_manifest_sha = manifest_sha256_of(&signed_manifest_raw);
+    let sig_msg = build_publisher_signing_message(&signed_manifest, &signed_manifest_sha);
+    let sig_bytes = kp.sign(&sig_msg);
+    let sig_env = SkillBundlePublisherSignature {
+        schema: SKILL_BUNDLE_SIGNATURE_SCHEMA.to_string(),
+        algorithm: "ed25519".to_string(),
+        publisher_id: "pub-w3c8".to_string(),
+        key_id: "k-w3c8".to_string(),
+        public_key_base64: pk_b64.clone(),
+        signature_base64: BASE64_STANDARD.encode(sig_bytes.as_ref()),
+        manifest_sha256: signed_manifest_sha.clone(),
+        signed_at: "2026-12-21T00:00:00Z".to_string(),
+    };
+    let sig_raw = serde_json::to_vec(&sig_env).unwrap();
+
+    let signed_zip = root.join("signed-w3c8.nbskill.zip");
+    write_zip_entries(
+        &signed_zip,
+        &[
+            (SKILL_BUNDLE_MANIFEST_FILE, &signed_manifest_raw),
+            (SKILL_BUNDLE_SIGNATURE_FILE, &sig_raw),
+            ("skills/vs/skill.md", skill_body),
+        ],
+    );
+    write_checksum_sidecar(&signed_zip, &signed_manifest_sha).expect("write signed sidecar");
+
+    // 7a) revoked key in trust dir -> signature_status == "revoked" (L913-914)
+    let revoked_trust = root.join("trust-revoked");
+    fs::create_dir_all(&revoked_trust).unwrap();
+    let revoked_keys = vec![TrustedPublisherKey {
+        publisher_id: "pub-w3c8".to_string(),
+        key_id: "k-w3c8".to_string(),
+        public_key_base64: pk_b64,
+        revoked: true,
+    }];
+    fs::write(
+        revoked_trust.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE),
+        serde_json::to_vec(&revoked_keys).unwrap(),
+    )
+    .unwrap();
+    let rev_res = verify_impl_with_trusted_dirs(&signed_zip, &[revoked_trust.as_path()])
+        .expect("verify revoked returns result");
+    assert!(!rev_res.ok);
+    assert_eq!(rev_res.signature_status, "revoked");
+
+    // 7b) invalid signature.json -> signature_status == "invalid" (L915-916)
+    let bad_sig_zip = root.join("bad-sig-w3c8.nbskill.zip");
+    write_zip_entries(
+        &bad_sig_zip,
+        &[
+            (SKILL_BUNDLE_MANIFEST_FILE, &signed_manifest_raw),
+            (SKILL_BUNDLE_SIGNATURE_FILE, b"{invalid-sig"),
+            ("skills/vs/skill.md", skill_body),
+        ],
+    );
+    write_checksum_sidecar(&bad_sig_zip, &signed_manifest_sha).expect("write bad sig sidecar");
+    let inv_res = verify_impl_with_trusted_dirs(&bad_sig_zip, &[])
+        .expect("verify invalid sig returns result");
+    assert!(!inv_res.ok);
+    assert_eq!(inv_res.signature_status, "invalid");
+
+    // 7c) import validly signed bundle with empty trust dir -> verified_untrusted_key warning (L1132-1137)
+    let empty_trust = root.join("trust-empty");
+    fs::create_dir_all(&empty_trust).unwrap();
+    let imp_res =
+        import_impl_with_trusted_dirs(&signed_zip, &user_assets, true, &[empty_trust.as_path()])
+            .expect("import with untrusted valid signature should succeed");
+    assert_eq!(imp_res.signature_status, "verified_untrusted_key");
+    assert!(!imp_res.publisher_verified);
+    assert_eq!(imp_res.trust_level, SKILL_BUNDLE_TRUST_UNTRUSTED);
+    assert!(imp_res
+        .warnings
+        .iter()
+        .any(|w| w.contains("not in local trusted-publishers.json")));
+    assert!(imp_res
+        .warnings
+        .iter()
+        .any(|w| w.contains("claimed trust_level=reviewed")));
+}

@@ -172,6 +172,64 @@ mod unix_tests {
             assert!(assert_no_symlink_in_ancestors(tmp.path(), &child).is_err());
         }
     }
+
+    #[test]
+    fn w3c8_unix_symlink_ancestor_and_chmod_inspect_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct PermRestore {
+            path: PathBuf,
+            mode: u32,
+        }
+        impl Drop for PermRestore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(
+                    &self.path,
+                    std::fs::Permissions::from_mode(self.mode),
+                );
+            }
+        }
+
+        let tmp = TempDirGuard::new("w3c8-sym-perm");
+        let real_sub = tmp.path().join("real_sub");
+        std::fs::create_dir_all(&real_sub).expect("mkdir real_sub");
+        let sym_ancestor = tmp.path().join("sym_ancestor");
+        symlink(&real_sub, &sym_ancestor).expect("symlink ancestor");
+        let via_sym = sym_ancestor.join("leaf.md");
+
+        assert!(assert_no_symlink_chain(&via_sym).is_err());
+        assert!(assert_no_symlink_in_ancestors(tmp.path(), &via_sym).is_err());
+        assert!(assert_no_symlink_in_ancestors(&sym_ancestor, &via_sym).is_err());
+        assert!(assert_no_symlink_or_reparse_in_scope(&via_sym, Some(&sym_ancestor)).is_err());
+
+        // Cached scope with canon_resolved: true rejects symlink ancestor beneath boundary.
+        let cache_resolved = ActiveRootCache {
+            raw: Arc::new(tmp.path().to_path_buf()),
+            stripped_canon: Arc::new(tmp.path().to_path_buf()),
+            canon_resolved: true,
+        };
+        assert!(
+            assert_no_symlink_or_reparse_in_scope_cached(&via_sym, Some(&cache_resolved)).is_err()
+        );
+
+        let locked = tmp.path().join("locked_w3c8");
+        let nested = locked.join("nested");
+        std::fs::create_dir_all(&nested).expect("mkdir nested");
+        let leaf = nested.join("note.md");
+        std::fs::write(&leaf, b"ok").expect("write leaf");
+        let _restore = PermRestore {
+            path: locked.clone(),
+            mode: 0o755,
+        };
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        if std::fs::symlink_metadata(&leaf).is_err() {
+            assert!(check_symlink_or_reparse_point(&leaf).is_err());
+            assert!(assert_no_symlink_chain(&leaf).is_err());
+            assert!(assert_no_symlink_in_ancestors(tmp.path(), &leaf).is_err());
+            assert!(assert_no_symlink_in_ancestors(&nested, &leaf).is_err());
+        }
+    }
 }
 
 #[test]
@@ -266,6 +324,67 @@ fn w3c7_drain_audit_batch_coalesces_append_flush_and_disconnect() {
     assert!(persisted.contains("\"seq\":1"), "{persisted}");
     assert!(persisted.contains("\"seq\":2"), "{persisted}");
     assert!(persisted.contains("\"seq\":3"), "{persisted}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn w3c8_flush_audit_writer_and_append_audit_batch_with_auto_flush() {
+    let base = std::env::temp_dir().join(format!(
+        "nb-gate-policy-w3c8-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&base).expect("mkdir base");
+
+    let make_rec = |op: &str, target: &str, decision: Decision| GateAuditRecord {
+        ts: now_ms(),
+        op: op.to_string(),
+        target: target.to_string(),
+        class: RebuildClass::DerivedRebuildable,
+        hit_criteria: Vec::new(),
+        decision,
+        actor: GateActor::Agent,
+    };
+
+    // Empty slice and missing root are safe no-ops.
+    append_audit_batch_with_auto_flush(Some(&base), &[], true);
+    append_audit_batch_with_auto_flush(
+        None,
+        &[make_rec("readFile", "note.md", Decision::Allowed)],
+        true,
+    );
+
+    // Async auto-flush = true persists immediately.
+    append_audit_batch_with_auto_flush(
+        Some(&base),
+        &[make_rec("readFile", "auto-flush.md", Decision::Allowed)],
+        true,
+    );
+    // Async auto-flush = false persists once flush_audit_writer completes.
+    append_audit_batch_with_auto_flush(
+        Some(&base),
+        &[make_rec("readFile", "manual-flush.md", Decision::Allowed)],
+        false,
+    );
+    flush_audit_writer();
+
+    // Destructive Allowed (rollbackDeleteFile) and Denied bypass async writer and write synchronously.
+    append_audit_batch_with_auto_flush(
+        Some(&base),
+        &[
+            make_rec("rollbackDeleteFile", "rollback.md", Decision::Allowed),
+            make_rec("writeFile", "denied.md", Decision::Denied),
+        ],
+        false,
+    );
+
+    let audit_file = join_rel(&base, GATE_AUDIT_FILE);
+    let persisted = std::fs::read_to_string(&audit_file).expect("read audit log");
+    assert!(persisted.contains("auto-flush.md"), "{persisted}");
+    assert!(persisted.contains("manual-flush.md"), "{persisted}");
+    assert!(persisted.contains("rollback.md"), "{persisted}");
+    assert!(persisted.contains("denied.md"), "{persisted}");
 
     let _ = std::fs::remove_dir_all(&base);
 }

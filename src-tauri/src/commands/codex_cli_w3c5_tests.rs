@@ -434,3 +434,69 @@ async fn w3c7_unix_codex_probe_errors_timeout_and_output_task_read_error() {
     crate::agent_gate::__reset_state_for_test();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c8_unix_do_codex_cli_spawn_with_mock_codex_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Cleanup<'a>(&'a CodexCliState);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            self.0.stop_sync();
+            crate::agent_gate::__reset_state_for_test();
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _r_path = RestoreEnv::new("PATH");
+    let _r_home = RestoreEnv::new("HOME");
+
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nb-codex-w3c8-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    )));
+    std::fs::create_dir_all(&dir.0).expect("mkdir");
+    crate::agent_gate::set_gate_project_root(dir.0.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let mock_codex = dir.0.join("codex");
+    std::fs::write(&mock_codex, "#!/bin/sh\ncat >/dev/null\nexec sleep 5\n")
+        .expect("write mock codex");
+    std::fs::set_permissions(&mock_codex, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod 755");
+
+    let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+    std::env::set_var(
+        "PATH",
+        format!("{}:{}", dir.0.display(), min_path.to_string_lossy()),
+    );
+    std::env::set_var("HOME", &dir.0);
+
+    let state = CodexCliState::default();
+    let _cleanup = Cleanup(&state);
+
+    do_codex_cli_spawn(
+        &state,
+        NoopEmitterW3c5,
+        "w3c8-mock-codex".to_string(),
+        String::new(),
+        "hello codex w3c8".to_string(),
+        true,
+        Some(1),
+    )
+    .await
+    .expect("do_codex_cli_spawn ok");
+    assert!(state.children.lock().await.contains_key("w3c8-mock-codex"));
+    do_codex_cli_kill(&state, "w3c8-mock-codex")
+        .await
+        .expect("kill mock codex ok");
+}

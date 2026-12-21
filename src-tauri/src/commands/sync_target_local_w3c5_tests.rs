@@ -227,3 +227,156 @@ fn w3c7_protected_data_zone_covers_all_segments() {
     ));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c8_local_missing_list_get_guards_manifest_dir_and_local_test() {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let base = std::env::temp_dir().join(format!(
+        "nb-local-w3c8-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::create_dir_all(&base).unwrap();
+    let _guard = Guard(base.clone());
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&base).expect("grant base");
+
+    // 1) Missing list dir -> Ok(empty)
+    let missing = base.join("does-not-exist");
+    let missing_target = LocalFolderTarget::at_root(missing.clone());
+    assert!(missing_target
+        .list("")
+        .await
+        .expect("missing list ok")
+        .is_empty());
+
+    // 2) local_test missing dir with existing parent -> ok=true, reachable=false
+    let with_parent = local_test(
+        &LocalFolderConfig {
+            local_path: missing.to_string_lossy().into_owned(),
+        },
+        "",
+    )
+    .await
+    .expect("local_test with parent ok");
+    assert!(with_parent.ok);
+    assert!(!with_parent.reachable);
+    assert_eq!(with_parent.object_count, 0);
+
+    // 3) local_test missing dir without existing parent -> ok=false, reachable=false
+    let no_parent = local_test(
+        &LocalFolderConfig {
+            local_path: base.join("no-parent/leaf").to_string_lossy().into_owned(),
+        },
+        "",
+    )
+    .await
+    .expect("local_test without parent returns result");
+    assert!(!no_parent.ok);
+    assert!(!no_parent.reachable);
+    assert_eq!(no_parent.object_count, 0);
+
+    // 4) get dir -> Err, get 64MiB+1 sparse file -> Err
+    let root = base.join("target");
+    fs::create_dir_all(root.join("m/rev-1/dir-obj")).unwrap();
+    let target = LocalFolderTarget::at_root(root.clone());
+    let err_dir = target
+        .get("m/rev-1/dir-obj")
+        .await
+        .expect_err("get directory must fail");
+    assert!(err_dir.contains("not a regular file"), "{err_dir}");
+
+    let sparse_path = root.join("m/rev-1/blocks/sparse");
+    fs::create_dir_all(sparse_path.parent().unwrap()).unwrap();
+    {
+        let f = fs::File::create(&sparse_path).expect("create sparse file");
+        f.set_len(SYNC_MAX_BLOB_BYTES as u64 + 1)
+            .expect("set sparse length");
+    }
+    let err_sparse = target
+        .get("m/rev-1/blocks/sparse")
+        .await
+        .expect_err("oversized sparse blob must fail");
+    assert!(err_sparse.contains("exceeds"), "{err_sparse}");
+    let _ = fs::remove_file(&sparse_path);
+
+    // 5) put manifest.json occupied by directory -> Err
+    fs::create_dir_all(root.join("m/rev-1/manifest.json")).unwrap();
+    let err_put_dir = target
+        .put("m/rev-1/manifest.json", br#"{"content_digest":"d"}"#)
+        .await
+        .expect_err("put over directory manifest.json must fail");
+    assert!(err_put_dir.contains("local write"), "{err_put_dir}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c8_unix_local_get_symlink_and_put_readonly_parent() {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::PathBuf;
+
+    struct Guard(PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let base = std::env::temp_dir().join(format!(
+        "nb-local-w3c8-unix-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let root = base.join("target");
+    let outside = base.join("outside");
+    fs::create_dir_all(root.join("m/rev-1/blocks")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.bin"), b"secret").unwrap();
+    let _guard = Guard(base.clone());
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&base).expect("grant base");
+
+    // 1) get symlink file -> Err
+    symlink(outside.join("secret.bin"), root.join("m/rev-1/blocks/link")).unwrap();
+    let target = LocalFolderTarget::at_root(root.clone());
+    let err_sym = target
+        .get("m/rev-1/blocks/link")
+        .await
+        .expect_err("get symlink must fail");
+    assert!(
+        err_sym.contains("not a regular file") || err_sym.contains("symlink"),
+        "{err_sym}"
+    );
+
+    // 2) put into chmod 0o555 parent dir -> Err (skip assertion cleanly if running as root)
+    let ro_dir = root.join("m/rev-1/ro");
+    fs::create_dir_all(&ro_dir).unwrap();
+    let orig = fs::metadata(&ro_dir).unwrap().permissions().mode();
+    let _restore = ModeRestore(ro_dir.clone(), orig);
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(ro_dir.join(".probe"), b"x").is_err() {
+        let err_ro = target
+            .put("m/rev-1/ro/obj.bin", b"data")
+            .await
+            .expect_err("put into read-only parent dir must fail");
+        assert!(err_ro.contains("local write"), "{err_ro}");
+    }
+}

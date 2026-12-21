@@ -3725,3 +3725,20 @@ async fn w3c6_start_with_mock_app_emits_and_handles_unknown_tool_and_delete() {
 
     server.stop();
 }
+
+#[test]
+fn w3c8_emitter_from_app_valid_and_invalid_event_name() {
+    let _global = crate::tauri_test_harness::global_test_serial();
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+    let emitter = state_bridge::emitter_from_app(app.handle().clone());
+
+    assert!(emitter(
+        state_bridge::REQUEST_EVENT,
+        json!({ "id": "w3c8-ok", "op": "project" }),
+    )
+    .is_ok());
+
+    let err = emitter("bad event!", json!({ "id": "w3c8-bad" }))
+        .expect_err("invalid event name must return Err");
+    assert!(err.contains("bad event!"), "unexpected error: {err}");
+}

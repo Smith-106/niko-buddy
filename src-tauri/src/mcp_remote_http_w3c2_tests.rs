@@ -290,7 +290,11 @@ async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
         body: "{}".into(),
         ..Default::default()
     };
-    assert!(send_plan_outcome(&bad_ep_plan, true, true).await.is_err());
+    match send_plan_outcome(&bad_ep_plan, true, true).await {
+        Err(McpError::Transport(m)) if m.contains("blocked") => {}
+        Err(other) => panic!("expected blocked Transport error for bad_ep_plan, got: {other:?}"),
+        Ok(_) => panic!("expected blocked Transport error for bad_ep_plan, got Ok(_)"),
+    }
 
     // Mock server for:
     // 1) discover_and_retry_legacy_sse failure: POST 405 -> GET 503 (L944-945, L1090)
@@ -348,20 +352,31 @@ async fn w3c5_legacy_sse_retry_and_invalid_message_endpoint_errors() {
         body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
         ..Default::default()
     };
-    assert!(send_plan_outcome(&p_discover_fail, true, true)
-        .await
-        .is_err());
+    update_cached_remote_credential("w3c5-disc-fail", None);
+    match send_plan_outcome(&p_discover_fail, true, true).await {
+        Err(McpError::Transport(m)) if m.contains("503") => {}
+        Err(other) => panic!("expected 503 Transport error for w3c5-disc-fail, got: {other:?}"),
+        Ok(_) => panic!("expected 503 Transport error for w3c5-disc-fail, got Ok(_)"),
+    }
 
     let mut p_reconnect_fail = p_discover_fail.clone();
     p_reconnect_fail.server_id = "w3c5-recon-fail".into();
     p_reconnect_fail.message_endpoint = Some(format!("http://127.0.0.1:{port}/post-msg"));
-    assert!(send_plan_outcome(&p_reconnect_fail, true, true)
-        .await
-        .is_err());
+    update_cached_remote_credential("w3c5-recon-fail", None);
+    match send_plan_outcome(&p_reconnect_fail, true, true).await {
+        Err(McpError::Transport(m)) if m.contains("503") => {}
+        Err(other) => panic!("expected 503 Transport error for w3c5-recon-fail, got: {other:?}"),
+        Ok(_) => panic!("expected 503 Transport error for w3c5-recon-fail, got Ok(_)"),
+    }
 
     let mut p_retry_500 = p_discover_fail.clone();
     p_retry_500.server_id = "w3c5-retry-500".into();
-    assert!(send_plan_outcome(&p_retry_500, true, true).await.is_err());
+    update_cached_remote_credential("w3c5-retry-500", None);
+    match send_plan_outcome(&p_retry_500, true, true).await {
+        Err(McpError::Transport(m)) if m.contains("500") => {}
+        Err(other) => panic!("expected 500 Transport error for w3c5-retry-500, got: {other:?}"),
+        Ok(_) => panic!("expected 500 Transport error for w3c5-retry-500, got Ok(_)"),
+    }
 
     crate::mcp_remote_sse::close_legacy_sse_stream(&crate::mcp_remote_sse::legacy_stream_key(
         &p_retry_500,
@@ -457,13 +472,18 @@ async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
         body: "{}".into(),
         ..Default::default()
     };
+    update_cached_remote_credential("w3c6-dns-fail", None);
     if let Ok(res) = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         send_plan_outcome(&dns_plan, false, false),
     )
     .await
     {
-        assert!(res.is_err());
+        match res {
+            Err(McpError::Transport(_)) => {}
+            Err(other) => panic!("expected Transport error for w3c6-dns-fail, got: {other:?}"),
+            Ok(_) => panic!("expected Transport error for w3c6-dns-fail, got Ok(_)"),
+        }
     }
 
     // Mock server covering:
@@ -559,9 +579,12 @@ async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
         body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
         ..Default::default()
     };
-    assert!(send_plan_outcome(&p_202_oversize, true, true)
-        .await
-        .is_err());
+    update_cached_remote_credential("w3c6-202-big", None);
+    match send_plan_outcome(&p_202_oversize, true, true).await {
+        Err(McpError::Transport(m)) if m.contains("16") => {}
+        Err(other) => panic!("expected oversize Transport error for w3c6-202-big, got: {other:?}"),
+        Ok(_) => panic!("expected oversize Transport error for w3c6-202-big, got Ok(_)"),
+    }
 
     // Case 2 (L963)
     let p_retry_drop = RemoteRequestPlan {
@@ -576,7 +599,12 @@ async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
         body: r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.into(),
         ..Default::default()
     };
-    assert!(send_plan_outcome(&p_retry_drop, true, true).await.is_err());
+    update_cached_remote_credential("w3c6-retry-drop", None);
+    match send_plan_outcome(&p_retry_drop, true, true).await {
+        Err(McpError::Transport(_)) => {}
+        Err(other) => panic!("expected Transport error for w3c6-retry-drop, got: {other:?}"),
+        Ok(_) => panic!("expected Transport error for w3c6-retry-drop, got Ok(_)"),
+    }
     crate::mcp_remote_sse::close_legacy_sse_stream(&crate::mcp_remote_sse::legacy_stream_key(
         &p_retry_drop,
     ));
@@ -594,9 +622,12 @@ async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
         body: r#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#.into(),
         ..Default::default()
     };
-    assert!(send_plan_outcome(&p_wait_timeout, true, true)
-        .await
-        .is_err());
+    update_cached_remote_credential("w3c6-wait-to", None);
+    match send_plan_outcome(&p_wait_timeout, true, true).await {
+        Err(McpError::Transport(m)) if m.contains("timed out") => {}
+        Err(other) => panic!("expected timeout Transport error for w3c6-wait-to, got: {other:?}"),
+        Ok(_) => panic!("expected timeout Transport error for w3c6-wait-to, got Ok(_)"),
+    }
     crate::mcp_remote_sse::close_legacy_sse_stream(&crate::mcp_remote_sse::legacy_stream_key(
         &p_wait_timeout,
     ));

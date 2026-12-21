@@ -257,3 +257,123 @@ fn w3c7_validate_zip_rejects_spoofed_zero_uncompressed_size() {
         "unexpected err: {err}"
     );
 }
+
+fn w3c8_write_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) {
+    let file = fs::File::create(path).expect("create zip");
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in entries {
+        writer.start_file(*name, opts).expect("start zip entry");
+        writer.write_all(bytes).expect("write zip entry");
+    }
+    writer.finish().expect("finish zip");
+}
+
+#[test]
+fn w3c8_sparse_oversize_unsafe_zip_unsupported_ext_legacy_doc_and_empty_sheet() {
+    let tmp = TempDir::new("w3c8-office");
+
+    // L42-48: sparse file exceeding MAX_OFFICE_FILE_BYTES is rejected.
+    let big = tmp.path.join("huge.docx");
+    {
+        let f = fs::File::create(&big).expect("create sparse file");
+        f.set_len(MAX_OFFICE_FILE_BYTES + 1)
+            .expect("set sparse len");
+    }
+    let err_big = check_office_file_size_limit(&big.to_string_lossy(), "Office document")
+        .expect_err("oversized file must fail");
+    assert!(err_big.contains("exceeds limit"), "{err_big}");
+
+    // L154-158: unsafe zip entry path `../evil.xml` rejected.
+    let evil = tmp.path.join("evil.pptx");
+    w3c8_write_zip(&evil, &[("../evil.xml", b"<x/>")]);
+    let err_evil = extract_office_text(&evil.to_string_lossy(), "pptx")
+        .expect_err("path traversal zip entry must fail");
+    assert!(err_evil.contains("unsafe entry path"), "{err_evil}");
+    assert!(!is_safe_zip_entry_name(""));
+    assert!(!is_safe_zip_entry_name("a\0b"));
+    assert!(!is_safe_zip_entry_name("/abs.xml"));
+    assert!(!is_safe_zip_entry_name("C:/win.xml"));
+    assert!(!is_safe_zip_entry_name("a\\..\\b.xml"));
+    assert!(is_safe_zip_entry_name("OEBPS/ch1.xhtml"));
+
+    // L208: valid zip with unsupported extension returns placeholder.
+    let other = tmp.path.join("archive.unknown");
+    w3c8_write_zip(&other, &[("a.txt", b"ok")]);
+    let unsup = extract_office_text(&other.to_string_lossy(), "unknown")
+        .expect("unsupported ext returns placeholder");
+    assert_eq!(unsup, "[Unsupported format]");
+
+    // L254-256 & L294-296: empty and control-only legacy .doc bytes rejected.
+    let err_empty = extract_legacy_doc_text_from_bytes(&[]).expect_err("empty doc rejected");
+    assert!(err_empty.contains("文件内容为空"), "{err_empty}");
+    let err_garbage = extract_legacy_doc_text_from_bytes(&[0x00, 0x01, 0x02, 0x03, 0x04, 0x05])
+        .expect_err("control-only doc rejected");
+    assert!(err_garbage.contains("无法从旧版 .doc"), "{err_garbage}");
+
+    // L459-460: empty worksheet returns spreadsheet placeholder.
+    let empty_sheet =
+        render_spreadsheet_sheets("empty.xlsx", &["Sheet1".to_string()], &mut |_| Ok(vec![]))
+            .expect("empty sheet ok");
+    assert_eq!(empty_sheet, "[Could not extract data from spreadsheet]");
+}
+
+#[test]
+fn w3c8_incomplete_epub_variants_and_empty_spine_fallback() {
+    let tmp = TempDir::new("w3c8-epub");
+
+    // L527-529: missing META-INF/container.xml.
+    let no_container = tmp.path.join("no_container.epub");
+    w3c8_write_zip(&no_container, &[("content.xhtml", b"<p>hi</p>")]);
+    let err1 = extract_epub_text(&no_container.to_string_lossy())
+        .expect_err("missing container.xml must fail");
+    assert!(err1.contains("missing META-INF/container.xml"), "{err1}");
+
+    // L530-532: container.xml present without rootfile full-path.
+    let no_rootfile = tmp.path.join("no_rootfile.epub");
+    w3c8_write_zip(&no_rootfile, &[("META-INF/container.xml", b"<container/>")]);
+    let err2 = extract_epub_text(&no_rootfile.to_string_lossy())
+        .expect_err("container without rootfile must fail");
+    assert!(err2.contains("has no rootfile full-path"), "{err2}");
+
+    // L533-540: container.xml points to missing OPF.
+    let missing_opf = tmp.path.join("missing_opf.epub");
+    let container = br#"<container><rootfiles><rootfile full-path="OEBPS/missing.opf"/></rootfiles></container>"#;
+    w3c8_write_zip(&missing_opf, &[("META-INF/container.xml", container)]);
+    let err3 =
+        extract_epub_text(&missing_opf.to_string_lossy()).expect_err("missing OPF must fail");
+    assert!(err3.contains("OPF 'OEBPS/missing.opf' not found"), "{err3}");
+
+    // L544-545 & L574: empty spine falls back to sorted content paths and extracts text.
+    let fallback_epub = tmp.path.join("fallback.epub");
+    let ok_container =
+        br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+    let empty_opf = br#"<package><manifest/><spine/></package>"#;
+    w3c8_write_zip(
+        &fallback_epub,
+        &[
+            ("META-INF/container.xml", ok_container),
+            ("OEBPS/content.opf", empty_opf),
+            (
+                "OEBPS/ch1.xhtml",
+                b"<html><body><p>Fallback chapter</p></body></html>",
+            ),
+        ],
+    );
+    let extracted =
+        extract_epub_text(&fallback_epub.to_string_lossy()).expect("empty spine fallback ok");
+    assert!(extracted.contains("Fallback chapter"), "{extracted}");
+
+    // L571-572: empty spine with blank XHTML returns placeholder.
+    let empty_epub = tmp.path.join("empty.epub");
+    w3c8_write_zip(
+        &empty_epub,
+        &[
+            ("META-INF/container.xml", ok_container),
+            ("OEBPS/content.opf", empty_opf),
+            ("OEBPS/blank.xhtml", b"<html><body>   </body></html>"),
+        ],
+    );
+    let blank = extract_epub_text(&empty_epub.to_string_lossy()).expect("blank epub ok");
+    assert_eq!(blank, "[Could not extract text from EPUB]");
+}

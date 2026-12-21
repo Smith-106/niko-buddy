@@ -181,3 +181,106 @@ fn w3c6_unix_symlink_project_and_wiki_dir_rejected() {
         "{err_wiki}"
     );
 }
+
+#[test]
+fn w3c8_resolve_knowledge_dir_fallback_and_inspect_errors() {
+    let tmp = TempDirGuard::new("w3c8-resolve");
+    let proj = &tmp.path;
+
+    // L29-32: regular file fails inspect_optional_dir with non-directory error.
+    let reg_file = proj.join("not_a_dir");
+    fs::write(&reg_file, b"file").expect("write reg_file");
+    let err_file = inspect_optional_dir(&reg_file, "knowledge").expect_err("file rejected");
+    assert!(err_file.contains("is not a directory"), "{err_file}");
+
+    // L34-37: file/QM triggers ENOTDIR on Unix.
+    #[cfg(unix)]
+    {
+        let err_enotdir = inspect_optional_dir(&reg_file.join(KNOWLEDGE_DIR), "knowledge")
+            .expect_err("ENOTDIR must fail");
+        assert!(err_enotdir.contains("Failed to inspect"), "{err_enotdir}");
+    }
+
+    // L46-47: missing QM falls back to legacy wiki dir.
+    let legacy = proj.join(LEGACY_KNOWLEDGE_DIR);
+    fs::create_dir_all(&legacy).expect("mkdir wiki");
+    assert_eq!(
+        resolve_knowledge_dir(proj).expect("fallback ok"),
+        Some(legacy)
+    );
+}
+
+#[test]
+fn w3c8_do_find_related_wiki_pages_only_corrupt_utf8_and_matching_rules() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDirGuard::new("w3c8-match");
+    let qm = tmp.path.join(KNOWLEDGE_DIR);
+    let sources_dir = qm.join("sources");
+    fs::create_dir_all(&sources_dir).expect("mkdir QM/sources");
+
+    // L86-91: only corrupt UTF-8 .md file present -> Err with read error count.
+    fs::write(qm.join("broken.md"), [0xffu8, 0xfe, 0xfd]).expect("write broken");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = do_find_related_wiki_pages(&tmp.path.to_string_lossy(), "alpha.pdf")
+            .expect_err("only unreadable md must fail");
+        assert!(
+            err.contains("Failed to scan related wiki pages cleanly")
+                && err.contains("1 file/directory read error"),
+            "{err}"
+        );
+    });
+
+    // L194-204: sources/ stem match, inline YAML, multiline YAML, quoted body matches, and exclusions.
+    fs::remove_file(qm.join("broken.md")).expect("remove broken");
+    fs::write(sources_dir.join("alpha-summary.md"), "No filename in body").expect("write source");
+    fs::write(
+        qm.join("inline.md"),
+        "---\nsources: [\"alpha.pdf\"]\n---\nbody",
+    )
+    .expect("write inline");
+    fs::write(
+        qm.join("multiline.md"),
+        "---\nsources:\n  - other.pdf\n  - alpha.pdf\ntitle: End\n---\nbody",
+    )
+    .expect("write multiline");
+    fs::write(
+        qm.join("other_field.md"),
+        "---\nsources:\n  - unrelated.pdf\ntitle: alpha.pdf\n---\nbody",
+    )
+    .expect("write other_field");
+    fs::write(qm.join("quoted_double.md"), "See \"alpha.pdf\" here.").expect("write dq");
+    fs::write(qm.join("quoted_single.md"), "See 'alpha.pdf' here.").expect("write sq");
+    fs::write(qm.join("index.md"), "sources: [\"alpha.pdf\"]").expect("write index");
+
+    let mut pages = Vec::new();
+    collect_related_pages(&qm, "dir/alpha.pdf", &mut pages).expect("collect ok");
+    assert_eq!(pages.len(), 5, "{pages:?}");
+    assert!(pages.iter().any(|p| p.ends_with("alpha-summary.md")));
+    assert!(pages.iter().any(|p| p.ends_with("inline.md")));
+    assert!(pages.iter().any(|p| p.ends_with("multiline.md")));
+    assert!(pages.iter().any(|p| p.ends_with("quoted_double.md")));
+    assert!(pages.iter().any(|p| p.ends_with("quoted_single.md")));
+    assert!(!pages.iter().any(|p| p.ends_with("other_field.md")));
+    assert!(!pages.iter().any(|p| p.ends_with("index.md")));
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_skips_symlink_entries() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDirGuard::new("w3c8-unix-sym-skip");
+    let qm = tmp.path.join(KNOWLEDGE_DIR);
+    let outside = tmp.path.join("outside");
+    fs::create_dir_all(&qm).expect("mkdir QM");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let target_md = outside.join("target.md");
+    fs::write(&target_md, "sources: [\"alpha.pdf\"]").expect("write target");
+
+    // L317-319: both symlinked file and symlinked directory are skipped.
+    symlink(&target_md, qm.join("sym.md")).expect("symlink file");
+    symlink(&outside, qm.join("sym_dir")).expect("symlink dir");
+    let mut pages = Vec::new();
+    collect_related_pages(&qm, "alpha.pdf", &mut pages).expect("collect ok");
+    assert!(pages.is_empty(), "symlinks must be skipped: {pages:?}");
+}

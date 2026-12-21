@@ -141,3 +141,32 @@ fn w3c5_unix_cli_workspace_base_xdg_and_home_fallback() {
         Some(PathBuf::from("/tmp/w3c5-home/.cache"))
     );
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn w3c8_unix_cli_workspace_base_unset_empty_and_no_home() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _r_xdg = RestoreEnv::new("XDG_CACHE_HOME");
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_profile = RestoreEnv::new("USERPROFILE");
+
+    std::env::set_var("HOME", "/tmp/w3c8-home");
+    std::env::remove_var("USERPROFILE");
+
+    std::env::remove_var("XDG_CACHE_HOME");
+    assert_eq!(
+        cli_workspace_base(),
+        Some(PathBuf::from("/tmp/w3c8-home/.cache"))
+    );
+
+    std::env::set_var("XDG_CACHE_HOME", "");
+    assert_eq!(
+        cli_workspace_base(),
+        Some(PathBuf::from("/tmp/w3c8-home/.cache"))
+    );
+
+    std::env::remove_var("XDG_CACHE_HOME");
+    std::env::remove_var("HOME");
+    std::env::remove_var("USERPROFILE");
+    assert_eq!(cli_workspace_base(), None);
+}

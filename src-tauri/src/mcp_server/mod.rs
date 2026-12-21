@@ -572,16 +572,7 @@ pub async fn start<R: tauri::Runtime>(
     let wry_app = (&app as &dyn std::any::Any)
         .downcast_ref::<tauri::AppHandle>()
         .cloned();
-    let emit_event: state_bridge::BridgeEmitter = {
-        let app_for_emit = app.clone();
-        Arc::new(move |event: &str, payload: Value| {
-            use tauri::Emitter;
-            app_for_emit.emit(event, payload).map_err(|e| {
-                log::warn!("[mcp_server] emit {event} failed: {e}");
-                e.to_string()
-            })
-        })
-    };
+    let emit_event = state_bridge::emitter_from_app(app.clone());
     let sessions = Arc::new(session::SessionRegistry::new());
     let state = ServerState {
         tokens,

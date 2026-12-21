@@ -260,3 +260,98 @@ fn w3c7_unix_project_readonly_parent_and_root_errors() {
         .expect_err("0o555 project without schema.md must fail");
     assert!(err_val.contains("自动创建 schema.md 失败"), "{err_val}");
 }
+
+#[test]
+fn w3c8_asset_scope_runtime_hooks_and_bootstrap_blockers() {
+    let dir = DirGuard::new("w3c8-hooks-blk");
+
+    // L112-149: allow_project_asset_scope_with missing root + allow_dir Err (and existing Ok/Err).
+    let mut calls = Vec::new();
+    allow_project_asset_scope_with(&dir.0, &mut |p, recursive| {
+        calls.push((p.to_path_buf(), recursive));
+        Ok(())
+    });
+    assert!(!calls.is_empty());
+    assert!(calls.iter().all(|(_, r)| *r));
+    allow_project_asset_scope_with(&dir.0, &mut |_, _| Err("canon scope denied".to_string()));
+
+    let missing = dir.0.join("missing-root");
+    let mut fallback_calls = Vec::new();
+    allow_project_asset_scope_with(&missing, &mut |p, recursive| {
+        fallback_calls.push((p.to_path_buf(), recursive));
+        Ok(())
+    });
+    assert_eq!(fallback_calls, vec![(missing.clone(), true)]);
+    let mut err_calls = 0usize;
+    allow_project_asset_scope_with(&missing, &mut |_, _| {
+        err_calls += 1;
+        Err("fallback scope denied".to_string())
+    });
+    assert_eq!(err_calls, 1);
+
+    // L338-350: apply_project_runtime_hooks_with invokes allow_scope and tolerates watcher Err.
+    let mut scoped = Vec::new();
+    let mut watched = Vec::new();
+    apply_project_runtime_hooks_with(
+        "/tmp/w3c8-project",
+        &mut |p| scoped.push(p.to_path_buf()),
+        &mut |p| {
+            watched.push(p.to_string());
+            Err("watcher unavailable".to_string())
+        },
+    );
+    assert_eq!(scoped, vec![PathBuf::from("/tmp/w3c8-project")]);
+    assert_eq!(watched, vec!["/tmp/w3c8-project".to_string()]);
+
+    let mut watched_ok = 0usize;
+    apply_project_runtime_hooks_with("/tmp/w3c8-project-ok", &mut |_| {}, &mut |_| {
+        watched_ok += 1;
+        Ok(())
+    });
+    assert_eq!(watched_ok, 1);
+
+    // L589-592: validate_wiki_project_root fails create_dir_all when QM is a regular file.
+    let qm_file_proj = dir.0.join("qm-file-proj");
+    fs::create_dir_all(&qm_file_proj).expect("mkdir qm_file_proj");
+    fs::write(qm_file_proj.join("schema.md"), b"# schema\n").expect("write schema");
+    fs::write(qm_file_proj.join(KNOWLEDGE_DIR), b"not-a-dir").expect("write QM file");
+    let err_qm = validate_wiki_project_root(&qm_file_proj)
+        .expect_err("regular file QM must fail create_dir_all");
+    assert!(err_qm.contains("自动创建 wiki 目录失败"), "{err_qm}");
+
+    // L660-663: when .novel/status.json is a directory, status_path.exists() is true so bootstrap returns Ok(()).
+    let status_dir_proj = dir.0.join("status-dir-proj");
+    fs::create_dir_all(status_dir_proj.join(".novel").join("status.json"))
+        .expect("mkdir status.json dir");
+    bootstrap_novel_status(&status_dir_proj)
+        .expect("existing directory at status.json short-circuits exists()");
+
+    // L700-703: when .novel is a regular file, status_path.exists() is false and write_project_file fails.
+    let novel_file_proj = dir.0.join("novel-file-proj");
+    fs::create_dir_all(&novel_file_proj).expect("mkdir novel_file_proj");
+    fs::write(novel_file_proj.join(".novel"), b"not-a-dir").expect("write .novel file");
+    let err_status_file = bootstrap_novel_status(&novel_file_proj)
+        .expect_err("regular file .novel must fail bootstrap_novel_status");
+    assert!(!err_status_file.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_bootstrap_novel_status_readonly_novel_dir_fails_write() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c8-status-ro");
+    let mut modes = ModeRestoreGuard::new();
+    let novel_dir = dir.0.join(".novel");
+    fs::create_dir_all(&novel_dir).expect("mkdir .novel");
+    modes.set_mode(&novel_dir, 0o555);
+    let probe = novel_dir.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return;
+    }
+
+    // L700-703: status.json missing inside 0o555 .novel reaches serialize + write_project_file Err.
+    let err = bootstrap_novel_status(&dir.0)
+        .expect_err("0o555 .novel dir must fail bootstrap_novel_status write");
+    assert!(err.contains("Failed to write file"), "{err}");
+}

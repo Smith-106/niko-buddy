@@ -35,13 +35,13 @@ use super::file_sync_store::{queue_lock_for, write_task_meta_to_snapshot, SNAPSH
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 #[cfg(all(test, windows))]
 pub(crate) use super::file_sync_watch::normalize_path_key;
+#[cfg(test)]
+pub(crate) use super::file_sync_watch::{dedup_event_paths, path_key, write_json};
 pub(crate) use super::file_sync_watch::{
-    dedup_event_paths, drain_watcher_overflow, ensure_sync_dir, merge_kind, normalize_key,
+    drain_watcher_overflow, ensure_sync_dir, handle_watcher_event, merge_kind, normalize_key,
     normalize_rel_path, normalize_source_watch_config, now_ms, should_descend_dir,
     should_watch_rel, stable_path_hash, supplemental_watch_dirs, SourceWatchRules,
 };
-#[cfg(test)]
-pub(crate) use super::file_sync_watch::{path_key, write_json};
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 static WATCHER_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
@@ -339,22 +339,8 @@ fn start_project_file_watcher_blocking<R: tauri::Runtime>(
     let root_for_error = root.clone();
     let overflow_for_watcher = Arc::clone(&overflow_flag);
     let mut watcher = RecommendedWatcher::new(
-        move |res: notify::Result<Event>| match res {
-            Ok(event) => {
-                for path in dedup_event_paths(event.paths) {
-                    if tx_for_watcher.try_send(path).is_err() {
-                        // per-watcher 溢出标志：channel 已满时 try_send(root) 也会失败
-                        overflow_for_watcher.store(true, Ordering::Relaxed);
-                        break;
-                    }
-                }
-            }
-            Err(err) => {
-                log::warn!("[file-sync] watcher error; scheduling rescan: {err}");
-                if tx_for_watcher.try_send(root_for_error.clone()).is_err() {
-                    overflow_for_watcher.store(true, Ordering::Relaxed);
-                }
-            }
+        move |res: notify::Result<Event>| {
+            handle_watcher_event(res, &tx_for_watcher, &root_for_error, &overflow_for_watcher);
         },
         Config::default(),
     )

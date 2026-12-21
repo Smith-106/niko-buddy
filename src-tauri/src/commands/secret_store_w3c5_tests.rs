@@ -210,3 +210,59 @@ fn w3c7_os_keyring_set_probe_and_sync_helpers() {
         }
     }
 }
+
+#[test]
+fn w3c8_os_keyring_headless_probe_and_github_helpers() {
+    struct ProbeDeleteGuard {
+        service: &'static str,
+        account: String,
+    }
+
+    impl Drop for ProbeDeleteGuard {
+        fn drop(&mut self) {
+            let _ = OsKeyringBackend.delete(self.service, &self.account);
+        }
+    }
+
+    let degraded = github_store_degraded_message();
+    assert!(degraded.contains("[secret_store]"), "{degraded}");
+    let status_ok = store_status_sync();
+    let probe = github_store_probe();
+    if status_ok {
+        assert_eq!(probe, CredentialProbe::Available);
+    } else {
+        assert_eq!(probe, CredentialProbe::Degraded(degraded));
+    }
+
+    let backend = OsKeyringBackend;
+    if !backend.available() {
+        let probe_service = "nb:w3c8-probe";
+        let probe_account = format!("w3c8-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = ProbeDeleteGuard {
+            service: probe_service,
+            account: probe_account.clone(),
+        };
+        let dummy = "w3c8-dummy-probe-not-a-secret";
+
+        let set_err = backend
+            .set(probe_service, &probe_account, dummy)
+            .expect_err("headless OS keyring set must fail safely");
+        assert!(set_err.contains("[secret_store]"), "{set_err}");
+        assert!(!set_err.contains(dummy), "{set_err}");
+        assert!(!set_err.contains(&probe_account), "{set_err}");
+
+        let get_err = backend
+            .get(probe_service, &probe_account)
+            .expect_err("headless OS keyring get must fail safely");
+        assert!(get_err.contains("[secret_store]"), "{get_err}");
+        assert!(!get_err.contains(dummy), "{get_err}");
+        assert!(!get_err.contains(&probe_account), "{get_err}");
+
+        let del_err = backend
+            .delete(probe_service, &probe_account)
+            .expect_err("headless OS keyring delete must fail safely");
+        assert!(del_err.contains("[secret_store]"), "{del_err}");
+        assert!(!del_err.contains(dummy), "{del_err}");
+        assert!(!del_err.contains(&probe_account), "{del_err}");
+    }
+}

@@ -80,6 +80,184 @@ async fn w3c7_search_skips_nan_and_inf_distance_rows() {
     crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
 }
 
+#[tokio::test]
+async fn w3c8_compact_prune_and_compaction_flag_eviction() {
+    // Targets L106-113 (compaction stats), L146-150 (prune stats), L218-221 (wait timeout), L229-231 (flag retain).
+    let dir = TempVsDir::new("w3c8-compact-prune");
+    let pp = dir.path_str();
+    for rev in 0..(CHUNK_RETAIN_VERSIONS + 3) {
+        do_vector_upsert_chunks(
+            pp.clone(),
+            format!("p-rev-{rev}"),
+            vec![ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: format!("rev-{rev}"),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0],
+            }],
+        )
+        .await
+        .unwrap();
+    }
+    let report = compact_chunks(&pp).await.expect("compact_chunks");
+    let _ = (
+        report.fragments_removed,
+        report.fragments_added,
+        report.bytes_removed,
+        report.old_versions_removed,
+    );
+
+    let key_prefix = format!("/w3c8-compact-{}", uuid::Uuid::new_v4().simple());
+    let key0 = format!("{key_prefix}-0");
+    let held_flag = try_acquire_chunk_compaction_flag(&key0).expect("acquire key0");
+    let held_guard = ChunkCompactionFlagGuard(held_flag);
+    assert!(try_acquire_chunk_compaction_flag(&key0).is_none());
+    assert!(!wait_for_chunk_compaction_idle(&key0, Duration::from_millis(25)).await);
+
+    for i in 1..MAX_CHUNK_COMPACTING_ENTRIES {
+        let k = format!("{key_prefix}-{i}");
+        let f = try_acquire_chunk_compaction_flag(&k).expect("acquire temp flag");
+        drop(ChunkCompactionFlagGuard(f));
+    }
+    let overflow_key = format!("{key_prefix}-overflow");
+    let overflow_flag =
+        try_acquire_chunk_compaction_flag(&overflow_key).expect("evict idle flags and acquire");
+    drop(ChunkCompactionFlagGuard(overflow_flag));
+
+    drop(held_guard);
+    assert!(wait_for_chunk_compaction_idle(&key0, Duration::from_millis(50)).await);
+    crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+}
+
+#[tokio::test]
+async fn w3c8_reconcile_mismatch_dim_and_page_reconcile_branches() {
+    // Targets L495-500, L582-610, L734-742, L896-903, L941-944.
+    let dir = TempVsDir::new("w3c8-reconcile");
+    let pp = dir.path_str();
+
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-keep".into(),
+        vec![ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "keep".into(),
+            heading_path: "# H".into(),
+            embedding: vec![1.0, 0.0],
+        }],
+    )
+    .await
+    .unwrap();
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-stale".into(),
+        vec![ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "stale".into(),
+            heading_path: "# H".into(),
+            embedding: vec![0.0, 1.0],
+        }],
+    )
+    .await
+    .unwrap();
+
+    // L899-902: Float16 embedding read-back during search.
+    let hits = do_vector_search_chunks(pp.clone(), vec![1.0, 0.0], 2)
+        .await
+        .unwrap();
+    assert!(hits
+        .iter()
+        .any(|h| h.chunk_id == "p-keep#0" && h.embedding.as_ref().map(Vec::len) == Some(2)));
+
+    // L734-742: dim mismatch triggers build_batch_v2_for_spec error and queues reconcile-pending.jsonl.
+    let upsert_err = do_vector_upsert_chunks(
+        pp.clone(),
+        "p-bad-dim".into(),
+        vec![ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "bad".into(),
+            heading_path: "# H".into(),
+            embedding: vec![1.0, 0.0, 0.0, 0.0],
+        }],
+    )
+    .await
+    .expect_err("dim mismatch must fail");
+    assert!(!upsert_err.is_empty());
+
+    // L495-500: run_startup_reconcile records failed page when re-provision upsert fails.
+    let startup = run_startup_reconcile(
+        pp.clone(),
+        vec![
+            ExpectedChunkInput {
+                page_id: "p-keep".into(),
+                chunk_index: 0,
+                chunk_text: "keep".into(),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0],
+            },
+            ExpectedChunkInput {
+                page_id: "p-mismatch".into(),
+                chunk_index: 0,
+                chunk_text: "mismatch".into(),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0, 0.0, 0.0],
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(startup.failed_pages.iter().any(|p| p == "p-mismatch"));
+
+    // L582-583: read-only page reconcile (prune_stale = false).
+    let r_ro = run_page_reconcile(
+        pp.clone(),
+        vec!["p-keep".into(), "p-missing".into()],
+        Some(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r_ro.drifted, 1);
+
+    // Seed p-stale again so we test both no-op prune (L608-610) and active prune (L584-607).
+    do_vector_upsert_chunks(
+        pp.clone(),
+        "p-stale".into(),
+        vec![ChunkUpsertInput {
+            chunk_index: 0,
+            chunk_text: "stale2".into(),
+            heading_path: "# H".into(),
+            embedding: vec![0.0, 1.0],
+        }],
+    )
+    .await
+    .unwrap();
+    let r_noop = run_page_reconcile(
+        pp.clone(),
+        vec!["p-keep".into(), "p-stale".into(), "p-missing".into()],
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert!(r_noop.deleted_pages.is_empty());
+    assert_eq!(r_noop.drifted, 1);
+
+    let r_prune = run_page_reconcile(
+        pp.clone(),
+        vec!["p-keep".into(), "p-missing".into()],
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert!(r_prune.deleted_pages.iter().any(|p| p == "p-stale"));
+    assert_eq!(r_prune.drifted, 1);
+
+    // L941-944: invalid page_id skipped by batch delete.
+    let (deleted, failed) = do_vector_delete_pages_batch(&pp, &["bad'page".into()]).await;
+    assert!(deleted.is_empty());
+    assert_eq!(failed, vec!["bad'page".to_string()]);
+
+    crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;
@@ -186,6 +364,107 @@ mod unix_tests {
         assert_eq!(r2.pending_consumed, 0);
 
         drop(guard);
+        crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+    }
+
+    struct ModeRestoreVec(Vec<(PathBuf, u32)>);
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (p, m) in &self.0 {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*m));
+            }
+        }
+    }
+
+    fn save_and_chmod_dirs(root: &std::path::Path, mode: u32, saved: &mut Vec<(PathBuf, u32)>) {
+        if let Ok(meta) = std::fs::metadata(root) {
+            saved.push((root.to_path_buf(), meta.permissions().mode()));
+        }
+        if let Ok(rd) = std::fs::read_dir(root) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    save_and_chmod_dirs(&p, mode, saved);
+                }
+            }
+        }
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode));
+    }
+
+    #[tokio::test]
+    async fn w3c8_unix_readonly_table_triggers_delete_fallback_and_upsert_error() {
+        // Targets L584-607 (failed_pages branch), L749-752 (upsert delete error),
+        // L978-994 (batch delete fallback), and L1018 (per-page delete error).
+        let dir = TempVsDir::new("w3c8-unix-ro-tbl");
+        let pp = dir.path_str();
+
+        do_vector_upsert_chunks(
+            pp.clone(),
+            "p-a".into(),
+            vec![ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "a".into(),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0],
+            }],
+        )
+        .await
+        .unwrap();
+        do_vector_upsert_chunks(
+            pp.clone(),
+            "p-b".into(),
+            vec![ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "b".into(),
+                heading_path: "# H".into(),
+                embedding: vec![0.0, 1.0],
+            }],
+        )
+        .await
+        .unwrap();
+
+        let tbl_dir = dir.0.join(format!(".niko-buddy/lancedb/{TABLE_V2}.lance"));
+        let mut saved = Vec::new();
+        save_and_chmod_dirs(&tbl_dir, 0o555, &mut saved);
+        let restore = ModeRestoreVec(saved);
+
+        let probe = tbl_dir.join(".w3c8_probe");
+        if std::fs::write(&probe, b"x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            drop(restore);
+            crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
+            return;
+        }
+
+        // L749-752: upsert delete fails on read-only table dir.
+        let upsert_err = do_vector_upsert_chunks(
+            pp.clone(),
+            "p-a".into(),
+            vec![ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "a2".into(),
+                heading_path: "# H".into(),
+                embedding: vec![1.0, 0.0],
+            }],
+        )
+        .await
+        .expect_err("upsert delete must fail on readonly table dir");
+        assert!(!upsert_err.is_empty());
+
+        // L978-994 & L1018: batch delete fails and falls back to per-page delete which also fails.
+        let (deleted, failed) =
+            do_vector_delete_pages_batch(&pp, &["p-a".into(), "p-b".into()]).await;
+        assert!(deleted.is_empty());
+        assert_eq!(failed.len(), 2);
+
+        // L584-607: run_page_reconcile handles non-empty failed_pages and remaining.contains(p).
+        let rec = run_page_reconcile(pp.clone(), vec!["p-missing".into()], Some(true))
+            .await
+            .unwrap();
+        assert!(!rec.failed_pages.is_empty());
+        assert!(rec.drifted >= 1);
+
+        drop(restore);
         crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
     }
 }

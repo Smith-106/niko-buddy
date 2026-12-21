@@ -309,3 +309,219 @@ mod w3c7_unix_tests {
         }
     }
 }
+
+#[test]
+fn w3c8_resolve_project_storage_path_with_exists_error_arms() {
+    // L154-155: .llm-wiki candidate check returns Err.
+    let mut call1 = 0usize;
+    let err1 = resolve_project_storage_path_with_exists("proj/.llm-wiki/a.md", &mut |_| {
+        call1 += 1;
+        Err(std::io::Error::other("meta cand boom"))
+    })
+    .expect_err("meta candidate Err must propagate");
+    assert!(
+        err1.contains("Failed to check path existence for") && err1.contains("meta cand boom"),
+        "{err1}"
+    );
+    assert_eq!(call1, 1);
+
+    // L156-157: .llm-wiki candidate missing, normalized check returns Err.
+    let mut call2 = 0usize;
+    let err2 = resolve_project_storage_path_with_exists("proj/.llm-wiki/a.md", &mut |_| {
+        call2 += 1;
+        if call2 == 1 {
+            Ok(false)
+        } else {
+            Err(std::io::Error::other("meta norm boom"))
+        }
+    })
+    .expect_err("meta normalized Err must propagate");
+    assert!(
+        err2.contains("Failed to check path existence for") && err2.contains("meta norm boom"),
+        "{err2}"
+    );
+    assert_eq!(call2, 2);
+
+    // L167-168: wiki candidate check returns Err.
+    let mut call3 = 0usize;
+    let err3 = resolve_project_storage_path_with_exists("proj/wiki/ch1.md", &mut |_| {
+        call3 += 1;
+        Err(std::io::Error::other("wiki cand boom"))
+    })
+    .expect_err("wiki candidate Err must propagate");
+    assert!(
+        err3.contains("Failed to check path existence for") && err3.contains("wiki cand boom"),
+        "{err3}"
+    );
+    assert_eq!(call3, 1);
+
+    // L169-170: wiki candidate missing, normalized check returns Err.
+    let mut call4 = 0usize;
+    let err4 = resolve_project_storage_path_with_exists("proj/wiki/ch1.md", &mut |_| {
+        call4 += 1;
+        if call4 == 1 {
+            Ok(false)
+        } else {
+            Err(std::io::Error::other("wiki norm boom"))
+        }
+    })
+    .expect_err("wiki normalized Err must propagate");
+    assert!(
+        err4.contains("Failed to check path existence for") && err4.contains("wiki norm boom"),
+        "{err4}"
+    );
+    assert_eq!(call4, 2);
+
+    // Legacy path kept when candidate is absent and legacy path exists.
+    let mut call5 = 0usize;
+    let kept = resolve_project_storage_path_with_exists("proj/wiki/ch1.md", &mut |_| {
+        call5 += 1;
+        Ok(call5 == 2)
+    })
+    .expect("existing legacy wiki path kept");
+    assert_eq!(kept, "proj/wiki/ch1.md");
+}
+
+#[test]
+fn w3c8_read_file_unknown_ext_exact_utf8_write_dir_and_cache_dir() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c8-fs-io");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+    let missing_xyz = tmp.path.join("missing.xyz");
+    let invalid_xyz = tmp.path.join("invalid.xyz");
+    let dir_xyz = tmp.path.join("dir.xyz");
+    fs::write(&invalid_xyz, [0xffu8, 0xfe, 0xfd]).expect("write invalid utf8");
+    fs::create_dir_all(&dir_xyz).expect("mkdir dir.xyz");
+
+    // L322-331: do_read_file fallback arm for unknown `.xyz` extension.
+    let e_miss = do_read_file(&missing_xyz.to_string_lossy()).expect_err("missing .xyz");
+    assert!(e_miss.contains("File does not exist"), "{e_miss}");
+    let e_utf8 = do_read_file(&invalid_xyz.to_string_lossy()).expect_err("invalid utf8 .xyz");
+    assert!(e_utf8.contains("INVALID_UTF8"), "{e_utf8}");
+    let e_dir = do_read_file(&dir_xyz.to_string_lossy()).expect_err("dir .xyz");
+    assert!(e_dir.contains("Failed to read file"), "{e_dir}");
+
+    // L343-347: async read_file(exact_utf8 = true) for missing, invalid UTF-8, and directory.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let em = read_file(missing_xyz.to_string_lossy().into_owned(), Some(true))
+            .await
+            .expect_err("missing exact_utf8");
+        assert!(em.contains("ENOENT"), "{em}");
+        let eu = read_file(invalid_xyz.to_string_lossy().into_owned(), Some(true))
+            .await
+            .expect_err("invalid exact_utf8");
+        assert!(eu.contains("INVALID_UTF8"), "{eu}");
+        let ed = read_file(dir_xyz.to_string_lossy().into_owned(), Some(true))
+            .await
+            .expect_err("dir exact_utf8");
+        assert!(ed.contains("Failed to read exact UTF-8 from"), "{ed}");
+    });
+
+    // L518: do_write_file targeting an existing directory fails.
+    let e_write_dir =
+        do_write_file(&dir_xyz.to_string_lossy(), "hello").expect_err("write to dir must fail");
+    assert!(
+        e_write_dir.contains("Failed to write file"),
+        "{e_write_dir}"
+    );
+
+    // L467: write_cache fails when `.cache/<key>` is pre-created as a directory.
+    let note = tmp.path.join("note.md");
+    fs::write(&note, "body").expect("write note");
+    let cache_path = cache_path_for(&note);
+    fs::create_dir_all(&cache_path).expect("mkdir blocking cache file");
+    let e_cache = write_cache(&note, "cached").expect_err("cache file as dir must fail");
+    assert!(e_cache.contains("Failed to write cache"), "{e_cache}");
+}
+
+#[test]
+fn w3c8_inspect_tree_entry_and_build_tree_limits() {
+    let tmp = TempDir::new("w3c8-tree");
+    fs::write(tmp.path.join("a.md"), "a").expect("write a");
+    fs::write(tmp.path.join("b.md"), "b").expect("write b");
+
+    // L695-702: entry_res = Err(NotFound) returns Ok(None).
+    assert!(inspect_tree_entry_with(
+        Err(std::io::Error::from(ErrorKind::NotFound)),
+        &tmp.path,
+        &mut |_| unreachable!("no entry"),
+        &mut |_| unreachable!("no entry"),
+    )
+    .expect("vanished entry skipped")
+    .is_none());
+
+    // L703-714: entry_res = Err(other) propagates error.
+    let err_entry = inspect_tree_entry_with(
+        Err(std::io::Error::other("dir entry boom")),
+        &tmp.path,
+        &mut |_| unreachable!("no entry"),
+        &mut |_| unreachable!("no entry"),
+    )
+    .expect_err("entry read error must propagate");
+    assert!(
+        err_entry.contains("Failed to read directory entry")
+            && err_entry.contains("dir entry boom"),
+        "{err_entry}"
+    );
+
+    // L795-797: remaining == 0 on entry truncates immediately.
+    let mut rem0 = 0usize;
+    let mut trunc0 = false;
+    let nodes0 = build_tree(&tmp.path, 0, 5, &mut rem0, &mut trunc0).expect("build_tree 0 ok");
+    assert!(nodes0.is_empty());
+    assert!(trunc0);
+
+    // L819-821: remaining == 1 with 2 entries returns 1 node and sets truncated = true.
+    let mut rem1 = 1usize;
+    let mut trunc1 = false;
+    let nodes1 = build_tree(&tmp.path, 0, 5, &mut rem1, &mut trunc1).expect("build_tree 1 ok");
+    assert_eq!(nodes1.len(), 1);
+    assert!(trunc1);
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_write_cache_readonly_parent_and_symlink_cache_dir() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c8-unix-cache");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+    // L462: read-only parent directory (0o555) cannot create `.cache` (skip if root).
+    let ro_parent = tmp.path.join("ro_parent");
+    fs::create_dir_all(&ro_parent).expect("mkdir ro_parent");
+    fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _guard = ModeGuard {
+        path: ro_parent.clone(),
+        mode: 0o755,
+    };
+    let probe = ro_parent.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+    } else {
+        let err_ro = write_cache(&ro_parent.join("doc.md"), "cached")
+            .expect_err("0o555 parent must fail create cache dir");
+        assert!(err_ro.contains("Failed to create cache dir"), "{err_ro}");
+    }
+
+    // L455/L461: symlinked `.cache` directory is refused.
+    let sym_parent = tmp.path.join("sym_parent");
+    let outside = tmp.path.join("outside_cache");
+    fs::create_dir_all(&sym_parent).expect("mkdir sym_parent");
+    fs::create_dir_all(&outside).expect("mkdir outside_cache");
+    symlink(&outside, sym_parent.join(".cache")).expect("symlink .cache");
+    let err_sym = write_cache(&sym_parent.join("doc.md"), "cached")
+        .expect_err("symlinked .cache must be rejected");
+    assert!(
+        err_sym.contains("symlink") || err_sym.contains("reparse"),
+        "{err_sym}"
+    );
+}

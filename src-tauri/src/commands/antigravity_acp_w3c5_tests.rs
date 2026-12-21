@@ -297,3 +297,94 @@ fn w3c5_unix_respond_permission_slot_fallback_and_set_config_option() {
         .expect("disconnect timeout");
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c8_unix_antigravity_acp_connect_and_disconnect_with_mock_agy() {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use tauri::Manager;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl RestoreEnv {
+        fn new(key: &'static str) -> Self {
+            Self {
+                key,
+                prev: std::env::var_os(key),
+            }
+        }
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let _r_path = RestoreEnv::new("PATH");
+    let _r_home = RestoreEnv::new("HOME");
+    let _r_up = RestoreEnv::new("USERPROFILE");
+
+    let tmp = AcpW3c5TempDir::new("w3c8-connect");
+    let mock_agy = tmp.0.join("agy");
+    std::fs::write(
+        &mock_agy,
+        "#!/bin/sh\n\
+         if IFS= read -r line; then\n\
+           req_id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+           [ -n \"$req_id\" ] || req_id=1\n\
+           printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":false},\"authMethods\":[]}}\\n' \"$req_id\"\n\
+         fi\n\
+         exec sleep 5\n",
+    )
+    .expect("write mock agy");
+    std::fs::set_permissions(&mock_agy, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+    let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+    std::env::set_var(
+        "PATH",
+        format!("{}:{}", tmp.0.display(), min_path.to_string_lossy()),
+    );
+    std::env::set_var("HOME", &tmp.0);
+    std::env::set_var("USERPROFILE", &tmp.0);
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_connect,
+                antigravity_acp_disconnect,
+                antigravity_acp_status,
+            ])
+    });
+
+    let connect_res = invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({
+            "cwd": tmp.0.to_string_lossy(),
+            "enableHttpMcp": false,
+            "slot": "writer"
+        }),
+    );
+    let disconnect_res = invoke_ipc_json(
+        &win,
+        "antigravity_acp_disconnect",
+        json!({ "slot": "writer" }),
+    );
+    let st = win.state::<AntigravityAcpState>();
+    st.stop_sync();
+
+    let snap = connect_res.expect("antigravity_acp_connect ok");
+    assert_eq!(snap["connected"], json!(true));
+    assert_eq!(snap["activeSlot"], json!("writer"));
+    assert_eq!(snap["protocolVersion"], json!(1));
+    assert_eq!(snap["supportsLoadSession"], json!(false));
+    disconnect_res.expect("antigravity_acp_disconnect ok");
+}

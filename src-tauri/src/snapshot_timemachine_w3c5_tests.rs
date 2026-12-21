@@ -246,3 +246,139 @@ mod w3c7_unix_tests {
         assert!(latest_canon_export(&b_proj).is_none());
     }
 }
+
+#[test]
+fn w3c8_challenge_eviction_corrupt_json_and_missing_backup_rollback() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let tmp = TempDirGuard::new("w3c8-tm");
+    let root = &tmp.0;
+
+    // L153-162: MAX_RESTORE_CHALLENGES eviction removes oldest token.
+    let first_tok = issue_restore_challenge(root, "w3c8-s0");
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let mut last_tok = String::new();
+    let mut last_id = String::new();
+    for i in 1..=(MAX_RESTORE_CHALLENGES + 1) {
+        last_id = format!("w3c8-s{i}");
+        last_tok = issue_restore_challenge(root, &last_id);
+    }
+    assert!(!consume_restore_challenge(root, "w3c8-s0", &first_tok));
+    assert!(consume_restore_challenge(root, &last_id, &last_tok));
+
+    // L196-234: missing project root and non-directory snapshot entry.
+    let missing_root = root.join("does-not-exist");
+    let err_root =
+        resolve_safe_snapshot_dir(&missing_root, "s1").expect_err("missing root must fail");
+    assert!(
+        err_root.contains("failed to resolve project root"),
+        "{err_root}"
+    );
+
+    let snaps_dir = root.join(".novel/snapshots");
+    std::fs::create_dir_all(&snaps_dir).expect("mkdir snapshots");
+    std::fs::write(snaps_dir.join("not_a_dir"), b"file").expect("write file snapshot");
+    let err_file =
+        resolve_safe_snapshot_dir(root, "not_a_dir").expect_err("file snapshot must fail");
+    assert!(err_file.contains("unknown snapshot"), "{err_file}");
+
+    // L471-515: do_preview_point rejects corrupt status, projection-status, and world state json.
+    let corrupt_snap = snaps_dir.join("s_corrupt");
+    std::fs::create_dir_all(&corrupt_snap).expect("mkdir s_corrupt");
+    std::fs::write(corrupt_snap.join("status.json"), b"{bad").expect("write bad status");
+    std::fs::write(corrupt_snap.join("projection-status.json"), b"{bad").expect("write bad proj");
+    std::fs::write(corrupt_snap.join(WORLD_STATE_FILES[0].1[0]), b"{bad")
+        .expect("write bad world state");
+    let diff = do_preview_point(root, "s_corrupt");
+    assert!(diff.confirm_token.is_none());
+
+    // L656-668: empty snapshot and corrupt snapshot rejected by do_restore_atomic.
+    let empty_snap = snaps_dir.join("s_empty");
+    std::fs::create_dir_all(&empty_snap).expect("mkdir s_empty");
+    let empty_tok = do_preview_point(root, "s_empty")
+        .confirm_token
+        .expect("valid empty snap issues token");
+    let err_empty =
+        do_restore_atomic(root, "s_empty", &empty_tok).expect_err("empty snap must fail");
+    assert!(
+        err_empty.contains("contains no restorable state file"),
+        "{err_empty}"
+    );
+
+    let canon_root = std::fs::canonicalize(root).expect("canon root");
+    let corrupt_tok = issue_restore_challenge(&canon_root, "s_corrupt");
+    let err_corrupt =
+        do_restore_atomic(root, "s_corrupt", &corrupt_tok).expect_err("corrupt snap must fail");
+    assert!(
+        err_corrupt.contains("refusing to restore corrupt snapshot"),
+        "{err_corrupt}"
+    );
+
+    // L786-815: rollback missing backup & rename failure preserving backup.
+    let missing_bak_tracker = AtomicRestoreTracker {
+        staged: vec![(root.join("dst_a.json"), root.join("missing.bak"))],
+        ..Default::default()
+    };
+    let miss_errs = missing_bak_tracker.rollback();
+    assert_eq!(miss_errs.len(), 1);
+    assert!(
+        miss_errs[0].contains("backup missing or unsafe"),
+        "{miss_errs:?}"
+    );
+
+    let preserved_bak = root.join("keep.bak");
+    std::fs::write(&preserved_bak, b"orig").expect("write keep.bak");
+    let target_dir = root.join("target_dir_blocker");
+    std::fs::create_dir_all(target_dir.join("child")).expect("mkdir non-empty target dir");
+    let tmp_dir_blocker = root.join("tmp_dir_blocker");
+    std::fs::create_dir_all(&tmp_dir_blocker).expect("mkdir tmp blocker");
+    let rename_fail_tracker = AtomicRestoreTracker {
+        staged: vec![(target_dir, preserved_bak.clone())],
+        created_tmps: vec![tmp_dir_blocker],
+        ..Default::default()
+    };
+    let rename_errs = rename_fail_tracker.rollback();
+    assert_eq!(rename_errs.len(), 1);
+    assert!(
+        preserved_bak.is_file(),
+        "backup must be preserved on rename failure"
+    );
+}
+
+#[tokio::test]
+async fn w3c8_verify_after_restore_paths() {
+    let tmp = TempDirGuard::new("w3c8-verify");
+    let none_outcome = verify_after_restore(&tmp.0).await;
+    assert!(!none_outcome.verified);
+    assert!(
+        none_outcome.detail.contains("no canon export container"),
+        "{}",
+        none_outcome.detail
+    );
+
+    let backups = tmp.0.join("backups");
+    std::fs::create_dir_all(&backups).expect("mkdir backups");
+    std::fs::write(backups.join("broken.zip"), b"not-a-valid-zip").expect("write broken zip");
+    let err_outcome = verify_after_restore(&tmp.0).await;
+    assert!(!err_outcome.verified);
+}
+
+#[cfg(unix)]
+mod w3c8_unix_tests {
+    use super::super::*;
+    use super::TempDirGuard;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn w3c8_unix_symlink_snapshot_dir_rejected() {
+        let tmp = TempDirGuard::new("w3c8-unix-sym-snap");
+        let outside = tmp.0.join("outside_snap");
+        let snaps_dir = tmp.0.join(".novel/snapshots");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        std::fs::create_dir_all(&snaps_dir).expect("mkdir snapshots");
+        symlink(&outside, snaps_dir.join("sym_snap")).expect("symlink snap dir");
+
+        let err = resolve_safe_snapshot_dir(&tmp.0, "sym_snap")
+            .expect_err("symlink snapshot dir must fail");
+        assert!(err.contains("symlink or reparse point rejected"), "{err}");
+    }
+}

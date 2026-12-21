@@ -498,3 +498,42 @@ async fn w3c7_unix_claude_spawn_with_binary_streams_output_and_emits_done() {
     crate::agent_gate::__reset_state_for_test();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c8_unix_do_claude_cli_terminate_skips_already_exited_child() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn exit 0");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok(None) => panic!("timed out waiting for exit 0 child"),
+            Err(e) => panic!("try_wait failed: {e}"),
+        }
+    }
+
+    let state = ClaudeCliState::default();
+    state.children.lock().await.insert(
+        "w3c8-exited".to_string(),
+        RunningClaudeCli {
+            child,
+            _temp_files: Vec::new(),
+        },
+    );
+    do_claude_cli_terminate(&state, "w3c8-exited")
+        .await
+        .expect("terminate already-exited child ok");
+    assert!(state.children.lock().await.contains_key("w3c8-exited"));
+    state.stop_sync();
+}

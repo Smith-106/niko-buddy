@@ -853,6 +853,47 @@ pub(crate) fn commit_staged_entries_with_rollback(
         .map(|(written, _journal)| written)
 }
 
+fn rollback_commit_ops(
+    created_files: &[PathBuf],
+    backups: &[(PathBuf, PathBuf)],
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> Vec<PathBuf> {
+    let mut preserved = Vec::new();
+    let mut preserved_set = HashSet::new();
+    for path in created_files.iter().rev() {
+        crate::commands::file_sync::mark_app_write_path(path);
+        if let Err(e) = remove_fn(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::error!(
+                    "[backup] rollback remove created file failed ({}): {e}",
+                    path.display()
+                );
+            }
+        }
+        crate::commands::file_sync::mark_app_write_path(path);
+    }
+    for (live_dest, bak) in backups.iter().rev() {
+        crate::commands::file_sync::mark_app_write_path(live_dest);
+        if let Err(e) = rename_fn(bak, live_dest) {
+            log::error!(
+                "[backup] rollback restore failed ({} -> {}): {e}; preserving backup",
+                bak.display(),
+                live_dest.display()
+            );
+            preserved.push(bak.clone());
+            preserved_set.insert(bak.clone());
+        }
+        crate::commands::file_sync::mark_app_write_path(live_dest);
+    }
+    for (_, bak) in backups {
+        if !preserved_set.contains(bak) {
+            let _ = remove_fn(bak);
+        }
+    }
+    preserved
+}
+
 /// Commit verified staged entries and return a [`CommittedProjectJournal`] so multi-project
 /// `Full` imports can roll back earlier committed projects if a later project fails.
 pub(crate) fn commit_staged_entries_with_journal(
@@ -860,6 +901,24 @@ pub(crate) fn commit_staged_entries_with_journal(
     staging_root: &Path,
     backup_root: &Path,
     staged: &[(PathBuf, PathBuf, bool)],
+) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
+    commit_staged_entries_with_journal_ops(
+        canonical_target,
+        staging_root,
+        backup_root,
+        staged,
+        &mut |from, to| fs::rename(from, to),
+        &mut |path| fs::remove_file(path),
+    )
+}
+
+pub(crate) fn commit_staged_entries_with_journal_ops(
+    canonical_target: &Path,
+    staging_root: &Path,
+    backup_root: &Path,
+    staged: &[(PathBuf, PathBuf, bool)],
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    remove_fn: &mut dyn FnMut(&Path) -> std::io::Result<()>,
 ) -> Result<(usize, CommittedProjectJournal), (String, Vec<PathBuf>)> {
     let mut seen_file_dests: HashSet<String> = HashSet::new();
     for (_, live_dest, is_dir_entry) in staged {
@@ -929,12 +988,12 @@ pub(crate) fn commit_staged_entries_with_journal(
             if existed {
                 let bak = backup_root.join(format!("orig-{idx}.bak"));
                 crate::commands::file_sync::mark_app_write_path(live_dest);
-                fs::rename(live_dest, &bak).ctx_path("备份现有文件失败", live_dest)?;
+                rename_fn(live_dest, &bak).ctx_path("备份现有文件失败", live_dest)?;
                 backups.push((live_dest.clone(), bak));
             }
 
             crate::commands::file_sync::mark_app_write_path(live_dest);
-            fs::rename(staged_path, live_dest).ctx_path("创建目标文件失败", live_dest)?;
+            rename_fn(staged_path, live_dest).ctx_path("创建目标文件失败", live_dest)?;
             crate::commands::file_sync::mark_app_write_path(live_dest);
             if !existed {
                 created_files.push(live_dest.clone());
@@ -945,38 +1004,7 @@ pub(crate) fn commit_staged_entries_with_journal(
     })();
 
     if let Err(err_msg) = apply_res {
-        let mut preserved = Vec::new();
-        let mut preserved_set = HashSet::new();
-        for path in created_files.iter().rev() {
-            crate::commands::file_sync::mark_app_write_path(path);
-            if let Err(e) = fs::remove_file(path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::error!(
-                        "[backup] rollback remove created file failed ({}): {e}",
-                        path.display()
-                    );
-                }
-            }
-            crate::commands::file_sync::mark_app_write_path(path);
-        }
-        for (live_dest, bak) in backups.iter().rev() {
-            crate::commands::file_sync::mark_app_write_path(live_dest);
-            if let Err(e) = fs::rename(bak, live_dest) {
-                log::error!(
-                    "[backup] rollback restore failed ({} -> {}): {e}; preserving backup",
-                    bak.display(),
-                    live_dest.display()
-                );
-                preserved.push(bak.clone());
-                preserved_set.insert(bak.clone());
-            }
-            crate::commands::file_sync::mark_app_write_path(live_dest);
-        }
-        for (_, bak) in &backups {
-            if !preserved_set.contains(bak) {
-                let _ = fs::remove_file(bak);
-            }
-        }
+        let preserved = rollback_commit_ops(&created_files, &backups, rename_fn, remove_fn);
         return Err((err_msg, preserved));
     }
 
