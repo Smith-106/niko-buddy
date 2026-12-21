@@ -722,45 +722,58 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
     .is_err());
 
     // L897, L912-913, L1051: ensure_legacy_sse_before_post fails both on 503 reconnect and on client build error.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let srv = tokio::spawn(async move {
-        for step in 0..3usize {
-            let Ok((mut s, _)) = listener.accept().await else {
+    let listener_503 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_503 = listener_503.local_addr().unwrap().port();
+    let srv_503 = tokio::spawn(async move {
+        for step in 0..2usize {
+            let Ok((mut s, _)) = listener_503.accept().await else {
                 break;
             };
             read_http_request_full(&mut s).await;
-            match step {
-                0 | 2 => {
-                    let _ = s
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg\n\n",
-                        )
-                        .await;
-                    let _ = s.flush().await;
-                    tokio::time::sleep(Duration::from_millis(75)).await;
-                    let _ = s.shutdown().await;
-                }
-                _ => {
-                    let _ = s
-                        .write_all(
-                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        )
-                        .await;
-                    let _ = s.shutdown().await;
-                }
+            if step == 0 {
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg\n\n",
+                    )
+                    .await;
+                let _ = s.flush().await;
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                let _ = s.shutdown().await;
+            } else {
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s.shutdown().await;
             }
         }
     });
 
+    let listener_build = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_build = listener_build.local_addr().unwrap().port();
+    let srv_build = tokio::spawn(async move {
+        if let Ok((mut s, _)) = listener_build.accept().await {
+            read_http_request_full(&mut s).await;
+            let _ = s
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg\n\n",
+                )
+                .await;
+            let _ = s.flush().await;
+            tokio::time::sleep(Duration::from_millis(75)).await;
+            let _ = s.shutdown().await;
+        }
+    });
+
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let sse_url = format!("http://127.0.0.1:{port}/sse");
+    let sse_url_503 = format!("http://127.0.0.1:{port_503}/sse");
     let p_recon_503 = RemoteRequestPlan {
         server_id: "w3c7-recon-503".into(),
         project_key: Some("w3c7-proj".into()),
         transport: "sse".into(),
-        endpoint: sse_url.clone(),
-        message_endpoint: Some(format!("http://127.0.0.1:{port}/msg")),
+        endpoint: sse_url_503.clone(),
+        message_endpoint: Some(format!("http://127.0.0.1:{port_503}/msg")),
         allow_loopback: true,
         allow_plaintext_http: true,
         timeout_ms: 2_000,
@@ -770,7 +783,14 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
     };
     let key_503 = crate::mcp_remote_sse::legacy_stream_key(&p_recon_503);
     crate::mcp_remote_sse::open_legacy_sse_session(
-        &key_503, &client, &sse_url, None, None, true, true, 4096,
+        &key_503,
+        &client,
+        &sse_url_503,
+        None,
+        None,
+        true,
+        true,
+        4096,
     )
     .await
     .expect("open initial sse for 503 reconnect");
@@ -786,12 +806,13 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
     assert!(send_plan_outcome(&p_recon_503, true, true).await.is_err());
     crate::mcp_remote_sse::close_legacy_sse_stream(&key_503);
 
+    let sse_url_build = format!("http://127.0.0.1:{port_build}/sse");
     let p_recon_build_err = RemoteRequestPlan {
         server_id: "w3c7-recon-build".into(),
         project_key: Some("w3c7-proj".into()),
         transport: "sse".into(),
-        endpoint: sse_url.clone(),
-        message_endpoint: Some(format!("http://127.0.0.1:{port}/msg")),
+        endpoint: sse_url_build.clone(),
+        message_endpoint: Some(format!("http://127.0.0.1:{port_build}/msg")),
         allow_loopback: true,
         allow_plaintext_http: true,
         timeout_ms: 2_000,
@@ -801,7 +822,14 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
     };
     let key_build = crate::mcp_remote_sse::legacy_stream_key(&p_recon_build_err);
     crate::mcp_remote_sse::open_legacy_sse_session(
-        &key_build, &client, &sse_url, None, None, true, true, 4096,
+        &key_build,
+        &client,
+        &sse_url_build,
+        None,
+        None,
+        true,
+        true,
+        4096,
     )
     .await
     .expect("open initial sse for build_err reconnect");
@@ -826,9 +854,13 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
     .is_err());
     crate::mcp_remote_sse::close_legacy_sse_stream(&key_build);
 
-    tokio::time::timeout(Duration::from_secs(5), srv)
+    tokio::time::timeout(Duration::from_secs(5), srv_503)
         .await
-        .expect("w3c7 reconnect mock server timed out")
+        .expect("w3c7 reconnect 503 mock server timed out")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), srv_build)
+        .await
+        .expect("w3c7 reconnect build mock server timed out")
         .unwrap();
     clear_remote_credential_cache();
 }

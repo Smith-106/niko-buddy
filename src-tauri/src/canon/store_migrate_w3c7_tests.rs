@@ -108,6 +108,11 @@ mod unix_tests {
                 ))
                 .await
                 .unwrap();
+            if i == 0 {
+                // Ensure oldest version is >1s older than the newest retained version
+                // so Prune's `older_than = (now - retained_ts) + 1s` attempts deletion.
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            }
         }
         let ent_table = store
             .db

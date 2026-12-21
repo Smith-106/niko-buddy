@@ -303,13 +303,14 @@ fn w3c7_save_one_image_symlink_guards_and_enotdir_with_scope_off() {
         assert!(!err_file.is_empty());
         assert_eq!(std::fs::read(&victim).expect("read victim"), b"keep");
 
-        // L509: ENOTDIR at symlink_metadata(&clean_dest_dir) returns `inspect '...'`.
+        // L509: ENOTDIR at symlink_metadata(&clean_dest_dir) returns `inspect '...'`
+        // (or FS_SCOPE_DENIED fail-closed on Unix).
         let blocker = tmp.path.join("blocker.file");
         std::fs::write(&blocker, b"not-a-dir").expect("write blocker");
         let err_enotdir = save_one_image(b"png", &blocker.join("sub"), &tmp.path, "img-1.png")
             .expect_err("file/sub must fail inspect");
         assert!(
-            err_enotdir.contains("inspect"),
+            err_enotdir.contains("inspect") || err_enotdir.contains("FS_SCOPE_DENIED"),
             "unexpected err: {err_enotdir}"
         );
     });

@@ -401,7 +401,9 @@ fn w3c7_unix_write_plugin_bundle_unreadable_agents_dir() {
         .permissions()
         .mode();
     let _restore = LocalModeGuard(agents_dir.clone(), orig);
-    fs::set_permissions(&agents_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    // 0o111 (--x) lets ancestor traversal check missing legacy files cleanly (ENOENT)
+    // while blocking fs::read_dir(&agents_dir) with EACCES so the ignore branch runs.
+    fs::set_permissions(&agents_dir, fs::Permissions::from_mode(0o111)).unwrap();
     if fs::read_dir(&agents_dir).is_ok() {
         return; // Running as root; skip cleanly.
     }

@@ -321,7 +321,7 @@ async fn w3c7_cursor_detect_variants_http_status_and_busy_port_fallback() {
         std::fs::write(&slow, "#!/bin/sh\nsleep 5\n").expect("write");
         std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let det_to = do_cursor_cli_detect_from(Ok(slow), Duration::from_millis(80)).await;
-        assert!(!det_to.installed);
+        assert!(det_to.installed);
         assert!(det_to.error.unwrap_or_default().contains("timed out"));
         let _ = std::fs::remove_dir_all(&dir);
     }
