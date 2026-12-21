@@ -27,18 +27,12 @@ impl Drop for RestoreEnv {
     }
 }
 
+#[derive(Clone)]
 struct NoopEmitterW3c5;
 
-impl CodexEmitterDyn for NoopEmitterW3c5 {
-    fn emit_data_dyn(&self, _stream_id: &str, _data: String) {}
-    fn emit_done_dyn(
-        &self,
-        _stream_id: &str,
-        _code: Option<i32>,
-        _stderr: String,
-        _stdout: String,
-    ) {
-    }
+impl CodexEmitter for NoopEmitterW3c5 {
+    fn emit_data(&self, _stream_id: &str, _data: String) {}
+    fn emit_done(&self, _stream_id: &str, _code: Option<i32>, _stderr: String, _stdout: String) {}
 }
 
 #[test]

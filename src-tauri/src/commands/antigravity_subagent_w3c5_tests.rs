@@ -257,9 +257,11 @@ async fn w3c6_unix_subagent_bad_cwd_missing_bin_and_pre_cancelled_exec() {
     assert!(state.cancel("w3c6-pre-spawn-cancel"));
     let mut cmd = Command::new("/bin/sh");
     cmd.args(["-c", "sleep 5"]);
-    let cancel_err = execute_monitored_child(cmd, 5, Duration::from_secs(5), Some(&mut reg))
-        .await
-        .expect_err("cancelled registration must abort immediately");
+    let cancel_err =
+        match execute_monitored_child(cmd, 5, Duration::from_secs(5), Some(&mut reg)).await {
+            Ok(_) => panic!("cancelled registration must abort immediately"),
+            Err(err) => err,
+        };
     assert!(cancel_err.contains("cancelled"), "got: {cancel_err}");
     drop(reg);
     state.stop_sync();

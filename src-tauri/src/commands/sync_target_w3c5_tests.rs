@@ -290,15 +290,9 @@ mod unix_tests {
         );
 
         // 2) pull_impl_dyn when snapshot path is a symlink hits L803 (check_snapshot_dir_present)
-        let digest = archive::compute_content_digest(&[]);
-        let manifest = archive::ArchiveManifest {
-            schema_version: archive::ARCHIVE_SCHEMA_VERSION,
-            id: digest.clone(),
-            version: "0.0.0-test".to_string(),
-            created_at: "2026-12-21T00:00:00Z".to_string(),
-            blocks: vec![],
-            content_digest: digest,
-        };
+        let empty_dir = tmp.0.join("empty-manifest-src");
+        fs::create_dir_all(&empty_dir).unwrap();
+        let manifest = archive::build_manifest(&empty_dir).unwrap();
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
         struct PreseededTarget(String, Vec<u8>);
         impl SyncTarget for PreseededTarget {

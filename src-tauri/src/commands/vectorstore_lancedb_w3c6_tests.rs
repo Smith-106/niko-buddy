@@ -167,7 +167,7 @@ mod unix_tests {
             .unwrap();
         }
         // Also seed a legacy wiki_vectors table.
-        let db = super::super::vectorstore_ann::get_or_connect_db(&pp)
+        let db = crate::commands::vectorstore_ann::get_or_connect_db(&pp)
             .await
             .unwrap();
         let v1_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Utf8, false)]));
@@ -190,7 +190,7 @@ mod unix_tests {
         if std::fs::write(&probe, b"x").is_ok() {
             let _ = std::fs::remove_file(&probe);
             drop(restore);
-            super::super::vectorstore_ann::invalidate_db_conn(&pp).await;
+            crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }
@@ -208,7 +208,7 @@ mod unix_tests {
         }
 
         drop(restore);
-        super::super::vectorstore_ann::invalidate_db_conn(&pp).await;
+        crate::commands::vectorstore_ann::invalidate_db_conn(&pp).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
