@@ -61,8 +61,9 @@ impl Drop for UnixTempDir {
 #[tokio::test]
 async fn unix_parity_sh_lifecycle_request_notification_and_stop_sync() {
     let _serial = crate::agent_gate::gate_test_serial_async().await;
-    crate::agent_gate::__reset_state_for_test();
     let tmp = UnixTempDir::new("lifecycle");
+    crate::agent_gate::set_gate_project_root(tmp.path.clone());
+    crate::agent_gate::__reset_state_for_test();
     let registry_path = tmp.path.join(".rust-internal").join("registry.json");
 
     // Mock MCP server: emits a notification on startup, then echoes a response for id=7.
@@ -73,7 +74,7 @@ async fn unix_parity_sh_lifecycle_request_notification_and_stop_sync() {
          while IFS= read -r line; do\n\
            case \"$line\" in\n\
              *'\"id\":7'*) echo '{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"echo\":true}}' ;;\n\
-             *'\"id\":8'*) sleep 10 ;;\n\
+             *'\"id\":8'*) exec sleep 10 ;;\n\
              *'exit'*) exit 0 ;;\n\
            esac\n\
          done\n",

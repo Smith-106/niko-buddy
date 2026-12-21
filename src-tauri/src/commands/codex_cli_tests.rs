@@ -921,6 +921,8 @@ async fn w3c_unix_parity_codex_spawn_stream_stderr_exit_and_kill() {
 
     let _serial = crate::tauri_test_harness::global_test_serial_async().await;
     let tmp = TempDirGuard::new("unix-parity");
+    crate::agent_gate::set_gate_project_root(tmp.path.clone());
+    crate::agent_gate::__reset_state_for_test();
     let write_sh = |name: &str, body: &str| {
         let path = tmp.path.join(name);
         std::fs::write(&path, body).expect("write sh");
@@ -961,7 +963,7 @@ async fn w3c_unix_parity_codex_spawn_stream_stderr_exit_and_kill() {
     // Long-running script cancelled via do_codex_cli_kill.
     let sleep_bin = write_sh(
         "codex-sleep",
-        "#!/bin/sh\ncat >/dev/null\necho 'started'\nsleep 30\n",
+        "#!/bin/sh\ncat >/dev/null\necho 'started'\nexec sleep 30\n",
     );
     let em_kill = MockCodexEmitter::default();
     let wait_kill = em_kill.notify.notified();
@@ -978,9 +980,13 @@ async fn w3c_unix_parity_codex_spawn_stream_stderr_exit_and_kill() {
     .await
     .expect("unix spawn sleep");
     tokio::time::sleep(Duration::from_millis(80)).await;
-    do_codex_cli_kill(&state, "s-unix-kill")
-        .await
-        .expect("unix kill");
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        do_codex_cli_kill(&state, "s-unix-kill"),
+    )
+    .await
+    .expect("unix kill timeout")
+    .expect("unix kill");
     tokio::time::timeout(Duration::from_secs(5), wait_kill)
         .await
         .expect("unix kill done");

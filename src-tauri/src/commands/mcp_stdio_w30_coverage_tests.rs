@@ -682,13 +682,9 @@ fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
             ])
     });
     let app_state = win.state::<McpStdioState>();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("rt");
 
     // 1) killed flag already true -> Ok(None)
-    let (p_kill, h_kill) = rt.block_on(async {
+    let (p_kill, h_kill) = tauri::async_runtime::block_on(async {
         let (p, h) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", false);
         h.killed.store(true, Ordering::SeqCst);
         app_state.children.lock().await.insert(p, Arc::clone(&h));
@@ -701,13 +697,13 @@ fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
     )
     .expect("killed read returns null");
     assert!(res_killed.is_null());
-    rt.block_on(async {
+    tauri::async_runtime::block_on(async {
         app_state.children.lock().await.remove(&p_kill);
         let _ = terminate_child_process(&h_kill).await;
     });
 
     // 2) EOF with closed_error populated -> Err(closed_error)
-    let h_closed = rt.block_on(async {
+    let h_closed = tauri::async_runtime::block_on(async {
         let (p, h) = spawn_handle("exit 0", "exit 0", false);
         h.reader_abort.abort();
         lock_recover(&h.pending).closed_error = Some("w3c-closed-marker".to_string());
@@ -727,12 +723,12 @@ fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
         closed_err.to_string().contains("w3c-closed-marker"),
         "{closed_err}"
     );
-    rt.block_on(async {
+    tauri::async_runtime::block_on(async {
         let _ = terminate_child_process(&h_closed.1).await;
     });
 
     // 3) Ok(Some(Err(...))) pushed on legacy channel -> Err(msg)
-    let h_err = rt.block_on(async {
+    let h_err = tauri::async_runtime::block_on(async {
         let (p, h) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", false);
         h.reader_abort.abort();
         let (err_tx, err_rx) = mpsc::channel(2);
@@ -753,13 +749,13 @@ fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
         stream_err.to_string().contains("w3c-stream-err"),
         "{stream_err}"
     );
-    rt.block_on(async {
+    tauri::async_runtime::block_on(async {
         app_state.children.lock().await.remove(&h_err.0);
         let _ = terminate_child_process(&h_err.1).await;
     });
 
     // 4) EOF with closed_error = None returns formatted stderr error
-    let h_eof = rt.block_on(async {
+    let h_eof = tauri::async_runtime::block_on(async {
         let (p, h) = spawn_handle("exit 0", "exit 0", false);
         h.reader_abort.abort();
         let (tx_k, rx_k) = mpsc::channel(1);
@@ -774,7 +770,7 @@ fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
         serde_json::json!({ "pid": h_eof.0, "timeoutMs": 500 }),
     );
     assert!(res_eof_none.is_err());
-    rt.block_on(async {
+    tauri::async_runtime::block_on(async {
         let _ = terminate_child_process(&h_eof.1).await;
     });
 
@@ -796,7 +792,7 @@ fn w3c_mcp_stdio_read_ipc_killed_cancelled_err_and_eof_branches() {
     .expect("kill missing ok");
 
     // 7) stop_sync drains pending waiter with error message
-    rt.block_on(async {
+    tauri::async_runtime::block_on(async {
         let (p_wait, h_wait) = spawn_handle("ping -n 6 127.0.0.1 >NUL", "sleep 5", true);
         let (wtx, wrx) = oneshot::channel();
         lock_recover(&h_wait.pending)

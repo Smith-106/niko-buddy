@@ -1065,10 +1065,11 @@ fn w3c_fs_scope_snapshot_grants_and_credential_branches() {
         resource_dir: Some(PathBuf::from("rel/resource")),
         user_assets_root: Some(user_assets.clone()),
     };
+    let save_canon = fs::canonicalize(&save_file).expect("canon save");
     let state = ScopeState {
         project_roots: vec![],
         grants: vec![ResolvedGrant::SaveFile(
-            normalize_components(&save_file).expect("save comps"),
+            normalize_components(&strip_verbatim_prefix(&save_canon)).expect("save comps"),
         )],
     };
     let snap = build_scope_snapshot(&dirs, &state, false);

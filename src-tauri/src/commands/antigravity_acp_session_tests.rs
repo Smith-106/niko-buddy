@@ -1677,22 +1677,26 @@ async fn w3c_unix_parity_spawn_handshake_stderr_ring_and_bad_auth() {
          echo 'unix-init-stderr' >&2\n\
          IFS= read -r _line\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"authMethods\":\"not-an-array\"}}'\n\
-         sleep 5\n",
+         exec sleep 5\n",
     )
     .expect("write sh");
     let mut perms = std::fs::metadata(&script).expect("stat").permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&script, perms).expect("chmod 0o755");
 
-    let err = spawn_and_initialize_slot_connection_with_bin(
-        &event_target,
-        &state,
-        AcpRoleSlot::Writer,
-        &tmp,
-        false,
-        &script,
+    let err = tokio::time::timeout(
+        Duration::from_secs(10),
+        spawn_and_initialize_slot_connection_with_bin(
+            &event_target,
+            &state,
+            AcpRoleSlot::Writer,
+            &tmp,
+            false,
+            &script,
+        ),
     )
     .await
+    .expect("unix bad auth handshake timeout")
     .expect_err("malformed authMethods must fail");
     assert!(err.contains("authMethods"), "{err}");
 

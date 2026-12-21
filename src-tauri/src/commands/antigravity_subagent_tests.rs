@@ -1154,9 +1154,13 @@ async fn w3c_unix_parity_subagent_exec_success_stderr_overflow_cancel_timeout() 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let nz_res = execute_monitored_child(cmd_nz, 5, Duration::from_secs(5), None)
-        .await
-        .expect("nz child executes");
+    let nz_res = tokio::time::timeout(
+        Duration::from_secs(15),
+        execute_monitored_child(cmd_nz, 5, Duration::from_secs(5), None),
+    )
+    .await
+    .expect("nz child timeout")
+    .expect("nz child executes");
     assert!(!nz_res.exit_success);
     assert_eq!(nz_res.exit_code, Some(4));
     assert!(String::from_utf8_lossy(&nz_res.stderr_bytes).contains("unix-sub-err"));
@@ -1171,22 +1175,30 @@ async fn w3c_unix_parity_subagent_exec_success_stderr_overflow_cancel_timeout() 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let big_res = execute_monitored_child(cmd_big, 10, Duration::from_secs(10), None)
-        .await
-        .expect("big child executes");
+    let big_res = tokio::time::timeout(
+        Duration::from_secs(15),
+        execute_monitored_child(cmd_big, 10, Duration::from_secs(10), None),
+    )
+    .await
+    .expect("big child timeout")
+    .expect("big child executes");
     assert!(big_res.stdout_truncated);
 
     // 3) Hard timeout kills long-running unix script
-    let slow_sh = write_sh("slow.sh", "#!/bin/sh\nsleep 15\n");
+    let slow_sh = write_sh("slow.sh", "#!/bin/sh\nexec sleep 15\n");
     let mut cmd_to = Command::new(&slow_sh);
     cmd_to
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let to_err = execute_monitored_child(cmd_to, 1, Duration::from_millis(80), None)
-        .await
-        .err()
-        .expect("timeout must fail");
+    let to_err = tokio::time::timeout(
+        Duration::from_secs(15),
+        execute_monitored_child(cmd_to, 1, Duration::from_millis(80), None),
+    )
+    .await
+    .expect("timeout test guard")
+    .err()
+    .expect("timeout must fail");
     assert!(
         to_err.to_ascii_lowercase().contains("timed out"),
         "{to_err}"
@@ -1205,10 +1217,14 @@ async fn w3c_unix_parity_subagent_exec_success_stderr_overflow_cancel_timeout() 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let c_err = execute_monitored_child(cmd_c, 5, Duration::from_secs(5), Some(&mut reg))
-        .await
-        .err()
-        .expect("cancel must fail");
+    let c_err = tokio::time::timeout(
+        Duration::from_secs(15),
+        execute_monitored_child(cmd_c, 5, Duration::from_secs(5), Some(&mut reg)),
+    )
+    .await
+    .expect("cancel test guard")
+    .err()
+    .expect("cancel must fail");
     assert!(c_err.to_ascii_lowercase().contains("cancelled"), "{c_err}");
 
     let _ = std::fs::remove_dir_all(&tmp);

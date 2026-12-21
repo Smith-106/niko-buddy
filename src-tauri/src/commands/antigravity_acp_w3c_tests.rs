@@ -226,7 +226,7 @@ async fn w3c_unix_parity_spawn_and_initialize_slot_connection_with_bin() {
            case \"$line\" in\n\
              *'\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"mock-agy\",\"version\":\"1.0\"},\"agentCapabilities\":{\"loadSession\":true,\"mcpCapabilities\":{\"http\":true}}}}' ;;\n\
              *'\"authenticate\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ok\":true}}' ;;\n\
-             *) sleep 5 ;;\n\
+             *) exec sleep 5 ;;\n\
            esac\n\
          done\n",
     )
@@ -238,16 +238,25 @@ async fn w3c_unix_parity_spawn_and_initialize_slot_connection_with_bin() {
     let state = AntigravityAcpState::default();
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let event_target = AcpEventTarget::TestSink(events);
-    let (cwd_out, _warn) = spawn_and_initialize_slot_connection_with_bin(
-        &event_target,
-        &state,
-        AcpRoleSlot::Writer,
-        &tmp.path,
-        true,
-        &script,
+    let (cwd_out, _warn) = tokio::time::timeout(
+        Duration::from_secs(10),
+        spawn_and_initialize_slot_connection_with_bin(
+            &event_target,
+            &state,
+            AcpRoleSlot::Writer,
+            &tmp.path,
+            true,
+            &script,
+        ),
     )
     .await
+    .expect("unix acp init timeout")
     .expect("unix acp init ok");
     assert_eq!(cwd_out, tmp.path.to_string_lossy());
-    disconnect_inner_with_emitter(&state, None, None).await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        disconnect_inner_with_emitter(&state, None, None),
+    )
+    .await
+    .expect("unix acp disconnect timeout");
 }
