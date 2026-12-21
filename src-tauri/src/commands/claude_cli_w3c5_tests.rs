@@ -590,7 +590,10 @@ async fn w3c9_unix_do_claude_cli_spawn_missing_and_mock_claude_on_path() {
     let _cleanup = Cleanup(&state);
 
     // 1) Isolated empty PATH / HOME / nonexistent SHELL -> find_claude_command returns Err (L203, L539).
-    std::env::set_var("PATH", &empty_bin);
+    let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+    let mut paths = vec![empty_bin.clone()];
+    paths.extend(std::env::split_paths(&min_path));
+    std::env::set_var("PATH", std::env::join_paths(paths).expect("join PATH"));
     std::env::set_var("HOME", &dir.0);
     std::env::set_var("SHELL", dir.0.join("nonexistent-shell-w3c9"));
     let miss_err = do_claude_cli_spawn(

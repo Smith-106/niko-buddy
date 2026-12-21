@@ -242,7 +242,10 @@ fn w3c8_unix_resolve_relative_bare_and_missing_commands() {
 
     // Bare command on temporary PATH (L106-108).
     let bare_script = tmp.write_script("bare-tool-w3c8.sh", "#!/bin/sh\nexit 0\n");
-    std::env::set_var("PATH", &tmp.path);
+    let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+    let mut paths = vec![tmp.path.clone()];
+    paths.extend(std::env::split_paths(&min_path));
+    std::env::set_var("PATH", std::env::join_paths(paths).expect("join PATH"));
     let resolved_bare = resolve_unix_executable("bare-tool-w3c8.sh", &tmp.path)
         .expect("bare command on temp PATH should resolve");
     assert_eq!(

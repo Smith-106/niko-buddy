@@ -375,7 +375,10 @@ async fn w3c9_unix_subagent_missing_agy_with_empty_env_fails() {
     let ws = tmp.0.join("ws");
     std::fs::create_dir_all(&empty_bin).expect("mkdir empty_bin");
     std::fs::create_dir_all(&ws).expect("mkdir ws");
-    std::env::set_var("PATH", &empty_bin);
+    let min_path = crate::tauri_test_harness::minimal_system_path_for_test();
+    let mut paths = vec![empty_bin.clone()];
+    paths.extend(std::env::split_paths(&min_path));
+    std::env::set_var("PATH", std::env::join_paths(paths).expect("join PATH"));
     std::env::set_var("HOME", &tmp.0);
     std::env::set_var("SHELL", tmp.0.join("nonexistent-shell-w3c9"));
 
