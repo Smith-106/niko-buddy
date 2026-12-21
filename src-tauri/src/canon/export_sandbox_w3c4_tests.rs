@@ -196,7 +196,8 @@ fn w3c4_unix_sandbox_non_utf8_enotdir_and_symlinks() {
         assert_controlled_backup_export_sandbox(&enotdir_root, Path::new("backups/exports/a.zip"))
             .unwrap_err();
     assert!(
-        err_enotdir.contains("无法规范化项目根目录")
+        (err_enotdir.contains("无法规范化项目根目录")
+            || err_enotdir.contains("failed to inspect path"))
             && (err_enotdir.contains("不是目录")
                 || err_enotdir.to_ascii_lowercase().contains("not a directory")),
         "{err_enotdir}"

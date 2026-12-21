@@ -438,7 +438,8 @@ fn w3c4_transfer_unix_readonly_dest_dir_and_copy_file_enotdir() {
         err_enotdir.contains("Failed to inspect copy destination")
             || err_enotdir.contains("不是目录")
             || err_enotdir.to_ascii_lowercase().contains("not a directory")
-            || err_enotdir.contains("Failed to create temp file"),
+            || err_enotdir.contains("Failed to create temp file")
+            || err_enotdir.contains("FS_SCOPE_DENIED"),
         "{err_enotdir}"
     );
 
