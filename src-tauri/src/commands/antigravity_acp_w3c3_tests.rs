@@ -117,8 +117,9 @@ fn w3c3_antigravity_acp_status_ipc_unlocked() {
 #[cfg(unix)]
 #[test]
 fn w3c3_unix_authenticate_and_cancel_against_live_mock_slot() {
-    use super::antigravity_acp_session::spawn_and_initialize_slot_connection_with_bin;
+    use crate::commands::antigravity_acp_session::spawn_and_initialize_slot_connection_with_bin;
     use std::os::unix::fs::PermissionsExt;
+    use tauri::Manager;
 
     let _serial = global_test_serial();
     let _reset = ResetLockOnDrop;

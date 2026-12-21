@@ -464,7 +464,7 @@ fn w3c3_unix_standalone_symlink_markers_and_unreadable_novel_dir() {
     std::fs::create_dir_all(&real_backup).expect("mkdir real-backup");
     let link_backup = sym_backup_proj.join("backups");
     std::os::unix::fs::symlink(&real_backup, &link_backup).expect("symlink backups");
-    tmp.register_link(link_backup);
+    tmp.register_link(link_backup.clone());
     let err2 = assert_standalone_export_path_safe(&link_backup.join("out.pdf"))
         .expect_err("symlinked backups dir must be rejected");
     assert!(err2.contains("traverses symlink"), "{err2}");

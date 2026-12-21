@@ -122,7 +122,7 @@ async fn w3c3_unix_execute_monitored_child_cancelled_mid_run() {
         canceller.cancel("run-exec-cancel-w3c3")
     });
 
-    let err = tokio::time::timeout(
+    let err = match tokio::time::timeout(
         Duration::from_secs(5),
         execute_monitored_child(
             Command::new(&script),
@@ -133,7 +133,10 @@ async fn w3c3_unix_execute_monitored_child_cancelled_mid_run() {
     )
     .await
     .expect("cancel must return promptly")
-    .expect_err("cancelled child must return Err");
+    {
+        Err(e) => e,
+        Ok(_) => panic!("cancelled child must return Err"),
+    };
     assert!(err.contains("cancelled"), "got: {err}");
     assert!(cancel_task.await.expect("cancel task join"));
 
