@@ -318,7 +318,7 @@ mod unix_w3c5 {
             &canon_child,
             Some(&root),
             &fake_sym_meta,
-            &std::fs::canonicalize,
+            &|p| std::fs::canonicalize(p),
         ));
 
         // L127: non-UTF-8 canonicalized root path rejected.
@@ -337,7 +337,7 @@ mod unix_w3c5 {
             None,
             Some(&root),
             &fake_sym_meta,
-            &std::fs::canonicalize,
+            &|p| std::fs::canonicalize(p),
         )
         .expect_err("symlink metadata on target must fail");
         assert!(

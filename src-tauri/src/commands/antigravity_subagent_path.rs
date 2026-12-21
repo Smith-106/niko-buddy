@@ -91,8 +91,8 @@ fn is_component_prefix_match(root: &Path, candidate: &Path) -> bool {
     cand_keys.len() >= root_keys.len() && cand_keys[..root_keys.len()] == root_keys[..]
 }
 
-type SymlinkMetaFn = dyn Fn(&Path) -> std::io::Result<std::fs::Metadata>;
-type CanonFn = dyn Fn(&Path) -> std::io::Result<PathBuf>;
+type SymlinkMetaFn<'a> = &'a dyn Fn(&Path) -> std::io::Result<std::fs::Metadata>;
+type CanonFn<'a> = &'a dyn Fn(&Path) -> std::io::Result<PathBuf>;
 
 fn is_under_verified_active_project_root(
     stripped_candidate: &Path,
@@ -112,8 +112,8 @@ fn is_under_verified_active_project_root_with(
     stripped_candidate: &Path,
     canon_candidate: &Path,
     active_project_root: Option<&Path>,
-    symlink_meta_fn: &SymlinkMetaFn,
-    canon_fn: &CanonFn,
+    symlink_meta_fn: SymlinkMetaFn<'_>,
+    canon_fn: CanonFn<'_>,
 ) -> bool {
     let Some(raw_root) = active_project_root else {
         return false;
@@ -182,8 +182,8 @@ fn resolve_subagent_cwd_with(
     workspace_path: Option<&str>,
     trusted_workspaces: Option<&TrustedWorkspacesStore>,
     active_project_root: Option<&Path>,
-    symlink_meta_fn: &SymlinkMetaFn,
-    canon_fn: &CanonFn,
+    symlink_meta_fn: SymlinkMetaFn<'_>,
+    canon_fn: CanonFn<'_>,
 ) -> Result<PathBuf, String> {
     let Some(raw) = workspace_path else {
         return ensure_cli_workspace_dir();
