@@ -155,8 +155,8 @@ async fn w3c7_sync_scheduler_start_validation_and_scope_guards() {
 #[cfg(unix)]
 #[tokio::test]
 async fn w3c7_unix_run_cycle_unchanged_journal_append_error() {
+    use crate::commands::sync_target::SYNC_JOURNAL_FILE;
     use crate::commands::sync_target_config::{save_config_file, SyncConfigFile};
-    use crate::commands::sync_target_decision::SYNC_JOURNAL_FILE;
     use crate::commands::sync_target_local::LocalFolderConfig;
     use std::os::unix::fs::PermissionsExt;
 
