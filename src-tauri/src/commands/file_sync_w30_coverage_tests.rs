@@ -187,8 +187,8 @@ fn inner_commands_collect_sync_prefixes_upsert_and_process_queue() {
             "p1",
             &proj_str,
             None,
-            |_| q_emits += 1,
-            |tasks| c_emits += tasks.len(),
+            &mut |_| q_emits += 1,
+            &mut |tasks| c_emits += tasks.len(),
         )
         .unwrap();
         assert_eq!(out_root, *root);
@@ -201,7 +201,8 @@ fn inner_commands_collect_sync_prefixes_upsert_and_process_queue() {
         fs::remove_file(root.join("QM/ch1.md")).unwrap();
         let mut rescan_q = 0usize;
         let rescan =
-            rescan_project_files_inner("p1", &proj_str, None, |_| rescan_q += 1, |_| {}).unwrap();
+            rescan_project_files_inner("p1", &proj_str, None, &mut |_| rescan_q += 1, &mut |_| {})
+                .unwrap();
         assert!(rescan_q >= 1);
         assert!(rescan
             .changed_tasks
@@ -239,13 +240,14 @@ fn inner_commands_collect_sync_prefixes_upsert_and_process_queue() {
         )
         .unwrap();
         let after_retry =
-            retry_file_change_task_inner("p1", &proj_str, "retry-me", |_| {}, |_| {}).unwrap();
+            retry_file_change_task_inner("p1", &proj_str, "retry-me", &mut |_| {}, &mut |_| {})
+                .unwrap();
         assert_eq!(after_retry.tasks.len(), 1);
         assert_eq!(after_retry.tasks[0].id, "other-task");
 
         // ignore_file_change_task_inner 移除匹配任务
         let mut ign_emits = 0usize;
-        let after_ign = ignore_file_change_task_inner("p2", &proj_str, "other-task", |_| {
+        let after_ign = ignore_file_change_task_inner("p2", &proj_str, "other-task", &mut |_| {
             ign_emits += 1;
         })
         .unwrap();
@@ -446,14 +448,15 @@ fn inner_commands_collect_sync_prefixes_upsert_and_process_queue() {
     )
     .unwrap();
     let mut batch_emits = 0usize;
-    let done = process_queue_inner(root, "p1", |_| batch_emits += 1, |_| {}).unwrap();
+    let done = process_queue_inner(root, "p1", &mut |_| batch_emits += 1, &mut |_| {}).unwrap();
     assert_eq!(done.len(), QUEUE_EMIT_EVERY + 2);
     assert!(batch_emits >= 3);
 
     // process_queue_inner: 损坏队列 JSON 触发 pick_result Err
     fs::write(root.join(".niko-buddy/file-change-queue.json"), b"{corrupt").unwrap();
     let mut err_cb_called = false;
-    let err = process_queue_inner(root, "p1", |_| {}, |_| err_cb_called = true).unwrap_err();
+    let err =
+        process_queue_inner(root, "p1", &mut |_| {}, &mut |_| err_cb_called = true).unwrap_err();
     assert!(!err.is_empty());
     assert!(err_cb_called);
 }

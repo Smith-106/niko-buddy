@@ -668,7 +668,7 @@ async fn wave3b_sync_target_error_paths_preserve_context() {
     let target = W30MemoryTarget::new();
     let staging_file = tmp.root.join("staging-is-file");
     fs::write(&staging_file, b"x").expect("staging file");
-    let err_stage = push_staged(
+    let err_stage = push_staged_dyn(
         &target,
         &proj,
         &staging_file,
@@ -684,7 +684,7 @@ async fn wave3b_sync_target_error_paths_preserve_context() {
 
     let staging_dir = tmp.root.join("staging-dir");
     let missing_art = tmp.root.join("missing.zip");
-    let err_copy = push_staged(
+    let err_copy = push_staged_dyn(
         &target,
         &proj,
         &staging_dir,
@@ -703,7 +703,7 @@ async fn wave3b_sync_target_error_paths_preserve_context() {
     fs::write(&remote_file, b"x").expect("remote file");
     let empty_manifest = archive::build_manifest(&tmp.root).expect("manifest");
     let err_pull_stage =
-        stage_verified_pull_blocks(&target, &remote_file, "sync/book/rev-1", &empty_manifest)
+        stage_verified_pull_blocks_dyn(&target, &remote_file, "sync/book/rev-1", &empty_manifest)
             .await
             .expect_err("remote staging file fails");
     assert!(
@@ -939,7 +939,7 @@ fn batch_c_configured_target_and_pull_guard_edges() {
 
             // stage_verified_pull_blocks rejects unsafe block hash and missing block.
             let stage_dir = root.join("stage-guard");
-            assert!(stage_verified_pull_blocks(
+            assert!(stage_verified_pull_blocks_dyn(
                 &target,
                 &stage_dir,
                 "bad-manifest/rev-1",
@@ -949,7 +949,7 @@ fn batch_c_configured_target_and_pull_guard_edges() {
             .is_err());
 
             let missing_block_manifest = archive::build_manifest(&exports).expect("manifest");
-            assert!(stage_verified_pull_blocks(
+            assert!(stage_verified_pull_blocks_dyn(
                 &target,
                 &stage_dir,
                 "missing-blk/rev-1",

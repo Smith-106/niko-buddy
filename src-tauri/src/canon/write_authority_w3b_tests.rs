@@ -51,9 +51,9 @@ fn write_decision_helpers_and_escape_json_cover_control_chars() {
 fn check_hard_rules_with_reports_every_violation_branch() {
     // Baseline passes.
     check_hard_rules_with(
-        decision_for,
-        requires_audit,
-        requires_snapshot,
+        &decision_for,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -62,15 +62,15 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 1: SkillImport allowing StatusJson.
     let err1 = check_hard_rules_with(
-        |s, t| {
+        &|s, t| {
             if s == WriteSource::SkillImport && t == WriteTarget::StatusJson {
                 WriteDecision::Allow
             } else {
                 decision_for(s, t)
             }
         },
-        requires_audit,
-        requires_snapshot,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -80,15 +80,15 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 2: ExternalFetch not denying Canon (RequireGate).
     let err2 = check_hard_rules_with(
-        |s, t| {
+        &|s, t| {
             if s == WriteSource::ExternalFetch && t == WriteTarget::Canon {
                 WriteDecision::RequireGate
             } else {
                 decision_for(s, t)
             }
         },
-        requires_audit,
-        requires_snapshot,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -98,15 +98,15 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 3: AiSuggestion allowing UserAssetRef.
     let err3 = check_hard_rules_with(
-        |s, t| {
+        &|s, t| {
             if s == WriteSource::AiSuggestion && t == WriteTarget::UserAssetRef {
                 WriteDecision::Allow
             } else {
                 decision_for(s, t)
             }
         },
-        requires_audit,
-        requires_snapshot,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -116,15 +116,15 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 4 (C-001): ExternalAgent not denying StatusJson.
     let err4a = check_hard_rules_with(
-        |s, t| {
+        &|s, t| {
             if s == WriteSource::ExternalAgent && t == WriteTarget::StatusJson {
                 WriteDecision::RequireGate
             } else {
                 decision_for(s, t)
             }
         },
-        requires_audit,
-        requires_snapshot,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -134,15 +134,15 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 4 (C-007): ExternalAgent not denying UserAssetBody.
     let err4b = check_hard_rules_with(
-        |s, t| {
+        &|s, t| {
             if s == WriteSource::ExternalAgent && t == WriteTarget::UserAssetBody {
                 WriteDecision::RequireGate
             } else {
                 decision_for(s, t)
             }
         },
-        requires_audit,
-        requires_snapshot,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -152,9 +152,9 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 5 (C-008): audit switchable.
     let err5a = check_hard_rules_with(
-        decision_for,
-        requires_audit,
-        requires_snapshot,
+        &decision_for,
+        &requires_audit,
+        &requires_snapshot,
         true,
         "credential_ref",
         false,
@@ -164,9 +164,9 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 5 (C-008): permitted external write without audit.
     let err5b = check_hard_rules_with(
-        decision_for,
-        |_, _| false,
-        requires_snapshot,
+        &decision_for,
+        &|_, _| false,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,
@@ -176,9 +176,9 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 5 (C-002): snapshot required without audit (on non-external source so C-008 passes first).
     let err5c = check_hard_rules_with(
-        decision_for,
-        requires_audit,
-        |s, t| s == WriteSource::UserEdit && t == WriteTarget::Canon,
+        &decision_for,
+        &requires_audit,
+        &|s, t| s == WriteSource::UserEdit && t == WriteTarget::Canon,
         false,
         "credential_ref",
         false,
@@ -188,9 +188,9 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 6 (C-009): wrong credential projection field.
     let err6a = check_hard_rules_with(
-        decision_for,
-        requires_audit,
-        requires_snapshot,
+        &decision_for,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "api_key",
         false,
@@ -200,9 +200,9 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 6 (C-009): credential plaintext exposed.
     let err6b = check_hard_rules_with(
-        decision_for,
-        requires_audit,
-        requires_snapshot,
+        &decision_for,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         true,
@@ -212,15 +212,15 @@ fn check_hard_rules_with_reports_every_violation_branch() {
 
     // Rule 6 (C-009): external source allowing Other.
     let err6c = check_hard_rules_with(
-        |s, t| {
+        &|s, t| {
             if s == WriteSource::ExternalAgent && t == WriteTarget::Other {
                 WriteDecision::Allow
             } else {
                 decision_for(s, t)
             }
         },
-        requires_audit,
-        requires_snapshot,
+        &requires_audit,
+        &requires_snapshot,
         false,
         "credential_ref",
         false,

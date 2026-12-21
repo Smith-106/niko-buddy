@@ -247,13 +247,28 @@ pub(super) fn queue_lock_for(root: &Path) -> Arc<Mutex<()>> {
         .clone()
 }
 
+fn with_queue_lock_dyn(
+    root: &Path,
+    f: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let lock = queue_lock_for(root);
+    let _guard = crate::err_ctx::lock_recover(&lock);
+    f()
+}
+
 pub(super) fn with_queue_lock<T>(
     root: &Path,
     f: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let lock = queue_lock_for(root);
-    let _guard = crate::err_ctx::lock_recover(&lock);
-    f()
+    let mut f = Some(f);
+    let mut out: Option<T> = None;
+    with_queue_lock_dyn(root, &mut || {
+        if let Some(cb) = f.take() {
+            out = Some(cb()?);
+        }
+        Ok(())
+    })?;
+    out.ok_or_else(|| "queue lock closure did not execute".to_string())
 }
 
 pub(super) fn is_app_write_ignored(path: &Path) -> bool {
@@ -610,3 +625,7 @@ mod w30_coverage_tests {
 #[cfg(test)]
 #[path = "file_sync_store_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "file_sync_store_w3c3_tests.rs"]
+mod w3c3_tests;

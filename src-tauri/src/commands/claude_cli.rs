@@ -114,6 +114,20 @@ pub trait CliEmitter: Clone + Send + Sync + 'static {
     fn emit_done(&self, stream_id: &str, code: Option<i32>, stderr: String);
 }
 
+trait CliEmitterDyn: Send + Sync + 'static {
+    fn emit_data_dyn(&self, stream_id: &str, data: String);
+    fn emit_done_dyn(&self, stream_id: &str, code: Option<i32>, stderr: String);
+}
+
+impl<T: CliEmitter> CliEmitterDyn for T {
+    fn emit_data_dyn(&self, stream_id: &str, data: String) {
+        CliEmitter::emit_data(self, stream_id, data);
+    }
+    fn emit_done_dyn(&self, stream_id: &str, code: Option<i32>, stderr: String) {
+        CliEmitter::emit_done(self, stream_id, code, stderr);
+    }
+}
+
 #[derive(Debug)]
 struct RunningClaudeCli {
     child: Child,
@@ -391,6 +405,18 @@ async fn do_claude_cli_spawn_with_binary<E: CliEmitter>(
     input_mode: ClaudeCliInputMode,
     claude: PathBuf,
 ) -> Result<(), String> {
+    do_claude_cli_spawn_with_binary_dyn(state, Arc::new(emitter), params, turns, input_mode, claude)
+        .await
+}
+
+async fn do_claude_cli_spawn_with_binary_dyn(
+    state: &ClaudeCliState,
+    emitter: Arc<dyn CliEmitterDyn>,
+    params: ClaudeCliSpawnParams,
+    turns: Vec<ClaudeCliTurn>,
+    input_mode: ClaudeCliInputMode,
+    claude: PathBuf,
+) -> Result<(), String> {
     let ClaudeCliSpawnParams {
         stream_id,
         model,
@@ -482,14 +508,15 @@ async fn do_claude_cli_spawn_with_binary<E: CliEmitter>(
     let saw_startup_output = Arc::new(AtomicBool::new(false));
     let startup_timed_out = Arc::new(AtomicBool::new(false));
     spawn_claude_startup_timeout_task(state, &stream_id, &saw_startup_output, &startup_timed_out);
-    spawn_claude_output_task(
+    spawn_claude_output_task_with_limit_dyn(
         state,
         emitter,
         stream_id,
-        stdout,
-        stderr,
+        Box::new(stdout),
+        Box::new(stderr),
         saw_startup_output,
         startup_timed_out,
+        CLAUDE_STDOUT_LIMIT_BYTES,
     );
 
     Ok(())
@@ -667,8 +694,29 @@ fn spawn_claude_startup_timeout_task(
     );
 }
 
+#[cfg(test)]
 fn emit_claude_cli_done<E: CliEmitter>(
     emitter_task: &E,
+    stream_id_task: &str,
+    stderr_text: String,
+    timeout_hit: &AtomicBool,
+    stdout_overflowed: bool,
+    exit_code: Option<i32>,
+    io_error: Option<&str>,
+) {
+    emit_claude_cli_done_dyn(
+        emitter_task,
+        stream_id_task,
+        stderr_text,
+        timeout_hit,
+        stdout_overflowed,
+        exit_code,
+        io_error,
+    );
+}
+
+fn emit_claude_cli_done_dyn(
+    emitter_task: &dyn CliEmitterDyn,
     stream_id_task: &str,
     mut stderr_text: String,
     timeout_hit: &AtomicBool,
@@ -719,7 +767,7 @@ fn emit_claude_cli_done<E: CliEmitter>(
     };
 
     let safe_stderr = super::antigravity_acp::redact_sensitive_text(&stderr_text);
-    emitter_task.emit_done(stream_id_task, code, safe_stderr);
+    emitter_task.emit_done_dyn(stream_id_task, code, safe_stderr);
 }
 
 fn combine_io_errors(
@@ -734,6 +782,7 @@ fn combine_io_errors(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn spawn_claude_output_task_with_limit<E, R1, R2>(
     state: &ClaudeCliState,
@@ -749,6 +798,29 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
     R1: tokio::io::AsyncRead + Unpin + Send + 'static,
     R2: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
+    spawn_claude_output_task_with_limit_dyn(
+        state,
+        Arc::new(emitter_task),
+        stream_id_task,
+        Box::new(stdout),
+        Box::new(stderr),
+        saw_startup_output,
+        startup_timed_out,
+        stdout_limit_bytes,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_claude_output_task_with_limit_dyn(
+    state: &ClaudeCliState,
+    emitter_task: Arc<dyn CliEmitterDyn>,
+    stream_id_task: String,
+    stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    stderr: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    saw_startup_output: Arc<AtomicBool>,
+    startup_timed_out: Arc<AtomicBool>,
+    stdout_limit_bytes: usize,
+) {
     let children = Arc::clone(&state.children);
     let jobs = Arc::clone(&state.jobs);
 
@@ -759,14 +831,14 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
         let mut stderr_reader = BufReader::new(stderr).lines();
         let saw_output_for_stderr = Arc::clone(&saw_startup_output);
         let stderr_stream_id = stream_id_task.clone();
-        let stderr_emitter = emitter_task.clone();
+        let stderr_emitter = Arc::clone(&emitter_task);
 
         let stderr_task = tokio::spawn(async move {
             let mut collected = String::new();
             while let Ok(Some(line)) = stderr_reader.next_line().await {
                 log::debug!("[claude-cli stderr] {line}");
                 saw_output_for_stderr.store(true, Ordering::SeqCst);
-                stderr_emitter.emit_data(
+                stderr_emitter.emit_data_dyn(
                     &stderr_stream_id,
                     serde_json::json!({
                         "type": "stderr",
@@ -787,7 +859,7 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
         let mut stdout_read_error: Option<String> = None;
         loop {
             let next_res = next_line_with_flush(&mut reader, &mut batcher, |flushed| {
-                emitter_task.emit_data(&stream_id_task, flushed);
+                emitter_task.emit_data_dyn(&stream_id_task, flushed);
             })
             .await;
             match next_res {
@@ -797,7 +869,7 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
                         stdout_bytes = stdout_bytes.saturating_add(line.len() + 1);
                         if stdout_bytes >= stdout_limit_bytes {
                             stdout_overflowed = true;
-                            emitter_task.emit_data(
+                            emitter_task.emit_data_dyn(
                                 &stream_id_task,
                                 "{\"type\":\"stdout-buffer-overflow\"}".to_string(),
                             );
@@ -805,7 +877,7 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
                     }
                     batcher.push(&line);
                     if batcher.should_flush() {
-                        emitter_task.emit_data(&stream_id_task, batcher.take());
+                        emitter_task.emit_data_dyn(&stream_id_task, batcher.take());
                     }
                 }
                 Ok(None) => break,
@@ -819,7 +891,7 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
         // 尾刷：EOF/出错时把窗口残余一次发出，done 事件前不丢行。
         let tail = batcher.take();
         if !tail.is_empty() {
-            emitter_task.emit_data(&stream_id_task, tail);
+            emitter_task.emit_data_dyn(&stream_id_task, tail);
         }
 
         // Wait for the child to fully exit so we can report its code.
@@ -848,8 +920,8 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
         let io_error = combine_io_errors(stdout_read_error, wait_error);
 
         let stderr_text = stderr_task.await.unwrap_or_default();
-        emit_claude_cli_done(
-            &emitter_task,
+        emit_claude_cli_done_dyn(
+            &*emitter_task,
             &stream_id_task,
             stderr_text,
             &startup_timed_out,
@@ -860,6 +932,7 @@ fn spawn_claude_output_task_with_limit<E, R1, R2>(
     });
 }
 
+#[cfg(test)]
 fn spawn_claude_output_task<E, R1, R2>(
     state: &ClaudeCliState,
     emitter_task: E,
@@ -1060,3 +1133,7 @@ mod tests;
 #[cfg(test)]
 #[path = "claude_cli_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "claude_cli_w3c3_tests.rs"]
+mod w3c3_tests;

@@ -147,6 +147,50 @@ pub(crate) fn rwlock_write_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, 
     }
 }
 
+/// 可用于去泛型化的 `Write + Seek` 组合 trait。
+pub(crate) trait WriteSeek: std::io::Write + std::io::Seek {}
+
+impl<T: std::io::Write + std::io::Seek + ?Sized> WriteSeek for T {}
+
+/// `Write + Seek` 的借用 trait-object 包装，用于消除 `ZipWriter<W>` 等泛型单态化副本。
+pub(crate) struct DynWriteSeek<'a>(pub &'a mut dyn WriteSeek);
+
+impl std::io::Write for DynWriteSeek<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl std::io::Seek for DynWriteSeek<'_> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+/// 可用于去泛型化的 `Read + Seek` 组合 trait。
+pub(crate) trait ReadSeek: std::io::Read + std::io::Seek {}
+
+impl<T: std::io::Read + std::io::Seek + ?Sized> ReadSeek for T {}
+
+/// `Read + Seek` 的借用 trait-object 包装，用于消除 `ZipArchive<R>` 等泛型单态化副本。
+pub(crate) struct DynReadSeek<'a>(pub &'a mut dyn ReadSeek);
+
+impl std::io::Read for DynReadSeek<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl std::io::Seek for DynReadSeek<'_> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
 #[cfg(test)]
 #[path = "err_ctx_tests.rs"]
 mod tests;

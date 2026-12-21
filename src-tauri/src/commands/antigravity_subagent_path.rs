@@ -213,3 +213,7 @@ pub(crate) fn resolve_subagent_cwd(
 #[cfg(test)]
 #[path = "antigravity_subagent_path_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "antigravity_subagent_path_w3c3_tests.rs"]
+mod w3c3_tests;

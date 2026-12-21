@@ -94,28 +94,15 @@ async fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
     .await
 }
 
-fn setup_app_inner<R: tauri::Runtime>(
-    app: &mut tauri::App<R>,
-    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
-    register_remote_handle: impl FnOnce(&tauri::AppHandle<R>),
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Let the PDF extractor find the bundled pdfium dynamic
-    // library via Tauri's platform-correct resource path.
-    use tauri::Manager;
-    if let Some(window) = app.get_webview_window("main") {
-        on_focus(&window);
-    }
-    if let Ok(dir) = app.path().resource_dir() {
-        commands::fs::set_resource_dir_hint(dir);
-    }
-    // Apply user-configured global HTTP proxy by setting
-    // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
-    // any HTTP request is made. tauri-plugin-http's reqwest
-    // client reads these on first construction. Lives next
-    // to the resource-dir hint so the proxy applies to
-    // everything: LLM, embedding, update check, deep
-    // research, captioning. See src-tauri/src/proxy.rs.
-    if let Ok(dir) = app.path().app_data_dir() {
+struct ResolvedAppPaths {
+    app_data_dir: Result<std::path::PathBuf, String>,
+    app_config_dir: Result<std::path::PathBuf, String>,
+    app_local_data_dir: Result<std::path::PathBuf, String>,
+    resource_dir: Option<std::path::PathBuf>,
+}
+
+fn init_proxy_from_app_data_dir(app_data_dir: Result<&std::path::Path, &str>) {
+    if let Ok(dir) = app_data_dir {
         let store_path = dir.join("app-state.json");
         log::debug!("[proxy] reading from {}", store_path.display());
         match proxy::apply_proxy_env_from_store(&store_path) {
@@ -129,23 +116,25 @@ fn setup_app_inner<R: tauri::Runtime>(
     } else {
         log::warn!("[proxy] could not resolve app_data_dir");
     }
-    // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
-    let fs_scope_app_data_dir = match app.path().app_data_dir() {
-        Ok(dir) => Some(dir),
+}
+
+fn build_fs_scope_app_dirs(paths: &ResolvedAppPaths) -> crate::fs_scope::AppDirs {
+    let fs_scope_app_data_dir = match &paths.app_data_dir {
+        Ok(dir) => Some(dir.clone()),
         Err(err) => {
             log::error!("[fs_scope] failed to resolve app_data_dir during setup: {err}");
             None
         }
     };
-    let fs_scope_app_config_dir = match app.path().app_config_dir() {
-        Ok(dir) => Some(dir),
+    let fs_scope_app_config_dir = match &paths.app_config_dir {
+        Ok(dir) => Some(dir.clone()),
         Err(err) => {
             log::error!("[fs_scope] failed to resolve app_config_dir during setup: {err}");
             None
         }
     };
-    let fs_scope_app_local_data_dir = match app.path().app_local_data_dir() {
-        Ok(dir) => Some(dir),
+    let fs_scope_app_local_data_dir = match &paths.app_local_data_dir {
+        Ok(dir) => Some(dir.clone()),
         Err(err) => {
             log::error!("[fs_scope] failed to resolve app_local_data_dir during setup: {err}");
             None
@@ -154,16 +143,90 @@ fn setup_app_inner<R: tauri::Runtime>(
     let fs_scope_user_assets_root = fs_scope_app_data_dir
         .as_ref()
         .map(|d| d.join(".niko-buddy").join("user-assets"));
-    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs {
+    crate::fs_scope::AppDirs {
         app_data_dir: fs_scope_app_data_dir,
         app_config_dir: fs_scope_app_config_dir,
         app_local_data_dir: fs_scope_app_local_data_dir,
-        resource_dir: app.path().resource_dir().ok(),
+        resource_dir: paths.resource_dir.clone(),
         executable_dir: std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
         user_assets_root: fs_scope_user_assets_root,
-    });
+    }
+}
+
+fn init_trusted_workspaces_store(
+    app_data_dir: Result<&std::path::Path, &str>,
+) -> std::sync::Arc<mcp_server::trusted_workspaces::TrustedWorkspacesStore> {
+    match app_data_dir {
+        Ok(dir) => {
+            let dir_buf = dir.to_path_buf();
+            let store_path = dir_buf.join("trusted-workspaces.json");
+            match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+                store_path,
+                vec![dir_buf.clone()],
+            ) {
+                Ok(store) => std::sync::Arc::new(store),
+                Err(e) => {
+                    log::error!(
+                        "[trusted-workspaces] failed to initialize store (falling back to in-memory with protected app_data_dir): {e}"
+                    );
+                    std::sync::Arc::new(
+                        mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(
+                            vec![dir_buf],
+                        ),
+                    )
+                }
+            }
+        }
+        Err(e) => {
+            log::error!(
+                "[trusted-workspaces] could not resolve app_data_dir (locking store fail-closed): {e}"
+            );
+            std::sync::Arc::new(
+                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_fail_closed(
+                    format!("failed to resolve app_data_dir: {e}"),
+                ),
+            )
+        }
+    }
+}
+
+fn setup_app_inner<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+    on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
+    register_remote_handle: impl FnOnce(&tauri::AppHandle<R>),
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Let the PDF extractor find the bundled pdfium dynamic
+    // library via Tauri's platform-correct resource path.
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        on_focus(&window);
+    }
+    let resolved_paths = ResolvedAppPaths {
+        app_data_dir: app.path().app_data_dir().map_err(|e| e.to_string()),
+        app_config_dir: app.path().app_config_dir().map_err(|e| e.to_string()),
+        app_local_data_dir: app.path().app_local_data_dir().map_err(|e| e.to_string()),
+        resource_dir: app.path().resource_dir().ok(),
+    };
+    if let Some(dir) = resolved_paths.resource_dir.clone() {
+        commands::fs::set_resource_dir_hint(dir);
+    }
+    // Apply user-configured global HTTP proxy by setting
+    // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
+    // any HTTP request is made. tauri-plugin-http's reqwest
+    // client reads these on first construction. Lives next
+    // to the resource-dir hint so the proxy applies to
+    // everything: LLM, embedding, update check, deep
+    // research, captioning. See src-tauri/src/proxy.rs.
+    init_proxy_from_app_data_dir(
+        resolved_paths
+            .app_data_dir
+            .as_deref()
+            .map_err(String::as_str),
+    );
+    // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
+    crate::fs_scope::init_app_dirs(build_fs_scope_app_dirs(&resolved_paths));
     // Registry of running `claude` subprocesses, keyed by the
     // frontend-generated stream id. Populated by claude_cli_spawn,
     // drained on process exit or by claude_cli_kill.
@@ -185,37 +248,12 @@ fn setup_app_inner<R: tauri::Runtime>(
     // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
     app.manage(mcp_server::state_bridge::StateBridgeState::new());
     // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
-    let trusted_workspaces = match app.path().app_data_dir() {
-        Ok(dir) => {
-            let store_path = dir.join("trusted-workspaces.json");
-            match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new_with_protected_dirs(
-                store_path,
-                vec![dir.clone()],
-            ) {
-                Ok(store) => std::sync::Arc::new(store),
-                Err(e) => {
-                    log::error!(
-                        "[trusted-workspaces] failed to initialize store (falling back to in-memory with protected app_data_dir): {e}"
-                    );
-                    std::sync::Arc::new(
-                        mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(
-                            vec![dir],
-                        ),
-                    )
-                }
-            }
-        }
-        Err(e) => {
-            log::error!(
-                "[trusted-workspaces] could not resolve app_data_dir (locking store fail-closed): {e}"
-            );
-            std::sync::Arc::new(
-                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_fail_closed(
-                    format!("failed to resolve app_data_dir: {e}"),
-                ),
-            )
-        }
-    };
+    let trusted_workspaces = init_trusted_workspaces_store(
+        resolved_paths
+            .app_data_dir
+            .as_deref()
+            .map_err(String::as_str),
+    );
     crate::fs_scope::set_global_trusted_store(std::sync::Arc::clone(&trusted_workspaces));
     app.manage(trusted_workspaces);
     // D9.1：注册远程 MCP SSE/Streamable HTTP 服务端主动通知事件桥。
@@ -454,37 +492,54 @@ fn handle_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tau
     }
 }
 
+fn dispatch_run_event(
+    event: &tauri::RunEvent,
+    on_ready: &mut dyn FnMut(),
+    on_reopen: &mut dyn FnMut(bool),
+    on_exit: &mut dyn FnMut(),
+) {
+    match event {
+        tauri::RunEvent::Ready => on_ready(),
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => on_reopen(*has_visible_windows),
+        // 架构-1：进程退出时停掉 status.json 监听线程（切项目由
+        // start_status_watcher 内部先停旧后启新处理）。
+        tauri::RunEvent::Exit => on_exit(),
+        _ => {}
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = on_reopen;
+}
+
 fn handle_run_event_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::RunEvent,
     on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
 ) {
-    if let tauri::RunEvent::Ready = event {
-        use tauri::Manager;
-        if let Some(window) = app.get_webview_window("main") {
-            on_focus(&window);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if let tauri::RunEvent::Reopen {
-        has_visible_windows,
-        ..
-    } = event
-    {
-        if !has_visible_windows {
-            use tauri::Manager;
+    use tauri::Manager;
+    let mut on_focus = Some(on_focus);
+    dispatch_run_event(
+        &event,
+        &mut || {
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
+                if let Some(f) = on_focus.take() {
+                    f(&window);
+                }
             }
-        }
-    }
-    // 架构-1：进程退出时停掉 status.json 监听线程（切项目由
-    // start_status_watcher 内部先停旧后启新处理）。
-    if let tauri::RunEvent::Exit = event {
-        cleanup_on_exit(app);
-    }
-    let _ = (app, event); // suppress unused warnings on non-macOS
+        },
+        &mut |has_visible_windows| {
+            if !has_visible_windows {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        },
+        &mut || cleanup_on_exit(app),
+    );
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
@@ -752,3 +807,7 @@ pub(crate) mod tauri_test_harness;
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod lib_tests;
+
+#[cfg(test)]
+#[path = "lib_w3c3_tests.rs"]
+mod w3c3_tests;

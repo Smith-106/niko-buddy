@@ -94,3 +94,26 @@ fn lock_helpers_cover_unpoisoned_and_poisoned_states() {
     *rwlock_write_recover(&rw) = 41;
     assert_eq!(*rwlock_read_recover(&rw), 41);
 }
+
+#[test]
+fn dyn_write_seek_and_read_seek_forward_io() {
+    use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    {
+        let mut writer = DynWriteSeek(&mut cursor);
+        assert_eq!(writer.write(b"hello ").unwrap(), 6);
+        writer.write_all(b"world").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(writer.seek(SeekFrom::Start(0)).unwrap(), 0);
+    }
+
+    let mut reader = DynReadSeek(&mut cursor);
+    let mut out = String::new();
+    reader.read_to_string(&mut out).unwrap();
+    assert_eq!(out, "hello world");
+    assert_eq!(reader.seek(SeekFrom::Start(6)).unwrap(), 6);
+    let mut tail = [0u8; 5];
+    assert_eq!(reader.read(&mut tail).unwrap(), 5);
+    assert_eq!(&tail, b"world");
+}

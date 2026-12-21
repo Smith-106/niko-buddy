@@ -143,19 +143,35 @@ impl ToolContext {
     }
 
     #[cfg(test)]
-    pub(super) async fn ensure_bound_session_not_drifted_with<F, Fut>(
+    pub(super) async fn ensure_bound_session_not_drifted_with<'a, F, Fut>(
         &self,
         fetch_project: F,
     ) -> Result<(), ToolError>
     where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Value, ToolError>>,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = Result<Value, ToolError>> + Send + 'a,
     {
+        let mut fetch_opt = Some(fetch_project);
+        let mut fetch_dyn = || -> ToolFuture<'a, Result<Value, ToolError>> {
+            let f = fetch_opt
+                .take()
+                .expect("ensure_bound_session_not_drifted_with called once");
+            Box::pin(f())
+        };
+        self.ensure_bound_session_not_drifted_with_dyn(&mut fetch_dyn)
+            .await
+    }
+
+    #[cfg(test)]
+    async fn ensure_bound_session_not_drifted_with_dyn<'a>(
+        &self,
+        fetch_project: &mut (dyn FnMut() -> ToolFuture<'a, Result<Value, ToolError>> + Send),
+    ) -> Result<(), ToolError> {
         let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) else {
             return Ok(());
         };
         if sessions.bound_project_of(sid).is_some() {
-            let _ = self.project_path_with(fetch_project).await?;
+            let _ = self.project_path_with_dyn(fetch_project()).await?;
         }
         Ok(())
     }
@@ -180,23 +196,35 @@ impl ToolContext {
         query: StateQuery,
     ) -> Result<Value, ToolError> {
         let emitter = self.event_emitter()?;
-        self.bridge_query_with(query, |q| {
+        let bridge = self.bridge.clone();
+        let mut send_dyn = |q: StateQuery| -> ToolFuture<'static, Result<Value, String>> {
             let emitter = Arc::clone(&emitter);
-            let bridge = self.bridge.clone();
-            async move { state_bridge::request_with_emitter(emitter, &bridge, q).await }
-        })
-        .await
+            let bridge = bridge.clone();
+            Box::pin(async move { state_bridge::request_with_emitter(emitter, &bridge, q).await })
+        };
+        self.bridge_query_with_dyn(query, &mut send_dyn).await
     }
 
-    pub(super) async fn bridge_query_with<F, Fut>(
+    #[cfg(test)]
+    pub(super) async fn bridge_query_with<'a, F, Fut>(
         &self,
-        mut query: StateQuery,
+        query: StateQuery,
         mut send: F,
     ) -> Result<Value, ToolError>
     where
-        F: FnMut(StateQuery) -> Fut,
-        Fut: Future<Output = Result<Value, String>>,
+        F: FnMut(StateQuery) -> Fut + Send,
+        Fut: Future<Output = Result<Value, String>> + Send + 'a,
     {
+        let mut send_dyn =
+            |q: StateQuery| -> ToolFuture<'a, Result<Value, String>> { Box::pin(send(q)) };
+        self.bridge_query_with_dyn(query, &mut send_dyn).await
+    }
+
+    async fn bridge_query_with_dyn<'a>(
+        &self,
+        mut query: StateQuery,
+        send: &mut (dyn FnMut(StateQuery) -> ToolFuture<'a, Result<Value, String>> + Send),
+    ) -> Result<Value, ToolError> {
         let bound_opt = if is_project_drift_exempt_op(query.op.as_str()) {
             None
         } else {
@@ -259,23 +287,31 @@ impl ToolContext {
     /// 取当前项目路径（状态桥 `project` op），并校验或初始化会话级项目绑定以阻断跨会话漂移。
     pub(super) async fn project_path(&self) -> Result<String, ToolError> {
         let emitter = self.event_emitter()?;
-        self.project_path_with(|| async {
-            state_bridge::request_with_emitter(emitter, &self.bridge, StateQuery::new("project"))
+        let bridge = self.bridge.clone();
+        self.project_path_with_dyn(Box::pin(async move {
+            state_bridge::request_with_emitter(emitter, &bridge, StateQuery::new("project"))
                 .await
                 .map_err(ToolError::internal)
-        })
+        }))
         .await
     }
 
-    pub(super) async fn project_path_with<F, Fut>(
+    pub(super) async fn project_path_with<'a, F, Fut>(
         &self,
         fetch_project: F,
     ) -> Result<String, ToolError>
     where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Value, ToolError>>,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = Result<Value, ToolError>> + Send + 'a,
     {
-        let value = fetch_project().await?;
+        self.project_path_with_dyn(Box::pin(fetch_project())).await
+    }
+
+    async fn project_path_with_dyn(
+        &self,
+        fetch_project: ToolFuture<'_, Result<Value, ToolError>>,
+    ) -> Result<String, ToolError> {
+        let value = fetch_project.await?;
         let active_path = value
             .get("projectPath")
             .and_then(|v| v.as_str())
@@ -411,7 +447,7 @@ fn async_bridge_poll_delay(
 ///
 /// 先发 `start_op`：若前端同步完成则直接返回；若进入后台异步任务，则按自适应退避
 /// （`20ms -> 50ms -> 100ms -> 250ms`，受 `poll_interval` 上限约束）轮询 `poll_op` 直至 `done` / `failed` 或超过 `max_wait`。
-pub(super) async fn run_async_bridge_job<F, Fut>(
+pub(super) async fn run_async_bridge_job<'a, F, Fut>(
     tool_name: &str,
     start_op: &str,
     poll_op: &str,
@@ -421,9 +457,32 @@ pub(super) async fn run_async_bridge_job<F, Fut>(
     mut query_bridge: F,
 ) -> Result<Value, ToolError>
 where
-    F: FnMut(StateQuery) -> Fut,
-    Fut: Future<Output = Result<Value, ToolError>>,
+    F: FnMut(StateQuery) -> Fut + Send,
+    Fut: Future<Output = Result<Value, ToolError>> + Send + 'a,
 {
+    let mut query_dyn =
+        |q: StateQuery| -> ToolFuture<'a, Result<Value, ToolError>> { Box::pin(query_bridge(q)) };
+    run_async_bridge_job_dyn(
+        tool_name,
+        start_op,
+        poll_op,
+        params,
+        poll_interval,
+        max_wait,
+        &mut query_dyn,
+    )
+    .await
+}
+
+async fn run_async_bridge_job_dyn<'a>(
+    tool_name: &str,
+    start_op: &str,
+    poll_op: &str,
+    params: Value,
+    poll_interval: std::time::Duration,
+    max_wait: std::time::Duration,
+    query_bridge: &mut (dyn FnMut(StateQuery) -> ToolFuture<'a, Result<Value, ToolError>> + Send),
+) -> Result<Value, ToolError> {
     let started = query_bridge(StateQuery::new(start_op).with_params(params)).await?;
     match started.get("status").and_then(|v| v.as_str()) {
         Some("done") => return Ok(started.get("value").cloned().unwrap_or(Value::Null)),
@@ -485,15 +544,15 @@ where
     }
 }
 
-pub(super) async fn run_context_inspect_async<F, Fut>(
+pub(super) async fn run_context_inspect_async<'a, F, Fut>(
     params: Value,
     poll_interval: std::time::Duration,
     max_wait: std::time::Duration,
     query_bridge: F,
 ) -> Result<Value, ToolError>
 where
-    F: FnMut(StateQuery) -> Fut,
-    Fut: Future<Output = Result<Value, ToolError>>,
+    F: FnMut(StateQuery) -> Fut + Send,
+    Fut: Future<Output = Result<Value, ToolError>> + Send + 'a,
 {
     run_async_bridge_job(
         "context.inspect",
@@ -1067,3 +1126,7 @@ mod w3b_tests;
 #[cfg(test)]
 #[path = "shared_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "shared_w3c3_tests.rs"]
+mod w3c3_tests;

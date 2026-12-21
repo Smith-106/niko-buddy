@@ -268,15 +268,12 @@ fn collect_declarative_export_files(
     })
 }
 
-fn promote_overwriting_target_with<F>(
+fn promote_overwriting_target_with(
     staging_dir: &Path,
     final_skill_dir: &Path,
     backup_dir: &Path,
-    mut rename_fn: F,
-) -> Result<(), String>
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     rename_fn(final_skill_dir, backup_dir).ctx_fmt(format_args!(
         "[skill_bundle] backup existing export target '{}' failed",
         final_skill_dir.display()
@@ -361,7 +358,7 @@ fn stage_and_promote_declarative_export(
                 &staging_dir,
                 final_skill_dir,
                 &backup_dir,
-                |from, to| fs::rename(from, to),
+                &mut |from, to| fs::rename(from, to),
             )?;
             remove_quietly(&backup_dir);
         } else {
@@ -465,3 +462,7 @@ pub(crate) fn export_declarative_skill_md_impl(
 #[cfg(test)]
 #[path = "skill_bundle_declarative_tests.rs"]
 mod def_w2_026_tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_declarative_w3c3_tests.rs"]
+mod w3c3_tests;

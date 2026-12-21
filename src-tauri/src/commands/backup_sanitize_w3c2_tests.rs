@@ -103,7 +103,8 @@ fn write_sanitized_project_entry_covers_fs_limit_and_zip_errors() {
     let mut total = 0u64;
 
     // 1) 缺失文件
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut cur = Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(DynWriteSeek(&mut cur));
     let err_missing = write_sanitized_project_entry_to_zip(
         &mut zip,
         opts,
@@ -155,7 +156,7 @@ fn write_sanitized_project_entry_covers_fs_limit_and_zip_errors() {
     let mut succeeded = false;
     for fail_at in 0..32 {
         let mut w = FailingWriter::new(fail_at);
-        let mut zw = ZipWriter::new(&mut w);
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut w));
         let mut t = 0u64;
         let mut h = BTreeMap::new();
         match write_sanitized_project_entry_to_zip(
@@ -197,7 +198,8 @@ fn write_sanitized_global_entries_covers_dir_corrupt_missing_and_zip_errors() {
     let dir_state = base.join("state-dir");
     fs::create_dir_all(&dir_state).unwrap();
     {
-        let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
+        let mut cur = Cursor::new(Vec::new());
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cur));
         let mut count = 0usize;
         let mut warnings = Vec::new();
         let mut hashes = BTreeMap::new();
@@ -226,7 +228,7 @@ fn write_sanitized_global_entries_covers_dir_corrupt_missing_and_zip_errors() {
         let mut succeeded = false;
         for fail_at in 0..64 {
             let mut w = FailingWriter::new(fail_at);
-            let mut zw = ZipWriter::new(&mut w);
+            let mut zw = ZipWriter::new(DynWriteSeek(&mut w));
             let mut count = 0usize;
             let mut warnings = Vec::new();
             let mut hashes = BTreeMap::new();

@@ -41,6 +41,10 @@ use crate::commands::vectorstore_ann::{
 };
 use crate::err_ctx::ResultCtxExt;
 
+fn fmt_table_err(op: &str, table: &str, suffix: &str, err: &dyn std::fmt::Display) -> String {
+    format!("{op} {table}{suffix}: {err}")
+}
+
 #[inline]
 fn err_table<T, E: std::fmt::Display>(
     res: Result<T, E>,
@@ -48,10 +52,11 @@ fn err_table<T, E: std::fmt::Display>(
     table: &str,
     suffix: &str,
 ) -> Result<T, String> {
-    match res {
-        Ok(v) => Ok(v),
-        Err(e) => Err(format!("{op} {table}{suffix}: {e}")),
-    }
+    res.map_err(|e| fmt_table_err(op, table, suffix, &e))
+}
+
+fn fmt_entity_err(entity_id: &str, suffix: &str, err: &dyn std::fmt::Display) -> String {
+    format!("Canon vector '{entity_id}'{suffix}: {err}")
 }
 
 #[inline]
@@ -60,10 +65,7 @@ fn err_entity<T, E: std::fmt::Display>(
     entity_id: &str,
     suffix: &str,
 ) -> Result<T, String> {
-    match res {
-        Ok(v) => Ok(v),
-        Err(e) => Err(format!("Canon vector '{entity_id}'{suffix}: {e}")),
-    }
+    res.map_err(|e| fmt_entity_err(entity_id, suffix, &e))
 }
 
 /// Canon 实体向量表名（Float16 + Cosine + IvfPq）。
@@ -995,3 +997,7 @@ mod backfill_tests;
 #[cfg(test)]
 #[path = "backfill_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "backfill_w3c3_tests.rs"]
+mod w3c3_tests;

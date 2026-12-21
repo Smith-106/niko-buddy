@@ -259,6 +259,29 @@ impl StateBridgeState {
     where
         F: FnOnce(StateRequestPayload) -> Result<(), String>,
     {
+        let prepared = {
+            let mut emit_opt = Some(emit);
+            let mut emit_dyn = |payload: StateRequestPayload| -> Result<(), String> {
+                let f = emit_opt.take().expect("request_with emit called once");
+                f(payload)
+            };
+            self.register_and_emit_dyn(&mut emit_dyn, query)
+        };
+        self.await_registered_request(prepared).await
+    }
+
+    fn register_and_emit_dyn(
+        &self,
+        emit: &mut dyn FnMut(StateRequestPayload) -> Result<(), String>,
+        query: StateQuery,
+    ) -> Result<
+        (
+            String,
+            String,
+            tokio::sync::oneshot::Receiver<BridgeOutcome>,
+        ),
+        String,
+    > {
         let id = uuid::Uuid::new_v4().to_string();
         let op = query.op.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -274,7 +297,7 @@ impl StateBridgeState {
         let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id.clone());
 
         if let Err(emit_err) = emit(StateRequestPayload {
-            id,
+            id: id.clone(),
             op: query.op,
             key: query.key,
             path: query.path,
@@ -286,7 +309,23 @@ impl StateBridgeState {
         }) {
             return Err(format!("状态桥事件发送失败（op={op}）：{emit_err}"));
         }
+        waiter_guard.disarm();
+        Ok((id, op, rx))
+    }
 
+    async fn await_registered_request(
+        &self,
+        prepared: Result<
+            (
+                String,
+                String,
+                tokio::sync::oneshot::Receiver<BridgeOutcome>,
+            ),
+            String,
+        >,
+    ) -> Result<Value, String> {
+        let (id, op, rx) = prepared?;
+        let mut waiter_guard = PendingBridgeWaiterGuard::new(self, id);
         let timeout = self.timeout();
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(outcome)) => {
@@ -327,15 +366,14 @@ pub async fn request_with_emitter(
     bridge: &StateBridgeState,
     query: StateQuery,
 ) -> Result<Value, String> {
-    bridge
-        .request_with(
-            move |payload| {
-                let value = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
-                emitter(REQUEST_EVENT, value)
-            },
-            query,
-        )
-        .await
+    let prepared = {
+        let mut emit_dyn = |payload: StateRequestPayload| -> Result<(), String> {
+            let value = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
+            emitter(REQUEST_EVENT, value)
+        };
+        bridge.register_and_emit_dyn(&mut emit_dyn, query)
+    };
+    bridge.await_registered_request(prepared).await
 }
 
 /// 发起一次请求（生产入口，泛化支持 `Wry` 与 `MockRuntime`）。
@@ -377,3 +415,7 @@ mod tests;
 #[cfg(test)]
 #[path = "state_bridge_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "state_bridge_w3c3_tests.rs"]
+mod w3c3_tests;

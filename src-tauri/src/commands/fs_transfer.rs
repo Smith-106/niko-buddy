@@ -360,11 +360,39 @@ enum DeleteLockGuard {
     Global { _guard: FileMutationGuard },
 }
 
+struct DeleteRetryOps<'a> {
+    peek_is_dir: &'a mut dyn FnMut(&Path) -> bool,
+    remove_file: &'a mut dyn FnMut(&Path) -> std::io::Result<()>,
+    remove_dir_all: &'a mut dyn FnMut(&Path) -> std::io::Result<()>,
+    is_transient: &'a mut dyn FnMut(&std::io::Error) -> bool,
+    sleep: &'a mut dyn FnMut(Duration),
+}
+
 pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Result<(), String> {
+    let mut peek_is_dir = |path: &Path| matches!(fs::symlink_metadata(path), Ok(m) if m.is_dir());
+    let mut remove_file = |path: &Path| fs::remove_file(path);
+    let mut remove_dir_all = |path: &Path| fs::remove_dir_all(path);
+    let mut is_transient = is_windows_transient_delete_error;
+    let mut sleep = thread::sleep;
+    let mut ops = DeleteRetryOps {
+        peek_is_dir: &mut peek_is_dir,
+        remove_file: &mut remove_file,
+        remove_dir_all: &mut remove_dir_all,
+        is_transient: &mut is_transient,
+        sleep: &mut sleep,
+    };
+    delete_path_locked_with_ops(p, path_label, &mut ops)
+}
+
+fn delete_path_locked_with_ops(
+    p: &Path,
+    path_label: &str,
+    ops: &mut DeleteRetryOps<'_>,
+) -> Result<(), String> {
     let mut last_err: Option<std::io::Error> = None;
     let mut was_dir = false;
     for attempt in 0..4 {
-        let peek_is_dir = matches!(fs::symlink_metadata(p), Ok(m) if m.is_dir());
+        let peek_is_dir = (ops.peek_is_dir)(p);
         let mut mutation_guard = if peek_is_dir {
             DeleteLockGuard::Global {
                 _guard: lock_file_mutations()?,
@@ -410,9 +438,9 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
         }
         was_dir = is_dir;
         let result = if is_dir {
-            fs::remove_dir_all(p)
+            (ops.remove_dir_all)(p)
         } else {
-            fs::remove_file(p)
+            (ops.remove_file)(p)
         };
         match result {
             Ok(()) => {
@@ -425,10 +453,10 @@ pub(super) fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Res
                 crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
                 return Ok(());
             }
-            Err(err) if attempt < 3 && is_windows_transient_delete_error(&err) => {
+            Err(err) if attempt < 3 && (ops.is_transient)(&err) => {
                 drop(mutation_guard);
                 last_err = Some(err);
-                thread::sleep(Duration::from_millis(250 * (1_u64 << attempt)));
+                (ops.sleep)(Duration::from_millis(250 * (1_u64 << attempt)));
             }
             Err(err) => {
                 let kind = if is_dir { "directory" } else { "file" };
@@ -641,3 +669,7 @@ mod fs_transfer_coverage_tests;
 #[cfg(test)]
 #[path = "fs_transfer_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "fs_transfer_w3c3_tests.rs"]
+mod w3c3_tests;

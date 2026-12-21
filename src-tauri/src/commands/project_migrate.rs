@@ -154,21 +154,7 @@ pub fn migrate_project_dirs(root: &Path) -> Result<MigrationReport, String> {
             }
             Err(err) => {
                 merges.push(record);
-                let (rolled_back_merges, failed_merges) = rollback_merges(root, &merges);
-                let (rolled_back, failed_renames) = rollback_renames(root, &completed);
-                let mut failed_all = failed_merges;
-                failed_all.extend(failed_renames);
-                if failed_all.is_empty() {
-                    return Err(format!(
-                        "{err}（已回滚 {rolled_back}/{} 步已完成迁移、{rolled_back_merges} 个已合并文件）",
-                        completed.len()
-                    ));
-                }
-                return Err(format!(
-                    "{err}（部分回滚失败：已回滚 {rolled_back}/{} 步迁移、{rolled_back_merges} 个合并文件；未恢复路径：{}）",
-                    completed.len(),
-                    failed_all.join(", ")
-                ));
+                return Err(finalize_migration_rollback(root, &err, &completed, &merges));
             }
         }
     }
@@ -182,6 +168,30 @@ pub fn migrate_project_dirs(root: &Path) -> Result<MigrationReport, String> {
         );
     }
     Ok(report)
+}
+
+fn finalize_migration_rollback(
+    root: &Path,
+    err: &str,
+    completed: &[(&'static str, &'static str)],
+    merges: &[MergeRecord],
+) -> String {
+    let (rolled_back_merges, failed_merges) = rollback_merges(root, merges);
+    let (rolled_back, failed_renames) = rollback_renames(root, completed);
+    let mut failed_all = failed_merges;
+    failed_all.extend(failed_renames);
+    if failed_all.is_empty() {
+        format!(
+            "{err}（已回滚 {rolled_back}/{} 步已完成迁移、{rolled_back_merges} 个已合并文件）",
+            completed.len()
+        )
+    } else {
+        format!(
+            "{err}（部分回滚失败：已回滚 {rolled_back}/{} 步迁移、{rolled_back_merges} 个合并文件；未恢复路径：{}）",
+            completed.len(),
+            failed_all.join(", ")
+        )
+    }
 }
 
 /// G4 合并记录：一次新旧目录合并到底搬动了什么，供失败回滚使用。
@@ -675,3 +685,7 @@ mod project_migrate_coverage_tests;
 #[cfg(test)]
 #[path = "project_migrate_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "project_migrate_w3c3_tests.rs"]
+mod w3c3_tests;

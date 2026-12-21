@@ -12,7 +12,7 @@ fn def_w2_026_promote_rollback_success_reports_rolled_back() {
     let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-1");
     let mut step = 0usize;
 
-    let err = promote_overwriting_target_with(&staging, &target, &backup, |from, to| {
+    let err = promote_overwriting_target_with(&staging, &target, &backup, &mut |from, to| {
         step += 1;
         match step {
             1 => {
@@ -49,7 +49,7 @@ fn def_w2_026_promote_rollback_failure_exposes_both_errors_and_backup_dir() {
     let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-2");
     let mut step = 0usize;
 
-    let err = promote_overwriting_target_with(&staging, &target, &backup, |_, _| {
+    let err = promote_overwriting_target_with(&staging, &target, &backup, &mut |_, _| {
         step += 1;
         match step {
             1 => Ok(()),
@@ -370,7 +370,7 @@ fn promote_stage_and_impl_cover_error_branches() {
     let backup = PathBuf::from("/tmp/export/.nbskill-export-backup-3");
 
     // Step 1 (backup rename) failure (line 283)
-    let err = promote_overwriting_target_with(&staging, &target, &backup, |_, _| {
+    let err = promote_overwriting_target_with(&staging, &target, &backup, &mut |_, _| {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "backup denied",

@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -304,8 +305,15 @@ pub(crate) fn build_subagent_args(
     args
 }
 
-async fn read_bounded_stream<R: AsyncRead + Unpin>(
+async fn read_bounded_stream<R: AsyncRead + Unpin + Send>(
     mut reader: R,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    read_bounded_stream_dyn(&mut reader, max_bytes).await
+}
+
+async fn read_bounded_stream_dyn(
+    reader: &mut (dyn AsyncRead + Unpin + Send),
     max_bytes: usize,
 ) -> std::io::Result<(Vec<u8>, bool)> {
     let mut kept = Vec::new();
@@ -700,8 +708,15 @@ async fn run_cancellable<F, T>(
     registration: Option<&mut SubagentRunRegistration<'_>>,
 ) -> Result<T, String>
 where
-    F: std::future::Future<Output = T>,
+    F: std::future::Future<Output = T> + Send,
 {
+    run_cancellable_dyn(Box::pin(fut), registration).await
+}
+
+async fn run_cancellable_dyn<T>(
+    fut: Pin<Box<dyn std::future::Future<Output = T> + Send + '_>>,
+    registration: Option<&mut SubagentRunRegistration<'_>>,
+) -> Result<T, String> {
     let Some(reg) = registration else {
         return Ok(fut.await);
     };
@@ -1038,3 +1053,7 @@ mod tests;
 #[cfg(test)]
 #[path = "antigravity_subagent_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "antigravity_subagent_w3c3_tests.rs"]
+mod w3c3_tests;

@@ -652,3 +652,7 @@ mod sync_target_webdav_coverage_tests;
 #[cfg(test)]
 #[path = "sync_target_webdav_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "sync_target_webdav_w3c3_tests.rs"]
+mod w3c3_tests;

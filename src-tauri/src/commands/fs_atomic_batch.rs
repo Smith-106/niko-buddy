@@ -839,3 +839,7 @@ mod wave5_durability_tests;
 #[cfg(test)]
 #[path = "fs_atomic_batch_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "fs_atomic_batch_w3c3_tests.rs"]
+mod w3c3_tests;

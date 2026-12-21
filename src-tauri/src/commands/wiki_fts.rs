@@ -112,12 +112,10 @@ pub(crate) fn evict_wiki_fts_ro_pool_for_project(project_path: &str) {
     pool_guard.retain(|entry| entry.key != prefix && !entry.key.starts_with(&prefix_slash));
 }
 
-/// 从只读连接池借出匹配当前写代次且已完成 schema 检查的连接；
-/// 若底层库尚无期望表则返回 `Ok(None)` 且不入池。
-fn with_read_only_conn<T, F>(db_path: &Path, f: F) -> Result<Option<T>, String>
-where
-    F: FnOnce(&Connection) -> Result<T, String>,
-{
+fn with_read_only_conn_dyn(
+    db_path: &Path,
+    f: &mut dyn FnMut(&Connection) -> Result<(), String>,
+) -> Result<bool, String> {
     let key = wiki_fts_lock_key(db_path);
     let gen_counter = wiki_fts_write_gen(&key);
     let current_gen = gen_counter.load(Ordering::Acquire);
@@ -145,7 +143,7 @@ where
         None => {
             let conn = open_read_only(db_path)?;
             if !has_expected_tables(&conn) {
-                return Ok(None);
+                return Ok(false);
             }
             conn
         }
@@ -168,7 +166,23 @@ where
             });
         }
     }
-    result.map(Some)
+    result.map(|()| true)
+}
+
+/// 从只读连接池借出匹配当前写代次且已完成 schema 检查的连接；
+/// 若底层库尚无期望表则返回 `Ok(None)` 且不入池。
+fn with_read_only_conn<T, F>(db_path: &Path, f: F) -> Result<Option<T>, String>
+where
+    F: FnOnce(&Connection) -> Result<T, String>,
+{
+    let mut f = Some(f);
+    let mut out = None;
+    let found = with_read_only_conn_dyn(db_path, &mut |conn| {
+        let func = f.take().expect("closure invoked once");
+        out = Some(func(conn)?);
+        Ok(())
+    })?;
+    Ok(if found { out } else { None })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1058,3 +1072,7 @@ mod wiki_fts_tests;
 #[cfg(test)]
 #[path = "wiki_fts_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "wiki_fts_w3c3_tests.rs"]
+mod w3c3_tests;

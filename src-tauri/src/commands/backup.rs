@@ -18,7 +18,7 @@ use zip::{write::ZipWriter, CompressionMethod};
 /// Cancellation flag set by `cancel_backup` and checked per file/project during export.
 static BACKUP_CANCEL: AtomicBool = AtomicBool::new(false);
 
-use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use crate::err_ctx::{DynWriteSeek, OptionCtxExt, ResultCtxExt};
 use crate::panic_guard::run_guarded;
 
 // ── Public types ────────────────────────────────────────────────────────────
@@ -192,34 +192,11 @@ use super::backup_stage::{
     restore_projects_from_zip, sha256_hex,
 };
 
-#[cfg(test)]
-fn add_dir_to_zip<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
-    base_dir: &Path,
-    zip_prefix: &str,
-    file_count: &mut usize,
-    warnings: &mut Vec<String>,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    let mut hashes = BTreeMap::new();
-    let mut total_bytes = 0u64;
-    add_dir_to_zip_with_hashes(
-        zip,
-        base_dir,
-        zip_prefix,
-        file_count,
-        &mut total_bytes,
-        warnings,
-        cancel,
-        &mut hashes,
-    )
-}
-
 /// Recursively add every file under `base_dir` to the zip archive under
 /// `zip_prefix`. Large files are streamed with bounded entry/total limits. Never follows symlinks or Windows reparse points.
 #[allow(clippy::too_many_arguments)]
-fn add_dir_to_zip_with_hashes<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+fn add_dir_to_zip_with_hashes(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     base_dir: &Path,
     zip_prefix: &str,
     file_count: &mut usize,
@@ -543,7 +520,8 @@ fn do_export_backup_inner(
     let (file, mut staged) =
         crate::commands::fs_atomic_batch::StagedBytes::create_staged_file(save_path, None)
             .ctx("无法创建备份文件")?;
-    let mut zip = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, file));
+    let mut buf_writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+    let mut zip = ZipWriter::new(DynWriteSeek(&mut buf_writer));
     let mut file_count: usize = 0;
     let mut export_total_bytes: u64 = 0;
     let mut warnings: Vec<String> = Vec::new();
@@ -601,9 +579,8 @@ fn do_export_backup_inner(
         message: "正在写入备份文件...".into(),
     });
 
-    let file = zip
-        .finish()
-        .ctx("完成 zip 写入失败")?
+    let _ = zip.finish().ctx("完成 zip 写入失败")?;
+    let file = buf_writer
         .into_inner()
         .map_err(|e| format!("刷新备份缓冲区失败: {}", e.error()))?;
     file.sync_all().ctx("同步备份文件失败")?;
@@ -635,8 +612,8 @@ fn do_export_backup_inner(
     })
 }
 
-fn write_backup_registry_entry<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+fn write_backup_registry_entry(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     opts: zip::write::SimpleFileOptions,
     projects: &[ProjectBackupInfo],
     entry_hashes: &mut BTreeMap<String, String>,
@@ -658,8 +635,8 @@ fn write_backup_registry_entry<W: Write + std::io::Seek>(
     Ok(())
 }
 
-fn write_backup_manifest_entry<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+fn write_backup_manifest_entry(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     opts: zip::write::SimpleFileOptions,
     projects: &[ProjectBackupInfo],
     entry_hashes: BTreeMap<String, String>,
@@ -681,8 +658,8 @@ fn write_backup_manifest_entry<W: Write + std::io::Seek>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_backup_project<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+fn pack_backup_project(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     opts: zip::write::SimpleFileOptions,
     idx: usize,
     total_steps: usize,
@@ -729,8 +706,8 @@ fn pack_backup_project<W: Write + std::io::Seek>(
     });
 
     #[allow(clippy::too_many_arguments)]
-    fn pack_project_dir_to_zip<W: Write + std::io::Seek>(
-        zip: &mut ZipWriter<W>,
+    fn pack_project_dir_to_zip(
+        zip: &mut ZipWriter<DynWriteSeek<'_>>,
         dir_path: &Path,
         sub_prefix: &str,
         file_count: &mut usize,
@@ -1113,8 +1090,8 @@ pub async fn cancel_backup() {
     .await;
 }
 
-fn assert_non_empty_paths<'a>(
-    paths: impl Iterator<Item = &'a str>,
+fn assert_non_empty_paths(
+    paths: &mut dyn Iterator<Item = &str>,
     access: crate::fs_scope::Access,
 ) -> Result<(), String> {
     for raw in paths {
@@ -1134,7 +1111,7 @@ pub async fn export_backup<R: tauri::Runtime>(
         crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&params.save_path), crate::fs_scope::Access::Write)?;
         assert_non_empty_paths(
-            params.projects.iter().map(|p| p.path.as_str()),
+            &mut params.projects.iter().map(|p| p.path.as_str()),
             crate::fs_scope::Access::Read,
         )?;
         BACKUP_CANCEL.store(false, Ordering::SeqCst);
@@ -1171,7 +1148,7 @@ pub async fn import_backup<R: tauri::Runtime>(
         crate::fs_scope::assert_path(Path::new(&params.zip_path), crate::fs_scope::Access::Read)?;
         if let Some(ref projects) = params.projects {
             assert_non_empty_paths(
-                projects.iter().map(|p| p.target_path.as_str()),
+                &mut projects.iter().map(|p| p.target_path.as_str()),
                 crate::fs_scope::Access::Write,
             )?;
         }
@@ -1222,3 +1199,7 @@ mod w30_coverage_tests;
 #[cfg(test)]
 #[path = "backup_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "backup_w3c3_tests.rs"]
+mod w3c3_tests;

@@ -140,13 +140,10 @@ fn reject_unsafe_storage_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_project_storage_path_with_exists<F>(
+fn resolve_project_storage_path_with_exists(
     path: &str,
-    mut exists_fn: F,
-) -> Result<String, String>
-where
-    F: FnMut(&Path) -> std::io::Result<bool>,
-{
+    exists_fn: &mut dyn FnMut(&Path) -> std::io::Result<bool>,
+) -> Result<String, String> {
     let normalized = path.replace('\\', "/");
 
     // 段级卫生守卫（纵深防御）：先拒绝再段替换，替换目标段均为安全常量。
@@ -180,7 +177,7 @@ where
 }
 
 pub(crate) fn resolve_project_storage_path(path: &str) -> Result<String, String> {
-    resolve_project_storage_path_with_exists(path, |p| p.try_exists())
+    resolve_project_storage_path_with_exists(path, &mut |p| p.try_exists())
 }
 
 const KNOWLEDGE_SEGMENT_MID: &str = "/QM/";
@@ -1128,6 +1125,10 @@ mod tests;
 #[cfg(test)]
 #[path = "fs_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "fs_w3c3_tests.rs"]
+mod w3c3_tests;
 
 /// Core logic for `get_executable_dir`, callable from both Tauri commands and Axum handlers.
 pub fn do_get_executable_dir() -> Result<String, String> {

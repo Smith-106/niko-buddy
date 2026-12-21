@@ -104,8 +104,16 @@ pub(crate) async fn drain_stderr_lines<R>(
     buffer: Arc<Mutex<StderrRingBuffer>>,
     line_limit: usize,
 ) where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin + Send,
 {
+    drain_stderr_lines_dyn(&mut reader, buffer, line_limit).await;
+}
+
+async fn drain_stderr_lines_dyn(
+    reader: &mut (dyn AsyncBufRead + Unpin + Send),
+    buffer: Arc<Mutex<StderrRingBuffer>>,
+    line_limit: usize,
+) {
     let mut current = Vec::new();
     let mut overflowing = false;
     while let Ok(available) = reader.fill_buf().await {
@@ -188,8 +196,17 @@ pub(crate) async fn read_line_bounded<R>(
     max_bytes: usize,
 ) -> Result<Option<String>, String>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin + Send,
 {
+    read_line_bounded_dyn(reader, partial, discarding_overflow, max_bytes).await
+}
+
+async fn read_line_bounded_dyn(
+    reader: &mut (dyn AsyncBufRead + Unpin + Send),
+    partial: &mut Vec<u8>,
+    discarding_overflow: &mut bool,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
     loop {
         if *discarding_overflow {
             partial.clear();

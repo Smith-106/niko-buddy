@@ -840,3 +840,7 @@ mod w30_coverage_tests;
 #[cfg(test)]
 #[path = "writer_plugin_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "writer_plugin_w3c3_tests.rs"]
+mod w3c3_tests;

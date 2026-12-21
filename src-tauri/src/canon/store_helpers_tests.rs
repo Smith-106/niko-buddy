@@ -328,3 +328,58 @@ async fn w3b_meta_table_null_corrupt_add_fail_and_missing_paths() {
     invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c3_meta_missing_key_column_and_edge_schema_error_paths() {
+    use crate::canon::store::invalidate_canon_store_cache;
+    use crate::canon::types::SchemaVersion;
+    use arrow_array::{RecordBatch, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3c3-helpers-meta-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pp = dir.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.expect("open store");
+
+    // Drop key column from canon_meta to trigger query/delete SQL error paths.
+    let no_key_meta = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new(
+            "value",
+            DataType::Utf8,
+            false,
+        )])),
+        vec![Arc::new(StringArray::from(vec!["{}"]))],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![no_key_meta])
+        .execute()
+        .await
+        .unwrap();
+
+    assert!(CanonStore::load_manifest(&store.db).await.is_err());
+    assert!(CanonStore::load_lance_pre_migrate(&store.db).await.is_err());
+    assert!(CanonStore::replace_meta_key_transactional(
+        &store.db,
+        META_KEY_SCHEMA,
+        "{}",
+        "w3c3_del_fail"
+    )
+    .await
+    .is_err());
+    assert!(
+        CanonStore::save_manifest(&store.db, &SchemaManifest::new(SchemaVersion(1)))
+            .await
+            .is_err()
+    );
+
+    invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}

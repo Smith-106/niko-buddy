@@ -837,3 +837,7 @@ mod skill_bundle_installed_coverage_tests;
 #[cfg(test)]
 #[path = "skill_bundle_installed_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_installed_w3c3_tests.rs"]
+mod w3c3_tests;

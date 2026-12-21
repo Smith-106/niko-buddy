@@ -604,3 +604,7 @@ mod windows_tests {
         dir
     }
 }
+
+#[cfg(test)]
+#[path = "cli_resolver_w3c3_tests.rs"]
+mod w3c3_tests;

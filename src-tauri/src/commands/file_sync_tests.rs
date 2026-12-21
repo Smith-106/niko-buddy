@@ -368,16 +368,11 @@ fn process_queue_updates_snapshot_and_removes_done_tasks() {
 
     let mut queue_emits = 0;
     let mut changed_emits = 0;
-    process_queue_inner(
-        &root,
-        "p1",
-        |_| queue_emits += 1,
-        |tasks| {
-            if !tasks.is_empty() {
-                changed_emits += 1;
-            }
-        },
-    )
+    process_queue_inner(&root, "p1", &mut |_| queue_emits += 1, &mut |tasks| {
+        if !tasks.is_empty() {
+            changed_emits += 1;
+        }
+    })
     .unwrap();
 
     let queue = with_queue_lock(&root, || read_queue(&root)).unwrap();
@@ -409,14 +404,14 @@ fn process_queue_flushes_changed_tasks_before_returning_error() {
     let result = process_queue_inner(
         &root,
         "p1",
-        |_| {
+        &mut |_| {
             queue_emits += 1;
             if queue_emits == 2 {
                 fs::remove_file(&snapshot_path).unwrap();
                 fs::create_dir_all(&snapshot_path).unwrap();
             }
         },
-        |tasks| changed_count += tasks.len(),
+        &mut |tasks| changed_count += tasks.len(),
     );
 
     assert!(result.is_err());
@@ -536,7 +531,7 @@ fn should_descend_dir_prunes_ignored_trees_and_batched_queue_reuses_hash() {
         })
         .collect::<BTreeSet<_>>();
     enqueue_paths(&root, "p1", rels).unwrap();
-    let done = process_queue_inner(&root, "p1", |_| {}, |_| {}).unwrap();
+    let done = process_queue_inner(&root, "p1", &mut |_| {}, &mut |_| {}).unwrap();
     assert_eq!(done.len(), 30);
     let queue = with_queue_lock(&root, || read_queue(&root)).unwrap();
     let snapshot = with_queue_lock(&root, || read_snapshot(&root)).unwrap();
@@ -561,13 +556,13 @@ fn file_sync_commands_reject_out_of_scope_paths_fail_closed() {
     let gen_before = WATCHER_GENERATION.load(Ordering::SeqCst);
 
     for err in [
-        prepare_project_file_watcher("p1", outside, None, |_| {}, |_| {})
+        prepare_project_file_watcher("p1", outside, None, &mut |_| {}, &mut |_| {})
             .expect_err("start_project_file_watcher must reject out-of-scope"),
-        rescan_project_files_inner("p1", outside, None, |_| {}, |_| {})
+        rescan_project_files_inner("p1", outside, None, &mut |_| {}, &mut |_| {})
             .expect_err("rescan_project_files must reject out-of-scope"),
-        retry_file_change_task_inner("p1", outside, "task-1", |_| {}, |_| {})
+        retry_file_change_task_inner("p1", outside, "task-1", &mut |_| {}, &mut |_| {})
             .expect_err("retry_file_change_task must reject out-of-scope"),
-        ignore_file_change_task_inner("p1", outside, "task-1", |_| {})
+        ignore_file_change_task_inner("p1", outside, "task-1", &mut |_| {})
             .expect_err("ignore_file_change_task must reject out-of-scope"),
     ] {
         assert!(
@@ -673,7 +668,7 @@ async fn rescan_runs_via_spawn_blocking_without_blocking_executor() {
     let path_str = tmp.to_string_lossy().to_string();
     let res = tauri::async_runtime::spawn_blocking(move || {
         run_guarded("rescan_project_files_test", || {
-            rescan_project_files_inner("p-async", &path_str, None, |_| {}, |_| {})
+            rescan_project_files_inner("p-async", &path_str, None, &mut |_| {}, &mut |_| {})
         })
     })
     .await
@@ -1210,7 +1205,7 @@ fn file_sync_remaining_edge_branches_for_coverage() {
     let (_done, final_q) = process_queue_with_final_queue(
         &root,
         "p1",
-        |_| {
+        &mut |_| {
             if !injected {
                 injected = true;
                 let mut q = read_queue(&root).unwrap();
@@ -1225,7 +1220,7 @@ fn file_sync_remaining_edge_branches_for_coverage() {
                 write_queue(&root, &q).unwrap();
             }
         },
-        |_| {},
+        &mut |_| {},
     )
     .unwrap();
     assert!(final_q
@@ -1278,7 +1273,8 @@ fn file_sync_remaining_edge_branches_for_coverage() {
         },
     )
     .unwrap();
-    let (_, q_after_err) = process_queue_with_final_queue(&root, "p1", |_| {}, |_| {}).unwrap();
+    let (_, q_after_err) =
+        process_queue_with_final_queue(&root, "p1", &mut |_| {}, &mut |_| {}).unwrap();
     let failed = q_after_err
         .tasks
         .iter()
@@ -1368,10 +1364,10 @@ fn w3c_file_sync_corrupt_state_rescan_and_apply_task_branches() {
     )
     .unwrap();
     let p_str = root.to_string_lossy().to_string();
-    assert!(prepare_project_file_watcher("p1", &p_str, None, |_| {}, |_| {}).is_err());
-    assert!(rescan_project_files_inner("p1", &p_str, None, |_| {}, |_| {}).is_err());
-    assert!(retry_file_change_task_inner("p1", &p_str, "del-1", |_| {}, |_| {}).is_err());
-    assert!(ignore_file_change_task_inner("p1", &p_str, "del-1", |_| {}).is_err());
+    assert!(prepare_project_file_watcher("p1", &p_str, None, &mut |_| {}, &mut |_| {}).is_err());
+    assert!(rescan_project_files_inner("p1", &p_str, None, &mut |_| {}, &mut |_| {}).is_err());
+    assert!(retry_file_change_task_inner("p1", &p_str, "del-1", &mut |_| {}, &mut |_| {}).is_err());
+    assert!(ignore_file_change_task_inner("p1", &p_str, "del-1", &mut |_| {}).is_err());
 
     let _ = fs::remove_dir_all(root);
 }

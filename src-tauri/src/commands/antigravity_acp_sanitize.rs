@@ -455,8 +455,15 @@ fn append_preview_bytes(preview: &mut Vec<u8>, src: &[u8]) {
 /// - Decodes with `String::from_utf8_lossy` so malformed UTF-8 never crashes the demux loop.
 /// - On lines exceeding `max_bytes`, drops the full buffer immediately and keeps draining until
 ///   `\n` or EOF so the next JSON-RPC line remains cleanly framed.
-pub(crate) async fn read_bounded_stdout_line<R: AsyncBufRead + Unpin>(
+pub(crate) async fn read_bounded_stdout_line<R: AsyncBufRead + Unpin + Send>(
     reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLineOutcome> {
+    read_bounded_stdout_line_dyn(reader, max_bytes).await
+}
+
+async fn read_bounded_stdout_line_dyn(
+    reader: &mut (dyn AsyncBufRead + Unpin + Send),
     max_bytes: usize,
 ) -> std::io::Result<BoundedLineOutcome> {
     let mut buf: Vec<u8> = Vec::new();
@@ -542,8 +549,15 @@ pub(crate) async fn read_bounded_stdout_line<R: AsyncBufRead + Unpin>(
 
 /// Read a single `\n`-delimited line keeping at most `max_bytes` in memory.
 /// Overflow bytes are drained until `\n` or EOF and `" ...[truncated]"` is appended.
-pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+pub(crate) async fn read_bounded_line<R: AsyncBufRead + Unpin + Send>(
     reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    read_bounded_line_dyn(reader, max_bytes).await
+}
+
+async fn read_bounded_line_dyn(
+    reader: &mut (dyn AsyncBufRead + Unpin + Send),
     max_bytes: usize,
 ) -> std::io::Result<Option<String>> {
     let mut buf: Vec<u8> = Vec::new();
@@ -787,3 +801,7 @@ pub(crate) fn sanitize_session_update_params(mut params: Value) -> Value {
 #[cfg(test)]
 #[path = "antigravity_acp_sanitize_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "antigravity_acp_sanitize_w3c3_tests.rs"]
+mod w3c3_tests;

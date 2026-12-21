@@ -330,7 +330,7 @@ impl CanonStore {
         pre_version: u64,
         context: &str,
         prefix: &str,
-        err: impl std::fmt::Display,
+        err: &(dyn std::fmt::Display + Sync),
     ) -> String {
         match rollback_table_to_version(table, pre_version, context).await {
             Ok(()) => format!("{prefix}: {err}"),
@@ -351,7 +351,7 @@ impl CanonStore {
         table.delete(delete_filter).await.ctx(delete_ctx)?;
         if let Err(x) = table.add(vec![batch]).execute().await {
             return Err(
-                Self::rollback_with_err(table, pre_version, rb_context, add_prefix, x).await,
+                Self::rollback_with_err(table, pre_version, rb_context, add_prefix, &x).await,
             );
         }
         Ok(())
@@ -374,7 +374,7 @@ impl CanonStore {
                     pre_version,
                     delete_rb_context,
                     delete_prefix,
-                    x,
+                    &x,
                 )
                 .await);
             }
@@ -384,7 +384,7 @@ impl CanonStore {
                     pre_version,
                     add_rb_context,
                     add_prefix,
-                    x,
+                    &x,
                 )
                 .await);
             }
@@ -984,3 +984,7 @@ mod proptest_tests;
 #[cfg(test)]
 #[path = "store_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "store_w3c3_tests.rs"]
+mod w3c3_tests;

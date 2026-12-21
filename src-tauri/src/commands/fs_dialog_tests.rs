@@ -145,14 +145,14 @@ fn dialog_file_path_to_pathbuf_accepts_path_and_rejects_url() {
 
 #[tokio::test]
 async fn pick_callbacks_handle_none_empty_dropped_and_invalid_url() {
-    let dropped = pick_single_via_callback(|_tx| {}).await.unwrap_err();
+    let dropped = pick_single_via_callback(&mut |_tx| {}).await.unwrap_err();
     assert!(dropped.contains("cancelled"), "{dropped}");
 
-    let dropped_multi = pick_multiple_via_callback(|_tx| {}).await.unwrap_err();
+    let dropped_multi = pick_multiple_via_callback(&mut |_tx| {}).await.unwrap_err();
     assert!(dropped_multi.contains("cancelled"), "{dropped_multi}");
 
     assert_eq!(
-        pick_single_via_callback(|tx| {
+        pick_single_via_callback(&mut |tx| {
             let _ = tx.send(None);
         })
         .await
@@ -160,7 +160,7 @@ async fn pick_callbacks_handle_none_empty_dropped_and_invalid_url() {
         None
     );
     assert_eq!(
-        pick_multiple_via_callback(|tx| {
+        pick_multiple_via_callback(&mut |tx| {
             let _ = tx.send(None);
         })
         .await
@@ -168,14 +168,14 @@ async fn pick_callbacks_handle_none_empty_dropped_and_invalid_url() {
         None
     );
     assert_eq!(
-        pick_multiple_via_callback(|tx| {
+        pick_multiple_via_callback(&mut |tx| {
             let _ = tx.send(Some(vec![]));
         })
         .await
         .unwrap(),
         None
     );
-    let bad = pick_multiple_via_callback(|tx| {
+    let bad = pick_multiple_via_callback(&mut |tx| {
         let _ = tx.send(Some(vec![FilePath::Url(
             "https://example.com/bad".parse().unwrap(),
         )]));

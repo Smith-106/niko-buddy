@@ -30,7 +30,7 @@ impl Drop for TempDirGuard {
 
 #[test]
 fn watch_novel_dir_with_reports_metadata_error_on_nul_path() {
-    let err = watch_novel_dir_with(Path::new("bad\0path"), |_| Ok(())).unwrap_err();
+    let err = watch_novel_dir_with(Path::new("bad\0path"), &mut |_| Ok(())).unwrap_err();
     assert!(err.contains("Failed to inspect"), "got: {err}");
 }
 

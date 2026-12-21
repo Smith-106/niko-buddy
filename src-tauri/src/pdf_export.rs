@@ -554,6 +554,49 @@ struct PdfTempGuard {
     armed: bool,
 }
 
+type TempFileWriter<'a> = &'a mut dyn FnMut(&mut std::fs::File) -> std::io::Result<()>;
+
+#[allow(clippy::too_many_arguments)]
+fn allocate_unique_temp_file_with(
+    dir: &Path,
+    max_attempts: usize,
+    next_name: &mut dyn FnMut() -> String,
+    exhausted_msg: &str,
+    create_err_prefix: Option<&str>,
+    write_fn: Option<TempFileWriter<'_>>,
+    write_err_prefix: &str,
+) -> Result<PathBuf, String> {
+    let mut write_fn = write_fn;
+    for _ in 0..max_attempts {
+        let tmp = dir.join(next_name());
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(mut file) => {
+                if let Some(writer) = write_fn.take() {
+                    if let Err(e) = writer(&mut file) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(format!("{write_err_prefix}: {e}"));
+                    }
+                }
+                drop(file);
+                return Ok(tmp);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(match create_err_prefix {
+                    Some(prefix) => format!("{prefix}: {e}"),
+                    None => e.to_string(),
+                });
+            }
+        }
+    }
+    Err(exhausted_msg.to_string())
+}
+
 impl PdfTempGuard {
     fn new(target: &Path) -> Result<Self, PdfExportError> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -564,29 +607,24 @@ impl PdfTempGuard {
         if let Err(e) = std::fs::create_dir_all(parent) {
             return Err(PdfExportError::Io(e.to_string()));
         }
-        for _ in 0..1024 {
-            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = parent.join(format!(".nb-pdf-{}-{seq}.tmp", std::process::id()));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-            {
-                Ok(file) => {
-                    // 立即关闭句柄以防 Windows 占用冲突，由 pdfium 覆写该唯一临时文件
-                    drop(file);
-                    return Ok(Self {
-                        path: tmp,
-                        armed: true,
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(PdfExportError::Io(e.to_string())),
-            }
-        }
-        Err(PdfExportError::Io(
-            "failed to allocate unique temporary pdf file".to_string(),
-        ))
+        // 立即关闭句柄以防 Windows 占用冲突，由 pdfium 覆写该唯一临时文件
+        let tmp = allocate_unique_temp_file_with(
+            parent,
+            1024,
+            &mut || {
+                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+                format!(".nb-pdf-{}-{seq}.tmp", std::process::id())
+            },
+            "failed to allocate unique temporary pdf file",
+            None,
+            None,
+            "",
+        )
+        .map_err(PdfExportError::Io)?;
+        Ok(Self {
+            path: tmp,
+            armed: true,
+        })
     }
 
     fn disarm(&mut self) {
@@ -623,28 +661,21 @@ impl SubsetFontTempGuard {
         static FONT_SEQ: AtomicU64 = AtomicU64::new(0);
         std::fs::create_dir_all(dir).ctx("create subset temp dir")?;
         let prefix = subset_temp_thread_prefix();
-        for _ in 0..1024 {
-            let seq = FONT_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp = dir.join(format!("{prefix}{seq}.ttf"));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-            {
-                Ok(mut file) => {
-                    if let Err(e) = file.write_all(bytes).and_then(|_| file.flush()) {
-                        drop(file);
-                        let _ = std::fs::remove_file(&tmp);
-                        return Err(format!("write subset temp font: {e}"));
-                    }
-                    drop(file);
-                    return Ok(Self { path: tmp });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("create subset temp font: {e}")),
-            }
-        }
-        Err("failed to allocate unique temporary subset font file".to_string())
+        let mut write_bytes =
+            |file: &mut std::fs::File| file.write_all(bytes).and_then(|_| file.flush());
+        let tmp = allocate_unique_temp_file_with(
+            dir,
+            1024,
+            &mut || {
+                let seq = FONT_SEQ.fetch_add(1, Ordering::Relaxed);
+                format!("{prefix}{seq}.ttf")
+            },
+            "failed to allocate unique temporary subset font file",
+            Some("create subset temp font"),
+            Some(&mut write_bytes),
+            "write subset temp font",
+        )?;
+        Ok(Self { path: tmp })
     }
 }
 
@@ -663,9 +694,10 @@ fn demote_font_subset_report(report: &mut crate::pdf_subset::PdfFontSubsetReport
     report.fallback_reason = Some(reason);
 }
 
-fn prepare_subset_font(
+fn prepare_subset_font_in(
     font_path: &Path,
     text_slices: &[&str],
+    temp_dir: &Path,
 ) -> (
     Option<crate::pdf_subset::PdfFontSubsetReport>,
     Option<SubsetFontTempGuard>,
@@ -679,7 +711,7 @@ fn prepare_subset_font(
             }
         };
     let guard = match subset_bytes_opt {
-        Some(bytes) => match SubsetFontTempGuard::new_in(&std::env::temp_dir(), &bytes) {
+        Some(bytes) => match SubsetFontTempGuard::new_in(temp_dir, &bytes) {
             Ok(guard) => Some(guard),
             Err(err) => {
                 log::warn!("[pdf_export] write subset temp font failed, falling back: {err}");
@@ -702,6 +734,16 @@ fn prepare_subset_font(
         }
     };
     (font_subset, guard)
+}
+
+fn prepare_subset_font(
+    font_path: &Path,
+    text_slices: &[&str],
+) -> (
+    Option<crate::pdf_subset::PdfFontSubsetReport>,
+    Option<SubsetFontTempGuard>,
+) {
+    prepare_subset_font_in(font_path, text_slices, &std::env::temp_dir())
 }
 
 fn load_export_font(
@@ -924,3 +966,7 @@ mod pdf_export_tests;
 #[cfg(test)]
 #[path = "pdf_export_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "pdf_export_w3c3_tests.rs"]
+mod w3c3_tests;

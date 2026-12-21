@@ -415,9 +415,9 @@ pub fn requires_snapshot(source: WriteSource, target: WriteTarget) -> bool {
 /// 任一违反即返回 `Err`（fail-loud，供启动时自检与单测复用）。
 pub fn assert_hard_rules() -> Result<(), String> {
     check_hard_rules_with(
-        decision_for,
-        requires_audit,
-        requires_snapshot,
+        &decision_for,
+        &requires_audit,
+        &requires_snapshot,
         AUDIT_CAN_BE_DISABLED,
         CREDENTIAL_PROJECTION_FIELD,
         credential_plaintext_exposed_to_external(),
@@ -425,9 +425,9 @@ pub fn assert_hard_rules() -> Result<(), String> {
 }
 
 fn check_hard_rules_with(
-    decision_fn: impl Fn(WriteSource, WriteTarget) -> WriteDecision,
-    audit_fn: impl Fn(WriteSource, WriteTarget) -> bool,
-    snapshot_fn: impl Fn(WriteSource, WriteTarget) -> bool,
+    decision_fn: &dyn Fn(WriteSource, WriteTarget) -> WriteDecision,
+    audit_fn: &dyn Fn(WriteSource, WriteTarget) -> bool,
+    snapshot_fn: &dyn Fn(WriteSource, WriteTarget) -> bool,
     audit_can_be_disabled: bool,
     credential_projection_field: &str,
     plaintext_exposed: bool,

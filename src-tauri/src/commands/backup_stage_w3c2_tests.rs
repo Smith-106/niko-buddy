@@ -5,6 +5,7 @@ struct FailingWriter {
     inner: Cursor<Vec<u8>>,
     writes: usize,
     fail_at: usize,
+    failed: bool,
 }
 
 impl FailingWriter {
@@ -13,6 +14,7 @@ impl FailingWriter {
             inner: Cursor::new(Vec::new()),
             writes: 0,
             fail_at,
+            failed: false,
         }
     }
 }
@@ -21,7 +23,8 @@ impl Write for FailingWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let idx = self.writes;
         self.writes += 1;
-        if idx == self.fail_at {
+        if self.failed || idx >= self.fail_at {
+            self.failed = true;
             return Err(std::io::Error::other(format!(
                 "injected stage write fail {idx}"
             )));
@@ -30,12 +33,18 @@ impl Write for FailingWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other("injected stage flush fail"));
+        }
         self.inner.flush()
     }
 }
 
 impl Seek for FailingWriter {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        if self.failed {
+            return Err(std::io::Error::other("injected stage seek fail"));
+        }
         self.inner.seek(pos)
     }
 }
@@ -54,10 +63,12 @@ fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
 
 #[test]
 fn sha256_write_tap_propagates_write_error_and_flush() {
-    let mut w = FailingWriter::new(0);
+    let mut w = FailingWriter::new(1);
     let mut tap = Sha256WriteTap::new(&mut w);
-    assert!(tap.write(b"abc").is_err());
     assert!(tap.flush().is_ok());
+    assert!(tap.write(b"a").is_ok());
+    assert!(tap.write(b"bc").is_err());
+    assert!(tap.flush().is_err());
 }
 
 #[test]
@@ -71,7 +82,8 @@ fn stream_file_to_zip_bounded_with_limit_covers_errors() {
 
     // 1) 超限
     {
-        let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut cur = Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(DynWriteSeek(&mut cur));
         let mut total = 0u64;
         let mut hashes = BTreeMap::new();
         let err = stream_file_to_zip_bounded_with_limit(
@@ -89,7 +101,8 @@ fn stream_file_to_zip_bounded_with_limit_covers_errors() {
 
     // 2) 总体积超限
     {
-        let mut zw = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut cur = Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(DynWriteSeek(&mut cur));
         let mut total = super::super::backup::MAX_BACKUP_TOTAL_BYTES;
         let mut hashes = BTreeMap::new();
         let err = stream_file_to_zip_bounded_with_limit(
@@ -110,7 +123,7 @@ fn stream_file_to_zip_bounded_with_limit_covers_errors() {
     let mut succeeded = false;
     for fail_at in 0..32 {
         let mut w = FailingWriter::new(fail_at);
-        let mut zw = zip::ZipWriter::new(&mut w);
+        let mut zw = zip::ZipWriter::new(DynWriteSeek(&mut w));
         let mut total = 0u64;
         let mut hashes = BTreeMap::new();
         match stream_file_to_zip_bounded_with_limit(

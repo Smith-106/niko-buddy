@@ -284,8 +284,8 @@ fn prepare_start_stop_and_queue_edge_branches() {
         "p-bad",
         &bad_file.to_string_lossy(),
         None,
-        |_| {},
-        |_| {},
+        &mut |_| {},
+        &mut |_| {},
     )
     .is_err());
 
@@ -376,7 +376,7 @@ fn prepare_start_stop_and_queue_edge_branches() {
     .unwrap();
     let mut q_calls = 0usize;
     let (changed, final_q) =
-        process_queue_with_final_queue(&root, "p-q", |_| q_calls += 1, |_| {}).unwrap();
+        process_queue_with_final_queue(&root, "p-q", &mut |_| q_calls += 1, &mut |_| {}).unwrap();
     assert!(changed.is_empty());
     assert!(final_q.tasks.is_empty());
     assert_eq!(q_calls, 1);

@@ -100,7 +100,7 @@ fn def_w2_022_write_sanitized_global_entries_fails_closed_on_read_error() {
     let mut file_count = 0usize;
     let mut warnings = Vec::new();
     {
-        let mut zip = ZipWriter::new(&mut cursor);
+        let mut zip = ZipWriter::new(DynWriteSeek(&mut cursor));
         write_sanitized_global_entries(
             &mut zip,
             opts,
@@ -121,7 +121,7 @@ fn def_w2_022_write_sanitized_global_entries_fails_closed_on_read_error() {
     let mut file_count2 = 0usize;
     let mut warnings2 = Vec::new();
     {
-        let mut zip = ZipWriter::new(&mut cursor2);
+        let mut zip = ZipWriter::new(DynWriteSeek(&mut cursor2));
         let err = write_sanitized_global_entries(
             &mut zip,
             opts,
@@ -274,7 +274,7 @@ fn wave3_backup_sanitize_edge_branches() {
     let mut file_count = 0usize;
     let mut warnings = Vec::new();
     {
-        let mut zip = ZipWriter::new(&mut buf);
+        let mut zip = ZipWriter::new(DynWriteSeek(&mut buf));
         write_sanitized_project_entry_to_zip(
             &mut zip,
             opts,
@@ -335,7 +335,8 @@ fn wave3_backup_sanitize_edge_branches() {
     }
     {
         let mut buf = Vec::new();
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let mut cur = std::io::Cursor::new(&mut buf);
+        let mut zip = zip::ZipWriter::new(DynWriteSeek(&mut cur));
         let mut file_count = 0usize;
         let mut warnings = Vec::new();
         let mut hashes = BTreeMap::new();
@@ -354,7 +355,8 @@ fn wave3_backup_sanitize_edge_branches() {
     }
     {
         let mut buf = Vec::new();
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let mut cur = std::io::Cursor::new(&mut buf);
+        let mut zip = zip::ZipWriter::new(DynWriteSeek(&mut cur));
         let mut file_count = 0usize;
         let mut warnings = Vec::new();
         let mut hashes = BTreeMap::new();

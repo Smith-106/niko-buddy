@@ -244,8 +244,16 @@ pub(super) async fn scan_edge_json_stream<F>(
     mut on_json: F,
 ) -> Result<(), String>
 where
-    F: FnMut(&str) -> Result<bool, String>,
+    F: FnMut(&str) -> Result<bool, String> + Send,
 {
+    scan_edge_json_stream_dyn(table, sql, &mut on_json).await
+}
+
+async fn scan_edge_json_stream_dyn(
+    table: &lancedb::Table,
+    sql: String,
+    on_json: &mut (dyn FnMut(&str) -> Result<bool, String> + Send),
+) -> Result<(), String> {
     let mut stream = table
         .query()
         .only_if(sql)

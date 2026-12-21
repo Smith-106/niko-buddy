@@ -217,21 +217,25 @@ fn add_dir_to_zip_missing_cancel_and_junction_branches() {
     #[cfg_attr(not(any(windows, unix)), allow(unused_mut))]
     let mut tmp = TempDirGuard::new("add-dir");
     let zip_path = tmp.root.join("out.zip");
-    let file = fs::File::create(&zip_path).expect("create zip");
-    let mut zip = ZipWriter::new(file);
+    let mut file = fs::File::create(&zip_path).expect("create zip");
+    let mut zip = ZipWriter::new(DynWriteSeek(&mut file));
 
     // 1) 不存在的目录记录遍历跳过警告。
     let missing = tmp.root.join("does-not-exist");
     let cancel_false = AtomicBool::new(false);
     let mut count = 0usize;
+    let mut total = 0u64;
     let mut warnings = Vec::new();
-    add_dir_to_zip(
+    let mut hashes = BTreeMap::new();
+    add_dir_to_zip_with_hashes(
         &mut zip,
         &missing,
         "proj",
         &mut count,
+        &mut total,
         &mut warnings,
         &cancel_false,
+        &mut hashes,
     )
     .expect("missing dir should warn rather than fail");
     assert_eq!(count, 0);
@@ -255,13 +259,15 @@ fn add_dir_to_zip_missing_cancel_and_junction_branches() {
 
         if let Some(top_junc) = tmp.make_junction("top-linked", &ext_target) {
             let mut j_warnings = Vec::new();
-            add_dir_to_zip(
+            add_dir_to_zip_with_hashes(
                 &mut zip,
                 &top_junc,
                 "top",
                 &mut count,
+                &mut total,
                 &mut j_warnings,
                 &cancel_false,
+                &mut hashes,
             )
             .expect("top junction should warn and return Ok");
             assert!(
@@ -272,26 +278,30 @@ fn add_dir_to_zip_missing_cancel_and_junction_branches() {
     }
 
     warnings.clear();
-    add_dir_to_zip(
+    add_dir_to_zip_with_hashes(
         &mut zip,
         &src,
         "proj",
         &mut count,
+        &mut total,
         &mut warnings,
         &cancel_false,
+        &mut hashes,
     )
     .expect("pack normal dir");
     assert_eq!(count, 1, "only note.md should be packed");
 
     // 3) 局部 AtomicBool 取消标志触发取消错误（绝不修改全局 BACKUP_CANCEL）。
     let cancel_true = AtomicBool::new(true);
-    let err = add_dir_to_zip(
+    let err = add_dir_to_zip_with_hashes(
         &mut zip,
         &src,
         "proj2",
         &mut count,
+        &mut total,
         &mut warnings,
         &cancel_true,
+        &mut hashes,
     )
     .expect_err("cancelled local flag must error");
     assert!(err.contains("备份已取消"), "got: {err}");
@@ -857,18 +867,22 @@ fn wave8_backup_export_sanitizes_legacy_project_config_json() {
 
     let zip_path = tmp_root.join("out.zip");
     {
-        let file = fs::File::create(&zip_path).unwrap();
-        let mut zip = ZipWriter::new(file);
+        let mut file = fs::File::create(&zip_path).unwrap();
+        let mut zip = ZipWriter::new(DynWriteSeek(&mut file));
         let mut file_count = 0usize;
+        let mut total_bytes = 0u64;
         let mut warnings = Vec::new();
+        let mut hashes = BTreeMap::new();
         let cancel = AtomicBool::new(false);
-        add_dir_to_zip(
+        add_dir_to_zip_with_hashes(
             &mut zip,
             &nb_dir,
             "projects/p1/.niko-buddy",
             &mut file_count,
+            &mut total_bytes,
             &mut warnings,
             &cancel,
+            &mut hashes,
         )
         .unwrap();
         zip.finish().unwrap();
@@ -941,13 +955,13 @@ fn wave3b_backup_hash_policy_limits_cancel_store_and_path_helpers() {
 
     let proj_str = proj_dir.to_string_lossy().to_string();
     assert_non_empty_paths(
-        ["", "   ", proj_str.as_str()].into_iter(),
+        &mut ["", "   ", proj_str.as_str()].into_iter(),
         crate::fs_scope::Access::Read,
     )
     .expect("non-empty allowed");
     crate::fs_scope::with_test_scope_override(true, None, || {
         assert!(assert_non_empty_paths(
-            [proj_str.as_str()].into_iter(),
+            &mut [proj_str.as_str()].into_iter(),
             crate::fs_scope::Access::Read,
         )
         .is_err());
@@ -956,7 +970,8 @@ fn wave3b_backup_hash_policy_limits_cancel_store_and_path_helpers() {
     // 3. add_dir_to_zip_with_hashes MAX_BACKUP_ENTRIES and cancel flag
     let zip_path = tmp_root.join("lim.zip");
     {
-        let mut zw = ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+        let mut file = fs::File::create(&zip_path).expect("create zip");
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut file));
         let mut count = MAX_BACKUP_ENTRIES;
         let mut total = 0u64;
         let mut warns = Vec::new();
@@ -1114,7 +1129,8 @@ fn wave3c_backup_cancel_symlink_and_cache_invalidation() {
     // 2. pack_backup_project cancelled mid-pack via on_progress callback (hits L775/L795)
     let cancel_zip = tmp.root.join("mid-cancel.zip");
     {
-        let mut zw = ZipWriter::new(fs::File::create(&cancel_zip).expect("create cancel zip"));
+        let mut file = fs::File::create(&cancel_zip).expect("create cancel zip");
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut file));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let info = ProjectBackupInfo {
             id: "pc".into(),
@@ -1300,7 +1316,8 @@ fn wave3c_backup_global_rollback_and_unix_errors() {
         fs::set_permissions(unreadable.join("locked"), fs::Permissions::from_mode(0o000))
             .expect("chmod 000");
         if fs::read_dir(unreadable.join("locked")).is_err() {
-            let mut zw = ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
+            let mut cur = std::io::Cursor::new(Vec::<u8>::new());
+            let mut zw = ZipWriter::new(DynWriteSeek(&mut cur));
             let walk_err = add_dir_to_zip_with_hashes(
                 &mut zw,
                 &unreadable,

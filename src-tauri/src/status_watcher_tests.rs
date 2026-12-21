@@ -31,6 +31,28 @@ impl Drop for TempWatcherDir {
     }
 }
 
+fn sync_status_with<R, E>(
+    novel_dir: &Path,
+    status_path: &Path,
+    last_content: &mut Option<Vec<u8>>,
+    read_fn: R,
+    emit_fn: E,
+) -> StatusSyncOutcome
+where
+    R: FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+    E: FnOnce(NovelStatusChangedPayload) -> Result<(), String>,
+{
+    let mut read_once = Some(read_fn);
+    let mut emit_once = Some(emit_fn);
+    sync_status_with_meta(
+        novel_dir,
+        status_path,
+        last_content,
+        &mut |p| read_once.take().expect("read_fn called once")(p).map(|bytes| (bytes, 0)),
+        &mut |payload| emit_once.take().expect("emit_fn called once")(payload),
+    )
+}
+
 #[test]
 fn def_w2_033_transient_read_error_preserves_dirty_and_last_content() {
     let novel_dir = PathBuf::from("/tmp/proj/.novel");
@@ -141,19 +163,20 @@ fn def_w2_033_watch_novel_dir_surfaces_watch_and_non_dir_errors() {
     let base = TempWatcherDir::new("watch-dir");
 
     let missing = base.path().join(".novel");
-    assert!(!watch_novel_dir_with(&missing, |_| Ok(())).expect("missing dir is allowed"));
+    assert!(!watch_novel_dir_with(&missing, &mut |_| Ok(())).expect("missing dir is allowed"));
 
     let file_novel = base.path().join(".novel-file");
     std::fs::write(&file_novel, b"not a dir").unwrap();
-    let non_dir_err =
-        watch_novel_dir_with(&file_novel, |_| Ok(())).expect_err("non-directory must return Err");
+    let non_dir_err = watch_novel_dir_with(&file_novel, &mut |_| Ok(()))
+        .expect_err("non-directory must return Err");
     assert!(non_dir_err.contains("non-directory"), "{non_dir_err}");
 
     std::fs::create_dir_all(&missing).unwrap();
-    let watch_err = watch_novel_dir_with(&missing, |_| Err("inotify limit reached".to_string()))
-        .expect_err("watch registration error must surface");
+    let watch_err =
+        watch_novel_dir_with(&missing, &mut |_| Err("inotify limit reached".to_string()))
+            .expect_err("watch registration error must surface");
     assert!(watch_err.contains("inotify limit reached"), "{watch_err}");
-    assert!(watch_novel_dir_with(&missing, |_| Ok(())).expect("watch ok"));
+    assert!(watch_novel_dir_with(&missing, &mut |_| Ok(())).expect("watch ok"));
 }
 
 #[test]

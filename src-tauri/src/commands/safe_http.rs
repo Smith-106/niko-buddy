@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -259,15 +260,27 @@ fn has_configured_proxy_for_scheme(scheme: &str) -> bool {
         .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
 }
 
+type BoxedDnsFuture = Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, String>> + Send>>;
+
 /// Resolves DNS and validates every returned IP against SSRF policy before pinning `SocketAddr`s.
+#[cfg(test)]
 pub(crate) async fn resolve_and_validate_addrs<F, Fut>(
     validated: &ValidatedOutboundUrl,
     mut resolver: F,
 ) -> Result<Option<Vec<SocketAddr>>, String>
 where
-    F: FnMut(String, u16) -> Fut,
-    Fut: Future<Output = Result<Vec<SocketAddr>, String>>,
+    F: FnMut(String, u16) -> Fut + Send,
+    Fut: Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'static,
 {
+    let mut boxed =
+        |domain: String, port: u16| -> BoxedDnsFuture { Box::pin(resolver(domain, port)) };
+    resolve_and_validate_addrs_dyn(validated, &mut boxed).await
+}
+
+async fn resolve_and_validate_addrs_dyn(
+    validated: &ValidatedOutboundUrl,
+    resolver: &mut (dyn FnMut(String, u16) -> BoxedDnsFuture + Send),
+) -> Result<Option<Vec<SocketAddr>>, String> {
     let Some(domain) = validated.domain.as_ref() else {
         return Ok(None);
     };
@@ -365,15 +378,48 @@ fn build_hop_client(
     builder.build().ctx("Failed to build safe HTTP client")
 }
 
+fn validate_redirect_hop(
+    current_validated: &ValidatedOutboundUrl,
+    next_url: &reqwest::Url,
+) -> Result<ValidatedOutboundUrl, String> {
+    let next_validated = validate_outbound_url_policy(next_url.as_str())?;
+    if !current_validated.is_local_http && next_validated.is_local_http {
+        return Err(format!(
+            "[SEC-02] Blocked redirect from public origin to local/private address: {}. SSRF prevention.",
+            next_validated.url.host_str().unwrap_or_default()
+        ));
+    }
+    Ok(next_validated)
+}
+
+async fn system_dns_lookup(domain: String, port: u16) -> Result<Vec<SocketAddr>, String> {
+    match tokio::net::lookup_host((domain.as_str(), port)).await {
+        Ok(iter) => Ok(iter.collect::<Vec<_>>()),
+        Err(e) => Err(format!(
+            "network error: DNS lookup failed for {domain}: {e}"
+        )),
+    }
+}
+
 async fn execute_safe_http_request<F, Fut>(
     req: SafeHttpRequest,
     mut resolver: F,
-    mut emit: impl FnMut(SafeHttpStreamEvent) -> Result<(), String>,
+    mut emit: impl FnMut(SafeHttpStreamEvent) -> Result<(), String> + Send,
 ) -> Result<(), String>
 where
-    F: FnMut(String, u16) -> Fut,
-    Fut: Future<Output = Result<Vec<SocketAddr>, String>>,
+    F: FnMut(String, u16) -> Fut + Send,
+    Fut: Future<Output = Result<Vec<SocketAddr>, String>> + Send + 'static,
 {
+    let mut boxed =
+        |domain: String, port: u16| -> BoxedDnsFuture { Box::pin(resolver(domain, port)) };
+    execute_safe_http_request_dyn(req, &mut boxed, &mut emit).await
+}
+
+async fn execute_safe_http_request_dyn(
+    req: SafeHttpRequest,
+    resolver: &mut (dyn FnMut(String, u16) -> BoxedDnsFuture + Send),
+    emit: &mut (dyn FnMut(SafeHttpStreamEvent) -> Result<(), String> + Send),
+) -> Result<(), String> {
     let mut current_validated = validate_outbound_url_policy(&req.url)?;
     let mut current_method = req
         .method
@@ -396,7 +442,7 @@ where
         let pinned = if use_proxy {
             None
         } else {
-            resolve_and_validate_addrs(&current_validated, &mut resolver).await?
+            resolve_and_validate_addrs_dyn(&current_validated, resolver).await?
         };
         let client = build_hop_client(&current_validated, pinned.as_deref(), req.timeout_ms)?;
 
@@ -455,13 +501,7 @@ where
                         ));
                     }
                 };
-                let next_validated = validate_outbound_url_policy(next_url.as_str())?;
-                if !current_validated.is_local_http && next_validated.is_local_http {
-                    return Err(format!(
-                        "[SEC-02] Blocked redirect from public origin to local/private address: {}. SSRF prevention.",
-                        next_validated.url.host_str().unwrap_or_default()
-                    ));
-                }
+                let next_validated = validate_redirect_hop(&current_validated, &next_url)?;
                 let cross_origin = is_cross_origin(&current_validated.url, &next_validated.url);
                 let downgrade_to_get = status_code == 303
                     || ((status_code == 301 || status_code == 302) && current_method == "POST");
@@ -528,18 +568,9 @@ pub async fn safe_http_fetch(
         let request_id = req.request_id.clone();
         let channel = on_event.clone();
         let join = tokio::spawn(async move {
-            let result = execute_safe_http_request(
-                req,
-                |domain, port| async move {
-                    match tokio::net::lookup_host((domain.as_str(), port)).await {
-                        Ok(iter) => Ok(iter.collect::<Vec<_>>()),
-                        Err(e) => Err(format!(
-                            "network error: DNS lookup failed for {domain}: {e}"
-                        )),
-                    }
-                },
-                |evt| channel.send(evt).ctx("IPC channel closed"),
-            )
+            let result = execute_safe_http_request(req, system_dns_lookup, |evt| {
+                channel.send(evt).ctx("IPC channel closed")
+            })
             .await;
             if let Err(ref msg) = result {
                 let _ = channel.send(SafeHttpStreamEvent::Error {
@@ -579,3 +610,7 @@ mod tests;
 #[cfg(test)]
 #[path = "safe_http_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "safe_http_w3c3_tests.rs"]
+mod w3c3_tests;

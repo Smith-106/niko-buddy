@@ -259,14 +259,15 @@ fn validate_zip_archive_limits_and_with_cap_cover_dirs_caps_and_corruption() {
         writer.write_all(b"abcdef").expect("write file");
         writer.finish().expect("finish");
     }
-    let mut file_archive =
-        zip::ZipArchive::new(fs::File::open(dir_zip_path).expect("open")).expect("zip");
+    let mut file = fs::File::open(dir_zip_path).expect("open");
+    let mut file_archive = zip::ZipArchive::new(DynReadSeek(&mut file)).expect("zip");
     validate_zip_archive_limits(&mut file_archive, "with_dir.zip", "Office")
         .expect("valid archive with dir passes");
 
     // 2) header 声明总未压缩体积超出自定义上限
     let header_raw = build_zip_bytes(&[("big.txt", &[b'a'; 128])], zip::CompressionMethod::Stored);
-    let mut header_archive = zip::ZipArchive::new(Cursor::new(header_raw)).expect("zip");
+    let mut header_cursor = Cursor::new(header_raw);
+    let mut header_archive = zip::ZipArchive::new(DynReadSeek(&mut header_cursor)).expect("zip");
     let cap_err = validate_zip_archive_limits_with_cap(&mut header_archive, "big.zip", "DOCX", 64)
         .expect_err("header declared size exceeding cap must fail");
     assert!(
@@ -276,7 +277,8 @@ fn validate_zip_archive_limits_and_with_cap_cover_dirs_caps_and_corruption() {
 
     // 3) 条目数量超出 EXTRACT_MAX_ENTRIES
     let many_raw = build_excess_entry_zip_bytes(EXTRACT_MAX_ENTRIES + 1);
-    let mut many_archive = zip::ZipArchive::new(Cursor::new(many_raw)).expect("zip");
+    let mut many_cursor = Cursor::new(many_raw);
+    let mut many_archive = zip::ZipArchive::new(DynReadSeek(&mut many_cursor)).expect("zip");
     let many_err =
         validate_zip_archive_limits_with_cap(&mut many_archive, "many.zip", "DOCX", 1_000_000)
             .expect_err("excess entries must fail");
@@ -295,7 +297,9 @@ fn validate_zip_archive_limits_and_with_cap_cover_dirs_caps_and_corruption() {
     let unsupported = 99u16.to_le_bytes();
     bad_method[lfh + 8..lfh + 10].copy_from_slice(&unsupported);
     bad_method[cdh + 10..cdh + 12].copy_from_slice(&unsupported);
-    let mut bad_method_arc = zip::ZipArchive::new(Cursor::new(bad_method)).expect("zip");
+    let mut bad_method_cursor = Cursor::new(bad_method);
+    let mut bad_method_arc =
+        zip::ZipArchive::new(DynReadSeek(&mut bad_method_cursor)).expect("zip");
     let decomp_err =
         validate_zip_archive_limits_with_cap(&mut bad_method_arc, "bad_method.zip", "DOCX", 1024)
             .expect_err("unsupported compression must fail");
@@ -319,7 +323,8 @@ fn validate_zip_archive_limits_and_with_cap_cover_dirs_caps_and_corruption() {
         .expect("CDH");
     bad_crc[lfh2 + 14] ^= 0xff;
     bad_crc[cdh2 + 16] ^= 0xff;
-    let mut bad_crc_arc = zip::ZipArchive::new(Cursor::new(bad_crc)).expect("zip");
+    let mut bad_crc_cursor = Cursor::new(bad_crc);
+    let mut bad_crc_arc = zip::ZipArchive::new(DynReadSeek(&mut bad_crc_cursor)).expect("zip");
     let stream_err =
         validate_zip_archive_limits_with_cap(&mut bad_crc_arc, "bad_crc.zip", "DOCX", 1024)
             .expect_err("corrupted CRC must fail while streaming");
@@ -333,13 +338,15 @@ fn validate_zip_archive_headers_only_checks_safe_unsafe_count_and_declared_size(
         &[("OEBPS/content.opf", b"<package/>")],
         zip::CompressionMethod::Stored,
     );
-    let mut ok_arc = zip::ZipArchive::new(Cursor::new(ok_raw)).expect("zip");
+    let mut ok_cursor = Cursor::new(ok_raw);
+    let mut ok_arc = zip::ZipArchive::new(DynReadSeek(&mut ok_cursor)).expect("zip");
     validate_zip_archive_headers_only(&mut ok_arc, "ok.epub", "EPUB").expect("safe epub passes");
 
     // 2) 路径穿越与绝对路径条目被拦截
     for bad_entry in ["../escape.xhtml", "/abs/path.xhtml", "C:/drive.xhtml"] {
         let raw = build_zip_bytes(&[(bad_entry, b"x")], zip::CompressionMethod::Stored);
-        let mut arc = zip::ZipArchive::new(Cursor::new(raw)).expect("zip");
+        let mut cursor = Cursor::new(raw);
+        let mut arc = zip::ZipArchive::new(DynReadSeek(&mut cursor)).expect("zip");
         let err = validate_zip_archive_headers_only(&mut arc, "evil.epub", "EPUB")
             .expect_err("unsafe entry path must be rejected");
         assert!(err.contains("unsafe entry path"), "{err}");
@@ -347,7 +354,8 @@ fn validate_zip_archive_headers_only_checks_safe_unsafe_count_and_declared_size(
 
     // 3) 超过条目数上限
     let many_raw = build_excess_entry_zip_bytes(EXTRACT_MAX_ENTRIES + 1);
-    let mut many_arc = zip::ZipArchive::new(Cursor::new(many_raw)).expect("zip");
+    let mut many_cursor = Cursor::new(many_raw);
+    let mut many_arc = zip::ZipArchive::new(DynReadSeek(&mut many_cursor)).expect("zip");
     let many_err = validate_zip_archive_headers_only(&mut many_arc, "many.epub", "EPUB")
         .expect_err("excess entries must fail");
     assert!(many_err.contains("entries exceeds limit"), "{many_err}");
@@ -358,7 +366,8 @@ fn validate_zip_archive_headers_only_checks_safe_unsafe_count_and_declared_size(
         zip::CompressionMethod::Deflated,
     );
     patch_zip_uncompressed_size(&mut huge_raw, 300_000_000);
-    let mut huge_arc = zip::ZipArchive::new(Cursor::new(huge_raw)).expect("zip");
+    let mut huge_cursor = Cursor::new(huge_raw);
+    let mut huge_arc = zip::ZipArchive::new(DynReadSeek(&mut huge_cursor)).expect("zip");
     let size_err = validate_zip_archive_headers_only(&mut huge_arc, "huge.epub", "EPUB")
         .expect_err("declared uncompressed size > 256 MiB must fail");
     assert!(size_err.contains("uncompressed size"), "{size_err}");
@@ -756,7 +765,7 @@ fn worksheet_range_to_rows_converts_empty_and_all_data_variants() {
 #[test]
 fn render_spreadsheet_sheets_and_extract_spreadsheet_cover_all_branches() {
     // 1) 单 sheet 不输出 ## 标题，短行自动补齐，转义 |
-    let single = render_spreadsheet_sheets("single.xlsx", &["Only".to_string()], |_| {
+    let single = render_spreadsheet_sheets("single.xlsx", &["Only".to_string()], &mut |_| {
         Ok(vec![
             vec!["A|1".to_string(), "B".to_string()],
             vec!["v1".to_string()],
@@ -774,7 +783,7 @@ fn render_spreadsheet_sheets_and_extract_spreadsheet_cover_all_branches() {
             "ZeroCols".to_string(),
             "Data".to_string(),
         ],
-        |name| match name {
+        &mut |name| match name {
             "Empty" => Ok(Vec::new()),
             "ZeroCols" => Ok(vec![Vec::new()]),
             _ => Ok(vec![vec!["K".to_string()], vec!["V".to_string()]]),
@@ -790,7 +799,7 @@ fn render_spreadsheet_sheets_and_extract_spreadsheet_cover_all_branches() {
 
     // 3) 全部为空且无解析失败 -> 返回占位文案
     let all_empty =
-        render_spreadsheet_sheets("empty.xlsx", &["S1".to_string()], |_| Ok(Vec::new()))
+        render_spreadsheet_sheets("empty.xlsx", &["S1".to_string()], &mut |_| Ok(Vec::new()))
             .expect("empty placeholder");
     assert_eq!(all_empty, "[Could not extract data from spreadsheet]");
 
@@ -798,7 +807,7 @@ fn render_spreadsheet_sheets_and_extract_spreadsheet_cover_all_branches() {
     let empty_plus_err = render_spreadsheet_sheets(
         "mix.xlsx",
         &["Empty".to_string(), "Bad".to_string()],
-        |name| {
+        &mut |name| {
             if name == "Empty" {
                 Ok(Vec::new())
             } else {

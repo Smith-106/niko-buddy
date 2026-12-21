@@ -1217,3 +1217,7 @@ mod w30_coverage_tests;
 #[cfg(test)]
 #[path = "mcp_stdio_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "mcp_stdio_w3c3_tests.rs"]
+mod w3c3_tests;

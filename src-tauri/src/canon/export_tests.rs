@@ -2172,9 +2172,8 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     let out_file = fs::File::create(src_dir.join("cancel.zip")).unwrap();
     let roots = ComponentRoots::from_project(&src_dir).unwrap();
     let entries = vec![("status/status.json".to_string(), src_file.clone())];
-    let pack_err = pack_entries_and_manifest::<tauri::Wry>(
+    let pack_err = pack_entries_and_manifest(
         None,
-        "canon_export",
         "demo",
         &roots,
         &entries,
@@ -2189,17 +2188,10 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     let project = seed_project("cancel-pack");
     let out_dir = tmp_dir("cancel-pack-out");
     let zip = out_dir.join("out.zip");
-    let err_pack = pack_project_with_cancel::<tauri::Wry>(
-        None,
-        "canon_export",
-        &project,
-        &zip,
-        None,
-        "cancel-pack",
-        Some(&cancelled),
-    )
-    .err()
-    .expect("cancelled pack must fail");
+    let err_pack =
+        pack_project_with_cancel(None, &project, &zip, None, "cancel-pack", Some(&cancelled))
+            .err()
+            .expect("cancelled pack must fail");
     assert_eq!(err_pack, BACKUP_CANCELLED_ERR);
 
     // 4) finalize_packed_zip：提交前取消 + 目标是目录导致 rename 失败。
@@ -2290,7 +2282,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     // 8) auto_backup_before_restore：空项目跳过；auto_dir 为文件时报错。
     let empty_proj = tmp_dir("pre-restore-empty");
     let mut warnings = Vec::new();
-    let skipped = auto_backup_before_restore::<tauri::Wry>(
+    let skipped = auto_backup_before_restore(
         None,
         &empty_proj,
         &empty_proj.join("staging"),
@@ -2306,7 +2298,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     let file_auto = project.join("auto-as-file");
     fs::write(&file_auto, b"block").unwrap();
     let mut w2 = Vec::new();
-    let auto_err = auto_backup_before_restore::<tauri::Wry>(
+    let auto_err = auto_backup_before_restore(
         None,
         &project,
         &project.join("staging-unused"),
@@ -2701,7 +2693,7 @@ fn export_validate_restore_roots_and_pre_restore_abort_branches() {
     let empty = tmp_dir("pre-empty");
     let mut warnings = Vec::new();
     let res = auto_backup_before_restore(
-        None::<&AppHandle>,
+        None,
         &empty,
         &empty.join("staging"),
         &empty.join("backups/auto"),
@@ -2722,7 +2714,7 @@ fn export_validate_restore_roots_and_pre_restore_abort_branches() {
     fs::create_dir_all(&staging).unwrap();
     let mut w2 = Vec::new();
     let res2 = auto_backup_before_restore(
-        None::<&AppHandle>,
+        None,
         &corrupt,
         &staging,
         &corrupt.join("backups/auto"),
@@ -2756,15 +2748,7 @@ fn export_unix_symlink_guards_for_export_restore_and_auto_backup() {
     .unwrap();
     assert!(!exp_sym_proj.success);
 
-    let pack_sym_out = pack_project_with_cancel(
-        None::<&AppHandle>,
-        "canon_export",
-        &real,
-        &out_link,
-        None,
-        "real",
-        None,
-    );
+    let pack_sym_out = pack_project_with_cancel(None, &real, &out_link, None, "real", None);
     assert!(pack_sym_out.is_err());
 
     let ab_sym_proj = auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
@@ -2784,7 +2768,7 @@ fn export_unix_symlink_guards_for_export_restore_and_auto_backup() {
     symlink(&ext, auto_proj.join("backups/auto")).unwrap();
     let mut w = Vec::new();
     let pre = auto_backup_before_restore(
-        None::<&AppHandle>,
+        None,
         &auto_proj,
         &auto_proj.join("backups/.st"),
         &auto_proj.join("backups/auto"),
@@ -2900,9 +2884,7 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
 
     // 2) Non-NotFound OS error (NUL path) hits symlink-check error paths.
     let nul = Path::new("bad\0proj");
-    assert!(
-        pack_project_with_cancel(None::<&AppHandle>, "op", nul, &zip, None, "p", None).is_err()
-    );
+    assert!(pack_project_with_cancel(None, nul, &zip, None, "p", None).is_err());
     assert!(export_project_impl_with_cancel::<tauri::test::MockRuntime>(
         &export_req(nul, &zip),
         None,
@@ -2919,10 +2901,7 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
     )
     .is_err());
     let nul_zip = Path::new("bad\0out.zip");
-    assert!(
-        pack_project_with_cancel(None::<&AppHandle>, "op", &proj, nul_zip, None, "p", None)
-            .is_err()
-    );
+    assert!(pack_project_with_cancel(None, &proj, nul_zip, None, "p", None).is_err());
 
     // 3) fs_scope rejects output_zip_path (export) and zip_path (restore) when only project is allowed.
     let scope_proj = tmp_dir("w3c-exp-scope-proj");
@@ -2997,7 +2976,7 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
         assert!(status.success());
         let mut w = Vec::new();
         let pre = auto_backup_before_restore(
-            None::<&AppHandle>,
+            None,
             &auto_proj,
             &auto_proj.join("backups").join(".st"),
             &auto_link,

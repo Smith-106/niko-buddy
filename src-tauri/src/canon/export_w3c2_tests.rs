@@ -83,7 +83,7 @@ fn w3c2_pack_entries_and_manifest_into_propagates_write_errors_and_missing_src()
         }
         s
     };
-    let status_payload = format!(r#"{{"chapter":1,"blob":"{}"}}"#, rand_ascii(48 * 1024));
+    let status_payload = format!(r#"{{"chapter":1,"blob":"{}"}}"#, rand_ascii(192 * 1024));
     fs::write(&status_file, status_payload.as_bytes()).unwrap();
     fs::write(&wiki_file, rand_ascii(96 * 1024).as_bytes()).unwrap();
 
@@ -94,13 +94,13 @@ fn w3c2_pack_entries_and_manifest_into_propagates_write_errors_and_missing_src()
     ];
 
     // Baseline succeeds and tells us exact write count.
-    let (packed, ok_writer) = pack_entries_and_manifest_into(
-        None::<&AppHandle>,
-        "canon_export",
+    let mut ok_writer = FailingWriter::new(usize::MAX);
+    let packed = pack_entries_and_manifest_into(
+        None,
         "proj",
         &roots,
         &entries,
-        FailingWriter::new(usize::MAX),
+        crate::err_ctx::DynWriteSeek(&mut ok_writer),
         None,
         None,
     )
@@ -115,13 +115,13 @@ fn w3c2_pack_entries_and_manifest_into_propagates_write_errors_and_missing_src()
     // Sweep every write failure point to cover start_file / write_all / copy / manifest / finish.
     let mut saw_err = 0usize;
     for fail_at in 0..total_writes {
+        let mut fw = FailingWriter::new(fail_at);
         let res = pack_entries_and_manifest_into(
-            None::<&AppHandle>,
-            "canon_export",
+            None,
             "proj",
             &roots,
             &entries,
-            FailingWriter::new(fail_at),
+            crate::err_ctx::DynWriteSeek(&mut fw),
             None,
             None,
         );
@@ -133,25 +133,23 @@ fn w3c2_pack_entries_and_manifest_into_propagates_write_errors_and_missing_src()
 
     // Missing raw source file fails cleanly.
     let missing_entries = vec![("wiki/missing.md".to_string(), proj.join("QM/missing.md"))];
+    let mut fw_miss = FailingWriter::new(usize::MAX);
     let miss_err = pack_entries_and_manifest_into(
-        None::<&AppHandle>,
-        "canon_export",
+        None,
         "proj",
         &roots,
         &missing_entries,
-        FailingWriter::new(usize::MAX),
+        crate::err_ctx::DynWriteSeek(&mut fw_miss),
         None,
         None,
     )
-    .err()
-    .expect("expected missing entry error");
+    .expect_err("expected missing entry error");
     assert!(miss_err.contains("打开"), "{miss_err}");
 
     // Pre-set cancel flag short-circuits both pack_entries_and_manifest_into and pack_project_with_cancel.
     let cancelled = AtomicBool::new(true);
     let cancel_err = pack_project_with_cancel(
-        None::<&AppHandle>,
-        "canon_export",
+        None,
         &proj,
         &proj.join("out.zip"),
         None,
@@ -267,40 +265,23 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
     fs::write(&real_target, b"x").unwrap();
     let sym_zip = base.join("sym.zip");
     std::os::unix::fs::symlink(&real_target, &sym_zip).unwrap();
-    let pack_err = pack_project_with_cancel(
-        None::<&AppHandle>,
-        "canon_export",
-        &real_proj,
-        &sym_zip,
-        None,
-        "real",
-        None,
-    )
-    .err()
-    .expect("symlink zip must fail");
+    let pack_err = pack_project_with_cancel(None, &real_proj, &sym_zip, None, "real", None)
+        .err()
+        .expect("symlink zip must fail");
     assert!(pack_err.contains("符号链接"), "{pack_err}");
 
     // Symlinked sidecar path is also rejected by pack_project_with_cancel.
     let zip2 = base.join("ok-target.zip");
     let sym_sidecar = sidecar_path(&zip2);
     std::os::unix::fs::symlink(&real_target, &sym_sidecar).unwrap();
-    let sc_err = pack_project_with_cancel(
-        None::<&AppHandle>,
-        "canon_export",
-        &real_proj,
-        &zip2,
-        None,
-        "real",
-        None,
-    )
-    .err()
-    .expect("symlink sidecar must fail");
+    let sc_err = pack_project_with_cancel(None, &real_proj, &zip2, None, "real", None)
+        .err()
+        .expect("symlink sidecar must fail");
     assert!(sc_err.contains("符号链接"), "{sc_err}");
 
     // Symlinked project root is also rejected directly by pack_project_with_cancel.
     let root_err = pack_project_with_cancel(
-        None::<&AppHandle>,
-        "canon_export",
+        None,
         &link_proj,
         &base.join("never.zip"),
         None,

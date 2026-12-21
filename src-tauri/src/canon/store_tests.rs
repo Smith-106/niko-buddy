@@ -3487,10 +3487,10 @@ async fn w3c_store_rollback_err_helper_and_add_failures() {
         .unwrap();
     let pre_ver = edge_tbl.version().await.unwrap();
     let ok_msg =
-        CanonStore::rollback_with_err(&edge_tbl, pre_ver, "t-ok", "edges add", "boom").await;
+        CanonStore::rollback_with_err(&edge_tbl, pre_ver, "t-ok", "edges add", &"boom").await;
     assert_eq!(ok_msg, "edges add: boom");
     let err_msg =
-        CanonStore::rollback_with_err(&edge_tbl, 99999, "t-err", "edges add", "boom").await;
+        CanonStore::rollback_with_err(&edge_tbl, 99999, "t-err", "edges add", &"boom").await;
     assert!(err_msg.starts_with("edges add: boom; "), "{err_msg}");
 
     // 2) Non-empty canon_edges with extra non-nullable column triggers upsert_edges add rollback.

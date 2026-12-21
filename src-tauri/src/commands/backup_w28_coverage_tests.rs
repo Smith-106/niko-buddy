@@ -150,16 +150,38 @@ fn zip_helpers_path_validation_and_collect_restore_targets() {
     fs::write(src.join("sub").join("a.txt"), b"hello").expect("write");
     let zpath = tmp.path.join("t.zip");
     {
-        let mut z = ZipWriter::new(fs::File::create(&zpath).expect("create"));
+        let mut file = fs::File::create(&zpath).expect("create");
+        let mut z = ZipWriter::new(DynWriteSeek(&mut file));
         let mut fc = 0usize;
+        let mut total = 0u64;
         let mut warns = Vec::new();
+        let mut hashes = BTreeMap::new();
         let cancelled = AtomicBool::new(true);
-        let err = add_dir_to_zip(&mut z, &src, "p", &mut fc, &mut warns, &cancelled)
-            .expect_err("cancelled");
+        let err = add_dir_to_zip_with_hashes(
+            &mut z,
+            &src,
+            "p",
+            &mut fc,
+            &mut total,
+            &mut warns,
+            &cancelled,
+            &mut hashes,
+        )
+        .expect_err("cancelled");
         assert!(err.contains("取消"));
 
         let active = AtomicBool::new(false);
-        add_dir_to_zip(&mut z, &src, "p", &mut fc, &mut warns, &active).expect("add ok");
+        add_dir_to_zip_with_hashes(
+            &mut z,
+            &src,
+            "p",
+            &mut fc,
+            &mut total,
+            &mut warns,
+            &active,
+            &mut hashes,
+        )
+        .expect("add ok");
         assert_eq!(fc, 1);
         z.add_directory("p/empty_dir/", SimpleFileOptions::default())
             .expect("add empty dir");

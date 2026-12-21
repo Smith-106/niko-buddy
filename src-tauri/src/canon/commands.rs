@@ -151,6 +151,20 @@ pub(crate) const COMPACTION_WRITE_THRESHOLD: u64 = 100;
 /// `CanonCommandState` 各按项目索引映射的最大常驻项目数（与 `vectorstore_ann` / `CANON_STORE_CACHE` 对齐）。
 pub(crate) const MAX_CANON_STATE_PROJECTS: usize = 32;
 
+fn select_lru_victim(items: &mut dyn Iterator<Item = (&str, u64, bool)>) -> Option<String> {
+    let mut best: Option<(u64, &str)> = None;
+    for (k, seq, ok) in items {
+        if !ok {
+            continue;
+        }
+        let cand = (seq, k);
+        if best.is_none_or(|cur| cand < cur) {
+            best = Some(cand);
+        }
+    }
+    best.map(|(_, k)| k.to_string())
+}
+
 /// 确定性 LRU 淘汰辅助：当插入新键且映射已达上限时，淘汰最久未访问（同序按 key 字典序）且允许淘汰的条目。
 fn evict_lru_map_entry<V>(
     map: &mut HashMap<String, V>,
@@ -162,17 +176,11 @@ fn evict_lru_map_entry<V>(
     if map.contains_key(incoming_key) || map.len() < max_entries {
         return None;
     }
-    let mut best: Option<(u64, &str)> = None;
-    for (k, v) in map.iter() {
-        if k.as_str() == incoming_key || !can_evict(v) {
-            continue;
-        }
-        let cand = (seq_of(v), k.as_str());
-        if best.is_none_or(|cur| cand < cur) {
-            best = Some(cand);
-        }
-    }
-    let victim = best?.1.to_string();
+    let mut iter = map
+        .iter()
+        .filter(|(k, _)| k.as_str() != incoming_key)
+        .map(|(k, v)| (k.as_str(), seq_of(v), can_evict(v)));
+    let victim = select_lru_victim(&mut iter)?;
     map.remove(&victim);
     Some(victim)
 }

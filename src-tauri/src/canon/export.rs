@@ -89,6 +89,37 @@ static LAST_CANON_PROGRESS_EMIT: OnceLock<
     std::sync::Mutex<Option<(String, String, std::time::Instant)>>,
 > = OnceLock::new();
 
+fn emit_canon_progress_dyn(
+    emit: &dyn Fn(BackupProgressPayload),
+    operation: &str,
+    stage: &str,
+    current: usize,
+    total: usize,
+    message: &str,
+) {
+    let now = std::time::Instant::now();
+    let mut guard =
+        lock_recover(LAST_CANON_PROGRESS_EMIT.get_or_init(|| std::sync::Mutex::new(None)));
+    let due = current <= 1
+        || total == 0
+        || current >= total
+        || guard.as_ref().is_none_or(|(op, st, ts)| {
+            op != operation || st != stage || now.duration_since(*ts).as_millis() >= 65
+        });
+    if !due {
+        return;
+    }
+    *guard = Some((operation.to_string(), stage.to_string(), now));
+    drop(guard);
+    emit(BackupProgressPayload {
+        operation: operation.into(),
+        stage: stage.into(),
+        current,
+        total,
+        message: message.into(),
+    });
+}
+
 pub(super) fn emit_canon_progress_for<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
     operation: &str,
@@ -97,35 +128,18 @@ pub(super) fn emit_canon_progress_for<R: tauri::Runtime>(
     total: usize,
     message: &str,
 ) {
-    let Some(app) = app else {
-        return;
-    };
-    let now = std::time::Instant::now();
-    let mut guard =
-        lock_recover(LAST_CANON_PROGRESS_EMIT.get_or_init(|| std::sync::Mutex::new(None)));
-    let should_emit = current <= 1
-        || total == 0
-        || current >= total
-        || guard.as_ref().is_none_or(|(op, st, ts)| {
-            op != operation
-                || st != stage
-                || now.duration_since(*ts) >= std::time::Duration::from_millis(65)
-        });
-    if !should_emit {
-        return;
-    }
-    *guard = Some((operation.to_string(), stage.to_string(), now));
-    drop(guard);
-    let _ = app.emit(
-        "backup-progress",
-        BackupProgressPayload {
-            operation: operation.into(),
-            stage: stage.into(),
+    if let Some(app) = app {
+        emit_canon_progress_dyn(
+            &|p| {
+                let _ = app.emit("backup-progress", p);
+            },
+            operation,
+            stage,
             current,
             total,
-            message: message.into(),
-        },
-    );
+            message,
+        );
+    }
 }
 
 // IPC 类型、manifest 结构体与 `export_types.rs` 拆分；解包/回滚与沙箱守卫见 `export_restore.rs` / `export_sandbox.rs`。
@@ -187,17 +201,18 @@ fn copy_and_hash_buffered<W: Write>(
     Ok((len, hex(&hasher.finalize())))
 }
 
+type PackProgressCb<'a> = &'a dyn Fn(usize, usize, &str);
+
 #[allow(clippy::too_many_arguments)]
-fn pack_entries_and_manifest_into<R: tauri::Runtime, W: Write + std::io::Seek>(
-    app: Option<&AppHandle<R>>,
-    operation: &str,
+fn pack_entries_and_manifest_into(
+    progress: Option<PackProgressCb<'_>>,
     project_name: &str,
     roots: &ComponentRoots,
     entries: &[(String, PathBuf)],
-    writer: W,
+    writer: crate::err_ctx::DynWriteSeek<'_>,
     passphrase: Option<&str>,
     cancel: Option<&AtomicBool>,
-) -> Result<(u64, W), String> {
+) -> Result<u64, String> {
     if entries.len() > crate::commands::backup::MAX_BACKUP_ENTRIES {
         return Err(format!(
             "安全拦截：备份导出条目数 {} 超过安全上限 {}",
@@ -251,7 +266,9 @@ fn pack_entries_and_manifest_into<R: tauri::Runtime, W: Write + std::io::Seek>(
         digest.update(file_hex.as_bytes());
         digest.update(b"\n");
         packed += 1;
-        emit_canon_progress_for(app, operation, "pack", packed as usize, entries.len(), name);
+        if let Some(cb) = progress {
+            cb(packed as usize, entries.len(), name);
+        }
     }
 
     if is_cancelled(cancel) {
@@ -282,14 +299,13 @@ fn pack_entries_and_manifest_into<R: tauri::Runtime, W: Write + std::io::Seek>(
         .ctx("写入 manifest 失败")?;
     zip.write_all(manifest_json.as_bytes())
         .ctx("写入 manifest 失败")?;
-    let finished = zip.finish().ctx("完成 zip 写入失败")?;
-    Ok((packed, finished))
+    zip.finish().ctx("完成 zip 写入失败")?;
+    Ok(packed)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_entries_and_manifest<R: tauri::Runtime>(
-    app: Option<&AppHandle<R>>,
-    operation: &str,
+fn pack_entries_and_manifest(
+    progress: Option<PackProgressCb<'_>>,
     project_name: &str,
     roots: &ComponentRoots,
     entries: &[(String, PathBuf)],
@@ -297,18 +313,21 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
     passphrase: Option<&str>,
     cancel: Option<&AtomicBool>,
 ) -> Result<u64, String> {
-    let (packed, buf_writer) = pack_entries_and_manifest_into(
-        app,
-        operation,
+    let mut buf_writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+    let packed = pack_entries_and_manifest_into(
+        progress,
         project_name,
         roots,
         entries,
-        std::io::BufWriter::with_capacity(256 * 1024, file),
+        crate::err_ctx::DynWriteSeek(&mut buf_writer),
         passphrase,
         cancel,
     )?;
-    let raw_file = buf_writer.into_inner().map_err(flush_zip_err)?;
-    raw_file.sync_all().ctx("同步备份文件到磁盘失败")?;
+    buf_writer
+        .into_inner()
+        .map_err(flush_zip_err)?
+        .sync_all()
+        .ctx("同步备份文件到磁盘失败")?;
     Ok(packed)
 }
 
@@ -345,9 +364,8 @@ fn finalize_packed_zip(
 /// 把项目全量 7 组件打成 v2 zip + 写 `.sha256` sidecar（支持 64 KiB 粒度轮询取消；原子写暂存文件不破坏既有目标）。
 ///
 /// 被 export / restore 前置自动备份 / auto_backup 三方复用。
-fn pack_project_with_cancel<R: tauri::Runtime>(
-    app: Option<&AppHandle<R>>,
-    operation: &str,
+fn pack_project_with_cancel(
+    progress: Option<PackProgressCb<'_>>,
     project_path: &Path,
     output_zip: &Path,
     passphrase: Option<&str>,
@@ -396,8 +414,7 @@ fn pack_project_with_cancel<R: tauri::Runtime>(
                 output_zip.display()
             ))?;
     let packed = pack_entries_and_manifest(
-        app,
-        operation,
+        progress,
         project_name,
         &roots,
         &entries,
@@ -507,9 +524,11 @@ fn export_project_impl_with_cancel<R: tauri::Runtime>(
     let pass = normalize_pass(&request.passphrase);
     let project_name = project_name_of(project);
 
+    let cb =
+        |c: usize, t: usize, m: &str| emit_canon_progress_for(app, "canon_export", "pack", c, t, m);
+    let progress: Option<PackProgressCb<'_>> = if app.is_some() { Some(&cb) } else { None };
     let outcome = match pack_project_with_cancel(
-        app,
-        "canon_export",
+        progress,
         project,
         output,
         pass.as_deref(),
@@ -704,8 +723,8 @@ enum PreRestoreBackup {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn auto_backup_before_restore<R: tauri::Runtime>(
-    app: Option<&AppHandle<R>>,
+fn auto_backup_before_restore(
+    progress: Option<PackProgressCb<'_>>,
     project: &Path,
     staging: &Path,
     auto_dir: &Path,
@@ -734,15 +753,7 @@ fn auto_backup_before_restore<R: tauri::Runtime>(
     fs::create_dir_all(auto_dir).ctx("创建自动备份目录失败")?;
     let auto_zip = auto_dir.join(format!("pre-restore-{stamp}.zip"));
     let current_name = project_name_of(project);
-    match pack_project_with_cancel(
-        app,
-        "canon_restore",
-        project,
-        &auto_zip,
-        None,
-        &current_name,
-        None,
-    ) {
+    match pack_project_with_cancel(progress, project, &auto_zip, None, &current_name, None) {
         Ok(outcome) => {
             warnings.extend(
                 outcome
@@ -837,8 +848,12 @@ fn restore_project_impl_with_app<R: tauri::Runtime>(
     }
 
     // ── 2. 替换前自动备份（supersede 保护，覆盖全部 7 组件）──
+    let cb = |c: usize, t: usize, m: &str| {
+        emit_canon_progress_for(app, "canon_restore", "pack", c, t, m)
+    };
+    let progress: Option<PackProgressCb<'_>> = if app.is_some() { Some(&cb) } else { None };
     let auto_backup_path = match auto_backup_before_restore(
-        app,
+        progress,
         project,
         &staging,
         &auto_dir,
@@ -964,21 +979,18 @@ fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
     ));
     let project_name = project_name_of(project);
 
-    let outcome = match pack_project_with_cancel(
-        app,
-        "canon_auto_backup",
-        project,
-        &output,
-        None,
-        &project_name,
-        cancel,
-    ) {
-        Ok(o) => o,
-        Err(e) if e == BACKUP_CANCELLED_ERR => {
-            return Ok(failed_auto_backup(BACKUP_CANCELLED_ERR.to_string()));
-        }
-        Err(e) => return Err(e),
+    let cb = |c: usize, t: usize, m: &str| {
+        emit_canon_progress_for(app, "canon_auto_backup", "pack", c, t, m)
     };
+    let progress: Option<PackProgressCb<'_>> = if app.is_some() { Some(&cb) } else { None };
+    let outcome =
+        match pack_project_with_cancel(progress, project, &output, None, &project_name, cancel) {
+            Ok(o) => o,
+            Err(e) if e == BACKUP_CANCELLED_ERR => {
+                return Ok(failed_auto_backup(BACKUP_CANCELLED_ERR.to_string()));
+            }
+            Err(e) => return Err(e),
+        };
     Ok(CanonAutoBackupResult {
         success: true,
         backup_path: Some(output.to_string_lossy().to_string()),
@@ -1194,3 +1206,7 @@ mod tests;
 #[cfg(test)]
 #[path = "export_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "export_w3c3_tests.rs"]
+mod w3c3_tests;

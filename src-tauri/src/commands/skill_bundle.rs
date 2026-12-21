@@ -260,6 +260,35 @@ pub(crate) type ConfirmFuture<'a> =
 pub(crate) type ConfirmFn<'a> =
     Box<dyn FnOnce(&'static str, String) -> ConfirmFuture<'a> + Send + 'a>;
 
+pub(crate) fn format_untrusted_bundle_label(
+    manifest: Option<&super::skill_bundle_manifest::SkillBundleManifest>,
+    bundle_path: &str,
+) -> String {
+    manifest
+        .map(|m| format!("{}@{}", m.id, m.version))
+        .unwrap_or_else(|| bundle_path.to_string())
+}
+
+pub(crate) fn confirm_trust_store_mutation_with(
+    title: &str,
+    message: &str,
+    prompt: &mut dyn FnMut(&str, &str) -> Result<bool, String>,
+) -> Result<(), String> {
+    if prompt(title, message)? {
+        Ok(())
+    } else {
+        Err("[skill_bundle] user cancelled native trust-store confirmation".to_string())
+    }
+}
+
+fn native_confirm_fn<'a, R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ConfirmFn<'a> {
+    let dialog_app = app.clone();
+    Box::new(move |title, msg| {
+        let a = dialog_app.clone();
+        Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
+    })
+}
+
 pub(crate) async fn skill_bundle_import_with_confirm<R>(
     app: tauri::AppHandle<R>,
     bundle_path: String,
@@ -289,11 +318,8 @@ where
             return Err(format!("[skill_bundle] pre-verify rejected bundle: {reason}"));
         }
         if pre_verify.signature_status != "verified_trusted" {
-            let bundle_label = pre_verify
-                .manifest
-                .as_ref()
-                .map(|m| format!("{}@{}", m.id, m.version))
-                .unwrap_or_else(|| bundle_path.clone());
+            let bundle_label =
+                format_untrusted_bundle_label(pre_verify.manifest.as_ref(), &bundle_path);
             confirm(
                 "确认导入未受信任签名的技能包",
                 format!(
@@ -324,18 +350,8 @@ pub async fn skill_bundle_import<R: tauri::Runtime>(
     confirmed: bool,
 ) -> Result<SkillBundleImportResult, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_import", async move {
-        let dialog_app = app.clone();
-        skill_bundle_import_with_confirm(
-            app,
-            bundle_path,
-            dest_root,
-            confirmed,
-            Box::new(move |title, msg| {
-                let a = dialog_app.clone();
-                Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
-            }),
-        )
-        .await
+        let confirm = native_confirm_fn(&app);
+        skill_bundle_import_with_confirm(app, bundle_path, dest_root, confirmed, confirm).await
     })
     .await
 }
@@ -386,18 +402,15 @@ async fn confirm_trust_store_mutation_native<R: tauri::Runtime>(
 ) -> Result<(), String> {
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     app.dialog()
-        .message(message)
+        .message(message.clone())
         .title(title)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancel)
         .show(move |approved| {
             let _ = tx.send(approved);
         });
-    if rx.await.unwrap_or(false) {
-        Ok(())
-    } else {
-        Err("[skill_bundle] user cancelled native trust-store confirmation".to_string())
-    }
+    let approved = rx.await.unwrap_or(false);
+    confirm_trust_store_mutation_with(title, &message, &mut |_t, _m| Ok(approved))
 }
 
 pub(crate) async fn skill_bundle_add_trusted_publisher_with_confirm<R>(
@@ -459,17 +472,14 @@ pub async fn skill_bundle_add_trusted_publisher<R: tauri::Runtime>(
     confirmed: bool,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_add_trusted_publisher", async move {
-        let dialog_app = app.clone();
+        let confirm = native_confirm_fn(&app);
         skill_bundle_add_trusted_publisher_with_confirm(
             app,
             publisher_id,
             key_id,
             public_key_base64,
             confirmed,
-            Box::new(move |title, msg| {
-                let a = dialog_app.clone();
-                Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
-            }),
+            confirm,
         )
         .await
     })
@@ -531,16 +541,13 @@ pub async fn skill_bundle_revoke_trusted_publisher<R: tauri::Runtime>(
     confirmed: bool,
 ) -> Result<Vec<TrustedPublisherKey>, String> {
     crate::panic_guard::run_guarded_async("skill_bundle_revoke_trusted_publisher", async move {
-        let dialog_app = app.clone();
+        let confirm = native_confirm_fn(&app);
         skill_bundle_revoke_trusted_publisher_with_confirm(
             app,
             publisher_id,
             key_id,
             confirmed,
-            Box::new(move |title, msg| {
-                let a = dialog_app.clone();
-                Box::pin(async move { confirm_trust_store_mutation_native(&a, title, msg).await })
-            }),
+            confirm,
         )
         .await
     })
@@ -630,3 +637,7 @@ mod tests;
 #[cfg(test)]
 #[path = "skill_bundle_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_w3c3_tests.rs"]
+mod w3c3_tests;

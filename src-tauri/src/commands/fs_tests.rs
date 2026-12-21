@@ -2613,7 +2613,7 @@ async fn get_executable_dir_and_resource_dir_reject_when_app_locked() {
 #[test]
 fn def_w2_007_resolve_project_storage_path_fails_closed_on_os_error() {
     // EACCES on wiki/ must NOT silently redirect to QM/
-    let err = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", |p| {
+    let err = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", &mut |p| {
         let s = p.to_string_lossy();
         if s.contains("/QM/") {
             Ok(false)
@@ -2628,7 +2628,7 @@ fn def_w2_007_resolve_project_storage_path_fails_closed_on_os_error() {
     assert!(err.contains("Failed to check path existence"), "got: {err}");
 
     // EBUSY on .llm-wiki/ must NOT silently redirect to .niko-buddy/
-    let err2 = resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/state.json", |p| {
+    let err2 = resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/state.json", &mut |p| {
         let s = p.to_string_lossy();
         if s.contains("/.niko-buddy/") {
             Ok(false)
@@ -2643,7 +2643,7 @@ fn def_w2_007_resolve_project_storage_path_fails_closed_on_os_error() {
     );
 
     // EACCES on QM/ candidate must also fail closed rather than falling back to wiki/
-    let err3 = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", |p| {
+    let err3 = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", &mut |p| {
         if p.to_string_lossy().contains("/QM/") {
             Err(std::io::Error::new(
                 ErrorKind::PermissionDenied,
@@ -2660,7 +2660,7 @@ fn def_w2_007_resolve_project_storage_path_fails_closed_on_os_error() {
     );
 
     // Behavioral equivalence: both genuinely missing (Ok(false)) redirects to QM/
-    let ok = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", |_| Ok(false))
+    let ok = resolve_project_storage_path_with_exists("C:/proj/wiki/ch1.md", &mut |_| Ok(false))
         .expect("missing wiki redirects to QM");
     assert_eq!(ok, "C:/proj/QM/ch1.md");
 }
@@ -2773,21 +2773,22 @@ fn fs_storage_path_virtualize_cache_and_read_branches() {
 
     // resolve_project_storage_path_with_exists: 命中旧路径存在且新路径不存在时保持旧路径。
     let keep_legacy_meta =
-        resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/s.json", |p| {
+        resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/s.json", &mut |p| {
             Ok(!p.to_string_lossy().contains("/.niko-buddy/"))
         })
         .expect("keep legacy meta");
     assert_eq!(keep_legacy_meta, "C:/proj/.llm-wiki/s.json");
 
     let map_legacy_meta =
-        resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/s.json", |_| Ok(false))
+        resolve_project_storage_path_with_exists("C:/proj/.llm-wiki/s.json", &mut |_| Ok(false))
             .expect("map legacy meta");
     assert_eq!(map_legacy_meta, "C:/proj/.niko-buddy/s.json");
 
-    let keep_legacy_wiki = resolve_project_storage_path_with_exists("C:/proj/wiki/a.md", |p| {
-        Ok(!p.to_string_lossy().contains("/QM/"))
-    })
-    .expect("keep legacy wiki");
+    let keep_legacy_wiki =
+        resolve_project_storage_path_with_exists("C:/proj/wiki/a.md", &mut |p| {
+            Ok(!p.to_string_lossy().contains("/QM/"))
+        })
+        .expect("keep legacy wiki");
     assert_eq!(keep_legacy_wiki, "C:/proj/wiki/a.md");
 
     // virtualize_project_storage_path: 正斜杠 mid、tail `/QM` 与普通路径。
@@ -3454,14 +3455,15 @@ fn wave3_fs_extra_edge_and_error_branches() {
 
     // resolve_project_storage_path_with_exists: .llm-wiki -> .niko-buddy 及 exists_fn 错误分支
     let legacy_meta = "proj/.llm-wiki/state.json";
-    let res_meta = resolve_project_storage_path_with_exists(legacy_meta, |_| Ok(false)).unwrap();
+    let res_meta =
+        resolve_project_storage_path_with_exists(legacy_meta, &mut |_| Ok(false)).unwrap();
     assert_eq!(res_meta, "proj/.niko-buddy/state.json");
-    let res_meta_existing = resolve_project_storage_path_with_exists(legacy_meta, |p| {
+    let res_meta_existing = resolve_project_storage_path_with_exists(legacy_meta, &mut |p| {
         Ok(p.to_string_lossy().contains(".llm-wiki"))
     })
     .unwrap();
     assert_eq!(res_meta_existing, legacy_meta);
-    let err_exists = resolve_project_storage_path_with_exists(legacy_meta, |_| {
+    let err_exists = resolve_project_storage_path_with_exists(legacy_meta, &mut |_| {
         Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "boom",

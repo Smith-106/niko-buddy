@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-use crate::err_ctx::ResultCtxExt;
+use crate::err_ctx::{DynWriteSeek, ResultCtxExt};
 
 fn split_ident_words(key: &str) -> Vec<String> {
     let mut words = Vec::new();
@@ -317,8 +317,8 @@ pub fn sanitize_backup_jsonl_bytes(raw: &[u8], label: &str) -> Result<Vec<u8>, S
 
 /// Reads a project JSON/JSONL file with strict size cap, sanitizes fail-closed, writes to zip, and records SHA-256.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn write_sanitized_project_entry_to_zip<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+pub(crate) fn write_sanitized_project_entry_to_zip(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     opts: SimpleFileOptions,
     path: &Path,
     zip_name: &str,
@@ -425,8 +425,8 @@ pub fn sanitize_local_storage_value(val: &mut serde_json::Value) {
 
 /// Writes sanitized `global/app-state.json` and `global/local-storage.json` into the backup zip archive.
 #[cfg(test)]
-pub fn write_sanitized_global_entries<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+pub fn write_sanitized_global_entries(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     opts: SimpleFileOptions,
     app_state_path: &Path,
     local_storage_data: &serde_json::Value,
@@ -447,8 +447,8 @@ pub fn write_sanitized_global_entries<W: Write + std::io::Seek>(
 
 /// Writes sanitized `global/app-state.json` and `global/local-storage.json` into the backup zip archive
 /// and records their SHA-256 digests in `entry_hashes`.
-pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
+pub fn write_sanitized_global_entries_with_hashes(
+    zip: &mut ZipWriter<DynWriteSeek<'_>>,
     opts: SimpleFileOptions,
     app_state_path: &Path,
     local_storage_data: &serde_json::Value,
@@ -542,3 +542,7 @@ mod tests;
 #[cfg(test)]
 #[path = "backup_sanitize_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "backup_sanitize_w3c3_tests.rs"]
+mod w3c3_tests;

@@ -167,8 +167,8 @@ fn prepare_project_file_watcher(
     project_id: &str,
     project_path: &str,
     source_watch_config: Option<SourceWatchConfig>,
-    mut on_queue: impl FnMut(&FileChangeQueue),
-    on_changed: impl FnMut(Vec<FileChangeTask>),
+    on_queue: &mut dyn FnMut(&FileChangeQueue),
+    on_changed: &mut dyn FnMut(Vec<FileChangeTask>),
 ) -> Result<(PathBuf, SourceWatchConfig, u64), String> {
     crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let root = PathBuf::from(project_path);
@@ -177,7 +177,7 @@ fn prepare_project_file_watcher(
     ensure_sync_dir(&root)?;
     with_queue_lock(&root, || reset_processing_tasks(&root, project_id))?;
     enqueue_rescan_changes(&root, project_id, &source_watch_config)?;
-    process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
+    process_queue_inner(&root, project_id, on_queue, on_changed)?;
     Ok((root, source_watch_config, watcher_generation))
 }
 
@@ -319,8 +319,8 @@ fn start_project_file_watcher_blocking<R: tauri::Runtime>(
         project_id,
         project_path,
         source_watch_config,
-        |queue| emit_queue(app, project_id, queue),
-        |tasks| emit_changed_batch(app, project_id, tasks),
+        &mut |queue| emit_queue(app, project_id, queue),
+        &mut |tasks| emit_changed_batch(app, project_id, tasks),
     )?;
 
     let (tx, rx) = mpsc::sync_channel::<PathBuf>(8_192);
@@ -444,8 +444,8 @@ fn rescan_project_files_inner(
     project_id: &str,
     project_path: &str,
     source_watch_config: Option<SourceWatchConfig>,
-    mut on_queue: impl FnMut(&FileChangeQueue),
-    on_changed: impl FnMut(Vec<FileChangeTask>),
+    on_queue: &mut dyn FnMut(&FileChangeQueue),
+    on_changed: &mut dyn FnMut(Vec<FileChangeTask>),
 ) -> Result<FileChangeRescanResult, String> {
     crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let root = PathBuf::from(project_path);
@@ -453,7 +453,7 @@ fn rescan_project_files_inner(
     ensure_sync_dir(&root)?;
     enqueue_rescan_changes(&root, project_id, &source_watch_config)?;
     let (changed_tasks, queue) =
-        process_queue_with_final_queue(&root, project_id, &mut on_queue, on_changed)?;
+        process_queue_with_final_queue(&root, project_id, on_queue, on_changed)?;
     on_queue(&queue);
     Ok(FileChangeRescanResult {
         queue,
@@ -473,8 +473,8 @@ pub async fn rescan_project_files<R: tauri::Runtime>(
             &project_id,
             &project_path,
             source_watch_config,
-            |queue| emit_queue(&app, &project_id, queue),
-            |tasks| emit_changed_batch(&app, &project_id, tasks),
+            &mut |queue| emit_queue(&app, &project_id, queue),
+            &mut |tasks| emit_changed_batch(&app, &project_id, tasks),
         )
     })
     .await
@@ -484,8 +484,8 @@ fn retry_file_change_task_inner(
     project_id: &str,
     project_path: &str,
     task_id: &str,
-    mut on_queue: impl FnMut(&FileChangeQueue),
-    on_changed: impl FnMut(Vec<FileChangeTask>),
+    on_queue: &mut dyn FnMut(&FileChangeQueue),
+    on_changed: &mut dyn FnMut(Vec<FileChangeTask>),
 ) -> Result<FileChangeQueue, String> {
     crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let root = PathBuf::from(project_path);
@@ -503,7 +503,7 @@ fn retry_file_change_task_inner(
         }
         write_queue(&root, &queue)
     })?;
-    let (_, queue) = process_queue_with_final_queue(&root, project_id, &mut on_queue, on_changed)?;
+    let (_, queue) = process_queue_with_final_queue(&root, project_id, on_queue, on_changed)?;
     on_queue(&queue);
     Ok(queue)
 }
@@ -520,8 +520,8 @@ pub async fn retry_file_change_task<R: tauri::Runtime>(
             &project_id,
             &project_path,
             &task_id,
-            |queue| emit_queue(&app, &project_id, queue),
-            |tasks| emit_changed_batch(&app, &project_id, tasks),
+            &mut |queue| emit_queue(&app, &project_id, queue),
+            &mut |tasks| emit_changed_batch(&app, &project_id, tasks),
         )
     })
     .await
@@ -531,7 +531,7 @@ fn ignore_file_change_task_inner(
     project_id: &str,
     project_path: &str,
     task_id: &str,
-    mut on_queue: impl FnMut(&FileChangeQueue),
+    on_queue: &mut dyn FnMut(&FileChangeQueue),
 ) -> Result<FileChangeQueue, String> {
     crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let root = PathBuf::from(project_path);
@@ -555,7 +555,7 @@ pub async fn ignore_file_change_task<R: tauri::Runtime>(
     task_id: String,
 ) -> Result<FileChangeQueue, String> {
     run_file_sync_blocking("ignore_file_change_task", move || {
-        ignore_file_change_task_inner(&project_id, &project_path, &task_id, |q| {
+        ignore_file_change_task_inner(&project_id, &project_path, &task_id, &mut |q| {
             emit_queue(&app, &project_id, q)
         })
     })
@@ -821,25 +821,27 @@ fn enqueue_rescan_changes_for_prefixes(
     let mut rels = BTreeSet::<String>::new();
     let snapshot = with_queue_lock(root, || read_snapshot(root))?;
     let now = now_ms();
+    let mut consider = |entry_path: &Path, meta: Option<fs::Metadata>| -> Result<(), String> {
+        let len = meta.as_ref().map(|m| m.len());
+        if let Some(rel) = relative_watch_path(root, entry_path, &rules, len) {
+            let old = snapshot.files.get(&rel);
+            let fast = match meta.as_ref().and_then(file_meta_fast_from_metadata) {
+                Some(fast) => Some(fast),
+                None => read_meta_fast(root, &rel)?,
+            };
+            let unchanged = fast.as_ref().is_some_and(|fast_meta| {
+                fast_meta_matches_snapshot_safely(old, fast_meta, now, snapshot.updated_at)
+            });
+            if !unchanged && (old.is_some() || fast.is_some()) {
+                rels.insert(rel);
+            }
+        }
+        Ok(())
+    };
     for prefix in prefixes {
         let path = root.join(prefix);
         if path.is_file() {
-            let meta = fs::metadata(&path).ok();
-            if let Some(rel) =
-                relative_watch_path(root, &path, &rules, meta.as_ref().map(|m| m.len()))
-            {
-                let old = snapshot.files.get(&rel);
-                let fast = match meta.as_ref().and_then(file_meta_fast_from_metadata) {
-                    Some(fast) => Some(fast),
-                    None => read_meta_fast(root, &rel)?,
-                };
-                let unchanged = fast.as_ref().is_some_and(|fast_meta| {
-                    fast_meta_matches_snapshot_safely(old, fast_meta, now, snapshot.updated_at)
-                });
-                if !unchanged && (old.is_some() || fast.is_some()) {
-                    rels.insert(rel);
-                }
-            }
+            consider(&path, fs::metadata(&path).ok())?;
         } else if path.is_dir() {
             for entry in WalkDir::new(&path)
                 .into_iter()
@@ -849,30 +851,7 @@ fn enqueue_rescan_changes_for_prefixes(
                 .filter_map(Result::ok)
             {
                 if entry.file_type().is_file() {
-                    let meta = entry.metadata().ok();
-                    if let Some(rel) = relative_watch_path(
-                        root,
-                        entry.path(),
-                        &rules,
-                        meta.as_ref().map(|m| m.len()),
-                    ) {
-                        let old = snapshot.files.get(&rel);
-                        let fast = match meta.as_ref().and_then(file_meta_fast_from_metadata) {
-                            Some(fast) => Some(fast),
-                            None => read_meta_fast(root, &rel)?,
-                        };
-                        let unchanged = fast.as_ref().is_some_and(|fast_meta| {
-                            fast_meta_matches_snapshot_safely(
-                                old,
-                                fast_meta,
-                                now,
-                                snapshot.updated_at,
-                            )
-                        });
-                        if !unchanged && (old.is_some() || fast.is_some()) {
-                            rels.insert(rel);
-                        }
-                    }
+                    consider(entry.path(), entry.metadata().ok())?;
                 }
             }
         }
@@ -1021,16 +1000,16 @@ fn process_queue<R: tauri::Runtime>(
     process_queue_with_final_queue(
         root,
         project_id,
-        |queue| emit_queue(app, project_id, queue),
-        |tasks| emit_changed_batch(app, project_id, tasks),
+        &mut |queue| emit_queue(app, project_id, queue),
+        &mut |tasks| emit_changed_batch(app, project_id, tasks),
     )
 }
 
 fn process_queue_inner(
     root: &Path,
     project_id: &str,
-    on_queue: impl FnMut(&FileChangeQueue),
-    on_changed: impl FnMut(Vec<FileChangeTask>),
+    on_queue: &mut dyn FnMut(&FileChangeQueue),
+    on_changed: &mut dyn FnMut(Vec<FileChangeTask>),
 ) -> Result<Vec<FileChangeTask>, String> {
     process_queue_with_final_queue(root, project_id, on_queue, on_changed).map(|(tasks, _)| tasks)
 }
@@ -1038,8 +1017,8 @@ fn process_queue_inner(
 fn process_queue_with_final_queue(
     root: &Path,
     project_id: &str,
-    mut on_queue: impl FnMut(&FileChangeQueue),
-    mut on_changed: impl FnMut(Vec<FileChangeTask>),
+    on_queue: &mut dyn FnMut(&FileChangeQueue),
+    on_changed: &mut dyn FnMut(Vec<FileChangeTask>),
 ) -> Result<(Vec<FileChangeTask>, FileChangeQueue), String> {
     let mut changed_tasks = Vec::<FileChangeTask>::new();
     let mut all_changed_tasks = Vec::<FileChangeTask>::new();
@@ -1207,3 +1186,7 @@ mod w30_coverage_tests;
 #[cfg(test)]
 #[path = "file_sync_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "file_sync_w3c3_tests.rs"]
+mod w3c3_tests;

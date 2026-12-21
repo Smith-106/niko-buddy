@@ -98,14 +98,24 @@ fn bind_gate_project_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 将已打开/创建的项目根加入 WebView `assetProtocol` 动态目录白名单（R-4v2）。
-/// 仅追加允许目录，严禁调用 `forbid_directory`（否则切回已访问项目会被永久禁止）。
-fn allow_project_asset_scope<R: tauri::Runtime>(app: &AppHandle<R>, root: &Path) {
-    use tauri::Manager;
-    let scope = app.asset_protocol_scope();
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_path(canonical: &Path) -> Option<PathBuf> {
+    let canonical_str = canonical.to_string_lossy();
+    let plain = if let Some(unc) = canonical_str.strip_prefix(r"\\?\UNC\") {
+        Some(PathBuf::from(format!(r"\\{unc}")))
+    } else {
+        canonical_str.strip_prefix(r"\\?\").map(PathBuf::from)
+    };
+    plain.filter(|p| p != canonical)
+}
+
+fn allow_project_asset_scope_with(
+    root: &Path,
+    allow_dir: &mut dyn FnMut(&Path, bool) -> Result<(), String>,
+) {
     match fs::canonicalize(root) {
         Ok(canonical) => {
-            if let Err(e) = scope.allow_directory(&canonical, true) {
+            if let Err(e) = allow_dir(&canonical, true) {
                 log::warn!(
                     "[asset-scope] failed to allow canonical directory '{}': {e}",
                     canonical.display()
@@ -114,20 +124,12 @@ fn allow_project_asset_scope<R: tauri::Runtime>(app: &AppHandle<R>, root: &Path)
             // Windows 上 `fs::canonicalize` 返回 `\\?\` 逐字路径；同时注册去除前缀的常规形态，
             // 确保前端 `convertFileSrc` 与底层作用域比对在双模式下均可命中。
             #[cfg(windows)]
-            {
-                let canonical_str = canonical.to_string_lossy();
-                let plain = if let Some(unc) = canonical_str.strip_prefix(r"\\?\UNC\") {
-                    Some(PathBuf::from(format!(r"\\{unc}")))
-                } else {
-                    canonical_str.strip_prefix(r"\\?\").map(PathBuf::from)
-                };
-                if let Some(plain) = plain.filter(|p| p != &canonical) {
-                    if let Err(e) = scope.allow_directory(&plain, true) {
-                        log::warn!(
-                            "[asset-scope] failed to allow normalized directory '{}': {e}",
-                            plain.display()
-                        );
-                    }
+            if let Some(plain) = strip_windows_verbatim_path(&canonical) {
+                if let Err(e) = allow_dir(&plain, true) {
+                    log::warn!(
+                        "[asset-scope] failed to allow normalized directory '{}': {e}",
+                        plain.display()
+                    );
                 }
             }
         }
@@ -136,7 +138,7 @@ fn allow_project_asset_scope<R: tauri::Runtime>(app: &AppHandle<R>, root: &Path)
                 "[asset-scope] canonicalize failed for '{}', falling back to raw root: {e}",
                 root.display()
             );
-            if let Err(allow_err) = scope.allow_directory(root, true) {
+            if let Err(allow_err) = allow_dir(root, true) {
                 log::warn!(
                     "[asset-scope] failed to allow fallback directory '{}': {allow_err}",
                     root.display()
@@ -144,6 +146,16 @@ fn allow_project_asset_scope<R: tauri::Runtime>(app: &AppHandle<R>, root: &Path)
             }
         }
     }
+}
+
+/// 将已打开/创建的项目根加入 WebView `assetProtocol` 动态目录白名单（R-4v2）。
+/// 仅追加允许目录，严禁调用 `forbid_directory`（否则切回已访问项目会被永久禁止）。
+fn allow_project_asset_scope<R: tauri::Runtime>(app: &AppHandle<R>, root: &Path) {
+    use tauri::Manager;
+    let scope = app.asset_protocol_scope();
+    allow_project_asset_scope_with(root, &mut |dir, recursive| {
+        scope.allow_directory(dir, recursive).ctx_str()
+    });
 }
 
 // ── Implementation: create_project ──────────────────────────────────────────
@@ -323,23 +335,35 @@ pub(crate) fn prepare_project_open(path: &str) -> Result<WikiProject, String> {
     })
 }
 
+fn apply_project_runtime_hooks_with(
+    project_path: &str,
+    allow_scope: &mut dyn FnMut(&Path),
+    start_watcher: &mut dyn FnMut(&str) -> Result<(), String>,
+) {
+    allow_scope(Path::new(project_path));
+
+    // 架构-1：启动（或切换）status.json 独立监听。失败不阻断项目打开
+    // （仅日志降级）——事件监听是增强能力，不是打开项目的硬依赖。
+    if let Err(e) = start_watcher(project_path) {
+        log::warn!("[status-watcher] start failed for '{}': {e}", project_path);
+    }
+}
+
 /// 应用打开/创建项目后的 Tauri 运行时副作用（资产协议作用域白名单与 `status.json` 监听）。
 pub(crate) fn apply_project_runtime_hooks<R: tauri::Runtime>(
     app: &AppHandle<R>,
     project_path: &str,
 ) {
-    allow_project_asset_scope(app, Path::new(project_path));
-
-    // 架构-1：启动（或切换）status.json 独立监听。失败不阻断项目打开
-    // （仅日志降级）——事件监听是增强能力，不是打开项目的硬依赖。
-    if let Err(e) = crate::status_watcher::start_status_watcher(app, project_path) {
-        log::warn!("[status-watcher] start failed for '{}': {e}", project_path);
-    }
+    apply_project_runtime_hooks_with(
+        project_path,
+        &mut |root| allow_project_asset_scope(app, root),
+        &mut |p| crate::status_watcher::start_status_watcher(app, p),
+    );
 }
 
-pub(crate) fn open_project_with_optional_app<R: tauri::Runtime>(
-    app: Option<&AppHandle<R>>,
+fn open_project_core(
     path: &str,
+    on_ready: Option<&mut dyn FnMut(&str)>,
 ) -> Result<WikiProject, String> {
     let project = prepare_project_open(path)?;
     match super::fs_atomic_batch::recover_interrupted_batch_journals(Path::new(&project.path)) {
@@ -360,8 +384,30 @@ pub(crate) fn open_project_with_optional_app<R: tauri::Runtime>(
             );
         }
     }
-    if let Some(app_handle) = app {
-        apply_project_runtime_hooks(app_handle, &project.path);
+    if let Some(hook) = on_ready {
+        hook(&project.path);
+    }
+    Ok(project)
+}
+
+pub(crate) fn open_project_with_optional_app<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
+    path: &str,
+) -> Result<WikiProject, String> {
+    let mut hook = app.map(|app_handle| {
+        move |project_path: &str| apply_project_runtime_hooks(app_handle, project_path)
+    });
+    open_project_core(path, hook.as_mut().map(|f| f as &mut dyn FnMut(&str)))
+}
+
+fn create_project_core(
+    name: String,
+    path: String,
+    on_ready: Option<&mut dyn FnMut(&str)>,
+) -> Result<WikiProject, String> {
+    let project = create_project_impl(name, path)?;
+    if let Some(hook) = on_ready {
+        hook(&project.path);
     }
     Ok(project)
 }
@@ -371,11 +417,10 @@ pub(crate) fn create_project_with_optional_app<R: tauri::Runtime>(
     name: String,
     path: String,
 ) -> Result<WikiProject, String> {
-    let project = create_project_impl(name, path)?;
-    if let Some(app_handle) = app {
-        apply_project_runtime_hooks(app_handle, &project.path);
-    }
-    Ok(project)
+    let mut hook = app.map(|app_handle| {
+        move |project_path: &str| apply_project_runtime_hooks(app_handle, project_path)
+    });
+    create_project_core(name, path, hook.as_mut().map(|f| f as &mut dyn FnMut(&str)))
 }
 
 fn open_project_impl<R: tauri::Runtime>(
@@ -838,3 +883,7 @@ mod project_tests;
 #[cfg(test)]
 #[path = "project_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "project_w3c3_tests.rs"]
+mod w3c3_tests;

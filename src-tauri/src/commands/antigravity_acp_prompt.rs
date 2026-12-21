@@ -93,10 +93,10 @@ pub(crate) async fn acquire_prompt_context(
     })
 }
 
-pub(crate) async fn refresh_stale_mcp_binding_if_needed<M: McpAttachmentSource>(
+pub(crate) async fn refresh_stale_mcp_binding_if_needed(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
+    mcp_source: &dyn McpAttachmentSource,
     event_target: &AcpEventTarget,
     sid: &str,
     ctx: &PromptExecutionContext,
@@ -269,10 +269,10 @@ pub(crate) fn build_prompt_blocks(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn prompt_on_container<M: McpAttachmentSource>(
+pub(crate) async fn prompt_on_container(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
-    mcp_source: &M,
+    mcp_source: &dyn McpAttachmentSource,
     event_target: &AcpEventTarget,
     sid: String,
     prompt_text: String,
@@ -341,3 +341,7 @@ pub(crate) async fn prompt_on_container<M: McpAttachmentSource>(
 #[cfg(test)]
 #[path = "antigravity_acp_prompt_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "antigravity_acp_prompt_w3c3_tests.rs"]
+mod w3c3_tests;

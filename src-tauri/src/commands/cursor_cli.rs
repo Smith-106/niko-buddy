@@ -4,6 +4,7 @@
 //! frontend can talk OpenAI-compatible HTTP. Port is chosen dynamically
 //! (prefer 8765, else an ephemeral free port) via `CURSOR_BRIDGE_PORT`.
 
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -557,6 +558,14 @@ fn read_cached_user_auth(
     cache: &std::sync::OnceLock<std::sync::Mutex<AuthCacheEntry>>,
     reader: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
+    let mut reader_opt = Some(reader);
+    read_cached_user_auth_dyn(cache, &mut || reader_opt.take().and_then(|f| f()))
+}
+
+fn read_cached_user_auth_dyn(
+    cache: &std::sync::OnceLock<std::sync::Mutex<AuthCacheEntry>>,
+    reader: &mut dyn FnMut() -> Option<String>,
+) -> Option<String> {
     if let Some(entry) = cache.get() {
         if let Ok(guard) = entry.lock() {
             if guard.fetched.elapsed() < AUTH_CACHE_TTL {
@@ -745,6 +754,8 @@ async fn wait_until_healthy_with_timeout(
     false
 }
 
+type SpawnProxyFuture = Pin<Box<dyn std::future::Future<Output = Result<Child, String>> + Send>>;
+
 async fn cursor_proxy_ensure_with<F, Fut>(
     state: &CursorProxyState,
     force_restart: Option<bool>,
@@ -753,9 +764,31 @@ async fn cursor_proxy_ensure_with<F, Fut>(
     poll_interval: Duration,
 ) -> Result<ProxyStatus, String>
 where
-    F: FnOnce(u16) -> Fut,
-    Fut: std::future::Future<Output = Result<Child, String>>,
+    F: FnOnce(u16) -> Fut + Send,
+    Fut: std::future::Future<Output = Result<Child, String>> + Send + 'static,
 {
+    let mut spawn_opt = Some(spawn_fn);
+    let mut boxed = |port: u16| -> SpawnProxyFuture {
+        let f = spawn_opt.take().expect("spawn_fn called at most once");
+        Box::pin(f(port))
+    };
+    cursor_proxy_ensure_with_dyn(
+        state,
+        force_restart,
+        &mut boxed,
+        start_timeout,
+        poll_interval,
+    )
+    .await
+}
+
+async fn cursor_proxy_ensure_with_dyn(
+    state: &CursorProxyState,
+    force_restart: Option<bool>,
+    spawn_fn: &mut (dyn FnMut(u16) -> SpawnProxyFuture + Send),
+    start_timeout: Duration,
+    poll_interval: Duration,
+) -> Result<ProxyStatus, String> {
     let force = force_restart.unwrap_or(false);
 
     {
@@ -868,3 +901,7 @@ mod tests;
 #[cfg(test)]
 #[path = "cursor_cli_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "cursor_cli_w3c3_tests.rs"]
+mod w3c3_tests;

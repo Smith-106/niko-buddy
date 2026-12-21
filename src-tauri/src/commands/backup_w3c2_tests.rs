@@ -5,6 +5,7 @@ struct FailingWriter {
     inner: Cursor<Vec<u8>>,
     writes: usize,
     fail_at: usize,
+    failed: bool,
 }
 
 impl FailingWriter {
@@ -13,6 +14,7 @@ impl FailingWriter {
             inner: Cursor::new(Vec::new()),
             writes: 0,
             fail_at,
+            failed: false,
         }
     }
 }
@@ -21,7 +23,8 @@ impl Write for FailingWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let idx = self.writes;
         self.writes += 1;
-        if idx == self.fail_at {
+        if self.failed || idx >= self.fail_at {
+            self.failed = true;
             return Err(std::io::Error::other(format!(
                 "injected backup write fail {idx}"
             )));
@@ -30,12 +33,18 @@ impl Write for FailingWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other("injected backup flush fail"));
+        }
         self.inner.flush()
     }
 }
 
 impl Seek for FailingWriter {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        if self.failed {
+            return Err(std::io::Error::other("injected backup seek fail"));
+        }
         self.inner.seek(pos)
     }
 }
@@ -68,7 +77,7 @@ fn backup_zip_writers_propagate_every_write_failure() {
     let cancel = AtomicBool::new(false);
     for fail_at in 0..48 {
         let mut w = FailingWriter::new(fail_at);
-        let mut zw = ZipWriter::new(&mut w);
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut w));
         let mut count = 0usize;
         let mut total = 0u64;
         let mut warnings = Vec::new();
@@ -97,7 +106,7 @@ fn backup_zip_writers_propagate_every_write_failure() {
     let mut reg_ok = false;
     for fail_at in 0..24 {
         let mut w = FailingWriter::new(fail_at);
-        let mut zw = ZipWriter::new(&mut w);
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut w));
         let mut hashes = BTreeMap::new();
         match write_backup_registry_entry(&mut zw, opts, &projects, &mut hashes) {
             Err(e) => {
@@ -117,7 +126,7 @@ fn backup_zip_writers_propagate_every_write_failure() {
     let mut man_ok = false;
     for fail_at in 0..24 {
         let mut w = FailingWriter::new(fail_at);
-        let mut zw = ZipWriter::new(&mut w);
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut w));
         match write_backup_manifest_entry(&mut zw, opts, &projects, BTreeMap::new()) {
             Err(e) => {
                 saw_man_err = true;
@@ -196,7 +205,8 @@ fn export_cancel_and_pack_project_error_branches() {
 
     // 1) add_dir_to_zip_with_hashes 遇到 cancel=true
     let cancel = AtomicBool::new(true);
-    let mut zw = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut cursor = Cursor::new(Vec::new());
+    let mut zw = ZipWriter::new(DynWriteSeek(&mut cursor));
     let mut count = 0usize;
     let mut total = 0u64;
     let mut warnings = Vec::new();

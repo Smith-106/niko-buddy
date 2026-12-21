@@ -13,7 +13,7 @@
 //! `fs.rs` 经 `pub(crate) use` 回引，外部 import 面零变化。
 
 use std::fs;
-use std::io::Read as IoRead;
+use std::io::{Read as IoRead, Seek as IoSeek};
 
 use calamine::{open_workbook_auto, Data, Reader};
 
@@ -22,7 +22,7 @@ use super::fs_archive::{
     epub_spine_order, extract_docx_markdown, extract_odf_text, extract_pptx_markdown,
     extract_xhtml_text, read_zip_file_with_budget, resolve_opf_relative,
 };
-use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use crate::err_ctx::{DynReadSeek, OptionCtxExt, ResultCtxExt};
 
 /// Office / EPUB / legacy-doc 源文件体积硬上限（128 MiB），与 `archive-limits.json` 对齐。
 #[cfg(test)]
@@ -50,7 +50,7 @@ fn check_office_file_size_limit(path: &str, label: &str) -> Result<u64, String> 
 }
 
 fn validate_zip_archive_limits(
-    archive: &mut zip::ZipArchive<fs::File>,
+    archive: &mut zip::ZipArchive<DynReadSeek<'_>>,
     path: &str,
     label: &str,
 ) -> Result<(), String> {
@@ -62,8 +62,8 @@ fn validate_zip_archive_limits(
     )
 }
 
-fn validate_zip_archive_limits_with_cap<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+fn validate_zip_archive_limits_with_cap(
+    archive: &mut zip::ZipArchive<DynReadSeek<'_>>,
     path: &str,
     label: &str,
     max_total_size: u64,
@@ -129,8 +129,8 @@ fn is_safe_zip_entry_name(name: &str) -> bool {
 /// 轻量 ZIP 头部预检：仅校验条目数、条目路径合法性与 header 声明总解压字节上限，
 /// 不预先把内嵌多媒体全包解压到 `sink()`；用于自研 `ZipArchive` 提取路径（`.pptx`/`.odt`/`.odp`/`.epub`），
 /// 实际解压体积由单遍 `read_zip_file_with_budget` 的共享 `total_unpacked` 硬上限兜底防护。
-fn validate_zip_archive_headers_only<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
+fn validate_zip_archive_headers_only(
+    archive: &mut zip::ZipArchive<DynReadSeek<'_>>,
     path: &str,
     label: &str,
 ) -> Result<(), String> {
@@ -167,8 +167,8 @@ fn validate_zip_archive_headers_only<R: std::io::Read + std::io::Seek>(
 }
 
 fn validate_zip_file_at_path(path: &str, label: &str) -> Result<(), String> {
-    let file = fs::File::open(path).ctx_fmt(format_args!("Failed to open {label} '{path}'"))?;
-    let mut archive = zip::ZipArchive::new(file)
+    let mut file = fs::File::open(path).ctx_fmt(format_args!("Failed to open {label} '{path}'"))?;
+    let mut archive = zip::ZipArchive::new(DynReadSeek(&mut file))
         .ctx_fmt(format_args!("Failed to read {label} (ZIP) '{path}'"))?;
     validate_zip_archive_limits(&mut archive, path, label)
 }
@@ -192,9 +192,15 @@ pub(crate) fn extract_office_text(path: &str, ext: &str) -> Result<String, Strin
     }
 
     // PPTX and ODF: use ZIP-based parsing
-    let file = fs::File::open(path).ctx_quoted("Failed to open", path)?;
+    let mut file = fs::File::open(path).ctx_quoted("Failed to open", path)?;
+    {
+        let mut check_archive = zip::ZipArchive::new(DynReadSeek(&mut file))
+            .ctx_quoted("Failed to read ZIP archive", path)?;
+        validate_zip_archive_headers_only(&mut check_archive, path, "Office archive")?;
+    }
+    file.seek(std::io::SeekFrom::Start(0))
+        .ctx_quoted("Failed to rewind ZIP archive", path)?;
     let mut archive = zip::ZipArchive::new(file).ctx_quoted("Failed to read ZIP archive", path)?;
-    validate_zip_archive_headers_only(&mut archive, path, "Office archive")?;
 
     match ext {
         "pptx" => extract_pptx_markdown(&mut archive),
@@ -382,14 +388,13 @@ fn worksheet_range_to_rows(range: &calamine::Range<Data>) -> Vec<Vec<String>> {
 /// - Logs `log::warn!` and records every failing sheet;
 /// - Returns `Err(...)` if all sheets fail (or zero data was extracted while at least one sheet failed);
 /// - Appends an explicit warning footer when some sheets succeeded and others failed.
-fn render_spreadsheet_sheets<F>(
+type SheetReader<'a> = &'a mut dyn FnMut(&str) -> Result<Vec<Vec<String>>, String>;
+
+fn render_spreadsheet_sheets(
     path: &str,
     sheet_names: &[String],
-    mut read_sheet: F,
-) -> Result<String, String>
-where
-    F: FnMut(&str) -> Result<Vec<Vec<String>>, String>,
-{
+    read_sheet: SheetReader<'_>,
+) -> Result<String, String> {
     let mut result = String::new();
     let mut failed_sheets: Vec<String> = Vec::new();
 
@@ -466,7 +471,7 @@ where
 pub(crate) fn extract_spreadsheet(path: &str) -> Result<String, String> {
     let mut workbook = open_workbook_auto(path).ctx_quoted("Failed to open spreadsheet", path)?;
     let sheet_names = workbook.sheet_names().to_vec();
-    render_spreadsheet_sheets(path, &sheet_names, |sheet_name| {
+    render_spreadsheet_sheets(path, &sheet_names, &mut |sheet_name| {
         workbook
             .worksheet_range(sheet_name)
             .map(|range| worksheet_range_to_rows(&range))
@@ -491,13 +496,18 @@ pub(crate) fn extract_spreadsheet(path: &str) -> Result<String, String> {
 /// Extract the full plain-text body of an EPUB.
 pub(crate) fn extract_epub_text(path: &str) -> Result<String, String> {
     check_office_file_size_limit(path, "EPUB")?;
-    let file = fs::File::open(path).ctx_fmt(format_args!("Failed to open EPUB '{path}'"))?;
+    let mut file = fs::File::open(path).ctx_fmt(format_args!("Failed to open EPUB '{path}'"))?;
+    {
+        let mut check_archive = zip::ZipArchive::new(DynReadSeek(&mut file))
+            .ctx_fmt(format_args!("Failed to read EPUB (ZIP) '{path}'"))?;
+        // Zip-bomb header & path defense BEFORE touching any entry body;
+        // actual decompressed byte limit is enforced in a single pass by `read_zip_file_with_budget`.
+        validate_zip_archive_headers_only(&mut check_archive, path, "EPUB")?;
+    }
+    file.seek(std::io::SeekFrom::Start(0))
+        .ctx_fmt(format_args!("Failed to rewind EPUB '{path}'"))?;
     let mut archive =
         zip::ZipArchive::new(file).ctx_fmt(format_args!("Failed to read EPUB (ZIP) '{path}'"))?;
-
-    // Zip-bomb header & path defense BEFORE touching any entry body;
-    // actual decompressed byte limit is enforced in a single pass by `read_zip_file_with_budget`.
-    validate_zip_archive_headers_only(&mut archive, path, "EPUB")?;
 
     // 共享实际流式解压总字节预算，防止恶意 ZIP 伪造 header uncompressed size 绕过。
     let limits = archive_limits();
@@ -614,8 +624,8 @@ mod tests {
 
         // 在合理上限内，未篡改归档应放行
         {
-            let mut archive =
-                zip::ZipArchive::new(std::io::Cursor::new(raw_zip.as_slice())).unwrap();
+            let mut cursor = std::io::Cursor::new(raw_zip.as_slice());
+            let mut archive = zip::ZipArchive::new(DynReadSeek(&mut cursor)).unwrap();
             validate_zip_archive_limits_with_cap(&mut archive, "ok.docx", "DOCX", 4096).unwrap();
         }
 
@@ -632,7 +642,8 @@ mod tests {
             .expect("CDH magic");
         raw_zip[cdh_pos + 24..cdh_pos + 28].copy_from_slice(&forged_size);
 
-        let mut forged_archive = zip::ZipArchive::new(std::io::Cursor::new(raw_zip)).unwrap();
+        let mut forged_cursor = std::io::Cursor::new(raw_zip);
+        let mut forged_archive = zip::ZipArchive::new(DynReadSeek(&mut forged_cursor)).unwrap();
         assert_eq!(
             forged_archive.by_index_raw(0).unwrap().size(),
             4,
@@ -651,7 +662,7 @@ mod tests {
     #[test]
     fn def_w2_067_extract_spreadsheet_errors_when_all_sheets_fail() {
         let sheets = vec!["Sheet1".to_string(), "Sheet2".to_string()];
-        let err = render_spreadsheet_sheets("corrupt.xlsx", &sheets, |name| {
+        let err = render_spreadsheet_sheets("corrupt.xlsx", &sheets, &mut |name| {
             Err(format!("xml parse error in {name}"))
         })
         .expect_err("all corrupted sheets must return Err instead of Ok placeholder");
@@ -663,7 +674,7 @@ mod tests {
     #[test]
     fn def_w2_067_extract_spreadsheet_warns_on_partial_sheet_failure() {
         let sheets = vec!["Good".to_string(), "Broken".to_string()];
-        let out = render_spreadsheet_sheets("partial.xlsx", &sheets, |name| {
+        let out = render_spreadsheet_sheets("partial.xlsx", &sheets, &mut |name| {
             if name == "Good" {
                 Ok(vec![
                     vec!["Name".to_string(), "Role".to_string()],
@@ -698,3 +709,7 @@ mod tests {
 #[cfg(test)]
 #[path = "fs_office_tests.rs"]
 mod fs_office_coverage_tests;
+
+#[cfg(test)]
+#[path = "fs_office_w3c3_tests.rs"]
+mod w3c3_tests;

@@ -83,10 +83,10 @@ fn next_wait_duration(dirty: bool, retry_streak: u32) -> Duration {
 /// 校验 `.novel` 目录并在其存在时注册 NonRecursive watch：
 /// - `NotFound` 返回 `Ok(false)`（允许惰性创建，由项目根目录 watch 兜底）；
 /// - 非目录、权限/其他 I/O 错误或 `watch()` 注册失败均返回 `Err`，绝不静默丢弃。
-fn watch_novel_dir_with<F>(novel_dir: &Path, watch_fn: F) -> Result<bool, String>
-where
-    F: FnOnce(&Path) -> Result<(), String>,
-{
+fn watch_novel_dir_with(
+    novel_dir: &Path,
+    watch_fn: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> Result<bool, String> {
     match std::fs::metadata(novel_dir) {
         Ok(meta) if meta.is_dir() => {
             watch_fn(novel_dir)?;
@@ -101,6 +101,94 @@ where
             "Failed to inspect '{}': {err}",
             novel_dir.display()
         )),
+    }
+}
+
+fn watch_dir_non_recursive(watcher: &mut RecommendedWatcher, dir: &Path) -> Result<(), String> {
+    watcher
+        .watch(dir, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("Failed to watch '{}': {e}", dir.display()))
+}
+
+fn forward_relevant_notify_event(
+    result: notify::Result<Event>,
+    status_path: &Path,
+    novel_dir: &Path,
+    tx: &mpsc::Sender<PathBuf>,
+) {
+    let Ok(event) = result else {
+        log::warn!("[status-watcher] notify error: {result:?}");
+        return;
+    };
+    let relevant = event
+        .paths
+        .iter()
+        .any(|p| p.as_path() == status_path || p.as_path() == novel_dir);
+    if !relevant {
+        return;
+    }
+    for p in event.paths {
+        let _ = tx.send(p);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_status_watcher_loop_with(
+    rx: mpsc::Receiver<PathBuf>,
+    novel_dir: &Path,
+    status_path: &Path,
+    on_novel_dir_created: &mut dyn FnMut(&Path),
+    read_fn: &mut ReadStatusMetaFn<'_>,
+    emit_fn: &mut dyn FnMut(NovelStatusChangedPayload) -> Result<(), String>,
+    wait_fn: &mut dyn FnMut(bool, u32) -> Duration,
+) {
+    let mut dirty = false;
+    let mut retry_streak: u32 = 0;
+    let mut last_content: Option<Vec<u8>> = None;
+    loop {
+        if !dirty {
+            match rx.recv() {
+                Ok(path) => {
+                    // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
+                    if path.as_path() == novel_dir {
+                        on_novel_dir_created(novel_dir);
+                    }
+                    dirty = true;
+                    retry_streak = 0;
+                }
+                Err(_) => break,
+            }
+            continue;
+        }
+        let wait = wait_fn(dirty, retry_streak);
+        match rx.recv_timeout(wait) {
+            Ok(path) => {
+                // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
+                if path.as_path() == novel_dir {
+                    on_novel_dir_created(novel_dir);
+                }
+                dirty = true;
+                retry_streak = 0;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                match sync_status_with_meta(
+                    novel_dir,
+                    status_path,
+                    &mut last_content,
+                    read_fn,
+                    emit_fn,
+                ) {
+                    StatusSyncOutcome::Emitted | StatusSyncOutcome::Clean => {
+                        dirty = false;
+                        retry_streak = 0;
+                    }
+                    StatusSyncOutcome::RetryNeeded => {
+                        retry_streak = retry_streak.saturating_add(1);
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 
@@ -125,27 +213,20 @@ fn attach_novel_dir_watch_in_worker(
     let Some(w) = guard.as_mut() else {
         return;
     };
-    if let Err(err) = watch_novel_dir_with(novel_dir, |dir| {
-        w.watch(dir, RecursiveMode::NonRecursive)
-            .map_err(|e| format!("Failed to watch '{}': {e}", dir.display()))
-    }) {
+    if let Err(err) = watch_novel_dir_with(novel_dir, &mut |dir| watch_dir_non_recursive(w, dir)) {
         log::error!("[status-watcher] failed to dynamically watch `.novel` directory: {err}");
     }
 }
 
-/// 启动（或切换）`{project}/.novel/status.json` 监听。已存在的旧监听先停止。
-/// 启动失败仅返回 Err，由调用方决定日志降级（不阻断项目打开）。
-pub fn start_status_watcher<R: tauri::Runtime>(
-    app: &AppHandle<R>,
+fn start_status_watcher_inner(
+    state: &StatusWatcherState,
     project_path: &str,
+    mut emit_fn: Box<dyn FnMut(NovelStatusChangedPayload) -> Result<(), String> + Send>,
 ) -> Result<(), String> {
     let project = Path::new(project_path);
     let novel_dir = project.join(NOVEL_DIR_NAME);
     let status_path = novel_dir.join(STATUS_FILE_NAME);
 
-    let state = app
-        .try_state::<StatusWatcherState>()
-        .ok_or_else(|| "StatusWatcherState not managed".to_string())?;
     // 停掉旧监听（切项目场景：旧 watcher 先释放，新 worker 启动）。
     let mut inner = state
         .inner
@@ -155,7 +236,6 @@ pub fn start_status_watcher<R: tauri::Runtime>(
     drop(inner);
 
     let (tx, rx) = mpsc::channel::<PathBuf>();
-    let app_for_worker = app.clone();
     let novel_for_worker = novel_dir.clone();
     let status_for_worker = status_path.clone();
     let holder: Arc<Mutex<Option<RecommendedWatcher>>> = Arc::new(Mutex::new(None));
@@ -163,53 +243,15 @@ pub fn start_status_watcher<R: tauri::Runtime>(
 
     // ── 工作线程：空载阻塞 rx.recv() 零唤醒；dirty 时 500ms 去抖 + 失败保留 dirty 退避重试 + 内容 diff 防自写循环 ──
     std::thread::spawn(move || {
-        let mut dirty = false;
-        let mut retry_streak: u32 = 0;
-        let mut last_content: Option<Vec<u8>> = None;
-        loop {
-            if !dirty {
-                match rx.recv() {
-                    Ok(path) => {
-                        // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
-                        if path == novel_for_worker {
-                            attach_novel_dir_watch_in_worker(&holder_weak, &novel_for_worker);
-                        }
-                        dirty = true;
-                        retry_streak = 0;
-                    }
-                    Err(_) => break,
-                }
-                continue;
-            }
-            let wait = next_wait_duration(dirty, retry_streak);
-            match rx.recv_timeout(wait) {
-                Ok(path) => {
-                    // `.novel` 目录创建事件：动态补挂 NonRecursive watch（惰性生成场景）。
-                    if path == novel_for_worker {
-                        attach_novel_dir_watch_in_worker(&holder_weak, &novel_for_worker);
-                    }
-                    dirty = true;
-                    retry_streak = 0;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    match emit_if_changed(
-                        &app_for_worker,
-                        &novel_for_worker,
-                        &status_for_worker,
-                        &mut last_content,
-                    ) {
-                        StatusSyncOutcome::Emitted | StatusSyncOutcome::Clean => {
-                            dirty = false;
-                            retry_streak = 0;
-                        }
-                        StatusSyncOutcome::RetryNeeded => {
-                            retry_streak = retry_streak.saturating_add(1);
-                        }
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
+        run_status_watcher_loop_with(
+            rx,
+            &novel_for_worker,
+            &status_for_worker,
+            &mut |dir| attach_novel_dir_watch_in_worker(&holder_weak, dir),
+            &mut read_status_bytes_and_mtime,
+            &mut *emit_fn,
+            &mut next_wait_duration,
+        );
     });
 
     // ── notify 事件回调：只放行 status.json 与 `.novel` 目录事件 ──
@@ -218,20 +260,12 @@ pub fn start_status_watcher<R: tauri::Runtime>(
     let novel_for_handler = novel_dir.clone();
     let watcher = RecommendedWatcher::new(
         move |result: notify::Result<Event>| {
-            let Ok(event) = result else {
-                log::warn!("[status-watcher] notify error: {result:?}");
-                return;
-            };
-            let relevant = event
-                .paths
-                .iter()
-                .any(|p| *p == status_for_handler || *p == novel_for_handler);
-            if !relevant {
-                return;
-            }
-            for p in event.paths {
-                let _ = tx_for_handler.send(p);
-            }
+            forward_relevant_notify_event(
+                result,
+                &status_for_handler,
+                &novel_for_handler,
+                &tx_for_handler,
+            );
         },
         Config::default(),
     )
@@ -251,12 +285,8 @@ pub fn start_status_watcher<R: tauri::Runtime>(
             .lock()
             .map_err(|_| "status watcher holder poisoned")?;
         let w = guard.as_mut().ok_or("status watcher not initialized")?;
-        watch_novel_dir_with(&novel_dir, |dir| {
-            w.watch(dir, RecursiveMode::NonRecursive)
-                .map_err(|e| format!("Failed to watch '{}': {e}", dir.display()))
-        })?;
-        w.watch(project, RecursiveMode::NonRecursive)
-            .map_err(|e| format!("Failed to watch '{}': {e}", project.display()))
+        watch_novel_dir_with(&novel_dir, &mut |dir| watch_dir_non_recursive(w, dir))?;
+        watch_dir_non_recursive(w, project)
     };
     watch_root_result?;
 
@@ -266,6 +296,23 @@ pub fn start_status_watcher<R: tauri::Runtime>(
         .map_err(|_| "status watcher state poisoned")?;
     *inner = Some(holder);
     Ok(())
+}
+
+/// 启动（或切换）`{project}/.novel/status.json` 监听。已存在的旧监听先停止。
+/// 启动失败仅返回 Err，由调用方决定日志降级（不阻断项目打开）。
+pub fn start_status_watcher<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    project_path: &str,
+) -> Result<(), String> {
+    let state = app
+        .try_state::<StatusWatcherState>()
+        .ok_or_else(|| "StatusWatcherState not managed".to_string())?;
+    let app_for_worker = app.clone();
+    start_status_watcher_inner(
+        &state,
+        project_path,
+        Box::new(move |payload| app_for_worker.emit(EVENT_STATUS_CHANGED, payload).ctx_str()),
+    )
 }
 
 /// 停止当前 status.json 监听（App 退出 / 关闭项目时调用）。
@@ -346,31 +393,9 @@ fn sync_status_with_meta(
     StatusSyncOutcome::Emitted
 }
 
-#[cfg(test)]
-fn sync_status_with<R, E>(
-    novel_dir: &Path,
-    status_path: &Path,
-    last_content: &mut Option<Vec<u8>>,
-    read_fn: R,
-    emit_fn: E,
-) -> StatusSyncOutcome
-where
-    R: FnOnce(&Path) -> std::io::Result<Vec<u8>>,
-    E: FnOnce(NovelStatusChangedPayload) -> Result<(), String>,
-{
-    let mut read_once = Some(read_fn);
-    let mut emit_once = Some(emit_fn);
-    sync_status_with_meta(
-        novel_dir,
-        status_path,
-        last_content,
-        &mut |p| read_once.take().expect("read_fn called once")(p).map(|bytes| (bytes, 0)),
-        &mut |payload| emit_once.take().expect("emit_fn called once")(payload),
-    )
-}
-
 /// 去抖后处理：单次打开读取 status.json 与 mtime，内容与上次已发出的一致则不 emit（防自写循环），
 /// 否则 emit `novel-status-changed` {projectId, mtime}。
+#[cfg(test)]
 fn emit_if_changed<R: tauri::Runtime>(
     app: &AppHandle<R>,
     novel_dir: &Path,
@@ -393,3 +418,7 @@ mod tests;
 #[cfg(test)]
 #[path = "status_watcher_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "status_watcher_w3c3_tests.rs"]
+mod w3c3_tests;

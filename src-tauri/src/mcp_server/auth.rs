@@ -266,6 +266,7 @@ pub fn authenticate_authorization(
 /// 串行化 token 读取/生成/轮换操作，防止并发调用各自生成不同 token 造成覆盖竞态。
 static TOKEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
 fn generate_distinct_profile_tokens_with<F>(
     forbidden: Option<&str>,
     mut gen_token: F,
@@ -273,6 +274,13 @@ fn generate_distinct_profile_tokens_with<F>(
 where
     F: FnMut() -> String,
 {
+    generate_distinct_profile_tokens_with_dyn(forbidden, &mut gen_token)
+}
+
+fn generate_distinct_profile_tokens_with_dyn(
+    forbidden: Option<&str>,
+    gen_token: &mut dyn FnMut() -> String,
+) -> Result<ProfileTokens, String> {
     let mut generated: Vec<String> = Vec::with_capacity(4);
     for _ in 0..4 {
         let mut next = None;
@@ -300,22 +308,26 @@ where
 }
 
 fn generate_distinct_profile_tokens(forbidden: Option<&str>) -> Result<ProfileTokens, String> {
-    generate_distinct_profile_tokens_with(forbidden, generate_token)
+    let mut gen_token = generate_token;
+    generate_distinct_profile_tokens_with_dyn(forbidden, &mut gen_token)
 }
 
+#[cfg(test)]
 fn ensure_profile_tokens_with<G, P, D>(
-    get: G,
-    put: P,
-    delete: D,
+    mut get: G,
+    mut put: P,
+    mut delete: D,
 ) -> Result<(ProfileTokens, bool), String>
 where
     G: FnMut(String) -> Result<Option<String>, String>,
     P: FnMut(String, String) -> Result<String, String>,
     D: FnMut(String) -> Result<bool, String>,
 {
-    ensure_profile_tokens_with_gen(get, put, delete, generate_token)
+    let mut gen_token = generate_token;
+    ensure_profile_tokens_with_gen_dyn(&mut get, &mut put, &mut delete, &mut gen_token)
 }
 
+#[cfg(test)]
 fn ensure_profile_tokens_with_gen<G, P, D, F>(
     mut get: G,
     mut put: P,
@@ -328,6 +340,15 @@ where
     D: FnMut(String) -> Result<bool, String>,
     F: FnMut() -> String,
 {
+    ensure_profile_tokens_with_gen_dyn(&mut get, &mut put, &mut delete, &mut gen_token)
+}
+
+fn ensure_profile_tokens_with_gen_dyn(
+    get: &mut dyn FnMut(String) -> Result<Option<String>, String>,
+    put: &mut dyn FnMut(String, String) -> Result<String, String>,
+    delete: &mut dyn FnMut(String) -> Result<bool, String>,
+    gen_token: &mut dyn FnMut() -> String,
+) -> Result<(ProfileTokens, bool), String> {
     let _guard = lock_recover(&TOKEN_LOCK);
     let legacy_opt = get(LEGACY_TOKEN_VAULT_KEY.to_string())?;
     let migrated_from_legacy = legacy_opt.is_some();
@@ -406,11 +427,19 @@ where
     Ok((tokens, migrated_from_legacy))
 }
 
+#[cfg(test)]
 fn rotate_profile_tokens_with<P, D>(mut put: P, mut delete: D) -> Result<ProfileTokens, String>
 where
     P: FnMut(String, String) -> Result<String, String>,
     D: FnMut(String) -> Result<bool, String>,
 {
+    rotate_profile_tokens_with_dyn(&mut put, &mut delete)
+}
+
+fn rotate_profile_tokens_with_dyn(
+    put: &mut dyn FnMut(String, String) -> Result<String, String>,
+    delete: &mut dyn FnMut(String) -> Result<bool, String>,
+) -> Result<ProfileTokens, String> {
     let _guard = lock_recover(&TOKEN_LOCK);
     let tokens = generate_distinct_profile_tokens(None)?;
     for (profile, tok) in tokens.entries() {
@@ -421,10 +450,17 @@ where
     Ok(tokens)
 }
 
+#[cfg(test)]
 fn read_profile_tokens_locked_with<G>(mut get: G) -> Result<ProfileTokenSlots, String>
 where
     G: FnMut(String) -> Result<Option<String>, String>,
 {
+    read_profile_tokens_locked_with_dyn(&mut get)
+}
+
+fn read_profile_tokens_locked_with_dyn(
+    get: &mut dyn FnMut(String) -> Result<Option<String>, String>,
+) -> Result<ProfileTokenSlots, String> {
     let _guard = lock_recover(&TOKEN_LOCK);
     let mut read_slot = |profile: ToolProfile| -> Result<Option<String>, String> {
         Ok(get(vault_key_for_profile(profile).to_string())?.filter(|s| !s.trim().is_empty()))
@@ -443,17 +479,24 @@ where
 /// 凭据库不可用时返回 `Err`——上层据此把「外部控制」降级为不可用，
 /// **不得**退化成"没有 token 也放行"。
 pub fn ensure_profile_tokens() -> Result<(ProfileTokens, bool), String> {
-    ensure_profile_tokens_with(vault_get_secret, vault_put_secret, vault_delete_secret)
+    let mut get = vault_get_secret;
+    let mut put = vault_put_secret;
+    let mut delete = vault_delete_secret;
+    let mut gen_token = generate_token;
+    ensure_profile_tokens_with_gen_dyn(&mut get, &mut put, &mut delete, &mut gen_token)
 }
 
 /// 在 `TOKEN_LOCK` 保护下读取当前 4 档 token 快照（供脱敏状态查询与轮换严格串行）。
 pub fn read_profile_tokens_locked() -> Result<ProfileTokenSlots, String> {
-    read_profile_tokens_locked_with(vault_get_secret)
+    let mut get = vault_get_secret;
+    read_profile_tokens_locked_with_dyn(&mut get)
 }
 
 /// 原子轮换全部 4 档 token：生成 4 枚全新互异值写入凭据库，旧值立即失效。
 pub fn rotate_profile_tokens() -> Result<ProfileTokens, String> {
-    rotate_profile_tokens_with(vault_put_secret, vault_delete_secret)
+    let mut put = vault_put_secret;
+    let mut delete = vault_delete_secret;
+    rotate_profile_tokens_with_dyn(&mut put, &mut delete)
 }
 
 #[cfg(test)]

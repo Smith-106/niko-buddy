@@ -202,6 +202,37 @@ impl CanonStore {
         err
     }
 
+    async fn migrate_table_add_columns(
+        db: &lancedb::Connection,
+        tname: &str,
+        cols: &[&crate::canon::types::ColumnSpec],
+    ) -> Result<bool, String> {
+        let table = db
+            .open_table(tname)
+            .execute()
+            .await
+            .ctx_fmt(format_args!("open {tname}"))?;
+        let schema = table
+            .schema()
+            .await
+            .ctx_fmt(format_args!("schema {tname}"))?;
+        let existing: std::collections::HashSet<&str> =
+            schema.fields().iter().map(|f| f.name().as_str()).collect();
+        let transforms: Vec<(String, String)> = cols
+            .iter()
+            .filter(|c| !existing.contains(c.name))
+            .map(|c| (c.name.to_string(), c.add_column_expr().to_string()))
+            .collect();
+        if transforms.is_empty() {
+            return Ok(false);
+        }
+        table
+            .add_columns(NewColumnTransform::SqlExpressions(transforms), None)
+            .await
+            .ctx_fmt(format_args!("add_columns {tname}"))?;
+        Ok(true)
+    }
+
     pub(super) async fn migrate_up_inner(
         &mut self,
         target: SchemaVersion,
@@ -244,65 +275,26 @@ impl CanonStore {
             let cols: Vec<_> = plan
                 .added_columns
                 .iter()
+                .copied()
                 .filter(|c| c.table == tname)
                 .collect();
             if cols.is_empty() {
                 continue;
             }
             if fail_step == Some(tname) {
-                return Err(Self::rollback_err(
-                    &self.db,
-                    &mutated_tables,
-                    &pre_versions,
-                    format!("injected migration failure on {tname}"),
-                )
-                .await);
+                let err = format!("injected migration failure on {tname}");
+                return Err(
+                    Self::rollback_err(&self.db, &mutated_tables, &pre_versions, err).await,
+                );
             }
-            let table = match self.db.open_table(tname).execute().await {
-                Ok(t) => t,
+            match Self::migrate_table_add_columns(&self.db, tname, &cols).await {
+                Ok(true) => mutated_tables.push(tname),
+                Ok(false) => {}
                 Err(e) => {
-                    return Err(Self::rollback_err(
-                        &self.db,
-                        &mutated_tables,
-                        &pre_versions,
-                        format!("open {tname}: {e}"),
-                    )
-                    .await);
+                    return Err(
+                        Self::rollback_err(&self.db, &mutated_tables, &pre_versions, e).await,
+                    );
                 }
-            };
-            let schema = match table.schema().await {
-                Ok(s) => s,
-                Err(e) => {
-                    return Err(Self::rollback_err(
-                        &self.db,
-                        &mutated_tables,
-                        &pre_versions,
-                        format!("schema {tname}: {e}"),
-                    )
-                    .await);
-                }
-            };
-            let existing: std::collections::HashSet<&str> =
-                schema.fields().iter().map(|f| f.name().as_str()).collect();
-            let transforms: Vec<(String, String)> = cols
-                .iter()
-                .filter(|c| !existing.contains(c.name))
-                .map(|c| (c.name.to_string(), c.add_column_expr().to_string()))
-                .collect();
-            if !transforms.is_empty() {
-                if let Err(e) = table
-                    .add_columns(NewColumnTransform::SqlExpressions(transforms), None)
-                    .await
-                {
-                    return Err(Self::rollback_err(
-                        &self.db,
-                        &mutated_tables,
-                        &pre_versions,
-                        format!("add_columns {tname}: {e}"),
-                    )
-                    .await);
-                }
-                mutated_tables.push(tname);
             }
         }
 
@@ -564,3 +556,7 @@ fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 #[path = "store_migrate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_migrate_w3c3_tests.rs"]
+mod w3c3_tests;

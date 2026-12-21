@@ -948,7 +948,8 @@ fn covers_tap_verify_stream_peek_collect_and_parse_manifest_branches() {
     let src_file = dir.join("item.txt");
     fs::write(&src_file, b"payload").unwrap();
     let zip_path = dir.join("out.zip");
-    let mut zw = ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    let mut file = fs::File::create(&zip_path).unwrap();
+    let mut zw = ZipWriter::new(DynWriteSeek(&mut file));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut total = 0u64;
     let mut map = BTreeMap::new();
@@ -1304,7 +1305,8 @@ fn backup_stage_covers_entry_limit_peek_edges_global_hashes_and_empty_project() 
     let src_file = dir.join("ten.txt");
     fs::write(&src_file, b"0123456789").expect("write 10 bytes");
     let zip_path = dir.join("lim.zip");
-    let mut zw = ZipWriter::new(fs::File::create(&zip_path).expect("create zip"));
+    let mut file = fs::File::create(&zip_path).expect("create zip");
+    let mut zw = ZipWriter::new(DynWriteSeek(&mut file));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let mut total = 0u64;
     let mut map = BTreeMap::new();

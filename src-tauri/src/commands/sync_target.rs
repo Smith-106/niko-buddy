@@ -124,24 +124,53 @@ pub const REMOTE_REVISION_PREFIX: &str = "rev-";
 ///
 /// 只保留三原语：列举、读取、写入。没有 delete —— 远端删除不在本能力语义内
 /// （冲突副本与旧版本必须可追溯，「保留两者」是默认裁决）。
-#[allow(async_fn_in_trait)]
-pub trait SyncTarget {
+pub trait SyncTarget: Sync {
     /// 列举 `path` 前缀下的对象键（相对目标根，POSIX 分隔符）。
-    async fn list(&self, path: &str) -> Result<Vec<String>, String>;
+    fn list(
+        &self,
+        path: &str,
+    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
     /// 读取单个对象的字节。
-    async fn get(&self, path: &str) -> Result<Vec<u8>, String>;
+    fn get(&self, path: &str) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
     /// 写入单个对象。
-    async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String>;
+    fn put(
+        &self,
+        path: &str,
+        bytes: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
+}
+
+type SyncBoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+trait SyncTargetDyn: Sync {
+    fn list_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<String>, String>>;
+    fn get_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<u8>, String>>;
+    fn put_dyn<'a>(
+        &'a self,
+        path: &'a str,
+        bytes: &'a [u8],
+    ) -> SyncBoxFuture<'a, Result<(), String>>;
+}
+
+impl<T: SyncTarget + Sync> SyncTargetDyn for T {
+    fn list_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(self.list(path))
+    }
+    fn get_dyn<'a>(&'a self, path: &'a str) -> SyncBoxFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(self.get(path))
+    }
+    fn put_dyn<'a>(
+        &'a self,
+        path: &'a str,
+        bytes: &'a [u8],
+    ) -> SyncBoxFuture<'a, Result<(), String>> {
+        Box::pin(self.put(path, bytes))
+    }
 }
 
 // ── 目标收敛：三传输实现 → 一个 [`ConfiguredTarget`] ──────────────────────────
 
-/// 由配置选出的传输目标（三种实现的枚举包装）。
-///
-/// 存在理由：`SyncTarget` 的 async 方法不可直接做 trait object，而调度器与命令层
-/// 都需要「按配置选一个目标，然后走既有编排」。枚举 + 转发把选型收敛到一处，
-/// 于是 `push_impl` / `pull_impl` 的调用方不再各自 `match endpoint`（此前
-/// `sync_push` / `sync_pull` 各有一份重复分派）。
+/// 由配置选出的传输目标（枚举转发把选型收敛到一处，避免各命令重复分派）。
 pub enum ConfiguredTarget {
     /// WebDAV 远端。
     WebDav(WebDavTarget),
@@ -225,7 +254,7 @@ pub async fn push_configured(
     if let ConfiguredTarget::Local(ref local_target) = target {
         assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Write)?;
     }
-    push_impl(&target, project_path, artifact_path, device_id, timestamp).await
+    push_impl_dyn(&target, project_path, artifact_path, device_id, timestamp).await
 }
 
 /// 按已启用配置拉取（命令层与调度器共用同一入口；冲突 / journal 语义零改动）。
@@ -244,14 +273,12 @@ pub async fn pull_configured(
     if let ConfiguredTarget::Local(ref local_target) = target {
         assert_local_target_scope(local_target.root(), crate::fs_scope::Access::Read)?;
     }
-    pull_impl(&target, project_path, manifest_id, device_id, timestamp).await
+    pull_impl_dyn(&target, project_path, manifest_id, device_id, timestamp).await
 }
 
 // ── 配置 / 守卫 / 版本裁决 / journal / 远端布局 / 结果 DTO ────────────────────
 
-// M3-3：决策纯支撑层已剥离至 `sync_target_decision.rs`——增量剥离先例模式：新文件 + 原文件 re-export，外部 import 面零变化。
-// 留守原文件：6 个 Tauri 命令（sync_configure/sync_test/sync_status/sync_push/sync_pull/sync_conflicts）、
-// `status_impl` / `push_impl` / `pull_impl` / `conflicts_impl` 等 IO 执行层与 `WebDavTarget` 传输实现。
+// M3-3：决策纯支撑层已剥离至 `sync_target_decision.rs`，外部 import 面零变化。
 pub use super::sync_target_decision::{
     append_item_journal, append_journal, apply_item_decisions_impl, assert_local_target_allowed,
     assert_no_secret_plaintext, assert_remote_key_allowed, batch_id_of, batches_impl, decide_pull,
@@ -264,10 +291,7 @@ pub use super::sync_target_decision::{
 #[cfg(test)]
 use super::sync_target_decision::{local_state, read_journal};
 
-// M3-3 注：`conflict_file_name` / `journal_line` 留守本文件（未随块迁移）：
-// 其唯一非单测调用者（`decide_pull` / `append_journal`）已迁入 `sync_target_decision`；
-// 若随块迁移，本文件的 `pub use` 回引将无引用并触发 `-D warnings` 下 unused_imports 硬门。
-// 两函数仍被新文件经 `super::sync_target::…` 回引，调用路径不变。
+// M3-3 注：`conflict_file_name` / `journal_line` 留守本文件避免 `-D warnings` 下 unused_imports。
 
 /// 冲突副本文件名：`.conflict-<device>-<timestamp>`。
 pub fn conflict_file_name(device_id: &str, timestamp: &str) -> Result<String, String> {
@@ -328,16 +352,7 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
     .await
 }
 
-/// 读回落盘配置（含 `github` / `local` / `schedule` 块）。
-///
-/// 为什么需要这个出口：`sync_status` 只报有效前缀（`root`），不足以让 UI 编辑
-/// GitHub 的 owner/repo/branch 或本地文件夹路径。本命令把落盘形态原样返回，
-/// 且**仍经完整校验**（非法配置不静默降级，直接报错）。
-///
-/// G2a：`endpoint == "local"` 的 payload 为 `{endpoint, root, credential_ref: "",
-/// enabled, local: {localPath}}`——`localPath` 必须是绝对路径且不含 `..`，
-/// 凭据引用必须为空串（[`validate_local_config`]）。`schedule: {intervalMinutes}`
-/// 可选，只接受 15 / 30 / 60 三档（[`validate_schedule`]）。
+/// 读回落盘配置（含 `github` / `local` / `schedule` 块），仍经完整校验。
 #[tauri::command]
 pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigFile>, String> {
     crate::panic_guard::run_guarded_async("sync_config_read", async move {
@@ -465,12 +480,20 @@ pub async fn sync_push(
     .await
 }
 
-/// [`sync_push`] 的同步实现（目标可注入，便于测试）。
-///
-/// **互斥**：入口即尝试取得该项目的同步互斥权（F-009）。推送 / 拉取共用同一把锁，
-/// 所以手动同步与后台调度不会在同一项目上并发改暂存目录 / revision 水位 / journal。
+/// [`sync_push`] 的同步实现（目标可注入；入口持项目级同步互斥锁 F-009）。
+#[cfg(test)]
 pub async fn push_impl<T: SyncTarget>(
     target: &T,
+    project_path: &Path,
+    artifact_path: &Path,
+    device_id: &str,
+    timestamp: &str,
+) -> Result<SyncPushResult, String> {
+    push_impl_dyn(target, project_path, artifact_path, device_id, timestamp).await
+}
+
+async fn push_impl_dyn(
+    target: &dyn SyncTargetDyn,
     project_path: &Path,
     artifact_path: &Path,
     device_id: &str,
@@ -541,7 +564,7 @@ pub async fn push_impl<T: SyncTarget>(
     let staging = project_path.join(format!(".sync-staging-{}", unique_run_token(timestamp)));
     let staging_init = staging.clone();
     let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&staging_init)).await;
-    let outcome = push_staged(
+    let outcome = push_staged_dyn(
         target,
         project_path,
         &staging,
@@ -558,8 +581,8 @@ pub async fn push_impl<T: SyncTarget>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn push_staged<T: SyncTarget>(
-    target: &T,
+async fn push_staged_dyn(
+    target: &dyn SyncTargetDyn,
     project_path: &Path,
     staging: &Path,
     artifact_path: &Path,
@@ -631,7 +654,7 @@ async fn push_staged<T: SyncTarget>(
         .await
         .ctx("[sync_target] read staged block task join error")??;
         total_bytes += bytes.len() as u64;
-        target.put(&key, &bytes).await?;
+        target.put_dyn(&key, &bytes).await?;
     }
     // 清单最后写（提交点）。
     let manifest_key = format!("{prefix}/{REMOTE_MANIFEST_FILE}");
@@ -642,7 +665,7 @@ async fn push_staged<T: SyncTarget>(
     })
     .await
     .ctx("[sync_target] read staged manifest task join error")??;
-    target.put(&manifest_key, &encoded).await?;
+    target.put_dyn(&manifest_key, &encoded).await?;
 
     // G2b：推送成功后回填 base 指针（`base_rev` / `base_content_hash`）与逐项 journal。
     let project_for_journal = project_path.to_path_buf();
@@ -724,9 +747,8 @@ pub async fn sync_pull(
     .await
 }
 
-/// [`sync_pull`] 的同步实现（目标可注入）。
-///
-/// **互斥**：与 [`push_impl`] 共用同一把项目级锁（F-009）。
+/// [`sync_pull`] 的同步实现（目标可注入；与 [`push_impl`] 共用项目级锁 F-009）。
+#[cfg(test)]
 pub async fn pull_impl<T: SyncTarget>(
     target: &T,
     project_path: &Path,
@@ -734,9 +756,19 @@ pub async fn pull_impl<T: SyncTarget>(
     device_id: &str,
     timestamp: &str,
 ) -> Result<SyncPullResult, String> {
+    pull_impl_dyn(target, project_path, manifest_id, device_id, timestamp).await
+}
+
+async fn pull_impl_dyn(
+    target: &dyn SyncTargetDyn,
+    project_path: &Path,
+    manifest_id: &str,
+    device_id: &str,
+    timestamp: &str,
+) -> Result<SyncPullResult, String> {
     let _guard = try_acquire_sync_run(project_path)?;
     crate::agent_gate_policy::validate_safe_single_segment(manifest_id, "manifest_id")?;
-    let keys = target.list(manifest_id).await?;
+    let keys = target.list_dyn(manifest_id).await?;
     let remote_revision = keys
         .iter()
         .filter_map(|key| parse_remote_revision(key))
@@ -747,7 +779,7 @@ pub async fn pull_impl<T: SyncTarget>(
     let prefix = remote_revision_dir(manifest_id, remote_revision);
 
     let manifest_bytes = target
-        .get(&format!("{prefix}/{REMOTE_MANIFEST_FILE}"))
+        .get_dyn(&format!("{prefix}/{REMOTE_MANIFEST_FILE}"))
         .await?;
     let manifest: archive::ArchiveManifest = serde_json::from_slice(&manifest_bytes)
         .ctx("[sync_target] remote manifest parse failed")?;
@@ -787,7 +819,7 @@ pub async fn pull_impl<T: SyncTarget>(
     let remote_staging = project_path.join(format!(".sync-pull-{}", unique_run_token(timestamp)));
     let staging_init = remote_staging.clone();
     let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&staging_init)).await;
-    let result = pull_verified(
+    let result = pull_verified_dyn(
         target,
         project_path,
         &remote_staging,
@@ -806,8 +838,8 @@ pub async fn pull_impl<T: SyncTarget>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn stage_verified_pull_blocks<T: SyncTarget>(
-    target: &T,
+async fn stage_verified_pull_blocks_dyn(
+    target: &dyn SyncTargetDyn,
     remote_staging: &Path,
     prefix: &str,
     manifest: &archive::ArchiveManifest,
@@ -822,7 +854,7 @@ async fn stage_verified_pull_blocks<T: SyncTarget>(
     for block in &manifest.blocks {
         crate::agent_gate_policy::validate_safe_single_segment(&block.hash, "block hash")?;
         let key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
-        let bytes = target.get(&key).await?;
+        let bytes = target.get_dyn(&key).await?;
         if archive::block_hash(&bytes) != block.hash {
             return Err(format!(
                 "[sync_target] remote block {} failed hash verification",
@@ -974,8 +1006,8 @@ fn commit_pull_decision(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn pull_verified<T: SyncTarget>(
-    target: &T,
+async fn pull_verified_dyn(
+    target: &dyn SyncTargetDyn,
     project_path: &Path,
     remote_staging: &Path,
     manifest_id: &str,
@@ -986,7 +1018,7 @@ async fn pull_verified<T: SyncTarget>(
     device_id: &str,
     timestamp: &str,
 ) -> Result<SyncPullResult, String> {
-    stage_verified_pull_blocks(target, remote_staging, prefix, manifest).await?;
+    stage_verified_pull_blocks_dyn(target, remote_staging, prefix, manifest).await?;
 
     // 所有网络 IO 已完成；以下决策与本地落盘全部在同步 `spawn_blocking` 内执行，
     // 持 T4 `FILE_MUTATION_LOCK` 原子写入且绝不跨 `.await`。
@@ -1148,18 +1180,7 @@ pub async fn sync_apply_per_item_decision(
 #[path = "sync_target_tests.rs"]
 mod tests;
 
-/// A-F-004 真机冒烟（**默认忽略**）：真实 HTTP WebDAV 靶端上的 推送 / 拉取 / 冲突保留。
-///
-/// ```text
-/// cd Niko Buddy
-/// node scripts/smoke-webdav-server.mjs 8792 .smoke-webdav smoke-webdav.jsonl smoke-user:smoke-pass &
-/// cd src-tauri
-/// cargo test --lib sync_target::webdav_smoke -- --ignored --nocapture
-/// ```
-///
-/// 与同文件 `tests` 模块的区别：那些用例用 `MemoryTarget` 验证**语义**；本模块用真实的
-/// [`WebDavTarget`]（真 reqwest HTTP）打本机靶端，凭据写**真实 OS 凭据库**，因此验证的是
-/// 「传输层真的在说 HTTP 且真的带上了授权头」。靶端把每个请求记进 JSONL，可事后核对。
+/// A-F-004 真机冒烟（默认忽略）：真实 HTTP WebDAV 靶端验证（`cargo test --lib sync_target::webdav_smoke -- --ignored --nocapture`）。
 #[cfg(test)]
 #[path = "sync_target_webdav_smoke_tests.rs"]
 mod webdav_smoke;
@@ -1171,3 +1192,7 @@ mod w30_coverage_tests;
 #[cfg(test)]
 #[path = "sync_target_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "sync_target_w3c3_tests.rs"]
+mod w3c3_tests;

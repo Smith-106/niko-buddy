@@ -42,11 +42,11 @@ async fn w3c2_rollback_with_err_and_upsert_helpers_cover_ok_and_err_branches() {
     let valid_ver = table.version().await.unwrap();
 
     let ok_rb_msg =
-        CanonStore::rollback_with_err(&table, valid_ver, "ctx-ok", "prefix", "boom").await;
+        CanonStore::rollback_with_err(&table, valid_ver, "ctx-ok", "prefix", &"boom").await;
     assert_eq!(ok_rb_msg, "prefix: boom");
 
     let err_rb_msg =
-        CanonStore::rollback_with_err(&table, 999_999, "ctx-err", "prefix", "boom").await;
+        CanonStore::rollback_with_err(&table, 999_999, "ctx-err", "prefix", &"boom").await;
     assert!(
         err_rb_msg.contains("prefix: boom;") && err_rb_msg.contains("ctx-err"),
         "{err_rb_msg}"

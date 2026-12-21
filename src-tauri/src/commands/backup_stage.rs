@@ -13,15 +13,15 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::err_ctx::{OptionCtxExt, ResultCtxExt};
+use crate::err_ctx::{DynWriteSeek, OptionCtxExt, ResultCtxExt};
 
-pub(crate) struct Sha256WriteTap<'a, W: Write> {
-    inner: &'a mut W,
+pub(crate) struct Sha256WriteTap<'a> {
+    inner: &'a mut dyn Write,
     hasher: Sha256,
 }
 
-impl<'a, W: Write> Sha256WriteTap<'a, W> {
-    pub(crate) fn new(inner: &'a mut W) -> Self {
+impl<'a> Sha256WriteTap<'a> {
+    pub(crate) fn new(inner: &'a mut dyn Write) -> Self {
         Self {
             inner,
             hasher: Sha256::new(),
@@ -33,7 +33,7 @@ impl<'a, W: Write> Sha256WriteTap<'a, W> {
     }
 }
 
-impl<W: Write> Write for Sha256WriteTap<'_, W> {
+impl Write for Sha256WriteTap<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let written = self.inner.write(buf)?;
         self.hasher.update(&buf[..written]);
@@ -70,8 +70,8 @@ pub(crate) fn verify_entry_sha256(
     Ok(())
 }
 
-pub(crate) fn stream_file_to_zip_bounded<W: Write + std::io::Seek>(
-    zip: &mut zip::ZipWriter<W>,
+pub(crate) fn stream_file_to_zip_bounded(
+    zip: &mut zip::ZipWriter<DynWriteSeek<'_>>,
     opts: zip::write::SimpleFileOptions,
     src_path: &Path,
     zip_name: &str,
@@ -89,8 +89,8 @@ pub(crate) fn stream_file_to_zip_bounded<W: Write + std::io::Seek>(
     )
 }
 
-pub(super) fn stream_file_to_zip_bounded_with_limit<W: Write + std::io::Seek>(
-    zip: &mut zip::ZipWriter<W>,
+pub(super) fn stream_file_to_zip_bounded_with_limit(
+    zip: &mut zip::ZipWriter<DynWriteSeek<'_>>,
     opts: zip::write::SimpleFileOptions,
     src_path: &Path,
     zip_name: &str,
@@ -997,3 +997,7 @@ mod backup_stage_coverage_tests;
 #[cfg(test)]
 #[path = "backup_stage_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "backup_stage_w3c3_tests.rs"]
+mod w3c3_tests;
