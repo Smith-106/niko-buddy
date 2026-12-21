@@ -76,7 +76,10 @@ fn w3c3_validate_clean_abs_path_and_ancestor_checks() {
     fs::write(&blocker, b"x").unwrap();
     let err = assert_no_symlink_in_path_ancestors(&blocker.join("child"))
         .expect_err("file ancestor must fail");
-    assert!(err.contains("not a directory"), "{err}");
+    assert!(
+        err.to_ascii_lowercase().contains("not a directory"),
+        "{err}"
+    );
 }
 
 #[test]

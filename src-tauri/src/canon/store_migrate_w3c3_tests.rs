@@ -88,10 +88,12 @@ async fn w3c3_migrate_v3_to_v4_skips_empty_cols_and_handles_missing_table_and_me
 async fn w3c3_unix_readonly_table_dir_triggers_add_columns_and_compact_errors() {
     use std::os::unix::fs::PermissionsExt;
 
-    struct RestorePerms(std::path::PathBuf, u32);
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
     impl Drop for RestorePerms {
         fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+            for (p, mode) in self.0.drain(..).rev() {
+                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode));
+            }
         }
     }
 
@@ -117,13 +119,36 @@ async fn w3c3_unix_readonly_table_dir_triggers_add_columns_and_compact_errors() 
         .await
         .unwrap();
 
-    // Probe write restriction: skip cleanly if running with root privileges.
+    // Probe write restriction on table dir and subdirs (`_versions`/`data`/`_transactions`);
+    // skip cleanly if running with root privileges or if filesystem ignores chmod.
     let ent_dir =
         std::path::PathBuf::from(db_path(&pp)).join(format!("{CANON_TABLE_ENTITIES}.lance"));
+    let mut saved = Vec::new();
     let orig = std::fs::metadata(&ent_dir).unwrap().permissions().mode();
-    let _guard = RestorePerms(ent_dir.clone(), orig);
+    saved.push((ent_dir.clone(), orig));
+    let mut targets = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&ent_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let m = std::fs::metadata(&p).unwrap().permissions().mode();
+                saved.push((p.clone(), m));
+                targets.push(p);
+            }
+        }
+    }
+    let _guard = RestorePerms(saved);
+    for p in &targets {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
     std::fs::set_permissions(&ent_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let probe = ent_dir.join(".w3c3_probe");
+    let versions_dir = ent_dir.join("_versions");
+    let probe_dir = if versions_dir.is_dir() {
+        &versions_dir
+    } else {
+        &ent_dir
+    };
+    let probe = probe_dir.join(".w3c3_probe");
     if std::fs::write(&probe, b"x").is_ok() {
         let _ = std::fs::remove_file(&probe);
         drop(_guard);

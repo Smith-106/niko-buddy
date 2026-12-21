@@ -141,7 +141,10 @@ fn w3c3_unix_merge_legacy_rejects_symlinks_and_file_parent_blocker() {
     fs::write(proj3.join("QM/sub"), b"blocker").expect("write blocker");
     let err = merge_legacy_into_target(&proj3, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec)
         .expect_err("file parent blocker must fail");
-    assert!(err.contains("不是目录"), "{err}");
+    assert!(
+        err.contains("不是目录") || err.contains("Not a directory"),
+        "{err}"
+    );
 }
 
 #[cfg(unix)]

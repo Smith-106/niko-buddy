@@ -397,6 +397,10 @@ fn w3c3_import_backup_rejects_corrupt_missing_manifest_and_unverified_legacy() {
 fn w3c3_unix_symlink_guards_in_backup_helpers() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
     let dir = DirGuard::new("unix-sym");
     let outside = dir.0.join("outside");
     let target = dir.0.join("target");
