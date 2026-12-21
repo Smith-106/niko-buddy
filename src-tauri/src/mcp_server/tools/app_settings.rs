@@ -36,9 +36,13 @@ impl crate::mcp_server::registry::McpTool for AppStatusTool {
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
             let scope = ctx.caller_scope;
+            #[cfg(debug_assertions)]
+            let mode = "dev";
+            #[cfg(not(debug_assertions))]
+            let mode = "production";
             Ok(json!({
                 "version": SERVER_VERSION,
-                "mode": if cfg!(debug_assertions) { "dev" } else { "production" },
+                "mode": mode,
                 "listen": format!("127.0.0.1:{}", ctx.port),
                 // 只读档 = 没有任何写能力；其余档虽非只读，也不等于有直写正文
                 // 权限（那仍是 `full` 的逐会话授权），故同时回 `scope` 让人看清。

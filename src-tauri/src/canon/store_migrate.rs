@@ -192,6 +192,16 @@ impl CanonStore {
         }
     }
 
+    async fn rollback_err(
+        db: &lancedb::Connection,
+        mutated_tables: &[&str],
+        pre_versions: &HashMap<String, u64>,
+        err: String,
+    ) -> String {
+        Self::rollback_tables_best_effort(db, mutated_tables, pre_versions).await;
+        err
+    }
+
     pub(super) async fn migrate_up_inner(
         &mut self,
         target: SchemaVersion,
@@ -240,23 +250,36 @@ impl CanonStore {
                 continue;
             }
             if fail_step == Some(tname) {
-                Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions).await;
-                return Err(format!("injected migration failure on {tname}"));
+                return Err(Self::rollback_err(
+                    &self.db,
+                    &mutated_tables,
+                    &pre_versions,
+                    format!("injected migration failure on {tname}"),
+                )
+                .await);
             }
             let table = match self.db.open_table(tname).execute().await {
                 Ok(t) => t,
                 Err(e) => {
-                    Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions)
-                        .await;
-                    return Err(format!("open {tname}: {e}"));
+                    return Err(Self::rollback_err(
+                        &self.db,
+                        &mutated_tables,
+                        &pre_versions,
+                        format!("open {tname}: {e}"),
+                    )
+                    .await);
                 }
             };
             let schema = match table.schema().await {
                 Ok(s) => s,
                 Err(e) => {
-                    Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions)
-                        .await;
-                    return Err(format!("schema {tname}: {e}"));
+                    return Err(Self::rollback_err(
+                        &self.db,
+                        &mutated_tables,
+                        &pre_versions,
+                        format!("schema {tname}: {e}"),
+                    )
+                    .await);
                 }
             };
             let existing: std::collections::HashSet<&str> =
@@ -271,26 +294,35 @@ impl CanonStore {
                     .add_columns(NewColumnTransform::SqlExpressions(transforms), None)
                     .await
                 {
-                    Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions)
-                        .await;
-                    return Err(format!("add_columns {tname}: {e}"));
+                    return Err(Self::rollback_err(
+                        &self.db,
+                        &mutated_tables,
+                        &pre_versions,
+                        format!("add_columns {tname}: {e}"),
+                    )
+                    .await);
                 }
                 mutated_tables.push(tname);
             }
         }
 
         if fail_step == Some(CANON_TABLE_META) {
-            Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions).await;
-            return Err("injected save_manifest failure".to_string());
+            return Err(Self::rollback_err(
+                &self.db,
+                &mutated_tables,
+                &pre_versions,
+                "injected save_manifest failure".to_string(),
+            )
+            .await);
         }
 
         // 4) 先落盘新 manifest，成功后再更新内存 self.manifest；失败则逆序回滚全部已改表
         let mut next_manifest = self.manifest.clone();
         next_manifest.apply_plan(&plan);
         if let Err(e) = Self::save_manifest(&self.db, &next_manifest).await {
-            Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions).await;
+            let err = Self::rollback_err(&self.db, &mutated_tables, &pre_versions, e).await;
             super::store::invalidate_canon_store_cache(&self.project_path);
-            return Err(e);
+            return Err(err);
         }
         self.manifest = next_manifest;
         super::store::invalidate_canon_store_cache(&self.project_path);

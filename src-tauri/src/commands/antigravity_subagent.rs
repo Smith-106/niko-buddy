@@ -1034,3 +1034,7 @@ pub async fn antigravity_subagent_cancel(
 #[cfg(test)]
 #[path = "antigravity_subagent_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "antigravity_subagent_w3c2_tests.rs"]
+mod w3c2_tests;

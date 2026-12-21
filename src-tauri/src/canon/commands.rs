@@ -945,3 +945,7 @@ pub async fn canon_rerank_local(
 #[cfg(test)]
 #[path = "commands_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "commands_w3c2_tests.rs"]
+mod w3c2_tests;

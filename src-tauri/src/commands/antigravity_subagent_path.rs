@@ -53,11 +53,10 @@ fn path_segment_keys(path: &Path) -> Option<Vec<PathSegKey>> {
         match component {
             Component::Prefix(prefix) => {
                 let raw = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                let normalized = if cfg!(windows) {
-                    raw.to_lowercase()
-                } else {
-                    raw
-                };
+                #[cfg(windows)]
+                let normalized = raw.to_lowercase();
+                #[cfg(not(windows))]
+                let normalized = raw;
                 keys.push(PathSegKey::Prefix(normalized));
             }
             Component::RootDir => keys.push(PathSegKey::Root),
@@ -65,11 +64,10 @@ fn path_segment_keys(path: &Path) -> Option<Vec<PathSegKey>> {
             Component::ParentDir => return None,
             Component::Normal(seg) => {
                 let raw = seg.to_string_lossy();
-                let normalized = if cfg!(windows) {
-                    raw.to_lowercase()
-                } else {
-                    raw.into_owned()
-                };
+                #[cfg(windows)]
+                let normalized = raw.to_lowercase();
+                #[cfg(not(windows))]
+                let normalized = raw.into_owned();
                 keys.push(PathSegKey::Normal(normalized));
             }
         }

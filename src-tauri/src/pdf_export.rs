@@ -920,3 +920,7 @@ pub mod api {
 #[cfg(test)]
 #[path = "pdf_export_tests.rs"]
 mod pdf_export_tests;
+
+#[cfg(test)]
+#[path = "pdf_export_w3c2_tests.rs"]
+mod w3c2_tests;

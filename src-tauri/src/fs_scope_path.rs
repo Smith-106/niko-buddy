@@ -63,11 +63,10 @@ pub(crate) fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, ()
                     return Err(());
                 }
                 let raw_prefix = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                let normalized = if cfg!(windows) {
-                    raw_prefix.to_lowercase()
-                } else {
-                    raw_prefix
-                };
+                #[cfg(windows)]
+                let normalized = raw_prefix.to_lowercase();
+                #[cfg(not(windows))]
+                let normalized = raw_prefix;
                 out.push(NormComponent::Prefix(normalized));
             }
             Component::RootDir => out.push(NormComponent::Root),
@@ -75,14 +74,14 @@ pub(crate) fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, ()
             Component::ParentDir => return Err(()),
             Component::Normal(seg) => {
                 let text = seg.to_string_lossy();
-                if cfg!(windows) && text.contains(':') {
+                #[cfg(windows)]
+                if text.contains(':') {
                     return Err(());
                 }
-                let normalized = if cfg!(windows) {
-                    text.to_lowercase()
-                } else {
-                    text.into_owned()
-                };
+                #[cfg(windows)]
+                let normalized = text.to_lowercase();
+                #[cfg(not(windows))]
+                let normalized = text.into_owned();
                 out.push(NormComponent::Normal(normalized));
             }
         }

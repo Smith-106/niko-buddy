@@ -637,3 +637,7 @@ pub(super) fn is_windows_transient_delete_error(err: &std::io::Error) -> bool {
 #[cfg(test)]
 #[path = "fs_transfer_tests.rs"]
 mod fs_transfer_coverage_tests;
+
+#[cfg(test)]
+#[path = "fs_transfer_w3c2_tests.rs"]
+mod w3c2_tests;

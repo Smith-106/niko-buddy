@@ -318,11 +318,10 @@ static PENDING_QUEUE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
 
 fn pending_queue_lock(project_path: &str) -> Arc<Mutex<()>> {
     let path = reconcile_pending_path(project_path);
-    let key = if cfg!(windows) {
-        path.to_lowercase()
-    } else {
-        path
-    };
+    #[cfg(windows)]
+    let key = path.to_lowercase();
+    #[cfg(not(windows))]
+    let key = path;
     let mut locks = lock_recover(&PENDING_QUEUE_LOCKS);
     Arc::clone(locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }

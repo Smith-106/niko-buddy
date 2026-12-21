@@ -834,3 +834,7 @@ outline_type: master-outline | volume-outline | chapter-outline
 #[cfg(test)]
 #[path = "project_tests.rs"]
 mod project_tests;
+
+#[cfg(test)]
+#[path = "project_w3c2_tests.rs"]
+mod w3c2_tests;

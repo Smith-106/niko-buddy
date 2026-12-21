@@ -993,3 +993,7 @@ pub(crate) fn commit_staged_entries_with_journal(
 #[cfg(test)]
 #[path = "backup_stage_tests.rs"]
 mod backup_stage_coverage_tests;
+
+#[cfg(test)]
+#[path = "backup_stage_w3c2_tests.rs"]
+mod w3c2_tests;

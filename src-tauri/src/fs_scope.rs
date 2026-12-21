@@ -211,9 +211,12 @@ fn normalize_scope_entry(entry: &Path) -> Option<Vec<NormComponent>> {
 }
 
 fn cleaned_segment(seg: &str) -> &str {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         seg.trim_end_matches(['.', ' '])
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         seg
     }
 }
@@ -1131,3 +1134,7 @@ pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), St
 #[cfg(test)]
 #[path = "fs_scope_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fs_scope_w3c2_tests.rs"]
+mod w3c2_tests;

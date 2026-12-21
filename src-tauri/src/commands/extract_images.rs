@@ -1005,3 +1005,7 @@ pub async fn extract_and_save_office_images_cmd<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "extract_images_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "extract_images_w3c2_tests.rs"]
+mod w3c2_tests;

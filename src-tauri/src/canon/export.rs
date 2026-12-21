@@ -188,16 +188,16 @@ fn copy_and_hash_buffered<W: Write>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_entries_and_manifest<R: tauri::Runtime>(
+fn pack_entries_and_manifest_into<R: tauri::Runtime, W: Write + std::io::Seek>(
     app: Option<&AppHandle<R>>,
     operation: &str,
     project_name: &str,
     roots: &ComponentRoots,
     entries: &[(String, PathBuf)],
-    file: fs::File,
+    writer: W,
     passphrase: Option<&str>,
     cancel: Option<&AtomicBool>,
-) -> Result<u64, String> {
+) -> Result<(u64, W), String> {
     if entries.len() > crate::commands::backup::MAX_BACKUP_ENTRIES {
         return Err(format!(
             "安全拦截：备份导出条目数 {} 超过安全上限 {}",
@@ -205,7 +205,7 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
             crate::commands::backup::MAX_BACKUP_ENTRIES
         ));
     }
-    let mut zip = ZipWriter::new(std::io::BufWriter::with_capacity(256 * 1024, file));
+    let mut zip = ZipWriter::new(writer);
 
     // 有口令 → 所有条目 AES-256；无口令 → Deflated 明文。
     let pass_owned: Option<String> = passphrase.map(str::to_string);
@@ -282,11 +282,32 @@ fn pack_entries_and_manifest<R: tauri::Runtime>(
         .ctx("写入 manifest 失败")?;
     zip.write_all(manifest_json.as_bytes())
         .ctx("写入 manifest 失败")?;
-    let raw_file = zip
-        .finish()
-        .ctx("完成 zip 写入失败")?
-        .into_inner()
-        .map_err(flush_zip_err)?;
+    let finished = zip.finish().ctx("完成 zip 写入失败")?;
+    Ok((packed, finished))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_entries_and_manifest<R: tauri::Runtime>(
+    app: Option<&AppHandle<R>>,
+    operation: &str,
+    project_name: &str,
+    roots: &ComponentRoots,
+    entries: &[(String, PathBuf)],
+    file: fs::File,
+    passphrase: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Result<u64, String> {
+    let (packed, buf_writer) = pack_entries_and_manifest_into(
+        app,
+        operation,
+        project_name,
+        roots,
+        entries,
+        std::io::BufWriter::with_capacity(256 * 1024, file),
+        passphrase,
+        cancel,
+    )?;
+    let raw_file = buf_writer.into_inner().map_err(flush_zip_err)?;
     raw_file.sync_all().ctx("同步备份文件到磁盘失败")?;
     Ok(packed)
 }
@@ -840,7 +861,7 @@ fn restore_project_impl_with_app<R: tauri::Runtime>(
         &backups_root,
         &stamp,
         &mut warnings,
-        |from: &Path, to: &Path| fs::rename(from, to),
+        &mut |from: &Path, to: &Path| fs::rename(from, to),
     );
 
     // ── 4. 清理 staging ──
@@ -1169,3 +1190,7 @@ pub async fn canon_auto_backup<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "export_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "export_w3c2_tests.rs"]
+mod w3c2_tests;

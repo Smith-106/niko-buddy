@@ -19,7 +19,7 @@
 //!   authority on which chapters are `final`; this command trusts the caller's
 //!   selection.
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Seek, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -180,6 +180,19 @@ const STYLES_XML: &str = concat!(
     r#"</w:styles>"#,
     "\n"
 );
+
+fn write_zip_entry<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    name: &str,
+    opts: SimpleFileOptions,
+    payload: &[u8],
+) -> Result<(), String> {
+    zip.start_file(name, opts)
+        .ctx_quoted("failed to pack docx entry", name)?;
+    zip.write_all(payload)
+        .ctx_quoted("failed to write docx entry", name)?;
+    Ok(())
+}
 
 #[inline]
 fn is_valid_xml10_char(ch: char) -> bool {
@@ -346,30 +359,30 @@ impl OoxmlDocument {
         xml
     }
 
-    fn pack_to_bytes(&self) -> Result<Vec<u8>, String> {
+    fn pack_into<W: Write + Seek>(&self, writer: W) -> Result<(), String> {
         let document_xml = self.render_document_xml();
-        let mut cursor = Cursor::new(Vec::new());
-        {
-            let mut zip = ZipWriter::new(&mut cursor);
-            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut zip = ZipWriter::new(writer);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-            let entries: [(&str, &[u8]); 5] = [
-                ("[Content_Types].xml", CONTENT_TYPES_XML.as_bytes()),
-                ("_rels/.rels", ROOT_RELS_XML.as_bytes()),
-                ("word/document.xml", document_xml.as_bytes()),
-                ("word/styles.xml", STYLES_XML.as_bytes()),
-                ("word/_rels/document.xml.rels", DOCUMENT_RELS_XML.as_bytes()),
-            ];
+        let entries: [(&str, &[u8]); 5] = [
+            ("[Content_Types].xml", CONTENT_TYPES_XML.as_bytes()),
+            ("_rels/.rels", ROOT_RELS_XML.as_bytes()),
+            ("word/document.xml", document_xml.as_bytes()),
+            ("word/styles.xml", STYLES_XML.as_bytes()),
+            ("word/_rels/document.xml.rels", DOCUMENT_RELS_XML.as_bytes()),
+        ];
 
-            for (name, payload) in entries {
-                zip.start_file(name, opts)
-                    .ctx_quoted("failed to pack docx entry", name)?;
-                zip.write_all(payload)
-                    .ctx_quoted("failed to write docx entry", name)?;
-            }
-
-            zip.finish().ctx("failed to finalize docx zip")?;
+        for (name, payload) in entries {
+            write_zip_entry(&mut zip, name, opts, payload)?;
         }
+
+        zip.finish().ctx("failed to finalize docx zip")?;
+        Ok(())
+    }
+
+    fn pack_to_bytes(&self) -> Result<Vec<u8>, String> {
+        let mut cursor = Cursor::new(Vec::new());
+        self.pack_into(&mut cursor)?;
         Ok(cursor.into_inner())
     }
 }
@@ -854,3 +867,7 @@ mod tests {
 #[cfg(test)]
 #[path = "docx_export_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "docx_export_w3c2_tests.rs"]
+mod w3c2_tests;

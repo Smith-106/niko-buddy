@@ -101,11 +101,10 @@ fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, String> {
                     _ => {}
                 }
                 let raw_prefix = prefix.as_os_str().to_string_lossy().replace('\\', "/");
-                let normalized = if cfg!(windows) {
-                    raw_prefix.to_lowercase()
-                } else {
-                    raw_prefix
-                };
+                #[cfg(windows)]
+                let normalized = raw_prefix.to_lowercase();
+                #[cfg(not(windows))]
+                let normalized = raw_prefix;
                 out.push(NormComponent::Prefix(normalized));
             }
             Component::RootDir => out.push(NormComponent::Root),
@@ -118,11 +117,10 @@ fn normalize_components(path: &Path) -> Result<Vec<NormComponent>, String> {
             }
             Component::Normal(seg) => {
                 let text = seg.to_string_lossy();
-                let normalized = if cfg!(windows) {
-                    text.to_lowercase()
-                } else {
-                    text.into_owned()
-                };
+                #[cfg(windows)]
+                let normalized = text.to_lowercase();
+                #[cfg(not(windows))]
+                let normalized = text.into_owned();
                 out.push(NormComponent::Normal(normalized));
             }
         }
@@ -984,3 +982,7 @@ pub(crate) fn paths_refer_to_same_project(a: &str, b: &str) -> bool {
 #[cfg(test)]
 #[path = "trusted_workspaces_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "trusted_workspaces_w3c2_tests.rs"]
+mod w3c2_tests;

@@ -991,3 +991,7 @@ pub(crate) async fn recall_canon_vectors(
 #[cfg(test)]
 #[path = "backfill_tests.rs"]
 mod backfill_tests;
+
+#[cfg(test)]
+#[path = "backfill_w3c2_tests.rs"]
+mod w3c2_tests;

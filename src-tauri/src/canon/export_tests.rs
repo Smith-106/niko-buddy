@@ -833,7 +833,7 @@ fn replace_staged_components_rolls_back_in_reverse_and_reports_rollback_failure(
         &backups,
         "s1",
         &mut warnings,
-        |from: &Path, to: &Path| {
+        &mut |from: &Path, to: &Path| {
             rename_log.push((from.to_path_buf(), to.to_path_buf()));
             if from == lancedb_target.as_path() {
                 return Err(std::io::Error::new(
@@ -892,7 +892,7 @@ fn replace_staged_components_rolls_back_in_reverse_and_reports_rollback_failure(
         &backups2,
         "s2",
         &mut warnings2,
-        |from: &Path, to: &Path| {
+        &mut |from: &Path, to: &Path| {
             if from == lancedb_target2.as_path() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -1104,7 +1104,7 @@ fn restore_empty_drafts_directory_succeeds_and_clears_target_drafts() {
         &project.join("backups"),
         "missing-status",
         &mut guard_warnings,
-        |from: &Path, to: &Path| {
+        &mut |from: &Path, to: &Path| {
             rename_called = true;
             fs::rename(from, to)
         },
@@ -1687,7 +1687,7 @@ fn ancestor_symlink_or_junction_is_blocked_in_component_roots_restore_and_export
         &proj_novel_link.join("backups"),
         "sym",
         &mut warn,
-        |from: &Path, to: &Path| {
+        &mut |from: &Path, to: &Path| {
             rename_called = true;
             fs::rename(from, to)
         },
@@ -1841,7 +1841,7 @@ fn root_docs_whitelist_and_per_file_reverse_rollback() {
         &backups,
         "rd1",
         &mut warnings,
-        |from: &Path, to: &Path| {
+        &mut |from: &Path, to: &Path| {
             if from == soul_target.as_path() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,

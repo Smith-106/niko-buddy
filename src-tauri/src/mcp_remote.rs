@@ -1194,3 +1194,7 @@ pub mod api {
 #[cfg(test)]
 #[path = "mcp_remote_tests.rs"]
 mod mcp;
+
+#[cfg(test)]
+#[path = "mcp_remote_w3c2_tests.rs"]
+mod w3c2_tests;

@@ -161,7 +161,15 @@ pub(crate) fn strip_path_under_root(root: &Path, target: &Path) -> Option<PathBu
 
 /// 判断（非项目/非临时目录）独立路径上某段目录在当前平台上是否属于可安全跨越的 OS 系统根符号链接。
 pub(crate) fn is_os_canonical_system_symlink(path: &Path) -> bool {
-    cfg!(target_os = "macos") && matches!(path.to_str(), Some("/tmp" | "/var" | "/etc"))
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/tmp" | "/var" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// 从路径起始组件逐段检查所有已存在前缀，禁止经任何符号链接或 Windows 名称代理重解析点穿透。
@@ -999,3 +1007,7 @@ pub(crate) fn effective_decision(
 #[cfg(test)]
 #[path = "agent_gate_policy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "agent_gate_policy_w3c2_tests.rs"]
+mod w3c2_tests;

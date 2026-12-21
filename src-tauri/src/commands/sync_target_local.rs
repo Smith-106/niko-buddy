@@ -388,3 +388,7 @@ pub(crate) async fn local_test(
         message,
     })
 }
+
+#[cfg(test)]
+#[path = "sync_target_local_w3c2_tests.rs"]
+mod w3c2_tests;

@@ -309,6 +309,17 @@ fn has_expected_tables(conn: &Connection) -> bool {
     .unwrap_or(false)
 }
 
+fn exec_cached_sql<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    ctx_label: &str,
+) -> Result<(), String> {
+    let mut stmt = conn.prepare_cached(sql).ctx(ctx_label)?;
+    stmt.execute(params).ctx(ctx_label)?;
+    Ok(())
+}
+
 fn delete_doc_in_tx(conn: &Connection, rel_path: &str) -> Result<bool, String> {
     let existing: Option<(i64, Option<String>, Option<String>)> = {
         let mut stmt = conn
@@ -330,27 +341,26 @@ fn delete_doc_in_tx(conn: &Connection, rel_path: &str) -> Result<bool, String> {
         return Ok(false);
     };
     if let (Some(tt), Some(ct)) = (title_tok, content_tok) {
-        let mut stmt = conn
-            .prepare_cached(
-                "INSERT INTO wiki_docs_fts(wiki_docs_fts, rowid, title_tokens, content_tokens)
-                 VALUES('delete', ?1, ?2, ?3)",
-            )
-            .ctx("FTS5 删除旧索引项失败")?;
-        stmt.execute(params![doc_id, tt, ct])
-            .ctx("FTS5 删除旧索引项失败")?;
+        exec_cached_sql(
+            conn,
+            "INSERT INTO wiki_docs_fts(wiki_docs_fts, rowid, title_tokens, content_tokens)
+             VALUES('delete', ?1, ?2, ?3)",
+            params![doc_id, tt, ct],
+            "FTS5 删除旧索引项失败",
+        )?;
     }
-    {
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM wiki_docs_tokens WHERE rowid_id = ?1")
-            .ctx("删除分词表记录失败")?;
-        stmt.execute(params![doc_id]).ctx("删除分词表记录失败")?;
-    }
-    {
-        let mut stmt = conn
-            .prepare_cached("DELETE FROM wiki_docs WHERE id = ?1")
-            .ctx("删除文档记录失败")?;
-        stmt.execute(params![doc_id]).ctx("删除文档记录失败")?;
-    }
+    exec_cached_sql(
+        conn,
+        "DELETE FROM wiki_docs_tokens WHERE rowid_id = ?1",
+        params![doc_id],
+        "删除分词表记录失败",
+    )?;
+    exec_cached_sql(
+        conn,
+        "DELETE FROM wiki_docs WHERE id = ?1",
+        params![doc_id],
+        "删除文档记录失败",
+    )?;
     Ok(true)
 }
 
@@ -365,38 +375,29 @@ fn insert_doc_fresh_in_tx(
     let title_tok = tokenize_fts_cjk(title);
     let content_tok = tokenize_fts_cjk(content);
 
-    {
-        let mut stmt = conn
-            .prepare_cached(
-                "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5)",
-            )
-            .ctx("写入 wiki_docs 失败")?;
-        stmt.execute(params![rel_path, virtual_path, title, content, updated_at])
-            .ctx("写入 wiki_docs 失败")?;
-    }
+    exec_cached_sql(
+        conn,
+        "INSERT INTO wiki_docs(rel_path, virtual_path, title, content, updated_at)
+         VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![rel_path, virtual_path, title, content, updated_at],
+        "写入 wiki_docs 失败",
+    )?;
     let doc_id = conn.last_insert_rowid();
 
-    {
-        let mut stmt = conn
-            .prepare_cached(
-                "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens)
-                 VALUES(?1, ?2, ?3)",
-            )
-            .ctx("写入 wiki_docs_tokens 失败")?;
-        stmt.execute(params![doc_id, title_tok, content_tok])
-            .ctx("写入 wiki_docs_tokens 失败")?;
-    }
-    {
-        let mut stmt = conn
-            .prepare_cached(
-                "INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens)
-                 VALUES(?1, ?2, ?3)",
-            )
-            .ctx("写入 wiki_docs_fts 失败")?;
-        stmt.execute(params![doc_id, title_tok, content_tok])
-            .ctx("写入 wiki_docs_fts 失败")?;
-    }
+    exec_cached_sql(
+        conn,
+        "INSERT INTO wiki_docs_tokens(rowid_id, title_tokens, content_tokens)
+         VALUES(?1, ?2, ?3)",
+        params![doc_id, title_tok, content_tok],
+        "写入 wiki_docs_tokens 失败",
+    )?;
+    exec_cached_sql(
+        conn,
+        "INSERT INTO wiki_docs_fts(rowid, title_tokens, content_tokens)
+         VALUES(?1, ?2, ?3)",
+        params![doc_id, title_tok, content_tok],
+        "写入 wiki_docs_fts 失败",
+    )?;
     Ok(())
 }
 
@@ -1053,3 +1054,7 @@ pub async fn wiki_fts_stats(project_path: String) -> Result<WikiFtsStats, String
 #[cfg(test)]
 #[path = "wiki_fts_tests.rs"]
 mod wiki_fts_tests;
+
+#[cfg(test)]
+#[path = "wiki_fts_w3c2_tests.rs"]
+mod w3c2_tests;

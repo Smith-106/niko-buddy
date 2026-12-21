@@ -538,3 +538,7 @@ pub fn write_sanitized_global_entries_with_hashes<W: Write + std::io::Seek>(
 #[cfg(test)]
 #[path = "backup_sanitize_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "backup_sanitize_w3c2_tests.rs"]
+mod w3c2_tests;

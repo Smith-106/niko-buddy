@@ -1056,3 +1056,7 @@ pub async fn claude_cli_terminate(
 #[cfg(test)]
 #[path = "claude_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "claude_cli_w3c2_tests.rs"]
+mod w3c2_tests;

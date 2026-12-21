@@ -337,3 +337,80 @@ fn ipc_export_novel_epub_succeeds_and_enforces_scope_and_app_lock() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+struct FailingWriter {
+    inner: Cursor<Vec<u8>>,
+    writes: usize,
+    fail_at: usize,
+    failed: bool,
+}
+
+impl FailingWriter {
+    fn new(fail_at: usize) -> Self {
+        Self {
+            inner: Cursor::new(Vec::new()),
+            writes: 0,
+            fail_at,
+            failed: false,
+        }
+    }
+}
+
+impl Write for FailingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let idx = self.writes;
+        self.writes += 1;
+        if self.failed || idx >= self.fail_at {
+            self.failed = true;
+            return Err(std::io::Error::other(format!(
+                "injected write failure {idx}"
+            )));
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other("injected flush fail"));
+        }
+        self.inner.flush()
+    }
+}
+
+impl Seek for FailingWriter {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        if self.failed {
+            return Err(std::io::Error::other("injected seek fail"));
+        }
+        self.inner.seek(pos)
+    }
+}
+
+#[test]
+fn build_epub_zip_into_propagates_every_write_failure() {
+    let chapters = chapters_fixture();
+    let meta = EpubMeta {
+        title: Some("测试".to_string()),
+        author: Some("作者".to_string()),
+        language: Some("zh-CN".to_string()),
+        identifier: Some("urn:uuid:w3c2-fail".to_string()),
+    };
+
+    let mut saw_err = false;
+    let mut succeeded = false;
+    for fail_at in 0..128 {
+        let mut w = FailingWriter::new(fail_at);
+        match build_epub_zip_into(&mut w, &chapters, &meta, None) {
+            Err(err) => {
+                saw_err = true;
+                assert!(err.contains("EPUB 导出失败"), "unexpected err: {err}");
+            }
+            Ok(()) => {
+                succeeded = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_err, "expected at least one injected failure");
+    assert!(succeeded, "expected large fail_at to succeed");
+}

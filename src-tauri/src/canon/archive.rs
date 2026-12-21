@@ -214,6 +214,15 @@ pub fn validate_manifest(manifest: &ArchiveManifest) -> Result<(), String> {
     Ok(())
 }
 
+fn write_file_synced(path: &Path, bytes: &[u8], label: &str) -> Result<(), String> {
+    let mut out = fs::File::create(path).ctx(&format!("[archive] create {label} failed"))?;
+    out.write_all(bytes)
+        .ctx(&format!("[archive] write {label} failed"))?;
+    out.sync_all()
+        .ctx(&format!("[archive] sync {label} failed"))?;
+    Ok(())
+}
+
 fn block_path(dest: &Path, hash: &str) -> PathBuf {
     dest.join(ARCHIVE_BLOCKS_DIR).join(hash)
 }
@@ -254,22 +263,17 @@ pub fn pack_blocks(root: &Path, manifest: &ArchiveManifest, dest: &Path) -> Resu
             root.display()
         ))?;
         let bytes = fs::read(source).ctx(&format!("[archive] read {} failed", source.display()))?;
-        let mut out = fs::File::create(&target)
-            .ctx(&format!("[archive] create {} failed", target.display()))?;
-        out.write_all(&bytes)
-            .ctx(&format!("[archive] write {} failed", target.display()))?;
-        out.sync_all()
-            .ctx(&format!("[archive] sync {} failed", target.display()))?;
+        write_file_synced(&target, &bytes, &target.display().to_string())?;
     }
 
     // manifest 最后写（commit point）。
     let encoded =
         serde_json::to_string_pretty(manifest).ctx("[archive] serialize manifest failed")?;
-    let mut sink = fs::File::create(dest.join(ARCHIVE_MANIFEST_FILE))
-        .ctx("[archive] create manifest failed")?;
-    sink.write_all(encoded.as_bytes())
-        .ctx("[archive] write manifest failed")?;
-    sink.sync_all().ctx("[archive] sync manifest failed")?;
+    write_file_synced(
+        &dest.join(ARCHIVE_MANIFEST_FILE),
+        encoded.as_bytes(),
+        "manifest",
+    )?;
     Ok(())
 }
 

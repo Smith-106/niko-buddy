@@ -1167,3 +1167,7 @@ mod webdav_smoke;
 #[cfg(test)]
 #[path = "sync_target_w30_coverage_tests.rs"]
 mod w30_coverage_tests;
+
+#[cfg(test)]
+#[path = "sync_target_w3c2_tests.rs"]
+mod w3c2_tests;

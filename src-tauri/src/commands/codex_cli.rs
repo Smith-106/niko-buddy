@@ -686,3 +686,7 @@ pub async fn codex_cli_kill(
 #[cfg(test)]
 #[path = "codex_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "codex_cli_w3c2_tests.rs"]
+mod w3c2_tests;

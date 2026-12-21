@@ -620,18 +620,28 @@ pub fn do_list_directory_with_depth(
         if !meta.is_dir() {
             return Err(format!("Path is not a directory: '{}'", path));
         }
-        let depth_limit = max_depth.unwrap_or(30).clamp(1, 30);
-        let mut remaining = MAX_TREE_NODES;
-        let mut truncated = false;
-        let nodes = build_tree(&p, 0, depth_limit, &mut remaining, &mut truncated)?;
-        if truncated {
-            log::warn!(
-                "[fs::list_directory] directory listing truncated at MAX_TREE_NODES ({MAX_TREE_NODES}) under '{}'",
-                path
-            );
-        }
+        let nodes = build_tree_with_limit(&path, &p, max_depth, MAX_TREE_NODES)?;
         Ok(nodes)
     })
+}
+
+fn build_tree_with_limit(
+    path: &str,
+    p: &Path,
+    max_depth: Option<usize>,
+    max_nodes: usize,
+) -> Result<Vec<FileNode>, String> {
+    let depth_limit = max_depth.unwrap_or(30).clamp(1, 30);
+    let mut remaining = max_nodes;
+    let mut truncated = false;
+    let nodes = build_tree(p, 0, depth_limit, &mut remaining, &mut truncated)?;
+    if truncated {
+        log::warn!(
+            "[fs::list_directory] directory listing truncated at MAX_TREE_NODES ({max_nodes}) under '{}'",
+            path
+        );
+    }
+    Ok(nodes)
 }
 
 #[tauri::command]
@@ -1114,6 +1124,10 @@ pub async fn fs_pick_save<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "fs_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fs_w3c2_tests.rs"]
+mod w3c2_tests;
 
 /// Core logic for `get_executable_dir`, callable from both Tauri commands and Axum handlers.
 pub fn do_get_executable_dir() -> Result<String, String> {

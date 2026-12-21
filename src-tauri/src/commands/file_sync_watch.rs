@@ -450,9 +450,12 @@ pub(crate) fn stable_path_hash(path: &str) -> String {
 }
 
 pub(crate) fn normalize_key(path: &str) -> String {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         path.to_lowercase()
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         path.to_string()
     }
 }

@@ -529,7 +529,7 @@ fn replace_plan_validation_phase1_phase2a_and_rollback_cover_all_branches() {
         &backups,
         "s0",
         &mut warnings,
-        |a, b| fs::rename(a, b),
+        &mut |a, b| fs::rename(a, b),
     );
     assert!(empty_outcome.error.is_none());
 
@@ -545,7 +545,7 @@ fn replace_plan_validation_phase1_phase2a_and_rollback_cover_all_branches() {
         &backups,
         "s1",
         &mut warnings,
-        |a, b| fs::rename(a, b),
+        &mut |a, b| fs::rename(a, b),
     );
     assert!(rd_err.error.unwrap().contains("root-docs"));
 
@@ -561,7 +561,7 @@ fn replace_plan_validation_phase1_phase2a_and_rollback_cover_all_branches() {
         &backups,
         "s2",
         &mut warnings,
-        |a, b| fs::rename(a, b),
+        &mut |a, b| fs::rename(a, b),
     );
     assert!(missing_status.error.unwrap().contains("缺少组件"));
 
@@ -573,7 +573,7 @@ fn replace_plan_validation_phase1_phase2a_and_rollback_cover_all_branches() {
         &backups,
         "s3",
         &mut warnings,
-        |a, b| fs::rename(a, b),
+        &mut |a, b| fs::rename(a, b),
     );
     assert!(dir_status.error.unwrap().contains("不是普通文件"));
     fs::remove_dir_all(staging.join("status/status.json")).unwrap();
@@ -589,7 +589,7 @@ fn replace_plan_validation_phase1_phase2a_and_rollback_cover_all_branches() {
         &blocked_backups,
         "s4",
         &mut warnings,
-        |a, b| fs::rename(a, b),
+        &mut |a, b| fs::rename(a, b),
     );
     assert!(blocked_out
         .error
@@ -625,7 +625,7 @@ fn replace_plan_validation_phase1_phase2a_and_rollback_cover_all_branches() {
         &backups,
         "s-all",
         &mut warnings,
-        |a, b| fs::rename(a, b),
+        &mut |a, b| fs::rename(a, b),
     );
     assert!(all_ok.error.is_none(), "{:?}", all_ok.error);
     assert!(all_ok.restored_status);

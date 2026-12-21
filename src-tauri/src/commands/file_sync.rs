@@ -306,7 +306,10 @@ fn spawn_file_watcher_worker<R: tauri::Runtime>(
             watcher_generation,
             Duration::from_millis(700),
             LINUX_RESCAN_INTERVAL_MS,
-            cfg!(target_os = "linux"),
+            #[cfg(target_os = "linux")]
+            true,
+            #[cfg(not(target_os = "linux"))]
+            false,
         );
     });
 }
@@ -1211,3 +1214,7 @@ mod tests;
 #[cfg(test)]
 #[path = "file_sync_w30_coverage_tests.rs"]
 mod w30_coverage_tests;
+
+#[cfg(test)]
+#[path = "file_sync_w3c2_tests.rs"]
+mod w3c2_tests;

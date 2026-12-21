@@ -699,16 +699,12 @@ fn probe_live_target(path: &Path) -> Result<bool, String> {
     }
 }
 
-pub(super) fn execute_phase1_swaps_with_probe<F, P>(
+pub(super) fn execute_phase1_swaps_with_probe(
     plan: Vec<PlannedSwap>,
     warnings: &mut Vec<String>,
-    rename_fn: &mut F,
-    probe_fn: &mut P,
-) -> (Vec<SwappedComponent>, Option<String>, Vec<String>)
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-    P: FnMut(&Path) -> Result<bool, String>,
-{
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+    probe_fn: &mut dyn FnMut(&Path) -> Result<bool, String>,
+) -> (Vec<SwappedComponent>, Option<String>, Vec<String>) {
     let mut swapped: Vec<SwappedComponent> = Vec::new();
     let mut phase1_err: Option<String> = None;
     let mut rollback_failures: Vec<String> = Vec::new();
@@ -770,14 +766,11 @@ where
     (swapped, phase1_err, rollback_failures)
 }
 
-fn execute_phase1_swaps<F>(
+fn execute_phase1_swaps(
     plan: Vec<PlannedSwap>,
     warnings: &mut Vec<String>,
-    rename_fn: &mut F,
-) -> (Vec<SwappedComponent>, Option<String>, Vec<String>)
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> (Vec<SwappedComponent>, Option<String>, Vec<String>) {
     execute_phase1_swaps_with_probe(plan, warnings, rename_fn, &mut probe_live_target)
 }
 
@@ -815,16 +808,13 @@ fn finalize_phase2a_cleanup(
     outcome
 }
 
-fn rollback_phase2b_swaps<F>(
+fn rollback_phase2b_swaps(
     swapped: Vec<SwappedComponent>,
     phase1_err: Option<String>,
     mut rollback_failures: Vec<String>,
     warnings: &mut Vec<String>,
-    rename_fn: &mut F,
-) -> ReplaceOutcome
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> ReplaceOutcome {
     let mut restored_status = swapped
         .iter()
         .any(|s| s.kind == RestoreComponentKind::Status);
@@ -928,18 +918,15 @@ where
 ///   顺序移开旧目标至 `.t34c-old-*` 并就位新目标（暂不删除旧副本）；
 /// - 阶段 2A（全部成功）：清理 `.t34c-old-*` 旧副本；
 /// - 阶段 2B（任一步失败）：对已换位组件（含逐个 `root-docs` 文件）按逆序回滚并如实回报 `restored_*`。
-pub(super) fn replace_staged_components_with_rename<F>(
+pub(super) fn replace_staged_components_with_rename(
     components: &ManifestComponents,
     staging: &Path,
     project: &Path,
     backups_root: &Path,
     stamp: &str,
     warnings: &mut Vec<String>,
-    mut rename_fn: F,
-) -> ReplaceOutcome
-where
-    F: FnMut(&Path, &Path) -> std::io::Result<()>,
-{
+    rename_fn: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> ReplaceOutcome {
     let plan = match build_replace_plan(components, staging, project, backups_root, stamp) {
         Ok(plan) => plan,
         Err(outcome) => return outcome,
@@ -951,21 +938,18 @@ where
         return outcome;
     }
 
-    let (swapped, phase1_err, rollback_failures) =
-        execute_phase1_swaps(plan, warnings, &mut rename_fn);
+    let (swapped, phase1_err, rollback_failures) = execute_phase1_swaps(plan, warnings, rename_fn);
     if phase1_err.is_none() {
         return finalize_phase2a_cleanup(&swapped, warnings);
     }
 
-    rollback_phase2b_swaps(
-        swapped,
-        phase1_err,
-        rollback_failures,
-        warnings,
-        &mut rename_fn,
-    )
+    rollback_phase2b_swaps(swapped, phase1_err, rollback_failures, warnings, rename_fn)
 }
 
 #[cfg(test)]
 #[path = "export_restore_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "export_restore_w3c2_tests.rs"]
+mod w3c2_tests;

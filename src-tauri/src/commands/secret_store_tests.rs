@@ -463,3 +463,37 @@ fn w3c_secret_store_nb_ref_reserved_and_legacy_prefix_edges() {
     assert!(require_github_credential_ref("nb:webdav:p1").is_err());
     assert!(require_webdav_credential_ref("nb:webdav:").is_err());
 }
+
+#[test]
+fn w3c2_probe_with_available_async_with_and_degraded_message() {
+    let msg = github_store_degraded_message();
+    assert!(!msg.is_empty());
+    #[cfg(target_os = "linux")]
+    assert!(msg.contains("Secret Service"), "got: {msg}");
+
+    let mem = MemoryBackend::new();
+    assert_eq!(probe_with(&mem), CredentialProbe::Available);
+    assert_eq!(
+        probe_with(&UnavailableBackend),
+        CredentialProbe::Degraded(msg)
+    );
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("rt");
+    rt.block_on(async {
+        assert!(available_async_with(MemoryBackend::new).await);
+        assert!(!available_async_with(|| UnavailableBackend).await);
+        assert!(!available_async_with(|| PanickingBackend).await);
+    });
+
+    assert!(resolve_target_with_prefixes("webdav", "   ", "prim", Some("legacy")).is_err());
+    assert!(resolve_target_with_prefixes("bad/svc", "p1", "prim", None).is_err());
+    let with_legacy =
+        resolve_target_with_prefixes("webdav", "p1", "prim", Some("legacy")).expect("legacy ok");
+    assert_eq!(
+        with_legacy.legacy_bound_account.as_deref(),
+        Some("legacy:p1")
+    );
+}

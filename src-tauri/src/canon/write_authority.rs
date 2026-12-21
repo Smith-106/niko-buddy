@@ -414,6 +414,24 @@ pub fn requires_snapshot(source: WriteSource, target: WriteTarget) -> bool {
 ///
 /// 任一违反即返回 `Err`（fail-loud，供启动时自检与单测复用）。
 pub fn assert_hard_rules() -> Result<(), String> {
+    check_hard_rules_with(
+        decision_for,
+        requires_audit,
+        requires_snapshot,
+        AUDIT_CAN_BE_DISABLED,
+        CREDENTIAL_PROJECTION_FIELD,
+        credential_plaintext_exposed_to_external(),
+    )
+}
+
+fn check_hard_rules_with(
+    decision_fn: impl Fn(WriteSource, WriteTarget) -> WriteDecision,
+    audit_fn: impl Fn(WriteSource, WriteTarget) -> bool,
+    snapshot_fn: impl Fn(WriteSource, WriteTarget) -> bool,
+    audit_can_be_disabled: bool,
+    credential_projection_field: &str,
+    plaintext_exposed: bool,
+) -> Result<(), String> {
     let external_sources = [
         WriteSource::SkillImport,
         WriteSource::SyncPull,
@@ -426,7 +444,7 @@ pub fn assert_hard_rules() -> Result<(), String> {
         .collect();
     for source in external_sources {
         for target in &truth_targets {
-            if decision_for(source, *target) == WriteDecision::Allow {
+            if decision_fn(source, *target) == WriteDecision::Allow {
                 return Err(format!(
                     "hard rule 1 violated: {} must not Allow {}",
                     source.as_str(),
@@ -435,7 +453,7 @@ pub fn assert_hard_rules() -> Result<(), String> {
             }
         }
     }
-    if decision_for(WriteSource::ExternalFetch, WriteTarget::Canon) != WriteDecision::Deny {
+    if decision_fn(WriteSource::ExternalFetch, WriteTarget::Canon) != WriteDecision::Deny {
         return Err("hard rule 2 violated: external_fetch must Deny canon".to_string());
     }
     let mut ai_forbidden: Vec<WriteTarget> = ALL_WRITE_TARGETS
@@ -445,7 +463,7 @@ pub fn assert_hard_rules() -> Result<(), String> {
         .collect();
     ai_forbidden.push(WriteTarget::UserAssetRef);
     for target in ai_forbidden {
-        if decision_for(WriteSource::AiSuggestion, target) == WriteDecision::Allow {
+        if decision_fn(WriteSource::AiSuggestion, target) == WriteDecision::Allow {
             return Err(format!(
                 "hard rule 3 violated: ai_suggestion must not Allow {}",
                 target.as_str()
@@ -455,28 +473,29 @@ pub fn assert_hard_rules() -> Result<(), String> {
 
     // ── 规则 4（C-001 修订）：外部 Agent 仍不得直写真源原文 ──────────────────
     for target in [WriteTarget::StatusJson, WriteTarget::SchemaDoc] {
-        if decision_for(WriteSource::ExternalAgent, target) != WriteDecision::Deny {
+        let decision = decision_fn(WriteSource::ExternalAgent, target);
+        if decision != WriteDecision::Deny {
             return Err(format!(
                 "hard rule 4 violated (C-001): external_agent must Deny {}, got {}",
                 target.as_str(),
-                decision_for(WriteSource::ExternalAgent, target).as_str()
+                decision.as_str()
             ));
         }
     }
-    if decision_for(WriteSource::ExternalAgent, WriteTarget::UserAssetBody) != WriteDecision::Deny {
+    if decision_fn(WriteSource::ExternalAgent, WriteTarget::UserAssetBody) != WriteDecision::Deny {
         return Err(
             "hard rule 4 violated (C-007): external_agent must Deny user_asset_body".to_string(),
         );
     }
 
     // ── 规则 5（C-008）：审计不可关闭，且每次被允许的外部写入都要求审计 ─────
-    if AUDIT_CAN_BE_DISABLED {
+    if audit_can_be_disabled {
         return Err("hard rule 5 violated (C-008): audit must not be switchable".to_string());
     }
     for source in ALL_WRITE_SOURCES {
         for target in ALL_WRITE_TARGETS {
-            let decision = decision_for(source, target);
-            if source.is_external() && decision.is_permitted() && !requires_audit(source, target) {
+            let decision = decision_fn(source, target);
+            if source.is_external() && decision.is_permitted() && !audit_fn(source, target) {
                 return Err(format!(
                     "hard rule 5 violated (C-008): {} may write {} without audit",
                     source.as_str(),
@@ -484,7 +503,7 @@ pub fn assert_hard_rules() -> Result<(), String> {
                 ));
             }
             // 没有痕的回滚是盲回滚：要求快照必须先要求审计。
-            if requires_snapshot(source, target) && !requires_audit(source, target) {
+            if snapshot_fn(source, target) && !audit_fn(source, target) {
                 return Err(format!(
                     "hard rule 5 violated (C-002): {} requires snapshot on {} without audit",
                     source.as_str(),
@@ -495,20 +514,19 @@ pub fn assert_hard_rules() -> Result<(), String> {
     }
 
     // ── 规则 6（C-009）：凭据只暴露引用，外部来源不得写任意路径桶 ───────────
-    if CREDENTIAL_PROJECTION_FIELD != "credential_ref" {
+    if credential_projection_field != "credential_ref" {
         return Err(format!(
-            "hard rule 6 violated (C-009): credential projection must be `credential_ref`, got `{CREDENTIAL_PROJECTION_FIELD}`"
+            "hard rule 6 violated (C-009): credential projection must be `credential_ref`, got `{credential_projection_field}`"
         ));
     }
-    if credential_plaintext_exposed_to_external() {
+    if plaintext_exposed {
         return Err(
             "hard rule 6 violated (C-009): external sources must never see credential plaintext"
                 .to_string(),
         );
     }
     for source in ALL_WRITE_SOURCES {
-        if source.is_external() && decision_for(source, WriteTarget::Other) == WriteDecision::Allow
-        {
+        if source.is_external() && decision_fn(source, WriteTarget::Other) == WriteDecision::Allow {
             return Err(format!(
                 "hard rule 6 violated (C-009): {} must not Allow arbitrary paths (other)",
                 source.as_str()

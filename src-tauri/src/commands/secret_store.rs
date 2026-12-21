@@ -475,10 +475,13 @@ pub enum CredentialProbe {
 /// provider 未解锁时 `store_status()` 失败。此处返回可读文案而非把平台错误裸抛，
 /// 且文案里明说「禁止明文回退」——这是 C-011 的降级契约。
 pub fn github_store_degraded_message() -> String {
-    if cfg!(target_os = "linux") {
+    #[cfg(target_os = "linux")]
+    {
         "[secret_store] Linux Secret Service (gnome-keyring / KWallet) is unavailable, so the nb:github credential cannot be stored; install or unlock a Secret Service provider and retry — falling back to plaintext is forbidden"
             .to_string()
-    } else {
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
         unavailable_error()
     }
 }

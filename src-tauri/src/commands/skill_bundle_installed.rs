@@ -833,3 +833,7 @@ pub(crate) fn mark_reviewed_impl(
 #[cfg(test)]
 #[path = "skill_bundle_installed_tests.rs"]
 mod skill_bundle_installed_coverage_tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_installed_w3c2_tests.rs"]
+mod w3c2_tests;

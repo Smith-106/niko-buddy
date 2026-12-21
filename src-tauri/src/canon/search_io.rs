@@ -157,12 +157,11 @@ pub(crate) fn commit_search_conn_if_epoch(
     true
 }
 
-pub(crate) fn commit_table_meta_fts_if_epoch(
+fn with_table_meta_slot(
     db_key: &str,
     table_name: &str,
-    ver: u64,
-    column: &str,
     epoch_before: u64,
+    update: impl FnOnce(&mut CachedTableSearchMeta),
 ) -> bool {
     let cache_key = (db_key.to_string(), table_name.to_string());
     let mut guard = lock_recover(table_meta_cache());
@@ -177,12 +176,24 @@ pub(crate) fn commit_table_meta_fts_if_epoch(
         guard.entries.clear();
     }
     let entry = guard.entries.entry(cache_key).or_default();
-    if entry.table_version != ver {
-        entry.table_version = ver;
-        entry.has_legacy_null_fts_text = None;
-    }
-    entry.fts_indexed_column = Some(column.to_string());
+    update(entry);
     true
+}
+
+pub(crate) fn commit_table_meta_fts_if_epoch(
+    db_key: &str,
+    table_name: &str,
+    ver: u64,
+    column: &str,
+    epoch_before: u64,
+) -> bool {
+    with_table_meta_slot(db_key, table_name, epoch_before, |entry| {
+        if entry.table_version != ver {
+            entry.table_version = ver;
+            entry.has_legacy_null_fts_text = None;
+        }
+        entry.fts_indexed_column = Some(column.to_string());
+    })
 }
 
 pub(crate) fn commit_table_meta_legacy_null_if_epoch(
@@ -192,25 +203,13 @@ pub(crate) fn commit_table_meta_legacy_null_if_epoch(
     has_null: bool,
     epoch_before: u64,
 ) -> bool {
-    let cache_key = (db_key.to_string(), table_name.to_string());
-    let mut guard = lock_recover(table_meta_cache());
-    let current_epoch = CANON_SEARCH_CACHE_EPOCH.load(Ordering::Acquire);
-    if guard
-        .epochs
-        .was_invalidated_since(db_key, epoch_before, current_epoch)
-    {
-        return false;
-    }
-    if guard.entries.len() >= MAX_CACHED_TABLE_META && !guard.entries.contains_key(&cache_key) {
-        guard.entries.clear();
-    }
-    let entry = guard.entries.entry(cache_key).or_default();
-    if entry.table_version != ver {
-        entry.table_version = ver;
-        entry.fts_indexed_column = None;
-    }
-    entry.has_legacy_null_fts_text = Some(has_null);
-    true
+    with_table_meta_slot(db_key, table_name, epoch_before, |entry| {
+        if entry.table_version != ver {
+            entry.table_version = ver;
+            entry.fts_indexed_column = None;
+        }
+        entry.has_legacy_null_fts_text = Some(has_null);
+    })
 }
 
 pub(crate) async fn get_or_open_connection(

@@ -214,7 +214,8 @@ pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Resul
         || target.components().any(|part| match part {
             Component::ParentDir => true,
             // Windows 数据流不是独立的章节/记忆文件。
-            Component::Normal(name) if cfg!(windows) => name.to_string_lossy().contains(':'),
+            #[cfg(windows)]
+            Component::Normal(name) => name.to_string_lossy().contains(':'),
             _ => false,
         })
     {
@@ -243,8 +244,15 @@ pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Resul
     ))?;
     let matches_component = |component: Option<Component<'_>>, expected: &str| {
         let expected = std::ffi::OsStr::new(expected);
-        matches!(component, Some(Component::Normal(name)) if
-            name == expected || (cfg!(windows) && name.eq_ignore_ascii_case(expected)))
+        #[cfg(windows)]
+        {
+            matches!(component, Some(Component::Normal(name)) if
+                name == expected || name.eq_ignore_ascii_case(expected))
+        }
+        #[cfg(not(windows))]
+        {
+            matches!(component, Some(Component::Normal(name)) if name == expected)
+        }
     };
     let mut parts = relative.components();
     let in_knowledge_dir = matches_component(parts.next(), KNOWLEDGE_DIR);
@@ -770,3 +778,7 @@ fn short_rand() -> String {
 #[cfg(test)]
 #[path = "writes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "writes_w3c2_tests.rs"]
+mod w3c2_tests;

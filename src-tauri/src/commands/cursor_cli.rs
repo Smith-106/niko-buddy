@@ -864,3 +864,7 @@ pub async fn cursor_proxy_stop(state: State<'_, CursorProxyState>) -> Result<(),
 #[cfg(test)]
 #[path = "cursor_cli_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cursor_cli_w3c2_tests.rs"]
+mod w3c2_tests;

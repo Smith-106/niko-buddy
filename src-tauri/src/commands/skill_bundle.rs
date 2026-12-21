@@ -129,11 +129,10 @@ fn normalize_lexical_segments(path: &Path) -> Result<(Option<String>, Vec<String
                 if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
                     return Err("[skill_bundle] dest_root contains control characters".to_string());
                 }
-                let normalized = if cfg!(windows) {
-                    raw.to_ascii_lowercase()
-                } else {
-                    raw.into_owned()
-                };
+                #[cfg(windows)]
+                let normalized = raw.to_ascii_lowercase();
+                #[cfg(not(windows))]
+                let normalized = raw.into_owned();
                 segs.push(normalized);
             }
         }
@@ -627,3 +626,7 @@ mod skill_bundle_tests;
 #[cfg(test)]
 #[path = "skill_bundle_legacy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_w3c2_tests.rs"]
+mod w3c2_tests;

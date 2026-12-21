@@ -359,3 +359,7 @@ pub(super) async fn do_fs_pick_save<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "fs_dialog_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fs_dialog_w3c2_tests.rs"]
+mod w3c2_tests;

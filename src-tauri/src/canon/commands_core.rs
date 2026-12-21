@@ -1042,3 +1042,7 @@ pub async fn canon_search_with_pov_impl(
 #[cfg(test)]
 #[path = "commands_core_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "commands_core_w3c2_tests.rs"]
+mod w3c2_tests;

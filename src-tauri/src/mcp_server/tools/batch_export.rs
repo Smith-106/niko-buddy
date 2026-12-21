@@ -142,11 +142,14 @@ fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
 
 fn component_matches_dir_name(comp: Option<Component<'_>>, expected: &str) -> bool {
     let expected = std::ffi::OsStr::new(expected);
-    matches!(
-        comp,
-        Some(Component::Normal(name))
-            if name == expected || (cfg!(windows) && name.eq_ignore_ascii_case(expected))
-    )
+    #[cfg(windows)]
+    {
+        matches!(comp, Some(Component::Normal(name)) if name == expected || name.eq_ignore_ascii_case(expected))
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(comp, Some(Component::Normal(name)) if name == expected)
+    }
 }
 
 /// 逐级检查 `base` 下目录链：所有已存在目录必须非符号链接/Windows 重解析点、必须为目录，
@@ -610,3 +613,7 @@ impl crate::mcp_server::registry::McpTool for ExportRunTool {
 #[cfg(test)]
 #[path = "batch_export_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "batch_export_w3c2_tests.rs"]
+mod w3c2_tests;

@@ -575,3 +575,7 @@ pub async fn safe_http_cancel(
 #[cfg(test)]
 #[path = "safe_http_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "safe_http_w3c2_tests.rs"]
+mod w3c2_tests;

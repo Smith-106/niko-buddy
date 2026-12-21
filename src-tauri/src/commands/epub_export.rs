@@ -8,7 +8,7 @@
 //!   - 章节正文为 XHTML5，标题转义，段落按空行切分。
 
 use serde::{Deserialize, Serialize};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Seek, Write};
 use std::path::Path;
 use tauri::{AppHandle, Emitter};
 
@@ -161,58 +161,76 @@ fn build_epub_opf_and_nav(chapters: &[NovelChapter], meta: &EpubMeta) -> (String
     (opf, nav)
 }
 
-fn build_epub_zip_bytes(
+fn write_zip_entry<W: Write + Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    name: &str,
+    options: zip::write::SimpleFileOptions,
+    payload: &[u8],
+    ctx_msg: &str,
+) -> Result<(), String> {
+    zip.start_file(name, options).ctx(ctx_msg)?;
+    zip.write_all(payload).ctx(ctx_msg)?;
+    Ok(())
+}
+
+fn build_epub_zip_into<W: Write + Seek>(
+    writer: W,
     chapters: &[NovelChapter],
     meta: &EpubMeta,
     progress: Option<&dyn Fn(usize, usize)>,
-) -> Result<Vec<u8>, String> {
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut cursor);
-        let options = zip::write::SimpleFileOptions::default();
+) -> Result<(), String> {
+    let mut zip = zip::ZipWriter::new(writer);
+    let options = zip::write::SimpleFileOptions::default();
 
-        // 1) mimetype 必须 stored（EPUB3 规范硬性要求）
-        zip.start_file(
-            "mimetype",
-            options.compression_method(zip::CompressionMethod::Stored),
-        )
-        .ctx("EPUB 导出失败：mimetype 写入错误")?;
-        zip.write_all(b"application/epub+zip")
-            .ctx("EPUB 导出失败：mimetype 写入错误")?;
+    // 1) mimetype 必须 stored（EPUB3 规范硬性要求）
+    write_zip_entry(
+        &mut zip,
+        "mimetype",
+        options.compression_method(zip::CompressionMethod::Stored),
+        b"application/epub+zip",
+        "EPUB 导出失败：mimetype 写入错误",
+    )?;
 
-        // 2) container.xml
-        zip.start_file("META-INF/container.xml", options)
-            .ctx("EPUB 导出失败：container.xml 写入错误")?;
-        zip.write_all(
-            br#"<?xml version="1.0" encoding="UTF-8"?>
+    // 2) container.xml
+    write_zip_entry(
+        &mut zip,
+        "META-INF/container.xml",
+        options,
+        br#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>"#,
-        )
-        .ctx("EPUB 导出失败：container.xml 写入错误")?;
+        "EPUB 导出失败：container.xml 写入错误",
+    )?;
 
-        // 3) content.opf + nav.xhtml（manifest + spine 按章节顺序；nav 文档满足 EPUB3 规范）
-        let (opf, nav) = build_epub_opf_and_nav(chapters, meta);
-        zip.start_file("OEBPS/content.opf", options)
-            .ctx("EPUB 导出失败：content.opf 写入错误")?;
-        zip.write_all(opf.as_bytes())
-            .ctx("EPUB 导出失败：content.opf 写入错误")?;
-        zip.start_file("OEBPS/nav.xhtml", options)
-            .ctx("EPUB 导出失败：nav.xhtml 写入错误")?;
-        zip.write_all(nav.as_bytes())
-            .ctx("EPUB 导出失败：nav.xhtml 写入错误")?;
+    // 3) content.opf + nav.xhtml（manifest + spine 按章节顺序；nav 文档满足 EPUB3 规范）
+    let (opf, nav) = build_epub_opf_and_nav(chapters, meta);
+    write_zip_entry(
+        &mut zip,
+        "OEBPS/content.opf",
+        options,
+        opf.as_bytes(),
+        "EPUB 导出失败：content.opf 写入错误",
+    )?;
+    write_zip_entry(
+        &mut zip,
+        "OEBPS/nav.xhtml",
+        options,
+        nav.as_bytes(),
+        "EPUB 导出失败：nav.xhtml 写入错误",
+    )?;
 
-        // 4) 章节 XHTML（标题转义 + 空行切段；单段超长按中文句读兜底切分）
-        for (i, chapter) in chapters.iter().enumerate() {
-            let title = escape_xml(&chapter.title);
-            let paragraphs: Vec<String> = split_body_paragraphs(&chapter.body)
-                .iter()
-                .map(|p| format!("<p>{}</p>", escape_xml(p)))
-                .collect();
-            let xhtml = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
+    // 4) 章节 XHTML（标题转义 + 空行切段；单段超长按中文句读兜底切分）
+    for (i, chapter) in chapters.iter().enumerate() {
+        let title = escape_xml(&chapter.title);
+        let paragraphs: Vec<String> = split_body_paragraphs(&chapter.body)
+            .iter()
+            .map(|p| format!("<p>{}</p>", escape_xml(p)))
+            .collect();
+        let xhtml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN">
 <head><title>{title}</title></head>
@@ -221,19 +239,31 @@ fn build_epub_zip_bytes(
 {}
 </body>
 </html>"#,
-                paragraphs.join("\n")
-            );
-            zip.start_file(format!("OEBPS/chapters/ch{i}.xhtml"), options)
-                .ctx(&format!("EPUB 导出失败：章节 {i} 写入错误"))?;
-            zip.write_all(xhtml.as_bytes())
-                .ctx(&format!("EPUB 导出失败：章节 {i} 写入错误"))?;
-            if let Some(report) = progress {
-                report(i + 1, chapters.len());
-            }
+            paragraphs.join("\n")
+        );
+        write_zip_entry(
+            &mut zip,
+            &format!("OEBPS/chapters/ch{i}.xhtml"),
+            options,
+            xhtml.as_bytes(),
+            &format!("EPUB 导出失败：章节 {i} 写入错误"),
+        )?;
+        if let Some(report) = progress {
+            report(i + 1, chapters.len());
         }
-
-        zip.finish().ctx("EPUB 导出失败：ZIP 收尾错误")?;
     }
+
+    zip.finish().ctx("EPUB 导出失败：ZIP 收尾错误")?;
+    Ok(())
+}
+
+fn build_epub_zip_bytes(
+    chapters: &[NovelChapter],
+    meta: &EpubMeta,
+    progress: Option<&dyn Fn(usize, usize)>,
+) -> Result<Vec<u8>, String> {
+    let mut cursor = Cursor::new(Vec::new());
+    build_epub_zip_into(&mut cursor, chapters, meta, progress)?;
     Ok(cursor.into_inner())
 }
 

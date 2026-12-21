@@ -270,4 +270,42 @@ fn covers_manifest_validation_pack_load_and_verify_error_branches() {
     // verify_manifest / pack_blocks 对非法 manifest fail-closed
     assert!(verify_manifest(&no_blocks_dir.root, &bad_id).is_err());
     assert!(pack_blocks(&source.root, &bad_id, &no_blocks_dir.root).is_err());
+
+    // write_file_synced: 目标路径被目录占据时失败
+    let dir_target = TempTree::new("write-synced-dir");
+    let err_ws = write_file_synced(&dir_target.root, b"data", "test-dir").unwrap_err();
+    assert!(err_ws.contains("create test-dir failed"), "{err_ws}");
+}
+
+#[cfg(unix)]
+#[test]
+fn pack_and_verify_fail_cleanly_on_unreadable_source_or_block_unix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let src = TempTree::new("unix-src");
+    let file = src.write("a.md", b"secret");
+    let manifest = build_manifest(&src.root).unwrap();
+    let dst = TempTree::new("unix-dst");
+    pack_blocks(&src.root, &manifest, &dst.root).unwrap();
+
+    let bpath = dst
+        .root
+        .join(ARCHIVE_BLOCKS_DIR)
+        .join(&manifest.blocks[0].hash);
+    let orig_blk_perm = fs::metadata(&bpath).unwrap().permissions();
+    fs::set_permissions(&bpath, fs::Permissions::from_mode(0o000)).unwrap();
+    // Skip cleanly when running as root (chmod 000 remains readable).
+    if fs::read(&bpath).is_ok() {
+        fs::set_permissions(&bpath, orig_blk_perm).unwrap();
+        return;
+    }
+    let verify_err = verify_manifest(&dst.root, &manifest);
+    fs::set_permissions(&bpath, orig_blk_perm).unwrap();
+    assert!(verify_err.is_err());
+
+    let orig_src_perm = fs::metadata(&file).unwrap().permissions();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let build_err = build_manifest(&src.root);
+    fs::set_permissions(&file, orig_src_perm).unwrap();
+    assert!(build_err.is_err());
 }

@@ -1218,3 +1218,7 @@ mod w28_coverage_tests;
 #[cfg(test)]
 #[path = "backup_w30_coverage_tests.rs"]
 mod w30_coverage_tests;
+
+#[cfg(test)]
+#[path = "backup_w3c2_tests.rs"]
+mod w3c2_tests;

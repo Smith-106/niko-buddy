@@ -1301,3 +1301,7 @@ pub(crate) async fn wait_legacy_sse_response(
 #[cfg(test)]
 #[path = "mcp_remote_sse_tests.rs"]
 mod mcp_remote_sse_coverage_tests;
+
+#[cfg(test)]
+#[path = "mcp_remote_sse_w3c2_tests.rs"]
+mod w3c2_tests;

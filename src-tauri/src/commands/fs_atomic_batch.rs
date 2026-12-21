@@ -187,9 +187,12 @@ pub(crate) fn write_atomic_physical_bytes(path: &Path, contents: &[u8]) -> Resul
 }
 
 pub(super) fn physical_batch_key(path: &Path) -> PathBuf {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         PathBuf::from(super::file_sync_watch::normalize_path_key(path))
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         path.to_path_buf()
     }
 }
@@ -832,3 +835,7 @@ fn do_write_files_atomic_dyn(
 #[cfg(test)]
 #[path = "fs_atomic_batch_tests.rs"]
 mod wave5_durability_tests;
+
+#[cfg(test)]
+#[path = "fs_atomic_batch_w3c2_tests.rs"]
+mod w3c2_tests;

@@ -118,9 +118,12 @@ fn normalize_audit_hash(raw: &str) -> Option<String> {
 }
 
 fn audit_path_key(path: &Path) -> PathBuf {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         PathBuf::from(crate::commands::file_sync_watch::normalize_path_key(path))
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         path.to_path_buf()
     }
 }
@@ -820,3 +823,7 @@ impl crate::mcp_server::registry::McpTool for UndoLastTool {
 #[cfg(test)]
 #[path = "direct_write_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "direct_write_w3c2_tests.rs"]
+mod w3c2_tests;

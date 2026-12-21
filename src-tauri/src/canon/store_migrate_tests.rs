@@ -277,3 +277,32 @@ async fn w3b_migrate_dry_run_compact_threshold_and_error_paths() {
     super::super::store::invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn w3c2_rollback_err_and_injected_entities_failure() {
+    let root = std::env::temp_dir().join(format!(
+        "nb-w3c2-migrate-rb-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let pp = root.to_string_lossy().to_string();
+    let mut store = CanonStore::open(&pp).await.expect("open store");
+    let current = store.manifest().version;
+
+    // rollback_err returns the exact error string even when mutated_tables is empty or populated.
+    let empty_pre = HashMap::new();
+    let msg = CanonStore::rollback_err(&store.db, &[], &empty_pre, "boom".to_string()).await;
+    assert_eq!(msg, "boom");
+
+    // Injected failure on the first table (entities) hits rollback_err cleanly.
+    store.manifest.version = SchemaVersion(1);
+    let err = store
+        .migrate_up_inner(current, Some(CANON_TABLE_ENTITIES))
+        .await
+        .unwrap_err();
+    assert!(err.contains("injected migration failure"), "{err}");
+
+    super::super::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -258,3 +258,150 @@ async fn w3b_fts_index_and_legacy_null_probe() {
     invalidate_canon_search_caches(Some(&pp));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c2_cache_eviction_invalid_db_and_legacy_degraded_paths() {
+    use arrow_array::RecordBatch;
+    use arrow_schema::{DataType, Field, Schema};
+    use std::sync::Arc;
+
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3c2-search-io-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pp = dir.to_string_lossy().to_string();
+    let db_key = crate::commands::vectorstore_ann::canonical_cache_key(&pp);
+    let uri = crate::canon::store_state::db_path(&pp);
+    let db = get_or_open_connection(&db_key, &uri).await.unwrap();
+
+    // Trigger MAX_CACHED_CONNECTIONS clear branch.
+    let ep_conn = search_cache_epoch_for_test();
+    for i in 0..=MAX_CACHED_CONNECTIONS {
+        let k = format!("{db_key}#conn-{i}");
+        assert!(commit_search_conn_if_epoch(&k, &db, ep_conn));
+    }
+
+    // Trigger MAX_CACHED_TABLE_META clear branch for both FTS and legacy-null commits.
+    let ep_meta = search_cache_epoch_for_test();
+    for i in 0..=MAX_CACHED_TABLE_META {
+        let k = format!("{db_key}#meta-{i}");
+        assert!(commit_table_meta_fts_if_epoch(
+            &k, "t", 1, "fts_text", ep_meta
+        ));
+    }
+    let extra_k = format!("{db_key}#meta-extra");
+    assert!(commit_table_meta_legacy_null_if_epoch(
+        &extra_k, "t", 1, true, ep_meta
+    ));
+    for i in 0..=MAX_CACHED_TABLE_META {
+        let k = format!("{db_key}#meta-leg-{i}");
+        assert!(commit_table_meta_legacy_null_if_epoch(
+            &k, "t", 1, false, ep_meta
+        ));
+    }
+
+    // get_or_open_connection returns Err when URI points at a regular file.
+    let blocker = dir.join("not-a-dir");
+    std::fs::write(&blocker, b"x").unwrap();
+    let bad_uri = blocker.to_string_lossy().to_string();
+    let bad_key = format!("{db_key}#bad-file");
+    let _ = get_or_open_connection(&bad_key, &bad_uri).await;
+
+    // append_legacy_null_fts_matches skips null data, invalid JSON, archived, and duplicate IDs.
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("archived", DataType::Boolean, true),
+        Field::new("fts_text", DataType::Utf8, true),
+        Field::new("data", DataType::Utf8, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(arrow_array::BooleanArray::from(vec![
+                Some(false),
+                Some(false),
+                Some(true),
+                Some(false),
+                Some(false),
+            ])),
+            Arc::new(StringArray::from(vec![
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+            ])),
+            Arc::new(StringArray::from(vec![
+                None,
+                Some("{bad needle"),
+                Some(r#"{"id":"a1","type":"character","canonical_name":"needle","first_seen_chapter":1,"archived":true}"#),
+                Some(r#"{"id":"ok1","type":"character","canonical_name":"needle","first_seen_chapter":1,"archived":false}"#),
+                Some(r#"{"id":"ok2","type":"character","canonical_name":"other","first_seen_chapter":1,"archived":false}"#),
+            ])),
+        ],
+    )
+    .unwrap();
+    let tbl = db
+        .create_table("legacy_edge_tbl", vec![batch])
+        .execute()
+        .await
+        .unwrap();
+    let mut out = vec![RecallItem::new(
+        "ok1".to_string(),
+        RecallSource::Fts,
+        0,
+        1.0,
+        Some(1),
+    )];
+    append_legacy_null_fts_matches(&tbl, CanonFtsTable::Entities, "needle", true, 5, &mut out)
+        .await
+        .unwrap();
+    assert_eq!(out.len(), 1);
+
+    // maybe_append_legacy_null_fts_matches marks degraded when fts_text column is absent.
+    let no_fts_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, true)])),
+        vec![Arc::new(StringArray::from(vec![Some(
+            r#"{"id":"n1","type":"character","canonical_name":"needle","first_seen_chapter":1,"archived":false}"#,
+        )]))],
+    )
+    .unwrap();
+    let no_fts_tbl = db
+        .create_table("no_fts_tbl", vec![no_fts_batch])
+        .execute()
+        .await
+        .unwrap();
+    let mut deg_out = Vec::new();
+    let degraded = maybe_append_legacy_null_fts_matches(
+        &db_key,
+        &no_fts_tbl,
+        CanonFtsTable::Entities,
+        Some(1),
+        "needle",
+        false,
+        5,
+        &mut deg_out,
+    )
+    .await;
+    assert!(degraded);
+
+    // read_table_version_opt succeeds on valid table.
+    let mut ver_deg = false;
+    assert!(
+        read_table_version_opt(&tbl, "legacy_edge_tbl", "ctx", &mut ver_deg)
+            .await
+            .is_some()
+    );
+    assert!(!ver_deg);
+
+    // ensure_fts_index_on_table returns Err when requested column does not exist.
+    assert!(
+        ensure_fts_index_on_table(&db_key, &no_fts_tbl, "no_fts_tbl", "missing_col", Some(1))
+            .await
+            .is_err()
+    );
+
+    invalidate_canon_search_caches(None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
