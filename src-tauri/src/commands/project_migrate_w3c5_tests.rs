@@ -631,10 +631,13 @@ mod w3c9_tests {
             .expect_err("ensure_parent_dir_safe(root, root) must fail");
         assert!(err_out.contains("超出项目根目录"), "{err_out}");
 
-        // L350: regular file blocking an intermediate directory returns non-directory error.
+        // L350 (Windows) / ENOTDIR metadata guard (Unix): regular file blocking an intermediate directory fails closed.
         fs::write(root.join("blocker"), b"not-a-dir").expect("write blocker");
         let err_file = ensure_parent_dir_safe(&root, &root.join("blocker/sub/file.md"))
             .expect_err("file blocking parent dir must fail");
-        assert!(err_file.contains("路径不是目录"), "{err_file}");
+        assert!(
+            err_file.contains("路径不是目录") || err_file.contains("读取迁移目标路径元数据失败"),
+            "{err_file}"
+        );
     }
 }

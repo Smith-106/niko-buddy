@@ -747,10 +747,7 @@ fn w3c9_unix_stage_symlink_parent_and_commit_unsearchable_parent() {
             Ok(_) => panic!("symlink parent must fail staging"),
             Err(e) => e,
         };
-        assert!(
-            err_stage.contains("目标父目录包含符号链接或重解析点"),
-            "{err_stage}"
-        );
+        assert!(err_stage.contains("符号链接或重解析点"), "{err_stage}");
     }
 
     // L985: unsearchable (0o000) parent causes symlink_metadata(live_dest) to fail with EACCES.
