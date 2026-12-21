@@ -127,3 +127,52 @@ pub(crate) fn global_test_serial() -> tokio::sync::MutexGuard<'static, ()> {
 pub(crate) async fn global_test_serial_async() -> tokio::sync::MutexGuard<'static, ()> {
     crate::agent_gate::gate_test_serial_async().await
 }
+
+/// 构造不含外部 CLI（agy/claude/codex/cursor-api-proxy/npx）的最小系统 `PATH`，
+/// 避免测试清空 `PATH` 时与并发运行的子进程测试产生 `ENOENT` 竞态。
+pub(crate) fn minimal_system_path_for_test() -> std::ffi::OsString {
+    static MINIMAL_PATH: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+    MINIMAL_PATH
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                let root = std::env::var_os("SystemRoot")
+                    .or_else(|| std::env::var_os("WINDIR"))
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+                let sys32 = root.join("System32");
+                let ps_dir = sys32.join("WindowsPowerShell").join("v1.0");
+                std::env::join_paths([&sys32, &ps_dir]).unwrap_or_else(|_| sys32.into_os_string())
+            }
+            #[cfg(not(windows))]
+            {
+                let bin_dir = std::env::temp_dir()
+                    .join(format!("nb-test-min-sys-bin-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&bin_dir);
+                let tools = [
+                    "sh", "sleep", "cat", "mkfifo", "echo", "true", "false", "env", "printf",
+                ];
+                for tool in tools {
+                    let dst = bin_dir.join(tool);
+                    if std::fs::symlink_metadata(&dst).is_ok() {
+                        continue;
+                    }
+                    for dir in ["/bin", "/usr/bin"] {
+                        let candidate = std::path::Path::new(dir).join(tool);
+                        if candidate.exists() {
+                            let _ = std::os::unix::fs::symlink(&candidate, &dst);
+                            break;
+                        }
+                    }
+                }
+                if let Ok(rustc) = which::which("rustc") {
+                    let dst = bin_dir.join("rustc");
+                    if std::fs::symlink_metadata(&dst).is_err() {
+                        let _ = std::os::unix::fs::symlink(rustc, dst);
+                    }
+                }
+                bin_dir.into_os_string()
+            }
+        })
+        .clone()
+}

@@ -166,7 +166,10 @@ async fn w3c5_unix_subagent_run_inner_env_and_missing_agy_lookup() {
         key: "HOME",
         prev: std::env::var_os("HOME"),
     };
-    std::env::set_var("PATH", "");
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
     std::env::set_var("HOME", &tmp.0);
     let _ = do_antigravity_subagent_run_inner(
         AntigravitySubagentRunInput {

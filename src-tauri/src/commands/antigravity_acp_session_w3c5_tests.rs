@@ -107,7 +107,10 @@ mod unix_w3c5 {
             key: "HOME",
             prev: std::env::var_os("HOME"),
         };
-        std::env::set_var("PATH", "");
+        std::env::set_var(
+            "PATH",
+            crate::tauri_test_harness::minimal_system_path_for_test(),
+        );
         std::env::set_var("HOME", &tmp);
         state
             .pool

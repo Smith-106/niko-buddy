@@ -142,7 +142,10 @@ mod unix_w3c5 {
             bin_dir.display()
         );
         let fake_shell = write_exec_script(&tmp.0, "path-shell", &shell_script);
-        std::env::set_var("PATH", "");
+        std::env::set_var(
+            "PATH",
+            crate::tauri_test_harness::minimal_system_path_for_test(),
+        );
         std::env::set_var("SHELL", &fake_shell);
 
         let found = find_cli_command_uncached(&tool_name, &[]).expect("found via login shell");

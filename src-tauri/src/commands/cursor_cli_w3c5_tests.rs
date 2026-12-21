@@ -102,7 +102,10 @@ async fn w3c5_unix_detect_and_spawn_proxy_process_missing_launcher() {
         key: "HOME",
         prev: std::env::var_os("HOME"),
     };
-    std::env::set_var("PATH", "");
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
     std::env::set_var("HOME", &dir);
     let _ = spawn_proxy_process(18777).await;
 

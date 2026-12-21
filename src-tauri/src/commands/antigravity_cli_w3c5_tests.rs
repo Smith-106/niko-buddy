@@ -52,7 +52,10 @@ async fn w3c5_find_agy_command_and_detect_when_missing() {
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&tmp).expect("mkdir");
-    std::env::set_var("PATH", "");
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
     std::env::set_var("HOME", &tmp);
     std::env::set_var("USERPROFILE", &tmp);
 

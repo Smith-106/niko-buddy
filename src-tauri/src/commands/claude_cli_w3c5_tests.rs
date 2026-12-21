@@ -235,7 +235,10 @@ async fn w3c5_unix_stdin_broken_pipe_timeout_process_tree_and_missing_find() {
     // do_claude_cli_spawn with missing binary on empty PATH.
     let _r_path = RestoreEnv::new("PATH");
     let _r_home = RestoreEnv::new("HOME");
-    std::env::set_var("PATH", "");
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
     std::env::set_var("HOME", &dir);
     let _ = do_claude_cli_spawn(
         &state,
