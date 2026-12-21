@@ -130,4 +130,83 @@ mod unix_w3c5 {
         state.stop_sync();
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn w3c6_unix_spawn_acp_child_process_nonexistent_bin_with_http_mcp() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-acp-sess-w3c6-child-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let missing = tmp.join("missing-agy-w3c6");
+        let err = spawn_acp_child_process(&missing, &["acp".to_string()], &tmp, true)
+            .await
+            .expect_err("nonexistent binary must fail spawn");
+        assert!(err.contains("Failed to start"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+#[tokio::test]
+async fn w3c6_spawn_and_init_missing_agy_and_prepare_reset_disconnected() {
+    use super::*;
+    use std::ffi::OsString;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-acp-sess-w3c6-xplat-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let _r_path = RestoreEnv {
+        key: "PATH",
+        prev: std::env::var_os("PATH"),
+    };
+    let _r_home = RestoreEnv {
+        key: "HOME",
+        prev: std::env::var_os("HOME"),
+    };
+    let _r_up = RestoreEnv {
+        key: "USERPROFILE",
+        prev: std::env::var_os("USERPROFILE"),
+    };
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
+    std::env::set_var("HOME", &tmp);
+    std::env::set_var("USERPROFILE", &tmp);
+
+    let state = AntigravityAcpState::default();
+    let target = AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let _ = spawn_and_initialize_slot_connection(&target, &state, AcpRoleSlot::Writer, &tmp, false)
+        .await;
+
+    let container = state.slot_container(AcpRoleSlot::Writer);
+    let err =
+        match prepare_slot_session_reset(container, AcpRoleSlot::Writer, &target, true, "load")
+            .await
+        {
+            Ok(_) => panic!("disconnected reset must fail"),
+            Err(e) => e,
+        };
+    assert!(err.contains("not connected"), "got: {err}");
+
+    state.stop_sync();
+    let _ = std::fs::remove_dir_all(&tmp);
 }

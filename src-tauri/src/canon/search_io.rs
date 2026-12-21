@@ -551,3 +551,7 @@ pub(crate) fn search_cache_epoch_for_test() -> u64 {
 #[cfg(test)]
 #[path = "search_io_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "search_io_w3c6_tests.rs"]
+mod w3c6_tests;

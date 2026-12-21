@@ -1197,3 +1197,7 @@ mod t32_retune_tests;
 #[cfg(test)]
 #[path = "search_perf_tests.rs"]
 mod perf_tests;
+
+#[cfg(test)]
+#[path = "search_w3c6_tests.rs"]
+mod w3c6_tests;

@@ -416,3 +416,7 @@ mod tests {
 #[cfg(test)]
 #[path = "wiki_paths_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "wiki_paths_w3c6_tests.rs"]
+mod w3c6_tests;

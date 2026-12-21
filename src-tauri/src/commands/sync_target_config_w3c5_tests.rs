@@ -128,7 +128,8 @@ fn w3c5_sync_target_config_corrupt_dir_conflicts_and_run_guard() {
 
 #[cfg(unix)]
 mod unix_tests {
-    use super::*;
+    use super::super::*;
+    use super::{valid_local_cfg, TempDirGuard};
     use std::os::unix::fs::PermissionsExt;
 
     struct ModeRestoreGuard(Vec<(PathBuf, u32)>);
@@ -188,5 +189,42 @@ mod unix_tests {
             err.contains("walk conflict directory") || err.contains("Permission denied"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn w3c6_unix_protected_zone_symlink_and_snapshot_dir_errors() {
+        let tmp = TempDirGuard::new("unix-w3c6");
+
+        // L539: symlink outside protected data dir whose canonical target lies inside .novel/.
+        let secret_file = tmp.0.join("proj/.novel/secret.json");
+        fs::create_dir_all(secret_file.parent().unwrap()).unwrap();
+        fs::write(&secret_file, b"{}").unwrap();
+        let outside_link = tmp.0.join("outside_link.json");
+        std::os::unix::fs::symlink(&secret_file, &outside_link).unwrap();
+        let err_zone = assert_artifact_outside_protected_data_zone(&outside_link)
+            .expect_err("symlink resolving into .novel must be denied");
+        assert!(err_zone.contains("protected data directory"), "{err_zone}");
+
+        // L551: check_snapshot_dir_present rejects symlink.
+        let snap_target = tmp.0.join("real-snap");
+        fs::create_dir_all(&snap_target).unwrap();
+        let snap_link = tmp.0.join("snap-link");
+        std::os::unix::fs::symlink(&snap_target, &snap_link).unwrap();
+        let err_sym =
+            check_snapshot_dir_present(&snap_link).expect_err("symlink snapshot must fail closed");
+        assert!(err_sym.contains("symlink"), "{err_sym}");
+
+        // L562: check_snapshot_dir_present propagates non-NotFound error on unsearchable parent.
+        let locked_parent = tmp.0.join("locked-parent");
+        fs::create_dir_all(&locked_parent).unwrap();
+        let mut modes = ModeRestoreGuard::new();
+        modes.set_mode(&locked_parent, 0o000).unwrap();
+        let probe = locked_parent.join("snap");
+        if fs::read_dir(&locked_parent).is_ok() {
+            return;
+        }
+        let err_io = check_snapshot_dir_present(&probe)
+            .expect_err("unsearchable parent must propagate IO error");
+        assert!(err_io.contains("inspect snapshot directory"), "{err_io}");
     }
 }

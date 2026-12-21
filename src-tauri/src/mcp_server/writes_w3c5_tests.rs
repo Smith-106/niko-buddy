@@ -191,3 +191,66 @@ fn w3c5_unix_symlink_guards_and_readonly_restore_failures() {
         let _ = fs::remove_file(&probe);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_writes_permission_and_age_sweep_non_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c6-unix");
+    let root = canonical_project(tmp.path()).expect("canon");
+    let chapters = root.join(KNOWLEDGE_DIR).join("chapters");
+    fs::create_dir_all(&chapters).expect("mkdir chapters");
+    let ch = chapters.join("ch01.md");
+    fs::write(&ch, b"v1").expect("write ch");
+
+    // L673: non-UTF-8 entry inside `.novel/snapshots` skipped during prune age-sweep window.
+    let snap = create_snapshot(&root, &ch).expect("snap");
+    let now = now_ms();
+    let _ = prune_snapshots(&root, now).expect("seed age sweep");
+    let snap_dir = snapshots_dir(&root);
+    let bad_name = OsString::from_vec(vec![0xff, 0xfe, b'.', b'x']);
+    fs::write(snap_dir.join(bad_name), b"x").expect("write non-utf8");
+    let pruned = prune_snapshots(&root, now + 1).expect("sweep window prune");
+    assert!(pruned.is_empty());
+
+    // L442: read-only `.novel/snapshots` blocks create_snapshot write_snapshot_pair (non-root).
+    let snap_mode = fs::metadata(&snap_dir).expect("meta").permissions().mode();
+    let ro_guard = RestoreMode(snap_dir.clone(), snap_mode);
+    fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let probe = snap_dir.join("w3c6-ro-probe.tmp");
+    if fs::write(&probe, b"p").is_err() {
+        assert!(create_snapshot(&root, &ch).is_err());
+    } else {
+        let _ = fs::remove_file(&probe);
+    }
+    drop(ro_guard);
+
+    // L610: chmod 0o600 on `.novel/snapshots` blocks verify_direct_snapshot_child (non-root).
+    let meta = meta_path(&snap_dir, &snap.id);
+    let no_exec_snap = RestoreMode(snap_dir.clone(), snap_mode);
+    fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    if fs::symlink_metadata(&meta).is_err() {
+        assert!(verify_direct_snapshot_child(&meta).is_err());
+    }
+    drop(no_exec_snap);
+
+    // L152, L174, L240: chmod 0o600 on `QM/chapters` blocks symlink_metadata (non-root).
+    let ch_mode = fs::metadata(&chapters).expect("meta").permissions().mode();
+    let _no_exec_ch = RestoreMode(chapters.clone(), ch_mode);
+    fs::set_permissions(&chapters, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    if fs::symlink_metadata(&ch).is_err() {
+        assert!(resolve_existing_ancestor(&ch).is_err());
+        assert!(require_regular_file_if_present(&ch).is_err());
+        assert!(resolve_external_truth_target(&root, &ch).is_err());
+    }
+}

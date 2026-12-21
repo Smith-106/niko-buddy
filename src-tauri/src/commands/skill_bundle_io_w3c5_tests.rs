@@ -549,3 +549,119 @@ fn w3c5_unix_skill_bundle_io_symlinks_and_permission_errors() {
         assert!(err_promote.contains("atomic promote"), "{err_promote}");
     }
 }
+
+#[test]
+fn w3c6_skill_bundle_io_invalid_utf8_name_and_import_guards() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c6-io");
+    let root = dir.0.clone();
+    let ua = root.join(".niko-buddy").join("user-assets");
+    fs::create_dir_all(&ua).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    // 1) Raw stored ZIP with EFS (UTF-8 flag 0x0800) and invalid UTF-8 entry name [0xFF, 0xFE] (L152)
+    let bad_name: &[u8] = &[0xFF, 0xFE];
+    let mut raw = Vec::<u8>::new();
+    // Local file header (30 bytes + 2-byte name)
+    raw.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+    raw.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    raw.extend_from_slice(&0x0800u16.to_le_bytes()); // general purpose bit 11 (UTF-8)
+    raw.extend_from_slice(&0u16.to_le_bytes()); // compression: stored
+    raw.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    raw.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    raw.extend_from_slice(&0u32.to_le_bytes()); // crc32
+    raw.extend_from_slice(&0u32.to_le_bytes()); // comp size
+    raw.extend_from_slice(&0u32.to_le_bytes()); // uncomp size
+    raw.extend_from_slice(&(bad_name.len() as u16).to_le_bytes()); // name len
+    raw.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    raw.extend_from_slice(bad_name);
+    let cd_offset = raw.len() as u32;
+    // Central directory header (46 bytes + 2-byte name)
+    raw.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+    raw.extend_from_slice(&20u16.to_le_bytes()); // version made by
+    raw.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    raw.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+    raw.extend_from_slice(&0u16.to_le_bytes()); // stored
+    raw.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    raw.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    raw.extend_from_slice(&0u32.to_le_bytes()); // crc32
+    raw.extend_from_slice(&0u32.to_le_bytes()); // comp size
+    raw.extend_from_slice(&0u32.to_le_bytes()); // uncomp size
+    raw.extend_from_slice(&(bad_name.len() as u16).to_le_bytes()); // name len
+    raw.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    raw.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    raw.extend_from_slice(&0u16.to_le_bytes()); // disk start
+    raw.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+    raw.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+    raw.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    raw.extend_from_slice(bad_name);
+    let cd_size = (raw.len() as u32) - cd_offset;
+    // End of central directory (22 bytes)
+    raw.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    raw.extend_from_slice(&0u16.to_le_bytes()); // disk num
+    raw.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+    raw.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+    raw.extend_from_slice(&1u16.to_le_bytes()); // total entries
+    raw.extend_from_slice(&cd_size.to_le_bytes());
+    raw.extend_from_slice(&cd_offset.to_le_bytes());
+    raw.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    let utf8_zip = root.join("bad-utf8.nbskill.zip");
+    fs::write(&utf8_zip, &raw).unwrap();
+    assert!(read_bundle_entries(&utf8_zip).is_err());
+
+    // 2) import_impl_with_trusted_dirs rejects undeclared archive entry (L1086)
+    let src_root = root.join("src");
+    fs::create_dir_all(src_root.join("s1")).unwrap();
+    fs::write(src_root.join("s1/skill.md"), b"# Ok\n").unwrap();
+    let ok_zip = root.join("ok.nbskill.zip");
+    let exp = export_impl(&["s1".to_string()], &src_root, &ok_zip).expect("export ok");
+    let (mut entries, _) = read_bundle_entries(&ok_zip).expect("read ok");
+    entries.push(("skills/s1/undeclared.md".to_string(), b"extra".to_vec()));
+    let undecl_zip = root.join("undecl.nbskill.zip");
+    let refs: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    write_zip_entries(&undecl_zip, &refs);
+    write_checksum_sidecar(&undecl_zip, &exp.manifest_sha256).expect("write sidecar");
+    let err_undecl = import_impl_with_trusted_dirs(&undecl_zip, &ua, true, &[])
+        .expect_err("undeclared entry must be rejected");
+    assert!(err_undecl.contains("undeclared"), "{err_undecl}");
+
+    // 3) import_impl_with_trusted_dirs rejects min_nb_version higher than current (L1072)
+    let body = b"# future\n";
+    let st_fut = root.join("st-fut");
+    fs::create_dir_all(st_fut.join("s1")).unwrap();
+    fs::write(st_fut.join("s1/skill.md"), body).unwrap();
+    let fut_digest = archive::build_manifest(&st_fut).unwrap().content_digest;
+    let mut fut_manifest = sample_manifest(
+        "fut",
+        "1.0.0",
+        fut_digest,
+        vec![BundleFileRef {
+            path: "skills/s1/skill.md".to_string(),
+            hash: archive::block_hash(body),
+            size: body.len() as u64,
+        }],
+    );
+    fut_manifest.min_nb_version = "99.0.0".to_string();
+    let fut_bytes = serde_json::to_vec(&fut_manifest).unwrap();
+    let fut_zip = root.join("fut.nbskill.zip");
+    write_zip_entries(
+        &fut_zip,
+        &[
+            (SKILL_BUNDLE_MANIFEST_FILE, &fut_bytes),
+            ("skills/s1/skill.md", body),
+        ],
+    );
+    let err_ver = import_impl_with_trusted_dirs(&fut_zip, &ua, true, &[])
+        .expect_err("future min_nb_version must fail");
+    assert!(err_ver.contains("requires Niko Buddy"), "{err_ver}");
+
+    // 4) import_impl_with_trusted_dirs rejects duplicate install (L1103)
+    import_impl_with_trusted_dirs(&ok_zip, &ua, true, &[]).expect("first import ok");
+    let err_dup = import_impl_with_trusted_dirs(&ok_zip, &ua, true, &[])
+        .expect_err("second import must fail as already installed");
+    assert!(err_dup.contains("already installed"), "{err_dup}");
+}

@@ -218,6 +218,46 @@ fn attach_novel_dir_watch_in_worker(
     }
 }
 
+fn format_create_watcher_err(e: notify::Error) -> String {
+    format!("Failed to create status watcher: {e}")
+}
+
+fn init_watcher_holder(
+    holder: &Mutex<Option<RecommendedWatcher>>,
+    watcher: RecommendedWatcher,
+) -> Result<(), &'static str> {
+    let mut guard = holder
+        .lock()
+        .map_err(|_| "status watcher holder poisoned")?;
+    *guard = Some(watcher);
+    Ok(())
+}
+
+fn watch_project_and_novel(
+    holder: &Mutex<Option<RecommendedWatcher>>,
+    novel_dir: &Path,
+    project: &Path,
+) -> Result<(), String> {
+    let mut guard = holder
+        .lock()
+        .map_err(|_| "status watcher holder poisoned")?;
+    let w = guard.as_mut().ok_or("status watcher not initialized")?;
+    watch_novel_dir_with(novel_dir, &mut |dir| watch_dir_non_recursive(w, dir))?;
+    watch_dir_non_recursive(w, project)
+}
+
+fn store_watcher_holder(
+    state: &StatusWatcherState,
+    holder: Arc<Mutex<Option<RecommendedWatcher>>>,
+) -> Result<(), &'static str> {
+    let mut inner = state
+        .inner
+        .lock()
+        .map_err(|_| "status watcher state poisoned")?;
+    *inner = Some(holder);
+    Ok(())
+}
+
 fn start_status_watcher_inner(
     state: &StatusWatcherState,
     project_path: &str,
@@ -269,32 +309,15 @@ fn start_status_watcher_inner(
         },
         Config::default(),
     )
-    .map_err(|e| format!("Failed to create status watcher: {e}"))?;
+    .map_err(format_create_watcher_err)?;
 
-    {
-        let mut guard = holder
-            .lock()
-            .map_err(|_| "status watcher holder poisoned")?;
-        *guard = Some(watcher);
-    }
+    init_watcher_holder(&holder, watcher)?;
 
     // ── watch 路径：`.novel` 存在则单文件目录 NonRecursive；根目录 NonRecursive
     //    兜底捕获 `.novel` 惰性创建（worker 动态补挂）。 ──
-    let watch_root_result = {
-        let mut guard = holder
-            .lock()
-            .map_err(|_| "status watcher holder poisoned")?;
-        let w = guard.as_mut().ok_or("status watcher not initialized")?;
-        watch_novel_dir_with(&novel_dir, &mut |dir| watch_dir_non_recursive(w, dir))?;
-        watch_dir_non_recursive(w, project)
-    };
-    watch_root_result?;
+    watch_project_and_novel(&holder, &novel_dir, project)?;
 
-    let mut inner = state
-        .inner
-        .lock()
-        .map_err(|_| "status watcher state poisoned")?;
-    *inner = Some(holder);
+    store_watcher_holder(state, holder)?;
     Ok(())
 }
 
@@ -325,12 +348,11 @@ pub fn stop_status_watcher<R: tauri::Runtime>(app: &AppHandle<R>) {
     *inner = None;
 }
 
-/// 单次打开文件句柄，同步读取 `file.metadata()`（mtime + 预分配容量）与完整内容，
-/// 消除额外的 `std::fs::metadata` 路径解析 syscall。
-fn read_status_bytes_and_mtime(path: &Path) -> std::io::Result<(Vec<u8>, i64)> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let (mtime, capacity) = match file.metadata() {
+fn read_bytes_and_mtime_from(
+    meta_res: std::io::Result<std::fs::Metadata>,
+    reader: &mut dyn std::io::Read,
+) -> std::io::Result<(Vec<u8>, i64)> {
+    let (mtime, capacity) = match meta_res {
         Ok(meta) => {
             let mtime = meta
                 .modified()
@@ -344,8 +366,15 @@ fn read_status_bytes_and_mtime(path: &Path) -> std::io::Result<(Vec<u8>, i64)> {
         Err(_) => (0, 0),
     };
     let mut buf = Vec::with_capacity(capacity);
-    file.read_to_end(&mut buf)?;
+    reader.read_to_end(&mut buf)?;
     Ok((buf, mtime))
+}
+
+/// 单次打开文件句柄，同步读取 `file.metadata()`（mtime + 预分配容量）与完整内容，
+/// 消除额外的 `std::fs::metadata` 路径解析 syscall。
+fn read_status_bytes_and_mtime(path: &Path) -> std::io::Result<(Vec<u8>, i64)> {
+    let mut file = std::fs::File::open(path)?;
+    read_bytes_and_mtime_from(file.metadata(), &mut file)
 }
 
 /// 纯状态机核心：读取 status.json（含 mtime）并按变更决定是否推送：
@@ -422,3 +451,7 @@ mod w3b_tests;
 #[cfg(test)]
 #[path = "status_watcher_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "status_watcher_w3c6_tests.rs"]
+mod w3c6_tests;

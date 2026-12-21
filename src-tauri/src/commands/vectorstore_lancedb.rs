@@ -1109,6 +1109,10 @@ mod tests_v2;
 #[path = "vectorstore_lancedb_tests.rs"]
 mod coverage_tests;
 
+#[cfg(test)]
+#[path = "vectorstore_lancedb_w3c6_tests.rs"]
+mod w3c6_tests;
+
 // ============================================================================
 // S1c hybrid_search: mem0 score_and_rank 多信号融合 (roadmap S1 P1 机械层 · R02)
 //

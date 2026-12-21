@@ -988,3 +988,7 @@ mod w3c2_tests;
 #[cfg(test)]
 #[path = "store_w3c3_tests.rs"]
 mod w3c3_tests;
+
+#[cfg(test)]
+#[path = "store_w3c6_tests.rs"]
+mod w3c6_tests;

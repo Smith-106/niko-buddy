@@ -666,3 +666,7 @@ mod tests {
 #[cfg(test)]
 #[path = "store_state_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "store_state_w3c6_tests.rs"]
+mod w3c6_tests;

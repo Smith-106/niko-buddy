@@ -131,4 +131,42 @@ async fn w3c5_execute_canon_parsed_helpers_cover_happy_and_error_paths() {
         .code,
         INTERNAL_ERROR
     );
+
+    // L38/L60/L80: regular file as project_path causes CanonStore::open to fail in all 3 impls.
+    let file_proj = tmp.0.join("not-a-project-dir");
+    std::fs::write(&file_proj, b"plain-file").expect("write file project");
+    let file_ctx = ctx_with_project(file_proj.to_string_lossy().to_string());
+    assert_eq!(
+        execute_canon_query_parsed(
+            &file_ctx,
+            parse_canon_query_filter(&json!({})).unwrap(),
+            &state,
+        )
+        .await
+        .expect_err("query file project")
+        .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        execute_canon_facts_known_by_parsed(
+            &file_ctx,
+            parse_canon_facts_known_by_args(&json!({ "pov": "alice" })).unwrap(),
+            &state,
+        )
+        .await
+        .expect_err("facts file project")
+        .code,
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        execute_canon_episodes_parsed(
+            &file_ctx,
+            parse_canon_episodes_args(&json!({ "chapterNumber": 1 })).unwrap(),
+            &state,
+        )
+        .await
+        .expect_err("episodes file project")
+        .code,
+        INTERNAL_ERROR
+    );
 }

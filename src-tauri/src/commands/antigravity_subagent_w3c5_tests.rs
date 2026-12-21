@@ -190,3 +190,77 @@ async fn w3c5_unix_subagent_run_inner_env_and_missing_agy_lookup() {
     )
     .await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c6_unix_subagent_bad_cwd_missing_bin_and_pre_cancelled_exec() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = SubagentTempDir::new("w3c6-unix");
+    let ws = tmp.0.join("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+    let file_not_dir = tmp.0.join("not-a-dir.txt");
+    std::fs::write(&file_not_dir, b"x").expect("write file");
+    let missing_bin = tmp.0.join("definitely-missing-agy-w3c6");
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory_with_protected_dirs(
+        vec![],
+    ));
+    let _ = store.add_root(&ws.to_string_lossy()).expect("trust ws");
+    let state = AntigravitySubagentState::default();
+
+    // 1) L911: resolve_subagent_cwd error propagates through run_cancellable.
+    let cwd_err = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "check".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: Some(file_not_dir.to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(10),
+            run_id: Some("w3c6-bad-cwd".to_string()),
+            state: &state,
+            trusted_workspaces: Some(Arc::clone(&store)),
+            active_project_root: None,
+        },
+        Some(&missing_bin),
+    )
+    .await
+    .expect_err("non-directory workspace must fail");
+    assert!(!cwd_err.is_empty());
+
+    // 2) L952: missing bin_override fails execute_monitored_child spawn.
+    let spawn_err = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "check".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: Some(ws.to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(10),
+            run_id: Some("w3c6-missing-bin".to_string()),
+            state: &state,
+            trusted_workspaces: Some(store),
+            active_project_root: None,
+        },
+        Some(&missing_bin),
+    )
+    .await
+    .expect_err("missing bin must fail spawn");
+    assert!(spawn_err.contains("Failed to spawn"), "got: {spawn_err}");
+
+    // 3) Pre-cancelled registration aborts immediately in execute_monitored_child (L760-762).
+    let mut reg = state.register("w3c6-pre-spawn-cancel").expect("register");
+    assert!(state.cancel("w3c6-pre-spawn-cancel"));
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "sleep 5"]);
+    let cancel_err = execute_monitored_child(cmd, 5, Duration::from_secs(5), Some(&mut reg))
+        .await
+        .expect_err("cancelled registration must abort immediately");
+    assert!(cancel_err.contains("cancelled"), "got: {cancel_err}");
+    drop(reg);
+    state.stop_sync();
+}

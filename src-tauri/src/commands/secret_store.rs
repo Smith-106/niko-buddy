@@ -90,6 +90,74 @@ trait SecretBackend {
 /// OS 原生安全存储后端（Windows Credential Manager / macOS Keychain / Linux Secret Service）。
 struct OsKeyringBackend;
 
+trait KeyringEntryOps {
+    fn set_password(&self, secret: &str) -> Result<(), keyring::Error>;
+    fn get_password(&self) -> Result<String, keyring::Error>;
+    fn delete_credential(&self) -> Result<(), keyring::Error>;
+}
+
+impl KeyringEntryOps for keyring::Entry {
+    fn set_password(&self, secret: &str) -> Result<(), keyring::Error> {
+        keyring::Entry::set_password(self, secret)
+    }
+
+    fn get_password(&self) -> Result<String, keyring::Error> {
+        keyring::Entry::get_password(self)
+    }
+
+    fn delete_credential(&self) -> Result<(), keyring::Error> {
+        keyring::Entry::delete_credential(self)
+    }
+}
+
+fn set_with_entry<E: KeyringEntryOps>(
+    open: impl FnOnce() -> Result<E, keyring::Error>,
+    secret: &str,
+) -> Result<(), String> {
+    let entry = match open() {
+        Ok(entry) => entry,
+        Err(e) => {
+            return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+        }
+    };
+    match entry.set_password(secret) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(format!("[secret_store] write failed: {}", opaque(&e))),
+    }
+}
+
+fn get_with_entry<E: KeyringEntryOps>(
+    open: impl FnOnce() -> Result<E, keyring::Error>,
+) -> Result<Option<String>, String> {
+    let entry = match open() {
+        Ok(entry) => entry,
+        Err(e) => {
+            return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+        }
+    };
+    match entry.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("[secret_store] read failed: {}", opaque(&e))),
+    }
+}
+
+fn delete_with_entry<E: KeyringEntryOps>(
+    open: impl FnOnce() -> Result<E, keyring::Error>,
+) -> Result<bool, String> {
+    let entry = match open() {
+        Ok(entry) => entry,
+        Err(e) => {
+            return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
+        }
+    };
+    match entry.delete_credential() {
+        Ok(()) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => Err(format!("[secret_store] delete failed: {}", opaque(&e))),
+    }
+}
+
 impl SecretBackend for OsKeyringBackend {
     fn available(&self) -> bool {
         // store_status() 会在首次调用时初始化默认凭据库；Ok 即表示可用。
@@ -97,44 +165,15 @@ impl SecretBackend for OsKeyringBackend {
     }
 
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        let entry = match keyring::Entry::new(service, account) {
-            Ok(entry) => entry,
-            Err(e) => {
-                return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
-            }
-        };
-        match entry.set_password(secret) {
-            Ok(()) => Ok(()),
-            Err(e) => Err(format!("[secret_store] write failed: {}", opaque(&e))),
-        }
+        set_with_entry(|| keyring::Entry::new(service, account), secret)
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        let entry = match keyring::Entry::new(service, account) {
-            Ok(entry) => entry,
-            Err(e) => {
-                return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
-            }
-        };
-        match entry.get_password() {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("[secret_store] read failed: {}", opaque(&e))),
-        }
+        get_with_entry(|| keyring::Entry::new(service, account))
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-        let entry = match keyring::Entry::new(service, account) {
-            Ok(entry) => entry,
-            Err(e) => {
-                return Err(format!("[secret_store] open entry failed: {}", opaque(&e)));
-            }
-        };
-        match entry.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(e) => Err(format!("[secret_store] delete failed: {}", opaque(&e))),
-        }
+        delete_with_entry(|| keyring::Entry::new(service, account))
     }
 }
 

@@ -153,11 +153,13 @@ fn verify_ancestor_chain_no_symlink(path: &Path) -> Result<(), ResolvePathError>
 /// - 若路径本身存在：检查其自身非符号链接，并在 `canonicalize` 前后两次校验完整祖先链；
 /// - 否则沿祖先链向上回溯至最近已存在节点（拦截悬空符号链接与中间目录符号链接），
 ///   对最近已存在祖先在 `canonicalize` 前后校验完整祖先链，再回拼缺失后缀组件。
-pub(crate) fn resolve_path_and_components(
+fn resolve_path_and_components_with(
     path: &Path,
+    symlink_meta_fn: &dyn Fn(&Path) -> std::io::Result<std::fs::Metadata>,
+    canon_fn: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<(PathBuf, Vec<NormComponent>), ResolvePathError> {
     let stripped = validate_raw_path(path).map_err(|()| ResolvePathError::Invalid)?;
-    match std::fs::symlink_metadata(&stripped) {
+    match symlink_meta_fn(&stripped) {
         Ok(meta) => {
             if metadata_is_symlink_or_reparse_point(&meta)
                 && !is_os_canonical_system_symlink(&stripped)
@@ -165,7 +167,7 @@ pub(crate) fn resolve_path_and_components(
                 return Err(ResolvePathError::SymlinkOrReparse);
             }
             verify_ancestor_chain_no_symlink(&stripped)?;
-            let canon = std::fs::canonicalize(&stripped).map_err(|_| ResolvePathError::Invalid)?;
+            let canon = canon_fn(&stripped).map_err(|_| ResolvePathError::Invalid)?;
             let display = strip_trailing_entry_traversal(&strip_verbatim_prefix(&canon));
             verify_ancestor_chain_no_symlink(&display)?;
             let comps = normalize_components(&display).map_err(|()| ResolvePathError::Invalid)?;
@@ -180,7 +182,7 @@ pub(crate) fn resolve_path_and_components(
     let mut resolved_base: Option<PathBuf> = None;
 
     loop {
-        match std::fs::symlink_metadata(cursor) {
+        match symlink_meta_fn(cursor) {
             Ok(meta) => {
                 if metadata_is_symlink_or_reparse_point(&meta)
                     && !is_os_canonical_system_symlink(cursor)
@@ -189,8 +191,7 @@ pub(crate) fn resolve_path_and_components(
                 }
                 // 先于 canonicalize 校验完整祖先链，阻断已授权域内中间符号链接逃逸。
                 verify_ancestor_chain_no_symlink(cursor)?;
-                let canon_anc =
-                    std::fs::canonicalize(cursor).map_err(|_| ResolvePathError::Invalid)?;
+                let canon_anc = canon_fn(cursor).map_err(|_| ResolvePathError::Invalid)?;
                 let base = strip_verbatim_prefix(&canon_anc);
                 verify_ancestor_chain_no_symlink(&base)?;
                 resolved_base = Some(base);
@@ -222,6 +223,14 @@ pub(crate) fn resolve_path_and_components(
 
     let comps = normalize_components(&resolved_path).map_err(|()| ResolvePathError::Invalid)?;
     Ok((resolved_path, comps))
+}
+
+pub(crate) fn resolve_path_and_components(
+    path: &Path,
+) -> Result<(PathBuf, Vec<NormComponent>), ResolvePathError> {
+    resolve_path_and_components_with(path, &|p| std::fs::symlink_metadata(p), &|p| {
+        std::fs::canonicalize(p)
+    })
 }
 
 #[cfg(test)]

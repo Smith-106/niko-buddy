@@ -1085,3 +1085,7 @@ pub fn validate_manifest(manifest: &SkillBundleManifest) -> Result<(), String> {
 #[cfg(test)]
 #[path = "skill_bundle_manifest_tests.rs"]
 mod def_w2_manifest_tests;
+
+#[cfg(test)]
+#[path = "skill_bundle_manifest_w3c6_tests.rs"]
+mod w3c6_tests;

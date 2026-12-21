@@ -175,3 +175,168 @@ fn w3c5_unix_transfer_readonly_dest_unreadable_src_and_remove_if_unchanged() {
         );
     }
 }
+
+#[test]
+fn w3c6_copy_and_delete_root_proof_error_paths() {
+    let tmp = TempDir::new("w3c6-core");
+    let root = &tmp.path;
+    let src_dir = root.join("src_dir");
+    let src_with_file = root.join("src_with_file");
+    let src_file = root.join("src.md");
+    let blocker = root.join("blocker.txt");
+    fs::create_dir_all(&src_dir).expect("mkdir src_dir");
+    fs::create_dir_all(&src_with_file).expect("mkdir src_with_file");
+    fs::write(src_with_file.join("a.md"), b"hello").expect("write a.md");
+    fs::write(&src_file, b"payload").expect("write src.md");
+    fs::write(&blocker, b"not-a-dir").expect("write blocker");
+
+    // L222 / L223: do_copy_directory rejects unsafe traversal in source and destination.
+    assert!(do_copy_directory("bad/../src", &root.join("d1").to_string_lossy()).is_err());
+    assert!(do_copy_directory(&src_dir.to_string_lossy(), "bad/../dest").is_err());
+
+    // L242: do_copy_directory hits resolve_copy_dest_path error on file/child (ENOTDIR on Linux).
+    assert!(do_copy_directory(
+        &src_dir.to_string_lossy(),
+        &blocker.join("child").to_string_lossy()
+    )
+    .is_err());
+
+    // L108-109 / L116-117: do_copy_file hits create_dir_all error when parent contains regular file.
+    assert!(do_copy_file(
+        &src_file.to_string_lossy(),
+        &blocker.join("sub").join("out.md").to_string_lossy(),
+        false,
+    )
+    .is_err());
+    assert!(do_copy_file(
+        &src_file.to_string_lossy(),
+        &blocker.join("sub").join("out.md").to_string_lossy(),
+        true,
+    )
+    .is_err());
+
+    // L284: copy_recursive_with_limit hits read_dir error when src is a regular file (root-proof).
+    let mut copied = Vec::new();
+    let err_rd = copy_recursive_with_limit(&src_file, &root.join("dst_rd"), &mut copied, 0, 10)
+        .expect_err("read_dir on regular file must fail");
+    assert!(err_rd.contains("Failed to read dir"), "{err_rd}");
+
+    // L279 / L316: copy_recursive_with_limit propagates guard_write scope denial (root-proof).
+    crate::fs_scope::with_test_scope_override(true, None, || {
+        let err_sub =
+            copy_recursive_with_limit(&src_dir, &root.join("dst_scoped"), &mut copied, 1, 10)
+                .expect_err("depth>0 guard_write must deny outside scope");
+        assert!(err_sub.contains("FS_SCOPE_DENIED"), "{err_sub}");
+
+        let err_file = copy_recursive_with_limit(
+            &src_with_file,
+            &root.join("dst_file_scoped"),
+            &mut copied,
+            0,
+            10,
+        )
+        .expect_err("file guard_write must deny outside scope");
+        assert!(err_file.contains("FS_SCOPE_DENIED"), "{err_file}");
+    });
+
+    // L159: commit_exclusive_staged_dyn Unsupported fallback fails renaming into missing parent.
+    let mut staged = StagedBytes::prepare_from_reader(
+        &root.join("stage_w3c6.md"),
+        std::io::Cursor::new(b"x"),
+        None,
+    )
+    .expect("stage");
+    let missing_dest = root.join("missing_parent_w3c6").join("out.md");
+    let mut link_unsup = |_: &Path, _: &Path| Err(std::io::Error::from(ErrorKind::Unsupported));
+    let err_fb = commit_exclusive_staged_dyn(&mut staged, &missing_dest, &mut link_unsup)
+        .expect_err("fallback rename into missing parent must fail");
+    assert!(err_fb.contains("Failed to move temp file"), "{err_fb}");
+
+    // L417 / L440: delete_path_locked_with_ops_and_check propagates check_target errors.
+    let target = root.join("chk_err.md");
+    let mut ops = DeleteRetryOps {
+        peek_is_dir: &mut |_| false,
+        remove_file: &mut |_| unreachable!("check fails before remove"),
+        remove_dir_all: &mut |_| unreachable!("check fails before remove"),
+        is_transient: &mut |_| false,
+        sleep: &mut |_| {},
+    };
+    let mut fail_first = |_: &Path, _: &str| -> Result<Option<bool>, String> {
+        Err("injected first check error".to_string())
+    };
+    let err_c1 =
+        delete_path_locked_with_ops_and_check(&target, "chk_err.md", &mut ops, &mut fail_first)
+            .expect_err("first check error must propagate");
+    assert!(err_c1.contains("injected first check error"), "{err_c1}");
+
+    let mut calls = 0usize;
+    let mut fail_upgrade = |_: &Path, _: &str| -> Result<Option<bool>, String> {
+        calls += 1;
+        if calls == 1 {
+            Ok(Some(true))
+        } else {
+            Err("injected upgrade check error".to_string())
+        }
+    };
+    let err_c2 =
+        delete_path_locked_with_ops_and_check(&target, "chk_err.md", &mut ops, &mut fail_upgrade)
+            .expect_err("upgrade check error must propagate");
+    assert!(err_c2.contains("injected upgrade check error"), "{err_c2}");
+    assert_eq!(calls, 2);
+
+    // L543 (Windows) / L610 (Unix): remove_regular_file_if_unchanged rejects directory.
+    let dir_err = remove_regular_file_if_unchanged(&src_dir, b"x").expect_err("dir rejected");
+    assert!(
+        dir_err.contains("not a regular file")
+            || dir_err.contains("Could not open rollback target"),
+        "{dir_err}"
+    );
+}
+
+#[cfg(unix)]
+mod w3c6_unix_tests {
+    use super::super::*;
+    use super::TempDir;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn w3c6_unix_copy_directory_and_recursive_reject_symlinks() {
+        let tmp = TempDir::new("w3c6-unix-sym");
+        let root = &tmp.path;
+        let real_dir = root.join("real_dir");
+        let src_with_file = root.join("src_with_file");
+        let dest_dir = root.join("dest_with_sym");
+        let real_file = root.join("real_file.md");
+        fs::create_dir_all(&real_dir).expect("mkdir real_dir");
+        fs::create_dir_all(&src_with_file).expect("mkdir src_with_file");
+        fs::create_dir_all(&dest_dir).expect("mkdir dest_with_sym");
+        fs::write(src_with_file.join("a.md"), b"new").expect("write a.md");
+        fs::write(&real_file, b"target").expect("write real_file.md");
+
+        let sym_dir = root.join("sym_dir");
+        symlink(&real_dir, &sym_dir).expect("symlink dir");
+        symlink(&real_file, dest_dir.join("a.md")).expect("symlink dest file");
+
+        // L232: do_copy_directory rejects symlink source (may fail earlier at guard_fs_path).
+        assert!(do_copy_directory(
+            &sym_dir.to_string_lossy(),
+            &root.join("out1").to_string_lossy()
+        )
+        .is_err());
+
+        // L271 / L272: copy_recursive_with_limit rejects symlink src and symlink dest.
+        let mut copied = Vec::new();
+        let err_src = copy_recursive_with_limit(&sym_dir, &root.join("out2"), &mut copied, 0, 10)
+            .expect_err("symlink src rejected");
+        assert!(err_src.contains("symlink"), "{err_src}");
+
+        let err_dst = copy_recursive_with_limit(&real_dir, &sym_dir, &mut copied, 0, 10)
+            .expect_err("symlink dest rejected");
+        assert!(err_dst.contains("symlink"), "{err_dst}");
+
+        // L313: copy_recursive_with_limit rejects overwriting a symlink destination file.
+        let err_ow = copy_recursive_with_limit(&src_with_file, &dest_dir, &mut copied, 0, 10)
+            .expect_err("symlink overwrite target rejected");
+        assert!(err_ow.contains("symlink"), "{err_ow}");
+    }
+}

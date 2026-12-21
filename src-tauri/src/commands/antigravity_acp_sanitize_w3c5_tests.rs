@@ -98,3 +98,19 @@ async fn w3c5_read_bounded_lines_retry_on_interrupted_and_decode_lossy_utf8() {
         Some("err-\u{FFFD}-end".to_string())
     );
 }
+
+#[test]
+fn w3c6_redact_empty_token_and_boundary_delimiters() {
+    for input in [
+        "Authorization: Basic \"",
+        "Authorization: Basic ,next",
+        "Authorization: Basic   ",
+        "Authorization: Basic [REDACTED] tail",
+        "proxy-authorization=basic \"",
+        "Bearer \"",
+        "x-api-key: \"",
+    ] {
+        let out = redact_sensitive_text(input);
+        assert!(!out.is_empty(), "input={input}");
+    }
+}

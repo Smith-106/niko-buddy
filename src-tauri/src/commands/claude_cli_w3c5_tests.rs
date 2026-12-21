@@ -261,3 +261,123 @@ async fn w3c5_unix_stdin_broken_pipe_timeout_process_tree_and_missing_find() {
     crate::agent_gate::__reset_state_for_test();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c6_unix_write_stdin_broken_pipe_deterministic_and_timeout_no_job() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = std::env::temp_dir().join(format!(
+        "nb-claude-w3c6-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let fake_bin = dir.join("fake-claude.sh");
+    let args = vec!["-p".to_string()];
+    let big_text = "z".repeat(256 * 1024);
+
+    let spawn_and_wait_exit = || async {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 7"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn exit 7");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        child
+    };
+
+    // 1) StreamJson BrokenPipe -> L617-624.
+    let child_json = spawn_and_wait_exit().await;
+    let mode_json = ClaudeCliInputMode::StreamJson;
+    let debug_json = ClaudeLaunchDebugSpec {
+        claude: &fake_bin,
+        args: &args,
+        input_mode: &mode_json,
+        isolate_local_config: true,
+        working_dir: &dir,
+    };
+    let err_json = write_claude_cli_stdin(
+        child_json,
+        &mode_json,
+        &[(
+            "user".to_string(),
+            vec![serde_json::json!({ "type": "text", "text": big_text.clone() })],
+        )],
+        &debug_json,
+    )
+    .await
+    .expect_err("exited child must fail stream-json write");
+    assert!(
+        err_json.contains("write to claude stdin"),
+        "got: {err_json}"
+    );
+
+    // 2) TextStdin BrokenPipe -> L629-636.
+    let child_txt = spawn_and_wait_exit().await;
+    let mode_txt = ClaudeCliInputMode::TextStdin(big_text);
+    let debug_txt = ClaudeLaunchDebugSpec {
+        claude: &fake_bin,
+        args: &args,
+        input_mode: &mode_txt,
+        isolate_local_config: true,
+        working_dir: &dir,
+    };
+    let err_txt = write_claude_cli_stdin(child_txt, &mode_txt, &[], &debug_txt)
+        .await
+        .expect_err("exited child must fail text stdin write");
+    assert!(err_txt.contains("write to claude stdin"), "got: {err_txt}");
+
+    // 3) Startup timeout task without ProcessTree in jobs -> L674/L676, and missing stream_id.
+    let state = ClaudeCliState::default();
+    let sleeper = Command::new("/bin/sh")
+        .args(["-c", "sleep 5"])
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn sleeper");
+    state.children.lock().await.insert(
+        "w3c6-no-job".to_string(),
+        RunningClaudeCli {
+            child: sleeper,
+            _temp_files: Vec::new(),
+        },
+    );
+    let saw_out = Arc::new(AtomicBool::new(false));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    spawn_claude_startup_timeout_task_with_duration(
+        &state,
+        "w3c6-no-job",
+        &saw_out,
+        &timed_out,
+        Duration::from_millis(30),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !timed_out.load(Ordering::SeqCst) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(timed_out.load(Ordering::SeqCst));
+
+    let saw_missing = Arc::new(AtomicBool::new(false));
+    let to_missing = Arc::new(AtomicBool::new(false));
+    spawn_claude_startup_timeout_task_with_duration(
+        &state,
+        "w3c6-nonexistent-stream",
+        &saw_missing,
+        &to_missing,
+        Duration::from_millis(20),
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!to_missing.load(Ordering::SeqCst));
+
+    state.stop_sync();
+    let _ = std::fs::remove_dir_all(&dir);
+}

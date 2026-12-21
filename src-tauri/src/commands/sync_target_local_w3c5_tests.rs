@@ -109,4 +109,37 @@ mod unix_tests {
             "unexpected walk err: {walk_err}"
         );
     }
+
+    #[tokio::test]
+    async fn w3c6_unix_local_test_unreadable_root_dir() {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let tmp = TempDirGuard::new("unreadable-root");
+        let locked_root = tmp.0.join("locked-root");
+        fs::create_dir_all(&locked_root).unwrap();
+
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+        let mut modes = ModeRestoreGuard::new();
+        modes.set_mode(&locked_root, 0o000).unwrap();
+        if !read_blocked(&locked_root) {
+            return;
+        }
+        let res = local_test(
+            &LocalFolderConfig {
+                local_path: locked_root.to_string_lossy().to_string(),
+            },
+            "",
+        )
+        .await
+        .expect("local_test must fail closed");
+        assert!(!res.ok);
+        assert!(!res.reachable);
+        assert_eq!(res.object_count, 0);
+        assert!(
+            res.message.contains("unreadable"),
+            "unexpected message: {}",
+            res.message
+        );
+    }
 }

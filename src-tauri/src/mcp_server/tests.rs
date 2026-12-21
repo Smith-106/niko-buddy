@@ -3648,3 +3648,80 @@ async fn d1_d2_http_strict_profile_cap_and_anti_oracle_session_isolation() {
 
     server.stop();
 }
+
+#[tokio::test]
+async fn w3c6_start_with_mock_app_emits_and_handles_unknown_tool_and_delete() {
+    let _global = crate::tauri_test_harness::global_test_serial_async().await;
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.msw3c6.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let app = tauri::test::mock_builder()
+        .build(ctx)
+        .expect("build mock app");
+    let tokens = test_tokens_with_writer("w3c6-mock-start");
+    let bridge = state_bridge::StateBridgeState::new();
+    let trusted = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
+    let server = start(
+        app.handle().clone(),
+        bridge,
+        trusted,
+        0,
+        tokens.clone(),
+        session::SessionScope::Read,
+    )
+    .await
+    .expect("start with MockRuntime");
+
+    // L579: exercise the generic AppHandle emit_event closure created by start().
+    let emitter = server.state.ctx.emit_event.as_ref().expect("emit_event");
+    let _ = emitter(
+        state_bridge::REQUEST_EVENT,
+        json!({ "id": "w3c6-emit", "op": "project" }),
+    );
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base_url = format!("http://127.0.0.1:{}/mcp", server.port);
+    let init = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("content-type", "application/json")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        .send()
+        .await
+        .expect("initialize");
+    assert_eq!(init.status(), 200);
+    let sid = init
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .expect("mcp-session-id")
+        .to_string();
+
+    // L302: unknown tool returns METHOD_NOT_FOUND error response.
+    let unknown = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("content-type", "application/json")
+        .header("mcp-session-id", &sid)
+        .body(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"w3c6.no_such_tool","arguments":{}}}"#)
+        .send()
+        .await
+        .expect("unknown tool");
+    assert_eq!(unknown.status(), 200);
+    let body: Value = unknown.json().await.expect("unknown json");
+    assert_eq!(body["error"]["code"], METHOD_NOT_FOUND);
+
+    // L479: DELETE /mcp with active session id cleans up session and returns 204.
+    let del = client
+        .delete(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("mcp-session-id", &sid)
+        .send()
+        .await
+        .expect("delete session");
+    assert_eq!(del.status(), 204);
+
+    server.stop();
+}

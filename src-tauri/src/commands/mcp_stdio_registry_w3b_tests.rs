@@ -329,3 +329,89 @@ fn w3c5_registry_dir_conflict_and_protected_program_gate() {
         }
     }
 }
+
+#[test]
+fn w3c6_registry_cache_eviction_and_parent_dir_traversal_errors() {
+    let dir = TempDirGuard::new("w3c6-evict");
+    // Fill cache past REGISTRY_CACHE_MAX_ENTRIES (16) to hit L53 victim eviction.
+    for i in 0..=REGISTRY_CACHE_MAX_ENTRIES + 2 {
+        let p = dir.path().join(format!("reg-{i}.json"));
+        let entry = sample_entry(&format!("h-{i}"), "cmd");
+        upsert_registry_entry(&p, entry).expect("seed registry");
+        let loaded = load_registry_entries_locked(&p).expect("load seeded");
+        assert_eq!(loaded.len(), 1);
+    }
+    // Rewrite one entry with same length/different mtime to exercise cache check branches cleanly.
+    let p0 = dir.path().join("reg-0.json");
+    assert!(load_registry_entries_locked(&p0).is_ok());
+
+    // Parent traversal (`..`) hits assert_no_symlink_or_reparse_in_scope? at L238 & L302 cross-platform.
+    let traversal = dir.path().join("sub").join("..").join("reg.json");
+    assert!(load_registry_entries_locked(&traversal).is_err());
+    assert!(save_registry_entries_locked(&traversal, &[]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_prepare_registration_canon_cwd_and_path_resolved_qm_gate() {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = TempDirGuard::new("w3c6-qm");
+    let qm_dir = dir.path().join("QM");
+    std::fs::create_dir_all(&qm_dir).expect("mkdir QM");
+    let safe_link = dir.path().join("safe-cwd-link");
+    std::os::unix::fs::symlink(&qm_dir, &safe_link).expect("symlink QM");
+
+    // 1) L388: canonicalized cwd inside QM/ fails check_resolved_program_gate(&canon_dir)?.
+    let exe = std::env::current_exe().expect("current_exe");
+    let cwd_err = match prepare_mcp_registration(&McpStdioSpawnOptions {
+        command: exe.to_string_lossy().into_owned(),
+        args: None,
+        cwd: Some(safe_link.to_string_lossy().into_owned()),
+        env: None,
+    }) {
+        Err(e) => e,
+        Ok(_) => panic!("canonicalized QM cwd must fail gate"),
+    };
+    assert!(cwd_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
+
+    // 2) L395: PATH-resolved executable inside QM/ fails check_resolved_program_gate(&launch_spec.program)?.
+    let qm_tool = qm_dir.join("w3c6-reg-qm.sh");
+    std::fs::write(&qm_tool, "#!/bin/sh\nexit 0\n").expect("write qm tool");
+    std::fs::set_permissions(&qm_tool, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod qm tool");
+    let _r_path = RestoreEnv {
+        key: "PATH",
+        prev: std::env::var_os("PATH"),
+    };
+    let mut joined = vec![qm_dir];
+    joined.extend(std::env::split_paths(
+        &crate::tauri_test_harness::minimal_system_path_for_test(),
+    ));
+    std::env::set_var("PATH", std::env::join_paths(joined).expect("join PATH"));
+    let prog_err = match prepare_mcp_registration(&McpStdioSpawnOptions {
+        command: "w3c6-reg-qm.sh".to_string(),
+        args: None,
+        cwd: None,
+        env: None,
+    }) {
+        Err(e) => e,
+        Ok(_) => panic!("PATH-resolved QM tool must fail gate"),
+    };
+    assert!(prog_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
+}

@@ -351,3 +351,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 #[path = "archive_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "archive_w3c6_tests.rs"]
+mod w3c6_tests;

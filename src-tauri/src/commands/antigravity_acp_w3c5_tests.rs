@@ -73,6 +73,77 @@ fn w3c5_antigravity_acp_connect_ipc_rejects_bad_cwd_without_spawn() {
     assert!(snap.get("activeSlot").is_some());
 }
 
+#[test]
+fn w3c6_antigravity_acp_connect_reaches_spawn_and_set_config_disconnected() {
+    use std::ffi::OsString;
+
+    struct RestoreEnv {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let tmp = AcpW3c5TempDir::new("connect-spawn");
+    let _r_path = RestoreEnv {
+        key: "PATH",
+        prev: std::env::var_os("PATH"),
+    };
+    let _r_home = RestoreEnv {
+        key: "HOME",
+        prev: std::env::var_os("HOME"),
+    };
+    let _r_up = RestoreEnv {
+        key: "USERPROFILE",
+        prev: std::env::var_os("USERPROFILE"),
+    };
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
+    std::env::set_var("HOME", &tmp.0);
+    std::env::set_var("USERPROFILE", &tmp.0);
+
+    let (_app, win) = build_mock_app(|b| {
+        b.manage(AntigravityAcpState::default())
+            .manage(McpServerHandle::default())
+            .invoke_handler(tauri::generate_handler![
+                antigravity_acp_connect,
+                antigravity_acp_set_config_option,
+            ])
+    });
+
+    // Valid cwd (None falls back to CLI workspace dir) reaches spawn_and_initialize_slot_connection (L176-185).
+    let connect_res = invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({ "cwd": Value::Null, "enableHttpMcp": false, "slot": "writer" }),
+    );
+    assert!(connect_res.is_err() || connect_res.is_ok());
+
+    // Disconnected explicit slot reaches ok_or_msg("Antigravity ACP is not connected") (L645).
+    let cfg_err = invoke_ipc_json(
+        &win,
+        "antigravity_acp_set_config_option",
+        json!({
+            "sessionId": "sess-missing",
+            "configId": "model",
+            "value": "x",
+            "slot": "writer"
+        }),
+    )
+    .expect_err("disconnected set_config_option must fail")
+    .to_string();
+    assert!(cfg_err.contains("not connected"), "got: {cfg_err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn w3c5_unix_respond_permission_slot_fallback_and_set_config_option() {

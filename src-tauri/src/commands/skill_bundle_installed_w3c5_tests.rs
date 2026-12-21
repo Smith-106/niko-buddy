@@ -204,3 +204,162 @@ fn w3c5_unix_installed_bundle_symlinks_enotdir_and_unreadable_paths() {
         assert!(err_l517.contains("failed to inspect"), "{err_l517}");
     }
 }
+
+#[test]
+fn w3c6_installed_paths_overlap_extract_ids_and_invalid_paths() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = DirGuard::new("w3c6-cross");
+    let root = dir.0.clone();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    // L143: paths_overlap with root paths (empty normalized segments)
+    assert!(paths_overlap(Path::new("/"), Path::new("/")));
+    assert!(!paths_overlap(Path::new("/"), Path::new("relative")));
+
+    // L167-168: extract_skill_ids_from_manifest ignores empty segment after "skills/"
+    let empty_seg_manifest = SkillBundleManifest {
+        schema: SKILL_BUNDLE_SCHEMA.to_string(),
+        schema_version: SKILL_BUNDLE_SCHEMA_VERSION,
+        id: "empty-seg".to_string(),
+        name: "Empty".to_string(),
+        version: "1.0.0".to_string(),
+        content_hash: "0".repeat(64),
+        source: "w3c6".to_string(),
+        trust_level: SKILL_BUNDLE_TRUST_UNTRUSTED.to_string(),
+        min_nb_version: "1.0.0".to_string(),
+        deps: vec![],
+        allowlist: SkillBundleAllowlist {
+            readable_state: vec![],
+            writable_artifacts: vec![],
+        },
+        files: vec![BundleFileRef {
+            path: "skills/".to_string(),
+            hash: "0".repeat(64),
+            size: 0,
+        }],
+    };
+    assert!(extract_skill_ids_from_manifest(&empty_seg_manifest).is_empty());
+
+    // L434: read_fallback_manifest_metadata with invalid JSON manifest.json
+    let bad_meta_dir = root.join("bad-meta");
+    fs::create_dir_all(&bad_meta_dir).unwrap();
+    fs::write(bad_meta_dir.join(SKILL_BUNDLE_MANIFEST_FILE), b"{not-json").unwrap();
+    let (id, _name, ver, _hash, sha, count, _ids) =
+        read_fallback_manifest_metadata(&bad_meta_dir, "fb-id", "0.1.0");
+    assert_eq!(id, "fb-id");
+    assert_eq!(ver, "0.1.0");
+    assert!(!sha.is_empty());
+    assert_eq!(count, 0);
+
+    // L508 & L781: relative paths rejected
+    assert!(list_installed_impl_with_trusted_dirs("relative/path", &[]).is_err());
+    assert!(mark_reviewed_impl("relative/path", true, true, None).is_err());
+
+    // L799: regular file passed to mark_reviewed_impl
+    let reg = root.join("plain.txt");
+    fs::write(&reg, b"not-a-dir").unwrap();
+    assert!(mark_reviewed_impl(&reg.to_string_lossy(), true, true, None).is_err());
+
+    // Non-directory entries inside skill_bundle/ and skill_bundle/<id>/ are skipped cleanly
+    let ua = root.join("ua-skip");
+    let sb = ua.join("skill_bundle");
+    fs::create_dir_all(sb.join("demo")).unwrap();
+    fs::write(sb.join("not-a-dir.txt"), b"skip").unwrap();
+    fs::write(sb.join("demo").join("not-a-dir.txt"), b"skip").unwrap();
+    let listed = list_installed_impl_with_trusted_dirs(&ua.to_string_lossy(), &[])
+        .expect("non-dir entries must be skipped");
+    assert!(listed.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_installed_permission_and_ancestor_symlink_errors() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestoreVec(Vec<(PathBuf, u32)>);
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (p, m) in self.0.iter().rev() {
+                let _ = fs::set_permissions(p, fs::Permissions::from_mode(*m));
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c6-unix");
+    let root = dir.0.clone();
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    let mut restored = ModeRestoreVec(Vec::new());
+
+    // L510: list_installed_impl_with_trusted_dirs rejects symlink ancestor
+    let sym_anc = root.join("sym-ua-parent");
+    symlink(&outside, &sym_anc).unwrap();
+    assert!(
+        list_installed_impl_with_trusted_dirs(&sym_anc.join("ua").to_string_lossy(), &[]).is_err()
+    );
+
+    // L274: verify_declared_bundle_files fails reading chmod 0o000 declared file
+    let ua_ro = root.join("ua-ro").join(".niko-buddy").join("user-assets");
+    let pkg = ua_ro.join("skill_bundle").join("s1").join("1.0.0");
+    let manifest = seed_bundle(&pkg, "s1", "1.0.0");
+    let skill_file = pkg.join("skills/s1/skill.md");
+    let orig_f = fs::metadata(&skill_file).unwrap().permissions().mode();
+    fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o000)).unwrap();
+    restored.0.push((skill_file.clone(), orig_f));
+    if fs::read(&skill_file).is_err() {
+        let disk_files = vec![
+            "manifest.json".to_string(),
+            "skills/s1/skill.md".to_string(),
+        ];
+        assert!(verify_declared_bundle_files(
+            &pkg,
+            &pkg.join(SKILL_BUNDLE_SKILLS_DIR),
+            &manifest,
+            &disk_files
+        )
+        .is_err());
+    }
+    fs::set_permissions(&skill_file, fs::Permissions::from_mode(orig_f)).unwrap();
+
+    // L389: read_verified_review_receipt fails reading chmod 0o000 receipt file
+    let receipt = pkg.join(SKILL_BUNDLE_REVIEW_RECEIPT_FILE);
+    fs::write(&receipt, b"{}").unwrap();
+    let orig_r = fs::metadata(&receipt).unwrap().permissions().mode();
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(0o000)).unwrap();
+    restored.0.push((receipt.clone(), orig_r));
+    if fs::read(&receipt).is_err() {
+        assert!(read_verified_review_receipt(&pkg, "s1", "1.0.0", "h", "m").is_err());
+    }
+    fs::set_permissions(&receipt, fs::Permissions::from_mode(orig_r)).unwrap();
+    let _ = fs::remove_file(&receipt);
+
+    // L558: unreadable skill_bundle/<id> dir is skipped cleanly
+    let bad_id_dir = ua_ro.join("skill_bundle").join("unreadable-id");
+    fs::create_dir_all(&bad_id_dir).unwrap();
+    let orig_id = fs::metadata(&bad_id_dir).unwrap().permissions().mode();
+    fs::set_permissions(&bad_id_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    restored.0.push((bad_id_dir.clone(), orig_id));
+    if fs::read_dir(&bad_id_dir).is_err() {
+        let listed = list_installed_impl_with_trusted_dirs(&ua_ro.to_string_lossy(), &[])
+            .expect("unreadable id dir must be skipped");
+        assert!(listed.iter().any(|e| e.id == "s1"));
+    }
+
+    // L731: mark_reviewed_impl fails writing receipt when bundle dir is chmod 0o555
+    let orig_pkg = fs::metadata(&pkg).unwrap().permissions().mode();
+    fs::set_permissions(&pkg, fs::Permissions::from_mode(0o555)).unwrap();
+    restored.0.push((pkg.clone(), orig_pkg));
+    if fs::write(pkg.join(".probe"), b"x").is_err() {
+        let err_l731 = mark_reviewed_impl(&pkg.to_string_lossy(), true, true, Some("note"))
+            .expect_err("read-only bundle dir must fail writing receipt");
+        assert!(
+            err_l731.contains("write review receipt failed"),
+            "unexpected err: {err_l731}"
+        );
+    }
+}

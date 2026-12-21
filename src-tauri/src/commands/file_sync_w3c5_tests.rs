@@ -420,4 +420,253 @@ mod unix_tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn w3c6_unix_file_sync_supplemental_watch_and_commit_write_errors() {
+        let _serial = global_test_serial();
+        let _wgen = super::super::tests::WATCHER_GEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = TempDirGuard::new("w3c6-unix");
+
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+        // Probe non-root enforcement before chmod-based assertions.
+        let probe_dir = tmp.0.join("probe");
+        fs::create_dir_all(&probe_dir).unwrap();
+        let mut probe = ModeRestoreGuard::new();
+        probe.set_mode(&probe_dir, 0o555).unwrap();
+        if fs::write(probe_dir.join(".probe"), b"x").is_ok() {
+            return;
+        }
+        drop(probe);
+
+        let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+
+        // 1) supplemental_watch_dirs points to unreadable dir outside root -> hits L366-371
+        let outside_qm = tmp.0.join("outside-qm");
+        fs::create_dir_all(&outside_qm).unwrap();
+        let mut qm_guard = ModeRestoreGuard::new();
+        qm_guard.set_mode(&outside_qm, 0o000).unwrap();
+        if fs::read_dir(&outside_qm).is_err() {
+            let p_sup = tmp.0.join("proj-sup");
+            fs::create_dir_all(&p_sup).unwrap();
+            std::os::unix::fs::symlink(&outside_qm, p_sup.join("QM")).unwrap();
+            let _ = start_project_file_watcher_blocking(
+                app.handle(),
+                "p-sup",
+                &p_sup.to_string_lossy(),
+                None,
+            );
+        }
+        drop(qm_guard);
+
+        // 2) write_snapshot fails inside process_queue_with_final_queue (L1128)
+        let p_snap_ro = tmp.0.join("proj-snap-ro");
+        let nb_snap = p_snap_ro.join(".niko-buddy");
+        fs::create_dir_all(p_snap_ro.join("QM")).unwrap();
+        fs::create_dir_all(&nb_snap).unwrap();
+        fs::write(p_snap_ro.join("QM/ch01.md"), b"hello").unwrap();
+        write_queue(
+            &p_snap_ro,
+            &FileChangeQueue {
+                version: 1,
+                tasks: vec![pending_task_json("tsnap", "p-s", "QM/ch01.md")],
+            },
+        )
+        .unwrap();
+        let mut snap_guard: Option<ModeRestoreGuard> = None;
+        let nb_snap_clone = nb_snap.clone();
+        let res_snap = process_queue_with_final_queue(
+            &p_snap_ro,
+            "p-s",
+            &mut |_| {
+                if snap_guard.is_none() {
+                    let mut g = ModeRestoreGuard::new();
+                    let _ = g.set_mode(&nb_snap_clone, 0o555);
+                    snap_guard = Some(g);
+                }
+            },
+            &mut |_| {},
+        );
+        drop(snap_guard);
+        assert!(res_snap.is_err(), "write_snapshot failure must propagate");
+
+        // 3) write_queue fails with snapshot_dirty=false (task removed in on_queue) (L1133)
+        let p_q_ro = tmp.0.join("proj-q-ro");
+        let nb_q = p_q_ro.join(".niko-buddy");
+        fs::create_dir_all(p_q_ro.join("QM")).unwrap();
+        fs::create_dir_all(&nb_q).unwrap();
+        fs::write(p_q_ro.join("QM/ch01.md"), b"hello").unwrap();
+        write_queue(
+            &p_q_ro,
+            &FileChangeQueue {
+                version: 1,
+                tasks: vec![pending_task_json("tqueue", "p-q", "QM/ch01.md")],
+            },
+        )
+        .unwrap();
+        let mut q_guard: Option<ModeRestoreGuard> = None;
+        let p_q_clone = p_q_ro.clone();
+        let nb_q_clone = nb_q.clone();
+        let res_q = process_queue_with_final_queue(
+            &p_q_ro,
+            "p-q",
+            &mut |_| {
+                if q_guard.is_none() {
+                    let _ = write_queue(
+                        &p_q_clone,
+                        &FileChangeQueue {
+                            version: 1,
+                            tasks: vec![],
+                        },
+                    );
+                    let mut g = ModeRestoreGuard::new();
+                    let _ = g.set_mode(&nb_q_clone, 0o555);
+                    q_guard = Some(g);
+                }
+            },
+            &mut |_| {},
+        );
+        drop(q_guard);
+        assert!(res_q.is_err(), "write_queue failure must propagate");
+    }
+}
+
+#[test]
+fn w3c6_file_sync_rescan_overflow_collect_known_and_midflight_delete() {
+    let _serial = global_test_serial();
+    let _wgen = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDirGuard::new("w3c6-cross");
+    let root = tmp.0.clone();
+    fs::create_dir_all(root.join("QM")).unwrap();
+    fs::create_dir_all(root.join(".niko-buddy")).unwrap();
+    fs::write(root.join("QM/ch01.md"), b"hello").unwrap();
+    fs::write(root.join("purpose.md"), b"purpose").unwrap();
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+    let active_gen = WATCHER_GENERATION.load(Ordering::SeqCst);
+
+    // 1) run_file_watcher_worker_loop: overflow set before rescan timeout skips rescan (L252)
+    let (tx, rx) = mpsc::sync_channel::<PathBuf>(8);
+    let overflow = Arc::new(AtomicBool::new(false));
+    let overflow_bg = Arc::clone(&overflow);
+    let root_loop = root.clone();
+    let handle_loop = app.handle().clone();
+    let worker = std::thread::spawn(move || {
+        run_file_watcher_worker_loop(
+            rx,
+            overflow,
+            handle_loop,
+            root_loop,
+            "p-ov".to_string(),
+            SourceWatchConfig::default(),
+            active_gen,
+            Duration::from_millis(20),
+            80,
+            true,
+        );
+    });
+    std::thread::sleep(Duration::from_millis(25));
+    overflow_bg.store(true, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(120));
+    drop(tx);
+    worker.join().expect("overflow worker loop exits cleanly");
+
+    // 2) collect_known_paths on directory inserts watched file (L720)
+    let cfg = SourceWatchConfig::default();
+    let rules = SourceWatchRules::new(&cfg);
+    let mut rels = BTreeSet::new();
+    collect_known_paths(
+        &root,
+        &root.join("QM"),
+        &FileSnapshot::default(),
+        &mut rels,
+        &rules,
+    );
+    assert!(rels.contains("QM/ch01.md"));
+
+    // 3) enqueue_rescan_changes & enqueue_rescan_changes_for_prefixes (L797, L837-838, L844, L854)
+    let fresh_root = tmp.0.join("fresh");
+    fs::create_dir_all(fresh_root.join("QM")).unwrap();
+    fs::create_dir_all(fresh_root.join(".niko-buddy")).unwrap();
+    fs::write(fresh_root.join("QM/new.md"), b"new-body").unwrap();
+    fs::write(fresh_root.join("purpose.md"), b"purpose-body").unwrap();
+    enqueue_rescan_changes(&fresh_root, "p-f", &cfg).expect("enqueue rescan");
+    assert!(!read_queue(&fresh_root).unwrap().tasks.is_empty());
+
+    let pfx_root = tmp.0.join("pfx");
+    fs::create_dir_all(pfx_root.join("QM")).unwrap();
+    fs::create_dir_all(pfx_root.join(".niko-buddy")).unwrap();
+    fs::write(pfx_root.join("QM/p.md"), b"pfx").unwrap();
+    fs::write(pfx_root.join("purpose.md"), b"purpose-pfx").unwrap();
+    enqueue_rescan_changes_for_prefixes(&pfx_root, "p-p", &["purpose.md", "QM"], &cfg)
+        .expect("enqueue prefixes");
+    let pfx_paths: BTreeSet<String> = read_queue(&pfx_root)
+        .unwrap()
+        .tasks
+        .into_iter()
+        .map(|t| t.path)
+        .collect();
+    assert!(pfx_paths.contains("QM/p.md"));
+    assert!(pfx_paths.contains("purpose.md"));
+
+    // 4) handle_changed_paths with directory containing new watched file (L601)
+    let dir_root = tmp.0.join("dir-chg");
+    fs::create_dir_all(dir_root.join("QM")).unwrap();
+    fs::create_dir_all(dir_root.join(".niko-buddy")).unwrap();
+    fs::write(dir_root.join("QM/from_dir.md"), b"from-dir").unwrap();
+    handle_changed_paths(
+        app.handle(),
+        &dir_root,
+        "p-d",
+        &cfg,
+        active_gen,
+        vec![dir_root.join("QM")],
+    )
+    .expect("handle dir change");
+    assert!(read_snapshot(&dir_root)
+        .unwrap()
+        .files
+        .contains_key("QM/from_dir.md"));
+
+    // 5) process_queue_with_final_queue task deleted mid-flight hits L1122
+    let del_root = tmp.0.join("midflight-del");
+    fs::create_dir_all(del_root.join(".niko-buddy")).unwrap();
+    write_queue(
+        &del_root,
+        &FileChangeQueue {
+            version: 1,
+            tasks: vec![pending_task_json("tdel", "p-del", "QM/ch01.md")],
+        },
+    )
+    .unwrap();
+    let del_clone = del_root.clone();
+    let mut cleared = false;
+    let (done, final_q) = process_queue_with_final_queue(
+        &del_root,
+        "p-del",
+        &mut |_| {
+            if !cleared {
+                cleared = true;
+                let _ = write_queue(
+                    &del_clone,
+                    &FileChangeQueue {
+                        version: 1,
+                        tasks: vec![],
+                    },
+                );
+            }
+        },
+        &mut |_| {},
+    )
+    .expect("mid-flight deletion must succeed cleanly");
+    assert!(done.is_empty());
+    assert!(final_q.tasks.is_empty());
 }

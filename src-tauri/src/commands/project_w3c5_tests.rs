@@ -183,3 +183,37 @@ fn w3c5_unix_project_symlinks_enotdir_and_permission_errors() {
         assert_eq!(opened.name, "rec-proj");
     }
 }
+
+#[test]
+fn w3c6_bootstrap_obsidian_config_fails_on_each_json_dir_blocker() {
+    let dir = DirGuard::new("w3c6-obs");
+
+    // L626 / L632 / L644: directory at each config JSON forces write_project_file failure.
+    for file_name in ["app.json", "appearance.json", "core-plugins.json"] {
+        let proj = dir.0.join(format!("obs-{file_name}"));
+        fs::create_dir_all(proj.join(".obsidian").join(file_name)).expect("mkdir blocker");
+        let err = bootstrap_obsidian_config(&proj)
+            .expect_err("directory at obsidian json must fail bootstrap");
+        assert!(err.contains("Failed to write file"), "{file_name}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_prepare_project_open_rejects_legacy_symlink_migration() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c6-prep-sym");
+    let proj = dir.0.join("proj");
+    let outside = dir.0.join("outside");
+    fs::create_dir_all(proj.join("QM")).expect("mkdir QM");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    fs::write(proj.join("schema.md"), b"# schema\n").expect("write schema");
+    symlink(&outside, proj.join(".llm-wiki")).expect("symlink legacy dir");
+
+    // L323: prepare_project_open passes root validation then fails in migrate_project_dirs.
+    let err = prepare_project_open(&proj.to_string_lossy())
+        .expect_err("symlink .llm-wiki must fail prepare_project_open");
+    assert!(err.contains("符号链接") || err.contains("symlink"), "{err}");
+}

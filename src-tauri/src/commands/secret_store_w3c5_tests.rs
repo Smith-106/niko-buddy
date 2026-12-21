@@ -42,3 +42,134 @@ fn w3c5_resolve_target_nb_ref_and_legacy_prefix_edges() {
         .expect_err("invalid domain must fail");
     assert!(err.contains("[a-z0-9_-]"), "{err}");
 }
+
+#[derive(Clone, Copy)]
+enum StubEntryMode {
+    Ok,
+    NoEntry,
+    Fail,
+}
+
+struct StubKeyringEntry {
+    mode: StubEntryMode,
+}
+
+impl KeyringEntryOps for StubKeyringEntry {
+    fn set_password(&self, _secret: &str) -> Result<(), keyring::Error> {
+        match self.mode {
+            StubEntryMode::Ok => Ok(()),
+            StubEntryMode::NoEntry => Err(keyring::Error::NoEntry),
+            StubEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
+                std::io::Error::other("never-leak-detail"),
+            ))),
+        }
+    }
+
+    fn get_password(&self) -> Result<String, keyring::Error> {
+        match self.mode {
+            StubEntryMode::Ok => Ok("stored-value".to_string()),
+            StubEntryMode::NoEntry => Err(keyring::Error::NoEntry),
+            StubEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
+                std::io::Error::other("never-leak-detail"),
+            ))),
+        }
+    }
+
+    fn delete_credential(&self) -> Result<(), keyring::Error> {
+        match self.mode {
+            StubEntryMode::Ok => Ok(()),
+            StubEntryMode::NoEntry => Err(keyring::Error::NoEntry),
+            StubEntryMode::Fail => Err(keyring::Error::PlatformFailure(Box::new(
+                std::io::Error::other("never-leak-detail"),
+            ))),
+        }
+    }
+}
+
+#[test]
+fn w3c6_keyring_entry_helpers_cover_all_ok_no_entry_and_opaque_error_paths() {
+    let open_err = || {
+        Err::<StubKeyringEntry, keyring::Error>(keyring::Error::NoStorageAccess(Box::new(
+            std::io::Error::other("never-leak-detail"),
+        )))
+    };
+    let secret = "super-secret-input";
+
+    // open entry failures (L103/L116/L130)
+    let e_set_open = set_with_entry(open_err, secret).expect_err("set open err");
+    assert!(e_set_open.contains("open entry failed: no-storage-access"));
+    assert!(!e_set_open.contains("never-leak-detail"));
+    assert!(!e_set_open.contains(secret));
+    let e_get_open = get_with_entry(open_err).expect_err("get open err");
+    assert!(e_get_open.contains("open entry failed: no-storage-access"));
+    let e_del_open = delete_with_entry(open_err).expect_err("delete open err");
+    assert!(e_del_open.contains("open entry failed: no-storage-access"));
+
+    // Ok paths (L107/L120/L134)
+    assert!(set_with_entry(
+        || Ok(StubKeyringEntry {
+            mode: StubEntryMode::Ok
+        }),
+        secret
+    )
+    .is_ok());
+    assert_eq!(
+        get_with_entry(|| Ok(StubKeyringEntry {
+            mode: StubEntryMode::Ok
+        })),
+        Ok(Some("stored-value".to_string()))
+    );
+    assert_eq!(
+        delete_with_entry(|| Ok(StubKeyringEntry {
+            mode: StubEntryMode::Ok
+        })),
+        Ok(true)
+    );
+
+    // NoEntry paths (L121/L135)
+    assert_eq!(
+        get_with_entry(|| Ok(StubKeyringEntry {
+            mode: StubEntryMode::NoEntry
+        })),
+        Ok(None)
+    );
+    assert_eq!(
+        delete_with_entry(|| Ok(StubKeyringEntry {
+            mode: StubEntryMode::NoEntry
+        })),
+        Ok(false)
+    );
+
+    // operation error paths (L108/L122/L136)
+    let e_set = set_with_entry(
+        || {
+            Ok(StubKeyringEntry {
+                mode: StubEntryMode::Fail,
+            })
+        },
+        secret,
+    )
+    .expect_err("set err");
+    assert!(e_set.contains("write failed: platform-failure"));
+    assert!(!e_set.contains("never-leak-detail"));
+    assert!(!e_set.contains(secret));
+    let e_get = get_with_entry(|| {
+        Ok(StubKeyringEntry {
+            mode: StubEntryMode::Fail,
+        })
+    })
+    .expect_err("get err");
+    assert!(e_get.contains("read failed: platform-failure"));
+    let e_del = delete_with_entry(|| {
+        Ok(StubKeyringEntry {
+            mode: StubEntryMode::Fail,
+        })
+    })
+    .expect_err("delete err");
+    assert!(e_del.contains("delete failed: platform-failure"));
+
+    // Same primary & legacy prefix collapses legacy_bound_account to None.
+    let same = resolve_target_with_prefixes("webdav", "proj", "same16", Some("same16"))
+        .expect("same prefix ok");
+    assert!(same.legacy_bound_account.is_none());
+}

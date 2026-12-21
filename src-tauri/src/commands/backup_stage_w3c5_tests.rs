@@ -344,3 +344,89 @@ fn w3c5_unix_backup_stage_symlink_live_dest_and_write_only_staged_read_error() {
         assert!(err.contains("读取导入暂存配置失败"), "{err}");
     }
 }
+
+fn write_raw_single_entry_zip_with_flags(path: &Path, name: &[u8], flags: u16) {
+    let mut out = Vec::<u8>::new();
+    out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&[0u8; 18]);
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name);
+
+    let cd_offset = out.len() as u32;
+    let mut cd = Vec::<u8>::new();
+    cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&flags.to_le_bytes());
+    cd.extend_from_slice(&[0u8; 18]);
+    cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&[0u8; 16]);
+    cd.extend_from_slice(name);
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    fs::write(path, out).expect("write raw single-entry zip");
+}
+
+#[test]
+fn w3c6_prepare_project_staging_invalid_utf8_and_prefix_only_entry() {
+    let dir = DirGuard::new("w3c6-prefix");
+    let target = dir.0.join("live");
+    fs::create_dir_all(&target).unwrap();
+
+    // L548: entry equal to zip_prefix returns Ok(None) from resolve_safe_zip_dest -> None arm
+    let prefix_zip = dir.0.join("prefix-only.zip");
+    write_zip(&prefix_zip, &[("projects/p1/", b"")]);
+    {
+        let mut ar = zip::ZipArchive::new(fs::File::open(&prefix_zip).unwrap()).unwrap();
+        let staged = prepare_project_staging_from_zip(&mut ar, "projects/p1/", &target, None)
+            .expect("prefix-only entry should be ignored");
+        assert!(staged.is_none());
+    }
+
+    // L535: raw ZIP with invalid UTF-8 entry name (GP flag 0x0800) fails file_names() validation
+    let bad_utf8_zip = dir.0.join("bad-utf8.zip");
+    write_raw_single_entry_zip_with_flags(&bad_utf8_zip, b"\xff\xfe.txt", 0x0800);
+    if let Ok(mut ar) = zip::ZipArchive::new(fs::File::open(&bad_utf8_zip).unwrap()) {
+        if ar.file_names().any(|r| r.is_err()) {
+            let err = prepare_project_staging_from_zip(&mut ar, "projects/p1/", &target, None)
+                .map(|_| ())
+                .expect_err("invalid UTF-8 entry name must fail");
+            assert!(err.contains("非法条目名"), "{err}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_commit_global_rejects_symlink_app_state_json() {
+    use std::os::unix::fs::symlink;
+
+    let dir = DirGuard::new("w3c6-sym-state");
+    let state_dir = dir.0.join("state");
+    let outside = dir.0.join("outside");
+    fs::create_dir_all(&state_dir).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    // L502: symlink app-state.json rejected even when running as root
+    symlink(outside.join("real.json"), state_dir.join("app-state.json")).unwrap();
+
+    let prepared = PreparedGlobalBackup {
+        app_state: Some(serde_json::json!({})),
+        app_state_serialized: Some("{}".to_string()),
+        local_storage_data: None,
+    };
+    let err = commit_global_backup_data(prepared, &state_dir, &|_| {})
+        .map(|_| ())
+        .expect_err("symlink app-state.json must fail commit");
+    assert!(err.contains("符号链接或重解析点"), "{err}");
+}

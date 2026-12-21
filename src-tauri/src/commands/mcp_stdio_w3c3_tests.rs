@@ -458,3 +458,332 @@ async fn w3c5_spawn_registry_error_gate_denied_unresolved_and_stdin_errors() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+struct RestoreStdioEnv {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+#[cfg(unix)]
+impl RestoreStdioEnv {
+    fn new(key: &'static str) -> Self {
+        Self {
+            key,
+            prev: std::env::var_os(key),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RestoreStdioEnv {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c6_unix_spawn_canon_cwd_and_resolved_program_gate_and_broken_shebang() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::agent_gate::gate_test_serial_async().await;
+    let dir = std::env::temp_dir().join(format!(
+        "nb-stdio-w3c6-gate-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let qm_dir = dir.join("QM");
+    std::fs::create_dir_all(&qm_dir).expect("mkdir QM");
+    std::fs::create_dir_all(dir.join(".novel/audit")).expect("mkdir audit");
+    crate::agent_gate::set_gate_project_root(dir.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    // 1) L626: cwd symlink pointing to protected QM/ passes lexical check, fails canonicalized gate.
+    let safe_link = dir.join("safe-cwd-link");
+    std::os::unix::fs::symlink(&qm_dir, &safe_link).expect("symlink QM");
+    let ok_sh = dir.join("ok-w3c6.sh");
+    std::fs::write(&ok_sh, "#!/bin/sh\nexit 0\n").expect("write ok_sh");
+    std::fs::set_permissions(&ok_sh, std::fs::Permissions::from_mode(0o755)).expect("chmod ok_sh");
+    let state = McpStdioState::default();
+    let reg_path = dir.join("registry.json");
+    let err_canon_cwd = spawn_mcp_stdio_process_with_registry(
+        &state,
+        &reg_path,
+        McpStdioSpawnOptions {
+            command: ok_sh.to_string_lossy().into_owned(),
+            args: None,
+            cwd: Some(safe_link.to_string_lossy().into_owned()),
+            env: None,
+        },
+    )
+    .await
+    .expect_err("canonicalized QM cwd must fail gate");
+    assert!(
+        err_canon_cwd.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "got: {err_canon_cwd}"
+    );
+
+    // 2) L633: bare command resolved via PATH into protected QM/ fails check_resolved_program_gate(&spec.program).
+    let qm_tool = qm_dir.join("w3c6-qm-tool.sh");
+    std::fs::write(&qm_tool, "#!/bin/sh\nexit 0\n").expect("write qm_tool");
+    std::fs::set_permissions(&qm_tool, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod qm_tool");
+    let _r_path = RestoreStdioEnv::new("PATH");
+    let mut joined = vec![qm_dir.clone()];
+    joined.extend(std::env::split_paths(
+        &crate::tauri_test_harness::minimal_system_path_for_test(),
+    ));
+    std::env::set_var("PATH", std::env::join_paths(joined).expect("join PATH"));
+    let err_prog = spawn_mcp_stdio_process_with_registry(
+        &state,
+        &reg_path,
+        McpStdioSpawnOptions {
+            command: "w3c6-qm-tool.sh".to_string(),
+            args: None,
+            cwd: None,
+            env: None,
+        },
+    )
+    .await
+    .expect_err("PATH-resolved QM executable must fail gate");
+    assert!(
+        err_prog.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+        "got: {err_prog}"
+    );
+    drop(_r_path);
+
+    // 3) L695: broken shebang passes resolve_unix_executable + registration, fails cmd.spawn().
+    let bad_shebang = dir.join("w3c6-bad-shebang.sh");
+    std::fs::write(&bad_shebang, "#!/nonexistent/w3c6-missing-interpreter\n")
+        .expect("write bad shebang");
+    std::fs::set_permissions(&bad_shebang, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod bad shebang");
+    let bad_opts = McpStdioSpawnOptions {
+        command: bad_shebang.to_string_lossy().into_owned(),
+        args: Some(vec![]),
+        cwd: Some(dir.to_string_lossy().into_owned()),
+        env: None,
+    };
+    let mut accept = |_p: &super::super::mcp_stdio_registry::PreparedMcpRegistration| -> super::super::mcp_stdio_registry::ConfirmRegisterFuture<'_> {
+        Box::pin(async { true })
+    };
+    register_mcp_stdio_with_confirm(&reg_path, bad_opts.clone(), &mut accept)
+        .await
+        .expect("register broken shebang script");
+    let err_spawn = spawn_mcp_stdio_process_with_registry(&state, &reg_path, bad_opts)
+        .await
+        .expect_err("broken shebang must fail spawn");
+    assert!(err_spawn.contains("MCP 启动失败"), "got: {err_spawn}");
+
+    crate::agent_gate::__reset_state_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c6_unix_write_handle_stdin_request_closed_pipe_and_eof_cleanup() {
+    let state = McpStdioState::default();
+
+    // 1) L746, L751, L872: aborted reader pump ensures closed_error stays None so write_all fails directly.
+    let mut exited = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn exit 0");
+    let pid = exited.id().expect("pid");
+    let stdin = exited.stdin.take().expect("stdin");
+    let stdout = exited.stdout.take().expect("stdout");
+    let stderr = spawn_stderr_capture(exited.stderr.take().expect("stderr"));
+    let handle = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+        child: exited,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    handle.reader_abort.abort();
+    {
+        let mut pg = handle.process.lock().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), pg.child.wait()).await;
+    }
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let big_nl = format!("{}\n", "x".repeat(256 * 1024));
+    let big_no_nl = "y".repeat(256 * 1024);
+    assert!(write_handle_stdin(&handle, &big_nl)
+        .await
+        .unwrap_err()
+        .contains("MCP 写入失败"));
+    assert!(write_handle_stdin(&handle, &big_no_nl)
+        .await
+        .unwrap_err()
+        .contains("MCP 写入失败"));
+    state.children.lock().await.insert(pid, Arc::clone(&handle));
+    let big_req = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":"{}"}}"#,
+        "z".repeat(256 * 1024)
+    );
+    let req_err = request_mcp_stdio_payload(&state, pid, "1", &big_req, Some(1_000))
+        .await
+        .expect_err("request write on closed pipe must fail");
+    assert!(req_err.contains("MCP 写入失败"), "got: {req_err}");
+    state.children.lock().await.remove(&pid);
+
+    // 2) L883: child exits after sleeping briefly without responding -> cleanup_dead_handle removes it.
+    let mut short_lived = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.06; exit 0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn short_lived");
+    let pid2 = short_lived.id().expect("pid2");
+    let h2 = McpChildHandle::new(McpChildSpawnParts {
+        pid: pid2,
+        stdin: short_lived.stdin.take().expect("stdin"),
+        stdout: short_lived.stdout.take().expect("stdout"),
+        stderr: spawn_stderr_capture(short_lived.stderr.take().expect("stderr")),
+        child: short_lived,
+        tree: None,
+        app: None,
+        notification_sink: None,
+    });
+    state.children.lock().await.insert(pid2, Arc::clone(&h2));
+    let eof_err = request_mcp_stdio_payload(
+        &state,
+        pid2,
+        "1",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        Some(3_000),
+    )
+    .await
+    .expect_err("exiting child must fail pending request");
+    assert!(eof_err.contains("进程已结束"), "got: {eof_err}");
+    assert!(!state.children.lock().await.contains_key(&pid2));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn w3c6_mcp_stdio_read_eof_without_closed_error_and_stop_sync_branches() {
+    let (app, _win) = build_mock_app(|b| b.manage(McpStdioState::default()));
+    let state = app.state::<McpStdioState>();
+
+    let make_sleeper = || {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+            suppress_windows_console(&mut c);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "sleep 5"]);
+            c
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().expect("spawn sleeper");
+        let pid = child.id().expect("pid");
+        let h = McpChildHandle::new(McpChildSpawnParts {
+            pid,
+            stdin: child.stdin.take().expect("stdin"),
+            stdout: child.stdout.take().expect("stdout"),
+            stderr: spawn_stderr_capture(child.stderr.take().expect("stderr")),
+            child,
+            tree: None,
+            app: None,
+            notification_sink: None,
+        });
+        (pid, h)
+    };
+
+    // 1) L1116-1117: legacy_rx closes while killed == false and closed_error == None.
+    let (pid1, h1) = make_sleeper();
+    h1.reader_abort.abort();
+    {
+        let (tx, rx) = mpsc::channel(1);
+        *h1.legacy_rx.lock().await = rx;
+        drop(tx);
+    }
+    state.children.lock().await.insert(pid1, Arc::clone(&h1));
+    let read_err = mcp_stdio_read(state.clone(), pid1, Some(2_000))
+        .await
+        .expect_err("eof without closed_error must return Err");
+    assert!(
+        read_err.contains("MCP 读取失败：进程已结束")
+            || read_err.contains("MCP 读取失败：进程已终止"),
+        "got: {read_err}"
+    );
+    let _ = terminate_child_process(&h1).await;
+
+    // 2) L1162, L1171, L1177: stop_sync with preset closed_error and with locked pending mutex.
+    let sync_state = McpStdioState::default();
+    let (pid_a, h_a) = make_sleeper();
+    let (pid_b, h_b) = make_sleeper();
+    lock_recover(&h_a.pending).closed_error = Some("preset-closed".to_string());
+    sync_state
+        .children
+        .lock()
+        .await
+        .insert(pid_a, Arc::clone(&h_a));
+    sync_state
+        .children
+        .lock()
+        .await
+        .insert(pid_b, Arc::clone(&h_b));
+    let pending_guard = lock_recover(&h_b.pending);
+    sync_state.stop_sync();
+    drop(pending_guard);
+    assert!(sync_state.children.lock().await.is_empty());
+    let _ = terminate_child_process(&h_a).await;
+    let _ = terminate_child_process(&h_b).await;
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_registry_path_missing_env_error() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _r_home = RestoreStdioEnv::new("HOME");
+    let _r_xdg_cfg = RestoreStdioEnv::new("XDG_CONFIG_HOME");
+    std::env::remove_var("HOME");
+    std::env::remove_var("XDG_CONFIG_HOME");
+
+    let (app, _win) = build_mock_app(|b| b.manage(McpStdioState::default()));
+    let handle = app.handle().clone();
+    let state = app.state::<McpStdioState>();
+    let opts = McpStdioSpawnOptions {
+        command: "node".to_string(),
+        args: None,
+        cwd: None,
+        env: None,
+    };
+    if handle.path().app_config_dir().is_err() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async move {
+            assert!(mcp_stdio_register(handle.clone(), opts.clone())
+                .await
+                .is_err());
+            assert!(mcp_stdio_unregister(handle.clone(), None, None)
+                .await
+                .is_err());
+            assert!(mcp_stdio_list_registered(handle.clone()).await.is_err());
+            assert!(mcp_stdio_spawn(handle, state, opts).await.is_err());
+        });
+    }
+}

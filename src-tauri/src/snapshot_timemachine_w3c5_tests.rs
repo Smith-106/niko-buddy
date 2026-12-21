@@ -91,3 +91,94 @@ fn w3c5_unix_resolve_safe_snapshot_dir_enametoolong() {
     let too_long = tmp.0.join("a".repeat(300));
     assert!(resolve_safe_snapshot_dir(&too_long, "s1").is_err());
 }
+
+#[cfg(unix)]
+mod w3c6_unix_tests {
+    use super::super::*;
+    use super::TempDirGuard;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore(PathBuf, u32);
+
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    #[test]
+    fn w3c6_unix_snapshot_symlink_ancestors_and_restore_target() {
+        let tmp = TempDirGuard::new("w3c6-unix-sym");
+        let root = &tmp.0;
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        // L193: symlinked .novel/snapshots rejected by assert_no_symlink_in_ancestors.
+        let proj = root.join("proj");
+        std::fs::create_dir_all(proj.join(".novel")).expect("mkdir .novel");
+        symlink(&outside, proj.join(".novel/snapshots")).expect("symlink snapshots");
+        let err_snap =
+            resolve_safe_snapshot_dir(&proj, "s1").expect_err("symlink snapshot root must fail");
+        assert!(err_snap.contains("symlink"), "{err_snap}");
+
+        // L737: symlinked restore target rejected by apply_target.
+        let source = root.join("src.json");
+        std::fs::write(&source, b"{}").expect("write src.json");
+        let real_target = outside.join("real.json");
+        std::fs::write(&real_target, b"{}").expect("write real.json");
+        let sym_target = proj.join(".novel/status.json");
+        symlink(&real_target, &sym_target).expect("symlink status.json");
+        let mut tracker = AtomicRestoreTracker::default();
+        let err_tgt = tracker
+            .apply_target(
+                &proj,
+                &source,
+                &sym_target,
+                std::process::id(),
+                &AtomicU64::new(0),
+            )
+            .expect_err("symlink restore target must fail");
+        assert!(err_tgt.contains("symlink or reparse point"), "{err_tgt}");
+
+        // Non-root chmod 0o000 tests for L309 (measure unreadable subdir) and L751 (unreadable target).
+        let locked_sub = root.join("measure_root").join("locked_sub");
+        std::fs::create_dir_all(&locked_sub).expect("mkdir locked_sub");
+        let orig_sub = std::fs::metadata(&locked_sub)
+            .expect("stat")
+            .permissions()
+            .mode();
+        std::fs::set_permissions(&locked_sub, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        let _sub_guard = ModeRestore(locked_sub.clone(), orig_sub);
+        if std::fs::read_dir(&locked_sub).is_err() {
+            let (count, bytes) = measure(&root.join("measure_root"));
+            assert_eq!((count, bytes), (0, 0));
+        }
+
+        let ro_target = proj.join(".novel/projection-status.json");
+        std::fs::write(&ro_target, b"{}").expect("write projection-status");
+        let orig_tgt = std::fs::metadata(&ro_target)
+            .expect("stat")
+            .permissions()
+            .mode();
+        std::fs::set_permissions(&ro_target, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        let _tgt_guard = ModeRestore(ro_target.clone(), orig_tgt);
+        if std::fs::read(&ro_target).is_err() {
+            let mut tracker2 = AtomicRestoreTracker::default();
+            let err_read = tracker2
+                .apply_target(
+                    &proj,
+                    &source,
+                    &ro_target,
+                    std::process::id(),
+                    &AtomicU64::new(0),
+                )
+                .expect_err("unreadable existing target must fail");
+            assert!(
+                err_read.contains("read existing target failed"),
+                "{err_read}"
+            );
+        }
+    }
+}

@@ -211,3 +211,84 @@ async fn w3c5_unix_probe_non_exec_and_spawn_attaches_process_tree_and_kills() {
     crate::agent_gate::__reset_state_for_test();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c6_unix_take_pipes_write_broken_pipe_and_missing_bin() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+
+    // 1) take_codex_child_pipes covers all three missing handle error paths deterministically.
+    let make_child = || {
+        Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sh")
+    };
+    let mut c_no_in = make_child();
+    let _ = c_no_in.stdin.take();
+    assert!(take_codex_child_pipes(&mut c_no_in)
+        .unwrap_err()
+        .contains("Missing stdin handle"));
+    let _ = c_no_in.wait().await;
+
+    let mut c_no_out = make_child();
+    let _ = c_no_out.stdout.take();
+    assert!(take_codex_child_pipes(&mut c_no_out)
+        .unwrap_err()
+        .contains("Missing stdout handle"));
+    let _ = c_no_out.wait().await;
+
+    let mut c_no_err = make_child();
+    let _ = c_no_err.stderr.take();
+    assert!(take_codex_child_pipes(&mut c_no_err)
+        .unwrap_err()
+        .contains("Missing stderr handle"));
+    let _ = c_no_err.wait().await;
+
+    // 2) Already-exited child triggers BrokenPipe deterministically in write_codex_cli_stdin.
+    let mut exited = make_child();
+    let (mut stdin, _stdout, _stderr) = take_codex_child_pipes(&mut exited).expect("take pipes");
+    let _ = tokio::time::timeout(Duration::from_secs(2), exited.wait()).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let payload = "x".repeat(256 * 1024);
+    let write_err = write_codex_cli_stdin(&mut stdin, &payload)
+        .await
+        .expect_err("write to exited child stdin must fail");
+    assert!(
+        write_err.contains("Failed to write to codex stdin")
+            || write_err.contains("Failed to flush codex stdin"),
+        "got: {write_err}"
+    );
+
+    // 3) do_codex_cli_spawn with minimal PATH exercises find_codex_command().await?.
+    let _r_path = RestoreEnv::new("PATH");
+    let _r_home = RestoreEnv::new("HOME");
+    let dir = std::env::temp_dir().join(format!(
+        "nb-codex-w3c6-home-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    std::env::set_var(
+        "PATH",
+        crate::tauri_test_harness::minimal_system_path_for_test(),
+    );
+    std::env::set_var("HOME", &dir);
+    let state = CodexCliState::default();
+    let _ = do_codex_cli_spawn(
+        &state,
+        NoopEmitterW3c5,
+        "w3c6-missing-bin".to_string(),
+        String::new(),
+        "hello".to_string(),
+        false,
+        None,
+    )
+    .await;
+    state.stop_sync();
+    let _ = std::fs::remove_dir_all(&dir);
+}

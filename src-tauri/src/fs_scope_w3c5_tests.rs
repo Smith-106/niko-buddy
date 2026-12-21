@@ -38,8 +38,8 @@ struct SnapshotRestore {
 }
 
 impl SnapshotRestore {
-    fn take() -> Self {
-        let prev = rwlock_write_recover(&SCOPE_SNAPSHOT).take();
+    fn capture() -> Self {
+        let prev = rwlock_read_recover(&SCOPE_SNAPSHOT).clone();
         Self { prev }
     }
 }
@@ -54,7 +54,8 @@ impl Drop for SnapshotRestore {
 #[test]
 fn w3c5_snapshot_refresh_deny_roots_and_user_assets_root_edge_cases() {
     let _serial = crate::tauri_test_harness::global_test_serial();
-    let _restore = SnapshotRestore::take();
+    let _restore = SnapshotRestore::capture();
+    let base = (*current_global_snapshot()).clone();
     let tmp = TempDir::new("snap");
     let ua_dir = tmp.path().join("user-assets");
     let deny_dir = tmp.path().join("denied");
@@ -71,56 +72,51 @@ fn w3c5_snapshot_refresh_deny_roots_and_user_assets_root_edge_cases() {
     let ua_root = resolve_user_assets(root_path).expect("non-empty root returns Some");
     assert!(!ua_root.resolved_existing);
 
-    // 2) `SCOPE_SNAPSHOT == None` triggers rebuild in `current_global_snapshot` (L497-498).
-    let _rebuilt = current_global_snapshot();
-
-    // 3) `user_assets.resolved_existing == false` on now-existing dir triggers refresh (L516-524).
-    {
-        let mut slot = rwlock_write_recover(&SCOPE_SNAPSHOT);
-        *slot = Some(Arc::new(ResolvedScopeSnapshot {
-            user_assets: Some(ResolvedUserAssets {
-                raw: ua_dir.clone(),
-                comps: None,
-                resolved_existing: false,
-            }),
-            ..Default::default()
-        }));
-    }
-    let _refreshed = current_effective_snapshot();
-
     // 4) `ResolvedDenyRoot::Resolved` conflicts with candidate (L1116).
+    // Test against a local snapshot so global `SCOPE_SNAPSHOT` never exposes temporary
+    // `deny_roots` or `Unresolvable` entries to concurrent tests.
     let deny_comps = normalize_components(&deny_dir).expect("normalize deny_dir");
-    {
-        let mut slot = rwlock_write_recover(&SCOPE_SNAPSHOT);
-        *slot = Some(Arc::new(ResolvedScopeSnapshot {
-            deny_roots: vec![ResolvedDenyRoot::Resolved {
-                raw: deny_dir.clone(),
-                comps: deny_comps,
-            }],
-            ..Default::default()
-        }));
-    }
-    let err_resolved = assert_safe_workspace_root_candidate(&deny_dir)
-        .expect_err("resolved deny root must reject candidate");
+    let mut resolved_snap = base.clone();
+    resolved_snap.deny_roots = vec![ResolvedDenyRoot::Resolved {
+        raw: deny_dir.clone(),
+        comps: deny_comps,
+    }];
+    let err_resolved =
+        assert_safe_workspace_root_candidate_with_snapshot(&deny_dir, &resolved_snap)
+            .expect_err("resolved deny root must reject candidate");
     assert!(
         err_resolved.contains("conflicts with protected"),
         "{err_resolved}"
     );
 
     // 5) `ResolvedDenyRoot::Unresolvable` fails closed (L1124).
-    {
-        let mut slot = rwlock_write_recover(&SCOPE_SNAPSHOT);
-        *slot = Some(Arc::new(ResolvedScopeSnapshot {
-            deny_roots: vec![ResolvedDenyRoot::Unresolvable(PathBuf::from("/bad-deny"))],
-            ..Default::default()
-        }));
-    }
-    let err_unresolvable = assert_safe_workspace_root_candidate(&ok_dir)
-        .expect_err("unresolvable deny root must fail closed");
+    let mut unresolvable_snap = base.clone();
+    unresolvable_snap.deny_roots = vec![ResolvedDenyRoot::Unresolvable(PathBuf::from("/bad-deny"))];
+    let err_unresolvable =
+        assert_safe_workspace_root_candidate_with_snapshot(&ok_dir, &unresolvable_snap)
+            .expect_err("unresolvable deny root must fail closed");
     assert!(
         err_unresolvable.contains("failed to normalize protected"),
         "{err_unresolvable}"
     );
+
+    // 3) `user_assets.resolved_existing == false` on now-existing dir triggers refresh (L516-524).
+    {
+        let mut custom = base.clone();
+        custom.user_assets = Some(ResolvedUserAssets {
+            raw: ua_dir.clone(),
+            comps: None,
+            resolved_existing: false,
+        });
+        let mut slot = rwlock_write_recover(&SCOPE_SNAPSHOT);
+        *slot = Some(Arc::new(custom));
+    }
+    let _refreshed = current_effective_snapshot();
+
+    // 2) `SCOPE_SNAPSHOT == None` triggers rebuild in `current_global_snapshot` (L497-498).
+    // Run last so concurrent snapshot rebuild cannot race with deny_roots assertions above.
+    *rwlock_write_recover(&SCOPE_SNAPSHOT) = None;
+    let _rebuilt = current_global_snapshot();
 }
 
 #[test]
@@ -281,4 +277,133 @@ mod unix_tests {
             );
         }
     }
+}
+
+#[test]
+fn w3c6_user_assets_refresh_home_candidates_system_env_and_grant_meta_err() {
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _restore = SnapshotRestore::capture();
+    let base = (*current_global_snapshot()).clone();
+    let tmp = TempDir::new("w3c6");
+    let proj = tmp.path().join("proj");
+    fs::create_dir_all(&proj).expect("mkdir proj");
+
+    // 1) `resolve_user_assets` with relative and missing paths (L409-411).
+    let ua_rel = resolve_user_assets(Path::new("relative/assets")).expect("non-empty relative");
+    assert!(!ua_rel.resolved_existing);
+    assert!(ua_rel.comps.is_none());
+    let ua_missing = resolve_user_assets(&tmp.path().join("missing-assets")).expect("missing");
+    assert!(!ua_missing.resolved_existing);
+
+    // 2) `current_effective_snapshot` when `user_assets.resolved_existing == false`
+    //    and path is still missing or relative (L522-524).
+    for raw in [PathBuf::from("relative/assets"), tmp.path().join("nope")] {
+        let mut custom = base.clone();
+        custom.user_assets = Some(ResolvedUserAssets {
+            raw,
+            comps: None,
+            resolved_existing: false,
+        });
+        let mut slot = rwlock_write_recover(&SCOPE_SNAPSHOT);
+        *slot = Some(Arc::new(custom));
+        drop(slot);
+        let snap = current_effective_snapshot();
+        assert!(snap.user_assets.is_some());
+    }
+
+    // 3) `home_dir_candidates` with empty and unset HOME/USERPROFILE (L774/L784/L785).
+    let keys = [
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "SystemRoot",
+        "WINDIR",
+    ];
+    let _env_guard = EnvRestore(keys.iter().map(|&k| (k, std::env::var_os(k))).collect());
+    std::env::set_var("HOME", "");
+    std::env::set_var("USERPROFILE", "");
+    std::env::remove_var("HOMEDRIVE");
+    std::env::remove_var("HOMEPATH");
+    assert!(home_dir_candidates().is_empty());
+
+    // 4) `assert_not_os_system_dir` SystemRoot / WINDIR loop and non-private POSIX path (L848-859/L932).
+    std::env::set_var("SystemRoot", tmp.path());
+    std::env::set_var("WINDIR", "");
+    let win_custom = vec![
+        NormComponent::Prefix("c:".into()),
+        NormComponent::Root,
+        NormComponent::Normal("custom".into()),
+    ];
+    assert!(assert_not_os_system_dir(&win_custom, Path::new(r"C:\custom")).is_ok());
+    #[cfg(windows)]
+    {
+        std::env::set_var("SystemRoot", r"C:\CustomSysRoot");
+        let sys_hit = vec![
+            NormComponent::Prefix("c:".into()),
+            NormComponent::Root,
+            NormComponent::Normal("customsysroot".into()),
+            NormComponent::Normal("sub".into()),
+        ];
+        assert!(assert_not_os_system_dir(&sys_hit, Path::new(r"C:\CustomSysRoot\sub")).is_err());
+    }
+    let opt_proj = vec![
+        NormComponent::Root,
+        NormComponent::Normal("opt".into()),
+        NormComponent::Normal("proj".into()),
+    ];
+    assert!(assert_not_os_system_dir(&opt_proj, Path::new("/opt/proj")).is_ok());
+
+    // 5) `normalize_grant_target_with` metadata error path (L691).
+    let comps = normalize_components(&proj).expect("norm proj");
+    let err_meta = normalize_grant_target_with(
+        &proj,
+        GrantTargetKind::Dir,
+        &|_| Ok((proj.clone(), comps.clone())),
+        &|_| Err(std::io::Error::new(ErrorKind::PermissionDenied, "denied")),
+    )
+    .expect_err("metadata error must fail closed");
+    assert!(err_meta.contains("FS_SCOPE_DENIED"), "{err_meta}");
+
+    // 6) `check_with_snapshot` and `check` reject empty resolved components (L266/L542) via relative/root.
+    assert!(check(Path::new(""), Access::Read, &ScopeConfig::default()).is_err());
+    #[cfg(unix)]
+    assert!(check(Path::new("/"), Access::Read, &ScopeConfig::default()).is_err());
+    #[cfg(windows)]
+    assert!(validate_project_root_with_app_dirs(Path::new(r"C:\proj\bad:ads"), None).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_normalize_grant_target_toctou_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("w3c6-sym");
+    let real_file = tmp.path().join("real.md");
+    fs::write(&real_file, b"ok").expect("write real");
+    let sym_file = tmp.path().join("sym.md");
+    symlink(&real_file, &sym_file).expect("symlink file");
+    let comps = normalize_components(&real_file).expect("norm real");
+
+    // L680-682: TOCTOU symlink detected by symlink_metadata after resolve_fn succeeded.
+    let err = normalize_grant_target_with(
+        &real_file,
+        GrantTargetKind::File,
+        &|_| Ok((real_file.clone(), comps.clone())),
+        &|_| fs::symlink_metadata(&sym_file),
+    )
+    .expect_err("toctou symlink grant must be denied");
+    assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
 }

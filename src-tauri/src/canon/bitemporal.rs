@@ -470,3 +470,7 @@ mod tests {
         assert!((expected_w - expected_decay).abs() < 1e-12);
     }
 }
+
+#[cfg(test)]
+#[path = "bitemporal_w3c6_tests.rs"]
+mod w3c6_tests;

@@ -746,3 +746,7 @@ pub async fn rebuild_chunks_table_f16(
 #[cfg(test)]
 #[path = "vectorstore_ann_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "vectorstore_ann_w3c6_tests.rs"]
+mod w3c6_tests;

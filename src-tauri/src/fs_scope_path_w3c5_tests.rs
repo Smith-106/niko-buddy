@@ -178,3 +178,74 @@ mod unix_tests {
         }
     }
 }
+
+#[test]
+fn w3c6_resolve_path_and_components_with_injectable_errors() {
+    let tmp = TempDirGuard::new("w3c6-inj");
+    let existing = tmp.0.join("exists.md");
+    std::fs::write(&existing, b"ok").expect("write exists");
+    let missing = tmp.0.join("sub").join("missing.md");
+    let trav = if cfg!(windows) {
+        PathBuf::from(r"C:\tmp\a\..\b")
+    } else {
+        PathBuf::from("/tmp/a/../b")
+    };
+
+    // L168: canonicalize fails on existing path.
+    assert!(matches!(
+        resolve_path_and_components_with(&existing, &|p| std::fs::symlink_metadata(p), &|_| Err(
+            std::io::Error::new(ErrorKind::PermissionDenied, "canon")
+        ),),
+        Err(ResolvePathError::Invalid)
+    ));
+
+    // L170: post-canonicalize ancestor chain fails (contains `..`).
+    assert!(matches!(
+        resolve_path_and_components_with(&existing, &|p| std::fs::symlink_metadata(p), &|_| Ok(
+            trav.clone()
+        ),),
+        Err(ResolvePathError::Invalid)
+    ));
+
+    // L193: canonicalize fails on nearest existing ancestor of missing path.
+    assert!(matches!(
+        resolve_path_and_components_with(&missing, &|p| std::fs::symlink_metadata(p), &|_| Err(
+            std::io::Error::new(ErrorKind::PermissionDenied, "anc")
+        ),),
+        Err(ResolvePathError::Invalid)
+    ));
+
+    // L195: post-canonicalize base chain fails (contains `..`).
+    assert!(matches!(
+        resolve_path_and_components_with(&missing, &|p| std::fs::symlink_metadata(p), &|_| Ok(
+            trav.clone()
+        ),),
+        Err(ResolvePathError::Invalid)
+    ));
+
+    // L201 & L220: all ancestors report NotFound -> breaks at root and returns stripped path.
+    let (fallback_path, fallback_comps) = resolve_path_and_components_with(
+        &missing,
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+        &|p| std::fs::canonicalize(p),
+    )
+    .expect("fallback stripped path");
+    assert_eq!(fallback_path, missing);
+    assert!(has_normal_component(&fallback_comps));
+
+    // L210: leaf is NotFound, parent ancestor fails with PermissionDenied.
+    assert!(matches!(
+        resolve_path_and_components_with(
+            &missing,
+            &|p| {
+                if p == missing.as_path() {
+                    Err(std::io::Error::new(ErrorKind::NotFound, "nf"))
+                } else {
+                    Err(std::io::Error::new(ErrorKind::PermissionDenied, "denied"))
+                }
+            },
+            &|p| std::fs::canonicalize(p),
+        ),
+        Err(ResolvePathError::Invalid)
+    ));
+}

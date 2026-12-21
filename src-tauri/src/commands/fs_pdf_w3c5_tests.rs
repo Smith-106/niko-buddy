@@ -129,3 +129,16 @@ fn w3c5_render_pure_pdf_skips_short_rgb_buffer_and_stream_limit_rejects_oversize
     flate_obj.extend_from_slice(b"\nendstream");
     assert_eq!(extract_pdf_stream_bytes_with_limit(&flate_obj, 5), None);
 }
+
+#[test]
+fn w3c6_stream_bare_cr_and_empty_text_segment() {
+    // L518-520: bare '\r' delimiter after `stream` keyword
+    let cr_obj = b"<< /Length 4 >>\nstream\rabcd\rendstream";
+    assert_eq!(
+        extract_pdf_stream_bytes_with_limit(cr_obj, 64),
+        Some(b"abcd".to_vec())
+    );
+
+    // L627: empty literal string `()` hits !segment.is_empty() false branch
+    assert_eq!(extract_pdf_content_stream_text(b"BT () Tj ET"), "");
+}

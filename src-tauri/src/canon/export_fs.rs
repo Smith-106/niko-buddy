@@ -673,3 +673,7 @@ pub(crate) fn safe_staging_target(
 #[cfg(test)]
 #[path = "export_fs_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "export_fs_w3c6_tests.rs"]
+mod w3c6_tests;

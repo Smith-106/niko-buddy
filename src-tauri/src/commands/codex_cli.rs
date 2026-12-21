@@ -321,6 +321,33 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     .await
 }
 
+fn take_codex_child_pipes(
+    child: &mut tokio::process::Child,
+) -> Result<
+    (
+        tokio::process::ChildStdin,
+        tokio::process::ChildStdout,
+        tokio::process::ChildStderr,
+    ),
+    String,
+> {
+    let stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
+    let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
+    let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
+    Ok((stdin, stdout, stderr))
+}
+
+async fn write_codex_cli_stdin(
+    stdin: &mut tokio::process::ChildStdin,
+    prompt: &str,
+) -> Result<(), String> {
+    stdin
+        .write_all(prompt.as_bytes())
+        .await
+        .ctx("Failed to write to codex stdin")?;
+    stdin.flush().await.ctx("Failed to flush codex stdin")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn do_codex_cli_spawn_with_bin(
     state: &CodexCliState,
@@ -375,15 +402,8 @@ async fn do_codex_cli_spawn_with_bin(
 
     let mut child = cmd.spawn().ctx("Failed to spawn codex")?;
 
-    let mut stdin = child.stdin.take().ok_or_msg("Missing stdin handle")?;
-    let stdout = child.stdout.take().ok_or_msg("Missing stdout handle")?;
-    let stderr = child.stderr.take().ok_or_msg("Missing stderr handle")?;
-
-    stdin
-        .write_all(prompt.as_bytes())
-        .await
-        .ctx("Failed to write to codex stdin")?;
-    stdin.flush().await.ctx("Failed to flush codex stdin")?;
+    let (mut stdin, stdout, stderr) = take_codex_child_pipes(&mut child)?;
+    write_codex_cli_stdin(&mut stdin, &prompt).await?;
     drop(stdin);
 
     // R5：挂进程树守卫（fail-open：挂载失败仍按原语义只杀直接子进程）。

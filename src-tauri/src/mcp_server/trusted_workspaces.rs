@@ -338,11 +338,16 @@ pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, S
     Ok(strip_trailing_entry_traversal(raw_path))
 }
 
-fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormComponent>), String> {
+fn canonicalize_existing_safe_dir_with(
+    raw: &str,
+    symlink_meta_fn: &dyn Fn(&Path) -> std::io::Result<fs::Metadata>,
+    canon_fn: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+    meta_fn: &dyn Fn(&Path) -> std::io::Result<fs::Metadata>,
+) -> Result<(PathBuf, Vec<NormComponent>), String> {
     let stripped = validate_basic_absolute_dir_syntax(raw)?;
     assert_no_symlink_or_reparse_in_scope(&stripped, None)?;
 
-    let meta = match fs::symlink_metadata(&stripped) {
+    let meta = match symlink_meta_fn(&stripped) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(format!(
@@ -370,9 +375,9 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
         ));
     }
 
-    let canon = fs::canonicalize(&stripped)
+    let canon = canon_fn(&stripped)
         .ctx_quoted_path("Failed to canonicalize trusted workspace", &stripped)?;
-    let canon_meta = fs::metadata(&canon)
+    let canon_meta = meta_fn(&canon)
         .ctx_quoted_path("Failed to verify canonicalized trusted workspace", &canon)?;
     if !canon_meta.is_dir() {
         return Err(format!(
@@ -393,7 +398,20 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
     Ok((display_path, comps))
 }
 
-fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, String> {
+fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormComponent>), String> {
+    canonicalize_existing_safe_dir_with(
+        raw,
+        &|p| fs::symlink_metadata(p),
+        &|p| fs::canonicalize(p),
+        &|p| fs::metadata(p),
+    )
+}
+
+fn resolve_protected_dir_components_with(
+    dir: &Path,
+    symlink_meta_fn: &dyn Fn(&Path) -> std::io::Result<fs::Metadata>,
+    canon_fn: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Result<Vec<NormComponent>, String> {
     if dir.as_os_str().is_empty() {
         return Err("Protected directory path must not be empty".to_string());
     }
@@ -404,7 +422,7 @@ fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, St
             dir.display()
         ));
     }
-    match fs::canonicalize(&stripped) {
+    match canon_fn(&stripped) {
         Ok(canon) => {
             let comps = normalize_components(&strip_verbatim_prefix(&canon))?;
             if !has_normal_component(&comps) {
@@ -427,7 +445,7 @@ fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, St
     let mut cursor = stripped.as_path();
     let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        match fs::symlink_metadata(cursor) {
+        match symlink_meta_fn(cursor) {
             Ok(_) => break,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let Some(name) = cursor.file_name() else {
@@ -449,7 +467,7 @@ fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, St
     }
 
     let comps = if !missing_tail.is_empty() {
-        let canon_ancestor = fs::canonicalize(cursor).ctx_quoted_path(
+        let canon_ancestor = canon_fn(cursor).ctx_quoted_path(
             "Failed to canonicalize protected directory ancestor",
             cursor,
         )?;
@@ -468,6 +486,12 @@ fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, St
         ));
     }
     Ok(comps)
+}
+
+fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, String> {
+    resolve_protected_dir_components_with(dir, &|p| fs::symlink_metadata(p), &|p| {
+        fs::canonicalize(p)
+    })
 }
 
 fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Result<Vec<Vec<NormComponent>>, String> {

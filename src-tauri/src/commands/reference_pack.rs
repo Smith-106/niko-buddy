@@ -606,3 +606,7 @@ pub async fn reference_pack_search(
 #[cfg(test)]
 #[path = "reference_pack_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reference_pack_w3c6_tests.rs"]
+mod w3c6_tests;

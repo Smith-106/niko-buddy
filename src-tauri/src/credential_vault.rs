@@ -35,40 +35,79 @@ pub trait VaultBackend: Send + Sync {
 /// OS 凭据库实现。
 pub struct OsVault;
 
+trait KeyringEntryOps {
+    fn set_password(&self, secret: &str) -> Result<(), keyring::Error>;
+    fn get_password(&self) -> Result<String, keyring::Error>;
+    fn delete_credential(&self) -> Result<(), keyring::Error>;
+}
+
+impl KeyringEntryOps for keyring::Entry {
+    fn set_password(&self, secret: &str) -> Result<(), keyring::Error> {
+        keyring::Entry::set_password(self, secret)
+    }
+
+    fn get_password(&self) -> Result<String, keyring::Error> {
+        keyring::Entry::get_password(self)
+    }
+
+    fn delete_credential(&self) -> Result<(), keyring::Error> {
+        keyring::Entry::delete_credential(self)
+    }
+}
+
+fn set_with_entry<E: KeyringEntryOps>(
+    open: impl FnOnce() -> Result<E, keyring::Error>,
+    secret: &str,
+) -> Result<(), String> {
+    let entry = match open() {
+        Ok(entry) => entry,
+        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
+    };
+    if let Err(e) = entry.set_password(secret) {
+        return Err(format!("[credential_vault] store: {}", opaque(&e)));
+    }
+    Ok(())
+}
+
+fn get_with_entry<E: KeyringEntryOps>(
+    open: impl FnOnce() -> Result<E, keyring::Error>,
+) -> Result<Option<String>, String> {
+    let entry = match open() {
+        Ok(entry) => entry,
+        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
+    };
+    match entry.get_password() {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("[credential_vault] read: {}", opaque(&e))),
+    }
+}
+
+fn delete_with_entry<E: KeyringEntryOps>(
+    open: impl FnOnce() -> Result<E, keyring::Error>,
+) -> Result<bool, String> {
+    let entry = match open() {
+        Ok(entry) => entry,
+        Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
+    };
+    match entry.delete_credential() {
+        Ok(()) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => Err(format!("[credential_vault] delete: {}", opaque(&e))),
+    }
+}
+
 impl VaultBackend for OsVault {
     fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        let entry = match keyring::Entry::new(service, account) {
-            Ok(entry) => entry,
-            Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
-        };
-        if let Err(e) = entry.set_password(secret) {
-            return Err(format!("[credential_vault] store: {}", opaque(&e)));
-        }
-        Ok(())
+        set_with_entry(|| keyring::Entry::new(service, account), secret)
     }
 
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
-        let entry = match keyring::Entry::new(service, account) {
-            Ok(entry) => entry,
-            Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
-        };
-        match entry.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("[credential_vault] read: {}", opaque(&e))),
-        }
+        get_with_entry(|| keyring::Entry::new(service, account))
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<bool, String> {
-        let entry = match keyring::Entry::new(service, account) {
-            Ok(entry) => entry,
-            Err(e) => return Err(format!("[credential_vault] entry: {}", opaque(&e))),
-        };
-        match entry.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(e) => Err(format!("[credential_vault] delete: {}", opaque(&e))),
-        }
+        delete_with_entry(|| keyring::Entry::new(service, account))
     }
 }
 

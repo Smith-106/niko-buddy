@@ -180,3 +180,38 @@ fn w3c5_unix_read_file_bytes_capped_open_and_eisdir_errors() {
         "{err_open}"
     );
 }
+
+#[test]
+fn w3c6_fs_root_proof_error_paths() {
+    let tmp = TempDir::new("w3c6-core");
+    let blocker = tmp.path.join("blocker.txt");
+    fs::write(&blocker, b"not-a-dir").expect("write blocker");
+    let file_child = blocker.join("child.md");
+
+    // L515-516 / L558-559: do_write_file and do_write_file_atomic fail create_dir_all under file.
+    assert!(do_write_file(&file_child.to_string_lossy(), "hi").is_err());
+    assert!(do_write_file_atomic(&file_child.to_string_lossy(), "hi").is_err());
+
+    // L608: do_list_directory hits non-NotFound stat error on Unix (file/child -> ENOTDIR).
+    assert!(do_list_directory(&file_child.to_string_lossy()).is_err());
+
+    // L634: build_tree_with_limit propagates read_dir error on regular file (root-proof).
+    let err_tree = build_tree_with_limit("blocker.txt", &blocker, Some(2), 10)
+        .expect_err("build_tree_with_limit on regular file must fail");
+    assert!(err_tree.contains("Failed to read directory"), "{err_tree}");
+
+    // L1040 (Unix): do_path_is_directory propagates ENOTDIR stat error on file/child.
+    #[cfg(unix)]
+    {
+        let err_is_dir = do_path_is_directory(&file_child.to_string_lossy())
+            .expect_err("ENOTDIR must propagate from do_path_is_directory");
+        assert!(err_is_dir.contains("Failed to stat"), "{err_is_dir}");
+
+        // L1106 (Unix): do_get_file_md5 opens directory then read fails with EISDIR (root-proof).
+        let dir = tmp.path.join("dir_md5");
+        fs::create_dir_all(&dir).expect("mkdir dir_md5");
+        let err_md5 = do_get_file_md5(&dir.to_string_lossy())
+            .expect_err("md5 on directory must fail on read");
+        assert!(err_md5.contains("Failed to read file"), "{err_md5}");
+    }
+}

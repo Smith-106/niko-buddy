@@ -143,4 +143,83 @@ mod unix_w3c5 {
             ));
         }
     }
+
+    #[test]
+    fn w3c6_unix_subagent_path_active_root_and_exec_only_ancestor() {
+        let tmp = PathTempGuard::new("w3c6-path");
+        let root_a = tmp.0.join("root_a");
+        let child_a = root_a.join("child");
+        let root_b = tmp.0.join("root_b");
+        let file_a = tmp.0.join("file.txt");
+        std::fs::create_dir_all(&child_a).expect("mkdir child_a");
+        std::fs::create_dir_all(&root_b).expect("mkdir root_b");
+        std::fs::write(&file_a, b"x").expect("write file_a");
+        let canon_child_a =
+            strip_verbatim_prefix(&std::fs::canonicalize(&child_a).expect("canon child_a"));
+
+        // path_segment_keys rejects ParentDir and bare root.
+        assert!(path_segment_keys(Path::new("/a/../b")).is_none());
+        assert!(path_segment_keys(Path::new("/")).is_none());
+        assert!(path_segment_keys(Path::new("/a/./b")).is_some());
+
+        // is_under_verified_active_project_root negative arms (L100, L108, L111, L120, L136).
+        assert!(!is_under_verified_active_project_root(
+            &child_a,
+            &canon_child_a,
+            None
+        ));
+        assert!(!is_under_verified_active_project_root(
+            &child_a,
+            &canon_child_a,
+            Some(Path::new(r"\\server\share\root"))
+        ));
+        assert!(!is_under_verified_active_project_root(
+            &child_a,
+            &canon_child_a,
+            Some(Path::new("/"))
+        ));
+        assert!(!is_under_verified_active_project_root(
+            &child_a,
+            &canon_child_a,
+            Some(&file_a)
+        ));
+        assert!(!is_under_verified_active_project_root(
+            &child_a,
+            &canon_child_a,
+            Some(&root_b)
+        ));
+
+        // resolve_subagent_cwd accepts child under verified active project root and rejects file.
+        assert_eq!(
+            resolve_subagent_cwd(Some(&child_a.to_string_lossy()), None, Some(&root_a))
+                .expect("child under active root ok"),
+            canon_child_a
+        );
+        assert!(resolve_subagent_cwd(Some(&file_a.to_string_lossy()), None, Some(&tmp.0)).is_err());
+        assert!(resolve_subagent_cwd(Some("bad\x07path"), None, None).is_err());
+        assert!(
+            resolve_subagent_cwd(Some(&root_b.to_string_lossy()), None, Some(&root_a)).is_err()
+        );
+
+        // Execute-only ancestor (0o111) where metadata succeeds but canonicalize may fail (skip on root).
+        let exec_only = tmp.0.join("exec_only");
+        let deep = exec_only.join("deep");
+        std::fs::create_dir_all(&deep).expect("mkdir deep");
+        let orig = std::fs::metadata(&exec_only)
+            .expect("stat exec_only")
+            .permissions()
+            .mode();
+        std::fs::set_permissions(&exec_only, std::fs::Permissions::from_mode(0o111))
+            .expect("chmod 111");
+        let _restore = ChmodRestore {
+            path: exec_only.clone(),
+            mode: orig,
+        };
+        if std::fs::read_dir(&exec_only).is_err() {
+            let _ = is_under_verified_active_project_root(&child_a, &canon_child_a, Some(&deep));
+            let store = TrustedWorkspacesStore::in_memory_with_protected_dirs(vec![]);
+            let _ = store.add_root(&tmp.0.to_string_lossy());
+            let _ = resolve_subagent_cwd(Some(&deep.to_string_lossy()), Some(&store), None);
+        }
+    }
 }

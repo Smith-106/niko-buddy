@@ -340,3 +340,408 @@ fn w3c5_unix_backup_symlinks_enotdir_and_migration_warning() {
         res.warnings
     );
 }
+
+struct LatchedFailWriter {
+    inner: std::io::Cursor<Vec<u8>>,
+    writes: usize,
+    fail_at: usize,
+    failed: bool,
+}
+
+impl LatchedFailWriter {
+    fn new(fail_at: usize) -> Self {
+        Self {
+            inner: std::io::Cursor::new(Vec::new()),
+            writes: 0,
+            fail_at,
+            failed: false,
+        }
+    }
+}
+
+impl Write for LatchedFailWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let idx = self.writes;
+        self.writes += 1;
+        if self.failed || idx >= self.fail_at {
+            self.failed = true;
+            return Err(std::io::Error::other(format!("injected write fail {idx}")));
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other("injected flush fail"));
+        }
+        self.inner.flush()
+    }
+}
+
+impl std::io::Seek for LatchedFailWriter {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        if self.failed {
+            return Err(std::io::Error::other("injected seek fail"));
+        }
+        self.inner.seek(pos)
+    }
+}
+
+fn write_raw_many_entry_zip_w3c6(path: &Path, count: usize) {
+    let mut out = Vec::<u8>::with_capacity(count * 80 + 32);
+    let mut cd = Vec::<u8>::with_capacity(count * 50);
+    for i in 0..count {
+        let name = format!("f{i}");
+        let nb = name.as_bytes();
+        let offset = out.len() as u32;
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&[0u8; 20]);
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(nb);
+
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&[0u8; 20]);
+        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&[0u8; 12]);
+        cd.extend_from_slice(&offset.to_le_bytes());
+        cd.extend_from_slice(nb);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&(count as u16).to_le_bytes());
+    out.extend_from_slice(&(count as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    fs::write(path, out).expect("write many-entry zip");
+}
+
+#[cfg(unix)]
+struct RemovePathGuard(PathBuf);
+
+#[cfg(unix)]
+impl Drop for RemovePathGuard {
+    fn drop(&mut self) {
+        if self.0.is_dir() {
+            let _ = fs::remove_dir_all(&self.0);
+        } else {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+}
+
+#[test]
+fn w3c6_export_oversized_state_commit_dir_collision_and_import_limits() {
+    let _serial = global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("w3c6-core");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&dir.0).expect("grant temp dir");
+
+    // L549: oversized app_state_path triggers write_sanitized_global_entries_with_hashes Err
+    let big_state = dir.0.join("big-app-state.json");
+    fs::File::create(&big_state)
+        .unwrap()
+        .set_len(MAX_BACKUP_METADATA_BYTES + 1)
+        .unwrap();
+    let err_state = do_export_backup(
+        ExportParams {
+            save_path: dir.0.join("out-big.zip").to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: Vec::new(),
+        },
+        &big_state,
+        |_| {},
+    )
+    .map(|_| ())
+    .expect_err("oversized app-state.json must fail export");
+    assert!(
+        err_state.contains("超过") || err_state.contains("上限") || err_state.contains("失败"),
+        "{err_state}"
+    );
+
+    // L596: creating a directory at save_path during stage="writing" forces staged.commit rename failure
+    let empty_state = dir.0.join("empty-state.json");
+    fs::write(&empty_state, b"{}").unwrap();
+    let collide_save = dir.0.join("collide.zip");
+    let collide_cb = collide_save.clone();
+    let err_commit = do_export_backup(
+        ExportParams {
+            save_path: collide_save.to_string_lossy().to_string(),
+            local_storage_data: serde_json::json!({}),
+            projects: Vec::new(),
+        },
+        &empty_state,
+        move |payload| {
+            if payload.stage == "writing" {
+                let _ = fs::create_dir_all(&collide_cb);
+            }
+        },
+    )
+    .map(|_| ())
+    .expect_err("rename over dir must fail commit");
+    assert!(err_commit.contains("写入备份文件失败"), "{err_commit}");
+
+    // L852: open_validated_backup_archive rejects archive exceeding MAX_BACKUP_ENTRIES
+    let many_zip = dir.0.join("many.zip");
+    write_raw_many_entry_zip_w3c6(&many_zip, MAX_BACKUP_ENTRIES + 1);
+    let err_many = do_import_backup(
+        ImportParams {
+            zip_path: many_zip.to_string_lossy().to_string(),
+            strategy: ImportStrategy::GlobalOnly,
+            projects: None,
+            allow_legacy_unverified: false,
+        },
+        &dir.0,
+        |_| {},
+    )
+    .map(|_| ())
+    .expect_err("archive exceeding MAX_BACKUP_ENTRIES must fail");
+    assert!(err_many.contains("超过安全上限"), "{err_many}");
+
+    // L1010: Selective import where target_path is an existing regular file fails restore_projects_from_zip
+    let file_target = dir.0.join("file-target");
+    fs::write(&file_target, b"not-a-dir").unwrap();
+    let note = b"hello".to_vec();
+    let mut hashes = BTreeMap::new();
+    hashes.insert(
+        "projects/p1/note.md".to_string(),
+        super::super::backup_stage::sha256_hex(&note),
+    );
+    let manifest = BackupManifest {
+        backup_version: 1,
+        credentials_included: false,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        app_version: "0.1.0".to_string(),
+        projects: vec![ProjectBackupInfo {
+            id: "p1".to_string(),
+            path: file_target.to_string_lossy().to_string(),
+            name: "FileTarget".to_string(),
+        }],
+        entry_sha256: hashes,
+    };
+    let sel_zip = dir.0.join("sel.zip");
+    write_zip(
+        &sel_zip,
+        &[
+            ("manifest.json", &serde_json::to_vec(&manifest).unwrap()),
+            ("projects/p1/note.md", &note),
+        ],
+    );
+    let res_file_target = do_import_backup(
+        ImportParams {
+            zip_path: sel_zip.to_string_lossy().to_string(),
+            strategy: ImportStrategy::Selective,
+            projects: Some(vec![ProjectRestoreInfo {
+                id: "p1".to_string(),
+                target_path: file_target.to_string_lossy().to_string(),
+            }]),
+            allow_legacy_unverified: false,
+        },
+        &dir.0,
+        |_| {},
+    );
+    match res_file_target {
+        Err(e) => assert!(
+            e.contains("创建项目目录失败") || e.contains("目标") || e.contains("失败"),
+            "{e}"
+        ),
+        Ok(r) => assert!(
+            !r.success && r.projects.iter().any(|p| !p.success),
+            "file target must not succeed: {r:?}"
+        ),
+    }
+}
+
+#[test]
+fn w3c6_registry_and_manifest_writers_propagate_io_errors() {
+    let dir = DirGuard::new("w3c6-writers");
+    // L626/630 & L654/656: direct FailingWriter tests on registry and manifest writers
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let projects = vec![ProjectBackupInfo {
+        id: "p1".to_string(),
+        path: dir.0.to_string_lossy().to_string(),
+        name: "Demo".to_string(),
+    }];
+    let mut reg_err = false;
+    let mut man_err = false;
+    for fail_at in 0..8 {
+        let mut wr = LatchedFailWriter::new(fail_at);
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut wr));
+        let mut h = BTreeMap::new();
+        if write_backup_registry_entry(&mut zw, opts, &projects, &mut h).is_err() {
+            reg_err = true;
+        }
+        let _ = zw.finish();
+
+        let mut wm = LatchedFailWriter::new(fail_at);
+        let mut zw2 = ZipWriter::new(DynWriteSeek(&mut wm));
+        if write_backup_manifest_entry(&mut zw2, opts, &projects, BTreeMap::new()).is_err() {
+            man_err = true;
+        }
+        let _ = zw2.finish();
+    }
+    assert!(reg_err && man_err);
+}
+
+#[test]
+fn w3c6_backup_ipc_scope_denials_store_save_warn_and_trailing_space_target() {
+    let _serial = global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("w3c6-ipc");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&dir.0).expect("grant temp dir");
+
+    let (app, _win) = build_mock_app(|b| b.plugin(tauri_plugin_store::Builder::new().build()));
+    let handle = app.handle().clone();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+
+    let outside = std::env::temp_dir().join(format!(
+        "niko-backup-w3c6-outside-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    // L1116: export_backup IPC denies ungranted project.path under strict scope
+    let save_path = dir.0.join("scoped.zip");
+    let h1 = handle.clone();
+    let err_exp_scope = crate::fs_scope::with_test_scope_override(true, None, || {
+        rt.block_on(export_backup(
+            h1,
+            ExportParams {
+                save_path: save_path.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![ProjectBackupInfo {
+                    id: "p1".to_string(),
+                    path: outside.to_string_lossy().to_string(),
+                    name: "Out".to_string(),
+                }],
+            },
+        ))
+    })
+    .map(|_| ())
+    .expect_err("export_backup must deny outside project path");
+    assert!(err_exp_scope.contains("FS_SCOPE_DENIED"), "{err_exp_scope}");
+
+    // L1153: import_backup IPC denies ungranted projects[0].target_path under strict scope
+    let valid_zip = dir.0.join("dummy.zip");
+    write_zip(&valid_zip, &[("manifest.json", b"{}")]);
+    let h2 = handle.clone();
+    let err_imp_scope = crate::fs_scope::with_test_scope_override(true, None, || {
+        rt.block_on(import_backup(
+            h2,
+            ImportParams {
+                zip_path: valid_zip.to_string_lossy().to_string(),
+                strategy: ImportStrategy::Selective,
+                projects: Some(vec![ProjectRestoreInfo {
+                    id: "p1".to_string(),
+                    target_path: outside.to_string_lossy().to_string(),
+                }]),
+                allow_legacy_unverified: false,
+            },
+        ))
+    })
+    .map(|_| ())
+    .expect_err("import_backup must deny outside target_path");
+    assert!(err_imp_scope.contains("FS_SCOPE_DENIED"), "{err_imp_scope}");
+
+    // L1123/L1126: export_backup IPC with app-state.json as a directory logs store warning.
+    // Isolate via XDG_DATA_HOME on Unix so real user home/AppData is never touched.
+    #[cfg(unix)]
+    {
+        struct RestoreXdg(Option<std::ffi::OsString>);
+        impl Drop for RestoreXdg {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+                    None => std::env::remove_var("XDG_DATA_HOME"),
+                }
+            }
+        }
+        let _xdg_restore = RestoreXdg(std::env::var_os("XDG_DATA_HOME"));
+        let xdg_dir = dir.0.join("xdg");
+        fs::create_dir_all(&xdg_dir).expect("mkdir xdg");
+        std::env::set_var("XDG_DATA_HOME", &xdg_dir);
+        let (app_xdg, _win_xdg) =
+            build_mock_app(|b| b.plugin(tauri_plugin_store::Builder::new().build()));
+        let app_data_dir = app_xdg.path().app_data_dir().expect("app_data_dir");
+        assert!(
+            app_data_dir.starts_with(&xdg_dir),
+            "app_data_dir must be isolated under temp xdg_dir: {app_data_dir:?}"
+        );
+        let state_dir = app_data_dir.join("app-state.json");
+        let _cleanup_state = RemovePathGuard(state_dir.clone());
+        fs::create_dir_all(&state_dir).expect("mkdir app-state.json");
+        let _ = rt
+            .block_on(export_backup(
+                app_xdg.handle().clone(),
+                ExportParams {
+                    save_path: dir.0.join("warn-exp.zip").to_string_lossy().to_string(),
+                    local_storage_data: serde_json::json!({}),
+                    projects: Vec::new(),
+                },
+            ))
+            .expect_err("dir app-state.json fails read after logging store warning");
+    }
+
+    // L1171: Selective import with trailing space target_path differs from trimmed peek_import_target_paths
+    #[cfg(unix)]
+    {
+        let trail_path = format!("{} ", dir.0.join("trail-proj").to_string_lossy());
+        let note = b"hi".to_vec();
+        let mut hashes = BTreeMap::new();
+        hashes.insert(
+            "projects/p1/note.md".to_string(),
+            super::super::backup_stage::sha256_hex(&note),
+        );
+        let manifest = BackupManifest {
+            backup_version: 1,
+            credentials_included: false,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            app_version: "0.1.0".to_string(),
+            projects: vec![ProjectBackupInfo {
+                id: "p1".to_string(),
+                path: trail_path.clone(),
+                name: "Trail".to_string(),
+            }],
+            entry_sha256: hashes,
+        };
+        let trail_zip = dir.0.join("trail.zip");
+        write_zip(
+            &trail_zip,
+            &[
+                ("manifest.json", &serde_json::to_vec(&manifest).unwrap()),
+                ("projects/p1/note.md", &note),
+            ],
+        );
+        let imp_res = rt
+            .block_on(import_backup(
+                handle,
+                ImportParams {
+                    zip_path: trail_zip.to_string_lossy().to_string(),
+                    strategy: ImportStrategy::Selective,
+                    projects: Some(vec![ProjectRestoreInfo {
+                        id: "p1".to_string(),
+                        target_path: trail_path,
+                    }]),
+                    allow_legacy_unverified: false,
+                },
+            ))
+            .expect("trailing-space selective import should succeed");
+        assert!(imp_res.success);
+    }
+}

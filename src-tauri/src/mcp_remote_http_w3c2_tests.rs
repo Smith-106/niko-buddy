@@ -439,3 +439,173 @@ async fn w3c4_remote_credential_cache_eviction_and_vault_token_guards() {
 
     clear_remote_credential_cache();
 }
+
+#[tokio::test]
+async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
+    use tokio::io::AsyncWriteExt;
+
+    let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+    clear_remote_credential_cache();
+
+    // L1062 & L468: DNS lookup failure for RFC 6761 .invalid host.
+    let dns_plan = RemoteRequestPlan {
+        server_id: "w3c6-dns-fail".into(),
+        transport: "http".into(),
+        endpoint: "https://w3c6-nonexistent-host.invalid/mcp".into(),
+        timeout_ms: 2_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    if let Ok(res) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        send_plan_outcome(&dns_plan, false, false),
+    )
+    .await
+    {
+        assert!(res.is_err());
+    }
+
+    // Mock server covering:
+    // 1) L982: 202 Accepted chunked body exceeding max_response_bytes=16
+    // 2) L963: POST 405 -> GET /sse endpoint -> retry POST socket dropped with 0 bytes
+    // 3) L997: POST 405 -> GET /sse endpoint (kept open) -> retry POST 202 empty -> wait_legacy_sse_response timeout
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let (sse_close_tx, sse_close_rx) = tokio::sync::oneshot::channel::<()>();
+    let srv = tokio::spawn(async move {
+        let mut sse_holder = None;
+        let mut sse_close_rx = Some(sse_close_rx);
+        for step in 0..7usize {
+            let mut s = tokio::select! {
+                _ = &mut stop_rx => break,
+                res = listener.accept() => match res {
+                    Ok((sock, _)) => sock,
+                    Err(_) => break,
+                },
+            };
+            read_http_request_full(&mut s).await;
+            match step {
+                0 => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n20\r\n01234567890123456789012345678901\r\n0\r\n\r\n",
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                }
+                1 | 4 => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                }
+                2 => {
+                    let body = b"event: endpoint\ndata: /post-drop\n\n";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s.write_all(body).await;
+                    let _ = s.shutdown().await;
+                }
+                3 => {
+                    // Drop retry POST socket immediately without writing a response -> transport Err.
+                    drop(s);
+                }
+                5 => {
+                    let body = b"event: endpoint\ndata: /post-202\n\n";
+                    let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                    let _ = s.write_all(head).await;
+                    let _ = s.write_all(body).await;
+                    let _ = s.flush().await;
+                    if let Some(rx) = sse_close_rx.take() {
+                        sse_holder = Some(tokio::spawn(async move {
+                            let _ =
+                                tokio::time::timeout(std::time::Duration::from_secs(4), rx).await;
+                            let _ = s.shutdown().await;
+                        }));
+                    }
+                }
+                _ => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                }
+            }
+        }
+        if let Some(h) = sse_holder {
+            let _ = h.await;
+        }
+    });
+
+    // Case 1 (L982)
+    let p_202_oversize = RemoteRequestPlan {
+        server_id: "w3c6-202-big".into(),
+        project_key: Some("w3c6-proj".into()),
+        transport: "http".into(),
+        endpoint: format!("http://127.0.0.1:{port}/mcp"),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 3_000,
+        max_response_bytes: 16,
+        body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    assert!(send_plan_outcome(&p_202_oversize, true, true)
+        .await
+        .is_err());
+
+    // Case 2 (L963)
+    let p_retry_drop = RemoteRequestPlan {
+        server_id: "w3c6-retry-drop".into(),
+        project_key: Some("w3c6-proj".into()),
+        transport: "sse".into(),
+        endpoint: format!("http://127.0.0.1:{port}/sse"),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 3_000,
+        max_response_bytes: 4096,
+        body: r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    assert!(send_plan_outcome(&p_retry_drop, true, true).await.is_err());
+    crate::mcp_remote_sse::close_legacy_sse_stream(&crate::mcp_remote_sse::legacy_stream_key(
+        &p_retry_drop,
+    ));
+
+    // Case 3 (L997)
+    let p_wait_timeout = RemoteRequestPlan {
+        server_id: "w3c6-wait-to".into(),
+        project_key: Some("w3c6-proj".into()),
+        transport: "sse".into(),
+        endpoint: format!("http://127.0.0.1:{port}/sse"),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 150,
+        max_response_bytes: 4096,
+        body: r#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    assert!(send_plan_outcome(&p_wait_timeout, true, true)
+        .await
+        .is_err());
+    crate::mcp_remote_sse::close_legacy_sse_stream(&crate::mcp_remote_sse::legacy_stream_key(
+        &p_wait_timeout,
+    ));
+
+    let _ = sse_close_tx.send(());
+    let _ = stop_tx.send(());
+    tokio::time::timeout(std::time::Duration::from_secs(5), srv)
+        .await
+        .expect("mock w3c6 sse server timed out")
+        .unwrap();
+    clear_remote_credential_cache();
+}

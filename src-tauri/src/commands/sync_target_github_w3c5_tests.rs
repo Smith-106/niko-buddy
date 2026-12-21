@@ -174,3 +174,22 @@ async fn w3c5_github_transport_eof_errors_across_contents_git_data_and_probe() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn w3c6_github_test_degraded_and_invalid_credential_ref() {
+    let tmp = TempDirGuard::new("degraded");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(proj.join(".novel")).unwrap();
+
+    // Non-github credential ref rejected by require_github_credential_ref (L401)
+    assert!(GitHubTarget::new(&gh_cfg(), "nb:webdav:wrong").is_err());
+
+    // credential_available=false exercises secret_store::github_store_probe() degraded branch (L974)
+    let res = github_test(&proj, &gh_cfg(), "nb:github:a", false)
+        .await
+        .expect("degraded github_test returns structured result");
+    assert!(!res.ok);
+    assert!(!res.credential_available);
+    assert!(!res.reachable);
+    assert!(!res.message.is_empty());
+}

@@ -383,3 +383,7 @@ pub(super) async fn ensure_table(
 #[cfg(test)]
 #[path = "store_helpers_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_helpers_w3c6_tests.rs"]
+mod w3c6_tests;

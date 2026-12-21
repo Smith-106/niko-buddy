@@ -148,3 +148,94 @@ fn w3c5_unix_stage_and_promote_inspect_error_on_unsearchable_dst_root() {
         assert!(err.contains("failed to inspect export target"), "{err}");
     }
 }
+
+#[test]
+fn w3c6_export_declarative_blocks_hooks_json_and_create_dir_failure() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c6-hooks-and-mkdir");
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&dir.0).expect("grant root");
+
+    // L418: bundle containing skills/hooksdemo/hooks.json passes manifest + receipt verification
+    // (because .json is allowlisted) and is blocked by is_forbidden_declarative_entry.
+    let installed = dir
+        .0
+        .join(".niko-buddy/user-assets/skill_bundle/hooksdemo/1.0.0");
+    let rel = "skills/hooksdemo/hooks.json".to_string();
+    let full = installed.join(&rel);
+    fs::create_dir_all(full.parent().unwrap()).unwrap();
+    let content = b"{}";
+    fs::write(&full, content).unwrap();
+    let arch = crate::canon::archive::build_manifest(&installed.join("skills")).unwrap();
+    let manifest = SkillBundleManifest {
+        schema: SKILL_BUNDLE_SCHEMA.to_string(),
+        schema_version: SKILL_BUNDLE_SCHEMA_VERSION,
+        id: "hooksdemo".to_string(),
+        name: "HooksDemo".to_string(),
+        version: "1.0.0".to_string(),
+        content_hash: arch.content_digest.clone(),
+        source: "w3c6".to_string(),
+        trust_level: SKILL_BUNDLE_TRUST_REVIEWED.to_string(),
+        min_nb_version: "1.0.0".to_string(),
+        deps: Vec::new(),
+        allowlist: SkillBundleAllowlist {
+            readable_state: Vec::new(),
+            writable_artifacts: Vec::new(),
+        },
+        files: vec![BundleFileRef {
+            path: rel,
+            hash: crate::canon::archive::block_hash(content),
+            size: content.len() as u64,
+        }],
+    };
+    let encoded = serde_json::to_vec_pretty(&manifest).unwrap();
+    let manifest_sha = manifest_sha256_of(&encoded);
+    fs::write(installed.join(SKILL_BUNDLE_MANIFEST_FILE), &encoded).unwrap();
+    let receipt = SkillBundleReviewReceipt {
+        schema: SKILL_BUNDLE_REVIEW_SCHEMA.to_string(),
+        schema_version: SKILL_BUNDLE_REVIEW_SCHEMA_VERSION,
+        bundle_id: "hooksdemo".to_string(),
+        bundle_version: "1.0.0".to_string(),
+        trust_level: SKILL_BUNDLE_TRUST_REVIEWED.to_string(),
+        content_hash: arch.content_digest,
+        manifest_sha256: manifest_sha,
+        reviewed_at: "2026-01-01T00:00:00Z".to_string(),
+        reviewer_note: None,
+    };
+    fs::write(
+        installed.join(SKILL_BUNDLE_REVIEW_RECEIPT_FILE),
+        serde_json::to_vec_pretty(&receipt).unwrap(),
+    )
+    .unwrap();
+
+    let out_dir = dir.0.join("exports");
+    let err_hooks = export_declarative_skill_md_impl(
+        &installed.to_string_lossy(),
+        &out_dir.to_string_lossy(),
+        Some("hooksdemo"),
+        false,
+    )
+    .map(|_| ())
+    .expect_err("hooks.json must block declarative export");
+    assert!(
+        err_hooks.contains("forbidden executable or hooks entry"),
+        "{err_hooks}"
+    );
+
+    // L310: stage_and_promote_declarative_export fails create_dir_all when parent is a regular file.
+    let file_parent = dir.0.join("blocker");
+    fs::write(&file_parent, b"not-a-dir").unwrap();
+    let bad_dst = file_parent.join("sub");
+    let err_mkdir = stage_and_promote_declarative_export(
+        &bad_dst,
+        &bad_dst.join("demo"),
+        &[("SKILL.md".to_string(), b"# hi\n".to_vec())],
+        false,
+    )
+    .map(|_| ())
+    .expect_err("file parent must fail create_dir_all");
+    assert!(
+        err_mkdir.contains("create export dest_root") || err_mkdir.contains("not a directory"),
+        "{err_mkdir}"
+    );
+}

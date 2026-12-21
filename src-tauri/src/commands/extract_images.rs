@@ -111,24 +111,52 @@ impl Default for ExtractOptions {
 /// Holds the global pdfium lock for its full duration. Callers MUST
 /// NOT acquire the lock themselves before calling this (would
 /// deadlock — `std::sync::Mutex` is non-reentrant).
-pub fn extract_pdf_markdown(
+fn encode_and_save_markdown_image(
+    dyn_img: &image::DynamicImage,
+    page_num: usize,
+    dest_dir: &Path,
+    prefix: &str,
+    idx: &mut u32,
+) -> Option<String> {
+    let mut png_bytes: Vec<u8> = Vec::new();
+    if let Err(e) = dyn_img.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    ) {
+        log::warn!("[extract_pdf_markdown] page {page_num} PNG encode failed: {e}");
+        return None;
+    }
+    *idx += 1;
+    let file_name = format!("img-{}.png", *idx);
+    // `dest_dir_relative_to` is unused here (we don't need a
+    // rel_path return — the markdown uses media_url_prefix);
+    // pass dest_dir for both args so save_one_image's
+    // strip_prefix is a no-op.
+    if let Err(e) = save_one_image(&png_bytes, dest_dir, dest_dir, &file_name) {
+        log::warn!("[extract_pdf_markdown] page {page_num} save failed: {e}");
+        return None;
+    }
+    // Empty alt-text on purpose: until the vision-caption
+    // helper lands (Phase 3a) we have nothing meaningful to
+    // put there, and a placeholder like "image" or the file
+    // name only adds noise to the LLM and to screen readers.
+    Some(format!("![]({prefix}/{file_name})"))
+}
+
+fn extract_pdf_markdown_with_pdfium(
     path: &str,
     media_dest_dir: Option<&Path>,
     media_url_prefix: &str,
     options: &ExtractOptions,
+    guard: std::sync::MutexGuard<'static, ()>,
+    pdfium_result: Result<&'static pdfium_render::prelude::Pdfium, String>,
 ) -> Result<String, String> {
     use pdfium_render::prelude::*;
 
-    crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
-    if let Some(dest_dir) = media_dest_dir {
-        crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
-    }
-
-    let _guard = crate::commands::fs::lock_pdfium();
-    let pdfium = match crate::commands::fs::pdfium() {
+    let pdfium = match pdfium_result {
         Ok(instance) => instance,
         Err(pdfium_err) => {
-            drop(_guard);
+            drop(guard);
             log::warn!(
                 "[extract_pdf_markdown] PDFium unavailable ({pdfium_err}); falling back to pure-Rust PDF 1.4 extractor for '{path}'"
             );
@@ -173,14 +201,8 @@ pub fn extract_pdf_markdown(
             "Page {page_num} text extraction failed in '{path}'"
         ))?;
         out.push_str(&page_text.all());
-        // Single trailing newline so the next block starts on its own
-        // line; the `\n\n` separator before the next `## Page` heading
-        // gets prepended by the loop entry above.
         out.push('\n');
 
-        // Skip image extraction when the caller didn't supply a
-        // destination — no point burning pdfium cycles to throw the
-        // pixels away.
         let dest_dir = match media_dest_dir {
             Some(d) => d,
             None => continue,
@@ -199,35 +221,16 @@ pub fn extract_pdf_markdown(
                     continue;
                 }
             };
-            let width = dyn_img.width();
-            let height = dyn_img.height();
-            if width < options.min_width || height < options.min_height {
+            if dyn_img.width() < options.min_width || dyn_img.height() < options.min_height {
                 continue;
             }
-            let mut png_bytes: Vec<u8> = Vec::new();
-            if let Err(e) = dyn_img.write_to(
-                &mut std::io::Cursor::new(&mut png_bytes),
-                image::ImageFormat::Png,
-            ) {
-                log::warn!("[extract_pdf_markdown] page {page_num} PNG encode failed: {e}");
+            let Some(md) =
+                encode_and_save_markdown_image(&dyn_img, page_num, dest_dir, prefix, &mut idx)
+            else {
                 continue;
-            }
-            idx += 1;
-            let file_name = format!("img-{idx}.png");
-            // `dest_dir_relative_to` is unused here (we don't need a
-            // rel_path return — the markdown uses media_url_prefix);
-            // pass dest_dir for both args so save_one_image's
-            // strip_prefix is a no-op.
-            if let Err(e) = save_one_image(&png_bytes, dest_dir, dest_dir, &file_name) {
-                log::warn!("[extract_pdf_markdown] page {page_num} save failed: {e}");
-                continue;
-            }
+            };
             total_saved += 1;
-            // Empty alt-text on purpose: until the vision-caption
-            // helper lands (Phase 3a) we have nothing meaningful to
-            // put there, and a placeholder like "image" or the file
-            // name only adds noise to the LLM and to screen readers.
-            page_image_md.push(format!("![]({prefix}/{file_name})"));
+            page_image_md.push(md);
             if total_saved as usize >= options.max_images {
                 log::info!(
                     "[extract_pdf_markdown] reached max_images={} cap; skipped rest",
@@ -255,6 +258,29 @@ pub fn extract_pdf_markdown(
     }
 
     Ok(out)
+}
+
+pub fn extract_pdf_markdown(
+    path: &str,
+    media_dest_dir: Option<&Path>,
+    media_url_prefix: &str,
+    options: &ExtractOptions,
+) -> Result<String, String> {
+    crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+    if let Some(dest_dir) = media_dest_dir {
+        crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
+    }
+
+    let guard = crate::commands::fs::lock_pdfium();
+    let pdfium_result = crate::commands::fs::pdfium();
+    extract_pdf_markdown_with_pdfium(
+        path,
+        media_dest_dir,
+        media_url_prefix,
+        options,
+        guard,
+        pdfium_result,
+    )
 }
 
 // ── PPTX / DOCX (zip) ──────────────────────────────────────────────────
@@ -1017,3 +1043,7 @@ mod w3c3_tests;
 #[cfg(test)]
 #[path = "extract_images_w3c5_tests.rs"]
 mod w3c5_tests;
+
+#[cfg(test)]
+#[path = "extract_images_w3c6_tests.rs"]
+mod w3c6_tests;

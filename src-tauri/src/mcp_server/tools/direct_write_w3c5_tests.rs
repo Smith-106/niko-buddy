@@ -113,3 +113,136 @@ fn w3c5_undo_direct_writes_skips_older_entry_via_resolved_key() {
         err.message
     );
 }
+
+#[test]
+fn w3c6_undo_direct_writes_fails_on_readonly_audit_log() {
+    struct RestoreReadonly(PathBuf, std::fs::Permissions);
+    impl Drop for RestoreReadonly {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c6-ro-audit");
+    let canon = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let root = canon.to_string_lossy().to_string();
+    let chapters = canon
+        .join(crate::commands::fs::KNOWLEDGE_DIR)
+        .join("chapters");
+    std::fs::create_dir_all(&chapters).expect("mkdir chapters");
+    let audit_dir = canon.join(".novel").join("audit");
+    std::fs::create_dir_all(&audit_dir).expect("mkdir audit");
+    let audit_file = audit_dir.join("external-writes.jsonl");
+    let line = serde_json::json!({
+        "ts": "2026-01-01T00:00:01Z",
+        "source": "external_agent",
+        "tool": "chapter.write_direct",
+        "kind": "direct_write",
+        "path": chapters.join("ro.md").to_string_lossy(),
+        "before_hash": "absent",
+        "after_hash": "4".repeat(64),
+        "snapshot_ref": "snap_1_ro_audit"
+    });
+    std::fs::write(&audit_file, format!("{line}\n")).expect("write audit");
+
+    let orig_perms = std::fs::metadata(&audit_file).expect("meta").permissions();
+    let mut perms = orig_perms.clone();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&audit_file, perms).expect("set readonly");
+    let _restore = RestoreReadonly(audit_file.clone(), orig_perms);
+
+    if std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&audit_file)
+        .is_err()
+    {
+        // L60 & L640: read_direct_writes succeeds, open_audit_log fails with permission denied.
+        assert!(undo_direct_writes(&root, 1).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_direct_write_permission_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    // L210: dangling intent pointing to unreadable file fails file_hash in reconcile.
+    let tmp1 = TempDirGuard::new("w3c6-unreadable");
+    let canon1 = crate::mcp_server::writes::canonical_project(tmp1.path()).expect("canon");
+    let ch1 = canon1
+        .join(crate::commands::fs::KNOWLEDGE_DIR)
+        .join("chapters");
+    std::fs::create_dir_all(&ch1).expect("mkdir ch1");
+    let unreadable = ch1.join("unreadable.md");
+    std::fs::write(&unreadable, b"secret").expect("write unreadable");
+    let audit_dir1 = canon1.join(".novel").join("audit");
+    std::fs::create_dir_all(&audit_dir1).expect("mkdir audit1");
+    let intent = serde_json::json!({
+        "ts": "2026-01-01T00:00:01Z",
+        "source": "external_agent",
+        "tool": "chapter.write_direct",
+        "kind": "direct_write_intent",
+        "path": unreadable.to_string_lossy(),
+        "before_hash": "absent",
+        "after_hash": crate::mcp_server::writes::sha256_hex(b"secret"),
+        "snapshot_ref": "snap_1_unreadable"
+    });
+    std::fs::write(
+        audit_dir1.join("external-writes.jsonl"),
+        format!("{intent}\n"),
+    )
+    .expect("write intent");
+    let file_mode = std::fs::metadata(&unreadable)
+        .expect("meta")
+        .permissions()
+        .mode();
+    let _g1 = RestoreMode(unreadable.clone(), file_mode);
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000");
+    if std::fs::read(&unreadable).is_err() {
+        let writes = read_direct_writes(&canon1).expect("read_direct_writes ok");
+        assert!(writes.is_empty());
+    }
+
+    // L406: read-only QM without chapters dir blocks create_dir_all(parent).
+    let tmp2 = TempDirGuard::new("w3c6-ro-qm");
+    let canon2 = crate::mcp_server::writes::canonical_project(tmp2.path()).expect("canon");
+    let qm2 = canon2.join(crate::commands::fs::KNOWLEDGE_DIR);
+    std::fs::create_dir_all(&qm2).expect("mkdir qm2");
+    let qm2_mode = std::fs::metadata(&qm2).expect("meta").permissions().mode();
+    let _g2 = RestoreMode(qm2.clone(), qm2_mode);
+    std::fs::set_permissions(&qm2, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let probe2 = qm2.join("probe-dir");
+    if std::fs::create_dir(&probe2).is_err() {
+        let root2 = canon2.to_string_lossy().to_string();
+        assert!(direct_write(&root2, "chapter.write_direct", "QM/chapters/ch.md", "hi").is_err());
+    } else {
+        let _ = std::fs::remove_dir(&probe2);
+    }
+
+    // L425: read-only QM/chapters blocks write_atomic_physical_bytes.
+    let tmp3 = TempDirGuard::new("w3c6-ro-ch");
+    let canon3 = crate::mcp_server::writes::canonical_project(tmp3.path()).expect("canon");
+    let ch3 = canon3
+        .join(crate::commands::fs::KNOWLEDGE_DIR)
+        .join("chapters");
+    std::fs::create_dir_all(&ch3).expect("mkdir ch3");
+    let ch3_mode = std::fs::metadata(&ch3).expect("meta").permissions().mode();
+    let _g3 = RestoreMode(ch3.clone(), ch3_mode);
+    std::fs::set_permissions(&ch3, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let probe3 = ch3.join("probe.tmp");
+    if std::fs::write(&probe3, b"p").is_err() {
+        let root3 = canon3.to_string_lossy().to_string();
+        assert!(direct_write(&root3, "chapter.write_direct", "QM/chapters/ch.md", "hi").is_err());
+    } else {
+        let _ = std::fs::remove_file(&probe3);
+    }
+}

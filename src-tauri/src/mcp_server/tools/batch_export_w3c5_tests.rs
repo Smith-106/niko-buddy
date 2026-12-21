@@ -155,3 +155,71 @@ async fn w3c5_execute_export_run_with_happy_path_and_error_branches() {
     assert_eq!(cancelled.code, INTERNAL_ERROR);
     assert!(cancelled.message.contains("user cancelled"));
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_batch_export_permission_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c6-perm");
+    let root = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let backups = root.join("backups");
+    let exports_dir = backups.join("exports");
+    std::fs::create_dir_all(&exports_dir).expect("mkdir exports");
+
+    // L417-418: chmod 0o600 on exports_dir blocks symlink_metadata of target zip (non-root).
+    let exports_mode = std::fs::metadata(&exports_dir)
+        .expect("meta")
+        .permissions()
+        .mode();
+    let exports_guard = RestoreMode(exports_dir.clone(), exports_mode);
+    std::fs::set_permissions(&exports_dir, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod 600");
+    let candidate = exports_dir.join("out.zip");
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        assert_eq!(
+            verify_export_target_filename_and_freshness(&candidate)
+                .expect_err("eacces must fail")
+                .code,
+            INTERNAL_ERROR
+        );
+    }
+    drop(exports_guard);
+
+    // L199 & L293: chmod 0o600 on backups blocks symlink_metadata of child dirs (non-root).
+    let backups_mode = std::fs::metadata(&backups)
+        .expect("meta")
+        .permissions()
+        .mode();
+    let _backups_guard = RestoreMode(backups.clone(), backups_mode);
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    if std::fs::symlink_metadata(&exports_dir).is_err() {
+        assert_eq!(
+            verify_controlled_subdir_chain(
+                &root,
+                &[
+                    std::ffi::OsStr::new("backups"),
+                    std::ffi::OsStr::new("exports"),
+                ],
+            )
+            .expect_err("chain eacces must fail")
+            .code,
+            INTERNAL_ERROR
+        );
+        let deep = exports_dir.join("sub").join("out.zip");
+        let deep_str = deep.to_string_lossy().to_string();
+        assert_eq!(
+            resolve_absolute_export_path(&root, &exports_dir, &deep_str, &deep)
+                .expect_err("abs eacces must fail")
+                .code,
+            INTERNAL_ERROR
+        );
+    }
+}

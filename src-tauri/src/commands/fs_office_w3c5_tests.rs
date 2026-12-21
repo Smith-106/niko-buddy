@@ -124,3 +124,83 @@ fn w3c5_unix_office_unreadable_and_directory_targets_fail_cleanly() {
         "{e_doc}"
     );
 }
+
+fn build_raw_single_entry_zip_with_flags(name: &[u8], flags: u16) -> Vec<u8> {
+    let mut out = Vec::<u8>::new();
+    out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&[0u8; 18]);
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name);
+
+    let cd_offset = out.len() as u32;
+    let mut cd = Vec::<u8>::new();
+    cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&20u16.to_le_bytes());
+    cd.extend_from_slice(&flags.to_le_bytes());
+    cd.extend_from_slice(&[0u8; 18]);
+    cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    cd.extend_from_slice(&[0u8; 16]);
+    cd.extend_from_slice(name);
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn w3c6_zip_invalid_utf8_entry_name_and_truncated_cfb_stream() {
+    let tmp = TempDir::new("w3c6-edges");
+
+    // L153: validate_zip_archive_headers_only rejects invalid UTF-8 entry name (GP flag 0x0800)
+    let raw = build_raw_single_entry_zip_with_flags(b"\xff\xfe.xml", 0x0800);
+    let mut cur = Cursor::new(raw.as_slice());
+    if let Ok(mut arc) = zip::ZipArchive::new(DynReadSeek(&mut cur)) {
+        if arc.by_index_raw(0).is_ok_and(|e| e.name().is_err()) {
+            let err = validate_zip_archive_headers_only(&mut arc, "bad.pptx", "Office archive")
+                .expect_err("invalid UTF-8 zip entry name must fail");
+            assert!(err.contains("invalid entry #0 name"), "{err}");
+        }
+    }
+
+    // L234: CFB WordDocument stream truncated on disk so open_stream succeeds while read_to_end errs
+    let doc_path = tmp.path.join("truncated.doc");
+    {
+        let file = fs::File::create(&doc_path).expect("create doc");
+        let mut comp = cfb::CompoundFile::create(file).expect("create cfb");
+        let mut stream = comp
+            .create_stream("WordDocument")
+            .expect("create WordDocument");
+        stream
+            .write_all(&vec![b'A'; 16384])
+            .expect("write WordDocument");
+    }
+    let full_bytes = fs::read(&doc_path).expect("read full doc");
+    let mut hit_stream_err = false;
+    for shrink in [512usize, 1024, 2048, 4096] {
+        if full_bytes.len() <= shrink {
+            continue;
+        }
+        fs::write(&doc_path, &full_bytes[..full_bytes.len() - shrink]).expect("write truncated");
+        if let Err(err) = read_legacy_doc_payload_with_limit(&doc_path.to_string_lossy(), 65536) {
+            if err.contains("Failed to read .doc stream") {
+                hit_stream_err = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        hit_stream_err,
+        "expected truncated WordDocument stream read error"
+    );
+}

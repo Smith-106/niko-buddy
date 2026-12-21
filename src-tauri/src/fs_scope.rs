@@ -664,17 +664,21 @@ enum GrantTargetKind {
     Dir,
 }
 
-fn normalize_grant_target(
+type ResolvePathFn<'a> =
+    &'a dyn Fn(&Path) -> Result<(PathBuf, Vec<NormComponent>), ResolvePathError>;
+
+fn normalize_grant_target_with(
     path: &Path,
     kind: GrantTargetKind,
+    resolve_fn: ResolvePathFn<'_>,
+    symlink_meta_fn: &dyn Fn(&Path) -> std::io::Result<std::fs::Metadata>,
 ) -> Result<(PathBuf, Vec<NormComponent>), String> {
     let denied = || format!("FS_SCOPE_DENIED: '{}'", path.display());
-    let (normalized, comps) =
-        resolve_path_and_components(path).map_err(|err| format_resolve_denied(path, err))?;
+    let (normalized, comps) = resolve_fn(path).map_err(|err| format_resolve_denied(path, err))?;
     if !has_normal_component(&comps) {
         return Err(denied());
     }
-    match std::fs::symlink_metadata(&normalized) {
+    match symlink_meta_fn(&normalized) {
         Ok(meta) => {
             if metadata_is_symlink_or_reparse_point(&meta)
                 && !is_os_canonical_system_symlink(&normalized)
@@ -691,6 +695,15 @@ fn normalize_grant_target(
         Err(_) => return Err(denied()),
     }
     Ok((normalized, comps))
+}
+
+fn normalize_grant_target(
+    path: &Path,
+    kind: GrantTargetKind,
+) -> Result<(PathBuf, Vec<NormComponent>), String> {
+    normalize_grant_target_with(path, kind, &resolve_path_and_components, &|p| {
+        std::fs::symlink_metadata(p)
+    })
 }
 
 fn push_unique_grant(grants: &mut Vec<ResolvedGrant>, new_grant: ResolvedGrant) -> bool {
@@ -1088,8 +1101,10 @@ pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
     validate_project_root_with_app_dirs(root, APP_DIRS.get())
 }
 
-/// 校验待登记为可信工作区的候选路径（独立于已授权项目根之外，屏蔽系统目录、凭据目录、受保护应用目录与 `.git`）。
-pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), String> {
+fn assert_safe_workspace_root_candidate_with_snapshot(
+    path: &Path,
+    snap: &ResolvedScopeSnapshot,
+) -> Result<(), String> {
     validate_project_root(path)?;
     let Ok((_, comps)) = resolve_path_and_components(path) else {
         return Err(format!(
@@ -1103,7 +1118,6 @@ pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), St
             path.display()
         ));
     }
-    let snap = current_effective_snapshot();
     for deny in &snap.deny_roots {
         match deny {
             ResolvedDenyRoot::Resolved {
@@ -1129,6 +1143,12 @@ pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), St
         }
     }
     Ok(())
+}
+
+/// 校验待登记为可信工作区的候选路径（独立于已授权项目根之外，屏蔽系统目录、凭据目录、受保护应用目录与 `.git`）。
+pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), String> {
+    let snap = current_effective_snapshot();
+    assert_safe_workspace_root_candidate_with_snapshot(path, &snap)
 }
 
 #[cfg(test)]

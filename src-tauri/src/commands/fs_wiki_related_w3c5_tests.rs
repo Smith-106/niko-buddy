@@ -122,3 +122,62 @@ fn w3c5_unix_unreadable_subdirectory_increments_skipped_errors() {
     assert_eq!(report.skipped_errors, 1);
     assert!(!report.truncated);
 }
+
+#[test]
+fn w3c6_collect_related_pages_error_and_targeted_wiki_dir_scope_deny() {
+    let tmp = TempDirGuard::new("w3c6-core");
+    let qm = tmp.path.join(KNOWLEDGE_DIR);
+    fs::create_dir_all(&qm).expect("mkdir QM");
+    let proj_str = tmp.path.to_string_lossy().into_owned();
+
+    // L111: collect_related_pages propagates unreadable root error.
+    let mut out = Vec::new();
+    let err = collect_related_pages(&tmp.path.join("missing"), "ref.pdf", &mut out)
+        .expect_err("missing root must fail collect_related_pages");
+    assert!(err.contains("Failed to read knowledge directory"), "{err}");
+
+    // L61: deny only QM via app_data_dir so project_root passes and wiki_dir assert_path fails.
+    crate::fs_scope::with_test_scope_override(
+        false,
+        Some(crate::fs_scope::AppDirs {
+            app_data_dir: Some(qm.clone()),
+            ..Default::default()
+        }),
+        || {
+            let err_scope = do_find_related_wiki_pages_detailed(&proj_str, "ref.pdf")
+                .expect_err("denied QM dir must fail fs_scope");
+            assert!(err_scope.contains("FS_SCOPE_DENIED"), "{err_scope}");
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_symlink_project_and_wiki_dir_rejected() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDirGuard::new("w3c6-unix-sym");
+    let real_proj = tmp.path.join("real_proj");
+    let outside = tmp.path.join("outside");
+    fs::create_dir_all(&real_proj).expect("mkdir real_proj");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+
+    // L57: symlink project root fails assert_safe_fs_path.
+    let sym_proj = tmp.path.join("sym_proj");
+    symlink(&real_proj, &sym_proj).expect("symlink proj");
+    let err_proj = do_find_related_wiki_pages_detailed(&sym_proj.to_string_lossy(), "ref.pdf")
+        .expect_err("symlink project root must fail");
+    assert!(
+        err_proj.contains("symlink") || err_proj.contains("reparse"),
+        "{err_proj}"
+    );
+
+    // L62: real project root with symlink QM passes resolve_knowledge_dir then fails assert_safe_fs_path.
+    symlink(&outside, real_proj.join(KNOWLEDGE_DIR)).expect("symlink QM");
+    let err_wiki = do_find_related_wiki_pages_detailed(&real_proj.to_string_lossy(), "ref.pdf")
+        .expect_err("symlink QM dir must fail");
+    assert!(
+        err_wiki.contains("symlink") || err_wiki.contains("reparse"),
+        "{err_wiki}"
+    );
+}

@@ -65,6 +65,104 @@ async fn w3c5_writer_plugin_install_global_rejects_when_locked() {
     assert!(err.contains("[app_lock]"), "unexpected error: {err}");
 }
 
+struct EnvVarGuard {
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl EnvVarGuard {
+    fn capture(keys: &[&'static str]) -> Self {
+        let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+        Self { saved }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..) {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn w3c6_writer_plugin_commands_missing_and_temp_home() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _env = EnvVarGuard::capture(&["HOME", "USERPROFILE"]);
+
+    let tmp = TempDirGuard::new("cmd-home");
+    let temp_home = tmp.0.join("home");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&temp_home).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+    let proj_str = proj.to_string_lossy().to_string();
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    // 1) Missing HOME/USERPROFILE hits require_home_dir()? (L790, L808, L824)
+    std::env::remove_var("HOME");
+    std::env::remove_var("USERPROFILE");
+    assert!(writer_plugin_status(None)
+        .await
+        .expect_err("status without home")
+        .to_ascii_lowercase()
+        .contains("home"));
+    assert!(writer_plugin_sync_project(proj_str.clone(), Some(false))
+        .await
+        .expect_err("sync without home")
+        .to_ascii_lowercase()
+        .contains("home"));
+    assert!(writer_plugin_install_global(Some(false))
+        .await
+        .expect_err("install_global without home")
+        .to_ascii_lowercase()
+        .contains("home"));
+
+    // 2) Isolated temp HOME hits unlocked status/sync/install_global (L822-827)
+    std::env::set_var("HOME", &temp_home);
+    let st = writer_plugin_status(Some(proj_str.clone()))
+        .await
+        .expect("status with temp home");
+    assert_eq!(st.project_state, "not_synced");
+
+    let synced = writer_plugin_sync_project(proj_str, Some(true))
+        .await
+        .expect("sync_project with temp home");
+    assert!(synced.ok);
+    assert!(synced.include_claude_md);
+
+    let g1 = writer_plugin_install_global(None)
+        .await
+        .expect("install_global default disabled");
+    assert!(g1.ok);
+    assert!(g1.disabled);
+    assert!(!g1.enabled);
+    assert!(temp_home
+        .join(".gemini/config/plugins/niko-buddy-writer/plugin.json")
+        .is_file());
+    assert!(!temp_home.join(".gemini/config/config.json").exists());
+
+    let g2 = writer_plugin_install_global(Some(false))
+        .await
+        .expect("install_global idempotent");
+    assert!(g2.ok);
+    assert!(g2.disabled);
+}
+
+#[test]
+fn w3c6_writer_plugin_validate_dir_root_rejects_traversal_and_non_dir() {
+    let tmp = TempDirGuard::new("validate-root");
+    let plain = tmp.0.join("plain.txt");
+    fs::write(&plain, b"x").unwrap();
+
+    assert!(validate_existing_dir_root("a/../b", "projectPath").is_err());
+    assert!(validate_existing_dir_root(&plain.to_string_lossy(), "projectPath").is_err());
+    assert!(validate_existing_dir_root("relative/path", "projectPath").is_err());
+}
+
 #[cfg(unix)]
 mod unix_tests {
     use super::*;

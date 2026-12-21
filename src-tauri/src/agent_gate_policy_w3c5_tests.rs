@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
+use super::*;
+
 #[cfg(unix)]
 mod unix_tests {
     use super::super::*;
@@ -111,4 +113,80 @@ mod unix_tests {
         // 4) Uncached `sym_root` with canonical target hits L416.
         assert!(assert_no_symlink_or_reparse_in_scope(&real_file, Some(&sym_root)).is_err());
     }
+
+    #[test]
+    fn w3c6_unix_temp_canonical_alias_and_nested_symlink() {
+        let tmp = TempDirGuard::new("w3c6-temp");
+        let real_temp = tmp.path().join("real_temp");
+        std::fs::create_dir_all(&real_temp).expect("mkdir real_temp");
+        let sym_temp = tmp.path().join("sym_temp");
+        symlink(&real_temp, &sym_temp).expect("symlink temp");
+
+        // L370: raw_temp doesn't match target, canonicalized temp_dir matches target.
+        let target = real_temp.join("note.md");
+        assert!(assert_no_symlink_in_temp_or_chain_with(&sym_temp, &target).is_ok());
+
+        let nested_sym = real_temp.join("escape");
+        symlink(tmp.path(), &nested_sym).expect("nested symlink");
+        assert!(
+            assert_no_symlink_in_temp_or_chain_with(&sym_temp, &nested_sym.join("secret.md"))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn w3c6_audit_write_errors_and_async_channel_backpressure_fallback() {
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "simulated write failure",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let base = std::env::temp_dir().join(format!(
+        "nb-gate-policy-w3c6-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&base).expect("mkdir base");
+
+    // L753-755: write_all error is logged without panicking.
+    let mut bad_writer = FailingWriter;
+    write_all_to_audit_file(&base.join("audit.jsonl"), &mut bad_writer, "{\"a\":1}\n");
+
+    // L729-735: create_dir_all fails when root is a regular file.
+    let file_root = base.join("file-root");
+    std::fs::write(&file_root, b"x").expect("write file root");
+    write_audit_payload_sync(&file_root, "{\"b\":2}\n");
+
+    // L745-750: OpenOptions::open fails when audit file path is a directory.
+    let audit_file = join_rel(&base, GATE_AUDIT_FILE);
+    std::fs::create_dir_all(&audit_file).expect("mkdir blocking audit file");
+    write_audit_payload_sync(&base, "{\"c\":3}\n");
+    std::fs::remove_dir_all(&audit_file).expect("rm blocking audit file");
+
+    // L890-895: full channel and disconnected channel fall back to sync audit write.
+    let (full_tx, full_rx) = mpsc::sync_channel::<AuditWriterCmd>(1);
+    full_tx
+        .try_send(AuditWriterCmd::Append {
+            root: base.clone(),
+            payload: "fill".to_string(),
+        })
+        .expect("fill channel");
+    dispatch_async_audit(&full_tx, &base, "{\"d\":\"full\"}\n".to_string(), false);
+    drop(full_rx);
+    dispatch_async_audit(&full_tx, &base, "{\"e\":\"disc\"}\n".to_string(), false);
+
+    let persisted = std::fs::read_to_string(&audit_file).expect("read fallback audit log");
+    assert!(persisted.contains("\"full\""), "{persisted}");
+    assert!(persisted.contains("\"disc\""), "{persisted}");
+
+    let _ = std::fs::remove_dir_all(&base);
 }

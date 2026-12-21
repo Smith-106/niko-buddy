@@ -173,3 +173,279 @@ fn w3c5_unix_dangling_protected_alias_and_symlink_config_guards() {
     };
     assert!(sym_parent_store.persist_roots(&[]).is_err());
 }
+
+#[test]
+fn w3c6_sensitive_config_other_and_injectable_canonicalize_and_protected_errors() {
+    let tmp = TempDirGuard::new("w3c6-inj");
+    let ws = tmp.path().join("ws");
+    let plain = tmp.path().join("plain.txt");
+    fs::create_dir_all(&ws).expect("mkdir ws");
+    fs::write(&plain, b"x").expect("write plain");
+    let ws_str = ws.to_string_lossy();
+
+    #[cfg(unix)]
+    let (root_p, sys_p, trav_p) = (
+        Path::new("/"),
+        Path::new("/etc/sub"),
+        Path::new("/tmp/a/../b"),
+    );
+    #[cfg(windows)]
+    let (root_p, sys_p, trav_p) = (
+        Path::new(r"C:\"),
+        Path::new(r"C:\Windows\System32"),
+        Path::new(r"C:\tmp\a\..\b"),
+    );
+
+    // L177-178: `.config` alone and `.config/other` are allowed (only `.config/gh` is rejected).
+    let cfg_only = [
+        NormComponent::Root,
+        NormComponent::Normal("home".to_string()),
+        NormComponent::Normal("u".to_string()),
+        NormComponent::Normal(".config".to_string()),
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&cfg_only, "/home/u/.config").is_ok());
+    let cfg_other = [
+        NormComponent::Root,
+        NormComponent::Normal("home".to_string()),
+        NormComponent::Normal("u".to_string()),
+        NormComponent::Normal(".config".to_string()),
+        NormComponent::Normal("other".to_string()),
+    ];
+    assert!(
+        assert_not_sensitive_system_or_credential_dir(&cfg_other, "/home/u/.config/other").is_ok()
+    );
+
+    // canonicalize_existing_safe_dir_with deterministic error branches (L354/L374/L376/L378/L385/L387/L392).
+    let err_inspect = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|_| Err(std::io::Error::new(ErrorKind::PermissionDenied, "denied")),
+        &|p| fs::canonicalize(p),
+        &|p| fs::metadata(p),
+    )
+    .expect_err("inspect error");
+    assert!(err_inspect.contains("Failed to inspect"), "{err_inspect}");
+
+    let err_canon = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|p| fs::symlink_metadata(p),
+        &|_| Err(std::io::Error::new(ErrorKind::PermissionDenied, "canon")),
+        &|p| fs::metadata(p),
+    )
+    .expect_err("canon error");
+    assert!(err_canon.contains("Failed to canonicalize"), "{err_canon}");
+
+    let err_canon_meta = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|p| fs::symlink_metadata(p),
+        &|p| fs::canonicalize(p),
+        &|_| Err(std::io::Error::new(ErrorKind::PermissionDenied, "meta")),
+    )
+    .expect_err("canon meta error");
+    assert!(
+        err_canon_meta.contains("Failed to verify"),
+        "{err_canon_meta}"
+    );
+
+    let err_canon_file = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|p| fs::symlink_metadata(p),
+        &|p| fs::canonicalize(p),
+        &|_| fs::metadata(&plain),
+    )
+    .expect_err("canon non-dir");
+    assert!(
+        err_canon_file.contains("is not a directory"),
+        "{err_canon_file}"
+    );
+
+    let err_canon_trav = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|p| fs::symlink_metadata(p),
+        &|_| Ok(trav_p.to_path_buf()),
+        &|_| fs::metadata(&ws),
+    )
+    .expect_err("canon traversal");
+    assert!(err_canon_trav.contains("traversal"), "{err_canon_trav}");
+
+    let err_canon_root = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|p| fs::symlink_metadata(p),
+        &|_| Ok(root_p.to_path_buf()),
+        &|_| fs::metadata(&ws),
+    )
+    .expect_err("canon root");
+    assert!(err_canon_root.contains("root"), "{err_canon_root}");
+
+    let err_canon_sys = canonicalize_existing_safe_dir_with(
+        &ws_str,
+        &|p| fs::symlink_metadata(p),
+        &|_| Ok(sys_p.to_path_buf()),
+        &|_| fs::metadata(&ws),
+    )
+    .expect_err("canon sensitive dir");
+    assert!(err_canon_sys.contains("Refusing"), "{err_canon_sys}");
+
+    // resolve_protected_dir_components_with deterministic error branches (L409/L411/L420/L434/L443/L455/L460/L462/L465).
+    assert!(
+        resolve_protected_dir_components_with(&ws, &|p| fs::symlink_metadata(p), &|_| Ok(
+            trav_p.to_path_buf()
+        ),)
+        .is_err()
+    );
+    assert!(
+        resolve_protected_dir_components_with(&ws, &|p| fs::symlink_metadata(p), &|_| Ok(
+            root_p.to_path_buf()
+        ),)
+        .is_err()
+    );
+    assert!(
+        resolve_protected_dir_components_with(&ws, &|p| fs::symlink_metadata(p), &|_| Err(
+            std::io::Error::new(ErrorKind::PermissionDenied, "perm")
+        ),)
+        .is_err()
+    );
+
+    let missing = ws.join("no-such-a").join("no-such-b");
+    assert!(resolve_protected_dir_components_with(
+        &missing,
+        &|_| Err(std::io::Error::new(ErrorKind::PermissionDenied, "anc")),
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+    )
+    .is_err());
+    assert!(resolve_protected_dir_components_with(
+        &missing,
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+        &|p| {
+            if p == missing.as_path() {
+                Err(std::io::Error::new(ErrorKind::NotFound, "nf"))
+            } else {
+                Err(std::io::Error::new(ErrorKind::PermissionDenied, "anc"))
+            }
+        },
+    )
+    .is_err());
+    assert!(resolve_protected_dir_components_with(
+        &missing,
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+        &|p| {
+            if p == missing.as_path() {
+                Err(std::io::Error::new(ErrorKind::NotFound, "nf"))
+            } else {
+                Ok(trav_p.to_path_buf())
+            }
+        },
+    )
+    .is_err());
+    // Existing symlink_metadata on first probe leaves missing_tail empty (L431/L462/L465).
+    let ok_empty_tail =
+        resolve_protected_dir_components_with(&missing, &|_| fs::symlink_metadata(&ws), &|_| {
+            Err(std::io::Error::new(ErrorKind::NotFound, "nf"))
+        })
+        .expect("empty tail normalizes stripped path");
+    assert!(has_normal_component(&ok_empty_tail));
+    assert!(
+        resolve_protected_dir_components_with(root_p, &|_| fs::symlink_metadata(&ws), &|_| Err(
+            std::io::Error::new(ErrorKind::NotFound, "nf")
+        ),)
+        .is_err()
+    );
+
+    // L608, L719-721, L913, L916-917 cross-platform checks.
+    let trav_cfg = ws.join("a").join("..").join("cfg.json");
+    assert!(TrustedWorkspacesStore::load_or_new(trav_cfg.clone()).is_err());
+    let trav_store = TrustedWorkspacesStore {
+        config_path: Some(trav_cfg),
+        roots: Mutex::new(Vec::new()),
+        protected_dirs: Vec::new(),
+        write_disabled_reason: None,
+    };
+    assert!(trav_store.persist_roots(&[]).is_err());
+
+    let parent_file_store = TrustedWorkspacesStore {
+        config_path: Some(plain.join("cfg.json")),
+        roots: Mutex::new(Vec::new()),
+        protected_dirs: Vec::new(),
+        write_disabled_reason: None,
+    };
+    assert!(parent_file_store.persist_roots(&[]).is_err());
+
+    let ws2 = tmp.path().join("ws2");
+    fs::create_dir_all(&ws2).expect("mkdir ws2");
+    let (_, ws_key) = canonicalize_existing_safe_dir(&ws_str).expect("ws key");
+    let dup_store = TrustedWorkspacesStore::in_memory();
+    {
+        let mut guard = dup_store.lock_roots();
+        guard.push(CachedRootEntry {
+            display: clean_display_path(&ws),
+            components: ws_key.clone(),
+            canonicalized: true,
+        });
+        guard.push(CachedRootEntry {
+            display: clean_display_path(&ws),
+            components: ws_key,
+            canonicalized: true,
+        });
+    }
+    let after_add = dup_store
+        .add_root(&ws2.to_string_lossy())
+        .expect("dedup existing roots while adding ws2");
+    assert_eq!(after_add.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_toctou_symlink_non_utf8_and_chmod_ancestor_errors() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct PermRestore {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for PermRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c6-unix");
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(&ws).expect("mkdir ws");
+    let sym = tmp.path().join("sym-ws");
+    symlink(&ws, &sym).expect("symlink ws");
+
+    // L361: TOCTOU symlink metadata returned after scope check passed.
+    let err_toctou = canonicalize_existing_safe_dir_with(
+        &ws.to_string_lossy(),
+        &|_| fs::symlink_metadata(&sym),
+        &|p| fs::canonicalize(p),
+        &|p| fs::metadata(p),
+    )
+    .expect_err("toctou symlink must fail");
+    assert!(err_toctou.contains("Symlink"), "{err_toctou}");
+
+    // L782 & L798: non-UTF-8 candidate paths fail cleanly.
+    let bad_utf8 = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/nb-\xff"));
+    let store = TrustedWorkspacesStore::in_memory();
+    assert!(store.is_path_trusted_or_child(&bad_utf8).is_err());
+    assert!(store
+        .is_path_or_existing_ancestor_trusted(&bad_utf8)
+        .is_err());
+
+    // Probed chmod 0o000 ancestor inspection failure (skips cleanly if running as root).
+    let locked = tmp.path().join("locked");
+    fs::create_dir_all(&locked).expect("mkdir locked");
+    let child = locked.join("child");
+    fs::create_dir_all(&child).expect("mkdir child");
+    let orig_mode = fs::metadata(&locked).expect("meta").permissions().mode();
+    let _restore = PermRestore {
+        path: locked.clone(),
+        mode: orig_mode,
+    };
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    if fs::symlink_metadata(&child).is_err() {
+        assert!(store.is_path_or_existing_ancestor_trusted(&child).is_err());
+        assert!(resolve_protected_dir_components(&child).is_err());
+        assert!(TrustedWorkspacesStore::load_or_new(child.join("cfg.json")).is_err());
+    }
+}

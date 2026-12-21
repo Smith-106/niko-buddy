@@ -855,3 +855,7 @@ pub(super) async fn measure_post_reconcile_drift(
 #[cfg(test)]
 #[path = "vectorstore_reconcile_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "vectorstore_reconcile_w3c6_tests.rs"]
+mod w3c6_tests;

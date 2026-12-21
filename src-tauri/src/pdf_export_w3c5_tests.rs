@@ -103,3 +103,109 @@ fn w3c5_unix_temp_guards_reject_readonly_dir() {
     // L677: SubsetFontTempGuard::new_in propagates allocation error in read-only dir.
     assert!(SubsetFontTempGuard::new_in(&ro_dir, b"font-bytes").is_err());
 }
+
+#[test]
+fn w3c6_export_path_case_mismatch_and_enotdir_project_root() {
+    let tmp = TempDirGuard::new("w3c6-path");
+
+    // L440-441: ASCII case mismatch between project_root and target hits rel_folded fallback
+    let proj_upper = tmp.path.join("ProjectRoot");
+    let target_lower = tmp.path.join("projectroot").join("out.pdf");
+    std::fs::create_dir_all(&proj_upper).expect("mkdir ProjectRoot");
+    let _ = assert_export_path_outside_data_sections(&proj_upper, &target_lower)
+        .expect("case-mismatched non-data path should succeed");
+
+    // L462: target outside project_root where project_root = file/not-a-dir hits ENOTDIR canonicalize
+    #[cfg(unix)]
+    {
+        let reg_file = tmp.path.join("blocker.file");
+        std::fs::write(&reg_file, b"x").expect("write blocker");
+        let bad_root = reg_file.join("not-a-dir");
+        let outside_target = tmp.path.join("outside.pdf");
+        let err_canon = assert_export_path_outside_data_sections(&bad_root, &outside_target)
+            .expect_err("ENOTDIR project_root must fail canonicalize");
+        assert!(
+            err_canon
+                .to_string()
+                .contains("failed to canonicalize project root"),
+            "{err_canon}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_project_marker_edges_and_readonly_subset_demote() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let tmp = TempDirGuard::new("w3c6-unix");
+
+    // L266: symlink proj/.novel/status.json rejected by is_project_root_dir
+    let p_sym = tmp.path.join("p-sym");
+    std::fs::create_dir_all(p_sym.join(".novel")).expect("mkdir .novel");
+    symlink(
+        tmp.path.join("target.json"),
+        p_sym.join(".novel").join("status.json"),
+    )
+    .expect("symlink status.json");
+    let err_sym = assert_standalone_export_path_safe(&p_sym.join("backups").join("out.docx"))
+        .expect_err("symlink status.json must be refused");
+    assert!(err_sym.contains("symlinked project marker"), "{err_sym}");
+
+    // L275: regular file proj/.novel triggers ENOTDIR on proj/.novel/status.json
+    let p_file = tmp.path.join("p-file");
+    std::fs::create_dir_all(&p_file).expect("mkdir p-file");
+    std::fs::write(p_file.join(".novel"), b"file").expect("write .novel file");
+    assert!(assert_standalone_export_path_safe(&p_file.join("backups").join("out.docx")).is_ok());
+
+    // L279: chmod 0o000 proj/.novel triggers EACCES on proj/.novel/status.json (non-root)
+    let p_mode = tmp.path.join("p-mode");
+    let novel_dir = p_mode.join(".novel");
+    std::fs::create_dir_all(&novel_dir).expect("mkdir p-mode/.novel");
+    std::fs::set_permissions(&novel_dir, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000");
+    let _mode_guard = ModeGuard {
+        path: novel_dir.clone(),
+        mode: 0o755,
+    };
+    if std::fs::symlink_metadata(novel_dir.join("status.json")).is_err_and(|e| {
+        e.kind() != std::io::ErrorKind::NotFound && e.kind() != std::io::ErrorKind::NotADirectory
+    }) {
+        let err_mode = assert_standalone_export_path_safe(&p_mode.join("backups").join("out.docx"))
+            .expect_err("unreadable .novel must fail marker inspect");
+        assert!(
+            err_mode.contains("failed to inspect project marker"),
+            "{err_mode}"
+        );
+    }
+
+    // L720: prepare_subset_font_in with real TTF and 0o555 temp_dir demotes report (non-root)
+    let ttf_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join("fonts")
+        .join("NotoSerifCJKsc-Regular.ttf");
+    let ro_dir = tmp.path.join("ro-subset");
+    std::fs::create_dir_all(&ro_dir).expect("mkdir ro-subset");
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _ro_guard = ModeGuard {
+        path: ro_dir.clone(),
+        mode: 0o755,
+    };
+    let probe = ro_dir.join(".probe");
+    if ttf_path.is_file() && std::fs::write(&probe, b"x").is_err() {
+        let (rep_opt, guard_opt) = prepare_subset_font_in(&ttf_path, &["中文测试"], &ro_dir);
+        assert!(guard_opt.is_none());
+        if let Some(rep) = rep_opt {
+            assert!(!rep.subset_applied);
+            assert!(
+                rep.fallback_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("subset temp write failed")),
+                "{:?}",
+                rep.fallback_reason
+            );
+        }
+    } else {
+        let _ = std::fs::remove_file(&probe);
+    }
+}

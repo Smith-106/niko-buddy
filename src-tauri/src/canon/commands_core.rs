@@ -1046,3 +1046,7 @@ mod tests;
 #[cfg(test)]
 #[path = "commands_core_w3c2_tests.rs"]
 mod w3c2_tests;
+
+#[cfg(test)]
+#[path = "commands_core_w3c6_tests.rs"]
+mod w3c6_tests;

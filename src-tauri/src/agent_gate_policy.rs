@@ -360,18 +360,22 @@ pub(crate) fn assert_no_symlink_or_reparse_in_scope_cached(
     assert_no_symlink_in_temp_or_chain(target)
 }
 
-fn assert_no_symlink_in_temp_or_chain(target: &Path) -> Result<(), String> {
-    let raw_temp = std::env::temp_dir();
-    if let Some(rel) = strip_path_under_root_no_canon(&raw_temp, target) {
-        return assert_no_symlink_in_ancestors(&raw_temp, &raw_temp.join(&rel));
+fn assert_no_symlink_in_temp_or_chain_with(raw_temp: &Path, target: &Path) -> Result<(), String> {
+    if let Some(rel) = strip_path_under_root_no_canon(raw_temp, target) {
+        return assert_no_symlink_in_ancestors(raw_temp, &raw_temp.join(&rel));
     }
-    if let Ok(canon_temp) = std::fs::canonicalize(&raw_temp) {
+    if let Ok(canon_temp) = std::fs::canonicalize(raw_temp) {
         if let Some(rel) = strip_path_under_root_no_canon(&canon_temp, target) {
             return assert_no_symlink_in_ancestors(&canon_temp, &canon_temp.join(&rel));
         }
     }
 
     assert_no_symlink_chain(target)
+}
+
+fn assert_no_symlink_in_temp_or_chain(target: &Path) -> Result<(), String> {
+    let raw_temp = std::env::temp_dir();
+    assert_no_symlink_in_temp_or_chain_with(&raw_temp, target)
 }
 
 /// 基于作用域根边界（活动项目根 / 系统临时目录 / 独立路径逐段祖先）检查路径是否包含符号链接或重解析点。
@@ -721,6 +725,15 @@ pub(crate) fn set_test_auto_flush_allowed_audit(enabled: bool) {
     TEST_AUTO_FLUSH_ALLOWED_AUDIT.store(enabled, Ordering::SeqCst);
 }
 
+fn write_all_to_audit_file(audit_file: &Path, writer: &mut dyn std::io::Write, payload: &str) {
+    if let Err(e) = writer.write_all(payload.as_bytes()) {
+        log::error!(
+            "[agent_gate] failed to write audit file {}: {e}",
+            audit_file.display()
+        );
+    }
+}
+
 fn write_audit_payload_sync(root: &Path, payload: &str) {
     if payload.is_empty() {
         return;
@@ -733,7 +746,6 @@ fn write_audit_payload_sync(root: &Path, payload: &str) {
         );
         return;
     }
-    use std::io::Write;
     let audit_file = join_rel(root, GATE_AUDIT_FILE);
     let mut f = match std::fs::OpenOptions::new()
         .create(true)
@@ -749,12 +761,7 @@ fn write_audit_payload_sync(root: &Path, payload: &str) {
             return;
         }
     };
-    if let Err(e) = f.write_all(payload.as_bytes()) {
-        log::error!(
-            "[agent_gate] failed to write audit file {}: {e}",
-            audit_file.display()
-        );
-    }
+    write_all_to_audit_file(&audit_file, &mut f, payload);
 }
 
 fn drain_and_write_audit_batch(
@@ -853,10 +860,35 @@ pub(crate) fn append_audit_batch(root: Option<&Path>, recs: &[GateAuditRecord]) 
     append_audit_batch_with_auto_flush(root, recs, auto_flush);
 }
 
+fn dispatch_async_audit(
+    tx: &SyncSender<AuditWriterCmd>,
+    root: &Path,
+    payload: String,
+    #[cfg_attr(not(test), allow(unused_variables))] auto_flush_async: bool,
+) {
+    match tx.try_send(AuditWriterCmd::Append {
+        root: root.to_path_buf(),
+        payload,
+    }) {
+        Ok(()) =>
+        {
+            #[cfg(test)]
+            if auto_flush_async {
+                flush_audit_writer();
+            }
+        }
+        Err(TrySendError::Full(AuditWriterCmd::Append { payload, .. }))
+        | Err(TrySendError::Disconnected(AuditWriterCmd::Append { payload, .. })) => {
+            write_audit_payload_sync(root, &payload);
+        }
+        Err(_) => {}
+    }
+}
+
 fn append_audit_batch_with_auto_flush(
     root: Option<&Path>,
     recs: &[GateAuditRecord],
-    #[cfg_attr(not(test), allow(unused_variables))] auto_flush_async: bool,
+    auto_flush_async: bool,
 ) {
     if recs.is_empty() {
         return;
@@ -876,24 +908,8 @@ fn append_audit_batch_with_auto_flush(
     // 仅非破坏性 Allowed 走有界后台批量写线程；破坏性 Allowed（含 rollbackDeleteFile）与 Denied / RequireConfirm / ResumeAfterHalt 必须同步直写。
     if should_use_async_audit_writer(recs) {
         if let Some(tx) = audit_writer_tx() {
-            match tx.try_send(AuditWriterCmd::Append {
-                root: root.to_path_buf(),
-                payload,
-            }) {
-                Ok(()) => {
-                    #[cfg(test)]
-                    if auto_flush_async {
-                        flush_audit_writer();
-                    }
-                    return;
-                }
-                Err(TrySendError::Full(AuditWriterCmd::Append { payload, .. }))
-                | Err(TrySendError::Disconnected(AuditWriterCmd::Append { payload, .. })) => {
-                    write_audit_payload_sync(root, &payload);
-                    return;
-                }
-                Err(_) => return,
-            }
+            dispatch_async_audit(tx, root, payload, auto_flush_async);
+            return;
         }
     }
 

@@ -174,3 +174,61 @@ fn w3c5_unix_readonly_dir_triggers_staging_and_journal_errors() {
     ];
     assert!(do_write_files_atomic_inner(&files, None, |from, to| fs::rename(from, to)).is_err());
 }
+
+#[test]
+fn w3c6_atomic_batch_root_proof_error_paths() {
+    let tmp = TempDir::new("w3c6-core");
+    let root = &tmp.path;
+    let blocker = root.join("blocker.txt");
+    let dir_target = root.join("dir_target");
+    fs::write(&blocker, b"not-a-dir").expect("write blocker");
+    fs::create_dir_all(&dir_target).expect("mkdir dir_target");
+
+    // L103: create_staged_file error via file blocker parent (ENOTDIR on Linux, root-proof).
+    let file_child_a = blocker.join("a.md");
+    let file_child_b = blocker.join("b.md");
+    assert!(StagedBytes::prepare_from_reader_dyn(
+        &file_child_a,
+        &mut std::io::Cursor::new(b"x"),
+        None
+    )
+    .is_err());
+
+    // L194: write_atomic_physical_bytes fails on both prepare (blocker) and commit (dir target).
+    assert!(write_atomic_physical_bytes(&file_child_a, b"x").is_err());
+    assert!(write_atomic_physical_bytes(&dir_target, b"x").is_err());
+
+    // L325 / L338: resolve_batch_target_readonly rejects traversal and directory target.
+    assert!(resolve_batch_target_readonly("bad/../escape.md").is_err());
+    let err_dir = resolve_batch_target_readonly(&dir_target.to_string_lossy())
+        .expect_err("directory batch target must fail");
+    assert!(err_dir.contains("not a regular file"), "{err_dir}");
+
+    // L383-384: do_append_file_inner fails create_dir_all when parent is a regular file.
+    assert!(do_append_file_inner(&file_child_a.to_string_lossy(), "line\n").is_err());
+    // L390: do_append_file_inner fails opening directory for append.
+    assert!(do_append_file_inner(&dir_target.to_string_lossy(), "line\n").is_err());
+
+    // L512: create_batch_journal fails write_atomic_physical_bytes when parent is a regular file.
+    let batch = [
+        BatchWrite {
+            target: file_child_a.clone(),
+            before: None,
+            after: b"1",
+        },
+        BatchWrite {
+            target: file_child_b.clone(),
+            before: None,
+            after: b"2",
+        },
+    ];
+    assert!(create_batch_journal(&batch).is_err());
+
+    // L766: do_write_files_atomic_inner fails create_dir_all for target under regular file.
+    let nested_blocked = blocker.join("sub").join("a.md");
+    let files = vec![(
+        nested_blocked.to_string_lossy().into_owned(),
+        "1".to_string(),
+    )];
+    assert!(do_write_files_atomic_inner(&files, None, |from, to| fs::rename(from, to)).is_err());
+}

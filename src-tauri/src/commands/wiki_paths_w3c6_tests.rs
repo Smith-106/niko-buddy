@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+use super::*;
+use crate::fs_scope::{with_test_scope_override, AppDirs};
+
+struct TempProj(PathBuf);
+
+impl TempProj {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "nb-wiki-paths-w3c6-{tag}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir temp proj");
+        Self(dir)
+    }
+}
+
+impl Drop for TempProj {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn w3c6_targeted_scope_denies_hit_wiki_root_db_and_file_guards() {
+    let tmp = TempProj::new("scope");
+    let qm = tmp.0.join(PRIMARY_WIKI_DIR);
+    let notes = qm.join("notes");
+    let meta = tmp.0.join(META_DIR);
+    fs::create_dir_all(&notes).expect("mkdir QM/notes");
+    fs::create_dir_all(&meta).expect("mkdir .niko-buddy");
+    let proj = normalize_slashes(&tmp.0.to_string_lossy());
+
+    // L156: deny only QM so validate_project_root passes and resolve_wiki_root fails at wiki_root.
+    with_test_scope_override(
+        false,
+        Some(AppDirs {
+            app_data_dir: Some(qm.clone()),
+            ..Default::default()
+        }),
+        || {
+            let err = resolve_wiki_root(&proj).expect_err("denied QM must fail at L156");
+            assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+        },
+    );
+
+    // L243: mark tmp root as readonly via resource_dir with strict_no_temp_dir=true so Read passes
+    // validate_project_root / resolve_wiki_root and Write fails at physical_path (L243).
+    with_test_scope_override(
+        true,
+        Some(AppDirs {
+            resource_dir: Some(tmp.0.clone()),
+            ..Default::default()
+        }),
+        || {
+            let err = resolve_wiki_file_path(&proj, "notes/a.md", Access::Write)
+                .expect_err("readonly notes must fail Write at L243");
+            assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+        },
+    );
+
+    // L243 (Read): deny only QM/notes via app_data_dir so resolve_wiki_root passes and Read fails.
+    with_test_scope_override(
+        false,
+        Some(AppDirs {
+            app_data_dir: Some(notes),
+            ..Default::default()
+        }),
+        || {
+            let err = resolve_wiki_file_path(&proj, "notes/a.md", Access::Read)
+                .expect_err("denied notes must fail Read at L243");
+            assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+        },
+    );
+
+    // L173: deny only .niko-buddy via app_data_dir so wiki_fts_db_path fails at db_path.
+    with_test_scope_override(
+        false,
+        Some(AppDirs {
+            app_data_dir: Some(meta),
+            ..Default::default()
+        }),
+        || {
+            let err = wiki_fts_db_path(&proj, Access::Read)
+                .expect_err("denied meta dir must fail db path check");
+            assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c6_unix_validate_project_root_rejects_symlink_l96() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempProj::new("unix-sym");
+    let real_root = tmp.0.join("real_root");
+    fs::create_dir_all(&real_root).expect("mkdir real_root");
+    let sym_root = tmp.0.join("sym_root");
+    symlink(&real_root, &sym_root).expect("symlink root");
+
+    with_test_scope_override(false, None, || {
+        let err = validate_project_root(&sym_root.to_string_lossy(), Access::Read)
+            .expect_err("symlink project root must fail");
+        assert!(err.contains("symlink") || err.contains("reparse"), "{err}");
+    });
+}

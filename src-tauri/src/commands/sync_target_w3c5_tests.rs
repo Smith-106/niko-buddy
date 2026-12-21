@@ -270,4 +270,113 @@ mod unix_tests {
         }
         assert!(copy_dir(&ro_src, &ro_dst).is_err());
     }
+
+    #[tokio::test]
+    async fn w3c6_unix_sync_target_symlink_snapshot_and_trailing_space_name() {
+        let tmp = TempDirGuard::new("w3c6-unix");
+        let proj = tmp.0.join("proj");
+        fs::create_dir_all(proj.join(".novel/snapshots")).unwrap();
+        let outside = tmp.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+
+        // 1) push_impl with valid stem "ok" and invalid file_name "ok.a " hits L561 on Unix
+        let trailing = tmp.0.join("ok.a ");
+        fs::write(&trailing, b"payload").unwrap();
+        let target = NoopTarget::new();
+        assert!(
+            push_impl(&target, &proj, &trailing, "dev1", "20261221-000020")
+                .await
+                .is_err()
+        );
+
+        // 2) pull_impl_dyn when snapshot path is a symlink hits L803 (check_snapshot_dir_present)
+        let digest = archive::compute_content_digest(&[]);
+        let manifest = archive::ArchiveManifest {
+            schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+            id: digest.clone(),
+            version: "0.0.0-test".to_string(),
+            created_at: "2026-12-21T00:00:00Z".to_string(),
+            blocks: vec![],
+            content_digest: digest,
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        struct PreseededTarget(String, Vec<u8>);
+        impl SyncTarget for PreseededTarget {
+            async fn list(&self, _path: &str) -> Result<Vec<String>, String> {
+                Ok(vec![self.0.clone()])
+            }
+            async fn get(&self, _path: &str) -> Result<Vec<u8>, String> {
+                Ok(self.1.clone())
+            }
+            async fn put(&self, _path: &str, _bytes: &[u8]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let key = format!("{}/{REMOTE_MANIFEST_FILE}", remote_revision_dir("book", 1));
+        std::os::unix::fs::symlink(&outside, proj.join(".novel/snapshots/remote-book-rev-1"))
+            .unwrap();
+        let preseeded = PreseededTarget(key, manifest_bytes);
+        let pull_err = pull_impl_dyn(&preseeded, &proj, "book", "dev1", "20261221-000021")
+            .await
+            .expect_err("symlink snapshot dir must fail");
+        assert!(
+            pull_err.to_ascii_lowercase().contains("symlink"),
+            "unexpected pull err: {pull_err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn w3c6_sync_target_item_journal_dir_and_disallowed_destinations() {
+    let tmp = TempDirGuard::new("w3c6-cross");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(proj.join(".novel")).unwrap();
+    // Occupy sync-item-journal.jsonl with a directory so append_journal succeeds and L719 fails.
+    fs::create_dir_all(proj.join(SYNC_ITEM_JOURNAL_FILE)).unwrap();
+
+    let art = tmp.0.join("itemerr.zip");
+    fs::write(&art, b"item-journal-err-payload").unwrap();
+    let target = NoopTarget::new();
+    let item_err = push_impl(&target, &proj, &art, "dev1", "20261221-000030")
+        .await
+        .expect_err("directory item journal must fail push");
+    assert!(
+        item_err.to_ascii_lowercase().contains("journal")
+            || item_err.to_ascii_lowercase().contains("item"),
+        "unexpected item err: {item_err}"
+    );
+
+    // Disallowed KeepBoth / Apply destinations hit L975 / L997
+    let stage = tmp.0.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    let manifest = archive::ArchiveManifest {
+        schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+        id: "d1".to_string(),
+        version: "0.0.0-test".to_string(),
+        created_at: "2026-12-21T00:00:00Z".to_string(),
+        blocks: vec![],
+        content_digest: "d1".to_string(),
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    let ctx_bad_id = PullCommitCtx {
+        project_path: &proj,
+        remote_staging: &stage,
+        manifest_id: "../escape",
+        remote_revision: 1,
+        manifest: &manifest,
+        manifest_bytes: &manifest_bytes,
+        device_id: "dev1",
+        timestamp: "20261221-000031",
+        base_rev: None,
+        base_content_hash: None,
+        elapsed_ms: 1,
+    };
+    assert!(commit_pull_decision(
+        &ctx_bad_id,
+        PullDecision::KeepBoth {
+            conflict_name: "../escape".to_string(),
+        }
+    )
+    .is_err());
+    assert!(commit_pull_decision(&ctx_bad_id, PullDecision::Apply).is_err());
 }

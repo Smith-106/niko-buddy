@@ -1063,3 +1063,7 @@ pub async fn open_canon_backend(
 #[cfg(test)]
 #[path = "backend_tests.rs"]
 mod backend_tests;
+
+#[cfg(test)]
+#[path = "backend_w3c6_tests.rs"]
+mod w3c6_tests;

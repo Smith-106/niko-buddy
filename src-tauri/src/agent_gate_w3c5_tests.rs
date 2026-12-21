@@ -126,3 +126,137 @@ async fn w3c5_confirm_gate_resolve_async_paths() {
         .expect("resume halt async");
     assert_eq!(resumed.decision, Decision::ResumeAfterHalt);
 }
+
+#[test]
+fn w3c6_disk_halt_probe_persist_failures_and_rootless_resume() {
+    struct FullGateRestore {
+        root: Option<PathBuf>,
+        root_canon: Option<PathBuf>,
+        active: Option<ActiveRootCache>,
+        halted: bool,
+    }
+    impl Drop for FullGateRestore {
+        fn drop(&mut self) {
+            {
+                let mut g = lock_recover(state());
+                g.root = self.root.take();
+                g.root_canon = self.root_canon.take();
+            }
+            *crate::err_ctx::rwlock_write_recover(&ACTIVE_ROOT) = self.active.take();
+            HALTED_HINT.store(self.halted, Ordering::Release);
+            __reset_state_for_test();
+        }
+    }
+
+    let _serial = gate_test_serial();
+    let _restore = {
+        let g = lock_recover(state());
+        FullGateRestore {
+            root: g.root.clone(),
+            root_canon: g.root_canon.clone(),
+            active: crate::err_ctx::rwlock_read_recover(&ACTIVE_ROOT).clone(),
+            halted: HALTED_HINT.load(Ordering::Acquire),
+        }
+    };
+
+    // 1) Corrupt/external gate-halt.json picked up while HALTED_HINT=false (L474/L490).
+    let tmp_disk = TempDirGuard::new("disk-halt");
+    set_gate_project_root(tmp_disk.path().to_path_buf());
+    __reset_state_for_test();
+    let hp = halt_path(tmp_disk.path());
+    std::fs::create_dir_all(hp.parent().expect("audit dir")).expect("mkdir audit");
+    std::fs::write(&hp, b"{corrupt-json").expect("write corrupt halt");
+    HALTED_HINT.store(false, Ordering::Release);
+    invalidate_clean_halt_probe_cache();
+    assert!(loop_state_impl().halted);
+
+    // 2) persist_halt_to_disk atomic write failure when gate-halt.json is a directory (L508).
+    let tmp_dir_halt = TempDirGuard::new("dir-halt");
+    set_gate_project_root(tmp_dir_halt.path().to_path_buf());
+    __reset_state_for_test();
+    std::fs::create_dir_all(halt_path(tmp_dir_halt.path())).expect("mkdir halt blocker");
+    for _ in 0..LOOP_THRESHOLD {
+        let _ = detect_tool_loop("dir-halt-key", now_ms());
+    }
+    assert!(loop_state_impl().halted);
+
+    // 3) persist_halt_to_disk create_dir_all failure when `.novel` is a regular file (L499).
+    let tmp_file_novel = TempDirGuard::new("file-novel");
+    set_gate_project_root(tmp_file_novel.path().to_path_buf());
+    __reset_state_for_test();
+    std::fs::write(tmp_file_novel.path().join(".novel"), b"not-a-dir").expect("write .novel");
+    for _ in 0..LOOP_THRESHOLD {
+        let _ = detect_tool_loop("file-novel-key", now_ms());
+    }
+    assert!(loop_state_impl().halted);
+
+    // 4) Rootless detect_tool_loop (L555) and resume_after_halt_impl (L985).
+    {
+        let mut g = lock_recover(state());
+        g.root = None;
+        g.root_canon = None;
+        g.halt = None;
+        g.events.clear();
+    }
+    *crate::err_ctx::rwlock_write_recover(&ACTIVE_ROOT) = None;
+    HALTED_HINT.store(false, Ordering::Release);
+    invalidate_clean_halt_probe_cache();
+    for _ in 0..LOOP_THRESHOLD {
+        let _ = detect_tool_loop("rootless-key", now_ms());
+    }
+    let halt_id = loop_state_impl().halt_request_id.expect("rootless halt id");
+    let resumed =
+        resolve_impl(&halt_id, Decision::ResumeAfterHalt, "ok").expect("rootless resume ok");
+    assert_eq!(resumed.decision, Decision::ResumeAfterHalt);
+}
+
+#[test]
+fn w3c6_confirm_gate_commands_via_mock_ipc() {
+    use crate::tauri_test_harness::{build_mock_app, global_test_serial, invoke_ipc_json};
+
+    let _global = global_test_serial();
+    let _restore = GateRootRestore::capture();
+    let tmp = TempDirGuard::new("ipc");
+    set_gate_project_root(tmp.path().to_path_buf());
+    __reset_state_for_test();
+
+    let (_app, win) = build_mock_app(|b| {
+        b.invoke_handler(tauri::generate_handler![
+            confirm_gate_classify,
+            confirm_gate_pending,
+            confirm_gate_resolve,
+            confirm_gate_loop_state
+        ])
+    });
+
+    let cls = invoke_ipc_json(
+        &win,
+        "confirm_gate_classify",
+        serde_json::json!({
+            "op": "deleteFile",
+            "target": "book/ch-ipc.md",
+            "actor": "agent"
+        }),
+    )
+    .expect("classify ipc");
+    assert_eq!(cls, serde_json::json!("require_confirm"));
+
+    let _ =
+        invoke_ipc_json(&win, "confirm_gate_pending", serde_json::json!({})).expect("pending ipc");
+    let _ = invoke_ipc_json(&win, "confirm_gate_loop_state", serde_json::json!({}))
+        .expect("loop state ipc");
+
+    let pending = gate_authorize("deleteFile", "book/ch-ipc.md", GateActor::Agent);
+    let req_id = pending.request_id.expect("request id");
+    let resolved = invoke_ipc_json(
+        &win,
+        "confirm_gate_resolve",
+        serde_json::json!({
+            "requestId": req_id,
+            "decision": "denied",
+            "note": "w3c6"
+        }),
+    )
+    .expect("resolve ipc");
+    assert_eq!(resolved["decision"], serde_json::json!("denied"));
+}

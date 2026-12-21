@@ -542,3 +542,7 @@ pub mod api {
 #[cfg(test)]
 #[path = "batch_replace_tests.rs"]
 mod batchreplace;
+
+#[cfg(test)]
+#[path = "batch_replace_w3c6_tests.rs"]
+mod w3c6_tests;
