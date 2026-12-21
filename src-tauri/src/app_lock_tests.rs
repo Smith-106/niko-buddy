@@ -551,3 +551,31 @@ async fn require_unlocked_async_and_api_commands_roundtrip() {
     UNLOCKED.store(false, Ordering::SeqCst);
     drop(lock);
 }
+
+#[test]
+fn w3c4_hmac_long_key_invalid_dk_min_iters_and_is_locked_helpers() {
+    // Key > 64 bytes exercises SHA-256 key-hashing branch in `hmac_sha256_key_block`.
+    let long_key = vec![0x42u8; 80];
+    let dk_long = pbkdf2_hmac_sha256_32(&long_key, b"salt", 2);
+    assert_eq!(dk_long, pbkdf2_hmac_sha256_32(&long_key, b"salt", 2));
+    assert_ne!(dk_long, pbkdf2_hmac_sha256_32(&long_key[..64], b"salt", 2));
+
+    // Valid salt + invalid/short expected_dk rejected by `parse_stored_verifier`.
+    {
+        let _guard = Guard::with_iterations(0);
+        assert_eq!(min_verify_iterations(), 1);
+        let valid_salt = "11".repeat(PBKDF2_SALT_BYTES);
+        assert!(matches!(
+            parse_stored_verifier(&format!("v2$1000${valid_salt}$short")),
+            StoredVerifierKind::Invalid
+        ));
+    }
+
+    // `is_locked()` & `__set_unlocked_for_test(false)`.
+    let _guard = Guard::new();
+    assert!(!is_locked());
+    app_lock_set_passphrase("correct-horse".into(), None).expect("set passphrase");
+    assert!(!is_locked());
+    __set_unlocked_for_test(false);
+    assert!(is_locked());
+}

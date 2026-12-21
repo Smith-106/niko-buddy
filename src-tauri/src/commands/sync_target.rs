@@ -562,8 +562,7 @@ async fn push_impl_dyn(
 
     // 暂存目录不可碰撞：时间戳只到秒，加 pid + 进程内序号（即使互斥失效/跨进程也不撞）。
     let staging = project_path.join(format!(".sync-staging-{}", unique_run_token(timestamp)));
-    let staging_init = staging.clone();
-    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&staging_init)).await;
+    remove_staging_dir("sync_push_cleanup_init", staging.clone()).await;
     let outcome = push_staged_dyn(
         target,
         project_path,
@@ -575,9 +574,16 @@ async fn push_impl_dyn(
         timestamp,
     )
     .await;
-    let staging_cleanup = staging.clone();
-    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&staging_cleanup)).await;
+    remove_staging_dir("sync_push_cleanup", staging).await;
     outcome
+}
+
+async fn remove_staging_dir(label: &'static str, dir: PathBuf) {
+    let _ = crate::panic_guard::run_guarded_blocking(label, move || {
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    })
+    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -597,25 +603,25 @@ async fn push_staged_dyn(
     let file_name_for_pack = file_name.to_string();
     let project_for_state = project_path.to_path_buf();
     let manifest_id_for_state = manifest_id.to_string();
-    let (manifest, base, next_revision) = tokio::task::spawn_blocking(move || {
-        fs::create_dir_all(&staging_for_pack).ctx("[sync_target] create staging failed")?;
-        fs::copy(
-            &artifact_for_pack,
-            staging_for_pack.join(&file_name_for_pack),
-        )
-        .ctx("[sync_target] stage artifact failed")?;
-        let manifest = archive::build_manifest(&staging_for_pack)?;
-        archive::pack_blocks(&staging_for_pack, &manifest, &staging_for_pack)?;
-        let base = try_local_state(&project_for_state, &manifest_id_for_state)?;
-        let next_revision = base.revision + 1;
-        Ok::<(archive::ArchiveManifest, RevisionState, u64), String>((
-            manifest,
-            base,
-            next_revision,
-        ))
-    })
-    .await
-    .ctx("[sync_target] stage push task join error")??;
+    let (manifest, base, next_revision) =
+        crate::panic_guard::run_guarded_blocking("sync_push_stage", move || {
+            fs::create_dir_all(&staging_for_pack).ctx("[sync_target] create staging failed")?;
+            fs::copy(
+                &artifact_for_pack,
+                staging_for_pack.join(&file_name_for_pack),
+            )
+            .ctx("[sync_target] stage artifact failed")?;
+            let manifest = archive::build_manifest(&staging_for_pack)?;
+            archive::pack_blocks(&staging_for_pack, &manifest, &staging_for_pack)?;
+            let base = try_local_state(&project_for_state, &manifest_id_for_state)?;
+            let next_revision = base.revision + 1;
+            Ok::<(archive::ArchiveManifest, RevisionState, u64), String>((
+                manifest,
+                base,
+                next_revision,
+            ))
+        })
+        .await?;
 
     // G2b 基线指针：本次推送所基于的**本地态**（首次推送 → rev 0 且无指纹）。
     let base_content_hash = if base.content_hash.is_empty() {
@@ -648,11 +654,10 @@ async fn push_staged_dyn(
         let key = format!("{prefix}/{REMOTE_BLOCKS_DIR}/{}", block.hash);
         assert_remote_key_allowed(&key)?;
         let block_path = staging.join(REMOTE_BLOCKS_DIR).join(&block.hash);
-        let bytes = tokio::task::spawn_blocking(move || {
+        let bytes = crate::panic_guard::run_guarded_blocking("sync_push_read_block", move || {
             fs::read(&block_path).ctx("[sync_target] read staged block failed")
         })
-        .await
-        .ctx("[sync_target] read staged block task join error")??;
+        .await?;
         total_bytes += bytes.len() as u64;
         target.put_dyn(&key, &bytes).await?;
     }
@@ -660,11 +665,10 @@ async fn push_staged_dyn(
     let manifest_key = format!("{prefix}/{REMOTE_MANIFEST_FILE}");
     assert_remote_key_allowed(&manifest_key)?;
     let manifest_path = staging.join(REMOTE_MANIFEST_FILE);
-    let encoded = tokio::task::spawn_blocking(move || {
+    let encoded = crate::panic_guard::run_guarded_blocking("sync_push_read_manifest", move || {
         fs::read(&manifest_path).ctx("[sync_target] read staged manifest failed")
     })
-    .await
-    .ctx("[sync_target] read staged manifest task join error")??;
+    .await?;
     target.put_dyn(&manifest_key, &encoded).await?;
 
     // G2b：推送成功后回填 base 指针（`base_rev` / `base_content_hash`）与逐项 journal。
@@ -676,41 +680,43 @@ async fn push_staged_dyn(
     let file_name_owned = file_name.to_string();
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let base_rev = base.revision;
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        append_journal(
-            &project_for_journal,
-            &SyncJournalEntry {
-                manifest_id: manifest_id_owned.clone(),
-                revision,
-                device_id: device_id_owned.clone(),
-                direction: "push".to_string(),
-                ts: timestamp_owned.clone(),
-                content_hash: content_digest,
-                base_rev: Some(base_rev),
-                base_content_hash,
-            },
-        )?;
-        append_item_journal(
-            &project_for_journal,
-            &SyncItemRecord {
-                batch_id: batch_id_of(&manifest_id_owned, &timestamp_owned, "push"),
-                manifest_id: manifest_id_owned,
-                revision,
-                direction: "push".to_string(),
-                ts: timestamp_owned,
-                device_id: device_id_owned,
-                path: file_name_owned,
-                status: ITEM_STATUS_APPLIED.to_string(),
-                duration_ms: elapsed_ms,
-                error: None,
-                decision: None,
-                actor: None,
-                decided_at: None,
-            },
-        )
-    })
-    .await
-    .ctx("[sync_target] write push journal task join error")??;
+    crate::panic_guard::run_guarded_blocking(
+        "sync_push_write_journal",
+        move || -> Result<(), String> {
+            append_journal(
+                &project_for_journal,
+                &SyncJournalEntry {
+                    manifest_id: manifest_id_owned.clone(),
+                    revision,
+                    device_id: device_id_owned.clone(),
+                    direction: "push".to_string(),
+                    ts: timestamp_owned.clone(),
+                    content_hash: content_digest,
+                    base_rev: Some(base_rev),
+                    base_content_hash,
+                },
+            )?;
+            append_item_journal(
+                &project_for_journal,
+                &SyncItemRecord {
+                    batch_id: batch_id_of(&manifest_id_owned, &timestamp_owned, "push"),
+                    manifest_id: manifest_id_owned,
+                    revision,
+                    direction: "push".to_string(),
+                    ts: timestamp_owned,
+                    device_id: device_id_owned,
+                    path: file_name_owned,
+                    status: ITEM_STATUS_APPLIED.to_string(),
+                    duration_ms: elapsed_ms,
+                    error: None,
+                    decision: None,
+                    actor: None,
+                    decided_at: None,
+                },
+            )
+        },
+    )
+    .await?;
 
     Ok(SyncPushResult {
         manifest_id: manifest_id.to_string(),
@@ -788,16 +794,16 @@ async fn pull_impl_dyn(
     // F-010：远端版本与本地一致、且该版本的快照目录已存在（已入库过）→ 什么都不做。
     let project_for_check = project_path.to_path_buf();
     let manifest_id_for_check = manifest_id.to_string();
-    let (local, snapshot_present) = tokio::task::spawn_blocking(move || {
-        let local = try_local_state(&project_for_check, &manifest_id_for_check)?;
-        let snapshot_path = project_for_check.join(".novel/snapshots").join(format!(
-            "remote-{manifest_id_for_check}-rev-{remote_revision}"
-        ));
-        let snapshot_present = check_snapshot_dir_present(&snapshot_path)?;
-        Ok::<(RevisionState, bool), String>((local, snapshot_present))
-    })
-    .await
-    .ctx("[sync_target] pull precheck task join error")??;
+    let (local, snapshot_present) =
+        crate::panic_guard::run_guarded_blocking("sync_pull_precheck", move || {
+            let local = try_local_state(&project_for_check, &manifest_id_for_check)?;
+            let snapshot_path = project_for_check.join(".novel/snapshots").join(format!(
+                "remote-{manifest_id_for_check}-rev-{remote_revision}"
+            ));
+            let snapshot_present = check_snapshot_dir_present(&snapshot_path)?;
+            Ok::<(RevisionState, bool), String>((local, snapshot_present))
+        })
+        .await?;
     if snapshot_present
         && local.revision == remote_revision
         && local.content_hash == manifest.content_digest
@@ -817,8 +823,7 @@ async fn pull_impl_dyn(
     // 远端任一副本皆非真值 → 逐块校验后才落地。
     // 暂存目录不可碰撞：时间戳只到秒，加 pid + 进程内序号（F-009）。
     let remote_staging = project_path.join(format!(".sync-pull-{}", unique_run_token(timestamp)));
-    let staging_init = remote_staging.clone();
-    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&staging_init)).await;
+    remove_staging_dir("sync_pull_cleanup_init", remote_staging.clone()).await;
     let result = pull_verified_dyn(
         target,
         project_path,
@@ -832,8 +837,7 @@ async fn pull_impl_dyn(
         timestamp,
     )
     .await;
-    let staging_cleanup = remote_staging.clone();
-    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(&staging_cleanup)).await;
+    remove_staging_dir("sync_pull_cleanup", remote_staging).await;
     result
 }
 
@@ -845,11 +849,10 @@ async fn stage_verified_pull_blocks_dyn(
     manifest: &archive::ArchiveManifest,
 ) -> Result<(), String> {
     let blocks_dir = remote_staging.join(REMOTE_BLOCKS_DIR);
-    tokio::task::spawn_blocking(move || {
+    crate::panic_guard::run_guarded_blocking("sync_pull_create_staging", move || {
         fs::create_dir_all(&blocks_dir).ctx("[sync_target] create pull staging failed")
     })
-    .await
-    .ctx("[sync_target] pull staging dir task join error")??;
+    .await?;
 
     for block in &manifest.blocks {
         crate::agent_gate_policy::validate_safe_single_segment(&block.hash, "block hash")?;
@@ -863,13 +866,18 @@ async fn stage_verified_pull_blocks_dyn(
         }
         let staging_root = remote_staging.to_path_buf();
         let block_dest = remote_staging.join(REMOTE_BLOCKS_DIR).join(&block.hash);
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(&staging_root, &block_dest)?;
-            crate::commands::fs::write_atomic_physical_bytes(&block_dest, &bytes)
-                .ctx("[sync_target] write pull staging failed")
-        })
-        .await
-        .ctx("[sync_target] write pull staging task join error")??;
+        crate::panic_guard::run_guarded_blocking(
+            "sync_pull_write_block",
+            move || -> Result<(), String> {
+                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
+                    &staging_root,
+                    &block_dest,
+                )?;
+                crate::commands::fs::write_atomic_physical_bytes(&block_dest, &bytes)
+                    .ctx("[sync_target] write pull staging failed")
+            },
+        )
+        .await?;
     }
     Ok(())
 }
@@ -1029,35 +1037,37 @@ async fn pull_verified_dyn(
     let manifest_bytes_owned = manifest_bytes.to_vec();
     let device_id_owned = device_id.to_string();
     let timestamp_owned = timestamp.to_string();
-    tokio::task::spawn_blocking(move || -> Result<SyncPullResult, String> {
-        let project_path = project_owned.as_path();
-        let manifest_id = manifest_id_owned.as_str();
-        let local = try_local_state(project_path, manifest_id)?;
-        let remote = RevisionState {
-            revision: remote_revision,
-            content_hash: manifest_owned.content_digest.clone(),
-        };
-        // G2b 基线指针：本批次所基于的上一版本（无更早记录 → 无 base，不编造）。
-        let base = try_base_state_before(project_path, manifest_id, remote_revision)?;
-        let started = std::time::Instant::now();
-        let decision = decide_pull(&local, &remote, &device_id_owned, &timestamp_owned)?;
-        let ctx = PullCommitCtx {
-            project_path,
-            remote_staging: staging_owned.as_path(),
-            manifest_id,
-            remote_revision,
-            manifest: &manifest_owned,
-            manifest_bytes: &manifest_bytes_owned,
-            device_id: &device_id_owned,
-            timestamp: &timestamp_owned,
-            base_rev: base.as_ref().map(|state| state.revision),
-            base_content_hash: base.as_ref().map(|state| state.content_hash.clone()),
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        };
-        commit_pull_decision(&ctx, decision)
-    })
+    crate::panic_guard::run_guarded_blocking(
+        "sync_pull_commit",
+        move || -> Result<SyncPullResult, String> {
+            let project_path = project_owned.as_path();
+            let manifest_id = manifest_id_owned.as_str();
+            let local = try_local_state(project_path, manifest_id)?;
+            let remote = RevisionState {
+                revision: remote_revision,
+                content_hash: manifest_owned.content_digest.clone(),
+            };
+            // G2b 基线指针：本批次所基于的上一版本（无更早记录 → 无 base，不编造）。
+            let base = try_base_state_before(project_path, manifest_id, remote_revision)?;
+            let started = std::time::Instant::now();
+            let decision = decide_pull(&local, &remote, &device_id_owned, &timestamp_owned)?;
+            let ctx = PullCommitCtx {
+                project_path,
+                remote_staging: staging_owned.as_path(),
+                manifest_id,
+                remote_revision,
+                manifest: &manifest_owned,
+                manifest_bytes: &manifest_bytes_owned,
+                device_id: &device_id_owned,
+                timestamp: &timestamp_owned,
+                base_rev: base.as_ref().map(|state| state.revision),
+                base_content_hash: base.as_ref().map(|state| state.content_hash.clone()),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            };
+            commit_pull_decision(&ctx, decision)
+        },
+    )
     .await
-    .ctx("[sync_target] pull commit task join error")?
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {

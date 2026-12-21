@@ -76,3 +76,49 @@ fn swar_ascii_scanner_finds_delimiters_across_8byte_lanes() {
     let none = b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     assert_eq!(find_ascii_break_swar(none), None);
 }
+
+#[test]
+fn w3c4_char_boundaries_swar_remainder_and_split_branches() {
+    assert_eq!(floor_char_boundary("中", 1), 0);
+    assert_eq!(floor_char_boundary("🚀", 2), 0);
+    assert_eq!(ceil_char_boundary("中", 0), 0);
+    assert_eq!(ceil_char_boundary("中", 1), 3);
+    assert_eq!(ceil_char_boundary("中", 99), 3);
+    assert_eq!(ceil_char_boundary("🚀", 2), 4);
+
+    assert_eq!(find_ascii_break_swar(b"abcdefgh!"), Some(8));
+    assert_eq!(find_ascii_break_swar(b"abc\n"), Some(3));
+    assert!(match_cjk_sentence_end("aé".as_bytes(), 1).is_none());
+
+    // Pure 16-byte ASCII window hits end-of-slice break after two SWAR skips.
+    let ascii = "abcdefghijklmnopQRSTUVWXYZ";
+    let split_ascii = pick_split_byte(ascii, 0, 12, 16);
+    assert!(ascii.is_char_boundary(split_ascii));
+    assert_eq!(split_ascii, 12);
+
+    // ASCII newline inside [min_accept, rel_target] wins as paragraph break.
+    let with_nl = "abcdefgh\nijklmnopqrst";
+    assert_eq!(pick_split_byte(with_nl, 0, 12, 18), 9);
+
+    // 2-byte UTF-8 sequence exercises 2-byte char skip branch.
+    let two_byte = "cafééééééé";
+    let split_two = pick_split_byte(two_byte, 0, 7, 11);
+    assert!(two_byte.is_char_boundary(split_two));
+
+    assert_eq!(advance_n_chars("abc", 0, 0), 0);
+    assert_eq!(advance_n_chars("abc", 10, 5), 3);
+    assert_eq!(retreat_overlap_start("abcdef", 0, 3, 3), 1);
+    assert_eq!(retreat_overlap_start("中文测试", 0, 6, 2), 3);
+
+    // Whitespace-only leading chunk is skipped cleanly.
+    let chunks = chunk_text_fast(
+        "          正文很长很长很长",
+        TextChunkOptions {
+            target_chars: 4,
+            max_chars: 6,
+            overlap_chars: 0,
+        },
+    );
+    assert!(!chunks.is_empty());
+    assert!(!chunks[0].text.trim().is_empty());
+}

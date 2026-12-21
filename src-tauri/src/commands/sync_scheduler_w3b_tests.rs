@@ -147,3 +147,128 @@ fn run_cycle_unchanged_skip_journal_and_start_scope_validation() {
         .unwrap_err();
     assert!(!err_scope.is_empty());
 }
+
+#[test]
+fn w3c4_scheduler_artifact_order_cycle_errors_and_loop_exit() {
+    let _serial = global_test_serial();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+
+    // 1) latest_auto_artifact picks newest when older, newest, and middle zips exist
+    let project = TempDirGuard::new("w3c4-art");
+    let auto_dir = project.path().join(AUTO_BACKUP_DIR);
+    fs::create_dir_all(&auto_dir).expect("mkdir auto");
+    fs::write(auto_dir.join("1-old.zip"), b"old").unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    let newest = auto_dir.join("2-newest.zip");
+    fs::write(&newest, b"new").unwrap();
+    // Write a non-zip file and a directory with .zip extension after newest; both must be skipped
+    fs::write(auto_dir.join("ignore.txt"), b"txt").unwrap();
+    fs::create_dir_all(auto_dir.join("dir.zip")).unwrap();
+    assert_eq!(latest_auto_artifact(project.path()), Some(newest));
+
+    // 2) run_cycle propagates corrupt config load error (L325)
+    let corrupt = TempDirGuard::new("w3c4-corrupt");
+    let cfg_path = corrupt
+        .path()
+        .join(crate::commands::sync_target::SYNC_CONFIG_FILE);
+    fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    fs::write(&cfg_path, b"{bad json").unwrap();
+    let err_cfg = rt
+        .block_on(run_cycle(corrupt.path(), "dev-1", "2026-01-01T00:00:00Z"))
+        .expect_err("corrupt config must error");
+    assert!(!err_cfg.is_empty());
+
+    // 3) run_cycle propagates pull_configured error after push succeeds (L345)
+    let pull_err_proj = TempDirGuard::new("w3c4-pull-err");
+    let remote = TempDirGuard::new("w3c4-remote");
+    crate::fs_scope::grant_dir_subtree(remote.path()).unwrap();
+    save_config_file(pull_err_proj.path(), &local_cfg(remote.path(), true)).unwrap();
+    let pe_auto = pull_err_proj.path().join(AUTO_BACKUP_DIR);
+    fs::create_dir_all(&pe_auto).unwrap();
+    fs::write(pe_auto.join("book.zip"), b"zip-data").unwrap();
+    fs::create_dir_all(pull_err_proj.path().join(".novel")).unwrap();
+    fs::write(pull_err_proj.path().join(".novel/snapshots"), b"blocker").unwrap();
+    let err_pull = rt
+        .block_on(run_cycle(
+            pull_err_proj.path(),
+            "dev-1",
+            "2026-01-01T00:00:00Z",
+        ))
+        .expect_err("pull must fail when .novel/snapshots is a file");
+    assert!(!err_pull.is_empty());
+
+    // 4) scheduler_loop_with_sleep exits cleanly when running=false (L619)
+    let (app, _win) = build_mock_app(|b| b.manage(SyncSchedulerState::default()));
+    let state = SyncSchedulerState::default();
+    rt.block_on(scheduler_loop_with_sleep(
+        app.handle().clone(),
+        state,
+        project.path().to_path_buf(),
+        "dev-1".to_string(),
+        15,
+        1,
+        Duration::from_millis(5),
+    ));
+
+    // 5) sync_scheduler_start rejects out-of-scope local target (L678) and succeeds for valid (L679/L680)
+    crate::fs_scope::grant_dir_subtree(corrupt.path()).unwrap();
+    #[cfg(windows)]
+    let out_of_scope_target = PathBuf::from(r"C:\Windows\System32\niko-sched-w3c4-deny");
+    #[cfg(not(windows))]
+    let out_of_scope_target = PathBuf::from("/etc/niko-sched-w3c4-deny");
+    let oos_proj = TempDirGuard::new("w3c4-oos");
+    crate::fs_scope::grant_dir_subtree(oos_proj.path()).unwrap();
+    let oos_cfg = oos_proj
+        .path()
+        .join(crate::commands::sync_target::SYNC_CONFIG_FILE);
+    fs::create_dir_all(oos_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &oos_cfg,
+        serde_json::to_vec(&local_cfg(&out_of_scope_target, true)).unwrap(),
+    )
+    .unwrap();
+    let st_ref: tauri::State<SyncSchedulerState> = app.state();
+    let err_oos = rt
+        .block_on(sync_scheduler_start(
+            app.handle().clone(),
+            st_ref,
+            oos_proj.path().to_string_lossy().into_owned(),
+            "dev-1".to_string(),
+            Some(15),
+        ))
+        .expect_err("out-of-scope local target must be denied");
+    assert!(!err_oos.is_empty());
+
+    // Valid start hits L679/L680 then stop immediately
+    let ok_proj = TempDirGuard::new("w3c4-ok");
+    let ok_remote = TempDirGuard::new("w3c4-ok-remote");
+    crate::fs_scope::grant_dir_subtree(ok_proj.path()).unwrap();
+    crate::fs_scope::grant_dir_subtree(ok_remote.path()).unwrap();
+    save_config_file(ok_proj.path(), &local_cfg(ok_remote.path(), true)).unwrap();
+    let st_ref2: tauri::State<SyncSchedulerState> = app.state();
+    let started = rt
+        .block_on(sync_scheduler_start(
+            app.handle().clone(),
+            st_ref2,
+            ok_proj.path().to_string_lossy().into_owned(),
+            "dev-1".to_string(),
+            Some(30),
+        ))
+        .expect("valid start should succeed");
+    assert!(started.running);
+    app.state::<SyncSchedulerState>().stop_sync();
+
+    // 6) sync_now propagates run_cycle error on corrupt config (L777)
+    let st_ref3: tauri::State<SyncSchedulerState> = app.state();
+    let err_now = rt
+        .block_on(sync_now(
+            st_ref3,
+            corrupt.path().to_string_lossy().into_owned(),
+            "dev-1".to_string(),
+        ))
+        .expect_err("sync_now with corrupt config must fail");
+    assert!(!err_now.is_empty());
+}

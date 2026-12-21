@@ -153,3 +153,24 @@ fn w3c3_unix_non_utf8_and_symlink_error_paths() {
         .is_path_or_existing_ancestor_trusted(sym.join("child"))
         .is_err());
 }
+
+#[test]
+fn w3c4_normalize_components_skips_explicit_curdir_segment() {
+    // Path::join(".") strips intermediate CurDir on stdlib, so build raw `&str` paths directly.
+    let rel_dot = normalize_components(Path::new("./sub")).expect("rel curdir ok");
+    let rel_clean = normalize_components(Path::new("sub")).expect("rel clean ok");
+    assert_eq!(rel_dot, rel_clean);
+
+    #[cfg(not(windows))]
+    {
+        let abs_dot = normalize_components(Path::new("/tmp/a/./b")).expect("abs curdir ok");
+        let abs_clean = normalize_components(Path::new("/tmp/a/b")).expect("abs clean ok");
+        assert_eq!(abs_dot, abs_clean);
+    }
+    #[cfg(windows)]
+    {
+        let abs_dot = normalize_components(Path::new(r"C:\tmp\a\.\b")).expect("abs curdir ok");
+        let abs_clean = normalize_components(Path::new(r"C:\tmp\a\b")).expect("abs clean ok");
+        assert_eq!(abs_dot, abs_clean);
+    }
+}

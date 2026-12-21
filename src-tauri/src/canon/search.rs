@@ -520,6 +520,23 @@ impl CanonGraph {
     where
         F: FnMut() -> bool,
     {
+        self.bfs_depth_with_budget_hook_dyn(
+            start,
+            max_depth,
+            budget_ms,
+            max_nodes,
+            &mut is_timed_out,
+        )
+    }
+
+    fn bfs_depth_with_budget_hook_dyn(
+        &self,
+        start: &str,
+        max_depth: u32,
+        budget_ms: Option<u64>,
+        max_nodes: Option<usize>,
+        is_timed_out: &mut dyn FnMut() -> bool,
+    ) -> GraphTraversalResult {
         if !self.adjacency.contains_key(start) {
             return GraphTraversalResult {
                 nodes: Vec::new(),

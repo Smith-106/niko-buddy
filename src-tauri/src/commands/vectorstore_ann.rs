@@ -245,9 +245,10 @@ pub(crate) async fn assert_vectorstore_scope(
     #[cfg(not(test))]
     {
         let owned = project_path.to_string();
-        tokio::task::spawn_blocking(move || crate::fs_scope::assert_path(Path::new(&owned), access))
-            .await
-            .ctx("assert_vectorstore_scope task join error")?
+        crate::panic_guard::run_guarded_blocking("assert_vectorstore_scope", move || {
+            crate::fs_scope::assert_path(Path::new(&owned), access)
+        })
+        .await
     }
     #[cfg(test)]
     {

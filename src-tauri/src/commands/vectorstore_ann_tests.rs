@@ -941,3 +941,16 @@ mod w28_coverage_tests {
         let _ = std::fs::remove_dir_all(&other);
     }
 }
+
+#[test]
+fn w3c4_invalidation_epoch_eviction_sets_conservative_floor() {
+    let mut state = DbConnCacheState::default();
+    for idx in 1..=(MAX_DB_CONN_INVALIDATION_EPOCHS + 5) {
+        state.record_invalidation(format!("proj-{idx}"), idx as u64);
+    }
+    assert!(state.invalidated_epochs.len() <= MAX_DB_CONN_INVALIDATION_EPOCHS);
+    assert!(state.min_untracked_epoch > 0);
+    // Advance global epoch so was_invalidated_since consults invalidated_epochs/floor.
+    let _ = DB_CONN_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+    assert!(state.was_invalidated_since("proj-1", 0));
+}

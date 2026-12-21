@@ -96,3 +96,41 @@ fn w3c2_validate_project_name_and_untrusted_lifecycle_errors() {
         );
     });
 }
+
+#[tokio::test]
+async fn w3c4_execute_open_and_switch_via_guarded_blocking_roundtrip() {
+    let tmp = TempDirGuard::new("guarded-open");
+    let trusted = tmp.path().join("ws");
+    let book = trusted.join("MyBook");
+    std::fs::create_dir_all(book.join("QM")).expect("mkdir book");
+    std::fs::write(book.join("schema.md"), "# schema").expect("write schema");
+
+    let store = Arc::new(TrustedWorkspacesStore::in_memory());
+    store
+        .add_root(&trusted.to_string_lossy())
+        .expect("add root");
+    let ctx = ToolContext::for_test().for_caller_with_request_context(
+        SessionScope::Project,
+        crate::mcp_server::session::ToolProfile::WriterSub,
+        None,
+        None,
+        Some(store),
+    );
+    let canon_book = clean_existing_dir_forward(&book.to_string_lossy()).expect("canon book");
+
+    for mode in ["open", "switch"] {
+        let returned_path = canon_book.clone();
+        let res = execute_open_or_switch_with(
+            &ctx,
+            &json!({ "path": book.to_string_lossy() }),
+            mode,
+            None,
+            Box::new(|| Ok(())),
+            Box::new(move |_| Box::pin(async move { Ok(json!({ "projectPath": returned_path })) })),
+        )
+        .await
+        .expect("guarded open/switch ok");
+        assert_eq!(res["mode"], mode);
+        assert_eq!(res["activated"], true);
+    }
+}

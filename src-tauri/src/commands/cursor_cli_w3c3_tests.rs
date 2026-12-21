@@ -157,3 +157,62 @@ fn w3c3_read_cached_user_auth_dyn_miss_hit_and_none() {
     assert_eq!(v3.as_deref(), Some("refreshed"));
     assert_eq!(hits, 2);
 }
+
+#[test]
+fn w3c4_installed_proxy_version_rejects_malformed_package_json() {
+    let dir = std::env::temp_dir().join(format!(
+        "nb-cursor-pkg-w3c4-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let pkg_dir = dir.join("node_modules").join("cursor-api-proxy");
+    std::fs::create_dir_all(&pkg_dir).expect("mkdir pkg");
+    let fake_bin = dir.join("cursor-api-proxy");
+    std::fs::write(&fake_bin, b"stub").expect("write bin");
+    let pkg_json = pkg_dir.join("package.json");
+
+    for bad_payload in [
+        r#"{"other": 1}"#,
+        r#"{"name": 123, "version": "1.7.0"}"#,
+        r#"{"name": "wrong-pkg", "version": "1.7.0"}"#,
+        r#"{"name": "cursor-api-proxy"}"#,
+        r#"{"name": "cursor-api-proxy", "version": 42}"#,
+    ] {
+        std::fs::write(&pkg_json, bad_payload).expect("write pkg.json");
+        assert_eq!(
+            installed_proxy_version(&fake_bin),
+            None,
+            "payload={bad_payload}"
+        );
+    }
+
+    std::fs::write(
+        &pkg_json,
+        r#"{"name": "cursor-api-proxy", "version": "1.7.0"}"#,
+    )
+    .expect("write valid pkg.json");
+    assert_eq!(installed_proxy_version(&fake_bin).as_deref(), Some("1.7.0"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w3c4_read_cached_user_auth_dyn_handles_poisoned_mutex() {
+    let cache: std::sync::OnceLock<std::sync::Mutex<AuthCacheEntry>> = std::sync::OnceLock::new();
+    let _ = cache.set(std::sync::Mutex::new(AuthCacheEntry {
+        value: Some("stale".to_string()),
+        fetched: std::time::Instant::now(),
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = cache.get().expect("entry").lock().expect("lock");
+        panic!("poison local cache mutex");
+    }));
+
+    let mut calls = 0usize;
+    let res = read_cached_user_auth_dyn(&cache, &mut || {
+        calls += 1;
+        Some("fallback".to_string())
+    });
+    assert_eq!(res.as_deref(), Some("fallback"));
+    assert_eq!(calls, 1);
+}

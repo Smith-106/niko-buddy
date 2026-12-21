@@ -81,3 +81,45 @@ fn w3c2_parse_remote_host_ipv6_and_close_empty_server_id() {
     let tmp = TempDirGuard::new("count");
     let _ = open_session_count_for_project(tmp.path());
 }
+
+#[test]
+fn w3c4_audit_verdict_redact_endpoint_and_validation_edges() {
+    assert_eq!(AuditVerdict::parse("ALLOW").unwrap(), AuditVerdict::Allow);
+    assert_eq!(AuditVerdict::parse("block").unwrap(), AuditVerdict::Block);
+    assert_eq!(
+        AuditVerdict::parse(" Review ").unwrap(),
+        AuditVerdict::Review
+    );
+    assert!(AuditVerdict::parse("unknown").is_err());
+
+    let redacted = redact_endpoint("https://user:secret@example.com/mcp?tok=abc\n");
+    assert!(!redacted.contains("secret"), "{redacted}");
+    assert!(!redacted.contains("tok=abc"), "{redacted}");
+    assert!(!redacted.contains('\n'), "{redacted}");
+    assert!(redacted.ends_with("?***"), "{redacted}");
+
+    let bad_urls = [
+        "",
+        "https://\texample.com/mcp",
+        "ftp://example.com/mcp",
+        "https://user:pass@example.com/mcp",
+        "https://[::1/mcp",
+        "https://example.com:bad/mcp",
+        "https:///mcp",
+        "https://sub.localhost/mcp",
+        "http://example.com/mcp",
+    ];
+    for url in bad_urls {
+        assert!(
+            validate_remote_endpoint_with_policy(url, false, false).is_err(),
+            "expected invalid endpoint: {url:?}"
+        );
+    }
+
+    let tmp = TempDirGuard::new("connect-empty");
+    let err = mcp_remote_connect_with_overrides(tmp.path(), "   ", None, None);
+    assert!(matches!(err, Err(McpError::NotConnected(_))));
+
+    let cfg = mcp_transport_set_mode_with_policy(tmp.path(), "stdio", false, false, false);
+    assert!(cfg.is_ok());
+}

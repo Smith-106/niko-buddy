@@ -550,13 +550,12 @@ async fn read_vault_token(server_id: &str) -> Result<Option<ZeroizingString>, Mc
         return Ok(cached);
     }
     let cred_key = credential_key(server_id);
-    let fetched =
-        tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
-            .await
-            .ctx("vault read task join error")
-            .map_err(McpError::Vault)?
-            .map_err(McpError::Vault)?
-            .map(ZeroizingString::new);
+    let fetched = crate::panic_guard::run_guarded_blocking("mcp_remote_read_vault", move || {
+        crate::credential_vault::vault_get_secret(cred_key)
+    })
+    .await
+    .map_err(McpError::Vault)?
+    .map(ZeroizingString::new);
     update_cached_remote_credential(server_id, fetched.clone());
     Ok(fetched)
 }
@@ -568,12 +567,11 @@ async fn read_vault_token_no_populate(
         return Ok(cached);
     }
     let cred_key = credential_key(server_id);
-    let fetched =
-        tokio::task::spawn_blocking(move || crate::credential_vault::vault_get_secret(cred_key))
-            .await
-            .ctx("vault read task join error")
-            .map_err(McpError::Vault)?
-            .map_err(McpError::Vault)?;
+    let fetched = crate::panic_guard::run_guarded_blocking("mcp_remote_read_vault", move || {
+        crate::credential_vault::vault_get_secret(cred_key)
+    })
+    .await
+    .map_err(McpError::Vault)?;
     Ok(fetched.map(ZeroizingString::new))
 }
 

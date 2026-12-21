@@ -841,3 +841,7 @@ impl McpTool for CharacterSetAuraBindingTool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "steward_world_character_w3c4_tests.rs"]
+mod w3c4_tests;

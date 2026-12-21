@@ -330,39 +330,39 @@ async fn do_codex_cli_spawn_with_bin(
 
     // F-001：与 claude CLI 同一条外部进程边界。
     // 将工作目录创建、gate 授权、参数构造与 shim 解析合并进单次 spawn_blocking，避免阻塞 Tokio Worker。
-    let (mut cmd, prompt) = tokio::task::spawn_blocking(move || {
-        let working_dir = ensure_cli_workspace_dir()?;
-        let cli_target = codex_gate_target(&model, &prompt, isolate_local_config);
-        let gate = crate::agent_gate::gate_authorize(
-            "runCommand",
-            &cli_target,
-            crate::agent_gate::GateActor::Cli,
-        );
-        if !gate.may_proceed() {
-            return Err(crate::agent_gate::gate_error(&gate));
-        }
-        let codex_args = build_codex_cli_args(&model, isolate_local_config)?;
-        let mut cmd = super::cli_resolver::build_safe_cli_command(
-            &codex,
-            &codex_args,
-            Some(working_dir.as_path()),
-        )?;
-        suppress_windows_console(&mut cmd);
-        apply_local_cli_environment(&mut cmd);
-        // Dedicated app-owned cwd instead of the app's inherited one (install dir, `/`,
-        // or the repo in dev), which the CLI would otherwise treat as its workspace.
-        cmd.current_dir(&working_dir);
-        if let Some(path_env) = path_env {
-            cmd.env("PATH", path_env);
-        }
-        if isolate_local_config {
-            isolate_llm_api_key_env(&mut cmd);
-        }
-        configure_piped_isolated_cmd(&mut cmd);
-        Ok::<_, String>((cmd, prompt))
-    })
-    .await
-    .ctx("Failed to prepare codex CLI launch")??;
+    let (mut cmd, prompt) =
+        crate::panic_guard::run_guarded_blocking("codex_cli_prepare_launch", move || {
+            let working_dir = ensure_cli_workspace_dir()?;
+            let cli_target = codex_gate_target(&model, &prompt, isolate_local_config);
+            let gate = crate::agent_gate::gate_authorize(
+                "runCommand",
+                &cli_target,
+                crate::agent_gate::GateActor::Cli,
+            );
+            if !gate.may_proceed() {
+                return Err(crate::agent_gate::gate_error(&gate));
+            }
+            let codex_args = build_codex_cli_args(&model, isolate_local_config)?;
+            let mut cmd = super::cli_resolver::build_safe_cli_command(
+                &codex,
+                &codex_args,
+                Some(working_dir.as_path()),
+            )?;
+            suppress_windows_console(&mut cmd);
+            apply_local_cli_environment(&mut cmd);
+            // Dedicated app-owned cwd instead of the app's inherited one (install dir, `/`,
+            // or the repo in dev), which the CLI would otherwise treat as its workspace.
+            cmd.current_dir(&working_dir);
+            if let Some(path_env) = path_env {
+                cmd.env("PATH", path_env);
+            }
+            if isolate_local_config {
+                isolate_llm_api_key_env(&mut cmd);
+            }
+            configure_piped_isolated_cmd(&mut cmd);
+            Ok::<_, String>((cmd, prompt))
+        })
+        .await?;
 
     let mut child = cmd.spawn().ctx("Failed to spawn codex")?;
 

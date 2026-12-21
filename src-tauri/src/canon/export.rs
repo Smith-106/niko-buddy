@@ -120,25 +120,50 @@ fn emit_canon_progress_dyn(
     });
 }
 
-pub(super) fn emit_canon_progress_for<R: tauri::Runtime>(
+type CanonProgressSender = std::sync::Arc<dyn Fn(&str, &str, usize, usize, &str) + Send + Sync>;
+
+fn make_progress_sender<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
-    operation: &str,
-    stage: &str,
-    current: usize,
-    total: usize,
-    message: &str,
-) {
-    if let Some(app) = app {
-        emit_canon_progress_dyn(
-            &|p| {
-                let _ = app.emit("backup-progress", p);
-            },
-            operation,
-            stage,
-            current,
-            total,
-            message,
-        );
+) -> Option<CanonProgressSender> {
+    let h = app?.clone();
+    Some(std::sync::Arc::new(move |op, st, cur, tot, msg| {
+        let emit = |p| {
+            let _ = h.emit("backup-progress", p);
+        };
+        emit_canon_progress_dyn(&emit, op, st, cur, tot, msg);
+    }))
+}
+
+type StageProgressBox<'a> = Box<dyn Fn(usize, usize, &str) + 'a>;
+
+fn make_stage_cb<'a>(
+    sender: Option<&'a CanonProgressSender>,
+    op: &'a str,
+    stage: &'a str,
+) -> Option<StageProgressBox<'a>> {
+    let s = sender?;
+    Some(Box::new(move |c, t, m| s(op, stage, c, t, m)))
+}
+
+fn ensure_project_dir_safe(project: &Path, raw_path: &str) -> Result<Option<String>, String> {
+    if check_symlink_or_reparse_point(project)? {
+        return Ok(Some(format!(
+            "安全拦截：项目根目录 {raw_path} 为符号链接或重解析点"
+        )));
+    }
+    if !project.is_dir() {
+        return Ok(Some(format!("项目目录不存在: {raw_path}")));
+    }
+    Ok(None)
+}
+
+async fn lock_write_opt(
+    state: Option<&CanonCommandState>,
+    project_path: &str,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    match state {
+        Some(s) => Some(s.write_lock(project_path).lock_owned().await),
+        None => None,
     }
 }
 
@@ -162,19 +187,18 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
 }
 
 fn project_name_of(project: &Path) -> String {
-    match project.file_name() {
-        Some(n) => n.to_string_lossy().into_owned(),
-        None => "project".to_string(),
-    }
+    project
+        .file_name()
+        .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned())
 }
 
 fn flush_zip_err(e: std::io::IntoInnerError<std::io::BufWriter<fs::File>>) -> String {
     err_ctx("刷新 zip 写入缓冲失败", e.into_error())
 }
 
-fn copy_and_hash_buffered<W: Write>(
+fn copy_and_hash_buffered(
     file: &mut fs::File,
-    sink: &mut W,
+    sink: &mut dyn Write,
     cancel: Option<&AtomicBool>,
 ) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
@@ -201,7 +225,7 @@ fn copy_and_hash_buffered<W: Write>(
     Ok((len, hex(&hasher.finalize())))
 }
 
-type PackProgressCb<'a> = &'a dyn Fn(usize, usize, &str);
+pub(super) type PackProgressCb<'a> = &'a dyn Fn(usize, usize, &str);
 
 #[allow(clippy::too_many_arguments)]
 fn pack_entries_and_manifest_into(
@@ -223,8 +247,7 @@ fn pack_entries_and_manifest_into(
     let mut zip = ZipWriter::new(writer);
 
     // 有口令 → 所有条目 AES-256；无口令 → Deflated 明文。
-    let pass_owned: Option<String> = passphrase.map(str::to_string);
-    let opts = match pass_owned.as_deref() {
+    let opts = match passphrase {
         Some(p) => base_opts().with_aes_encryption(AesMode::Aes256, p),
         None => base_opts(),
     };
@@ -259,12 +282,16 @@ fn pack_entries_and_manifest_into(
             ));
         }
         // 内容摘要记录（pack/verify 两端共享此格式）
-        digest.update(name.as_bytes());
-        digest.update(b"\0");
-        digest.update(len.to_le_bytes());
-        digest.update(b"\0");
-        digest.update(file_hex.as_bytes());
-        digest.update(b"\n");
+        for part in [
+            name.as_bytes(),
+            b"\0",
+            &len.to_le_bytes(),
+            b"\0",
+            file_hex.as_bytes(),
+            b"\n",
+        ] {
+            digest.update(part);
+        }
         packed += 1;
         if let Some(cb) = progress {
             cb(packed as usize, entries.len(), name);
@@ -393,16 +420,23 @@ fn pack_project_with_cancel(
     let roots = ComponentRoots::from_project(project_path)?;
 
     let mut warnings = Vec::new();
-    if roots.status.is_none() {
-        warnings.push(format!(
-            "缺少 {STATUS_REL}（尚未生成会话状态？），包内将不含 status"
-        ));
-    }
-    if roots.drafts.is_none() {
-        warnings.push(format!("缺少 {DRAFTS_REL}，包内不含草稿目录"));
-    }
-    if roots.lancedb.is_none() {
-        warnings.push(format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"));
+    for (missing, msg) in [
+        (
+            roots.status.is_none(),
+            format!("缺少 {STATUS_REL}（尚未生成会话状态？），包内将不含 status"),
+        ),
+        (
+            roots.drafts.is_none(),
+            format!("缺少 {DRAFTS_REL}，包内不含草稿目录"),
+        ),
+        (
+            roots.lancedb.is_none(),
+            format!("缺少 {LANCEDB_REL}，包内不含 Canon LanceDB 快照"),
+        ),
+    ] {
+        if missing {
+            warnings.push(msg);
+        }
     }
 
     let entries = enumerate_entries(&roots)?;
@@ -438,10 +472,9 @@ pub(crate) fn write_checksum_sidecar(
     checksum_hex: &str,
 ) -> Result<PathBuf, String> {
     let sp = sidecar_path(zip_path);
-    let file_name = match zip_path.file_name() {
-        Some(n) => n.to_string_lossy().into_owned(),
-        None => "backup.zip".to_string(),
-    };
+    let file_name = zip_path
+        .file_name()
+        .map_or_else(|| "backup.zip".into(), |n| n.to_string_lossy().into_owned());
     let payload = format!("{checksum_hex}  {file_name}\n");
     crate::commands::fs::write_atomic_physical_bytes(&sp, payload.as_bytes())
         .ctx_fmt(format_args!("写入校验和文件 {} 失败", sp.display()))?;
@@ -496,26 +529,19 @@ pub fn export_project_impl_with_progress(
 ) -> Result<CanonExportResult, String> {
     #[cfg(test)]
     let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
-    export_project_impl_with_cancel(request, app, Some(&CANON_EXPORT_CANCEL))
+    let sender = make_progress_sender(app);
+    let cb = make_stage_cb(sender.as_ref(), "canon_export", "pack");
+    export_project_impl_with_cancel(request, cb.as_deref(), Some(&CANON_EXPORT_CANCEL))
 }
 
-fn export_project_impl_with_cancel<R: tauri::Runtime>(
+fn export_project_impl_with_cancel(
     request: &CanonExportRequest,
-    app: Option<&AppHandle<R>>,
+    progress: Option<PackProgressCb<'_>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<CanonExportResult, String> {
     let project = Path::new(&request.project_path);
-    if check_symlink_or_reparse_point(project)? {
-        return Ok(failed_export(format!(
-            "安全拦截：项目根目录 {} 为符号链接或重解析点",
-            request.project_path
-        )));
-    }
-    if !project.is_dir() {
-        return Ok(failed_export(format!(
-            "项目目录不存在: {}",
-            request.project_path
-        )));
+    if let Some(err) = ensure_project_dir_safe(project, &request.project_path)? {
+        return Ok(failed_export(err));
     }
     let output = Path::new(&request.output_zip_path);
     if let Some(parent) = output.parent() {
@@ -523,10 +549,6 @@ fn export_project_impl_with_cancel<R: tauri::Runtime>(
     }
     let pass = normalize_pass(&request.passphrase);
     let project_name = project_name_of(project);
-
-    let cb =
-        |c: usize, t: usize, m: &str| emit_canon_progress_for(app, "canon_export", "pack", c, t, m);
-    let progress: Option<PackProgressCb<'_>> = if app.is_some() { Some(&cb) } else { None };
     let outcome = match pack_project_with_cancel(
         progress,
         project,
@@ -594,8 +616,7 @@ pub fn verify_export_impl(request: &CanonVerifyRequest) -> Result<CanonVerifyRes
     let mut staged_container_verified = container_match;
     let staged = stage_verified_archive(
         &StageArchiveParams {
-            app: None::<&AppHandle>,
-            operation: "canon_verify",
+            on_progress: None,
             zip_path,
             staging_root: &staging,
             expected_checksum: request.expected_checksum.as_deref(),
@@ -660,61 +681,33 @@ fn validate_restore_roots(
     auto_dir: &Path,
     warnings: Vec<String>,
 ) -> Option<CanonRestoreResult> {
-    match check_symlink_or_reparse_point(project) {
-        Ok(false) => {}
-        Ok(true) => {
-            return Some(failed_restore(
-                format!(
-                    "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止恢复",
-                    project.display()
-                ),
-                None,
-                None,
-                warnings,
-                0,
+    let err = (|| -> Result<(), String> {
+        if check_symlink_or_reparse_point(project)
+            .map_err(|e| format!("检查项目根目录 {} 失败，已中止恢复: {e}", project.display()))?
+        {
+            return Err(format!(
+                "安全拦截：项目根目录 {} 为符号链接或重解析点，已中止恢复",
+                project.display()
             ));
         }
-        Err(e) => {
-            return Some(failed_restore(
-                format!("检查项目根目录 {} 失败，已中止恢复: {e}", project.display()),
-                None,
-                None,
-                warnings,
-                0,
-            ));
-        }
-    }
-    for (label, path) in [
-        ("backups 根目录", backups_root),
-        ("staging 目录", staging),
-        ("自动备份目录", auto_dir),
-    ] {
-        let is_link = match check_symlink_or_reparse_point(path) {
-            Ok(flag) => flag,
-            Err(e) => {
-                return Some(failed_restore(
-                    format!("检查{label} ({}) 失败，已中止恢复: {e}", path.display()),
-                    None,
-                    None,
-                    warnings,
-                    0,
-                ));
-            }
-        };
-        if is_link || assert_no_symlink_in_ancestors(project, path).is_err() {
-            return Some(failed_restore(
-                format!(
+        for (label, path) in [
+            ("backups 根目录", backups_root),
+            ("staging 目录", staging),
+            ("自动备份目录", auto_dir),
+        ] {
+            let is_link = check_symlink_or_reparse_point(path)
+                .map_err(|e| format!("检查{label} ({}) 失败，已中止恢复: {e}", path.display()))?;
+            if is_link || assert_no_symlink_in_ancestors(project, path).is_err() {
+                return Err(format!(
                     "安全拦截：{label} ({}) 或其祖先链含符号链接或重解析点，已中止恢复",
                     path.display()
-                ),
-                None,
-                None,
-                warnings,
-                0,
-            ));
+                ));
+            }
         }
-    }
-    None
+        Ok(())
+    })()
+    .err()?;
+    Some(failed_restore(err, None, None, warnings, 0))
 }
 
 enum PreRestoreBackup {
@@ -779,19 +772,17 @@ fn auto_backup_before_restore(
     }
 }
 
-/// 恢复：校验 → 自动备份现状 → staging → 两阶段原子替换（失败逆序回滚）。
-/// 恢复项目备份包（③-3：可选进度回调，command 包装层传入 AppHandle；
-/// 测试/纯逻辑调用传 `None` 不发进度事件）。
+/// 恢复项目备份包（③-3：可选进度回调，command 包装层传入 AppHandle；测试传 `None`）。
 pub fn restore_project_impl_with_progress(
     request: &CanonRestoreRequest,
     app: Option<&AppHandle>,
 ) -> Result<CanonRestoreResult, String> {
-    restore_project_impl_with_app(request, app)
+    restore_project_impl_with_app(request, make_progress_sender(app).as_ref())
 }
 
-fn restore_project_impl_with_app<R: tauri::Runtime>(
+fn restore_project_impl_with_app(
     request: &CanonRestoreRequest,
-    app: Option<&AppHandle<R>>,
+    sender: Option<&CanonProgressSender>,
 ) -> Result<CanonRestoreResult, String> {
     let project = Path::new(&request.project_path);
     let zip_path = Path::new(&request.zip_path);
@@ -816,10 +807,10 @@ fn restore_project_impl_with_app<R: tauri::Runtime>(
     }
 
     let mut container_verified: Option<bool> = None;
+    let extract_cb = make_stage_cb(sender, "canon_restore", "extract");
     let staged = match stage_verified_archive(
         &StageArchiveParams {
-            app,
-            operation: "canon_restore",
+            on_progress: extract_cb.as_deref(),
             zip_path,
             staging_root: &staging,
             expected_checksum: request.expected_checksum.as_deref(),
@@ -848,12 +839,9 @@ fn restore_project_impl_with_app<R: tauri::Runtime>(
     }
 
     // ── 2. 替换前自动备份（supersede 保护，覆盖全部 7 组件）──
-    let cb = |c: usize, t: usize, m: &str| {
-        emit_canon_progress_for(app, "canon_restore", "pack", c, t, m)
-    };
-    let progress: Option<PackProgressCb<'_>> = if app.is_some() { Some(&cb) } else { None };
+    let pack_cb = make_stage_cb(sender, "canon_restore", "pack");
     let auto_backup_path = match auto_backup_before_restore(
-        progress,
+        pack_cb.as_deref(),
         project,
         &staging,
         &auto_dir,
@@ -926,35 +914,26 @@ fn failed_restore(
     }
 }
 
-/// supersede / schema 迁移前的自动备份入口。
-/// 自动备份（③-3：可选进度回调，command 包装层传入 AppHandle；
-/// 测试/纯逻辑调用传 `None` 不发进度事件）。
+/// 自动备份（③-3：可选进度回调，command 包装层传入 AppHandle；测试传 `None`）。
 pub fn auto_backup_impl_with_progress(
     request: &CanonAutoBackupRequest,
     app: Option<&AppHandle>,
 ) -> Result<CanonAutoBackupResult, String> {
     #[cfg(test)]
     let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
-    auto_backup_impl_with_cancel(request, app, Some(&CANON_EXPORT_CANCEL))
+    let sender = make_progress_sender(app);
+    let cb = make_stage_cb(sender.as_ref(), "canon_auto_backup", "pack");
+    auto_backup_impl_with_cancel(request, cb.as_deref(), Some(&CANON_EXPORT_CANCEL))
 }
 
-fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
+fn auto_backup_impl_with_cancel(
     request: &CanonAutoBackupRequest,
-    app: Option<&AppHandle<R>>,
+    progress: Option<PackProgressCb<'_>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<CanonAutoBackupResult, String> {
     let project = Path::new(&request.project_path);
-    if check_symlink_or_reparse_point(project)? {
-        return Ok(failed_auto_backup(format!(
-            "安全拦截：项目根目录 {} 为符号链接或重解析点",
-            request.project_path
-        )));
-    }
-    if !project.is_dir() {
-        return Ok(failed_auto_backup(format!(
-            "项目目录不存在: {}",
-            request.project_path
-        )));
+    if let Some(err) = ensure_project_dir_safe(project, &request.project_path)? {
+        return Ok(failed_auto_backup(err));
     }
     let roots = ComponentRoots::from_project(project)?;
     if !roots.has_any() {
@@ -978,11 +957,6 @@ fn auto_backup_impl_with_cancel<R: tauri::Runtime>(
         sanitize_reason(&request.reason)
     ));
     let project_name = project_name_of(project);
-
-    let cb = |c: usize, t: usize, m: &str| {
-        emit_canon_progress_for(app, "canon_auto_backup", "pack", c, t, m)
-    };
-    let progress: Option<PackProgressCb<'_>> = if app.is_some() { Some(&cb) } else { None };
     let outcome =
         match pack_project_with_cancel(progress, project, &output, None, &project_name, cancel) {
             Ok(o) => o,
@@ -1018,6 +992,14 @@ pub(crate) async fn canon_export_with_state_for<R: tauri::Runtime>(
     state: Option<&CanonCommandState>,
     request: CanonExportRequest,
 ) -> Result<CanonExportResult, String> {
+    canon_export_with_state_dyn(make_progress_sender(app), state, request).await
+}
+
+async fn canon_export_with_state_dyn(
+    sender: Option<CanonProgressSender>,
+    state: Option<&CanonCommandState>,
+    request: CanonExportRequest,
+) -> Result<CanonExportResult, String> {
     crate::fs_scope::assert_path(
         Path::new(&request.project_path),
         crate::fs_scope::Access::Read,
@@ -1032,12 +1014,7 @@ pub(crate) async fn canon_export_with_state_for<R: tauri::Runtime>(
     )?;
     let _op_guard = op_lock().lock().await;
     reset_cancel();
-    let write_lock = state.map(|s| s.write_lock(&request.project_path));
-    let _write_guard = match write_lock.as_ref() {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
-    let app_owned = app.cloned();
+    let _write_guard = lock_write_opt(state, &request.project_path).await;
     crate::panic_guard::run_guarded_blocking("canon_export_project", move || {
         // 严格遵守锁序 T1 (OP_LOCK) -> T2 (write_lock) -> T4 (FILE_MUTATION_LOCK) -> T5 (agent_gate)
         let _mutation = crate::commands::fs::lock_file_mutations()?;
@@ -1055,13 +1032,22 @@ pub(crate) async fn canon_export_with_state_for<R: tauri::Runtime>(
         }
         #[cfg(test)]
         let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
-        export_project_impl_with_cancel(&request, app_owned.as_ref(), Some(&CANON_EXPORT_CANCEL))
+        let cb = make_stage_cb(sender.as_ref(), "canon_export", "pack");
+        export_project_impl_with_cancel(&request, cb.as_deref(), Some(&CANON_EXPORT_CANCEL))
     })
     .await
 }
 
 pub(crate) async fn canon_restore_with_state_for<R: tauri::Runtime>(
     app: Option<&AppHandle<R>>,
+    state: Option<&CanonCommandState>,
+    request: CanonRestoreRequest,
+) -> Result<CanonRestoreResult, String> {
+    canon_restore_with_state_dyn(make_progress_sender(app), state, request).await
+}
+
+async fn canon_restore_with_state_dyn(
+    sender: Option<CanonProgressSender>,
     state: Option<&CanonCommandState>,
     request: CanonRestoreRequest,
 ) -> Result<CanonRestoreResult, String> {
@@ -1072,15 +1058,10 @@ pub(crate) async fn canon_restore_with_state_for<R: tauri::Runtime>(
     crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
     let _op_guard = op_lock().lock().await;
     let project_path = request.project_path.clone();
-    let write_lock = state.map(|s| s.write_lock(&project_path));
-    let _write_guard = match write_lock.as_ref() {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
+    let _write_guard = lock_write_opt(state, &project_path).await;
     crate::commands::vectorstore_backend::default_vector_store_backend()
         .invalidate_project(project_path.clone())
         .await;
-    let app_owned = app.cloned();
     let result = crate::panic_guard::run_guarded_blocking("canon_restore_project", move || {
         // BLOCKING-2 严格锁序 T1 → T2 → T4 → T5（T4 绝不跨 .await）：
         let _mutation = crate::commands::fs::lock_file_mutations()?;
@@ -1092,7 +1073,7 @@ pub(crate) async fn canon_restore_with_state_for<R: tauri::Runtime>(
         if !gate.may_proceed() {
             return Err(crate::agent_gate::gate_error(&gate));
         }
-        restore_project_impl_with_app(&request, app_owned.as_ref())
+        restore_project_impl_with_app(&request, sender.as_ref())
     })
     .await;
     // M2-04：凡恢复触碰过 canon-lancedb 或返回失败（含 Err / success=false），
@@ -1116,23 +1097,27 @@ pub(crate) async fn canon_auto_backup_with_state_for<R: tauri::Runtime>(
     state: Option<&CanonCommandState>,
     request: CanonAutoBackupRequest,
 ) -> Result<CanonAutoBackupResult, String> {
+    canon_auto_backup_with_state_dyn(make_progress_sender(app), state, request).await
+}
+
+async fn canon_auto_backup_with_state_dyn(
+    sender: Option<CanonProgressSender>,
+    state: Option<&CanonCommandState>,
+    request: CanonAutoBackupRequest,
+) -> Result<CanonAutoBackupResult, String> {
     crate::fs_scope::assert_path(
         Path::new(&request.project_path),
         crate::fs_scope::Access::Write,
     )?;
     let _op_guard = op_lock().lock().await;
     reset_cancel();
-    let write_lock = state.map(|s| s.write_lock(&request.project_path));
-    let _write_guard = match write_lock.as_ref() {
-        Some(lock) => Some(lock.lock().await),
-        None => None,
-    };
-    let app_owned = app.cloned();
+    let _write_guard = lock_write_opt(state, &request.project_path).await;
     crate::panic_guard::run_guarded_blocking("canon_auto_backup", move || {
         let _mutation = crate::commands::fs::lock_file_mutations()?;
         #[cfg(test)]
         let _cancel_read = crate::err_ctx::rwlock_read_recover(&CANCEL_TEST_RWLOCK);
-        auto_backup_impl_with_cancel(&request, app_owned.as_ref(), Some(&CANON_EXPORT_CANCEL))
+        let cb = make_stage_cb(sender.as_ref(), "canon_auto_backup", "pack");
+        auto_backup_impl_with_cancel(&request, cb.as_deref(), Some(&CANON_EXPORT_CANCEL))
     })
     .await
 }

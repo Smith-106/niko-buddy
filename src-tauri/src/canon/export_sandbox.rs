@@ -181,3 +181,7 @@ pub(super) fn assert_canon_export_output_path_safe(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "export_sandbox_w3c4_tests.rs"]
+mod w3c4_tests;

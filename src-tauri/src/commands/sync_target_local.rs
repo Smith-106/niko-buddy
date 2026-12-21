@@ -208,7 +208,7 @@ impl SyncTarget for LocalFolderTarget {
         assert_local_target_scope(&self.root, crate::fs_scope::Access::Read)?;
         let root = self.root.clone();
         let prefix = path.trim_matches('/').to_string();
-        tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded_blocking("sync_local_list", move || {
             if crate::agent_gate_policy::is_symlink_or_reparse_point(&root) {
                 return Err(format!(
                     "[sync_target] local target root must not be a symlink: {}",
@@ -251,7 +251,6 @@ impl SyncTarget for LocalFolderTarget {
             Ok(objects)
         })
         .await
-        .ctx("[sync_target] local list task join error")?
     }
 
     async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -259,7 +258,7 @@ impl SyncTarget for LocalFolderTarget {
         let root = self.root.clone();
         let source = self.resolve(path)?;
         crate::fs_scope::assert_path(&source, crate::fs_scope::Access::Read)?;
-        tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded_blocking("sync_local_get", move || {
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &source)?;
             let meta = fs::symlink_metadata(&source).ctx_fmt(format_args!(
                 "[sync_target] local read {} failed",
@@ -285,7 +284,6 @@ impl SyncTarget for LocalFolderTarget {
             ))
         })
         .await
-        .ctx("[sync_target] local get task join error")?
     }
 
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -295,7 +293,7 @@ impl SyncTarget for LocalFolderTarget {
         crate::fs_scope::assert_path(&destination, crate::fs_scope::Access::Write)?;
         let payload = bytes.to_vec();
         let verify_manifest = path.ends_with(REMOTE_MANIFEST_FILE);
-        tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded_blocking("sync_local_put", move || {
             assert_sync_path_chain_has_no_symlink(&root, "local target root")?;
             crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &destination)?;
             let _mutation = crate::commands::fs::lock_file_mutations()?;
@@ -318,7 +316,6 @@ impl SyncTarget for LocalFolderTarget {
             Ok(())
         })
         .await
-        .ctx("[sync_target] local put task join error")?
     }
 }
 
@@ -331,15 +328,15 @@ pub(crate) async fn local_test(
     let root = validate_local_config(local, credential_ref)?;
     assert_local_target_scope(&root, crate::fs_scope::Access::Read)?;
     let root_for_probe = root.clone();
-    let (exists, creatable) = tokio::task::spawn_blocking(move || {
-        let exists = root_for_probe.is_dir();
-        let creatable = root_for_probe
-            .parent()
-            .is_some_and(|parent| parent.is_dir());
-        Ok::<(bool, bool), String>((exists, creatable))
-    })
-    .await
-    .ctx("[sync_target] local_test blocking task join error")??;
+    let (exists, creatable) =
+        crate::panic_guard::run_guarded_blocking("sync_local_test_probe", move || {
+            let exists = root_for_probe.is_dir();
+            let creatable = root_for_probe
+                .parent()
+                .is_some_and(|parent| parent.is_dir());
+            Ok::<(bool, bool), String>((exists, creatable))
+        })
+        .await?;
 
     let target = LocalFolderTarget::at_root(root.clone());
     // DEF-061: 目录存在但 target.list("") 读取失败时 fail-closed 返回 ok=false / reachable=false，

@@ -75,3 +75,80 @@ fn w3c3_unix_symlink_to_root_inside_project_is_rejected() {
             .expect_err("symlink to project root must be rejected");
     assert_eq!(err.code, crate::mcp_server::protocol::PERMISSION_DENIED);
 }
+
+#[test]
+fn w3c4_batch_export_missing_parent_and_enotdir_guards() {
+    let tmp = TempDirGuard::new("w3c4");
+    let root = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let exports_dir = root.join("backups").join("exports");
+    std::fs::create_dir_all(&exports_dir).expect("mkdir exports");
+
+    // Path without valid file_name (root directory) triggers L273 invalid_params.
+    #[cfg(not(windows))]
+    let root_only = Path::new("/");
+    #[cfg(windows)]
+    let root_only = Path::new(r"C:\");
+    let err_root =
+        resolve_absolute_export_path(&root, &exports_dir, &root_only.to_string_lossy(), root_only)
+            .expect_err("filesystem root must be rejected");
+    assert_eq!(err_root.code, crate::mcp_server::protocol::INVALID_PARAMS);
+
+    // Regular file as parent triggers symlink_metadata error (ENOTDIR on Unix).
+    let file_blocker = exports_dir.join("blocker");
+    std::fs::write(&file_blocker, b"x").expect("write blocker");
+    let under_file_zip = file_blocker.join("sub").join("out.zip");
+    assert!(resolve_absolute_export_path(
+        &root,
+        &exports_dir,
+        &under_file_zip.to_string_lossy(),
+        &under_file_zip,
+    )
+    .is_err());
+    #[cfg(unix)]
+    assert!(verify_export_target_filename_and_freshness(&file_blocker.join("out.zip")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_batch_export_non_utf8_and_unreadable_dir() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDirGuard::new("w3c4-unix");
+    let root = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let exports_dir = root.join("backups").join("exports");
+    std::fs::create_dir_all(&exports_dir).expect("mkdir exports");
+
+    // Non-UTF-8 filename fails verify_export_target_filename_and_freshness (L387).
+    let non_utf8 = exports_dir.join(OsString::from_vec(vec![0xff, 0xfe, b'.', b'z', b'i', b'p']));
+    assert_eq!(
+        verify_export_target_filename_and_freshness(&non_utf8)
+            .expect_err("non-utf8 filename must fail")
+            .code,
+        crate::mcp_server::protocol::INVALID_PARAMS
+    );
+
+    // Unreadable subdir (chmod 000, skipped if root) hits verify_controlled_subdir_chain L199.
+    let locked = exports_dir.join("locked");
+    std::fs::create_dir_all(&locked).expect("mkdir locked");
+    let orig_mode = std::fs::metadata(&locked)
+        .expect("meta")
+        .permissions()
+        .mode();
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+    let _restore = RestoreMode(locked.clone(), orig_mode);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    if std::fs::read_dir(&locked).is_err() {
+        let chain = [
+            std::ffi::OsStr::new("locked"),
+            std::ffi::OsStr::new("child"),
+        ];
+        assert!(verify_controlled_subdir_chain(&exports_dir, &chain).is_err());
+    }
+}

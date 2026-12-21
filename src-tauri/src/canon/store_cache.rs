@@ -14,7 +14,6 @@ use crate::canon::store_helpers::{canon_store_cache, CachedCanonEntry};
 use crate::canon::store_state::db_path;
 #[cfg(test)]
 use crate::err_ctx::lock_recover;
-use crate::err_ctx::ResultCtxExt;
 
 /// M2-05：进程级 schema 自动迁移互斥锁，防止并发 `CanonStore::open` 重复触发 `add_columns`。
 static MIGRATE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -176,18 +175,20 @@ pub(super) async fn pending_backfill_marker_exists_async(
     marker_path: &std::path::Path,
 ) -> Result<bool, String> {
     let owned = marker_path.to_path_buf();
-    tokio::task::spawn_blocking(move || pending_backfill_marker_exists(&owned))
-        .await
-        .ctx("inspect pending backfill marker task join error")?
+    crate::panic_guard::run_guarded_blocking("inspect pending backfill marker", move || {
+        pending_backfill_marker_exists(&owned)
+    })
+    .await
 }
 
 pub(super) async fn write_pending_backfill_marker_async(
     marker_path: &std::path::Path,
 ) -> Result<(), String> {
     let owned = marker_path.to_path_buf();
-    tokio::task::spawn_blocking(move || write_pending_backfill_marker(&owned))
-        .await
-        .ctx("write pending backfill marker task join error")?
+    crate::panic_guard::run_guarded_blocking("write pending backfill marker", move || {
+        write_pending_backfill_marker(&owned)
+    })
+    .await
 }
 
 pub(super) async fn clear_pending_backfill_marker_async(marker_path: &std::path::Path) {

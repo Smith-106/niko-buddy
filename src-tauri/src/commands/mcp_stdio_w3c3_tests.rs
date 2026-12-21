@@ -263,3 +263,75 @@ async fn w3c3_payload_size_limit_and_request_closed_stdin() {
     );
     state.children.lock().await.remove(&pid);
 }
+
+#[tokio::test]
+async fn w3c4_stdout_reader_pump_emits_notification_and_reap_removes_exited() {
+    let payload_path = std::env::temp_dir().join(format!(
+        "nb-stdio-w3c4-notify-{}-{}.jsonl",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(
+        &payload_path,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/w3c4\",\"params\":{}}\n",
+    )
+    .expect("write notification");
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg("type").arg(&payload_path);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("cat");
+        c.arg(&payload_path);
+        c
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn emitter fixture");
+    let pid = child.id().expect("pid");
+    let stdin = child.stdin.take().expect("stdin");
+    let stdout = child.stdout.take().expect("stdout");
+    let stderr = spawn_stderr_capture(child.stderr.take().expect("stderr"));
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<(String, serde_json::Value)>();
+    let emitter: StdioEventEmitter = Arc::new(move |event, payload| {
+        let _ = ev_tx.send((event.to_string(), payload));
+    });
+    let handle = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+        child,
+        tree: None,
+        app: Some(emitter),
+        notification_sink: None,
+    });
+
+    let (event_name, payload) = tokio::time::timeout(Duration::from_secs(3), ev_rx.recv())
+        .await
+        .expect("emitter timed out")
+        .expect("emitter channel closed");
+    assert_eq!(event_name, MCP_STDIO_NOTIFICATION_EVENT);
+    assert_eq!(payload["pid"], pid);
+    assert!(payload["line"]
+        .as_str()
+        .is_some_and(|s| s.contains("notifications/w3c4")));
+
+    {
+        let mut pg = handle.process.lock().await;
+        let _ = pg.child.wait().await;
+    }
+    let state = McpStdioState::default();
+    state.children.lock().await.insert(pid, handle);
+    let remaining = reap_exited_children(&state).await;
+    assert_eq!(remaining, 0);
+    let _ = std::fs::remove_file(&payload_path);
+}

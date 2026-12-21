@@ -195,10 +195,11 @@ impl WebDavTarget {
                 require_webdav_credential_ref(&self.credential_ref)
                     .ctx("[sync_target] invalid credential_ref")?;
                 let credential_ref = self.credential_ref.clone();
-                let raw =
-                    tokio::task::spawn_blocking(move || read_secret_sync("", &credential_ref))
-                        .await
-                        .ctx("[sync_target] credential read task join error")??;
+                let raw = crate::panic_guard::run_guarded_blocking(
+                    "sync_webdav_read_credential",
+                    move || read_secret_sync("", &credential_ref),
+                )
+                .await?;
                 encode_authorization(&raw)
             })
             .await

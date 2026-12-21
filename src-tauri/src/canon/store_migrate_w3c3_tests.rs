@@ -183,3 +183,183 @@ async fn w3c3_unix_readonly_table_dir_triggers_add_columns_and_compact_errors() 
     super::super::store::invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn w3c4_revision_divergence_edge_rows_rollback_and_compact() {
+    let root = w3c3_migrate_root("rev-div-compact");
+    let pp = root.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.expect("open store");
+
+    // 1) Compact after multiple inserts hits cstats.compaction Some branch.
+    store
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "c1",
+            "character",
+            "甲",
+            1,
+        ))
+        .await
+        .unwrap();
+    store
+        .upsert_entity(crate::canon::types::CanonEntity::new(
+            "c2",
+            "character",
+            "乙",
+            1,
+        ))
+        .await
+        .unwrap();
+    let _ = store.compact_tables().await.unwrap();
+
+    // 2) migrate_up_inner with fail_step = Some(CANON_TABLE_META) after mutating tables
+    //    exercises rollback_tables_best_effort checkout+restore.
+    let v1_root = w3c3_migrate_root("mig-meta-fail");
+    let v1_pp = v1_root.to_string_lossy().to_string();
+    let mut v1_store = CanonStore::open(&v1_pp).await.unwrap();
+    v1_store.manifest = SchemaManifest::new(SchemaVersion(1));
+    let target = crate::canon::types::CURRENT_SCHEMA_VERSION;
+    if v1_store.manifest.version < target {
+        let res = v1_store
+            .migrate_up_inner(target, Some(CANON_TABLE_META))
+            .await;
+        assert!(res.is_err());
+    }
+
+    // 3) Empty value row / missing value col in canon_meta for load_revision & load_divergence_trace.
+    let no_val = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("key", DataType::Utf8, false)])),
+        vec![Arc::new(StringArray::from(vec![META_KEY_DIVERGENCE_TRACE]))],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![no_val])
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+
+    let null_trace = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![META_KEY_DIVERGENCE_TRACE])),
+            Arc::new(StringArray::from(vec![Option::<&str>::None])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![null_trace])
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(store.load_divergence_trace().await.unwrap(), "");
+    assert_eq!(store.load_revision().await.unwrap(), 0);
+
+    super::super::store::invalidate_canon_store_cache(&pp);
+    super::super::store::invalidate_canon_store_cache(&v1_pp);
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&v1_root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c4_unix_migrate_up_inner_readonly_hits_rollback_err() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, m) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*m));
+            }
+        }
+    }
+
+    let root = w3c3_migrate_root("unix-up-ro");
+    let pp = root.to_string_lossy().to_string();
+    let mut store = CanonStore::open(&pp).await.expect("open store");
+    // Drop one additive column by recreating canon_entities with minimal schema so add_columns fires.
+    let min_ent = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e1"])),
+            Arc::new(StringArray::from(vec!["{}"])),
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![min_ent])
+        .execute()
+        .await
+        .unwrap();
+
+    let ent_dir =
+        std::path::PathBuf::from(db_path(&pp)).join(format!("{CANON_TABLE_ENTITIES}.lance"));
+    if !ent_dir.is_dir() {
+        crate::canon::store::invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    let mut saved = vec![(
+        ent_dir.clone(),
+        std::fs::metadata(&ent_dir).unwrap().permissions().mode(),
+    )];
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&ent_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                saved.push((
+                    p.clone(),
+                    std::fs::metadata(&p).unwrap().permissions().mode(),
+                ));
+                subdirs.push(p);
+            }
+        }
+    }
+    let _guard = RestorePerms(saved);
+    for p in &subdirs {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    std::fs::set_permissions(&ent_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe_dir = ent_dir.join("_versions");
+    let probe_target = if probe_dir.is_dir() {
+        &probe_dir
+    } else {
+        &ent_dir
+    };
+    let probe = probe_target.join(".w3c4_probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        drop(_guard);
+        crate::canon::store::invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+
+    store.manifest = SchemaManifest::new(SchemaVersion(1));
+    let target = crate::canon::types::CURRENT_SCHEMA_VERSION;
+    if store.manifest.version < target {
+        let err = store.migrate_up_inner(target, None).await.unwrap_err();
+        assert!(err.contains("add_columns"), "{err}");
+    }
+
+    drop(_guard);
+    crate::canon::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&root);
+}

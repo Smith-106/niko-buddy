@@ -497,3 +497,26 @@ fn w3c2_probe_with_available_async_with_and_degraded_message() {
         Some("legacy:p1")
     );
 }
+
+#[test]
+fn w3c4_os_keyring_backend_errors_when_store_unavailable() {
+    let backend = OsKeyringBackend;
+    if !backend.available() {
+        let secret = "w3c4-never-leaked-dummy";
+        let err_set = backend
+            .set("nb:w3c4-probe", "probe", secret)
+            .expect_err("unavailable OS keyring set must fail");
+        assert!(err_set.starts_with("[secret_store]"), "{err_set}");
+        assert!(!err_set.contains(secret));
+
+        let err_get = backend
+            .get("nb:w3c4-probe", "probe")
+            .expect_err("unavailable OS keyring get must fail");
+        assert!(err_get.starts_with("[secret_store]"), "{err_get}");
+
+        let err_del = backend
+            .delete("nb:w3c4-probe", "probe")
+            .expect_err("unavailable OS keyring delete must fail");
+        assert!(err_del.starts_with("[secret_store]"), "{err_del}");
+    }
+}

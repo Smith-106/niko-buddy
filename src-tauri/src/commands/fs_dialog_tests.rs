@@ -145,43 +145,33 @@ fn dialog_file_path_to_pathbuf_accepts_path_and_rejects_url() {
 
 #[tokio::test]
 async fn pick_callbacks_handle_none_empty_dropped_and_invalid_url() {
-    let dropped = pick_single_via_callback(&mut |_tx| {}).await.unwrap_err();
+    let (_tx_drop, rx_drop) = tokio::sync::oneshot::channel();
+    drop(_tx_drop);
+    let dropped = await_single_pick(rx_drop).await.unwrap_err();
     assert!(dropped.contains("cancelled"), "{dropped}");
 
-    let dropped_multi = pick_multiple_via_callback(&mut |_tx| {}).await.unwrap_err();
+    let (_tx_drop_m, rx_drop_m) = tokio::sync::oneshot::channel();
+    drop(_tx_drop_m);
+    let dropped_multi = await_multiple_pick(rx_drop_m).await.unwrap_err();
     assert!(dropped_multi.contains("cancelled"), "{dropped_multi}");
 
-    assert_eq!(
-        pick_single_via_callback(&mut |tx| {
-            let _ = tx.send(None);
-        })
-        .await
-        .unwrap(),
-        None
-    );
-    assert_eq!(
-        pick_multiple_via_callback(&mut |tx| {
-            let _ = tx.send(None);
-        })
-        .await
-        .unwrap(),
-        None
-    );
-    assert_eq!(
-        pick_multiple_via_callback(&mut |tx| {
-            let _ = tx.send(Some(vec![]));
-        })
-        .await
-        .unwrap(),
-        None
-    );
-    let bad = pick_multiple_via_callback(&mut |tx| {
-        let _ = tx.send(Some(vec![FilePath::Url(
-            "https://example.com/bad".parse().unwrap(),
-        )]));
-    })
-    .await
-    .unwrap_err();
+    let (tx_none, rx_none) = tokio::sync::oneshot::channel();
+    let _ = tx_none.send(None);
+    assert_eq!(await_single_pick(rx_none).await.unwrap(), None);
+
+    let (tx_m_none, rx_m_none) = tokio::sync::oneshot::channel();
+    let _ = tx_m_none.send(None);
+    assert_eq!(await_multiple_pick(rx_m_none).await.unwrap(), None);
+
+    let (tx_empty, rx_empty) = tokio::sync::oneshot::channel();
+    let _ = tx_empty.send(Some(vec![]));
+    assert_eq!(await_multiple_pick(rx_empty).await.unwrap(), None);
+
+    let (tx_bad, rx_bad) = tokio::sync::oneshot::channel();
+    let _ = tx_bad.send(Some(vec![FilePath::Url(
+        "https://example.com/bad".parse().unwrap(),
+    )]));
+    let bad = await_multiple_pick(rx_bad).await.unwrap_err();
     assert!(bad.contains("FS_SCOPE_DENIED"), "{bad}");
 }
 

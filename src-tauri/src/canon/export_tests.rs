@@ -1449,7 +1449,7 @@ fn export_cancel_cleans_up_partial_zip_and_sidecar() {
     let _reset_guard = ResetGuard;
     request_cancel();
 
-    let res = export_project_impl_with_cancel::<tauri::Wry>(
+    let res = export_project_impl_with_cancel(
         &export_req(&project, &zip),
         None,
         Some(&CANON_EXPORT_CANCEL),
@@ -1468,7 +1468,7 @@ fn export_cancel_cleans_up_partial_zip_and_sidecar() {
         "取消导出不得损毁已存在的 sidecar"
     );
     let fresh_zip = out_dir.join("fresh-cancelled.zip");
-    let res_fresh = export_project_impl_with_cancel::<tauri::Wry>(
+    let res_fresh = export_project_impl_with_cancel(
         &export_req(&project, &fresh_zip),
         None,
         Some(&CANON_EXPORT_CANCEL),
@@ -2225,7 +2225,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     assert!(sc_err.contains("写入校验和文件"), "got: {sc_err}");
 
     // 6) export_project_impl_with_cancel：不存在项目、父路径是文件、取消、非取消错误。
-    let missing_res = export_project_impl_with_cancel::<tauri::Wry>(
+    let missing_res = export_project_impl_with_cancel(
         &export_req(&staged_dir.join("no-such-proj"), &out_dir.join("a.zip")),
         None,
         None,
@@ -2235,7 +2235,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
 
     let blocker_file = staged_dir.join("parent-is-file");
     fs::write(&blocker_file, b"x").unwrap();
-    let mkdir_err = export_project_impl_with_cancel::<tauri::Wry>(
+    let mkdir_err = export_project_impl_with_cancel(
         &export_req(&project, &blocker_file.join("out.zip")),
         None,
         None,
@@ -2243,7 +2243,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     .unwrap_err();
     assert!(mkdir_err.contains("创建输出目录失败"), "got: {mkdir_err}");
 
-    let cancel_res = export_project_impl_with_cancel::<tauri::Wry>(
+    let cancel_res = export_project_impl_with_cancel(
         &export_req(&project, &out_dir.join("c.zip")),
         None,
         Some(&cancelled),
@@ -2252,12 +2252,9 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     assert!(!cancel_res.success);
     assert_eq!(cancel_res.error.as_deref(), Some(BACKUP_CANCELLED_ERR));
 
-    let pack_non_cancel_err = export_project_impl_with_cancel::<tauri::Wry>(
-        &export_req(&project, &target_dir),
-        None,
-        None,
-    )
-    .unwrap_err();
+    let pack_non_cancel_err =
+        export_project_impl_with_cancel(&export_req(&project, &target_dir), None, None)
+            .unwrap_err();
     assert!(
         pack_non_cancel_err.contains("原子提交备份文件"),
         "got: {pack_non_cancel_err}"
@@ -2313,7 +2310,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     assert!(auto_err.contains("创建自动备份目录失败"), "got: {auto_err}");
 
     // 9) auto_backup_impl_with_cancel：不存在项目与取消分支。
-    let ab_missing = auto_backup_impl_with_cancel::<tauri::Wry>(
+    let ab_missing = auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: staged_dir.join("no-proj").to_string_lossy().to_string(),
             reason: "missing".into(),
@@ -2324,7 +2321,7 @@ fn export_cancel_sink_error_sidecar_and_validation_edge_paths() {
     .unwrap();
     assert!(!ab_missing.success);
 
-    let ab_cancel = auto_backup_impl_with_cancel::<tauri::Wry>(
+    let ab_cancel = auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: project.to_string_lossy().to_string(),
             reason: "cancel".into(),
@@ -2614,12 +2611,7 @@ fn export_name_flush_err_and_cancel_error_branches() {
     let blocker = dir.join("blocker");
     fs::write(&blocker, b"not-a-dir").unwrap();
     let bad_out = blocker.join("out.zip");
-    assert!(export_project_impl_with_cancel::<tauri::test::MockRuntime>(
-        &export_req(&proj, &bad_out),
-        None,
-        None
-    )
-    .is_err());
+    assert!(export_project_impl_with_cancel(&export_req(&proj, &bad_out), None, None).is_err());
 
     // verify_export_impl: 缺失 zip 文件
     let missing_verify = verify_export_impl(&CanonVerifyRequest {
@@ -2633,18 +2625,15 @@ fn export_name_flush_err_and_cancel_error_branches() {
     // pack_project_with_cancel: 取消标志置位立即返回 cancelled
     let flag = AtomicBool::new(true);
     let cancel_out = dir.join("cancelled.zip");
-    let exp_cancelled = export_project_impl_with_cancel::<tauri::test::MockRuntime>(
-        &export_req(&proj, &cancel_out),
-        None,
-        Some(&flag),
-    )
-    .unwrap();
+    let exp_cancelled =
+        export_project_impl_with_cancel(&export_req(&proj, &cancel_out), None, Some(&flag))
+            .unwrap();
     assert!(!exp_cancelled.success);
     assert_eq!(exp_cancelled.error.as_deref(), Some(BACKUP_CANCELLED_ERR));
 
     // auto_backup_impl_with_cancel: 空项目与 backups/auto 被文件阻塞与损坏 status.json
     let empty_proj = tmp_dir("ab-empty");
-    let ab_empty = auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+    let ab_empty = auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: empty_proj.to_string_lossy().to_string(),
             reason: "empty".into(),
@@ -2658,7 +2647,7 @@ fn export_name_flush_err_and_cancel_error_branches() {
     let blocked_proj = seed_project("ab-blocked");
     fs::create_dir_all(blocked_proj.join("backups")).unwrap();
     fs::write(blocked_proj.join("backups/auto"), b"file-not-dir").unwrap();
-    assert!(auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+    assert!(auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: blocked_proj.to_string_lossy().to_string(),
             reason: "blk".into(),
@@ -2671,7 +2660,7 @@ fn export_name_flush_err_and_cancel_error_branches() {
     let corrupt_proj = tmp_dir("ab-corrupt");
     fs::create_dir_all(corrupt_proj.join(".novel")).unwrap();
     fs::write(corrupt_proj.join(".novel/status.json"), b"{bad-json").unwrap();
-    assert!(auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+    assert!(auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: corrupt_proj.to_string_lossy().to_string(),
             reason: "corrupt".into(),
@@ -2740,18 +2729,15 @@ fn export_unix_symlink_guards_for_export_restore_and_auto_backup() {
     fs::write(&out_target, b"placeholder").unwrap();
     symlink(&out_target, &out_link).unwrap();
 
-    let exp_sym_proj = export_project_impl_with_cancel::<tauri::test::MockRuntime>(
-        &export_req(&proj_link, &base.join("a.zip")),
-        None,
-        None,
-    )
-    .unwrap();
+    let exp_sym_proj =
+        export_project_impl_with_cancel(&export_req(&proj_link, &base.join("a.zip")), None, None)
+            .unwrap();
     assert!(!exp_sym_proj.success);
 
     let pack_sym_out = pack_project_with_cancel(None, &real, &out_link, None, "real", None);
     assert!(pack_sym_out.is_err());
 
-    let ab_sym_proj = auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+    let ab_sym_proj = auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: proj_link.to_string_lossy().to_string(),
             reason: "sym".into(),
@@ -2864,12 +2850,7 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
     let proj = seed_project("w3c-exp-edges");
     let out_dir = tmp_dir("w3c-exp-out");
     let zip = out_dir.join("backup.zip");
-    let exp = export_project_impl_with_cancel::<tauri::test::MockRuntime>(
-        &export_req(&proj, &zip),
-        None,
-        None,
-    )
-    .unwrap();
+    let exp = export_project_impl_with_cancel(&export_req(&proj, &zip), None, None).unwrap();
     assert!(exp.success, "{:?}", exp.error);
 
     // 1) Corrupt empty .sha256 sidecar aborts verify_export_impl via compare_container_checksum.
@@ -2885,13 +2866,8 @@ fn w3c_export_scope_sidecar_and_state_invalidation_edges() {
     // 2) Non-NotFound OS error (NUL path) hits symlink-check error paths.
     let nul = Path::new("bad\0proj");
     assert!(pack_project_with_cancel(None, nul, &zip, None, "p", None).is_err());
-    assert!(export_project_impl_with_cancel::<tauri::test::MockRuntime>(
-        &export_req(nul, &zip),
-        None,
-        None
-    )
-    .is_err());
-    assert!(auto_backup_impl_with_cancel::<tauri::test::MockRuntime>(
+    assert!(export_project_impl_with_cancel(&export_req(nul, &zip), None, None).is_err());
+    assert!(auto_backup_impl_with_cancel(
         &CanonAutoBackupRequest {
             project_path: "bad\0proj".into(),
             reason: "nul".into(),

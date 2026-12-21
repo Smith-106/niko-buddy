@@ -304,3 +304,205 @@ fn w3c3_encrypted_and_save_error_pdf_paths() {
         "{save_err}"
     );
 }
+
+fn build_two_image_pdf(w: u32, h: u32) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = Vec::new();
+    objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    objs.push(b"<< /Type /Pages /Kids [ 7 0 R ] /Count 1 >>".to_vec());
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+
+    for fill in [100u8, 180u8] {
+        let rgb = vec![fill; (w as usize) * (h as usize) * 3];
+        let mut img_body = format!(
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            rgb.len()
+        )
+        .into_bytes();
+        img_body.extend_from_slice(&rgb);
+        img_body.extend_from_slice(b"\nendstream");
+        objs.push(img_body);
+    }
+
+    let content = format!(
+        "BT /F1 12 Tf 72 720 Td (TwoImages) Tj ET\nq {w} 0 0 {h} 72 500 cm /Im0 Do Q\nq {w} 0 0 {h} 220 500 cm /Im1 Do Q\n"
+    );
+    objs.push(
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+    );
+    objs.push(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im0 4 0 R /Im1 5 0 R >> >> /Contents 6 0 R >>"
+            .to_vec(),
+    );
+
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (idx, body) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_off = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in &offsets[1..] {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+#[test]
+fn w3c4_office_by_index_error_and_save_one_image_inspect_error() {
+    let tmp = TempDirGuard::new("w3c4-office");
+
+    // Patch a DOCX media entry's compression method to 99 so `by_index_raw` succeeds
+    // while `archive.by_index` fails and logs a warning before continuing.
+    let mut raw_zip = Vec::new();
+    {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut raw_zip));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file("word/media/bad.png", opts).expect("start bad");
+        w.write_all(b"not-compressed").expect("write bad");
+        w.finish().expect("finish zip");
+    }
+    if let Some(lfh) = raw_zip
+        .windows(4)
+        .position(|w| w == [0x50, 0x4b, 0x03, 0x04])
+    {
+        raw_zip[lfh + 8..lfh + 10].copy_from_slice(&99u16.to_le_bytes());
+    }
+    if let Some(cdh) = raw_zip
+        .windows(4)
+        .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+    {
+        raw_zip[cdh + 10..cdh + 12].copy_from_slice(&99u16.to_le_bytes());
+    }
+    let bad_zip_path = tmp.path.join("bad-method.docx");
+    std::fs::write(&bad_zip_path, &raw_zip).expect("write bad zip");
+    let err_method = extract_and_save_office_images(
+        NO_APP,
+        &bad_zip_path.to_string_lossy(),
+        &tmp.path.join("out"),
+        &tmp.path,
+        &ExtractOptions::default(),
+    )
+    .expect_err("unsupported entry method returns error");
+    assert!(
+        err_method.contains("compression method not supported"),
+        "{err_method}"
+    );
+
+    // save_one_image non-NotFound inspect error via NUL byte.
+    let err = save_one_image(b"png", Path::new("bad\0dir"), Path::new("."), "img-1.png")
+        .expect_err("NUL dest_dir must fail");
+    assert!(
+        err.contains("inspect") || err.contains("invalid") || !err.is_empty(),
+        "{err}"
+    );
+}
+
+#[test]
+fn w3c4_pdf_max_images_cap_and_progress_emit() {
+    let tmp = TempDirGuard::new("w3c4-pdf-cap");
+    let has_pdfium = {
+        let _g = crate::commands::fs::lock_pdfium();
+        crate::commands::fs::pdfium().is_ok()
+    };
+    if !has_pdfium {
+        return;
+    }
+
+    let pdf_path = tmp.path.join("two.pdf");
+    std::fs::write(&pdf_path, build_two_image_pdf(120, 120)).expect("write two-image pdf");
+    let pdf_str = pdf_path.to_string_lossy().to_string();
+    let opts = ExtractOptions {
+        min_width: 10,
+        min_height: 10,
+        max_images: 1,
+    };
+
+    // extract_pdf_markdown stops at max_images = 1.
+    let md_dir = tmp.path.join("md_out");
+    let md = extract_pdf_markdown(&pdf_str, Some(&md_dir), "/m", &opts)
+        .expect("markdown extract with cap");
+    assert!(md.contains("img-1.png"), "{md}");
+    assert!(!md.contains("img-2.png"), "{md}");
+
+    // extract_and_save_pdf_images with mock AppHandle exercises both cap emit and normal emit.
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| b);
+    let cap_out = tmp.path.join("cap_out");
+    let capped =
+        extract_and_save_pdf_images(Some(app.handle()), &pdf_str, &cap_out, &tmp.path, &opts)
+            .expect("capped save with app");
+    assert_eq!(capped.len(), 1);
+
+    let full_opts = ExtractOptions {
+        min_width: 10,
+        min_height: 10,
+        max_images: 10,
+    };
+    let full_out = tmp.path.join("full_out");
+    let full = extract_and_save_pdf_images(
+        Some(app.handle()),
+        &pdf_str,
+        &full_out,
+        &tmp.path,
+        &full_opts,
+    )
+    .expect("full save with app");
+    assert_eq!(full.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_save_one_image_unix_symlink_and_readonly_dir() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            let _ =
+                std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c4-unix");
+    let real_dir = tmp.path.join("real");
+    let sym_dir = tmp.path.join("sym");
+    std::fs::create_dir_all(&real_dir).expect("mkdir real");
+    symlink(&real_dir, &sym_dir).expect("symlink dir");
+    assert!(save_one_image(b"x", &sym_dir, &tmp.path, "img.png").is_err());
+
+    let victim = tmp.path.join("victim.png");
+    std::fs::write(&victim, b"keep").expect("write victim");
+    symlink(&victim, real_dir.join("img.png")).expect("symlink target");
+    assert!(save_one_image(b"x", &real_dir, &tmp.path, "img.png").is_err());
+    assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+
+    // Read-only dir causes fs::write error in save_one_image (skip when running as root).
+    let ro_dir = tmp.path.join("ro_dir");
+    std::fs::create_dir_all(&ro_dir).expect("mkdir ro_dir");
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _g = ModeGuard {
+        path: ro_dir.clone(),
+        mode: 0o755,
+    };
+    if std::fs::File::create(ro_dir.join("probe")).is_err() {
+        assert!(save_one_image(b"x", &ro_dir, &tmp.path, "img-1.png").is_err());
+    }
+}

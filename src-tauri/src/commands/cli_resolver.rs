@@ -142,11 +142,10 @@ pub(crate) async fn find_cli_command(
         .iter()
         .map(|candidate| (*candidate).to_string())
         .collect::<Vec<_>>();
-    let path = tokio::task::spawn_blocking(move || {
+    let path = crate::panic_guard::run_guarded_blocking("cli_resolver_find_command", move || {
         find_cli_command_uncached(&command, &windows_candidates)
     })
-    .await
-    .map_err(|e| format!("Failed to resolve CLI command: {e}"))??;
+    .await?;
 
     cache_command(cache_key, path.clone());
     Ok(path)

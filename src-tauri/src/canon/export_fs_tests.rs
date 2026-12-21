@@ -431,3 +431,34 @@ fn w3b_unix_staged_roots_rejects_regular_file_as_staging_dir() {
     fs::write(&file_path, b"x").unwrap();
     assert!(staged_roots(&file_path).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_hash_stream_and_enumerate_dir_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = TempDirGuard::new("unix-io-errs");
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert!(crate::canon::export_fs::stream_file_sha256(&sub).is_err());
+    assert!(crate::canon::export_fs::hash_file(&sub).is_err());
+
+    let locked = dir.path().join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    let orig = std::fs::metadata(&locked).unwrap().permissions().mode();
+    let _guard = RestoreMode(locked.clone(), orig);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&locked).is_err() {
+        let mut out = Vec::new();
+        let res = crate::canon::export_fs::enumerate_dir(&locked, "drafts/", &mut out);
+        assert!(res.is_err());
+    }
+    drop(_guard);
+}

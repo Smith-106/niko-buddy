@@ -156,3 +156,58 @@ async fn w3c2_build_pinned_client_rejects_disallowed_loopback_and_bad_url() {
             .await;
     assert!(err_loop.is_err());
 }
+
+#[tokio::test]
+async fn w3c4_remote_credential_cache_eviction_and_vault_token_guards() {
+    let _serial = crate::credential_vault::vault_test_serial_async().await;
+    clear_remote_credential_cache();
+
+    // Empty server_id early returns are no-ops.
+    update_cached_remote_credential_at_for_test(
+        "   ",
+        Some(ZeroizingString::new("ignored".to_string())),
+        Instant::now(),
+    );
+    evict_cached_remote_credential("   ");
+    assert_eq!(remote_credential_cache_len_for_test(), 0);
+
+    // Insert beyond REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES to trigger oldest-entry eviction.
+    let t0 = Instant::now();
+    for idx in 0..(REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES + 2) {
+        update_cached_remote_credential_at_for_test(
+            &format!("w3c4-srv-{idx}"),
+            Some(ZeroizingString::new(format!("tok-{idx}"))),
+            t0 + Duration::from_millis(idx as u64),
+        );
+    }
+    assert!(remote_credential_cache_len_for_test() <= REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES);
+    assert!(
+        get_cached_remote_credential_at_for_test("w3c4-srv-0", t0 + Duration::from_secs(1))
+            .is_none()
+    );
+    assert!(get_cached_remote_credential_at_for_test(
+        &format!("w3c4-srv-{}", REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES + 1),
+        t0 + Duration::from_secs(1)
+    )
+    .is_some());
+
+    // Cached token hits both read_vault_token and read_vault_token_no_populate (via run_guarded_blocking path).
+    let srv = format!("w3c4-hit-{}", uuid::Uuid::new_v4().simple());
+    update_cached_remote_credential(&srv, Some(ZeroizingString::new("cached-tok".to_string())));
+    let got_pop = read_vault_token_for_test(&srv)
+        .await
+        .expect("cache hit pop");
+    assert_eq!(
+        got_pop.as_ref().map(ZeroizingString::as_str),
+        Some("cached-tok")
+    );
+    let got_no_pop = read_vault_token_no_populate_for_test(&srv)
+        .await
+        .expect("cache hit no pop");
+    assert_eq!(
+        got_no_pop.as_ref().map(ZeroizingString::as_str),
+        Some("cached-tok")
+    );
+
+    clear_remote_credential_cache();
+}

@@ -467,9 +467,10 @@ where
     F: FnOnce(&mut Vec<ReconcilePendingEntry>) -> Result<R, String> + Send + 'static,
     R: Send + 'static,
 {
-    tokio::task::spawn_blocking(move || update_reconcile_pending(&project_path, f))
-        .await
-        .ctx("reconcile pending task failed")?
+    crate::panic_guard::run_guarded_blocking("reconcile_pending_update", move || {
+        update_reconcile_pending(&project_path, f)
+    })
+    .await
 }
 
 /// 在异步上下文中经由 `spawn_blocking` 尽最大努力追加待对账条目（幂等，不掩盖原始写入错误）。

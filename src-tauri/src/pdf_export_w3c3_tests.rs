@@ -484,3 +484,99 @@ fn w3c3_unix_standalone_symlink_markers_and_unreadable_novel_dir() {
         assert!(e.contains("failed to inspect project marker"), "{e}");
     }
 }
+
+#[test]
+fn w3c4_prefix_and_project_root_error_branches() {
+    let nul = Path::new("bad\0path");
+    let err_prefix = canonicalize_existing_prefix(nul).expect_err("NUL prefix must fail");
+    assert!(
+        err_prefix.contains("failed to inspect path prefix"),
+        "{err_prefix}"
+    );
+
+    let err_marker = is_project_root_dir(nul).expect_err("NUL marker must fail");
+    assert!(
+        err_marker.contains("failed to inspect project marker"),
+        "{err_marker}"
+    );
+
+    let err_root_canon =
+        assert_export_path_outside_data_sections(Path::new("bad\0root"), Path::new("out.pdf"))
+            .expect_err("NUL project root must fail");
+    assert!(
+        matches!(err_root_canon, PdfExportError::PathInsideDataSection(_)),
+        "unexpected: {err_root_canon}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_novel_file_symlink_status_folded_root_and_readonly_subset_dir() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ =
+                std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let mut tmp = TempDirGuard::new("w3c4-unix");
+
+    // `.novel` as regular file triggers ENOTDIR on `.novel/status.json` -> Ok(false).
+    let file_marker = tmp.path.join("file-marker");
+    std::fs::create_dir_all(&file_marker).expect("mkdir file-marker");
+    std::fs::write(file_marker.join(".novel"), b"not-dir").expect("write .novel file");
+    assert!(!is_project_root_dir(&file_marker).expect("ENOTDIR on status.json returns Ok(false)"));
+
+    // Symlinked `.novel/status.json` must be rejected.
+    let sym_status_proj = tmp.path.join("sym-status");
+    std::fs::create_dir_all(sym_status_proj.join(".novel")).expect("mkdir .novel");
+    let real_status = tmp.path.join("real-status.json");
+    std::fs::write(&real_status, b"{}").expect("write real status");
+    let link_status = sym_status_proj.join(".novel").join("status.json");
+    symlink(&real_status, &link_status).expect("symlink status.json");
+    tmp.register_link(link_status);
+    let err_status =
+        is_project_root_dir(&sym_status_proj).expect_err("symlinked status.json must be rejected");
+    assert!(
+        err_status.contains("refusing to trust symlinked project marker"),
+        "{err_status}"
+    );
+
+    // Trailing-dot folded root exercises `rel_folded` branch when `res_raw` != `root_raw`.
+    let dot_root = tmp.path.join("proj.");
+    std::fs::create_dir_all(&dot_root).expect("mkdir proj.");
+    let folded_target = tmp.path.join("proj").join("exports").join("ok.pdf");
+    assert!(assert_export_path_outside_data_sections(&dot_root, &folded_target).is_ok());
+
+    // Read-only existing dir triggers `allocate_unique_temp_file_with` error inside `SubsetFontTempGuard::new_in`.
+    let ro_dir = tmp.path.join("ro_subset");
+    std::fs::create_dir_all(&ro_dir).expect("mkdir ro_subset");
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _restore = ModeRestore {
+        path: ro_dir.clone(),
+        mode: 0o755,
+    };
+    if std::fs::File::create(ro_dir.join("probe")).is_err() {
+        assert!(SubsetFontTempGuard::new_in(&ro_dir, b"ttf").is_err());
+    }
+
+    // Unreadable `.novel` directory (`chmod 000`) exercises non-NotFound error on `status.json` (skip if root).
+    let locked_proj = tmp.path.join("locked-novel");
+    let locked_novel = locked_proj.join(".novel");
+    std::fs::create_dir_all(&locked_novel).expect("mkdir locked .novel");
+    std::fs::set_permissions(&locked_novel, std::fs::Permissions::from_mode(0o000))
+        .expect("chmod 000");
+    let _restore_novel = ModeRestore {
+        path: locked_novel,
+        mode: 0o755,
+    };
+    if let Err(e) = is_project_root_dir(&locked_proj) {
+        assert!(e.contains("failed to inspect project marker"), "{e}");
+    }
+}

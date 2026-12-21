@@ -757,3 +757,88 @@ async fn lancedb_backend_covers_fts_vectors_raw_rows_and_compact() {
     lance.compact_tables().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c4_backend_sync_errors_events_rollback_and_archived_fts_skip() {
+    // 1) InMemoryCanonBackend: events rollback + archived episode/edge skipped in recall_fts.
+    let mem = InMemoryCanonBackend::new();
+    let req = SupersedeRequest {
+        old_edge_ids: vec![],
+        cap_chapter: 2,
+        new_edges: vec![],
+        caused_by: Some("w3c4".into()),
+    };
+    let mut ev = CanonEvent::new_supersede(1, &req);
+    mem.append_canon_event(&mut ev).await.unwrap();
+    mem.rollback_table_version(CANON_TABLE_EVENTS, 0, "w3c4")
+        .await
+        .unwrap();
+    mem.rollback_table_version(CANON_TABLE_EVENTS, 99, "w3c4-oob")
+        .await
+        .unwrap();
+
+    let mut arch_ep = CanonEpisode::new("ep-arch", 1, "e1", "d-arch");
+    arch_ep.summary = "ArchToken".into();
+    arch_ep.archived = true;
+    mem.ingest_episode(arch_ep).await.unwrap();
+    let mut arch_edge = CanonEdge::new("ed-arch", "e1", "e2", "ArchToken", EdgeKind::WorldFact);
+    arch_edge.archived = true;
+    mem.upsert_edge(arch_edge).await.unwrap();
+    let (hits, deg) = mem.recall_fts("ArchToken", None, 5).await;
+    assert!(!deg);
+    assert!(hits.is_empty(), "archived episode/edge must be skipped");
+
+    // 2) LanceDbCanonBackend: sync_entity_vectors upsert/delete error propagation.
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3c4-backend-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pp = dir.to_string_lossy().to_string();
+    let lance = LanceDbCanonBackend::open(&pp).await.unwrap();
+    let bad_vec = CanonVectorRow {
+        entity_id: "e-bad".into(),
+        entity_type: "character".into(),
+        canonical_name: "坏向量".into(),
+        first_seen_chapter: 1,
+        valid_at: Some(1),
+        invalid_at: None,
+        archived: false,
+        vector: Vec::new(),
+    };
+    assert!(lance
+        .sync_entity_vectors(std::slice::from_ref(&bad_vec), &[])
+        .await
+        .is_err());
+
+    // Corrupt canon_vectors without entity_id triggers delete_canon_vectors Err.
+    let corrupt_batch = arrow_array::RecordBatch::try_new(
+        std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "wrong",
+            arrow_schema::DataType::Utf8,
+            false,
+        )])),
+        vec![std::sync::Arc::new(arrow_array::StringArray::from(vec![
+            "x",
+        ]))],
+    )
+    .unwrap();
+    lance
+        .inner
+        .db
+        .create_table(
+            crate::canon::backfill::CANON_TABLE_VECTORS,
+            vec![corrupt_batch],
+        )
+        .execute()
+        .await
+        .unwrap();
+    assert!(lance
+        .sync_entity_vectors(&[], &["e1".to_string()])
+        .await
+        .is_err());
+
+    crate::canon::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}

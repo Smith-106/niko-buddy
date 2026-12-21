@@ -478,7 +478,7 @@ impl GitHubTarget {
         self.cached_token
             .get_or_try_init(|| async {
                 let credential_ref = self.credential_ref.clone();
-                tokio::task::spawn_blocking(move || {
+                crate::panic_guard::run_guarded_blocking("sync_github_read_token", move || {
                     if !store_status_sync() {
                         return Err(secret_store::github_store_degraded_message());
                     }
@@ -492,7 +492,6 @@ impl GitHubTarget {
                     Ok(token)
                 })
                 .await
-                .ctx("[sync_target] github credential read task join error")?
             })
             .await
             .cloned()
@@ -982,25 +981,27 @@ pub(crate) async fn github_test(
     if !credential_available {
         // A1 降级：凭据库不可用 → 返回**可读降级文案**并记 journal，不裸抛平台错误。
         let project_owned = project_path.to_path_buf();
-        let message = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let message = match secret_store::github_store_probe() {
-                secret_store::CredentialProbe::Degraded(message) => message,
-                // 探针与布尔门禁不同源时（探测间竞态）仍不静默：退回通用降级文案。
-                secret_store::CredentialProbe::Available => {
-                    secret_store::github_store_degraded_message()
-                }
-            };
-            append_transport_journal(
-                Some(project_owned.as_path()),
-                "credential_degraded",
-                "sync_test",
-                None,
-                &message,
-            )?;
-            Ok(message)
-        })
-        .await
-        .ctx("[sync_target] github_test blocking task join error")??;
+        let message = crate::panic_guard::run_guarded_blocking(
+            "sync_github_test_degraded",
+            move || -> Result<String, String> {
+                let message = match secret_store::github_store_probe() {
+                    secret_store::CredentialProbe::Degraded(message) => message,
+                    // 探针与布尔门禁不同源时（探测间竞态）仍不静默：退回通用降级文案。
+                    secret_store::CredentialProbe::Available => {
+                        secret_store::github_store_degraded_message()
+                    }
+                };
+                append_transport_journal(
+                    Some(project_owned.as_path()),
+                    "credential_degraded",
+                    "sync_test",
+                    None,
+                    &message,
+                )?;
+                Ok(message)
+            },
+        )
+        .await?;
         return Ok(SyncTestResult { message, ..base });
     }
     let target = GitHubTarget::new(github, credential_ref)?.with_journal_root(project_path);

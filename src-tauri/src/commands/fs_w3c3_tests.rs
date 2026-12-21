@@ -227,3 +227,147 @@ fn fs_unix_enotdir_eisdir_and_symlink_cache_errors() {
     assert!(write_cache(&doc2, "overwrite").is_err());
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
 }
+
+#[tokio::test]
+async fn w3c4_fs_exact_utf8_read_fallback_decode_md5_and_write_errors() {
+    let tmp = TempDir::new("w3c4");
+    let root = tmp.path();
+
+    // exact_utf8 unlocked routes: valid, missing (ENOENT), invalid UTF-8 (INVALID_UTF8).
+    let utf8_file = root.join("ok.txt");
+    fs::write(&utf8_file, "hello utf8").expect("write ok");
+    let bad_utf8 = root.join("bad.bin");
+    fs::write(&bad_utf8, [0xffu8, 0xfe, 0xfd]).expect("write bad");
+    let missing = root.join("missing.bin");
+
+    assert_eq!(
+        read_file(utf8_file.to_string_lossy().into_owned(), Some(true))
+            .await
+            .expect("exact utf8 ok"),
+        "hello utf8"
+    );
+    let err_missing = read_file(missing.to_string_lossy().into_owned(), Some(true))
+        .await
+        .expect_err("missing exact utf8 must err");
+    assert!(err_missing.starts_with("ENOENT:"), "{err_missing}");
+
+    let err_bad = read_file(bad_utf8.to_string_lossy().into_owned(), Some(true))
+        .await
+        .expect_err("invalid exact utf8 must err");
+    assert!(err_bad.starts_with("INVALID_UTF8:"), "{err_bad}");
+
+    // do_read_file unknown extension branches (missing + invalid UTF-8).
+    let err_do_missing = do_read_file(&missing.to_string_lossy()).expect_err("missing .bin");
+    assert!(
+        err_do_missing.contains("File does not exist"),
+        "{err_do_missing}"
+    );
+    let err_do_bad = do_read_file(&bad_utf8.to_string_lossy()).expect_err("bad .bin");
+    assert!(err_do_bad.starts_with("INVALID_UTF8:"), "{err_do_bad}");
+
+    // do_read_file_as_base64 missing file error.
+    assert!(do_read_file_as_base64(&missing.to_string_lossy()).is_err());
+
+    // do_preprocess_file returns no preprocessing needed for unknown ext.
+    let raw_bin = root.join("raw.bin");
+    fs::write(&raw_bin, b"abc").expect("write raw");
+    assert_eq!(
+        do_preprocess_file(&raw_bin.to_string_lossy()).expect("preprocess unknown"),
+        "no preprocessing needed"
+    );
+
+    // decode_plain_text_bytes UTF-8 BOM stripping and GBK fallback.
+    assert_eq!(
+        decode_plain_text_bytes(vec![0xEF, 0xBB, 0xBF, b'o', b'k']),
+        "ok"
+    );
+    let gbk_hi = vec![0xD6, 0xD0]; // "中" in GBK
+    assert_eq!(decode_plain_text_bytes(gbk_hi), "中");
+
+    // cache_path_for bare filename and virtualize_project_storage_path `/QM` tail.
+    assert_eq!(
+        cache_path_for(Path::new("bare.txt")),
+        Path::new(".").join(".cache").join("bare.txt.v1.txt")
+    );
+    assert_eq!(
+        virtualize_project_storage_path(Path::new("/proj/QM")),
+        "/proj/wiki"
+    );
+
+    // do_file_exists & multi-chunk do_get_file_md5 (>64 KiB).
+    assert!(do_file_exists(&utf8_file.to_string_lossy()).expect("exists true"));
+    assert!(!do_file_exists(&missing.to_string_lossy()).expect("exists false"));
+    let big = root.join("big.bin");
+    fs::write(&big, vec![b'x'; 70 * 1024]).expect("write big");
+    let digest = do_get_file_md5(&big.to_string_lossy()).expect("md5 ok");
+    assert_eq!(digest.len(), 32);
+
+    // Parent-is-a-file errors on create_directory / write_file / write_file_atomic.
+    let blocker = root.join("blocker.txt");
+    fs::write(&blocker, "not-dir").expect("write blocker");
+    let under = blocker.join("child.txt").to_string_lossy().into_owned();
+    assert!(do_create_directory(&under).is_err());
+    assert!(do_write_file(&under, "x").is_err());
+    assert!(do_write_file_atomic(&under, "x").is_err());
+
+    // Image/media stat error on missing path.
+    assert!(do_read_file(&root.join("missing.png").to_string_lossy()).is_err());
+    assert!(do_read_file(&root.join("missing.mp4").to_string_lossy()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_fs_unix_list_symlink_and_dir_read_errors() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let tmp = TempDir::new("w3c4-unix");
+    let root = tmp.path();
+    let real_dir = root.join("real_dir");
+    fs::create_dir_all(&real_dir).expect("mkdir real_dir");
+    let sym_dir = root.join("sym_dir");
+    symlink(&real_dir, &sym_dir).expect("symlink dir");
+    assert!(do_list_directory(&sym_dir.to_string_lossy()).is_err());
+    assert!(do_read_file(&real_dir.join("dir.bin").to_string_lossy()).is_err());
+
+    let named_dir = root.join("as_dir.bin");
+    fs::create_dir_all(&named_dir).expect("mkdir as_dir.bin");
+    let err_dir_read = do_read_file(&named_dir.to_string_lossy()).expect_err("dir read as text");
+    assert!(
+        err_dir_read.contains("Failed to read file"),
+        "{err_dir_read}"
+    );
+    assert!(do_read_file_as_base64(&named_dir.to_string_lossy()).is_err());
+
+    // File symlink inside listed directory is silently skipped.
+    let target = root.join("target.md");
+    fs::write(&target, "hi").expect("write target");
+    let list_dir = root.join("list_dir");
+    fs::create_dir_all(&list_dir).expect("mkdir list_dir");
+    fs::write(list_dir.join("real.md"), "ok").expect("write real.md");
+    symlink(&target, list_dir.join("link.md")).expect("symlink link.md");
+    let nodes = do_list_directory(&list_dir.to_string_lossy()).expect("list ok");
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].name, "real.md");
+
+    // Unreadable directory returns read error (skip when running as root).
+    let ro_sub = list_dir.join("locked");
+    fs::create_dir_all(&ro_sub).expect("mkdir locked");
+    fs::set_permissions(&ro_sub, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let _g = ModeGuard {
+        path: ro_sub.clone(),
+        mode: 0o755,
+    };
+    if fs::read_dir(&ro_sub).is_err() {
+        assert!(do_list_directory(&list_dir.to_string_lossy()).is_err());
+    }
+}

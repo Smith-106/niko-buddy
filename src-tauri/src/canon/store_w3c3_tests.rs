@@ -409,3 +409,219 @@ async fn w3c3_events_and_episodes_corrupt_schema_error_paths() {
     invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c4_store_upsert_invalidate_supersede_query_and_open_edges() {
+    let dir = w3c3_tmp_project("edges");
+    let pp = dir.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.expect("open store");
+
+    // 1) rollback_table_version on missing table returns Err.
+    assert!(store
+        .rollback_table_version("no_such_table", 1, "w3c4")
+        .await
+        .is_err());
+
+    // 2) upsert_entities empty slice and in-batch duplicate merge.
+    assert_eq!(store.upsert_entities(&[]).await.unwrap(), 0);
+    let mut e1a = CanonEntity::new("ent-dup", "character", "林渊", 1);
+    e1a.wish = vec!["w1".into()];
+    let mut e1b = CanonEntity::new("ent-dup", "character", "林渊", 1);
+    e1b.wish = vec!["w2".into()];
+    assert_eq!(store.upsert_entities(&[e1a, e1b]).await.unwrap(), 1);
+
+    // 3) invalidate_edge: missing -> Ok(false); already capped -> Ok(true).
+    assert!(!store.invalidate_edge("missing-edge", 5).await.unwrap());
+    let edge = w3c3_edge("ed-cap", Some(1), Some(3));
+    store.upsert_edge(edge).await.unwrap();
+    assert!(store.invalidate_edge("ed-cap", 5).await.unwrap());
+
+    // 4) supersede_edges: empty new_edges, duplicate skipped, same-id snapshot update.
+    let mut dup_edge = w3c3_edge("ed-dup", Some(1), None);
+    dup_edge.digest = "dup-digest-w3c4".into();
+    store.upsert_edge(dup_edge.clone()).await.unwrap();
+    let mut dup_copy = w3c3_edge("ed-dup-2", Some(1), None);
+    dup_copy.digest = "dup-digest-w3c4".into();
+    let empty_res = store
+        .supersede_edges(SupersedeRequest {
+            old_edge_ids: vec![],
+            cap_chapter: 2,
+            new_edges: vec![],
+            caused_by: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(empty_res.inserted, 0);
+
+    let sup_res = store
+        .supersede_edges(SupersedeRequest {
+            old_edge_ids: vec![],
+            cap_chapter: 2,
+            new_edges: vec![
+                dup_copy,
+                w3c3_edge("ed-new", Some(2), None),
+                w3c3_edge("ed-new", Some(3), None),
+            ],
+            caused_by: Some("w3c4".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(sup_res.duplicate_skipped, 1);
+    assert_eq!(sup_res.inserted, 2);
+
+    // 5) query_edges / query_edges_paged empty filter, limit=0, offset >= total.
+    let empty_filter = CanonEdgeFilter {
+        edge_kinds: Some(vec![]),
+        ..Default::default()
+    };
+    assert!(store.query_edges(&empty_filter).await.unwrap().is_empty());
+    assert!(store
+        .query_edges(&CanonEdgeFilter {
+            limit: Some(0),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .is_empty());
+    let (paged_empty, paged_empty_total) = store.query_edges_paged(&empty_filter).await.unwrap();
+    assert!(paged_empty.is_empty());
+    assert_eq!(paged_empty_total, 0);
+    let (paged_oob, _oob_total) = store
+        .query_edges_paged(&CanonEdgeFilter {
+            offset: Some(999),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(paged_oob.is_empty());
+
+    // 6) upsert_entities empty data payload & corrupt JSON & existing duplicate rows.
+    let dup_existing = crate::canon::store_state::entities_batch_many(&[
+        CanonEntity::new("ent-x", "character", "甲", 1),
+        CanonEntity::new("ent-x", "character", "甲", 2),
+    ])
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![dup_existing])
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .upsert_entities(std::slice::from_ref(&CanonEntity::new(
+                "ent-x",
+                "character",
+                "甲",
+                1
+            )))
+            .await
+            .unwrap(),
+        1
+    );
+
+    let empty_data = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["ent-empty"])),
+            Arc::new(StringArray::from(vec![""])),
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![empty_data])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .upsert_entities(std::slice::from_ref(&CanonEntity::new(
+            "ent-empty",
+            "character",
+            "空",
+            1
+        )))
+        .await
+        .unwrap_err()
+        .contains("empty data payload"));
+
+    let bad_json = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["ent-bad"])),
+            Arc::new(StringArray::from(vec!["{not-json"])),
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![bad_json])
+        .execute()
+        .await
+        .unwrap();
+    assert!(store
+        .upsert_entities(std::slice::from_ref(&CanonEntity::new(
+            "ent-bad",
+            "character",
+            "坏",
+            1
+        )))
+        .await
+        .unwrap_err()
+        .contains("corrupt canon_entities row JSON"));
+
+    // 7) open_without_auto_migrate with existing canon_meta only (no core tables).
+    let meta_only_dir = w3c3_tmp_project("meta-only");
+    let meta_pp = meta_only_dir.to_string_lossy().to_string();
+    let meta_db_path = crate::canon::store_state::db_path(&meta_pp);
+    std::fs::create_dir_all(&meta_db_path).unwrap();
+    let db = lancedb::connect(&meta_db_path).execute().await.unwrap();
+    let manifest_json = serde_json::to_string(&SchemaManifest::new(SchemaVersion(1))).unwrap();
+    let meta_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Utf8, false),
+            Field::new("value", DataType::Utf8, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["schema_version"])),
+            Arc::new(StringArray::from(vec![manifest_json])),
+        ],
+    )
+    .unwrap();
+    db.create_table(CANON_TABLE_META, vec![meta_batch])
+        .execute()
+        .await
+        .unwrap();
+    drop(db);
+    let reopened = CanonStore::open_without_auto_migrate(&meta_pp)
+        .await
+        .unwrap();
+    assert_eq!(reopened.manifest.version, SchemaVersion(1));
+
+    invalidate_canon_store_cache(&pp);
+    invalidate_canon_store_cache(&meta_pp);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&meta_only_dir);
+}

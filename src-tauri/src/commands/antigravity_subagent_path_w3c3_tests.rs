@@ -123,4 +123,14 @@ fn w3c3_unix_symlink_candidate_and_active_root_rejected() {
         &canon_child,
         Some(&file_root)
     ));
+
+    // Real non-UTF-8 directory name on filesystems that allow raw bytes (e.g. Linux ext4/tmpfs).
+    let non_utf8_dir = tmp.0.join(OsStr::from_bytes(b"nonutf8-\xfe\xff-w3c4"));
+    if std::fs::create_dir(&non_utf8_dir).is_ok() {
+        assert!(!is_under_verified_active_project_root(
+            &real_child,
+            &canon_child,
+            Some(&non_utf8_dir)
+        ));
+    }
 }

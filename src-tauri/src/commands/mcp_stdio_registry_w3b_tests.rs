@@ -110,3 +110,149 @@ fn load_and_save_registry_reject_symlink_paths() {
         "got: {save_err}"
     );
 }
+
+#[test]
+fn w3c4_save_upsert_unregister_enotdir_and_prepare_errors() {
+    let dir = TempDirGuard::new("errors");
+
+    // 1) Existing directory at registry_path causes save/upsert write error.
+    let dir_as_reg = dir.path().join("dir-reg");
+    std::fs::create_dir_all(&dir_as_reg).unwrap();
+    assert!(save_registry_entries_locked(&dir_as_reg, &[]).is_err());
+    assert!(upsert_registry_entry(&dir_as_reg, sample_entry("h-dir", "cmd")).is_err());
+
+    // 2) ENOTDIR (regular file used as parent directory).
+    let file_parent = dir.path().join("file-parent");
+    std::fs::write(&file_parent, b"blocker").unwrap();
+    let enotdir_reg = file_parent.join("registry.json");
+    let e_save = save_registry_entries_locked(&enotdir_reg, &[]).unwrap_err();
+    assert!(!e_save.is_empty(), "expected ENOTDIR error");
+    #[cfg(unix)]
+    {
+        let e_reg = is_tuple_registered(&enotdir_reg, "h1").unwrap_err();
+        assert!(!e_reg.is_empty(), "expected ENOTDIR error");
+    }
+    #[cfg(windows)]
+    {
+        assert!(!is_tuple_registered(&enotdir_reg, "h1").expect("windows maps path-not-found"));
+    }
+    let e_up = upsert_registry_entry(&enotdir_reg, sample_entry("h1", "cmd")).unwrap_err();
+    assert!(!e_up.is_empty(), "expected ENOTDIR error");
+    #[cfg(unix)]
+    {
+        let e_unreg =
+            unregister_mcp_stdio_in_registry(&enotdir_reg, Some("h1".into()), None).unwrap_err();
+        assert!(!e_unreg.is_empty(), "expected ENOTDIR error");
+    }
+    #[cfg(windows)]
+    {
+        assert!(
+            !unregister_mcp_stdio_in_registry(&enotdir_reg, Some("h1".into()), None)
+                .expect("windows maps path-not-found")
+        );
+    }
+
+    // 3) prepare_mcp_registration rejects nonexistent command and protected .git cwd.
+    let missing_opts = McpStdioSpawnOptions {
+        command: "definitely-nonexistent-w3c4-mcp-bin".to_string(),
+        args: None,
+        cwd: None,
+        env: None,
+    };
+    let err_missing = match prepare_mcp_registration(&missing_opts) {
+        Err(e) => e,
+        Ok(_) => panic!("nonexistent command must fail"),
+    };
+    assert!(!err_missing.is_empty());
+
+    let _gate_serial = crate::agent_gate::gate_test_serial();
+    let protected_dir = dir.path().join("QM");
+    std::fs::create_dir_all(&protected_dir).unwrap();
+    let exe = std::env::current_exe().expect("current_exe");
+    let protected_opts = McpStdioSpawnOptions {
+        command: exe.to_string_lossy().into_owned(),
+        args: None,
+        cwd: Some(protected_dir.to_string_lossy().into_owned()),
+        env: None,
+    };
+    let err_protected = match prepare_mcp_registration(&protected_opts) {
+        Err(e) => e,
+        Ok(_) => panic!("protected QM cwd must fail"),
+    };
+    assert!(err_protected.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
+}
+
+#[tokio::test]
+async fn w3c4_register_mcp_stdio_with_confirm_declined_and_accepted() {
+    let dir = TempDirGuard::new("confirm");
+    let reg_path = dir.path().join("registry.json");
+    let exe = std::env::current_exe().expect("current_exe");
+    let options = McpStdioSpawnOptions {
+        command: exe.to_string_lossy().into_owned(),
+        args: Some(vec!["--version".to_string()]),
+        cwd: Some(dir.path().to_string_lossy().into_owned()),
+        env: None,
+    };
+
+    let mut decline =
+        |_p: &PreparedMcpRegistration| -> ConfirmRegisterFuture<'_> { Box::pin(async { false }) };
+    let err_declined = register_mcp_stdio_with_confirm(&reg_path, options.clone(), &mut decline)
+        .await
+        .expect_err("declined registration must fail");
+    assert!(
+        err_declined.contains("MCP_STDIO_REGISTER_DECLINED"),
+        "{err_declined}"
+    );
+
+    let mut accept =
+        |_p: &PreparedMcpRegistration| -> ConfirmRegisterFuture<'_> { Box::pin(async { true }) };
+    let entry = register_mcp_stdio_with_confirm(&reg_path, options, &mut accept)
+        .await
+        .expect("accepted registration must succeed");
+    assert!(is_tuple_registered(&reg_path, &entry.tuple_sha256).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_symlink_ancestor_and_readonly_dir_unregister_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreDirMode {
+        dir: PathBuf,
+        mode: u32,
+    }
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let dir = TempDirGuard::new("unix-adv");
+    let real_sub = dir.path().join("real");
+    std::fs::create_dir_all(&real_sub).unwrap();
+    let sym_sub = dir.path().join("sym");
+    std::os::unix::fs::symlink(&real_sub, &sym_sub).expect("create dir symlink");
+    let sym_reg = sym_sub.join("registry.json");
+    assert!(load_registry_entries_locked(&sym_reg).is_err());
+    assert!(save_registry_entries_locked(&sym_reg, &[]).is_err());
+
+    // Readonly parent directory: probe denial first (skip cleanly when running as root).
+    let ro_dir = dir.path().join("ro");
+    std::fs::create_dir_all(&ro_dir).unwrap();
+    let ro_reg = ro_dir.join("registry.json");
+    upsert_registry_entry(&ro_reg, sample_entry("ro-hash", "cmd")).expect("seed entry");
+    let orig_mode = std::fs::metadata(&ro_dir).unwrap().permissions().mode();
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = RestoreDirMode {
+        dir: ro_dir.clone(),
+        mode: orig_mode,
+    };
+    let probe = ro_dir.join("probe.tmp");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return;
+    }
+    let err = unregister_mcp_stdio_in_registry(&ro_reg, Some("ro-hash".into()), None)
+        .expect_err("unregister must fail in readonly directory");
+    assert!(!err.is_empty());
+}

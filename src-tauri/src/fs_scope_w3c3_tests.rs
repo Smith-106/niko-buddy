@@ -307,3 +307,61 @@ async fn assert_path_rejects_read_and_write_when_app_locked() {
     assert!(assert_path(&file, Access::Read).is_err());
     assert!(assert_path(&file, Access::Write).is_err());
 }
+
+#[test]
+fn w3c4_snapshot_dir_subtree_unresolved_ua_grant_dedup_and_validate_root() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c4-snap");
+    let granted_dir = tmp.path().join("granted");
+    let nested = granted_dir.join("sub/chapter.md");
+    let sibling = tmp.path().join("other/secret.md");
+    fs::create_dir_all(nested.parent().unwrap()).expect("mkdir nested");
+    fs::create_dir_all(sibling.parent().unwrap()).expect("mkdir sibling");
+    fs::write(&nested, "ok").expect("write nested");
+    fs::write(&sibling, "no").expect("write sibling");
+
+    let (_, dir_comps) = resolve_path_and_components(&granted_dir).expect("resolve dir");
+    let snap = ResolvedScopeSnapshot {
+        grants: vec![ResolvedGrant::DirSubtree(dir_comps)],
+        user_assets: Some(ResolvedUserAssets {
+            raw: PathBuf::from("relative/unresolvable-assets"),
+            comps: None,
+            resolved_existing: false,
+        }),
+        ..Default::default()
+    };
+    assert!(check_with_snapshot(&granted_dir, Access::Read, &snap).is_ok());
+    assert!(check_with_snapshot(&nested, Access::Write, &snap).is_ok());
+    assert!(check_with_snapshot(&sibling, Access::Read, &snap).is_err());
+
+    // Grant dedup & direct validate_project_root call.
+    assert!(grant_open_file(&nested).is_ok());
+    assert!(grant_open_file(&nested).is_ok());
+    assert!(grant_dir_subtree(&granted_dir).is_ok());
+    assert!(grant_dir_subtree(&granted_dir).is_ok());
+    assert!(validate_project_root(tmp.path()).is_ok());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct PermRestore(Vec<(PathBuf, u32)>);
+        impl Drop for PermRestore {
+            fn drop(&mut self) {
+                for (path, mode) in self.0.drain(..).rev() {
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+                }
+            }
+        }
+
+        let locked = tmp.path().join("locked_grant");
+        let target = locked.join("note.md");
+        fs::create_dir_all(&locked).expect("mkdir locked");
+        fs::write(&target, "secret").expect("write target");
+        let _restore = PermRestore(vec![(locked.clone(), 0o755)]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        if fs::metadata(&target).is_err() {
+            assert!(normalize_grant_target(&target, GrantTargetKind::File).is_err());
+        }
+    }
+}

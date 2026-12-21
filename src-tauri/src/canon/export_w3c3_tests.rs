@@ -142,7 +142,7 @@ fn w3c3_restore_aborts_when_pre_restore_backup_encounters_corrupt_status() {
             output_zip_path: zip_path.to_string_lossy().to_string(),
             passphrase: None,
         },
-        None::<&AppHandle>,
+        None,
         None,
     )
     .unwrap();

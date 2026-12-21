@@ -243,7 +243,7 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
             output_zip_path: out_zip.to_string_lossy().to_string(),
             passphrase: None,
         },
-        None::<&AppHandle>,
+        None,
         None,
     )
     .unwrap();
@@ -254,7 +254,7 @@ fn w3c2_unix_symlink_project_root_and_output_zip_are_rejected() {
             project_path: link_proj.to_string_lossy().to_string(),
             reason: "sym".to_string(),
         },
-        None::<&AppHandle>,
+        None,
         None,
     )
     .unwrap();

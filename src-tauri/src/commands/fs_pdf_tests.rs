@@ -346,3 +346,28 @@ fn w3b_pure_rust_pdf_scope_dest_error_and_corrupt_image_stream() {
     let img_obj = b"<< /Subtype /Image /Width 2 /Height 2 /Filter /FlateDecode >>\nstream\nnot-zlib\nendstream";
     assert!(extract_pdf_image_object(img_obj).is_none());
 }
+
+#[test]
+fn w3c4_extract_pdf_text_raw_sources_layout_and_malformed_object_header() {
+    let tmp = TempDirGuard::new("w3c4-raw-sources");
+    let raw_sources = tmp.path.join("raw").join("sources");
+    std::fs::create_dir_all(&raw_sources).expect("mkdir raw/sources");
+    let pdf_path = raw_sources.join("sample.pdf");
+    let pdf_bytes = build_synthetic_pdf("Raw Source Text", "Page Two Text", &[]);
+    std::fs::write(&pdf_path, &pdf_bytes).expect("write pdf");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // Exercises the `<project>/raw/sources/<stem>.pdf` media_dir construction path.
+        let res = extract_pdf_text(pdf_path.to_str().expect("utf8"));
+        if let Ok(md) = res {
+            assert!(
+                md.contains("Raw Source Text") || md.contains("Page"),
+                "{md}"
+            );
+        }
+    });
+
+    // Missing generation number in object header is skipped cleanly.
+    let objs = parse_pdf_objects(b"%PDF-1.4\n10 obj\n<< /Length 1 >>\nendobj\n");
+    assert!(objs.is_empty());
+}

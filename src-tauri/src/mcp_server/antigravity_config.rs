@@ -202,29 +202,20 @@ pub(super) async fn sync_default_antigravity_mcp_config_after_rotation(
     port: u16,
     tokens: auth::ProfileTokens,
 ) -> Result<bool, String> {
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("sync_mcp_config_after_rotation", || {
+    let result =
+        crate::panic_guard::run_guarded_blocking("sync_mcp_config_after_rotation", move || {
             let home = crate::commands::local_cli_config::resolve_home_dir().ok_or_msg(
                 "Unable to resolve user home directory while syncing Antigravity mcp_config.json",
             )?;
             let config_path = home.join(".gemini").join("config").join("mcp_config.json");
             sync_existing_mcp_config_token(&home, &config_path, port, &tokens)
         })
-    })
-    .await;
+        .await;
 
-    match result {
-        Ok(Ok(synced)) => Ok(synced),
-        Ok(Err(err)) => {
-            log::warn!("mcp_server_rotate_token failed to sync mcp_config.json: {err}");
-            Err(err)
-        }
-        Err(err) => {
-            let msg = format!("mcp_server_rotate_token sync task join error: {err}");
-            log::warn!("{msg}");
-            Err(msg)
-        }
+    if let Err(ref err) = result {
+        log::warn!("mcp_server_rotate_token failed to sync mcp_config.json: {err}");
     }
+    result
 }
 
 fn read_existing_config_or_empty(config_path: &Path) -> Result<Value, String> {

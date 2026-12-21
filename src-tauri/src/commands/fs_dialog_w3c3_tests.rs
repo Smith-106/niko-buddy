@@ -178,27 +178,67 @@ async fn prepare_then_run_fs_pick_open_and_save_grant_exact_scope() {
 
 #[tokio::test]
 async fn pick_callbacks_dyn_return_send_static_futures() {
-    let f_single = pick_single_via_callback(&mut |tx| {
-        let _ = tx.send(Some(FilePath::Path(PathBuf::from("sample.md"))));
-    });
+    let (tx_s, rx_s) = tokio::sync::oneshot::channel();
+    let _ = tx_s.send(Some(FilePath::Path(PathBuf::from("sample.md"))));
+    let f_single = await_single_pick(rx_s);
     assert_send_static(&f_single);
     assert_eq!(f_single.await.unwrap(), Some(PathBuf::from("sample.md")));
 
-    let f_multi = pick_multiple_via_callback(&mut |tx| {
-        let _ = tx.send(Some(vec![FilePath::Path(PathBuf::from("a.md"))]));
-    });
+    let (tx_m, rx_m) = tokio::sync::oneshot::channel();
+    let _ = tx_m.send(Some(vec![FilePath::Path(PathBuf::from("a.md"))]));
+    let f_multi = await_multiple_pick(rx_m);
     assert_send_static(&f_multi);
     assert_eq!(f_multi.await.unwrap(), Some(vec![PathBuf::from("a.md")]));
 
-    let f_drop = pick_single_via_callback(&mut |_tx| {});
+    let (tx_drop, rx_drop) = tokio::sync::oneshot::channel();
+    drop(tx_drop);
+    let f_drop = await_single_pick(rx_drop);
     assert_send_static(&f_drop);
     assert!(f_drop.await.is_err());
 
-    let f_empty = pick_multiple_via_callback(&mut |tx| {
-        let _ = tx.send(Some(vec![]));
-    });
+    let (tx_empty, rx_empty) = tokio::sync::oneshot::channel();
+    let _ = tx_empty.send(Some(vec![]));
+    let f_empty = await_multiple_pick(rx_empty);
     assert_send_static(&f_empty);
     assert_eq!(f_empty.await.unwrap(), None);
+}
+
+#[test]
+fn open_and_save_dialog_launchers_build_with_mock_runtime() {
+    let (app, _win) =
+        crate::tauri_test_harness::build_mock_app(|b| b.plugin(tauri_plugin_dialog::init()));
+    let dir = make_temp_dir("launcher-mock");
+
+    let (_open_default, is_dir, is_multi) = open_dialog_launcher(app.handle(), None);
+    assert!(!is_dir);
+    assert!(!is_multi);
+
+    let (_open_custom, is_dir2, is_multi2) = open_dialog_launcher(
+        app.handle(),
+        Some(FsPickOpenOptions {
+            title: Some("Open".to_string()),
+            default_path: Some(dir.to_string_lossy().into_owned()),
+            filters: Some(vec![FsPickFilter {
+                name: "Markdown".to_string(),
+                extensions: vec!["md".to_string()],
+            }]),
+            directory: Some(true),
+            multiple: Some(true),
+        }),
+    );
+    assert!(is_dir2);
+    assert!(is_multi2);
+
+    let _save = save_dialog_launcher(
+        app.handle(),
+        Some(FsPickSaveOptions {
+            title: Some("Save".to_string()),
+            default_path: Some(dir.join("out.md").to_string_lossy().into_owned()),
+            filters: None,
+        }),
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

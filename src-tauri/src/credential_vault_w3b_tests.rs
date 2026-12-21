@@ -100,3 +100,26 @@ async fn api_vault_commands_enforce_webview_key_rules_with_memory_vault() {
     assert!(api::vault_delete_secret(key.clone()).await.unwrap());
     assert!(!api::vault_has_secret(key).await.unwrap());
 }
+
+#[test]
+fn w3c4_os_vault_errors_when_store_unavailable() {
+    if keyring::Entry::store_status().is_err() {
+        let vault = OsVault;
+        let secret = "w3c4-never-leaked-vault-dummy";
+        let err_set = vault
+            .set(VAULT_SERVICE, "niko-buddy:w3c4-probe", secret)
+            .expect_err("unavailable OS vault set must fail");
+        assert!(err_set.starts_with("[credential_vault]"), "{err_set}");
+        assert!(!err_set.contains(secret));
+
+        let err_get = vault
+            .get(VAULT_SERVICE, "niko-buddy:w3c4-probe")
+            .expect_err("unavailable OS vault get must fail");
+        assert!(err_get.starts_with("[credential_vault]"), "{err_get}");
+
+        let err_del = vault
+            .delete(VAULT_SERVICE, "niko-buddy:w3c4-probe")
+            .expect_err("unavailable OS vault delete must fail");
+        assert!(err_del.starts_with("[credential_vault]"), "{err_del}");
+    }
+}

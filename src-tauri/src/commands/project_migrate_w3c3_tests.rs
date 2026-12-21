@@ -243,3 +243,144 @@ fn w3c3_unix_permission_error_paths_with_restore_guard() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_enotdir_symlink_roots_prune_and_readonly_conflict_paths() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let mut tmp = TempDirGuard::new("w3c4-unix");
+    let reg_file = tmp.path.join("reg_file");
+    fs::write(&reg_file, b"x").unwrap();
+    let real_dir = tmp.path.join("real_dir");
+    fs::create_dir_all(&real_dir).unwrap();
+    let sym_root = tmp.path.join("sym_root");
+    symlink(&real_dir, &sym_root).unwrap();
+    tmp.register_link(sym_root.clone());
+
+    // L42-44: reject_if_symlink_or_reparse hits ENOTDIR on file/child (even as root)
+    let err_enotdir = reject_if_symlink_or_reparse(&reg_file.join("child"), "测试")
+        .expect_err("ENOTDIR must fail");
+    assert!(err_enotdir.contains("读取测试元数据失败"), "{err_enotdir}");
+
+    // L56: ensure_no_symlink_under_root rejects symlink root
+    assert!(ensure_no_symlink_under_root(&sym_root, &sym_root.join("a"), "测试").is_err());
+
+    // L212: apply_migration_step rejects symlink root
+    let mut rec = MergeRecord::default();
+    assert!(
+        apply_migration_step(&sym_root, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec).is_err()
+    );
+
+    // L229: apply_migration_step ENOTDIR on source when root is a regular file
+    let err_src = apply_migration_step(&reg_file, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec)
+        .expect_err("ENOTDIR on migration source must fail");
+    assert!(err_src.contains("读取迁移源"), "{err_src}");
+
+    // L250: apply_migration_step ENOTDIR on target when `from` is a regular file and `to` is `from/sub`
+    let p_target_err = tmp.path.join("target_enotdir");
+    fs::create_dir_all(&p_target_err).unwrap();
+    fs::write(p_target_err.join("wiki"), b"file").unwrap();
+    let err_dst = apply_migration_step(&p_target_err, "wiki", "wiki/sub", &mut rec)
+        .expect_err("ENOTDIR on migration target must fail");
+    assert!(err_dst.contains("读取迁移目标"), "{err_dst}");
+
+    // L271, L276, L277: merge_legacy_into_target rejects symlink root, legacy, and target
+    assert!(
+        merge_legacy_into_target(&sym_root, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec).is_err()
+    );
+    let p_sym_leg = tmp.path.join("sym_leg_proj");
+    fs::create_dir_all(p_sym_leg.join("QM")).unwrap();
+    let sym_leg = p_sym_leg.join("wiki");
+    symlink(&real_dir, &sym_leg).unwrap();
+    tmp.register_link(sym_leg);
+    assert!(
+        merge_legacy_into_target(&p_sym_leg, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec)
+            .is_err()
+    );
+
+    let p_sym_tgt = tmp.path.join("sym_tgt_proj");
+    fs::create_dir_all(p_sym_tgt.join("wiki")).unwrap();
+    let sym_tgt = p_sym_tgt.join("QM");
+    symlink(&real_dir, &sym_tgt).unwrap();
+    tmp.register_link(sym_tgt);
+    assert!(
+        merge_legacy_into_target(&p_sym_tgt, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec)
+            .is_err()
+    );
+
+    // L369: prune_empty_dirs returns Ok(()) immediately on symlinked dir
+    prune_empty_dirs(&sym_root).expect("symlink dir prune is noop");
+    assert!(real_dir.is_dir());
+
+    // L384: prune_empty_dirs skips symlinked child inside dir
+    let with_sym_child = tmp.path.join("with_sym_child");
+    fs::create_dir_all(&with_sym_child).unwrap();
+    let child_link = with_sym_child.join("link");
+    symlink(&real_dir, &child_link).unwrap();
+    tmp.register_link(child_link.clone());
+    prune_empty_dirs(&with_sym_child).expect("dir with symlink child prunes safely");
+    assert!(fs::symlink_metadata(&child_link).is_ok());
+
+    // L315: conflict backup rename fails when legacy-conflicts/wiki is read-only (non-root)
+    {
+        let p_ro_bak = tmp.path.join("ro_backup");
+        fs::create_dir_all(p_ro_bak.join("wiki")).unwrap();
+        fs::create_dir_all(p_ro_bak.join("QM")).unwrap();
+        let bak_dir = p_ro_bak.join(LEGACY_CONFLICTS_DIR).join("wiki");
+        fs::create_dir_all(&bak_dir).unwrap();
+        fs::write(p_ro_bak.join("wiki/c.md"), b"old").unwrap();
+        fs::write(p_ro_bak.join("QM/c.md"), b"new").unwrap();
+        let orig = fs::metadata(&bak_dir).unwrap().permissions().mode();
+        fs::set_permissions(&bak_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = ModeRestore {
+            path: bak_dir.clone(),
+            mode: orig,
+        };
+        if fs::write(bak_dir.join(".probe"), b"x").is_err() {
+            let err_bak =
+                merge_legacy_into_target(&p_ro_bak, LEGACY_KNOWLEDGE_DIR, KNOWLEDGE_DIR, &mut rec)
+                    .expect_err("read-only backup dir must fail");
+            assert!(err_bak.contains("备份到"), "{err_bak}");
+        } else {
+            let _ = fs::remove_file(bak_dir.join(".probe"));
+        }
+    }
+
+    // L354: ensure_parent_dir_safe create_dir fails when QM/ is read-only (non-root)
+    {
+        let p_ro_mkdir = tmp.path.join("ro_mkdir");
+        fs::create_dir_all(p_ro_mkdir.join("wiki/sub")).unwrap();
+        fs::write(p_ro_mkdir.join("wiki/sub/a.md"), b"data").unwrap();
+        let qm = p_ro_mkdir.join("QM");
+        fs::create_dir_all(&qm).unwrap();
+        let orig = fs::metadata(&qm).unwrap().permissions().mode();
+        fs::set_permissions(&qm, fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = ModeRestore {
+            path: qm.clone(),
+            mode: orig,
+        };
+        if fs::write(qm.join(".probe"), b"x").is_err() {
+            let err_mk = merge_legacy_into_target(
+                &p_ro_mkdir,
+                LEGACY_KNOWLEDGE_DIR,
+                KNOWLEDGE_DIR,
+                &mut rec,
+            )
+            .expect_err("read-only QM must fail create_dir");
+            assert!(err_mk.contains("创建目录"), "{err_mk}");
+        } else {
+            let _ = fs::remove_file(qm.join(".probe"));
+        }
+    }
+}

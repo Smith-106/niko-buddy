@@ -97,3 +97,82 @@ async fn w3c2_open_legacy_sse_session_handles_non_200_eof_and_trailing_endpoint(
     close_legacy_sse_stream(&key);
     srv.await.unwrap();
 }
+
+#[tokio::test]
+async fn w3c4_sse_decoder_parser_drop_guard_and_wait_edges() {
+    // Empty inputs are safe no-ops / false.
+    emit_remote_notification("   ", "payload");
+    emit_remote_notification("srv", "   ");
+    assert!(!is_jsonrpc_notification_or_server_message("   "));
+    assert!(is_jsonrpc_notification_or_server_message(
+        r#"[{"jsonrpc":"2.0","method":"notifications/ping"}]"#
+    ));
+    assert!(!is_jsonrpc_notification_or_server_message(
+        r#"[{"jsonrpc":"2.0","id":1,"result":{}}]"#
+    ));
+    assert!(!is_jsonrpc_notification_or_server_message("[broken"));
+
+    // ContinuousSseDecoder rejects overflow and invalid UTF-8.
+    let mut small = ContinuousSseDecoder::new(8);
+    assert!(small.feed_chunk(b"data: 123456789\n\n").is_err());
+    let mut bad_utf8 = ContinuousSseDecoder::new(64);
+    assert!(bad_utf8.feed_chunk(&[b'd', b':', 0xff, b'\n']).is_err());
+
+    // SseStreamParser skips non-matching event type and handles empty stream finish.
+    let mut parser = SseStreamParser::new_with_server(None, 4096, Some("srv-w3c4"));
+    assert!(parser
+        .feed_chunk(b"event: message\ndata: {\"ok\":true}\n\n")
+        .unwrap()
+        .is_some());
+    let empty_parser = SseStreamParser::new_with_server(None, 4096, None);
+    assert_eq!(empty_parser.finish().unwrap(), "");
+
+    // LegacyReaderDropGuard marks alive=false and records closed reason when incomplete.
+    let state = Arc::new(Mutex::new(LegacySseState {
+        pending: HashMap::new(),
+        unmatched: VecDeque::new(),
+        closed: None,
+    }));
+    let alive = Arc::new(AtomicBool::new(true));
+    {
+        let _guard = LegacyReaderDropGuard {
+            state: Arc::clone(&state),
+            alive: Arc::clone(&alive),
+            completed: false,
+        };
+    }
+    assert!(!alive.load(Ordering::Acquire));
+    assert!(lock_recover(&state).closed.is_some());
+
+    // Inactive stream returns error; unmatched response is returned immediately.
+    let inactive_err = wait_legacy_sse_response("missing-w3c4", &serde_json::json!(1), 50)
+        .await
+        .unwrap_err();
+    assert!(inactive_err.to_string().contains("not active"));
+
+    let key = format!("w3c4-unmatched-{}\0srv", uuid::Uuid::new_v4().simple());
+    let st = Arc::new(Mutex::new(LegacySseState {
+        pending: HashMap::new(),
+        unmatched: VecDeque::new(),
+        closed: None,
+    }));
+    assert!(push_legacy_message(
+        &st,
+        "srv",
+        r#"{"jsonrpc":"2.0","id":7,"result":{"ok":true}}"#.to_string()
+    ));
+    legacy_streams().get_or_insert_with(HashMap::new).insert(
+        key.clone(),
+        LegacySseEntry {
+            state: st,
+            alive: Arc::new(AtomicBool::new(true)),
+            long_lived: Arc::new(AtomicBool::new(false)),
+            abort_handle: None,
+        },
+    );
+    let hit = wait_legacy_sse_response(&key, &serde_json::json!(7), 500)
+        .await
+        .expect("unmatched response hit");
+    assert!(hit.contains("\"id\":7"), "{hit}");
+    close_legacy_sse_stream(&key);
+}

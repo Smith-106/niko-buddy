@@ -273,3 +273,238 @@ fn fs_atomic_batch_unix_symlink_target_ancestor_and_enotdir_guards() {
     assert!(report.skipped_externally_modified >= 1);
     assert_eq!(fs::read(&ext_file).unwrap(), b"keep");
 }
+
+#[test]
+fn w3c4_batch_keys_bare_target_journal_and_commit_readback_errors() {
+    let tmp = TempDir::new("w3c4");
+    let root = tmp.path();
+
+    // Uncovered fallback arm `_ => fs::canonicalize(path).unwrap_or_else(...)` via empty path.
+    assert_eq!(physical_rollback_key(Path::new("")), "");
+
+    // Uncovered bare filename parent fallback `.` in resolve_batch_target_readonly.
+    match resolve_batch_target_readonly("nb_w3c4_nonexistent_bare_target.md") {
+        Ok((bare_target, bare_exists)) => {
+            assert!(bare_target.ends_with("nb_w3c4_nonexistent_bare_target.md"));
+            assert!(!bare_exists);
+        }
+        Err(err) => assert!(err.contains("FS_SCOPE_DENIED"), "unexpected error: {err}"),
+    }
+
+    // Cross-platform non-NotFound inspection errors via NUL byte.
+    let nul_path = Path::new("bad\0path");
+    assert!(batch_file_exists(nul_path)
+        .expect_err("NUL batch_file_exists")
+        .contains("Failed to inspect batch target"));
+    assert!(canonicalize_existing_ancestor_readonly(nul_path)
+        .expect_err("NUL ancestor")
+        .contains("Failed to inspect ancestor"));
+
+    // create_batch_journal returns Ok(None) when target parent is empty.
+    let bare_batch = [
+        BatchWrite {
+            target: PathBuf::from("a.md"),
+            before: None,
+            after: b"a",
+        },
+        BatchWrite {
+            target: PathBuf::from("b.md"),
+            before: None,
+            after: b"b",
+        },
+    ];
+    assert!(create_batch_journal(&bare_batch)
+        .expect("empty parent returns Ok(None)")
+        .is_none());
+
+    // Pre-commit read_raw_optional error on index > 0 (f1 replaced by directory during f0 commit).
+    let pre_dir = root.join("pre_err");
+    fs::create_dir_all(&pre_dir).expect("mkdir pre_err");
+    let p0 = pre_dir.join("p0.md");
+    let p1 = pre_dir.join("p1.md");
+    let pre_files = vec![
+        (p0.to_string_lossy().into_owned(), "v0".to_string()),
+        (p1.to_string_lossy().into_owned(), "v1".to_string()),
+    ];
+    let p1_ref = p1.clone();
+    let err_pre = do_write_files_atomic_inner(&pre_files, None, move |from, to| {
+        fs::rename(from, to)?;
+        if to.file_name().is_some_and(|n| n == "p0.md") {
+            fs::create_dir_all(&p1_ref)?;
+        }
+        Ok(())
+    })
+    .expect_err("directory replacing p1 before commit must err");
+    assert!(err_pre.contains("not a regular file"), "{err_pre}");
+
+    // Post-commit read_raw_optional error (f0 replaced by directory right after rename).
+    let post_dir = root.join("post_err");
+    fs::create_dir_all(&post_dir).expect("mkdir post_err");
+    let q0 = post_dir.join("q0.md");
+    let q_files = vec![(q0.to_string_lossy().into_owned(), "vq".to_string())];
+    let q0_ref = q0.clone();
+    let err_post = do_write_files_atomic_inner(&q_files, None, move |from, to| {
+        fs::rename(from, to)?;
+        fs::remove_file(&q0_ref)?;
+        fs::create_dir_all(&q0_ref)?;
+        Ok(())
+    })
+    .expect_err("directory replacing q0 after commit must err");
+    assert!(err_post.contains("not a regular file"), "{err_post}");
+
+    // Final readback failure with NO rollback conflicts cleans up the batch journal (L816).
+    let clean_dir = root.join("clean_final");
+    fs::create_dir_all(&clean_dir).expect("mkdir clean_final");
+    let r0 = clean_dir.join("r0.md");
+    let r1 = clean_dir.join("r1.md");
+    fs::write(&r0, b"orig-r0").expect("write r0");
+    let r_files = vec![
+        (r0.to_string_lossy().into_owned(), "new-r0".to_string()),
+        (r1.to_string_lossy().into_owned(), "new-r1".to_string()),
+    ];
+    let r0_ref = r0.clone();
+    let err_clean = do_write_files_atomic_inner(&r_files, None, move |from, to| {
+        fs::rename(from, to)?;
+        if to.file_name().is_some_and(|n| n == "r1.md") {
+            // Restore r0 to `before` so final readback fails while compensation reports zero conflicts.
+            fs::write(&r0_ref, b"orig-r0")?;
+        }
+        Ok(())
+    })
+    .expect_err("final readback mismatch must err");
+    assert!(err_clean.contains("failed final readback"), "{err_clean}");
+    assert!(
+        err_clean.contains("compensated 2 committed file(s)"),
+        "{err_clean}"
+    );
+    let journal_left = fs::read_dir(&clean_dir)
+        .expect("read_dir clean_final")
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(BATCH_JOURNAL_PREFIX)
+        });
+    assert!(
+        !journal_left,
+        "journal must be removed when final rollback has no conflicts"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn w3c4_is_pid_alive_checks_external_windows_child_process() {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("cmd")
+        .args(["/C", "more"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn child");
+    let alive = is_pid_alive(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(alive, "spawned child process must report alive");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_batch_unix_non_utf8_name_and_permission_errors() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let tmp = TempDir::new("w3c4-unix");
+    let root = tmp.path();
+
+    // Non-UTF-8 filename is cleanly skipped by recover_interrupted_batch_journals.
+    let bad_name = root.join(OsString::from_vec(vec![0xff, 0xfe, b'.', b'j']));
+    fs::write(&bad_name, b"skip").expect("write non-utf8 file");
+    let rep = recover_interrupted_batch_journals(root).expect("recover skips non-utf8");
+    assert_eq!(rep.journals_processed, 0);
+
+    // Unreadable file / journal / target / read-only parent (skip cleanly when running as root).
+    let secret = root.join("secret.md");
+    fs::write(&secret, b"hidden").expect("write secret");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod 000 secret");
+    let _g_secret = ModeGuard {
+        path: secret.clone(),
+        mode: 0o644,
+    };
+    if fs::read(&secret).is_err() {
+        let err_read = read_raw_optional(&secret).expect_err("unreadable target must err");
+        assert!(
+            err_read.contains("Failed to read batch target"),
+            "{err_read}"
+        );
+
+        let err_stage = do_write_files_atomic_inner(
+            &[(secret.to_string_lossy().into_owned(), "new".to_string())],
+            None,
+            |from, to| fs::rename(from, to),
+        )
+        .expect_err("unreadable existing target must err");
+        assert!(
+            err_stage.contains("Failed to read batch target"),
+            "{err_stage}"
+        );
+
+        let j_root = root.join("j_unreadable");
+        fs::create_dir_all(&j_root).expect("mkdir j_root");
+        let bad_j = j_root.join(format!("{BATCH_JOURNAL_PREFIX}unreadable.json"));
+        fs::write(&bad_j, b"{}").expect("write bad_j");
+        fs::set_permissions(&bad_j, fs::Permissions::from_mode(0o000)).expect("chmod 000 bad_j");
+        let _g_j = ModeGuard {
+            path: bad_j,
+            mode: 0o644,
+        };
+        let err_j =
+            recover_interrupted_batch_journals(&j_root).expect_err("unreadable journal must err");
+        assert!(
+            err_j.contains("Failed to read batch recovery journal"),
+            "{err_j}"
+        );
+
+        let ro_parent = root.join("ro_parent");
+        fs::create_dir_all(&ro_parent).expect("mkdir ro_parent");
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+        let _g_ro = ModeGuard {
+            path: ro_parent.clone(),
+            mode: 0o755,
+        };
+        let mkdir_err = do_write_files_atomic_inner(
+            &[(
+                ro_parent
+                    .join("new_sub")
+                    .join("a.md")
+                    .to_string_lossy()
+                    .into_owned(),
+                "x".to_string(),
+            )],
+            None,
+            |from, to| fs::rename(from, to),
+        );
+        assert!(mkdir_err.is_err());
+
+        let stage_err = do_write_files_atomic_inner(
+            &[(
+                ro_parent.join("direct.md").to_string_lossy().into_owned(),
+                "x".to_string(),
+            )],
+            None,
+            |from, to| fs::rename(from, to),
+        );
+        assert!(stage_err.is_err());
+    }
+}

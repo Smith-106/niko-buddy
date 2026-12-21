@@ -290,3 +290,81 @@ fn crypto_cmds_reject_when_app_locked() {
         assert!(err_v2.contains("[app_lock]"), "got: {err_v2}");
     });
 }
+
+#[test]
+fn w3c4_legacy_env_device_fingerprint_fallbacks() {
+    struct EnvSnapshot(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvSnapshot {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let keys = ["COMPUTERNAME", "HOSTNAME", "USERNAME", "USER"];
+    let _snap = EnvSnapshot(keys.iter().map(|&k| (k, std::env::var_os(k))).collect());
+
+    for k in keys {
+        std::env::remove_var(k);
+    }
+    let fp_unknown = legacy_env_device_fingerprint();
+    assert_eq!(
+        fp_unknown,
+        device_fingerprint_from_parts("unknown-host", "unknown-user", std::env::consts::OS)
+    );
+
+    std::env::set_var("HOSTNAME", "w3c4-host");
+    std::env::set_var("USER", "w3c4-user");
+    let fp_fb = legacy_env_device_fingerprint();
+    assert_eq!(
+        fp_fb,
+        device_fingerprint_from_parts("w3c4-host", "w3c4-user", std::env::consts::OS)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_run_quiet_command_and_readonly_salt_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestore {
+        path: std::path::PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ =
+                std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    // L104: invalid UTF-8 stdout returns None
+    assert_eq!(
+        run_quiet_command_stdout("sh", &["-c", "printf '\\377\\376'"]),
+        None
+    );
+    // L105: empty stdout (no lines) returns None
+    assert_eq!(run_quiet_command_stdout("sh", &["-c", "true"]), None);
+
+    // L59: read-only app_data_dir causes create_restricted_file_exclusive error (non-root)
+    let base = std::env::temp_dir().join(format!("qmai-crypto-ro-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&base).unwrap();
+    let orig = std::fs::metadata(&base).unwrap().permissions().mode();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = ModeRestore {
+        path: base.clone(),
+        mode: orig,
+    };
+    if std::fs::write(base.join(".probe"), b"x").is_err() {
+        assert!(load_or_create_install_salt(&base).is_err());
+    } else {
+        let _ = std::fs::remove_file(base.join(".probe"));
+    }
+    drop(_restore);
+    let _ = std::fs::remove_dir_all(&base);
+}

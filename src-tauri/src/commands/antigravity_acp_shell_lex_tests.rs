@@ -580,3 +580,64 @@ fn depth_limits_and_sed_in_place_detection_cover_all_paths() {
         "sed -n '1p' file | grep -i x"
     ));
 }
+
+#[test]
+fn w3c4_shell_lex_remaining_branch_coverage() {
+    // Wrapper boolean flag (wrapper_opt_takes_value == false => idx += 1)
+    let (stripped, overflow) =
+        strip_wrapper_prefixes(&vec_str(&["sudo", "-n", "env", "-i", "echo", "hi"]));
+    assert!(!overflow);
+    assert_eq!(stripped, vec_str(&["echo", "hi"]));
+
+    // Interpreter payload edge cases
+    assert_eq!(
+        extract_interpreter_payload("sh", &vec_str(&["-lcfoo", "bar"])),
+        Some("bar".to_string())
+    );
+    assert_eq!(extract_interpreter_payload("sh", &vec_str(&["-c"])), None);
+    assert_eq!(
+        extract_interpreter_payload("cmd", &vec_str(&["/x", "echo"])),
+        None
+    );
+    assert_eq!(
+        extract_interpreter_payload("powershell", &vec_str(&["-Command"])),
+        None
+    );
+
+    // Empty and trailing unclosed subshells / backticks
+    assert!(extract_inline_subshells("echo $()").is_empty());
+    assert!(extract_inline_subshells("echo $(").is_empty());
+    assert!(extract_inline_subshells("echo ``").is_empty());
+    assert!(extract_inline_subshells("echo `").is_empty());
+
+    // find -exec with empty token list and benign interpreter payload
+    assert_eq!(
+        inspect_find_segment(
+            &vec_str(&[".", "-exec", ";", "-exec", "sh", "-c", "echo ok", ";"]),
+            0
+        ),
+        None
+    );
+
+    // Empty stripped segment & benign find/interpreter/subshell paths
+    assert_eq!(inspect_shell_segment(false, &[]), None);
+    assert_eq!(inspect_shell_segment(false, &vec_str(&["env"])), None);
+    assert_eq!(inspect_shell_segment(false, &vec_str(&["find", "."])), None);
+    assert_eq!(detect_destructive_shell_pattern("env"), None);
+    assert_eq!(
+        detect_destructive_shell_pattern("sh -c \"echo safe\""),
+        None
+    );
+    assert_eq!(
+        detect_destructive_shell_pattern("echo \"$(echo safe)\""),
+        None
+    );
+
+    // has_sed_in_place_signal_structured with empty wrapper, benign interpreter, and quoted $(...)
+    assert!(!has_sed_in_place_signal_structured("env"));
+    assert!(!has_sed_in_place_signal_structured("bash -c \"echo safe\""));
+    assert!(!has_sed_in_place_signal_structured("echo \"$(echo safe)\""));
+    assert!(has_sed_in_place_signal_structured(
+        "echo \"$(sed -i 's/a/b/' file)\""
+    ));
+}

@@ -258,3 +258,87 @@ fn coalescer_dyn_sink_covers_flush_window_switch_and_oversize() {
     coalescer.flush(sink_dyn);
     assert!(sink.take_events().is_empty());
 }
+
+#[test]
+fn w3c4_coalescer_content_string_type_fallback_and_inactive_epoch_branches() {
+    // Non-object params / update and missing type key fallback.
+    assert!(extract_coalesceable_text_delta(&json!({
+        "kind": "session_update",
+        "params": 42
+    }))
+    .is_none());
+    assert!(extract_coalesceable_text_delta(&json!({
+        "kind": "session_update",
+        "params": { "sessionId": "s", "update": [] }
+    }))
+    .is_none());
+    assert!(extract_coalesceable_text_delta(&json!({
+        "kind": "session_update",
+        "params": { "sessionId": "s", "update": { "content": "no-kind" } }
+    }))
+    .is_none());
+
+    // ContentString shape with legacy `type` key.
+    let (key, len) = extract_coalesceable_text_delta(&msg_str("s1", "hello"))
+        .expect("ContentString delta must be coalesceable");
+    assert_eq!(key.shape, TextDeltaShape::ContentString);
+    assert_eq!(len, 5);
+
+    // extract_delta_text_str None branches across all shapes.
+    assert_eq!(
+        extract_delta_text_str(&json!({"params": {}}), TextDeltaShape::ContentString),
+        None
+    );
+    assert_eq!(
+        extract_delta_text_str(
+            &json!({"params": {"update": {"content": {"text": 9}}}}),
+            TextDeltaShape::ContentObjectText
+        ),
+        None
+    );
+    assert_eq!(
+        extract_delta_text_str(
+            &json!({"params": {"update": {"content": {}}}}),
+            TextDeltaShape::ContentObjectText
+        ),
+        None
+    );
+    assert_eq!(
+        extract_delta_text_str(
+            &json!({"params": {"update": {}}}),
+            TextDeltaShape::ContentObjectText
+        ),
+        None
+    );
+    assert_eq!(
+        extract_delta_text_str(
+            &json!({"params": {"update": {"content": 9}}}),
+            TextDeltaShape::ContentString
+        ),
+        None
+    );
+    assert_eq!(
+        extract_delta_text_str(
+            &json!({"params": {"update": {"text": 9}}}),
+            TextDeltaShape::DirectText
+        ),
+        None
+    );
+
+    // Inactive epoch drops non-coalesceable, first chunk, and oversized chunk within window.
+    let mut coalescer = TextDeltaCoalescer::new();
+    let inactive = CaptureSink::new(false);
+    let t0 = tokio::time::Instant::now();
+    let ctrl = json!({"kind": "session_update", "params": {"sessionId": "s1", "update": {"sessionUpdate": "other"}}});
+    coalescer.push_session_update_at(ctrl, &inactive, t0);
+    coalescer.push_session_update_at(msg_str("s1", "first"), &inactive, t0);
+    assert!(inactive.take_events().is_empty());
+
+    let active = CaptureSink::new(true);
+    coalescer.push_session_update_at(msg_str("s1", "seed"), &active, t0);
+    assert_eq!(active.take_events().len(), 1);
+    active.active.store(false, Ordering::SeqCst);
+    let big = "y".repeat(TEXT_DELTA_MAX_BUFFERED_BYTES);
+    coalescer.push_session_update_at(msg_str("s1", &big), &active, t0 + Duration::from_millis(1));
+    assert!(active.take_events().is_empty());
+}

@@ -190,3 +190,149 @@ fn render_spreadsheet_sheets_dyn_reports_multiple_failures_and_escapes_pipes() {
     assert!(out.contains("FailA: err-a"), "{out}");
     assert!(out.contains("FailB: err-b"), "{out}");
 }
+
+#[test]
+fn w3c4_zip_limits_office_errors_legacy_doc_and_epub_edges() {
+    let tmp = TempDir::new("w3c4");
+    let root = tmp.path();
+
+    // 1. validate_zip_archive_limits_with_cap rejects header total_uncompressed > cap.
+    let raw = make_stored_zip(&[("a.txt", b"hello world")]);
+    let mut cur = Cursor::new(raw.as_slice());
+    let mut arc = zip::ZipArchive::new(DynReadSeek(&mut cur)).expect("zip");
+    let err_hdr = validate_zip_archive_limits_with_cap(&mut arc, "big.docx", "DOCX", 4)
+        .expect_err("header uncompressed > cap must fail");
+    assert!(err_hdr.contains("uncompressed size"), "{err_hdr}");
+
+    // 2. validate_zip_archive_headers_only rejects unsafe path entry.
+    let unsafe_zip = make_stored_zip(&[("../evil.xml", b"<x/>")]);
+    let mut cur_u = Cursor::new(unsafe_zip.as_slice());
+    let mut arc_u = zip::ZipArchive::new(DynReadSeek(&mut cur_u)).expect("zip");
+    let err_unsafe = validate_zip_archive_headers_only(&mut arc_u, "evil.epub", "EPUB")
+        .expect_err("traversal entry must fail");
+    assert!(err_unsafe.contains("unsafe entry path"), "{err_unsafe}");
+
+    // 3. extract_office_text error branches for missing, invalid xlsx/docx, missing xls, and odt.
+    let missing = root.join("nope.docx");
+    assert!(extract_office_text(&missing.to_string_lossy(), "docx").is_err());
+    let not_zip = root.join("bad.xlsx");
+    fs::write(&not_zip, b"not a zip").expect("write bad");
+    assert!(extract_office_text(&not_zip.to_string_lossy(), "xlsx").is_err());
+    assert!(extract_office_text(&not_zip.to_string_lossy(), "docx").is_err());
+    assert!(extract_office_text(&root.join("missing.xls").to_string_lossy(), "xls").is_err());
+    let odt = root.join("doc.odt");
+    fs::write(
+        &odt,
+        make_stored_zip(&[(
+            "content.xml",
+            b"<office:body><text:p>Hi ODT</text:p></office:body>",
+        )]),
+    )
+    .expect("write odt");
+    assert!(extract_office_text(&odt.to_string_lossy(), "odt").is_ok());
+
+    // 4. Legacy .doc plain text fallback, 0Table stream, garbage score, and clean helpers.
+    assert!(extract_legacy_doc_text(&root.join("missing.doc").to_string_lossy()).is_err());
+    let plain_doc = root.join("plain.doc");
+    fs::write(&plain_doc, "第一章 测试正文".as_bytes()).expect("write plain doc");
+    assert!(extract_legacy_doc_text(&plain_doc.to_string_lossy())
+        .expect("plain fallback ok")
+        .contains("第一章"));
+
+    let table_doc = root.join("table.doc");
+    {
+        let file = fs::File::create(&table_doc).expect("create doc");
+        let mut comp = cfb::CompoundFile::create(file).expect("create cfb");
+        let mut stream = comp.create_stream("0Table").expect("create 0Table");
+        stream
+            .write_all(b"Chapter one table text")
+            .expect("write stream");
+    }
+    assert!(extract_legacy_doc_text(&table_doc.to_string_lossy()).is_ok());
+
+    assert_eq!(legacy_doc_text_score(""), 0);
+    assert_eq!(clean_legacy_doc_text("a\rb\x07c\td"), "a\nb c d");
+    assert!(extract_legacy_doc_text_from_bytes(&[0x00, 0x01, 0x02]).is_err());
+
+    // 5. render_spreadsheet_sheets empty list, single sheet, and empty rows.
+    assert_eq!(
+        render_spreadsheet_sheets("empty.xlsx", &[], &mut |_| Ok(vec![])).expect("empty ok"),
+        "[Could not extract data from spreadsheet]"
+    );
+    let single = render_spreadsheet_sheets("single.xlsx", &["Only".to_string()], &mut |_| {
+        Ok(vec![vec!["A".to_string()]])
+    })
+    .expect("single ok");
+    assert!(!single.contains("## Only"), "{single}");
+    assert!(single.contains("| A |"), "{single}");
+
+    assert_eq!(
+        render_spreadsheet_sheets("blank.xlsx", &["Blank".to_string()], &mut |_| Ok(vec![]),)
+            .expect("blank ok"),
+        "[Could not extract data from spreadsheet]"
+    );
+
+    // 6. extract_epub_text missing container, missing full-path, missing OPF, empty spine, empty text.
+    let epub_no_container = root.join("no_container.epub");
+    fs::write(&epub_no_container, make_stored_zip(&[("a.txt", b"x")])).expect("write epub");
+    assert!(extract_epub_text(&epub_no_container.to_string_lossy())
+        .expect_err("missing container")
+        .contains("missing META-INF/container.xml"));
+
+    let epub_no_fullpath = root.join("no_fullpath.epub");
+    fs::write(
+        &epub_no_fullpath,
+        make_stored_zip(&[("META-INF/container.xml", b"<container/>")]),
+    )
+    .expect("write epub");
+    assert!(extract_epub_text(&epub_no_fullpath.to_string_lossy())
+        .expect_err("missing full-path")
+        .contains("no rootfile full-path"));
+
+    let epub_no_opf = root.join("no_opf.epub");
+    fs::write(
+        &epub_no_opf,
+        make_stored_zip(&[(
+            "META-INF/container.xml",
+            br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+        )]),
+    )
+    .expect("write epub");
+    assert!(extract_epub_text(&epub_no_opf.to_string_lossy())
+        .expect_err("missing opf")
+        .contains("not found"));
+
+    let epub_empty_spine = root.join("empty_spine.epub");
+    fs::write(
+        &epub_empty_spine,
+        make_stored_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            ("OEBPS/content.opf", b"<package><manifest/><spine/></package>"),
+            ("OEBPS/ch1.xhtml", b"<html><body><p>Fallback</p></body></html>"),
+        ]),
+    )
+    .expect("write epub");
+    assert!(extract_epub_text(&epub_empty_spine.to_string_lossy())
+        .expect("empty spine fallback ok")
+        .contains("Fallback"));
+
+    let epub_blank = root.join("blank.epub");
+    fs::write(
+        &epub_blank,
+        make_stored_zip(&[
+            (
+                "META-INF/container.xml",
+                br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+            ),
+            ("OEBPS/content.opf", b"<package><manifest/><spine/></package>"),
+        ]),
+    )
+    .expect("write epub");
+    assert_eq!(
+        extract_epub_text(&epub_blank.to_string_lossy()).expect("blank epub ok"),
+        "[Could not extract text from EPUB]"
+    );
+}

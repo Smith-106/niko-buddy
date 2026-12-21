@@ -608,3 +608,57 @@ async fn w3c_vectorstore_lancedb_corrupt_table_and_add_fail_paths() {
     let _ = std::fs::remove_dir_all(&corrupt_dir);
     let _ = std::fs::remove_dir_all(&v1_dir);
 }
+
+#[tokio::test]
+async fn w3c4_search_permit_batch_delete_upsert_and_idle_compaction_edges() {
+    // 1) acquire_search_permit timeout and closed semaphore paths.
+    let sem = Semaphore::new(0);
+    let timeout_err = acquire_search_permit(&sem, Duration::from_millis(15))
+        .await
+        .expect_err("saturated semaphore must timeout");
+    assert!(timeout_err.contains("timeout"), "{timeout_err}");
+    sem.close();
+    let closed_err = acquire_search_permit(&sem, Duration::from_millis(50))
+        .await
+        .expect_err("closed semaphore must fail");
+    assert!(closed_err.contains("closed"), "{closed_err}");
+
+    let dir = make_temp_project("w3c4-edges");
+    let pp = dir.to_string_lossy().into_owned();
+
+    // 2) do_vector_delete_pages_batch empty / invalid page_id / missing table.
+    let (del_empty, fail_empty) = do_vector_delete_pages_batch(&pp, &[]).await;
+    assert!(del_empty.is_empty() && fail_empty.is_empty());
+
+    let bad_pid = "bad'quote".to_string();
+    let (del_bad, fail_bad) =
+        do_vector_delete_pages_batch(&pp, std::slice::from_ref(&bad_pid)).await;
+    assert!(del_bad.is_empty());
+    assert_eq!(fail_bad, vec![bad_pid]);
+
+    let ok_pid = "missing-table-page".to_string();
+    let (del_missing, fail_missing) =
+        do_vector_delete_pages_batch(&pp, std::slice::from_ref(&ok_pid)).await;
+    assert_eq!(del_missing, vec![ok_pid]);
+    assert!(fail_missing.is_empty());
+
+    // 3) do_vector_upsert_chunks empty chunks no-op & empty embedding rejection.
+    assert!(
+        do_vector_upsert_chunks(pp.clone(), "p-empty".into(), vec![])
+            .await
+            .is_ok()
+    );
+    let emb_err = do_vector_upsert_chunks(
+        pp.clone(),
+        "p-empty-emb".into(),
+        vec![chunk_input(0, "t", vec![])],
+    )
+    .await
+    .expect_err("empty embedding must fail");
+    assert!(emb_err.contains("empty embedding"), "{emb_err}");
+
+    // 4) adaptive_idle_compaction returns Ok(None) below dirty threshold.
+    assert!(adaptive_idle_compaction(&pp).await.unwrap().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

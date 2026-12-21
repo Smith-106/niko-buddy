@@ -671,3 +671,72 @@ fn subset_ttf_and_inspect_font_cover_missing_tables_non_shrinking_and_io_errors(
     let report = inspect_or_subset_font_file(&ttf_path, &["A"]).expect("file report");
     assert!(report.subset_applied);
 }
+
+#[test]
+fn w3c4_composite_cycle_truncated_maxp_and_cff2_variants() {
+    // Shared/cyclic composite component hits `retained.insert(comp_gid) == false`.
+    let mut glyf = Vec::new();
+    let mut offs = Vec::new();
+    // GID 0: composite referencing 1 (MORE_COMPONENTS) then 1 again (final).
+    offs.push(glyf.len());
+    for v in [-1i16, 0, 0, 100, 100] {
+        glyf.extend_from_slice(&v.to_be_bytes());
+    }
+    glyf.extend_from_slice(&0x0020u16.to_be_bytes());
+    glyf.extend_from_slice(&1u16.to_be_bytes());
+    glyf.extend_from_slice(&[0u8; 2]);
+    glyf.extend_from_slice(&0x0000u16.to_be_bytes());
+    glyf.extend_from_slice(&1u16.to_be_bytes());
+    glyf.extend_from_slice(&[0u8; 2]);
+    // GID 1: simple glyph.
+    offs.push(glyf.len());
+    glyf.extend_from_slice(&simple_glyph_bytes(12, 0x33));
+    offs.push(glyf.len());
+
+    let mut retained = BTreeSet::from([0u16]);
+    expand_composite_glyphs(&glyf, &offs, &mut retained, 2).expect("shared component ok");
+    assert_eq!(retained, BTreeSet::from([0, 1]));
+
+    // Valid head + truncated maxp (<6 bytes).
+    let mut valid_head = vec![0u8; 54];
+    valid_head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    let empty_cmap = vec![0u8; 4];
+    let trunc_maxp = assemble_sfnt(
+        0x0001_0000,
+        vec![
+            (*b"head", valid_head),
+            (*b"maxp", vec![0u8; 4]),
+            (*b"cmap", empty_cmap.clone()),
+            (*b"loca", vec![0u8; 2]),
+            (*b"glyf", vec![]),
+        ],
+    );
+    assert!(subset_ttf_font_bytes(&trunc_maxp, &["A"])
+        .expect_err("truncated maxp must err")
+        .contains("head or maxp table truncated"));
+
+    // CFF2 table present even with TrueType version + glyf falls back to cff_otf telemetry.
+    let mut maxp6 = vec![0u8; 6];
+    maxp6[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp6[4..6].copy_from_slice(&2u16.to_be_bytes());
+    let cff2_font = assemble_sfnt(
+        0x0001_0000,
+        vec![
+            (*b"CFF2", vec![2, 0, 5, 0, 0]),
+            (*b"glyf", vec![]),
+            (*b"maxp", maxp6.clone()),
+            (*b"cmap", empty_cmap.clone()),
+        ],
+    );
+    let (rep_cff2, payload_cff2) =
+        inspect_or_subset_font_bytes_with_bytes(&cff2_font, &["A"]).expect("cff2 telemetry");
+    assert_eq!(rep_cff2.outline_format, "cff_otf");
+    assert!(payload_cff2.is_none());
+
+    // Missing `glyf` table with TrueType version also falls back to cff_otf telemetry.
+    let no_glyf_font = assemble_sfnt(0x0001_0000, vec![(*b"maxp", maxp6), (*b"cmap", empty_cmap)]);
+    let (rep_no_glyf, payload_no_glyf) =
+        inspect_or_subset_font_bytes_with_bytes(&no_glyf_font, &["A"]).expect("no glyf telemetry");
+    assert_eq!(rep_no_glyf.outline_format, "cff_otf");
+    assert!(payload_no_glyf.is_none());
+}

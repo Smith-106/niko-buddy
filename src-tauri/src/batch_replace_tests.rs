@@ -539,3 +539,89 @@ fn unicode_case_fold_boundary_and_partial_rollback_and_error_branches() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&blocked_root);
 }
+
+#[test]
+fn w3c4_preview_apply_and_projection_status_error_edges() {
+    let _serial = crate::agent_gate::gate_test_serial();
+    let root = temp_root("w3c4-edges");
+    seed(&root, "book/c1.md", "hello\n");
+
+    // preview missing file & empty path commit_batch_file
+    assert!(matches!(
+        batch_replace_preview(&root, &["book/missing.md".to_string()], &rule("a", "b")),
+        Err(BatchReplaceError::Io(_))
+    ));
+    assert!(commit_batch_file(Path::new(""), "x").is_err());
+
+    // apply_inner empty find & missing file
+    assert!(matches!(
+        batch_replace_apply_inner(
+            &root,
+            &["book/c1.md".to_string()],
+            &rule("", "x"),
+            GateActor::Agent,
+            &allow_all,
+            &commit_batch_file,
+        ),
+        Err(BatchReplaceError::InvalidRule(_))
+    ));
+    assert!(matches!(
+        batch_replace_apply_inner(
+            &root,
+            &["book/missing.md".to_string()],
+            &rule("a", "b"),
+            GateActor::Agent,
+            &allow_all,
+            &commit_batch_file,
+        ),
+        Err(BatchReplaceError::Io(_))
+    ));
+
+    // mark_projection_status when `.novel` is a regular file
+    let novel_blocker = temp_root("w3c4-novel-file");
+    seed(&novel_blocker, ".novel", "not-a-dir");
+    assert!(mark_projection_status(&novel_blocker, 1, 1).is_err());
+
+    #[cfg(unix)]
+    {
+        // Symlinked subdir under project_root rejected in apply_inner.
+        let sym_sub_root = temp_root("w3c4-sym-sub");
+        let real_sub = sym_sub_root.join("real-sub");
+        std::fs::create_dir_all(&real_sub).expect("mkdir real-sub");
+        std::fs::write(real_sub.join("c.md"), "hello\n").expect("write c.md");
+        std::os::unix::fs::symlink(&real_sub, sym_sub_root.join("linked-sub"))
+            .expect("symlink sub");
+        let err = batch_replace_apply_with(
+            &sym_sub_root,
+            &["linked-sub/c.md".to_string()],
+            &rule("hello", "hi"),
+            GateActor::Agent,
+            &allow_all,
+        )
+        .expect_err("symlinked subdir must fail");
+        assert!(matches!(err, BatchReplaceError::InvalidTarget(_)));
+
+        // Symlinked `.novel` rejected in apply_inner (L359) & mark_projection_status (L458).
+        seed(&sym_sub_root, "book/c1.md", "hello\n");
+        let real_novel = sym_sub_root.join("real-novel");
+        std::fs::create_dir_all(&real_novel).expect("mkdir real-novel");
+        std::os::unix::fs::symlink(&real_novel, sym_sub_root.join(".novel"))
+            .expect("symlink .novel");
+        let err_novel = batch_replace_apply_with(
+            &sym_sub_root,
+            &["book/c1.md".to_string()],
+            &rule("hello", "hi"),
+            GateActor::Agent,
+            &allow_all,
+        )
+        .expect_err("symlinked .novel must fail");
+        assert!(matches!(err_novel, BatchReplaceError::InvalidTarget(_)));
+        assert!(mark_projection_status(&sym_sub_root, 2, 1)
+            .expect_err("symlink .novel status must fail")
+            .contains("symlink"));
+        let _ = std::fs::remove_dir_all(&sym_sub_root);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&novel_blocker);
+}

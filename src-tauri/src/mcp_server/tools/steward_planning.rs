@@ -836,3 +836,7 @@ impl McpTool for PlanningUpsertCharacterStateTool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "steward_planning_w3c4_tests.rs"]
+mod w3c4_tests;

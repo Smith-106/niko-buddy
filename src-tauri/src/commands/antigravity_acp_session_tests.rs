@@ -1703,3 +1703,75 @@ async fn w3c_unix_parity_spawn_handshake_stderr_ring_and_bad_auth() {
     let _ = std::fs::remove_dir_all(&tmp);
     state.stop_sync();
 }
+
+#[tokio::test]
+async fn w3c4_missing_binary_logical_cfg_and_whitespace_stderr() {
+    let tmp = TempDirGuard::new("w3c4-sess");
+    let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let event_target = AcpEventTarget::TestSink(Arc::clone(&sink));
+    let state = AntigravityAcpState::default();
+
+    // Missing binary fails cleanly through spawn_and_initialize_slot_connection_with_bin.
+    let missing = tmp.path.join("missing-agy-w3c4");
+    let err = spawn_and_initialize_slot_connection_with_bin(
+        &event_target,
+        &state,
+        AcpRoleSlot::Writer,
+        &tmp.path,
+        false,
+        &missing,
+    )
+    .await
+    .expect_err("missing bin must fail");
+    assert!(err.contains("Failed to start official `agy acp`"), "{err}");
+
+    // Logical connect config branch in ensure_slot_connected_for_session rejects relative cwd
+    // before spawning any external agy binary.
+    state
+        .pool
+        .set_logical_connect_config(Some(LogicalConnectConfig {
+            connect_cwd: Some("relative/not-absolute".to_string()),
+            connect_parent_code_repo_warning: None,
+            http_mcp_enabled: false,
+        }));
+    let cwd_err = ensure_slot_connected_for_session(
+        &event_target,
+        &state,
+        AcpRoleSlot::Reviewer,
+        "relative/fallback",
+    )
+    .await
+    .expect_err("relative connect_cwd must fail before spawn");
+    assert!(!cwd_err.is_empty());
+
+    // Whitespace-only stderr line is ignored by spawn_slot_stderr_task without emitting events.
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "printf '   \\n\\t\\n' >&2"]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "echo. 1>&2"]);
+        c
+    };
+    cmd.stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = cmd.spawn().expect("spawn stderr stub");
+    let stderr = child.stderr.take().expect("stderr");
+    let ring: StderrRing = Arc::new(Mutex::new(VecDeque::new()));
+    let epoch = Arc::new(AtomicU64::new(1));
+    spawn_slot_stderr_task(
+        event_target.clone(),
+        stderr,
+        Arc::clone(&ring),
+        epoch,
+        1,
+        "writer".to_string(),
+    );
+    let _ = child.wait().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(sink.lock().expect("sink").is_empty());
+    assert!(ring.lock().await.is_empty());
+}

@@ -288,3 +288,41 @@ async fn w3c_reconcile_missing_cols_and_empty_remove() {
     let _ = std::fs::remove_dir_all(&empty_dir);
     let _ = std::fs::remove_dir_all(&bad_dir);
 }
+
+#[tokio::test]
+async fn w3c4_update_reconcile_pending_async_and_blocked_parent_error() {
+    let ok_dir = tmp_dir("w3c4-ok");
+    let ok_pp = ok_dir.to_string_lossy().into_owned();
+    let added = update_reconcile_pending_async(ok_pp.clone(), |entries| {
+        entries.push(ReconcilePendingEntry {
+            page_id: "p-async".into(),
+            digest: "d-async".into(),
+            ts: "2026-01-01T00:00:00Z".into(),
+        });
+        Ok(entries.len())
+    })
+    .await
+    .expect("async update ok");
+    assert_eq!(added, 1);
+
+    let err_dir = tmp_dir("w3c4-blocked");
+    let err_pp = err_dir.to_string_lossy().into_owned();
+    std::fs::write(err_dir.join(".novel"), b"blocker").unwrap();
+    let err = update_reconcile_pending_async(err_pp, |entries| {
+        entries.push(ReconcilePendingEntry {
+            page_id: "p-blk".into(),
+            digest: "d-blk".into(),
+            ts: "2026-01-01T00:00:00Z".into(),
+        });
+        Ok(())
+    })
+    .await
+    .expect_err("blocked parent must fail update_reconcile_pending_async");
+    assert!(
+        err.contains("create pending dir") || err.contains("failed"),
+        "got: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&ok_dir);
+    let _ = std::fs::remove_dir_all(&err_dir);
+}

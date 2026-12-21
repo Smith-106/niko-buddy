@@ -7,12 +7,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use tauri::AppHandle;
 use zip::ZipArchive;
 
 use super::export::{
-    emit_canon_progress_for, parse_sidecar_checksum_strict, FORMAT_VERSION, MANIFEST_ENTRY,
-    MANIFEST_KIND,
+    parse_sidecar_checksum_strict, PackProgressCb, FORMAT_VERSION, MANIFEST_ENTRY, MANIFEST_KIND,
 };
 use super::export_fs::{
     assert_no_symlink_in_ancestors, check_symlink_or_reparse_point,
@@ -148,9 +146,8 @@ pub(super) struct StagedArchive {
     pub(super) container_checksum_verified: Option<bool>,
 }
 
-pub(super) struct StageArchiveParams<'a, R: tauri::Runtime = tauri::Wry> {
-    pub(super) app: Option<&'a AppHandle<R>>,
-    pub(super) operation: &'a str,
+pub(super) struct StageArchiveParams<'a> {
+    pub(super) on_progress: Option<PackProgressCb<'a>>,
     pub(super) zip_path: &'a Path,
     pub(super) staging_root: &'a Path,
     pub(super) expected_checksum: Option<&'a str>,
@@ -158,13 +155,13 @@ pub(super) struct StageArchiveParams<'a, R: tauri::Runtime = tauri::Wry> {
     pub(super) allow_unverified_container: bool,
 }
 
-impl<R: tauri::Runtime> Clone for StageArchiveParams<'_, R> {
+impl Clone for StageArchiveParams<'_> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<R: tauri::Runtime> Copy for StageArchiveParams<'_, R> {}
+impl Copy for StageArchiveParams<'_> {}
 
 fn read_and_validate_manifest(
     archive: &mut ZipArchive<fs::File>,
@@ -215,10 +212,10 @@ fn read_and_validate_manifest(
     Ok((names, manifest))
 }
 
-fn extract_entries_to_staging<R: tauri::Runtime>(
+fn extract_entries_to_staging(
     archive: &mut ZipArchive<fs::File>,
     names: &[String],
-    params: &StageArchiveParams<'_, R>,
+    params: &StageArchiveParams<'_>,
     warnings: &mut Vec<String>,
     total_uncompressed: &mut u64,
 ) -> Result<u64, String> {
@@ -253,22 +250,17 @@ fn extract_entries_to_staging<R: tauri::Runtime>(
             .ctx_fmt(format_args!("写入暂存文件 {} 失败", target.display()))?;
         staged_files += 1;
         // ③-3：解压进度（current=已解压文件数, total=包内条目数, message=条目名）。
-        emit_canon_progress_for(
-            params.app,
-            params.operation,
-            "extract",
-            staged_files as usize,
-            names.len(),
-            name,
-        );
+        if let Some(cb) = params.on_progress {
+            cb(staged_files as usize, names.len(), name);
+        }
     }
     Ok(staged_files)
 }
 
 /// 公共前置流程：开 zip → 容器校验和 → 条目数与解压体积护栏 → 读 manifest →
 /// 全量解压到 staging → 内容层摘要复核。任何一层不过即 Err（restore / verify 共用）。
-pub(super) fn stage_verified_archive<R: tauri::Runtime>(
-    params: &StageArchiveParams<'_, R>,
+pub(super) fn stage_verified_archive(
+    params: &StageArchiveParams<'_>,
     warnings: &mut Vec<String>,
     container_verified_out: &mut Option<bool>,
 ) -> Result<StagedArchive, String> {

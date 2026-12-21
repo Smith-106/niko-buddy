@@ -45,6 +45,40 @@ fn w3c3_windows_batch_program_metachar_and_missing_npm_dir() {
     assert!(find_cli_command_uncached(&missing, &[format!("{missing}.cmd")]).is_err());
 }
 
+#[cfg(windows)]
+#[test]
+fn w3c4_windows_find_cli_command_uncached_falls_back_to_appdata_npm() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = std::env::temp_dir().join(format!(
+        "nb-cli-res-w3c4-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let npm_dir = dir.join("npm");
+    std::fs::create_dir_all(&npm_dir).expect("mkdir npm");
+    let unique = format!("niko-w3c4-fallback-{}", uuid::Uuid::new_v4().simple());
+    let shim = npm_dir.join(format!("{unique}.cmd"));
+    std::fs::write(&shim, "@echo off\r\n").expect("write shim");
+
+    struct RestoreAppData(Option<std::ffi::OsString>);
+    impl Drop for RestoreAppData {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(v) => std::env::set_var("APPDATA", v),
+                None => std::env::remove_var("APPDATA"),
+            }
+        }
+    }
+    let _restore = RestoreAppData(std::env::var_os("APPDATA"));
+    std::env::set_var("APPDATA", &dir);
+
+    let resolved = find_cli_command_uncached(&unique, &[format!("{unique}.cmd")])
+        .expect("fallback finds shim in APPDATA/npm");
+    assert_eq!(resolved, shim);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn w3c3_unix_login_shell_path_and_find_cli_command_uncached() {

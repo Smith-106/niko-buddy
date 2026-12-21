@@ -146,3 +146,86 @@ fn w3c3_webdav_bounded_chunk_overflow_xml_edge_cases_and_base64() {
     assert_eq!(base64_encode(b"foo"), "Zm9v");
     assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
 }
+
+#[test]
+fn w3c4_webdav_client_cache_eviction_and_target_http_matrix() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    struct CacheCleanup(Vec<WebDavPinnedClientKey>);
+    impl Drop for CacheCleanup {
+        fn drop(&mut self) {
+            let mut guard = lock_recover(webdav_client_cache());
+            for key in self.0.drain(..) {
+                guard.remove(&key);
+            }
+        }
+    }
+
+    let mut cleanup = CacheCleanup(Vec::new());
+    let base_client = build_sync_http_client(None).expect("build client");
+    for idx in 0..=(WEBDAV_PINNED_CLIENT_MAX_ENTRIES + 1) {
+        let key = WebDavPinnedClientKey {
+            host: format!("w3c4-cache-{idx}.example.invalid"),
+            port: 443,
+            proxy_signature: WEBDAV_PROXY_SIGNATURE,
+            resolved_addrs: vec![],
+        };
+        store_cached_webdav_client(key.clone(), base_client.clone());
+        cleanup.0.push(key);
+    }
+    let last_key = cleanup.0.last().expect("last key").clone();
+    assert!(get_cached_webdav_client(&last_key).is_some());
+    evict_cached_webdav_client(&None);
+    evict_cached_webdav_client(&Some(last_key.clone()));
+    assert!(get_cached_webdav_client(&last_key).is_none());
+
+    // url_for empty root vs non-empty root
+    let t_root = WebDavTarget::new("https://dav.example.com/", "", "nb:webdav:a");
+    assert_eq!(t_root.url_for("/a/b"), "https://dav.example.com/a/b");
+    let t_sub = WebDavTarget::new("https://dav.example.com", "/pfx/", "nb:webdav:a");
+    assert_eq!(t_sub.url_for("a/b"), "https://dav.example.com/pfx/a/b");
+
+    // encode_authorization edges
+    assert_eq!(
+        encode_authorization("user:pass").unwrap(),
+        format!("Basic {}", base64_encode(b"user:pass"))
+    );
+    assert_eq!(encode_authorization("Bearer tok").unwrap(), "Bearer tok");
+    assert!(encode_authorization("Bearer   ").is_err());
+    assert!(encode_authorization("plain-invalid").is_err());
+
+    tauri::async_runtime::block_on(async {
+        let xml = b"<?xml version=\"1.0\"?><!-- c --><d:multistatus><d:response><d:href>/a/1</d:href></d:response><d:response/></d:multistatus>";
+        let u_list_ok = spawn_raw_once(
+            [
+                format!(
+                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    xml.len()
+                )
+                .into_bytes(),
+                xml.to_vec(),
+            ]
+            .concat(),
+        );
+        let t_ok = WebDavTarget::new(&u_list_ok, "", "nb:webdav:a")
+            .allow_loopback_for_test()
+            .with_test_auth("Basic dTpw");
+        assert_eq!(t_ok.list("").await.unwrap(), vec!["/a/1"]);
+
+        let u_get_ok = spawn_raw_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_vec(),
+        );
+        let t_get = WebDavTarget::new(&u_get_ok, "", "nb:webdav:a")
+            .allow_loopback_for_test()
+            .with_test_auth("Basic dTpw");
+        assert_eq!(t_get.get("m/rev-1/manifest.json").await.unwrap(), b"hi");
+
+        let u_put_ok = spawn_raw_once(
+            b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let t_put = WebDavTarget::new(&u_put_ok, "", "nb:webdav:a")
+            .allow_loopback_for_test()
+            .with_test_auth("Basic dTpw");
+        assert!(t_put.put("m/rev-1/blocks/a", b"ok").await.is_ok());
+        assert!(t_put.put("../escape", b"no").await.is_err());
+    });
+}

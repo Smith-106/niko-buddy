@@ -131,3 +131,60 @@ fn w3c3_upsert_and_delete_propagate_trigger_abort_errors() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn w3c4_title_nested_db_text_id_delete_non_md_and_token_cap() {
+    // 1) extract_markdown_title skips empty heading and falls back to file stem.
+    assert_eq!(
+        extract_markdown_title("QM/notes/fallback.md", "#   \n# Real Title\nbody"),
+        "Real Title"
+    );
+    assert_eq!(
+        extract_markdown_title("QM/notes/fallback.md", "#   \nplain body"),
+        "fallback"
+    );
+
+    // 2) init_write_connection creates nested parent directory.
+    let base = make_temp_dir("nested_init");
+    let nested_db = base.join("a/b/c/wiki-fts.sqlite");
+    let conn = init_write_connection(&nested_db).expect("init nested db");
+    drop(conn);
+    assert!(nested_db.is_file());
+
+    // 3) TEXT id in wiki_docs triggers row.get(0)? type error in delete_doc_in_tx.
+    let mem = Connection::open_in_memory().expect("open mem");
+    mem.execute_batch(
+        "CREATE TABLE wiki_docs (id TEXT, rel_path TEXT, title TEXT, content TEXT);
+         CREATE TABLE wiki_docs_tokens (rowid_id INTEGER PRIMARY KEY, title_tokens TEXT, content_tokens TEXT);
+         INSERT INTO wiki_docs VALUES ('not-an-int', 'bad.md', 't', 'c');",
+    )
+    .expect("seed text id");
+    let err = delete_doc_in_tx(&mem, "bad.md").expect_err("text id must fail");
+    assert!(err.contains("查询待删除文档失败"), "{err}");
+
+    // 4) collect_wiki_markdown_files ignores non-.md files (and symlinks on unix).
+    let wiki_root = base.join("QM");
+    fs::create_dir_all(&wiki_root).unwrap();
+    fs::write(wiki_root.join("keep.md"), "# Keep").unwrap();
+    fs::write(wiki_root.join("ignore.txt"), "skip").unwrap();
+    #[cfg(unix)]
+    {
+        let target = base.join("outside.md");
+        fs::write(&target, "# Out").unwrap();
+        let _ = std::os::unix::fs::symlink(&target, wiki_root.join("sym.md"));
+    }
+    let collected = collect_wiki_markdown_files(&wiki_root);
+    assert_eq!(collected.files.len(), 1);
+    assert_eq!(collected.files[0].0, "keep.md");
+
+    // 5) build_quoted_fts_queries caps distinct tokens at MAX_QUERY_TOKENS.
+    let many_tokens = (0..30)
+        .map(|i| format!("tok{i:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (and_expr, or_expr) = build_quoted_fts_queries(&many_tokens);
+    assert_eq!(and_expr.split_whitespace().count(), MAX_QUERY_TOKENS);
+    assert!(or_expr.is_some());
+
+    let _ = fs::remove_dir_all(&base);
+}

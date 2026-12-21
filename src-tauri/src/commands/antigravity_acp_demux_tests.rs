@@ -1438,6 +1438,7 @@ async fn w3b_demux_sink_disconnected_epoch_and_disconnect_target_edges() {
         None,
     );
     *arch_c.conn.lock().await = Some(stale_conn);
+    clear_slot_session_route_cache(&arch_c.conn);
     assert!(sink.resolve_slot_for_session(None).await.is_none());
     sink.update_config_options(None, vec![json!({"id": "ignored"})])
         .await;

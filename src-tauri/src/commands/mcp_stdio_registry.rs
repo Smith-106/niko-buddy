@@ -451,9 +451,11 @@ pub(super) async fn register_mcp_stdio_with_confirm(
     options: McpStdioSpawnOptions,
     confirm: &mut ConfirmRegisterFn<'_>,
 ) -> Result<McpStdioRegisteredEntry, String> {
-    let prepared = tokio::task::spawn_blocking(move || prepare_mcp_registration(&options))
-        .await
-        .ctx_sep("MCP 登记前置校验任务失败", "：")??;
+    let prepared =
+        crate::panic_guard::run_guarded_blocking("mcp_stdio_register_prepare", move || {
+            prepare_mcp_registration(&options)
+        })
+        .await?;
     if !confirm(&prepared).await {
         return Err("MCP_STDIO_REGISTER_DECLINED: 用户取消了 MCP 子进程登记授权".to_string());
     }
@@ -467,9 +469,10 @@ pub(super) async fn register_mcp_stdio_with_confirm(
         registered_at: chrono::Utc::now().to_rfc3339(),
     };
     let registry_path_owned = registry_path.to_path_buf();
-    tokio::task::spawn_blocking(move || upsert_registry_entry(&registry_path_owned, entry))
-        .await
-        .ctx_sep("MCP 登记写入任务失败", "：")?
+    crate::panic_guard::run_guarded_blocking("mcp_stdio_register_upsert", move || {
+        upsert_registry_entry(&registry_path_owned, entry)
+    })
+    .await
 }
 
 struct OptionsUnregisterMatcher {

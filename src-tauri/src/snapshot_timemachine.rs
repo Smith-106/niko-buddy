@@ -582,6 +582,41 @@ fn write_unique_file_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     res
 }
 
+fn format_restore_abort_error(
+    target: &Path,
+    reason: &str,
+    rollback_failures: &[String],
+    elapsed_ms: u128,
+) -> String {
+    if rollback_failures.is_empty() {
+        log::warn!(
+            "[snapshot_timemachine] restore aborted at {} (rolled back cleanly in {}ms): {}",
+            target.display(),
+            elapsed_ms,
+            reason
+        );
+        format!(
+            "restore aborted at {}: {} (rolled back)",
+            target.to_string_lossy(),
+            reason
+        )
+    } else {
+        log::error!(
+            "[snapshot_timemachine] restore aborted at {} with partial rollback failure ({} backups preserved): {}; rollback_errors={:?}",
+            target.display(),
+            rollback_failures.len(),
+            reason,
+            rollback_failures
+        );
+        format!(
+            "restore aborted at {}: {} (partial rollback failed: {}; .bak preserved)",
+            target.to_string_lossy(),
+            reason,
+            rollback_failures.join("; ")
+        )
+    }
+}
+
 /// 原子恢复：持有 `FILE_MUTATION_LOCK`（T4 → T5），仅消费后端签发挑战时按 `GateActor::User` 放行，
 /// 未命中 challenge 绝不伪造 `GateActor::User`，改以 `GateActor::Agent` 过确认门；
 /// 落盘采用同目录唯一临时文件 + `sync_all` + `fs::rename`，任一失败即逆序还原。
@@ -648,31 +683,11 @@ fn do_restore_atomic(
             tracker.apply_target(&canonical_root, source, target, pid, &SNAP_TMP_SEQ)
         {
             let rollback_failures = tracker.rollback();
-            if rollback_failures.is_empty() {
-                log::warn!(
-                    "[snapshot_timemachine] restore aborted at {} (rolled back cleanly in {}ms): {}",
-                    target.display(),
-                    started.elapsed().as_millis(),
-                    reason
-                );
-                return Err(format!(
-                    "restore aborted at {}: {} (rolled back)",
-                    target.to_string_lossy(),
-                    reason
-                ));
-            }
-            log::error!(
-                "[snapshot_timemachine] restore aborted at {} with partial rollback failure ({} backups preserved): {}; rollback_errors={:?}",
-                target.display(),
-                rollback_failures.len(),
-                reason,
-                rollback_failures
-            );
-            return Err(format!(
-                "restore aborted at {}: {} (partial rollback failed: {}; .bak preserved)",
-                target.to_string_lossy(),
-                reason,
-                rollback_failures.join("; ")
+            return Err(format_restore_abort_error(
+                target,
+                &reason,
+                &rollback_failures,
+                started.elapsed().as_millis(),
             ));
         }
     }
@@ -853,10 +868,12 @@ impl AtomicRestoreTracker {
 /// 回滚后强制复验：复用既有 canon 校验命令，不新建任何历史存储。
 pub async fn verify_after_restore(root: &Path) -> CanonVerifyOutcome {
     let root_buf = root.to_path_buf();
-    let zip = tokio::task::spawn_blocking(move || latest_canon_export(&root_buf))
-        .await
-        .ok()
-        .flatten();
+    let zip = crate::panic_guard::run_guarded_blocking("snapshot_latest_canon_export", move || {
+        Ok(latest_canon_export(&root_buf))
+    })
+    .await
+    .ok()
+    .flatten();
     let Some(zip) = zip else {
         return CanonVerifyOutcome {
             verified: false,

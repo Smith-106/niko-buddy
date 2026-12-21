@@ -579,3 +579,47 @@ fn antigravity_config_edge_cases_cover_shape_guards_empty_file_and_profile_parsi
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn w3c4_antigravity_config_enotdir_invalid_utf8_and_header_err() {
+    let home = new_temp_home("w3c4-extra");
+    let tokens = sample_tokens("w3c4_tok_123456");
+
+    // 1) Regular file as parent triggers ENOTDIR on Unix (L172 & L259).
+    let file_parent = home.join("file-parent");
+    std::fs::write(&file_parent, b"x").expect("write file parent");
+    let under_file = file_parent.join("mcp_config.json");
+    let _ = sync_existing_mcp_config_token(&home, &under_file, 45871, &tokens);
+    let _ = read_existing_config_or_empty(&under_file);
+
+    // 2) Invalid UTF-8 bytes fail read_to_string cross-platform (L248).
+    let bad_utf8 = home.join("bad_utf8.json");
+    std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).expect("write bad utf8");
+    assert!(read_existing_config_or_empty(&bad_utf8).is_err());
+
+    // 3) resolve_existing_entry_profile propagates extract_profile_from_headers Err (L344).
+    assert!(resolve_existing_entry_profile(
+        "niko-buddy",
+        &json!({ "headers": { "X-Niko-Profile": "invalid-role" } })
+    )
+    .is_err());
+
+    // 4) Symlinked parent directory rejected before write (L41/L43).
+    #[cfg(unix)]
+    {
+        let real_dir = home.join("real-cfg-dir");
+        std::fs::create_dir_all(&real_dir).expect("mkdir real");
+        let sym_dir = home.join("sym-cfg-dir");
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).expect("symlink dir");
+        assert!(write_antigravity_mcp_config_to_path(
+            &home,
+            &sym_dir.join("mcp_config.json"),
+            45871,
+            session::ToolProfile::Reviewer,
+            &tokens,
+        )
+        .is_err());
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}

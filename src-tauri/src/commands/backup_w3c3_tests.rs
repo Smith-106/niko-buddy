@@ -476,3 +476,118 @@ fn w3c3_unix_symlink_guards_in_backup_helpers() {
         assert!(check_import_zip_present(&inner_proj.join("a.zip")).is_err());
     }
 }
+
+#[test]
+fn w3c4_restore_app_state_via_store_propagates_acl_error_and_extract_corrupt_lfh() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let dir = DirGuard::new("w3c4-acl-lfh");
+
+    // L170: restrict_file_to_current_user fails when passed app_state_path does not exist
+    let (app, _win) = crate::tauri_test_harness::build_mock_app(|b| {
+        b.plugin(tauri_plugin_store::Builder::new().build())
+    });
+    let missing_state = dir.0.join("missing-app-state.json");
+    let err_acl = restore_app_state_via_store(
+        app.handle(),
+        &serde_json::json!({"theme": "light"}),
+        &missing_state,
+    )
+    .expect_err("missing app_state_path must fail ACL restriction");
+    assert!(!err_acl.is_empty());
+
+    // L329: valid zip with corrupted local file header signature triggers by_name non-FileNotFound Err
+    let zip_path = dir.0.join("bad_lfh.zip");
+    {
+        let f = fs::File::create(&zip_path).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts =
+            zip::write::SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        zw.start_file("ok.txt", opts).unwrap();
+        zw.write_all(b"payload").unwrap();
+        zw.finish().unwrap();
+    }
+    let mut raw = fs::read(&zip_path).unwrap();
+    raw[..4].copy_from_slice(b"XXXX");
+    fs::write(&zip_path, &raw).unwrap();
+    let mut ar = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).expect("CD intact");
+    let err_by_name = extract_file_from_zip(&mut ar, "ok.txt", 1024)
+        .expect_err("corrupt local header must fail by_name");
+    assert!(err_by_name.contains("访问 zip 内文件"), "{err_by_name}");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_backup_walk_error_fifo_skip_and_enotdir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let _reset = ResetBackupCancel;
+    BACKUP_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = DirGuard::new("w3c4-unix-walk");
+
+    // L359: assert_path_chain_has_no_symlink hits ENOTDIR on regular_file/child (even as root)
+    let reg_file = dir.0.join("reg_file");
+    fs::write(&reg_file, b"x").unwrap();
+    let err_chain = assert_path_chain_has_no_symlink(&reg_file.join("child"), "测试")
+        .expect_err("ENOTDIR in path chain must fail");
+    assert!(err_chain.contains("无法检查测试路径"), "{err_chain}");
+
+    // L238-239: unreadable subdir during WalkDir yields depth=1 Err (non-root only)
+    let walk_base = dir.0.join("walk_base");
+    let locked_sub = walk_base.join("locked");
+    fs::create_dir_all(&locked_sub).unwrap();
+    let orig = fs::metadata(&locked_sub).unwrap().permissions().mode();
+    fs::set_permissions(&locked_sub, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestoreMode(locked_sub.clone(), orig);
+    if fs::read_dir(&locked_sub).is_err() {
+        let mut cur = Cursor::new(Vec::new());
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cur));
+        let err_walk = add_dir_to_zip_with_hashes(
+            &mut zw,
+            &walk_base,
+            "p",
+            &mut 0usize,
+            &mut 0u64,
+            &mut Vec::new(),
+            &AtomicBool::new(false),
+            &mut BTreeMap::new(),
+        )
+        .expect_err("unreadable subdir must abort walk");
+        assert!(err_walk.contains("备份遍历失败"), "{err_walk}");
+    }
+
+    // L291: FIFO entry exercises false branch of `else if entry.file_type().is_file()`
+    let fifo_base = dir.0.join("fifo_base");
+    fs::create_dir_all(&fifo_base).unwrap();
+    let fifo_path = fifo_base.join("pipe");
+    let mkfifo_ok = std::process::Command::new("mkfifo")
+        .arg(&fifo_path)
+        .status()
+        .is_ok_and(|s| s.success());
+    if mkfifo_ok {
+        let mut cur = Cursor::new(Vec::new());
+        let mut zw = ZipWriter::new(DynWriteSeek(&mut cur));
+        let mut count = 0usize;
+        add_dir_to_zip_with_hashes(
+            &mut zw,
+            &fifo_base,
+            "p",
+            &mut count,
+            &mut 0u64,
+            &mut Vec::new(),
+            &AtomicBool::new(false),
+            &mut BTreeMap::new(),
+        )
+        .expect("FIFO entry should be ignored without error");
+        assert_eq!(count, 0);
+        let _ = zw.finish();
+    }
+}

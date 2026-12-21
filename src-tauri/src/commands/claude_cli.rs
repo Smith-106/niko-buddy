@@ -431,7 +431,7 @@ async fn do_claude_cli_spawn_with_binary_dyn(
     // 将工作目录创建、gate 授权、临时 MCP/schema 文件写入与 shim 解析合并为单次 spawn_blocking。
     let claude_for_blocking = claude.clone();
     let (working_dir, launch_config, mut cmd, input_mode) =
-        tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded_blocking("claude_cli_prepare_launch", move || {
             let working_dir = resolve_claude_cli_working_dir()?;
             let cli_target = claude_gate_target(
                 &model,
@@ -465,8 +465,7 @@ async fn do_claude_cli_spawn_with_binary_dyn(
             configure_piped_isolated_cmd(&mut cmd);
             Ok::<_, String>((working_dir, launch_config, cmd, input_mode))
         })
-        .await
-        .ctx("Failed to prepare claude CLI launch")??;
+        .await?;
 
     let debug_spec = ClaudeLaunchDebugSpec {
         claude: claude.as_path(),

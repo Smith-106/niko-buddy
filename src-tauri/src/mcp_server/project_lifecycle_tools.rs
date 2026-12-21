@@ -307,11 +307,15 @@ async fn execute_open_or_switch_with(
     ensure_ready()?;
 
     let path_for_blocking = canonical_project_path.clone();
-    let project = tokio::task::spawn_blocking(move || {
+    let op_label = if mode == "open" {
+        "project.open"
+    } else {
+        "project.switch"
+    };
+    let project = crate::panic_guard::run_guarded_blocking(op_label, move || {
         open_project_with_optional_app(app_handle.as_ref(), &path_for_blocking)
     })
     .await
-    .tool_internal_fmt(format_args!("project.{mode} 后台任务执行失败"))?
     .map_err(map_project_command_error)?;
 
     let bridge_data = activate(StateQuery::new("project-activate").with_params(json!({

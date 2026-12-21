@@ -236,3 +236,210 @@ fn w3c3_unix_symlink_guards_in_installed_bundle() {
         "{err_dir}"
     );
 }
+
+#[test]
+fn w3c4_paths_overlap_handles_empty_root_segments() {
+    assert!(paths_overlap(Path::new("/"), Path::new("/")));
+    assert!(!paths_overlap(Path::new("/"), Path::new("relative/path")));
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_ancestor_receipt_and_unreadable_bundle_paths() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c4-unix");
+    let root = dir.0.clone();
+
+    // L83: assert_no_symlink_in_path_ancestors rejects symlink dir
+    let real_dir = root.join("real");
+    fs::create_dir_all(&real_dir).unwrap();
+    let sym_dir = root.join("sym");
+    symlink(&real_dir, &sym_dir).unwrap();
+    let err_sym =
+        assert_no_symlink_in_path_ancestors(&sym_dir).expect_err("symlink ancestor must fail");
+    assert!(err_sym.contains("symlink or reparse point"), "{err_sym}");
+
+    // L100: assert_no_symlink_in_path_ancestors hits ENOTDIR on regular_file/child (even as root)
+    let reg_file = root.join("reg_file");
+    fs::write(&reg_file, b"x").unwrap();
+    let err_enotdir = assert_no_symlink_in_path_ancestors(&reg_file.join("child"))
+        .expect_err("ENOTDIR must fail");
+    assert!(
+        err_enotdir.to_ascii_lowercase().contains("not a directory")
+            || err_enotdir.contains("failed to inspect path"),
+        "{err_enotdir}"
+    );
+
+    // L373: read_verified_review_receipt rejects symlink receipt
+    let pkg_sym_rcpt = root.join("pkg_sym_rcpt");
+    let m1 = seed_bundle(&pkg_sym_rcpt, "sr", "1.0.0");
+    let fake_rcpt = root.join("fake_rcpt.json");
+    fs::write(&fake_rcpt, b"{}").unwrap();
+    symlink(
+        &fake_rcpt,
+        pkg_sym_rcpt.join(SKILL_BUNDLE_REVIEW_RECEIPT_FILE),
+    )
+    .unwrap();
+    let err_rcpt_sym =
+        read_verified_review_receipt(&pkg_sym_rcpt, &m1.id, &m1.version, &m1.content_hash, "0")
+            .expect_err("symlink receipt must fail");
+    assert!(
+        err_rcpt_sym.contains("symlink review receipt rejected"),
+        "{err_rcpt_sym}"
+    );
+
+    // L366: symlink_metadata error on receipt inside mode 000 bundle dir (non-root)
+    let pkg_dir_000 = root.join("pkg_dir_000");
+    fs::create_dir_all(&pkg_dir_000).unwrap();
+    let orig = fs::metadata(&pkg_dir_000).unwrap().permissions().mode();
+    fs::set_permissions(&pkg_dir_000, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = ModeRestore {
+        path: pkg_dir_000.clone(),
+        mode: orig,
+    };
+    if fs::symlink_metadata(pkg_dir_000.join(SKILL_BUNDLE_REVIEW_RECEIPT_FILE)).is_err() {
+        let err_insp = read_verified_review_receipt(&pkg_dir_000, "x", "1", "h", "s")
+            .expect_err("inaccessible receipt dir must fail");
+        assert!(
+            err_insp.contains("failed to inspect review receipt"),
+            "{err_insp}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_unreadable_bundle_files_manifest_receipt_and_signature() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestore {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c4-unix-ro");
+    let root = dir.0.clone();
+
+    // L200: WalkDir error on unreadable subdir inside installed bundle (non-root)
+    {
+        let pkg = root.join("pkg_walk_err");
+        seed_bundle(&pkg, "wk", "1.0.0");
+        let sub = pkg.join("skills/wk/sub");
+        fs::create_dir_all(&sub).unwrap();
+        let orig = fs::metadata(&sub).unwrap().permissions().mode();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = ModeRestore {
+            path: sub.clone(),
+            mode: orig,
+        };
+        if fs::read_dir(&sub).is_err() {
+            let err_walk = collect_non_symlink_bundle_files(&pkg)
+                .expect_err("unreadable subdir must fail walk");
+            assert!(
+                err_walk.contains("walk installed bundle failed"),
+                "{err_walk}"
+            );
+        }
+    }
+
+    // L274: declared skill file unreadable during verify_declared_bundle_files (non-root)
+    {
+        let pkg = root.join("pkg_file_ro");
+        seed_bundle(&pkg, "fr", "1.0.0");
+        let skill_file = pkg.join("skills/fr/skill.md");
+        let orig = fs::metadata(&skill_file).unwrap().permissions().mode();
+        fs::set_permissions(&skill_file, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = ModeRestore {
+            path: skill_file.clone(),
+            mode: orig,
+        };
+        if fs::read(&skill_file).is_err() {
+            let err_read = match verify_installed_bundle_dir(&pkg) {
+                Err(e) => e,
+                Ok(_) => panic!("unreadable declared file must fail"),
+            };
+            assert!(
+                err_read.contains("read 'skills/fr/skill.md' failed"),
+                "{err_read}"
+            );
+        }
+    }
+
+    // L308 & L434: unreadable manifest.json hits read_and_validate_manifest & fallback (non-root)
+    {
+        let pkg = root.join("pkg_manifest_ro");
+        seed_bundle(&pkg, "mr", "1.0.0");
+        let mpath = pkg.join(SKILL_BUNDLE_MANIFEST_FILE);
+        let orig = fs::metadata(&mpath).unwrap().permissions().mode();
+        fs::set_permissions(&mpath, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = ModeRestore {
+            path: mpath.clone(),
+            mode: orig,
+        };
+        if fs::read(&mpath).is_err() {
+            let err_m =
+                read_and_validate_manifest(&pkg).expect_err("unreadable manifest must fail");
+            assert!(err_m.contains("read manifest.json failed"), "{err_m}");
+            let fb = read_fallback_manifest_metadata(&pkg, "fallback-id", "2.0.0");
+            assert_eq!(fb.0, "fallback-id");
+            assert_eq!(fb.2, "2.0.0");
+            assert!(fb.4.is_empty());
+        }
+    }
+
+    // L389: unreadable review receipt file (non-root)
+    {
+        let pkg = root.join("pkg_rcpt_ro");
+        let m = seed_bundle(&pkg, "rr", "1.0.0");
+        let rcpt = pkg.join(SKILL_BUNDLE_REVIEW_RECEIPT_FILE);
+        fs::write(&rcpt, b"{}").unwrap();
+        let orig = fs::metadata(&rcpt).unwrap().permissions().mode();
+        fs::set_permissions(&rcpt, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = ModeRestore {
+            path: rcpt.clone(),
+            mode: orig,
+        };
+        if fs::read(&rcpt).is_err() {
+            let err_r = read_verified_review_receipt(&pkg, &m.id, &m.version, &m.content_hash, "0")
+                .expect_err("unreadable receipt must fail");
+            assert!(err_r.contains("read review receipt failed"), "{err_r}");
+        }
+    }
+
+    // L470-471: unreadable signature.json in evaluate_installed_signature (non-root)
+    {
+        let pkg = root.join("pkg_sig_ro");
+        let m = seed_bundle(&pkg, "sg", "1.0.0");
+        let sig_path = pkg.join(SKILL_BUNDLE_SIGNATURE_FILE);
+        fs::write(&sig_path, b"{}").unwrap();
+        let orig = fs::metadata(&sig_path).unwrap().permissions().mode();
+        fs::set_permissions(&sig_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let _restore = ModeRestore {
+            path: sig_path.clone(),
+            mode: orig,
+        };
+        if fs::read(&sig_path).is_err() {
+            let outcome = evaluate_installed_signature(&pkg, &m, "sha", &[]);
+            assert!(!outcome.publisher_verified);
+            assert_eq!(outcome.signature_status, "invalid");
+        }
+    }
+}

@@ -923,19 +923,21 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
     }
     let check_cwd = cwd_path.to_path_buf();
     let trimmed_cwd_for_err = trimmed_cwd.clone();
-    let parent_code_repo_warning = tokio::task::spawn_blocking(move || {
-        let meta = std::fs::metadata(&check_cwd).ctx_fmt(format_args!(
-            "Invalid session workspace directory (cannot access `{trimmed_cwd_for_err}`)"
-        ))?;
-        if !meta.is_dir() {
-            return Err(format!(
-                "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd_for_err}"
-            ));
-        }
-        Ok::<Option<String>, String>(detect_parent_code_repo_warning(&check_cwd))
-    })
-    .await
-    .ctx("Invalid session workspace directory (validation task error)")??;
+    let parent_code_repo_warning = crate::panic_guard::run_guarded_blocking(
+        "antigravity_acp_load_session_cwd",
+        move || {
+            let meta = std::fs::metadata(&check_cwd).ctx_fmt(format_args!(
+                "Invalid session workspace directory (cannot access `{trimmed_cwd_for_err}`)"
+            ))?;
+            if !meta.is_dir() {
+                return Err(format!(
+                    "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd_for_err}"
+                ));
+            }
+            Ok::<Option<String>, String>(detect_parent_code_repo_warning(&check_cwd))
+        },
+    )
+    .await?;
 
     let prepared = prepare_slot_session_reset(
         container,

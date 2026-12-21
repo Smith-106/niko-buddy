@@ -101,9 +101,10 @@ async fn find_proxy_launcher() -> Result<(std::path::PathBuf, Vec<String>), Stri
     .await
     .ok();
     let npx = find_cli_command("npx", &["npx.cmd", "npx.exe"]).await.ok();
-    tokio::task::spawn_blocking(move || choose_proxy_launcher(path_bin, npx))
-        .await
-        .ctx("Failed to resolve cursor-api-proxy launcher")?
+    crate::panic_guard::run_guarded_blocking("cursor_proxy_choose_launcher", move || {
+        choose_proxy_launcher(path_bin, npx)
+    })
+    .await
 }
 
 /// The pinned version, i.e. the part of [`CURSOR_PROXY_NPX_SPEC`] after `@`.
@@ -711,13 +712,13 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
     let (launcher, extra_args) = find_proxy_launcher().await?;
     let path_env = child_path_env().await;
     // 将同步工作区目录创建与本地 shell rc / auth.json 读取移入 blocking 线程池。
-    let (workspace, auth_env) = tokio::task::spawn_blocking(|| {
-        let workspace = ensure_cli_workspace_dir()?;
-        let auth_env = resolve_cursor_auth_env_blocking();
-        Ok::<_, String>((workspace, auth_env))
-    })
-    .await
-    .ctx("Failed to prepare cursor-api-proxy environment")??;
+    let (workspace, auth_env) =
+        crate::panic_guard::run_guarded_blocking("cursor_proxy_prepare_env", || {
+            let workspace = ensure_cli_workspace_dir()?;
+            let auth_env = resolve_cursor_auth_env_blocking();
+            Ok::<_, String>((workspace, auth_env))
+        })
+        .await?;
 
     spawn_proxy_process_with_launcher(launcher, extra_args, port, workspace, auth_env, path_env)
         .await

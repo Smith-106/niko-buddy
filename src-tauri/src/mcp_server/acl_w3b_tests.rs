@@ -102,6 +102,26 @@ fn w3b_acl_unix_sets_mode_0600_and_handles_existing_dir() {
 
     // Open restricted file fails under a non-existent directory
     assert!(open_new_restricted_file(&dir.0.join("missing/file")).is_err());
+
+    // Read-only directory triggers open_new_restricted_file failure in exclusive & atomic writes (L22/L57).
+    let ro_dir = dir.0.join("ro");
+    std::fs::create_dir_all(&ro_dir).unwrap();
+    let orig_mode = std::fs::metadata(&ro_dir).unwrap().permissions().mode();
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+    let _restore = RestoreMode(ro_dir.clone(), orig_mode);
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = ro_dir.join("probe.tmp");
+    if std::fs::write(&probe, b"p").is_err() {
+        assert!(create_restricted_file_exclusive(&ro_dir.join("a.secret"), b"x").is_err());
+        assert!(write_restricted_file_atomic(&ro_dir.join("b.json"), b"{}").is_err());
+    } else {
+        let _ = std::fs::remove_file(&probe);
+    }
 }
 
 #[cfg(windows)]

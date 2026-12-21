@@ -54,8 +54,6 @@ use super::antigravity_acp_types::{
     PendingPermissionMap, AUTHENTICATE_TIMEOUT_SECS, SESSION_OP_TIMEOUT_SECS,
 };
 use crate::err_ctx::OptionCtxExt;
-#[cfg(not(test))]
-use crate::err_ctx::ResultCtxExt;
 use crate::mcp_server::McpServerHandle;
 
 // Re-export crate-internal & runtime surface so internal callers (`lib.rs`,
@@ -125,21 +123,23 @@ async fn resolve_validated_connect_cwd(cwd: Option<String>) -> Result<PathBuf, S
     #[cfg(not(test))]
     {
         let cwd_owned = cwd;
-        tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
-            if let Some(trimmed_cwd) = cwd_owned
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                crate::fs_scope::assert_path(
-                    Path::new(trimmed_cwd),
-                    crate::fs_scope::Access::Read,
-                )?;
-            }
-            resolve_spawn_cwd(cwd_owned.as_deref())
-        })
+        crate::panic_guard::run_guarded_blocking(
+            "antigravity_acp_validate_connect_cwd",
+            move || -> Result<PathBuf, String> {
+                if let Some(trimmed_cwd) = cwd_owned
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    crate::fs_scope::assert_path(
+                        Path::new(trimmed_cwd),
+                        crate::fs_scope::Access::Read,
+                    )?;
+                }
+                resolve_spawn_cwd(cwd_owned.as_deref())
+            },
+        )
         .await
-        .ctx("Failed to validate ACP connect cwd")?
     }
 }
 
@@ -317,13 +317,15 @@ async fn prepare_new_session_request(
         #[cfg(not(test))]
         {
             let cwd_owned = cwd;
-            tokio::task::spawn_blocking(move || -> Result<(String, Option<String>), String> {
-                let trimmed_cwd = validate_session_workspace_cwd(&cwd_owned)?;
-                let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
-                Ok((trimmed_cwd, warning))
-            })
-            .await
-            .ctx("Failed to validate ACP session workspace")??
+            crate::panic_guard::run_guarded_blocking(
+                "antigravity_acp_validate_session_workspace",
+                move || -> Result<(String, Option<String>), String> {
+                    let trimmed_cwd = validate_session_workspace_cwd(&cwd_owned)?;
+                    let warning = proto_detect_parent_code_repo_warning(Path::new(&trimmed_cwd));
+                    Ok((trimmed_cwd, warning))
+                },
+            )
+            .await?
         }
     };
 
@@ -359,9 +361,11 @@ async fn prepare_load_session_request(
         #[cfg(not(test))]
         {
             let cwd_owned = cwd;
-            tokio::task::spawn_blocking(move || validate_session_workspace_cwd(&cwd_owned))
-                .await
-                .ctx("Failed to validate ACP session workspace")??
+            crate::panic_guard::run_guarded_blocking(
+                "antigravity_acp_validate_load_session_workspace",
+                move || validate_session_workspace_cwd(&cwd_owned),
+            )
+            .await?
         }
     };
 

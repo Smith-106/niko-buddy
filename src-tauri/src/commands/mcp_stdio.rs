@@ -606,7 +606,8 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
     notification_sink: Option<mpsc::UnboundedSender<String>>,
 ) -> Result<u32, String> {
     let registry_path_owned = registry_path.to_path_buf();
-    let (launch_spec, normalized_cwd, options_env) = tokio::task::spawn_blocking(move || {
+    let (launch_spec, normalized_cwd, options_env) =
+        run_guarded_blocking("mcp_stdio_spawn_validate", move || {
         let args = options.args.unwrap_or_default();
         let (command, raw_cwd) =
             validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
@@ -658,8 +659,7 @@ async fn spawn_mcp_stdio_process_with_registry_and_emitter(
         let launch_spec = resolved_launch?;
         Ok::<_, String>((launch_spec, normalized_cwd, options.env))
     })
-    .await
-    .ctx_sep("MCP 启动前置校验任务失败", "：")??;
+    .await?;
     let cwd = normalized_cwd.as_deref();
 
     let active_children = reap_exited_children(state).await;

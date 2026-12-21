@@ -4,7 +4,7 @@
 use std::io::Write;
 
 use sha2::{Digest, Sha256};
-use zip::ZipWriter;
+use zip::{ZipArchive, ZipWriter};
 
 use super::*;
 
@@ -67,8 +67,7 @@ fn w3c2_read_sanitize_and_stage_archive_error_paths() {
     let mut verified = None;
     let err = stage_verified_archive(
         &StageArchiveParams {
-            app: None::<&AppHandle>,
-            operation: "canon_verify",
+            on_progress: None,
             zip_path: &zip_path,
             staging_root: &base.join("st2"),
             expected_checksum: Some(&hex),
@@ -114,8 +113,7 @@ fn w3c2_read_sanitize_and_stage_archive_error_paths() {
     let hex2 = stream_file_sha256(&zip_mismatch).unwrap();
     let err2 = stage_verified_archive(
         &StageArchiveParams {
-            app: None::<&AppHandle>,
-            operation: "canon_verify",
+            on_progress: None,
             zip_path: &zip_mismatch,
             staging_root: &base.join("st3"),
             expected_checksum: Some(&hex2),
@@ -218,4 +216,151 @@ fn w3c2_unix_symlink_ancestor_aborts_build_and_validate_replace_plan() {
     assert!(err.contains("备份回退路径"), "{err}");
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn w3c4_extract_and_phase1_swap_error_paths() {
+    let base = w3c4_restore_dir("extract-swap");
+
+    // 1) extract_entries_to_staging: create_dir_all(parent) error when parent is a regular file.
+    let zip_nested = base.join("nested.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&zip_nested).unwrap());
+        let opts = super::super::export_fs::base_opts();
+        zw.start_file("status/a/b.json", opts).unwrap();
+        zw.write_all(br#"{"ok":1}"#).unwrap();
+        zw.finish().unwrap();
+    }
+    let st_parent_file = base.join("st-parent-file");
+    fs::create_dir_all(st_parent_file.join("status")).unwrap();
+    fs::write(st_parent_file.join("status/a"), b"blocker").unwrap();
+    let params1 = StageArchiveParams {
+        on_progress: None,
+        zip_path: &zip_nested,
+        staging_root: &st_parent_file,
+        expected_checksum: None,
+        passphrase: None,
+        allow_unverified_container: true,
+    };
+    let mut archive1 = ZipArchive::new(fs::File::open(&zip_nested).unwrap()).unwrap();
+    let names1 = vec!["status/a/b.json".to_string()];
+    let mut warnings = Vec::new();
+    let mut total = 0u64;
+    let err_mkdir =
+        extract_entries_to_staging(&mut archive1, &names1, &params1, &mut warnings, &mut total)
+            .unwrap_err();
+    assert!(err_mkdir.contains("创建目录"), "{err_mkdir}");
+
+    // 2) extract_entries_to_staging: fs::write error when target path is an existing directory.
+    let zip_flat = base.join("flat.zip");
+    {
+        let mut zw = ZipWriter::new(fs::File::create(&zip_flat).unwrap());
+        let opts = super::super::export_fs::base_opts();
+        zw.start_file("status/status.json", opts).unwrap();
+        zw.write_all(br#"{"ok":1}"#).unwrap();
+        zw.finish().unwrap();
+    }
+    let st_target_dir = base.join("st-target-dir");
+    fs::create_dir_all(st_target_dir.join("status/status.json")).unwrap();
+    let params2 = StageArchiveParams {
+        zip_path: &zip_flat,
+        staging_root: &st_target_dir,
+        ..params1
+    };
+    let mut archive2 = ZipArchive::new(fs::File::open(&zip_flat).unwrap()).unwrap();
+    let names2 = vec!["status/status.json".to_string()];
+    let err_write =
+        extract_entries_to_staging(&mut archive2, &names2, &params2, &mut warnings, &mut total)
+            .unwrap_err();
+    assert!(err_write.contains("写入暂存文件"), "{err_write}");
+
+    // 3) execute_phase1_swaps_with_probe: create_dir_all(parent) fails when parent is regular file.
+    let file_parent = base.join("cur-parent-file");
+    fs::write(&file_parent, b"blocker").unwrap();
+    let plan_mkdir = vec![(
+        RestoreComponentKind::Status,
+        base.join("staged"),
+        file_parent.join("status.json"),
+        base.join("aside"),
+    )];
+    let (swapped_m, err_m, rb_m) =
+        execute_phase1_swaps_with_probe(plan_mkdir, &mut warnings, &mut |_, _| Ok(()), &mut |_| {
+            Ok(false)
+        });
+    assert!(swapped_m.is_empty());
+    assert!(rb_m.is_empty());
+    assert!(err_m.unwrap().contains("创建目标父目录"));
+
+    // 4) execute_phase1_swaps_with_probe: double failure (staged->current and aside->current).
+    let cur_dir = base.join("cur-dir");
+    fs::create_dir_all(&cur_dir).unwrap();
+    let cur = cur_dir.join("status.json");
+    let staged = base.join("staged2");
+    let aside = base.join("aside2");
+    let plan_rb = vec![(
+        RestoreComponentKind::Status,
+        staged.clone(),
+        cur.clone(),
+        aside.clone(),
+    )];
+    let (swapped_r, err_r, rb_r) = execute_phase1_swaps_with_probe(
+        plan_rb,
+        &mut warnings,
+        &mut |from, to| {
+            if from == cur && to == aside {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("injected rename failure"))
+            }
+        },
+        &mut |_| Ok(true),
+    );
+    assert!(swapped_r.is_empty());
+    assert!(err_r.unwrap().contains("就位新"));
+    assert_eq!(rb_r.len(), 1);
+    assert!(rb_r[0].contains("恢复"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+fn w3c4_restore_dir(tag: &str) -> PathBuf {
+    w3c2_restore_dir(tag)
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_read_and_sanitize_error_paths() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let base = w3c4_restore_dir("unix-san");
+    // Reading a directory as a strict JSON entry hits read_to_end EISDIR.
+    let dir_entry = base.join("as-dir.json");
+    std::fs::create_dir_all(&dir_entry).unwrap();
+    assert!(crate::canon::export_restore::read_and_sanitize_canon_entry(
+        "status/status.json",
+        &dir_entry
+    )
+    .is_err());
+
+    // Read-only staged JSON triggers sanitize_staged_canon_files write error (skip if root).
+    let staging = base.join("staging");
+    let st_file = staging.join("status/status.json");
+    std::fs::create_dir_all(st_file.parent().unwrap()).unwrap();
+    std::fs::write(&st_file, br#"{"ok":1}"#).unwrap();
+    let orig_mode = std::fs::metadata(&st_file).unwrap().permissions().mode();
+    let _guard = RestoreMode(st_file.clone(), orig_mode);
+    std::fs::set_permissions(&st_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::write(&st_file, br#"{"ok":1}"#).is_err() {
+        let err = crate::canon::export_restore::sanitize_staged_canon_files(&staging).unwrap_err();
+        assert!(err.contains("写入脱敏暂存文件"), "{err}");
+    }
+    drop(_guard);
+    let _ = std::fs::remove_dir_all(&base);
 }

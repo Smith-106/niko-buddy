@@ -465,3 +465,96 @@ async fn async_tauri_commands_mark_load_delete_roundtrip_and_errors() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w3c4_resolve_safe_exemplars_path_rejects_empty_and_nul() {
+    assert_eq!(
+        resolve_safe_exemplars_path("   ").unwrap_err(),
+        "empty path"
+    );
+    assert_eq!(resolve_safe_exemplars_path("").unwrap_err(), "empty path");
+    assert!(resolve_safe_exemplars_path("bad\0path").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_unix_symlink_and_readonly_dir_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreModes(Vec<(PathBuf, u32)>);
+    impl Drop for RestoreModes {
+        fn drop(&mut self) {
+            for (path, mode) in self.0.iter().rev() {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(*mode));
+            }
+        }
+    }
+
+    let base = tmp_project_dir("w3c4-unix");
+    let mark = MarkStyleExemplarInput {
+        chapter_id: "ch-1".to_string(),
+        text: "sample".to_string(),
+        mark_type: "style".to_string(),
+        note: None,
+    };
+
+    // 1) Symlink .novel dir rejected across mark/load/delete.
+    let sym_dir_proj = base.join("sym_dir_proj");
+    let outside_dir = base.join("outside_dir");
+    fs::create_dir_all(&sym_dir_proj).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    std::os::unix::fs::symlink(&outside_dir, sym_dir_proj.join(".novel")).unwrap();
+    let p1 = sym_dir_proj.to_str().unwrap();
+    assert!(do_mark_style_exemplar(p1, &mark).is_err());
+    assert!(do_load_style_exemplars(p1).is_err());
+    assert!(do_delete_style_exemplar(p1, "id").is_err());
+
+    // 2) Symlink style-exemplars.json rejected across mark/load/delete.
+    let sym_file_proj = base.join("sym_file_proj");
+    fs::create_dir_all(sym_file_proj.join(".novel")).unwrap();
+    let outside_file = base.join("outside.json");
+    fs::write(&outside_file, "[]").unwrap();
+    std::os::unix::fs::symlink(
+        &outside_file,
+        sym_file_proj.join(".novel/style-exemplars.json"),
+    )
+    .unwrap();
+    let p2 = sym_file_proj.to_str().unwrap();
+    assert!(do_mark_style_exemplar(p2, &mark).is_err());
+    assert!(do_load_style_exemplars(p2).is_err());
+    assert!(do_delete_style_exemplar(p2, "id").is_err());
+
+    // 3) Readonly project root fails create_dir_all; readonly .novel fails atomic writes.
+    let ro_proj = base.join("ro_proj");
+    fs::create_dir_all(&ro_proj).unwrap();
+    let ro_mode = fs::metadata(&ro_proj).unwrap().permissions().mode();
+    let mut restore = RestoreModes(vec![(ro_proj.clone(), ro_mode)]);
+    fs::set_permissions(&ro_proj, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = ro_proj.join("probe.tmp");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        drop(restore);
+        let _ = fs::remove_dir_all(&base);
+        return;
+    }
+    assert!(do_mark_style_exemplar(ro_proj.to_str().unwrap(), &mark)
+        .unwrap_err()
+        .contains("Failed to create .novel dir"));
+
+    // Now test readonly .novel dir with valid seeded file.
+    let novel_ro = base.join("novel_ro");
+    let novel_dir = novel_ro.join(".novel");
+    fs::create_dir_all(&novel_dir).unwrap();
+    do_mark_style_exemplar(novel_ro.to_str().unwrap(), &mark).expect("seed exemplar");
+    let id = do_load_style_exemplars(novel_ro.to_str().unwrap()).unwrap()[0]
+        .exemplar_id
+        .clone();
+    let novel_mode = fs::metadata(&novel_dir).unwrap().permissions().mode();
+    restore.0.push((novel_dir.clone(), novel_mode));
+    fs::set_permissions(&novel_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(do_mark_style_exemplar(novel_ro.to_str().unwrap(), &mark).is_err());
+    assert!(do_delete_style_exemplar(novel_ro.to_str().unwrap(), &id).is_err());
+
+    drop(restore);
+    let _ = fs::remove_dir_all(&base);
+}

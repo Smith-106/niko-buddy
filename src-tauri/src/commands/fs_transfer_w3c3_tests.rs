@@ -347,3 +347,112 @@ fn fs_transfer_unix_symlinks_and_unreadable_entries() {
     }
     let _ = fs::set_permissions(&secret, fs::Permissions::from_mode(0o644));
 }
+
+#[test]
+fn w3c4_transfer_inspect_errors_and_bare_root_dest() {
+    let tmp = TempDir::new("w3c4-errors");
+    let root = tmp.path();
+    let src = root.join("src.md");
+    fs::write(&src, "payload").expect("write src");
+
+    // Cross-platform non-NotFound inspection errors via NUL byte (InvalidInput).
+    let nul_path = Path::new("bad\0path");
+    let err_chk = check_target_not_symlink_or_reparse(nul_path, "inspect")
+        .expect_err("NUL path must fail inspect");
+    assert!(err_chk.contains("Failed to inspect"), "{err_chk}");
+
+    let err_res = resolve_copy_dest_path(nul_path).expect_err("NUL path must fail resolve");
+    assert!(
+        err_res.contains("Failed to inspect copy destination"),
+        "{err_res}"
+    );
+
+    let err_ver = verify_rollback_target_removed(nul_path).expect_err("NUL path must fail verify");
+    assert!(err_ver.contains("Could not verify removal of"), "{err_ver}");
+
+    // commit_exclusive_staged_dyn Unsupported fallback with non-NotFound inspect error.
+    let mut staged =
+        StagedBytes::prepare_from_reader(&root.join("stage.md"), std::io::Cursor::new(b"x"), None)
+            .expect("stage");
+    let mut link_unsup = |_: &Path, _: &Path| Err(std::io::Error::from(ErrorKind::Unsupported));
+    let err_fb = commit_exclusive_staged_dyn(&mut staged, nul_path, &mut link_unsup)
+        .expect_err("NUL dest in unsupported fallback must err");
+    assert!(
+        err_fb.contains("Failed to inspect copy destination"),
+        "{err_fb}"
+    );
+
+    // Root path without file_name is rejected in both overwrite and exclusive modes
+    // (by fs_scope's default-deny before/or by the defensive no-file-name / write-authority check).
+    let fs_root = if cfg!(windows) { "C:/" } else { "/" };
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err_ow = do_copy_file(&src.to_string_lossy(), fs_root, false)
+            .expect_err("root destination must fail");
+        assert!(
+            err_ow.contains("no file name")
+                || err_ow.contains("Write authority")
+                || err_ow.contains("FS_SCOPE_DENIED"),
+            "{err_ow}"
+        );
+        let err_ex = do_copy_file(&src.to_string_lossy(), fs_root, true)
+            .expect_err("exclusive root destination must fail");
+        assert!(
+            err_ex.contains("no file name")
+                || err_ex.contains("Write authority")
+                || err_ex.contains("FS_SCOPE_DENIED"),
+            "{err_ex}"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_transfer_unix_readonly_dest_dir_and_copy_file_enotdir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct DirModeRestore {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for DirModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let tmp = TempDir::new("w3c4-unix");
+    let root = tmp.path();
+    let src = root.join("src.md");
+    fs::write(&src, "hello").expect("write src");
+
+    // Regular file parent triggers ENOTDIR inspection error in exclusive copy.
+    let blocker = root.join("blocker.txt");
+    fs::write(&blocker, "not-dir").expect("write blocker");
+    let err_enotdir = do_copy_file(
+        &src.to_string_lossy(),
+        &blocker.join("child.md").to_string_lossy(),
+        true,
+    )
+    .expect_err("ENOTDIR exclusive copy must err");
+    assert!(
+        err_enotdir.contains("Failed to inspect copy destination")
+            || err_enotdir.contains("不是目录")
+            || err_enotdir.to_ascii_lowercase().contains("not a directory")
+            || err_enotdir.contains("Failed to create temp file"),
+        "{err_enotdir}"
+    );
+
+    // Read-only destination dir fails StagedBytes::prepare_from_reader in both modes (skip as root).
+    let ro_dir = root.join("ro_dest");
+    fs::create_dir_all(&ro_dir).expect("mkdir ro_dest");
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _restore = DirModeRestore {
+        path: ro_dir.clone(),
+        mode: 0o755,
+    };
+    if fs::File::create(ro_dir.join("probe")).is_err() {
+        let dest = ro_dir.join("out.md");
+        assert!(do_copy_file(&src.to_string_lossy(), &dest.to_string_lossy(), true).is_err());
+        assert!(do_copy_file(&src.to_string_lossy(), &dest.to_string_lossy(), false).is_err());
+    }
+}

@@ -915,3 +915,76 @@ fn w3b_reference_pack_decode_meta_and_validation_edge_paths() {
         }
     });
 }
+
+#[test]
+fn w3c4_pack_meta_blob_key_corrupt_open_and_unix_symlinks() {
+    struct LocalTmp(PathBuf);
+    impl Drop for LocalTmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "nb-refpack-w3c4-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _tmp = LocalTmp(dir.clone());
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // 1) BLOB key in pack_meta is skipped without failing inspect_pack_sync.
+        let blob_key_pack = dir.join("blob_key.sqlite");
+        {
+            let c = Connection::open(&blob_key_pack).unwrap();
+            c.execute_batch(
+                "CREATE TABLE pack_meta(key BLOB, value TEXT);
+                 INSERT INTO pack_meta VALUES (X'FF', 'ignored');
+                 CREATE TABLE wiki_pages(id TEXT, collection TEXT, title TEXT, body TEXT, is_draft INTEGER);
+                 CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(title, body);",
+            )
+            .unwrap();
+        }
+        let inspected = inspect_pack_sync(blob_key_pack.to_str().unwrap()).expect("inspect ok");
+        assert_eq!(inspected.pack_id, "unknown");
+
+        // 2) Corrupt non-SQLite bytes fail cleanly in open_readonly_pack / verify_pack_schema.
+        let corrupt = dir.join("corrupt.sqlite");
+        std::fs::write(&corrupt, b"not a sqlite database file").unwrap();
+        let err = open_readonly_pack(&corrupt).unwrap_err();
+        assert!(
+            err.contains("REFERENCE_PACK_OPEN_FAILED")
+                || err.contains("REFERENCE_PACK_PRAGMA_FAILED")
+                || err.contains("REFERENCE_PACK_SCHEMA_CHECK_FAILED"),
+            "got: {err}"
+        );
+
+        // 3) Unix symlink file and symlink ancestor directory are rejected.
+        #[cfg(unix)]
+        {
+            let link_file = dir.join("link.sqlite");
+            std::os::unix::fs::symlink(&blob_key_pack, &link_file).expect("symlink file");
+            let e_file = validate_pack_file(link_file.to_str().unwrap()).unwrap_err();
+            assert!(
+                e_file.contains("REFERENCE_PACK_SYMLINK_DENIED")
+                    || e_file.to_ascii_lowercase().contains("symlink")
+                    || e_file.contains("符号链接"),
+                "got: {e_file}"
+            );
+
+            let real_dir = dir.join("real_dir");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            let inside = real_dir.join("p.sqlite");
+            std::fs::copy(&blob_key_pack, &inside).unwrap();
+            let sym_dir = dir.join("sym_dir");
+            std::os::unix::fs::symlink(&real_dir, &sym_dir).expect("symlink dir");
+            let e_dir = validate_pack_file(sym_dir.join("p.sqlite").to_str().unwrap()).unwrap_err();
+            assert!(
+                e_dir.to_ascii_lowercase().contains("symlink")
+                    || e_dir.contains("符号链接")
+                    || e_dir.contains("REFERENCE_PACK_"),
+                "got: {e_dir}"
+            );
+        }
+    });
+}

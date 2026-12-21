@@ -267,3 +267,194 @@ async fn w3c3_vectors_delete_purge_upsert_and_recall_error_paths() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c4_backfill_edge_temporal_error_and_nan_distance_skip() {
+    let dir = w3c3_bf_project("edge-nan");
+    let pp = dir.to_string_lossy().to_string();
+    let store = crate::canon::store::CanonStore::open(&pp).await.unwrap();
+
+    // 1) Edge row with valid_at > invalid_at passes JSON parse but fails edges_batch validation.
+    let mut bad_edge = CanonEdge::new("ed-bad-time", "e1", "e2", "rel", EdgeKind::WorldFact);
+    bad_edge.valid_at = Some(10);
+    bad_edge.invalid_at = Some(2);
+    let bad_edge_json = serde_json::to_string(&bad_edge).unwrap();
+    let bad_edge_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+            Field::new("fts_text", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["ed-bad-time"])),
+            Arc::new(StringArray::from(vec![bad_edge_json])),
+            Arc::new(StringArray::from(vec![Option::<&str>::None])),
+        ],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_EDGES, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_EDGES, vec![bad_edge_batch])
+        .execute()
+        .await
+        .unwrap();
+    let report = backfill_null_fts_text(&pp)
+        .await
+        .expect("edges_batch accepts parsed edge rows");
+    assert_eq!(report.edges_backfilled, 1);
+
+    // 2) NaN f16 vector in canon_vectors yields non-finite _distance -> warn + skip.
+    let nan_vals = Arc::new(Float16Array::from(vec![f16::NAN, f16::NAN]));
+    let nan_list = Arc::new(
+        FixedSizeListArray::try_new(
+            Arc::new(Field::new("item", DataType::Float16, true)),
+            2,
+            nan_vals,
+            None,
+        )
+        .unwrap(),
+    );
+    let nan_batch = RecordBatch::try_new(
+        canon_vectors_schema(2),
+        vec![
+            Arc::new(StringArray::from(vec!["e-nan"])),
+            Arc::new(StringArray::from(vec!["character"])),
+            Arc::new(StringArray::from(vec!["虚"])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![Some(1)])),
+            Arc::new(Int32Array::from(vec![None])),
+            Arc::new(BooleanArray::from(vec![Some(false)])),
+            nan_list,
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_VECTORS, vec![nan_batch])
+        .execute()
+        .await
+        .unwrap();
+    let hits = recall_canon_vectors(&pp, &[1.0, 0.0], None, None, 5)
+        .await
+        .unwrap();
+    assert!(hits.is_empty(), "non-finite distance row must be skipped");
+
+    crate::canon::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c4_unix_readonly_table_errors_in_backfill_and_vectors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(Vec<(std::path::PathBuf, u32)>);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            for (p, m) in self.0.iter().rev() {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(*m));
+            }
+        }
+    }
+
+    let dir = w3c3_bf_project("unix-ro");
+    let pp = dir.to_string_lossy().to_string();
+    let store = crate::canon::store::CanonStore::open(&pp).await.unwrap();
+
+    // Seed one NULL fts_text entity row so backfill attempts delete+add on canon_entities.
+    let ent = CanonEntity::new("e-ro", "character", "林渊", 1);
+    let ent_json = serde_json::to_string(&ent).unwrap();
+    let ent_batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("data", DataType::Utf8, false),
+            Field::new("fts_text", DataType::Utf8, true),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["e-ro"])),
+            Arc::new(StringArray::from(vec![ent_json])),
+            Arc::new(StringArray::from(vec![Option::<&str>::None])),
+        ],
+    )
+    .unwrap();
+    store
+        .db
+        .drop_table(CANON_TABLE_ENTITIES, &[])
+        .await
+        .unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_ENTITIES, vec![ent_batch])
+        .execute()
+        .await
+        .unwrap();
+
+    let db_root = std::path::PathBuf::from(crate::canon::store_state::db_path(&pp));
+    let ent_dir = db_root.join(format!("{CANON_TABLE_ENTITIES}.lance"));
+    if !ent_dir.is_dir() {
+        crate::canon::store::invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    let mut saved = vec![(
+        ent_dir.clone(),
+        std::fs::metadata(&ent_dir).unwrap().permissions().mode(),
+    )];
+    let mut subdirs = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&ent_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                saved.push((
+                    p.clone(),
+                    std::fs::metadata(&p).unwrap().permissions().mode(),
+                ));
+                subdirs.push(p);
+            }
+        }
+    }
+    let _guard = RestorePerms(saved);
+    for p in &subdirs {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    std::fs::set_permissions(&ent_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe_dir = ent_dir.join("_versions");
+    let probe_target = if probe_dir.is_dir() {
+        &probe_dir
+    } else {
+        &ent_dir
+    };
+    let probe = probe_target.join(".w3c4_probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        drop(_guard);
+        crate::canon::store::invalidate_canon_store_cache(&pp);
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+
+    assert!(backfill_null_fts_text(&pp).await.is_err());
+
+    drop(_guard);
+
+    // Also test read-only db_root failing create_canon_vectors_table (L847).
+    let root_mode = std::fs::metadata(&db_root).unwrap().permissions().mode();
+    let _root_guard = RestorePerms(vec![(db_root.clone(), root_mode)]);
+    std::fs::set_permissions(&db_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let root_probe = db_root.join(".w3c4_root_probe");
+    if std::fs::write(&root_probe, b"x").is_err() {
+        assert!(
+            upsert_canon_vectors(&pp, std::slice::from_ref(&w3c3_vec_row("e1")))
+                .await
+                .is_err()
+        );
+    } else {
+        let _ = std::fs::remove_file(&root_probe);
+    }
+    drop(_root_guard);
+
+    crate::canon::store::invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}

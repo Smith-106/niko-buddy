@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Niko Buddy Contributors
 
 use super::*;
+use crate::canon::store::invalidate_canon_store_cache;
 use crate::canon::types::EdgeKind;
+use arrow_schema::{DataType, Field, Schema};
+use std::sync::Arc;
 
 #[test]
 fn cache_invalidate_evicts_oldest_epoch_and_tracks_watermark() {
@@ -379,6 +382,46 @@ async fn w3c3_meta_missing_key_column_and_edge_schema_error_paths() {
             .await
             .is_err()
     );
+
+    invalidate_canon_store_cache(&pp);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn w3c4_load_manifest_and_pre_migrate_missing_value_col_return_empty() {
+    let dir = std::env::temp_dir().join(format!(
+        "nb-w3c4-helpers-noval-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pp = dir.to_string_lossy().to_string();
+    let store = CanonStore::open(&pp).await.expect("open store");
+
+    let no_val_meta = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![Field::new("key", DataType::Utf8, false)])),
+        vec![Arc::new(StringArray::from(vec![
+            META_KEY_SCHEMA,
+            META_KEY_LANCE_PRE,
+        ]))],
+    )
+    .unwrap();
+    store.db.drop_table(CANON_TABLE_META, &[]).await.unwrap();
+    store
+        .db
+        .create_table(CANON_TABLE_META, vec![no_val_meta])
+        .execute()
+        .await
+        .unwrap();
+
+    assert!(CanonStore::load_manifest(&store.db)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(CanonStore::load_lance_pre_migrate(&store.db)
+        .await
+        .unwrap()
+        .is_empty());
 
     invalidate_canon_store_cache(&pp);
     let _ = std::fs::remove_dir_all(&dir);

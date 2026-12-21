@@ -899,7 +899,7 @@ async fn do_antigravity_subagent_run_inner(
     let tw_arc = input.trusted_workspaces.clone();
     let active_root_owned = input.active_project_root.map(Path::to_path_buf);
     let effective_cwd = run_cancellable(
-        tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded_blocking("resolve_subagent_cwd", move || {
             resolve_subagent_cwd(
                 ws_path_owned.as_deref(),
                 tw_arc.as_deref(),
@@ -908,8 +908,7 @@ async fn do_antigravity_subagent_run_inner(
         }),
         registration.as_mut(),
     )
-    .await?
-    .ctx("resolve_subagent_cwd blocking task join error")??;
+    .await??;
     if let Some(reg) = registration.as_ref().filter(|r| r.is_cancelled()) {
         return Err(cancelled_error(Some(&reg.run_id)));
     }
@@ -1002,11 +1001,10 @@ pub async fn antigravity_subagent_run(
         crate::app_lock::require_unlocked_async().await?;
         let ws_for_scope = workspace_path.clone();
         let tw_for_scope = Arc::clone(trusted_workspaces.inner());
-        tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded_blocking("assert_subagent_workspace_fs_scope", move || {
             assert_subagent_workspace_fs_scope(ws_for_scope.as_deref(), tw_for_scope.as_ref())
         })
-        .await
-        .ctx("assert_subagent_workspace_fs_scope blocking task join error")??;
+        .await?;
         let active_root = active_gate_project_root();
         do_antigravity_subagent_run(AntigravitySubagentRunInput {
             task,

@@ -137,3 +137,67 @@ fn w3b2c_scan_skips_symlink_or_junction_subdir() {
         let _ = fs::remove_file(&link);
     }
 }
+
+#[test]
+fn w3c4_detailed_rejects_non_dir_knowledge_and_symlink_paths() {
+    let tmp = TempDirGuard::new("w3c4-nondir");
+    let proj_str = tmp.path.to_string_lossy().into_owned();
+    fs::write(tmp.path.join(KNOWLEDGE_DIR), b"not-a-dir").expect("write QM file");
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = do_find_related_wiki_pages_detailed(&proj_str, "ref.pdf")
+            .expect_err("non-dir knowledge dir must fail");
+        assert!(err.contains("not a directory"), "{err}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c4_detailed_unix_symlink_project_wiki_and_unreadable_root() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c4-unix");
+    let real_proj = tmp.path.join("real_proj");
+    fs::create_dir_all(&real_proj).expect("mkdir real_proj");
+    let sym_proj = tmp.path.join("sym_proj");
+    symlink(&real_proj, &sym_proj).expect("symlink proj");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        assert!(
+            do_find_related_wiki_pages_detailed(&sym_proj.to_string_lossy(), "ref.pdf").is_err()
+        );
+
+        // Symlinked QM dir inside real project is rejected by assert_safe_fs_path(&wiki_dir).
+        let outside = tmp.path.join("outside_qm");
+        fs::create_dir_all(&outside).expect("mkdir outside_qm");
+        let qm_link = real_proj.join(KNOWLEDGE_DIR);
+        symlink(&outside, &qm_link).expect("symlink QM");
+        assert!(
+            do_find_related_wiki_pages_detailed(&real_proj.to_string_lossy(), "ref.pdf").is_err()
+        );
+        let _ = fs::remove_file(&qm_link);
+
+        // Unreadable QM dir propagates root read error (skip if running as root).
+        let qm_dir = real_proj.join(KNOWLEDGE_DIR);
+        fs::create_dir_all(&qm_dir).expect("mkdir QM");
+        fs::set_permissions(&qm_dir, fs::Permissions::from_mode(0o000)).expect("chmod 000 QM");
+        let _guard = ModeGuard {
+            path: qm_dir.clone(),
+            mode: 0o755,
+        };
+        if fs::read_dir(&qm_dir).is_err() {
+            let err = do_find_related_wiki_pages_detailed(&real_proj.to_string_lossy(), "ref.pdf")
+                .expect_err("unreadable QM dir must err");
+            assert!(err.contains("Failed to read knowledge directory"), "{err}");
+        }
+    });
+}

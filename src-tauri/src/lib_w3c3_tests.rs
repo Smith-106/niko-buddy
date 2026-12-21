@@ -162,3 +162,36 @@ fn w3c3_dispatch_run_event_and_non_lifecycle_event_handling() {
     });
     assert!(!focused, "MainEventsCleared must not trigger focus hook");
 }
+
+#[test]
+fn w3c4_extracted_startup_and_reopen_helpers() {
+    let _serial = global_test_serial();
+    let ok_path = std::path::PathBuf::from("sample-dir");
+    assert_eq!(resolve_path_result(Ok(ok_path.clone())).unwrap(), ok_path);
+    let err_msg =
+        resolve_path_result(Err(tauri::Error::Io(std::io::Error::other("disk down")))).unwrap_err();
+    assert!(err_msg.contains("disk down"), "{err_msg}");
+
+    apply_resource_dir_hint(None);
+    let tmp = TempDirGuard::new("res-hint");
+    apply_resource_dir_hint(Some(&tmp.0));
+
+    let _log_builder = core_log_plugin_builder();
+    let flags = core_window_state_flags();
+    assert!(!flags.contains(tauri_plugin_window_state::StateFlags::DECORATIONS));
+
+    assert_startup_hard_rules_result(Ok::<(), &str>(()));
+
+    let (app, _win) = build_mock_app(|b| b);
+    handle_reopen_visibility(app.handle(), true);
+    handle_reopen_visibility(app.handle(), false);
+
+    let msg = build_startup_error_message(&tauri::Error::Io(std::io::Error::other("boom")));
+    assert!(msg.contains("boom"), "{msg}");
+}
+
+#[test]
+#[should_panic(expected = "[write_authority] hard rule violation at startup")]
+fn w3c4_assert_startup_hard_rules_result_panics_on_err() {
+    assert_startup_hard_rules_result(Err("rule broken"));
+}

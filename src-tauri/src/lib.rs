@@ -192,6 +192,18 @@ fn init_trusted_workspaces_store(
     }
 }
 
+fn resolve_path_result(
+    res: tauri::Result<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, String> {
+    res.map_err(|e| e.to_string())
+}
+
+fn apply_resource_dir_hint(resource_dir: Option<&std::path::Path>) {
+    if let Some(dir) = resource_dir {
+        commands::fs::set_resource_dir_hint(dir.to_path_buf());
+    }
+}
+
 fn setup_app_inner<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
     on_focus: impl FnOnce(&tauri::WebviewWindow<R>),
@@ -204,14 +216,12 @@ fn setup_app_inner<R: tauri::Runtime>(
         on_focus(&window);
     }
     let resolved_paths = ResolvedAppPaths {
-        app_data_dir: app.path().app_data_dir().map_err(|e| e.to_string()),
-        app_config_dir: app.path().app_config_dir().map_err(|e| e.to_string()),
-        app_local_data_dir: app.path().app_local_data_dir().map_err(|e| e.to_string()),
+        app_data_dir: resolve_path_result(app.path().app_data_dir()),
+        app_config_dir: resolve_path_result(app.path().app_config_dir()),
+        app_local_data_dir: resolve_path_result(app.path().app_local_data_dir()),
         resource_dir: app.path().resource_dir().ok(),
     };
-    if let Some(dir) = resolved_paths.resource_dir.clone() {
-        commands::fs::set_resource_dir_hint(dir);
-    }
+    apply_resource_dir_hint(resolved_paths.resource_dir.as_deref());
     // Apply user-configured global HTTP proxy by setting
     // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
     // any HTTP request is made. tauri-plugin-http's reqwest
@@ -426,6 +436,22 @@ fn focus_existing_main_window<R: tauri::Runtime>(
     }
 }
 
+fn core_log_plugin_builder() -> tauri_plugin_log::Builder {
+    tauri_plugin_log::Builder::new()
+        .level(resolve_log_level_filter())
+        .max_file_size(5 * 1024 * 1024)
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
+        .level_for("hyper", log::LevelFilter::Warn)
+        .level_for("hyper_util", log::LevelFilter::Warn)
+        .level_for("reqwest", log::LevelFilter::Warn)
+        .level_for("h2", log::LevelFilter::Warn)
+}
+
+fn core_window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    tauri_plugin_window_state::StateFlags::all()
+        .difference(tauri_plugin_window_state::StateFlags::DECORATIONS)
+}
+
 fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder
         .plugin(navigation_guard_plugin())
@@ -442,23 +468,10 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         //     tauri.conf.json 的 decorations:false 覆盖回 true —— 老用户的状态文件
         //     里存的就是 decorated:true，无边框因此永远不生效。窗口装饰属于静态
         //     配置，不应被运行时状态恢复。
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .level(resolve_log_level_filter())
-                .max_file_size(5 * 1024 * 1024)
-                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
-                .level_for("hyper", log::LevelFilter::Warn)
-                .level_for("hyper_util", log::LevelFilter::Warn)
-                .level_for("reqwest", log::LevelFilter::Warn)
-                .level_for("h2", log::LevelFilter::Warn)
-                .build(),
-        )
+        .plugin(core_log_plugin_builder().build())
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::all()
-                        .difference(tauri_plugin_window_state::StateFlags::DECORATIONS),
-                )
+                .with_state_flags(core_window_state_flags())
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
@@ -468,12 +481,16 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
+fn assert_startup_hard_rules_result<E: std::fmt::Display>(res: Result<(), E>) {
+    if let Err(v) = res {
+        panic!("[write_authority] hard rule violation at startup: {v}");
+    }
+}
+
 fn assert_startup_hard_rules() {
     // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
     // 真源边界错配属「静默数据损坏」级缺陷，不容降级运行。
-    if let Err(v) = canon::write_authority::assert_hard_rules() {
-        panic!("[write_authority] hard rule violation at startup: {v}");
-    }
+    assert_startup_hard_rules_result(canon::write_authority::assert_hard_rules());
 }
 
 fn handle_window_event<R: tauri::Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
@@ -514,6 +531,19 @@ fn dispatch_run_event(
     let _ = on_reopen;
 }
 
+fn handle_reopen_visibility<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    has_visible_windows: bool,
+) {
+    use tauri::Manager;
+    if !has_visible_windows {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
 fn handle_run_event_inner<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::RunEvent,
@@ -530,14 +560,7 @@ fn handle_run_event_inner<R: tauri::Runtime>(
                 }
             }
         },
-        &mut |has_visible_windows| {
-            if !has_visible_windows {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-        },
+        &mut |has_visible_windows| handle_reopen_visibility(app, has_visible_windows),
         &mut || cleanup_on_exit(app),
     );
 }
@@ -546,9 +569,13 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     handle_run_event_inner(app, event, reinforce_window_focus);
 }
 
+fn build_startup_error_message(err: &tauri::Error) -> String {
+    format!("应用程序启动失败: {err}")
+}
+
 fn exit_on_build_error<T>(err: tauri::Error) -> T {
     // 启动失败时显示友好的错误信息，而非裸 panic
-    let msg = format!("应用程序启动失败: {err}");
+    let msg = build_startup_error_message(&err);
     eprintln!("{msg}");
     show_startup_error_box(&msg);
     std::process::exit(1);

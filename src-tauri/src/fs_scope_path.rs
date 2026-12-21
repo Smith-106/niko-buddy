@@ -223,3 +223,7 @@ pub(crate) fn resolve_path_and_components(
     let comps = normalize_components(&resolved_path).map_err(|()| ResolvePathError::Invalid)?;
     Ok((resolved_path, comps))
 }
+
+#[cfg(test)]
+#[path = "fs_scope_path_w3c4_tests.rs"]
+mod w3c4_tests;

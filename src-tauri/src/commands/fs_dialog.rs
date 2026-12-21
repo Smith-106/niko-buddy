@@ -168,46 +168,36 @@ pub(super) fn grant_picked_save_path(path: &Path) -> Result<String, String> {
     Ok(format_dialog_path(path))
 }
 
-fn pick_single_via_callback(
-    launch: &mut dyn FnMut(tokio::sync::oneshot::Sender<Option<tauri_plugin_dialog::FilePath>>),
-) -> impl std::future::Future<Output = Result<Option<PathBuf>, String>> + Send + 'static {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    launch(tx);
-    async move {
-        let Some(fp) = rx
-            .await
-            .ok()
-            .ok_or_msg("Dialog cancelled or failed to respond")?
-        else {
-            return Ok(None);
-        };
-        dialog_file_path_to_pathbuf(fp).map(Some)
-    }
+async fn await_single_pick(
+    rx: tokio::sync::oneshot::Receiver<Option<tauri_plugin_dialog::FilePath>>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(fp) = rx
+        .await
+        .ok()
+        .ok_or_msg("Dialog cancelled or failed to respond")?
+    else {
+        return Ok(None);
+    };
+    dialog_file_path_to_pathbuf(fp).map(Some)
 }
 
-fn pick_multiple_via_callback(
-    launch: &mut dyn FnMut(
-        tokio::sync::oneshot::Sender<Option<Vec<tauri_plugin_dialog::FilePath>>>,
-    ),
-) -> impl std::future::Future<Output = Result<Option<Vec<PathBuf>>, String>> + Send + 'static {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    launch(tx);
-    async move {
-        let Some(fps) = rx
-            .await
-            .ok()
-            .ok_or_msg("Dialog cancelled or failed to respond")?
-        else {
-            return Ok(None);
-        };
-        if fps.is_empty() {
-            return Ok(None);
-        }
-        fps.into_iter()
-            .map(dialog_file_path_to_pathbuf)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
+async fn await_multiple_pick(
+    rx: tokio::sync::oneshot::Receiver<Option<Vec<tauri_plugin_dialog::FilePath>>>,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    let Some(fps) = rx
+        .await
+        .ok()
+        .ok_or_msg("Dialog cancelled or failed to respond")?
+    else {
+        return Ok(None);
+    };
+    if fps.is_empty() {
+        return Ok(None);
     }
+    fps.into_iter()
+        .map(dialog_file_path_to_pathbuf)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 type SinglePickCallback = Box<dyn FnOnce(Option<tauri_plugin_dialog::FilePath>) + Send>;
@@ -256,29 +246,21 @@ async fn run_fs_pick_open(
         #[cfg(desktop)]
         {
             if is_multiple {
-                let mut launcher = Some(launcher);
-                let fut = pick_multiple_via_callback(&mut |tx| {
-                    if let Some(l) = launcher.take() {
-                        l.pick_folders(Box::new(move |res| {
-                            let _ = tx.send(res);
-                        }));
-                    }
-                });
-                let Some(paths) = fut.await? else {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                launcher.pick_folders(Box::new(move |res| {
+                    let _ = tx.send(res);
+                }));
+                let Some(paths) = await_multiple_pick(rx).await? else {
                     return Ok(None);
                 };
                 let granted = grant_picked_open_paths(paths, true)?;
                 return Ok(Some(FsPickOpenResult::Multiple(granted)));
             }
-            let mut launcher = Some(launcher);
-            let fut = pick_single_via_callback(&mut |tx| {
-                if let Some(l) = launcher.take() {
-                    l.pick_folder(Box::new(move |res| {
-                        let _ = tx.send(res);
-                    }));
-                }
-            });
-            let Some(path) = fut.await? else {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            launcher.pick_folder(Box::new(move |res| {
+                let _ = tx.send(res);
+            }));
+            let Some(path) = await_single_pick(rx).await? else {
                 return Ok(None);
             };
             let granted = grant_picked_open_path(&path, true)?;
@@ -292,30 +274,22 @@ async fn run_fs_pick_open(
     }
 
     if is_multiple {
-        let mut launcher = Some(launcher);
-        let fut = pick_multiple_via_callback(&mut |tx| {
-            if let Some(l) = launcher.take() {
-                l.pick_files(Box::new(move |res| {
-                    let _ = tx.send(res);
-                }));
-            }
-        });
-        let Some(paths) = fut.await? else {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        launcher.pick_files(Box::new(move |res| {
+            let _ = tx.send(res);
+        }));
+        let Some(paths) = await_multiple_pick(rx).await? else {
             return Ok(None);
         };
         let granted = grant_picked_open_paths(paths, false)?;
         return Ok(Some(FsPickOpenResult::Multiple(granted)));
     }
 
-    let mut launcher = Some(launcher);
-    let fut = pick_single_via_callback(&mut |tx| {
-        if let Some(l) = launcher.take() {
-            l.pick_file(Box::new(move |res| {
-                let _ = tx.send(res);
-            }));
-        }
-    });
-    let Some(path) = fut.await? else {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    launcher.pick_file(Box::new(move |res| {
+        let _ = tx.send(res);
+    }));
+    let Some(path) = await_single_pick(rx).await? else {
         return Ok(None);
     };
     let granted = grant_picked_open_path(&path, false)?;
@@ -325,15 +299,11 @@ async fn run_fs_pick_open(
 async fn run_fs_pick_save(
     launcher: Box<dyn FileDialogLauncher + Send>,
 ) -> Result<Option<String>, String> {
-    let mut launcher = Some(launcher);
-    let fut = pick_single_via_callback(&mut |tx| {
-        if let Some(l) = launcher.take() {
-            l.save_file(Box::new(move |res| {
-                let _ = tx.send(res);
-            }));
-        }
-    });
-    let Some(path) = fut.await? else {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    launcher.save_file(Box::new(move |res| {
+        let _ = tx.send(res);
+    }));
+    let Some(path) = await_single_pick(rx).await? else {
         return Ok(None);
     };
     let granted = grant_picked_save_path(&path)?;
@@ -359,19 +329,41 @@ fn prepare_fs_pick_save(
     make_launcher(&opts)
 }
 
-pub(super) async fn do_fs_pick_open<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+fn open_dialog_launcher<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     options: Option<FsPickOpenOptions>,
-) -> Result<Option<FsPickOpenResult>, String> {
-    let (launcher, is_dir, is_multiple) = prepare_fs_pick_open(options, &mut |opts, is_dir| {
+) -> (Box<dyn FileDialogLauncher + Send>, bool, bool) {
+    prepare_fs_pick_open(options, &mut |opts, is_dir| {
         Box::new(build_file_dialog(
-            &app,
+            app,
             opts.title.as_deref(),
             opts.default_path.as_deref(),
             opts.filters.as_deref(),
             is_dir,
         ))
-    });
+    })
+}
+
+fn save_dialog_launcher<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    options: Option<FsPickSaveOptions>,
+) -> Box<dyn FileDialogLauncher + Send> {
+    prepare_fs_pick_save(options, &mut |opts| {
+        Box::new(build_file_dialog(
+            app,
+            opts.title.as_deref(),
+            opts.default_path.as_deref(),
+            opts.filters.as_deref(),
+            false,
+        ))
+    })
+}
+
+pub(super) async fn do_fs_pick_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    options: Option<FsPickOpenOptions>,
+) -> Result<Option<FsPickOpenResult>, String> {
+    let (launcher, is_dir, is_multiple) = open_dialog_launcher(&app, options);
     run_fs_pick_open(launcher, is_dir, is_multiple).await
 }
 
@@ -379,15 +371,7 @@ pub(super) async fn do_fs_pick_save<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     options: Option<FsPickSaveOptions>,
 ) -> Result<Option<String>, String> {
-    let launcher = prepare_fs_pick_save(options, &mut |opts| {
-        Box::new(build_file_dialog(
-            &app,
-            opts.title.as_deref(),
-            opts.default_path.as_deref(),
-            opts.filters.as_deref(),
-            false,
-        ))
-    });
+    let launcher = save_dialog_launcher(&app, options);
     run_fs_pick_save(launcher).await
 }
 

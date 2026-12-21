@@ -285,9 +285,8 @@ fn stage_verified_archive_validates_container_manifest_unknown_entries_and_diges
     fs::create_dir_all(&dir_as_zip).unwrap();
     let mut warnings = Vec::new();
     let mut verified = None;
-    let params = StageArchiveParams::<tauri::Wry> {
-        app: None,
-        operation: "canon_verify",
+    let params = StageArchiveParams {
+        on_progress: None,
         zip_path: &dir_as_zip,
         staging_root: &staging,
         expected_checksum: None,
@@ -295,7 +294,7 @@ fn stage_verified_archive_validates_container_manifest_unknown_entries_and_diges
         allow_unverified_container: false,
     };
     let params_copy = params;
-    assert_eq!(params_copy.operation, "canon_verify");
+    assert!(!params_copy.allow_unverified_container);
     assert!(
         stage_verified_archive(&params, &mut warnings, &mut verified)
             .err()
@@ -879,8 +878,7 @@ fn export_restore_edge_errors_sanitize_clone_extract_and_cleanup() {
     let dummy_zip = base.join("dummy.zip");
     let dummy_staging = base.join("staging");
     let params = StageArchiveParams {
-        app: None::<&AppHandle>,
-        operation: "verify",
+        on_progress: None,
         zip_path: &dummy_zip,
         staging_root: &dummy_staging,
         expected_checksum: None,
@@ -1016,8 +1014,7 @@ fn w3c_export_restore_clone_and_error_paths() {
     let dummy_zip = base.join("dummy.zip");
     let dummy_staging = base.join("staging");
     let params = StageArchiveParams {
-        app: None::<&AppHandle>,
-        operation: "verify",
+        on_progress: None,
         zip_path: &dummy_zip,
         staging_root: &dummy_staging,
         expected_checksum: None,
@@ -1029,7 +1026,7 @@ fn w3c_export_restore_clone_and_error_paths() {
         v.clone()
     }
     let cloned = invoke_clone(&params);
-    assert_eq!(cloned.operation, "verify");
+    assert!(cloned.allow_unverified_container);
 
     // Non-NotFound OS errors in wiki candidate & replace plan validation.
     let proj = base.join("proj");
