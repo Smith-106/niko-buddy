@@ -131,3 +131,181 @@ fn w3c6_unix_validate_pack_file_rejects_symlink_and_enotdir() {
         "unexpected err: {err_enotdir}"
     );
 }
+
+#[test]
+fn w3c7_validate_pack_file_assert_safe_fs_path_with_scope_off() {
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c7-safe-path");
+    let dotdot = tmp.path.join("a").join("..").join("pack.sqlite");
+
+    // L114: bypasses .git block and disabled fs_scope, then fails assert_safe_fs_path on `..`.
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = validate_pack_file(&dotdot.to_string_lossy())
+            .err()
+            .expect("path containing '..' must be rejected by assert_safe_fs_path");
+        assert!(!err.is_empty());
+    });
+}
+
+#[test]
+fn w3c7_corrupt_wiki_pages_rootpage_and_or_fallback_error() {
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c7-corrupt-pages");
+
+    let init_schema = |conn: &Connection| {
+        conn.execute_batch(
+            "CREATE TABLE pack_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE wiki_pages(
+               rowid_id INTEGER PRIMARY KEY AUTOINCREMENT,
+               id TEXT NOT NULL UNIQUE,
+               collection TEXT NOT NULL,
+               kb_id TEXT NOT NULL,
+               kb_name TEXT NOT NULL,
+               slug TEXT NOT NULL,
+               title TEXT NOT NULL,
+               page_type TEXT NOT NULL,
+               status TEXT NOT NULL,
+               wiki_path TEXT NOT NULL,
+               category_path TEXT NOT NULL,
+               summary TEXT NOT NULL,
+               content TEXT NOT NULL,
+               aliases TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+             );
+             CREATE VIRTUAL TABLE wiki_pages_fts USING fts5(
+               title_tokens, summary_tokens, content_tokens, content='', detail='column'
+             );
+             INSERT INTO pack_meta(key, value) VALUES
+               ('pack_id', 'w3c7-pack'),
+               ('schema_version', 'reference-pack/1.0');",
+        )
+        .expect("init schema");
+    };
+
+    let insert_page = |conn: &Connection, id: &str, title: &str, summary: &str, content: &str| {
+        conn.execute(
+            "INSERT INTO wiki_pages(
+               id, collection, kb_id, kb_name, slug, title, page_type, status,
+               wiki_path, category_path, summary, content, aliases, updated_at
+             ) VALUES (?, 'craft', 'kb1', 'KB', ?, ?, 'concept', 'published', ?, '[]', ?, ?, '[]', '')",
+            rusqlite::params![id, id, title, format!("concept/{id}"), summary, content],
+        )
+        .expect("insert wiki_page");
+        let rowid = conn.last_insert_rowid();
+        let t_tok = crate::canon::store_state::tokenize_fts_cjk(title);
+        let s_tok = crate::canon::store_state::tokenize_fts_cjk(summary);
+        let c_tok = crate::canon::store_state::tokenize_fts_cjk(content);
+        conn.execute(
+            "INSERT INTO wiki_pages_fts(rowid, title_tokens, summary_tokens, content_tokens) VALUES (?, ?, ?, ?)",
+            rusqlite::params![rowid, t_tok, s_tok, c_tok],
+        )
+        .expect("insert fts");
+    };
+
+    // 1. Real `wiki_pages` table with corrupted rootpage byte 0 passes verify_pack_schema
+    // (page 1 intact) and fails inspect_pack_sync count query/row iteration (L471 / L473).
+    let bad_root = tmp.path.join("bad_root.sqlite");
+    let (root_page_size, wiki_rootpage): (usize, usize) = {
+        let conn = Connection::open(&bad_root).expect("open bad_root");
+        init_schema(&conn);
+        insert_page(&conn, "p1", "alpha", "alpha summary", "alpha content");
+        let ps: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .expect("page_size");
+        let rp: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE type='table' AND name='wiki_pages'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("rootpage");
+        (ps as usize, rp as usize)
+    };
+    assert!(wiki_rootpage >= 2, "unexpected rootpage: {wiki_rootpage}");
+    let mut bad_root_bytes = std::fs::read(&bad_root).expect("read bad_root");
+    let bad_root_off = (wiki_rootpage - 1) * root_page_size;
+    assert!(bad_root_off < bad_root_bytes.len());
+    bad_root_bytes[bad_root_off] = 0xFF;
+    std::fs::write(&bad_root, &bad_root_bytes).expect("write corrupt bad_root");
+
+    // 2. Separate DB where `p_beta` sits on a distinct leaf page from `wiki_pages` rootpage & `p_alpha`.
+    // Query `"alpha beta"` gets 0 AND hits (without touching `p_beta` page), then OR fallback fails (L547).
+    let or_corrupt = tmp.path.join("or_corrupt.sqlite");
+    let (or_page_size, or_rootpage): (usize, usize) = {
+        let conn = Connection::open(&or_corrupt).expect("open or_corrupt");
+        init_schema(&conn);
+        insert_page(&conn, "p_alpha", "alpha", "alpha summary", "alpha content");
+        let pad_summary = "P".repeat(500);
+        for idx in 0..20 {
+            let pid = format!("p_pad_{idx}");
+            insert_page(&conn, &pid, "pad", &pad_summary, "pad");
+        }
+        insert_page(
+            &conn,
+            "p_beta",
+            "beta",
+            "beta summary",
+            "BETA_CORRUPT_SENTINEL_999",
+        );
+        let ps: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .expect("page_size");
+        let rp: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE type='table' AND name='wiki_pages'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("rootpage");
+        (ps as usize, rp as usize)
+    };
+    let mut or_bytes = std::fs::read(&or_corrupt).expect("read or_corrupt");
+    let needle = b"BETA_CORRUPT_SENTINEL_999";
+    let pos = or_bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("find beta sentinel");
+    let beta_page_idx = pos / or_page_size;
+    let beta_page_off = beta_page_idx * or_page_size;
+    assert!(
+        beta_page_idx >= 1 && beta_page_idx + 1 != or_rootpage,
+        "beta page must be separate from page 0 and rootpage (idx={beta_page_idx}, root={or_rootpage})"
+    );
+    let page_slice = &or_bytes[beta_page_off..beta_page_off + or_page_size];
+    assert!(
+        !page_slice
+            .windows(b"alpha content".len())
+            .any(|w| w == b"alpha content"),
+        "alpha row must not share the corrupted beta leaf page"
+    );
+    or_bytes[beta_page_off] = 0xFF;
+    std::fs::write(&or_corrupt, &or_bytes).expect("write corrupt or_corrupt");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err_count = match inspect_pack_sync(&bad_root.to_string_lossy()) {
+            Ok(_) => panic!("corrupt wiki_pages rootpage must fail inspect_pack_sync"),
+            Err(err) => err,
+        };
+        assert!(
+            err_count.contains("REFERENCE_PACK_COUNT_QUERY_FAILED")
+                || err_count.contains("REFERENCE_PACK_COUNT_ROW_FAILED"),
+            "unexpected err: {err_count}"
+        );
+
+        let err_or = match search_pack_sync(
+            &or_corrupt.to_string_lossy(),
+            "alpha beta",
+            None,
+            Some(5),
+            None,
+        ) {
+            Ok(_) => panic!("OR fallback touching corrupted beta leaf page must fail"),
+            Err(err) => err,
+        };
+        assert!(
+            err_or.contains("REFERENCE_PACK_ROW_DECODE_FAILED")
+                || err_or.contains("REFERENCE_PACK_QUERY_FAILED"),
+            "unexpected err: {err_or}"
+        );
+    });
+}

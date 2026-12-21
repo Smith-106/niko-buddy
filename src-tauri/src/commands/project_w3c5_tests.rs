@@ -217,3 +217,46 @@ fn w3c6_unix_prepare_project_open_rejects_legacy_symlink_migration() {
         .expect_err("symlink .llm-wiki must fail prepare_project_open");
     assert!(err.contains("符号链接") || err.contains("symlink"), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_project_readonly_parent_and_root_errors() {
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c7-ro-proj");
+    let mut modes = ModeRestoreGuard::new();
+    let root = dir.0.clone();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    let ro_parent = root.join("ro_parent");
+    fs::create_dir_all(&ro_parent).expect("mkdir ro_parent");
+    modes.set_mode(&ro_parent, 0o555);
+    let probe = ro_parent.join(".probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        return;
+    }
+
+    // L258: create_project_impl fails creating raw/sources under 0o555 parent.
+    let err_create =
+        create_project_impl("demo".to_string(), ro_parent.to_string_lossy().to_string())
+            .map(|_| ())
+            .expect_err("0o555 parent must fail create_project_impl");
+    assert!(err_create.contains("创建目录"), "{err_create}");
+
+    // L605: write_project_file fails create_dir_all under 0o555 parent.
+    let err_wpf = write_project_file(ro_parent.join("newsub/f.md"), "x")
+        .expect_err("0o555 parent must fail write_project_file");
+    assert!(
+        err_wpf.contains("Failed to create parent dirs"),
+        "{err_wpf}"
+    );
+
+    // L585: validate_wiki_project_root fails auto-creating schema.md in 0o555 project root.
+    let ro_proj = root.join("ro_proj");
+    fs::create_dir_all(ro_proj.join(KNOWLEDGE_DIR)).expect("mkdir QM");
+    modes.set_mode(&ro_proj, 0o555);
+    let err_val = validate_wiki_project_root(&ro_proj)
+        .expect_err("0o555 project without schema.md must fail");
+    assert!(err_val.contains("自动创建 schema.md 失败"), "{err_val}");
+}

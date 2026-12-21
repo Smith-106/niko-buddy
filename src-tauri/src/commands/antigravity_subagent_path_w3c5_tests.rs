@@ -222,4 +222,81 @@ mod unix_w3c5 {
             let _ = resolve_subagent_cwd(Some(&deep.to_string_lossy()), Some(&store), None);
         }
     }
+
+    #[test]
+    fn w3c7_unix_subagent_path_fallback_symlink_and_prefix_collision() {
+        use std::ffi::OsString;
+
+        struct RestoreEnv {
+            key: &'static str,
+            prev: Option<OsString>,
+        }
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match &self.prev {
+                    Some(v) => std::env::set_var(self.key, v),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let tmp = PathTempGuard::new("w3c7-path");
+        let _r_home = RestoreEnv {
+            key: "HOME",
+            prev: std::env::var_os("HOME"),
+        };
+        let _r_xdg = RestoreEnv {
+            key: "XDG_CACHE_HOME",
+            prev: std::env::var_os("XDG_CACHE_HOME"),
+        };
+        std::env::set_var("HOME", &tmp.0);
+        std::env::set_var("XDG_CACHE_HOME", &tmp.0);
+
+        assert!(resolve_subagent_cwd(None, None, None).is_ok());
+        assert!(resolve_subagent_cwd(Some("   "), None, None).is_ok());
+        assert!(resolve_subagent_cwd(Some("relative/path"), None, None).is_err());
+
+        let missing = tmp.0.join("does-not-exist-w3c7");
+        let missing_err = resolve_subagent_cwd(Some(&missing.to_string_lossy()), None, None)
+            .expect_err("missing dir must fail");
+        assert!(
+            missing_err.contains("failed to inspect"),
+            "got: {missing_err}"
+        );
+
+        let root = tmp.0.join("root");
+        let root_sibling = tmp.0.join("root2");
+        std::fs::create_dir_all(&root).expect("mkdir root");
+        std::fs::create_dir_all(&root_sibling).expect("mkdir root2");
+        let canon_root = strip_verbatim_prefix(&std::fs::canonicalize(&root).expect("canon"));
+        let canon_sibling =
+            strip_verbatim_prefix(&std::fs::canonicalize(&root_sibling).expect("canon"));
+
+        // Exact root match succeeds; sibling with shared string prefix fails.
+        assert!(is_under_verified_active_project_root(
+            &root,
+            &canon_root,
+            Some(&root)
+        ));
+        assert!(!is_under_verified_active_project_root(
+            &root_sibling,
+            &canon_sibling,
+            Some(&root)
+        ));
+
+        // Direct symlink active project root and missing active project root are rejected.
+        let sym_root = tmp.0.join("sym-root");
+        std::os::unix::fs::symlink(&root, &sym_root).expect("symlink root");
+        assert!(!is_under_verified_active_project_root(
+            &root,
+            &canon_root,
+            Some(&sym_root)
+        ));
+        assert!(!is_under_verified_active_project_root(
+            &root,
+            &canon_root,
+            Some(&missing)
+        ));
+    }
 }

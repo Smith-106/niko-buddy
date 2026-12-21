@@ -407,3 +407,205 @@ fn w3c6_unix_normalize_grant_target_toctou_symlink() {
     .expect_err("toctou symlink grant must be denied");
     assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
 }
+
+#[test]
+fn w3c7_local_snapshot_grants_readonly_policy_and_fail_closed_write() {
+    struct TrustedStoreRestore {
+        prev: Option<Arc<TrustedWorkspacesStore>>,
+    }
+    impl Drop for TrustedStoreRestore {
+        fn drop(&mut self) {
+            let _ = swap_global_trusted_store_for_test(self.prev.take());
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let tmp = TempDir::new("w3c7-local");
+    let proj = tmp.path().join("proj");
+    let ua_dir = tmp.path().join("user-assets");
+    let deny_dir = tmp.path().join("deny-dir");
+    let ro_dir = tmp.path().join("ro-dir");
+    fs::create_dir_all(&proj).expect("mkdir proj");
+    fs::create_dir_all(&ua_dir).expect("mkdir ua");
+    fs::create_dir_all(&deny_dir).expect("mkdir deny");
+    fs::create_dir_all(&ro_dir).expect("mkdir ro");
+    let plain_file = proj.join("note.md");
+    fs::write(&plain_file, b"ok").expect("write note");
+    let open_file = tmp.path().join("open.md");
+    let save_file = tmp.path().join("save.md");
+    let subtree_dir = tmp.path().join("subtree");
+    fs::create_dir_all(&subtree_dir).expect("mkdir subtree");
+
+    let app_dirs = AppDirs {
+        app_data_dir: Some(PathBuf::new()),
+        app_config_dir: Some(PathBuf::from("relative/unresolvable-deny")),
+        app_local_data_dir: Some(deny_dir.clone()),
+        resource_dir: Some(PathBuf::new()),
+        executable_dir: Some(ro_dir.clone()),
+        user_assets_root: Some(ua_dir.clone()),
+    };
+    let state = ScopeState {
+        project_roots: vec![normalize_components(&proj).expect("norm proj")],
+        grants: vec![
+            ResolvedGrant::OpenFile(normalize_components(&open_file).expect("norm open")),
+            ResolvedGrant::SaveFile(normalize_components(&save_file).expect("norm save")),
+            ResolvedGrant::DirSubtree(normalize_components(&subtree_dir).expect("norm sub")),
+        ],
+    };
+    let snap = build_scope_snapshot(&app_dirs, &state, false);
+
+    // user_assets allows normal files and blocks security truth files.
+    assert!(check_with_snapshot(&ua_dir.join("skill.md"), Access::Write, &snap).is_ok());
+    assert!(
+        check_with_snapshot(&ua_dir.join("trusted-workspaces.json"), Access::Read, &snap).is_err()
+    );
+    // Write to .git and trusted-publishers.json is always denied.
+    assert!(check_with_snapshot(&proj.join(".git").join("config"), Access::Write, &snap).is_err());
+    assert!(
+        check_with_snapshot(&proj.join("trusted-publishers.json"), Access::Write, &snap).is_err()
+    );
+    // Unresolvable deny_root fails closed even for project_roots.
+    assert!(check_with_snapshot(&plain_file, Access::Read, &snap).is_err());
+
+    // Without the unresolvable deny_root, verify grants and readonly_roots.
+    let mut clean_snap = snap;
+    clean_snap
+        .deny_roots
+        .retain(|d| matches!(d, ResolvedDenyRoot::Resolved { .. }));
+    assert!(check_with_snapshot(&plain_file, Access::Write, &clean_snap).is_ok());
+    assert!(check_with_snapshot(&deny_dir.join("secret.json"), Access::Read, &clean_snap).is_err());
+    assert!(check_with_snapshot(&open_file, Access::Read, &clean_snap).is_ok());
+    assert!(check_with_snapshot(&open_file, Access::Write, &clean_snap).is_err());
+    assert!(check_with_snapshot(&save_file, Access::Write, &clean_snap).is_ok());
+    assert!(check_with_snapshot(&subtree_dir.join("a.md"), Access::Write, &clean_snap).is_ok());
+    assert!(check_with_snapshot(&ro_dir.join("app.bin"), Access::Read, &clean_snap).is_ok());
+    assert!(check_with_snapshot(&ro_dir.join("app.bin"), Access::Write, &clean_snap).is_err());
+
+    // assert_path rejects Access::Write when global TrustedWorkspacesStore is fail-closed.
+    let prev_store = swap_global_trusted_store_for_test(Some(Arc::new(
+        TrustedWorkspacesStore::in_memory_fail_closed("w3c7"),
+    )));
+    let _store_restore = TrustedStoreRestore { prev: prev_store };
+    let fc_err = assert_path(&plain_file, Access::Write).expect_err("fail-closed write denied");
+    assert!(
+        fc_err.contains("TRUSTED_WORKSPACES_FAIL_CLOSED"),
+        "{fc_err}"
+    );
+    drop(_store_restore);
+
+    // normalize_grant_target_with kind mismatch and NotFound ok.
+    let proj_comps = normalize_components(&proj).expect("norm proj");
+    let file_comps = normalize_components(&plain_file).expect("norm plain");
+    assert!(normalize_grant_target_with(
+        &proj,
+        GrantTargetKind::File,
+        &|_| Ok((proj.clone(), proj_comps.clone())),
+        &|p| fs::symlink_metadata(p),
+    )
+    .is_err());
+    assert!(normalize_grant_target_with(
+        &plain_file,
+        GrantTargetKind::Dir,
+        &|_| Ok((plain_file.clone(), file_comps.clone())),
+        &|p| fs::symlink_metadata(p),
+    )
+    .is_err());
+    assert!(normalize_grant_target_with(
+        &plain_file,
+        GrantTargetKind::File,
+        &|_| Ok((plain_file.clone(), file_comps.clone())),
+        &|_| Err(std::io::Error::new(ErrorKind::NotFound, "nf")),
+    )
+    .is_ok());
+
+    // assert_not_os_system_dir POSIX branches.
+    let var_only = vec![NormComponent::Root, NormComponent::Normal("var".into())];
+    assert!(assert_not_os_system_dir(&var_only, Path::new("/var")).is_err());
+    let var_log = vec![
+        NormComponent::Root,
+        NormComponent::Normal("var".into()),
+        NormComponent::Normal("log".into()),
+    ];
+    assert!(assert_not_os_system_dir(&var_log, Path::new("/var/log")).is_err());
+    let priv_only = vec![NormComponent::Root, NormComponent::Normal("private".into())];
+    assert!(assert_not_os_system_dir(&priv_only, Path::new("/private")).is_err());
+    let priv_etc = vec![
+        NormComponent::Root,
+        NormComponent::Normal("private".into()),
+        NormComponent::Normal("etc".into()),
+    ];
+    assert!(assert_not_os_system_dir(&priv_etc, Path::new("/private/etc")).is_err());
+    let priv_var = vec![
+        NormComponent::Root,
+        NormComponent::Normal("private".into()),
+        NormComponent::Normal("var".into()),
+    ];
+    assert!(assert_not_os_system_dir(&priv_var, Path::new("/private/var")).is_err());
+    let priv_var_log = vec![
+        NormComponent::Root,
+        NormComponent::Normal("private".into()),
+        NormComponent::Normal("var".into()),
+        NormComponent::Normal("log".into()),
+    ];
+    assert!(assert_not_os_system_dir(&priv_var_log, Path::new("/private/var/log")).is_err());
+
+    // assert_no_app_dirs_conflict empty, unresolvable, and overlap branches.
+    let empty_dirs = AppDirs {
+        app_data_dir: Some(PathBuf::new()),
+        ..Default::default()
+    };
+    assert!(assert_no_app_dirs_conflict(&proj_comps, Some(&empty_dirs), &proj).is_ok());
+    let bad_dirs = AppDirs {
+        app_data_dir: Some(PathBuf::from("relative/bad")),
+        ..Default::default()
+    };
+    assert!(assert_no_app_dirs_conflict(&proj_comps, Some(&bad_dirs), &proj).is_err());
+    let overlap_dirs = AppDirs {
+        app_data_dir: Some(proj.join("nested")),
+        ..Default::default()
+    };
+    assert!(assert_no_app_dirs_conflict(&proj_comps, Some(&overlap_dirs), &proj).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn w3c7_windows_home_drive_path_and_windir_fallback() {
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    let keys = [
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "SystemRoot",
+        "WINDIR",
+    ];
+    let _env_guard = EnvRestore(keys.iter().map(|&k| (k, std::env::var_os(k))).collect());
+    std::env::set_var("HOME", "");
+    std::env::set_var("USERPROFILE", "");
+    std::env::set_var("HOMEDRIVE", "C:");
+    std::env::set_var("HOMEPATH", r"\Users\w3c7");
+    let cands = home_dir_candidates();
+    assert!(cands.iter().any(|p| p == Path::new(r"C:\Users\w3c7")));
+
+    std::env::set_var("SystemRoot", "");
+    std::env::set_var("WINDIR", r"C:\CustomWinDirW3c7");
+    let hit = vec![
+        NormComponent::Prefix("c:".into()),
+        NormComponent::Root,
+        NormComponent::Normal("customwindirw3c7".into()),
+        NormComponent::Normal("sub".into()),
+    ];
+    assert!(assert_not_os_system_dir(&hit, Path::new(r"C:\CustomWinDirW3c7\sub")).is_err());
+}

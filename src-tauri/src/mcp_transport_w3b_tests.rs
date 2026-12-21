@@ -226,3 +226,64 @@ fn w3c5_cache_miss_on_change_and_write_error_on_dir_target() {
     assert!(save_config(&temp.0, &TransportConfig::default()).is_err());
     evict_cached_transport_config(&key);
 }
+
+#[test]
+fn w3c7_cache_update_at_capacity_and_mtime_mismatch_paths() {
+    let prefix = format!("w3c7-cap-{}-", uuid::Uuid::new_v4());
+    let now = Some(SystemTime::now());
+    let mut keys = Vec::with_capacity(TRANSPORT_CONFIG_CACHE_MAX_ENTRIES + 1);
+    for i in 0..TRANSPORT_CONFIG_CACHE_MAX_ENTRIES {
+        let k = format!("{prefix}{i}");
+        store_cached_transport_config(k.clone(), now, i as u64, TransportConfig::default());
+        keys.push(k);
+    }
+    // Updating an existing key at capacity skips victim eviction.
+    store_cached_transport_config(
+        keys[0].clone(),
+        now,
+        999,
+        TransportConfig {
+            allow_http: true,
+            ..TransportConfig::default()
+        },
+    );
+    // Inserting a new key at capacity triggers victim eviction (L47).
+    let extra = format!("{prefix}extra");
+    store_cached_transport_config(extra.clone(), now, 1, TransportConfig::default());
+    keys.push(extra);
+    assert!(lock_recover(transport_config_cache()).len() <= TRANSPORT_CONFIG_CACHE_MAX_ENTRIES);
+    for k in &keys {
+        evict_cached_transport_config(k);
+    }
+
+    // Same-length overwrite with bumped mtime exercises cache mtime mismatch branch (L238).
+    let temp = TempDirGuard::new("w3c7-mtime");
+    let cfg_path = transport_config_path(&temp.0);
+    let key = format!("w3c7-mtime-{}", uuid::Uuid::new_v4());
+    let body_a = r#"{"transport":"http","allow_http":true,"allow_loopback":true ,"allow_plaintext_http":false}"#;
+    let body_b = r#"{"transport":"http","allow_http":true,"allow_loopback":false,"allow_plaintext_http":true }"#;
+    assert_eq!(body_a.len(), body_b.len());
+    std::fs::create_dir_all(cfg_path.parent().expect("config parent")).expect("mkdir");
+    std::fs::write(&cfg_path, body_a).expect("write body_a");
+    let first = load_config_strict_with_key(&temp.0, Some(&key)).expect("load body_a");
+    assert!(first.allow_loopback);
+    assert!(!first.allow_plaintext_http);
+    let mtime_a = std::fs::metadata(&cfg_path)
+        .expect("meta a")
+        .modified()
+        .expect("mtime a");
+
+    std::fs::write(&cfg_path, body_b).expect("write body_b");
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&cfg_path)
+        .expect("open body_b");
+    f.set_modified(mtime_a + std::time::Duration::from_secs(2))
+        .expect("bump mtime");
+    drop(f);
+
+    let second = load_config_strict_with_key(&temp.0, Some(&key)).expect("reload body_b");
+    assert!(!second.allow_loopback);
+    assert!(second.allow_plaintext_http);
+    evict_cached_transport_config(&key);
+}

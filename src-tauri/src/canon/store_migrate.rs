@@ -564,3 +564,7 @@ mod w3c3_tests;
 #[cfg(test)]
 #[path = "store_migrate_w3c6_tests.rs"]
 mod w3c6_tests;
+
+#[cfg(test)]
+#[path = "store_migrate_w3c7_tests.rs"]
+mod w3c7_tests;

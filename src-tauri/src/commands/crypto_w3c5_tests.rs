@@ -107,3 +107,87 @@ fn w3c6_windows_run_quiet_command_invalid_utf8_and_empty() {
         None
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_run_quiet_command_invalid_utf8_empty_and_nonzero() {
+    let dir = DirGuard::new("unix-stdout");
+    let bad_utf8 = dir.0.join("bad.bin");
+    std::fs::write(&bad_utf8, [0xff, 0xfe]).expect("write bad utf8");
+    let bad_str = bad_utf8.to_string_lossy();
+    assert_eq!(run_quiet_command_stdout("cat", &[&bad_str]), None);
+
+    let empty = dir.0.join("empty.bin");
+    std::fs::write(&empty, []).expect("write empty");
+    let empty_str = empty.to_string_lossy();
+    assert_eq!(run_quiet_command_stdout("cat", &[&empty_str]), None);
+
+    let missing = dir.0.join("does-not-exist.bin");
+    let missing_str = missing.to_string_lossy();
+    assert_eq!(run_quiet_command_stdout("cat", &[&missing_str]), None);
+}
+
+#[tokio::test]
+async fn w3c7_get_device_key_material_v2_cmd_locked_rejects_without_appdata_write() {
+    let _locked = crate::app_lock::TestLockedAppGuard::locked_async().await;
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.cryptow3c7.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let app = tauri::test::mock_builder()
+        .build(ctx)
+        .expect("build mock app");
+    let err = get_device_key_material_v2_cmd(app.handle().clone())
+        .await
+        .expect_err("locked app must reject v2 key material command");
+    assert!(err.contains(crate::app_lock::APP_LOCK_LOCKED_ERR), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_get_device_key_material_v2_cmd_via_mock_ipc_isolated_xdg() {
+    use crate::tauri_test_harness::{ensure_main_window, global_test_serial, invoke_ipc_json};
+
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(val) => std::env::set_var("XDG_DATA_HOME", val),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("xdg-data");
+    let _env_guard = EnvRestore(std::env::var_os("XDG_DATA_HOME"));
+    std::env::set_var("XDG_DATA_HOME", &dir.0);
+
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().identifier = format!(
+        "com.nikobuddy.test.cryptow3c7ipc.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let app = tauri::test::mock_builder()
+        .invoke_handler(tauri::generate_handler![get_device_key_material_v2_cmd])
+        .build(ctx)
+        .expect("build mock app");
+    let Ok(app_data_dir) = app.path().app_data_dir() else {
+        return;
+    };
+    // Guard against macOS or unusual environments where XDG_DATA_HOME is ignored.
+    if !app_data_dir.starts_with(&dir.0) {
+        return;
+    }
+    let win = ensure_main_window(&app);
+    let value = invoke_ipc_json(
+        &win,
+        "get_device_key_material_v2_cmd",
+        serde_json::json!({}),
+    )
+    .expect("get_device_key_material_v2_cmd ipc should succeed");
+    let key = value.as_str().expect("string key material");
+    assert_eq!(key.len(), 64);
+    assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+}

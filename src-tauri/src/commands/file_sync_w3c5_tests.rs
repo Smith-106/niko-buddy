@@ -670,3 +670,58 @@ fn w3c6_file_sync_rescan_overflow_collect_known_and_midflight_delete() {
     assert!(done.is_empty());
     assert!(final_q.tasks.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_handle_changed_paths_surfaces_eloop_errors() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let _wgen = super::tests::WATCHER_GEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = TempDirGuard::new("w3c7-eloop");
+    let root = tmp.0.clone();
+    fs::create_dir_all(root.join("QM")).expect("mkdir QM");
+    fs::create_dir_all(root.join(".niko-buddy")).expect("mkdir .niko-buddy");
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+
+    let (app, _win) = build_mock_app(|b| b.manage(FileSyncState::default()));
+    let active_gen = WATCHER_GENERATION.load(Ordering::SeqCst);
+    let cfg = SourceWatchConfig::default();
+
+    // L611: root-proof ELOOP through app_write_ignored -> sync_snapshot_paths -> read_meta.
+    let loop_a = root.join("QM/loop_a.md");
+    let loop_b = root.join("QM/loop_b.md");
+    symlink(&loop_b, &loop_a).expect("symlink loop_a");
+    symlink(&loop_a, &loop_b).expect("symlink loop_b");
+    mark_app_write_path(&loop_a);
+    let err_sync = handle_changed_paths(
+        app.handle(),
+        &root,
+        "p-eloop-sync",
+        &cfg,
+        active_gen,
+        vec![loop_a],
+    )
+    .expect_err("app-ignored symlink loop must fail sync_snapshot_paths");
+    assert!(err_sync.contains("metadata failed for"), "{err_sync}");
+
+    // L619: root-proof ELOOP through enqueue_paths -> read_meta_fast.
+    let loop_c = root.join("QM/loop_c.md");
+    let loop_d = root.join("QM/loop_d.md");
+    symlink(&loop_d, &loop_c).expect("symlink loop_c");
+    symlink(&loop_c, &loop_d).expect("symlink loop_d");
+    let err_enq = handle_changed_paths(
+        app.handle(),
+        &root,
+        "p-eloop-enq",
+        &cfg,
+        active_gen,
+        vec![loop_c],
+    )
+    .expect_err("symlink loop must fail enqueue_paths");
+    assert!(err_enq.contains("metadata failed for"), "{err_enq}");
+}

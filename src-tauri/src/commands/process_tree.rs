@@ -313,3 +313,7 @@ mod tests {
         assert!(child.try_wait().expect("try_wait").is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "process_tree_w3c7_tests.rs"]
+mod w3c7_tests;

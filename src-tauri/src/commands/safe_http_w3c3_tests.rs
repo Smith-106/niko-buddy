@@ -160,3 +160,164 @@ async fn w3c3_resolve_and_validate_addrs_dyn_and_execute_direct_dyn() {
     srv.await.unwrap();
     assert_eq!(err, "headers emit failed");
 }
+
+#[tokio::test]
+async fn w3c7_trailing_dot_host_non_utf8_header_and_chunk_emit_error() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    const PROXY_KEYS: &[&str] = &[
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    let saved: Vec<_> = PROXY_KEYS
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect();
+    for k in PROXY_KEYS {
+        std::env::remove_var(k);
+    }
+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (k, v) in &self.0 {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+    let _restore = RestoreEnv(saved);
+
+    // L374: trailing-dot local hostname triggers raw_lower != *domain resolve_to_addrs pinning.
+    let trailing = validate_outbound_url_policy("http://localhost.:8080/v1").expect("localhost.");
+    let pinned = [SocketAddr::new("127.0.0.1".parse().unwrap(), 8080)];
+    assert!(build_hop_client(&trailing, Some(&pinned), Some(1_000)).is_ok());
+
+    // L523 & L548: non-UTF8 response header is skipped, and Chunk emit error aborts cleanly.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = s.read(&mut buf).await;
+        let _ = s
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nX-Bad-Utf8: \xff\xfe\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            )
+            .await;
+        let _ = s.shutdown().await;
+    });
+
+    let mut saw_bad_header = false;
+    let err = execute_safe_http_request(
+        SafeHttpRequest {
+            request_id: "w3c7-chunk-err".into(),
+            url: format!("http://127.0.0.1:{port}/"),
+            method: Some("GET".into()),
+            headers: None,
+            body_base64: None,
+            timeout_ms: Some(3_000),
+        },
+        |_, _| async { Ok(vec![]) },
+        |ev| match ev {
+            SafeHttpStreamEvent::Headers { headers, .. } => {
+                saw_bad_header = headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("x-bad-utf8"));
+                Ok(())
+            }
+            SafeHttpStreamEvent::Chunk { .. } => Err("chunk emit failed".into()),
+            _ => Ok(()),
+        },
+    )
+    .await
+    .expect_err("chunk emit error must abort");
+    srv.await.unwrap();
+    assert!(!saw_bad_header, "non-UTF8 header must be skipped");
+    assert_eq!(err, "chunk emit failed");
+}
+
+#[test]
+fn w3c7_safe_http_fetch_happy_path_unlocked() {
+    let _serial = crate::tauri_test_harness::global_test_serial();
+    const PROXY_KEYS: &[&str] = &[
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ];
+    let saved: Vec<_> = PROXY_KEYS
+        .iter()
+        .map(|k| (*k, std::env::var_os(k)))
+        .collect();
+    for k in PROXY_KEYS {
+        std::env::remove_var(k);
+    }
+    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (k, v) in &self.0 {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+    let _restore = RestoreEnv(saved);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime");
+
+    let (app, _win) = build_mock_app(|b| b.manage(SafeHttpState::default()));
+    let state = app.state::<SafeHttpState>();
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ended_cb = std::sync::Arc::clone(&ended);
+    let channel = tauri::ipc::Channel::new(move |msg| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = msg {
+            if raw.contains("\"end\"") || raw.contains("End") {
+                ended_cb.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(())
+    });
+
+    rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await;
+            let _ = s.shutdown().await;
+        });
+
+        let res = safe_http_fetch(
+            state,
+            SafeHttpRequest {
+                request_id: "w3c7-ok".to_string(),
+                url: format!("http://127.0.0.1:{port}/"),
+                method: Some("GET".to_string()),
+                headers: None,
+                body_base64: None,
+                timeout_ms: Some(3_000),
+            },
+            channel,
+        )
+        .await;
+        srv.await.unwrap();
+        assert!(res.is_ok(), "unexpected safe_http_fetch error: {res:?}");
+    });
+    assert!(ended.load(std::sync::atomic::Ordering::Acquire));
+}

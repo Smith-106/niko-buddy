@@ -321,3 +321,95 @@ mod unix_tests {
         assert!(sync_project_in(&home, &proj_ro_agents.to_string_lossy(), false).is_err());
     }
 }
+
+#[test]
+fn w3c7_validate_root_and_status_edge_cases() {
+    let tmp = TempDirGuard::new("w3c7-status");
+    let home = tmp.0.join("home");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+
+    // validate_existing_dir_root rejections
+    assert!(validate_existing_dir_root("   ", "p").is_err());
+    assert!(validate_existing_dir_root("bad\0path", "p").is_err());
+    assert!(validate_existing_dir_root("rel/path", "p").is_err());
+    assert!(validate_existing_dir_root("/a/../b", "p").is_err());
+    let file_path = tmp.0.join("plain.txt");
+    fs::write(&file_path, b"x").unwrap();
+    assert!(validate_existing_dir_root(&file_path.to_string_lossy(), "p").is_err());
+
+    // write_plugin_bundle keeps non-empty legacy agents/ directory
+    let plugin_dir = tmp.0.join("plugin-nonempty-agents");
+    fs::create_dir_all(plugin_dir.join("agents")).unwrap();
+    fs::write(plugin_dir.join("agents/custom.md"), b"keep me").unwrap();
+    let mut written = Vec::new();
+    let mut unchanged = Vec::new();
+    write_plugin_bundle(&tmp.0, &plugin_dir, None, &mut written, &mut unchanged)
+        .expect("non-empty agents dir should succeed");
+    assert!(plugin_dir.join("agents/custom.md").is_file());
+
+    // status_in with malformed global plugin.json
+    let global_dir = global_plugin_dir(&home);
+    fs::create_dir_all(&global_dir).unwrap();
+    fs::write(global_dir.join("plugin.json"), b"{not-json").unwrap();
+    let st_bad_global = status_in(&home, None).expect("status with malformed global");
+    assert!(st_bad_global.global_installed);
+    assert!(!st_bad_global.global_enabled);
+    assert!(!st_bad_global.global_up_to_date);
+
+    // status_in with valid global plugin.json omitting `disabled`
+    fs::write(
+        global_dir.join("plugin.json"),
+        br#"{"name":"niko-buddy-writer"}"#,
+    )
+    .unwrap();
+    let st_enabled = status_in(&home, None).expect("status with implicit enabled global");
+    assert!(st_enabled.global_installed);
+    assert!(st_enabled.global_enabled);
+
+    // status_in with non-UTF-8 AGENTS.md & CLAUDE.md
+    fs::write(proj.join("AGENTS.md"), [0xff, 0xfe]).unwrap();
+    fs::write(proj.join("CLAUDE.md"), [0xff, 0xfe]).unwrap();
+    let st_non_utf8 = status_in(&home, Some(&proj.to_string_lossy())).expect("non-utf8 status");
+    assert_eq!(st_non_utf8.project_state, "not_synced");
+
+    // status_in with malformed marker block in AGENTS.md
+    fs::write(proj.join("AGENTS.md"), format!("{MARKER_START}\nno end")).unwrap();
+    let st_malformed = status_in(&home, Some(&proj.to_string_lossy())).expect("malformed status");
+    assert!(!st_malformed.project_state.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_write_plugin_bundle_unreadable_agents_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct LocalModeGuard(PathBuf, u32);
+    impl Drop for LocalModeGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c7-agents-ro");
+    let plugin_dir = tmp.0.join("plugin");
+    let agents_dir = plugin_dir.join("agents");
+    fs::create_dir_all(&agents_dir).unwrap();
+    let orig = fs::symlink_metadata(&agents_dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    let _restore = LocalModeGuard(agents_dir.clone(), orig);
+    fs::set_permissions(&agents_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&agents_dir).is_ok() {
+        return; // Running as root; skip cleanly.
+    }
+    let mut written = Vec::new();
+    let mut unchanged = Vec::new();
+    let res = write_plugin_bundle(&tmp.0, &plugin_dir, None, &mut written, &mut unchanged);
+    assert!(
+        res.is_ok(),
+        "unreadable legacy agents dir should be ignored: {res:?}"
+    );
+}

@@ -787,3 +787,99 @@ fn w3c6_unix_registry_path_missing_env_error() {
         });
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn w3c7_unlocked_commands_validation_cancel_ambiguity_and_stop_sync_tree() {
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let _gate = crate::app_lock::TestLockGateGuard::enable();
+
+    let (app, _win) = build_mock_app(|b| b.manage(McpStdioState::default()));
+    let handle = app.handle().clone();
+    let state = app.state::<McpStdioState>();
+
+    // Invalid empty command fails before any registry write or dialog popup.
+    let empty_opts = McpStdioSpawnOptions {
+        command: "   ".to_string(),
+        args: None,
+        cwd: None,
+        env: None,
+    };
+    assert!(mcp_stdio_register(handle.clone(), empty_opts.clone())
+        .await
+        .is_err());
+    assert!(mcp_stdio_unregister(handle.clone(), None, None)
+        .await
+        .is_err());
+    assert!(mcp_stdio_spawn(handle.clone(), state.clone(), empty_opts)
+        .await
+        .is_err());
+    assert!(!mcp_stdio_cancel_read(state.clone(), 999_999)
+        .await
+        .expect("missing pid cancel_read ok"));
+
+    // cancel_mcp_stdio_request edge cases: empty id, missing pid, ambiguous n:/s:, double-prefix s:n:.
+    assert!(!cancel_mcp_stdio_request(&state, 1, "").await.unwrap());
+    assert!(!cancel_mcp_stdio_request(&state, 999_999, "1")
+        .await
+        .unwrap());
+
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "ping -n 6 127.0.0.1 >NUL"]);
+        suppress_windows_console(&mut c);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "sleep 5"]);
+        c
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
+    let mut child = cmd.spawn().expect("spawn sleeper");
+    let pid = child.id().expect("pid");
+    let tree = process_tree::attach_pid(pid);
+    let h = McpChildHandle::new(McpChildSpawnParts {
+        pid,
+        stdin: child.stdin.take().expect("stdin"),
+        stdout: child.stdout.take().expect("stdout"),
+        stderr: spawn_stderr_capture(child.stderr.take().expect("stderr")),
+        child,
+        tree,
+        app: None,
+        notification_sink: None,
+    });
+    {
+        let mut pending = lock_recover(&h.pending);
+        let (tx_n, _rx_n) = oneshot::channel();
+        let (tx_s, _rx_s) = oneshot::channel();
+        let (tx_pref, _rx_pref) = oneshot::channel();
+        pending.waiters.insert("n:42".to_string(), (1, tx_n));
+        pending.waiters.insert("s:42".to_string(), (2, tx_s));
+        pending.waiters.insert("s:n:7".to_string(), (3, tx_pref));
+    }
+    state.children.lock().await.insert(pid, Arc::clone(&h));
+
+    let ambig_err = cancel_mcp_stdio_request(&state, pid, "42")
+        .await
+        .expect_err("ambiguous n:42 and s:42 must error");
+    assert!(ambig_err.contains("歧义"), "got: {ambig_err}");
+    assert!(cancel_mcp_stdio_request(&state, pid, "n:7")
+        .await
+        .expect("double-prefix fallback ok"));
+    assert!(cancel_mcp_stdio_request(&state, pid, "n:42")
+        .await
+        .expect("explicit n:42 cancel ok"));
+    assert!(cancel_mcp_stdio_request(&state, pid, "42")
+        .await
+        .expect("remaining s:42 cancel ok"));
+
+    // stop_sync with attached ProcessTree exercises tree.terminate() (L1173-1175).
+    state.stop_sync();
+    assert!(state.children.lock().await.is_empty());
+}

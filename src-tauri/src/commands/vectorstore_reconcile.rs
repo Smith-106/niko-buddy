@@ -859,3 +859,7 @@ mod tests;
 #[cfg(test)]
 #[path = "vectorstore_reconcile_w3c6_tests.rs"]
 mod w3c6_tests;
+
+#[cfg(test)]
+#[path = "vectorstore_reconcile_w3c7_tests.rs"]
+mod w3c7_tests;

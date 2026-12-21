@@ -449,3 +449,134 @@ fn w3c6_unix_toctou_symlink_non_utf8_and_chmod_ancestor_errors() {
         assert!(TrustedWorkspacesStore::load_or_new(child.join("cfg.json")).is_err());
     }
 }
+
+#[test]
+fn w3c7_resolve_protected_empty_tail_root_ancestor_and_store_edges() {
+    let tmp = TempDirGuard::new("w3c7-edges");
+    let ws = tmp.path().join("ws");
+    let ws2 = tmp.path().join("ws2");
+    let prot = tmp.path().join("prot");
+    fs::create_dir_all(&ws).expect("mkdir ws");
+    fs::create_dir_all(&ws2).expect("mkdir ws2");
+    fs::create_dir_all(&prot).expect("mkdir prot");
+
+    #[cfg(unix)]
+    let trav_p = Path::new("/tmp/a/../b");
+    #[cfg(windows)]
+    let trav_p = Path::new(r"C:\tmp\a\..\b");
+
+    // L480: missing_tail empty while normalize_components(&stripped) returns Err.
+    assert!(
+        resolve_protected_dir_components_with(trav_p, &|_| fs::symlink_metadata(&ws), &|_| Err(
+            std::io::Error::new(ErrorKind::NotFound, "nf")
+        ))
+        .is_err()
+    );
+
+    // L870: top-level missing dir walks cursor up to filesystem/drive root, which fails
+    // `canonicalize_existing_safe_dir(cursor_str)?`.
+    let mut fs_root = PathBuf::new();
+    for comp in tmp.path().components() {
+        if matches!(comp, Component::Prefix(_) | Component::RootDir) {
+            fs_root.push(comp.as_os_str());
+        }
+    }
+    let top_missing = fs_root.join(format!(
+        "nb-nonexistent-w3c7-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let store = TrustedWorkspacesStore::in_memory_with_protected_dirs(vec![prot.clone()]);
+    assert!(store
+        .is_path_or_existing_ancestor_trusted(&top_missing)
+        .is_err());
+
+    // Sensitive directory edge branches: `/var/custom`, `/private/var/run`, Windows `Program Files`, `.config/`.
+    let var_custom = [
+        NormComponent::Root,
+        NormComponent::Normal("var".to_string()),
+        NormComponent::Normal("custom".to_string()),
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&var_custom, "/var/custom").is_ok());
+    let priv_var_run = [
+        NormComponent::Root,
+        NormComponent::Normal("private".to_string()),
+        NormComponent::Normal("var".to_string()),
+        NormComponent::Normal("run".to_string()),
+    ];
+    assert!(
+        assert_not_sensitive_system_or_credential_dir(&priv_var_run, "/private/var/run").is_err()
+    );
+    let win_pf = [
+        NormComponent::Prefix("c:".to_string()),
+        NormComponent::Root,
+        NormComponent::Normal("Program Files".to_string()),
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&win_pf, r"C:\Program Files").is_err());
+    let cfg_non_normal = [
+        NormComponent::Root,
+        NormComponent::Normal(".config".to_string()),
+        NormComponent::Root,
+    ];
+    assert!(assert_not_sensitive_system_or_credential_dir(&cfg_non_normal, "/.config/").is_ok());
+
+    // add_root dedup with uncanonicalized duplicate matching target + no-op re-add + missing remove_root.
+    let (_, ws_key) = canonicalize_existing_safe_dir(&ws.to_string_lossy()).expect("ws key");
+    let (_, prot_key) = canonicalize_existing_safe_dir(&prot.to_string_lossy()).expect("prot key");
+    let missing_root = tmp.path().join("gone-root");
+    {
+        let mut guard = store.lock_roots();
+        guard.push(CachedRootEntry {
+            display: clean_display_path(&ws),
+            components: ws_key.clone(),
+            canonicalized: false,
+        });
+        guard.push(CachedRootEntry {
+            display: clean_display_path(&ws),
+            components: ws_key,
+            canonicalized: false,
+        });
+        guard.push(CachedRootEntry {
+            display: clean_display_path(&missing_root),
+            components: normalize_components(&missing_root).expect("norm missing"),
+            canonicalized: false,
+        });
+        guard.push(CachedRootEntry {
+            display: clean_display_path(&prot),
+            components: prot_key,
+            canonicalized: false,
+        });
+    }
+    assert!(!store
+        .is_path_trusted_or_child(&prot)
+        .expect("protected root check"));
+    assert!(store
+        .is_path_trusted_or_child(&ws)
+        .expect("match cold root skips missing and protected"));
+    assert!(!store
+        .is_path_trusted_or_child(&ws2)
+        .expect("untrusted sibling"));
+
+    let after_first = store
+        .add_root(&ws.to_string_lossy())
+        .expect("dedup cold ws");
+    assert!(after_first.iter().any(|p| p == &clean_display_path(&ws)));
+    let after_noop = store
+        .add_root(&ws.to_string_lossy())
+        .expect("noop re-add ws");
+    assert_eq!(after_first, after_noop);
+    let after_remove_missing = store
+        .remove_root(&tmp.path().join("never-added").to_string_lossy())
+        .expect("remove nonexistent");
+    assert_eq!(after_noop, after_remove_missing);
+
+    // paths_refer_to_same_project: existing vs nonexistent and two matching nonexistent paths.
+    let miss_a = tmp.path().join("miss-proj");
+    assert!(!paths_refer_to_same_project(
+        &ws.to_string_lossy(),
+        &miss_a.to_string_lossy()
+    ));
+    assert!(paths_refer_to_same_project(
+        &miss_a.to_string_lossy(),
+        &miss_a.to_string_lossy()
+    ));
+}

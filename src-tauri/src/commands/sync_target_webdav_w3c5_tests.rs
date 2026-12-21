@@ -162,3 +162,122 @@ async fn w3c6_webdav_loopback_list_covers_propfind_path() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
     assert_eq!(listed, vec![format!("http://{addr}/dav/root/a.bin")]);
 }
+
+async fn spawn_webdav_one_shot(status_line: &str, content_type: &str, body: Vec<u8>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    std_listener.set_nonblocking(true).expect("nonblocking");
+    let addr = std_listener.local_addr().expect("local addr");
+    let status = status_line.to_string();
+    let ct = content_type.to_string();
+
+    tauri::async_runtime::spawn(async move {
+        let listener = TcpListener::from_std(std_listener).expect("tokio listener");
+        if let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await
+        {
+            let mut buf = [0u8; 4096];
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut buf))
+                .await;
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    format!("http://{addr}/dav")
+}
+
+#[tokio::test]
+async fn w3c7_webdav_pinned_client_dns_failure_and_http_matrix() {
+    // 1) DNS failure on unresolvable RFC 2606 .invalid host (L228)
+    let bad_dns = WebDavTarget::new(
+        "https://nonexistent.invalid.example/dav",
+        "root",
+        "nb:webdav:w3c7",
+    );
+    let dns_err = match bad_dns.pinned_http_client().await {
+        Ok(_) => panic!("unresolvable .invalid host must fail DNS"),
+        Err(e) => e,
+    };
+    assert!(
+        dns_err.contains("DNS resolution failed") || dns_err.contains("invalid"),
+        "{dns_err}"
+    );
+
+    // 2) put() rejects forbidden remote keys before hitting network (L628)
+    let guard_target = WebDavTarget::new("https://dav.example/dav", "root", "nb:webdav:w3c7")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert!(guard_target.put("../escape", b"x").await.is_err());
+    assert!(guard_target.put("qm/secret.md", b"x").await.is_err());
+
+    // 3) get() 200 ok (manifest + blob) and 404 err (L600-625)
+    let u_get_ok =
+        spawn_webdav_one_shot("200 OK", "application/octet-stream", b"hello".to_vec()).await;
+    let t_get_ok = WebDavTarget::new(&u_get_ok, "root", "nb:webdav:w3c7")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert_eq!(t_get_ok.get("b/rev-1/blocks/abc").await.unwrap(), b"hello");
+
+    let u_get_m = spawn_webdav_one_shot("200 OK", "application/json", br#"{}"#.to_vec()).await;
+    let t_get_m = WebDavTarget::new(&u_get_m, "root", "nb:webdav:w3c7")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert_eq!(
+        t_get_m
+            .get(&format!("b/rev-1/{REMOTE_MANIFEST_FILE}"))
+            .await
+            .unwrap(),
+        b"{}"
+    );
+
+    let u_get_404 = spawn_webdav_one_shot("404 Not Found", "text/plain", b"nope".to_vec()).await;
+    let t_get_404 = WebDavTarget::new(&u_get_404, "root", "nb:webdav:w3c7")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert!(t_get_404.get("b/rev-1/blocks/missing").await.is_err());
+
+    // 4) put() 201 Created and 500 error (L629-650)
+    let u_put_ok = spawn_webdav_one_shot("201 Created", "text/plain", Vec::new()).await;
+    let t_put_ok = WebDavTarget::new(&u_put_ok, "root", "nb:webdav:w3c7")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert!(t_put_ok.put("b/rev-1/blocks/abc", b"data").await.is_ok());
+
+    let u_put_err =
+        spawn_webdav_one_shot("500 Internal Server Error", "text/plain", b"err".to_vec()).await;
+    let t_put_err = WebDavTarget::new(&u_put_err, "root", "nb:webdav:w3c7")
+        .allow_loopback_for_test()
+        .with_test_auth("Basic dXNlcjpwYXNz");
+    assert!(t_put_err.put("b/rev-1/blocks/abc", b"data").await.is_err());
+
+    // 5) list() error branches: non-207, non-XML, invalid UTF-8, missing multistatus, unsafe href, cross-origin
+    for (status, ct, body) in [
+        ("403 Forbidden", "application/xml", b"".to_vec()),
+        ("207 Multi-Status", "text/plain", b"<d:multistatus/>".to_vec()),
+        ("207 Multi-Status", "application/xml", vec![0xff, 0xfe]),
+        ("207 Multi-Status", "application/xml", b"<other/>".to_vec()),
+        (
+            "207 Multi-Status",
+            "application/xml",
+            b"<d:multistatus><d:response><d:href>javascript:alert(1)</d:href></d:response></d:multistatus>".to_vec(),
+        ),
+        (
+            "207 Multi-Status",
+            "application/xml",
+            b"<d:multistatus><d:response><d:href>https://evil.example/a</d:href></d:response></d:multistatus>".to_vec(),
+        ),
+    ] {
+        let url = spawn_webdav_one_shot(status, ct, body).await;
+        let t = WebDavTarget::new(&url, "root", "nb:webdav:w3c7")
+            .allow_loopback_for_test()
+            .with_test_auth("Basic dXNlcjpwYXNz");
+        assert!(t.list("").await.is_err(), "expected list err for {status} / {ct}");
+    }
+}

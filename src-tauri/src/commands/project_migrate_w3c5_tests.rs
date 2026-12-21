@@ -261,3 +261,119 @@ mod w3c6_tests {
         assert!(sym_child.symlink_metadata().is_ok());
     }
 }
+
+#[cfg(unix)]
+mod w3c7_unix_tests {
+    use super::super::*;
+    use super::DirGuard;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestoreVec(Vec<(PathBuf, fs::Permissions)>);
+
+    impl ModeRestoreVec {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) {
+            let orig = fs::metadata(path).expect("stat before chmod").permissions();
+            self.0.push((path.to_path_buf(), orig));
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod path");
+        }
+    }
+
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (path, perms) in self.0.drain(..).rev() {
+                let _ = fs::set_permissions(&path, perms);
+            }
+        }
+    }
+
+    #[test]
+    fn w3c7_unix_conflict_scan_skips_symlink_in_legacy_root() {
+        let dir = DirGuard::new("w3c7-sym-scan");
+        let proj = dir.0.join("proj");
+        let outside = dir.0.join("outside");
+        fs::create_dir_all(proj.join(LEGACY_META_DIR)).expect("mkdir legacy");
+        fs::create_dir_all(proj.join(META_DIR)).expect("mkdir target");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        fs::write(proj.join(LEGACY_META_DIR).join("real.md"), b"real").expect("write real");
+        fs::write(outside.join("ext.md"), b"ext").expect("write ext");
+        // L597: symlink inside legacy_root is skipped without following.
+        symlink(
+            outside.join("ext.md"),
+            proj.join(LEGACY_META_DIR).join("link.md"),
+        )
+        .expect("symlink link.md");
+
+        let reports = migrate_project_dirs_conflicts(&proj).expect("conflict scan ok");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].only_in_legacy, vec!["real.md".to_string()]);
+    }
+
+    #[test]
+    fn w3c7_unix_project_migrate_permission_errors() {
+        let dir = DirGuard::new("w3c7-perm");
+        let mut modes = ModeRestoreVec::new();
+
+        // L295: rename into 0o555 target dir fails.
+        let r_ren = dir.0.join("r_ren");
+        fs::create_dir_all(r_ren.join(LEGACY_META_DIR)).expect("mkdir legacy");
+        fs::create_dir_all(r_ren.join(META_DIR)).expect("mkdir target");
+        fs::write(r_ren.join(LEGACY_META_DIR).join("a.md"), b"data").expect("write a.md");
+        modes.set_mode(&r_ren.join(META_DIR), 0o555);
+        let probe = r_ren.join(META_DIR).join(".probe");
+        if fs::write(&probe, b"x").is_ok() {
+            let _ = fs::remove_file(&probe);
+            return;
+        }
+        let mut rec = MergeRecord::default();
+        let err_ren = merge_legacy_into_target(&r_ren, LEGACY_META_DIR, META_DIR, &mut rec)
+            .expect_err("0o555 target must fail rename");
+        assert!(err_ren.contains("合并搬入"), "{err_ren}");
+
+        // L298 & L567: same-size chmod 0o000 target file fails files_identical.
+        let r_eq = dir.0.join("r_eq");
+        fs::create_dir_all(r_eq.join(LEGACY_META_DIR)).expect("mkdir legacy");
+        fs::create_dir_all(r_eq.join(META_DIR)).expect("mkdir target");
+        fs::write(r_eq.join(LEGACY_META_DIR).join("eq.md"), b"hello").expect("write legacy");
+        let eq_tgt = r_eq.join(META_DIR).join("eq.md");
+        fs::write(&eq_tgt, b"world").expect("write target");
+        modes.set_mode(&eq_tgt, 0o000);
+        assert!(merge_legacy_into_target(&r_eq, LEGACY_META_DIR, META_DIR, &mut rec).is_err());
+        assert!(migrate_project_dirs_conflicts(&r_eq).is_err());
+
+        // L302: removing identical legacy copy from 0o555 legacy dir fails.
+        let r_rm = dir.0.join("r_rm");
+        fs::create_dir_all(r_rm.join(LEGACY_META_DIR)).expect("mkdir legacy");
+        fs::create_dir_all(r_rm.join(META_DIR)).expect("mkdir target");
+        fs::write(r_rm.join(LEGACY_META_DIR).join("same.md"), b"same").expect("write legacy");
+        fs::write(r_rm.join(META_DIR).join("same.md"), b"same").expect("write target");
+        modes.set_mode(&r_rm.join(LEGACY_META_DIR), 0o555);
+        let err_rm = merge_legacy_into_target(&r_rm, LEGACY_META_DIR, META_DIR, &mut rec)
+            .expect_err("0o555 legacy dir must fail remove_file");
+        assert!(err_rm.contains("丢弃同名一致旧副本"), "{err_rm}");
+
+        // L381: prune_empty_dirs skips child whose symlink_metadata fails in 0o444 dir.
+        let d_prune = dir.0.join("d_prune");
+        fs::create_dir_all(&d_prune).expect("mkdir d_prune");
+        fs::write(d_prune.join("child.txt"), b"keep").expect("write child");
+        modes.set_mode(&d_prune, 0o444);
+        prune_empty_dirs(&d_prune).expect("prune skips EACCES child");
+
+        // L595: collect_relative_files fails symlink_metadata in 0o444 dir.
+        let mut collected = Vec::new();
+        let err_col = collect_relative_files(&d_prune, &d_prune, &mut collected)
+            .expect_err("0o444 dir must fail symlink_metadata");
+        assert!(err_col.contains("读取文件类型"), "{err_col}");
+
+        // L554: migrate_project_dirs_conflicts fails reading 0o111 subdir in legacy_root.
+        let r_exec = dir.0.join("r_exec");
+        let exec_sub = r_exec.join(LEGACY_META_DIR).join("locked");
+        fs::create_dir_all(&exec_sub).expect("mkdir locked");
+        fs::create_dir_all(r_exec.join(META_DIR)).expect("mkdir target");
+        modes.set_mode(&exec_sub, 0o111);
+        assert!(migrate_project_dirs_conflicts(&r_exec).is_err());
+    }
+}

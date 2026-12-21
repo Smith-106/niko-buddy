@@ -363,3 +363,78 @@ fn w3c6_unix_installed_permission_and_ancestor_symlink_errors() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_installed_unreadable_walk_manifest_and_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestoreVec(Vec<(PathBuf, u32)>);
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (p, m) in self.0.iter().rev() {
+                let _ = fs::set_permissions(p, fs::Permissions::from_mode(*m));
+            }
+        }
+    }
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c7-unix");
+    let root = dir.0.clone();
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&root).expect("grant root");
+
+    let ua = root.join("ua");
+    let bundles_root = ua.join("skill_bundle");
+    let pkg = bundles_root.join("s1").join("1.0.0");
+    let _manifest = seed_bundle(&pkg, "s1", "1.0.0");
+    let mut restored = ModeRestoreVec(Vec::new());
+
+    // 1) collect_non_symlink_bundle_files fails walking chmod 0o000 subdir (L200)
+    let locked_sub = pkg.join("skills/s1/locked");
+    fs::create_dir_all(&locked_sub).unwrap();
+    let orig_sub = fs::metadata(&locked_sub).unwrap().permissions().mode();
+    fs::set_permissions(&locked_sub, fs::Permissions::from_mode(0o000)).unwrap();
+    restored.0.push((locked_sub.clone(), orig_sub));
+    if fs::read_dir(&locked_sub).is_err() {
+        let err_walk = match collect_non_symlink_bundle_files(&pkg) {
+            Ok(_) => panic!("unreadable subdir must fail walk"),
+            Err(e) => e,
+        };
+        assert!(
+            err_walk.contains("walk installed bundle failed"),
+            "{err_walk}"
+        );
+    }
+    fs::set_permissions(&locked_sub, fs::Permissions::from_mode(orig_sub)).unwrap();
+    let _ = fs::remove_dir_all(&locked_sub);
+
+    // 2) read_and_validate_manifest fails reading chmod 0o000 manifest.json (L308)
+    let mpath = pkg.join(SKILL_BUNDLE_MANIFEST_FILE);
+    let orig_m = fs::metadata(&mpath).unwrap().permissions().mode();
+    fs::set_permissions(&mpath, fs::Permissions::from_mode(0o000)).unwrap();
+    restored.0.push((mpath.clone(), orig_m));
+    if fs::read(&mpath).is_err() {
+        let err_m = match read_and_validate_manifest(&pkg) {
+            Ok(_) => panic!("unreadable manifest must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            err_m.contains("read") && err_m.contains("failed"),
+            "{err_m}"
+        );
+    }
+    fs::set_permissions(&mpath, fs::Permissions::from_mode(orig_m)).unwrap();
+
+    // 3) list_installed_impl_with_trusted_dirs fails reading chmod 0o000 skill_bundle/ (L540)
+    let orig_root = fs::metadata(&bundles_root).unwrap().permissions().mode();
+    fs::set_permissions(&bundles_root, fs::Permissions::from_mode(0o000)).unwrap();
+    restored.0.push((bundles_root.clone(), orig_root));
+    if fs::read_dir(&bundles_root).is_err() {
+        let err_list = match list_installed_impl_with_trusted_dirs(&ua.to_string_lossy(), &[]) {
+            Ok(_) => panic!("unreadable skill_bundle dir must fail"),
+            Err(e) => e,
+        };
+        assert!(err_list.contains("read_dir"), "{err_list}");
+    }
+}

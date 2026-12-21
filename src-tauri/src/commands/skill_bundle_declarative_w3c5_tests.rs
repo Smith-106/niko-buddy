@@ -277,3 +277,103 @@ fn w3c6_export_declarative_blocks_hooks_json_and_create_dir_failure() {
         drop(restore);
     }
 }
+
+#[test]
+fn w3c7_promote_overwriting_target_with_error_paths() {
+    let stage = Path::new("stage");
+    let final_dir = Path::new("final");
+    let backup = Path::new("backup");
+
+    // 1) Backup rename fails (L277-280)
+    let err_backup = match promote_overwriting_target_with(stage, final_dir, backup, &mut |_, _| {
+        Err(std::io::Error::other("backup boom"))
+    }) {
+        Ok(()) => panic!("backup failure must err"),
+        Err(e) => e,
+    };
+    assert!(
+        err_backup.contains("backup existing export target"),
+        "{err_backup}"
+    );
+
+    // 2) Backup ok, promote fails, rollback ok (L283-287)
+    let mut call = 0usize;
+    let err_rolled = match promote_overwriting_target_with(stage, final_dir, backup, &mut |_, _| {
+        call += 1;
+        if call == 2 {
+            Err(std::io::Error::other("promote boom"))
+        } else {
+            Ok(())
+        }
+    }) {
+        Ok(()) => panic!("promote failure must err"),
+        Err(e) => e,
+    };
+    assert!(err_rolled.contains("rolled back"), "{err_rolled}");
+
+    // 3) Backup ok, promote fails, rollback fails (L288-294)
+    let mut call2 = 0usize;
+    let err_both = match promote_overwriting_target_with(stage, final_dir, backup, &mut |_, _| {
+        call2 += 1;
+        if call2 == 1 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("fail"))
+        }
+    }) {
+        Ok(()) => panic!("double failure must err"),
+        Err(e) => e,
+    };
+    assert!(err_both.contains("manual recovery required"), "{err_both}");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_export_declarative_rejects_symlink_ancestors() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c7-unix");
+    let root = &dir.0;
+    let real_src = root.join("real-src");
+    let real_dst = root.join("real-dst");
+    write_reviewed_bundle(&real_src, "demo", "demo");
+    fs::create_dir_all(&real_dst).unwrap();
+    let sym_src_parent = root.join("sym-src");
+    let sym_dst_parent = root.join("sym-dst");
+    symlink(&real_src, &sym_src_parent).unwrap();
+    symlink(&real_dst, &sym_dst_parent).unwrap();
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(root).expect("grant root");
+
+    // 1) Symlink ancestor in src_dir (L394)
+    let err_src = match export_declarative_skill_md_impl(
+        &sym_src_parent.to_string_lossy(),
+        &real_dst.to_string_lossy(),
+        Some("demo"),
+        false,
+    ) {
+        Ok(_) => panic!("symlink src_dir must fail"),
+        Err(e) => e,
+    };
+    assert!(
+        err_src.contains("symlink") || err_src.contains("FS_SCOPE_DENIED"),
+        "{err_src}"
+    );
+
+    // 2) Symlink ancestor in dst_root after verified src_dir (L412)
+    let err_dst = match export_declarative_skill_md_impl(
+        &real_src.to_string_lossy(),
+        &sym_dst_parent.join("out").to_string_lossy(),
+        Some("demo"),
+        false,
+    ) {
+        Ok(_) => panic!("symlink dst_root must fail"),
+        Err(e) => e,
+    };
+    assert!(
+        err_dst.contains("symlink") || err_dst.contains("FS_SCOPE_DENIED"),
+        "{err_dst}"
+    );
+}

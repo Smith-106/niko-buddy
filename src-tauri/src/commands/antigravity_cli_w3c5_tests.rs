@@ -83,3 +83,74 @@ async fn w3c5_find_agy_command_and_detect_when_missing() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c7_unix_probe_agy_version_variants() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-agy-cli-w3c7-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+
+    let write_sh = |name: &str, body: &str| {
+        let p = tmp.join(name);
+        std::fs::write(&p, body).expect("write");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        p
+    };
+
+    let out_sh = write_sh("out.sh", "#!/bin/sh\necho 'agy 1.2.3'\n");
+    assert_eq!(
+        probe_agy_version_with_timeout(&out_sh, Duration::from_secs(2))
+            .await
+            .expect("stdout ok"),
+        Some("agy 1.2.3".to_string())
+    );
+
+    let err_only_sh = write_sh("err.sh", "#!/bin/sh\necho 'agy-err 2.0' >&2\n");
+    assert_eq!(
+        probe_agy_version_with_timeout(&err_only_sh, Duration::from_secs(2))
+            .await
+            .expect("stderr ok"),
+        Some("agy-err 2.0".to_string())
+    );
+
+    let empty_sh = write_sh("empty.sh", "#!/bin/sh\nexit 0\n");
+    assert_eq!(
+        probe_agy_version_with_timeout(&empty_sh, Duration::from_secs(2))
+            .await
+            .expect("empty ok"),
+        Some("agy".to_string())
+    );
+
+    let fail_sh = write_sh("fail.sh", "#!/bin/sh\nexit 5\n");
+    assert!(
+        probe_agy_version_with_timeout(&fail_sh, Duration::from_secs(2))
+            .await
+            .unwrap_err()
+            .contains("exited with")
+    );
+
+    let missing = tmp.join("missing-agy-w3c7");
+    assert!(
+        probe_agy_version_with_timeout(&missing, Duration::from_secs(2))
+            .await
+            .unwrap_err()
+            .contains("Failed to spawn")
+    );
+
+    let slow_sh = write_sh("slow.sh", "#!/bin/sh\nsleep 5\n");
+    assert!(
+        probe_agy_version_with_timeout(&slow_sh, Duration::from_millis(80))
+            .await
+            .unwrap_err()
+            .contains("timed out")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

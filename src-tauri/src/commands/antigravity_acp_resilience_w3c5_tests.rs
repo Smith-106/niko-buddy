@@ -172,3 +172,22 @@ async fn w3c5_unix_exit_guard_and_stop_sync_with_isolated_process_tree() {
     clear_slot_exit_guard_if_epoch(&container.exit_guard, ep);
     let _ = child.wait().await;
 }
+
+#[test]
+fn w3c7_refresh_cooldown_default_try_acquire_and_clear_poisoned_exit_guard() {
+    let cd = RefreshCooldown::default();
+    assert_eq!(
+        cd.cooldown_duration(),
+        Duration::from_secs(DEFAULT_MCP_REFRESH_COOLDOWN_SECS)
+    );
+    assert_eq!(cd.try_acquire(AcpRoleSlot::Writer), Ok(()));
+    assert!(cd.try_acquire(AcpRoleSlot::Writer).is_err());
+    cd.clear(AcpRoleSlot::Writer);
+    assert_eq!(cd.try_acquire(AcpRoleSlot::Writer), Ok(()));
+    cd.clear_all();
+    assert_eq!(cd.try_acquire(AcpRoleSlot::Writer), Ok(()));
+
+    let guard: Arc<StdMutex<Option<(u64, ProcessTree)>>> = Arc::new(StdMutex::new(None));
+    poison_std_mutex(Arc::clone(&guard));
+    clear_slot_exit_guard(&guard);
+}

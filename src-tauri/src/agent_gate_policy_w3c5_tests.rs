@@ -133,6 +133,45 @@ mod unix_tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn w3c7_unix_chmod_ancestor_inspect_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct PermRestore {
+            path: PathBuf,
+            mode: u32,
+        }
+        impl Drop for PermRestore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(
+                    &self.path,
+                    std::fs::Permissions::from_mode(self.mode),
+                );
+            }
+        }
+
+        let tmp = TempDirGuard::new("w3c7-perm");
+        let locked = tmp.path().join("locked");
+        let child = locked.join("child");
+        std::fs::create_dir_all(&child).expect("mkdir child");
+        let orig_mode = std::fs::metadata(&locked)
+            .expect("meta locked")
+            .permissions()
+            .mode();
+        let _restore = PermRestore {
+            path: locked.clone(),
+            mode: orig_mode,
+        };
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("chmod 000");
+        if std::fs::symlink_metadata(&child).is_err() {
+            assert!(check_symlink_or_reparse_point(&child).is_err());
+            assert!(assert_no_symlink_chain(&child).is_err());
+            assert!(assert_no_symlink_in_ancestors(&child, &child.join("a")).is_err());
+            assert!(assert_no_symlink_in_ancestors(tmp.path(), &child).is_err());
+        }
+    }
 }
 
 #[test]
@@ -187,6 +226,46 @@ fn w3c6_audit_write_errors_and_async_channel_backpressure_fallback() {
     let persisted = std::fs::read_to_string(&audit_file).expect("read fallback audit log");
     assert!(persisted.contains("\"full\""), "{persisted}");
     assert!(persisted.contains("\"disc\""), "{persisted}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn w3c7_drain_audit_batch_coalesces_append_flush_and_disconnect() {
+    let base = std::env::temp_dir().join(format!(
+        "nb-gate-policy-w3c7-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&base).expect("mkdir base");
+
+    // Append coalescing + Flush waiter acknowledgement.
+    let (tx, rx) = mpsc::channel::<AuditWriterCmd>();
+    let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+    tx.send(AuditWriterCmd::Append {
+        root: base.clone(),
+        payload: "{\"seq\":2}\n".to_string(),
+    })
+    .expect("send append");
+    tx.send(AuditWriterCmd::Flush(ack_tx)).expect("send flush");
+    let waiters = drain_and_write_audit_batch(&rx, base.clone(), "{\"seq\":1}\n".to_string());
+    assert_eq!(waiters.len(), 1);
+    for ack in waiters {
+        let _ = ack.send(());
+    }
+    assert!(ack_rx.try_recv().is_ok());
+
+    // Disconnected channel hits Err(_) break immediately while still flushing first payload.
+    let (tx2, rx2) = mpsc::channel::<AuditWriterCmd>();
+    drop(tx2);
+    let waiters2 = drain_and_write_audit_batch(&rx2, base.clone(), "{\"seq\":3}\n".to_string());
+    assert!(waiters2.is_empty());
+
+    let audit_file = join_rel(&base, GATE_AUDIT_FILE);
+    let persisted = std::fs::read_to_string(&audit_file).expect("read audit log");
+    assert!(persisted.contains("\"seq\":1"), "{persisted}");
+    assert!(persisted.contains("\"seq\":2"), "{persisted}");
+    assert!(persisted.contains("\"seq\":3"), "{persisted}");
 
     let _ = std::fs::remove_dir_all(&base);
 }

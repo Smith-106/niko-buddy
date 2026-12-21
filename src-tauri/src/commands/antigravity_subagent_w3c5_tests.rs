@@ -266,3 +266,75 @@ async fn w3c6_unix_subagent_bad_cwd_missing_bin_and_pre_cancelled_exec() {
     drop(reg);
     state.stop_sync();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c7_unix_subagent_timeout_mid_run_cancel_and_active_root_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = SubagentTempDir::new("w3c7-subagent");
+    let ws = tmp.0.join("ws");
+    std::fs::create_dir_all(&ws).expect("mkdir ws");
+
+    // 1) execute_monitored_child timeout path (L828-834).
+    let mut cmd_to = Command::new("/bin/sh");
+    cmd_to.args(["-c", "sleep 5"]);
+    let to_err = match execute_monitored_child(cmd_to, 1, Duration::from_millis(80), None).await {
+        Ok(_) => panic!("slow child must time out"),
+        Err(e) => e,
+    };
+    assert!(to_err.contains("timed out"), "got: {to_err}");
+
+    // 2) execute_monitored_child mid-run cancellation path (L824-827).
+    let state = AntigravitySubagentState::default();
+    let mut reg = state.register("w3c7-live-cancel").expect("register");
+    let mut cmd_cancel = Command::new("/bin/sh");
+    cmd_cancel.args(["-c", "sleep 5"]);
+    let (exec_res, cancelled) = tokio::join!(
+        execute_monitored_child(cmd_cancel, 5, Duration::from_secs(5), Some(&mut reg)),
+        async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            state.cancel("w3c7-live-cancel")
+        }
+    );
+    let cancel_err = match exec_res {
+        Ok(_) => panic!("cancelled live child must abort"),
+        Err(e) => e,
+    };
+    assert!(cancel_err.contains("cancelled"), "got: {cancel_err}");
+    assert!(cancelled);
+    drop(reg);
+
+    // 3) Run via active_project_root (without trusted_workspaces) with model/effort/context_excerpt.
+    let fake_agy = tmp.0.join("fake-agy-w3c7.sh");
+    std::fs::write(
+        &fake_agy,
+        "#!/bin/sh\nprintf '{\"status\":\"SUCCESS\",\"response\":\"w3c7-ok\"}\\n'\n",
+    )
+    .expect("write fake agy");
+    std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let ok = do_antigravity_subagent_run_inner(
+        AntigravitySubagentRunInput {
+            task: "verify".to_string(),
+            role: Some("architect".to_string()),
+            workspace_path: Some(ws.to_string_lossy().into_owned()),
+            context_excerpt: Some("excerpt".to_string()),
+            model: Some("gemini-2.5-pro".to_string()),
+            effort: Some("high".to_string()),
+            sandbox: Some(true),
+            timeout_secs: Some(15),
+            run_id: None,
+            state: &state,
+            trusted_workspaces: None,
+            active_project_root: Some(&ws),
+        },
+        Some(&fake_agy),
+    )
+    .await
+    .expect("active_project_root run ok");
+    assert!(ok.ok);
+    assert_eq!(ok.response, "w3c7-ok");
+
+    state.stop_sync();
+}

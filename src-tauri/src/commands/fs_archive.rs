@@ -959,3 +959,7 @@ mod tests {
 #[cfg(test)]
 #[path = "fs_archive_tests.rs"]
 mod fs_archive_coverage_tests;
+
+#[cfg(test)]
+#[path = "fs_archive_w3c7_tests.rs"]
+mod w3c7_tests;

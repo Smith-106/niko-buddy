@@ -108,3 +108,50 @@ fn w3c6_unix_validate_project_root_rejects_symlink_l96() {
         assert!(err.contains("symlink") || err.contains("reparse"), "{err}");
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_symlink_components_rejected_for_db_and_wiki_file() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempProj::new("unix-sym-comp");
+    let proj_dir = tmp.0.join("proj");
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(proj_dir.join(PRIMARY_WIKI_DIR)).expect("mkdir QM");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    symlink(&outside, proj_dir.join(META_DIR)).expect("symlink .niko-buddy");
+    symlink(&outside, proj_dir.join(PRIMARY_WIKI_DIR).join("notes")).expect("symlink QM/notes");
+    let proj = normalize_slashes(&proj_dir.to_string_lossy());
+
+    with_test_scope_override(false, None, || {
+        // L174: symlinked .niko-buddy rejected by ensure_no_symlink_components.
+        let db_err = wiki_fts_db_path(&proj, Access::Read)
+            .expect_err("symlinked meta dir must fail wiki_fts_db_path");
+        assert!(
+            db_err.contains("symlink") || db_err.contains("reparse"),
+            "{db_err}"
+        );
+
+        // L244: symlinked QM/notes rejected by ensure_no_symlink_components.
+        let file_err = resolve_wiki_file_path(&proj, "notes/a.md", Access::Read)
+            .expect_err("symlinked wiki subdir must fail resolve_wiki_file_path");
+        assert!(
+            file_err.contains("symlink") || file_err.contains("reparse"),
+            "{file_err}"
+        );
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn w3c7_windows_resolve_wiki_file_path_rejects_bare_slash() {
+    let tmp = TempProj::new("win-slash");
+    fs::create_dir_all(tmp.0.join(PRIMARY_WIKI_DIR)).expect("mkdir QM");
+    let proj = normalize_slashes(&tmp.0.to_string_lossy());
+
+    with_test_scope_override(false, None, || {
+        let err = resolve_wiki_file_path(&proj, "/", Access::Read)
+            .expect_err("bare slash must fail after stripping wiki prefix on Windows");
+        assert!(!err.is_empty());
+    });
+}

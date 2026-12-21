@@ -182,3 +182,67 @@ mod w3c6_unix_tests {
         }
     }
 }
+
+#[cfg(unix)]
+mod w3c7_unix_tests {
+    use super::super::*;
+    use super::TempDirGuard;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestoreVec(Vec<(PathBuf, std::fs::Permissions)>);
+
+    impl ModeRestoreVec {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) {
+            let orig = std::fs::metadata(path)
+                .expect("stat before chmod")
+                .permissions();
+            self.0.push((path.to_path_buf(), orig));
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("chmod path");
+        }
+    }
+
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (path, perms) in self.0.drain(..).rev() {
+                let _ = std::fs::set_permissions(&path, perms);
+            }
+        }
+    }
+
+    #[test]
+    fn w3c7_unix_0444_dirs_skip_unstatable_entries() {
+        let tmp = TempDirGuard::new("w3c7-0444");
+        let mut modes = ModeRestoreVec::new();
+
+        // L258: do_list_chain skips child dir whose symlink_metadata fails inside 0o444 snapshots/.
+        let proj = tmp.0.join("proj");
+        let snaps = proj.join(".novel/snapshots");
+        std::fs::create_dir_all(snaps.join("s1")).expect("mkdir s1");
+        modes.set_mode(&snaps, 0o444);
+        if std::fs::symlink_metadata(snaps.join("s1")).is_ok() {
+            return;
+        }
+        let chain = do_list_chain(&proj, 0, 10);
+        assert!(chain.points.is_empty());
+
+        // L318: measure skips file whose symlink_metadata fails inside 0o444 dir.
+        let m_dir = tmp.0.join("measure_0444");
+        std::fs::create_dir_all(&m_dir).expect("mkdir m_dir");
+        std::fs::write(m_dir.join("f.txt"), b"data").expect("write f.txt");
+        modes.set_mode(&m_dir, 0o444);
+        assert_eq!(measure(&m_dir), (0, 0));
+
+        // L927: latest_canon_export skips zip whose symlink_metadata fails inside 0o444 backups/.
+        let b_proj = tmp.0.join("b_proj");
+        let backups = b_proj.join("backups");
+        std::fs::create_dir_all(&backups).expect("mkdir backups");
+        std::fs::write(backups.join("exp.zip"), b"PK").expect("write exp.zip");
+        modes.set_mode(&backups, 0o444);
+        assert!(latest_canon_export(&b_proj).is_none());
+    }
+}

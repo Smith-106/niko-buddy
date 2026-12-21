@@ -286,3 +286,151 @@ async fn w3c6_unix_take_pipes_write_broken_pipe_and_missing_bin() {
     state.stop_sync();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w3c7_append_capped_line_utf8_and_spawn_early_errors() {
+    let mut buf = String::new();
+    // Multi-byte UTF-8 truncation: '中' is 3 bytes; limit 4 keeps only '中' + '\n'.
+    append_capped_line(&mut buf, "中中", 4);
+    assert_eq!(buf, "中\n");
+    // Already at limit -> no-op early return.
+    append_capped_line(&mut buf, "more", 4);
+    assert_eq!(buf, "中\n");
+
+    let mut exact = String::new();
+    append_capped_line(&mut exact, "abcd", 4);
+    assert_eq!(exact, "abcd");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c7_unix_codex_probe_errors_timeout_and_output_task_read_error() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    struct FailRead;
+    impl AsyncRead for FailRead {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "forced stdout read err",
+            )))
+        }
+    }
+
+    #[derive(Clone)]
+    struct DoneCapture {
+        done: Arc<tokio::sync::Notify>,
+        stderr: Arc<std::sync::Mutex<String>>,
+    }
+    impl CodexEmitter for DoneCapture {
+        fn emit_data(&self, _stream_id: &str, _data: String) {}
+        fn emit_done(&self, _stream_id: &str, _code: Option<i32>, stderr: String, _stdout: String) {
+            *self.stderr.lock().unwrap() = stderr;
+            self.done.notify_one();
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = std::env::temp_dir().join(format!(
+        "nb-codex-w3c7-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    crate::agent_gate::set_gate_project_root(dir.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let empty_err_sh = dir.join("empty-err.sh");
+    std::fs::write(&empty_err_sh, "#!/bin/sh\nexit 3\n").expect("write");
+    std::fs::set_permissions(&empty_err_sh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let r1 = probe_codex_version_with_timeout(&empty_err_sh, None, Duration::from_secs(2)).await;
+    assert!(!r1.installed);
+    assert!(r1.error.unwrap_or_default().contains("exited with"));
+
+    let secret_err_sh = dir.join("secret-err.sh");
+    std::fs::write(
+        &secret_err_sh,
+        "#!/bin/sh\necho 'Authorization: Bearer secret-codex-tok' >&2\nexit 4\n",
+    )
+    .expect("write");
+    std::fs::set_permissions(&secret_err_sh, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod");
+    let r2 = probe_codex_version_with_timeout(&secret_err_sh, None, Duration::from_secs(2)).await;
+    assert!(!r2.installed);
+    let e2 = r2.error.unwrap_or_default();
+    assert!(e2.contains("[REDACTED]"), "got: {e2}");
+    assert!(!e2.contains("secret-codex-tok"), "got: {e2}");
+
+    let slow_sh = dir.join("slow.sh");
+    std::fs::write(&slow_sh, "#!/bin/sh\nsleep 5\n").expect("write");
+    std::fs::set_permissions(&slow_sh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let r3 = probe_codex_version_with_timeout(&slow_sh, None, Duration::from_millis(80)).await;
+    assert!(!r3.installed);
+    assert!(r3.error.unwrap_or_default().contains("timed out"));
+
+    let state = CodexCliState::default();
+    let empty_err = do_codex_cli_spawn_with_bin(
+        &state,
+        Arc::new(NoopEmitterW3c5),
+        "w3c7-empty".to_string(),
+        String::new(),
+        "   ".to_string(),
+        false,
+        None,
+        empty_err_sh.clone(),
+    )
+    .await
+    .expect_err("empty prompt must fail");
+    assert!(empty_err.contains("No prompt"), "got: {empty_err}");
+
+    let bad_model_err = do_codex_cli_spawn_with_bin(
+        &state,
+        Arc::new(NoopEmitterW3c5),
+        "w3c7-bad-model".to_string(),
+        "--inject".to_string(),
+        "hello".to_string(),
+        false,
+        None,
+        empty_err_sh,
+    )
+    .await
+    .expect_err("bad model must fail");
+    assert!(bad_model_err.contains("model name"), "got: {bad_model_err}");
+
+    // Exercise spawn_codex_output_task_with_limits stdout read error + non-empty stderr + timed_out.
+    let capture = DoneCapture {
+        done: Arc::new(tokio::sync::Notify::new()),
+        stderr: Arc::new(std::sync::Mutex::new(String::new())),
+    };
+    let timed_out = Arc::new(AtomicBool::new(true));
+    spawn_codex_output_task_with_limits(
+        &state,
+        Arc::new(capture.clone()),
+        "w3c7-fail-read".to_string(),
+        Box::new(FailRead),
+        Box::new(std::io::Cursor::new(b"some stderr\n".to_vec())),
+        timed_out,
+        2,
+        64,
+        64,
+    );
+    tokio::time::timeout(Duration::from_secs(3), capture.done.notified())
+        .await
+        .expect("done emitted");
+    let stderr_out = capture.stderr.lock().unwrap().clone();
+    assert!(stderr_out.contains("some stderr"), "got: {stderr_out}");
+    assert!(
+        stderr_out.contains("timed out") || stderr_out.contains("stdout-read-error"),
+        "got: {stderr_out}"
+    );
+
+    crate::agent_gate::__reset_state_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+}

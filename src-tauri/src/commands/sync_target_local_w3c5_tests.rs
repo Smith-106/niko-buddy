@@ -142,4 +142,88 @@ mod unix_tests {
             res.message
         );
     }
+
+    #[tokio::test]
+    async fn w3c7_unix_enotdir_and_symlink_ancestors_in_get_and_put() {
+        let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+        let tmp = TempDirGuard::new("w3c7-unix");
+        let root = tmp.0.join("local-root");
+        let outside = tmp.0.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let file_blocker = tmp.0.join("blocker");
+        fs::write(&file_blocker, b"not-a-dir").unwrap();
+
+        // 1) assert_sync_path_chain_has_no_symlink propagates ENOTDIR (L75-76)
+        let err_enotdir = match assert_sync_path_chain_has_no_symlink(
+            &file_blocker.join("child"),
+            "local target root",
+        ) {
+            Ok(()) => panic!("file parent must fail ENOTDIR"),
+            Err(e) => e,
+        };
+        assert!(err_enotdir.contains("failed to inspect"), "{err_enotdir}");
+
+        // 2) get() and put() reject symlink subdir inside root (L262, L298)
+        std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp root");
+        let target = LocalFolderTarget::at_root(root.clone());
+
+        let get_err = match target.get("sub/item.bin").await {
+            Ok(_) => panic!("get through symlink subdir must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            get_err.contains("symlink") || get_err.contains("FS_SCOPE_DENIED"),
+            "{get_err}"
+        );
+        let put_err = match target.put("sub/item.bin", b"data").await {
+            Ok(()) => panic!("put through symlink subdir must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            put_err.contains("symlink") || put_err.contains("FS_SCOPE_DENIED"),
+            "{put_err}"
+        );
+
+        // 3) assert_sync_path_chain_has_no_symlink propagates EACCES on chmod 0o000 parent (root-proofed)
+        let locked_parent = tmp.0.join("locked-parent");
+        fs::create_dir_all(&locked_parent).unwrap();
+        let mut modes = ModeRestoreGuard::new();
+        modes.set_mode(&locked_parent, 0o000).unwrap();
+        if read_blocked(&locked_parent) {
+            let err_perm = match assert_sync_path_chain_has_no_symlink(
+                &locked_parent.join("child"),
+                "local target root",
+            ) {
+                Ok(()) => panic!("unsearchable parent must fail"),
+                Err(e) => e,
+            };
+            assert!(err_perm.contains("failed to inspect"), "{err_perm}");
+        }
+    }
+}
+
+#[test]
+fn w3c7_protected_data_zone_covers_all_segments() {
+    use super::is_inside_project_protected_data_zone;
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!(
+        "nb-local-w3c7-zone-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let proj = dir.join("proj");
+    fs::create_dir_all(proj.join(".novel")).unwrap();
+    for seg in ["QM", "wiki", ".novel", ".niko-buddy", "canon"] {
+        assert!(
+            is_inside_project_protected_data_zone(&proj.join(seg).join("nested")),
+            "expected {seg} to be protected"
+        );
+    }
+    assert!(!is_inside_project_protected_data_zone(
+        &proj.join("exports").join("ok")
+    ));
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -254,3 +254,84 @@ fn w3c6_unix_writes_permission_and_age_sweep_non_utf8() {
         assert!(resolve_external_truth_target(&root, &ch).is_err());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_rebase_symlink_unreadable_and_prune_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c7-unix");
+    let root = canonical_project(tmp.path()).expect("canon");
+    let chapters = root.join(KNOWLEDGE_DIR).join("chapters");
+    fs::create_dir_all(&chapters).expect("mkdir chapters");
+    let ch = chapters.join("ch01.md");
+    fs::write(&ch, b"v1").expect("write ch");
+
+    // L193-197: sibling symlink alias to root preserves original path (refused by symlink guard).
+    let alias_tmp = TempDirGuard::new("w3c7-alias");
+    let alias_root = alias_tmp.path().join("root-link");
+    std::os::unix::fs::symlink(&root, &alias_root).expect("symlink root");
+    let aliased_candidate = alias_root
+        .join(KNOWLEDGE_DIR)
+        .join("chapters")
+        .join("ch01.md");
+    assert_eq!(
+        rebase_onto_canonical_root(&root, &aliased_candidate),
+        aliased_candidate
+    );
+
+    // L169: require_regular_file_if_present rejects a symlink directly.
+    let link_file = chapters.join("ch01-link.md");
+    std::os::unix::fs::symlink(&ch, &link_file).expect("symlink file");
+    assert!(require_regular_file_if_present(&link_file).is_err());
+
+    // L423: create_snapshot fails closed when target regular file is unreadable (non-root).
+    let unreadable = chapters.join("unreadable.md");
+    fs::write(&unreadable, b"secret").expect("write unreadable");
+    let orig_file_mode = fs::metadata(&unreadable)
+        .expect("meta")
+        .permissions()
+        .mode();
+    let file_guard = RestoreMode(unreadable.clone(), orig_file_mode);
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    if fs::read(&unreadable).is_err() {
+        assert!(create_snapshot(&root, &unreadable).is_err());
+    }
+    drop(file_guard);
+
+    // L757: prune_snapshots rejects symlinked body file on a non-latest old snapshot.
+    let _s1 = create_snapshot(&root, &ch).expect("snap 1");
+    let _s2 = create_snapshot(&root, &ch).expect("snap 2");
+    let entries = list_snapshots(&root).expect("list snaps");
+    assert!(entries.len() >= 2);
+    let older_id = entries[1].id.clone();
+    let snap_dir = snapshots_dir(&root);
+    let older_body = body_path(&snap_dir, &older_id);
+    let saved_body = tmp.path().join("saved-older.snap");
+    fs::copy(&older_body, &saved_body).expect("copy older body");
+    fs::remove_file(&older_body).expect("rm older body");
+    std::os::unix::fs::symlink(&saved_body, &older_body).expect("symlink body");
+    let future_now = now_ms().saturating_add((MAX_AGE_SECS + 60) * 1000);
+    assert!(prune_snapshots(&root, future_now).is_err());
+    fs::remove_file(&older_body).expect("rm body symlink");
+    fs::copy(&saved_body, &older_body).expect("restore older body");
+
+    // L762: prune_snapshots returns error when removing old snapshot inside read-only dir (non-root).
+    let snap_mode = fs::metadata(&snap_dir).expect("meta").permissions().mode();
+    let snap_guard = RestoreMode(snap_dir.clone(), snap_mode);
+    fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let probe = snap_dir.join("w3c7-prune-probe.tmp");
+    if fs::write(&probe, b"p").is_err() {
+        assert!(prune_snapshots(&root, future_now).is_err());
+    } else {
+        let _ = fs::remove_file(&probe);
+    }
+    drop(snap_guard);
+}

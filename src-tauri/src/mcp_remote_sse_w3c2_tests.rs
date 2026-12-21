@@ -305,3 +305,145 @@ async fn w3c5_push_legacy_message_bad_id_trailing_msg_utf8_err_and_timeouts() {
     hdr_srv.abort();
     body_srv.abort();
 }
+
+#[tokio::test]
+async fn w3c7_live_sse_chunk_eof_tail_pre_endpoint_and_pending_waiter() {
+    // 1) L965: deliver response directly to an already-registered pending waiter.
+    let key_wait = format!("w3c7-wait-{}\0srv", uuid::Uuid::new_v4().simple());
+    let state = Arc::new(Mutex::new(LegacySseState {
+        pending: HashMap::new(),
+        unmatched: VecDeque::new(),
+        closed: None,
+    }));
+    legacy_streams().get_or_insert_with(HashMap::new).insert(
+        key_wait.clone(),
+        LegacySseEntry {
+            state: Arc::clone(&state),
+            alive: Arc::new(AtomicBool::new(true)),
+            long_lived: Arc::new(AtomicBool::new(false)),
+            abort_handle: None,
+        },
+    );
+    let key_task = key_wait.clone();
+    let waiter = tokio::spawn(async move {
+        wait_legacy_sse_response(&key_task, &serde_json::json!(99), 2_000).await
+    });
+    for _ in 0..100 {
+        if lock_recover(&state).pending.contains_key("n:99") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(push_legacy_message(
+        &state,
+        "srv",
+        r#"{"jsonrpc":"2.0","id":99,"result":{"live":true}}"#.to_string()
+    ));
+    let got = waiter.await.unwrap().expect("pending waiter delivered");
+    assert!(got.contains("\"live\":true"), "{got}");
+    close_legacy_sse_stream(&key_wait);
+
+    // 2) L1017, L1039, L1123, L1126, L1138: loopback SSE stream scenarios.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for step in 0..3usize {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            match step {
+                0 => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/pre\"}\n\n",
+                        )
+                        .await;
+                    let _ = s.flush().await;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let _ = s.write_all(b"event: endpoint\ndata: /msg\n\n").await;
+                    let _ = s.flush().await;
+                    tokio::time::sleep(Duration::from_millis(70)).await;
+                    let _ = s
+                        .write_all(
+                            b"data: {\"jsonrpc\":\"2.0\",\"id\":55,\"result\":{\"mid\":true}}\n\n",
+                        )
+                        .await;
+                    let _ = s.flush().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let _ = s
+                        .write_all(
+                            b"data: {\"jsonrpc\":\"2.0\",\"id\":66,\"result\":{\"tail\":true}}",
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                }
+                1 => {
+                    let body = b"event: endpoint\ndata: /msg1\n\nevent: endpoint\ndata: /msg2\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":77,\"result\":1}\n\n";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s.write_all(body).await;
+                    let _ = s.shutdown().await;
+                }
+                _ => {
+                    let body = b"event: message\ndata: trailing-not-endpoint";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes()).await;
+                    let _ = s.write_all(body).await;
+                    let _ = s.shutdown().await;
+                }
+            }
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{port}/sse");
+    let key_live = format!("w3c7-live-{}\0srv", uuid::Uuid::new_v4().simple());
+
+    let ep0 = open_legacy_sse_session(&key_live, &client, &url, None, None, true, true, 4096)
+        .await
+        .expect("pre-endpoint then endpoint");
+    assert_eq!(ep0, format!("http://127.0.0.1:{port}/msg"));
+    let msg55 = wait_legacy_sse_response(&key_live, &serde_json::json!(55), 2_000)
+        .await
+        .expect("mid-stream chunk message");
+    assert!(msg55.contains("\"mid\":true"), "{msg55}");
+    let msg66 = wait_legacy_sse_response(&key_live, &serde_json::json!(66), 2_000)
+        .await
+        .expect("eof trailing message");
+    assert!(msg66.contains("\"tail\":true"), "{msg66}");
+    close_legacy_sse_stream(&key_live);
+
+    let ep1 = open_legacy_sse_session(&key_live, &client, &url, None, None, true, true, 4096)
+        .await
+        .expect("duplicate endpoint frames");
+    assert_eq!(ep1, format!("http://127.0.0.1:{port}/msg1"));
+    let msg77 = wait_legacy_sse_response(&key_live, &serde_json::json!(77), 1_000)
+        .await
+        .expect("tail message after duplicate endpoint");
+    assert!(msg77.contains("\"id\":77"), "{msg77}");
+    close_legacy_sse_stream(&key_live);
+
+    let err_tail = open_legacy_sse_session(&key_live, &client, &url, None, None, true, true, 4096)
+        .await
+        .expect_err("trailing non-endpoint event must fail");
+    assert!(
+        err_tail
+            .to_string()
+            .contains("before sending endpoint event"),
+        "got: {err_tail}"
+    );
+    close_legacy_sse_stream(&key_live);
+
+    tokio::time::timeout(Duration::from_secs(5), srv)
+        .await
+        .expect("w3c7 sse mock server timed out")
+        .unwrap();
+}

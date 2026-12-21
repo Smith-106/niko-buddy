@@ -117,3 +117,7 @@ mod tests {
         assert_eq!(TEST_LOGGED_COUNT.load(Ordering::SeqCst), before + 1);
     }
 }
+
+#[cfg(test)]
+#[path = "log_diagnostic_w3c7_tests.rs"]
+mod w3c7_tests;

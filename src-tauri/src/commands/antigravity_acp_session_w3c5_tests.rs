@@ -194,10 +194,11 @@ async fn w3c6_spawn_and_init_missing_agy_and_prepare_reset_disconnected() {
 
     let state = AntigravityAcpState::default();
     let target = AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new())));
-    let _ = spawn_and_initialize_slot_connection(&target, &state, AcpRoleSlot::Writer, &tmp, false)
-        .await;
-
     let container = state.slot_container(AcpRoleSlot::Writer);
+
+    // Check disconnected reset BEFORE `spawn_and_initialize_slot_connection` so a host
+    // with `agy` installed (or cached in `cli_resolver::RESOLVED_COMMANDS`) cannot
+    // connect `Writer` first and cause `prepare_slot_session_reset` to return `Ok`.
     let err =
         match prepare_slot_session_reset(container, AcpRoleSlot::Writer, &target, true, "load")
             .await
@@ -207,6 +208,91 @@ async fn w3c6_spawn_and_init_missing_agy_and_prepare_reset_disconnected() {
         };
     assert!(err.contains("not connected"), "got: {err}");
 
+    let spawn_res =
+        spawn_and_initialize_slot_connection(&target, &state, AcpRoleSlot::Writer, &tmp, false)
+            .await;
+    if spawn_res.is_ok() {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(10),
+            disconnect_slot_container(container, None, true),
+        )
+        .await;
+    }
+
     state.stop_sync();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn w3c7_resolve_slot_spawn_cwd_and_ensure_slot_derived_config() {
+    use super::*;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "nb-acp-sess-w3c7-cwd-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let tmp_str = tmp.to_string_lossy().into_owned();
+
+    // Empty/whitespace connect_cwd falls back to fallback_cwd.
+    let resolved_fallback = resolve_slot_spawn_cwd(Some("   "), &tmp_str).expect("fallback cwd ok");
+    assert_eq!(resolved_fallback, tmp);
+
+    // Explicit invalid connect_cwd fails closed instead of falling back.
+    assert!(resolve_slot_spawn_cwd(Some("relative/invalid-w3c7"), &tmp_str).is_err());
+
+    // ensure_slot_connected_for_session returns "not connected" when no logical config or live slot exists.
+    let state = AntigravityAcpState::default();
+    let target = AcpEventTarget::TestSink(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let err = ensure_slot_connected_for_session(&target, &state, AcpRoleSlot::Reviewer, &tmp_str)
+        .await
+        .expect_err("no logical config or live slot must fail");
+    assert!(err.contains("not connected"), "got: {err}");
+
+    // When `logical_connect_config` is None and Writer slot is live, Reviewer derives config from it
+    // (we use an invalid connect_cwd so it fails closed before spawning `agy`).
+    #[cfg(unix)]
+    {
+        let (stdin_tx, _stdin_rx) = tokio::io::duplex(64);
+        let child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 2"])
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn dummy");
+        let conn = ActiveAcpConnection {
+            epoch: 1,
+            child: Some(child),
+            stdin: Arc::new(Mutex::new(Box::new(stdin_tx))),
+            next_id: AtomicU64::new(1),
+            pending_rpc: Arc::new(Mutex::new(HashMap::new())),
+            pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+            binary_path: "/nonexistent/agy".to_string(),
+            agent_name: None,
+            agent_version: None,
+            protocol_version: None,
+            auth_methods: Vec::new(),
+            slots: HashMap::new(),
+            active_slot: AcpRoleSlot::Writer,
+            resetting_slots: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            connect_cwd: Some("relative/derived-bad".to_string()),
+            connect_parent_code_repo_warning: None,
+            http_mcp_enabled: false,
+            supports_http_mcp: None,
+            supports_load_session: None,
+            stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
+        };
+        *state.slot_container(AcpRoleSlot::Writer).conn.lock().await = Some(conn);
+        let derived_err =
+            ensure_slot_connected_for_session(&target, &state, AcpRoleSlot::Reviewer, &tmp_str)
+                .await
+                .expect_err("derived bad connect_cwd must fail before spawn");
+        assert!(
+            derived_err.contains("absolute") || derived_err.contains("Invalid"),
+            "got: {derived_err}"
+        );
+        state.stop_sync();
+    }
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -609,3 +609,226 @@ async fn w3c6_remote_http_dns_and_sse_accepted_error_branches() {
         .unwrap();
     clear_remote_credential_cache();
 }
+
+#[tokio::test]
+async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
+    use tokio::io::AsyncWriteExt;
+
+    let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+    clear_remote_credential_cache();
+
+    // Fill credential cache to capacity and update an existing key (skips eviction branch).
+    let t0 = Instant::now();
+    for idx in 0..REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES {
+        update_cached_remote_credential_at_for_test(
+            &format!("w3c7-cred-{idx}"),
+            Some(ZeroizingString::new(format!("t-{idx}"))),
+            t0 + Duration::from_millis(idx as u64),
+        );
+    }
+    update_cached_remote_credential_at_for_test(
+        "w3c7-cred-0",
+        Some(ZeroizingString::new("t-0-updated".to_string())),
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(
+        remote_credential_cache_len_for_test(),
+        REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES
+    );
+    // Insert one more distinct key to exercise eviction (L116).
+    update_cached_remote_credential_at_for_test(
+        "w3c7-cred-overflow",
+        Some(ZeroizingString::new("t-over".to_string())),
+        t0 + Duration::from_secs(2),
+    );
+    assert!(remote_credential_cache_len_for_test() <= REMOTE_CREDENTIAL_CACHE_MAX_ENTRIES);
+    clear_remote_credential_cache();
+
+    // Fill pinned client cache to capacity, update existing key, then overflow (L211).
+    let dummy_client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let make_key = |port: u16| PinnedClientCacheKey {
+        host: "w3c7.example".to_string(),
+        raw_host: "w3c7.example".to_string(),
+        port,
+        allow_loopback: false,
+        allow_plaintext_http: false,
+        proxy_signature: PINNED_CLIENT_PROXY_SIGNATURE,
+        timeout_ms: Some(1_000),
+    };
+    for idx in 0..PINNED_CLIENT_CACHE_MAX_ENTRIES {
+        store_cached_pinned_client(make_key(30_000 + idx as u16), dummy_client.clone());
+    }
+    store_cached_pinned_client(make_key(30_000), dummy_client.clone());
+    store_cached_pinned_client(make_key(40_000), dummy_client);
+    assert!(lock_recover(pinned_client_cache()).len() <= PINNED_CLIENT_CACHE_MAX_ENTRIES);
+    clear_pinned_client_cache_for_test();
+
+    // L468: overlong RFC 1035 DNS label (>63 bytes) fails lookup_host cleanly.
+    let bad_dns_ep = format!("https://{}.invalid/mcp", "a".repeat(70));
+    if let Ok(res) = tokio::time::timeout(
+        Duration::from_secs(5),
+        build_pinned_client_with_timeout(&bad_dns_ep, false, false, Some(2_000)),
+    )
+    .await
+    {
+        assert!(matches!(res, Err(McpError::Transport(_))));
+    }
+
+    // L845-848: send_session_delete with cached bearer token against a closed port evicts client.
+    let closed_port = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let del_srv = format!("w3c7-del-{}", uuid::Uuid::new_v4().simple());
+    update_cached_remote_credential(
+        &del_srv,
+        Some(ZeroizingString::new("tok-del-w3c7".to_string())),
+    );
+    let del_session = RemoteSession {
+        server_id: del_srv.clone(),
+        transport: "http".to_string(),
+        endpoint: format!("http://127.0.0.1:{closed_port}/mcp"),
+        credential_present: true,
+        opt_in: true,
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        session_id: Some("sid-w3c7".to_string()),
+        protocol_version: Some("2025-06-18".to_string()),
+        message_endpoint: None,
+    };
+    send_session_delete(&del_session, "sid-w3c7").await;
+    evict_cached_remote_credential(&del_srv);
+
+    // L929: discover_and_retry_legacy_sse rejects disallowed loopback endpoint before GET.
+    let bad_disc_plan = RemoteRequestPlan {
+        server_id: "w3c7-disc-bad".into(),
+        project_key: Some("w3c7-proj".into()),
+        transport: "sse".into(),
+        endpoint: "http://127.0.0.1:9/sse".into(),
+        timeout_ms: 1_000,
+        max_response_bytes: 1024,
+        body: "{}".into(),
+        ..Default::default()
+    };
+    assert!(discover_and_retry_legacy_sse(
+        "w3c7-proj\0w3c7-disc-bad",
+        &bad_disc_plan,
+        None,
+        "2024-11-05",
+        false,
+        false,
+    )
+    .await
+    .is_err());
+
+    // L897, L912-913, L1051: ensure_legacy_sse_before_post fails both on 503 reconnect and on client build error.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        for step in 0..3usize {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            read_http_request_full(&mut s).await;
+            match step {
+                0 | 2 => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg\n\n",
+                        )
+                        .await;
+                    let _ = s.flush().await;
+                    tokio::time::sleep(Duration::from_millis(75)).await;
+                    let _ = s.shutdown().await;
+                }
+                _ => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = s.shutdown().await;
+                }
+            }
+        }
+    });
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sse_url = format!("http://127.0.0.1:{port}/sse");
+    let p_recon_503 = RemoteRequestPlan {
+        server_id: "w3c7-recon-503".into(),
+        project_key: Some("w3c7-proj".into()),
+        transport: "sse".into(),
+        endpoint: sse_url.clone(),
+        message_endpoint: Some(format!("http://127.0.0.1:{port}/msg")),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 2_000,
+        max_response_bytes: 4096,
+        body: r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    let key_503 = crate::mcp_remote_sse::legacy_stream_key(&p_recon_503);
+    crate::mcp_remote_sse::open_legacy_sse_session(
+        &key_503, &client, &sse_url, None, None, true, true, 4096,
+    )
+    .await
+    .expect("open initial sse for 503 reconnect");
+    for _ in 0..100 {
+        if crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(&key_503) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(
+        &key_503
+    ));
+    assert!(send_plan_outcome(&p_recon_503, true, true).await.is_err());
+    crate::mcp_remote_sse::close_legacy_sse_stream(&key_503);
+
+    let p_recon_build_err = RemoteRequestPlan {
+        server_id: "w3c7-recon-build".into(),
+        project_key: Some("w3c7-proj".into()),
+        transport: "sse".into(),
+        endpoint: sse_url.clone(),
+        message_endpoint: Some(format!("http://127.0.0.1:{port}/msg")),
+        allow_loopback: true,
+        allow_plaintext_http: true,
+        timeout_ms: 2_000,
+        max_response_bytes: 4096,
+        body: r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.into(),
+        ..Default::default()
+    };
+    let key_build = crate::mcp_remote_sse::legacy_stream_key(&p_recon_build_err);
+    crate::mcp_remote_sse::open_legacy_sse_session(
+        &key_build, &client, &sse_url, None, None, true, true, 4096,
+    )
+    .await
+    .expect("open initial sse for build_err reconnect");
+    for _ in 0..100 {
+        if crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(&key_build) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(
+        &key_build
+    ));
+    assert!(ensure_legacy_sse_before_post(
+        &key_build,
+        &p_recon_build_err,
+        None,
+        "2024-11-05",
+        false,
+        false,
+    )
+    .await
+    .is_err());
+    crate::mcp_remote_sse::close_legacy_sse_stream(&key_build);
+
+    tokio::time::timeout(Duration::from_secs(5), srv)
+        .await
+        .expect("w3c7 reconnect mock server timed out")
+        .unwrap();
+    clear_remote_credential_cache();
+}

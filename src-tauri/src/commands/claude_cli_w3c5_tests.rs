@@ -381,3 +381,120 @@ async fn w3c6_unix_write_stdin_broken_pipe_deterministic_and_timeout_no_job() {
     state.stop_sync();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn w3c7_build_claude_cli_turns_validation_and_preamble_fold() {
+    assert!(build_claude_cli_turns(&[]).is_err());
+    let system_only = vec![ClaudeMessage {
+        role: "system".to_string(),
+        content: ClaudeContent::Text("sys".to_string()),
+    }];
+    assert!(build_claude_cli_turns(&system_only).is_err());
+
+    let conv = vec![
+        ClaudeMessage {
+            role: "system".to_string(),
+            content: ClaudeContent::Text("SYS".to_string()),
+        },
+        ClaudeMessage {
+            role: "user".to_string(),
+            content: ClaudeContent::Text("u1".to_string()),
+        },
+        ClaudeMessage {
+            role: "assistant".to_string(),
+            content: ClaudeContent::Text("a1".to_string()),
+        },
+        ClaudeMessage {
+            role: "user".to_string(),
+            content: ClaudeContent::Text("u2".to_string()),
+        },
+    ];
+    let (turns, mode) = build_claude_cli_turns(&conv).expect("valid turns");
+    assert_eq!(turns.len(), 3);
+    assert!(matches!(mode, ClaudeCliInputMode::StreamJson));
+    assert_eq!(turns[0].1.len(), 2);
+    assert_eq!(turns[0].1[0]["text"], "SYS\n\n");
+    assert_eq!(turns[2].1.len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c7_unix_claude_spawn_with_binary_streams_output_and_emits_done() {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[derive(Clone)]
+    struct CaptureEmitter {
+        data: Arc<std::sync::Mutex<Vec<String>>>,
+        done: Arc<tokio::sync::Notify>,
+        code: Arc<std::sync::Mutex<Option<Option<i32>>>>,
+    }
+    impl CliEmitter for CaptureEmitter {
+        fn emit_data(&self, _stream_id: &str, data: String) {
+            self.data.lock().unwrap().push(data);
+        }
+        fn emit_done(&self, _stream_id: &str, code: Option<i32>, _stderr: String) {
+            *self.code.lock().unwrap() = Some(code);
+            self.done.notify_one();
+        }
+    }
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let dir = std::env::temp_dir().join(format!(
+        "nb-claude-w3c7-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    crate::agent_gate::set_gate_project_root(dir.clone());
+    crate::agent_gate::__reset_state_for_test();
+
+    let mock = dir.join("mock-claude-w3c7.sh");
+    std::fs::write(
+        &mock,
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"result\",\"ok\":true}\\n'\n",
+    )
+    .expect("write mock");
+    std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+
+    let state = ClaudeCliState::default();
+    let emitter = CaptureEmitter {
+        data: Arc::new(std::sync::Mutex::new(Vec::new())),
+        done: Arc::new(tokio::sync::Notify::new()),
+        code: Arc::new(std::sync::Mutex::new(None)),
+    };
+    do_claude_cli_spawn_with_binary(
+        &state,
+        emitter.clone(),
+        ClaudeCliSpawnParams {
+            stream_id: "w3c7-stream".to_string(),
+            model: "sonnet-w3c7".to_string(),
+            messages: vec![],
+            isolate_local_config: false,
+            json_schema: None,
+            retry_attempt: 0,
+        },
+        vec![(
+            "user".to_string(),
+            vec![serde_json::json!({ "type": "text", "text": "hello" })],
+        )],
+        ClaudeCliInputMode::TextStdin("hello".to_string()),
+        mock,
+    )
+    .await
+    .expect("spawn ok");
+
+    tokio::time::timeout(Duration::from_secs(5), emitter.done.notified())
+        .await
+        .expect("done emitted");
+    assert_eq!(*emitter.code.lock().unwrap(), Some(Some(0)));
+    assert!(emitter
+        .data
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|s| s.contains("result")));
+
+    state.stop_sync();
+    crate::agent_gate::__reset_state_for_test();
+    let _ = std::fs::remove_dir_all(&dir);
+}

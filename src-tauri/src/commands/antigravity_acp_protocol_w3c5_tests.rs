@@ -94,3 +94,66 @@ async fn w3c5_write_jsonrpc_line_to_surfaces_io_error() {
         .expect_err("write failure must surface");
     assert!(err.contains("Failed to write"), "got: {err}");
 }
+
+#[tokio::test]
+async fn w3c7_protocol_flush_error_raw_input_variants_and_resolve_cwd() {
+    struct FlushFailWrite;
+    impl AsyncWrite for FlushFailWrite {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "flush failed",
+            )))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let writer = Arc::new(Mutex::new(FlushFailWrite));
+    let err = write_jsonrpc_line_to(&writer, &serde_json::json!({"jsonrpc": "2.0"}))
+        .await
+        .expect_err("flush failure must surface");
+    assert!(err.contains("Failed to flush"), "got: {err}");
+
+    let blank_raw = parse_permission_request(
+        "s:1".to_string(),
+        &serde_json::json!({ "toolCall": { "rawInput": "   " } }),
+    );
+    assert!(blank_raw.raw_input_summary.is_none());
+    let str_raw = parse_permission_request(
+        "s:2".to_string(),
+        &serde_json::json!({ "toolCall": { "rawInput": "Bearer tok-w3c7" } }),
+    );
+    assert_eq!(
+        str_raw.raw_input_summary.as_deref(),
+        Some("Bearer [REDACTED]")
+    );
+
+    assert!(resolve_spawn_cwd(Some("relative/w3c7")).is_err());
+
+    let dir = std::env::temp_dir().join(format!(
+        "nb-acp-proto-w3c7-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let f = dir.join("not-dir.txt");
+    std::fs::write(&f, b"x").expect("write");
+    assert!(resolve_spawn_cwd(Some(&f.to_string_lossy())).is_err());
+
+    #[cfg(unix)]
+    {
+        let dangling = dir.join("dangling-link");
+        std::os::unix::fs::symlink(dir.join("missing-target"), &dangling).expect("symlink");
+        assert!(resolve_spawn_cwd(Some(&dangling.to_string_lossy())).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

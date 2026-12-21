@@ -406,3 +406,56 @@ fn generate_distinct_and_ensure_cover_collision_retry_exhaustion_and_vault_error
         .expect("blank vault values filter to None");
     assert_eq!(blank_slots, ProfileTokenSlots::default());
 }
+
+#[test]
+fn w3c7_auth_validation_and_selective_vault_read_errors() {
+    // L306: generate_distinct_profile_tokens_with_dyn rejects blank generated token via validate()?
+    let mut seq_blank_gen = ["   ", "a1", "b2", "c3"].into_iter();
+    assert!(generate_distinct_profile_tokens_with(None, || {
+        seq_blank_gen.next().unwrap_or("z").to_string()
+    })
+    .is_err());
+
+    // L421: ensure_profile_tokens_with_gen_dyn rejects blank generated token via validate()?
+    let mut seq_blank_ensure = ["   ", "a1", "b2", "c3"].into_iter();
+    assert!(ensure_profile_tokens_with_gen(
+        |_| Ok(None),
+        |_, _| Ok(String::new()),
+        |_| Ok(false),
+        || seq_blank_ensure.next().unwrap_or("z").to_string(),
+    )
+    .is_err());
+
+    // L363: error reading per-profile slot in ensure_profile_tokens_with_gen_dyn
+    assert!(ensure_profile_tokens_with(
+        |k| {
+            if k == WRITER_SUB_TOKEN_VAULT_KEY {
+                Err("writer-sub read failed".to_string())
+            } else {
+                Ok(None)
+            }
+        },
+        |_, _| Ok(String::new()),
+        |_| Ok(false),
+    )
+    .is_err());
+
+    // L470-472: selective errors reading Reviewer / Architect / FullLegacy slots
+    for fail_key in [
+        REVIEWER_TOKEN_VAULT_KEY,
+        ARCHITECT_TOKEN_VAULT_KEY,
+        FULL_LEGACY_TOKEN_VAULT_KEY,
+    ] {
+        assert!(
+            read_profile_tokens_locked_with(|k| {
+                if k == fail_key {
+                    Err("slot read failed".to_string())
+                } else {
+                    Ok(None)
+                }
+            })
+            .is_err(),
+            "expected error for {fail_key}"
+        );
+    }
+}

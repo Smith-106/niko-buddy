@@ -259,4 +259,16 @@ fn w3c6_confirm_gate_commands_via_mock_ipc() {
     )
     .expect("resolve ipc");
     assert_eq!(resolved["decision"], serde_json::json!("denied"));
+
+    // Cover Tauri command deserialization error arm for `confirm_gate_resolve`.
+    assert!(invoke_ipc_json(&win, "confirm_gate_resolve", serde_json::json!({})).is_err());
+    assert!(invoke_ipc_json(
+        &win,
+        "confirm_gate_resolve",
+        serde_json::json!({
+            "requestId": "missing",
+            "decision": "not_a_valid_decision"
+        })
+    )
+    .is_err());
 }

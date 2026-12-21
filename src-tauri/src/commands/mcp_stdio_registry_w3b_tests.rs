@@ -415,3 +415,82 @@ fn w3c6_unix_prepare_registration_canon_cwd_and_path_resolved_qm_gate() {
     };
     assert!(prog_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX));
 }
+
+#[test]
+fn w3c7_registry_formats_unregister_fallback_dialog_and_safe_env() {
+    let dir = TempDirGuard::new("w3c7-formats");
+    let reg_path = dir.path().join("registry.json");
+
+    // Empty/whitespace file stores empty cache entry.
+    std::fs::write(&reg_path, "   \n").expect("write empty");
+    assert!(load_registry_entries_locked(&reg_path).unwrap().is_empty());
+
+    // Legacy array JSON format loads cleanly.
+    let legacy = vec![sample_entry("legacy-hash-1", "missing-w3c7-cmd")];
+    std::fs::write(&reg_path, serde_json::to_string(&legacy).unwrap()).expect("write legacy");
+    let loaded = load_registry_entries_locked(&reg_path).expect("load legacy");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].tuple_sha256, "legacy-hash-1");
+
+    // Malformed JSON evicts cache and returns parse error.
+    std::fs::write(&reg_path, "{bad json").expect("write malformed");
+    assert!(load_registry_entries_locked(&reg_path).is_err());
+
+    // Unregister errors when neither hash nor options is provided.
+    assert!(unregister_mcp_stdio_in_registry(&reg_path, None, None).is_err());
+
+    // Empty registry unregister returns Ok(false).
+    let empty_reg = dir.path().join("empty.json");
+    assert!(!unregister_mcp_stdio_in_registry(&empty_reg, Some("x".into()), None).unwrap());
+
+    // Non-matching hash returns Ok(false); fallback options matcher matches unresolved command.
+    let fallback_entry = McpStdioRegisteredEntry {
+        tuple_sha256: "fallback-hash-w3c7".to_string(),
+        command: "unresolved-w3c7-bin".to_string(),
+        program: "unresolved-w3c7-bin".to_string(),
+        args: vec!["--flag".to_string()],
+        cwd: None,
+        env_keys: vec!["CUSTOM_KEY".to_string()],
+        registered_at: "2026-01-01T00:00:00Z".to_string(),
+    };
+    let fallback_reg = dir.path().join("fallback.json");
+    upsert_registry_entry(&fallback_reg, fallback_entry).expect("upsert fallback");
+    assert!(!unregister_mcp_stdio_in_registry(&fallback_reg, Some("nope".into()), None).unwrap());
+    let mut env = HashMap::new();
+    env.insert("CUSTOM_KEY".to_string(), "val".to_string());
+    let opts = McpStdioSpawnOptions {
+        command: "unresolved-w3c7-bin".to_string(),
+        args: Some(vec!["--flag".to_string()]),
+        cwd: None,
+        env: Some(env),
+    };
+    assert!(unregister_mcp_stdio_in_registry(&fallback_reg, None, Some(opts)).unwrap());
+    assert!(list_registered_mcp_stdio(&fallback_reg).unwrap().is_empty());
+
+    // Dialog formatting covers non-empty args/cwd/env_keys and short hash (<12 chars).
+    let prepared = PreparedMcpRegistration {
+        tuple_sha256: "short".to_string(),
+        command: "srv".to_string(),
+        program: "/bin/srv".to_string(),
+        args: vec!["--a".to_string(), "--b".to_string()],
+        cwd: Some("/work".to_string()),
+        env_keys: vec!["FOO".to_string(), "BAR".to_string()],
+    };
+    let msg = format_register_dialog_message(&prepared);
+    assert!(msg.contains("--a --b") && msg.contains("/work") && msg.contains("FOO, BAR"));
+    assert!(msg.contains("short"));
+
+    // collect_safe_inherited_env_from filters case-insensitively.
+    let filtered = collect_safe_inherited_env_from(
+        vec![
+            ("path".to_string(), "/usr/bin".to_string()),
+            ("LD_PRELOAD".to_string(), "/evil.so".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk-secret".to_string()),
+            ("LANG".to_string(), "C".to_string()),
+        ]
+        .into_iter(),
+    );
+    assert_eq!(filtered.len(), 2);
+
+    evict_registry_cache(&reg_path);
+}

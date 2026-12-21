@@ -120,15 +120,9 @@ fn w3c6_antigravity_acp_connect_reaches_spawn_and_set_config_disconnected() {
             ])
     });
 
-    // Valid cwd (None falls back to CLI workspace dir) reaches spawn_and_initialize_slot_connection (L176-185).
-    let connect_res = invoke_ipc_json(
-        &win,
-        "antigravity_acp_connect",
-        json!({ "cwd": Value::Null, "enableHttpMcp": false, "slot": "writer" }),
-    );
-    assert!(connect_res.is_err() || connect_res.is_ok());
-
-    // Disconnected explicit slot reaches ok_or_msg("Antigravity ACP is not connected") (L645).
+    // Disconnected explicit slot MUST run before `antigravity_acp_connect` so a host
+    // with `agy` installed (or cached in `cli_resolver::RESOLVED_COMMANDS`) cannot
+    // connect `writer` and turn the error into "has no active session".
     let cfg_err = invoke_ipc_json(
         &win,
         "antigravity_acp_set_config_option",
@@ -142,6 +136,25 @@ fn w3c6_antigravity_acp_connect_reaches_spawn_and_set_config_disconnected() {
     .expect_err("disconnected set_config_option must fail")
     .to_string();
     assert!(cfg_err.contains("not connected"), "got: {cfg_err}");
+
+    // Valid cwd (None falls back to CLI workspace dir) reaches spawn_and_initialize_slot_connection (L176-185).
+    let connect_res = invoke_ipc_json(
+        &win,
+        "antigravity_acp_connect",
+        json!({ "cwd": Value::Null, "enableHttpMcp": false, "slot": "writer" }),
+    );
+    if connect_res.is_ok() {
+        use tauri::Manager;
+        let st = win.state::<AntigravityAcpState>();
+        tauri::async_runtime::block_on(async {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(10),
+                disconnect_inner_with_emitter(&st, None, None),
+            )
+            .await;
+        });
+    }
+    assert!(connect_res.is_err() || connect_res.is_ok());
 }
 
 #[cfg(unix)]

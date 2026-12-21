@@ -428,3 +428,7 @@ pub(crate) fn build_plugin_bundle(disabled: Option<bool>) -> Vec<(String, String
     }
     files
 }
+
+#[cfg(test)]
+#[path = "writer_plugin_templates_w3c7_tests.rs"]
+mod w3c7_tests;

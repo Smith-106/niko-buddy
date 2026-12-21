@@ -154,5 +154,9 @@ mod unix_w3c5 {
         let err = find_cli_command_uncached(&noexec_name, &[])
             .expect_err("non-executable 0644 file must not match");
         assert!(err.contains("not found on PATH"), "got: {err}");
+
+        // Nonexistent SHELL returns None cleanly on spawn failure.
+        std::env::set_var("SHELL", tmp.0.join("missing-shell-w3c7"));
+        assert_eq!(login_shell_path(Duration::from_secs(1)), None);
     }
 }

@@ -209,3 +209,96 @@ fn w3c6_unix_project_marker_edges_and_readonly_subset_demote() {
         let _ = std::fs::remove_file(&probe);
     }
 }
+
+struct CwdGuard {
+    orig: PathBuf,
+}
+
+impl Drop for CwdGuard {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.orig);
+    }
+}
+
+#[test]
+fn w3c7_standalone_export_canon_catch_and_symlink_novel_dir() {
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c7-standalone");
+
+    // L359: relative `./book.docx` passes lexical checks, then canonicalize_existing_prefix
+    // resolves `<tmp>/proj/backups/book.docx` and trips check_standalone_path_components.
+    let proj = tmp.path.join("proj");
+    let backups = proj.join("backups");
+    std::fs::create_dir_all(proj.join(".novel")).expect("mkdir .novel");
+    std::fs::write(proj.join(".novel").join("status.json"), b"{}").expect("write status.json");
+    std::fs::create_dir_all(&backups).expect("mkdir backups");
+
+    let orig_cwd = std::env::current_dir().expect("get cwd");
+    std::env::set_current_dir(&backups).expect("chdir backups");
+    let _cwd_guard = CwdGuard { orig: orig_cwd };
+
+    let err_rel = assert_standalone_export_path_safe(Path::new("./book.docx"))
+        .expect_err("relative path inside project backups must be rejected after canonicalize");
+    assert!(
+        err_rel.contains("project data section 'backups'"),
+        "unexpected err: {err_rel}"
+    );
+    drop(_cwd_guard);
+
+    // L306: symlinked `.novel` directory makes is_project_root_dir return Err.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let outside = tmp.path.join("outside-novel");
+        std::fs::create_dir_all(&outside).expect("mkdir outside-novel");
+        let proj_sym = tmp.path.join("proj-sym-novel");
+        std::fs::create_dir_all(&proj_sym).expect("mkdir proj-sym-novel");
+        symlink(&outside, proj_sym.join(".novel")).expect("symlink .novel");
+
+        let err_sym =
+            assert_standalone_export_path_safe(&proj_sym.join("backups").join("out.docx"))
+                .expect_err("symlinked .novel dir must be rejected");
+        assert!(
+            err_sym.contains("symlinked project marker"),
+            "unexpected err: {err_sym}"
+        );
+    }
+}
+
+#[test]
+fn w3c7_prepare_subset_font_in_skips_minimal_otf_cff() {
+    let tmp = TempDirGuard::new("w3c7-otf");
+    // Minimal valid SFNT `OTTO` (CFF/OTF) font with 2 tables: `cmap` (4B) and `maxp` (6B).
+    let mut font = Vec::with_capacity(54);
+    font.extend_from_slice(b"OTTO");
+    font.extend_from_slice(&2u16.to_be_bytes());
+    font.extend_from_slice(&32u16.to_be_bytes());
+    font.extend_from_slice(&1u16.to_be_bytes());
+    font.extend_from_slice(&0u16.to_be_bytes());
+    // Directory entry 0: cmap @ 44 len 4
+    font.extend_from_slice(b"cmap");
+    font.extend_from_slice(&0u32.to_be_bytes());
+    font.extend_from_slice(&44u32.to_be_bytes());
+    font.extend_from_slice(&4u32.to_be_bytes());
+    // Directory entry 1: maxp @ 48 len 6
+    font.extend_from_slice(b"maxp");
+    font.extend_from_slice(&0u32.to_be_bytes());
+    font.extend_from_slice(&48u32.to_be_bytes());
+    font.extend_from_slice(&6u32.to_be_bytes());
+    // `cmap`: version=0, num_subtables=0
+    font.extend_from_slice(&[0u8; 4]);
+    // `maxp`: version=0x00005000, num_glyphs=2
+    font.extend_from_slice(&[0x00, 0x00, 0x50, 0x00, 0x00, 0x02]);
+
+    let otf_path = tmp.path.join("minimal.otf");
+    std::fs::write(&otf_path, &font).expect("write minimal otf");
+
+    // L724-734: subset_bytes_opt is None with Some(report) -> logs skip reason and returns None guard.
+    let (report_opt, guard_opt) = prepare_subset_font_in(&otf_path, &["A"], &tmp.path);
+    assert!(guard_opt.is_none());
+    let report = report_opt.expect("minimal OTTO font must yield telemetry report");
+    assert_eq!(report.outline_format, "cff_otf");
+    assert!(!report.subset_applied);
+    assert_eq!(report.total_glyphs, 2);
+}

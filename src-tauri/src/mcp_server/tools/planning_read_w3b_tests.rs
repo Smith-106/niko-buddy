@@ -228,3 +228,21 @@ async fn w3b_planning_read_tools_metadata_and_bridge_calls() {
     assert!(!StyleExemplarsTool.description().is_empty());
     assert!(StyleExemplarsTool.call(&ctx, &json!({})).await.is_ok());
 }
+
+#[test]
+fn w3c7_outline_read_and_style_exemplars_invalid_args() {
+    for bad in [
+        json!([]),
+        json!({ "extra": 1 }),
+        json!({ "includeSummaryOnly": "yes" }),
+    ] {
+        let err = build_outline_read_query(&bad).expect_err(&format!("expected error for {bad}"));
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    for bad in [json!("bad"), json!({ "extra": 1 })] {
+        let err =
+            build_style_exemplars_query(&bad).expect_err(&format!("expected error for {bad}"));
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+}

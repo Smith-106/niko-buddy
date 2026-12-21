@@ -641,3 +641,42 @@ fn w3c4_shell_lex_remaining_branch_coverage() {
         "echo \"$(sed -i 's/a/b/' file)\""
     ));
 }
+
+#[test]
+fn w3c7_shell_lex_wrapper_expansion_and_interpreter_edge_cases() {
+    // `env --split-string=` and `-S<inline>` expansion paths plus `timeout` duration token.
+    let (stripped, overflow) = strip_wrapper_prefixes(&vec_str(&[
+        "FOO=bar",
+        "env",
+        "--split-string=timeout 5s echo hi",
+    ]));
+    assert!(!overflow);
+    assert_eq!(stripped, vec_str(&["echo", "hi"]));
+
+    let (stripped_s, overflow_s) = strip_wrapper_prefixes(&vec_str(&["env", "-S-i echo ok"]));
+    assert!(!overflow_s);
+    assert_eq!(stripped_s, vec_str(&["-i", "echo", "ok"]));
+
+    // 5 chained `-S` expansions trigger SHELL_WRAPPER_EXPANSION_LIMIT (limit is 4).
+    let (_, overflow_lim) = strip_wrapper_prefixes(&vec_str(&[
+        "env", "-S", "env", "-S", "env", "-S", "env", "-S", "env", "-S", "ls",
+    ]));
+    assert!(overflow_lim);
+
+    // `sh -c -- <payload>` skips `--` separators; `powershell -ExecutionPolicy Bypass -Command` skips value flag.
+    assert_eq!(
+        extract_interpreter_payload("sh", &vec_str(&["-c", "--", "rm -rf /"])),
+        Some("rm -rf /".to_string())
+    );
+    assert_eq!(
+        extract_interpreter_payload(
+            "powershell",
+            &vec_str(&["-ExecutionPolicy", "Bypass", "echo hi"])
+        ),
+        Some("echo hi".to_string())
+    );
+    assert_eq!(
+        detect_destructive_shell_pattern("env -S env -S env -S env -S env -S true"),
+        Some("SHELL_WRAPPER_EXPANSION_LIMIT")
+    );
+}

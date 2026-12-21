@@ -353,3 +353,33 @@ async fn w3c4_character_tools_cover_valid_and_invalid_paths() {
 
     assert_eq!(calls.lock().unwrap().len(), 7);
 }
+
+#[tokio::test]
+async fn w3c7_character_aura_single_field_and_missing_name_cases() {
+    let (ctx, calls) = recording_ctx();
+
+    assert!(CharacterGetAuraTool
+        .call(&ctx, &json!({ "auraId": "a1" }))
+        .await
+        .is_ok());
+    assert!(CharacterGetAuraTool
+        .call(&ctx, &json!({ "name": "Hero" }))
+        .await
+        .is_ok());
+    assert!(CharacterUpsertAuraTool
+        .call(&ctx, &json!({ "auraId": "a2" }))
+        .await
+        .is_ok());
+    assert!(CharacterUpsertAuraTool
+        .call(&ctx, &json!({ "name": "OnlyName" }))
+        .await
+        .is_ok());
+
+    let err = CharacterSetAuraBindingTool
+        .call(&ctx, &json!({ "operation": "bind", "auraId": "a1" }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_PARAMS);
+
+    assert_eq!(calls.lock().unwrap().len(), 4);
+}

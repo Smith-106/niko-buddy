@@ -173,3 +173,40 @@ fn w3c6_keyring_entry_helpers_cover_all_ok_no_entry_and_opaque_error_paths() {
         .expect("same prefix ok");
     assert!(same.legacy_bound_account.is_none());
 }
+
+#[test]
+fn w3c7_os_keyring_set_probe_and_sync_helpers() {
+    struct ProbeDeleteGuard {
+        service: &'static str,
+        account: String,
+    }
+
+    impl Drop for ProbeDeleteGuard {
+        fn drop(&mut self) {
+            let _ = OsKeyringBackend.delete(self.service, &self.account);
+        }
+    }
+
+    let backend = OsKeyringBackend;
+    let probe_service = "nb:w3c7-probe";
+    let probe_account = format!("w3c7-{}", uuid::Uuid::new_v4().simple());
+
+    // Cover `is_available_sync` and `read_secret_sync` on a guaranteed nonexistent UUID entry.
+    let _avail = is_available_sync();
+    let missing_ref = format!("{probe_service}:missing-{probe_account}");
+    assert!(read_secret_sync("", &missing_ref).is_err());
+
+    if backend.available() {
+        let _cleanup = ProbeDeleteGuard {
+            service: probe_service,
+            account: probe_account.clone(),
+        };
+        let dummy = "w3c7-dummy-probe-not-a-secret";
+        if backend.set(probe_service, &probe_account, dummy).is_ok() {
+            if let Ok(Some(val)) = backend.get(probe_service, &probe_account) {
+                assert_eq!(val, dummy);
+            }
+            let _ = backend.delete(probe_service, &probe_account);
+        }
+    }
+}

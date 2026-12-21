@@ -144,3 +144,31 @@ fn w3c6_vault_entry_helpers_cover_all_ok_no_entry_and_opaque_error_paths() {
     .expect_err("delete err");
     assert!(e_del.contains("[credential_vault] delete: platform-failure"));
 }
+
+#[test]
+fn w3c7_os_vault_set_probe_when_store_available() {
+    struct VaultProbeDeleteGuard {
+        account: String,
+    }
+
+    impl Drop for VaultProbeDeleteGuard {
+        fn drop(&mut self) {
+            let _ = OsVault.delete(VAULT_SERVICE, &self.account);
+        }
+    }
+
+    if keyring::Entry::store_status().is_ok() {
+        let vault = OsVault;
+        let account = format!("niko-buddy:w3c7-probe-{}", uuid::Uuid::new_v4().simple());
+        let _cleanup = VaultProbeDeleteGuard {
+            account: account.clone(),
+        };
+        let dummy = "w3c7-dummy-vault-probe-not-a-secret";
+        if vault.set(VAULT_SERVICE, &account, dummy).is_ok() {
+            if let Ok(Some(val)) = vault.get(VAULT_SERVICE, &account) {
+                assert_eq!(val, dummy);
+            }
+            let _ = vault.delete(VAULT_SERVICE, &account);
+        }
+    }
+}

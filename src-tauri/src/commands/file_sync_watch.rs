@@ -664,3 +664,7 @@ mod tests {
 #[cfg(test)]
 #[path = "file_sync_watch_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "file_sync_watch_w3c7_tests.rs"]
+mod w3c7_tests;

@@ -182,3 +182,7 @@ impl CanonStore {
 #[cfg(test)]
 #[path = "store_supersede_w3b_tests.rs"]
 mod w3b_tests;
+
+#[cfg(test)]
+#[path = "store_supersede_w3c7_tests.rs"]
+mod w3c7_tests;

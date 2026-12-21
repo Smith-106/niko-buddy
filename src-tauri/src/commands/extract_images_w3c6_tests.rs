@@ -273,3 +273,174 @@ fn w3c6_save_one_image_enotdir_inspect_and_readonly_file_write_error() {
         assert_eq!(std::fs::read(&ro_file).unwrap(), b"orig");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_save_one_image_symlink_guards_and_enotdir_with_scope_off() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c7-unix-sym");
+    let outside = tmp.path.join("outside");
+    std::fs::create_dir_all(&outside).expect("mkdir outside");
+    let victim = outside.join("victim.png");
+    std::fs::write(&victim, b"keep").expect("write victim");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        // L491: symlinked dest_dir rejected by assert_no_symlink_or_reparse_in_scope.
+        let sym_dest = tmp.path.join("sym-dest");
+        symlink(&outside, &sym_dest).expect("symlink dest_dir");
+        let err_dir = save_one_image(b"png", &sym_dest, &tmp.path, "img-1.png")
+            .expect_err("symlink dest_dir must be refused");
+        assert!(!err_dir.is_empty());
+
+        // L516: regular dest_dir containing symlinked target file rejected before write.
+        let ok_dest = tmp.path.join("ok-dest");
+        std::fs::create_dir_all(&ok_dest).expect("mkdir ok_dest");
+        symlink(&victim, ok_dest.join("img-1.png")).expect("symlink target file");
+        let err_file = save_one_image(b"overwrite", &ok_dest, &tmp.path, "img-1.png")
+            .expect_err("symlink target file must be refused");
+        assert!(!err_file.is_empty());
+        assert_eq!(std::fs::read(&victim).expect("read victim"), b"keep");
+
+        // L509: ENOTDIR at symlink_metadata(&clean_dest_dir) returns `inspect '...'`.
+        let blocker = tmp.path.join("blocker.file");
+        std::fs::write(&blocker, b"not-a-dir").expect("write blocker");
+        let err_enotdir = save_one_image(b"png", &blocker.join("sub"), &tmp.path, "img-1.png")
+            .expect_err("file/sub must fail inspect");
+        assert!(
+            err_enotdir.contains("inspect"),
+            "unexpected err: {err_enotdir}"
+        );
+    });
+}
+
+#[test]
+fn w3c7_office_unsupported_compression_method_triggers_by_index_warn_skip() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    let _serial = global_test_serial();
+    let tmp = TempDirGuard::new("w3c7-zip-method");
+
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("ppt/presentation.xml", opts)
+            .expect("start presentation.xml");
+        writer
+            .write_all(b"<p:presentation/>")
+            .expect("write presentation.xml");
+        writer
+            .start_file("ppt/media/img1.png", opts)
+            .expect("start img1.png");
+        writer.write_all(b"\x89PNGfake").expect("write img1.png");
+        writer.finish().expect("finish zip");
+    }
+    let mut raw = cursor.into_inner();
+    let target_name = b"ppt/media/img1.png";
+    let mut patched_lfh = 0usize;
+    let mut patched_cdh = 0usize;
+    let mut i = 0usize;
+    while i + 30 <= raw.len() {
+        if &raw[i..i + 4] == b"PK\x03\x04" {
+            let name_len = u16::from_le_bytes([raw[i + 26], raw[i + 27]]) as usize;
+            let name_start = i + 30;
+            if name_start + name_len <= raw.len()
+                && &raw[name_start..name_start + name_len] == target_name
+            {
+                raw[i + 8..i + 10].copy_from_slice(&99u16.to_le_bytes());
+                patched_lfh += 1;
+            }
+        } else if i + 46 <= raw.len() && &raw[i..i + 4] == b"PK\x01\x02" {
+            let name_len = u16::from_le_bytes([raw[i + 28], raw[i + 29]]) as usize;
+            let name_start = i + 46;
+            if name_start + name_len <= raw.len()
+                && &raw[name_start..name_start + name_len] == target_name
+            {
+                raw[i + 10..i + 12].copy_from_slice(&99u16.to_le_bytes());
+                patched_cdh += 1;
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(patched_lfh, 1, "expected 1 patched LFH");
+    assert_eq!(patched_cdh, 1, "expected 1 patched CDH");
+
+    let pptx_path = tmp.path.join("bad-method.pptx");
+    std::fs::write(&pptx_path, &raw).expect("write pptx");
+    let out_dir = tmp.path.join("out");
+
+    // zip opens method 99 lazily and rejects it on read inside read_zip_entry_bounded (L353).
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let err = extract_and_save_office_images(
+            NO_APP,
+            &pptx_path.to_string_lossy(),
+            &out_dir,
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect_err("unsupported compression entry must fail read_zip_entry_bounded");
+        assert!(
+            err.contains("compression method not supported: 99"),
+            "unexpected err: {err}"
+        );
+    });
+}
+
+#[test]
+fn w3c7_pdf_corrupt_dct_image_stream() {
+    let _serial = global_test_serial();
+    let has_pdfium = {
+        let _g = crate::commands::fs::lock_pdfium();
+        crate::commands::fs::pdfium().is_ok()
+    };
+    if !has_pdfium {
+        return;
+    }
+
+    let tmp = TempDirGuard::new("w3c7-dct");
+    let content = "BT /F1 12 Tf 72 720 Td (CorruptDct) Tj ET\nq 120 0 0 120 72 500 cm /Im0 Do Q\n";
+    let dct_bytes = b"not-a-jpeg";
+    let objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [ 6 0 R ] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 120 /Height 120 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n{}\nendstream",
+            dct_bytes.len(),
+            std::str::from_utf8(dct_bytes).expect("ascii"),
+        )
+        .into_bytes(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+    ];
+    let pdf_path = tmp.path.join("corrupt-dct.pdf");
+    std::fs::write(&pdf_path, assemble_pdf(&objs, "")).expect("write corrupt dct pdf");
+
+    crate::fs_scope::with_test_scope_override(false, None, || {
+        let md = extract_pdf_markdown(
+            &pdf_path.to_string_lossy(),
+            Some(&tmp.path.join("md-out")),
+            "/m",
+            &ExtractOptions::default(),
+        )
+        .expect("corrupt DCTDecode image should not abort markdown extraction");
+        assert!(md.contains("CorruptDct"), "unexpected md: {md}");
+
+        let _ = extract_and_save_pdf_images(
+            NO_APP,
+            &pdf_path.to_string_lossy(),
+            &tmp.path.join("img-out"),
+            &tmp.path,
+            &ExtractOptions::default(),
+        )
+        .expect("corrupt DCTDecode image should not abort image extraction");
+    });
+}

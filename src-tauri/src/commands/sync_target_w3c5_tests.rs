@@ -374,3 +374,158 @@ async fn w3c6_sync_target_item_journal_dir_and_disallowed_destinations() {
     .is_err());
     assert!(commit_pull_decision(&ctx_bad_id, PullDecision::Apply).is_err());
 }
+
+#[tokio::test]
+async fn w3c7_sync_test_unconfigured_and_local() {
+    use crate::commands::sync_target_config::{save_config_file, SyncConfigFile};
+    use crate::commands::sync_target_local::LocalFolderConfig;
+
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let tmp = TempDirGuard::new("w3c7-sync-test");
+    let proj = tmp.0.join("proj");
+    let local_dir = tmp.0.join("local-target");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&local_dir).unwrap();
+
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+    crate::fs_scope::grant_dir_subtree(&tmp.0).expect("grant tmp");
+
+    // 1) Unconfigured project returns ok=false, reachable=false
+    let uncfg = sync_test(proj.to_string_lossy().into_owned())
+        .await
+        .expect("unconfigured sync_test should return structured result");
+    assert!(!uncfg.ok);
+    assert!(!uncfg.reachable);
+    assert!(
+        uncfg.message.contains("not configured"),
+        "{}",
+        uncfg.message
+    );
+
+    // 2) Local target returns ok=true, reachable=true
+    save_config_file(
+        &proj,
+        &SyncConfigFile {
+            endpoint: "local".to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled: true,
+            github: None,
+            local: Some(LocalFolderConfig {
+                local_path: local_dir.to_string_lossy().into_owned(),
+            }),
+            schedule: None,
+        },
+    )
+    .expect("save local config");
+    let local_res = sync_test(proj.to_string_lossy().into_owned())
+        .await
+        .expect("local sync_test should succeed");
+    assert!(local_res.ok);
+    assert!(local_res.reachable);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn w3c7_unix_push_pull_stage_and_copy_dir_symlink_guards() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c7-unix");
+    let proj = tmp.0.join("proj");
+    let outside = tmp.0.join("outside");
+    fs::create_dir_all(&proj).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("book.zip"), b"payload").unwrap();
+
+    // 1) push_impl with artifact inside project behind symlink ancestor (L537)
+    symlink(&outside, proj.join("sym-art")).unwrap();
+    let target = NoopTarget::new();
+    let err_push = push_impl(
+        &target,
+        &proj,
+        &proj.join("sym-art/book.zip"),
+        "dev1",
+        "20261221-020001",
+    )
+    .await
+    .expect_err("symlink ancestor artifact must fail push");
+    assert!(
+        err_push.to_ascii_lowercase().contains("symlink"),
+        "unexpected push err: {err_push}"
+    );
+
+    // 2) copy_dir rejects symlink subdir inside `to` matching `from` subdir (L1095)
+    let from = tmp.0.join("from");
+    let to = tmp.0.join("to");
+    fs::create_dir_all(from.join("sub")).unwrap();
+    fs::write(from.join("sub/a.bin"), b"abc").unwrap();
+    fs::create_dir_all(&to).unwrap();
+    symlink(&outside, to.join("sub")).unwrap();
+    let err_copy = copy_dir(&from, &to).expect_err("symlink dest subdir must fail copy_dir");
+    assert!(
+        err_copy.to_ascii_lowercase().contains("symlink"),
+        "unexpected copy err: {err_copy}"
+    );
+
+    // 3) stage_verified_pull_blocks_dyn rejects symlink blocks dir (L875)
+    let block_bytes = b"block-data".to_vec();
+    let hash = archive::block_hash(&block_bytes);
+    struct OneBlockTarget(Vec<u8>);
+    impl SyncTarget for OneBlockTarget {
+        async fn list(&self, _path: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        async fn get(&self, _path: &str) -> Result<Vec<u8>, String> {
+            Ok(self.0.clone())
+        }
+        async fn put(&self, _path: &str, _bytes: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let manifest = archive::ArchiveManifest {
+        schema_version: archive::ARCHIVE_SCHEMA_VERSION,
+        id: "b1".to_string(),
+        version: "0.0.0-test".to_string(),
+        created_at: "2026-12-21T00:00:00Z".to_string(),
+        blocks: vec![archive::BlockRef {
+            hash: hash.clone(),
+            size: block_bytes.len() as u64,
+        }],
+        content_digest: "d1".to_string(),
+    };
+    let one = OneBlockTarget(block_bytes);
+    let stage_sym = tmp.0.join("stage-sym");
+    fs::create_dir_all(&stage_sym).unwrap();
+    symlink(&outside, stage_sym.join(REMOTE_BLOCKS_DIR)).unwrap();
+    let err_stage_sym = stage_verified_pull_blocks_dyn(&one, &stage_sym, "book/rev-1", &manifest)
+        .await
+        .expect_err("symlink blocks dir must fail staging");
+    assert!(
+        err_stage_sym.to_ascii_lowercase().contains("symlink"),
+        "unexpected stage sym err: {err_stage_sym}"
+    );
+
+    // 4) stage_verified_pull_blocks_dyn fails writing into chmod 0o555 blocks dir (L880, root-proofed)
+    let stage_ro = tmp.0.join("stage-ro");
+    let blocks_ro = stage_ro.join(REMOTE_BLOCKS_DIR);
+    fs::create_dir_all(&blocks_ro).unwrap();
+    let orig = fs::metadata(&blocks_ro).unwrap().permissions().mode();
+    let _restore = ModeRestore(blocks_ro.clone(), orig);
+    fs::set_permissions(&blocks_ro, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(blocks_ro.join(".probe"), b"x").is_err() {
+        let err_ro = stage_verified_pull_blocks_dyn(&one, &stage_ro, "book/rev-1", &manifest)
+            .await
+            .expect_err("read-only blocks dir must fail staging");
+        assert!(
+            err_ro.contains("write pull staging failed"),
+            "unexpected stage ro err: {err_ro}"
+        );
+    }
+}

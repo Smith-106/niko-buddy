@@ -204,3 +204,56 @@ fn w3c6_zip_invalid_utf8_entry_name_and_truncated_cfb_stream() {
         "expected truncated WordDocument stream read error"
     );
 }
+
+#[test]
+fn w3c7_validate_zip_rejects_spoofed_zero_uncompressed_size() {
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("a.txt", opts).expect("start a.txt");
+        writer.write_all(&vec![b'A'; 500]).expect("write payload");
+        writer.finish().expect("finish zip");
+    }
+    let mut raw = cursor.into_inner();
+    let target_name = b"a.txt";
+    let mut patched_lfh = 0usize;
+    let mut patched_cdh = 0usize;
+    let mut i = 0usize;
+    while i + 30 <= raw.len() {
+        if &raw[i..i + 4] == b"PK\x03\x04" {
+            let name_len = u16::from_le_bytes([raw[i + 26], raw[i + 27]]) as usize;
+            let name_start = i + 30;
+            if name_start + name_len <= raw.len()
+                && &raw[name_start..name_start + name_len] == target_name
+            {
+                raw[i + 22..i + 26].copy_from_slice(&0u32.to_le_bytes());
+                patched_lfh += 1;
+            }
+        } else if i + 46 <= raw.len() && &raw[i..i + 4] == b"PK\x01\x02" {
+            let name_len = u16::from_le_bytes([raw[i + 28], raw[i + 29]]) as usize;
+            let name_start = i + 46;
+            if name_start + name_len <= raw.len()
+                && &raw[name_start..name_start + name_len] == target_name
+            {
+                raw[i + 24..i + 28].copy_from_slice(&0u32.to_le_bytes());
+                patched_cdh += 1;
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(patched_lfh, 1, "expected 1 patched LFH");
+    assert_eq!(patched_cdh, 1, "expected 1 patched CDH");
+
+    // L106-107: header pre-check sees 0 <= 64, streaming decompress hits 65 > 64.
+    let mut cur = Cursor::new(raw.as_slice());
+    let mut arc = zip::ZipArchive::new(DynReadSeek(&mut cur)).expect("open spoofed zip");
+    let err = validate_zip_archive_limits_with_cap(&mut arc, "bomb.docx", "DOCX", 64)
+        .expect_err("spoofed size=0 bomb must fail streaming cap");
+    assert!(
+        err.contains("actual uncompressed size exceeds limit 64")
+            || err.contains("File is larger than its declared uncompressed size"),
+        "unexpected err: {err}"
+    );
+}

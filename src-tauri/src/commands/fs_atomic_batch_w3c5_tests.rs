@@ -232,3 +232,175 @@ fn w3c6_atomic_batch_root_proof_error_paths() {
     )];
     assert!(do_write_files_atomic_inner(&files, None, |from, to| fs::rename(from, to)).is_err());
 }
+
+#[cfg(unix)]
+mod w3c7_unix_tests {
+    use super::super::*;
+    use super::TempDir;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestoreVec(Vec<(PathBuf, fs::Permissions)>);
+
+    impl ModeRestoreVec {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) {
+            let orig = fs::metadata(path).expect("stat before chmod").permissions();
+            self.0.push((path.to_path_buf(), orig));
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod path");
+        }
+    }
+
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (path, perms) in self.0.drain(..).rev() {
+                let _ = fs::set_permissions(&path, perms);
+            }
+        }
+    }
+
+    #[test]
+    fn w3c7_unix_recover_skips_non_utf8_journal_name() {
+        let tmp = TempDir::new("w3c7-non-utf8");
+        let bad_name = OsStr::from_bytes(b".nb-batch-journal-\xff.json");
+        fs::write(tmp.path.join(bad_name), b"{}").expect("write non-utf8 journal");
+        let report = recover_interrupted_batch_journals(&tmp.path).expect("recover ok");
+        assert_eq!(report.journals_processed, 0);
+    }
+
+    #[test]
+    fn w3c7_unix_batch_permission_errors() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let tmp = TempDir::new("w3c7-batch-perm");
+        let mut modes = ModeRestoreVec::new();
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+        // L264 / L735: unreadable regular file (chmod 0o000).
+        let secret = tmp.path.join("secret.md");
+        fs::write(&secret, b"old").expect("write secret");
+        modes.set_mode(&secret, 0o000);
+        if fs::read(&secret).is_err() {
+            let err_opt = read_raw_optional(&secret).expect_err("unreadable file must fail");
+            assert!(err_opt.contains("Failed to read batch target"), "{err_opt}");
+
+            let files = vec![(secret.to_string_lossy().into_owned(), "after".to_string())];
+            let err_batch =
+                do_write_files_atomic_inner(&files, None, |from, to| fs::rename(from, to))
+                    .expect_err("unreadable target in batch must fail");
+            assert!(
+                err_batch.contains("Failed to read batch target"),
+                "{err_batch}"
+            );
+        }
+
+        // L621: unreadable recovery journal file (chmod 0o000).
+        let j_root = tmp.path.join("j_unreadable");
+        fs::create_dir_all(&j_root).expect("mkdir j_root");
+        let j_file = j_root.join(".nb-batch-journal-perm.json");
+        fs::write(&j_file, b"{}").expect("write journal");
+        modes.set_mode(&j_file, 0o000);
+        if fs::read(&j_file).is_err() {
+            let err_j = recover_interrupted_batch_journals(&j_root)
+                .expect_err("unreadable journal must fail");
+            assert!(
+                err_j.contains("Failed to read batch recovery journal"),
+                "{err_j}"
+            );
+        }
+
+        // L359, L361, L383-384, L688, L695-696, L766-767: 0o555 dirs pass guard_write.
+        let ro_dir = tmp.path.join("ro_dir");
+        fs::create_dir_all(&ro_dir).expect("mkdir ro_dir");
+        let existing = ro_dir.join("target.md");
+        fs::write(&existing, b"new").expect("write existing");
+        modes.set_mode(&ro_dir, 0o555);
+        let probe = ro_dir.join(".probe");
+        if fs::write(&probe, b"x").is_ok() {
+            let _ = fs::remove_file(&probe);
+            return;
+        }
+
+        let restore_bw = BatchWrite {
+            target: existing.clone(),
+            before: Some(b"old".to_vec()),
+            after: b"new",
+        };
+        assert!(restore_bw.compensate().is_err());
+
+        let remove_bw = BatchWrite {
+            target: existing.clone(),
+            before: None,
+            after: b"new",
+        };
+        assert!(remove_bw.compensate().is_err());
+
+        assert!(
+            do_append_file_inner(&ro_dir.join("newsub/log.jsonl").to_string_lossy(), "line\n")
+                .is_err()
+        );
+
+        let files = vec![(
+            ro_dir.join("newsub/out.md").to_string_lossy().into_owned(),
+            "1".to_string(),
+        )];
+        assert!(
+            do_write_files_atomic_inner(&files, None, |from, to| fs::rename(from, to)).is_err()
+        );
+
+        // L688: recover fails restoring existed_before=true file inside 0o555 subdir.
+        let rec_restore_root = tmp.path.join("rec_restore");
+        let rec_restore_ro = rec_restore_root.join("ro");
+        fs::create_dir_all(&rec_restore_ro).expect("mkdir rec_restore_ro");
+        let rec_restore_target = rec_restore_ro.join("a.md");
+        fs::write(&rec_restore_target, b"new").expect("write rec_restore_target");
+        modes.set_mode(&rec_restore_ro, 0o555);
+        let j_restore = BatchJournal {
+            schema_version: BATCH_JOURNAL_SCHEMA,
+            pid: 0,
+            entries: vec![BatchJournalEntry {
+                target: rec_restore_target.to_string_lossy().into_owned(),
+                existed_before: true,
+                before_base64: Some(BASE64_STANDARD.encode(b"old")),
+                after_sha256: hex_sha256(b"new"),
+            }],
+        };
+        fs::write(
+            rec_restore_root.join(".nb-batch-journal-restore.json"),
+            serde_json::to_vec(&j_restore).expect("encode j_restore"),
+        )
+        .expect("write j_restore");
+        assert!(recover_interrupted_batch_journals(&rec_restore_root).is_err());
+
+        // L695-696: recover ignores failed removal of existed_before=false file inside 0o555 subdir.
+        let rec_rm_root = tmp.path.join("rec_rm");
+        let rec_rm_ro = rec_rm_root.join("ro");
+        fs::create_dir_all(&rec_rm_ro).expect("mkdir rec_rm_ro");
+        let rec_rm_target = rec_rm_ro.join("created.md");
+        fs::write(&rec_rm_target, b"new").expect("write rec_rm_target");
+        modes.set_mode(&rec_rm_ro, 0o555);
+        let j_rm = BatchJournal {
+            schema_version: BATCH_JOURNAL_SCHEMA,
+            pid: 0,
+            entries: vec![BatchJournalEntry {
+                target: rec_rm_target.to_string_lossy().into_owned(),
+                existed_before: false,
+                before_base64: None,
+                after_sha256: hex_sha256(b"new"),
+            }],
+        };
+        fs::write(
+            rec_rm_root.join(".nb-batch-journal-rm.json"),
+            serde_json::to_vec(&j_rm).expect("encode j_rm"),
+        )
+        .expect("write j_rm");
+        let report_rm = recover_interrupted_batch_journals(&rec_rm_root)
+            .expect("failed remove during recovery is non-fatal");
+        assert_eq!(report_rm.files_removed, 0);
+        assert_eq!(report_rm.journals_processed, 1);
+    }
+}

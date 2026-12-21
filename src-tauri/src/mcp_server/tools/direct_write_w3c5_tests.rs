@@ -246,3 +246,35 @@ fn w3c6_unix_direct_write_permission_errors() {
         let _ = std::fs::remove_file(&probe3);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_open_audit_log_fails_when_novel_dir_is_readonly() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let tmp = TempDirGuard::new("w3c7-ro-novel");
+    let canon = crate::mcp_server::writes::canonical_project(tmp.path()).expect("canon");
+    let novel = canon.join(".novel");
+    std::fs::create_dir_all(&novel).expect("mkdir .novel");
+    let orig_mode = std::fs::metadata(&novel)
+        .expect("meta")
+        .permissions()
+        .mode();
+    let guard = RestoreMode(novel.clone(), orig_mode);
+    std::fs::set_permissions(&novel, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+    let probe = novel.join("probe-audit");
+    if std::fs::create_dir(&probe).is_err() {
+        // L48: external_audit_path passes (0o555 allows traversal), create_dir_all(audit_dir) fails.
+        assert!(open_audit_log(&canon).is_err());
+    } else {
+        let _ = std::fs::remove_dir(&probe);
+    }
+    drop(guard);
+}

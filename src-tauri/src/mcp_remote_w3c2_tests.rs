@@ -581,3 +581,107 @@ async fn w3c6_api_remote_request_and_vault_error_branches() {
         .await
         .is_err());
 }
+
+#[test]
+fn w3c7_trailing_dot_empty_host_and_unix_abs_target() {
+    assert!(matches!(
+        validate_remote_endpoint_with_policy("https://./mcp", false, false),
+        Err(McpError::Transport(_))
+    ));
+    assert!(matches!(
+        validate_remote_endpoint_with_policy("https://.../mcp", false, false),
+        Err(McpError::Transport(_))
+    ));
+
+    #[cfg(unix)]
+    {
+        let tmp = TempDirGuard::new("w3c7-abs");
+        let payload = RemotePayload {
+            server_id: "srv-w3c7".to_string(),
+            transport: "http".to_string(),
+            origin: "https://example.com".to_string(),
+            body: "blocked".to_string(),
+            audit_pending: true,
+        };
+        assert!(matches!(
+            ingest_remote_payload(tmp.path(), "/abs/w3c7.md", &payload, AuditVerdict::Allow),
+            Err(McpError::AuditBlocked(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn w3c7_api_remote_request_200_init_and_404_evict() {
+    use tokio::io::AsyncWriteExt;
+
+    let _vault = crate::credential_vault::vault_test_serial_async().await;
+    let _scope = W3c6VaultScope::install(std::sync::Arc::new(W3c6MemoryVault::default()));
+
+    let tmp = TempDirGuard::new("w3c7-api-life");
+    let root = tmp.path();
+    let root_str = root.to_string_lossy().to_string();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let init_body = r#"{"result":{"protocolVersion":"2025-03-26"}}"#;
+        let resp_ok = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sid-w3c7\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        );
+        let resp_404 =
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string();
+        for resp in [resp_ok, resp_404] {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            w3c6_read_http_request_full(&mut s).await;
+            let _ = s.write_all(resp.as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+
+    mcp_transport_set_mode_with_policy(root, "http", true, true, true).expect("set mode");
+    mcp_remote_connect_with_overrides(
+        root,
+        "w3c7-life",
+        Some("http"),
+        Some(&format!("http://127.0.0.1:{port}/mcp")),
+    )
+    .expect("connect life");
+
+    // 200 OK initialize populates session_id and negotiated protocol_version (L910-915).
+    let init_res = api::mcp_remote_request(
+        root_str.clone(),
+        "w3c7-life".into(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#.into(),
+        Some(3_000),
+    )
+    .await
+    .expect("initialize ok");
+    assert!(
+        init_res.body.contains("2025-03-26"),
+        "got: {}",
+        init_res.body
+    );
+
+    // Subsequent 404 with active session_id evicts the session (L926-930).
+    let expired_err = api::mcp_remote_request(
+        root_str,
+        "w3c7-life".into(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.into(),
+        Some(3_000),
+    )
+    .await
+    .expect_err("404 with active session_id must evict");
+    assert!(
+        expired_err.contains("MCP_NOT_CONNECTED"),
+        "got: {expired_err}"
+    );
+    assert_eq!(open_session_count_for_project(root), 0);
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), srv)
+        .await
+        .expect("w3c7 mock server timed out")
+        .unwrap();
+}

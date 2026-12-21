@@ -340,3 +340,123 @@ mod w3c6_unix_tests {
         assert!(err_ow.contains("symlink"), "{err_ow}");
     }
 }
+
+#[cfg(unix)]
+mod w3c7_unix_tests {
+    use super::super::*;
+    use super::TempDir;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct ModeRestoreVec(Vec<(PathBuf, fs::Permissions)>);
+
+    impl ModeRestoreVec {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn set_mode(&mut self, path: &Path, mode: u32) {
+            let orig = fs::metadata(path).expect("stat before chmod").permissions();
+            self.0.push((path.to_path_buf(), orig));
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod path");
+        }
+    }
+
+    impl Drop for ModeRestoreVec {
+        fn drop(&mut self) {
+            for (path, perms) in self.0.drain(..).rev() {
+                let _ = fs::set_permissions(&path, perms);
+            }
+        }
+    }
+
+    #[test]
+    fn w3c7_unix_do_copy_directory_copies_files_and_skips_hidden_and_symlinks() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let tmp = TempDir::new("w3c7-copy-dir-ok");
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+        let src = tmp.path.join("src");
+        let dest = tmp.path.join("dest");
+        fs::create_dir_all(src.join("sub")).expect("mkdir src/sub");
+        fs::write(src.join("a.md"), b"alpha").expect("write a.md");
+        fs::write(src.join("sub/b.md"), b"beta").expect("write b.md");
+        fs::write(src.join(".hidden.md"), b"skip").expect("write .hidden.md");
+        symlink(src.join("a.md"), src.join("link.md")).expect("symlink link.md");
+
+        let copied = do_copy_directory(&src.to_string_lossy(), &dest.to_string_lossy())
+            .expect("copy directory must succeed");
+        assert_eq!(copied.len(), 2, "{copied:?}");
+        assert!(dest.join("a.md").is_file());
+        assert!(dest.join("sub/b.md").is_file());
+        assert!(!dest.join(".hidden.md").exists());
+        assert!(!dest.join("link.md").exists());
+    }
+
+    #[test]
+    fn w3c7_unix_copy_permission_errors() {
+        let _serial = crate::tauri_test_harness::global_test_serial();
+        let tmp = TempDir::new("w3c7-copy-perm");
+        let mut modes = ModeRestoreVec::new();
+        crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs::default());
+        crate::fs_scope::grant_dir_subtree(&tmp.path).expect("grant tmp");
+
+        let src = tmp.path.join("src.md");
+        fs::write(&src, b"payload").expect("write src");
+
+        // L108-109, L110, L116-117, L118: 0o555 destination parent passes guard_write.
+        let ro_dir = tmp.path.join("ro_dir");
+        fs::create_dir_all(&ro_dir).expect("mkdir ro_dir");
+        modes.set_mode(&ro_dir, 0o555);
+        let probe = ro_dir.join(".probe");
+        if fs::write(&probe, b"x").is_ok() {
+            let _ = fs::remove_file(&probe);
+        } else {
+            assert!(do_copy_file(
+                &src.to_string_lossy(),
+                &ro_dir.join("newsub/out.md").to_string_lossy(),
+                true,
+            )
+            .is_err());
+            assert!(do_copy_file(
+                &src.to_string_lossy(),
+                &ro_dir.join("newsub/out.md").to_string_lossy(),
+                false,
+            )
+            .is_err());
+            assert!(do_copy_file(
+                &src.to_string_lossy(),
+                &ro_dir.join("out.md").to_string_lossy(),
+                true,
+            )
+            .is_err());
+            assert!(do_copy_file(
+                &src.to_string_lossy(),
+                &ro_dir.join("out.md").to_string_lossy(),
+                false,
+            )
+            .is_err());
+
+            // L319: copy_recursive_with_limit fails staging inside existing 0o555 dest_dir.
+            let src_ok = tmp.path.join("src_ok");
+            fs::create_dir_all(&src_ok).expect("mkdir src_ok");
+            fs::write(src_ok.join("item.md"), b"data").expect("write item.md");
+            let mut copied = Vec::new();
+            assert!(copy_recursive_with_limit(&src_ok, &ro_dir, &mut copied, 0, 10).is_err());
+        }
+
+        // L318: copy_recursive_with_limit fails opening chmod 0o000 source file.
+        let src_unreadable = tmp.path.join("src_unreadable");
+        let dest_ok = tmp.path.join("dest_ok");
+        fs::create_dir_all(&src_unreadable).expect("mkdir src_unreadable");
+        let secret = src_unreadable.join("secret.md");
+        fs::write(&secret, b"secret").expect("write secret");
+        modes.set_mode(&secret, 0o000);
+        if fs::File::open(&secret).is_err() {
+            let mut copied = Vec::new();
+            let err = copy_recursive_with_limit(&src_unreadable, &dest_ok, &mut copied, 0, 10)
+                .expect_err("unreadable source file must fail");
+            assert!(err.contains("Failed to read"), "{err}");
+        }
+    }
+}

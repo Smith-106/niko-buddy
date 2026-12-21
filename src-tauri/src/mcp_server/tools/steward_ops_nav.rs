@@ -457,3 +457,7 @@ impl McpTool for UiNavigateTool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "steward_ops_nav_w3c7_tests.rs"]
+mod w3c7_tests;

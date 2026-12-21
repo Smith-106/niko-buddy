@@ -236,3 +236,93 @@ async fn w3c6_unix_spawn_proxy_process_with_launcher_direct() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn w3c7_cursor_detect_variants_http_status_and_busy_port_fallback() {
+    // 1) Missing binary detect result.
+    let missing =
+        do_cursor_cli_detect_from(Err("missing agent".to_string()), Duration::from_secs(1)).await;
+    assert!(!missing.installed);
+    assert_eq!(missing.error.as_deref(), Some("missing agent"));
+
+    // 2) allocate_proxy_port falls back to an ephemeral port when PREFERRED_PROXY_PORT is occupied.
+    {
+        let _port_guard = super::tests::TEST_PORT_LOCK.lock().await;
+        if let Ok(blocker) = std::net::TcpListener::bind(("127.0.0.1", PREFERRED_PROXY_PORT)) {
+            let fallback = allocate_proxy_port().expect("fallback ephemeral port");
+            assert_ne!(fallback, PREFERRED_PROXY_PORT);
+            drop(blocker);
+        }
+    }
+
+    // 3) http_get_status: path without leading slash + valid 200 OK, and malformed response line.
+    let ok_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ok listener");
+    let ok_port = ok_listener.local_addr().unwrap().port();
+    let ok_srv = tokio::spawn(async move {
+        if let Ok((mut s, _)) = ok_listener.accept().await {
+            let mut req_buf = [0u8; 512];
+            let _ = s.read(&mut req_buf).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            let _ = s.shutdown().await;
+        }
+    });
+    assert_eq!(
+        http_get_status(&base_url_for_port(ok_port), "health")
+            .await
+            .expect("200 ok"),
+        200
+    );
+    let _ = ok_srv.await;
+
+    let bad_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind bad listener");
+    let bad_port = bad_listener.local_addr().unwrap().port();
+    let bad_srv = tokio::spawn(async move {
+        if let Ok((mut s, _)) = bad_listener.accept().await {
+            let mut req_buf = [0u8; 512];
+            let _ = s.read(&mut req_buf).await;
+            let _ = s.write_all(b"NOT_HTTP\r\n\r\n").await;
+            let _ = s.shutdown().await;
+        }
+    });
+    let bad_err = http_get_status(&base_url_for_port(bad_port), "/health")
+        .await
+        .expect_err("garbage status must fail");
+    assert!(
+        bad_err.contains("unexpected health response"),
+        "got: {bad_err}"
+    );
+    let _ = bad_srv.await;
+
+    // 4) Unix script stderr-only version & timeout.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "nb-cursor-w3c7-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let stderr_ok = dir.join("agent-stderr.sh");
+        std::fs::write(&stderr_ok, "#!/bin/sh\necho stderr-ver-2.0 >&2\n").expect("write");
+        std::fs::set_permissions(&stderr_ok, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        let det = do_cursor_cli_detect_from(Ok(stderr_ok), Duration::from_secs(2)).await;
+        assert!(det.installed);
+        assert_eq!(det.version.as_deref(), Some("stderr-ver-2.0"));
+
+        let slow = dir.join("agent-slow.sh");
+        std::fs::write(&slow, "#!/bin/sh\nsleep 5\n").expect("write");
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let det_to = do_cursor_cli_detect_from(Ok(slow), Duration::from_millis(80)).await;
+        assert!(!det_to.installed);
+        assert!(det_to.error.unwrap_or_default().contains("timed out"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

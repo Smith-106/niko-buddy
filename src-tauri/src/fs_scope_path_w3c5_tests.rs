@@ -138,6 +138,37 @@ mod unix_tests {
     }
 
     #[test]
+    fn w3c7_unix_missing_ancestor_chain_catches_toctou_symlink() {
+        let tmp = TempDirGuard::new("w3c7-toctou-anc");
+        let real_dir = tmp.0.join("real_dir");
+        let real_sub = real_dir.join("real_sub");
+        std::fs::create_dir_all(&real_sub).expect("mkdir real_sub");
+        let sym_dir = tmp.0.join("sym_dir");
+        symlink(&real_dir, &sym_dir).expect("symlink dir");
+
+        let cursor_target = sym_dir.join("real_sub");
+        let missing = cursor_target.join("missing.md");
+        // Return NotFound for leaf and real non-symlink metadata for `sym_dir/real_sub`
+        // so L193 `verify_ancestor_chain_no_symlink(cursor)?` catches `sym_dir`.
+        assert_eq!(
+            resolve_path_and_components_with(
+                &missing,
+                &|p| {
+                    if p == missing.as_path() {
+                        Err(std::io::Error::new(ErrorKind::NotFound, "nf"))
+                    } else if p == cursor_target.as_path() {
+                        std::fs::symlink_metadata(&real_dir)
+                    } else {
+                        std::fs::symlink_metadata(p)
+                    }
+                },
+                &|p| std::fs::canonicalize(p),
+            ),
+            Err(ResolvePathError::SymlinkOrReparse)
+        );
+    }
+
+    #[test]
     fn w3c5_unix_colon_filename_case_sensitivity_and_probed_chmod() {
         let tmp = TempDirGuard::new("unix-misc");
 
@@ -248,4 +279,29 @@ fn w3c6_resolve_path_and_components_with_injectable_errors() {
         ),
         Err(ResolvePathError::Invalid)
     ));
+}
+
+#[cfg(windows)]
+#[test]
+fn w3c7_windows_post_canonicalize_ads_rejected() {
+    let tmp = TempDirGuard::new("w3c7-ads");
+    let existing = tmp.0.join("exists.md");
+    std::fs::write(&existing, b"ok").expect("write exists");
+    let missing = tmp.0.join("sub").join("missing.md");
+    let fake_ads = tmp.0.join("no-such-dir-w3c7").join("bad:ads");
+
+    // L173: existing path canonicalizes to an ADS path that passes missing ancestor check.
+    assert_eq!(
+        resolve_path_and_components_with(&existing, &|p| std::fs::symlink_metadata(p), &|_| Ok(
+            fake_ads.clone()
+        )),
+        Err(ResolvePathError::Invalid)
+    );
+    // L224: missing path ancestor canonicalizes to an ADS path.
+    assert_eq!(
+        resolve_path_and_components_with(&missing, &|p| std::fs::symlink_metadata(p), &|_| Ok(
+            fake_ads.clone()
+        )),
+        Err(ResolvePathError::Invalid)
+    );
 }

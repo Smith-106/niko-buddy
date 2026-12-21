@@ -228,3 +228,30 @@ mod unix_tests {
         assert!(err_io.contains("inspect snapshot directory"), "{err_io}");
     }
 }
+
+#[test]
+fn w3c7_conflicts_impl_novel_file_and_check_snapshot_non_dir() {
+    let tmp = TempDirGuard::new("w3c7-cfg");
+    let proj = tmp.0.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(proj.join(".novel"), b"not-a-dir").unwrap();
+
+    // conflicts_impl fails reading .novel when it is a regular file (L389)
+    let err_novel = match conflicts_impl(&proj) {
+        Ok(_) => panic!("regular file .novel must fail conflicts_impl"),
+        Err(e) => e,
+    };
+    assert!(
+        err_novel.contains("read conflict directory"),
+        "unexpected err: {err_novel}"
+    );
+
+    // check_snapshot_dir_present rejects a regular file (L558)
+    let snap_file = tmp.0.join("snap-file");
+    fs::write(&snap_file, b"not-a-dir").unwrap();
+    let err_snap = match check_snapshot_dir_present(&snap_file) {
+        Ok(_) => panic!("regular file snapshot must fail"),
+        Err(e) => e,
+    };
+    assert!(err_snap.contains("non-directory"), "{err_snap}");
+}

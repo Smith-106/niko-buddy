@@ -352,3 +352,28 @@ async fn w3b_skills_and_deduction_tools_metadata_and_call() {
         INVALID_PARAMS
     );
 }
+
+#[test]
+fn w3c7_skills_and_deduction_invalid_optional_param_propagation() {
+    for bad in [
+        json!({ "includeDeAi": "no" }),
+        json!({ "includeBuiltin": 1 }),
+    ] {
+        let err = build_skills_list_query(&bad).expect_err(&format!("expected error for {bad}"));
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    for bad in [
+        json!({ "names": [] }),
+        json!({ "stage": "bogus" }),
+        json!({ "ids": ["s1"], "includeDeAi": 1 }),
+        json!({ "ids": ["s1"], "stripFrontmatter": "yes" }),
+    ] {
+        let err = build_skills_get_query(&bad).expect_err(&format!("expected error for {bad}"));
+        assert_eq!(err.code, INVALID_PARAMS, "bad={bad}");
+    }
+
+    let err = build_deduction_read_query(&json!({ "relativePath": "a/b.md", "offset": -1 }))
+        .expect_err("negative offset must fail");
+    assert_eq!(err.code, INVALID_PARAMS);
+}

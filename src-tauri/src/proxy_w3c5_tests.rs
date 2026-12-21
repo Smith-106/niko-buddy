@@ -80,3 +80,29 @@ fn w3c5_truncated_ignored_field_and_missing_scheme_rejected() {
         Err("unsupported scheme")
     );
 }
+
+#[test]
+fn w3c7_read_proxy_store_on_directory_exercises_io_error_branch() {
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "nb-proxy-w3c7-dir-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let guard = TempDirGuard(dir);
+
+    // On Unix, File::open on a directory succeeds and serde_json::from_reader hits EISDIR (err.is_io()).
+    // On Windows, File::open fails with PermissionDenied. Both return "failed to read proxy store".
+    let err = read_proxy_config_from_store(&guard.0)
+        .expect_err("reading a directory as proxy store must fail");
+    assert!(
+        err.contains("failed to read proxy store"),
+        "unexpected error: {err}"
+    );
+}

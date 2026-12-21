@@ -377,3 +377,45 @@ async fn w3c4_planning_chronicle_and_ledger_tools_cover_valid_and_invalid_paths(
 
     assert_eq!(calls.lock().unwrap().len(), 5);
 }
+
+#[tokio::test]
+async fn w3c7_planning_storyline_and_chronicle_edge_cases() {
+    let (ctx, calls) = recording_ctx();
+
+    assert!(PlanningUpsertStorylineTool
+        .call(&ctx, &json!({ "id": "sl-min" }))
+        .await
+        .is_ok());
+    assert!(PlanningUpsertStorylineTool
+        .call(&ctx, &json!({ "id": "sl-abandoned", "abandoned": true }))
+        .await
+        .is_ok());
+    assert!(PlanningUpsertChronicleTool
+        .call(&ctx, &json!({ "chapterNumber": 2, "event": "Minimal" }))
+        .await
+        .is_ok());
+    assert!(PlanningUpsertChronicleTool
+        .call(
+            &ctx,
+            &json!({ "chapterNumber": 3, "event": "Minor", "importance": "minor" })
+        )
+        .await
+        .is_ok());
+
+    for bad in [
+        json!({ "chapterNumber": 0, "event": "x" }),
+        json!({ "chapterNumber": 1 }),
+    ] {
+        assert_eq!(
+            PlanningUpsertChronicleTool
+                .call(&ctx, &bad)
+                .await
+                .unwrap_err()
+                .code,
+            INVALID_PARAMS,
+            "bad={bad}"
+        );
+    }
+
+    assert_eq!(calls.lock().unwrap().len(), 4);
+}

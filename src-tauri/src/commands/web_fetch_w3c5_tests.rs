@@ -88,3 +88,51 @@ async fn w3c5_fetch_policy_revalidation_failure_and_dns_error_path() {
     .await;
     assert!(res.is_err(), "expected .invalid fetch to fail");
 }
+
+#[tokio::test]
+async fn w3c7_trailing_dot_host_pinning_and_invalid_dns_label() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // L264: trailing-dot hostname makes raw_host != domain so both names get resolve_to_addrs pinned.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = s.read(&mut buf).await;
+        let _ = s
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            )
+            .await;
+        let _ = s.shutdown().await;
+    });
+
+    let resolver: ResolveFn<'_> = Box::new(|_domain, p| {
+        Box::pin(async move { Ok(vec![SocketAddr::new("127.0.0.1".parse().unwrap(), p)]) })
+    });
+    let resp = fetch_web_page_with_policy(
+        &format!("http://localhost.:{port}/"),
+        0,
+        |s| reqwest::Url::parse(s).map_err(|e| e.to_string()),
+        |_| true,
+        resolver,
+    )
+    .await
+    .expect("trailing-dot pinned loopback fetch should succeed");
+    srv.await.unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, "ok");
+
+    // L374: overlong RFC 1035 DNS label (>63 bytes) under .invalid triggers lookup_host error path.
+    let _serial = crate::tauri_test_harness::global_test_serial_async().await;
+    let invalid_host = format!("https://{}.invalid/", "a".repeat(70));
+    if let Ok(res) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        safe_fetch_web_page(invalid_host, Some(0)),
+    )
+    .await
+    {
+        assert!(res.is_err(), "expected overlong invalid DNS label to fail");
+    }
+}

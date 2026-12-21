@@ -122,3 +122,16 @@ fn w3c4_char_boundaries_swar_remainder_and_split_branches() {
     assert!(!chunks.is_empty());
     assert!(!chunks[0].text.trim().is_empty());
 }
+
+#[test]
+fn w3c7_pick_split_byte_cjk_fallback_and_early_newline() {
+    // L217: rel_target=0 -> chosen_rel=1 -> floor_char_boundary("中文字", 1) == 0 <= start_byte
+    // forces ceil_char_boundary("中文字", 1) == 3.
+    assert_eq!(pick_split_byte("中文字", 0, 0, 3), 3);
+
+    // L174: leading newline at index 0 has end=1 < min_accept, so best_para stays None.
+    let early_nl = "\nabcdefghijklmnop";
+    let split = pick_split_byte(early_nl, 0, 12, 16);
+    assert!(early_nl.is_char_boundary(split));
+    assert!(split > 1);
+}

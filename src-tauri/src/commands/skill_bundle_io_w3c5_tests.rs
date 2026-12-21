@@ -665,3 +665,174 @@ fn w3c6_skill_bundle_io_invalid_utf8_name_and_import_guards() {
         .expect_err("second import must fail as already installed");
     assert!(err_dup.contains("already installed"), "{err_dup}");
 }
+
+fn build_raw_cd_zip(
+    entries: &[(&[u8], u16)],
+    entry_count_override: Option<u16>,
+    extra_cd: &[u8],
+) -> Vec<u8> {
+    let mut cd = Vec::new();
+    for (name, declared_name_len) in entries {
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        cd.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        cd.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        cd.extend_from_slice(&0u16.to_le_bytes()); // compression
+        cd.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        cd.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        cd.extend_from_slice(&0u32.to_le_bytes()); // crc32
+        cd.extend_from_slice(&0u32.to_le_bytes()); // comp size
+        cd.extend_from_slice(&0u32.to_le_bytes()); // uncomp size
+        cd.extend_from_slice(&declared_name_len.to_le_bytes()); // name len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        cd.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        cd.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        cd.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        cd.extend_from_slice(name);
+    }
+    cd.extend_from_slice(extra_cd);
+    let cd_size = cd.len() as u32;
+    let count = entry_count_override.unwrap_or(entries.len() as u16);
+    let mut raw = cd;
+    raw.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    raw.extend_from_slice(&0u16.to_le_bytes());
+    raw.extend_from_slice(&0u16.to_le_bytes());
+    raw.extend_from_slice(&count.to_le_bytes());
+    raw.extend_from_slice(&count.to_le_bytes());
+    raw.extend_from_slice(&cd_size.to_le_bytes());
+    raw.extend_from_slice(&0u32.to_le_bytes()); // cd_offset
+    raw.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    raw
+}
+
+#[test]
+fn w3c7_raw_zip_eocd_and_cd_corruption_matrix() {
+    let dir = DirGuard::new("w3c7-eocd");
+    let root = &dir.0;
+
+    // 1) file_len < 22 -> Ok (L51)
+    let tiny = root.join("tiny.zip");
+    fs::write(&tiny, b"short").unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&tiny).is_ok());
+
+    // 2) No EOCD signature -> Ok (L64)
+    let no_eocd = root.join("no-eocd.zip");
+    fs::write(&no_eocd, [0u8; 32]).unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&no_eocd).is_ok());
+
+    // 3) ZIP64 sentinel -> Ok (L80)
+    let zip64 = root.join("zip64.zip");
+    fs::write(&zip64, build_raw_cd_zip(&[], Some(0xffff), &[])).unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&zip64).is_ok());
+
+    // 4) entry_count > MAX_ENTRIES -> Err (L83)
+    if (MAX_ENTRIES as usize) < 0xffff {
+        let too_many = root.join("too-many.zip");
+        let over = (MAX_ENTRIES as u16).saturating_add(1);
+        fs::write(&too_many, build_raw_cd_zip(&[], Some(over), &[])).unwrap();
+        let err = match assert_no_raw_duplicate_zip_entries(&too_many) {
+            Ok(()) => panic!("entry_count > MAX_ENTRIES must fail"),
+            Err(e) => e,
+        };
+        assert!(err.contains("MAX_ENTRIES"), "{err}");
+    }
+
+    // 5) cd_offset + cd_size > file_len -> Ok (L88)
+    let mut bad_cd = vec![0u8; 22];
+    bad_cd[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    bad_cd[12..16].copy_from_slice(&100u32.to_le_bytes());
+    bad_cd[16..20].copy_from_slice(&100u32.to_le_bytes());
+    let bad_cd_path = root.join("bad-cd.zip");
+    fs::write(&bad_cd_path, &bad_cd).unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&bad_cd_path).is_ok());
+
+    // 6) Truncated CD header (bad signature / short) -> break Ok (L99)
+    let trunc_hdr = root.join("trunc-hdr.zip");
+    fs::write(&trunc_hdr, build_raw_cd_zip(&[], Some(1), &[0u8; 10])).unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&trunc_hdr).is_ok());
+
+    // 7) Truncated entry name -> break Ok (L105)
+    let trunc_name = root.join("trunc-name.zip");
+    fs::write(&trunc_name, build_raw_cd_zip(&[(b"ab", 50)], Some(1), &[])).unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&trunc_name).is_ok());
+
+    // 8) Directory entries skipped even when duplicated (L108)
+    let dup_dir = root.join("dup-dir.zip");
+    fs::write(
+        &dup_dir,
+        build_raw_cd_zip(&[(b"skills/a/", 9), (b"skills/a/", 9)], None, &[]),
+    )
+    .unwrap();
+    assert!(assert_no_raw_duplicate_zip_entries(&dup_dir).is_ok());
+
+    // 9) Case-colliding duplicate file entries rejected (L109)
+    let dup_file = root.join("dup-file.zip");
+    fs::write(
+        &dup_file,
+        build_raw_cd_zip(&[(b"Skills/a.md", 11), (b"skills/a.md", 11)], None, &[]),
+    )
+    .unwrap();
+    let err_dup = match assert_no_raw_duplicate_zip_entries(&dup_file) {
+        Ok(()) => panic!("case-colliding entry must fail"),
+        Err(e) => e,
+    };
+    assert!(err_dup.contains("duplicate zip entry"), "{err_dup}");
+}
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_io_symlink_bundle_enotdir_and_unreadable_registry() {
+    use std::os::unix::fs::symlink;
+
+    let _serial = global_test_serial();
+    let dir = DirGuard::new("w3c7-unix");
+    let root = &dir.0;
+
+    // 1) read_bundle_entries rejects symlink bundle archive (L122)
+    let real_zip = root.join("real.nbskill.zip");
+    fs::write(&real_zip, b"not-a-zip").unwrap();
+    let sym_zip = root.join("sym.nbskill.zip");
+    symlink(&real_zip, &sym_zip).unwrap();
+    let err_sym = match read_bundle_entries(&sym_zip) {
+        Ok(_) => panic!("symlink bundle must be rejected"),
+        Err(e) => e,
+    };
+    assert!(err_sym.contains("symlink"), "{err_sym}");
+
+    // 2) reject_symlink_or_reparse_fail_closed surfaces ENOTDIR when parent is regular file (L323)
+    let err_enotdir = match reject_symlink_or_reparse_fail_closed(&real_zip.join("child"), "test") {
+        Ok(()) => panic!("file parent must fail closed"),
+        Err(e) => e,
+    };
+    assert!(err_enotdir.contains("failed to inspect"), "{err_enotdir}");
+
+    // 3) load_trusted_publisher_keys surfaces ENOTDIR when dir is regular file (L259)
+    let err_reg_dir = match load_trusted_publisher_keys(&[real_zip.as_path()]) {
+        Ok(_) => panic!("file trust dir must fail closed"),
+        Err(e) => e,
+    };
+    assert!(
+        err_reg_dir.contains("failed to inspect trusted-publishers registry"),
+        "{err_reg_dir}"
+    );
+
+    // 4) load_trusted_publisher_keys fails reading chmod 0o000 registry (L280), skipping if root
+    let trust_dir = root.join("trust-ro");
+    fs::create_dir_all(&trust_dir).unwrap();
+    let reg = trust_dir.join(SKILL_BUNDLE_TRUSTED_PUBLISHERS_FILE);
+    fs::write(&reg, b"[]").unwrap();
+    let mut modes = ModeRestoreGuard::new();
+    modes.set_mode(&reg, 0o000);
+    if fs::read(&reg).is_err() {
+        let err_read = match load_trusted_publisher_keys(&[trust_dir.as_path()]) {
+            Ok(_) => panic!("unreadable registry must fail closed"),
+            Err(e) => e,
+        };
+        assert!(
+            err_read.contains("failed to read trusted-publishers registry"),
+            "{err_read}"
+        );
+    }
+}

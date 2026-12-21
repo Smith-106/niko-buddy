@@ -796,6 +796,15 @@ async fn mcp_server_mod_dispatch_http_errors_binding_and_bind_retry() {
         .expect("delete session");
     assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
 
+    // DELETE without mcp-session-id still returns 204 (covers mod.rs L479 false branch).
+    let del_no_sid = client
+        .delete(&url)
+        .bearer_auth(&tokens.writer_sub)
+        .send()
+        .await
+        .expect("delete without sid");
+    assert_eq!(del_no_sid.status(), StatusCode::NO_CONTENT);
+
     server.stop();
 
     // invalid tokens fail-closed
@@ -1288,4 +1297,18 @@ fn mcp_server_commands_propagate_vault_errors() {
 
     assert!(invoke_ipc_json(&win, "mcp_server_write_antigravity_config", json!({})).is_err());
     assert!(invoke_ipc_json(&win, "mcp_server_rotate_token", json!({})).is_err());
+}
+
+#[test]
+fn w3c7_mcp_server_start_propagates_vault_error() {
+    let _gate = global_test_serial();
+    let _vault_serial = crate::credential_vault::vault_test_serial();
+    let _fail_vault = FailingVaultGuard::install();
+    let (app, win) = build_mcp_mock_app(Duration::from_secs(2));
+    let _stop = ServerStopGuard {
+        app: app.handle().clone(),
+    };
+
+    // L67: ensure_profile_tokens error propagates out of mcp_server_start.
+    assert!(invoke_ipc_json(&win, "mcp_server_start", json!({})).is_err());
 }

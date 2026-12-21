@@ -114,3 +114,36 @@ fn w3c6_redact_empty_token_and_boundary_delimiters() {
         assert!(!out.is_empty(), "input={input}");
     }
 }
+
+#[test]
+fn w3c7_sanitize_bearer_basic_unicode_and_unmatched_session_update() {
+    assert_eq!(redact_bearer_tokens("Bearer "), "Bearer ");
+    assert_eq!(
+        redact_bearer_tokens("Bearer tok;next"),
+        "Bearer [REDACTED];next"
+    );
+    let basic_uni = redact_sensitive_text("café Authorization: Basic dXNlcjpwYXNz");
+    assert!(basic_uni.contains("Basic [REDACTED]"), "got: {basic_uni}");
+
+    // Non-matching sessionUpdate leaves params untouched (L790-791).
+    let untouched = serde_json::json!({
+        "update": {
+            "sessionUpdate": "custom_noop",
+            "note": "Bearer raw-keep-123"
+        }
+    });
+    assert_eq!(sanitize_session_update_params(untouched.clone()), untouched);
+
+    // Matching available_commands_update triggers sanitization (L785-797).
+    let matched = serde_json::json!({
+        "update": {
+            "sessionUpdate": "available_commands_update",
+            "commands": [{ "name": "run", "description": "Bearer secret-cmd-999" }]
+        }
+    });
+    let sanitized = sanitize_session_update_params(matched);
+    assert_eq!(
+        sanitized["update"]["commands"][0]["description"],
+        "Bearer [REDACTED]"
+    );
+}

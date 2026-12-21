@@ -118,3 +118,59 @@ fn w3c5_unix_sync_symlink_parent_and_readonly_atomic_write_error() {
         let _ = std::fs::remove_file(&probe);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn w3c7_unix_symlink_config_file_and_no_exec_parent_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreMode(std::path::PathBuf, u32);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let home = TempDirGuard::new("w3c7-unix");
+    let tokens = w3c5_sample_tokens("w3c7_unix");
+
+    // L41: symlinked parent dir rejected by write_antigravity_mcp_config_to_path
+    let real_parent = home.0.join("real-parent");
+    std::fs::create_dir_all(&real_parent).expect("mkdir real parent");
+    let sym_parent = home.0.join("sym-parent");
+    std::os::unix::fs::symlink(&real_parent, &sym_parent).expect("symlink parent");
+    assert!(write_antigravity_mcp_config_to_path(
+        &home.0,
+        &sym_parent.join("mcp_config.json"),
+        45871,
+        session::ToolProfile::Reviewer,
+        &tokens,
+    )
+    .is_err());
+
+    // L158 & L225: symlinked config file itself rejected by sync and read_existing_config_or_empty
+    let real_cfg = real_parent.join("target.json");
+    std::fs::write(&real_cfg, "{}").expect("write real cfg");
+    let sym_cfg = real_parent.join("mcp_config.json");
+    std::os::unix::fs::symlink(&real_cfg, &sym_cfg).expect("symlink cfg");
+    assert!(sync_existing_mcp_config_token(&home.0, &sym_cfg, 45871, &tokens).is_err());
+    assert!(read_existing_config_or_empty(&sym_cfg).is_err());
+
+    // L172 & L250: chmod 0o600 on parent dir blocks symlink_metadata (non-root)
+    let no_exec_dir = home.0.join("no-exec-dir");
+    std::fs::create_dir_all(&no_exec_dir).expect("mkdir no-exec");
+    let cfg = no_exec_dir.join("mcp_config.json");
+    std::fs::write(&cfg, "{}").expect("write cfg");
+    let orig_mode = std::fs::metadata(&no_exec_dir)
+        .expect("meta")
+        .permissions()
+        .mode();
+    let guard = RestoreMode(no_exec_dir.clone(), orig_mode);
+    std::fs::set_permissions(&no_exec_dir, std::fs::Permissions::from_mode(0o600))
+        .expect("chmod 600");
+    if std::fs::symlink_metadata(&cfg).is_err() {
+        assert!(sync_existing_mcp_config_token(&home.0, &cfg, 45871, &tokens).is_err());
+        assert!(read_existing_config_or_empty(&cfg).is_err());
+    }
+    drop(guard);
+}

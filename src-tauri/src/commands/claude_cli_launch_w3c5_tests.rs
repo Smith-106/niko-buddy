@@ -113,3 +113,36 @@ fn w3c5_build_claude_cli_args_with_json_schema_and_temp_guard_drop() {
     drop(guard);
     assert!(!created.exists());
 }
+
+#[test]
+fn w3c7_claude_cli_launch_isolated_args_and_prepare_cleanup() {
+    assert!(
+        build_claude_cli_args("sonnet", true, None, None, &ClaudeCliInputMode::StreamJson)
+            .unwrap_err()
+            .contains("temporary MCP config")
+    );
+    assert!(
+        build_claude_cli_args("--bad", false, None, None, &ClaudeCliInputMode::StreamJson)
+            .unwrap_err()
+            .contains("model name")
+    );
+    let text_args = build_claude_cli_args(
+        "sonnet",
+        false,
+        None,
+        None,
+        &ClaudeCliInputMode::TextStdin("hi".to_string()),
+    )
+    .expect("text stdin args");
+    assert!(text_args
+        .windows(2)
+        .any(|w| w == ["--input-format", "text"]));
+
+    let cfg = prepare_claude_cli_launch("sonnet", true, None, &ClaudeCliInputMode::StreamJson)
+        .expect("isolated launch config");
+    assert_eq!(cfg.temp_files.len(), 1);
+    let path = cfg.temp_files[0].path().to_path_buf();
+    assert!(path.is_file());
+    drop(cfg);
+    assert!(!path.exists());
+}
