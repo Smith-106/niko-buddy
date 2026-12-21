@@ -425,8 +425,10 @@ fn w3c8_unix_symlink_parent_into_git_dir_is_denied() {
 
     // Note: when assert_safe_fs_path blocks symlink ancestors (L114), it shadows L143-147.
     crate::fs_scope::with_test_scope_override(false, None, || {
-        let err = validate_pack_file(&via_alias.to_string_lossy())
-            .expect_err("path resolving into .git must be denied");
+        let err = match validate_pack_file(&via_alias.to_string_lossy()) {
+            Ok(_) => panic!("path resolving into .git must be denied"),
+            Err(err) => err,
+        };
         assert!(
             err.contains("REFERENCE_PACK_DENIED") || err.contains("symlink"),
             "unexpected err: {err}"
