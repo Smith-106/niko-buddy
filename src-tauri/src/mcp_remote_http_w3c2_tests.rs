@@ -803,7 +803,15 @@ async fn w3c7_cache_capacity_update_dns_delete_and_legacy_sse_reconnect() {
     assert!(crate::mcp_remote_sse::should_reconnect_legacy_sse_stream(
         &key_503
     ));
-    assert!(send_plan_outcome(&p_recon_503, true, true).await.is_err());
+    update_cached_remote_credential("w3c7-recon-503", None);
+    let err_503 = match send_plan_outcome(&p_recon_503, true, true).await {
+        Ok(_) => panic!("503 reconnect must fail"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err_503, McpError::Transport(ref m) if m.contains("503")),
+        "expected 503 Transport error, got: {err_503:?}"
+    );
     crate::mcp_remote_sse::close_legacy_sse_stream(&key_503);
 
     let sse_url_build = format!("http://127.0.0.1:{port_build}/sse");
