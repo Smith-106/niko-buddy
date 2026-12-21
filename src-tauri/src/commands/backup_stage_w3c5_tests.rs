@@ -774,5 +774,8 @@ fn w3c9_unix_stage_symlink_parent_and_commit_unsearchable_parent() {
         Ok(_) => panic!("unsearchable parent must fail symlink_metadata inspect"),
         Err((msg, _)) => msg,
     };
-    assert!(err_commit.contains("检查目标文件失败"), "{err_commit}");
+    assert!(
+        err_commit.contains("安全拦截") && err_commit.contains("Permission denied"),
+        "{err_commit}"
+    );
 }
