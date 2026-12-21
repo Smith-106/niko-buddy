@@ -964,7 +964,10 @@ fn w3c4_pack_meta_blob_key_corrupt_open_and_unix_symlinks() {
         {
             let link_file = dir.join("link.sqlite");
             std::os::unix::fs::symlink(&blob_key_pack, &link_file).expect("symlink file");
-            let e_file = validate_pack_file(link_file.to_str().unwrap()).unwrap_err();
+            let e_file = match validate_pack_file(link_file.to_str().unwrap()) {
+                Err(e) => e,
+                Ok(_) => panic!("symlink file must be rejected"),
+            };
             assert!(
                 e_file.contains("REFERENCE_PACK_SYMLINK_DENIED")
                     || e_file.to_ascii_lowercase().contains("symlink")
@@ -978,7 +981,10 @@ fn w3c4_pack_meta_blob_key_corrupt_open_and_unix_symlinks() {
             std::fs::copy(&blob_key_pack, &inside).unwrap();
             let sym_dir = dir.join("sym_dir");
             std::os::unix::fs::symlink(&real_dir, &sym_dir).expect("symlink dir");
-            let e_dir = validate_pack_file(sym_dir.join("p.sqlite").to_str().unwrap()).unwrap_err();
+            let e_dir = match validate_pack_file(sym_dir.join("p.sqlite").to_str().unwrap()) {
+                Err(e) => e,
+                Ok(_) => panic!("symlink ancestor dir must be rejected"),
+            };
             assert!(
                 e_dir.to_ascii_lowercase().contains("symlink")
                     || e_dir.contains("符号链接")

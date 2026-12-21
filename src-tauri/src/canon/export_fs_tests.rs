@@ -456,8 +456,7 @@ fn w3c4_unix_hash_stream_and_enumerate_dir_errors() {
     let _guard = RestoreMode(locked.clone(), orig);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read_dir(&locked).is_err() {
-        let mut out = Vec::new();
-        let res = crate::canon::export_fs::enumerate_dir(&locked, "drafts/", &mut out);
+        let res = crate::canon::export_fs::enumerate_dir(&locked, "drafts/");
         assert!(res.is_err());
     }
     drop(_guard);
