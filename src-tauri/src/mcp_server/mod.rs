@@ -51,7 +51,7 @@ use http_guards::{
 };
 use http_guards::{
     log_mcp_dispatch_audit, next_mcp_request_id, resolve_mcp_session_context,
-    verify_mcp_guards_and_profile, McpSessionOutcome, RateLimiter,
+    resolve_requested_tool_naming, verify_mcp_guards_and_profile, McpSessionOutcome, RateLimiter,
 };
 pub use http_guards::{
     AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
@@ -207,6 +207,26 @@ pub async fn dispatch_as_with_session(
     profile: session::ToolProfile,
     session_id: Option<&str>,
 ) -> Option<Value> {
+    dispatch_as_with_session_and_naming(
+        state,
+        req,
+        caller,
+        profile,
+        session_id,
+        session::ToolNamingStyle::Dot,
+    )
+    .await
+}
+
+/// 按调用方 `(SessionScope, ToolProfile, session_id, ToolNamingStyle)` 分发请求。
+pub async fn dispatch_as_with_session_and_naming(
+    state: &ServerState,
+    req: &JsonRpcRequest,
+    caller: session::SessionScope,
+    profile: session::ToolProfile,
+    session_id: Option<&str>,
+    tool_naming: session::ToolNamingStyle,
+) -> Option<Value> {
     if req.is_notification() {
         // 通知一律不回响应；`notifications/initialized` 就是唯一会来的那种。
         return None;
@@ -223,9 +243,21 @@ pub async fn dispatch_as_with_session(
             Some(ok_response(id, initialize_result(requested)))
         }
         "ping" => Some(ok_response(id, json!({}))),
-        "tools/list" => Some(ok_response(id, state.registry.list_for(caller, profile))),
+        "tools/list" => Some(ok_response(
+            id,
+            state.registry.list_for_style(caller, profile, tool_naming),
+        )),
         "tools/call" => Some(
-            handle_tools_call(state, id, req.params.as_ref(), caller, profile, session_id).await,
+            handle_tools_call(
+                state,
+                id,
+                req.params.as_ref(),
+                caller,
+                profile,
+                session_id,
+                tool_naming,
+            )
+            .await,
         ),
         other => Some(error_response(
             Some(id),
@@ -247,29 +279,46 @@ async fn handle_tools_call(
     caller: session::SessionScope,
     profile: session::ToolProfile,
     session_id: Option<&str>,
+    tool_naming: session::ToolNamingStyle,
 ) -> Value {
     let Some(params) = params else {
         return error_response(Some(id), INVALID_REQUEST, "tools/call requires params");
     };
-    let Some(name) = params.get("name").and_then(|v| v.as_str()) else {
+    let Some(raw_name) = params.get("name").and_then(|v| v.as_str()) else {
         return error_response(Some(id), INVALID_REQUEST, "tools/call requires params.name");
     };
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
 
-    // 1. 未知工具优先报标准 JSON-RPC -32601（不得被误归类为 Profile 隐藏）。
-    let Some(required) = state.registry.required_scope(name) else {
-        return error_response(Some(id), METHOD_NOT_FOUND, &format!("unknown tool: {name}"));
+    // 1. 未知工具优先报标准 JSON-RPC -32601（同时兼容规范点号名与 agy 1.6.1+ 下划线线名）。
+    let Some(canonical_name) = state.registry.resolve_canonical_name(raw_name) else {
+        return error_response(
+            Some(id),
+            METHOD_NOT_FOUND,
+            &format!("unknown tool: {raw_name}"),
+        );
+    };
+    let Some(required) = state.registry.required_scope(canonical_name) else {
+        return error_response(
+            Some(id),
+            METHOD_NOT_FOUND,
+            &format!("unknown tool: {raw_name}"),
+        );
     };
 
     // 2. Profile 门控优先于 scope 门控：订阅写作模式下隐藏工具应直接给出零 LLM 替代方案。
-    if !profile.allows(name) {
-        let (replacements, message) = profile.blocked_guidance(name);
+    if !profile.allows(canonical_name) {
+        let (replacements, message) = profile.blocked_guidance(canonical_name);
+        let formatted_replacements: Vec<String> = replacements
+            .iter()
+            .map(|r| tool_naming.format_tool_name(r))
+            .collect();
+        let display_name = tool_naming.format_tool_name(canonical_name);
         let payload = json!({
             "code": "TOOL_HIDDEN_BY_PROFILE",
-            "tool": name,
+            "tool": display_name,
             "activeProfile": profile.as_str(),
-            "replacementTools": replacements,
+            "replacementTools": formatted_replacements,
             "message": message,
         });
         let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
@@ -279,10 +328,11 @@ async fn handle_tools_call(
     // 3. 权限闸门放在请求管线里而不是工具实现里：授权是请求上下文的事，
     //    让每个工具自己判断会被漏掉一个。工具声明所需 scope，这里统一比对。
     if !caller.satisfies(required) {
+        let display_name = tool_naming.format_tool_name(canonical_name);
         return ok_response(
             id,
             tool_error(&format!(
-                "权限不足：{name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。请在设置页「外部控制」里打开写入授权并重新连接客户端。",
+                "权限不足：{display_name} 需要 scope=\"{}\"，当前会话是 scope=\"{}\"。请在设置页「外部控制」里打开写入授权并重新连接客户端。",
                 required.as_str(),
                 caller.as_str()
             )),
@@ -298,8 +348,12 @@ async fn handle_tools_call(
         Some(Arc::clone(&state.sessions)),
         Some(Arc::clone(&state.trusted_workspaces)),
     );
-    match state.registry.call(&ctx, name, args).await {
-        None => error_response(Some(id), METHOD_NOT_FOUND, &format!("unknown tool: {name}")),
+    match state.registry.call(&ctx, canonical_name, args).await {
+        None => error_response(
+            Some(id),
+            METHOD_NOT_FOUND,
+            &format!("unknown tool: {raw_name}"),
+        ),
         Some(Ok(value)) => ok_response(id, tool_result(&value)),
         Some(Err(ToolError { code, message })) => {
             // 参数类错误走 JSON-RPC error；其余按业务失败处理（200 + isError）。
@@ -310,6 +364,45 @@ async fn handle_tools_call(
             }
         }
     }
+}
+
+fn parse_mcp_jsonrpc_request(body: &Bytes, req_id: u64) -> Result<JsonRpcRequest, Box<Response>> {
+    let req: JsonRpcRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("[mcp_server] req_id={req_id} outcome=parse_error");
+            return Err(Box::new(
+                (
+                    StatusCode::OK,
+                    axum::Json(error_response(
+                        None,
+                        PARSE_ERROR,
+                        &format!("invalid JSON: {e}"),
+                    )),
+                )
+                    .into_response(),
+            ));
+        }
+    };
+    // jsonrpc 字段必须是 "2.0"，否则按无效请求处理（不做宽松兼容）。
+    if req.jsonrpc != "2.0" {
+        log::warn!(
+            "[mcp_server] req_id={req_id} method={} outcome=invalid_jsonrpc",
+            req.method
+        );
+        return Err(Box::new(
+            (
+                StatusCode::OK,
+                axum::Json(error_response(
+                    req.id.clone(),
+                    INVALID_REQUEST,
+                    "jsonrpc must be \"2.0\"",
+                )),
+            )
+                .into_response(),
+        ));
+    }
+    Ok(req)
 }
 
 /// HTTP 入口（MCP Streamable HTTP `POST /mcp`）。
@@ -337,62 +430,44 @@ async fn handle_mcp(
             Ok(pair) => pair,
             Err(resp) => return *resp,
         };
-
-    let req: JsonRpcRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(e) => {
-            log::warn!("[mcp_server] req_id={req_id} outcome=parse_error");
-            return (
-                StatusCode::OK,
-                axum::Json(error_response(
-                    None,
-                    PARSE_ERROR,
-                    &format!("invalid JSON: {e}"),
-                )),
-            )
-                .into_response();
+    let requested_tool_naming = match resolve_requested_tool_naming(raw_query.as_deref(), &headers)
+    {
+        Ok(style) => style,
+        Err(msg) => {
+            log::warn!("[mcp_server] req_id={req_id} outcome=invalid_tool_naming status=400");
+            return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": msg }))).into_response();
         }
     };
-
-    // jsonrpc 字段必须是 "2.0"，否则按无效请求处理（不做宽松兼容）。
-    if req.jsonrpc != "2.0" {
-        log::warn!(
-            "[mcp_server] req_id={req_id} method={} outcome=invalid_jsonrpc",
-            req.method
-        );
-        return (
-            StatusCode::OK,
-            axum::Json(error_response(
-                req.id.clone(),
-                INVALID_REQUEST,
-                "jsonrpc must be \"2.0\"",
-            )),
-        )
-            .into_response();
-    }
+    let req = match parse_mcp_jsonrpc_request(&body, req_id) {
+        Ok(r) => r,
+        Err(resp) => return *resp,
+    };
 
     // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile 与签发 Token 档位），
     // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed + D2 反预言机）：
     // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
     // - 未知 / 已过期 / 已吊销 / 跨 Token 均返回同一 404 Not Found（严禁降级到 Read 或隐式建会话）。
-    let (issued_session_id, active_session_id, caller_scope, caller_profile) =
+    let (issued_session_id, active_session_id, caller_scope, caller_profile, caller_tool_naming) =
         match resolve_mcp_session_context(
             &state,
             &headers,
             &req,
             caller_token_profile,
             requested_profile,
+            requested_tool_naming,
         ) {
             McpSessionOutcome::Ready {
                 issued_session_id,
                 active_session_id,
                 caller_scope,
                 caller_profile,
+                caller_tool_naming,
             } => (
                 issued_session_id,
                 active_session_id,
                 caller_scope,
                 caller_profile,
+                caller_tool_naming,
             ),
             McpSessionOutcome::Reject(resp) => {
                 log_mcp_dispatch_audit(
@@ -416,12 +491,13 @@ async fn handle_mcp(
     } else {
         None
     };
-    let dispatch_result = dispatch_as_with_session(
+    let dispatch_result = dispatch_as_with_session_and_naming(
         &state,
         &req,
         caller_scope,
         caller_profile,
         active_session_id.as_deref(),
+        caller_tool_naming,
     )
     .await;
     let sid_for_log = active_session_id

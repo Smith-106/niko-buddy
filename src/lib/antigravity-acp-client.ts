@@ -203,6 +203,7 @@ export interface AcpUsageStats {
   inputTokens: number
   outputTokens: number
   cachedTokens?: number
+  thoughtTokens?: number
   totalTokens: number
 }
 
@@ -474,8 +475,14 @@ export function parseAcpUsage(raw: unknown): AcpUsageStats | null {
     "cache_read_tokens",
     "cache_read_input_tokens",
   ])
+  const thought = readFiniteNonNegativeNumber(rec, [
+    "thoughtTokens",
+    "thought_tokens",
+    "thinkingTokens",
+    "thinking_tokens",
+  ])
   const total = readFiniteNonNegativeNumber(rec, ["totalTokens", "total_tokens"])
-  if (input === null && output === null && total === null && cached === null) {
+  if (input === null && output === null && total === null && cached === null && thought === null) {
     return null
   }
   const inputTokens = input ?? 0
@@ -485,6 +492,7 @@ export function parseAcpUsage(raw: unknown): AcpUsageStats | null {
     inputTokens,
     outputTokens,
     ...(cached !== null && cached > 0 ? { cachedTokens: cached } : {}),
+    ...(thought !== null && thought > 0 ? { thoughtTokens: thought } : {}),
     totalTokens,
   }
 }

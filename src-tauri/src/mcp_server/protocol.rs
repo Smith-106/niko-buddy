@@ -5,8 +5,8 @@
 //! 不做 sampling、不做 resources/prompts——那些不在方案 d23eb1df 的 P0 范围内，
 //! 多实现一分就多一分对外攻击面。
 //!
-//! 协议版本取 MCP `2025-06-18`（Streamable HTTP 的稳定版本）。客户端请求的版本
-//! 只要在 [`SUPPORTED_VERSIONS`] 内就原样回它，否则回我们自己的默认版本——
+//! 协议版本默认 `2025-06-18`，并支持 `2025-11-25`（Antigravity CLI 1.6.1+）与 `2025-03-26`。
+//! 客户端请求的版本只要在 [`SUPPORTED_VERSIONS`] 内就原样回它，否则回我们自己的默认版本——
 //! 这是 MCP 规范要求的协商方式，不是宽松匹配。
 
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 /// 本服务端默认对外声明的 MCP 协议版本。
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// 能接受协商的版本集合（客户端要求其它版本时回落到默认版本）。
-pub const SUPPORTED_VERSIONS: [&str; 2] = ["2025-06-18", "2025-03-26"];
+pub const SUPPORTED_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 /// 服务端标识（出现在 `initialize` 的 `serverInfo` 里）。
 pub const SERVER_NAME: &str = "niko-buddy";
 /// 服务端版本，跟随 crate 版本，避免手工同步漂移。
@@ -111,8 +111,18 @@ mod tests {
 
     #[test]
     fn initialize_echoes_supported_version() {
-        let v = initialize_result(Some("2025-03-26"));
-        assert_eq!(v["protocolVersion"], "2025-03-26");
+        assert_eq!(
+            initialize_result(Some("2025-11-25"))["protocolVersion"],
+            "2025-11-25"
+        );
+        assert_eq!(
+            initialize_result(Some("2025-06-18"))["protocolVersion"],
+            "2025-06-18"
+        );
+        assert_eq!(
+            initialize_result(Some("2025-03-26"))["protocolVersion"],
+            "2025-03-26"
+        );
     }
 
     #[test]

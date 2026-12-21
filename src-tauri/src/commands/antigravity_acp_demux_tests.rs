@@ -58,6 +58,7 @@ fn make_active_conn(
         http_mcp_enabled: false,
         supports_http_mcp: Some(true),
         supports_load_session: Some(true),
+        supports_close_session: None,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     (conn, pending_rpc, pending_permissions)
@@ -1669,4 +1670,57 @@ async fn w3c9_demux_disconnect_preserves_resumable_and_late_epoch_guards() {
         .await
     );
     assert!(upd_events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn agy_1_6_1_capabilities_and_disconnect_sends_best_effort_session_close() {
+    use super::super::antigravity_acp_protocol::parse_agent_capabilities;
+    use tokio::io::AsyncReadExt;
+
+    let caps = parse_agent_capabilities(&json!({
+        "agentCapabilities": {
+            "mcpCapabilities": { "http": true },
+            "sessionCapabilities": {
+                "close": {},
+                "load": {},
+                "resume": {}
+            }
+        }
+    }));
+    assert_eq!(caps.supports_http_mcp, Some(true));
+    assert_eq!(caps.supports_load_session, Some(true));
+    assert_eq!(caps.supports_close_session, Some(true));
+
+    let legacy_caps = parse_agent_capabilities(&json!({
+        "agentCapabilities": {
+            "loadSession": false,
+            "mcpCapabilities": { "http": true }
+        }
+    }));
+    assert_eq!(legacy_caps.supports_load_session, Some(false));
+    assert_eq!(legacy_caps.supports_close_session, Some(false));
+
+    let (mut stdin_rx, stdin_tx) = tokio::io::duplex(4096);
+    let mut slots = HashMap::new();
+    slots.insert(
+        AcpRoleSlot::Writer,
+        make_slot_session(AcpRoleSlot::Writer, "sess-close-1"),
+    );
+    let (mut conn, _pending_rpc, _pending_permissions) =
+        make_active_conn(AcpRoleSlot::Writer, 1, stdin_tx, slots, None, None);
+    conn.supports_close_session = Some(true);
+
+    let container = Arc::new(SlotConnectionContainer::new(AcpRoleSlot::Writer));
+    *container.conn.lock().await = Some(conn);
+
+    assert!(disconnect_slot_container_with_emitter(&container, None, true).await);
+
+    let mut written = String::new();
+    stdin_rx
+        .read_to_string(&mut written)
+        .await
+        .expect("read stdin");
+    let frame: Value = serde_json::from_str(written.trim()).expect("parse session/close frame");
+    assert_eq!(frame["method"], "session/close");
+    assert_eq!(frame["params"]["sessionId"], "sess-close-1");
 }

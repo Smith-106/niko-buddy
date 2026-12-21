@@ -136,6 +136,7 @@ async fn install_slot(
         http_mcp_enabled: true,
         supports_http_mcp: Some(true),
         supports_load_session: Some(true),
+        supports_close_session: None,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     });
     (stdin_r, pending_rpc, pending_permissions)

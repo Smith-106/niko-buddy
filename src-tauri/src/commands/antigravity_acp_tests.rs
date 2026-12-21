@@ -2751,6 +2751,7 @@ async fn install_test_slot_connection(
         http_mcp_enabled: true,
         supports_http_mcp: Some(true),
         supports_load_session,
+        supports_close_session: None,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     *container.conn.lock().await = Some(conn);
@@ -4556,6 +4557,7 @@ async fn wave2b_event_target_poisoned_sink_emitter_and_stop_sync_kills_child() {
         http_mcp_enabled: false,
         supports_http_mcp: None,
         supports_load_session: None,
+        supports_close_session: None,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     });
 

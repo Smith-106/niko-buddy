@@ -214,6 +214,7 @@ async fn initialize_and_register_slot_connection(
         http_mcp_enabled: http_mcp,
         supports_http_mcp: parsed_caps.supports_http_mcp,
         supports_load_session: parsed_caps.supports_load_session,
+        supports_close_session: parsed_caps.supports_close_session,
         stderr_ring,
     };
 
@@ -499,8 +500,28 @@ async fn prepare_slot_session_reset(
     require_load_session: bool,
     in_flight_action_verb: &str,
 ) -> Result<PreparedSlotReset, String> {
+    prepare_slot_session_reset_inner(
+        container,
+        target_slot,
+        event_target,
+        require_load_session,
+        in_flight_action_verb,
+        None,
+    )
+    .await
+}
+
+async fn prepare_slot_session_reset_inner(
+    container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    target_slot: AcpRoleSlot,
+    event_target: &AcpEventTarget,
+    require_load_session: bool,
+    in_flight_action_verb: &str,
+    skip_close_session_id: Option<&str>,
+) -> Result<PreparedSlotReset, String> {
     let (
         old_slot_session_id,
+        close_rpc_id,
         my_epoch,
         stdin,
         pending_rpc,
@@ -534,8 +555,14 @@ async fn prepare_slot_session_reset(
         let slot_reset_guard =
             SlotResetGuard::try_acquire(Arc::clone(&conn.resetting_slots), target_slot)?;
         let old_slot_session_id = conn.slots.get(&target_slot).map(|s| s.session_id.clone());
+        let should_close_old = conn.supports_close_session == Some(true)
+            && old_slot_session_id
+                .as_deref()
+                .is_some_and(|old| Some(old) != skip_close_session_id);
+        let close_rpc_id = should_close_old.then(|| conn.next_id.fetch_add(1, Ordering::Relaxed));
         (
             old_slot_session_id,
+            close_rpc_id,
             conn.epoch,
             Arc::clone(&conn.stdin),
             Arc::clone(&conn.pending_rpc),
@@ -562,6 +589,18 @@ async fn prepare_slot_session_reset(
                 Some(item.session_id.as_str()),
                 item.slot.as_deref().or(Some(target_slot.as_str())),
             ));
+        }
+        // Best-effort ACP `session/close` (`agy 1.5.31+` / `1.6.1+`) to release the replaced session cleanly.
+        if let Some(cid) = close_rpc_id {
+            let _ = send_rpc_request(
+                &stdin,
+                &pending_rpc,
+                cid,
+                "session/close",
+                json!({ "sessionId": old_sid }),
+                Duration::from_millis(800),
+            )
+            .await;
         }
     }
 
@@ -939,12 +978,13 @@ pub(crate) async fn load_session_on_container_with_extra_mcp(
     )
     .await?;
 
-    let prepared = prepare_slot_session_reset(
+    let prepared = prepare_slot_session_reset_inner(
         container,
         target_slot,
         event_target,
         true,
         "load session into ACP slot",
+        Some(trimmed_sid.as_str()),
     )
     .await?;
 

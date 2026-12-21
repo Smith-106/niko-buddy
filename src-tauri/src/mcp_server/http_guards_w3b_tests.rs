@@ -296,11 +296,13 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &hg_req("initialize", None),
             session::ToolProfile::WriterSub,
             Some(session::ToolProfile::FullLegacy),
+            None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::FORBIDDEN
     ));
     let McpSessionOutcome::Ready {
         issued_session_id: Some(sid),
+        caller_tool_naming,
         ..
     } = resolve_mcp_session_context(
         &ok_state,
@@ -311,16 +313,19 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
         ),
         session::ToolProfile::WriterSub,
         Some(session::ToolProfile::WriterSub),
+        None,
     )
     else {
         panic!("expected initialize Ready");
     };
+    assert_eq!(caller_tool_naming, session::ToolNamingStyle::Dot);
     assert!(matches!(
         resolve_mcp_session_context(
             &ok_state,
             &auth_headers,
             &hg_req("tools/list", None),
             session::ToolProfile::WriterSub,
+            None,
             None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::UNAUTHORIZED
@@ -333,6 +338,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &bad_sid_hdr,
             &hg_req("tools/list", None),
             session::ToolProfile::WriterSub,
+            None,
             None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::NOT_FOUND
@@ -347,6 +353,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
         &hg_req("initialize", None),
         session::ToolProfile::FullLegacy,
         Some(session::ToolProfile::WriterSub),
+        None,
     )
     else {
         panic!("expected FullLegacy initialize Ready");
@@ -363,6 +370,7 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &hg_req("tools/list", None),
             session::ToolProfile::FullLegacy,
             Some(session::ToolProfile::Reviewer),
+            None,
         ),
         McpSessionOutcome::Reject(r) if r.status() == StatusCode::BAD_REQUEST
     ));
@@ -375,7 +383,53 @@ fn w3b_profile_resolution_and_session_context_outcomes() {
             &hg_req("tools/list", None),
             session::ToolProfile::WriterSub,
             Some(session::ToolProfile::WriterSub),
+            None,
         ),
         McpSessionOutcome::Ready { .. }
     ));
+
+    // 4) tool_names query/header parsing and agy 1.6.1 auto-detection
+    let empty_hdr = HeaderMap::new();
+    assert_eq!(
+        resolve_requested_tool_naming(None, &empty_hdr).unwrap(),
+        None
+    );
+    assert_eq!(
+        resolve_requested_tool_naming(Some("profile=writer-sub&tool_names=underscore"), &empty_hdr)
+            .unwrap(),
+        Some(session::ToolNamingStyle::Underscore)
+    );
+    assert!(resolve_requested_tool_naming(Some("tool_names=invalid"), &empty_hdr).is_err());
+    assert!(
+        resolve_requested_tool_naming(Some("tool_names=dot&tool_names=dot"), &empty_hdr).is_err()
+    );
+    let mut conflict_hdr = HeaderMap::new();
+    conflict_hdr.insert("x-niko-tool-names", HeaderValue::from_static("dot"));
+    assert!(resolve_requested_tool_naming(Some("tool_names=underscore"), &conflict_hdr).is_err());
+
+    let mut agy_ua_hdr = HeaderMap::new();
+    agy_ua_hdr.insert(
+        axum::http::header::USER_AGENT,
+        HeaderValue::from_static("antigravity-client/1.6.1"),
+    );
+    assert_eq!(
+        detect_tool_naming_style(None, None, &agy_ua_hdr),
+        session::ToolNamingStyle::Underscore
+    );
+    assert_eq!(
+        detect_tool_naming_style(None, Some("antigravity-client"), &empty_hdr),
+        session::ToolNamingStyle::Underscore
+    );
+    assert_eq!(
+        detect_tool_naming_style(
+            Some(session::ToolNamingStyle::Dot),
+            Some("antigravity-client"),
+            &agy_ua_hdr
+        ),
+        session::ToolNamingStyle::Dot
+    );
+    assert_eq!(
+        detect_tool_naming_style(None, Some("claude-code"), &empty_hdr),
+        session::ToolNamingStyle::Dot
+    );
 }

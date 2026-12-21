@@ -266,10 +266,12 @@ export function createEmptyUsage(): AcpUsageStats {
 
 export function accumulateUsage(base: AcpUsageStats, delta: AcpUsageStats): AcpUsageStats {
   const cached = (base.cachedTokens ?? 0) + (delta.cachedTokens ?? 0)
+  const thought = (base.thoughtTokens ?? 0) + (delta.thoughtTokens ?? 0)
   return {
     inputTokens: base.inputTokens + delta.inputTokens,
     outputTokens: base.outputTokens + delta.outputTokens,
     ...(cached > 0 ? { cachedTokens: cached } : {}),
+    ...(thought > 0 ? { thoughtTokens: thought } : {}),
     totalTokens: base.totalTokens + delta.totalTokens,
   }
 }

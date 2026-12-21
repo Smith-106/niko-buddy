@@ -378,6 +378,7 @@ async fn w3c7_resolve_slot_spawn_cwd_and_ensure_slot_derived_config() {
             http_mcp_enabled: false,
             supports_http_mcp: None,
             supports_load_session: None,
+            supports_close_session: None,
             stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
         };
         *state.slot_container(AcpRoleSlot::Writer).conn.lock().await = Some(conn);

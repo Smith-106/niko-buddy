@@ -3772,3 +3772,140 @@ async fn w3c10_start_captures_managed_canon_state() {
     assert!(server.state.ctx.canon_state.is_some());
     server.stop();
 }
+
+#[tokio::test]
+async fn agy_1_6_1_client_auto_negotiates_2025_11_25_underscore_tools_annotations_and_profile_guards(
+) {
+    let tokens = test_tokens_with_writer("agy-161-writer-tok");
+    let server = start_headless_for_test(tokens.clone(), session::SessionScope::Project)
+        .await
+        .expect("start headless mcp server");
+    let base_url = format!("http://127.0.0.1:{}/mcp", server.port);
+    let client = reqwest::Client::new();
+
+    // 1. Simulate agy 1.6.1 initialize: User-Agent: antigravity-client/1.6.1 + protocolVersion 2025-11-25.
+    let init_resp = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("user-agent", "antigravity-client/1.6.1")
+        .header("x-niko-profile", "writer-sub")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "antigravity-client", "version": "v1.0.0" }
+            }
+        }))
+        .send()
+        .await
+        .expect("initialize");
+    assert_eq!(init_resp.status(), 200);
+    let sid = init_resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .expect("mcp-session-id")
+        .to_string();
+    let init_body: Value = init_resp.json().await.expect("init json");
+    assert_eq!(init_body["result"]["protocolVersion"], "2025-11-25");
+
+    // 2. tools/list returns underscore names (zero dots) + MCP annotations.
+    let list_resp = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("user-agent", "antigravity-client/1.6.1")
+        .header("x-niko-profile", "writer-sub")
+        .header("mcp-session-id", &sid)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }))
+        .send()
+        .await
+        .expect("tools/list");
+    assert_eq!(list_resp.status(), 200);
+    let list_body: Value = list_resp.json().await.expect("list json");
+    let tools = list_body["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    assert!(!tools.is_empty());
+    assert!(tools
+        .iter()
+        .all(|t| !t["name"].as_str().unwrap().contains('.')));
+    let ping_tool = tools
+        .iter()
+        .find(|t| t["name"] == "app_ping")
+        .expect("app_ping present");
+    assert_eq!(ping_tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(ping_tool["annotations"]["destructiveHint"], false);
+    let write_tool = tools
+        .iter()
+        .find(|t| t["name"] == "chapter_write")
+        .expect("chapter_write present");
+    assert_eq!(write_tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(write_tool["annotations"]["destructiveHint"], false);
+
+    // 3. tools/call works with BOTH underscore (`app_ping`) and canonical dot (`app.ping`).
+    for (rpc_id, name) in [(3, "app_ping"), (4, "app.ping")] {
+        let call_resp = client
+            .post(&base_url)
+            .bearer_auth(&tokens.writer_sub)
+            .header("mcp-session-id", &sid)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": {} }
+            }))
+            .send()
+            .await
+            .expect("tools/call");
+        assert_eq!(call_resp.status(), 200);
+        let call_body: Value = call_resp.json().await.expect("call json");
+        assert_eq!(call_body["result"]["isError"], false);
+        let text = call_body["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        let parsed: Value = serde_json::from_str(text).expect("pong json");
+        assert_eq!(parsed["pong"], true);
+    }
+
+    // 4. Hidden tool (`chapter_write_direct`) is STILL blocked by WriterSub profile,
+    //    and replacementTools are formatted as underscore names for agy 1.6.1.
+    let blocked_resp = client
+        .post(&base_url)
+        .bearer_auth(&tokens.writer_sub)
+        .header("mcp-session-id", &sid)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "chapter_write_direct", "arguments": {} }
+        }))
+        .send()
+        .await
+        .expect("blocked call");
+    assert_eq!(blocked_resp.status(), 200);
+    let blocked_body: Value = blocked_resp.json().await.expect("blocked json");
+    assert_eq!(blocked_body["result"]["isError"], true);
+    let blocked_text = blocked_body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("blocked text");
+    let blocked_payload: Value = serde_json::from_str(blocked_text).expect("blocked payload");
+    assert_eq!(blocked_payload["code"], "TOOL_HIDDEN_BY_PROFILE");
+    assert_eq!(blocked_payload["tool"], "chapter_write_direct");
+    let replacements = blocked_payload["replacementTools"]
+        .as_array()
+        .expect("replacementTools");
+    assert!(!replacements.is_empty());
+    assert!(replacements
+        .iter()
+        .all(|r| !r.as_str().unwrap().contains('.')));
+
+    server.stop();
+}

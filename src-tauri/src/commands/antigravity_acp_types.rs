@@ -387,6 +387,7 @@ pub(crate) struct ActiveAcpConnection {
     pub(crate) http_mcp_enabled: bool,
     pub(crate) supports_http_mcp: Option<bool>,
     pub(crate) supports_load_session: Option<bool>,
+    pub(crate) supports_close_session: Option<bool>,
     pub(crate) stderr_ring: StderrRing,
 }
 

@@ -153,14 +153,18 @@ pub(crate) fn config_update_session_matches(
 pub(crate) struct ParsedAgentCapabilities {
     pub supports_http_mcp: Option<bool>,
     pub supports_load_session: Option<bool>,
+    pub supports_close_session: Option<bool>,
 }
 
 /// Parse `agentCapabilities` / `agent_capabilities` from ACP `initialize` result.
 ///
 /// Guardrail G-A3:
 /// - When `agentCapabilities` / `agent_capabilities` object is present, return
-///   `Some(http == Some(true))` and `Some(load_session == Some(true))`.
-/// - When `agentCapabilities` is completely absent (minimal legacy/mock fixture), leave both `None`.
+///   `Some(http == Some(true))`, `Some(load_session == Some(true))`, and
+///   `Some(close_session == Some(true))`.
+/// - Supports both legacy top-level `loadSession` and ACP v1 / `agy 1.6.1+`
+///   `sessionCapabilities.{load, close}` objects.
+/// - When `agentCapabilities` is completely absent (minimal legacy/mock fixture), leave all `None`.
 pub(crate) fn parse_agent_capabilities(init_res: &Value) -> ParsedAgentCapabilities {
     let Some(caps) = init_res
         .get("agentCapabilities")
@@ -170,6 +174,7 @@ pub(crate) fn parse_agent_capabilities(init_res: &Value) -> ParsedAgentCapabilit
         return ParsedAgentCapabilities {
             supports_http_mcp: None,
             supports_load_session: None,
+            supports_close_session: None,
         };
     };
 
@@ -179,14 +184,28 @@ pub(crate) fn parse_agent_capabilities(init_res: &Value) -> ParsedAgentCapabilit
         .and_then(Value::as_object)
         .and_then(|mcp| mcp.get("http"))
         .and_then(Value::as_bool);
-    let load_session = caps
+    let session_caps = caps
+        .get("sessionCapabilities")
+        .or_else(|| caps.get("session_capabilities"))
+        .and_then(Value::as_object);
+    let top_load = caps
         .get("loadSession")
         .or_else(|| caps.get("load_session"))
         .and_then(Value::as_bool);
+    let load_session = match top_load {
+        Some(v) => Some(v),
+        None => session_caps
+            .and_then(|sc| sc.get("load"))
+            .map(|v| v.is_object() || v.as_bool() == Some(true)),
+    };
+    let close_session = session_caps
+        .and_then(|sc| sc.get("close"))
+        .map(|v| v.is_object() || v.as_bool() == Some(true));
 
     ParsedAgentCapabilities {
         supports_http_mcp: Some(http == Some(true)),
         supports_load_session: Some(load_session == Some(true)),
+        supports_close_session: Some(close_session == Some(true)),
     }
 }
 

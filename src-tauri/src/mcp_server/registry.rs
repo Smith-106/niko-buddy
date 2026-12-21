@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{json, Value};
 
 use super::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
-use super::session::{SessionScope, ToolProfile};
+use super::session::{SessionScope, ToolNamingStyle, ToolProfile};
 use super::tools::{ToolContext, ToolFuture};
 
 const STEWARD_READ_TOOLS: &[&str] = &[
@@ -593,7 +593,14 @@ pub trait McpTool: Send + Sync {
 
 const SESSION_SCOPE_COUNT: usize = 5;
 const TOOL_PROFILE_COUNT: usize = 4;
-const TOOLS_LIST_CACHE_SLOTS: usize = SESSION_SCOPE_COUNT * TOOL_PROFILE_COUNT;
+const TOOL_NAMING_STYLE_COUNT: usize = 2;
+const TOOLS_LIST_CACHE_SLOTS: usize =
+    SESSION_SCOPE_COUNT * TOOL_PROFILE_COUNT * TOOL_NAMING_STYLE_COUNT;
+
+/// 把规范点号工具名转换为无点号下划线线名（如 `project.state` -> `project_state`）。
+pub fn tool_wire_name(canonical: &str) -> String {
+    canonical.replace('.', "_")
+}
 
 fn scope_cache_index(scope: SessionScope) -> usize {
     match scope {
@@ -614,18 +621,29 @@ fn profile_cache_index(profile: ToolProfile) -> usize {
     }
 }
 
-fn list_cache_slot(scope: SessionScope, profile: ToolProfile) -> usize {
-    scope_cache_index(scope) * TOOL_PROFILE_COUNT + profile_cache_index(profile)
+fn naming_cache_index(style: ToolNamingStyle) -> usize {
+    match style {
+        ToolNamingStyle::Dot => 0,
+        ToolNamingStyle::Underscore => 1,
+    }
+}
+
+fn list_cache_slot(scope: SessionScope, profile: ToolProfile, style: ToolNamingStyle) -> usize {
+    (scope_cache_index(scope) * TOOL_PROFILE_COUNT + profile_cache_index(profile))
+        * TOOL_NAMING_STYLE_COUNT
+        + naming_cache_index(style)
 }
 
 /// 工具注册表。
 ///
 /// 注册顺序即 `tools/list` 的顺序，保持稳定输出便于客户端 diff。
-/// 同时维护 `HashMap<&'static str, usize>` O(1) 名称索引与按 `(SessionScope, ToolProfile)`
-/// 惰性预缓存的 `tools/list` 载荷，消除 98 工具线性扫描与重复 JSON Schema 构造。
+/// 同时维护点号规范名与下划线别名两张 O(1) 哈希索引，以及按
+/// `(SessionScope, ToolProfile, ToolNamingStyle)` 惰性预缓存的 `tools/list` 载荷，
+/// 消除 98 工具线性扫描与重复 JSON Schema 构造。
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn McpTool>>,
     index_by_name: HashMap<&'static str, usize>,
+    index_by_wire_name: HashMap<String, usize>,
     list_all_cache: OnceLock<Value>,
     list_for_cache: [OnceLock<Value>; TOOLS_LIST_CACHE_SLOTS],
 }
@@ -641,32 +659,64 @@ impl ToolRegistry {
         Self {
             tools: Vec::new(),
             index_by_name: HashMap::new(),
+            index_by_wire_name: HashMap::new(),
             list_all_cache: OnceLock::new(),
             list_for_cache: std::array::from_fn(|_| OnceLock::new()),
         }
     }
 
-    /// 注册一个工具。重名直接 panic——这是编程错误，不是运行时状况。
+    /// 注册一个工具。规范名或下划线别名重名直接 panic——这是编程错误，不是运行时状况。
     pub fn register(&mut self, tool: Arc<dyn McpTool>) {
         let name = tool.name();
         assert!(
             !self.index_by_name.contains_key(name),
             "duplicate MCP tool name: {name}"
         );
+        let wire_name = tool_wire_name(name);
+        assert!(
+            !self.index_by_wire_name.contains_key(&wire_name),
+            "duplicate MCP underscore tool wire name: {wire_name} (from {name})"
+        );
         let idx = self.tools.len();
         self.tools.push(tool);
         self.index_by_name.insert(name, idx);
+        self.index_by_wire_name.insert(wire_name, idx);
         self.list_all_cache = OnceLock::new();
         self.list_for_cache = std::array::from_fn(|_| OnceLock::new());
     }
 
-    fn build_list_payload<'a>(&self, iter: impl Iterator<Item = &'a Arc<dyn McpTool>>) -> Value {
+    fn resolve_index(&self, name: &str) -> Option<usize> {
+        self.index_by_name
+            .get(name)
+            .copied()
+            .or_else(|| self.index_by_wire_name.get(name).copied())
+    }
+
+    /// 将入站工具名（规范点号名或下划线兼容线名）解析为编译期注册的规范点号名。
+    pub fn resolve_canonical_name(&self, name: &str) -> Option<&'static str> {
+        let idx = self.resolve_index(name)?;
+        Some(self.tools[idx].name())
+    }
+
+    fn build_list_payload<'a>(
+        &self,
+        iter: impl Iterator<Item = &'a Arc<dyn McpTool>>,
+        style: ToolNamingStyle,
+    ) -> Value {
         let tools: Vec<Value> = iter
             .map(|t| {
+                let scope = t.required_scope();
+                let read_only = scope == SessionScope::Read;
+                let destructive = scope == SessionScope::Full;
                 json!({
-                    "name": t.name(),
+                    "name": style.format_tool_name(t.name()),
                     "description": t.description(),
                     "inputSchema": t.input_schema(),
+                    "annotations": {
+                        "readOnlyHint": read_only,
+                        "destructiveHint": destructive,
+                        "openWorldHint": false,
+                    },
                 })
             })
             .collect();
@@ -676,39 +726,50 @@ impl ToolRegistry {
     /// `tools/list` 的全量 result 体（保持既有内省与兼容性测试语义不变）。
     pub fn list(&self) -> Value {
         self.list_all_cache
-            .get_or_init(|| self.build_list_payload(self.tools.iter()))
+            .get_or_init(|| self.build_list_payload(self.tools.iter(), ToolNamingStyle::Dot))
             .clone()
     }
 
-    /// 按 `(scope, profile)` 单调交集过滤后的 `tools/list` result 体（按组合缓存）。
+    /// 按 `(scope, profile)` 单调交集过滤后的 `tools/list` result 体（点号命名，按组合缓存）。
     pub fn list_for(&self, scope: SessionScope, profile: ToolProfile) -> Value {
-        let slot = list_cache_slot(scope, profile);
+        self.list_for_style(scope, profile, ToolNamingStyle::Dot)
+    }
+
+    /// 按 `(scope, profile, style)` 单调交集过滤后的 `tools/list` result 体（按组合缓存）。
+    pub fn list_for_style(
+        &self,
+        scope: SessionScope,
+        profile: ToolProfile,
+        style: ToolNamingStyle,
+    ) -> Value {
+        let slot = list_cache_slot(scope, profile, style);
         self.list_for_cache[slot]
             .get_or_init(|| {
                 self.build_list_payload(
                     self.tools.iter().filter(|t| {
                         scope.satisfies(t.required_scope()) && profile.allows(t.name())
                     }),
+                    style,
                 )
             })
             .clone()
     }
 
-    /// 按名调用。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
+    /// 按名调用（兼容规范点号名与下划线线名）。未知工具返回 `None`，由调用方决定报 `METHOD_NOT_FOUND`。
     pub async fn call(
         &self,
         ctx: &ToolContext,
         name: &str,
         args: &Value,
     ) -> Option<Result<Value, ToolError>> {
-        let idx = *self.index_by_name.get(name)?;
+        let idx = self.resolve_index(name)?;
         let tool = &self.tools[idx];
         Some(tool.call(ctx, args).await)
     }
 
-    /// 某工具所需的权限域。未知工具返回 `None`。
+    /// 某工具所需的权限域（兼容规范点号名与下划线线名）。未知工具返回 `None`。
     pub fn required_scope(&self, name: &str) -> Option<SessionScope> {
-        let idx = *self.index_by_name.get(name)?;
+        let idx = self.resolve_index(name)?;
         Some(self.tools[idx].required_scope())
     }
 
@@ -1178,6 +1239,61 @@ mod tests {
                 assert_eq!(cached_names, reg.names_visible_to_profile(scope, profile));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn underscore_wire_names_are_bijective_have_annotations_and_dispatch() {
+        let reg = crate::mcp_server::tools::build_registry();
+        assert_eq!(reg.index_by_wire_name.len(), reg.len());
+
+        for canonical in reg.names() {
+            let wire = tool_wire_name(canonical);
+            assert!(
+                !wire.contains('.'),
+                "wire name must not contain dots: {wire} (from {canonical})"
+            );
+            assert_eq!(reg.resolve_canonical_name(canonical), Some(canonical));
+            assert_eq!(reg.resolve_canonical_name(&wire), Some(canonical));
+            assert_eq!(reg.required_scope(&wire), reg.required_scope(canonical));
+        }
+
+        let underscore_list = reg.list_for_style(
+            SessionScope::Full,
+            ToolProfile::FullLegacy,
+            ToolNamingStyle::Underscore,
+        );
+        let items = underscore_list["tools"].as_array().expect("tools array");
+        assert_eq!(items.len(), reg.len());
+        for item in items {
+            let name = item["name"].as_str().expect("tool name");
+            assert!(
+                !name.contains('.'),
+                "underscore list leaked dot name: {name}"
+            );
+            let canonical = reg
+                .resolve_canonical_name(name)
+                .expect("wire name must resolve back to canonical");
+            let scope = reg.required_scope(canonical).expect("scope");
+            let ann = item["annotations"].as_object().expect("annotations object");
+            assert_eq!(ann["readOnlyHint"], json!(scope == SessionScope::Read));
+            assert_eq!(ann["destructiveHint"], json!(scope == SessionScope::Full));
+            assert_eq!(ann["openWorldHint"], json!(false));
+        }
+
+        // app_ping 与 app.ping 均可直接调度执行。
+        let ctx = ToolContext::for_test();
+        let dot_res = reg
+            .call(&ctx, "app.ping", &json!({}))
+            .await
+            .expect("app.ping registered")
+            .expect("app.ping ok");
+        let wire_res = reg
+            .call(&ctx, "app_ping", &json!({}))
+            .await
+            .expect("app_ping registered")
+            .expect("app_ping ok");
+        assert_eq!(dot_res, wire_res);
+        assert_eq!(wire_res["pong"], json!(true));
     }
 }
 

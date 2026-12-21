@@ -1030,5 +1030,23 @@ describe("antigravity-acp-client", () => {
       expect(toolParsed.rawOutput).not.toContain("anotherSecretToken67890")
       expect(toolParsed.rawOutput).toContain("Bearer [REDACTED]")
     }
+
+    // agy 1.6.1 session/prompt usage payload with thoughtTokens & cachedReadTokens
+    expect(
+      parseAcpUsage({
+        inputTokens: 1200,
+        outputTokens: 180,
+        cachedReadTokens: 900,
+        cachedWriteTokens: 0,
+        thoughtTokens: 45,
+        totalTokens: 1425,
+      }),
+    ).toEqual({
+      inputTokens: 1200,
+      outputTokens: 180,
+      cachedTokens: 900,
+      thoughtTokens: 45,
+      totalTokens: 1425,
+    })
   })
 })

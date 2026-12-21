@@ -440,12 +440,109 @@ pub(super) fn resolve_requested_profile(
     }
 }
 
+/// 解析并严格校验可选的 MCP 工具命名风格（`?tool_names=underscore|dot` 与 `X-Niko-Tool-Names` 头）。
+///
+/// 全部异常场景均 fail-closed 返回 `Err`（映射为 HTTP `400 Bad Request`）：
+/// 未知值、重复参数/头、非 UTF-8 头或 query/header 值冲突。
+pub(super) fn resolve_requested_tool_naming(
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Option<session::ToolNamingStyle>, String> {
+    let mut query_style: Option<session::ToolNamingStyle> = None;
+    if let Some(query) = raw_query {
+        for segment in query.split('&') {
+            if segment.is_empty() {
+                continue;
+            }
+            let (key, val_opt) = match segment.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (segment, None),
+            };
+            if key == "tool_names" {
+                if query_style.is_some() {
+                    return Err("duplicate `tool_names` query parameter".to_string());
+                }
+                let raw_val = val_opt.unwrap_or("");
+                let parsed = session::ToolNamingStyle::parse(raw_val).ok_or_else(|| {
+                    format!(
+                        "invalid MCP tool_names in query: `{raw_val}` (expected dot | underscore)"
+                    )
+                })?;
+                query_style = Some(parsed);
+            }
+        }
+    }
+
+    let mut header_values = headers.get_all("x-niko-tool-names").iter();
+    let header_style = match header_values.next() {
+        None => None,
+        Some(first) => {
+            if header_values.next().is_some() {
+                return Err("duplicate `X-Niko-Tool-Names` header".to_string());
+            }
+            let raw_val = match first.to_str() {
+                Ok(v) => v,
+                Err(_) => return Err("invalid `X-Niko-Tool-Names` header encoding".to_string()),
+            };
+            let parsed = session::ToolNamingStyle::parse(raw_val).ok_or_else(|| {
+                format!(
+                    "invalid MCP tool naming style in `X-Niko-Tool-Names` header: `{raw_val}` (expected dot | underscore)"
+                )
+            })?;
+            Some(parsed)
+        }
+    };
+
+    match (query_style, header_style) {
+        (Some(q), Some(h)) if q != h => Err(format!(
+            "conflicting MCP tool naming style: query `{}` vs header `{}`",
+            q.as_str(),
+            h.as_str()
+        )),
+        (Some(q), _) => Ok(Some(q)),
+        (None, Some(h)) => Ok(Some(h)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// 根据显式请求覆盖、`initialize` 的 `clientInfo.name` 与 HTTP `User-Agent` 自动判定工具命名风格。
+///
+/// Antigravity CLI 1.6.0+（`User-Agent: antigravity-client/1.6.1` / `clientInfo.name: antigravity-client`）
+/// 会静默丢弃含 `.` 的 MCP 工具名，因此自动协商为 `ToolNamingStyle::Underscore`；
+/// 其余客户端默认保持传统 `ToolNamingStyle::Dot` 以 100% 兼容既有调用方。
+pub(super) fn detect_tool_naming_style(
+    requested: Option<session::ToolNamingStyle>,
+    client_name: Option<&str>,
+    headers: &HeaderMap,
+) -> session::ToolNamingStyle {
+    if let Some(explicit) = requested {
+        return explicit;
+    }
+    if let Some(name) = client_name {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.starts_with("antigravity") {
+            return session::ToolNamingStyle::Underscore;
+        }
+    }
+    if let Some(ua) = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+    {
+        let lower = ua.trim().to_ascii_lowercase();
+        if lower.starts_with("antigravity-client/") || lower.starts_with("antigravity/") {
+            return session::ToolNamingStyle::Underscore;
+        }
+    }
+    session::ToolNamingStyle::Dot
+}
+
 pub(super) enum McpSessionOutcome {
     Ready {
         issued_session_id: Option<String>,
         active_session_id: Option<String>,
         caller_scope: session::SessionScope,
         caller_profile: session::ToolProfile,
+        caller_tool_naming: session::ToolNamingStyle,
     },
     Reject(Response),
 }
@@ -509,6 +606,7 @@ pub(super) fn resolve_mcp_session_context(
     req: &JsonRpcRequest,
     caller_token_profile: session::ToolProfile,
     requested_profile: Option<session::ToolProfile>,
+    requested_tool_naming: Option<session::ToolNamingStyle>,
 ) -> McpSessionOutcome {
     let effective_profile = match caller_token_profile.permits_requested_profile(requested_profile)
     {
@@ -536,18 +634,22 @@ pub(super) fn resolve_mcp_session_context(
             MAX_CLIENT_INFO_VERSION_CHARS,
         );
         let frozen_profile = effective_profile;
-        let new_session_id = state.sessions.create_with_client_profile_and_token(
+        let frozen_tool_naming =
+            detect_tool_naming_style(requested_tool_naming, client_name.as_deref(), headers);
+        let new_session_id = state.sessions.create_with_client_profile_token_and_naming(
             state.granted_scope,
             client_name,
             client_version,
             frozen_profile,
             caller_token_profile,
+            frozen_tool_naming,
         );
         McpSessionOutcome::Ready {
             issued_session_id: Some(new_session_id.clone()),
             active_session_id: Some(new_session_id),
             caller_scope: state.granted_scope,
             caller_profile: frozen_profile,
+            caller_tool_naming: frozen_tool_naming,
         }
     } else {
         let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
@@ -571,11 +673,16 @@ pub(super) fn resolve_mcp_session_context(
             .sessions
             .validate_and_touch(id, caller_token_profile, requested_profile)
         {
-            session::ValidateSessionOutcome::Valid { scope, profile } => McpSessionOutcome::Ready {
+            session::ValidateSessionOutcome::Valid {
+                scope,
+                profile,
+                tool_naming,
+            } => McpSessionOutcome::Ready {
                 issued_session_id: None,
                 active_session_id: Some(id.to_string()),
                 caller_scope: scope,
                 caller_profile: profile,
+                caller_tool_naming: requested_tool_naming.unwrap_or(tool_naming),
             },
             session::ValidateSessionOutcome::UnknownOrExpired => McpSessionOutcome::Reject(
                 (

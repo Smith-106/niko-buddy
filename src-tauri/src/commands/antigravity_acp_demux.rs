@@ -918,6 +918,30 @@ pub(crate) async fn disconnect_slot_container_with_emitter(
 
     if let Some(mut active) = active_opt {
         let _ = drain_pending_permissions(&active.pending_permissions, &active.stdin).await;
+        // Best-effort ACP `session/close` (`agy 1.5.31+` / `1.6.1+`) before tearing down the process.
+        if active.supports_close_session == Some(true) {
+            let mut session_ids: Vec<String> = active
+                .slots
+                .values()
+                .map(|s| s.session_id.clone())
+                .collect();
+            session_ids.sort();
+            session_ids.dedup();
+            for sid in session_ids {
+                let close_id = active.next_id.fetch_add(1, Ordering::Relaxed);
+                let payload = json!({
+                    "jsonrpc": "2.0",
+                    "id": close_id,
+                    "method": "session/close",
+                    "params": { "sessionId": sid },
+                });
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    write_jsonrpc_line(&active.stdin, &payload),
+                )
+                .await;
+            }
+        }
         let waiters: Vec<_> = active.pending_rpc.lock().await.drain().collect();
         for (_, tx) in waiters {
             let _ = tx.send(Err(AcpRpcError {

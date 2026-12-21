@@ -32,6 +32,45 @@ pub const SESSION_IDLE_TTL_MS: u64 = 30 * 60 * 1000;
 /// 全表空闲会话清理的摊还间隔（30 秒）：热路径先执行 O(1) 单条 TTL 校验，到达间隔再扫全表。
 pub const SESSION_FULL_EVICTION_INTERVAL_MS: u64 = 30_000;
 
+/// MCP 工具线格式命名风格（按会话在 `initialize` 时确定）。
+///
+/// 规范内部名仍统一采用点号分层（如 `app.ping`、`chapter.write`）；
+/// Antigravity CLI 1.6.0+（`agy 1.6.1`）的 MCP 工具校验器会静默丢弃含 `.` 的工具名，
+/// 因此对 Antigravity 客户端（或显式指定 `?tool_names=underscore` / `X-Niko-Tool-Names: underscore`）
+/// 在 `tools/list` 中暴露下划线名（如 `app_ping`、`chapter_write`），而 `tools/call` 同时兼容两套写法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolNamingStyle {
+    /// 传统点号命名（如 `app.ping`、`project.state`）。
+    #[default]
+    Dot,
+    /// 下划线安全命名（如 `app_ping`、`project_state`，兼容 `agy 1.6.1+` 等严格 `[A-Za-z0-9_-]+` 校验器）。
+    Underscore,
+}
+
+impl ToolNamingStyle {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "dot" => Some(Self::Dot),
+            "underscore" => Some(Self::Underscore),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dot => "dot",
+            Self::Underscore => "underscore",
+        }
+    }
+
+    pub fn format_tool_name(self, canonical: &str) -> String {
+        match self {
+            Self::Dot => canonical.to_string(),
+            Self::Underscore => canonical.replace('.', "_"),
+        }
+    }
+}
+
 /// 单次加锁校验并刷新会话活跃时间的结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidateSessionOutcome {
@@ -39,6 +78,7 @@ pub enum ValidateSessionOutcome {
     Valid {
         scope: SessionScope,
         profile: ToolProfile,
+        tool_naming: ToolNamingStyle,
     },
     /// 会话不存在或已超过空闲 TTL（已顺带驱逐）。
     UnknownOrExpired,
@@ -217,6 +257,9 @@ pub struct SessionInfo {
     /// 签发该会话的 Bearer Token 归属 Profile（D2 会话隔离边界，不参与序列化以保持前端 JSON 兼容）。
     #[serde(skip)]
     pub token_profile: ToolProfile,
+    /// 该会话在 `initialize` 时确定的工具命名线格式（不参与序列化以保持前端 JSON 兼容）。
+    #[serde(skip)]
+    pub tool_naming: ToolNamingStyle,
     /// 建立连接的时间（unix 毫秒）。
     pub connected_at: u64,
     /// 最近一次调用的时间（unix 毫秒）。
@@ -338,13 +381,34 @@ impl SessionRegistry {
         profile: ToolProfile,
         token_profile: ToolProfile,
     ) -> String {
-        self.create_at_with_client_profile_and_token(
+        self.create_with_client_profile_token_and_naming(
+            scope,
+            client_name,
+            client_version,
+            profile,
+            token_profile,
+            ToolNamingStyle::Dot,
+        )
+    }
+
+    /// 新建带客户端身份元数据、冻结 `ToolProfile`、签发 Token 档位与工具命名风格的会话，返回会话 id。
+    pub fn create_with_client_profile_token_and_naming(
+        &self,
+        scope: SessionScope,
+        client_name: Option<String>,
+        client_version: Option<String>,
+        profile: ToolProfile,
+        token_profile: ToolProfile,
+        tool_naming: ToolNamingStyle,
+    ) -> String {
+        self.create_at_with_client_profile_token_and_naming(
             scope,
             now_ms(),
             client_name,
             client_version,
             profile,
             token_profile,
+            tool_naming,
         )
     }
 
@@ -415,6 +479,29 @@ impl SessionRegistry {
         profile: ToolProfile,
         token_profile: ToolProfile,
     ) -> String {
+        self.create_at_with_client_profile_token_and_naming(
+            scope,
+            now,
+            client_name,
+            client_version,
+            profile,
+            token_profile,
+            ToolNamingStyle::Dot,
+        )
+    }
+
+    /// 指定时间戳新建带客户端身份元数据、冻结 `ToolProfile`、签发 Token 档位与工具命名风格的会话。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_at_with_client_profile_token_and_naming(
+        &self,
+        scope: SessionScope,
+        now: u64,
+        client_name: Option<String>,
+        client_version: Option<String>,
+        profile: ToolProfile,
+        token_profile: ToolProfile,
+        tool_naming: ToolNamingStyle,
+    ) -> String {
         let id = uuid::Uuid::new_v4().to_string();
         let mut guard = self.lock();
         evict_expired_locked(&mut guard.entries, now);
@@ -442,6 +529,7 @@ impl SessionRegistry {
                 scope,
                 profile,
                 token_profile,
+                tool_naming,
                 connected_at: now,
                 last_call_at: now,
                 calls: 0,
@@ -514,6 +602,7 @@ impl SessionRegistry {
         ValidateSessionOutcome::Valid {
             scope: effective_scope_of(session),
             profile: session.profile,
+            tool_naming: session.tool_naming,
         }
     }
 
@@ -1381,6 +1470,7 @@ mod tests {
             ValidateSessionOutcome::Valid {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
+                tool_naming: ToolNamingStyle::Dot,
             }
         );
         let active_info = reg.list().into_iter().find(|s| s.id == active).unwrap();
@@ -1411,6 +1501,7 @@ mod tests {
             ValidateSessionOutcome::Valid {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
+                tool_naming: ToolNamingStyle::Dot,
             }
         );
         let just_expired = 10_000 + SESSION_IDLE_TTL_MS;
@@ -1432,6 +1523,7 @@ mod tests {
             ValidateSessionOutcome::Valid {
                 scope: SessionScope::Auto,
                 profile: ToolProfile::Architect,
+                tool_naming: ToolNamingStyle::Dot,
             }
         );
         assert_eq!(reg.scope_of(&idle_other), None);
@@ -1536,6 +1628,7 @@ mod tests {
             ValidateSessionOutcome::Valid {
                 scope: SessionScope::Project,
                 profile: ToolProfile::WriterSub,
+                tool_naming: ToolNamingStyle::Dot,
             }
         );
         let owner_info = reg

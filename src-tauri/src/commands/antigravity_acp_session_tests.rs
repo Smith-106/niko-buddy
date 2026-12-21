@@ -225,6 +225,7 @@ async fn install_conn(
         http_mcp_enabled,
         supports_http_mcp,
         supports_load_session,
+        supports_close_session: None,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     *container.conn.lock().await = Some(active);
@@ -1499,6 +1500,7 @@ async fn w3b_session_derived_config_load_capability_and_extra_mcp_errors() {
         http_mcp_enabled: false,
         supports_http_mcp: Some(false),
         supports_load_session: Some(false),
+        supports_close_session: None,
         stderr_ring: Arc::new(Mutex::new(VecDeque::new())),
     };
     *writer_container.conn.lock().await = Some(active);
