@@ -973,34 +973,23 @@ fn w3c10_unix_commit_entry_ops_real_symlink_metadata() {
     let dir = DirGuard::new("w3c10-unix-meta");
     let target = dir.0.join("live");
     let outside = dir.0.join("outside");
-    let staging = dir.0.join("staging");
-    let bak_dir = staging.join("backups");
     fs::create_dir_all(&target).unwrap();
     fs::create_dir_all(&outside).unwrap();
-    fs::create_dir_all(&staging).unwrap();
     let canon = target.canonicalize().unwrap();
 
     let sym_dest = canon.join("sym-meta.txt");
     symlink(outside.join("victim.txt"), &sym_dest).unwrap();
-    let src = staging.join("src.txt");
-    fs::write(&src, b"data").unwrap();
 
-    // Bypass early is_live_symlink check so real fs::symlink_metadata hits L977.
-    let err = match commit_staged_entries_with_journal_ops_ex(
+    // Call inspect_commit_dest directly bypassing early is_live_symlink check so real fs::symlink_metadata hits L1003.
+    let err = inspect_commit_dest(
         &canon,
-        &staging,
-        &bak_dir,
-        &[(src, sym_dest, false)],
-        &mut |from, to| fs::rename(from, to),
-        &mut |p| fs::remove_file(p),
+        &sym_dest,
         &CommitEntryOps {
             check_parent_ancestors: &|_, _| Ok(()),
             is_live_symlink: &|_| false,
             symlink_metadata: &|p| fs::symlink_metadata(p),
         },
-    ) {
-        Ok(_) => panic!("real symlink metadata must fail commit"),
-        Err((msg, _)) => msg,
-    };
+    )
+    .expect_err("real symlink metadata must fail commit");
     assert!(err.contains("目标文件不允许为符号链接或重解析点"), "{err}");
 }

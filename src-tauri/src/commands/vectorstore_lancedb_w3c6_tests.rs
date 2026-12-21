@@ -235,6 +235,9 @@ mod unix_tests {
             )
             .await
             .unwrap();
+            if rev == 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
+            }
         }
 
         // Converge to a single fragment WITHOUT pruning so > CHUNK_RETAIN_VERSIONS versions remain.

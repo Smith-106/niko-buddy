@@ -125,9 +125,23 @@ fn parse_localhost_url() {
 #[test]
 fn allocate_prefers_8765_when_free() {
     let _guard = TEST_PORT_LOCK.blocking_lock();
-    if port_available(PREFERRED_PROXY_PORT) {
-        assert_eq!(allocate_proxy_port().unwrap(), PREFERRED_PROXY_PORT);
+    let mut allocated = allocate_proxy_port().unwrap();
+    if allocated == PREFERRED_PROXY_PORT {
+        return;
     }
+    // On Linux, a concurrent test thread mid-fork() can briefly hold a duplicated
+    // O_CLOEXEC fd before execve() completes; retry briefly only if 8765 is free.
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if !port_available(PREFERRED_PROXY_PORT) {
+            return;
+        }
+        allocated = allocate_proxy_port().unwrap();
+        if allocated == PREFERRED_PROXY_PORT {
+            return;
+        }
+    }
+    assert_eq!(allocated, PREFERRED_PROXY_PORT);
 }
 
 #[test]
