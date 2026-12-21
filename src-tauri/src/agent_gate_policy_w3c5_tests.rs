@@ -3,7 +3,7 @@
 
 #[cfg(unix)]
 mod unix_tests {
-    use super::*;
+    use super::super::*;
     use std::os::unix::fs::symlink;
 
     struct TempDirGuard(PathBuf);
