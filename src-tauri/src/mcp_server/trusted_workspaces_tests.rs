@@ -1170,7 +1170,9 @@ fn w3c_trusted_workspaces_unix_symlink_ancestor_and_config_parent() {
     )
     .expect("load");
     store.add_root(&real.to_string_lossy()).expect("add real");
-    assert!(!store.is_path_or_existing_ancestor_trusted(&link.join("child").to_string_lossy()));
+    assert!(store
+        .is_path_or_existing_ancestor_trusted(link.join("child"))
+        .is_err());
     assert!(!paths_refer_to_same_project(
         &real.to_string_lossy(),
         &link.to_string_lossy()
